@@ -1,0 +1,17 @@
+{
+  "schema": 1,
+  "anchor": "settled-live-view-route.json at 4bb9def1c0 (sha256 69d26102d7e1fc938d08f60d21662cf1c2f258e0d5f47ae6a58ec332a9f68571)",
+  "basis": "Pass 2 is the stock counter value at the stock anchor, so stock's shift is 0 by construction. Start at the first Root wake callback at or after that anchor where the latest retained publish is from the anchor bank and the stored auxiliary pass is 2. A shift of three or more Root cycles refuses. Include the selected 0x00f2f6ac callback and exclude the callback that closes the last cycle.",
+  "enable_sequence": "From each role's own Root enable, its first acquisition completion precedes the first auxiliary submit. The first four effective stored and submitted passes are 1, 2, 3, 1. The first queue-45 0x3d01 falls after the cycle reading pass 2 and storing 3 and before the cycle reading pass 3 and storing 1.",
+  "wake_callback": "0x00f2f6ac",
+  "start_pass": 2,
+  "hold_cycles": 5,
+  "window_cycles": 16,
+  "timeout_ticks": 18000000,
+  "images": [
+    {"sha256": "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490", "enable": "0x00f37e90", "pass": "0x016bfe54"},
+    {"sha256": "09f14a633dee49ed266855dee62806d6cacf4898d565c5d58af70858c417e300", "enable": "0x00aa94a4", "pass": "0x00be7a2c"},
+    {"sha256": "28d1c5d766e142173231270a02ddcd83c160679ab99f52270ed924ba76d74e84", "enable": "0x00aa94b0", "pass": "0x00be7a34"},
+    {"sha256": "76debb088315f973d0e43ed2e1e898030ae7160e25ccaf4a752559a54003595c", "enable": "0x00aa94a4", "pass": "0x00be7a2c"}
+  ]
+}

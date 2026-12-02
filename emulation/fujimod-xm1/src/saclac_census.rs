@@ -20,12 +20,14 @@ use std::io::{BufWriter, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+mod saclac_cycle_route;
+use saclac_cycle_route::{CycleRoute, Edge, Pass};
 mod saclac_interface;
 mod time_interface;
 
 const CONTEXT_HIT_LIMIT: usize = 500_000;
 
-const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
+const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
 const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
@@ -470,7 +472,8 @@ struct DialRow { position: ModeDialPosition, low: u16, high: u16 }
 struct Milestone {
     phase: String,
     pulse: Option<Pulse>,
-    expected: MenuTriple,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected: Option<MenuTriple>,
     /// The first instruction at which the expected menu was observed while settling.
     first: Option<u64>,
     reached: Option<u64>,
@@ -1077,6 +1080,8 @@ struct Report<'a> {
     route_origin: Origin,
     #[serde(skip_serializing_if = "Option::is_none")]
     route_anchor: Option<RouteAnchorWitness>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycle_window: Option<&'a saclac_cycle_route::Witness>,
     preparation: Option<PreparationReceipt>,
     context: Option<ContextReceipt>,
     stimuli: StimulusReceipt<'a, Stimulus>,
@@ -1187,6 +1192,7 @@ struct RouteAnchor {
     plateau_frames: usize,
     rotation_period_ticks: u64,
     search_ticks: u64,
+    latest_publish: Option<(Origin, Address)>,
     press_offset_ticks: u64,
     matching: usize,
     rotation: Option<Origin>,
@@ -1210,11 +1216,13 @@ impl RouteAnchor {
             rotation_return: address(&doc.rotation_return)?, plateau_levels: doc.plateau_levels,
             plateau_frames: doc.plateau_frames.get(), rotation_period_ticks: doc.rotation_period_ticks,
             search_ticks: doc.search_ticks, press_offset_ticks: doc.press_offset_ticks,
-            matching: 0, rotation: None, witness: None,
+            matching: 0, rotation: None, witness: None, latest_publish: None,
         })
     }
 
     fn publish(&mut self, publish: Origin, bank: Address, levels: [u16; 2]) -> Result<(), String> {
+        self.latest_publish = Some((publish, bank));
+        if self.witness.is_some() { return Ok(()); }
         if levels != self.plateau_levels {
             self.matching = 0;
             return Ok(());
@@ -1229,8 +1237,8 @@ impl RouteAnchor {
         Ok(())
     }
 
-    fn stop(&mut self, machine: &Machine, stop: &Stop) -> Result<(), String> {
-        if self.witness.is_some() { return Ok(()); }
+    fn stop(&mut self, machine: &Machine, stop: &Stop, track_cycles: bool) -> Result<(), String> {
+        if self.witness.is_some() && (!track_cycles || stop.address != self.publish_pc.0) { return Ok(()); }
         let origin = Origin { board_tick: machine.session.board.now(), instructions: stop.instructions };
         if stop.address == self.rotation_pc.0 && parse_hex(&stop.lr)? == self.rotation_return.0 {
             self.rotation = Some(origin);
@@ -1269,7 +1277,15 @@ struct Census<'a> {
     context: Option<ContextHistory>,
     diagnostic: Option<DiagnosticState>,
     route_anchor: Option<RouteAnchor>,
+    cycle_route: Option<CycleRoute>,
+    cycle_start_event: Option<usize>,
     stimuli: Stimuli<Stimulus>,
+}
+
+fn auxiliary_pass(machine: &Machine, address: Address) -> Result<Pass, String> {
+    let mut byte = [0];
+    machine.session.board.read_physical(u64::from(address.0), &mut byte)?;
+    Ok(Pass::try_from(byte[0])?)
 }
 
 impl<'a> Census<'a> {
@@ -1313,10 +1329,37 @@ impl<'a> Census<'a> {
     fn stop(&mut self, machine: &Machine, stops: &[Stop]) -> Result<(), String> {
         self.record_stores()?;
         for stop in stops {
-            if let Some(anchor) = &mut self.route_anchor { anchor.stop(machine, stop)?; }
+            if let Some(anchor) = &mut self.route_anchor { anchor.stop(machine, stop, self.cycle_route.is_some())?; }
+            let at = Origin { board_tick: machine.session.board.now(), instructions: stop.instructions };
+            let mut window_end = false;
+            if let Some(cycle) = &mut self.cycle_route {
+                if stop.address == cycle.enable_entry.0 { cycle.enable(at); }
+                if stop.address == cycle.wake_callback.0 {
+                    if let Some(anchor) = &self.route_anchor {
+                        if let Some(witness) = anchor.witness {
+                            let (publish, bank) = anchor.latest_publish.ok_or("Root cycle route: no publish at wake")?;
+                            let pass_address = cycle.pass_address;
+                            match cycle.boundary(at, publish, bank, witness.bank, || auxiliary_pass(machine, pass_address))? {
+                                Edge::Start => self.cycle_start_event = Some(self.interface.events.len()),
+                                Edge::End => window_end = true,
+                                Edge::Continue => {}
+                            }
+                        }
+                    }
+                }
+            }
             if let Some(diagnostic) = &mut self.diagnostic { diagnostic.hit(machine, stop)?; }
             if let Some(plan) = &self.plan.interface {
-                self.interface.entry(machine, plan, stop)?;
+                if !window_end {
+                    let first = self.interface.events.len();
+                    self.interface.entry(machine, plan, stop)?;
+                    if let Some(cycle) = &mut self.cycle_route {
+                        let pass_address = cycle.pass_address;
+                        for event in &self.interface.events[first..] {
+                            cycle.interface(at, &event.event, || auxiliary_pass(machine, pass_address))?;
+                        }
+                    }
+                }
             }
             if let Some(dispatch) = &self.plan.dispatch {
                 if stop.address == dispatch.trace {
@@ -1554,7 +1597,7 @@ impl<'a> Census<'a> {
     ) -> Result<(), String> {
         let observed = Self::menu(machine)?;
         let reached = (observed == Some(expected)).then(|| machine.instructions());
-        self.milestones.push(Milestone { phase: self.phase.clone(), pulse, expected, first, reached, observed, finished: machine.instructions() });
+        self.milestones.push(Milestone { phase: self.phase.clone(), pulse, expected: Some(expected), first, reached, observed, finished: machine.instructions() });
         require(reached.is_some(), "menu endpoint differs")
     }
 
@@ -1592,7 +1635,7 @@ impl<'a> Census<'a> {
         let reached = met.then_some(at);
         if reached.is_some() { self.wait(machine, STEP_SETTLE)?; }
         let observed = Self::menu(machine)?;
-        self.milestones.push(Milestone { phase: self.phase.clone(), pulse: Some(pulse), expected, first: reached, reached, observed, finished: machine.instructions() });
+        self.milestones.push(Milestone { phase: self.phase.clone(), pulse: Some(pulse), expected: Some(expected), first: reached, reached, observed, finished: machine.instructions() });
         require(reached.is_some() && observed == Some(expected), "menu trajectory state differs")
     }
 
@@ -1654,6 +1697,32 @@ impl<'a> Census<'a> {
         self.wait(machine, HALF_PRESS_SETTLE)?;
         self.phase = "half-press-settled".into();
         self.wait(machine, HALF_PRESS_SETTLE)
+    }
+
+    fn cycle_half_press(&mut self, machine: &mut Machine, deadline: Deadline) -> Result<(), String> {
+        let gpio = machine.document.firmware.shutter(&machine.session, ShutterStage::Half)?;
+        let node = machine.document.gpio.clone();
+        let input = Input::Gpio(PressKind::HalfPress);
+        let pressed = machine.instructions();
+        self.stimuli = Stimuli::instructions(machine);
+        self.stimuli.reach(machine, Stimulus::Press { input })?;
+        machine.session.gpio(&node.0, gpio.port, gpio.pin, gpio.pressed_high)?;
+        self.run_until(machine, deadline, |census| census.cycle_route.as_ref().is_some_and(|route| route.witness.release.is_some()))?;
+        let released = self.cycle_route.as_ref().and_then(|route| route.witness.release)
+            .ok_or("Root cycle route: missed release boundary")?.instructions;
+        self.stimuli.reach(machine, Stimulus::Release { input })?;
+        machine.session.gpio(&node.0, gpio.port, gpio.pin, !gpio.pressed_high)?;
+        self.run_until(machine, deadline, |census| census.cycle_route.as_ref().is_some_and(|route| route.witness.end.is_some()))?;
+        let end = self.cycle_route.as_ref().and_then(|route| route.witness.end)
+            .ok_or("Root cycle route: missed end boundary")?.instructions;
+        self.stimuli.reach(machine, Stimulus::End)?;
+        let debounced = machine.document.firmware.gpio_released(&machine.session, gpio)?;
+        self.presses.push(PressRow { kind: PressKind::HalfPress, pressed, released, settled: end, debounced });
+        self.milestones.push(Milestone {
+            phase: "cycle-window-end".into(), pulse: None, expected: None, first: Some(end),
+            reached: Some(end), observed: None, finished: end,
+        });
+        Ok(())
     }
 
     fn full_press(&mut self, machine: &mut Machine) -> Result<(), String> {
@@ -1781,7 +1850,7 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     while let Some(flag) = arguments.next() {
         let name = flag.to_str().ok_or(USAGE)?.to_owned();
         let value = arguments.next().ok_or(USAGE)?;
-        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--diagnostic"].contains(&name.as_str()), USAGE)?;
+        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic"].contains(&name.as_str()), USAGE)?;
         require(paths.insert(name, PathBuf::from(value)).is_none(), USAGE)?;
     }
     for name in REQUIRED {
@@ -1831,6 +1900,7 @@ fn drive() -> Result<(), String> {
     let anchored = paths.contains_key("--route-anchor");
     require(!anchored || scenario == Scenario::HalfPress && start == ObservationStart::PostBoot
         && !paths.contains_key("--stimulus-ticks"), "--route-anchor requires a post-boot half-press and replaces --stimulus-ticks")?;
+    require(anchored || !paths.contains_key("--cycle-route"), "--cycle-route requires --route-anchor")?;
     let board_clock = paths.contains_key("--stimulus-ticks") || anchored;
     let observed_preparation = board_clock && start == ObservationStart::PostBoot;
     require(!observed_preparation || paths.contains_key("--preparation-ticks"), "board-clock post-boot scenarios require --preparation-ticks")?;
@@ -1841,6 +1911,10 @@ fn drive() -> Result<(), String> {
     let (dat, dat_binding) = bound(&paths["--update"])?;
     let (rom, rom_binding) = bound(&paths["--boot-rom"])?;
     let (sites_bytes, sites_binding) = bound(&paths["--sites"])?;
+    let (cycle_route, cycle_binding) = if let Some(path) = paths.get("--cycle-route") {
+        let (bytes, binding) = bound(path)?;
+        (Some(CycleRoute::parse(&bytes, &dat_binding)?), Some(binding))
+    } else { (None, None) };
     let plan = load_sites(&sites_bytes)?;
     let (trajectory, trajectory_binding) = match (scenario, paths.get("--steps")) {
         (Scenario::MenuRoute, Some(path)) => {
@@ -1904,6 +1978,10 @@ fn drive() -> Result<(), String> {
     if let Some(interface) = &plan.interface {
         sites.extend(interface.sites().into_iter().map(|address| (address, SITE_LABEL.to_owned())));
     }
+    if let Some(route) = &cycle_route {
+        require(sites.contains_key(&route.wake_callback.0) && plan.interface.is_some(), "Root cycle route: missing wake observation")?;
+        sites.insert(route.enable_entry.0, SITE_LABEL.to_owned());
+    }
     if let Some(diagnostic) = &diagnostic {
         for site in &diagnostic.plan.sites {
             require(sites.insert(site.address.0, SITE_LABEL.to_owned()).is_none(), "diagnostic: a site overlaps another trace site")?;
@@ -1935,6 +2013,8 @@ fn drive() -> Result<(), String> {
         context,
         diagnostic,
         route_anchor: None,
+        cycle_route,
+        cycle_start_event: None,
         stimuli: Stimuli::instructions(&machine),
     };
     let setup = if start == ObservationStart::PostBoot && !observed_preparation {
@@ -1991,6 +2071,7 @@ fn drive() -> Result<(), String> {
             machine.traces.arm(&machine.session, sites)?;
         }
         census.watch = Some(FetchWatch::begin(&machine, &census.maps, census.classes())?);
+        let mut cycle_deadline = None;
         if observed_preparation {
             let origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
             census.prepare_boot(&mut machine)?;
@@ -2002,9 +2083,18 @@ fn drive() -> Result<(), String> {
                 census.route_anchor = Some(anchor);
                 census.run_until(&mut machine, Deadline::board_tick(end),
                     |census| census.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some()))?;
-                let start = census.route_anchor.as_ref().ok_or("route anchor: absent search")?.start_tick()?;
-                census.run_to(&mut machine, Deadline::board_tick(start))?;
-                census.stimuli = Stimuli::board_ticks(&machine, anchored_schedule.ok_or("route anchor: absent schedule")?);
+                if let Some(cycle) = &census.cycle_route {
+                    require(census.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some()), "route anchor: no matching publish before the search deadline")?;
+                    let end = machine.session.board.now().checked_add(cycle.timeout_ticks).ok_or("Root cycle route: deadline overflows")?;
+                    let deadline = Deadline::board_tick(end);
+                    census.run_until(&mut machine, deadline, |census| census.cycle_start_event.is_some())?;
+                    census.cycle_route.as_ref().ok_or("Root cycle route: no cycle observer")?.require_started()?;
+                    cycle_deadline = Some(deadline);
+                } else {
+                    let start = census.route_anchor.as_ref().ok_or("route anchor: absent search")?.start_tick()?;
+                    census.run_to(&mut machine, Deadline::board_tick(start))?;
+                    census.stimuli = Stimuli::board_ticks(&machine, anchored_schedule.ok_or("route anchor: absent schedule")?);
+                }
             }
             census.record_stores()?;
             let history = census.context.as_mut().ok_or("observed preparation lacks pending context")?;
@@ -2020,12 +2110,19 @@ fn drive() -> Result<(), String> {
                 interface_events: census.interface.events.len(), raw_events, context,
             });
             if anchored {
-                census.interface.events.clear();
+                if let Some(start) = census.cycle_start_event.take() {
+                    census.interface.events.drain(..start);
+                } else {
+                    census.interface.events.clear();
+                }
                 if let Some(diagnostic) = &mut census.diagnostic { diagnostic.capture_dumps = true; }
             }
         }
         route_origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
-        census.scenario(&mut machine, scenario, phases)
+        match cycle_deadline {
+            Some(deadline) => census.cycle_half_press(&mut machine, deadline),
+            None => census.scenario(&mut machine, scenario, phases),
+        }
     })();
     let interface_end = census.record_stores();
     let ended = match census.watch.take() {
@@ -2046,7 +2143,7 @@ fn drive() -> Result<(), String> {
     };
     let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error);
     let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, schedule_binding,
-        preparation_binding, context_binding, diagnostic_binding, Some(executable_binding)]
+        cycle_binding, preparation_binding, context_binding, diagnostic_binding, Some(executable_binding)]
         .into_iter().flatten().collect();
     let report = Report {
         schema: if census.diagnostic.is_some() { 6 } else { 5 },
@@ -2064,6 +2161,7 @@ fn drive() -> Result<(), String> {
         counts: machine.session.board.instruction_counts().try_into().ok(),
         route_origin,
         route_anchor: census.route_anchor.as_ref().and_then(|anchor| anchor.witness),
+        cycle_window: census.cycle_route.as_ref().map(|route| &route.witness),
         preparation,
         context,
         stimuli: census.stimuli.receipt(),
