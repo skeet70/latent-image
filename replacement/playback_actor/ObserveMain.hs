@@ -12,10 +12,10 @@
 -- hashes the guest DRAM per MiB. Every hit samples the machine event and state halfwords.
 --
 -- compare: the dispatcher's entries and returns, the calls the machines make into the
--- retained services (calls returning into a retired extent) with the bytes they point at and r0
--- on return, the watched writes, the screens and the card's accepted writes, dirty sectors and
--- final command history must be equal, and the owned role must fetch nothing in the retired
--- extents outside the owned code (the functions OWNED_SYMBOLS places there).
+-- retained services, including calls that return directly to the dispatcher, with the bytes
+-- they point at and the result registers on return, the watched writes, the screens and the card's
+-- accepted writes, dirty sectors and final command history must be equal, and the owned role must fetch nothing in the retired
+-- action extents outside the owned code (the functions OWNED_SYMBOLS places there).
 --
 -- same-memory: two observations of one role, DAT and route must have equal guest DRAM after
 -- attach and after every step, whatever their boundaries.
@@ -376,7 +376,8 @@ observe inputs directory record = do
       -- Provenance sites sit inside functions and track no return.
       sites =
         (dispatcher, "dispatch", Just (Capture [] []), Just machineReads)
-          : [(serviceAddress s, "service:" ++ serviceName s, Just (serviceCapture s), Just machineReads) | s <- boundaryServices boundary]
+          : concat [[(call, "action-call", Nothing, Nothing), (call + 4, "action-resume", Nothing, Nothing)] | call <- actionCalls]
+          ++ [(serviceAddress s, "service:" ++ serviceName s, Just (serviceCapture s), Just machineReads) | s <- boundaryServices boundary]
           ++ (builderCall, "provenance:send", Nothing, Just (A.toJSON [[builderStart, builderCall - builderStart]]))
           : (message119Sent, "provenance:sent", Nothing, Nothing)
           : concat
@@ -536,9 +537,20 @@ observe inputs directory record = do
 
 data Event = Event {eventKind :: String, eventName :: String, eventExternal :: Bool, eventValue :: Value}
 
--- | A return address inside a retired extent belongs to the actor.
-external :: Boundary -> Word32 -> Bool
-external boundary address = not (any (`inside` address) (boundaryRetired boundary))
+-- The dispatcher's two BLX r3 sites call the row's action and then its optional handler.
+actionCalls :: [Word32]
+actionCalls = [0x011e8c7c, 0x011e8ca0]
+
+type Retired = Word32 -> Bool
+
+data ActionFrame = ActionFrame !Value !Value !Word32 !Word32
+  deriving (Eq)
+
+data Action = Action !ActionFrame !(Maybe Word32)
+
+actionFrame :: Value -> Word32 -> Maybe ActionFrame
+actionFrame hit continuation =
+  ActionFrame (field "core" hit) (taskOf hit) <$> hexValue (field "sp" hit) <*> pure continuation
 
 registersOf :: [T.Text] -> Value -> Value
 registersOf names hit = object [K.fromText r .= field r (field "registers" hit) | r <- names]
@@ -549,24 +561,23 @@ taskOf hit = object ["kernel" .= field "kernel" (field "task" hit), "task_id" .=
 readsOf :: Value -> Value
 readsOf hit = A.toJSON [field "bytes" r | r <- arrayOf (field "reads" (field "observation" hit))]
 
-event :: Boundary -> Value -> Maybe Event
-event boundary hit = do
+event :: Retired -> M.Map Word32 Service -> Bool -> Value -> Maybe Event
+event retired serviceSites tailService hit = do
   label <- textOf (field "site" hit)
   address <- hexValue (field "address" hit)
   lr <- hexValue (field "lr" hit)
   let common = ["core" .= field "core" hit, "task" .= taskOf hit, "machines" .= field "memory" hit]
-      serviceSites = M.fromList [(serviceAddress s, s) | s <- boundaryServices boundary]
   case label of
     "dispatch" -> Just (Event "dispatch" "dispatch" True (object (["kind" .= ("dispatch" :: T.Text), "machine" .= registersOf ["r0"] hit] ++ common)))
-    _ | "service:" `isPrefixOf` label, Just s <- M.lookup address serviceSites, not (external boundary lr) ->
+    _ | "service:" `isPrefixOf` label, Just s <- M.lookup address serviceSites, retired lr || tailService ->
           Just (Event "service" (serviceName s) True (object (["kind" .= ("service" :: T.Text), "name" .= serviceName s, "arguments" .= registersOf (serviceArguments s) hit, "reads" .= readsOf hit] ++ common)))
       | "service:" `isPrefixOf` label -> Nothing
-      | label == "call-return" -> do
+      | label == "call-return" || label == "action-resume" -> do
           site <- hexValue (field "site" (field "observation" hit))
           case (site == dispatcher, M.lookup site serviceSites) of
             (True, _) -> Just (Event "dispatch-return" "dispatch" True (object (["kind" .= ("dispatch-return" :: T.Text), "result" .= registersOf ["r0"] hit] ++ common)))
             (_, Just s)
-              | external boundary address -> Nothing
+              | not (retired address || tailService) -> Nothing
               | otherwise -> Just (Event "service-return" (serviceName s) True (object (["kind" .= ("service-return" :: T.Text), "name" .= serviceName s, "result" .= registersOf (serviceResult s) hit, "reads" .= readsOf hit] ++ common)))
             _ -> Nothing
       | otherwise -> Nothing
@@ -574,13 +585,40 @@ event boundary hit = do
 loadEvents :: Boundary -> FilePath -> IO [Event]
 loadEvents boundary directory = do
   bytes <- BL.readFile (directory </> "hits.jsonl")
-  reverse <$> foldM keep [] (filter (not . BL.null) (BLC.lines bytes))
+  reverse . snd <$> foldM keep ([], []) (filter (not . BL.null) (BLC.lines bytes))
   where
-    keep kept line = case A.eitherDecode line of
+    retired address = any (`inside` address) (boundaryRetired boundary)
+    serviceSites = M.fromList [(serviceAddress s, s) | s <- boundaryServices boundary]
+    keep (actions, kept) line = case A.eitherDecode line of
       Left problem -> ioError (userError problem)
-      Right hit -> case event boundary hit of
-        Nothing -> pure kept
-        Just e -> rnf (eventValue e) `seq` rnf (eventKind e, eventName e, eventExternal e) `seq` pure (e : kept)
+      Right hit -> do
+        let (!next, tailService) = attribute actions hit
+        case event retired serviceSites tailService hit of
+          Nothing -> pure (next, kept)
+          Just e -> rnf (eventValue e) `seq` rnf (eventKind e, eventName e, eventExternal e) `seq` pure (next, e : kept)
+    attribute actions hit = fromMaybe (actions, False) $ do
+      label <- textOf (field "site" hit)
+      address <- hexValue (field "address" hit)
+      let matching frame (Action owner _) = owner == frame
+      case label of
+        "action-call" -> do
+          frame <- actionFrame hit (address + 4)
+          target <- hexValue (field "r3" (field "registers" hit))
+          if retired target then Just (Action frame Nothing : actions, False) else Nothing
+        "action-resume" -> do
+          frame <- actionFrame hit address
+          case break (matching frame) actions of
+            (before, Action _ service : after) ->
+              Just (before ++ after, maybe False (\site -> Just site == service) (hexValue (field "site" (field "observation" hit))))
+            _ -> Nothing
+        _ | "service:" `isPrefixOf` label -> do
+          lr <- hexValue (field "lr" hit)
+          frame <- actionFrame hit lr
+          case break (matching frame) actions of
+            (before, Action _ Nothing : after) ->
+              Just (before ++ Action frame (Just address) : after, True)
+            _ -> Nothing
+        _ -> Nothing
 
 loadJson :: FilePath -> IO Value
 loadJson path = B.readFile path >>= either (ioError . userError) pure . A.eitherDecodeStrict'
