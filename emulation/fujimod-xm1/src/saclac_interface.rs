@@ -355,7 +355,7 @@ impl Stream {
         let pending = records.get(self.cursor..).ok_or("interface watch cursor invalid")?;
         #[derive(Deserialize)]
         #[serde(rename_all = "kebab-case")]
-        enum Source { CpuFetch, CpuWrite }
+        enum Source { CpuFetch, CpuRead, CpuWrite }
         #[derive(Deserialize)]
         struct Write { source: Source, address: u64, size: usize, value: Option<u64>, instructions: Option<u64>, core: Option<usize> }
         for record in pending {

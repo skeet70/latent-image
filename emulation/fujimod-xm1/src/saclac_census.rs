@@ -21,7 +21,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 mod saclac_cycle_route;
-use saclac_cycle_route::{CycleRoute, Edge, Pass};
+use saclac_cycle_route::{CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK};
 mod saclac_interface;
 mod time_interface;
 
@@ -1279,13 +1279,48 @@ struct Census<'a> {
     route_anchor: Option<RouteAnchor>,
     cycle_route: Option<CycleRoute>,
     cycle_start_event: Option<usize>,
+    cycle_anchor_deadline: Option<u64>,
+    owned_phase: Option<Address>,
     stimuli: Stimuli<Stimulus>,
 }
 
-fn auxiliary_pass(machine: &Machine, address: Address) -> Result<Pass, String> {
+fn byte_at(machine: &Machine, address: Address) -> Result<u8, String> {
     let mut byte = [0];
     machine.session.board.read_physical(u64::from(address.0), &mut byte)?;
-    Ok(Pass::try_from(byte[0])?)
+    Ok(byte[0])
+}
+
+fn stop_register(stop: &Stop, name: &str) -> Result<u32, String> {
+    parse_hex(stop.registers.get(name).ok_or_else(|| format!("Root cycle route: missing {name}"))?)
+}
+
+fn acquisition_delivery(machine: &Machine, stop: &Stop, probe: DeliveryProbe) -> Result<bool, String> {
+    if stop.address != probe.address().0 { return Ok(false); }
+    match probe {
+        DeliveryProbe::OwnedCollector(_) => Ok(true),
+        DeliveryProbe::StockReceive => {
+            if stop_register(stop, "r8")? != 43 { return Ok(false); }
+            let mut header = [0; 3];
+            machine.session.board.read_memory(stop.core, u64::from(stop_register(stop, "r5")?), &mut header)?;
+            Ok(header == [0x87, 0x3b, 45])
+        }
+    }
+}
+
+fn cycle_task_context(machine: &Machine) -> Result<(u32, u32), String> {
+    let mut word = [0; 4];
+    machine.session.board.read_memory(0, u64::from(CURRENT_TASK), &mut word)?;
+    let task = u32::from_le_bytes(word);
+    machine.session.board.read_memory(0, u64::from(CONTEXT_DEPTH), &mut word)?;
+    Ok((task, u32::from_le_bytes(word)))
+}
+
+fn planner_phase(machine: &Machine, probe: PlannerProbe, owned: Option<Address>) -> Result<u8, String> {
+    let address = match probe {
+        PlannerProbe::Stock => Address(0x016d_8ff0),
+        PlannerProbe::OwnedEntry(_) => owned.ok_or("Root cycle route: no planner instance observed")?,
+    };
+    byte_at(machine, address)
 }
 
 impl<'a> Census<'a> {
@@ -1303,7 +1338,14 @@ impl<'a> Census<'a> {
             end: u64::from(range.end),
             kinds: WatchKinds::CPU_FETCH,
         })).chain(self.plan.interface.iter().flat_map(|plan| plan.classes()))
-            .chain(self.diagnostic.iter().flat_map(DiagnosticState::classes)).collect()
+            .chain(self.diagnostic.iter().flat_map(DiagnosticState::classes))
+            .chain(self.cycle_route.iter().flat_map(|_| {
+                CycleRoute::bank_domains().map(|(start, end)| WatchRange {
+                    start: u64::from(start), end: u64::from(end), kinds: WatchKinds::CPU_READ,
+                }).chain([CURRENT_TASK, CONTEXT_DEPTH].into_iter().map(|address| WatchRange {
+                    start: u64::from(address), end: u64::from(address) + 4, kinds: WatchKinds::CPU_WRITE,
+                }))
+            })).collect()
     }
 
     fn restart_watch(&mut self, machine: &Machine) -> Result<(), String> {
@@ -1312,6 +1354,7 @@ impl<'a> Census<'a> {
         watch.end(machine, &self.plan.ranges, &self.plan.watch, &mut self.ranges, &mut self.watch_ranges)?;
         self.interface.restart();
         if let Some(diagnostic) = &mut self.diagnostic { diagnostic.restart(); }
+        if let Some(cycle) = &mut self.cycle_route { cycle.restart_watch(); }
         self.watch = Some(FetchWatch::begin(machine, &self.maps, self.classes())?);
         Ok(())
     }
@@ -1322,42 +1365,68 @@ impl<'a> Census<'a> {
             let rows = records.rows_since(0)?;
             if let Some(plan) = &self.plan.interface { self.interface.stores(plan, rows, records.violation())?; }
             if let Some(diagnostic) = &mut self.diagnostic { diagnostic.stores(rows)?; }
+            if let Some(cycle) = &mut self.cycle_route {
+                if let Some(start) = cycle.witness.start {
+                    let end = cycle.witness.end.map_or(u64::MAX, |end| end.instructions);
+                    cycle.read_rows(rows, start.at.instructions, end)?;
+                } else {
+                    cycle.skip_reads(rows.len());
+                }
+            }
         }
         Ok(())
     }
 
     fn stop(&mut self, machine: &Machine, stops: &[Stop]) -> Result<(), String> {
         self.record_stores()?;
+        if let Some(cycle) = self.cycle_route.as_ref().filter(|route| route.witness.start.is_some()) {
+            let (task, depth) = cycle_task_context(machine)?;
+            cycle.check_task_context(task, depth)?;
+        }
         for stop in stops {
-            if let Some(anchor) = &mut self.route_anchor { anchor.stop(machine, stop, self.cycle_route.is_some())?; }
+            let had_anchor = self.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some());
+            if let Some(anchor) = &mut self.route_anchor {
+                anchor.stop(machine, stop, self.cycle_route.is_some())?;
+            }
             let at = Origin { board_tick: machine.session.board.now(), instructions: stop.instructions };
-            let mut window_end = false;
             if let Some(cycle) = &mut self.cycle_route {
-                if stop.address == cycle.enable_entry.0 { cycle.enable(at); }
-                if stop.address == cycle.wake_callback.0 {
-                    if let Some(anchor) = &self.route_anchor {
-                        if let Some(witness) = anchor.witness {
-                            let bank = anchor.latest_bank.ok_or("Root cycle route: no publish at wake")?;
-                            let pass_address = cycle.pass_address;
-                            match cycle.boundary(at, bank, witness.bank, || auxiliary_pass(machine, pass_address))? {
-                                Edge::Start => self.cycle_start_event = Some(self.interface.events.len()),
-                                Edge::End => window_end = true,
-                                Edge::Continue => {}
+                if !had_anchor && self.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some())
+                    && self.cycle_anchor_deadline.is_some_and(|end| at.board_tick <= end) { cycle.anchor(); }
+                if stop.address == cycle.enable_entry.0 { cycle.enable(at)?; }
+                if stop.address == cycle.wake_callback.0 { cycle.wake(at); }
+                if cycle.planner_probe.entry() == Some(Address(stop.address)) {
+                    self.owned_phase = Some(Address(stop_register(stop, "r0")? + 0xb));
+                }
+                if acquisition_delivery(machine, stop, cycle.delivery_probe)? {
+                    let bank = self.route_anchor.as_ref().and_then(|anchor| anchor.latest_bank);
+                    let phase = cycle.planner_probe;
+                    let pass = cycle.pass_address;
+                    let owned_phase = self.owned_phase;
+                    let edge = cycle.delivery(at, bank, || byte_at(machine, pass), || planner_phase(machine, phase, owned_phase))?;
+                    if edge != Edge::Continue {
+                        let acquisition = self.interface.events.iter().rposition(|event| matches!(event.event,
+                            saclac_interface::Event::QueueIn { sender: 45, operation: 0x3b87, .. }))
+                            .ok_or("Root cycle route: acquisition delivery lacks its queued event")?;
+                        match edge {
+                            Edge::Start => {
+                                let (task, depth) = cycle_task_context(machine)?;
+                                cycle.task_context(task, depth);
+                                self.cycle_start_event = Some(acquisition);
                             }
+                            Edge::End => self.interface.events.truncate(acquisition),
+                            Edge::Continue => unreachable!(),
                         }
                     }
                 }
             }
             if let Some(diagnostic) = &mut self.diagnostic { diagnostic.hit(machine, stop)?; }
             if let Some(plan) = &self.plan.interface {
-                if !window_end {
-                    let first = self.interface.events.len();
-                    self.interface.entry(machine, plan, stop)?;
-                    if let Some(cycle) = &mut self.cycle_route {
-                        let pass_address = cycle.pass_address;
-                        for event in &self.interface.events[first..] {
-                            cycle.interface(at, &event.event, || auxiliary_pass(machine, pass_address))?;
-                        }
+                let first = self.interface.events.len();
+                self.interface.entry(machine, plan, stop)?;
+                if let Some(cycle) = &mut self.cycle_route {
+                    let pass = cycle.pass_address;
+                    for event in &self.interface.events[first..] {
+                        cycle.interface(at, &event.event, || byte_at(machine, pass))?;
                     }
                 }
             }
@@ -1722,6 +1791,8 @@ impl<'a> Census<'a> {
             phase: "cycle-window-end".into(), pulse: None, expected: None, first: Some(end),
             reached: Some(end), observed: None, finished: end,
         });
+        self.record_stores()?;
+        self.cycle_route.as_mut().ok_or("Root cycle route: no cycle observer")?.finish();
         Ok(())
     }
 
@@ -1981,6 +2052,8 @@ fn drive() -> Result<(), String> {
     if let Some(route) = &cycle_route {
         require(sites.contains_key(&route.wake_callback.0) && plan.interface.is_some(), "Root cycle route: missing wake observation")?;
         sites.insert(route.enable_entry.0, SITE_LABEL.to_owned());
+        sites.insert(route.delivery_probe.address().0, SITE_LABEL.to_owned());
+        if let Some(entry) = route.planner_probe.entry() { sites.insert(entry.0, SITE_LABEL.to_owned()); }
     }
     if let Some(diagnostic) = &diagnostic {
         for site in &diagnostic.plan.sites {
@@ -2015,6 +2088,8 @@ fn drive() -> Result<(), String> {
         route_anchor: None,
         cycle_route,
         cycle_start_event: None,
+        cycle_anchor_deadline: None,
+        owned_phase: None,
         stimuli: Stimuli::instructions(&machine),
     };
     let setup = if start == ObservationStart::PostBoot && !observed_preparation {
@@ -2081,16 +2156,15 @@ fn drive() -> Result<(), String> {
                 let end = machine.session.board.now().checked_add(anchor.search_ticks)
                     .ok_or("route anchor: search deadline overflows")?;
                 census.route_anchor = Some(anchor);
-                census.run_until(&mut machine, Deadline::board_tick(end),
-                    |census| census.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some()))?;
                 if let Some(cycle) = &census.cycle_route {
-                    require(census.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some()), "route anchor: no matching publish before the search deadline")?;
-                    let end = machine.session.board.now().checked_add(cycle.timeout_ticks).ok_or("Root cycle route: deadline overflows")?;
-                    let deadline = Deadline::board_tick(end);
+                    census.cycle_anchor_deadline = Some(end);
+                    let deadline = Deadline::board_tick(end.checked_add(cycle.timeout_ticks).ok_or("Root cycle route: deadline overflows")?);
                     census.run_until(&mut machine, deadline, |census| census.cycle_start_event.is_some())?;
                     census.cycle_route.as_ref().ok_or("Root cycle route: no cycle observer")?.require_started()?;
                     cycle_deadline = Some(deadline);
                 } else {
+                    census.run_until(&mut machine, Deadline::board_tick(end),
+                        |census| census.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some()))?;
                     let start = census.route_anchor.as_ref().ok_or("route anchor: absent search")?.start_tick()?;
                     census.run_to(&mut machine, Deadline::board_tick(start))?;
                     census.stimuli = Stimuli::board_ticks(&machine, anchored_schedule.ok_or("route anchor: absent schedule")?);
