@@ -21,7 +21,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 mod saclac_cycle_route;
-use saclac_cycle_route::{CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK};
+use saclac_cycle_route::{CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK, task_cell_physical};
 mod saclac_interface;
 mod time_interface;
 
@@ -1342,8 +1342,9 @@ impl<'a> Census<'a> {
             .chain(self.cycle_route.iter().flat_map(|_| {
                 CycleRoute::bank_domains().map(|(start, end)| WatchRange {
                     start: u64::from(start), end: u64::from(end), kinds: WatchKinds::CPU_READ,
-                }).chain([CURRENT_TASK, CONTEXT_DEPTH].into_iter().map(|address| WatchRange {
-                    start: u64::from(address), end: u64::from(address) + 4, kinds: WatchKinds::CPU_WRITE,
+                }).chain([CURRENT_TASK, CONTEXT_DEPTH].into_iter().map(|address| {
+                    let address = u64::from(task_cell_physical(address));
+                    WatchRange { start: address, end: address + 4, kinds: WatchKinds::CPU_WRITE }
                 }))
             })).collect()
     }

@@ -93,6 +93,7 @@ const FRAME_INPUTS: [(u32, u32); 2] = [(0x016f_4968, 0x016f_6740), (0x1ffb_0000,
 const BANK_DOMAINS: [(u32, u32); 3] = [(0x016f_30cc, 0x016f_447c), FRAME_INPUTS[0], FRAME_INPUTS[1]];
 pub(super) const CURRENT_TASK: u32 = 0x4005_4760;
 pub(super) const CONTEXT_DEPTH: u32 = 0x4005_45a4;
+pub(super) const fn task_cell_physical(address: u32) -> u32 { address & !0x4000_0000 }
 const ROOT_TASK_NODE: u32 = 0x4005_ff0c + 56 * 42;
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -276,12 +277,13 @@ impl CycleRoute {
             let source = row.get("source").and_then(serde_json::Value::as_str);
             if source == Some("cpu-write") {
                 let cell = [row.get("address"), row.get("physical")].into_iter().flatten().filter_map(serde_json::Value::as_u64)
-                    .find(|&cell| cell == u64::from(CURRENT_TASK) || cell == u64::from(CONTEXT_DEPTH));
+                    .map(|cell| task_cell_physical(cell as u32))
+                    .find(|&cell| cell == task_cell_physical(CURRENT_TASK) || cell == task_cell_physical(CONTEXT_DEPTH));
                 if let Some(cell) = cell {
                     let tracked = Read::deserialize(row).map_err(|error| format!("Root cycle task cell: {error}"))?;
                     let value = tracked.value.and_then(|value| u32::try_from(value).ok()).ok_or("Root cycle route: task cell has no word value")?;
                     require(tracked.size == 4, "Root cycle route: non-word task cell store")?;
-                    if cell == u64::from(CURRENT_TASK) { plateau.task_node = value; }
+                    if cell == task_cell_physical(CURRENT_TASK) { plateau.task_node = value; }
                     else { plateau.context_depth = value; }
                 }
                 continue;
