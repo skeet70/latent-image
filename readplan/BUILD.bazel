@@ -162,3 +162,34 @@ haskell_test(
         "//host:text",
     ],
 )
+
+haskell_binary(
+    name = "camera-observe",
+    srcs = ["CameraObserve.hs"],
+    ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021"],
+    deps = [
+        "//console-trace:console-store",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//transport:camera-core",
+    ],
+)
+
+haskell_test(
+    name = "camera-observe-tests",
+    size = "small",
+    srcs = ["CameraObserveTest.hs"],
+    args = ["$(location :camera-observe)"],
+    data = [":camera-observe"],
+    ghcopts = ["-Wall", "-Werror", "-O2", "-XGHC2021"],
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+        "//host:unix",
+    ],
+)
