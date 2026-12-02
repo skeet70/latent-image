@@ -21,9 +21,11 @@ A removal requires established caller closure, direct owned API use and a qualif
 | `//replacement/capture:capture-candidate` | Production | capture | 4 |
 | `//replacement/completion_delay:completion-delay-image` | Production | completion_delay | 2 |
 | `//replacement/critical_pair:critical-pair-image` | Production | critical_pair, interface_initializer, loader_prefix, secondary_stage | 8 |
+| `//replacement/dcf_numbering:dcf-numbering-image` | Production | dcf_numbering | 3 |
 | `//replacement/develop:develop-candidate` | Production | callback_core, capture, develop, kernel, media_permit, property_service, record_store, save, settings_storage | 29 |
 | `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 |
 | `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 |
+| `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 |
 | `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 |
 | `//replacement/first_stage:first-stage-image` | Production | first_stage | 7 |
 | `//replacement/fixed_image:probe-image` | Qualification | fixed_image | 5 |
@@ -59,6 +61,7 @@ A removal requires established caller closure, direct owned API use and a qualif
 | `//replacement/rtos_platform:platform-b` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 29 |
 | `//replacement/saclac:saclac-image` | Production | display_scanout, executable_loading, file_service, rtos_objects, saclac, saclac_interface | 24 |
 | `//replacement/save:save-owned` | Qualification | save | 6 |
+| `//replacement/save_file_machine:save-file-machine-image` | Production | save_file_machine | 3 |
 | `//replacement/secondary_stage:secondary-stage-image` | Production | secondary_stage | 3 |
 | `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 |
 | `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 |
@@ -297,6 +300,18 @@ Classification: `linked`. [Declarations](critical_pair/shims.json).
 | `xm1_critical_retained_call` in `entry.S` | trampoline into retained stock | the retained loader critical-section service | no | the loader service is owned | required | unestablished | `//replacement/critical_pair:critical-pair-image` (RetainedEntry, 1 symbols, 0 definite references); `//replacement/critical_pair:critical-pair-image` (Import, 52 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/critical_pair:critical-pair-image` (Publication, 5 symbols, 0 definite references) |
 
+## dcf_numbering
+
+The DCF numbering carrier ELF: entry veneers at the stock image-4 entries and import stubs.
+
+Classification: `linked`. [Declarations](dcf_numbering/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `dcf_entry_*` in `entry.S` and `dcf-numbering.ld` | veneer or carrier at a stock address | stock callers of the ten DCF numbering entries | no | every caller enters the owned numbering directly | required | unestablished | `//replacement/dcf_numbering:dcf-numbering-image` (Publication, 10 symbols, 0 definite references) |
+| Owned bodies behind the entry veneers in `dcf_numbering/src/stock.rs` | stock-ABI export | the veneers at the ten stock entries and the stock argument and return conventions of their callers | partly | every caller uses a typed owned numbering API | required | unestablished | `//replacement/dcf_numbering:dcf-numbering-image` (Export, 10 symbols, 0 definite references) |
+| `imports.ld` import stubs | trampoline into retained stock | the retained media, profile, formatting and directory services | no | the owned file service, settings profile and filesystem replace them | required | unestablished | `//replacement/dcf_numbering:dcf-numbering-image` (Import, 21 symbols, 0 definite references) |
+
 ## develop
 
 The development pipeline, including `font_core` and `calibration_core`. It is the largest unit: owned pipeline bodies call retained stock callees and the retained font/calibration data views, and 43 `_stock.S` files hold stock-shaped seams.
@@ -366,6 +381,18 @@ Classification: `linked`. [Declarations](executable_loading/shims.json).
 | xm1_loading_configuration, xm1_loading_startup, xm1_loading_ready, xm1_loading_legacy_request, xm1_loading_legacy_cancel, xm1_loading_configure, xm1_loading_deadline_after_ms, xm1_loading_initialize, xm1_loading_request, xm1_loading_request_sync, xm1_loading_cancel, xm1_loading_wait_channel and xm1_loading_observe_completion | stock-ABI export | startup construction, stock task60 wrapper callers and Develop loading callers | yes | all callers use the Rust API in one final composition | required | unestablished | `//replacement/saclac:saclac-image` (Export, 9 symbols, 0 definite references); reference-only: No linked caller reaches these Rust-API entries, so the bank link drops them. |
 | task60 queue, task, wait, signal and current-task leaves | trampoline into retained stock | retained RTOS message and semaphore services | partly | the kernel owns typed queue and wait APIs | required | unestablished | `//replacement/saclac:saclac-image` (Import, 7 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 4 symbols, 0 definite references) |
 | NAND, decoder, segment, extent, progress and delegated-command leaves | trampoline into retained stock | retained X-M1 services; the owned image5 decoder and NAND owner are called directly in the same bank | partly | the corresponding device and delegated command units are owned | required | unestablished | `//replacement/saclac:saclac-image` (Import, 19 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
+
+## exif_writer
+
+The overlay-46 Exif writer carrier ELF: entry veneers at the stock entries and table callbacks, and import stubs for the leaf string and memory services.
+
+Classification: `linked`. [Declarations](exif_writer/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `exif_entry_*` in `entry.S` and `exif-writer.ld` | veneer or carrier at a stock address | stock callers of the Exif header and finish entries, the RAF, MPF and parser code that calls the shared helpers, and the callback words of the retained tag tables | no | every caller and tag table enters the owned writer directly | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Publication, 33 symbols, 0 definite references) |
+| Owned bodies behind the entry veneers in `exif_writer/src/stock.rs` | stock-ABI export | the veneers at the 33 stock entries and the stock argument and return conventions of their callers and of the tag-table callback calls | partly | every caller uses a typed owned Exif writer API | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Export, 33 symbols, 0 definite references) |
+| `imports.ld` import stubs | trampoline into retained stock | the retained loader-A byte copy and the image-4 memcpy, strcpy, strncpy, strlen and memset | no | owned memory and string primitives replace them | required | unestablished | `//replacement/exif_writer:exif-writer-image` (Import, 6 symbols, 0 definite references) |
 
 ## file_service
 
@@ -1087,6 +1114,18 @@ Classification: `linked`. [Declarations](save/shims.json).
 | `save.ld`, `stage.ld`, `storage.ld`, `wait.ld` placements and the `xm1_save_*_probe` entries | veneer or carrier at a stock address | stock save callers and the qualification probes | no | owned code is called directly | required | unestablished | `//replacement/save:save-owned` (Publication, 1 symbols, 0 definite references) |
 | Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/save:save-owned` (Export, 2 symbols, 0 definite references) |
 | Definite retained references in the current linked instruction and relocation metadata | retained stock seam in assembly | retained code and guest address contracts reached by the composed image | partly | all declared retained targets have owned typed replacements and both sides are compared in the same image | required | unestablished | `//replacement/save:save-owned` (RetainedEntry, 0 symbols, 15 definite references) |
+
+## save_file_machine
+
+The overlay-46 save file machine carrier ELF: entry veneers at the stock entries and the file-service callbacks, the dispatcher tables at their stock addresses, and import stubs for the registry, file-service, naming and string services.
+
+Classification: `linked`. [Declarations](save_file_machine/shims.json).
+
+| Shim | Kind | Other side | Owned now | Removal condition | State | Removal predicate | Evidence |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `sfm_entry_*` in `entry.S` and `save-file-machine.ld` | veneer or carrier at a stock address | image-5 and plain-image callers of the start, append, cancel, scatter-append, output-mode and name entries, and the file service calling the five result callbacks | no | every caller and the file service enter the owned machine directly | required | unestablished | `//replacement/save_file_machine:save-file-machine-image` (Publication, 12 symbols, 0 definite references) |
+| Owned bodies behind the entry veneers in `save_file_machine/src/stock.rs` | stock-ABI export | the veneers at the 12 stock addresses and the stock argument and return conventions of their callers | partly | every caller uses a typed owned save API | required | unestablished | `//replacement/save_file_machine:save-file-machine-image` (Export, 12 symbols, 0 definite references) |
+| `imports.ld` import stubs | trampoline into retained stock | the retained image-4 message registry, file-service posters, event report, DCF name, prefix mode, property byte, strcpy, strcat and memcpy | no | owned registry, file-service, numbering and string APIs replace them | required | unestablished | `//replacement/save_file_machine:save-file-machine-image` (Import, 16 symbols, 0 definite references) |
 
 ## secondary_stage
 
