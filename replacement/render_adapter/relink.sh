@@ -19,6 +19,7 @@ mkdir -p "$(dirname "$out")"
 [ -d "$out" ] && [ -z "$(ls -A "$out")" ] || { printf 'output directory must be new and empty: %s\n' "$out" >&2; exit 1; }
 
 "${host_build[@]}" build --jobs=2 --noremote_accept_cached //host/firmware:build-recipe-bank //host/firmware:check-bank-allowlist \
+  //replacement/bank/tables:menu-tree-rs //replacement/bank/tables:modal75-table-rs \
   //transport:render-manifest-admission-tests @lab_xm1_rust//:bin/rustc @lab_clang//:bin/clang \
   @lab_lld//:bin/ld.lld @lab_llvm//:bin/llvm-objcopy @lab_llvm//:bin/llvm-nm @lab_llvm//:bin/llvm-objdump \
   @lab_bash//:bin/bash @lab_coreutils//:bin/sha256sum

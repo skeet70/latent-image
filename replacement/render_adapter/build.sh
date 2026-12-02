@@ -18,6 +18,7 @@ esac
 bazel=(host-build --output_base="$output_base")
 "${bazel[@]}" build --jobs=2 //host/firmware:build-recipe-bank //host/firmware:check-bank-allowlist \
   //transport:render-manifest-admission-tests \
+  //replacement/bank/tables:menu-tree-rs //replacement/bank/tables:modal75-table-rs \
   "//replacement/bank:$archive_target" \
   @lab_clang//:bin/clang @lab_lld//:bin/ld.lld @lab_llvm//:bin/llvm-objcopy \
   @lab_llvm//:bin/llvm-nm @lab_llvm//:bin/llvm-objdump @lab_bash//:bin/bash @lab_coreutils//:bin/sha256sum
