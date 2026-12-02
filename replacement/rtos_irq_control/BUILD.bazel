@@ -258,6 +258,7 @@ haskell_binary(
         "//host:filepath",
         "//host:host-support",
         "//host:storage-budget",
+        "//replacement/fixed_image:contract",
         "//replacement/rtos_own_first/stage:own-first-artifact",
     ],
 )

@@ -25,6 +25,7 @@ import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
 import Emulation.OwnedCase
+import qualified Replacement.FixedImage.Layout as Fixed
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import Replacement.RtosTimer.Layout
 import Replacement.RtosTimer.Aggregate (Aggregate, aggregateFunctions, aggregateRegions, aggregateControlRegions, admissionControls)
@@ -903,7 +904,7 @@ parseAggregateSymbols = parseSymbolsIn [(0, maxBound)]
 
 -- | Bodies inside the fixed image's reserved RAM range.
 parseBankSymbols :: FilePath -> IO [OwnedSymbol]
-parseBankSymbols = parseSymbolsIn [(0x00ba0020, 0x00be0000)]
+parseBankSymbols = parseSymbolsIn [(Fixed.imageBase + Fixed.headerBytes, Fixed.imageLimit)]
 
 cohortOf :: Case -> String
 cohortOf one = case caseName one of

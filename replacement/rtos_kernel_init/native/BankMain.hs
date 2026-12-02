@@ -14,6 +14,7 @@ import Emulation.CachedNativeBatch (defaultNativeCacheRoot)
 import Emulation.Sha256 (sha256, sha256File, sha256Hex)
 import FujiAF.Host (failH)
 import FujiAF.StorageBudget (checkStorageBudget)
+import qualified Replacement.FixedImage.Layout as Fixed
 import Replacement.RtosKernelInit.BankSuite
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
@@ -22,7 +23,7 @@ import System.Exit (exitFailure)
 import System.FilePath (takeDirectory, (</>))
 
 bankOrigin :: Word32
-bankOrigin = 0x00ba_0020
+bankOrigin = Fixed.imageBase + Fixed.headerBytes
 
 -- | Extent bases of the carrier pieces, A then B.
 carrierBases :: [(String, Word32, Word32)]

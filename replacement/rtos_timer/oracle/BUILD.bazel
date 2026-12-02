@@ -45,6 +45,7 @@ haskell_library(
         "//host:bytestring",
         "//host:containers",
         "//host:filepath",
+        "//replacement/fixed_image:contract",
         "//replacement/rtos_own_first/stage:own-first-artifact",
         "//replacement/rtos_platform:aggregate",
         "//replacement/rtos_platform:platform-artifact",
