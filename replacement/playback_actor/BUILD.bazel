@@ -73,6 +73,7 @@ _VARIANTS = [("", [])] + [
     crate_name = "xm1_playback_actor",
     data = _SOURCES,
     rustc_flags = ["-C", "overflow-checks=off"] + flags,
+    jump_tables = True,
 ) for suffix, flags in _VARIANTS]
 
 [xm1_rust_elf(
