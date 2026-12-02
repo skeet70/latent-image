@@ -139,6 +139,9 @@ impl Plateau {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Edge { Continue, Start, End }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct AcquisitionPost(pub(super) u64);
+
 pub(super) struct CycleRoute {
     pub(super) wake_callback: Address,
     pub(super) enable_entry: Address,
@@ -151,6 +154,7 @@ pub(super) struct CycleRoute {
     hold_cycles: u8,
     window_cycles: u8,
     deliveries: u16,
+    last_delivery: Option<AcquisitionPost>,
 }
 
 impl CycleRoute {
@@ -174,7 +178,7 @@ impl CycleRoute {
         Ok(Self {
             wake_callback, enable_entry, delivery_probe, planner_probe, pass_address: Address(parse_hex(&image.pass)?),
             timeout_ticks: doc.timeout_ticks, start_delivery: doc.start_delivery.get(), hold_cycles: doc.hold_cycles.get(),
-            window_cycles: doc.window_cycles.get(), witness: Witness::default(), deliveries: 0,
+            window_cycles: doc.window_cycles.get(), witness: Witness::default(), deliveries: 0, last_delivery: None,
         })
     }
 
@@ -226,10 +230,11 @@ impl CycleRoute {
         Ok(())
     }
 
-    pub(super) fn delivery(&mut self, at: Origin, bank: Option<Address>, read_pass: impl FnOnce() -> Result<u8, String>,
+    pub(super) fn delivery(&mut self, post: AcquisitionPost, at: Origin, bank: Option<Address>, read_pass: impl FnOnce() -> Result<u8, String>,
         read_phase: impl FnOnce() -> Result<u8, String>) -> Result<Edge, String> {
         let sequence = &mut self.witness.sequence;
         if sequence.enable.is_none() { return Ok(Edge::Continue); }
+        if self.last_delivery.replace(post) == Some(post) { return Ok(Edge::Continue); }
         self.deliveries = self.deliveries.checked_add(1).ok_or("Root cycle route: delivery count overflow")?;
         let phase = read_phase()?;
         require(phase <= 3, "Root cycle route: planner phase is out of range")?;
@@ -326,17 +331,21 @@ mod tests {
             route.enable(at(1)).unwrap();
             for (i, pass) in ENABLE_PASSES.into_iter().enumerate() {
                 let tick = 10 + i as u64 * 10;
-                assert_eq!(route.delivery(at(tick + 1), Some(bank), || Ok(state.0), || Ok(i as u8)), Ok(Edge::Continue));
+                assert_eq!(route.delivery(AcquisitionPost(tick), at(tick + 1), Some(bank), || Ok(state.0), || Ok(i as u8)), Ok(Edge::Continue));
                 route.interface(at(tick + 2), &request(45, 0x3d02, vec![0, 0, 0, 0, pass]), || Ok(pass)).unwrap();
                 if i == 2 { route.interface(at(tick + 3), &request(45, 0x3d01, vec![]), || unreachable!()).unwrap(); }
                 if i == 3 { route.interface(at(tick + 3), &request(3, 0x13be, vec![]), || unreachable!()).unwrap(); }
             }
             assert!(route.require_started().is_err());
             route.anchor();
-            assert_eq!(route.delivery(at(50), Some(bank), || Ok(state.0), || Ok(state.1)), Ok(Edge::Start));
+            assert_eq!(route.delivery(AcquisitionPost(49), at(50), Some(bank), || Ok(state.0), || Ok(state.1)), Ok(Edge::Start));
             assert_eq!(route.witness.start.unwrap().at, at(50));
-            for tick in 51..62 { assert_eq!(route.delivery(at(tick), Some(bank), || Ok(state.0), || Ok(state.1)), Ok(Edge::Continue)); }
-            assert_eq!(route.delivery(at(62), None, || unreachable!(), || Ok(state.1)), Ok(Edge::End));
+            assert_eq!(route.delivery(AcquisitionPost(49), at(51), None, || unreachable!(), || unreachable!()), Ok(Edge::Continue));
+            for tick in 52..63 {
+                assert_eq!(route.delivery(AcquisitionPost(tick - 1), at(tick), Some(bank), || Ok(state.0), || Ok(state.1)), Ok(Edge::Continue));
+            }
+            assert_eq!(route.delivery(AcquisitionPost(62), at(63), None, || unreachable!(), || Ok(state.1)), Ok(Edge::End));
+            assert_eq!(route.witness.end, Some(at(63)));
         }
     }
 

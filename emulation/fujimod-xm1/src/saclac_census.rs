@@ -21,7 +21,7 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 mod saclac_cycle_route;
-use saclac_cycle_route::{CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK, task_cell_physical};
+use saclac_cycle_route::{AcquisitionPost, CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK, task_cell_physical};
 mod saclac_interface;
 mod time_interface;
 
@@ -1403,11 +1403,12 @@ impl<'a> Census<'a> {
                     let phase = cycle.planner_probe;
                     let pass = cycle.pass_address;
                     let owned_phase = self.owned_phase;
-                    let edge = cycle.delivery(at, bank, || byte_at(machine, pass), || planner_phase(machine, phase, owned_phase))?;
+                    let acquisition = self.interface.events.iter().rposition(|event| matches!(event.event,
+                        saclac_interface::Event::QueueIn { sender: 45, operation: 0x3b87, .. }))
+                        .ok_or("Root cycle route: acquisition delivery lacks its queued event")?;
+                    let post = AcquisitionPost(self.interface.events[acquisition].instructions);
+                    let edge = cycle.delivery(post, at, bank, || byte_at(machine, pass), || planner_phase(machine, phase, owned_phase))?;
                     if edge != Edge::Continue {
-                        let acquisition = self.interface.events.iter().rposition(|event| matches!(event.event,
-                            saclac_interface::Event::QueueIn { sender: 45, operation: 0x3b87, .. }))
-                            .ok_or("Root cycle route: acquisition delivery lacks its queued event")?;
                         match edge {
                             Edge::Start => {
                                 let (task, depth) = cycle_task_context(machine)?;
