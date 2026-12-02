@@ -1192,7 +1192,7 @@ struct RouteAnchor {
     plateau_frames: usize,
     rotation_period_ticks: u64,
     search_ticks: u64,
-    latest_publish: Option<(Origin, Address)>,
+    latest_bank: Option<Address>,
     press_offset_ticks: u64,
     matching: usize,
     rotation: Option<Origin>,
@@ -1216,12 +1216,12 @@ impl RouteAnchor {
             rotation_return: address(&doc.rotation_return)?, plateau_levels: doc.plateau_levels,
             plateau_frames: doc.plateau_frames.get(), rotation_period_ticks: doc.rotation_period_ticks,
             search_ticks: doc.search_ticks, press_offset_ticks: doc.press_offset_ticks,
-            matching: 0, rotation: None, witness: None, latest_publish: None,
+            matching: 0, rotation: None, witness: None, latest_bank: None,
         })
     }
 
     fn publish(&mut self, publish: Origin, bank: Address, levels: [u16; 2]) -> Result<(), String> {
-        self.latest_publish = Some((publish, bank));
+        self.latest_bank = Some(bank);
         if self.witness.is_some() { return Ok(()); }
         if levels != self.plateau_levels {
             self.matching = 0;
@@ -1337,9 +1337,9 @@ impl<'a> Census<'a> {
                 if stop.address == cycle.wake_callback.0 {
                     if let Some(anchor) = &self.route_anchor {
                         if let Some(witness) = anchor.witness {
-                            let (publish, bank) = anchor.latest_publish.ok_or("Root cycle route: no publish at wake")?;
+                            let bank = anchor.latest_bank.ok_or("Root cycle route: no publish at wake")?;
                             let pass_address = cycle.pass_address;
-                            match cycle.boundary(at, publish, bank, witness.bank, || auxiliary_pass(machine, pass_address))? {
+                            match cycle.boundary(at, bank, witness.bank, || auxiliary_pass(machine, pass_address))? {
                                 Edge::Start => self.cycle_start_event = Some(self.interface.events.len()),
                                 Edge::End => window_end = true,
                                 Edge::Continue => {}

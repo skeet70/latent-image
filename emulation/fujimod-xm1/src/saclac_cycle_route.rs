@@ -95,7 +95,6 @@ pub(super) struct CycleRoute {
     hold_cycles: u8,
     window_cycles: u8,
     skipped: u8,
-    last_publish: Option<Origin>,
 }
 
 impl CycleRoute {
@@ -112,7 +111,7 @@ impl CycleRoute {
         Ok(Self {
             wake_callback, enable_entry, pass_address: Address(parse_hex(&image.pass)?), timeout_ticks: doc.timeout_ticks,
             start_pass: doc.start_pass, hold_cycles: doc.hold_cycles.get(), window_cycles: doc.window_cycles.get(),
-            witness: Witness::default(), skipped: 0, last_publish: None,
+            witness: Witness::default(), skipped: 0,
         })
     }
 
@@ -145,9 +144,8 @@ impl CycleRoute {
         Ok(())
     }
 
-    pub(super) fn boundary(&mut self, at: Origin, publish: Origin, bank: Address, anchor_bank: Address,
+    pub(super) fn boundary(&mut self, at: Origin, bank: Address, anchor_bank: Address,
         read_pass: impl FnOnce() -> Result<Pass, String>) -> Result<Edge, String> {
-        require(self.last_publish.replace(publish) != Some(publish), "Root cycle route: multiple wakes for one publish")?;
         if self.witness.start.is_none() {
             require(self.skipped < SHIFT_LIMIT, "Root cycle route: shift of three or more cycles")?;
             if bank == anchor_bank {
@@ -209,7 +207,7 @@ mod tests {
     }
 
     fn wake(route: &mut CycleRoute, tick: u64, bank: Address, pass: Pass) -> Result<Edge, String> {
-        route.boundary(at(tick), at(tick - 1), bank, A, || Ok(pass))
+        route.boundary(at(tick), bank, A, || Ok(pass))
     }
 
     #[test]
@@ -226,6 +224,16 @@ mod tests {
         assert_eq!(owned.witness.release, Some(at(25)));
         assert_eq!(wake(&mut owned, 27, A, Pass::One), Ok(Edge::End));
         assert_eq!(owned.witness.end, Some(at(27)));
+    }
+
+    #[test]
+    fn wakes_within_one_publish_period_open_separate_cycles() {
+        let mut route = route("s", ENABLE_PASSES, 3);
+        assert_eq!(wake(&mut route, 11, A, Pass::Two), Ok(Edge::Start));
+        assert_eq!(wake(&mut route, 12, A, Pass::Two), Ok(Edge::Continue));
+        assert_eq!(route.witness.release, Some(at(12)));
+        assert_eq!(wake(&mut route, 13, A, Pass::Three), Ok(Edge::End));
+        assert_eq!(route.witness.end, Some(at(13)));
     }
 
     #[test]
