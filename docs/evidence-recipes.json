@@ -1,10 +1,13 @@
 [
 {
   "id": "E-FIRST-RECORD-FLASH-BOOT-CHECK-150",
-  "claim": "The compile-time clock-backend first stage cold-boots both staged packages to SHOOTING MENU. Retained stock: {{retained_stock}} at {{retained_stock_instructions}} instructions; retained RC0: {{retained_rc0}} at {{retained_rc0_instructions}}; FujiMod stock: {{fujimod_stock}} at {{fujimod_stock_instructions}}; FujiMod RC0: {{fujimod_rc0}} at {{fujimod_rc0_instructions}}. Stock-derived DAT {{stock_dat}}; RC0-derived DAT {{rc0_dat}}. The changed-byte shared-engine fixed loader also passes its positive route ({{fixed_status}}), reaching menu {{fixed_menu}} with {{fixed_entries}} published-entry calls and {{fixed_fetches}} fixed-range instruction fetches. Actual fixed-record body-bit corruption passes its fail-stop oracle ({{corrupt_status}}): halted {{corrupt_halted}}, handoff {{corrupt_handoff}}, {{corrupt_entries}} entry calls and {{corrupt_fetches}} fixed-range fetches.",
-  "scope": "Fresh qualification of the shared-engine extraction: four actual standalone cold-boot-to-menu executions, the two packages on each engine, plus the current fixed-loader positive and reversible actual body-bit-corruption control on FujiMod. Exact old ELF identities are retained with the new ELF/runtime-binary identities. Executable text changes; runtime-byte equivalence and old receipt/checkpoint transfer are not claimed. Packaging runs outside emulator admission; each emulator launcher acquires its own slot. These affected variants do not establish Root's final composed artifact or unrelated registry joins.",
-  "notes": "The RAM experiment selects ReservedClock and does not exercise BootClock clock writes on silicon. These cold-menu checks exercise BootClock in emulation, not physical startup or ordinary capture/playback. Instruction counts are engine-specific, not silicon latency or a performance comparison between engines. Hardware clocks and cache coherence remain unqualified.",
+  "claim": "The standalone first stage cold-boots stock-derived DAT {{stock_dat}} and RC0-derived DAT {{rc0_dat}} to shooting menu. Retained stock/RC0: {{retained_stock}}/{{retained_rc0}} at {{retained_stock_instructions}}/{{retained_rc0_instructions}} instructions; FujiMod stock/RC0: {{fujimod_stock}}/{{fujimod_rc0}} at {{fujimod_stock_instructions}}/{{fujimod_rc0_instructions}}. The historical fixed probe passed its positive route ({{fixed_status}}) and body-bit fail-stop ({{corrupt_status}}). The full-size fixed-bank reversible body-bit corruption also passed ({{bank_corrupt_status}}): halted {{bank_corrupt_halted}}, handoff {{bank_corrupt_handoff}}, with {{bank_corrupt_entries}} published-entry calls and {{bank_corrupt_fetches}} fixed-range fetches. The observer attributed {{bank_tail_writes}} transaction to the final unit read, with an admitted tail of {{bank_tail_range}} (exclusive end).",
+  "scope": "Emulated X-M1 1.50. The standalone ELF is byte-identical to the qualified standalone pin. The historical fixed probe is scoped to its original layout. The full-bank fixed-loader control flips one body bit in the staged final single-bank DAT, uses the 11-unit load and slicing-by-4 CRC, and watches from reset through fail-stop.",
+  "notes": "The full-bank observer admits the exact model DMA transaction [0xbdb880,0xbfb880) only during load, between the unit-read command at 0x6fdc and wait return at 0x6fe4. Its tail beyond IMAGE_LIMIT is [0xbf1a00,0xbfb880). The 40,576-byte overhang is a known loader limitation deferred in https://github.com/skeet70/latent-image/issues/178. The control establishes no handoff or pre-handoff fixed fetch, not a bound on the unmodified loader. Clock behavior on silicon and cache coherence remain unqualified.",
   "artifacts": [
+    "private-data/scratch/RootLanding/runs/20261202T185729Z-root-cutover-codegen-identities/result/linked.sha256",
+    "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/packages.sha256",
+    "private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/inputs.sha256",
     "private-data/scratch/LaterLoadingClosure/runs/20261116T043348Z-first-stage-shared-engine-boot-backends/result/retained-stock/flash-boot-receipt.json",
     "private-data/scratch/LaterLoadingClosure/runs/20261116T043348Z-first-stage-shared-engine-boot-backends/result/retained-rc0/flash-boot-receipt.json",
     "private-data/scratch/LaterLoadingClosure/runs/20261116T043348Z-first-stage-shared-engine-boot-backends/result/fujimod-stock/fujimod-flash-boot-receipt.json",
@@ -21,6 +24,13 @@
     "private-data/scratch/LaterLoadingClosure/runs/20261116T042627Z-first-stage-shared-engine-runtime-comparison/result/new-fixed.elf"
   ],
   "facts": [
+    {"name":"bank_corrupt_status","path":"private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/fixed-image.json","pointer":["status"],"expected":"passed"},
+    {"name":"bank_corrupt_halted","path":"private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/fixed-image.json","pointer":["halted"],"expected":true},
+    {"name":"bank_corrupt_handoff","path":"private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/fixed-image.json","pointer":["handoff"]},
+    {"name":"bank_corrupt_entries","path":"private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/fixed-image.json","pointer":["published_entry_calls"],"expected":0},
+    {"name":"bank_corrupt_fetches","path":"private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/fixed-image.json","pointer":["fixed_instruction_fetches"],"expected":0},
+    {"name":"bank_tail_writes","path":"private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/fixed-image.json","pointer":["tail_writes","count"],"expected":1},
+    {"name":"bank_tail_range","path":"private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/fixed-image.json","pointer":["tail_writes","range"]},
     {
       "name": "firmware_sha256",
       "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T043348Z-first-stage-shared-engine-boot-backends/result/retained-stock/flash-boot-receipt.json",
@@ -277,11 +287,17 @@
 },
   {
     "id": "E-FIXED-IMAGE-PLACEMENT-150",
-    "claim": "A {{body_bytes}}-byte owned test body in a {{record_bytes}}-byte fixed record with {{publication_words}} staged words boots candidate DAT {{candidate_dat}} to the shooting menu on the retained engine ({{retained_boot}}) and FujiMod ({{fujimod_boot}}). Its load begins at {{load_begin}}, handoff is at {{handoff}}, and the first published entry is at {{first_entry}} model instructions, with {{entry_calls}} calls and {{fixed_fetches}} observed fixed-range fetches. A body-bit corruption halts before handoff ({{corrupt_halted}}), with {{corrupt_calls}} entry calls. With the lowered ceiling, the cardless capture-input scenario has heap-break high-water {{capture_peak}} with {{capture_headroom}} bytes of ceiling headroom, and the playback-input scenario has high-water {{playback_peak}} with {{playback_headroom}} bytes of headroom. Both restore post-boot checkpoints. The stock reset route has {{stock_writes}} writes after its boot fill. Narrowed ELF interface admission is {{interface_verdict}} for body {{admitted_body}}, with {{interface_instructions}} instructions, {{interface_transfers}} direct transfers and {{owned_stack}} owned direct-call stack bytes. Removing the retained continuation and supplying a zero stack budget are refused with exit statuses {{undeclared_exit}} and {{short_stack_exit}}.",
-    "scope": "Emulated X-M1 1.50 fixed-record boot, one staged startup boundary entry, initialized data/BSS and corrupt-record fail-stop. Heap figures cover bounded cardless input scenarios, not admitted capture or saved-image decoding.",
+    "claim": "The relinked fixed probe ELF {{probe_elf}} has a {{body_bytes}}-byte body, a {{record_bytes}}-byte record and {{publication_words}} staged words. Candidate DAT {{candidate_dat}} reached the FujiMod shooting menu ({{fujimod_boot}}); load, handoff and the first published entry were at {{load_begin}}, {{handoff}} and {{first_entry}} instructions, with {{entry_calls}} calls and {{fixed_fetches}} fixed-range fetches. Reversible body-bit corruption halted before handoff ({{corrupt_halted}}) with {{corrupt_calls}} entry calls. ELF direct-call admission is {{interface_verdict}} for body {{admitted_body}}, with {{interface_instructions}} instructions, {{interface_transfers}} transfers and {{owned_stack}} owned stack bytes. Removing the retained continuation or giving it zero stack budget still refuses. At the historical ceiling, cardless capture and playback high-water were {{capture_peak}}/{{playback_peak}} with {{capture_headroom}}/{{playback_headroom}} bytes of headroom, and the stock reset route recorded {{stock_writes}} writes after its boot fill.",
+    "scope": "X-M1 1.50 FujiMod fixed-record boot and corrupt-record fail-stop on the relinked fixed probe. The previous layout's retained-engine boot ({{retained_boot}}) and cardless placement receipts apply only to their original artifacts.",
     "notes": "No existing RAM-push route moved to the fixed range. Stack admission covers owned direct calls only, not indirect targets, retained callee demand or caller/task headroom. Flash block 0x48 is exercised by the small record; block 0x49, updater programming and absence of unrelated stock reads/erases remain open. The active owned media reader replaces the retired reader. Mode-1 trigger/reload behavior and each subsystem's earliest published callers remain separate obligations. Card-backed capture, saved-image playback, Wi-Fi, cache coherence and later MPU behavior remain camera final-pass measurements; E-RAM-PUSH-INSTALL-150 retains the earlier resident-allocation shot/playback camera evidence.",
-    "artifacts": [],
+    "artifacts": [
+      "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/undeclared.json",
+      "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/short-stack.json",
+      "private-data/scratch/RootLanding/runs/20261202T190737Z-root-cutover-probe-boot/result/inputs.sha256"
+    ],
     "facts": [
+      {"name":"probe_elf","path":"private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json","pointer":["elf_sha256"]},
       {
         "name": "firmware_sha256",
         "path": "private-data/scratch/FixedRange/runs/20261113T065417Z-fixed-stock-reset3/result/placement.json",
@@ -298,28 +314,28 @@
       },
       {
         "name": "candidate_dat",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065442Z-fixed-probe-stage3/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
         "pointer": [
           "dat_sha256"
         ]
       },
       {
         "name": "body_bytes",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065442Z-fixed-probe-stage3/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
         "pointer": [
           "body_bytes"
         ]
       },
       {
         "name": "record_bytes",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065442Z-fixed-probe-stage3/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
         "pointer": [
           "record_bytes"
         ]
       },
       {
         "name": "publication_words",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065442Z-fixed-probe-stage3/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
         "pointer": [
           "publication_words"
         ]
@@ -333,56 +349,56 @@
       },
       {
         "name": "fujimod_boot",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065458Z-fixed-probe-fujimod-boot3/result/fujimod-flash-boot-receipt.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190737Z-root-cutover-probe-boot/result/fujimod-flash-boot-receipt.json",
         "pointer": [
           "result"
         ]
       },
       {
         "name": "load_begin",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065504Z-fixed-probe-entry-observe3/result/fixed-image.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
         "pointer": [
           "load_begin"
         ]
       },
       {
         "name": "handoff",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065504Z-fixed-probe-entry-observe3/result/fixed-image.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
         "pointer": [
           "handoff"
         ]
       },
       {
         "name": "first_entry",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065504Z-fixed-probe-entry-observe3/result/fixed-image.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
         "pointer": [
           "first_published_entry"
         ]
       },
       {
         "name": "entry_calls",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065504Z-fixed-probe-entry-observe3/result/fixed-image.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
         "pointer": [
           "published_entry_calls"
         ]
       },
       {
         "name": "fixed_fetches",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065504Z-fixed-probe-entry-observe3/result/fixed-image.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
         "pointer": [
           "fixed_instruction_fetches"
         ]
       },
       {
         "name": "corrupt_halted",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065458Z-fixed-probe-corrupt-observe3/result/fixed-image.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe-corrupt.json",
         "pointer": [
           "halted"
         ]
       },
       {
         "name": "corrupt_calls",
-        "path": "private-data/scratch/FixedRange/runs/20261113T065458Z-fixed-probe-corrupt-observe3/result/fixed-image.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe-corrupt.json",
         "pointer": [
           "published_entry_calls"
         ]
@@ -410,7 +426,7 @@
       },
       {
         "name": "interface_verdict",
-        "path": "private-data/scratch/FixedRange/runs/20261113T072657Z-fixed-interface-admitted3/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
         "pointer": [
           "interface",
           "result"
@@ -418,14 +434,14 @@
       },
       {
         "name": "admitted_body",
-        "path": "private-data/scratch/FixedRange/runs/20261113T072657Z-fixed-interface-admitted3/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
         "pointer": [
           "body_sha256"
         ]
       },
       {
         "name": "interface_instructions",
-        "path": "private-data/scratch/FixedRange/runs/20261113T072657Z-fixed-interface-admitted3/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
         "pointer": [
           "interface",
           "instructions"
@@ -433,7 +449,7 @@
       },
       {
         "name": "interface_transfers",
-        "path": "private-data/scratch/FixedRange/runs/20261113T072657Z-fixed-interface-admitted3/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
         "pointer": [
           "interface",
           "proven_branches"
@@ -441,8 +457,10 @@
       },
       {
         "name": "owned_stack",
-        "path": "private-data/scratch/FixedRange/runs/20261113T072657Z-fixed-interface-admitted3/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
         "pointer": [
+          "entries",
+          "xm1_fixed_test_entry",
           "owned_stack_bytes"
         ]
       },
@@ -1728,123 +1746,6 @@
     ]
   },
   {
-    "id": "E-SACLAC-ENGINE-COMPARE-150",
-    "claim": "The saclac boundary suite reports {{case_count}} cases and {{control_count}} deliberately wrong variants for owned ELF {{owned_elf}}. Judge {{judge_version}} verdict: {{judge_verdict}}; survivors {{survivor_count}}, different cases {{different_case_count}}, unmet conditions {{unmet_count}}. Execution and control conditions: {{conditions}}.",
-    "scope": "{{reported_scope}}",
-    "notes": "Stock actions and trace are recording stubs; selected calls and arguments are observed, not action behavior. Stock second-table data do not distinguish the surviving bound-check mutation. Out-of-range second-table refusal is covered only by the host core tests, not this native comparison. Placement checks interface facts; memory safety rests on the compiler and bounded types. No machine is owned and no hardware behavior is qualified.",
-    "artifacts": [
-      "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/saclac-report.json",
-      "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-      "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/case-table.json"
-    ],
-    "facts": [
-      {
-        "name": "case_count",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/saclac-report.json",
-        "pointer": [
-          "cases"
-        ],
-        "operation": "length"
-      },
-      {
-        "name": "control_count",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/saclac-report.json",
-        "pointer": [
-          "controls"
-        ],
-        "operation": "length"
-      },
-      {
-        "name": "owned_elf",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/saclac-report.json",
-        "pointer": [
-          "owned_sha256"
-        ],
-        "operation": "value"
-      },
-      {
-        "name": "judge_version",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-        "pointer": [
-          "judge_version"
-        ],
-        "operation": "value"
-      },
-      {
-        "name": "judge_verdict",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-        "pointer": [
-          "verdict"
-        ],
-        "operation": "value"
-      },
-      {
-        "name": "survivor_count",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-        "pointer": [
-          "survivors"
-        ],
-        "operation": "length"
-      },
-      {
-        "name": "different_case_count",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-        "pointer": [
-          "different_cases"
-        ],
-        "operation": "length"
-      },
-      {
-        "name": "unmet_count",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-        "pointer": [
-          "unmet"
-        ],
-        "operation": "length"
-      },
-      {
-        "name": "conditions",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-        "pointer": [
-          "conditions"
-        ],
-        "operation": "value"
-      },
-      {
-        "name": "firmware_sha256",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/saclac-report.json",
-        "pointer": [
-          "firmware_sha256"
-        ],
-        "operation": "value"
-      },
-      {
-        "name": "survivors",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/verdict-judge.json",
-        "pointer": [
-          "survivors"
-        ],
-        "operation": "value"
-      },
-      {
-        "name": "controls",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/saclac-report.json",
-        "pointer": [
-          "controls"
-        ],
-        "operation": "value"
-      },
-      {
-        "name": "reported_scope",
-        "path": "private-data/scratch/SaclacEngine/runs/20261113T030943Z-saclac8-suite/result/saclac-report.json",
-        "pointer": [
-          "scope"
-        ],
-        "operation": "value"
-      }
-    ]
-  },
-  {
     "id": "E-GENERAL-HEAP-CUTOVER-NATURAL-PAIR-150",
     "claim": "The rebuilt general heap preserves ordered interface traffic and the no-card boot/menu end states on the current emulator. The comparison admits {{calls}} logical calls across {{contexts}} contexts with global order identical={{global_order}}. Cases per entry in stock/owned order are {{entry_cases}}. Owned allocation failures on cores 0/1 are {{failures0}}/{{failures1}}. Both roles reach menu endpoints {{menus}} and the same rendered frame {{frame}}. Authenticated stock/owned allocator fetches are {{stock_fetches}}/{{owned_fetches}}. The staged wrong owned binary executes {{mutant_fetches}} allocator fetches, completes its role-local checks and is detected by the ordered comparator: {{mutant_error}} (detected={{mutant_detected}}). The owned DAT {{candidate_sha256}} and linked binary {{linked_sha256}} reproduce the existing cutover. The live/peak requested bytes are {{requested_live}}/{{requested_peak}}; the owned live allocation count is {{live_allocations}}.",
     "scope": "Whole general-heap artifact behind retained A32 entries on the finite natural no-card cold-boot/menu route, conditional on {{premises}}. Compared traffic includes operation, arguments, logical allocation identity, success/failure and errno in global order; pointer addresses and internal allocator state are not equality criteria. Both roles execute their allocator bodies. The RTOS recursive lock and external graphics/service adapters remain registered stock interfaces.",
@@ -2017,10 +1918,12 @@
   },
   {
     "id": "E-TIME-INTERFACE-STREAMS-150",
-    "claim": "The current application time-service body has {{interface_verdict}} cold-boot, menu, half-press and RTC comparisons under the original independent timing, exact delay and callback-cadence bounds. Fresh executed semantic controls report {{control_verdict}} ({{detected_controls}} detected), and scoped real-kernel probes report {{failure_verdict}}. Preparation-prefix raw/interface equivalence and complete-extent coverage are independently proven. The new-body composed qualification is {{qualifier_status}}: {{qualified_pairs}} passing pairs and {{completed_roles}} completed roles, with {{failed_roles}} failed and {{partial_roles}} partial roles; {{executed_roles}} matrix executions and {{reused_roles}} reused current gate role. No historical body qualification is transferred.",
-    "scope": "Emulated X-M1 1.50 application tasks 6 and 9 over retained kernel calls, not the RTOS timer family. Firmware source 0d83f65f3eebecc1755ac1eb6a84433212d2f5e9; body {{owned_body_sha256}}, {{body_bytes}} bytes (record {{record_bytes}}, {{publications}} publications), observer {{observer_sha256}}. Stock-based DAT e8d315a7869eeaf6226d98b00364d0cb51248c96a3c45ad37638decf50b20c93; composed DAT {{composed_dat_sha256}}. Every current interface route begins at strict reset with the same candidate-independent preparation schedule and continuous history; the route is judged separately after the drained boundary. All six observed preparation prefixes equal fresh independent boot raw/interface bytes and typed summaries except unavailable prefix menu metadata. The original {{board_period}}-board-tick period and timing/traffic bounds remain unchanged. Composed qualification used source {{qualification_source}}, fixed qualifier source {{qualifier_source}} and measured {{qualifier_seconds}} seconds.",
+    "claim": "The historical application time-service body has {{interface_verdict}} cold-boot, menu, half-press and RTC comparisons under the original timing, delay and callback-cadence bounds. Its semantic controls report {{control_verdict}} ({{detected_controls}} detected), and scoped real-kernel probes report {{failure_verdict}}. The composed qualification is {{qualifier_status}}: {{qualified_pairs}} passing pairs and {{completed_roles}} completed roles, with {{failed_roles}} failed and {{partial_roles}} partial roles; {{executed_roles}} matrix executions and {{reused_roles}} reused current gate role. The relinked ELF {{relinked_elf}} produces body {{relinked_body}} and DAT {{relinked_dat}} with {{relinked_publications}} authenticated staged words; the host regenerated its owned interface.",
+    "scope": "Historical runtime qualification on X-M1 1.50 application tasks 6 and 9, firmware source 0d83f65f3eebecc1755ac1eb6a84433212d2f5e9, body {{owned_body_sha256}}, composed DAT {{composed_dat_sha256}}, observer {{observer_sha256}}. Preparation uses original strict reset, drained history and {{board_period}}-tick cadence. Composed qualification used source {{qualification_source}}, qualifier source {{qualifier_source}} and {{qualifier_seconds}} seconds. The new layout's qualification here is host publication, interface generation and staging only; the historical runtime matrix is not transferred.",
     "notes": "The generic judge retains its no-verdict solely for the separate wrong-control requirement; the existing integration combines equal traffic with fresh strict semantic-failure receipts rather than relabeling failed controls complete. Observer refusal and interruption are not detections. All pending frames are retained; named queue receives do not prove empty queues or equal private machine state. Original per-phase raw-hit budgets and monotonic total history are preserved. No event filtering, firmware timing fit or historical body-bound phase allowance enters current comparison. Failed-dispatch wrapper absence does not prove an omitted direct-slot wait; deletion returns do not prove eventual task reclamation. Original instruction-prepared observations and raw differences remain retained. Terminal resource defaults are descriptive metadata, not measured concurrency; the launcher and validated role policy establish the single-guest configuration. Bounded Census preparation reuse belongs to its composition owner and does not gate this result. Hardware, persistence and complete RTOS ownership remain separate.",
     "artifacts": [
+      "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/time-owned-interface.json",
       "private-data/scratch/TimeQualification13/runs/20261114T130008Z-time-stage-stock13/result/owned-interface.json",
       "private-data/scratch/TimeEvidence14/runs/20261114T184054Z-time-current-source-stage14/result/staging.json",
       "private-data/scratch/TimeEvidence14/runs/20261114T184054Z-time-current-source-stage14/result/owned-interface.json",
@@ -2052,6 +1955,10 @@
       "private-data/scratch/TimePrefix14/runs/20261114T171928Z-time-prefix14-final-smoke/result/owned-rtc-equivalence.json"
     ],
     "facts": [
+      {"name":"relinked_elf","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/layout-facts.json","pointer":["time_elf"]},
+      {"name":"relinked_body","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/time-staging.json","pointer":["body_sha256"]},
+      {"name":"relinked_dat","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/time-staging.json","pointer":["dat_sha256"]},
+      {"name":"relinked_publications","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/time-staging.json","pointer":["publication_words"]},
       {"name":"firmware_sha256","path":"private-data/scratch/TimeProof14/runs/20261114T165728Z-time-stock-boot14/result/summary.json","pointer":["update_sha256"]},
       {"name":"owned_body_sha256","path":"private-data/scratch/TimeEvidence14/runs/20261114T184054Z-time-current-source-stage14/result/staging.json","pointer":["body_sha256"]},
       {"name":"body_bytes","path":"private-data/scratch/TimeEvidence14/runs/20261114T184054Z-time-current-source-stage14/result/staging.json","pointer":["body_bytes"]},
@@ -2644,8 +2551,8 @@
   ,{
     "id": "E-SACLAC-ROOT-WAKE-REQUEST-150",
     "claim": "The single fixed-bank Root wake interface is {{verdict}} at cycle-window-end (observation {{observation}}). Wrong-driver-store is detected. Exact stock repeat: {{exact_stock_repeat}}. Stock and owned agree across {{cycles}} active deliveries, with {{phase_pairs}} distinct auxiliary-pass and planner-phase pairs (stock/owned). The plateau covers {{read_bytes}} observed mapped input bytes per role with {{plateau_differences}} missing or unequal bytes; the witness refuses changing and unmapped reads. First Fourth and first queue-3 0x13be occur at active deliveries {{stock_fourth}}/{{stock_timing_range}} in stock and {{owned_fourth}}/{{owned_timing_range}} in owned. Each role follows the declared enable-pass sequence. Stock/owned enable ticks are {{stock_enable}}/{{owned_enable}}, first acquisition delivery ticks {{stock_completion}}/{{owned_completion}}, and original anchor ticks {{stock_anchor}}/{{owned_anchor}}; inactive callback counts are {{stock_inactive}}/{{owned_inactive}}. On the full reset-to-half-press route, menu-exit restart is at {{stock_restart}}/{{owned_restart}} ticks. Owned restart completes on the next publish ({{restart_lag}} publish period later), while the A/B cadence keeps its frame parity. Root samples the other exposure bank: queue-44 0x3c0c occurrence {{full_route_occurrence}} carries level {{full_route_stock_level}}/{{full_route_owned_level}}. Separately, the first-stage CRC attribution is a performance estimate: the {{crc_growth}}-byte bank increase adds {{crc_instructions}} core-0 instructions, predicting {{crc_inferred}} of the measured {{crc_measured}} extra ticks under the stated peer-spin assumption. Source-inspected: the planner advances only after both scans drain, matching stock {{planner_range}} (x70view {{planner_x70view}}) and the cited owned Planner source.",
-    "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator, stock and single fixed-bank candidate {{owned_candidate}}. The stock-defined publish anchor was declared in 4bb9def1c0 and applied to cycle dumps in 058d4e0a88. Declaration d0f9d0dab4 starts both lanes at primary acquisition delivery 21 after their own enable, the first such delivery at or after the stock anchor in stock. It compares whole active cycles, without selecting by bank, pass or phase. Stock/owned start on banks A/B ({{stock_bank}}/{{owned_bank}}), at signed delivery offsets {{stock_offset}}/{{owned_offset}} from their own stock-defined anchor. This does not qualify the reset-to-half-press composition or timing on silicon.",
-    "notes": "The witness counts only a single reentry of the GPIO-press delivery's queued post across each lane's full stream. The capture used the pre-suffix launcher revision (KEEP=cycle-state-active); its exit 1 after all lanes completed is consistent with an inferred keep-destination collision with the earlier capture. The custody manifests tie the judged receipt and dumps to the original capture. The CRC estimate is not an interface gate or a measured per-core timing result.",
+    "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator, stock and single fixed-bank candidate {{owned_candidate}}. The bank's router path is qualified by this delivery-anchored interface comparison and the matching native cycle-step runs. The stock publish anchor was declared in 4bb9def1c0 and applied to cycle dumps in 058d4e0a88. Declaration d0f9d0dab4 starts both lanes at primary acquisition delivery 21 after their own enable, the first such delivery at or after the stock anchor in stock. It compares whole active cycles, without selecting by bank, pass or phase. Stock/owned start on banks A/B ({{stock_bank}}/{{owned_bank}}), at signed delivery offsets {{stock_offset}}/{{owned_offset}} from their own stock-defined anchor. This does not qualify the reset-to-half-press composition or timing on silicon.",
+    "notes": "Each lane has a single reentry of the GPIO-press delivery's queued post across its full stream. The pre-suffix launcher used KEEP=cycle-state-active; exit 1 after all lanes completed is consistent with an inferred keep-destination collision. The custody manifests tie the judged dumps to the original capture. The CRC estimate assumes one core-1 spin instruction per added core-0 instruction at 24 total instructions per tick. It is not a gate or a per-core timing measurement; see https://github.com/skeet70/latent-image/issues/178.",
     "camera_state_change": "none",
     "artifacts": [
       "replacement/saclac/settled-live-view-route.json",
@@ -3210,9 +3117,11 @@
 ,{
   "id": "E-LATER-IMAGE5-DECODER-ASYNC-OWNED-150",
   "claim": "The opt-in linked asynchronous image5 producer/IRQ/consumer path is accepted ({{accepted}}) at {{instructions}} instructions with saved init-time task {{task}} and {{callbacks}} decoder IRQ callbacks. Canonical image5 and BSS comparisons are {{image_equal}}/{{bss_equal}}; observed stream0x48, engine0x2b, route and public clock0x29 ownership close. The retained clock reservation returns handle {{clock_handle}}. The executed missing-clock-release control is accepted {{defect_accepted}} at {{defect_instructions}} instructions with verdict \"{{defect_error}}\", while its canonical image5/BSS comparisons remain {{defect_image_equal}}/{{defect_bss_equal}}. Separate fresh-reset synthetic aligned progress/final controls are accepted {{progress_accepted}}/{{complete_accepted}} and are not firmware acceptance.",
-  "scope": "X-M1 1.50 canonical Method4, one owned decoder session through the retained flashloader and source98/line69 callbacks on core0, command publication and first image5 entry. Opt-in ELF {{elf_sha256}}, {{body_bytes}} file bytes, zero-once BSS [{{bss_start}},{{bss_end}}). Original dispatcher SP {{original_sp}} is 4mod8; the 24-byte progress/final veneers save r4/LR, align SP to8 and restore original SP/r4 and return target, using at most12 bytes before Rust. Synthetic controls pad once to8 before the retained CMP/MOV call and restore before continuation; SP/r4-r11/frame-word preservation is checked.",
+  "scope": "Historical X-M1 1.50 Method4 producer/IRQ/consumer run on opt-in ELF {{elf_sha256}}, {{body_bytes}} file bytes, BSS [{{bss_start}},{{bss_end}}). Original dispatcher SP {{original_sp}} is 4mod8; the progress/final veneers save r4/LR, align SP to8 and restore the original SP/r4 and return target. Relinked standalone ELF {{relinked_elf}} and BSS {{relinked_bss}} passed host fixed-image admission and staged-contract checks only. The historical async run does not qualify that relink; the decoder linked into the Root bank has separate loading-runtime evidence (E-LATER-TASK60-OWNER-ROOT-BANK-150).",
   "notes": "The public clock0x29 oracle is the successful retained reservation output and the retained release invocation before engine0x2b release, not the owned engine clock field or inferred physical gate sharing. Source ABI: reserve [0x649c4c,0x649ddc), release [0x649ddc,0x64a010). Stock ignores registration/stream semaphore statuses and halts on engine acquire/release errors with reached ownership retained. Final Root contiguous composition/link/staging, sole panic/runtime closure, zero-once BSS and constructor/resource/stack qualification remain open. Lower stock plain-read ownership and accepted error/cleanup/stuck-stop corrections remain retained and unqualified here. Malformed input, decoder failure or missing IRQ, cancellation/safe quiescence, repeated sessions, concurrent engine clients, unobserved callers/cores, computed-caller closure, whole-machine lifetime/write confinement and physical cache/DMA coherence remain unobserved. First image5 entry does not establish later task1 context or initializer completion.",
   "artifacts": [
+    "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/inputs.sha256",
+    "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/decoder-admission.json",
     "private-data/scratch/LaterLoadingClosure/runs/20261115T230112Z-image5-decoder-source/result/source.json",
     "private-data/scratch/LaterLoadingClosure/runs/20261116T004646Z-image5-decoder-final-irq-abi-contract/result/decoder-contract.json",
     "private-data/scratch/LaterLoadingClosure/runs/20261116T000954Z-image5-decoder-irq-abi-fixed-admission/result/admission.json",
@@ -3235,6 +3144,8 @@
     "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/defect.json"
   ],
   "facts": [
+    {"name":"relinked_elf","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/layout-facts.json","pointer":["decoder_elf"]},
+    {"name":"relinked_bss","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/decoder-contract.json","pointer":["bss"]},
     {
       "name": "accepted",
       "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-verification.json",
