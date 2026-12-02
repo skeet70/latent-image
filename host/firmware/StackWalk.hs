@@ -16,8 +16,8 @@ import Data.Bits (shiftR, testBit, (.&.))
 import Data.Int (Int32)
 import Data.Word (Word32)
 
--- | `Permissive` is EngineStack's handling: VFP refuses, `UndefinedEncoding` ends the path,
--- every other rejected word and every conditional SP adjustment continues as written.
+-- | `Permissive` is EngineStack's handling: VFP multiples on SP reserve or release their bytes,
+-- other VFP words are stack-neutral unless they write SP or PC, `UndefinedEncoding` ends the path,
 -- `Strict` continues only through the stack-neutral classes, refuses every other rejected
 -- word, and refuses SP adjustments that only some paths make.
 data Strictness = Permissive | Strict deriving (Eq, Show)
@@ -92,16 +92,18 @@ written instruction = case instruction of
   A32.BranchExchange _ True _ -> [A32.Reg n | n <- [0 .. 3] ++ [12, 14]]
   _ -> []
 
--- | Registers the word writes under `Strict`: `written`, the second register of @ldrd@, and the
+-- | Registers the word writes under `Strict`: `written`, the second register of @ldrd@ and @ldrexd@, and the
 -- destination of the stack-neutral rejected classes (@mrc@, @mrs Rt, spsr@, @ldrex@/@strex@, @swp@, @vmrs@,
--- @muls@/@mlas@).
+-- @muls@/@mlas@). Transfer-base writeback is excluded.
 writes :: Word32 -> Word32 -> [A32.Reg]
 writes address word = case A32.decode address word of
   instruction@(A32.Load _ A32.Dual _ (A32.Reg n) _ _ _) -> written instruction ++ [A32.Reg (n + 1)]
   A32.Rejected (A32.Coprocessor coprocessor)
     | coprocessor `elem` [14, 15] && testBit word 20 && word .&. 0x0f000010 == 0x0e000010 -> destination
-    | coprocessor `elem` [10, 11] && word .&. 0x0ff00fff == 0x0ef00a10 -> destination
-  A32.Rejected A32.Exclusive -> destination
+    | coprocessor `elem` [10, 11] && testBit word 20 && word .&. 0x0f000e10 == 0x0e000a10 -> destination
+  A32.Rejected A32.Exclusive
+    | doubleExclusiveLoad word -> if rt < 15 then [A32.Reg rt, A32.Reg (rt + 1)] else [A32.pc]
+    | otherwise -> destination
   A32.Rejected A32.SystemRegister | word .&. 0x0fbf0fff == 0x010f0000 -> destination
   A32.Rejected _ | word .&. 0x0fb00ff0 == 0x01000090 -> destination
   A32.Rejected A32.Unadmitted | flagMultiply word -> [A32.Reg (fromIntegral ((word `shiftR` 16) .&. 0xf))]
@@ -109,6 +111,9 @@ writes address word = case A32.decode address word of
   where
     rt = fromIntegral ((word `shiftR` 12) .&. 0xf)
     destination = [A32.Reg rt | rt /= 15]
+
+doubleExclusiveLoad :: Word32 -> Bool
+doubleExclusiveLoad word = word .&. 0x0ff00fff == 0x01b00f9f
 
 -- | @muls@/@mlas@ with no operand in r11, SP or PC.
 flagMultiply :: Word32 -> Bool
@@ -164,7 +169,7 @@ classify strictness address word = case A32.decode address word of
     | strictness == Strict && rt == A32.pc && base == A32.pc -> JumpTable cond index
   A32.Load _ _ _ rt _ _ _ | rt == A32.pc -> Refuse LoadedBranch
   A32.Rejected (A32.Coprocessor coprocessor) | coprocessor `elem` [10, 11] ->
-    if strictness == Strict && vfpStatusTransfer then Neutral else Refuse FloatingPoint
+    if strictness == Strict then strictVfp else permissiveVfp
   A32.Rejected A32.UndefinedEncoding -> if strictness == Strict then Refuse UnadmittedEncoding else Stop
   A32.Rejected A32.Unadmitted | strictness == Strict && flagMultiply word -> Neutral
   A32.Rejected reason | strictness == Strict -> strictRejected reason
@@ -185,9 +190,65 @@ classify strictness address word = case A32.decode address word of
   field high low = (word `shiftR` low) .&. ((2 :: Word32) ^ (high - low + 1) - 1)
   -- VMSR/VMRS: cond 1110 111L reg Rt 1010 0001 0000.
   vfpStatusTransfer = word .&. 0x0fe00fff == 0x0ee00a10 && field 15 12 /= 13
+  vfpStackBytes =
+    let count = field 7 0
+        first = field 15 12 + if testBit word 22 then 16 else 0
+    in if field 11 8 == 11 && count > 0 && even count && first + count `div` 2 <= 32
+         then Just count
+         else Nothing
+  vfpDataProcessing = word .&. 0x0f000e10 == 0x0e000a00
+  vfpCoreTransfer = word .&. 0x0f000e10 == 0x0e000a10 && field 15 12 `notElem` [13, 15]
+  vfpLoad = word .&. 0x0f300e00 == 0x0d100a00
+  strictVfp
+    | field 31 28 == 14, word .&. 0x0fbf0f00 == 0x0d2d0b00, Just bytes <- vfpStackBytes = Reserve (4 * bytes)
+    | field 31 28 == 14, word .&. 0x0fbf0f00 == 0x0cbd0b00, Just bytes <- vfpStackBytes = Release (4 * bytes)
+    | vfpStatusTransfer || vfpDataProcessing || vfpCoreTransfer || vfpLoad = Neutral
+    | otherwise = Refuse FloatingPoint
+  -- Extension-register transfers: cond 110P UDWL Rn Vd 101x imm8. P=U=W=0 with D=1 is a 64-bit
+  -- core transfer, P=1 with W=0 is VLDR/VSTR, P=0 with U=1 and P=1 with U=0, W=1 transfer imm8
+  -- words; the other encodings are undefined.
+  vfpExtensionTransfer = word .&. 0x0e000e00 == 0x0c000a00
+  vfpMultipleBytes
+    | testBit word 8 = if even count && count > 0 && field 22 22 * 16 + field 15 12 + count `div` 2 <= 32 then Just (4 * count) else Nothing
+    | otherwise = if count > 0 && field 15 12 * 2 + field 22 22 + count <= 32 then Just (4 * count) else Nothing
+    where count = field 7 0
+  coreDestination rt
+    | rt == 13 = Refuse UnaccountedSpWrite
+    | rt == 15 = Refuse FloatingPoint
+    | otherwise = Neutral
+  vfpMultiple writeback = case vfpMultipleBytes of
+    Nothing -> Refuse FloatingPoint
+    Just bytes
+      | not writeback || field 19 16 /= 13 -> Neutral
+      | testBit word 24 && not (testBit word 20) -> Reserve bytes
+      | not (testBit word 24) && testBit word 20 -> Release bytes
+      | otherwise -> Refuse UnaccountedSpWrite
+  permissiveVfp
+    | field 31 28 == 15 = Refuse FloatingPoint
+    | vfpExtensionTransfer = case (testBit word 24, testBit word 23, testBit word 21) of
+        (False, False, False)
+          | testBit word 22 && testBit word 20 -> case coreDestination (field 15 12) of
+              Neutral -> coreDestination (field 19 16)
+              refusal -> refusal
+          | testBit word 22 -> Neutral
+          | otherwise -> Refuse FloatingPoint
+        (False, False, True) -> Refuse FloatingPoint
+        (False, True, writeback) -> vfpMultiple writeback
+        (True, _, False) -> Neutral
+        (True, False, True) -> vfpMultiple True
+        (True, True, True) -> Refuse FloatingPoint
+    | word .&. 0x0f000e10 == 0x0e000a10 =
+        if not (testBit word 20) then Neutral
+        else if word .&. 0x0fffffff == 0x0ef1fa10 then Neutral
+        else coreDestination (field 15 12)
+    | vfpDataProcessing = Neutral
+    | otherwise = Refuse FloatingPoint
   -- MCR/MRC to coprocessor 14 or 15 with a register other than SP: a register transfer with no memory access.
   systemTransfer = word .&. 0x0f000010 == 0x0e000010 && field 11 8 `elem` [14, 15] && field 15 12 /= 13
   exclusiveTarget = field 15 12 `notElem` [13, 15]
+    && (not (doubleExclusiveLoad word)
+      || (field 15 12 .&. 1 == 0 && field 15 12 < 14
+        && field 19 16 /= 15 && field 15 12 + 1 `notElem` [13, 15]))
   strictRejected reason = case reason of
     A32.Coprocessor coprocessor | coprocessor `elem` [14, 15] && systemTransfer -> Neutral
     A32.Barrier -> Neutral

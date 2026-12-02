@@ -1,0 +1,17 @@
+{
+  "schema": 2,
+  "anchor": "settled-live-view-route.json at 4bb9def1c0 (sha256 69d26102d7e1fc938d08f60d21662cf1c2f258e0d5f47ae6a58ec332a9f68571)",
+  "basis": "Stock's first primary acquisition completion at or after the original stock anchor is delivery 21 after the latest Root enable preceding the anchor. Count from that enable and start at delivery 21 in every role, including the start delivery and excluding the delivery closing the last active cycle. Pause at the original stock-defined anchor only to record its relationship to the sequence. Do not select by pass, planner phase, or bank.",
+  "checks": "Keep the enable-anchored auxiliary sequence 1, 2, 3, 1 and its selection request between 3 and 1. The first planner Fourth phase and the first queue-3 0x13be must occur in the same active cycle. Compare pass and planner phase independently of start selection. Require equality of every mapped frame-bank input read across the window. Record bank identity without comparing its address. A shift of three or more active cycles from the anchor refuses; an unavailable offset is reported, not replaced with an estimate.",
+  "wake_callback": "0x00f2f6ac",
+  "start_delivery": 21,
+  "hold_cycles": 5,
+  "window_cycles": 16,
+  "timeout_ticks": 18000000,
+  "images": [
+    {"sha256": "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490", "enable": "0x00f37e90", "pass": "0x016bfe54"},
+    {"sha256": "09f14a633dee49ed266855dee62806d6cacf4898d565c5d58af70858c417e300", "enable": "0x00aa94a4", "pass": "0x00be7a2c"},
+    {"sha256": "28d1c5d766e142173231270a02ddcd83c160679ab99f52270ed924ba76d74e84", "enable": "0x00aa94b0", "pass": "0x00be7a34"},
+    {"sha256": "76debb088315f973d0e43ed2e1e898030ae7160e25ccaf4a752559a54003595c", "enable": "0x00aa94a4", "pass": "0x00be7a2c"}
+  ]
+}

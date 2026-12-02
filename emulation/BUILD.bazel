@@ -2350,6 +2350,8 @@ haskell_test(
     name = "interface-judge-tests",
     size = "small",
     srcs = ["InterfaceJudgeTests.hs"],
+    args = ["$(location //replacement/saclac:payload-fields.json)"],
+    data = ["//replacement/saclac:payload-fields.json"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":judge-lib",
@@ -3230,6 +3232,7 @@ haskell_library(
     visibility = [
         "//replacement/dcf_numbering:__pkg__",
         "//replacement/file_service:__pkg__",
+        "//replacement/playback_actor:__pkg__",
         "//replacement/plain_overlay:__pkg__",
         "//transport:__pkg__",
     ],
@@ -4062,6 +4065,12 @@ haskell_binary(
 sh_binary(
     name = "loader-continuations",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-loader-continuations"],
+    visibility = ["//visibility:public"],
+)
+
+sh_binary(
+    name = "loading-runtime-observer",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-loading-runtime"],
     visibility = ["//visibility:public"],
 )
 

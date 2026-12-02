@@ -46,6 +46,7 @@ observation bank fill shape = NativeObservation
   , nativeProvenance = Complete (ProvenanceTotal 0) []
   , nativeInstructions = InstructionCount (fromIntegral (shapeInstructions shape))
   , nativeEngineError = EngineError 0
+  , nativeCoverage = Nothing
   , nativeKernel = Just (KernelObservation (Just [OrderedWrite (Write (GuestAddress 0xfffb30cc) (WriteBytes 4)) (WriteValue (fromIntegral (shapeDevice shape)))]) Nothing Nothing Nothing)
   }
 

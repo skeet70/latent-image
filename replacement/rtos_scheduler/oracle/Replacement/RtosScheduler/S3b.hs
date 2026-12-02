@@ -20,13 +20,13 @@ import Emulation.Sha256 (sha256File, sha256Hex)
 import FujiAF.Host (get, s, set, str)
 import FujiAF.StorageBudget (checkStorageBudget)
 import qualified Replacement.RtosPlatform.Aggregate as Agg
+import Replacement.RtosScheduler.S3bService (Service (..), allServices, parseServiceSelection, selects)
 import Replacement.RtosScheduler.S3bTally
-import System.Directory (createDirectoryIfMissing, doesFileExist, removeDirectoryRecursive)
+import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>))
 import FujiAF.JSON (encodeCanonical)
 
-data Service = Activate | InterruptActivate | CancelActivation | Wake | InterruptWake | CancelWake deriving (Eq, Show, Enum, Bounded)
 data Row = Row Word32 Word32 Word32 Word8 Word8 Bool Bool Bool Word32 deriving Show
 
 data ServiceReport = ServiceReport
@@ -84,10 +84,10 @@ poke = foldl (\bytes (offset,value) -> B.take (fromIntegral offset) bytes <> val
 w :: Word32 -> B.ByteString
 w = word32le
 
-spec :: Bool -> Service -> Row -> String -> [(Word32, Word32)] -> [(Word32, Word32)] -> B.ByteString -> CaseSpec
-spec domainB service (Row handle context cpsr state flags exists discarded self dispatch) label codeSpans functionSpans code = CaseSpec
+spec :: Bool -> Service -> Row -> String -> [(Word32, Word32)] -> [(Word32, Word32)] -> Maybe Agg.BankImage -> B.ByteString -> CaseSpec
+spec domainB service (Row handle context cpsr state flags exists discarded self dispatch) label codeSpans functionSpans fixedBank code = CaseSpec
   { caseId=label, caseProvenance="X-M1 1.50 exact task_services.c 55436fc85c, S3b", caseExclusion="Stack scratch and live dispatcher frame excluded; retained helpers execute stock", caseEntry=ga (entry service + delta), caseExit=ga 0x958f00
-  , caseRegions=codeRegions ++ [mkRegion (RegionId "config") (ga 0x96c000) 0x1000 ReadWrite config, mkRegion (RegionId "stack") (ga 0x959700) 0x110 ReadWrite (B.replicate 0x110 0)] ++ concatMap ram [False,True] ++ [mkRegion (RegionId name) (ga at) 4 Device (w 0) | (name,at) <- [("bank0",0xfffb30cc),("bank1",0xfffb40cc)]]
+  , caseRegions=codeRegions ++ bankRegions ++ [mkRegion (RegionId "config") (ga 0x96c000) 0x1000 ReadWrite config, mkRegion (RegionId "stack") (ga 0x959700) 0x110 ReadWrite (B.replicate 0x110 0)] ++ concatMap ram [False,True] ++ [mkRegion (RegionId name) (ga at) 4 Device (w 0) | (name,at) <- [("bank0",0xfffb30cc),("bank1",0xfffb40cc)]]
       ++ [mkRegion (RegionId "code-exit") (ga 0x958f00) 4 ReadExecute (w 0xe7f000f0)]
   , caseFunctions=[(ga at,size) | (at,size) <- functionSpans]
   , caseInitial=[(r,if r==R0 then handle else 0xa5a50000 + fromIntegral (fromEnum r)) | r <- [R0 .. R12]] ++ [(Sp,0x959800),(Lr,0x958f00),(Cpsr,cpsr)]
@@ -99,6 +99,7 @@ spec domainB service (Row handle context cpsr state flags exists discarded self 
   delta = if domainB then 0x8ffc0 else 0
   base = if domainB then 0xd0000 else 0x40000
   codeRegions = [mkRegion (RegionId ("code-"++show at)) (ga at) (fromIntegral size) ReadExecute (B.take (fromIntegral size) (B.drop (fromIntegral (at-base)) code)) | (at,size) <- codeSpans]
+  bankRegions = [mkRegion (RegionId "bank") (ga bankAt) (B.length bankContent) ReadExecute bankContent | Just (Agg.BankImage bankAt bankContent) <- [fixedBank]]
   localRam = if domainB then 0x400e0000 else 0x40050000
   table = localRam + if domainB then 0x458c else 0x45cc
   own = if domainB then 2 else 1
@@ -133,7 +134,6 @@ spec domainB service (Row handle context cpsr state flags exists discarded self 
        (selected,w (if state .&. 1 /= 0 then task else selectedTask))]
       ++ [(at,w value) | state .&. 1 /= 0, (at,value) <- [(heads,task),(heads+4,task),(task,heads),(task+4,heads)]]
 
--- | Cases per runner batch. The batch adapter holds every case of a batch until it ends.
 batchCases :: Int
 batchCases = 256
 
@@ -209,10 +209,15 @@ main = do
       placementsB = flagValue "--placements-b" arguments
       carriersPath = flagValue "--carriers" arguments
       reuseRoot = flagValue "--reuse-root" arguments
+  selection <- maybe (pure allServices) (either fail pure . parseServiceSelection) (flagValue "--services" arguments)
   case positional of
     [runner,loaderA,loaderB,binA,binB,work] -> do
       createDirectoryIfMissing True work
       executableDigest <- sha256Hex <$> (sha256File =<< getExecutablePath)
+      bank <- if isJust symbolsA || isJust symbolsB
+        then Just <$> readBank (flagValue "--bank-body" arguments) (flagValue "--bank-symbols" arguments)
+        else pure Nothing
+      bankDigests <- traverse (fmap sha256Hex . sha256File) (catMaybes [flagValue "--bank-body" arguments, flagValue "--bank-symbols" arguments])
       reports <- forM [(False,loaderA,binA,symbolsA,placementsA),(True,loaderB,binB,symbolsB,placementsB)] $ \(b,loaderPath,binPath,symbolsPath,placementsPath) -> do
         stock <- B.readFile loaderPath
         owned <- B.readFile binPath
@@ -229,7 +234,7 @@ main = do
         symbolDigest <- traverse (fmap sha256Hex . sha256File) symbolsPath
         placementDigest <- traverse (fmap sha256Hex . sha256File) placementsPath
         carrierDigest <- traverse (fmap sha256Hex . sha256File) carriersPath
-        let inputs = object ["domain_b".=b, "loader_sha256".=loaderDigest, "candidate_sha256".=candidateDigest, "runner_sha256".=runnerDigest, "symbols_sha256".=symbolDigest, "placements_sha256".=placementDigest, "carriers_sha256".=carrierDigest]
+        let inputs = object ["domain_b".=b, "loader_sha256".=loaderDigest, "candidate_sha256".=candidateDigest, "runner_sha256".=runnerDigest, "symbols_sha256".=symbolDigest, "placements_sha256".=placementDigest, "carriers_sha256".=carrierDigest, "bank_sha256".=(bankDigests <$ bank)]
         B.writeFile (work </> ("inputs-" ++ show b ++ ".json")) (encodeCanonical inputs)
         let delta=if b then 0x8ffc0 else 0; base=if b then 0xd0000 else 0x40000
             selected = fromMaybe [] symbols
@@ -256,16 +261,20 @@ main = do
             placementFunctions = maybe [] (map (\placement -> (Agg.placementAddress placement, Agg.placementBytes placement)) . filter (\placement -> ".text." `isPrefixOf` Agg.placementSection placement)) placements
             overlaps (left, size) (right, bytes) = left < right + bytes && right < left + size
             retainedHelpers = [extent' | extent' <- helperSpans, not (any (overlaps extent') (symbolSpans ++ placementSpans))]
+            ownedBank = case symbols of
+              Nothing -> Nothing
+              Just _ -> bank
+            bankSpans = [(Agg.bankBase fixed, fromIntegral (B.length (Agg.bankBytes fixed))) | Just fixed <- [ownedBank]]
             ownedFunctionSpans s = case symbols of
               Nothing -> stockFunctionSpans s
-              Just _ -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions)
-        forM [minBound..maxBound] $ \s -> do
+              Just _ -> mergeSpans (symbolSpans ++ retainedHelpers ++ placementFunctions) ++ bankSpans
+        forM (filter (selects selection b) [minBound..maxBound]) $ \s -> do
           let cases=rows s
               scratchInputs specification = specification {caseInitial = [(register, if register `elem` [R1, R2, R3, R12] then value `xor` 0xffffffff else value) | (register, value) <- caseInitial specification]}
-              roles=[(Stock,stock,stockCodeSpans s,stockFunctionSpans s,id),(Owned,candidate,ownedCodeSpans s,ownedFunctionSpans s,id),(Equivalent,candidate,ownedCodeSpans s,ownedFunctionSpans s,scratchInputs),(Mutant,poke candidate [(entry s+delta-base,w 0xe3e00010<>w 0xe12fff1e)],ownedCodeSpans s,ownedFunctionSpans s,id)]
-              labelled=[((i,role),alter (spec b s row (caseLabel (i,role)) codeSpans functionSpans bytes)) | (i,row)<-zip [0::Int ..] cases,(role,bytes,codeSpans,functionSpans,alter)<-roles]
+              roles=[(Stock,stock,stockCodeSpans s,stockFunctionSpans s,Nothing,id),(Owned,candidate,ownedCodeSpans s,ownedFunctionSpans s,ownedBank,id),(Equivalent,candidate,ownedCodeSpans s,ownedFunctionSpans s,ownedBank,scratchInputs),(Mutant,poke candidate [(entry s+delta-base,w 0xe3e00010<>w 0xe12fff1e)],ownedCodeSpans s,ownedFunctionSpans s,ownedBank,id)]
+              labelled=[((i,role),alter (spec b s row (caseLabel (i,role)) codeSpans functionSpans roleBank bytes)) | (i,row)<-zip [0::Int ..] cases,(role,bytes,codeSpans,functionSpans,roleBank,alter)<-roles]
               dir=work </> (show b++show s)
-              stockSpec i=spec b s (cases!!i) ("stock"++show i) (stockCodeSpans s) (stockFunctionSpans s) stock
+              stockSpec i=spec b s (cases!!i) ("stock"++show i) (stockCodeSpans s) (stockFunctionSpans s) Nothing stock
           (tally, reused) <- runCases runner (fmap (</> (show b ++ show s)) reuseRoot) dir (emptyTally stockSpec) labelled
           evidence <- forM [0 .. length cases - 1] $ \i -> do
             let label = "stock" ++ show i
@@ -277,7 +286,6 @@ main = do
           verdict <- either fail pure (serviceVerdict b (show s) (map (expected b s) cases) (M.fromList evidence) reused tally)
           let holds = verdictHolds verdict
           unless holds $ putStrLn (show (b,s,verdictCompleted verdict,verdictOwnedMatches verdict,length cases,verdictOwnedDifferences verdict))
-          if holds then removeDirectoryRecursive dir else pure ()
           B.writeFile (work </> (show b++show s++".json")) (encodeCanonical (verdictReport verdict))
           failures <- evaluate (verdictFailures verdict)
           pure (ServiceReport b s holds (verdictReport verdict) (length cases) inputs (verdictCaseRows verdict) failures (verdictControls verdict) (verdictObservationControls verdict) loaderDigest candidateDigest)
@@ -287,7 +295,7 @@ main = do
           inputs=[srInputs r | r<-flat]
           summary=object ["verdict".=(if passed then "passed" else "failed" :: String),"families".=families,"inputs".=object ["suite_sha256".=executableDigest,"domains".=inputs],"entries".=[srReport r | r<-flat]]
       B.writeFile (work </> "summary.json") (encodeCanonical summary)
-      forM_ [False,True] $ \b -> do
+      forM_ [b | b <- [False,True], any ((== b) . srDomainB) flat] $ \b -> do
         let selected = [r | r <- flat, srDomainB r == b]
             loader = case selected of (r:_) -> srLoaderDigest r; [] -> ""
             candidate = case selected of (r:_) -> srCandidateDigest r; [] -> ""
@@ -302,7 +310,7 @@ main = do
               ]
         B.writeFile (work </> ("judge-report-" ++ (if b then "b" else "a") ++ ".json")) (encodeCanonical judge)
       unless passed (fail "S3b oracle failed")
-    _ -> fail "runner loader-a loader-b owned-a owned-b work"
+    _ -> fail "usage: runner loader-a loader-b owned-a owned-b work [--symbols-a SYMBOLS_A --symbols-b SYMBOLS_B --placements-a PLACEMENTS_A --placements-b PLACEMENTS_B --carriers CARRIERS --bank-body BANK_BODY --bank-symbols BANK_SYMBOLS] [--reuse-root DIRECTORY] [--services A:SERVICE,B:SERVICE,...]"
 
 helperFunctions :: Bool -> [(Word32, Word32)]
 helperFunctions domainB = if domainB then [(0xd3f2c,44),(0xd3c60,124),(0xd4528,204),(0xd3d8c,72),(0xd3fd4,48),(0xd33e4,96),(0xd398c,60),(0xd39c8,40)] else [(0x43f70,44),(0x43ca4,124),(0x44568,204),(0x43dd0,72),(0x44018,44),(0x433e4,96),(0x439d8,60),(0x43a14,40)]
@@ -326,6 +334,14 @@ readPlacements path = either fail pure . Agg.parsePlacements =<< B.readFile path
 readCarriers :: FilePath -> IO Agg.CarrierUnion
 readCarriers path = either fail pure . Agg.parseCarrierUnion =<< B.readFile path
 
+-- | The fixed bank that bank-bodied entry veneers branch into.
+readBank :: Maybe FilePath -> Maybe FilePath -> IO Agg.BankImage
+readBank (Just bodyPath) (Just symbolsPath) = do
+  body <- B.readFile bodyPath
+  bankSymbols <- B.readFile symbolsPath
+  either fail pure (Agg.parseBankImage bankSymbols body)
+readBank _ _ = fail "aggregate S3b qualification requires --bank-body and --bank-symbols"
+
 flagValue :: String -> [String] -> Maybe FilePath
 flagValue flag arguments = case dropWhile (/= flag) arguments of
   [] -> Nothing
@@ -333,6 +349,6 @@ flagValue flag arguments = case dropWhile (/= flag) arguments of
   _ : value : _ -> Just value
 
 stripSymbolFlags :: [String] -> [String]
-stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--reuse-root"] = stripSymbolFlags rest
+stripSymbolFlags (flag : _ : rest) | flag `elem` ["--symbols-a", "--symbols-b", "--placements-a", "--placements-b", "--carriers", "--bank-body", "--bank-symbols", "--reuse-root", "--services"] = stripSymbolFlags rest
 stripSymbolFlags (value : rest) = value : stripSymbolFlags rest
 stripSymbolFlags [] = []

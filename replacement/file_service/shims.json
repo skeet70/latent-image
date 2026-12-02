@@ -13,7 +13,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/fixed_image:fixed-bank-image",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "export",
           "symbols": [
             "xm1_file_service_entry_attribute_set_worker",
@@ -80,7 +80,7 @@
             "xm1_file_service_entry_write_wait",
             "xm1_file_service_entry_write_worker"
           ],
-          "contract": "replacement/fixed_image/fixed-bank.ld",
+          "contract": "replacement/file_service/retired.ld",
           "requirement": "The linker places each four-byte A32 branch at its stock entry address and fills the rest of every retired extent with 0xe7f000f0.",
           "retained_targets": []
         }
@@ -101,7 +101,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/fixed_image:fixed-bank-image",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "export",
           "symbols": [
             "xm1_file_service_attribute_set_worker",
@@ -168,7 +168,7 @@
             "xm1_file_service_write_wait",
             "xm1_file_service_write_worker"
           ],
-          "contract": "replacement/fixed_image/fixed-bank.ld",
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
           "requirement": "The linker places every body in OWNED_FIXED with no writable statics.",
           "retained_targets": []
         }
@@ -181,7 +181,7 @@
     },
     {
       "id": "file_service-03",
-      "shim": "Retained kernel, media, copy, path, catalog, volume and filesystem services in `file_service/imports.ld` and `file_service/src/stock.rs`",
+      "shim": "Retained kernel, media, copy, path, catalog, volume and filesystem services in `Artifact.unitImports` and `file_service/src/stock.rs`",
       "kind": "trampoline into retained stock",
       "other_side": "semaphore wait 0x724b68 and signal 0x724c00, cache claim 0x71e960 and release 0x71e9ec, current task 0x723cb8, local record 0x7111c4, position 0x7111e0 and open 0x711200, local size 0x6aa4ec and read 0x6aa52c, device lookup 0x70ec84, strcpy 0x70e748, memcpy 0x722054, copy 0x70e6c4, fill 0x70e664, byte order 0x70e650, text difference 0x70e884, divide 0x4d978, media report 0x726c74, send 0x72503c, request receive 0x71fe2c, sleep 0x7240c8, wake 0x724144, tick read 0x7257a8; path services 0x7160b8, 0x715f0c, 0x71543c, 0x712dac, 0x716184, 0x71d1b8 and 0x71d214; extension, page and catalog services 0x713264, 0x713360, 0x713488, 0x713508, 0x7131a0, 0x713d60, 0x713db8, 0x7153a8, 0x7158a8, 0x715918, 0x715f80, 0x717a24 with visitor 0x712a4c, 0x7189b4, 0x719de0, 0x71a93c, 0x712b4c, 0x714940 and 0x713ef4; delete and attribute requests 0x71df30, 0x71e08c and 0x71e288; volume services 0x71f418, 0x71f4b8, 0x71f4d8, 0x71f4f8, 0x71f7dc, 0x71fa9c, 0x71fcbc, 0x71e100, 0x71e1bc, 0x6ed770, 0x6f52e4, 0x6f5330, 0x6f535c and 0x6fae80; media services 0x701090, 0x7012a0, 0x7012c0, 0x701e18, 0x700cd8, 0x700d20 and the pattern pass 0x715b34; filesystem open 0x701634, read 0x6feeec, write 0x6ff000, seek 0x6ff138, close 0x6ffff4, named close 0x6ffdcc, entry close 0x6ffb10, release 0x6ffc68, delete 0x6ff84c and searches 0x7004b0, 0x700768, 0x7008a4 and 0x700b10; written-file registration 0x71565c, post-close 0x71141c, rescan 0x71985c and media refresh 0x71d66c",
       "owned": "no",
@@ -189,7 +189,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/fixed_image:fixed-bank-image",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "retained-import",
           "symbols": [
             "file_service_after_written_close",
@@ -284,7 +284,7 @@
             "file_service_wake",
             "file_service_write_pages"
           ],
-          "contract": "replacement/file_service/imports.ld",
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
           "requirement": "The linker binds each retained service to its stock entry address.",
           "retained_targets": []
         }
@@ -305,7 +305,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/fixed_image:fixed-bank-image",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "layout",
           "symbols": [
             "xm1_file_service_attribute_set_worker",
@@ -354,7 +354,7 @@
             "xm1_file_service_write_pages_worker",
             "xm1_file_service_write_worker"
           ],
-          "contract": "replacement/fixed_image/fixed-bank.ld",
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
           "requirement": "The bodies read and write the stock handle, tag, result-slot, media-context and mediamsg words in place."
         }
       ],
@@ -374,7 +374,7 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//replacement/fixed_image:fixed-bank-image",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "retained-entry",
           "symbols": [
             "xm1_file_service_attribute_set_worker",
@@ -415,37 +415,9 @@
             "xm1_file_service_write_pages_worker",
             "xm1_file_service_write_worker"
           ],
-          "contract": "replacement/fixed_image/fixed-bank.ld",
+          "contract": "replacement/saclac/Replacement/Saclac/Artifact.hs",
           "requirement": "The media task, mediamsg router and open interceptor call guest code words, the owned workers call caller-supplied completion callbacks, and the index resolution hands 0x717a24 the visitor 0x712a4c, none of them definite linked references.",
           "retained_targets": []
-        }
-      ],
-      "predicates": {
-        "caller_closure": "unestablished",
-        "same_image_comparison": "unestablished",
-        "direct_owned_api": "unestablished"
-      }
-    },
-    {
-      "id": "file_service-untyped-publication",
-      "shim": "Global untyped assembly entries and linker publication labels",
-      "kind": "veneer or carrier at a stock address",
-      "other_side": "retained entry, compiler ABI and image-layout consumers",
-      "owned": "partly",
-      "removal": "no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image",
-      "state": "required",
-      "evidence": [
-        {
-          "image": "//replacement/fixed_image:fixed-bank-image",
-          "kind": "publication",
-          "symbols": [
-            "__fixed_body_end",
-            "__fixed_body_start",
-            "__fixed_bss_end",
-            "__fixed_bss_start"
-          ],
-          "contract": "replacement/fixed_image/fixed-bank.ld",
-          "requirement": "The exact global STT_NOTYPE entry and layout labels remain published by this linked image. Untyped symbols are not exempt from family accounting."
         }
       ],
       "predicates": {
