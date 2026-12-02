@@ -123,7 +123,7 @@ No memory/bootrom/simple-syslog wrapper uses `finally` around debug changes. Any
 
 ## Native runtime and kernel effects
 
-This section audits the libusb provider that [`transport/usb`](../transport/usb/) replaced; the nusb-based provider's own paths await their audit. The libusb path was source-inspected and its installed runtime identified statically; no real libusb load/init/list/open occurred. [Selected native source hashes](../third_party/native-usb-source-inventory.json) retain exact inspected files. Future session approvals must bind actual runtime/dependencies, running kernel release and a concrete host/device profile; these source conclusions do not authorize live execution.
+This section audits the libusb provider that [`transport/usb`](../transport/usb/) replaced; the nusb provider is audited under its own heading below. The libusb path was source-inspected and its installed runtime identified statically; no real libusb load/init/list/open occurred. [Selected native source hashes](../third_party/native-usb-source-inventory.json) retain exact inspected files. Future session approvals must bind actual runtime/dependencies, running kernel release and a concrete host/device profile; these source conclusions do not authorize live execution.
 
 | Component | Reviewed identity |
 | --- | --- |
@@ -163,3 +163,29 @@ Continuity depends on reviewed host policy and the operator's sleep-inhibition p
 The selected `idVendor`, `idProduct`, `busnum`, `devpath`, `bConfigurationValue` and `descriptors` reads were traced in [USB sysfs.c](https://github.com/OpenGamingCollective/linux/blob/151eb3adafae8820f349a4454c1f1e8d5fc991a4/drivers/usb/core/sysfs.c). They use cached fields/configuration bytes without USB transfers, device-node open or body resume; configuration reads take a mutex and may block. Attribute stores and string descriptors are excluded. [fs/sysfs/file.c](https://github.com/OpenGamingCollective/linux/blob/151eb3adafae8820f349a4454c1f1e8d5fc991a4/fs/sysfs/file.c) declares PAGE_SIZE capacity, while binary descriptors declare 18+65535. Those sizes are virtual capacities: validate regular leaves and cap actual returned bytes rather than treating st_size as observed content length.
 
 Outside the native provider's descriptor, configuration and driver reads for an eligible device, no command in this repository reads sysfs; the traced reads describe what a cached observation could cost, not a delivered collector. [Transport contracts](../transport/README.md) and [validation rules](validation.md) own the implementation, tests and operator steps.
+
+### nusb provider
+
+Independent source review on 2026-12-01 of commit `ebe96a659a42c1503235879af8b9de5337ab2330` (`transport/usb`, `build-support/fuji-usb.nix`, `FujiAF.Native`, `FujiAF.Transport`) against nusb 0.2.9 source, verdict approve; no USB device was opened. `//transport:native-usb-tests`, `//transport:provider-parity`, `//transport:cli-rejections` and the crate's 11 unit tests passed.
+
+| Component | Reviewed identity |
+| --- | --- |
+| nusb 0.2.9 | crates.io checksum `1de8b6d15f559f50760dad6c1b56fde4041f99dc96a08e55c2b41f44c7417ad9`, pinned as `=0.2.9` with no features |
+| Linux crate set | rustix 1.1.6, bitflags 2.13.2, linux-raw-sys 0.12.1, slab 0.4.12, log 0.4.35, futures-core 0.3.34, once_cell 1.21.4; every `Cargo.lock` entry carries a checksum |
+| Toolchain | rustc 1.98.1 from the `devenv.lock` nixpkgs pin; `cargo --offline --profile release`; `panic = "abort"`, with `panic_abort` linked into `libfuji_usb.a` |
+
+Linux listing reads `/sys/bus/usb/devices` and the cached attributes of every non-root-hub device (`busnum`, `devnum`, `devpath`, ids, class, `version`, `speed`, and the `manufacturer`, `product`, `serial` and interface strings), then `bConfigurationValue` and `descriptors` of 04cb:ff80 devices only. It opens no device node and starts no thread. The inventory excludes root hubs. An eligible device without an active configuration fails the listing with -5.
+
+Open builds `/dev/bus/usb/BBB/DDD` from the listed bus and device numbers, opens it O_RDWR|O_CLOEXEC, reads the cached descriptors from that file, reads `bConfigurationValue` from sysfs, creates a timerfd and registers both with the `nusb-events` epoll thread, which starts on the first open. nusb's GET_CONFIGURATION fallback runs only for a device without a sysfs path, which a listed device always has. Open does not compare the opened device's descriptor with the listing.
+
+The claim reads `<device>:<configuration>.0/driver` in sysfs and returns -113 if it exists, then issues `USBDEVFS_CLAIMINTERFACE` for interface 0. Detach, detach-and-claim and reattach are not called. Release drops the interface, which issues `USBDEVFS_RELEASEINTERFACE` and ignores its result, so release returns 0. Close drops the device and closes its file descriptor.
+
+The provider reaches only CLAIMINTERFACE, SUBMITURB, REAPURBNDELAY, DISCARDURB, RELEASEINTERFACE and mmap of the usbfs descriptor. nusb's SETCONFIGURATION, SETINTERFACE, CLEAR_HALT, RESET, GET_SPEED and synchronous CONTROL call sites are behind APIs the provider does not call. Kernel effects of open, release, close and power management are as described above for usbfs.
+
+The control transfer is one asynchronous control request with setup `43 00 00 00 00 00 0c 00` and 12 data bytes. Its timeout is a deadline on nusb's timerfd; on expiry the event thread issues DISCARDURB and the call returns after the cancelled request is reaped. A bulk OUT submits the copied bytes with no zero-length-packet flag. A bulk IN requests the size rounded up to whole packets into a buffer mapped from the usbfs descriptor, or heap memory if the mapping fails. On timeout the request is discarded and the call waits, in one-second steps with no bound, until it is reaped. No request remains pending when a transfer call returns, and the kernel writes only into nusb's buffer, from which at most the requested number of bytes is copied out.
+
+Statuses use libusb's numbers: a cancelled or timed-out request is -7 with its partial count (a control transfer's count is 0), a stall is -9, disconnection is -4, a bulk IN that returns more than the requested size is -8 with the requested bytes, kernel EPROTO, EILSEQ, EOVERFLOW, ECOMM and ETIME are -1, and unmapped errors are -99. A stall is not cleared. Nothing is retried. The provider refuses a timeout of 0 or above 33000 ms, a bulk IN above 0x100000 bytes, any other transfer above 292 bytes, and a control write other than 12 bytes.
+
+On macOS, opening a device calls `USBDeviceOpen` for exclusive access. When the device reports other than one configuration or exposes no interface, it also calls `GetConfiguration`. Listing opens each eligible device this way and closes it with `USBDeviceClose`. The claim opens the IOKit interface, and exclusive access held elsewhere returns -6. A control transfer uses `DeviceRequestAsyncTO` with the timeout as both completion and no-data timeout. A bulk timeout calls `AbortPipe`. IOKit's internal behaviour for these calls was not source-reviewed.
+
+Open follow-ups: open does not recheck the opened device's vendor and product against the listing; kernel buffer overflow is journaled as -1 where libusb gave -8, and kernel out-of-memory as -99 where libusb gave -11.
