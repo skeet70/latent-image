@@ -22,9 +22,6 @@ const ACTIVATION_BUDGET: u64 = 140_000_000;
 /// (`msleep(10)` after `hub_set_address`); USB 2.0 §9.2.6.3 gives the device 2 ms. Board ticks
 /// run at the run document's 12 MHz device clock policy.
 const SET_ADDRESS_RECOVERY_TICKS: u64 = 120_000;
-/// The host resets the bus 100 ms after it sees the device attach: USB 2.0 §7.1.7.3 TATTDB, Linux
-/// `hub_port_debounce`.
-const ATTACH_DEBOUNCE_TICKS: u64 = 1_200_000;
 /// Enumerations the host starts, each after a bus reset, before it gives up on a device that
 /// loses a control stage: Linux `hub_port_connect` resets the port and re-runs `hub_port_init`
 /// when an enumeration control transfer times out.
@@ -733,7 +730,6 @@ impl EnumerationPort for Ff80 {
 
 fn enumerate_port(port: &mut impl EnumerationPort, budget: u64) -> Result<Enumeration, String> {
     port.await_activation(budget)?;
-    advance_ticks(port, ATTACH_DEBOUNCE_TICKS, "attach debounce")?;
     let mut lost = Vec::new();
     for attempts in 1..=ENUMERATION_ATTEMPTS {
         match enumerate_after_reset(port) {
@@ -753,7 +749,7 @@ fn enumerate_after_reset(port: &mut impl EnumerationPort) -> Result<(Vec<u8>, Ve
         return Err(WaitError::Failed(format!("unexpected device descriptor {}", encode_hex(&device))));
     }
     port.control_status([0, 5, 1, 0, 0, 0, 0, 0])?;
-    advance_ticks(port, SET_ADDRESS_RECOVERY_TICKS, "SetAddress recovery wait")?;
+    wait_set_address_recovery(port)?;
     let head = port.control_in([0x80, 6, 0, 2, 0, 0, 9, 0], 9)?;
     let total = head.get(2..4).map(|bytes| usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))).unwrap_or(0);
     if head.len() != 9 || !(9..=256).contains(&total) {
@@ -769,16 +765,16 @@ fn enumerate_after_reset(port: &mut impl EnumerationPort) -> Result<(Vec<u8>, Ve
     Ok((device, configuration))
 }
 
-fn advance_ticks(port: &mut impl EnumerationPort, ticks: u64, label: &str) -> Result<(), String> {
+fn wait_set_address_recovery(port: &mut impl EnumerationPort) -> Result<(), String> {
     let (numerator, denominator) = port.rate();
-    let end = port.now().saturating_add(ticks);
+    let end = port.now().saturating_add(SET_ADDRESS_RECOVERY_TICKS);
     loop {
         let now = port.now();
         if now >= end {
             return Ok(());
         }
         if port.advance(((end - now) * numerator).div_ceil(denominator))? == RunOutcome::DrainRequired {
-            return Err(format!("{label}: a capture page is outstanding"));
+            return Err("SetAddress recovery wait: a capture page is outstanding".into());
         }
     }
 }
@@ -909,14 +905,6 @@ mod tests {
     }
 
     #[test]
-    fn the_bus_reset_follows_activation_by_one_hundred_milliseconds_of_board_time() {
-        let mut bench = Bench::new();
-        enumerate_port(&mut bench, 1).unwrap();
-        assert_eq!(bench.resets, [1_200_000]);
-        assert!(bench.setups.iter().all(|(_, tick)| *tick > 1_200_000));
-    }
-
-    #[test]
     fn a_lost_status_stage_is_recovered_by_a_bus_reset_and_a_second_enumeration() {
         let mut bench = Bench::new();
         bench.lost_statuses = 1;
@@ -938,10 +926,12 @@ mod tests {
     }
 
     #[test]
-    fn an_outstanding_capture_page_ends_enumeration_before_the_bus_reset() {
+    fn an_outstanding_capture_page_ends_enumeration_before_the_configuration_request() {
         let mut bench = Bench::new();
         bench.drain = true;
         assert!(enumerate_port(&mut bench, 1).is_err());
-        assert!(bench.resets.is_empty() && bench.setups.is_empty());
+        assert_eq!(bench.resets.len(), 1);
+        assert_eq!(bench.sent(SET_ADDRESS), 1);
+        assert_eq!(bench.sent([0x80, 6, 0, 2, 0, 0, 0, 0]), 0);
     }
 }
