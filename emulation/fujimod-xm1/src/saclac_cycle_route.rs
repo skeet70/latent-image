@@ -90,7 +90,7 @@ pub(super) struct Witness {
 }
 
 const FRAME_INPUTS: [(u32, u32); 2] = [(0x016f_4968, 0x016f_6740), (0x1ffb_0000, 0x2000_0000)];
-const BANK_DOMAINS: [(u32, u32); 3] = [(0x016f_30cc, 0x016f_39a4), (0x016f_4968, 0x016f_6740), (0x1ffb_0000, 0x2000_0000)];
+const BANK_DOMAINS: [(u32, u32); 3] = [(0x016f_30cc, 0x016f_447c), FRAME_INPUTS[0], FRAME_INPUTS[1]];
 pub(super) const CURRENT_TASK: u32 = 0x4005_4760;
 pub(super) const CONTEXT_DEPTH: u32 = 0x4005_45a4;
 const ROOT_TASK_NODE: u32 = 0x4005_ff0c + 56 * 42;
