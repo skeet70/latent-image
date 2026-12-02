@@ -77,12 +77,16 @@ pub(super) struct ActiveCycle {
     phase: u8,
 }
 
+#[derive(Serialize)]
+struct ReenteredDelivery { post: AcquisitionPost, original: Origin, reentry: Origin }
+
 #[derive(Default, Serialize)]
 pub(super) struct Witness {
     pub(super) start: Option<ActiveCycle>,
     pub(super) release: Option<Origin>,
     pub(super) end: Option<Origin>,
     active_cycles: Vec<ActiveCycle>,
+    deduplicated_probes: Vec<ReenteredDelivery>,
     offset_from_anchor: Option<i32>,
     refusal: Option<String>,
     sequence: EnableSequence,
@@ -139,7 +143,8 @@ impl Plateau {
 #[derive(Debug, Eq, PartialEq)]
 pub(super) enum Edge { Continue, Start, End }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
 pub(super) struct AcquisitionPost(pub(super) u64);
 
 pub(super) struct CycleRoute {
@@ -154,7 +159,7 @@ pub(super) struct CycleRoute {
     hold_cycles: u8,
     window_cycles: u8,
     deliveries: u16,
-    last_delivery: Option<AcquisitionPost>,
+    last_delivery: Option<(AcquisitionPost, Origin)>,
 }
 
 impl CycleRoute {
@@ -234,7 +239,13 @@ impl CycleRoute {
         read_phase: impl FnOnce() -> Result<u8, String>) -> Result<Edge, String> {
         let sequence = &mut self.witness.sequence;
         if sequence.enable.is_none() { return Ok(Edge::Continue); }
-        if self.last_delivery.replace(post) == Some(post) { return Ok(Edge::Continue); }
+        if let Some((pending, original)) = self.last_delivery {
+            if pending == post {
+                self.witness.deduplicated_probes.push(ReenteredDelivery { post, original, reentry: at });
+                return Ok(Edge::Continue);
+            }
+        }
+        self.last_delivery = Some((post, at));
         self.deliveries = self.deliveries.checked_add(1).ok_or("Root cycle route: delivery count overflow")?;
         let phase = read_phase()?;
         require(phase <= 3, "Root cycle route: planner phase is out of range")?;
@@ -341,7 +352,13 @@ mod tests {
             assert_eq!(route.delivery(AcquisitionPost(49), at(50), Some(bank), || Ok(state.0), || Ok(state.1)), Ok(Edge::Start));
             assert_eq!(route.witness.start.unwrap().at, at(50));
             assert_eq!(route.delivery(AcquisitionPost(49), at(51), None, || unreachable!(), || unreachable!()), Ok(Edge::Continue));
-            for tick in 52..63 {
+            assert_eq!(route.delivery(AcquisitionPost(51), at(52), Some(bank), || Ok(state.0), || Ok(state.1)), Ok(Edge::Continue));
+            let [first, second] = route.witness.active_cycles.as_slice() else { panic!("two distinct messages must open exactly two cycles") };
+            assert_eq!((first.delivery, second.delivery), (5, 6));
+            let [duplicate] = route.witness.deduplicated_probes.as_slice() else { panic!("one probe must be deduplicated") };
+            assert!(duplicate.post == AcquisitionPost(49));
+            assert_eq!((duplicate.original, duplicate.reentry), (at(50), at(51)));
+            for tick in 53..63 {
                 assert_eq!(route.delivery(AcquisitionPost(tick - 1), at(tick), Some(bank), || Ok(state.0), || Ok(state.1)), Ok(Edge::Continue));
             }
             assert_eq!(route.delivery(AcquisitionPost(62), at(63), None, || unreachable!(), || Ok(state.1)), Ok(Edge::End));
