@@ -821,10 +821,8 @@ impl DiagnosticState {
         Ok(())
     }
 
-    fn stores(&mut self, state: &serde_json::Value) -> Result<(), String> {
-        let rows = state.get("records").and_then(serde_json::Value::as_array).ok_or("diagnostic watch has no records")?;
-        require(self.cursor <= rows.len(), "diagnostic watch cursor exceeds its rows")?;
-        for row in &rows[self.cursor..] {
+    fn stores(&mut self, rows: &[serde_json::Value]) -> Result<(), String> {
+        for row in rows.get(self.cursor..).ok_or("diagnostic watch cursor exceeds its rows")? {
             let source = row.get("source").and_then(serde_json::Value::as_str).unwrap_or_default();
             if !matches!(source, "cpu-write" | "host-write" | "model-bus-write") { continue }
             let Some(start) = row.get("physical").and_then(serde_json::Value::as_u64) else { continue };
@@ -888,25 +886,23 @@ impl FetchWatch {
         stats: &mut [RangeStats],
         watch_stats: &mut [RangeStats],
     ) -> Result<(), String> {
-        let state = self.watch.records.borrow().state();
+        let counted = (|| {
+            let records = self.watch.records.borrow();
+            if let Some(violation) = records.violation() { return Err(format!("action fetch watch: {violation}")); }
+            for row in records.rows_since(0)? {
+                let row = FetchRow::deserialize(row).map_err(|error| format!("action fetch row: {error}"))?;
+                if row.source != "cpu-fetch" { continue; }
+                let address = u32::try_from(row.address).map_err(|_| "fetch row exceeds 32 bits".to_owned())?;
+                if let Some(index) = containing(plan.iter().map(|range| (range.start, range.end)), address) {
+                    stats[index].fetch(address);
+                } else if let Some(index) = containing(watch.iter().map(|range| (range.start, range.end)), address) {
+                    watch_stats[index].fetch(address);
+                }
+            }
+            Ok(())
+        })();
         let ended = machine.session.board.memory_watch_end(&mut self.watch);
-        if let Some(violation) = state.get("violation").and_then(serde_json::Value::as_str) {
-            return Err(format!("action fetch watch: {violation}"));
-        }
-        let rows = state.get("records").and_then(serde_json::Value::as_array).ok_or("action fetch watch has no records")?;
-        for row in rows {
-            let row = FetchRow::deserialize(row).map_err(|error| format!("action fetch row: {error}"))?;
-            if row.source != "cpu-fetch" {
-                continue;
-            }
-            let address = u32::try_from(row.address).map_err(|_| "fetch row exceeds 32 bits".to_owned())?;
-            if let Some(index) = containing(plan.iter().map(|range| (range.start, range.end)), address) {
-                stats[index].fetch(address);
-            } else if let Some(index) = containing(watch.iter().map(|range| (range.start, range.end)), address) {
-                watch_stats[index].fetch(address);
-            }
-        }
-        ended
+        counted.and(ended)
     }
 }
 
@@ -1306,9 +1302,10 @@ impl<'a> Census<'a> {
 
     fn record_stores(&mut self) -> Result<(), String> {
         if let Some(watch) = &self.watch {
-            let state = watch.watch.records.borrow().state();
-            if let Some(plan) = &self.plan.interface { self.interface.stores(plan, &state)?; }
-            if let Some(diagnostic) = &mut self.diagnostic { diagnostic.stores(&state)?; }
+            let records = watch.watch.records.borrow();
+            let rows = records.rows_since(0)?;
+            if let Some(plan) = &self.plan.interface { self.interface.stores(plan, rows, records.violation())?; }
+            if let Some(diagnostic) = &mut self.diagnostic { diagnostic.stores(rows)?; }
         }
         Ok(())
     }

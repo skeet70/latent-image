@@ -247,10 +247,7 @@ fn bytes(machine: &Machine, core: usize, address: u32, length: usize) -> Result<
     Ok(bytes)
 }
 
-fn watch_violation(state: &serde_json::Value) -> Option<String> {
-    let violation = state.get("violation").filter(|value| !value.is_null())?;
-    let records = state.get("records").and_then(serde_json::Value::as_array);
-    let rows = records.map_or(&[][..], Vec::as_slice);
+fn watch_violation(violation: &str, rows: &[serde_json::Value]) -> String {
     let last = rows.last();
     let field = |name| last.and_then(|row| row.get(name));
     let word = |value: Option<&serde_json::Value>| {
@@ -261,15 +258,15 @@ fn watch_violation(state: &serde_json::Value) -> Option<String> {
         row.get("source") == last.get("source") && row.get("address") == last.get("address") && row.get("pc") == last.get("pc")
     }).count());
     let source_count = |wanted| rows.iter().filter(|row| row.get("source").and_then(serde_json::Value::as_str) == Some(wanted)).count();
-    Some(format!(
+    format!(
         "interface watch overflowed: violation={}; records={}; cpu_fetch={}; cpu_write={}; last_source={source}; last_address={}; last_pc={}; last_key_count={last_count}",
-        violation.as_str().unwrap_or("?"),
+        violation,
         rows.len(),
         source_count("cpu-fetch"),
         source_count("cpu-write"),
         word(field("address")),
         word(field("pc")),
-    ))
+    )
 }
 
 impl Stream {
@@ -353,16 +350,15 @@ impl Stream {
         self.push(Observed { instructions: stop.instructions, core: stop.core, event })
     }
 
-    pub fn stores(&mut self, plan: &Plan, state: &serde_json::Value) -> Result<(), String> {
-        if let Some(problem) = watch_violation(state) { return Err(problem); }
-        let records = state.get("records").and_then(serde_json::Value::as_array).ok_or("interface watch records missing")?;
-        require(self.cursor <= records.len(), "interface watch cursor invalid")?;
+    pub(super) fn stores(&mut self, plan: &Plan, records: &[serde_json::Value], violation: Option<&str>) -> Result<(), String> {
+        if let Some(problem) = violation { return Err(watch_violation(problem, records)); }
+        let pending = records.get(self.cursor..).ok_or("interface watch cursor invalid")?;
         #[derive(Deserialize)]
         #[serde(rename_all = "kebab-case")]
         enum Source { CpuFetch, CpuWrite }
         #[derive(Deserialize)]
         struct Write { source: Source, address: u64, size: usize, value: Option<u64>, instructions: Option<u64>, core: Option<usize> }
-        for record in &records[self.cursor..] {
+        for record in pending {
             let row = Write::deserialize(record).map_err(|error| error.to_string())?;
             if !matches!(row.source, Source::CpuWrite) || !plan.shared.iter().any(|&(start, end)| u64::from(start) <= row.address && row.address < u64::from(end)) { continue; }
             require(row.size <= 8, "interface write is wider than its recorded value")?;
@@ -493,20 +489,37 @@ mod tests {
             serde_json::json!({"source":"cpu-write","address":8192,"size":4,"instructions":10,"core":0}),
             serde_json::json!({"source":"cpu-write","address":8207,"size":4,"value":0,"instructions":10,"core":0}),
         ] {
-            assert!(Stream::default().stores(&plan(), &serde_json::json!({"records":[record],"violation":null})).is_err());
+            assert!(Stream::default().stores(&plan(), &[record], None).is_err());
         }
-        assert!(Stream::default().stores(&plan(), &serde_json::json!({"records":[],"violation":"overflow"})).is_err());
+        assert!(Stream::default().stores(&plan(), &[], Some("overflow")).is_err());
+    }
+
+    #[test]
+    fn incremental_store_collection_keeps_order_without_replaying_rows() {
+        let mut stream = Stream::default();
+        let plan = plan();
+        let mut rows = vec![
+            serde_json::json!({"source":"cpu-write","address":8192,"size":2,"value":4660,"instructions":10,"core":0}),
+            serde_json::json!({"source":"cpu-fetch","address":12288,"size":4}),
+        ];
+        stream.stores(&plan, &rows, None).unwrap();
+        rows.push(serde_json::json!({"source":"cpu-write","address":8194,"size":1,"value":36,"instructions":15,"core":1}));
+        stream.stores(&plan, &rows, None).unwrap();
+        assert_eq!(serde_json::to_value(&stream.events).unwrap(), serde_json::json!([
+            {"instructions":10,"core":0,"event":{"kind":"store","address":"0x2000","bytes":[52,18]}},
+            {"instructions":15,"core":1,"event":{"kind":"store","address":"0x2002","bytes":[36]}}
+        ]));
     }
 
     #[test]
     fn watch_overflow_reports_the_last_producer() {
-        let state = serde_json::json!({"records":[
-            {"source":"cpu-write","address":8192,"pc":4096},
-            {"source":"cpu-fetch","address":12288,"pc":16384},
-            {"source":"cpu-fetch","address":12288,"pc":16384}
-        ],"violation":"record-limit"});
+        let rows = [
+            serde_json::json!({"source":"cpu-write","address":8192,"pc":4096}),
+            serde_json::json!({"source":"cpu-fetch","address":12288,"pc":16384}),
+            serde_json::json!({"source":"cpu-fetch","address":12288,"pc":16384}),
+        ];
         assert_eq!(
-            Stream::default().stores(&plan(), &state).unwrap_err(),
+            Stream::default().stores(&plan(), &rows, Some("record-limit")).unwrap_err(),
             "interface watch overflowed: violation=record-limit; records=3; cpu_fetch=2; cpu_write=1; last_source=cpu-fetch; last_address=0x3000; last_pc=0x4000; last_key_count=2",
         );
     }
