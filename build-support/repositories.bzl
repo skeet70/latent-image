@@ -204,6 +204,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/root_compact.rs",
     "//emulation:fujimod-xm1/src/rtos_census.rs",
     "//emulation:fujimod-xm1/src/saclac_census.rs",
+    "//emulation:fujimod-xm1/src/saclac_cycle_route.rs",
     "//emulation:fujimod-xm1/src/saclac_interface.rs",
     "//emulation:fujimod-xm1/src/scanout_pair.rs",
     "//emulation:fujimod-xm1/src/scanout_pair_laws.rs",
