@@ -2154,8 +2154,8 @@ mod tests {
 
     #[test]
     fn the_same_anchored_schedule_starts_on_each_roles_eligible_frame() {
-        let clocks = |offset| {
-            let at = |local| Origin { board_tick: offset + local, instructions: 3 * local };
+        let clocks = |offset: u64| {
+            let at = |local: u64| Origin { board_tick: offset + local, instructions: 3 * local };
             let mut anchor = RouteAnchor::parse(ANCHORED_SCHEDULE).unwrap();
             anchor.rotation = Some(at(10));
             anchor.publish(at(30), Address(0x3000), [333, 900]).unwrap();
