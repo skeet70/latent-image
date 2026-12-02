@@ -2832,6 +2832,8 @@ The recipe uses the default card, DAT, NAND and boot ROM fixture paths.
 
 Image content and capture timing are scenario-defined. Use this scenario only to qualify differential software behaviour of DCF writing, EXIF writers and the save file machine, not to establish second-filter behaviour, valid image output or device acceptance. `E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150` records strict-bus tests and host-only comparison controls. The RAM-push bridge SDK change lands after the Root single bank.
 
+Both cold stock runs record one admitted store, then stop at instruction 853,576,046 on `unknown still processor START 0x1000001` (`E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150`). The read-only replay samples CPU0 at PC `0x006747dc` with the source-bound word store's value `0x01000001` and address `0xfff40004` one entered instruction before the refusal. START is a separate guest programming write and stays refused. The route reaches three DCF lookup entries (`0x0070fb68`, `0x00716324`, `0x007159f8`) before the admitted store, not the DCF write entries, EXIF header/directory writers or save file machine. Both sessions report zero accepted card writes; there is no saved file or staged comparison.
+
 ### Trajectory variants on FujiMod
 
 Render and key timing differ between the engines, so a recorded trajectory can need different press timing on FujiMod. A FujiMod variant of `NAME.json` is a separate file, `NAME.fujimod.json`, next to it. It may differ from the retained file only in press timing, and it pins no instruction hold:

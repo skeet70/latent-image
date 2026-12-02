@@ -830,6 +830,9 @@ secondFilterSaveSites =
   , Site 0x011c1b30 "exif-gps-directory" exif
   , Site 0x011cf990 "exif-filtered-directory" exif
   , Site 0x011d5aac "storage-machine-open" "reports/save-file-machine.md"
+  , Site 0x00da2978 "still-start-call" "image5 ebe3476b BL 0067472c; r0-r3 select the transform source"
+  , Site 0x006747dc "still-start-program" "image4 e5832000 STR r2,[r3]; full-word source programming"
+  , Site 0x00674838 "still-start-update" "image4 e5832000 STR r2,[r3]; source 0x80 read-modify-write"
   ]
   where
     dcf = "reports/capture-save-path.md"
