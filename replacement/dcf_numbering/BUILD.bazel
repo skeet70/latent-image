@@ -26,7 +26,6 @@ _VARIANTS = [("", [])] + [
     src = "src/lib.rs",
     crate_name = "xm1_dcf_numbering",
     data = _SOURCES,
-    jump_tables = True,
     rustc_flags = ["-C", "overflow-checks=off"] + flags,
 ) for suffix, flags in _VARIANTS]
 

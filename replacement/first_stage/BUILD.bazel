@@ -1,4 +1,4 @@
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "fixed_body_archive", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -31,12 +31,17 @@ xm1_rust_staticlib(
     rlib_deps = {"xm1_fixed_image_layout": "//replacement/fixed_image:layout"},
 )
 
+fixed_body_archive(
+    name = "first-stage-fixed-archive",
+    archive = ":first-stage-fixed-rust",
+)
+
 xm1_rust_elf(
     name = "first-stage-fixed-image",
     asm_srcs = ["entry.S"],
     entry = "xm1_first_stage_entry",
     link_script = "first-stage.ld",
-    rust_staticlib = ":first-stage-fixed-rust",
+    rust_staticlib = ":first-stage-fixed-archive",
     extra_ldflags = ["-Wl,--gc-sections"],
 )
 

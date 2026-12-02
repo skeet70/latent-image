@@ -21,17 +21,41 @@ _TARGET_FLAGS_HEAD = [
     "codegen-units=1",
 ]
 
-# The debuginfo level sits between codegen-units and jump-tables in the
-# production command line; keep that position so an unset define is byte-for-byte
-# the same action.
-_TARGET_FLAGS_TAIL = [
-    # Keep switch edges explicit for the native CFG/stack admission proof.
-    "-C",
-    "jump-tables=no",
-]
+_FIXED_BODY_CODEGEN = "//replacement/toolchain:fixed_body_codegen"
+_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:fixed_body_without_jump_tables"
+_DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:debug_fixed_body_without_jump_tables"
 
-def _jump_table_flags(jump_tables):
-    return [] if jump_tables else _TARGET_FLAGS_TAIL
+def _fixed_body_codegen_setting_impl(ctx):
+    return []
+
+fixed_body_codegen_setting = rule(
+    implementation = _fixed_body_codegen_setting_impl,
+    build_setting = config.bool(flag = False),
+)
+
+def _fixed_body_codegen_impl(settings, attr):
+    return {_FIXED_BODY_CODEGEN: True}
+
+_fixed_body_codegen = transition(
+    implementation = _fixed_body_codegen_impl,
+    inputs = [],
+    outputs = [_FIXED_BODY_CODEGEN],
+)
+
+def _fixed_body_archive_impl(ctx):
+    return [DefaultInfo(files = ctx.attr.archive[0][DefaultInfo].files)]
+
+# The native CFG and stack admission needs switch edges without jump tables.
+fixed_body_archive = rule(
+    implementation = _fixed_body_archive_impl,
+    attrs = {
+        "archive": attr.label(mandatory = True, cfg = _fixed_body_codegen),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+)
+
+def _jump_table_flags(fixed_body):
+    return ["-C", "jump-tables=no"] if fixed_body else []
 
 def _strict_align_flags(strict_align):
     return ["-C", "target-feature=" + ("+strict-align" if strict_align else "-strict-align")]
@@ -44,11 +68,17 @@ _DEBUGINFO_SETTING = "//replacement/toolchain:xm1_rust_debuginfo_2"
 def _debuginfo_flags(debuginfo):
     return ["-C", "debuginfo=" + debuginfo]
 
-def _debuginfo_cmd(make_cmd):
-    """Returns `make_cmd(debuginfo)` as a configurable command string."""
+def _rust_cmd(make_cmd, debuginfo_override):
+    if debuginfo_override != None:
+        return select({
+            _FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd(debuginfo_override, True),
+            "//conditions:default": make_cmd(debuginfo_override, False),
+        })
     return select({
-        _DEBUGINFO_SETTING: make_cmd("2"),
-        "//conditions:default": make_cmd("0"),
+        _DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd("2", True),
+        _DEBUGINFO_SETTING: make_cmd("2", False),
+        _FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd("0", True),
+        "//conditions:default": make_cmd("0", False),
     })
 
 def xm1_rust_debuginfo_cmd(cmd):
@@ -115,7 +145,6 @@ def xm1_rust_staticlib(
         rlib_search_deps = [],
         dependency_archives = [],
         debuginfo_override = None,
-        jump_tables = False,
         tags = []):
     """Compiles one no_std crate root to a staticlib for armv7r-none-eabi.
 
@@ -124,13 +153,12 @@ def xm1_rust_staticlib(
     `include!` and `env!`.
     Search-only rlibs and dependency archives use the same scoped setup as `xm1_rust_rlib`.
     `debuginfo_override` pins the debuginfo level instead of following the
-    `--define=xm1_rust_debuginfo=2` selection. `jump_tables` lets the compiler
-    emit switch jump tables, for crates outside the native CFG admission.
+    `--define=xm1_rust_debuginfo=2` selection.
     """
     if crate_name == None:
         crate_name = name.replace("-", "_")
 
-    def make_cmd(debuginfo):
+    def make_cmd(debuginfo, fixed_body):
         return _rlib_archive_setup(dependency_archives) + " ".join(
             ["%s=%s" % (variable, value) for variable, value in env.items()] + [
                 "$(location %s)" % _RUSTC,
@@ -139,7 +167,7 @@ def xm1_rust_staticlib(
                 "--crate-type=staticlib",
                 "-C",
                 "opt-level=%s" % opt_level,
-            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags(debuginfo) + _jump_table_flags(jump_tables) + _strict_align_flags(strict_align) + rustc_flags + [
+            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags(debuginfo) + _jump_table_flags(fixed_body) + _strict_align_flags(strict_align) + rustc_flags + [
                 "--extern=%s=$(location %s)" % (crate, label)
                 for crate, label in rlib_deps.items()
             ] + [
@@ -156,7 +184,7 @@ def xm1_rust_staticlib(
         name = name,
         srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [name + ".a"],
-        cmd = make_cmd(debuginfo_override) if debuginfo_override != None else _debuginfo_cmd(make_cmd),
+        cmd = _rust_cmd(make_cmd, debuginfo_override),
         message = "Cross-compiling %s for armv7r-none-eabi" % crate_name,
         testonly = testonly,
         tags = tags,
@@ -380,7 +408,7 @@ def _xm1_rust_rlib(
         rlib_search_deps,
         dependency_archives,
         debuginfo_override):
-    def make_cmd(debuginfo):
+    def make_cmd(debuginfo, fixed_body):
         return _rlib_archive_setup(dependency_archives) + " ".join(
             ["%s=%s" % (variable, value) for variable, value in env.items()] + [
                 "$(location %s)" % _RUSTC,
@@ -389,7 +417,7 @@ def _xm1_rust_rlib(
                 "--crate-type=rlib",
                 "-C",
                 "opt-level=%s" % opt_level,
-            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags(debuginfo) + _TARGET_FLAGS_TAIL + _strict_align_flags(strict_align) + rustc_flags + [
+            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags(debuginfo) + _jump_table_flags(fixed_body) + _strict_align_flags(strict_align) + rustc_flags + [
                 "--extern=%s=$(location %s)" % (crate, label)
                 for crate, label in rlib_deps.items()
             ] + [
@@ -406,7 +434,7 @@ def _xm1_rust_rlib(
         name = name,
         srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [out],
-        cmd = make_cmd(debuginfo_override) if debuginfo_override != None else _debuginfo_cmd(make_cmd),
+        cmd = _rust_cmd(make_cmd, debuginfo_override),
         message = "Cross-compiling %s as an rlib" % crate_name,
         testonly = testonly,
         tags = tags,

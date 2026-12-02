@@ -1,5 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "fixed_body_archive", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load(":bank.bzl", "BANK_VARIANTS")
 
@@ -111,9 +111,18 @@ xm1_rust_rlib(
 ]
 
 [
+    fixed_body_archive(
+        name = "saclac-fixed-body-archive" + suffix,
+        archive = ":saclac-rust" + suffix,
+        testonly = variant.testonly,
+    )
+    for suffix, variant in BANK_VARIANTS.items()
+]
+
+[
     xm1_rust_elf(
         name = "saclac-image" + suffix,
-        rust_staticlib = ":saclac-rust" + suffix,
+        rust_staticlib = ":saclac-fixed-body-archive" + suffix,
         asm_srcs = ["entry.S"],
         entry = variant.entry,
         link_script = ":saclac.ld",
@@ -142,7 +151,7 @@ xm1_rust_rlib(
 [
     xm1_rust_elf(
         name = "saclac-image%s-debug" % suffix,
-        rust_staticlib = ":saclac-rust" + suffix,
+        rust_staticlib = ":saclac-fixed-body-archive" + suffix,
         asm_srcs = ["entry.S"],
         entry = BANK_VARIANTS[suffix].entry,
         link_script = ":saclac-debug.ld",
@@ -553,9 +562,16 @@ xm1_rust_staticlib(
     tags = ["qualification"],
 )
 
+fixed_body_archive(
+    name = "saclac-qualification-fixed-body-archive",
+    archive = ":saclac-qualification-rust",
+    testonly = True,
+    tags = ["qualification"],
+)
+
 xm1_rust_elf(
     name = "saclac-qualification",
-    rust_staticlib = ":saclac-qualification-rust",
+    rust_staticlib = ":saclac-qualification-fixed-body-archive",
     link_script = ":saclac-qualification.ld",
     entry = "xm1_saclac_qualification_encode",
     extra_ldflags = [
@@ -792,7 +808,7 @@ filegroup(
         ":saclac-linker-script",
         ":saclac-placement",
         ":saclac-references",
-        ":saclac-rust-wrong-r3",
+        ":saclac-fixed-body-archive-wrong-r3",
         ":saclac-suite",
         ":stage-saclac",
     ],

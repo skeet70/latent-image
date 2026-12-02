@@ -297,7 +297,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "2cf5a06cf0fc08dc56c2ce8df1ee7f929a8d516c4a4b01d0ee2760f982f5a49d"
+      "expected_sha256": "6aba4849d29de7308d316178b4025b0fba526fd7d9e3c47c0bdcf9777351dcf4"
     },
     {
       "id": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -378,7 +378,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "3ef63effe0d2e18cd52c3a142353ad8aa40ac74755df27b14b9c22ff70a6d072"
+      "expected_sha256": "50e978d88ee720480c30f6eafe4d729a18355f2bd94ae455c9ef56379c77d8cb"
     },
     {
       "id": "//replacement/abi:pilot-image",
@@ -442,7 +442,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "c05eae5eeca30c0994c3967515cad4c19952fdd149ef17be2406225593668c7d"
+      "expected_sha256": "8d2414296bfce43ea14f46339f1cca713dcabc72cdcd8b720d1906bf1a63c4d3"
     },
     {
       "id": "//replacement/capture:capture-candidate",
@@ -666,7 +666,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "708304a51c537f4a29c21cf1761a6d865cecf1539a96caa637a03e721e75f90b"
+      "expected_sha256": "0b6e62d3701fe00e8eb777fa3debec5545c9232b1ce58ade1601020afa7530b7"
     },
     {
       "id": "//replacement/display_scanout:display-scanout",
@@ -686,7 +686,7 @@
         "scanout_leave_critical",
         "scanout_yield"
       ],
-      "expected_sha256": "b4ab331ff91deca1898889b9b318b7cd2acc8063d92f91a0c368e5c7587bd124"
+      "expected_sha256": "b6612f410b4f74f1744840d5f52ae5b871e39ad26beaa70a2700503c34fff0a7"
     },
     {
       "id": "//replacement/display_scanout:display-scanout-panel",
@@ -710,7 +710,7 @@
         "xm1_power_restore_irq",
         "xm1_power_save_irq"
       ],
-      "expected_sha256": "c7a3af366e65dacf19e36937a81a824a500c29e85e36d6d10cfd8b43051da787"
+      "expected_sha256": "a1f689d7421026343995889a7fd0a12ce03964be78261ad9878b7f31d42b59e9"
     },
     {
       "id": "//replacement/exif_writer:exif-writer-image",
@@ -783,7 +783,7 @@
         "xm1_vector_table_end",
         "xm1_vector_table_start"
       ],
-      "expected_sha256": "a2eb7033f979308870773a17c28beaff195db143623282fe5b5480a4b6b6e552"
+      "expected_sha256": "0f1ea73c310bbb8844f713eaa7e355b28efbd0310702b6a8014633e10594de83"
     },
     {
       "id": "//replacement/fixed_image:probe-image",
@@ -1060,7 +1060,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "132b6facd2420043de564eb3c6aceb48f762ce279f367e611fe7a07f1ad1c066"
+      "expected_sha256": "4cb968084afba99a03784c8d0c1983ab528cad51784bab56417ab86b333f361d"
     },
     {
       "id": "//replacement/loader_orchestration:loader-a-orchestration-image",
@@ -1223,7 +1223,7 @@
       ],
       "required_exports": [],
       "allowed_imports": [],
-      "expected_sha256": "42d7e52dd4de6506b47dcd5fc2fa4f19b0855bb4fe212e76af0df2d54464e9e7"
+      "expected_sha256": "693993d794e2b53c18c89a34b463421f933812852dc4f410e544b08cf425baa3"
     },
     {
       "id": "//replacement/peer_wait_control:peer-wait-control-image",
@@ -1762,7 +1762,7 @@
         "record_store_state",
         "record_store_wrappers"
       ],
-      "expected_sha256": "75d748223d2286ed26b272c9bfa8806ca15f29dfc4688c61b0dcfdbf5a0a226f"
+      "expected_sha256": "ab9f21de8ad531c38fcf434fac4ee64287cc33e3f01a833d2a9ae3ea976dbdbc"
     },
     {
       "id": "//replacement/root_task:root-task-image",
@@ -2747,7 +2747,7 @@
         "xm1_kernel_critical_enter",
         "xm1_kernel_critical_exit"
       ],
-      "expected_sha256": "0e774bd0bf4f3cc5c2f1c4ffeeb99116004abfb4feb61db83e213c3d68758c11"
+      "expected_sha256": "dfd13ab7f06810181dec56d16459be1251144d1c6e5cb5bb6cc75db9596260e2"
     },
     {
       "id": "//replacement/validator:area3-arm",

@@ -1,8 +1,26 @@
+load(":rust.bzl", "fixed_body_codegen_setting")
+
 package(default_visibility = ["//visibility:public"])
 
 config_setting(
     name = "xm1_rust_debuginfo_2",
     values = {"define": "xm1_rust_debuginfo=2"},
+)
+
+fixed_body_codegen_setting(
+    name = "fixed_body_codegen",
+    build_setting_default = False,
+)
+
+config_setting(
+    name = "fixed_body_without_jump_tables",
+    flag_values = {":fixed_body_codegen": "true"},
+)
+
+config_setting(
+    name = "debug_fixed_body_without_jump_tables",
+    values = {"define": "xm1_rust_debuginfo=2"},
+    flag_values = {":fixed_body_codegen": "true"},
 )
 
 exports_files([
