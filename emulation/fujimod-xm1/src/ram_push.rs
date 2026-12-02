@@ -41,6 +41,7 @@ use std::{
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
 [--attach-hold-key KEY] [--fresh-boot [--reset-observation SPEC.json] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+const COMPARE_SECOND_FILTER_USAGE: &str = "Usage: fujimod-xm1-ram-push --compare-second-filter STOCK_RECEIPT OWNED_RECEIPT";
 
 const ATTACH_RECORD: &str = "ram-push-attach.json";
 const INSTALL_RECORD: &str = "ram-push-install.json";
@@ -1908,7 +1909,7 @@ impl Server {
                 .map_err(|error| format!("preservation receipt: {error}"))?,
             None => Value::Null,
         };
-        Ok(json!({
+        let mut receipt = json!({
             "schema": 1,
             "scope": format!("emulated X-M1 ordinary-boot {card} RAM push on FujiMod's EXR II runtime"),
             "inputs": self.key.inputs,
@@ -1934,7 +1935,11 @@ impl Server {
             "jpeg_observation_tail": self.jpeg_observation_tail,
             "sd_host": self.bridge.machine.card_state().unwrap_or_else(|error| json!({"error": error})),
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
-        }))
+        });
+        if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
+            receipt["second_filter_scenario"] = scenario;
+        }
+        Ok(receipt)
     }
 
     fn serve(&mut self) -> Result<(), String> {
@@ -2317,8 +2322,21 @@ fn drive() -> Result<(), String> {
     server.serve()
 }
 
+fn run_command() -> Result<(), String> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(std::ffi::OsStr::new("--compare-second-filter")) {
+        return drive();
+    }
+    let stock = args.next().ok_or(COMPARE_SECOND_FILTER_USAGE)?;
+    let owned = args.next().ok_or(COMPARE_SECOND_FILTER_USAGE)?;
+    if args.next().is_some() {
+        return Err(COMPARE_SECOND_FILTER_USAGE.into());
+    }
+    fujimod_xm1::second_filter::compare_receipts(&read(Path::new(&stock))?, &read(Path::new(&owned))?)
+}
+
 fn main() -> ExitCode {
-    match drive() {
+    match run_command() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("fujimod-xm1-ram-push: {error}");
