@@ -397,17 +397,16 @@ mod tests {
     #[test]
     fn writes_remain_ordered_across_entries_and_watch_epochs() {
         let mut stream = Stream::default();
-        let first = serde_json::json!({"records":[
-            {"source":"cpu-write","address":8192,"size":2,"value":4660,"instructions":10,"core":0}
-        ],"violation":null});
-        stream.stores(&plan(), &first).unwrap();
+        let first = [
+            serde_json::json!({"source":"cpu-write","address":8192,"size":2,"value":4660,"instructions":10,"core":0}),
+            serde_json::json!({"source":"cpu-fetch","address":12288,"size":4}),
+        ];
+        stream.stores(&plan(), &first, None).unwrap();
         stream.push(Observed { instructions: 11, core: 1, event: Event::Callback { entry: Address(0x1004) } }).unwrap();
-        stream.stores(&plan(), &first).unwrap();
+        stream.stores(&plan(), &first, None).unwrap();
         stream.restart();
-        let second = serde_json::json!({"records":[
-            {"source":"cpu-write","address":8194,"size":1,"value":86,"instructions":12,"core":1}
-        ],"violation":null});
-        stream.stores(&plan(), &second).unwrap();
+        let second = [serde_json::json!({"source":"cpu-write","address":8194,"size":1,"value":86,"instructions":12,"core":1})];
+        stream.stores(&plan(), &second, None).unwrap();
         assert_eq!(stream.events.iter().map(|row| &row.event).collect::<Vec<_>>(), vec![
             &Event::Store { address: Address(0x2000), bytes: vec![0x34, 0x12] },
             &Event::Callback { entry: Address(0x1004) },
@@ -492,23 +491,6 @@ mod tests {
             assert!(Stream::default().stores(&plan(), &[record], None).is_err());
         }
         assert!(Stream::default().stores(&plan(), &[], Some("overflow")).is_err());
-    }
-
-    #[test]
-    fn incremental_store_collection_keeps_order_without_replaying_rows() {
-        let mut stream = Stream::default();
-        let plan = plan();
-        let mut rows = vec![
-            serde_json::json!({"source":"cpu-write","address":8192,"size":2,"value":4660,"instructions":10,"core":0}),
-            serde_json::json!({"source":"cpu-fetch","address":12288,"size":4}),
-        ];
-        stream.stores(&plan, &rows, None).unwrap();
-        rows.push(serde_json::json!({"source":"cpu-write","address":8194,"size":1,"value":36,"instructions":15,"core":1}));
-        stream.stores(&plan, &rows, None).unwrap();
-        assert_eq!(serde_json::to_value(&stream.events).unwrap(), serde_json::json!([
-            {"instructions":10,"core":0,"event":{"kind":"store","address":"0x2000","bytes":[52,18]}},
-            {"instructions":15,"core":1,"event":{"kind":"store","address":"0x2002","bytes":[36]}}
-        ]));
     }
 
     #[test]
