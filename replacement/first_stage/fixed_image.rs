@@ -1,7 +1,8 @@
 use core::arch::asm;
 use core::ptr::{addr_of, read_volatile, write_volatile};
-use xm1_fixed_image_layout::{BLOCK_BYTES, HEADER_BYTES, IMAGE_BASE, IMAGE_LIMIT, RECORD_BLOCKS, RECORD_FLASH, RECORD_MAGIC};
+use xm1_fixed_image_layout::{BLOCK_BYTES, HEADER_BYTES, IMAGE_BASE, IMAGE_LIMIT, RECORD_FLASH, RECORD_MAGIC};
 use super::fixed_crc;
+use super::fixed_read::RecordRead;
 use super::media;
 
 #[used]
@@ -23,12 +24,18 @@ unsafe fn header(index: u32) -> u32 {
 
 #[inline(never)]
 #[no_mangle]
+unsafe extern "C" fn xm1_first_stage_fixed_image_crc(address: usize, length: usize) -> u32 {
+    fixed_crc::update_range(0xffff_ffff, address, length)
+}
+
+#[inline(never)]
+#[no_mangle]
+#[allow(named_asm_labels, reason = "the observer binds the CRC return site by symbol")]
 pub unsafe fn xm1_first_stage_fixed_image_load() -> Result<(), LoadError> {
     media::read_units(RECORD_FLASH, IMAGE_BASE, 1).map_err(LoadError::Media)?;
     let length = header(2);
-    if header(0) != RECORD_MAGIC || header(1) != IMAGE_BASE
-        || length <= HEADER_BYTES || length > IMAGE_LIMIT - IMAGE_BASE
-        || length > RECORD_BLOCKS * BLOCK_BYTES {
+    let remainder = RecordRead::remainder(length).map_err(|()| LoadError::Header)?;
+    if header(0) != RECORD_MAGIC || header(1) != IMAGE_BASE {
         return Err(LoadError::Header);
     }
     let begin = header(5);
@@ -37,10 +44,11 @@ pub unsafe fn xm1_first_stage_fixed_image_load() -> Result<(), LoadError> {
         || (begin | end) & 3 != 0 || header(7) != 0 {
         return Err(LoadError::Header);
     }
-    if length > BLOCK_BYTES {
-        media::read_units(RECORD_FLASH + BLOCK_BYTES, IMAGE_BASE + BLOCK_BYTES, (length - 1) / BLOCK_BYTES).map_err(LoadError::Media)?;
+    if let Some(bytes) = remainder {
+        media::read_bounded_units(RECORD_FLASH + BLOCK_BYTES, IMAGE_BASE + BLOCK_BYTES, bytes).map_err(LoadError::Media)?;
     }
-    let crc = fixed_crc::update_range(0xffff_ffff, ((IMAGE_BASE | 0x4000_0000) + HEADER_BYTES) as usize, (length - HEADER_BYTES) as usize);
+    let crc = xm1_first_stage_fixed_image_crc(((IMAGE_BASE | 0x4000_0000) + HEADER_BYTES) as usize, (length - HEADER_BYTES) as usize);
+    asm!(".globl xm1_first_stage_fixed_image_crc_end", "xm1_first_stage_fixed_image_crc_end:", in("r0") crc, options(nomem, nostack, preserves_flags));
     if !crc != header(3) {
         return Err(LoadError::Integrity);
     }
