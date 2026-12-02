@@ -226,7 +226,7 @@ The [opt-in scenario](../emulation/README.md#opt-in-second-filter-save-software-
 
 E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150: The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All 3 focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit 0) and rejected one extra write as a capture-path difference (exit 1).
 
-Scope: Host-only strict-bus and synthetic receipt controls on the readback bridge SHA-256 fe21544d20722acb06b7eed279e59b5e10b3812b6a08168637c8ba4235e9e66f. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.
+Scope: Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 8d85a887175f62b01a090f9315705878afb8b8282ff4e9a70858d0731c2e4f77. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.
 
 <!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150 -->
 

@@ -7199,18 +7199,18 @@
   {
     "id": "E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150",
     "claim": "The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All {{tests_passed}} focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit {{equal_pair_exit}}) and rejected one extra write as a capture-path difference (exit {{extra_write_exit}}).",
-    "scope": "Host-only strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
+    "scope": "Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
     "notes": "No stock or owned firmware is executed by these controls. They do not establish capture or downstream save equivalence, second-filter behaviour, valid image output or device acceptance.",
     "artifacts": [
-      "private-data/scratch/SecondFilterScenario/runs/20261202T195323Z-second-filter-merged-admission/result/tests.log",
-      "private-data/scratch/SecondFilterScenario/runs/20261202T195323Z-second-filter-merged-admission/result/extra-write.stderr"
+      "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/tests.log",
+      "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/extra-write.stderr"
     ],
     "facts": [
-      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195323Z-second-filter-merged-admission/result/verdict.json", "pointer": ["firmware_sha256"]},
-      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195323Z-second-filter-merged-admission/result/verdict.json", "pointer": ["bridge_sha256"]},
-      {"name": "tests_passed", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195323Z-second-filter-merged-admission/result/verdict.json", "pointer": ["tests_passed"], "expected": 3},
-      {"name": "equal_pair_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195323Z-second-filter-merged-admission/result/verdict.json", "pointer": ["equal_pair_exit"], "expected": 0},
-      {"name": "extra_write_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195323Z-second-filter-merged-admission/result/verdict.json", "pointer": ["extra_write_exit"], "expected": 1}
+      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["firmware_sha256"]},
+      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["bridge_sha256"]},
+      {"name": "tests_passed", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["tests_passed"], "expected": 3},
+      {"name": "equal_pair_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["equal_pair_exit"], "expected": 0},
+      {"name": "extra_write_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["extra_write_exit"], "expected": 1}
     ]
   },
   {
