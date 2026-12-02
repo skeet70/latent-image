@@ -49,8 +49,8 @@ instance ToJSON Outcome where
 hexText :: Int -> T.Text -> Bool
 hexText n t = T.length t == n && T.all (\c -> c `elem` ("0123456789abcdef" :: String)) t
 
-data Operation = Identity | Length | DecimalBetween T.Text T.Text deriving Show
-data Fact = Fact T.Text ArtifactPath [T.Text] Operation deriving Show
+data Operation = Identity | Length | CountTrue T.Text | DecimalBetween T.Text T.Text deriving Show
+data Fact = Fact T.Text ArtifactPath [T.Text] Operation (Maybe Value) deriving Show
 data CameraStateChange = NoStateChange | TemporaryStateChange | PersistentStateChange deriving Show
 data Recipe = Recipe RecordId T.Text T.Text T.Text [ArtifactPath] [Fact] (Maybe CameraStateChange) deriving Show
 data Mode = Write | Check deriving Eq
@@ -78,9 +78,10 @@ instance FromJSON Fact where
     operation <- case op of
       "value" -> pure Identity
       "length" -> pure Length
+      "count-true" -> CountTrue <$> o .: "field"
       "decimal-between" -> DecimalBetween <$> o .: "prefix" <*> o .: "suffix"
       _ -> fail "unknown fact operation"
-    Fact <$> o .: "name" <*> o .: "path" <*> o .:? "pointer" .!= [] <*> pure operation
+    Fact <$> o .: "name" <*> o .: "path" <*> o .:? "pointer" .!= [] <*> pure operation <*> o .:? "expected"
 instance FromJSON Recipe where
   parseJSON = withObject "recipe" $ \o -> Recipe . RecordId <$> o .: "id" <*> o .: "claim" <*> o .: "scope" <*> o .: "notes" <*> o .: "artifacts" <*> o .: "facts" <*> o .:? "camera_state_change"
 
@@ -121,7 +122,7 @@ select (key:rest) (Array a) = case readMaybe (T.unpack key) of
 select _ _ = Left "pointer enters a scalar"
 
 factValue :: FilePath -> Fact -> IO (K.Key, Value)
-factValue root (Fact name (ArtifactPath p) pointer op) = do
+factValue root (Fact name (ArtifactPath p) pointer op expected) = do
   result <- case op of
     DecimalBetween prefix suffix -> do
       unless (null pointer && not (T.null prefix) && not (T.null suffix)) $ failure "decimal-between requires nonempty delimiters and no pointer"
@@ -139,7 +140,12 @@ factValue root (Fact name (ArtifactPath p) pointer op) = do
         (Identity, _) -> pure value
         (Length, Array a) -> pure (toJSON (V.length a))
         (Length, Object o) -> pure (toJSON (KM.size o))
-        _ -> failure (p <> ": length requires array or object")
+        (CountTrue key, Array a) -> do
+          flags <- traverse (either (failure . ((p <> ": ") <>)) pure . parseEither (withObject "object" (.: K.fromText key))) a
+          pure (toJSON (V.length (V.filter id flags)))
+        _ -> failure (p <> ": incompatible fact operation and value")
+  forM_ expected $ \value ->
+    unless (result == value) $ failure (p <> ": unexpected value for " <> T.unpack name)
   pure (K.fromText name, result)
 
 render :: KM.KeyMap Value -> T.Text -> IO T.Text
@@ -162,8 +168,8 @@ runDirectory (ArtifactPath p) = go [] (splitDirectories p)
 
 regenerate :: FilePath -> Recipe -> Value -> IO Value
 regenerate root (Recipe _ claim scope notes artifacts facts cameraStateChange) old = do
-  unless (length facts == length (nub [n | Fact n _ _ _ <- facts])) $ failure "duplicate fact name"
-  let paths = sort $ nub (artifacts <> [p | Fact _ p _ _ <- facts])
+  unless (length facts == length (nub [n | Fact n _ _ _ _ <- facts])) $ failure "duplicate fact name"
+  let paths = sort $ nub (artifacts <> [p | Fact _ p _ _ _ <- facts])
       runs = sort $ nub [p | Just p <- map runDirectory paths]
   runFacts <- forM runs $ \p -> do
     metadata <- jsonFile (root </> p </> "run.json")
@@ -226,7 +232,7 @@ execute mode available root recipePath ledgerPath readmes = do
         Object fields | KM.member "generated_by" fields -> failure "generated ledger record has no recipe"
         _ -> pure line
       [recipe@(Recipe (RecordId name) _ _ _ paths facts _)] -> do
-        presence <- mapM (\(ArtifactPath p) -> doesFileExist (root </> p)) (nub (paths <> [p | Fact _ p _ _ <- facts]))
+        presence <- mapM (\(ArtifactPath p) -> doesFileExist (root </> p)) (nub (paths <> [p | Fact _ p _ _ _ <- facts]))
         if available && not (or presence)
           then putStrLn (T.unpack name <> ": unavailable, no cited artifacts present") >> pure line
           else do

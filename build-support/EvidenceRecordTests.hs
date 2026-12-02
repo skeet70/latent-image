@@ -41,6 +41,7 @@ main = do
           , object ["name" .= ("verdict" :: String), "path" .= result, "pointer" .= ["verdict" :: String]]
           , object ["name" .= ("firmware_sha256" :: String), "path" .= metadataPath, "pointer" .= ["firmware_sha256" :: String]]
           , object ["name" .= ("checks" :: String), "path" .= ("checks.log" :: String), "operation" .= ("decimal-between" :: String), "prefix" .= ("suite: " :: String), "suffix" .= (" checks passed" :: String)]
+          , object ["name" .= ("equal_cycles" :: String), "path" .= verdictPath, "pointer" .= ["cycles" :: String], "operation" .= ("count-true" :: String), "field" .= ("state_equal" :: String), "expected" .= (2 :: Int)]
           ]
         ]]
       provenance = object
@@ -58,6 +59,7 @@ main = do
           line:_ -> either fail pure (eitherDecodeStrict' line)
           [] -> fail "empty generated ledger"
       writeRecord value = BS.writeFile (root </> "ledger.jsonl") (BL.toStrict (encode value) <> "\n" <> unrelated <> "\n")
+      verdict status states = object ["verdict" .= (status :: String), "cycles" .= [object ["state_equal" .= state] | state <- (states :: [Bool])]]
   createDirectoryIfMissing True (root </> "fixture/runs/one/result")
   BS.writeFile (root </> "checks.log") "suite: 42 checks passed\n"
   BS.writeFile (root </> "README") marker
@@ -65,7 +67,7 @@ main = do
   putJson "recipes.json" (recipe ["cases" :: String])
   putJson metadataPath provenance
   putJson result (object ["cases" .= [1 :: Int,2],"verdict" .= ("equal" :: String)])
-  putJson verdictPath (object ["verdict" .= ("passed" :: String)])
+  putJson verdictPath (verdict "passed" [True, True])
   invoke "write"
   invoke "check"
   output <- BS.readFile (root </> "ledger.jsonl")
@@ -102,7 +104,10 @@ main = do
   BS.appendFile metadata " "
   refuses "check"
   invoke "write"
-  putJson verdictPath (object ["verdict" .= ("failed" :: String)])
+  putJson verdictPath (verdict "passed" [True, False])
+  refuses "check"
+  refuses "write"
+  putJson verdictPath (verdict "failed" [True, True])
   refuses "check"
   invoke "write"
   putJson result (object ["cases" .= [1 :: Int],"verdict" .= ("different" :: String)])
