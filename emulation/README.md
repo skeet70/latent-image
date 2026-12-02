@@ -2811,6 +2811,25 @@ Set the top-level run-document field `"second_filter_scenario": "second-filter-s
 
 On the stock `s1-s2` route, select `--capture-second-filter-save-observation --windows 1` with the digest-bound run document. This adds DCF, EXIF and file-machine entry sites to the operand diagnostic without changing the contact sequence or observation budget. The bridge's `emulator-session.json` and host `result.json` report `second_filter_scenario`, including the scenario name, scope and all admitted writes in arrival order. `fujimod-xm1-ram-push --compare-second-filter STOCK_RECEIPT OWNED_RECEIPT` requires both roles to exercise the same scenario and issue identical admitted-write sequences. A mismatch is a capture-path difference before save comparison.
 
+Use the SourceBit0 capture document with only the scenario field added. With the built launchers and readback SDK selected, run:
+
+```sh
+devenv shell -- run-output exec --label second-filter-stock -- bash -c '
+  status=0
+  "$1" "$2" --sdk "$3" --bridge-sha256 "$4" \
+    --run-document "$5" --run-document-sha256 "$6" \
+    --route s1-s2 --windows 1 --capture-second-filter-save-observation \
+    --shoot-without-lens --expect-ramp12-width 5120 \
+    --checkpoints "$XM1_RUN_WORK/checkpoints" --output "$XM1_RUN_WORK/route" || status=$?
+  if test -f "$XM1_RUN_WORK/route/result.json"; then
+    cp "$XM1_RUN_WORK/route/result.json" "$XM1_RUN_RESULT/" || exit 1
+  fi
+  exit "$status"
+' bash "$EMULATOR_SLOT" "$MEDIA_ROUTE_SMOKE" "$SDK" "$BRIDGE_SHA256" "$RUN_DOCUMENT" "$RUN_DOCUMENT_SHA256"
+```
+
+The recipe uses the default card, DAT, NAND and boot ROM fixture paths.
+
 Image content and capture timing are scenario-defined. Use this scenario only to qualify differential software behaviour of DCF writing, EXIF writers and the save file machine, not to establish second-filter behaviour, valid image output or device acceptance. `E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150` records strict-bus tests and host-only comparison controls. The RAM-push bridge SDK change lands after the Root single bank.
 
 ### Trajectory variants on FujiMod
