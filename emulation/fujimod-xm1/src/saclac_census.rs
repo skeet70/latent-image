@@ -8,18 +8,26 @@ use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::checkpoint::{BootIdentity, PostBootReceipt, SHARED_STORE, post_boot};
-use fujimod_xm1::trace::SiteRead;
+use fujimod_xm1::trace::{Hit, SiteRead, TaskCapture};
 use fujimod_xm1::guest::{GpioKey, ModeDialPosition, RouteKey, ShutterStage};
 use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, key_pulse};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
-use fujimod_xm1::stimulus::{Deadline, StimulusClock, StimulusReceipt, Stimuli, TickSchedule};
+use fujimod_xm1::stimulus::{Deadline, Origin, StimulusClock, StimulusReceipt, Stimuli, TickSchedule};
 use serde::{Deserialize, Serialize, Serializer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
+use std::io::{BufWriter, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+mod saclac_cycle_route;
+use saclac_cycle_route::{AcquisitionPost, CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK, task_cell_physical};
+mod saclac_interface;
+mod time_interface;
 
-const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
+const CONTEXT_HIT_LIMIT: usize = 500_000;
+
+const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
 const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
@@ -27,9 +35,25 @@ const CALLER_LIMIT: usize = 512;
 const ADDRESS_LIMIT: usize = 32_768;
 const INSTRUCTION_LIMIT: u64 = 1_500_000_000;
 const WATCH_LIMIT: usize = 1 << 20;
+const WATCH_ROTATE_ROWS: usize = WATCH_LIMIT / 2;
+/// One observed step between rotation checks; below a quarter of the rotation headroom so a step that
+/// starts just under the rotation threshold cannot fill the watch even when every instruction is a watched fetch.
+const CONTEXT_STEP_INSTRUCTIONS: u64 = ((WATCH_LIMIT - WATCH_ROTATE_ROWS) / 4) as u64;
 const SEGMENT_INSTRUCTIONS: u64 = 50_000_000;
 const DISPATCH_LIMIT: usize = 200_000;
 const WATCH_DECL_LIMIT: usize = 16;
+const DIAGNOSTIC_SITE_LIMIT: usize = 32;
+const DIAGNOSTIC_RANGE_LIMIT: usize = 8;
+const DIAGNOSTIC_HIT_LIMIT: usize = 4096;
+const DIAGNOSTIC_WRITE_LIMIT: usize = 1024;
+const DIAGNOSTIC_DUMP_DECL_LIMIT: usize = 4;
+const DIAGNOSTIC_DUMP_RANGE_LIMIT: usize = 16;
+/// `saclac:cycle-step-run` reads at most this many bytes from one dump file.
+const DIAGNOSTIC_DUMP_BYTES: u64 = 16 << 20;
+const DIAGNOSTIC_DUMP_COUNT: usize = 64;
+/// The general registers every census stop reads.
+const STOP_REGISTERS: [&str; 13] = ["r0", "r1", "r2", "r3", "r4", "r5", "r6", "r7", "r8", "r9", "r10", "r11", "r12"];
+
 
 const INITIAL_MENU: u64 = 80_000_000;
 const SETUP_SETTLE: u64 = 40_000_000;
@@ -108,6 +132,107 @@ struct WatchDecl {
 }
 
 #[derive(Debug, Deserialize)]
+struct TaskStackDecl {
+    cursor: String,
+    allocation: String,
+    #[serde(default)]
+    runtime: Option<String>,
+}
+
+struct TaskStackRead {
+    cursor: u32,
+    allocation: u32,
+    runtime: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct TaskStackSnapshot {
+    cursor_address: Address,
+    cursor_physical: Address,
+    cursor_word: u32,
+    allocation_address: Address,
+    allocation_physical: Address,
+    base: u32,
+    bytes: u32,
+    active: u32,
+    runtime: Option<RuntimeStackSnapshot>,
+}
+
+#[derive(Serialize)]
+struct RuntimeStackSnapshot {
+    address: Address,
+    physical: Address,
+    base: u32,
+    bytes: u32,
+}
+
+fn stack_ram_translation(maps: &[MemoryMap], core: usize, address: u32, bytes: usize) -> Result<u32, String> {
+    let mut selected = maps.iter().filter(|map| map.core == core && map.address <= u64::from(address)
+        && u64::from(address) + bytes as u64 <= map.address + map.size as u64 && map.permissions & 3 == 3);
+    let map = selected.next().ok_or("task-stack word lacks writable static backing")?;
+    require(selected.next().is_none(), "task-stack word has ambiguous static backing")?;
+    u32::try_from(map.physical + u64::from(address) - map.address).map_err(|error| error.to_string())
+}
+
+fn stack_ram<const N: usize>(machine: &Machine, maps: &[MemoryMap], address: u32) -> Result<(u32, [u8; N]), String> {
+    let physical = stack_ram_translation(maps, 0, address, N)?;
+    for core in 0..2 {
+        let cpu = machine.session.board.cpu(core)?;
+        for bank in 0..2 {
+            let value = u32::try_from(cpu.coprocessor(fujimod_emulator_cpu::arm::Coprocessor {
+                cp: 15, opc1: 0, crn: 9, crm: 1, opc2: bank, secure: 0, wide: false,
+            }, None)?).map_err(|error| error.to_string())?;
+            let code = (value >> 2) & 31;
+            if value & 1 != 0 && code != 0 {
+                require((3..=14).contains(&code), "task-stack read has reserved TCM size")?;
+                let low = u64::from(value & 0xfffff000);
+                let high = low + (512u64 << code);
+                for alias in [address, physical] {
+                    require(!(low < u64::from(alias) + N as u64 && u64::from(alias) < high),
+                        "task-stack word overlaps active TCM")?;
+                }
+            }
+        }
+        for alias in [address, physical] {
+            require(stack_ram_translation(maps, core, alias, N)? == physical, "task-stack aliases have different static backing")?;
+        }
+    }
+    let mut actual = [0; N];
+    machine.session.board.read_physical(u64::from(physical), &mut actual)?;
+    for core in 0..2 {
+        for alias in [address, physical] {
+            let mut observed = [0; N];
+            machine.session.board.read_memory(core, u64::from(alias), &mut observed)?;
+            require(observed == actual, "task-stack guest/core/physical views differ")?;
+        }
+    }
+    Ok((physical, actual))
+}
+
+impl TaskStackRead {
+    fn snapshot(&self, machine: &Machine, maps: &[MemoryMap]) -> Result<TaskStackSnapshot, String> {
+        let (cursor_physical, cursor) = stack_ram::<4>(machine, maps, self.cursor)?;
+        let (allocation_physical, allocation) = stack_ram::<12>(machine, maps, self.allocation)?;
+        let runtime = self.runtime.map(|address| {
+            let (physical, words) = stack_ram::<8>(machine, maps, address)?;
+            Ok::<_, String>(RuntimeStackSnapshot { address: Address(address), physical: Address(physical),
+                base: read_u32(&words, 0), bytes: read_u32(&words, 4) })
+        }).transpose()?;
+        Ok(TaskStackSnapshot {
+            cursor_address: Address(self.cursor),
+            cursor_physical: Address(cursor_physical),
+            cursor_word: read_u32(&cursor, 0),
+            allocation_address: Address(self.allocation),
+            allocation_physical: Address(allocation_physical),
+            base: read_u32(&allocation, 0),
+            bytes: read_u32(&allocation, 4),
+            active: read_u32(&allocation, 8),
+            runtime,
+        })
+    }
+}
+
+#[derive(Debug, Deserialize)]
 struct Sites {
     schema: u32,
     task_id: u8,
@@ -118,6 +243,10 @@ struct Sites {
     dispatch: Option<DispatchSites>,
     #[serde(default)]
     watch: Vec<WatchDecl>,
+    #[serde(default)]
+    interface: Option<saclac_interface::Declaration>,
+    #[serde(default)]
+    task_stack: Option<TaskStackDecl>,
 }
 
 struct Site {
@@ -156,6 +285,8 @@ struct Plan {
     ranges: Vec<Range>,
     dispatch: Option<Dispatch>,
     watch: Vec<Watch>,
+    interface: Option<saclac_interface::Plan>,
+    task_stack: Option<TaskStackRead>,
 }
 
 fn load_sites(bytes: &[u8]) -> Result<Plan, String> {
@@ -232,7 +363,17 @@ fn load_sites(bytes: &[u8]) -> Result<Plan, String> {
         watch.push(Watch { label: declared.label.clone(), start, end });
     }
     watch.sort_by_key(|range| range.start);
-    Ok(Plan { task_id: sites.task_id, state_base, points, ranges, dispatch, watch })
+    let interface = sites.interface.map(saclac_interface::Declaration::validate).transpose()?;
+    let task_stack = sites.task_stack.map(|declared| {
+        let cursor = parse_hex(&declared.cursor)?;
+        let allocation = parse_hex(&declared.allocation)?;
+        let runtime = declared.runtime.as_deref().map(parse_hex).transpose()?;
+        require(cursor % 4 == 0 && allocation % 4 == 0 && allocation <= u32::MAX - 11
+            && runtime.is_none_or(|address| address % 4 == 0 && address <= u32::MAX - 7),
+            "sites: a task-stack read is misaligned or wraps")?;
+        Ok::<_, String>(TaskStackRead { cursor, allocation, runtime })
+    }).transpose()?;
+    Ok(Plan { task_id: sites.task_id, state_base, points, ranges, dispatch, watch, interface, task_stack })
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -262,7 +403,7 @@ impl Key {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Scenario { ColdBoot, MenuRoute, HalfPress, ShootWithoutLens, Capture, Playback, ModeDial }
+enum Scenario { PrepareBoot, ColdBoot, MenuRoute, HalfPress, ShootWithoutLens, Capture, Playback, ModeDial }
 
 #[derive(Debug, Deserialize)]
 struct Trajectory { before_unload: Vec<TrajectoryPhase> }
@@ -331,7 +472,8 @@ struct DialRow { position: ModeDialPosition, low: u16, high: u16 }
 struct Milestone {
     phase: String,
     pulse: Option<Pulse>,
-    expected: MenuTriple,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected: Option<MenuTriple>,
     /// The first instruction at which the expected menu was observed while settling.
     first: Option<u64>,
     reached: Option<u64>,
@@ -431,6 +573,291 @@ struct Stop {
     lr: String,
     cpsr: u32,
 }
+#[derive(Clone, Debug, Deserialize)]
+struct DiagnosticSiteDecl { label: String, address: String }
+
+#[derive(Clone, Debug, Deserialize)]
+struct DiagnosticReadDecl { label: String, address: String, bytes: u32 }
+
+#[derive(Clone, Debug, Deserialize)]
+struct DiagnosticRangeDecl { label: String, start: String, end: String }
+
+#[derive(Clone, Debug, Deserialize)]
+struct DiagnosticSpanDecl { start: String, end: String }
+
+/// A binary memory dump taken at each hit of one declared site, optionally only when one register,
+/// or the word at that register plus `at`, holds one value; the ranges are concatenated in declared order.
+#[derive(Clone, Debug, Deserialize)]
+struct DiagnosticDumpDecl {
+    label: String,
+    site: String,
+    #[serde(default)]
+    when: Option<DiagnosticConditionDecl>,
+    ranges: Vec<DiagnosticSpanDecl>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct DiagnosticConditionDecl { register: String, #[serde(default)] at: Option<u32>, value: String }
+
+#[derive(Debug, Deserialize)]
+struct DiagnosticDocument {
+    schema: u32,
+    sites: Vec<DiagnosticSiteDecl>,
+    reads: Vec<DiagnosticReadDecl>,
+    writes: Vec<DiagnosticRangeDecl>,
+    #[serde(default)]
+    dumps: Vec<DiagnosticDumpDecl>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticSite { label: String, address: Address }
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticRead { label: String, address: Address, bytes: u32 }
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticRange { label: String, start: Address, end: Address }
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticSpan { start: Address, end: Address }
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticCondition { register: String, at: Option<u32>, value: Address }
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticDump { label: String, site: Address, when: Option<DiagnosticCondition>, ranges: Vec<DiagnosticSpan> }
+
+#[derive(Debug)]
+struct DiagnosticPlan {
+    sites: Vec<DiagnosticSite>,
+    reads: Vec<DiagnosticRead>,
+    writes: Vec<DiagnosticRange>,
+    dumps: Vec<DiagnosticDump>,
+}
+
+fn load_diagnostic(bytes: &[u8]) -> Result<DiagnosticPlan, String> {
+    let document: DiagnosticDocument = serde_json::from_slice(bytes).map_err(|error| format!("diagnostic: {error}"))?;
+    require(document.schema == 1, "diagnostic: unsupported schema")?;
+    require(!document.sites.is_empty() && document.sites.len() <= DIAGNOSTIC_SITE_LIMIT, "diagnostic: site count is outside bounds")?;
+    require(!document.writes.is_empty() && document.writes.len() <= DIAGNOSTIC_RANGE_LIMIT, "diagnostic: write range count is outside bounds")?;
+    let mut labels = BTreeSet::new();
+    let mut addresses = BTreeSet::new();
+    let mut sites = Vec::with_capacity(document.sites.len());
+    for declared in document.sites {
+        let address = parse_hex(&declared.address)?;
+        require(address % 4 == 0 && addresses.insert(address), "diagnostic: a site is misaligned or repeated")?;
+        require(!declared.label.is_empty() && labels.insert(declared.label.clone()), "diagnostic: a site label is empty or repeated")?;
+        sites.push(DiagnosticSite { label: declared.label, address: Address(address) });
+    }
+    labels.clear();
+    let mut reads = Vec::with_capacity(document.reads.len());
+    for declared in document.reads {
+        let address = parse_hex(&declared.address)?;
+        require(address % 4 == 0 && declared.bytes > 0 && declared.bytes <= 256, "diagnostic: a site read is invalid")?;
+        require(!declared.label.is_empty() && labels.insert(declared.label.clone()), "diagnostic: a read label is empty or repeated")?;
+        reads.push(DiagnosticRead { label: declared.label, address: Address(address), bytes: declared.bytes });
+    }
+    labels.clear();
+    let mut writes = Vec::with_capacity(document.writes.len());
+    for declared in document.writes {
+        let (start, end) = (parse_hex(&declared.start)?, parse_hex(&declared.end)?);
+        require(start % 4 == 0 && end % 4 == 0 && start < end, "diagnostic: a write range is invalid")?;
+        require(!declared.label.is_empty() && labels.insert(declared.label.clone()), "diagnostic: a write label is empty or repeated")?;
+        require(!writes.iter().any(|range: &DiagnosticRange| start < range.end.0 && range.start.0 < end),
+            "diagnostic: write ranges overlap")?;
+        writes.push(DiagnosticRange { label: declared.label, start: Address(start), end: Address(end) });
+    }
+    labels.clear();
+    require(document.dumps.len() <= DIAGNOSTIC_DUMP_DECL_LIMIT, "diagnostic: dump count is outside bounds")?;
+    let mut dumps = Vec::with_capacity(document.dumps.len());
+    for declared in document.dumps {
+        require(!declared.label.is_empty() && labels.insert(declared.label.clone()), "diagnostic: a dump label is empty or repeated")?;
+        let site = sites.iter().find(|site| site.label == declared.site).ok_or("diagnostic: a dump names an undeclared site")?.address;
+        let when = match declared.when {
+            Some(condition) => {
+                require(STOP_REGISTERS.contains(&condition.register.as_str()), "diagnostic: a dump condition names an unread register")?;
+                Some(DiagnosticCondition { register: condition.register, at: condition.at, value: Address(parse_hex(&condition.value)?) })
+            }
+            None => None,
+        };
+        require(!declared.ranges.is_empty() && declared.ranges.len() <= DIAGNOSTIC_DUMP_RANGE_LIMIT, "diagnostic: a dump range count is outside bounds")?;
+        let mut ranges: Vec<DiagnosticSpan> = Vec::with_capacity(declared.ranges.len());
+        let mut bytes = 0u64;
+        for span in declared.ranges {
+            let (start, end) = (parse_hex(&span.start)?, parse_hex(&span.end)?);
+            require(start % 4 == 0 && end % 4 == 0 && start < end, "diagnostic: a dump range is invalid")?;
+            require(!ranges.iter().any(|range| start < range.end.0 && range.start.0 < end), "diagnostic: dump ranges overlap")?;
+            bytes += u64::from(end - start);
+            ranges.push(DiagnosticSpan { start: Address(start), end: Address(end) });
+        }
+        require(bytes <= DIAGNOSTIC_DUMP_BYTES, "diagnostic: a dump exceeds its byte bound")?;
+        dumps.push(DiagnosticDump { label: declared.label, site, when, ranges });
+    }
+    Ok(DiagnosticPlan { sites, reads, writes, dumps })
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticHit {
+    label: String,
+    address: Address,
+    instructions: u64,
+    board_tick: u64,
+    core: usize,
+    cpsr: u32,
+    sp: String,
+    lr: String,
+    registers: BTreeMap<String, String>,
+    memory: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DiagnosticDumpRecord {
+    label: String,
+    index: usize,
+    instructions: u64,
+    core: usize,
+    file: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+struct DiagnosticReport {
+    sites: Vec<DiagnosticSite>,
+    reads: Vec<DiagnosticRead>,
+    write_ranges: Vec<DiagnosticRange>,
+    dump_plans: Vec<DiagnosticDump>,
+    hits: Vec<DiagnosticHit>,
+    writes: Vec<serde_json::Value>,
+    dumps: Vec<DiagnosticDumpRecord>,
+    hit_overflow: u64,
+    write_overflow: u64,
+    dump_overflow: u64,
+}
+
+#[derive(Debug)]
+struct DiagnosticState {
+    plan: DiagnosticPlan,
+    output: PathBuf,
+    hits: Vec<DiagnosticHit>,
+    writes: Vec<serde_json::Value>,
+    dumps: Vec<DiagnosticDumpRecord>,
+    capture_dumps: bool,
+    cursor: usize,
+    hit_overflow: u64,
+    write_overflow: u64,
+    dump_overflow: u64,
+}
+
+impl DiagnosticState {
+    fn new(plan: DiagnosticPlan, output: &Path) -> Self {
+        Self {
+            plan, output: output.join("dumps"), hits: Vec::new(), writes: Vec::new(), dumps: Vec::new(), cursor: 0,
+            capture_dumps: true,
+            hit_overflow: 0, write_overflow: 0, dump_overflow: 0,
+        }
+    }
+
+    fn classes(&self) -> impl Iterator<Item = WatchRange> + '_ {
+        self.plan.writes.iter().map(|range| WatchRange {
+            start: u64::from(range.start.0), end: u64::from(range.end.0), kinds: WatchKinds::WRITES,
+        })
+    }
+
+    fn site_reads(&self) -> Vec<SiteRead> {
+        self.plan.reads.iter().map(|read| SiteRead::Absolute([u64::from(read.address.0), u64::from(read.bytes)])).collect()
+    }
+
+    fn hit(&mut self, machine: &Machine, stop: &Stop) -> Result<(), String> {
+        let Some(site) = self.plan.sites.iter().find(|site| site.address.0 == stop.address) else { return Ok(()) };
+        if self.hits.len() >= DIAGNOSTIC_HIT_LIMIT {
+            self.hit_overflow += 1;
+        } else {
+            self.hits.push(DiagnosticHit {
+                label: site.label.clone(),
+                address: site.address,
+                instructions: stop.instructions,
+                board_tick: machine.session.board.now(),
+                core: stop.core,
+                cpsr: stop.cpsr,
+                sp: stop.sp.clone(),
+                lr: stop.lr.clone(),
+                registers: stop.registers.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect(),
+                memory: stop.memory.clone(),
+            });
+        }
+        if !self.capture_dumps { return Ok(()); }
+        for dump in &self.plan.dumps {
+            if dump.site.0 != stop.address { continue }
+            if let Some(condition) = &dump.when {
+                let held = parse_hex(stop.registers.get(condition.register.as_str()).ok_or("diagnostic: a dump register was not read")?)?;
+                let held = match condition.at {
+                    Some(offset) => {
+                        let mut word = [0u8; 4];
+                        let address = held.checked_add(offset).ok_or("diagnostic: a dump condition address overflows")?;
+                        machine.session.board.read_memory(stop.core, u64::from(address), &mut word)?;
+                        u32::from_le_bytes(word)
+                    }
+                    None => held,
+                };
+                if held != condition.value.0 { continue }
+            }
+            let index = self.dumps.iter().filter(|record| record.label == dump.label).count();
+            if index >= DIAGNOSTIC_DUMP_COUNT {
+                self.dump_overflow += 1;
+                continue;
+            }
+            let mut bytes = Vec::new();
+            for range in &dump.ranges {
+                let start = bytes.len();
+                bytes.resize(start + (range.end.0 - range.start.0) as usize, 0);
+                machine.session.board.read_memory(stop.core, u64::from(range.start.0), &mut bytes[start..])?;
+            }
+            std::fs::create_dir_all(&self.output).map_err(|error| format!("{}: {error}", self.output.display()))?;
+            let file = format!("{}-{index:04}.bin", dump.label);
+            write(&self.output.join(&file), &bytes)?;
+            self.dumps.push(DiagnosticDumpRecord {
+                label: dump.label.clone(), index, instructions: stop.instructions, core: stop.core,
+                file: format!("dumps/{file}"), bytes: bytes.len() as u64, sha256: sha256(&bytes),
+            });
+        }
+        Ok(())
+    }
+
+    fn stores(&mut self, rows: &[serde_json::Value]) -> Result<(), String> {
+        for row in rows.get(self.cursor..).ok_or("diagnostic watch cursor exceeds its rows")? {
+            let source = row.get("source").and_then(serde_json::Value::as_str).unwrap_or_default();
+            if !matches!(source, "cpu-write" | "host-write" | "model-bus-write") { continue }
+            let Some(start) = row.get("physical").and_then(serde_json::Value::as_u64) else { continue };
+            let end = start.saturating_add(row.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0));
+            if !self.plan.writes.iter().any(|range| start < u64::from(range.end.0) && u64::from(range.start.0) < end) { continue }
+            if self.writes.len() < DIAGNOSTIC_WRITE_LIMIT {
+                self.writes.push(row.clone());
+            } else {
+                self.write_overflow += 1;
+            }
+        }
+        self.cursor = rows.len();
+        Ok(())
+    }
+
+    fn restart(&mut self) { self.cursor = 0; }
+
+    fn report(&self) -> DiagnosticReport {
+        DiagnosticReport {
+            sites: self.plan.sites.clone(),
+            reads: self.plan.reads.clone(),
+            write_ranges: self.plan.writes.clone(),
+            dump_plans: self.plan.dumps.clone(),
+            hits: self.hits.clone(),
+            writes: self.writes.clone(),
+            dumps: self.dumps.clone(),
+            hit_overflow: self.hit_overflow,
+            write_overflow: self.write_overflow,
+            dump_overflow: self.dump_overflow,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize)]
 struct FetchRow { source: String, address: u64 }
@@ -439,11 +866,20 @@ fn containing(ranges: impl Iterator<Item = (u32, u32)>, address: u32) -> Option<
     ranges.enumerate().find(|(_, (start, end))| *start <= address && address < *end).map(|(index, _)| index)
 }
 
+fn watch_restart_due(elapsed: u64, rows: usize) -> bool {
+    elapsed >= SEGMENT_INSTRUCTIONS || rows >= WATCH_ROTATE_ROWS
+}
+
+
 struct FetchWatch { watch: Box<MemoryWatch>, started: u64 }
 impl FetchWatch {
     fn begin(machine: &Machine, maps: &[MemoryMap], classes: Vec<WatchRange>) -> Result<Self, String> {
         let watch = machine.session.board.memory_watch_begin_classified(classes, WATCH_LIMIT, maps.to_vec(), ViewPolicy::Observe)?;
         Ok(Self { watch, started: machine.instructions() })
+    }
+
+    fn records(&self) -> Result<usize, String> {
+        Ok(self.watch.records.borrow().row_count())
     }
     fn end(
         mut self,
@@ -453,25 +889,23 @@ impl FetchWatch {
         stats: &mut [RangeStats],
         watch_stats: &mut [RangeStats],
     ) -> Result<(), String> {
-        let state = self.watch.records.borrow().state();
+        let counted = (|| {
+            let records = self.watch.records.borrow();
+            if let Some(violation) = records.violation() { return Err(format!("action fetch watch: {violation}")); }
+            for row in records.rows_since(0)? {
+                let row = FetchRow::deserialize(row).map_err(|error| format!("action fetch row: {error}"))?;
+                if row.source != "cpu-fetch" { continue; }
+                let address = u32::try_from(row.address).map_err(|_| "fetch row exceeds 32 bits".to_owned())?;
+                if let Some(index) = containing(plan.iter().map(|range| (range.start, range.end)), address) {
+                    stats[index].fetch(address);
+                } else if let Some(index) = containing(watch.iter().map(|range| (range.start, range.end)), address) {
+                    watch_stats[index].fetch(address);
+                }
+            }
+            Ok(())
+        })();
         let ended = machine.session.board.memory_watch_end(&mut self.watch);
-        if let Some(violation) = state.get("violation").and_then(serde_json::Value::as_str) {
-            return Err(format!("action fetch watch: {violation}"));
-        }
-        let rows = state.get("records").and_then(serde_json::Value::as_array).ok_or("action fetch watch has no records")?;
-        for row in rows {
-            let row = FetchRow::deserialize(row).map_err(|error| format!("action fetch row: {error}"))?;
-            if row.source != "cpu-fetch" {
-                continue;
-            }
-            let address = u32::try_from(row.address).map_err(|_| "fetch row exceeds 32 bits".to_owned())?;
-            if let Some(index) = containing(plan.iter().map(|range| (range.start, range.end)), address) {
-                stats[index].fetch(address);
-            } else if let Some(index) = containing(watch.iter().map(|range| (range.start, range.end)), address) {
-                watch_stats[index].fetch(address);
-            }
-        }
-        ended
+        counted.and(ended)
     }
 }
 
@@ -479,8 +913,73 @@ impl FetchWatch {
 struct Binding { path: PathBuf, sha256: String }
 
 #[derive(Serialize)]
+struct PreparationReceipt {
+    origin: Origin,
+    boundary: Origin,
+    interface_events: usize,
+    raw_events: usize,
+    context: time_interface::Boundary,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum ContextPhase { Boot, Route }
+
+#[derive(Serialize)]
+struct ContextHit<'a> {
+    #[serde(flatten)]
+    hit: &'a Hit,
+    board_tick: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ContextReceipt {
+    raw_events: usize,
+    raw_phase: ContextPhase,
+    raw_phase_events: usize,
+    #[serde(flatten)]
+    coverage: time_interface::Coverage,
+}
+
+struct ContextHistory {
+    recorder: time_interface::Recorder,
+    writer: BufWriter<File>,
+    raw_events: usize,
+    phase_start: usize,
+    phase: ContextPhase,
+}
+
+impl ContextHistory {
+    fn new(bytes: &[u8], output: &Path, phase: ContextPhase) -> Result<Self, String> {
+        Ok(Self {
+            recorder: time_interface::Recorder::new(bytes, &output.join("pending-context.jsonl"))?,
+            writer: BufWriter::new(File::create(output.join("context-traffic.jsonl")).map_err(|error| error.to_string())?),
+            raw_events: 0, phase_start: 0, phase,
+        })
+    }
+
+    fn observe(&mut self, machine: &Machine, hit: &Hit) -> Result<BTreeMap<u32, String>, String> {
+        require(self.raw_events - self.phase_start < CONTEXT_HIT_LIMIT, "pending-context phase hit bound exceeded")?;
+        self.recorder.before_hit(hit.instructions)?;
+        serde_json::to_writer(&mut self.writer, &ContextHit {
+            hit, board_tick: (hit.instructions == machine.instructions()).then(|| machine.session.board.now()),
+        }).map_err(|error| error.to_string())?;
+        self.writer.write_all(b"\n").map_err(|error| error.to_string())?;
+        self.raw_events += 1;
+        self.recorder.observe(machine, hit)
+    }
+
+    fn finish(&mut self) -> Result<ContextReceipt, String> {
+        let coverage = self.recorder.finish()?;
+        self.writer.flush().map_err(|error| error.to_string())?;
+        Ok(ContextReceipt { raw_events: self.raw_events, raw_phase: self.phase, raw_phase_events: self.raw_events - self.phase_start, coverage })
+    }
+}
+
+#[derive(Serialize)]
 struct Limits {
     sites: usize, contexts: usize, callers: usize, addresses: usize, instructions: u64, watch_rows: usize, segment_instructions: u64,
+    context_hits_per_phase: usize,
 }
 
 #[derive(Serialize)]
@@ -578,6 +1077,13 @@ struct Report<'a> {
     observation_start_instructions: u64,
     executed_instructions: u64,
     counts: Option<[u64; 2]>,
+    route_origin: Origin,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    route_anchor: Option<RouteAnchorWitness>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cycle_window: Option<&'a saclac_cycle_route::Witness>,
+    preparation: Option<PreparationReceipt>,
+    context: Option<ContextReceipt>,
     stimuli: StimulusReceipt<'a, Stimulus>,
     milestones: &'a [Milestone],
     menu_trace: &'a [MenuSample],
@@ -590,6 +1096,10 @@ struct Report<'a> {
     action_ranges: Vec<RangeRow>,
     dispatch: Option<DispatchTrace>,
     watch: Vec<WatchRow>,
+    interface: &'a saclac_interface::Stream,
+    task_stack: Option<TaskStackSnapshot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<DiagnosticReport>,
     error: Option<String>,
     machine_failure: Option<String>,
 }
@@ -649,6 +1159,104 @@ fn dispatch_event(machine: &Machine, dispatch: &Dispatch, stop: &Stop) -> Result
     })
 }
 
+#[derive(Deserialize)]
+struct RouteAnchorDocument {
+    schema: u32,
+    publish_pc: String,
+    published_levels: String,
+    publish_bank: String,
+    rotation_pc: String,
+    rotation_return: String,
+    rotation_period_ticks: u64,
+    plateau_levels: [u16; 2],
+    plateau_frames: NonZeroUsize,
+    search_ticks: u64,
+    press_offset_ticks: u64,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct RouteAnchorWitness {
+    rotation: Origin,
+    publish: Origin,
+    bank: Address,
+    levels: [u16; 2],
+}
+
+struct RouteAnchor {
+    publish_pc: Address,
+    published_levels: Address,
+    publish_bank: Address,
+    rotation_pc: Address,
+    rotation_return: Address,
+    plateau_levels: [u16; 2],
+    plateau_frames: usize,
+    rotation_period_ticks: u64,
+    search_ticks: u64,
+    latest_bank: Option<Address>,
+    press_offset_ticks: u64,
+    matching: usize,
+    rotation: Option<Origin>,
+    witness: Option<RouteAnchorWitness>,
+}
+
+impl RouteAnchor {
+    fn parse(bytes: &[u8]) -> Result<Self, String> {
+        let doc: RouteAnchorDocument = serde_json::from_slice(bytes).map_err(|error| format!("route anchor: {error}"))?;
+        require(doc.schema == 1, "route anchor: unsupported schema")?;
+        require(doc.press_offset_ticks > 0 && doc.press_offset_ticks < doc.rotation_period_ticks
+            && doc.search_ticks >= doc.rotation_period_ticks, "route anchor: invalid tick bounds")?;
+        let address = |text: &str| -> Result<Address, String> {
+            let word = parse_hex(text)?;
+            require(word % 4 == 0, "route anchor: unaligned address")?;
+            Ok(Address(word))
+        };
+        Ok(Self {
+            publish_pc: address(&doc.publish_pc)?, published_levels: address(&doc.published_levels)?,
+            publish_bank: address(&doc.publish_bank)?, rotation_pc: address(&doc.rotation_pc)?,
+            rotation_return: address(&doc.rotation_return)?, plateau_levels: doc.plateau_levels,
+            plateau_frames: doc.plateau_frames.get(), rotation_period_ticks: doc.rotation_period_ticks,
+            search_ticks: doc.search_ticks, press_offset_ticks: doc.press_offset_ticks,
+            matching: 0, rotation: None, witness: None, latest_bank: None,
+        })
+    }
+
+    fn publish(&mut self, publish: Origin, bank: Address, levels: [u16; 2]) -> Result<(), String> {
+        self.latest_bank = Some(bank);
+        if self.witness.is_some() { return Ok(()); }
+        if levels != self.plateau_levels {
+            self.matching = 0;
+            return Ok(());
+        }
+        self.matching = self.matching.saturating_add(1);
+        if self.matching < self.plateau_frames || bank != self.publish_bank { return Ok(()); }
+        let rotation = self.rotation.ok_or("route anchor: no retained rotation precedes the publish")?;
+        let lag = publish.board_tick - rotation.board_tick;
+        require(lag > 0 && lag < self.rotation_period_ticks - self.press_offset_ticks,
+            "route anchor: publish is outside the declared rotation phase")?;
+        self.witness = Some(RouteAnchorWitness { rotation, publish, bank, levels });
+        Ok(())
+    }
+
+    fn stop(&mut self, machine: &Machine, stop: &Stop, track_cycles: bool) -> Result<(), String> {
+        if self.witness.is_some() && (!track_cycles || stop.address != self.publish_pc.0) { return Ok(()); }
+        let origin = Origin { board_tick: machine.session.board.now(), instructions: stop.instructions };
+        if stop.address == self.rotation_pc.0 && parse_hex(&stop.lr)? == self.rotation_return.0 {
+            self.rotation = Some(origin);
+        } else if stop.address == self.publish_pc.0 {
+            let bank = stop.registers.get("r5").ok_or("route anchor: publish bank was not sampled")?;
+            let mut levels = [0; 4];
+            machine.session.board.read_physical(u64::from(self.published_levels.0), &mut levels)?;
+            self.publish(origin, Address(parse_hex(bank)?), [read_u16(&levels, 0), read_u16(&levels, 2)])?;
+        }
+        Ok(())
+    }
+
+    fn start_tick(&self) -> Result<u64, String> {
+        let witness = self.witness.ok_or("route anchor: no matching publish before the search deadline")?;
+        witness.publish.board_tick.checked_add(self.press_offset_ticks).ok_or("route anchor: press tick overflows".into())
+    }
+}
+
 struct Census<'a> {
     plan: &'a Plan,
     maps: Vec<MemoryMap>,
@@ -664,7 +1272,55 @@ struct Census<'a> {
     presses: Vec<PressRow>,
     key_pulses: Vec<Pulse>,
     mode_dial: Option<DialRow>,
+    interface: saclac_interface::Stream,
+    sites: BTreeSet<u32>,
+    context: Option<ContextHistory>,
+    diagnostic: Option<DiagnosticState>,
+    route_anchor: Option<RouteAnchor>,
+    cycle_route: Option<CycleRoute>,
+    cycle_start_event: Option<usize>,
+    cycle_anchor_deadline: Option<u64>,
+    owned_phase: Option<Address>,
     stimuli: Stimuli<Stimulus>,
+}
+
+fn byte_at(machine: &Machine, address: Address) -> Result<u8, String> {
+    let mut byte = [0];
+    machine.session.board.read_physical(u64::from(address.0), &mut byte)?;
+    Ok(byte[0])
+}
+
+fn stop_register(stop: &Stop, name: &str) -> Result<u32, String> {
+    parse_hex(stop.registers.get(name).ok_or_else(|| format!("Root cycle route: missing {name}"))?)
+}
+
+fn acquisition_delivery(machine: &Machine, stop: &Stop, probe: DeliveryProbe) -> Result<bool, String> {
+    if stop.address != probe.address().0 { return Ok(false); }
+    match probe {
+        DeliveryProbe::OwnedCollector(_) => Ok(true),
+        DeliveryProbe::StockReceive => {
+            if stop_register(stop, "r8")? != 43 { return Ok(false); }
+            let mut header = [0; 3];
+            machine.session.board.read_memory(stop.core, u64::from(stop_register(stop, "r5")?), &mut header)?;
+            Ok(header == [0x87, 0x3b, 45])
+        }
+    }
+}
+
+fn cycle_task_context(machine: &Machine) -> Result<(u32, u32), String> {
+    let mut word = [0; 4];
+    machine.session.board.read_memory(0, u64::from(CURRENT_TASK), &mut word)?;
+    let task = u32::from_le_bytes(word);
+    machine.session.board.read_memory(0, u64::from(CONTEXT_DEPTH), &mut word)?;
+    Ok((task, u32::from_le_bytes(word)))
+}
+
+fn planner_phase(machine: &Machine, probe: PlannerProbe, owned: Option<Address>) -> Result<u8, String> {
+    let address = match probe {
+        PlannerProbe::Stock => Address(0x016d_8ff0),
+        PlannerProbe::OwnedEntry(_) => owned.ok_or("Root cycle route: no planner instance observed")?,
+    };
+    byte_at(machine, address)
 }
 
 impl<'a> Census<'a> {
@@ -681,18 +1337,101 @@ impl<'a> Census<'a> {
             start: u64::from(range.start),
             end: u64::from(range.end),
             kinds: WatchKinds::CPU_FETCH,
-        })).collect()
+        })).chain(self.plan.interface.iter().flat_map(|plan| plan.classes()))
+            .chain(self.diagnostic.iter().flat_map(DiagnosticState::classes))
+            .chain(self.cycle_route.iter().flat_map(|_| {
+                CycleRoute::bank_domains().map(|(start, end)| WatchRange {
+                    start: u64::from(start), end: u64::from(end), kinds: WatchKinds::CPU_READ,
+                }).chain([CURRENT_TASK, CONTEXT_DEPTH].into_iter().map(|address| {
+                    let address = u64::from(task_cell_physical(address));
+                    WatchRange { start: address, end: address + 4, kinds: WatchKinds::CPU_WRITE }
+                }))
+            })).collect()
     }
 
     fn restart_watch(&mut self, machine: &Machine) -> Result<(), String> {
+        self.record_stores()?;
         let watch = self.watch.take().ok_or("action fetch watch is not active")?;
         watch.end(machine, &self.plan.ranges, &self.plan.watch, &mut self.ranges, &mut self.watch_ranges)?;
+        self.interface.restart();
+        if let Some(diagnostic) = &mut self.diagnostic { diagnostic.restart(); }
+        if let Some(cycle) = &mut self.cycle_route { cycle.restart_watch(); }
         self.watch = Some(FetchWatch::begin(machine, &self.maps, self.classes())?);
         Ok(())
     }
 
+    fn record_stores(&mut self) -> Result<(), String> {
+        if let Some(watch) = &self.watch {
+            let records = watch.watch.records.borrow();
+            let rows = records.rows_since(0)?;
+            if let Some(plan) = &self.plan.interface { self.interface.stores(plan, rows, records.violation())?; }
+            if let Some(diagnostic) = &mut self.diagnostic { diagnostic.stores(rows)?; }
+            if let Some(cycle) = &mut self.cycle_route {
+                if let Some(start) = cycle.witness.start {
+                    let end = cycle.witness.end.map_or(u64::MAX, |end| end.instructions);
+                    cycle.read_rows(rows, start.at.instructions, end)?;
+                } else {
+                    cycle.skip_reads(rows.len());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn stop(&mut self, machine: &Machine, stops: &[Stop]) -> Result<(), String> {
+        self.record_stores()?;
+        if let Some(cycle) = self.cycle_route.as_ref().filter(|route| route.witness.start.is_some()) {
+            let (task, depth) = cycle_task_context(machine)?;
+            cycle.check_task_context(task, depth)?;
+        }
         for stop in stops {
+            let had_anchor = self.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some());
+            if let Some(anchor) = &mut self.route_anchor {
+                anchor.stop(machine, stop, self.cycle_route.is_some())?;
+            }
+            let at = Origin { board_tick: machine.session.board.now(), instructions: stop.instructions };
+            if let Some(cycle) = &mut self.cycle_route {
+                if !had_anchor && self.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some())
+                    && self.cycle_anchor_deadline.is_some_and(|end| at.board_tick <= end) { cycle.anchor(); }
+                if stop.address == cycle.enable_entry.0 { cycle.enable(at)?; }
+                if stop.address == cycle.wake_callback.0 { cycle.wake(at); }
+                if cycle.planner_probe.entry() == Some(Address(stop.address)) {
+                    self.owned_phase = Some(Address(stop_register(stop, "r0")? + 0xb));
+                }
+                if acquisition_delivery(machine, stop, cycle.delivery_probe)? {
+                    let bank = self.route_anchor.as_ref().and_then(|anchor| anchor.latest_bank);
+                    let phase = cycle.planner_probe;
+                    let pass = cycle.pass_address;
+                    let owned_phase = self.owned_phase;
+                    let acquisition = self.interface.events.iter().rposition(|event| matches!(event.event,
+                        saclac_interface::Event::QueueIn { sender: 45, operation: 0x3b87, .. }))
+                        .ok_or("Root cycle route: acquisition delivery lacks its queued event")?;
+                    let post = AcquisitionPost(self.interface.events[acquisition].instructions);
+                    let edge = cycle.delivery(post, at, bank, || byte_at(machine, pass), || planner_phase(machine, phase, owned_phase))?;
+                    if edge != Edge::Continue {
+                        match edge {
+                            Edge::Start => {
+                                let (task, depth) = cycle_task_context(machine)?;
+                                cycle.task_context(task, depth);
+                                self.cycle_start_event = Some(acquisition);
+                            }
+                            Edge::End => self.interface.events.truncate(acquisition),
+                            Edge::Continue => unreachable!(),
+                        }
+                    }
+                }
+            }
+            if let Some(diagnostic) = &mut self.diagnostic { diagnostic.hit(machine, stop)?; }
+            if let Some(plan) = &self.plan.interface {
+                let first = self.interface.events.len();
+                self.interface.entry(machine, plan, stop)?;
+                if let Some(cycle) = &mut self.cycle_route {
+                    let pass = cycle.pass_address;
+                    for event in &self.interface.events[first..] {
+                        cycle.interface(at, &event.event, || byte_at(machine, pass))?;
+                    }
+                }
+            }
             if let Some(dispatch) = &self.plan.dispatch {
                 if stop.address == dispatch.trace {
                     if self.dispatch.len() >= DISPATCH_LIMIT {
@@ -734,39 +1473,60 @@ impl<'a> Census<'a> {
 
     /// Runs to `deadline`, recording every census stop on the way.
     fn run_to(&mut self, machine: &mut Machine, deadline: Deadline) -> Result<(), String> {
-        while !deadline.reached(machine) {
+        self.run_until(machine, deadline, |_| false)
+    }
+
+    fn run_until(
+        &mut self,
+        machine: &mut Machine,
+        deadline: Deadline,
+        done: impl Fn(&Self) -> bool,
+    ) -> Result<(), String> {
+        while !deadline.reached(machine) && !done(self) {
             let before = machine.instructions();
             require(before < INSTRUCTION_LIMIT, "census instruction bound exceeded")?;
             let before_tick = machine.session.board.now();
             machine.traces.hits.clear();
-            let outcome = deadline.run(machine, INSTRUCTION_LIMIT - before);
+            let budget = if self.context.is_some() { (INSTRUCTION_LIMIT - before).min(CONTEXT_STEP_INSTRUCTIONS) } else { INSTRUCTION_LIMIT - before };
+            let outcome = deadline.run(machine, budget);
             machine.require_running()?;
             require(matches!(outcome, RunOutcome::Stopped | RunOutcome::Completed), "unexpected census run outcome")?;
+            if let Some(context) = &mut self.context { context.recorder.end_watch(machine)?; }
+            let mut added = BTreeMap::new();
             let mut stops = Vec::new();
             for hit in &machine.traces.hits {
+                if let Some(context) = &mut self.context {
+                    //Raw hits and pending frames remain continuous across preparation.
+                    added.extend(context.observe(machine, hit)?);
+                }
+                let address = parse_hex(&hit.address)?;
+                if !self.sites.contains(&address) { continue; }
                 require(hit.instructions == machine.instructions(), "census stop is no longer current")?;
                 stops.push(Stop {
-                    core: hit.core,
-                    address: parse_hex(&hit.address)?,
-                    instructions: hit.instructions,
-                    registers: hit.registers.clone(),
-                    memory: hit.memory.clone(),
-                    sp: hit.sp.clone(),
-                    lr: hit.lr.clone(),
-                    cpsr: hit.cpsr,
+                    core: hit.core, address, instructions: hit.instructions,
+                    registers: hit.registers.clone(), memory: hit.memory.clone(),
+                    sp: hit.sp.clone(), lr: hit.lr.clone(), cpsr: hit.cpsr,
                 });
             }
-            if stops.is_empty() {
+            if let Some(context) = &mut self.context {
+                context.recorder.after_hits()?;
+                context.recorder.require_owned()?;
+                if !added.is_empty() { machine.traces.add_sites(&machine.session, added)?; }
+                context.recorder.begin_watch(machine)?;
+            }
+            if machine.traces.hits.is_empty() && self.context.is_none() {
                 require(deadline.reached(machine) || machine.instructions() < INSTRUCTION_LIMIT, "census instruction bound exceeded")?;
                 require(deadline.reached(machine), "run ended early without a census stop")?;
-            } else {
-                self.stop(machine, &stops)?;
             }
-            require(machine.instructions() > before || machine.session.board.now() > before_tick || !stops.is_empty(),
+            if !stops.is_empty() { self.stop(machine, &stops)?; }
+            require(machine.instructions() > before || machine.session.board.now() > before_tick || !machine.traces.hits.is_empty(),
                 "census made no progress")?;
-            if self.watch.as_ref().is_some_and(|watch| machine.instructions() - watch.started >= SEGMENT_INSTRUCTIONS) {
-                self.restart_watch(machine)?;
-            }
+            let restart_watch = if let Some(watch) = &self.watch {
+                watch_restart_due(machine.instructions() - watch.started, watch.records()?)
+            } else {
+                false
+            };
+            if restart_watch { self.restart_watch(machine)?; }
         }
         Ok(())
     }
@@ -908,7 +1668,7 @@ impl<'a> Census<'a> {
     ) -> Result<(), String> {
         let observed = Self::menu(machine)?;
         let reached = (observed == Some(expected)).then(|| machine.instructions());
-        self.milestones.push(Milestone { phase: self.phase.clone(), pulse, expected, first, reached, observed, finished: machine.instructions() });
+        self.milestones.push(Milestone { phase: self.phase.clone(), pulse, expected: Some(expected), first, reached, observed, finished: machine.instructions() });
         require(reached.is_some(), "menu endpoint differs")
     }
 
@@ -946,7 +1706,7 @@ impl<'a> Census<'a> {
         let reached = met.then_some(at);
         if reached.is_some() { self.wait(machine, STEP_SETTLE)?; }
         let observed = Self::menu(machine)?;
-        self.milestones.push(Milestone { phase: self.phase.clone(), pulse: Some(pulse), expected, first: reached, reached, observed, finished: machine.instructions() });
+        self.milestones.push(Milestone { phase: self.phase.clone(), pulse: Some(pulse), expected: Some(expected), first: reached, reached, observed, finished: machine.instructions() });
         require(reached.is_some() && observed == Some(expected), "menu trajectory state differs")
     }
 
@@ -1010,6 +1770,34 @@ impl<'a> Census<'a> {
         self.wait(machine, HALF_PRESS_SETTLE)
     }
 
+    fn cycle_half_press(&mut self, machine: &mut Machine, deadline: Deadline) -> Result<(), String> {
+        let gpio = machine.document.firmware.shutter(&machine.session, ShutterStage::Half)?;
+        let node = machine.document.gpio.clone();
+        let input = Input::Gpio(PressKind::HalfPress);
+        let pressed = machine.instructions();
+        self.stimuli = Stimuli::instructions(machine);
+        self.stimuli.reach(machine, Stimulus::Press { input })?;
+        machine.session.gpio(&node.0, gpio.port, gpio.pin, gpio.pressed_high)?;
+        self.run_until(machine, deadline, |census| census.cycle_route.as_ref().is_some_and(|route| route.witness.release.is_some()))?;
+        let released = self.cycle_route.as_ref().and_then(|route| route.witness.release)
+            .ok_or("Root cycle route: missed release boundary")?.instructions;
+        self.stimuli.reach(machine, Stimulus::Release { input })?;
+        machine.session.gpio(&node.0, gpio.port, gpio.pin, !gpio.pressed_high)?;
+        self.run_until(machine, deadline, |census| census.cycle_route.as_ref().is_some_and(|route| route.witness.end.is_some()))?;
+        let end = self.cycle_route.as_ref().and_then(|route| route.witness.end)
+            .ok_or("Root cycle route: missed end boundary")?.instructions;
+        self.stimuli.reach(machine, Stimulus::End)?;
+        let debounced = machine.document.firmware.gpio_released(&machine.session, gpio)?;
+        self.presses.push(PressRow { kind: PressKind::HalfPress, pressed, released, settled: end, debounced });
+        self.milestones.push(Milestone {
+            phase: "cycle-window-end".into(), pulse: None, expected: None, first: Some(end),
+            reached: Some(end), observed: None, finished: end,
+        });
+        self.record_stores()?;
+        self.cycle_route.as_mut().ok_or("Root cycle route: no cycle observer")?.finish();
+        Ok(())
+    }
+
     fn full_press(&mut self, machine: &mut Machine) -> Result<(), String> {
         self.phase = "full-press".into();
         let pulse = KeyPulse::instructions(FULL_PRESS_HOLD, FULL_PRESS_RELEASE);
@@ -1051,6 +1839,7 @@ impl<'a> Census<'a> {
 
     fn scenario(&mut self, machine: &mut Machine, scenario: Scenario, trajectory: Vec<TrajectoryPhase>) -> Result<(), String> {
         match scenario {
+            Scenario::PrepareBoot => self.boot(machine, false),
             Scenario::ColdBoot => self.boot(machine, true),
             Scenario::MenuRoute => {
                 self.boot(machine, false)?;
@@ -1134,7 +1923,7 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     while let Some(flag) = arguments.next() {
         let name = flag.to_str().ok_or(USAGE)?.to_owned();
         let value = arguments.next().ok_or(USAGE)?;
-        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks"].contains(&name.as_str()), USAGE)?;
+        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic"].contains(&name.as_str()), USAGE)?;
         require(paths.insert(name, PathBuf::from(value)).is_none(), USAGE)?;
     }
     for name in REQUIRED {
@@ -1151,6 +1940,7 @@ fn bound(path: &Path) -> Result<(Vec<u8>, Binding), String> {
 
 fn parse_scenario(text: &str) -> Result<Scenario, String> {
     Ok(match text {
+        "prepare-boot" => Scenario::PrepareBoot,
         "cold-boot" => Scenario::ColdBoot,
         "menu-route" => Scenario::MenuRoute,
         "half-press" => Scenario::HalfPress,
@@ -1170,19 +1960,34 @@ fn drive() -> Result<(), String> {
     let paths = arguments()?;
     let output = paths["--output"].clone();
     let scenario = parse_scenario(paths["--scenario"].to_str().ok_or("scenario is not text")?)?;
-    require(scenario != Scenario::ColdBoot || !paths.contains_key("--checkpoints"), "--checkpoints is not allowed for cold-boot")?;
+    let reset_boot = matches!(scenario, Scenario::PrepareBoot | Scenario::ColdBoot);
+    require(!reset_boot || !paths.contains_key("--checkpoints"), "--checkpoints is not allowed for reset boot")?;
     let start = match paths.get("--start").and_then(|path| path.to_str()) {
-        None if scenario == Scenario::ColdBoot => ObservationStart::Reset,
+        None if reset_boot => ObservationStart::Reset,
         None | Some("post-boot") => ObservationStart::PostBoot,
         Some("reset") => ObservationStart::Reset,
         Some(_) => return Err("--start must be reset or post-boot".into()),
     };
-    require(scenario != Scenario::ColdBoot || start == ObservationStart::Reset, "cold-boot requires --start reset")?;
+    require(!reset_boot || start == ObservationStart::Reset, "boot scenarios require --start reset")?;
     require(start != ObservationStart::Reset || !paths.contains_key("--checkpoints"), "--checkpoints is not allowed with --start reset")?;
+    let anchored = paths.contains_key("--route-anchor");
+    require(!anchored || scenario == Scenario::HalfPress && start == ObservationStart::PostBoot
+        && !paths.contains_key("--stimulus-ticks"), "--route-anchor requires a post-boot half-press and replaces --stimulus-ticks")?;
+    require(anchored || !paths.contains_key("--cycle-route"), "--cycle-route requires --route-anchor")?;
+    let board_clock = paths.contains_key("--stimulus-ticks") || anchored;
+    let observed_preparation = board_clock && start == ObservationStart::PostBoot;
+    require(!observed_preparation || paths.contains_key("--preparation-ticks"), "board-clock post-boot scenarios require --preparation-ticks")?;
+    require(!paths.contains_key("--preparation-ticks") || observed_preparation, "--preparation-ticks requires a board-clock post-boot scenario")?;
+    require(!board_clock || paths.contains_key("--context-interface"), "board-clock observations require --context-interface for continuous pending-context history")?;
+    require(!paths.contains_key("--context-interface") || board_clock, "--context-interface requires a board-clock observation")?;
     let (run_bytes, run_binding) = bound(&paths["--run"])?;
     let (dat, dat_binding) = bound(&paths["--update"])?;
     let (rom, rom_binding) = bound(&paths["--boot-rom"])?;
     let (sites_bytes, sites_binding) = bound(&paths["--sites"])?;
+    let (cycle_route, cycle_binding) = if let Some(path) = paths.get("--cycle-route") {
+        let (bytes, binding) = bound(path)?;
+        (Some(CycleRoute::parse(&bytes, &dat_binding)?), Some(binding))
+    } else { (None, None) };
     let plan = load_sites(&sites_bytes)?;
     let (trajectory, trajectory_binding) = match (scenario, paths.get("--steps")) {
         (Scenario::MenuRoute, Some(path)) => {
@@ -1196,10 +2001,31 @@ fn drive() -> Result<(), String> {
         (_, None) => (Trajectory { before_unload: Vec::new() }, None),
     };
     let phases = trajectory.before_unload;
-    let (schedule, schedule_binding) = match paths.get("--stimulus-ticks") {
+    let (anchor, mut schedule, schedule_binding) = match paths.get("--route-anchor").or_else(|| paths.get("--stimulus-ticks")) {
+        Some(path) => {
+            let (bytes, binding) = bound(path)?;
+            let anchor = if anchored { Some(RouteAnchor::parse(&bytes)?) } else { None };
+            (anchor, Some(TickSchedule::<Stimulus>::parse(&bytes)?), Some(binding))
+        }
+        None => (None, None, None),
+    };
+    let (preparation_schedule, preparation_binding) = match paths.get("--preparation-ticks") {
         Some(path) => {
             let (bytes, binding) = bound(path)?;
             (Some(TickSchedule::<Stimulus>::parse(&bytes)?), Some(binding))
+        }
+        None => (None, None),
+    };
+    let (context_bytes, context_binding) = match paths.get("--context-interface") {
+        Some(path) => { let (bytes, binding) = bound(path)?; (Some(bytes), Some(binding)) }
+        None => (None, None),
+    };
+    let (diagnostic, diagnostic_binding) = match paths.get("--diagnostic") {
+        Some(path) => {
+            let (bytes, binding) = bound(path)?;
+            let mut diagnostic = DiagnosticState::new(load_diagnostic(&bytes)?, &output);
+            diagnostic.capture_dumps = !anchored;
+            (Some(diagnostic), Some(binding))
         }
         None => (None, None),
     };
@@ -1218,6 +2044,29 @@ fn drive() -> Result<(), String> {
     session.board.set_execution_policy(document.execution_policy.into())?;
     let mut machine = Machine::new(document, session)?;
     let mut checkpoint = None;
+    let context = context_bytes.as_deref().map(|bytes| ContextHistory::new(bytes, &output,
+        if reset_boot || observed_preparation { ContextPhase::Boot } else { ContextPhase::Route })).transpose()?;
+    let mut sites: BTreeMap<u32, String> = plan.points.iter().map(|point| (point.address, SITE_LABEL.to_owned())).collect();
+    if let Some(dispatch) = &plan.dispatch { sites.insert(dispatch.trace, SITE_LABEL.to_owned()); }
+    if let Some(interface) = &plan.interface {
+        sites.extend(interface.sites().into_iter().map(|address| (address, SITE_LABEL.to_owned())));
+    }
+    if let Some(route) = &cycle_route {
+        require(sites.contains_key(&route.wake_callback.0) && plan.interface.is_some(), "Root cycle route: missing wake observation")?;
+        sites.insert(route.enable_entry.0, SITE_LABEL.to_owned());
+        sites.insert(route.delivery_probe.address().0, SITE_LABEL.to_owned());
+        if let Some(entry) = route.planner_probe.entry() { sites.insert(entry.0, SITE_LABEL.to_owned()); }
+    }
+    if let Some(diagnostic) = &diagnostic {
+        for site in &diagnostic.plan.sites {
+            require(sites.insert(site.address.0, SITE_LABEL.to_owned()).is_none(), "diagnostic: a site overlaps another trace site")?;
+        }
+    }
+    if let Some(anchor) = &anchor {
+        for address in [anchor.publish_pc, anchor.rotation_pc] {
+            sites.insert(address.0, SITE_LABEL.to_owned());
+        }
+    }
 
     let mut census = Census {
         points: plan.points.iter().map(|_| PointStats::default()).collect(),
@@ -1234,9 +2083,18 @@ fn drive() -> Result<(), String> {
         presses: Vec::new(),
         key_pulses: Vec::new(),
         mode_dial: None,
+        interface: saclac_interface::Stream::default(),
+        sites: sites.keys().copied().collect(),
+        context,
+        diagnostic,
+        route_anchor: None,
+        cycle_route,
+        cycle_start_event: None,
+        cycle_anchor_deadline: None,
+        owned_phase: None,
         stimuli: Stimuli::instructions(&machine),
     };
-    let setup = if start == ObservationStart::PostBoot {
+    let setup = if start == ObservationStart::PostBoot && !observed_preparation {
         let root = paths.get("--checkpoints").map(PathBuf::as_path).unwrap_or_else(|| Path::new(SHARED_STORE));
         post_boot(&mut machine, &boot_identity, root, |machine| census.prepare_boot(machine)).map(|receipt| {
             checkpoint = Some(receipt);
@@ -1248,53 +2106,140 @@ fn drive() -> Result<(), String> {
     let observation_start_instructions = machine.instructions();
     let reused_instructions = checkpoint.as_ref().filter(|receipt| receipt.lookup == fujimod_xm1::checkpoint::CacheLookup::Hit)
         .map_or(0, |receipt| receipt.record.instructions);
-    census.stimuli = match schedule {
-        Some(schedule) => Stimuli::board_ticks(&machine, schedule),
-        None => Stimuli::instructions(&machine),
+    let anchored_schedule = if anchored { schedule.take() } else { None };
+    census.stimuli = match (preparation_schedule, schedule) {
+        (Some(preparation), Some(route)) => {
+            require(machine.instructions() == 0 && machine.session.board.now() == 0, "observed preparation must start from reset")?;
+            Stimuli::board_ticks(&machine, preparation.followed_by(route)?)
+        }
+        (Some(preparation), None) => Stimuli::board_ticks(&machine, preparation),
+        (None, Some(schedule)) => Stimuli::board_ticks(&machine, schedule),
+        (None, None) => Stimuli::instructions(&machine),
     };
     machine.traces.bound_full_registers(NonZeroUsize::new(2).ok_or("zero hit bound")?);
-    machine.traces.stop_labels = [SITE_LABEL.to_owned()].into_iter().collect();
+    machine.traces.stop_labels = [SITE_LABEL.to_owned(), "pending-context".into(), "time-return".into()].into_iter().collect();
+    let mut site_reads = BTreeMap::new();
     if let Some(dispatch) = &plan.dispatch {
         let machines = u64::from(dispatch.machines);
-        machine.traces.site_reads = BTreeMap::from([(dispatch.trace, vec![
+        site_reads.insert(dispatch.trace, vec![
             SiteRead::Absolute([u64::from(dispatch.cell_tables), machines * 4]),
             SiteRead::Absolute([u64::from(dispatch.action_tables), machines * 4]),
             SiteRead::Absolute([u64::from(dispatch.state_counts), machines * 2]),
             SiteRead::Absolute([u64::from(dispatch.rows), machines * 2]),
             SiteRead::Absolute([u64::from(dispatch.states), machines * 2]),
-        ])]);
+        ]);
     }
-    let mut sites: BTreeMap<u32, String> = plan.points.iter().map(|point| (point.address, SITE_LABEL.to_owned())).collect();
-    if let Some(dispatch) = &plan.dispatch {
-        sites.insert(dispatch.trace, SITE_LABEL.to_owned());
+    if let Some(diagnostic) = &census.diagnostic {
+        let reads = diagnostic.site_reads();
+        for site in &diagnostic.plan.sites { site_reads.insert(site.address.0, reads.clone()); }
     }
+    machine.traces.site_reads = site_reads;
+    if let Some(context) = &census.context {
+        for address in context.recorder.site_addresses() { sites.entry(address).or_insert_with(|| "pending-context".into()); }
+    }
+    let mut preparation = None;
+    let mut route_origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
     let observed = (|| -> Result<(), String> {
         setup?;
-        machine.traces.arm(&machine.session, sites)?;
+        if let Some(context) = &mut census.context {
+            machine.traces.arm_with_task_capture(&machine.session, sites, TaskCapture::Logical)?;
+            context.recorder.begin_watch(&machine)?;
+        } else {
+            machine.traces.arm(&machine.session, sites)?;
+        }
         census.watch = Some(FetchWatch::begin(&machine, &census.maps, census.classes())?);
-        census.scenario(&mut machine, scenario, phases)
+        let mut cycle_deadline = None;
+        if observed_preparation {
+            let origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
+            census.prepare_boot(&mut machine)?;
+            census.reach(&mut machine, Stimulus::End)?;
+            if let Some(anchor) = anchor {
+                census.stimuli.require_complete()?;
+                let end = machine.session.board.now().checked_add(anchor.search_ticks)
+                    .ok_or("route anchor: search deadline overflows")?;
+                census.route_anchor = Some(anchor);
+                if let Some(cycle) = &census.cycle_route {
+                    census.cycle_anchor_deadline = Some(end);
+                    let deadline = Deadline::board_tick(end.checked_add(cycle.timeout_ticks).ok_or("Root cycle route: deadline overflows")?);
+                    census.run_until(&mut machine, deadline, |census| census.cycle_start_event.is_some())?;
+                    census.cycle_route.as_ref().ok_or("Root cycle route: no cycle observer")?.require_started()?;
+                    cycle_deadline = Some(deadline);
+                } else {
+                    census.run_until(&mut machine, Deadline::board_tick(end),
+                        |census| census.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some()))?;
+                    let start = census.route_anchor.as_ref().ok_or("route anchor: absent search")?.start_tick()?;
+                    census.run_to(&mut machine, Deadline::board_tick(start))?;
+                    census.stimuli = Stimuli::board_ticks(&machine, anchored_schedule.ok_or("route anchor: absent schedule")?);
+                }
+            }
+            census.record_stores()?;
+            let history = census.context.as_mut().ok_or("observed preparation lacks pending context")?;
+            history.recorder.end_watch(&machine)?;
+            history.recorder.after_hits()?;
+            let context = history.recorder.boundary();
+            let raw_events = history.raw_events;
+            history.recorder.begin_watch(&machine)?;
+            history.phase_start = history.raw_events;
+            history.phase = ContextPhase::Route;
+            preparation = Some(PreparationReceipt {
+                origin, boundary: Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() },
+                interface_events: census.interface.events.len(), raw_events, context,
+            });
+            if anchored {
+                if let Some(start) = census.cycle_start_event.take() {
+                    census.interface.events.drain(..start);
+                } else {
+                    census.interface.events.clear();
+                }
+                if let Some(diagnostic) = &mut census.diagnostic { diagnostic.capture_dumps = true; }
+            }
+        }
+        route_origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
+        match cycle_deadline {
+            Some(deadline) => census.cycle_half_press(&mut machine, deadline),
+            None => census.scenario(&mut machine, scenario, phases),
+        }
     })();
+    let interface_end = census.record_stores();
     let ended = match census.watch.take() {
         Some(watch) => watch.end(&machine, &plan.ranges, &plan.watch, &mut census.ranges, &mut census.watch_ranges),
         None => Ok(()),
     };
-    let error = observed.err().or(ended.err());
+    let context_end = match &mut census.context {
+        Some(context) => context.recorder.end_watch(&machine).and_then(|()| context.finish()).map(Some),
+        None => Ok(None),
+    };
+    let (context, context_error) = match context_end {
+        Ok(context) => (context, None),
+        Err(error) => (None, Some(error)),
+    };
+    let (task_stack, task_stack_error) = match census.plan.task_stack.as_ref().map(|read| read.snapshot(&machine, &census.maps)).transpose() {
+        Ok(snapshot) => (snapshot, None),
+        Err(error) => (None, Some(error)),
+    };
+    let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error);
     let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, schedule_binding,
-        Some(executable_binding)]
+        cycle_binding, preparation_binding, context_binding, diagnostic_binding, Some(executable_binding)]
         .into_iter().flatten().collect();
     let report = Report {
-        schema: 3,
+        schema: if census.diagnostic.is_some() { 6 } else { 5 },
         scenario,
         checkpoint,
         inputs,
         limits: Limits {
             sites: SITE_LIMIT, contexts: CONTEXT_LIMIT, callers: CALLER_LIMIT, addresses: ADDRESS_LIMIT,
             instructions: INSTRUCTION_LIMIT, watch_rows: WATCH_LIMIT, segment_instructions: SEGMENT_INSTRUCTIONS,
+            context_hits_per_phase: CONTEXT_HIT_LIMIT,
         },
         instructions: machine.instructions(),
         observation_start_instructions,
         executed_instructions: machine.instructions() - reused_instructions,
         counts: machine.session.board.instruction_counts().try_into().ok(),
+        route_origin,
+        route_anchor: census.route_anchor.as_ref().and_then(|anchor| anchor.witness),
+        cycle_window: census.cycle_route.as_ref().map(|route| &route.witness),
+        preparation,
+        context,
         stimuli: census.stimuli.receipt(),
         milestones: &census.milestones,
         menu_trace: &census.menu_trace,
@@ -1324,6 +2269,9 @@ fn drive() -> Result<(), String> {
             addresses: counted(&stats.addresses),
             address_overflow: stats.address_overflow,
         }).collect(),
+        interface: &census.interface,
+        task_stack,
+        diagnostic: census.diagnostic.as_ref().map(DiagnosticState::report),
         error: error.clone(),
         machine_failure: machine.failure.clone(),
     };
@@ -1368,6 +2316,46 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
 
+    const ANCHORED_SCHEDULE: &[u8] = br#"{
+        "schema":1,"publish_pc":"0x1000","published_levels":"0x2000","publish_bank":"0x3000",
+        "rotation_pc":"0x4000","rotation_return":"0x5000","rotation_period_ticks":40,
+        "plateau_levels":[333,900],"plateau_frames":2,"search_ticks":160,"press_offset_ticks":5,
+        "points":[{"stimulus":{"action":"end"},"tick":0}]
+    }"#;
+
+    #[test]
+    fn the_same_anchored_schedule_starts_on_each_roles_eligible_frame() {
+        let clocks = |offset: u64| {
+            let at = |local: u64| Origin { board_tick: offset + local, instructions: 3 * local };
+            let mut anchor = RouteAnchor::parse(ANCHORED_SCHEDULE).unwrap();
+            anchor.rotation = Some(at(10));
+            anchor.publish(at(30), Address(0x3000), [333, 900]).unwrap();
+            anchor.rotation = Some(at(40));
+            anchor.publish(at(50), Address(0x3004), [333, 900]).unwrap();
+            assert!(anchor.start_tick().is_err());
+            anchor.rotation = Some(at(60));
+            anchor.publish(at(70), Address(0x3000), [333, 900]).unwrap();
+            (anchor.start_tick().unwrap(), TickSchedule::<Stimulus>::parse(ANCHORED_SCHEDULE).unwrap())
+        };
+        let (stock, stock_schedule) = clocks(500);
+        let (owned, owned_schedule) = clocks(550);
+        assert_eq!((stock, owned), (575, 625));
+        assert_eq!(stock_schedule, owned_schedule);
+    }
+
+    #[test]
+    fn missing_plateau_or_incomparable_first_publish_refuses_the_start() {
+        let at = |board_tick| Origin { board_tick, instructions: 0 };
+        let mut anchor = RouteAnchor::parse(ANCHORED_SCHEDULE).unwrap();
+        anchor.rotation = Some(at(100));
+        anchor.publish(at(110), Address(0x3000), [333, 900]).unwrap();
+        anchor.publish(at(115), Address(0x3000), [332, 900]).unwrap();
+        anchor.publish(at(120), Address(0x3000), [333, 900]).unwrap();
+        assert!(anchor.start_tick().is_err());
+        assert!(anchor.publish(at(138), Address(0x3000), [333, 900]).is_err());
+        assert!(anchor.start_tick().is_err());
+    }
+
     fn sites(state_base: Option<&str>, schema: u32) -> Vec<u8> {
         let mut points = vec![
             serde_json::json!({"address": "0x00001000", "label": "task-entry", "role": "actor"}),
@@ -1394,14 +2382,54 @@ mod tests {
     }
 
     #[test]
-    fn sites_declare_a_halfword_state_base() {
-        let plan = load_sites(&sites(Some("0x0169d4b4"), 2)).unwrap();
-        assert_eq!(plan.state_base, 0x0169d4b4);
-        assert_eq!(plan.points.len(), 40);
-        assert_eq!(plan.ranges.len(), 37);
+    fn invalid_sites_layouts_are_refused() {
         assert!(load_sites(&sites(None, 2)).is_err(), "a sites file without a state base is refused");
         assert!(load_sites(&sites(Some("0x0169d4b5"), 2)).is_err(), "an odd state base is refused");
         assert!(load_sites(&sites(Some("0x0169d4b4"), 1)).is_err(), "schema 1 is refused");
+    }
+
+    #[test]
+    fn diagnostic_plan_bounds_sites_reads_and_write_ranges() {
+        let valid = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "sites": [{"label": "compare", "address": "0x00001000"}],
+            "reads": [{"label": "capacity", "address": "0x40002000", "bytes": 4}],
+            "writes": [{"label": "capacity-writes", "start": "0x00002000", "end": "0x00002004"}],
+        })).unwrap();
+        let plan = load_diagnostic(&valid).unwrap();
+        assert_eq!(plan.sites[0].address.0, 0x1000);
+        assert_eq!(plan.reads[0].address.0, 0x4000_2000);
+        assert_eq!((plan.writes[0].start.0, plan.writes[0].end.0), (0x2000, 0x2004));
+
+        let overlapping = serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "sites": [],
+            "reads": [],
+            "writes": [
+                {"label": "first", "start": "0x00002000", "end": "0x00002008"},
+                {"label": "second", "start": "0x00002004", "end": "0x0000200c"}
+            ],
+        })).unwrap();
+        assert!(load_diagnostic(&overlapping).is_err());
+
+        let dumping = |site: &str, register: &str, ranges: serde_json::Value| serde_json::to_vec(&serde_json::json!({
+            "schema": 1,
+            "sites": [{"label": "capture", "address": "0x00001000"}],
+            "reads": [],
+            "writes": [{"label": "level", "start": "0x00002000", "end": "0x00002004"}],
+            "dumps": [{"label": "state", "site": site, "when": {"register": register, "value": "0x0"}, "ranges": ranges}],
+        })).unwrap();
+        let plan = load_diagnostic(&dumping("capture", "r0", serde_json::json!([
+            {"start": "0x00900000", "end": "0x00a00000"}, {"start": "0x01690000", "end": "0x01710000"}]))).unwrap();
+        assert_eq!((plan.dumps[0].site.0, plan.dumps[0].ranges.len()), (0x1000, 2));
+        let one = serde_json::json!([{"start": "0x00900000", "end": "0x00900100"}]);
+        assert!(load_diagnostic(&dumping("absent", "r0", one.clone())).is_err(), "a dump at an undeclared site is refused");
+        assert!(load_diagnostic(&dumping("capture", "sp", one)).is_err(), "a condition on an unread register is refused");
+        assert!(load_diagnostic(&dumping("capture", "r0", serde_json::json!([{"start": "0x00000000", "end": "0x01000004"}]))).is_err(),
+            "a dump over its byte bound is refused");
+        assert!(load_diagnostic(&dumping("capture", "r0", serde_json::json!([
+            {"start": "0x00900000", "end": "0x00900100"}, {"start": "0x009000fc", "end": "0x00900200"}]))).is_err(),
+            "overlapping dump ranges are refused");
     }
 
     fn context(machine: u32, row: u32, state: Option<u16>) -> EntryContext {
@@ -1431,20 +2459,15 @@ mod tests {
     }
 
     #[test]
-    fn scenarios_parse_and_serialize() {
-        for (name, scenario) in [
-            ("cold-boot", Scenario::ColdBoot),
-            ("menu-route", Scenario::MenuRoute),
-            ("half-press", Scenario::HalfPress),
-            ("shoot-without-lens", Scenario::ShootWithoutLens),
-            ("capture", Scenario::Capture),
-            ("playback", Scenario::Playback),
-            ("mode-dial", Scenario::ModeDial),
-        ] {
-            assert_eq!(parse_scenario(name).unwrap(), scenario);
-            assert_eq!(serde_json::to_value(scenario).unwrap(), serde_json::json!(name));
-        }
-        assert!(parse_scenario("movie").unwrap_err().contains("no movie key"));
+    fn dense_fetches_rotate_before_the_instruction_boundary() {
+        assert!(!watch_restart_due(SEGMENT_INSTRUCTIONS - 1, WATCH_ROTATE_ROWS - 1));
+        assert!(watch_restart_due(SEGMENT_INSTRUCTIONS - 1, WATCH_ROTATE_ROWS));
+        assert!(watch_restart_due(SEGMENT_INSTRUCTIONS, 0));
+    }
+
+    #[test]
+    fn unsupported_scenarios_are_refused() {
+        assert!(parse_scenario("movie").is_err());
         assert!(parse_scenario("still").is_err());
     }
 

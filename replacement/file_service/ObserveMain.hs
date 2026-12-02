@@ -1,14 +1,15 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | file-service-observe observe --role stock|owned --update DAT --image4 ID4 --run JSON
---     --boot-rom ROM --adjustment-nand NAND [--card IMG] [--route KEY,...] --bridge BRIDGE --output NEW_DIR
+--     --boot-rom ROM --adjustment-nand NAND [--card IMG] [--route KEY,...] [--chunk-ticks N] --bridge BRIDGE --output NEW_DIR
 --   file-service-observe compare STOCK_DIR OWNED_DIR OWNED_SYMBOLS OUTPUT_JSON
 --
 -- observe: fresh-boots the RAM-push bridge with trace sites at the 29 file-service entries and
 -- the media task's request workers, a write watch over the result slot, mediamsg session and
 -- open set, and a fetch watch over the retired extents minus the entry veneer words. After
 -- attach it presses the route keys (by default PLAY and the playback keys), idles a fixed budget
--- after each, and captures the screen.
+-- after each, and captures the screen. The budget is in instructions, or in board ticks with
+-- --chunk-ticks.
 --
 -- compare: the calls whose return address lies outside the retired extents and the owned body
 -- (`__fixed_body_start` to `__fixed_body_end` in OWNED_SYMBOLS) are the component's interface.
@@ -43,9 +44,11 @@ import qualified Data.Text as T
 import qualified Data.Vector as V
 import Data.Word (Word32, Word8)
 import Emulation.Sha256 (sha256File, sha256Hex)
+import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
 import Numeric (readHex, showHex)
 import Replacement.FileService.Payload (payloadDefined)
+import qualified Replacement.FixedImage.Layout as Layout
 import System.Directory (createDirectory, doesPathExist, makeAbsolute)
 import System.Environment (getArgs, getExecutablePath)
 import System.Exit (exitFailure)
@@ -77,6 +80,7 @@ data Inputs = Inputs
   , inputCard :: Maybe FilePath
   , inputBridge :: FilePath
   , inputOutput :: FilePath
+  , inputChunkTicks :: Maybe Tick
   , inputRoute :: [CrawlKey]
   , inputBody :: Maybe FilePath
   }
@@ -263,9 +267,9 @@ readWorkers image = do
   need (length workers == 34) "the media task's worker table does not hold 34 rows"
   pure workers
 
--- | The owned body's load address in `OWNED_FIXED`.
+-- | The owned body's load address: the origin of `OWNED_FIXED`.
 ownedBodyBase :: Word32
-ownedBodyBase = 0xba0020
+ownedBodyBase = Layout.imageBase + Layout.headerBytes
 
 -- | The A32 `bl 0x4d978` instructions inside EXTENT of BYTES loaded at BASE.
 divideCalls :: Word32 -> B.ByteString -> Span -> [Word32]
@@ -291,11 +295,15 @@ parseInputs arguments = do
   pairs <- collect arguments
   let values = M.fromList pairs
       names = ["role", "update", "image4", "run", "boot-rom", "adjustment-nand", "bridge", "output"]
-  need (length pairs == M.size values && M.keys (foldr M.delete values ["card", "route", "body"]) == sort names) "observe requires each of --role --update --image4 --run --boot-rom --adjustment-nand --bridge --output once, and at most one --card, --route and --body"
+  need (length pairs == M.size values && M.keys (foldr M.delete values ["card", "route", "chunk-ticks", "body"]) == sort names) "observe requires each of --role --update --image4 --run --boot-rom --adjustment-nand --bridge --output once, and at most one --card, --route, --chunk-ticks and --body"
   role <- case values M.! "role" of
     "stock" -> pure Stock
     "owned" -> pure Owned
     _ -> ioError (userError "--role must be stock or owned")
+  chunkTicks <- case M.lookup "chunk-ticks" values of
+    Nothing -> pure Nothing
+    Just text | [(ticks, "")] <- reads text, ticks > 0 -> pure (Just (Tick ticks))
+    Just _ -> ioError (userError "--chunk-ticks must be a positive board-tick count")
   keys <- case M.lookup "route" values of
     Nothing -> pure playbackRoute
     Just text -> mapM crawlKey (splitOn text)
@@ -304,6 +312,7 @@ parseInputs arguments = do
       { inputRole = role, inputUpdate = values M.! "update", inputImage4 = values M.! "image4"
       , inputRun = values M.! "run", inputRom = values M.! "boot-rom", inputNand = values M.! "adjustment-nand"
       , inputCard = M.lookup "card" values, inputBridge = values M.! "bridge", inputOutput = values M.! "output"
+      , inputChunkTicks = chunkTicks
       , inputRoute = keys, inputBody = M.lookup "body" values
       }
   where
@@ -475,7 +484,7 @@ observe inputs directory record = do
   BL.writeFile specPath (A.encode spec <> "\n")
   record "workers" (A.toJSON [object ["code" .= workerCode w, "address" .= a] | w <- workers, let Address a = workerAddress w])
   record "route" (A.toJSON (map crawlKeyWire (inputRoute inputs)))
-  record "budget" (object ["settle_chunks" .= settleChunks, "final_chunks" .= finalChunks, "chunk_instructions" .= chunkInstructions])
+  record "budget" (object (["settle_chunks" .= settleChunks, "final_chunks" .= finalChunks] ++ maybe ["chunk_instructions" .= chunkInstructions] (\t -> ["chunk_ticks" .= tickValue t]) (inputChunkTicks inputs)))
   steps <- newIORef []
   cursor <- newIORef (0 :: Int)
   withBinaryFile (directory </> "hits.jsonl") WriteMode $ \hits -> do
@@ -491,7 +500,9 @@ observe inputs directory record = do
             Number total | end < truncate total -> drain emulator
             _ -> pure end
         idle emulator count = replicateM count $ do
-          ran <- emulatorBridgeCommand emulator (object ["command" .= ("idle" :: T.Text), "instructions" .= chunkInstructions])
+          ran <- case inputChunkTicks inputs of
+            Nothing -> emulatorBridgeCommand emulator (object ["command" .= ("idle" :: T.Text), "instructions" .= chunkInstructions])
+            Just ticks -> emulatorIdleTicks emulator ticks
           media <- emulatorBridgeCommand emulator (object ["command" .= ("media-state" :: T.Text)])
           pure (object ["idle" .= ran, "media" .= media])
         saveSteps = BL.writeFile (directory </> "steps.json") . A.encode . reverse =<< readIORef steps
