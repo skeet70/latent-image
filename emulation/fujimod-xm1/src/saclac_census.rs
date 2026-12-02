@@ -698,6 +698,7 @@ struct DiagnosticHit {
     label: String,
     address: Address,
     instructions: u64,
+    board_tick: u64,
     core: usize,
     cpsr: u32,
     sp: String,
@@ -738,6 +739,7 @@ struct DiagnosticState {
     hits: Vec<DiagnosticHit>,
     writes: Vec<serde_json::Value>,
     dumps: Vec<DiagnosticDumpRecord>,
+    capture_dumps: bool,
     cursor: usize,
     hit_overflow: u64,
     write_overflow: u64,
@@ -748,6 +750,7 @@ impl DiagnosticState {
     fn new(plan: DiagnosticPlan, output: &Path) -> Self {
         Self {
             plan, output: output.join("dumps"), hits: Vec::new(), writes: Vec::new(), dumps: Vec::new(), cursor: 0,
+            capture_dumps: true,
             hit_overflow: 0, write_overflow: 0, dump_overflow: 0,
         }
     }
@@ -771,6 +774,7 @@ impl DiagnosticState {
                 label: site.label.clone(),
                 address: site.address,
                 instructions: stop.instructions,
+                board_tick: machine.session.board.now(),
                 core: stop.core,
                 cpsr: stop.cpsr,
                 sp: stop.sp.clone(),
@@ -779,6 +783,7 @@ impl DiagnosticState {
                 memory: stop.memory.clone(),
             });
         }
+        if !self.capture_dumps { return Ok(()); }
         for dump in &self.plan.dumps {
             if dump.site.0 != stop.address { continue }
             if let Some(condition) = &dump.when {
@@ -1874,7 +1879,9 @@ fn drive() -> Result<(), String> {
     let (diagnostic, diagnostic_binding) = match paths.get("--diagnostic") {
         Some(path) => {
             let (bytes, binding) = bound(path)?;
-            (Some(DiagnosticState::new(load_diagnostic(&bytes)?, &output)), Some(binding))
+            let mut diagnostic = DiagnosticState::new(load_diagnostic(&bytes)?, &output);
+            diagnostic.capture_dumps = !anchored;
+            (Some(diagnostic), Some(binding))
         }
         None => (None, None),
     };
@@ -2015,7 +2022,10 @@ fn drive() -> Result<(), String> {
                 origin, boundary: Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() },
                 interface_events: census.interface.events.len(), raw_events, context,
             });
-            if anchored { census.interface.events.clear(); }
+            if anchored {
+                census.interface.events.clear();
+                if let Some(diagnostic) = &mut census.diagnostic { diagnostic.capture_dumps = true; }
+            }
         }
         route_origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
         census.scenario(&mut machine, scenario, phases)
