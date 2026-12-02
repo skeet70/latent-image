@@ -2643,217 +2643,63 @@
   }
   ,{
     "id": "E-SACLAC-ROOT-WAKE-REQUEST-150",
-    "claim": "Full-route composition: the reset-to-half-press comparison on the single-bank candidate {{owned_candidate}} is {{verdict}} at {{channel}} occurrence {{occurrence}} (stock level {{stock_level}}, owned {{owned_level}}). The retained first live-view initialization is at board ticks {{stock_first}} / {{r6_first}} / {{r7_first}} for stock / round-6 owned / round-7 owned, and menu-exit restart at {{stock_restart}} / {{r6_restart}} / {{r7_restart}}. Round 6 restarted {{margin}} ticks earlier than round 7 and completed the pipeline request at the stock publish. Round 7 completes on the next publish and samples a different exposure-bank value.",
-    "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator, stock and two successive single-bank images on the reset-to-half-press route. This describes the full-route composition outcome, not a proof of interface equality from comparable live-view states or of timing on silicon.",
-    "notes": "The clear is the core-0 store at 0x007221b0 to 0x016f673c. Root samples the retained frame level, and the wake-step check separately reproduces the level from the same sampled frame. The round-to-round shift is already present at first initialization and measures relative margin, not a measured pipeline cutoff.",
+    "claim": "The single fixed-bank Root wake interface is {{verdict}} at cycle-window-end (observation {{observation}}) under the unchanged judge; wrong-driver-store is detected. Stock repeats exactly, and stock and owned agree across {{cycles}} active deliveries covering all 12 auxiliary-pass and planner-phase pairs. All {{read_bytes}} observed input bytes in the mapped frame banks match, with no missing, changing or unmapped reads. From each role's enable, the stored pass sequence is 1,2,3,1 with 0x3d01 between the stores of 3 and 1, and the first Fourth phase and first queue-3 0x13be each occur at active delivery 4. The planner advances only when both slot scans return drained (7), the same rule as stock at 0x00fa9b3c..0x00fa9bb4. The full reset-to-half-press route instead differs on queue-44 0x3c0c at occurrence {{full_route_occurrence}} (stock level {{full_route_stock_level}}, owned {{full_route_owned_level}}).",
+    "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator, stock and single fixed-bank candidate {{owned_candidate}}. The stock-defined publish anchor was declared in 4bb9def1c0 and applied to cycle dumps in 058d4e0a88. Declaration d0f9d0dab4 starts both lanes at primary acquisition delivery 21 after their own enable, the first such delivery at or after the stock anchor in stock. It compares whole active cycles, without selecting by bank, pass or phase. Stock/owned start on banks A/B ({{stock_bank}}/{{owned_bank}}), at signed delivery offsets {{stock_offset}}/{{owned_offset}} from their own stock-defined anchor. This does not qualify the reset-to-half-press composition or timing on silicon.",
+    "notes": "The composed boot and live-view restart shift places owned Root enable 67,339 ticks later (stock/owned 142,700,000/142,767,339), first acquisition completion one frame period later (144,425,152/145,240,922), and the original stock-defined anchor two periods later (160,400,428/162,000,400). The prefix includes one/two inactive callbacks, respectively; the enable-relative planner rule does not change. The full-route difference remains a composition outcome. The capture exited 1 after all lanes completed because run-output keep refused to overwrite the earlier cycle-state-active publication input. The judged receipt and dumps are byte-identical to those left by that capture, as shown by the custody manifests. Each lane deduplicated only the delivery probe reentered after the start GPIO press.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/inputs.sha256",
-      "private-data/scratch/RootLanding/runs/20261122T212758Z-root-wake-interface-compare-wrong/result/interface-verdict.json",
-      "private-data/scratch/RootLanding/runs/20261122T212758Z-root-wake-interface-compare-wrong/result/inputs.sha256",
-      "private-data/scratch/RootLanding/runs/20261123T053439Z-root-diag-ae-source/result/stock.json",
-      "private-data/scratch/RootLanding/runs/20261123T053439Z-root-diag-ae-source/result/owned.json",
-      "private-data/scratch/RootLanding/runs/20261121T212537Z-root-wake-request-diagnostic/result/owned.json"
+      "replacement/saclac/settled-live-view-route.json",
+      "replacement/saclac/settled-root-cycle-route.json",
+      "private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json",
+      "private-data/scratch/RootLanding/runs/20261202T174824Z-root-active-cycle-witness/result/stock.inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T174824Z-root-active-cycle-witness/result/stock-2.inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T174824Z-root-active-cycle-witness/result/owned.inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T174824Z-root-active-cycle-witness/result/wrong.inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/interface-verdict.json",
+      "private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/gate-verdict.json",
+      "private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["firmware_sha256"]},
       {"name":"owned_candidate","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["candidate_sha256"]},
-      {"name":"verdict","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","verdict"]},
-      {"name":"channel","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","channel"]},
-      {"name":"occurrence","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","occurrence"]},
-      {"name":"stock_level","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","stock_level"]},
-      {"name":"owned_level","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","owned_level"]},
-      {"name":"stock_first","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["stock","first","tick"]},
-      {"name":"stock_restart","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["stock","restart","tick"]},
-      {"name":"r6_first","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["round6","first","tick"]},
-      {"name":"r6_restart","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["round6","restart","tick"]},
-      {"name":"r7_first","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["round7","first","tick"]},
-      {"name":"r7_restart","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["round7","restart","tick"]},
-      {"name":"margin","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["r7_r6_restart_tick_shift"]}
+      {"name":"full_route_occurrence","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","occurrence"]},
+      {"name":"full_route_stock_level","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","stock_level"]},
+      {"name":"full_route_owned_level","path":"private-data/scratch/RootLanding/runs/20261202T043049Z-root-wake-composition-facts/result/composition.json","pointer":["full_route","owned_level"]},
+      {"name":"verdict","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/interface-verdict.json","pointer":["verdict"]},
+      {"name":"observation","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/interface-verdict.json","pointer":["milestone","observation"]},
+      {"name":"cycles","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/facts.json","pointer":["roles","owned","cycle_count"]},
+      {"name":"read_bytes","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/facts.json","pointer":["roles","owned","plateau","read_bytes"]},
+      {"name":"stock_bank","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/facts.json","pointer":["roles","stock","start","bank"]},
+      {"name":"owned_bank","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/facts.json","pointer":["roles","owned","start","bank"]},
+      {"name":"stock_offset","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/facts.json","pointer":["roles","stock","offset"]},
+      {"name":"owned_offset","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/facts.json","pointer":["roles","owned","offset"]}
     ]
   }
   ,{
     "id": "E-SACLAC-ROOT-CYCLE-STEP-150",
-    "claim": "Through the declared Root-to-stock state map (qualification ELF {{map_image}}, {{map_fields}} fields, {{map_bytes}} overlay bytes, built only with --cfg saclac_qualification), the stock task-43 handling of the 0x3b4b wake, run natively from each cycle's mapped pre-state with that cycle's sampled frame, reproduces Root's posts and route-service calls in {{owned_outputs}} and Root's mapped next state at the end of its wake handling in {{owned_state}} of {{owned_cycles}} owned cycles. Run from stock's own states through the map's decode and encode, it reproduces stock's outputs in {{stock_outputs}} and next state in {{stock_state}} of {{stock_cycles}} cycles, the wake round trip being byte-identical in {{stock_identical}}. Applied successively to Root's sampled frames, carrying only its own retained writes, the stock step reproduces Root's level in {{chain_matches}} of {{chain_cycles}} cycles. The wake-publication control (descriptor index advanced by two) matches outputs in {{publication_outputs}} but fails the next state in cycles {{publication_failing}}; the wrong-driver-store control matches in {{wrong_both}} of {{wrong_cycles}} cycles, its defect lying outside the wake step.",
-    "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator, the ordered reset-to-half-press schedule: stock captures and single-bank owned ({{owned_candidate}}), wrong-driver-store ({{wrong_candidate}}) and wake-publication ({{publication_candidate}}) captures with step-end dumps. The four lanes use the same qualification image and native-case runner {{runner}}. This judges the wake step only, not Root's other events, camera behaviour or full-system interface equality.",
-    "notes": "The map refuses restart-pending states m24 4 and m29 3. The two done bytes at 0x016be047 decode any nonzero value to busy and encode 0x01; the step reads them only as zero tests. The wrong-driver-store defect sets command pending bytes before routing, outside what the stock wake step observes. Windows without a paired frame or completion are excluded ({{stock_refused}} stock and {{owned_refused}} owned).",
+    "claim": "Through the Root-to-stock state map, the native stock task-43 wake step reproduces posts, route-service calls and mapped next state for all {{stock_cycles}} stock and {{owned_cycles}} single fixed-bank Root samples from the delivery-anchored window. Carrying only retained writes through the owned samples reproduces the level over all {{chain_cycles}} chained steps. The unchanged step gate refuses wrong-wake-publication: all {{publication_cycles}} outputs match, but every next state differs. Earlier reset-to-half-press samples established that wrong-driver-store lies outside the wake step; the delivery-anchored interface judge detects that separate control.",
+    "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator. The stock publish anchor (4bb9def1c0, bound to cycle dumps in 058d4e0a88) selects primary acquisition delivery 21 in stock. Declaration d0f9d0dab4 starts each lane at delivery 21 after its own Root enable and captures whole active cycles. Each native step uses that cycle's mapped pre-state and sampled frame; cycle-step equality is not full-route or silicon timing equality.",
+    "notes": "The publication capture exited 1 after lane completion because run-output keep refuses to overwrite an earlier input retained under the shared cycle-state-active destination. The separate custody run verified the full publication receipt and each judged dump against the original capture by SHA-256. The fixed-bank planner follows stock 0x00fa9b3c..0x00fa9bb4: it advances only when both slot scans return drained (7).",
     "camera_state_change": "none",
     "artifacts": [
+      "replacement/saclac/settled-live-view-route.json",
+      "replacement/saclac/settled-root-cycle-route.json",
       "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-      "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/inputs.sha256",
-      "private-data/scratch/RootLanding/runs/20261122T183014Z-root-cycle-step-stock/result/verdict.json",
-      "private-data/scratch/RootLanding/runs/20261123T015308Z-root-cycle-step-owned/result/verdict.json",
-      "private-data/scratch/RootLanding/runs/20261123T015328Z-root-cycle-step-wrong/result/verdict.json",
-      "private-data/scratch/RootLanding/runs/20261123T015348Z-root-cycle-step-publication/result/verdict.json"
+      "private-data/scratch/RootLanding/runs/20261202T174824Z-root-active-cycle-witness/result/publication/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/captured.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/judged.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T180247Z-root-active-cycle-positive/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/inputs.sha256"
     ],
     "facts": [
-      {
-        "name": "firmware_sha256",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "firmware_sha256"
-        ]
-      },
-      {
-        "name": "owned_candidate",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "owned_candidate_sha256"
-        ]
-      },
-      {
-        "name": "wrong_candidate",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "wrong_candidate_sha256"
-        ]
-      },
-      {
-        "name": "publication_candidate",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "publication_candidate_sha256"
-        ]
-      },
-      {
-        "name": "map_image",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "qualification",
-          "image_sha256"
-        ]
-      },
-      {
-        "name": "map_fields",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "qualification",
-          "fields"
-        ]
-      },
-      {
-        "name": "map_bytes",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "qualification",
-          "overlay_bytes"
-        ]
-      },
-      {
-        "name": "runner",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "owned",
-          "runner_sha256",
-          "0"
-        ]
-      },
-      {
-        "name": "owned_outputs",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "owned",
-          "outputs_equal"
-        ]
-      },
-      {
-        "name": "owned_state",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "owned",
-          "state_equal"
-        ]
-      },
-      {
-        "name": "owned_cycles",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "owned",
-          "cycles"
-        ]
-      },
-      {
-        "name": "stock_outputs",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "stock",
-          "outputs_equal"
-        ]
-      },
-      {
-        "name": "stock_state",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "stock",
-          "state_equal"
-        ]
-      },
-      {
-        "name": "stock_cycles",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "stock",
-          "cycles"
-        ]
-      },
-      {
-        "name": "stock_identical",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "stock",
-          "round_trip_wake_identical"
-        ]
-      },
-      {
-        "name": "chain_matches",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "chain",
-          "matches"
-        ]
-      },
-      {
-        "name": "chain_cycles",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "chain",
-          "cycles"
-        ]
-      },
-      {
-        "name": "publication_outputs",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "publication",
-          "outputs_equal"
-        ]
-      },
-      {
-        "name": "publication_failing",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "publication",
-          "differing_cycles"
-        ]
-      },
-      {
-        "name": "wrong_both",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "wrong",
-          "both_equal"
-        ]
-      },
-      {
-        "name": "wrong_cycles",
-        "path": "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
-        "pointer": [
-          "wrong",
-          "cycles"
-        ]
-      }
-      ,{"name":"stock_refused","path":"private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json","pointer":["stock","refusals"]}
-      ,{"name":"owned_refused","path":"private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json","pointer":["owned","refusals"]}
+      {"name":"firmware_sha256","path":"private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json","pointer":["firmware_sha256"]},
+      {"name":"stock_cycles","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"length"},
+      {"name":"owned_cycles","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","1","cycles"],"operation":"length"},
+      {"name":"chain_cycles","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["chained","cycles"],"operation":"length"},
+      {"name":"publication_cycles","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"length"},
+      {"name":"capture_exit","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["capture_exit"]},
+      {"name":"publication_manifest_sha256","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["manifest_sha256"]}
     ]
   }
   ,{
