@@ -156,7 +156,7 @@ actions =
   , do
       r <- settled s120c1a8
       when (r /= 4) (abort 1)
-      p <- loadOnly (block + 0x10) Word [counterPointee]
+      p <- loadOnly (block + 0x10) Word [counterPointee, block + 0x14, block + 0x04]
       v <- load p Word []
       s <- word 0x14 []
       store p Word (v + s)

@@ -183,7 +183,7 @@ actions =
           q <- call s123d584 [0]
           when (q == 0) abandon
           state 3
-          t <- loadOnly (stream + 0x4c) Word [targetPointee]
+          t <- loadOnly (stream + 0x4c) Word [targetPointee, stream + 0x44]
           store t Word 0
           call s120c1a8 [] >>= finish
         _ -> failWith 9
