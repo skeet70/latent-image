@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "basis": "X-M1 1.50 stock trace 20261123T053439Z-root-diag-ae-source: after menu exit, stock first publishes level/reference 333/900 at tick 158000429. Require four consecutive plateau publishes and take the first publish from bank A at or after the fourth. At the stock anchor (tick 160400428), the second level store has committed and a retained 0xff45f0 rotation precedes the publish by less than 400000 ticks. The half-press starts 10000 ticks after this event. Hold and window widths are from the stock half-press route.",
+  "publish_pc": "0x00ff68a8",
+  "published_levels": "0x016f673c",
+  "publish_bank": "0x016f30cc",
+  "rotation_pc": "0x00ff7c54",
+  "rotation_return": "0x00ff45f0",
+  "rotation_period_ticks": 400000,
+  "plateau_levels": [333, 900],
+  "plateau_frames": 4,
+  "search_ticks": 16000000,
+  "press_offset_ticks": 10000,
+  "points": [
+    {"stimulus": {"action": "press", "input": "half-press"}, "tick": 0},
+    {"stimulus": {"action": "release", "input": "half-press"}, "tick": 3980526},
+    {"stimulus": {"action": "end"}, "tick": 12977843}
+  ]
+}
