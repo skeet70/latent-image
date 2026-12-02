@@ -166,9 +166,32 @@ mod tests {
 
     #[test]
     fn default_configuration_refuses_the_exact_store() {
-        let mut bus = Bus::new(Mode::Strict);
-        register(&mut bus, None).unwrap();
-        assert!(bus.access(&mut TestHost::default(), 0, 0x0068_9490, 0xfff3_0010, 4, Some(0)).is_err());
+        use crate::machine::{RunOutcome, tests::machine_with_code};
+        use fujimod_emulator_cpu::{Register, arm};
+
+        let mut machine = machine_with_code(&[]);
+        let board = &machine.session.board;
+        let pc = 0x0068_9490;
+        // A32 STR r2, [r3].
+        board.write_physical(pc, &0xe583_2000u32.to_le_bytes()).unwrap();
+        for (register, value) in [
+            (Register::Pc, pc),
+            (Register::Arm32(arm::Register::R(2)), 0),
+            (Register::Arm32(arm::Register::R(3)), 0xfff3_0010),
+        ] {
+            board.write_register(0, register, value).unwrap();
+        }
+        assert_eq!(machine.run(1), RunOutcome::Failed);
+        let state = machine.session.board.state();
+        let access = &state["bus"]["frontier"][0];
+        assert_eq!(access["kind"], "unmodeled-mmio");
+        assert_eq!(access["device"], Value::Null);
+        assert_eq!(access["cpu"], 0);
+        assert_eq!(access["pc"], pc);
+        assert_eq!(access["address"], 0xfff3_0010u64);
+        assert_eq!(access["size"], 4);
+        assert_eq!(access["write"], true);
+        assert_eq!(access["value"], 0);
     }
 
     #[test]

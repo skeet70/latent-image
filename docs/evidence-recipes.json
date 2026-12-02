@@ -7238,7 +7238,7 @@
       {"name": "start_value", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["start", "value"]},
       {"name": "start_address", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["start", "address"]},
       {"name": "start_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["start", "instructions"]},
-      {"name": "dcf_lookup_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["dcf_lookup_hits"]},
+      {"name": "dcf_lookup_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["dcf_lookup_hits"], "expected": {"dcf-allocate": 54, "dcf-pair-read": 54, "dcf-selected-group": 54}},
       {"name": "save_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["save_hits"], "expected": 0},
       {"name": "accepted_card_writes", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["accepted_card_writes"], "expected": 0},
       {"name": "original_card_unchanged", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["original_card_unchanged"], "expected": true}
