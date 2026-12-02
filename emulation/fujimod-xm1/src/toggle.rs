@@ -411,7 +411,7 @@ impl Server {
                 let enumeration = self.bridge.enumerate_attached(budget)?;
                 self.collect(&BTreeSet::new())?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
-                    "attempts": enumeration.attempts, "instructions": self.bridge.machine.instructions()})
+                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
             }
             Request::Transfer(transfer) => {
                 let (count, payload) = self.bridge.transfer(&transfer)?;

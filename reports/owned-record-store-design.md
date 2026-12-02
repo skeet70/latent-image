@@ -148,7 +148,7 @@ The old one-region policy is withdrawn in §3.2. Stock-only timing offsets did n
 
 `emulation/record-store-pair-power-off-routes.json` changes a setting, switches POWER OFF at board tick 500,000,000 in both roles, drains to the stock power-off terminal, exports the committed NAND and cold-boots each role's DAT from its own export to the bridge's attach. The checker compares the boot, POWER OFF and reboot intervals separately with the same strictness as the finite pair: ordered record calls, arguments, results, NAND program and erase requests, record-area blocks and settings regions. On the current carrier the erased and populated pairs match, and the unsealed-append control DAT differs (`E-RECORD-STORE-POWER-CYCLE-PAIR-150`). The control differs before POWER OFF, so no control isolates a divergence confined to POWER OFF or the reboot.
 
-The owned reboot first failed at USB attach. Both images can lose a control stage at some bus-reset offsets after activation, when no owned record code runs. A 100 ms attach debounce did not eliminate the loss. The bridge resets the port and re-enumerates after a lost stage, at most three enumerations. In the diagnostic sweep with both debounce and retry enabled, every boot attached; owned needed a second enumeration at three offsets and stock at none. The asymmetry remains unexplained (`E-RECORD-STORE-REBOOT-ATTACH-150`).
+In the cross-boots, stock attached on both roles' power-off exports, and owned failed to attach on both. The difference followed the DAT rather than the committed NAND pages. Both DATs lost enumeration control stages at some bus-reset offsets. The harness allows up to three enumerations per attach; the cause of the asymmetry remains open (`E-RECORD-STORE-REBOOT-ATTACH-150`).
 
 ## 7. Shims
 

@@ -23,6 +23,7 @@ import Data.Scientific (toBoundedInteger)
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import qualified Data.Text.Read as TR
 import qualified Data.Vector as V
 import Data.Word (Word32, Word64)
 import Emulation.LocalUiMenu (LocalUiMenu (..), MenuNodeAddress (..), MenuIdentifier (..), SettingIdentifier (..), MenuCursor (..), MenuDepth (..), parseLocalUiMenu, LocalUiMode, parseLocalUiMode)
@@ -85,7 +86,10 @@ data Retirement = BeforeOpen | AfterOpen deriving (Eq, Show)
 data State = State Retirement Service (M.Map Handle Layout) (M.Map (Int, Address, Address) Pending) deriving (Eq, Show)
 data Interval = Interval T.Text [CrawlKey] [Call] [Nand] Regions Regions (Maybe Press) (Maybe Medium) deriving (Eq, Show)
 data PowerTerms = PowerTerms Word64 Tick deriving (Eq, Show)
-data Qualified = Qualified Role [(InputName,Digest)] (Maybe PowerTerms) [Route] [Interval] Medium deriving (Eq, Show)
+data EnumerationStage = DeviceDescriptor | SetAddress | ConfigurationHeader | ConfigurationDescriptor | SetConfiguration deriving (Eq, Show, Enum, Bounded)
+data AttachEnumeration = AttachEnumeration Int (Maybe [EnumerationStage]) deriving (Eq, Show)
+data AttachObservations = AttachObservations (Maybe AttachEnumeration) (Maybe AttachEnumeration) deriving (Eq, Show)
+data Qualified = Qualified Role [(InputName,Digest)] (Maybe PowerTerms) [Route] [Interval] Medium AttachObservations deriving (Eq, Show)
 data Difference = Difference T.Text Value Value | AmbiguousOutput T.Text Value Value | PreservationViolation T.Text Value Value | OracleViolation Role T.Text Value Value deriving (Eq, Show)
 newtype EvidencePath = EvidencePath FilePath deriving (Eq, Show)
 data SourceEvidence = SourceEvidence EvidencePath Digest deriving (Eq, Show)
@@ -672,8 +676,45 @@ forceInterval (Interval name keys calls nand before after press medium) =
   T.length name `seq` forceKeys keys `seq` forceList forceCall calls `seq` forceList forceNand nand `seq`
   forceRegions before `seq` forceRegions after `seq` forceMaybe forcePress press `seq` forceMaybe forceMedium medium `seq` ()
 
+enumerationStage :: EnumerationStage -> T.Text
+enumerationStage stage = case stage of
+  DeviceDescriptor -> "device_descriptor"
+  SetAddress -> "set_address"
+  ConfigurationHeader -> "configuration_header"
+  ConfigurationDescriptor -> "configuration_descriptor"
+  SetConfiguration -> "set_configuration"
+
+parseAttachEnumeration :: Value -> Parse (Maybe AttachEnumeration)
+parseAttachEnumeration session = case session of
+  Object fields -> case KM.lookup "pre_attach" fields of
+    Nothing -> Right Nothing
+    Just Null -> Right Nothing
+    Just (Object attach) -> case (KM.lookup "enumeration_attempts" attach, KM.lookup "enumeration_lost_stages" attach) of
+      (Nothing, Nothing) -> Right Nothing
+      (Nothing, Just _) -> Left "enumeration lost stages without an attempt count"
+      (Just count, stages) -> do
+        attempts <- int count
+        need (attempts >= 1 && attempts <= 3) "completed attach enumeration attempt count outside 1..3"
+        lost <- traverse (array >=> mapM parseStage) stages
+        need (maybe True ((== attempts - 1) . length) lost) "enumeration lost stages do not account for every retry"
+        pure (Just (AttachEnumeration attempts lost))
+    Just _ -> Left "expected pre_attach object"
+  _ -> Left "expected emulator session object"
+ where
+  (>=>) first second value = first value >>= second
+  parseStage value = do
+    wire <- text value
+    maybe (Left "unrecognized enumeration stage") Right (lookup wire [(enumerationStage stage,stage) | stage <- [minBound..maxBound]])
+
+attachValue :: Qualified -> Value
+attachValue (Qualified _ _ _ _ _ _ (AttachObservations boot reboot)) =
+  object ["boot" .= fmap enumerationValue boot, "reboot" .= fmap enumerationValue reboot]
+ where
+  enumerationValue (AttachEnumeration attempts lost) = object
+    ["attempts" .= attempts, "lost_stages" .= fmap (map enumerationStage) lost]
+
 forceQualified :: Qualified -> ()
-forceQualified (Qualified _ cohort terms routes intervals medium) =
+forceQualified (Qualified _ cohort terms routes intervals medium _) =
   forceMaybe (\(PowerTerms budget tick) -> budget `seq` tick `seq` ()) terms `seq`
   forceList (\(InputName name, Digest digestText) -> T.length name `seq` T.length digestText `seq` ()) cohort
   `seq` length routes `seq` forceList forceInterval intervals `seq` forceMedium medium `seq` ()
@@ -710,7 +751,7 @@ qualify role bindings observation = do
   _ <- field "rule" extent >>= text
   need (field "ram_rule" receipt == Right extent) "receipt RAM rule differs"
   spec <- load Spec
-  _ <- load Session
+  bootAttach <- load Session >>= parseAttachEnumeration
   need (field "captures" spec == Right captureSpec) "record capture declarations differ"
   contract <- json (contractBytes bindings)
   residuals <- field "reference_scan" contract >>= field "raw_candidates" >>= array
@@ -814,7 +855,7 @@ qualify role bindings observation = do
         Interval _ _ _ _ _ _ _ (Just blocks):_ -> blocks
         _ -> attachedMedium
   need (terminal == lastMedium) "terminal medium differs from final leaf"
-  (terms,powerCycle) <- if not cycled then need (lastEnd == length hits) "trace tail unobserved" >> pure (Nothing,[]) else do
+  (terms,powerCycle,rebootAttach) <- if not cycled then need (lastEnd == length hits) "trace tail unobserved" >> pure (Nothing,[],Nothing) else do
     budget <- field "power_off_budget" receipt >>= word64
     need (budget >= 1 && budget <= 4000000000) "power-off budget outside the bridge range"
     tick <- Tick <$> (field "power_off_tick" receipt >>= word64)
@@ -850,14 +891,15 @@ qualify role bindings observation = do
     rebootSettings <- field "settings_at_attach" reboot >>= parseRegions SettingsSnapshot
     need (rebootSettings == rebootRegions) "reboot attach settings differ from reset endpoint"
     rebootMedium <- field "medium_at_attach" reboot >>= parseMedium
-    pure (Just (PowerTerms budget tick),offInterval : rebootPhases ++ [Interval "reboot-attach-medium" [] [] [] rebootRegions rebootRegions Nothing (Just rebootMedium)])
-  let qualified = Qualified role cohort terms (routeList routes) (phases ++ [Interval "attach-medium" [] [] [] rootRegions rootRegions Nothing (Just attachedMedium)] ++ results ++ powerCycle) terminal
+    enumeration <- load RebootSession >>= parseAttachEnumeration
+    pure (Just (PowerTerms budget tick),offInterval : rebootPhases ++ [Interval "reboot-attach-medium" [] [] [] rebootRegions rebootRegions Nothing (Just rebootMedium)],enumeration)
+  let qualified = Qualified role cohort terms (routeList routes) (phases ++ [Interval "attach-medium" [] [] [] rootRegions rootRegions Nothing (Just attachedMedium)] ++ results ++ powerCycle) terminal (AttachObservations bootAttach rebootAttach)
   forceQualified qualified `seq` pure qualified
  where
   (>=>) first second value = first value >>= second
 
 coverageValue :: Qualified -> Value
-coverageValue (Qualified role cohort _ _ intervals _) = object (
+coverageValue (Qualified role cohort _ _ intervals _ _) = object (
   [ "role" .= (if role == Stock then "stock" else "owned" :: T.Text)
   , "record_nand_sha256" .= fmap (\(Digest value) -> value) (lookup (InputName "record-nand") cohort)
   ] ++ counts intervals
@@ -884,9 +926,13 @@ coverageValue (Qualified role cohort _ _ intervals _) = object (
 
 comparisonValue :: ComparisonContract -> Qualified -> Qualified -> Either Difference [ImageSizeCaseResult] -> Value
 comparisonValue contract stock owned result = object
-  (["schema" .= (2::Int),"comparison_contract" .= contractValue,"coverage" .= object ["stock" .= coverageValue stock,"owned" .= coverageValue owned]] ++ case result of
+  (["schema" .= (2::Int),"comparison_contract" .= contractValue
+   ,"coverage" .= object ["stock" .= coverageValue stock,"owned" .= coverageValue owned]
+   ,"attach" .= object ["stock" .= attachValue stock,"owned" .= attachValue owned]] ++ case result of
     Right cases -> ["outcome" .= (if any stalled cases then "accepted-functional-difference" else "matched"::T.Text),"intended_cases" .= map caseValue cases]
-    Left (Difference path expected actual) -> ["outcome" .= ("different"::T.Text),"path" .= path,"stock" .= expected,"owned" .= actual]
+    Left (Difference path expected actual) ->
+      ["outcome" .= ("different"::T.Text),"path" .= path,"stock" .= expected,"owned" .= actual]
+      ++ ["interval" .= name | Just name <- [differenceInterval path stock]]
     Left (AmbiguousOutput path expected actual) -> ["outcome" .= ("refused"::T.Text),"error" .= ("ambiguous stock output-write effect"::T.Text),"path" .= path,"stock" .= expected,"owned" .= actual]
     Left (PreservationViolation path before after) -> ["outcome" .= ("refused"::T.Text),"error" .= ("contract-untouched owned output changed"::T.Text),"path" .= path,"before" .= before,"after" .= after]
     Left (OracleViolation role path expected actual) -> ["outcome" .= ("different"::T.Text),"error" .= ("intended image-size oracle"::T.Text),"role" .= roleValue role,"path" .= path,"expected" .= expected,"actual" .= actual])
@@ -909,10 +955,18 @@ comparisonValue contract stock owned result = object
       ["classification" .= ("derived-image-size-synchronization"::T.Text),"before" .= (1::Int)
       ,"after" .= (case action of ImageSizeUp -> 1; ImageSizeBack -> 0::Int)
       ,"native_leave_restore" .= (action == ImageSizeBack)]]
+differenceInterval :: T.Text -> Qualified -> Maybe T.Text
+differenceInterval path (Qualified _ _ _ _ intervals _ _) = do
+  suffix <- T.stripPrefix "intervals." path
+  (index, rest) <- either (const Nothing) Just (TR.decimal suffix)
+  case drop index intervals of
+    Interval name _ _ _ _ _ _ _ : _ | "." `T.isPrefixOf` rest -> Just name
+    _ -> Nothing
+
 showValue :: Show a => a -> Value
 showValue = String . T.pack . show
 comparePair :: ComparisonContract -> Qualified -> Qualified -> Either Difference [ImageSizeCaseResult]
-comparePair contract (Qualified Stock stockInputs stockTerms stockRoutes stock stockMedium) (Qualified Owned ownedInputs ownedTerms ownedRoutes owned ownedMedium) = do
+comparePair contract (Qualified Stock stockInputs stockTerms stockRoutes stock stockMedium _) (Qualified Owned ownedInputs ownedTerms ownedRoutes owned ownedMedium _) = do
   equal "power-off-terms" stockTerms ownedTerms
   equal "cohort" stockInputs ownedInputs
   equal "interval-count" (length stock) (length owned)

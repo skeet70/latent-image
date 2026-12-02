@@ -22,9 +22,7 @@ const ACTIVATION_BUDGET: u64 = 140_000_000;
 /// (`msleep(10)` after `hub_set_address`); USB 2.0 §9.2.6.3 gives the device 2 ms. Board ticks
 /// run at the run document's 12 MHz device clock policy.
 const SET_ADDRESS_RECOVERY_TICKS: u64 = 120_000;
-/// Enumerations the host starts, each after a bus reset, before it gives up on a device that
-/// loses a control stage: Linux `hub_port_connect` resets the port and re-runs `hub_port_init`
-/// when an enumeration control transfer times out.
+/// Harness tolerance for a guest that loses a control stage during enumeration.
 const ENUMERATION_ATTEMPTS: u8 = 3;
 const PACKET_BYTES: usize = 64;
 const BULK_OUT: u8 = 2;
@@ -646,19 +644,22 @@ impl Ff80 {
     }
 
     /// Raises the cable level first; enumerates the ff80 device.
-    pub fn enumerate(&mut self) -> Result<Enumeration, String> {
+    pub fn enumerate(&mut self) -> Result<Enumeration, EnumerationError> {
         let cable = self.machine.document.usb_cable.0.clone();
         self.machine.session.logic_input(&cable, true)?;
         let enumeration = self.enumerate_attached(ACTIVATION_BUDGET)?;
         if enumeration.device[8..12] != VENDOR_PRODUCT {
-            return Err(format!("unexpected device descriptor {}", encode_hex(&enumeration.device)));
+            return Err(EnumerationError {
+                message: format!("unexpected device descriptor {}", encode_hex(&enumeration.device)),
+                attempts: enumeration.attempts, lost_stages: enumeration.lost_stages,
+            });
         }
         Ok(enumeration)
     }
 
     /// Standard enumeration of whatever device the guest presents, once the
     /// controller activates within `budget` instructions.
-    pub fn enumerate_attached(&mut self, budget: u64) -> Result<Enumeration, String> {
+    pub fn enumerate_attached(&mut self, budget: u64) -> Result<Enumeration, EnumerationError> {
         enumerate_port(self, budget)
     }
 }
@@ -668,6 +669,57 @@ pub struct Enumeration {
     pub configuration: Vec<u8>,
     /// Bus resets the host made, the last starting the enumeration that completed.
     pub attempts: u8,
+    /// One entry per timed-out attempt, in attempt order.
+    pub lost_stages: Vec<EnumerationStage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnumerationStage {
+    DeviceDescriptor,
+    SetAddress,
+    ConfigurationHeader,
+    ConfigurationDescriptor,
+    SetConfiguration,
+}
+
+#[derive(Debug)]
+pub struct EnumerationError {
+    pub attempts: u8,
+    pub lost_stages: Vec<EnumerationStage>,
+    message: String,
+}
+
+impl From<String> for EnumerationError {
+    fn from(message: String) -> Self {
+        Self { attempts: 0, lost_stages: Vec::new(), message }
+    }
+}
+
+impl From<EnumerationError> for String {
+    fn from(error: EnumerationError) -> Self {
+        error.message
+    }
+}
+
+enum AttemptError {
+    Lost(EnumerationStage),
+    Failed(String),
+}
+
+impl From<String> for AttemptError {
+    fn from(message: String) -> Self {
+        Self::Failed(message)
+    }
+}
+
+impl EnumerationStage {
+    fn transfer<T>(self, result: Result<T, WaitError>) -> Result<T, AttemptError> {
+        result.map_err(|error| match error {
+            WaitError::Expired(_) => AttemptError::Lost(self),
+            WaitError::Failed(message) => AttemptError::Failed(message),
+        })
+    }
 }
 
 #[derive(Debug)]
@@ -728,39 +780,40 @@ impl EnumerationPort for Ff80 {
     }
 }
 
-fn enumerate_port(port: &mut impl EnumerationPort, budget: u64) -> Result<Enumeration, String> {
+fn enumerate_port(port: &mut impl EnumerationPort, budget: u64) -> Result<Enumeration, EnumerationError> {
     port.await_activation(budget)?;
-    let mut lost = Vec::new();
+    let mut lost_stages = Vec::new();
     for attempts in 1..=ENUMERATION_ATTEMPTS {
         match enumerate_after_reset(port) {
-            Ok((device, configuration)) => return Ok(Enumeration { device, configuration, attempts }),
-            Err(WaitError::Expired(stage)) => lost.push(stage),
-            Err(WaitError::Failed(error)) => return Err(error),
+            Ok((device, configuration)) => return Ok(Enumeration { device, configuration, attempts, lost_stages }),
+            Err(AttemptError::Lost(stage)) => lost_stages.push(stage),
+            Err(AttemptError::Failed(message)) => return Err(EnumerationError { message, attempts, lost_stages }),
         }
     }
-    Err(format!("each of {ENUMERATION_ATTEMPTS} enumerations lost a control stage: {}", lost.join("; ")))
+    let message = format!("each of {ENUMERATION_ATTEMPTS} enumerations lost a control stage: {lost_stages:?}");
+    Err(EnumerationError { message, attempts: ENUMERATION_ATTEMPTS, lost_stages })
 }
 
-fn enumerate_after_reset(port: &mut impl EnumerationPort) -> Result<(Vec<u8>, Vec<u8>), WaitError> {
+fn enumerate_after_reset(port: &mut impl EnumerationPort) -> Result<(Vec<u8>, Vec<u8>), AttemptError> {
     port.reset()?;
     port.advance(1_000_000)?;
-    let device = port.control_in([0x80, 6, 0, 1, 0, 0, 18, 0], 18)?;
+    let device = EnumerationStage::DeviceDescriptor.transfer(port.control_in([0x80, 6, 0, 1, 0, 0, 18, 0], 18))?;
     if device.len() != 18 {
-        return Err(WaitError::Failed(format!("unexpected device descriptor {}", encode_hex(&device))));
+        return Err(AttemptError::Failed(format!("unexpected device descriptor {}", encode_hex(&device))));
     }
-    port.control_status([0, 5, 1, 0, 0, 0, 0, 0])?;
+    EnumerationStage::SetAddress.transfer(port.control_status([0, 5, 1, 0, 0, 0, 0, 0]))?;
     wait_set_address_recovery(port)?;
-    let head = port.control_in([0x80, 6, 0, 2, 0, 0, 9, 0], 9)?;
+    let head = EnumerationStage::ConfigurationHeader.transfer(port.control_in([0x80, 6, 0, 2, 0, 0, 9, 0], 9))?;
     let total = head.get(2..4).map(|bytes| usize::from(u16::from_le_bytes([bytes[0], bytes[1]]))).unwrap_or(0);
     if head.len() != 9 || !(9..=256).contains(&total) {
-        return Err(WaitError::Failed(format!("unexpected configuration descriptor head {}", encode_hex(&head))));
+        return Err(AttemptError::Failed(format!("unexpected configuration descriptor head {}", encode_hex(&head))));
     }
     let length = (total as u16).to_le_bytes();
-    let configuration = port.control_in([0x80, 6, 0, 2, 0, 0, length[0], length[1]], total)?;
+    let configuration = EnumerationStage::ConfigurationDescriptor.transfer(port.control_in([0x80, 6, 0, 2, 0, 0, length[0], length[1]], total))?;
     if configuration.len() != total {
-        return Err(WaitError::Failed("configuration descriptor is truncated".into()));
+        return Err(AttemptError::Failed("configuration descriptor is truncated".into()));
     }
-    port.control_status([0, 9, configuration[5], 0, 0, 0, 0, 0])?;
+    EnumerationStage::SetConfiguration.transfer(port.control_status([0, 9, configuration[5], 0, 0, 0, 0, 0]))?;
     port.advance(1_000_000)?;
     Ok((device, configuration))
 }
@@ -910,6 +963,7 @@ mod tests {
         bench.lost_statuses = 1;
         let enumeration = enumerate_port(&mut bench, 1).unwrap();
         assert_eq!((enumeration.attempts, enumeration.configuration.as_slice()), (2, CONFIGURATION.as_slice()));
+        assert_eq!(enumeration.lost_stages, [EnumerationStage::SetAddress]);
         assert_eq!(bench.resets.len(), 2);
         assert_eq!(bench.sent(SET_ADDRESS), 2);
         assert!(bench.tick_of([0x80, 6, 0, 2, 0, 0, 0, 0]) > bench.resets[1]);
@@ -919,7 +973,9 @@ mod tests {
     fn three_consecutive_lost_status_stages_fail_enumeration() {
         let mut bench = Bench::new();
         bench.lost_statuses = 3;
-        assert!(enumerate_port(&mut bench, 1).is_err());
+        let error = enumerate_port(&mut bench, 1).err().unwrap();
+        assert_eq!(error.attempts, 3);
+        assert_eq!(error.lost_stages, [EnumerationStage::SetAddress; 3]);
         assert_eq!(bench.resets.len(), 3);
         assert_eq!(bench.sent([0x80, 6, 0, 2, 0, 0, 0, 0]), 0);
         assert_eq!(bench.sent([0, 9, CONFIGURATION[5], 0, 0, 0, 0, 0]), 0);

@@ -3,10 +3,9 @@ load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "h
 
 package(default_visibility = ["//visibility:public"])
 
-# //replacement/record_store_carrier:record-store-image bytes are pinned by
-# E-RECORD-STORE-CUTOVER-PAIR-150 and its nine control images are derived from
-# this archive. All ten opt out until that image is requalified, at the latest
-# in the runner requalification.
+# Keep the carrier and its controls on the alignment policy of E-RECORD-STORE-CUTOVER-PAIR-150.
+_CONTROLS = [str(n) for n in range(1, 10)] + ["seal", "seal-kind0"]
+
 xm1_rust_staticlib(
     name = "record-store-rust-unchecked",
     src = "src/lib.rs",
@@ -25,7 +24,7 @@ xm1_rust_staticlib(
     rustc_flags = ["'--cfg=feature=\"guest\"'", "'--cfg=feature=\"control-" + control + "\"'"],
     strict_align = False,
     visibility = ["//visibility:private"],
-) for control in [str(n) for n in range(1, 10)] + ["seal"]]
+) for control in _CONTROLS]
 
 haskell_binary(
     name = "archive-check",
@@ -41,7 +40,7 @@ haskell_binary(
     tools = [":archive-check", "@lab_llvm//:bin/llvm-nm"],
     outs = ["record-store-rust" + variant + ".a"],
     cmd = "$(location :archive-check) $(location @lab_llvm//:bin/llvm-nm) $(location :record-store-rust" + variant + "-unchecked) && cp $(location :record-store-rust" + variant + "-unchecked) $@",
-) for variant in [""] + ["-control-" + str(control) for control in range(1, 10)] + ["-control-seal"]]
+) for variant in [""] + ["-control-" + control for control in _CONTROLS]]
 
 genrule(
     name = "host-tests",
@@ -57,7 +56,7 @@ genrule(
     tools = ["@lab_xm1_rust//:bin/rustc"],
     outs = ["host-control-" + control + ".detected"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --cfg 'feature=\"control-" + control + "\"' $(location src/lib.rs) -o $(@D)/host-control-" + control + " && if $(@D)/host-control-" + control + "; then exit 1; else touch $@; fi",
-) for control in [str(n) for n in range(1, 10)] + ["seal"]]
+) for control in _CONTROLS]
 
 genrule(
     name = "host-adapter-tests",

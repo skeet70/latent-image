@@ -325,7 +325,7 @@ keyFixtureAtCursor cursor role evidence prefixEvidence = (bound, Observation rec
   inputs = set "routes" (object ["path" .= ("fixture"::T.Text),"sha256" .= hash (routeBytes bound)]) (get "inputs" original)
   receipt = encode (set "inputs" inputs (set "files" (object [K.fromString (sidecarName name) .= hash bytes | (name,bytes) <- M.toList files]) original))
 
-data CycleEvidence = CycleOriginal | CyclePayload | CycleRebootMedium | CycleRebootSettings | CycleOtherTick | CycleOtherExport | CycleTruncatedTail | CycleNoTerminal | CycleUnaligned | CycleMissingRebootMarker | CycleOpenAtPowerOff deriving (Eq, Show, Enum, Bounded)
+data CycleEvidence = CycleOriginal | CyclePayload | CycleRebootMedium | CycleRebootSettings | CycleOtherTick | CycleOtherExport | CycleTruncatedTail | CycleNoTerminal | CycleUnaligned | CycleMissingRebootMarker | CycleOpenAtPowerOff | CycleMissingLostStage deriving (Eq, Show, Enum, Bounded)
 
 -- | One key route, then POWER OFF that programs one record and a cold boot that opens and registers.
 cycleFixture :: Role -> CycleEvidence -> (Bindings, Observation)
@@ -361,8 +361,12 @@ cycleFixture role evidence = (bound, Observation receipt files) where
     else rebootReset
   arrayOf (Array values) = foldr (:) [] values
   arrayOf _ = error "fixture array required"
-  files = M.union (M.fromList [(Hits,hits),(PowerOffFile,encode powerOff),(RebootReset,encode rebootResetFixed)
-    ,(RebootHits,B.intercalate "\n" (map encode rebootEvents) <> "\n"),(RebootSession,"{}")]) keyFiles
+  session attempts stages = encode (object ["pre_attach" .= object ["enumeration_attempts" .= (attempts::Int),"enumeration_lost_stages" .= (stages::[T.Text])]])
+  rebootSession = case role of
+    Stock -> session 1 []
+    Owned -> session 2 ["set_configuration" | evidence /= CycleMissingLostStage]
+  files = M.union (M.fromList [(Hits,hits),(PowerOffFile,encode powerOff),(Session,session 1 []),(RebootReset,encode rebootResetFixed)
+    ,(RebootHits,B.intercalate "\n" (map encode rebootEvents) <> "\n"),(RebootSession,rebootSession)]) keyFiles
   receipt = encode (set "schema" (Number 3) (set "power_off_budget" (Number 1000000000) (set "power_off_tick" (A.toJSON declaredTick) (set "reboot" reboot
     (set "files" (object [K.fromString (sidecarName name) .= hash bytes | (name,bytes) <- M.toList files]) (decode keyReceipt))))))
 
@@ -573,6 +577,20 @@ main = do
         ((bound,a),(_,b)) -> case (qualify Stock bound a,qualify Owned bound b) of
           (Right left,Right right) -> Just (not (isLeft (comparePair strictComparison left right)))
           _ -> Nothing
+      cycleAttachReported = case (cycleFixture Stock CycleOriginal,cycleFixture Owned CycleOriginal) of
+        ((bound,a),(_,b)) -> case (qualify Stock bound a,qualify Owned bound b) of
+          (Right left,Right right) ->
+            let observed = comparisonValue strictComparison left right (comparePair strictComparison left right)
+                success = object ["attempts" .= (1::Int),"lost_stages" .= ([]::[T.Text])]
+                retry = object ["attempts" .= (2::Int),"lost_stages" .= (["set_configuration"]::[T.Text])]
+                pair reboot = object ["boot" .= success,"reboot" .= reboot]
+             in reportField "attach" (Right observed) == Just (object ["stock" .= pair success,"owned" .= pair retry])
+          _ -> False
+      powerOffDifferenceReported = case (cycleFixture Stock CycleOriginal,cycleFixture Owned CyclePayload) of
+        ((bound,a),(_,b)) -> case (qualify Stock bound a,qualify Owned bound b) of
+          (Right left,Right right) ->
+            reportField "interval" (Right (comparisonValue strictComparison left right (comparePair strictComparison left right))) == Just (String "power-off")
+          _ -> False
       changedSteps transform =
         let (bound,observation) = keyFixture Owned ResetAppends Sampled
             steps = transform (maybe (error "missing steps") id (M.lookup Steps (sidecars observation)))
@@ -677,9 +695,11 @@ main = do
         ,("missing or changed exact prefix ticks refuse both roles",and [wrongPrefixPolicy role policy | role <- [Stock,Owned], policy <- [Nothing,Just (Number 833333)]])
         ,("old receipt schema refuses both roles",all (\role -> wrongEndpointVersion role "schema" (Number 1)) [Stock,Owned])
         ,("old endpoint contract refuses both roles",all (\role -> wrongEndpointVersion role "endpoint_contract" (String "local-ui-drain")) [Stock,Owned])
-        ,("power cycle qualifies both roles and compares equal",cycleCompared CycleOriginal == Just True)]
+        ,("power cycle qualifies both roles and compares equal despite a retry",cycleCompared CycleOriginal == Just True)
+        ,("power cycle reports each role's boot and reboot enumeration",cycleAttachReported)
+        ,("a POWER OFF NAND payload mismatch identifies the interval",powerOffDifferenceReported)]
         ++ [("power cycle comparison detects " ++ show evidence,cycleCompared evidence == Just False) | evidence <- [CyclePayload,CycleRebootMedium,CycleRebootSettings,CycleOtherTick]]
-        ++ [("power cycle qualification refuses " ++ show evidence,cycleCompared evidence == Nothing) | evidence <- [CycleOtherExport,CycleTruncatedTail,CycleNoTerminal,CycleUnaligned,CycleMissingRebootMarker,CycleOpenAtPowerOff]]
+        ++ [("power cycle qualification refuses " ++ show evidence,cycleCompared evidence == Nothing) | evidence <- [CycleOtherExport,CycleTruncatedTail,CycleNoTerminal,CycleUnaligned,CycleMissingRebootMarker,CycleOpenAtPowerOff,CycleMissingLostStage]]
         ++ [("intended image-size selection accepts the known stock stall without calling it equality",reportField "outcome" intendedDifference == Just (String "accepted-functional-difference"))
            ,("intended image-size selection reports both declared cases and derived rollback",intendedCasesReported)
            ,("a responsive stock image-size selection also satisfies the intended oracle",reportField "outcome" intendedMatch == Just (String "matched"))

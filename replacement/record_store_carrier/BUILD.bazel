@@ -3,6 +3,9 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf")
 
 package(default_visibility = ["//visibility:public"])
 
+_IMAGE_SUFFIXES = [""] + ["-control-" + str(control) for control in range(1, 10)] + ["-control-seal", "-control-seal-kind0"]
+_IMAGE_FILES = [":record-store-image%s.%s" % (suffix, extension) for suffix in _IMAGE_SUFFIXES for extension in ["bin", "symbols"]]
+
 [xm1_rust_elf(
     name = "record-store-image" + suffix,
     rust_staticlib = "//replacement/record_store:record-store-rust" + suffix,
@@ -11,7 +14,7 @@ package(default_visibility = ["//visibility:public"])
     link_script = "record-store.ld",
     link_includes = ["imports.ld"],
     extra_ldflags = ["-Wl,--gc-sections"],
-) for suffix in [""] + ["-control-" + str(control) for control in range(1, 10)] + ["-control-seal"]]
+) for suffix in _IMAGE_SUFFIXES]
 
 haskell_library(
     name = "record-store-artifact",
@@ -44,8 +47,8 @@ haskell_test(
     name = "record-store-artifact-tests",
     srcs = ["Tests.hs"],
     main_file = "Tests.hs",
-    args = ["$(rootpath :record-store-image%s.%s)" % (suffix, extension) for suffix in [""] + ["-control-" + str(control) for control in range(1, 10)] for extension in ["bin", "symbols"]],
-    data = [":record-store-image%s.%s" % (suffix, extension) for suffix in [""] + ["-control-" + str(control) for control in range(1, 10)] for extension in ["bin", "symbols"]],
+    args = ["$(rootpath %s)" % image for image in _IMAGE_FILES],
+    data = _IMAGE_FILES,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":record-store-artifact", "//host:base", "//host:bytestring",

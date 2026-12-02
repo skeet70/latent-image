@@ -1426,7 +1426,7 @@ impl Server {
                 }
                 let enumeration = self.bridge.enumerate_attached(budget)?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
-                    "attempts": enumeration.attempts, "instructions": self.bridge.machine.instructions()})
+                    "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
             }
             Request::TraceSites { sites, reads, task, pauses } => {
                 let mut normalized = BTreeMap::new();
@@ -2253,7 +2253,17 @@ fn drive() -> Result<(), String> {
                 }
             }
             let mut observer = observation.as_ref().map(|spec| ResetObserver::begin(&mut machine, spec)).transpose()?;
-            let (mut bridge, attachment) = attach(machine, rendezvous, arguments.attach_hold, observer.as_mut())?;
+            let mut pre_attach = Value::Null;
+            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, observer.as_mut(), &mut pre_attach) {
+                Ok(result) => result,
+                Err(error) => {
+                    if !pre_attach.is_null() {
+                        let receipt = json!({"pre_attach": pre_attach, "bridge_error": error});
+                        write(&arguments.output.join("emulator-session.json"), &serde_json::to_vec(&receipt).map_err(|error| error.to_string())?)?;
+                    }
+                    return Err(error);
+                }
+            };
             let boot_seconds = boot_started.elapsed().as_secs_f64();
             let start = if arguments.fresh_boot { StartKind::FreshBoot } else { StartKind::Cold };
             let checkpoint = match observer {
