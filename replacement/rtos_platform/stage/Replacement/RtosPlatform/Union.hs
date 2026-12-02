@@ -41,7 +41,7 @@ import Numeric (readHex)
 import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress (..), domains, extentBytes, extentContains)
 import qualified Replacement.RtosPlatform.Aggregate as A
 
-data Group = OwnFirst | S1 | S2 | S3a | S3b | S3c | S3d | Semaphore | FixedPool | TaskRecords | DataQueue | GlobalLock | Cyclic | Timer | EventFlag | Shared
+data Group = OwnFirst | S1 | S2 | S3a | S3b | S3c | S3d | Semaphore | FixedPool | TaskRecords | DataQueue | GlobalLock | Cyclic | Timer | IrqCache | KernelStartup | EventFlag | Shared
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 groupLabel :: Group -> String
@@ -60,6 +60,8 @@ groupLabel value = case value of
   GlobalLock -> "global-lock"
   Cyclic -> "cyclic"
   Timer -> "timer"
+  IrqCache -> "irq-cache"
+  KernelStartup -> "kernel-startup"
   EventFlag -> "event-flag"
   Shared -> "shared"
 

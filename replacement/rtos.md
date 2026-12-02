@@ -73,6 +73,12 @@ Neither route enters `family-flag-poll`, `family-flag-wait`, `helper-block` or `
 
 In that qualified aggregate the six mailbox extents remain stock; in the standalone stage they are owned and three are entered (`send`, `receive`, `timed receive`), while `create`, `delete` and `poll` are not entered by the boot route. The boot route reaches no flag wait or poll. Run results, the four verdicts and the image identities are in E-RTOS-EVENT-FLAG-AGGREGATE-150.
 
+### Kernel groups in the fixed bank
+
+The default fixed link carries the four timer entries, 32 IRQ/cache entries and 13 kernel startup entries per domain. Their loader carriers keep only stock-address veneers and trap fill. IRQ/cache and startup take the stock extents pinned in their native probe links; the timer moves out of its existing carrier. Standalone probe and carrier builds keep their previous switch-table configuration.
+
+The [timer](../reports/rtos-timer-family.md), [IRQ/cache](../reports/rtos-irq-cache-services.md) and [kernel startup](../reports/rtos-kernel-startup.md) native comparisons use separate probe links. They do not establish from-reset behavior of the combined bank.
+
 ### Mailbox-inclusive placement boundary
 
 The six mailbox services join the `event-flag` ownership unit in both domains, with four-byte stock-entry veneers and the existing typed family bodies. Mailbox entries are A/B `create` `0x4d5bc`/`0xdd580`, `delete` `0x4d654`/`0xdd618`, `send` `0x4aa44`/`0xdaa04`, `receive` `0x4ad48`/`0xdad08`, `poll` `0x4af9c`/`0xdaf5c` and `timed_receive` `0x4b0e4`/`0xdb0a4`. Raw configuration, control, message, waiter and timer layouts are unchanged. The intentional differences in the [family contract](../reports/rtos-platform-options.md#414-owned-eventflag-and-mailbox-family-the-recovered-0xd4-body-and-the-family-design) remain explicit.

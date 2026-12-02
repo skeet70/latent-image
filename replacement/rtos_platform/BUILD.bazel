@@ -6,8 +6,6 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "carriers.json",
-    "platform-a.ld",
-    "platform-b.ld",
     "veneer-a.S",
     "veneer-b.S",
 ])
@@ -285,28 +283,6 @@ xm1_rust_staticlib(
     for domain in ["a", "b"]
 ]
 
-[
-    xm1_rust_rlib(
-        name = "timer-%s-rlib" % domain,
-        src = "//replacement/rtos_timer:stage/abi.rs",
-        crate_name = "xm1_rtos_timer_abi",
-        data = [
-            "//replacement/rtos_timer:src/lib.rs",
-            "//replacement/rtos_layout:src/lib.rs",
-            "//replacement/rtos_reservation:src/lib.rs",
-        ],
-        rustc_flags = _CARRIER_CODEGEN + [
-            "--cfg",
-            "'feature=\"domain-%s\"'" % domain,
-            "--cfg",
-            "'feature=\"stage\"'",
-            "--cfg",
-            "'feature=\"component\"'",
-        ],
-    )
-    for domain in ["a", "b"]
-]
-
 xm1_rust_rlib(
     name = "global-lock-rlib",
     src = "//replacement/rtos_global_lock:stage/abi.rs",
@@ -338,7 +314,6 @@ _ARCHIVES = {
         ":task-records-a-rlib",
         ":global-lock-rlib",
         ":cyclic-a-rlib",
-        ":timer-a-rlib",
     ],
     "b": [
         ":platform-root",
@@ -353,7 +328,6 @@ _ARCHIVES = {
         ":task-records-b-rlib",
         ":global-lock-rlib",
         ":cyclic-b-rlib",
-        ":timer-b-rlib",
     ],
 }
 

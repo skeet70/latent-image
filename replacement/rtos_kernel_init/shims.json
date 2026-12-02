@@ -1,6 +1,99 @@
 {
   "unit": "rtos_kernel_init",
-  "summary": "Bank-form bodies of the kernel startup group in both loaders: interface publication, kernel_start, per-core configuration, owner contexts, the primary tick timer, task initialization and autostart, and the object-table initializers. No production image links them until a bank root does; the probe images place them behind stock-entry veneers for native comparison only.",
-  "classification": "module",
-  "rows": []
+  "summary": "The kernel startup group: interface publication, kernel_start, per-core configuration, owner contexts, the primary tick timer, task initialization and autostart, and the object-table initializers.",
+  "classification": "linked",
+  "rows": [
+    {
+      "id": "rtos_kernel_init-bank-entry",
+      "shim": "Stock-address veneers to the domain-qualified fixed-bank bodies",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers in both loader domains",
+      "owned": "no",
+      "removal": "every stock caller is owned or migrated",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/rtos_platform:platform-a",
+          "kind": "export",
+          "symbols": [
+            "xm1_platform_veneer_kernel_autostart_tasks",
+            "xm1_platform_veneer_kernel_configure_core",
+            "xm1_platform_veneer_kernel_initialize_data_queues",
+            "xm1_platform_veneer_kernel_initialize_event_flags",
+            "xm1_platform_veneer_kernel_initialize_fixed_pools",
+            "xm1_platform_veneer_kernel_initialize_mailboxes",
+            "xm1_platform_veneer_kernel_initialize_objects",
+            "xm1_platform_veneer_kernel_initialize_owner_contexts",
+            "xm1_platform_veneer_kernel_initialize_semaphores",
+            "xm1_platform_veneer_kernel_initialize_tasks",
+            "xm1_platform_veneer_kernel_publish_interfaces",
+            "xm1_platform_veneer_kernel_start",
+            "xm1_platform_veneer_kernel_start_tick_timer"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "Each stock entry retains its veneer in its own loader."
+        },
+        {
+          "image": "//replacement/rtos_platform:platform-b",
+          "kind": "export",
+          "symbols": [
+            "xm1_platform_veneer_kernel_autostart_tasks",
+            "xm1_platform_veneer_kernel_configure_core",
+            "xm1_platform_veneer_kernel_initialize_data_queues",
+            "xm1_platform_veneer_kernel_initialize_event_flags",
+            "xm1_platform_veneer_kernel_initialize_fixed_pools",
+            "xm1_platform_veneer_kernel_initialize_mailboxes",
+            "xm1_platform_veneer_kernel_initialize_objects",
+            "xm1_platform_veneer_kernel_initialize_owner_contexts",
+            "xm1_platform_veneer_kernel_initialize_semaphores",
+            "xm1_platform_veneer_kernel_initialize_tasks",
+            "xm1_platform_veneer_kernel_publish_interfaces",
+            "xm1_platform_veneer_kernel_start",
+            "xm1_platform_veneer_kernel_start_tick_timer"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "Each stock entry retains its veneer in its own loader."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_rtos_kernel_autostart_tasks_a",
+            "xm1_rtos_kernel_autostart_tasks_b",
+            "xm1_rtos_kernel_configure_core_a",
+            "xm1_rtos_kernel_configure_core_b",
+            "xm1_rtos_kernel_initialize_data_queues_a",
+            "xm1_rtos_kernel_initialize_data_queues_b",
+            "xm1_rtos_kernel_initialize_event_flags_a",
+            "xm1_rtos_kernel_initialize_event_flags_b",
+            "xm1_rtos_kernel_initialize_fixed_pools_a",
+            "xm1_rtos_kernel_initialize_fixed_pools_b",
+            "xm1_rtos_kernel_initialize_mailboxes_a",
+            "xm1_rtos_kernel_initialize_mailboxes_b",
+            "xm1_rtos_kernel_initialize_objects_a",
+            "xm1_rtos_kernel_initialize_objects_b",
+            "xm1_rtos_kernel_initialize_owner_contexts_a",
+            "xm1_rtos_kernel_initialize_owner_contexts_b",
+            "xm1_rtos_kernel_initialize_semaphores_a",
+            "xm1_rtos_kernel_initialize_semaphores_b",
+            "xm1_rtos_kernel_initialize_tasks_a",
+            "xm1_rtos_kernel_initialize_tasks_b",
+            "xm1_rtos_kernel_publish_interfaces_a",
+            "xm1_rtos_kernel_publish_interfaces_b",
+            "xm1_rtos_kernel_start_a",
+            "xm1_rtos_kernel_start_b",
+            "xm1_rtos_kernel_start_tick_timer_a",
+            "xm1_rtos_kernel_start_tick_timer_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "The fixed bank exports each domain-qualified body reached by the loader veneers."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
 }

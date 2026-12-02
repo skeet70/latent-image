@@ -356,7 +356,7 @@
     },
     {
       "id": "rtos_objects-04",
-      "shim": "`xm1_rtos_objects_stock_insert_timer`/`_remove_timer` externs, linked as the `xm1_rtos_timer_insert_a`/`_b` and `xm1_rtos_timer_remove_a`/`_b` loader entries",
+      "shim": "`xm1_rtos_objects_stock_insert_timer`/`_remove_timer` externs bound to domain-qualified bodies in the fixed bank",
       "kind": "C-ABI bridge between two owned units",
       "other_side": "rtos_timer",
       "owned": "yes",
@@ -370,7 +370,7 @@
         },
         {
           "image": "//replacement/saclac:saclac-image",
-          "kind": "retained-import",
+          "kind": "export",
           "symbols": [
             "xm1_rtos_timer_insert_a",
             "xm1_rtos_timer_insert_b",
@@ -378,7 +378,7 @@
             "xm1_rtos_timer_remove_b"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_objects_stock_insert_timer`/`_remove_timer` externs, linked as the `xm1_rtos_timer_insert_a`/`_b` and `xm1_rtos_timer_remove_a`/`_b` loader entries. rtos_timer. the object crate links the timer crate directly and both sides compare with stock in one image"
+          "requirement": "The timer insert and remove bodies link in the same fixed image as the object services."
         }
       ],
       "predicates": {
