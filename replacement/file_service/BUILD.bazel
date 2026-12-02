@@ -4,18 +4,9 @@ load(":controls.bzl", "FILE_SERVICE_CONTROLS", "file_service_suffixes")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["imports.ld"])
+exports_files(["retired.ld", "retired-memory.ld"])
 
-_SOURCES = [
-    "src/completion.rs",
-    "src/handles.rs",
-    "src/requests.rs",
-    "src/routing.rs",
-    "src/stock.rs",
-    "src/stock_requests.rs",
-    "src/stock_workers.rs",
-    "src/workers.rs",
-]
+_SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/*tests.rs"])
 
 [xm1_rust_rlib(
     name = "arm" + suffix,
@@ -31,7 +22,7 @@ _SOURCES = [
 
 genrule(
     name = "host-tests",
-    srcs = ["src/lib.rs", "src/routing_tests.rs", "src/tests.rs", "src/workers_tests.rs"] + _SOURCES,
+    srcs = ["src/lib.rs"] + glob(["src/*tests.rs"]) + _SOURCES,
     outs = ["host-tests.passed"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location src/lib.rs) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
@@ -39,12 +30,7 @@ genrule(
 
 haskell_library(
     name = "native-lib",
-    srcs = [
-        "Replacement/FileService/Handles.hs",
-        "Replacement/FileService/Native.hs",
-        "Replacement/FileService/Requests.hs",
-        "Replacement/FileService/Workers.hs",
-    ],
+    srcs = glob(["Replacement/FileService/*.hs"], exclude = ["Replacement/FileService/Payload.hs"]),
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     src_strip_prefix = ".",
     deps = [
@@ -53,6 +39,7 @@ haskell_library(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:text",
@@ -85,10 +72,23 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     main_file = "StageMain.hs",
     deps = [
+        ":native-lib",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
         "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_test(
+    name = "stock-role-tests",
+    size = "small",
+    srcs = ["StockRoleTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    main_file = "StockRoleTests.hs",
+    deps = [
+        ":native-lib",
+        "//host:base",
     ],
 )
 
@@ -115,20 +115,41 @@ haskell_test(
 haskell_binary(
     name = "file-service-observe",
     srcs = ["ObserveMain.hs"],
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
     main_file = "ObserveMain.hs",
     deps = [
         ":payload",
         "//emulation:case-sha256",
         "//emulation:emulator-usb",
+        "//emulation:watch-observation",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
         "//host:containers",
+        "//host:deepseq",
         "//host:directory",
         "//host:filepath",
         "//host:text",
         "//host:vector",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
+haskell_test(
+    name = "observe-compare-tests",
+    size = "small",
+    srcs = ["ObserveCompareTests.hs"],
+    args = ["$(rootpath :file-service-observe)"],
+    data = [":file-service-observe"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+        "//host:text",
     ],
 )
 
@@ -139,7 +160,7 @@ filegroup(
         ":file-service-stage",
         ":file-service-suite",
         ":host-tests",
-    ] + ["//replacement/fixed_image:fixed-bank-image" + suffix for suffix in file_service_suffixes()],
+    ] + ["//replacement/saclac:saclac-image" + suffix for suffix in file_service_suffixes()],
 )
 
 filegroup(

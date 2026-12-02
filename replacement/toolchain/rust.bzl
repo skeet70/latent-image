@@ -9,7 +9,7 @@ _OBJCOPY = "@lab_llvm//:bin/llvm-objcopy"
 _NM = "@lab_llvm//:bin/llvm-nm"
 _OBJDUMP = "@lab_llvm//:bin/llvm-objdump"
 
-_TARGET_FLAGS = [
+_TARGET_FLAGS_HEAD = [
     "--target=armv7r-none-eabi",
     "-C",
     "panic=abort",
@@ -19,12 +19,87 @@ _TARGET_FLAGS = [
     "target-cpu=cortex-r4f",
     "-C",
     "codegen-units=1",
-    "-C",
-    "debuginfo=0",
 ]
+
+_FIXED_BODY_CODEGEN = "//replacement/toolchain:fixed_body_codegen"
+_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:fixed_body_without_jump_tables"
+_DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:debug_fixed_body_without_jump_tables"
+
+def _fixed_body_codegen_setting_impl(ctx):
+    return []
+
+fixed_body_codegen_setting = rule(
+    implementation = _fixed_body_codegen_setting_impl,
+    build_setting = config.bool(flag = False),
+)
+
+def _fixed_body_codegen_impl(settings, attr):
+    return {_FIXED_BODY_CODEGEN: True}
+
+_fixed_body_codegen = transition(
+    implementation = _fixed_body_codegen_impl,
+    inputs = [],
+    outputs = [_FIXED_BODY_CODEGEN],
+)
+
+def _fixed_body_archive_impl(ctx):
+    return [DefaultInfo(files = ctx.attr.archive[0][DefaultInfo].files)]
+
+# The native CFG and stack admission needs switch edges without jump tables.
+fixed_body_archive = rule(
+    implementation = _fixed_body_archive_impl,
+    attrs = {
+        "archive": attr.label(mandatory = True, cfg = _fixed_body_codegen),
+        "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
+    },
+)
+
+def _jump_table_flags(fixed_body):
+    return ["-C", "jump-tables=no"] if fixed_body else []
 
 def _strict_align_flags(strict_align):
     return ["-C", "target-feature=" + ("+strict-align" if strict_align else "-strict-align")]
+
+# Production actions keep `-C debuginfo=0`. A build with
+# `--define=xm1_rust_debuginfo=2` selects `-C debuginfo=2` instead, so the
+# production graph can be inspected with DWARF without changing its loadable bytes.
+_DEBUGINFO_SETTING = "//replacement/toolchain:xm1_rust_debuginfo_2"
+
+def _debuginfo_flags(debuginfo):
+    return ["-C", "debuginfo=" + debuginfo]
+
+def _rust_cmd(make_cmd, debuginfo_override):
+    if debuginfo_override != None:
+        return select({
+            _FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd(debuginfo_override, True),
+            "//conditions:default": make_cmd(debuginfo_override, False),
+        })
+    return select({
+        _DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd("2", True),
+        _DEBUGINFO_SETTING: make_cmd("2", False),
+        _FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd("0", True),
+        "//conditions:default": make_cmd("0", False),
+    })
+
+def xm1_rust_debuginfo_cmd(cmd):
+    """Adds DWARF only when `--define=xm1_rust_debuginfo=2` is set.
+
+    Hand-written rustc genrules use this so their production command line is
+    unchanged when the define is unset.
+    """
+    return select({
+        _DEBUGINFO_SETTING: cmd + " -C debuginfo=2",
+        "//conditions:default": cmd,
+    })
+
+def _qualification_out(out):
+    if out.endswith(".rlib"):
+        return out[:-5] + "-qualification.rlib"
+    return out + "-qualification"
+
+def _qualification_label(label):
+    return label + "-qualification"
+
 
 _C_FLAGS = [
     "--target=armv7r-none-eabi",
@@ -66,43 +141,54 @@ def xm1_rust_staticlib(
         env = {},
         strict_align = True,
         testonly = False,
-        visibility = None):
+        visibility = None,
+        rlib_search_deps = [],
+        dependency_archives = [],
+        debuginfo_override = None,
+        tags = []):
     """Compiles one no_std crate root to a staticlib for armv7r-none-eabi.
 
     `data` stages additional module files at their package paths; `mod` names in
     the crate root resolve against them. `env` sets compile-time variables for
     `include!` and `env!`.
+    Search-only rlibs and dependency archives use the same scoped setup as `xm1_rust_rlib`.
+    `debuginfo_override` pins the debuginfo level instead of following the
+    `--define=xm1_rust_debuginfo=2` selection.
     """
     if crate_name == None:
         crate_name = name.replace("-", "_")
-    cmd = " ".join(
-        ["%s=%s" % (variable, value) for variable, value in env.items()] + [
-            "$(location %s)" % _RUSTC,
-            "--crate-name=%s" % crate_name,
-            "--edition=%s" % edition,
-            "--crate-type=staticlib",
-            "-C",
-            "opt-level=%s" % opt_level,
-        ] + _TARGET_FLAGS + _strict_align_flags(strict_align) + rustc_flags + [
-            "--extern=%s=$(location %s)" % (crate, label)
-            for crate, label in rlib_deps.items()
-        ] + [
-            "-Ldependency=$$(dirname $(location %s))" % label
-            for label in rlib_deps.values()
-        ] + [
-            "$(location %s)" % src,
-            "-o",
-            "$@",
-        ],
-    )
+
+    def make_cmd(debuginfo, fixed_body):
+        return _rlib_archive_setup(dependency_archives) + " ".join(
+            ["%s=%s" % (variable, value) for variable, value in env.items()] + [
+                "$(location %s)" % _RUSTC,
+                "--crate-name=%s" % crate_name,
+                "--edition=%s" % edition,
+                "--crate-type=staticlib",
+                "-C",
+                "opt-level=%s" % opt_level,
+            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags(debuginfo) + _jump_table_flags(fixed_body) + _strict_align_flags(strict_align) + rustc_flags + [
+                "--extern=%s=$(location %s)" % (crate, label)
+                for crate, label in rlib_deps.items()
+            ] + [
+                "-Ldependency=$$(dirname $(location %s))" % label
+                for label in rlib_deps.values()
+            ] + _rlib_search_flags(rlib_search_deps, dependency_archives) + [
+                "$(location %s)" % src,
+                "-o",
+                "$@",
+            ],
+        )
+
     native.genrule(
         name = name,
-        srcs = [src] + data + rlib_deps.values(),
+        srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [name + ".a"],
-        cmd = cmd,
+        cmd = _rust_cmd(make_cmd, debuginfo_override),
         message = "Cross-compiling %s for armv7r-none-eabi" % crate_name,
         testonly = testonly,
-        tools = [_RUSTC],
+        tags = tags,
+        tools = [_RUSTC] + (["@lab_gnutar//:bin/tar"] if dependency_archives else []),
         visibility = visibility,
     )
 
@@ -203,6 +289,18 @@ def xm1_rust_elf(
         visibility = visibility,
     )
 
+def _rlib_search_flags(rlib_search_deps, dependency_archives):
+    flags = ["-Ldependency=$$(dirname $(location %s))" % label for label in rlib_search_deps]
+    return flags + (["-Ldependency=\"$$rlib_dependencies\""] if dependency_archives else [])
+
+def _rlib_archive_setup(dependency_archives):
+    if not dependency_archives:
+        return ""
+    return "set -eu; rlib_dependencies=$$(mktemp -d); trap 'rm -rf \"$$rlib_dependencies\"' EXIT; " + " ".join([
+        "$(location @lab_gnutar//:bin/tar) -xf $(location %s) -C \"$$rlib_dependencies\";" % archive
+        for archive in dependency_archives
+    ]) + " "
+
 def xm1_rust_rlib(
         name,
         src,
@@ -217,80 +315,209 @@ def xm1_rust_rlib(
         strict_align = True,
         testonly = False,
         tags = [],
-        visibility = None):
+        visibility = None,
+        rlib_search_deps = [],
+        dependency_archives = [],
+        debuginfo_override = None,
+        qualification = False,
+        qualification_deps = [],
+        qualification_rustc_flags = [],
+        qualification_tags = []):
     """Compiles one no_std crate root to an rlib for armv7r-none-eabi.
 
     The rlib carries no panic handler unless its root declares one, so a final
     image can own the single handler. `env` sets compile-time variables for
     `include!` and `env!`.
+    `rlib_search_deps` stages dependency rlibs without extern bindings.
+    `dependency_archives` supplies dependency files unpacked into a scoped temporary directory.
+    `debuginfo_override` pins the debuginfo level instead of following the
+    `--define=xm1_rust_debuginfo=2` selection.
+    `qualification` adds a test-only `<name>-qualification` rlib compiled with
+    `--cfg saclac_qualification -C debuginfo=2`; labels named in
+    `qualification_deps` are rewritten to their qualification targets.
     """
     if crate_name == None:
         crate_name = name.replace("-", "_")
     if out == None:
         out = name + ".rlib"
-    cmd = " ".join(
-        ["%s=%s" % (variable, value) for variable, value in env.items()] + [
-            "$(location %s)" % _RUSTC,
-            "--crate-name=%s" % crate_name,
-            "--edition=%s" % edition,
-            "--crate-type=rlib",
-            "-C",
-            "opt-level=%s" % opt_level,
-        ] + _TARGET_FLAGS + _strict_align_flags(strict_align) + rustc_flags + [
-            "--extern=%s=$(location %s)" % (crate, label)
-            for crate, label in rlib_deps.items()
-        ] + [
-            "-Ldependency=$$(dirname $(location %s))" % label
-            for label in rlib_deps.values()
-        ] + [
-            "$(location %s)" % src,
-            "-o",
-            "$@",
-        ],
+
+    _xm1_rust_rlib(
+        name = name,
+        src = src,
+        crate_name = crate_name,
+        edition = edition,
+        opt_level = opt_level,
+        rustc_flags = rustc_flags,
+        data = data,
+        rlib_deps = rlib_deps,
+        env = env,
+        out = out,
+        strict_align = strict_align,
+        testonly = testonly,
+        tags = tags,
+        visibility = visibility,
+        rlib_search_deps = rlib_search_deps,
+        dependency_archives = dependency_archives,
+        debuginfo_override = debuginfo_override,
     )
+
+    if qualification:
+        qualified = {
+            crate: (_qualification_label(label) if label in qualification_deps else label)
+            for crate, label in rlib_deps.items()
+        }
+        qualified_search = [
+            (_qualification_label(label) if label in qualification_deps else label)
+            for label in rlib_search_deps
+        ]
+        _xm1_rust_rlib(
+            name = name + "-qualification",
+            src = src,
+            crate_name = crate_name,
+            edition = edition,
+            opt_level = opt_level,
+            rustc_flags = rustc_flags + ["--cfg", "saclac_qualification"] + qualification_rustc_flags,
+            data = data,
+            rlib_deps = qualified,
+            env = env,
+            out = _qualification_out(out),
+            strict_align = strict_align,
+            testonly = True,
+            tags = tags + qualification_tags,
+            visibility = visibility,
+            rlib_search_deps = qualified_search,
+            dependency_archives = dependency_archives,
+            debuginfo_override = "2",
+        )
+
+def _xm1_rust_rlib(
+        name,
+        src,
+        crate_name,
+        edition,
+        opt_level,
+        rustc_flags,
+        data,
+        rlib_deps,
+        env,
+        out,
+        strict_align,
+        testonly,
+        tags,
+        visibility,
+        rlib_search_deps,
+        dependency_archives,
+        debuginfo_override):
+    def make_cmd(debuginfo, fixed_body):
+        return _rlib_archive_setup(dependency_archives) + " ".join(
+            ["%s=%s" % (variable, value) for variable, value in env.items()] + [
+                "$(location %s)" % _RUSTC,
+                "--crate-name=%s" % crate_name,
+                "--edition=%s" % edition,
+                "--crate-type=rlib",
+                "-C",
+                "opt-level=%s" % opt_level,
+            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags(debuginfo) + _jump_table_flags(fixed_body) + _strict_align_flags(strict_align) + rustc_flags + [
+                "--extern=%s=$(location %s)" % (crate, label)
+                for crate, label in rlib_deps.items()
+            ] + [
+                "-Ldependency=$$(dirname $(location %s))" % label
+                for label in rlib_deps.values()
+            ] + _rlib_search_flags(rlib_search_deps, dependency_archives) + [
+                "$(location %s)" % src,
+                "-o",
+                "$@",
+            ],
+        )
+
     native.genrule(
         name = name,
-        srcs = [src] + data + rlib_deps.values(),
+        srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [out],
-        cmd = cmd,
+        cmd = _rust_cmd(make_cmd, debuginfo_override),
         message = "Cross-compiling %s as an rlib" % crate_name,
         testonly = testonly,
         tags = tags,
-        tools = [_RUSTC],
+        tools = [_RUSTC] + (["@lab_gnutar//:bin/tar"] if dependency_archives else []),
         visibility = visibility,
     )
 
-def xm1_rust_host_rlib(name, src, crate_name, data = [], rlib_deps = {}, testonly = False, visibility = None):
-    """Compiles a host rlib with dependencies declared by Rust crate name."""
+def xm1_rust_host_rlib(
+        name,
+        src,
+        crate_name,
+        data = [],
+        rlib_deps = {},
+        testonly = False,
+        visibility = None,
+        rlib_search_deps = [],
+        dependency_archives = [],
+        rustc_flags = [],
+        out = None,
+        qualification = False,
+        qualification_deps = []):
+    """Compiles a host rlib; search-only rlibs and dependency archives add no extern bindings.
+
+    `qualification` adds a test-only `<name>-qualification` host rlib compiled
+    with `--cfg saclac_qualification`; labels named in `qualification_deps` are
+    rewritten to their host qualification targets.
+    """
+    if out == None:
+        out = "lib" + crate_name + ".rlib"
+    _xm1_rust_host_rlib(name, src, crate_name, data, rlib_deps, testonly, visibility, rlib_search_deps, dependency_archives, rustc_flags, out)
+    if qualification:
+        qualified = {
+            crate: (_qualification_label(label) if label in qualification_deps else label)
+            for crate, label in rlib_deps.items()
+        }
+        qualified_search = [
+            (_qualification_label(label) if label in qualification_deps else label)
+            for label in rlib_search_deps
+        ]
+        _xm1_rust_host_rlib(
+            name + "-qualification",
+            src,
+            crate_name,
+            data,
+            qualified,
+            True,
+            visibility,
+            qualified_search,
+            dependency_archives,
+            rustc_flags + ["--cfg", "saclac_qualification"],
+            _qualification_out(out),
+        )
+
+def _xm1_rust_host_rlib(name, src, crate_name, data, rlib_deps, testonly, visibility, rlib_search_deps, dependency_archives, rustc_flags, out):
     native.genrule(
         name = name,
-        srcs = [src] + data + rlib_deps.values(),
-        outs = ["lib" + crate_name + ".rlib"],
-        cmd = " ".join([
+        srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
+        outs = [out],
+        cmd = _rlib_archive_setup(dependency_archives) + " ".join([
             "$(location %s)" % _RUSTC,
             "--edition=2021 --crate-type=rlib --crate-name=" + crate_name,
-        ] + ["--extern=%s=$(location %s)" % (crate, label) for crate, label in rlib_deps.items()] + [
+        ] + rustc_flags + ["--extern=%s=$(location %s)" % (crate, label) for crate, label in rlib_deps.items()] + [
             "-Ldependency=$$(dirname $(location %s))" % label for label in rlib_deps.values()
-        ] + ["$(location %s) -o $@" % src]),
-        tools = [_RUSTC],
+        ] + _rlib_search_flags(rlib_search_deps, dependency_archives) + ["$(location %s) -o $@" % src]),
+        tools = [_RUSTC] + (["@lab_gnutar//:bin/tar"] if dependency_archives else []),
         testonly = testonly,
         visibility = visibility,
     )
 
-def xm1_rust_host_test(name, src, crate_name, data = [], rlib_deps = {}, size = "small", visibility = None):
-    """Builds and runs a host test crate with the same dependency interface as rlibs."""
+def xm1_rust_host_test(name, src, crate_name, data = [], rlib_deps = {}, size = "small", visibility = None, rlib_search_deps = [], dependency_archives = [], rustc_flags = []):
+    """Builds and runs host tests with optional search-only rlibs and scoped dependency archives."""
     binary = name + "-binary"
     native.genrule(
         name = binary,
-        srcs = [src] + data + rlib_deps.values(),
+        srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [binary + ".bin"],
-        cmd = " ".join([
+        cmd = _rlib_archive_setup(dependency_archives) + " ".join([
             "$(location %s)" % _RUSTC,
             "--edition=2021 --test --crate-name=" + crate_name,
-        ] + ["--extern=%s=$(location %s)" % (crate, label) for crate, label in rlib_deps.items()] + [
+        ] + rustc_flags + ["--extern=%s=$(location %s)" % (crate, label) for crate, label in rlib_deps.items()] + [
             "-Ldependency=$$(dirname $(location %s))" % label for label in rlib_deps.values()
-        ] + ["$(location %s) -o $@" % src]),
-        tools = [_RUSTC],
+        ] + _rlib_search_flags(rlib_search_deps, dependency_archives) + ["$(location %s) -o $@" % src]),
+        tools = [_RUSTC] + (["@lab_gnutar//:bin/tar"] if dependency_archives else []),
         executable = True,
         testonly = True,
     )
