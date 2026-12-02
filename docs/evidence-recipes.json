@@ -6,7 +6,7 @@
   "notes": "The full-bank observer admits the exact model DMA transaction [0xbdb880,0xbfb880) only during load, between the unit-read command at 0x6fdc and wait return at 0x6fe4. Its tail beyond IMAGE_LIMIT is [0xbf1a00,0xbfb880). The 40,576-byte overhang is a known loader limitation deferred in https://github.com/skeet70/latent-image/issues/178. The control establishes no handoff or pre-handoff fixed fetch, not a bound on the unmodified loader. Clock behavior on silicon and cache coherence remain unqualified.",
   "artifacts": [
     "private-data/scratch/RootLanding/runs/20261202T185729Z-root-cutover-codegen-identities/result/linked.sha256",
-    "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/packages.sha256",
+    "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/packages.sha256",
     "private-data/scratch/RootLanding/runs/20261202T192149Z-root-cutover-bank-fail-stop/result/inputs.sha256",
     "private-data/scratch/LaterLoadingClosure/runs/20261116T043348Z-first-stage-shared-engine-boot-backends/result/retained-stock/flash-boot-receipt.json",
     "private-data/scratch/LaterLoadingClosure/runs/20261116T043348Z-first-stage-shared-engine-boot-backends/result/retained-rc0/flash-boot-receipt.json",
@@ -291,13 +291,13 @@
     "scope": "X-M1 1.50 FujiMod fixed-record boot and corrupt-record fail-stop on the relinked fixed probe. The previous layout's retained-engine boot ({{retained_boot}}) and cardless placement receipts apply only to their original artifacts.",
     "notes": "No existing RAM-push route moved to the fixed range. Stack admission covers owned direct calls only, not indirect targets, retained callee demand or caller/task headroom. Flash block 0x48 is exercised by the small record; block 0x49, updater programming and absence of unrelated stock reads/erases remain open. The active owned media reader replaces the retired reader. Mode-1 trigger/reload behavior and each subsystem's earliest published callers remain separate obligations. Card-backed capture, saved-image playback, Wi-Fi, cache coherence and later MPU behavior remain camera final-pass measurements; E-RAM-PUSH-INSTALL-150 retains the earlier resident-allocation shot/playback camera evidence.",
     "artifacts": [
-      "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/inputs.sha256",
-      "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/undeclared.json",
-      "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/short-stack.json",
+      "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/undeclared.json",
+      "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/short-stack.json",
       "private-data/scratch/RootLanding/runs/20261202T190737Z-root-cutover-probe-boot/result/inputs.sha256"
     ],
     "facts": [
-      {"name":"probe_elf","path":"private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json","pointer":["elf_sha256"]},
+      {"name":"probe_elf","path":"private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/admission.json","pointer":["elf_sha256"]},
       {
         "name": "firmware_sha256",
         "path": "private-data/scratch/FixedRange/runs/20261113T065417Z-fixed-stock-reset3/result/placement.json",
@@ -314,28 +314,28 @@
       },
       {
         "name": "candidate_dat",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/staging.json",
         "pointer": [
           "dat_sha256"
         ]
       },
       {
         "name": "body_bytes",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/staging.json",
         "pointer": [
           "body_bytes"
         ]
       },
       {
         "name": "record_bytes",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/staging.json",
         "pointer": [
           "record_bytes"
         ]
       },
       {
         "name": "publication_words",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/staging.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/staging.json",
         "pointer": [
           "publication_words"
         ]
@@ -356,49 +356,49 @@
       },
       {
         "name": "load_begin",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/probe.json",
         "pointer": [
           "load_begin"
         ]
       },
       {
         "name": "handoff",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/probe.json",
         "pointer": [
           "handoff"
         ]
       },
       {
         "name": "first_entry",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/probe.json",
         "pointer": [
           "first_published_entry"
         ]
       },
       {
         "name": "entry_calls",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/probe.json",
         "pointer": [
           "published_entry_calls"
         ]
       },
       {
         "name": "fixed_fetches",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/probe.json",
         "pointer": [
           "fixed_instruction_fetches"
         ]
       },
       {
         "name": "corrupt_halted",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe-corrupt.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/probe-corrupt.json",
         "pointer": [
           "halted"
         ]
       },
       {
         "name": "corrupt_calls",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/probe-corrupt.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/probe-corrupt.json",
         "pointer": [
           "published_entry_calls"
         ]
@@ -426,7 +426,7 @@
       },
       {
         "name": "interface_verdict",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/admission.json",
         "pointer": [
           "interface",
           "result"
@@ -434,14 +434,14 @@
       },
       {
         "name": "admitted_body",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/admission.json",
         "pointer": [
           "body_sha256"
         ]
       },
       {
         "name": "interface_instructions",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/admission.json",
         "pointer": [
           "interface",
           "instructions"
@@ -449,7 +449,7 @@
       },
       {
         "name": "interface_transfers",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/admission.json",
         "pointer": [
           "interface",
           "proven_branches"
@@ -457,7 +457,7 @@
       },
       {
         "name": "owned_stack",
-        "path": "private-data/scratch/RootLanding/runs/20261202T190342Z-root-cutover-fixed-layout/result/admission.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/admission.json",
         "pointer": [
           "entries",
           "xm1_fixed_test_entry",
@@ -466,14 +466,14 @@
       },
       {
         "name": "undeclared_exit",
-        "path": "private-data/scratch/FixedRange/runs/20261113T072657Z-fixed-interface-admitted3/result/controls.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/controls.json",
         "pointer": [
           "undeclared_exit"
         ]
       },
       {
         "name": "short_stack_exit",
-        "path": "private-data/scratch/FixedRange/runs/20261113T072657Z-fixed-interface-admitted3/result/controls.json",
+        "path": "private-data/scratch/RootLanding/runs/20261202T194216Z-root-cutover-probe-placement/result/controls.json",
         "pointer": [
           "short_stack_exit"
         ]
@@ -2585,7 +2585,7 @@
       {"name":"qualified_witness","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["qualified_witness"],"expected":true},
       {"name":"exact_stock_repeat","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["exact_stock_repeat"]},
       {"name":"cycles","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["roles","owned","cycle_count"]},
-      {"name":"phase_pairs","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["joint_phase_count"]},
+      {"name":"phase_pairs","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["joint_phase_count","0"]},
       {"name":"read_bytes","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["roles","owned","plateau","read_bytes"]},
       {"name":"plateau_differences","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["plateau","count"]},
       {"name":"stock_bank","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/facts.json","pointer":["roles","stock","start","bank"]},
@@ -2626,6 +2626,7 @@
       "replacement/saclac/settled-root-cycle-route.json",
       "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
       "private-data/scratch/RootLanding/runs/20261202T174824Z-root-active-cycle-witness/result/publication/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/inputs.sha256",
       "private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/cycle-step-inputs.sha256",
       "private-data/scratch/RootLanding/runs/20261202T185247Z-root-cutover-source-facts/result/capture-provenance.json",
       "private-data/scratch/RootLanding/runs/20261202T185247Z-root-cutover-source-facts/result/capture-launcher-reconstruction.sh",
@@ -2644,9 +2645,9 @@
       {"name":"owned_state","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","1","cycles"],"operation":"count-true","field":"state_equal","expected":16},
       {"name":"chain_cycles","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["chained","cycles"],"operation":"length","expected":16},
       {"name":"chain_matches","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["chained","cycles"],"operation":"count-true","field":"match","expected":16},
-      {"name":"publication_cycles","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"length","expected":16},
-      {"name":"publication_outputs","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"outputs_equal","expected":16},
-      {"name":"publication_state","path":"private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"state_equal","expected":0},
+      {"name":"publication_cycles","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"length","expected":16},
+      {"name":"publication_outputs","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"outputs_equal","expected":16},
+      {"name":"publication_state","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"state_equal","expected":0},
       {"name":"capture_exit","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["capture_exit"]},
       {"name":"publication_manifest_sha256","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["manifest_sha256"]}
     ]
