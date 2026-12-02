@@ -218,6 +218,26 @@ Scope: Emulated X-M1 1.50, not the camera. Staging: plain-overlay-stage writes e
 
 <!-- /evidence-record E-OVERLAY46-STAGED-PAIR-150 -->
 
+### Second-filter save scenario
+
+The [opt-in scenario](../emulation/README.md#opt-in-second-filter-save-software-scenario) is for differential save software qualification.
+
+<!-- evidence-record E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150 -->
+
+E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150: The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All 3 focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit 0) and rejected one extra write as a capture-path difference (exit 1).
+
+Scope: Host-only strict-bus and synthetic receipt controls on the readback bridge SHA-256 fe21544d20722acb06b7eed279e59b5e10b3812b6a08168637c8ba4235e9e66f. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.
+
+<!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150 -->
+
+<!-- evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
+
+E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150: The cold stock X-M1 1.50 SourceBit0 capture under second-filter-save-software-v1 admits 1 CPU0 word store of zero to 0xfff30010 from PC 0x00689490, sampled at instruction 853573411. It stops at instruction 853576046 with unknown still processor START 0x1000001 (route exit 3). The read-only trace samples the START store at PC 0x006747dc, value 0x01000001 and address 0xfff40004 at instruction 853576045. The three capture-phase DCF lookup entries are reached; the armed DCF write, EXIF writer, and save file machine sites have 0 hits in total. The session reports 0 accepted card writes.
+
+Scope: One cold stock s1-s2 route through the media observer and emulator slot, with the readback bridge SHA-256 fe21544d20722acb06b7eed279e59b5e10b3812b6a08168637c8ba4235e9e66f and SourceBit0 scenario run document SHA-256 a4e9c3afc52283a0413be4265d7aac58aa85e21ef7417bfbc5a2222da078a6f3. The contact plan and observation budget are unchanged. Image content and capture timing are scenario-defined.
+
+<!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
+
 ## Power lifecycle
 
 [`power_lifecycle/`](power_lifecycle/) is two crates. `xm1_power_services` (root `src/services.rs`) is the services leaf: OSAL and delay primitives, the timer services, queue construction, resource routes, the serial driver, area 2, standby, the shutdown path with its task 6, 7 and 8 executors, the settings and storage shutdown actors, a typed callback registry and the dispatch of stock's installed-callback words through it. `:services-host-tests` runs its host tests and `:services-arm` builds the ARM rlib.

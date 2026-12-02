@@ -2809,7 +2809,7 @@ The eight events retain actual PC/register/stack/RAM samples, with instruction i
 
 A fresh checkpoint is created at 302,500,000 preattach instructions under key `d86ac2704aac910e1e42f1f0e68bb0cc2fed96f5812722171aea8bf7b891de0b`; independent review recomputes its 581-byte path-excluding canonical tuple and binds the actual regular nonsymlink session/metadata files. This is new creation, not restore or B. Entry is 53,500 mC; service wall time is 102.259 s, CPU usage 25.586492 s, recorded peak memory 977,575,936 bytes and swap zero, not a performance comparison. Teardown proves all ten observed PIDs and 35 TIDs absent, unit inactive/dead with MainPID zero, cgroup absent and slot unheld; retained dead pins are not deleted. There is no new syscall trace: ordered journal/page/ACK evidence and the separate accepted host durability proof do not establish power-loss safety. The second-filter law, physical semantics, selector/routing closure and pointer lifetime remain unknown. No JPEG, completed capture, media-save route, owned comparison, initializer or hardware qualification follows.
 
-**Opt-in second-filter save software scenario**
+###### Opt-in second-filter save software scenario
 
 Set the top-level run-document field `"second_filter_scenario": "second-filter-save-software-v1"` to opt in. Without it, the strict runtime still refuses the store. The scenario admits only a 32-bit aligned write of `0` to `0xfff30010` from guest PC `0x00689490`, with no readback, IRQ, DMA or output data. It adds no other MMIO admissions.
 
@@ -2834,9 +2834,9 @@ devenv shell -- run-output exec --label second-filter-stock -- bash -c '
 
 The recipe uses the default card, DAT, NAND and boot ROM fixture paths.
 
-Image content and capture timing are scenario-defined. Use this scenario only to qualify differential software behaviour of DCF writing, EXIF writers and the save file machine, not to establish second-filter behaviour, valid image output or device acceptance. `E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150` records strict-bus tests and host-only comparison controls. The RAM-push bridge SDK change lands after the Root single bank.
+Image content and capture timing are scenario-defined. Use this scenario only to qualify differential software behaviour of DCF writing, EXIF writers and the save file machine, not to establish second-filter behaviour, valid image output or device acceptance. `E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150` records strict-bus tests and host-only comparison controls.
 
-Both cold stock runs record one admitted store, then stop at instruction 853,576,046 on `unknown still processor START 0x1000001` (`E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150`). The read-only replay samples CPU0 at PC `0x006747dc` with the source-bound word store's value `0x01000001` and address `0xfff40004` one entered instruction before the refusal. START is a separate guest programming write and stays refused. The route reaches three DCF lookup entries (`0x0070fb68`, `0x00716324`, `0x007159f8`) before the admitted store, not the DCF write entries, EXIF header/directory writers or save file machine. Both sessions report zero accepted card writes; there is no saved file or staged comparison.
+The stock capture admits the scenario store and stops at the still-processor START write of `0x01000001` to `0xfff40004` from PC `0x006747dc`. START is a separate guest programming write and stays refused. The route reaches DCF lookup entries but not the DCF write entries, EXIF writers or save file machine. The [stock frontier record](../replacement/README.md#second-filter-save-scenario) gives the observed boundary and run identity (`E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150`).
 
 ### Trajectory variants on FujiMod
 
