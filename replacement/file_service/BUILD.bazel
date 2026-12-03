@@ -1,4 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib")
 load(":controls.bzl", "FILE_SERVICE_CONTROLS", "file_service_suffixes")
 
@@ -150,6 +151,20 @@ haskell_test(
         "//host:filepath",
         "//host:process",
         "//host:text",
+    ],
+)
+
+sh_test(
+    name = "volume-publication-tests",
+    size = "small",
+    srcs = ["volume-publication-test.sh"],
+    args = [
+        "$(rootpath @lab_jq//:bin/jq)",
+        "$(rootpath volume-publication.jq)",
+    ],
+    data = [
+        "volume-publication.jq",
+        "@lab_jq//:bin/jq",
     ],
 )
 
