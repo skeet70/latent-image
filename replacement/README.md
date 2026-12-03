@@ -803,6 +803,14 @@ Scope: Native cases on the pinned X-M1 1.50 loaders A 21366ffff7cebc6176b8a8125b
 
 <!-- /evidence-record E-RTOS-KERNEL-STARTUP-BANK-NATIVE-150 -->
 
+<!-- evidence-record E-RTOS-KERNEL-POOLED-PLACEMENT-150 -->
+
+E-RTOS-KERNEL-POOLED-PLACEMENT-150: The pooled staged DAT 69b84e1621819feba4702f977e2b4c0d2678cbd4767f3aa2420fd73523fe5bdd contains loader A d4352d29156010a9c440f66ec0cc4bc71ba05fb185da0cfb94057a595103a7f4 and loader B c599e1f05cc77191f7795a19a5733d9a58478deaa7c0abfda22565807890b2c7. The retained- and owned-reference censuses each find 0 and 0 prohibited references. Standard corrupt-record loading ends at 12524032 (IMAGE_LIMIT), halts, and makes 0 published-entry calls and 0 fixed-range instruction fetches. The natural-boot pair reaches equal menus and trajectory with 383750000 stock and 387000000 owned instructions. Staged native comparisons/controls are 40/30 for startup, 56/280 for timer, 366/20 for IRQ/cache, 112/2 for objects, 64/2 for semaphores and 90/2 for fixed pools. The loading source, owned and native receipts pass. Scanout qualifies at 25 checkpoints and catches 2 wrong controls.
+
+Scope: X-M1 1.50. Staged native cases use the actual linked loader slices and fixed bank, and full-system evidence uses guarded pooled images when the owned or composed role is selected. Startup uses the declared timer-arena correspondence, omits barriers from value comparison and checks the release store, dsb sy and reset_core_sync order separately.
+
+<!-- /evidence-record E-RTOS-KERNEL-POOLED-PLACEMENT-150 -->
+
 ## Playback decode observation
 
 <!-- evidence-record E-FUJIMOD-XM1-PLAY-JPEG-150 -->

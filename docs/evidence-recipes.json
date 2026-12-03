@@ -7856,5 +7856,56 @@
       {"name":"control_writes_equal","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-volume-attach-kind-unset-vs-fs-stock.json","pointer":["watched_writes","equal"],"expected":false},
       {"name":"control_screens_equal","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-volume-attach-kind-unset-vs-fs-stock.json","pointer":["screens","comparison","equal"],"expected":true}
     ]
+  },
+  {
+    "id": "E-RTOS-KERNEL-POOLED-PLACEMENT-150",
+    "claim": "The pooled staged DAT {{dat_sha256}} contains loader A {{loader_a_sha256}} and loader B {{loader_b_sha256}}. The retained- and owned-reference censuses each find {{retained_hits}} and {{owned_hits}} prohibited references. Standard corrupt-record loading ends at {{corrupt_end}} (IMAGE_LIMIT), halts, and makes {{corrupt_entries}} published-entry calls and {{corrupt_fetches}} fixed-range instruction fetches. The natural-boot pair reaches equal menus and trajectory with {{stock_instructions}} stock and {{owned_instructions}} owned instructions. Staged native comparisons/controls are {{startup_cases}}/{{startup_controls}} for startup, {{timer_cases}}/{{timer_controls}} for timer, {{irq_cases}}/{{irq_controls}} for IRQ/cache, {{objects_cases}}/{{objects_controls}} for objects, {{semaphore_cases}}/{{semaphore_controls}} for semaphores and {{pool_cases}}/{{pool_controls}} for fixed pools. The loading source, owned and native receipts pass. Scanout qualifies at {{scanout_checkpoints}} checkpoints and catches {{scanout_controls}} wrong controls.",
+    "scope": "X-M1 1.50. Staged native cases use the actual linked loader slices and fixed bank, and full-system evidence uses guarded pooled images when the owned or composed role is selected. Startup uses the declared timer-arena correspondence, omits barriers from value comparison and checks the release store, dsb sy and reset_core_sync order separately.",
+    "notes": "The corrupt-record CRC controls describe fail-stop, not Root's startup-delay measurement. No Root interface, S3b or hardware acceptance is inferred from these receipts.",
+    "artifacts": [
+      "private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json",
+      "private-data/scratch/KernelBank/runs/20261203T165904Z-campaign-build/result/identities.sha256",
+      "private-data/scratch/KernelBank/runs/20261203T171011Z-kernel-pooled-stage-binding/result/default-identities.json",
+      "private-data/scratch/KernelBank/runs/20261203T171524Z-kernel-pooled-fixed-bank-corrupt/result/fixed-image.json",
+      "private-data/scratch/KernelBank/runs/20261203T172343Z-kernel-pooled-bank-boot-compare/result/boot-pair.json",
+      "private-data/scratch/KernelBank/runs/20261203T172343Z-kernel-pooled-startup-staged/result/results.json",
+      "private-data/scratch/KernelBank/runs/20261203T172715Z-kernel-pooled-timer-staged/result/results.json",
+      "private-data/scratch/KernelBank/runs/20261203T172907Z-kernel-pooled-irq-staged/result/results.json",
+      "private-data/scratch/KernelBank/runs/20261203T174445Z-kernel-pooled-bank-cohorts/result/wrong-bank-body.txt",
+      "private-data/scratch/KernelBank/runs/20261203T174445Z-kernel-pooled-bank-cohorts/result/Objects/results.json",
+      "private-data/scratch/KernelBank/runs/20261203T174445Z-kernel-pooled-bank-cohorts/result/FixedPool/results.json",
+      "private-data/scratch/KernelBank/runs/20261203T174445Z-kernel-pooled-bank-cohorts/result/Semaphore/results.json",
+      "private-data/scratch/KernelBank/runs/20261203T180404Z-kernel-pooled-loading-runtime/result/fujimod-receipt.json",
+      "private-data/scratch/KernelBank/runs/20261203T180404Z-kernel-pooled-loading-runtime/result/retention-receipt.json",
+      "private-data/scratch/KernelBank/runs/20261203T180404Z-kernel-pooled-loading-runtime/result/native.json",
+      "private-data/scratch/KernelBank/runs/20261203T180732Z-kernel-pooled-scanout-qualify/result/qualification.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/KernelBank/runs/20261203T174445Z-kernel-pooled-bank-cohorts/result/Objects/verdict-a.json","pointer":["firmware_sha256"]},
+      {"name":"dat_sha256","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["stage","dat_sha256"]},
+      {"name":"loader_a_sha256","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["stage","loader_a_sha256"]},
+      {"name":"loader_b_sha256","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["stage","loader_b_sha256"]},
+      {"name":"retained_hits","path":"private-data/scratch/KernelBank/runs/20261203T171017Z-kernel-pooled-retained-census/result/hits.json","operation":"length","expected":0},
+      {"name":"owned_hits","path":"private-data/scratch/KernelBank/runs/20261203T171038Z-kernel-pooled-owned-reference-census/result/hits.json","operation":"length","expected":0},
+      {"name":"corrupt_end","path":"private-data/scratch/KernelBank/runs/20261203T171524Z-kernel-pooled-fixed-bank-corrupt/result/fixed-image.json","pointer":["load_write_end"],"expected":12524032},
+      {"name":"corrupt_entries","path":"private-data/scratch/KernelBank/runs/20261203T171524Z-kernel-pooled-fixed-bank-corrupt/result/fixed-image.json","pointer":["published_entry_calls"],"expected":0},
+      {"name":"corrupt_fetches","path":"private-data/scratch/KernelBank/runs/20261203T171524Z-kernel-pooled-fixed-bank-corrupt/result/fixed-image.json","pointer":["fixed_instruction_fetches"],"expected":0},
+      {"name":"stock_instructions","path":"private-data/scratch/KernelBank/runs/20261203T172343Z-kernel-pooled-bank-boot-compare/result/boot-pair.json","pointer":["totals","stock","instructions"]},
+      {"name":"owned_instructions","path":"private-data/scratch/KernelBank/runs/20261203T172343Z-kernel-pooled-bank-boot-compare/result/boot-pair.json","pointer":["totals","owned","instructions"]},
+      {"name":"startup_cases","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["startup","comparisons"]},
+      {"name":"startup_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["startup","mutants"]},
+      {"name":"timer_cases","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["timer","cases"]},
+      {"name":"timer_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["timer","controls"]},
+      {"name":"irq_cases","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["irq","comparisons"]},
+      {"name":"irq_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["irq","mutants"]},
+      {"name":"objects_cases","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["objects","cases"]},
+      {"name":"objects_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["objects","controls"]},
+      {"name":"semaphore_cases","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["semaphore","cases"]},
+      {"name":"semaphore_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["semaphore","controls"]},
+      {"name":"pool_cases","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["fixed_pool","cases"]},
+      {"name":"pool_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["fixed_pool","controls"]},
+      {"name":"scanout_checkpoints","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["scanout","checkpoints"]},
+      {"name":"scanout_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["scanout","controls"],"expected":2}
+    ]
   }
 ]
