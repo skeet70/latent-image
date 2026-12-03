@@ -7,7 +7,6 @@
 set -euo pipefail
 : "${XM1_RUN_WORK:?}" "${XM1_RUN_RESULT:?}"
 [ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
-export XM1_EMULATOR_SLOTS=2
 DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6 ID6=$7
 RUN=emulation/fujimod-xm1/data/xm1-150.json
 B=bazel-bin
@@ -44,13 +43,15 @@ stage() {
     "$out/artifact/runtime.bin" "$image.symbols" "$out/publications.json" "$out/candidate.DAT" \
     "$scope" "$timeout_ms" "$out/artifact/runtime-contract.json"
   cp "$out/platform/bank-entries.json" "$XM1_RUN_RESULT/$policy-bank-entries.json"
+  cp "$out/platform/protected-fetch-words.json" "$XM1_RUN_RESULT/$policy-protected-fetch-words.json"
   for name in saclac-contract.json publications.json candidate.DAT.json; do cp "$out/$name" "$XM1_RUN_RESULT/$policy-$name"; done
   cp "$out/artifact/runtime-contract.json" "$XM1_RUN_RESULT/$policy-runtime-contract.json"
 }
 
 observe() {
   local policy=$1 out=$XM1_RUN_WORK/$1 status=0
-  "$B/emulation/emulator-slot" "$PWD/$B/emulation/loading-runtime-observer" --run "$PWD/$RUN" \
+  XM1_PROTECTED_FETCH_WORDS="$out/platform/protected-fetch-words.json" \
+    "$B/emulation/emulator-slot" "$PWD/$B/emulation/loading-runtime-observer" --run "$PWD/$RUN" \
     --update "$out/candidate.DAT" --boot-rom "$ROM" --artifact "$out/artifact" \
     --output "$out/observed" > "$XM1_RUN_RESULT/$policy-observer.log" 2>&1 || status=$?
   echo "$status" > "$XM1_RUN_RESULT/$policy-observer.status"
@@ -62,7 +63,5 @@ observe() {
 # Success links the Root startup caller policy (30000 ms); retention links its explicit 22 ms test input.
 stage fujimod "" fujimod-3d90035d 30000
 stage retention -retention-control synthetic-retention-control 22
-fail=0
-observe fujimod || fail=1
-observe retention || fail=1
-exit "$fail"
+observe fujimod
+observe retention
