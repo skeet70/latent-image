@@ -7,6 +7,7 @@ module Replacement.RtosPlatform.Aggregate
   , SectionPlacement (..)
   , parseAggregateSymbols
   , parsePlacements
+  , placementExecutable
   , CarrierUnion (..)
   , CarrierEntry (..)
   , EntryBody (..)
@@ -55,6 +56,12 @@ data SectionPlacement = SectionPlacement
   , placementSection :: String
   }
   deriving (Eq, Show)
+
+placementExecutable :: SectionPlacement -> Bool
+placementExecutable placement = any isSection [".text", ".kernel_owned.text"]
+  where
+    name = placementSection placement
+    isSection prefix = prefix == name || (prefix ++ ".") `isPrefixOf` name
 
 instance FromJSON SectionPlacement where
   parseJSON = withObject "placement" $ \o ->

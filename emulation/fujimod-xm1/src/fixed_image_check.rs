@@ -39,6 +39,11 @@ fn symbol(bytes: &[u8], name: &str) -> Result<Address, String> {
     symbol_record(bytes, name).map(|(start, _)| start)
 }
 
+struct CrcStart {
+    core0_instructions: u64,
+    board_tick: u64,
+}
+
 struct Observer {
     symbols: Symbols,
     maps: Vec<MemoryMap>,
@@ -53,8 +58,9 @@ struct Observer {
     owned_writes: usize,
     boot_writes: Vec<(u64, u64)>,
     load_write_end: Option<u64>,
-    crc_start: Option<u64>,
+    crc_start: Option<CrcStart>,
     crc_instructions: Option<u64>,
+    crc_ticks: Option<u64>,
 }
 
 impl Observer {
@@ -67,7 +73,7 @@ impl Observer {
         let mut observer = Self {
             symbols, maps, watch: None, hits: 0, load_begin: None, handoff: None, first_entry: None, entries: 0,
             halted: false, fixed_fetches: 0, owned_writes: 0, boot_writes: Vec::new(),
-            load_write_end: None, crc_start: None, crc_instructions: None,
+            load_write_end: None, crc_start: None, crc_instructions: None, crc_ticks: None,
         };
         observer.arm(machine)?;
         Ok(observer)
@@ -139,12 +145,17 @@ impl Observer {
                 require(super::heap_placement::boot_fill_once(&mut self.boot_writes), "reserved partition was not filled exactly once before owned load")?;
                 require(self.load_begin.replace(machine.instructions()).is_none(), "fixed record loaded twice")?;
             } else if address == self.symbols.crc_start.0 {
-                require(self.load_begin.is_some() && self.crc_start.replace(machine.session.board.instruction_counts()[0]).is_none(),
+                let start = CrcStart {
+                    core0_instructions: machine.session.board.instruction_counts()[0],
+                    board_tick: machine.session.board.now(),
+                };
+                require(self.load_begin.is_some() && self.crc_start.replace(start).is_none(),
                     "fixed image CRC preceded load or repeated")?;
             } else if address == self.symbols.crc_end.0 {
-                let start = self.crc_start.ok_or("fixed image CRC end preceded entry")?;
-                let instructions = machine.session.board.instruction_counts()[0].checked_sub(start).ok_or("fixed image CRC count regressed")?;
+                let start = self.crc_start.as_ref().ok_or("fixed image CRC end preceded entry")?;
+                let instructions = machine.session.board.instruction_counts()[0].checked_sub(start.core0_instructions).ok_or("fixed image CRC count regressed")?;
                 require(instructions != 0 && self.crc_instructions.replace(instructions).is_none(), "invalid fixed image CRC count")?;
+                self.crc_ticks = Some(machine.session.board.now().checked_sub(start.board_tick).ok_or("fixed image CRC clock regressed")?);
             } else if address == self.symbols.handoff.0 {
                 require(self.load_begin.is_some() && self.handoff.is_none(), "handoff preceded fixed load or repeated")?;
                 require(self.crc_instructions.is_some(), "handoff preceded fixed image CRC")?;
@@ -256,7 +267,7 @@ fn drive(arguments: &[std::ffi::OsString]) -> Result<(), String> {
         "instructions": machine.session.board.instruction_counts(), "load_begin": observer.load_begin, "handoff": observer.handoff,
         "first_published_entry": observer.first_entry, "published_entry_calls": observer.entries, "fixed_instruction_fetches": observer.fixed_fetches,
         "owned_partition_writes": observer.owned_writes, "halted": observer.halted, "menu": menu(&machine)?,
-        "load_write_end": observer.load_write_end, "crc_core0_instructions": observer.crc_instructions
+        "load_write_end": observer.load_write_end, "crc_core0_instructions": observer.crc_instructions, "crc_ticks": observer.crc_ticks
     })).map_err(|error| error.to_string())?)?;
     result
 }

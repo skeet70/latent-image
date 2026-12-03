@@ -569,6 +569,22 @@ $(location @lab_llvm//:bin/llvm-readelf) -rW $@ | grep -q '%s'
     ],
 ) for form in _OWNED_FIXTURES]
 
+sh_test(
+    name = "judge-family-tests",
+    size = "small",
+    srcs = ["judge-family-test.sh"],
+    args = [
+        "$(rootpath judge-family.sh)",
+        "$(rootpath //emulation:judge)",
+        "$(rootpath @lab_jq//:bin/jq)",
+    ],
+    data = [
+        "judge-family.sh",
+        "//emulation:judge",
+        "@lab_jq//:bin/jq",
+    ],
+)
+
 haskell_binary(
     name = "place-platform",
     srcs = ["stage/PlaceMain.hs"],

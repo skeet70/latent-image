@@ -25,6 +25,13 @@ BANK_VARIANTS = dict(
             entry = _DRIVER,
         )),
         ("-wrong-driver-playback", _variant(cfgs = ["saclac_wrong_driver_playback"], entry = _DRIVER)),
+        ("-no-object-unlink", _variant(
+            deps = {
+                "xm1_rtos_objects_bank_a": "//replacement/rtos_objects:objects-bank-a-no-unlink",
+                "xm1_rtos_objects_bank_b": "//replacement/rtos_objects:objects-bank-b-no-unlink",
+            },
+            testonly = True,
+        )),
         # The loading owner's retention control: a false quiescence drain and an explicit test timeout.
         ("-retention-control", _variant(
             deps = {"xm1_loading_policy": "//replacement/executable_loading:policy-retention-root"},

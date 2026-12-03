@@ -2318,6 +2318,7 @@ haskell_binary(
     srcs = ["JudgeMain.hs"],
     main_file = "JudgeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    visibility = ["//replacement/rtos_platform:__pkg__"],
     deps = [
         ":case-sha256",
         ":judge-lib",

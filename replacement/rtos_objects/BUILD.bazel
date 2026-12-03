@@ -101,10 +101,10 @@ xm1_rust_staticlib(
 # The fixed-bank bodies, joined into the Root image under domain-qualified symbols.
 [
     xm1_rust_rlib(
-        name = "objects-bank-%s" % domain,
+        name = "objects-bank-%s%s" % (domain, suffix),
         src = "stage/adapter.rs",
         crate_name = "xm1_rtos_objects_bank_%s" % domain,
-        out = "arm/libxm1_rtos_objects_bank_%s.rlib" % domain,
+        out = "arm%s/libxm1_rtos_objects_bank_%s.rlib" % (suffix, domain),
         data = [
             "stage/abi.rs",
             "stage/family.rs",
@@ -135,9 +135,11 @@ xm1_rust_staticlib(
             "'feature=\"component\"'",
             "--cfg",
             "'feature=\"bank\"'",
-        ],
+        ] + cfgs,
+        testonly = bool(suffix),
     )
     for domain in ["a", "b"]
+    for suffix, cfgs in [("", []), ("-no-unlink", ["--cfg", "rtos_objects_no_unlink"])]
 ]
 
 [

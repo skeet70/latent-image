@@ -5,7 +5,7 @@ module Replacement.RtosObjects.Suite
 import Control.Monad (forM, unless)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import qualified Data.ByteString as B
-import Data.List (isPrefixOf, nub, sort)
+import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, ResultPolicy (..), cachedObservedBatchWith)
@@ -699,7 +699,7 @@ functionSpans domain role payload = case payload of
         allocated = [(lo, hi - lo) | Regions.Extent (GuestAddress lo) (GuestAddress hi) <- aggregateCarriers aggregate]
         overlaps (lo,size) (at,width) = lo < at + width && at < lo + size
         kept = filter (\extent -> not (any (overlaps extent) allocated)) (extents domain ++ retained domain ++ [(releaseEntry domain, 0xcc)])
-        sections = [(Agg.placementAddress p, Agg.placementBytes p) | p <- placements, Agg.placementBytes p > 0, Agg.placementSection p == ".text" || ".text." `isPrefixOf` Agg.placementSection p]
+        sections = [(Agg.placementAddress p, Agg.placementBytes p) | p <- placements, Agg.placementBytes p > 0, Agg.placementExecutable p]
         spans = sections ++ [(Agg.symbolAddress s, Agg.symbolSize s) | s <- symbols, Agg.symbolSize s > 0] ++ kept
         cuts = sort (nub (concat [[at, at + size] | (at, size) <- spans]))
      in [(lo, hi - lo) | (lo,hi) <- zip cuts (drop 1 cuts), any (\(at,size) -> at <= lo && hi <= at + size) spans]
@@ -749,7 +749,7 @@ caseFor facts executing role loader payload one
     installed = codeBytes executing role loader payload
     readonly = case (role, payload) of
       (OwnedObservation, Aggregate aggregate) ->
-        [(Agg.placementAddress p, Agg.placementAddress p + Agg.placementBytes p) | p <- aggregatePlacements aggregate, Agg.placementBytes p > 0, not (Agg.placementSection p == ".text" || ".text." `isPrefixOf` Agg.placementSection p)]
+        [(Agg.placementAddress p, Agg.placementAddress p + Agg.placementBytes p) | p <- aggregatePlacements aggregate, Agg.placementBytes p > 0, not (Agg.placementExecutable p)]
       _ -> []
     cuts = sort (nub (codeBase : codeTop : concat [[lo,hi] | (lo,hi) <- readonly]))
     codeRegions =
@@ -1103,7 +1103,7 @@ storageGuards :: Payload -> CaseSpec -> [CaseSpec]
 storageGuards (Standalone _) _ = []
 storageGuards (Aggregate aggregate) spec =
   let probeAddress = 0x00957000
-      readonly = [Agg.placementAddress p | p <- aggregatePlacements aggregate, Agg.placementBytes p >= 4, not (Agg.placementSection p == ".text" || ".text." `isPrefixOf` Agg.placementSection p)]
+      readonly = [Agg.placementAddress p | p <- aggregatePlacements aggregate, Agg.placementBytes p >= 4, not (Agg.placementExecutable p)]
       targets = [("code-write-refused", Agg.imageBase (aggregateImage aggregate), False)]
         ++ [(name,address,fetch) | address <- take 1 readonly, (name,fetch) <- [("readonly-write-refused",False),("readonly-fetch-refused",True)]]
       probe (name,address,fetch) =

@@ -5,7 +5,7 @@ import Control.Exception (evaluate)
 import Control.Monad (filterM, forM, forM_, unless)
 import Data.Aeson (Value, eitherDecodeStrict', object, (.=))
 import Data.Bits ((.&.), xor)
-import Data.List (isPrefixOf, sortOn)
+import Data.List (sortOn)
 import qualified Data.ByteString as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import qualified Data.Map.Strict as M
@@ -258,7 +258,7 @@ main = do
             ownedCodeSpans s = case symbols of
               Nothing -> stockCodeSpans s
               Just _ -> [(aggregateLo, aggregateHi-aggregateLo)]
-            placementFunctions = maybe [] (map (\placement -> (Agg.placementAddress placement, Agg.placementBytes placement)) . filter (\placement -> ".text." `isPrefixOf` Agg.placementSection placement)) placements
+            placementFunctions = maybe [] (map (\placement -> (Agg.placementAddress placement, Agg.placementBytes placement)) . filter Agg.placementExecutable) placements
             overlaps (left, size) (right, bytes) = left < right + bytes && right < left + size
             retainedHelpers = [extent' | extent' <- helperSpans, not (any (overlaps extent') (symbolSpans ++ placementSpans))]
             ownedBank = case symbols of

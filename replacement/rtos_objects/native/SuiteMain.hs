@@ -42,8 +42,9 @@ main = do
   wrongDigests <- case wrong of
     Nothing -> pure Nothing
     Just _ -> do
-      a <- sha256Hex <$> (sha256File =<< required "--wrong-a-bin")
-      b <- sha256Hex <$> (sha256File =<< required "--wrong-b-bin")
+      bankPath <- optional "--wrong-bank-body"
+      a <- sha256Hex <$> (sha256File =<< maybe (required "--wrong-a-bin") pure bankPath)
+      b <- sha256Hex <$> (sha256File =<< maybe (required "--wrong-b-bin") pure bankPath)
       pure (Just (a, b))
   resultsPath <- required "--results"
   facts <- either fail pure . parseFacts =<< B.readFile layoutPath
@@ -215,6 +216,10 @@ main = do
       reportDirectory = takeDirectory resultsPath
   BL.writeFile (reportDirectory </> "judge-report-a.json") (encode (judgeReport (suiteName "a") DomainA runA loaderDigestA imageDigestA))
   BL.writeFile (reportDirectory </> "judge-report-b.json") (encode (judgeReport (suiteName "b") DomainB runB loaderDigestB imageDigestB))
+  forM_ (zip wrongRuns (maybe [] (\(a, b) -> [a, b]) wrongDigests)) $ \((domain, run), digest) -> do
+    let (label, loaderDigest) = if domain == DomainA then ("a", loaderDigestA) else ("b", loaderDigestB)
+    BL.writeFile (reportDirectory </> ("wrong-judge-report-" ++ label ++ ".json"))
+      (encode (judgeReport (suiteName label) domain run loaderDigest digest))
   BL.writeFile resultsPath (encode document)
   forM_ runs $ \run -> forM_ (familyCases run ++ familyGuards run) $ \(name, result) ->
     putStrLn (show (familyDomain run) ++ " " ++ name ++ ": " ++ outcomeText result)
@@ -278,7 +283,7 @@ aggregateInputsWith prefix arguments
   | not (any (`elem` arguments) flags') = pure Nothing
   | otherwise = do
       paths <- mapM required flags'
-      bank <- bankInput
+      bank <- bankInput prefix
       case paths of
         [aBin,aSymbols,aPlacements,bBin,bSymbols,bPlacements,carriersPath] -> do
           union <- either (fail . show) pure . Union.parseUnion =<< B.readFile carriersPath
@@ -298,33 +303,49 @@ aggregateInputsWith prefix arguments
       image <- either fail pure . Agg.aggregateImage symbols =<< B.readFile bin
       let domainMap = Union.domainMap union domain
           carriers = map Union.carrierExtent (Union.mapCarriers domainMap)
-          within :: Word32 -> Word32 -> Bool
-          within address size = any (\(Extent (GuestAddress lo) (GuestAddress hi)) ->
-            lo <= address && toInteger address + toInteger size <= toInteger hi) carriers
-          spans = [(Agg.symbolAddress s, Agg.symbolSize s) | s <- symbols]
-            ++ [(Agg.placementAddress p, Agg.placementBytes p) | p <- placements, Agg.placementBytes p > 0]
+          entries = Union.activeEntries domainMap
+          runs = Union.runs domainMap
+          withinRun address size = any (\(Extent (GuestAddress lo) (GuestAddress hi)) ->
+            lo <= address && toInteger address + toInteger size <= toInteger hi) runs
+          isVeneer symbol entry =
+            Union.entryAddress entry == GuestAddress (Agg.symbolAddress symbol)
+              && Union.entryVeneer entry == Agg.symbolName symbol && Agg.symbolSize symbol == 4
+          validate address size =
+            either fail (const (pure ())) (Agg.sliceAggregate image address size)
       forM_ carriers $ \(Extent (GuestAddress lo) (GuestAddress hi)) ->
         either fail (const (pure ())) (Agg.sliceAggregate image lo (hi-lo))
       unless (any ((== "xm1_rtos_timer_remove_body") . Agg.symbolName) symbols)
         (fail "aggregate objects cases require the owned timer removal body")
-      forM_ spans $ \(address,size) -> do
-        unless (within address size) (fail ("aggregate extent outside admitted carrier: " ++ show (address,size)))
-        either fail (const (pure ())) (Agg.sliceAggregate image address size)
-      forM_ (Union.mapEntries domainMap) $ \entry -> do
-        let GuestAddress address = Union.entryAddress entry
-        unless (within address 4 && any (\s -> Agg.symbolAddress s == address && Agg.symbolSize s > 0) symbols)
+      forM_ symbols $ \symbol -> do
+        let address = Agg.symbolAddress symbol
+            size = Agg.symbolSize symbol
+        unless (withinRun address size || any (isVeneer symbol) entries)
+          (fail ("aggregate symbol outside admitted placement run or veneer: " ++ show (address,size)))
+        validate address size
+      forM_ [placement | placement <- placements, Agg.placementBytes placement > 0] $ \placement -> do
+        let address = Agg.placementAddress placement
+            size = Agg.placementBytes placement
+        unless (withinRun address size) (fail ("aggregate placement outside admitted run: " ++ show (address,size)))
+        validate address size
+      forM_ entries $ \entry ->
+        unless (any (`isVeneer` entry) symbols)
           (fail ("aggregate entry missing live veneer: " ++ Union.entryName entry))
       let bankStart = Agg.bankBase bank
           inBank target = bankStart <= target && toInteger target < toInteger bankStart + toInteger (B.length (Agg.bankBytes bank))
-      forM_ [entry | entry <- Union.mapEntries domainMap, Union.entryBody entry == Agg.BankBody] $ \entry ->
+      forM_ [entry | entry <- entries, Union.entryBody entry == Agg.BankBody] $ \entry ->
         case Union.resolveEntryTarget image symbols placements entry of
           Right (Union.BankTarget (GuestAddress target)) | inBank target -> pure ()
           _ -> fail ("aggregate entry veneer does not branch into the bank: " ++ Union.entryName entry)
       pure (Aggregate (AggregatePayload image symbols placements carriers (Union.unionFill union) bank))
 
 -- | The fixed bank that bank-bodied entry veneers branch into.
-bankInput :: IO Agg.BankImage
-bankInput = do
-  body <- B.readFile =<< required "--bank-body"
-  symbols <- B.readFile =<< required "--bank-symbols"
+bankInput :: String -> IO Agg.BankImage
+bankInput prefix = do
+  control <- mapM optional (if prefix == "wrong" then ["--wrong-bank-body", "--wrong-bank-symbols"] else [])
+  (bodyPath, symbolPath) <- case control of
+    [Just body, Just symbols] -> pure (body, symbols)
+    _ | all (== Nothing) control -> (,) <$> required "--bank-body" <*> required "--bank-symbols"
+      | otherwise -> failH "the wrong bank requires both --wrong-bank-body and --wrong-bank-symbols"
+  body <- B.readFile bodyPath
+  symbols <- B.readFile symbolPath
   either fail pure (Agg.parseBankImage symbols body)
