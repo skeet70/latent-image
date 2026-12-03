@@ -210,7 +210,7 @@ admissionControls =
   where
     domain = U.DomainMap R.DomainA (R.GuestAddress 0x1000) 16
       [U.Entry U.Timer "timer" (R.GuestAddress 0x1000) "body" ".text.body" "xm1_platform_veneer_timer" False A.LoaderBody]
-      [U.Carrier U.Timer (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1010))] [] [] [] []
+      [U.Carrier U.Timer (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1010))] [] [] [] [] []
     veneer = A.AggregateSymbol "xm1_platform_veneer_timer" 0x1000 4
     packed = A.SectionPlacement 0x1004 8 ".text.body"
     readonly = A.SectionPlacement 0x100c 4 ".rodata.pool"

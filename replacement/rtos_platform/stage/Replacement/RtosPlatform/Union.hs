@@ -14,6 +14,8 @@ module Replacement.RtosPlatform.Union
   , UnionError (..)
   , FitError (..)
   , parseUnion
+  , RootStockSource (..)
+  , rootStockSource
   , domainMap
   , groupedRuns
   , activeEntries
@@ -98,6 +100,8 @@ data DomainMap = DomainMap
   , mapDemand :: [Demand]
   , mapStockWords :: [GuestAddress]
   , mapPrunedEntries :: [GuestAddress]
+  -- | Loader words the landed Root staged image holds at their stock values.
+  , mapRootStock :: [Extent]
   }
   deriving (Eq, Show)
 
@@ -125,6 +129,9 @@ data UnionError
   | StockWordOutsideLoader Domain GuestAddress
   | StockWordInCarrier Domain GuestAddress Extent
   | PrunedEntryInvalid Domain GuestAddress
+  | RootStockInvalid Domain Extent
+  | RootStockMissing Domain
+  | RootStockUnbound (Maybe RootStockSource)
   deriving (Eq, Show)
 
 data FitError
@@ -199,7 +206,10 @@ instance FromJSON ParsedDomain where
     demand <- o .: "demand"
     stockWords <- traverse (fmap GuestAddress . hexWord) =<< (o .:? "stock_words" .!= [])
     pruned <- traverse (fmap GuestAddress . hexWord) =<< (o .:? "pruned_entries" .!= [])
-    pure (ParsedDomain (DomainMap (if base == GuestAddress 0x40000 then DomainA else DomainB) base size [e | ParsedEntry e <- entries] [c | ParsedCarrier c <- carriers] [e | ParsedExternal e <- externals] [d | ParsedDemand d <- demand] stockWords pruned))
+    rootStock <- traverse extent =<< (o .:? "root_stock" .!= [])
+    pure (ParsedDomain (DomainMap (if base == GuestAddress 0x40000 then DomainA else DomainB) base size [e | ParsedEntry e <- entries] [c | ParsedCarrier c <- carriers] [e | ParsedExternal e <- externals] [d | ParsedDemand d <- demand] stockWords pruned rootStock))
+    where
+      extent = withObject "root stock run" $ \run -> Extent <$> address run "start" <*> address run "end"
 
 instance FromJSON Union where
   parseJSON = withObject "union" $ \o -> do
@@ -214,10 +224,35 @@ instance FromJSON Union where
       pure (parsed, names)
     pure (Union fill a b reservedGroups)
 
+-- | SHA-256 of the landed Root candidate DAT and of its A and B loaders, the image every
+-- @root_stock@ run is read from.
+rootStockSource :: RootStockSource
+rootStockSource = RootStockSource
+  "09f14a633dee49ed266855dee62806d6cacf4898d565c5d58af70858c417e300"
+  "90f8da59257b3e6e7965aa881914bac9347091d93c06fc4fc5ae9b9de5cbfb62"
+  "a3c578e44643a84e3ffe493e9fb15b643cb9ebcd92a788e5fc8f93a194af58aa"
+
+data RootStockSource = RootStockSource
+  { rootDatSha256 :: String
+  , rootLoaderASha256 :: String
+  , rootLoaderBSha256 :: String
+  }
+  deriving (Eq, Show)
+
+newtype ParsedRootSource = ParsedRootSource (Maybe RootStockSource)
+instance FromJSON ParsedRootSource where
+  parseJSON = withObject "carriers" $ \o -> do
+    source <- o .:? "root_stock_source"
+    ParsedRootSource <$> traverse (withObject "root stock source" $ \s ->
+      RootStockSource <$> s .: "dat_sha256" <*> s .: "loader_a_sha256" <*> s .: "loader_b_sha256") source
+
 parseUnion :: B.ByteString -> Either UnionError Union
 parseUnion bytes = do
   union <- either (Left . UnionUnparsed) Right (J.eitherDecodeStrict bytes)
+  ParsedRootSource source <- either (Left . UnionUnparsed) Right (J.eitherDecodeStrict bytes)
   unless (unionFill union == 0xe7f000f0) (Left (FillWordDiffers (unionFill union)))
+  when (any (not . null . mapRootStock . domainMap union) domains && source /= Just rootStockSource)
+    (Left (RootStockUnbound source))
   forM_ domains $ \domain -> do
     let dm = domainMap union domain
         expected = GuestAddress (if domain == DomainA then 0x40000 else 0xd0000)
@@ -244,6 +279,14 @@ parseUnion bytes = do
     forM_ (mapPrunedEntries dm) $ \at ->
       unless (any (\e -> entryAddress e == at && entryBody e == A.LoaderBody && not (entryPinned e)) (mapEntries dm))
         (Left (PrunedEntryInvalid domain at))
+    let GuestAddress loaderBase = mapBase dm
+        rootRuns = mapRootStock dm
+    forM_ rootRuns $ \e@(Extent (GuestAddress lo) (GuestAddress hi)) ->
+      unless (lo `mod` 4 == 0 && hi `mod` 4 == 0 && lo < hi && lo >= loaderBase && hi <= loaderBase + fromIntegral (mapSize dm))
+        (Left (RootStockInvalid domain e))
+    forM_ (zip rootRuns (drop 1 rootRuns)) $ \(left, right) ->
+      unless (extentEnd left < extentStart right) (Left (RootStockInvalid domain right))
+    when (not (null (mapPrunedEntries dm)) && null rootRuns) (Left (RootStockMissing domain))
     forM_ [e | e <- mapEntries dm, entryBody e == A.BankBody, entryPinned e] $ \e ->
       Left (BankEntryPinned domain e)
     forM_ (mapExternals dm) $ \e -> case externalKind e of

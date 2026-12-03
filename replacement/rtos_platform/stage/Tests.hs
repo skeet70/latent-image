@@ -12,7 +12,6 @@ import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
 import Data.Word (Word8, Word32)
 import Numeric (showHex)
-import qualified Emulation.Sha256 as SHA
 import Fixtures (fixtureDat, patternBytes)
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.UpdateContainer as U
@@ -29,8 +28,8 @@ import System.Environment (getArgs)
 synthetic :: Union
 synthetic = Union 0xe7f000f0 domainA domainB []
   where
-    domainA = DomainMap DomainA (GuestAddress 0x40000) 0xdae0 [entry 0x40430 "body_a" "veneer_a"] [Carrier FixedPool (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] [] [Demand FixedPool "body_a" 0x20] [] []
-    domainB = DomainMap DomainB (GuestAddress 0xd0000) 0xdaa0 [entry 0xd0430 "body_b" "veneer_b"] [Carrier FixedPool (Extent (GuestAddress 0xd0430) (GuestAddress 0xd0530))] [] [Demand FixedPool "body_b" 0x20] [] []
+    domainA = DomainMap DomainA (GuestAddress 0x40000) 0xdae0 [entry 0x40430 "body_a" "veneer_a"] [Carrier FixedPool (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] [] [Demand FixedPool "body_a" 0x20] [] [] []
+    domainB = DomainMap DomainB (GuestAddress 0xd0000) 0xdaa0 [entry 0xd0430 "body_b" "veneer_b"] [Carrier FixedPool (Extent (GuestAddress 0xd0430) (GuestAddress 0xd0530))] [] [Demand FixedPool "body_b" 0x20] [] [] []
     entry at symbol veneer = Entry FixedPool "test" (GuestAddress at) symbol (".text." ++ symbol) veneer False Aggregate.LoaderBody
 
 linkedFor :: Union -> Linked
@@ -147,28 +146,26 @@ main = do
             { mapCarriers = [Carrier KernelStartup (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] }
         }
       retainedRead = U.putWord32 0xe59f001c
+      unscoped union = retainedScope union M.empty M.empty
   expectLeft "retained literal read into a replacement carrier refuses admission"
     (\err -> case err of RetainedReference DomainA _ -> True; _ -> False)
-    (admitRetained startupUnion literalUser retainedRead)
+    (admitRetained (unscoped startupUnion) startupUnion literalUser retainedRead)
   check "retained literal read outside the replacement carrier passes"
-    (admitRetained startupUnion literalUser (U.putWord32 0xe51f001c) == Right ())
+    (admitRetained (unscoped startupUnion) startupUnion literalUser (U.putWord32 0xe51f001c) == Right ())
+  let rootUnion = synthetic { unionA = (unionA synthetic) { mapRootStock = [Extent (GuestAddress 0x40000) (GuestAddress 0x40440)] } }
+      stockLoader = B.replicate 0x600 0
+      pooledLoader = B.concat [B.replicate 0x434 0, U.putWord32 0xe7f000f0, B.replicate 0xc 0, U.putWord32 0xe7f000f0, B.replicate 0x1b8 0]
+      rootScope = retainedScope rootUnion (M.fromList [(DomainA, stockLoader), (DomainB, B.empty)]) (M.fromList [(DomainA, pooledLoader), (DomainB, B.empty)])
+      retainedWord value = admitRetained rootScope rootUnion (GuestAddress 0x61c400) (U.putWord32 value)
+  expectLeft "a retained word reaching a word Root left stock and pooling overwrites refuses admission"
+    (\err -> case err of RetainedReference DomainA (Reference _ AddressWord (Extent (GuestAddress 0x40434) _)) -> True; _ -> False)
+    (retainedWord 0x40434)
+  check "a retained word reaching a word Root wrote passes admission"
+    (retainedWord 0x40444 == Right ())
   let protectedUnion = startupUnion { unionA = (unionA startupUnion) { mapStockWords = [GuestAddress 0x40444] } }
   expectLeft "retained word cannot be part of a link region"
     (\err -> case err of StockWordInCarrier DomainA (GuestAddress 0x40444) _ -> True; _ -> False)
     (parseUnion (encodeUnion protectedUnion))
-  let tableUnion = synthetic { unionA = (unionA synthetic) { mapCarriers = [Carrier KernelStartup (Extent (GuestAddress 0x41300) (GuestAddress 0x41320))] } }
-      tableBase = GuestAddress 0x1100000
-      table value = B.concat (map U.putWord32 [0x0e121300, value])
-      declared bytes = RetainedExemption tableBase (SHA.sha256Hex (SHA.sha256 bytes)) (GuestAddress 0x1100004) 0x00041306
-      refused result = case result of Left (RetainedReference DomainA _) -> True; _ -> False
-  check "a declared data word inside a carrier admits its image"
-    (admitRetainedExcept [declared (table 0x00041306)] tableUnion tableBase (table 0x00041306) == Right ())
-  check "the same data word without its declaration still protects the carrier"
-    (refused (admitRetainedExcept [] tableUnion tableBase (table 0x00041306)))
-  check "a changed word refuses under the declaration"
-    (refused (admitRetainedExcept [declared (table 0x00041306)] tableUnion tableBase (table 0x00041307)))
-  check "the declaration does not cover another image"
-    (refused (admitRetainedExcept [declared (table 0x00041306)] tableUnion (GuestAddress 0x61c400) (table 0x00041306)))
   let adapter = GuestAddress 0x412bc
       publisher = OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30102bc, 0xe3400004, 0xe5810018]))] []
       prunedUse kind site err = case err of

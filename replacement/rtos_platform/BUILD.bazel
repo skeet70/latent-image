@@ -511,6 +511,7 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:host-support",
@@ -605,7 +606,6 @@ haskell_test(
     deps = [
         ":platform-artifact",
         ":aggregate",
-        "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

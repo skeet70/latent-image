@@ -1,6 +1,6 @@
 {
   "unit": "rtos_platform",
-  "summary": "The pooled RTOS loaders keep 143 A and 131 B stock-address veneers, 134 A and 28 B protected words, and 57 external aliases per domain.",
+  "summary": "The pooled RTOS loaders keep 143 A and 131 B stock-address veneers, 135 A and 31 B protected words, and 57 external aliases per domain.",
   "classification": "linked",
   "rows": [
     {
@@ -928,7 +928,7 @@
     },
     {
       "id": "rtos_platform-protected-words",
-      "shim": "134 A and 28 B stock words excluded from pooled linking",
+      "shim": "135 A and 31 B stock words excluded from pooled linking",
       "kind": "guest-memory layout view",
       "other_side": "retained readers of the stock bytes",
       "owned": "no",
@@ -938,7 +938,7 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The stock-word list drives stage preservation and the emulator instruction-fetch guard. Image 6 word 0x125eb24 is a declared data exemption bound to the pinned image 6 digest."
+          "requirement": "The stock-word list drives stage preservation and the emulator instruction-fetch guard. It holds every word a retained reference reaches among kernel carriers, pruned entries and words the pinned Root staged image left stock (root_stock) that pooling would change."
         }
       ],
       "predicates": {

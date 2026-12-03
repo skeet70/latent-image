@@ -942,7 +942,7 @@ Classification: `linked`. [Declarations](rtos_own_first/shims.json).
 
 ## rtos_platform
 
-The pooled RTOS loaders keep 143 A and 131 B stock-address veneers, 134 A and 28 B protected words, and 57 external aliases per domain.
+The pooled RTOS loaders keep 143 A and 131 B stock-address veneers, 135 A and 31 B protected words, and 57 external aliases per domain.
 
 Classification: `linked`. [Declarations](rtos_platform/shims.json).
 
@@ -953,7 +953,7 @@ Classification: `linked`. [Declarations](rtos_platform/shims.json).
 | 143 A and 131 B stock-address veneers and their linked entries in the pooled loaders | veneer or carrier at a stock address | stock callers of the replaced root slots | no | every root-slot caller is owned or migrated | required | unestablished | `//replacement/rtos_platform:platform-a` (Publication, 320 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Publication, 308 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/rtos_platform:platform-a` (Publication, 7 symbols, 0 definite references); `//replacement/rtos_platform:platform-b` (Publication, 7 symbols, 0 definite references) |
 | 34 A and 46 B stock-address veneer sites omitted by the retained-use audit | veneer or carrier at a stock address | owned calls resolved by symbol and stock readers without execution paths to the omitted entries | partly | the pooled loaders no longer reserve or protect these retired stock entry addresses | required | unestablished | reference-only: Each pruned entry is enumerated by domain. Byte admission refuses any retained or owned constant that reaches a pruned entry word and excludes protected stock words from placement. |
-| 134 A and 28 B stock words excluded from pooled linking | guest-memory layout view | retained readers of the stock bytes | no | the retained-use audit proves no stock reader can access any protected byte | required | unestablished | reference-only: The stock-word list drives stage preservation and the emulator instruction-fetch guard. Image 6 word 0x125eb24 is a declared data exemption bound to the pinned image 6 digest. |
+| 135 A and 31 B stock words excluded from pooled linking | guest-memory layout view | retained readers of the stock bytes | no | the retained-use audit proves no stock reader can access any protected byte | required | unestablished | reference-only: The stock-word list drives stage preservation and the emulator instruction-fetch guard. It holds every word a retained reference reaches among kernel carriers, pruned entries and words the pinned Root staged image left stock (root_stock) that pooling would change. |
 
 ## rtos_scheduler
 
