@@ -63,7 +63,9 @@ newtype RunDocumentPath = RunDocumentPath FilePath
 -- | Row width of a `raw16-index-ramp12` sensor raster: sample i of the row-major raster holds i mod 4096.
 newtype RampRasterWidth = RampRasterWidth Int deriving (Show)
 
-data CaptureObservation = NoCaptureObservation | ContinuationObservation | SecondFilterObservation deriving (Eq)
+data CaptureObservation
+  = NoCaptureObservation | ContinuationObservation | SecondFilterObservation | SecondFilterSaveObservation
+  deriving (Eq)
 
 captureObservationEnabled :: CaptureObservation -> Bool
 captureObservationEnabled = (/= NoCaptureObservation)
@@ -72,6 +74,7 @@ captureObservationName :: CaptureObservation -> T.Text
 captureObservationName NoCaptureObservation = "none"
 captureObservationName ContinuationObservation = "continuation"
 captureObservationName SecondFilterObservation = "second-filter"
+captureObservationName SecondFilterSaveObservation = "second-filter-save"
 
 data Options = Options
   { optSdk :: FilePath
@@ -100,7 +103,8 @@ usage = unlines
   , "  [--installed-nand NAND] [--boot-rom ROM] [--run-document JSON [--run-document-sha256 HEX]]"
   , "  [--expect-ramp12-width N]"
   , "  [--installed DIR --owned-playback PACKAGE_DIR] (requires --route play)"
-  , "  [--capture-continuation-observation | --capture-second-filter-observation] (requires --route s1-s2 --windows 1)"
+  , "  [--capture-continuation-observation | --capture-second-filter-observation | --capture-second-filter-save-observation]"
+  , "  (capture observation requires --route s1-s2 --windows 1)"
   , "Without --checkpoints the bridge uses private-data/emulator-checkpoints/xm1-ram-push-fujimod."
   , "It restores a matching keyed attach checkpoint or cold-boots and saves one."
   , "Without --run-document the bridge runs the SDK's share/fujimod-xm1/xm1-150.json." ]
@@ -134,6 +138,8 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
       selectObservation ContinuationObservation s h out r o rest
     go s h out r o ("--capture-second-filter-observation" : rest) =
       selectObservation SecondFilterObservation s h out r o rest
+    go s h out r o ("--capture-second-filter-save-observation" : rest) =
+      selectObservation SecondFilterSaveObservation s h out r o rest
     go s h out r o ("--card" : v : rest) = go s h out r o { optCard = v } rest
     go s h out r o ("--firmware" : v : rest) = go s h out r o { optFirmware = v } rest
     go s h out r o ("--installed-nand" : v : rest) = go s h out r o { optNand = v } rest
@@ -149,7 +155,7 @@ parseOptions = go Nothing Nothing Nothing Nothing defaults
     selectObservation selected s h out r o rest
       | optCaptureObservation o == NoCaptureObservation || optCaptureObservation o == selected =
           go s h out r o { optCaptureObservation = selected } rest
-      | otherwise = usageError "--capture-continuation-observation and --capture-second-filter-observation conflict"
+      | otherwise = usageError "capture observation modes conflict"
     usageError message = ioError (userError (message ++ "\n" ++ usage))
 
 -- | DCIM/963_FUJI/DSCF3095.JPG as independently verified on the host.
@@ -806,11 +812,38 @@ secondFilterSites =
   , Site 0x00689490 "second-filter-store" "image4 A32 e5832000; proposed strict store r2 to [r3]"
   ]
 
+secondFilterSaveSites :: [Site]
+secondFilterSaveSites =
+  [ Site 0x0070f790 "dcf-prefix-mode" dcf
+  , Site 0x0070f840 "dcf-name-check" dcf
+  , Site 0x0070faa0 "dcf-frame-number-apply" dcf
+  , Site 0x0070fb68 "dcf-selected-group" dcf
+  , Site 0x0071141c "dcf-number-after-close" dcf
+  , Site 0x007159f8 "dcf-pair-read" dcf
+  , Site 0x00715a2c "dcf-pair-write" dcf
+  , Site 0x00716184 "dcf-folder-create" dcf
+  , Site 0x011db098 "exif-header" exif
+  , Site 0x011db188 "exif-finish" exif
+  , Site 0x011c170c "exif-primary-directory" exif
+  , Site 0x011c17cc "exif-exif-directory" exif
+  , Site 0x011c19c8 "exif-maker-directory" exif
+  , Site 0x011c1b30 "exif-gps-directory" exif
+  , Site 0x011cf990 "exif-filtered-directory" exif
+  , Site 0x011d5aac "storage-machine-open" "reports/save-file-machine.md"
+  , Site 0x00da2978 "still-start-call" "image5 ebe3476b BL 0067472c; r0-r3 select the transform source"
+  , Site 0x006747dc "still-start-program" "image4 e5832000 STR r2,[r3]; full-word source programming"
+  , Site 0x00674838 "still-start-update" "image4 e5832000 STR r2,[r3]; source 0x80 read-modify-write"
+  ]
+  where
+    dcf = "reports/capture-save-path.md"
+    exif = "replacement/exif_writer/plain-overlay-unit.json"
+
 captureObservationSites :: Route -> CaptureObservation -> [Site]
 captureObservationSites _ NoCaptureObservation = []
 captureObservationSites route observation = routeSites route ++ captureContinuationSites
   ++ case observation of
     SecondFilterObservation -> secondFilterSites
+    SecondFilterSaveObservation -> secondFilterSites ++ secondFilterSaveSites
     _ -> []
 
 siteValue :: Site -> Value
@@ -2002,6 +2035,11 @@ main = do
   runSha <- fileDigest runDocument
   forM_ (optRunDocumentSha options) $ \expected ->
     require (runSha == expected) ("run document SHA-256 " ++ digestText runSha ++ " differs from --run-document-sha256")
+  when (optCaptureObservation options == SecondFilterSaveObservation) $ do
+    runValue <- A.eitherDecodeStrict' <$> B.readFile runDocument
+    require (case runValue of
+      Right (Object fields) -> KM.lookup "second_filter_scenario" fields == Just (String "second-filter-save-software-v1")
+      _ -> False) "save observation requires the second-filter-save-software-v1 run document scenario"
   originalBefore <- cardStat card
   let CardStat originalSize _ _ = originalBefore
   require (originalSize == cardBytes) "card image is not the declared 4 GiB capacity"
@@ -2183,6 +2221,7 @@ main = do
     , "card_original_sha256_before" .= digestText originalShaBefore
     , "card_original_sha256_after" .= digestText originalShaAfter
     , "media_inspection_reports" .= (["media-inspection-before.json", "media-inspection-after.json"] :: [T.Text]) ]
+    ++ [ "second_filter_scenario" .= scenario | Just scenario <- [sessionField "second_filter_scenario"] ]
     ++ [ "owned_playback" .= object
         ["installed" .= PO.installedDirectory selected, "package" .= PO.packageDirectory selected
         , "witness" .= fmap PO.witnessValue pairWitness

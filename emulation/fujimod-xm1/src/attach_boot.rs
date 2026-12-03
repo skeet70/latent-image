@@ -17,7 +17,8 @@ pub struct Attachment {
     pub configuration: Vec<u8>,
 }
 
-pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<RouteKey>, mut observer: Option<&mut ResetObserver>)
+pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<RouteKey>, mut observer: Option<&mut ResetObserver>,
+    pre_attach: &mut Value)
     -> Result<(Ff80, Attachment), String> {
     let mut bridge = Ff80::new(machine, rendezvous);
     let mut boundary = |bridge: &Ff80, phase| observer.as_mut().map_or(Ok(()), |observer| observer.boundary(&bridge.machine, phase));
@@ -32,13 +33,22 @@ pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<Route
     bridge.advance(LIVE_VIEW_SETTLE)?;
     boundary(&bridge, AttachPhase::LiveView)?;
     let pressed = bridge.machine.instructions();
-    let mut pre_attach = json!({"instructions": pressed});
+    *pre_attach = json!({"instructions": pressed});
     if let Some(key) = hold {
         bridge.machine.press(key)?;
         bridge.advance(ATTACH_HOLD_PULSE)?;
     }
     let attached = bridge.machine.instructions();
-    let (device, configuration) = bridge.enumerate()?;
+    let enumeration = match bridge.enumerate() {
+        Ok(enumeration) => enumeration,
+        Err(error) => {
+            pre_attach["enumeration_attempts"] = json!(error.attempts);
+            pre_attach["enumeration_lost_stages"] = json!(error.lost_stages);
+            return Err(error.into());
+        }
+    };
+    pre_attach["enumeration_attempts"] = json!(enumeration.attempts);
+    pre_attach["enumeration_lost_stages"] = json!(enumeration.lost_stages);
     if let Some(key) = hold {
         bridge.machine.release_key(key)?;
         let released = bridge.machine.instructions();
@@ -48,5 +58,5 @@ pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<Route
             "menu_after_release": menu_value(bridge.machine.menu()?)});
     }
     boundary(&bridge, AttachPhase::Attached)?;
-    Ok((bridge, Attachment { pre_attach, device, configuration }))
+    Ok((bridge, Attachment { pre_attach: pre_attach.take(), device: enumeration.device, configuration: enumeration.configuration }))
 }

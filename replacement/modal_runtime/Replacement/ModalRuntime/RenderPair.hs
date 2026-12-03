@@ -4,11 +4,12 @@ module Replacement.ModalRuntime.RenderPair
   ( RenderConfig(..), DrawCoverage(..), ResourceId(..), DrawClass(..), DrawFunction(..), Draw(..)
   , deriveDrawClass, renderDraws, compareDraws, checkRenderStackObservations, checkRetainedRenderStackObservations
   , validateRenderDeclarations, validateRetainedRenderDeclarations, DeclarationScope (..), checkRenderCoverage
+  , FramePublication (..), parseFramePublication
   , osdInputs, discoveredBanks
   , foldRenderDraws, collectDrawsReader, compareDrawsReader, compareDrawsReaderRole, discoveredBanksReader, discoveredBanksReaderRole
   , checkRenderCoverageReader, checkRenderStackObservationsReader
   , checkRetainedRenderStackObservationsReader
-  , osdInputsReader
+  , osdInputsReader, mainProducerInputsReader
   ) where
 
 import Control.Monad (foldM, forM, forM_, unless, when)
@@ -625,8 +626,53 @@ checkRetainedRenderStackObservationsReader config readers
         Right ()
     | otherwise = Right ()
 
-osdInputsReader :: [ObservationReader] -> IO (Either String [(T.Text,J.Value)])
-osdInputsReader readers = do
+-- | The render-frame package's owned stage-0 publication pair (`render-frame-record.json` `presentation`): the
+-- hand-off return `pop {r4, pc}`, which the `render-osd-buffer` hit names as lr, and the front store
+-- `strb r2, [r3, #0x160]`, traced as `frame-owned-osd-increment` with r2 the incremented byte.
+data FramePublication = FramePublication { publicationHandOffReturn :: Word32, publicationFrontStore :: Word32 } deriving (Eq, Show)
+
+parseFramePublication :: J.Value -> J.Parser FramePublication
+parseFramePublication = J.withObject "render frame record" $ \fields -> do
+  presentation <- fields J..: "presentation"
+  FramePublication <$> owned presentation "hand_off_return" 0xe8bd8010 <*> owned presentation "front_store" 0xe5c32160
+ where
+  owned presentation name expected = do
+    instruction <- presentation J..: name
+    pc <- instruction J..: "pc" >>= prefixed
+    value <- instruction J..: "word" >>= prefixed
+    unless (value == expected) (fail ("render frame " ++ show name ++ " word differs"))
+    pure pc
+  prefixed text = case text of
+    '0':'x':digits | length digits == 8, [(value,"")] <- readHex digits -> pure (value :: Word32)
+    _ -> fail "render frame site requires a 0x-prefixed word"
+
+-- | One hit of the OSD front fold: a stage-0 hand-off from a stock caller or the package's hand-off return, then its
+-- front increment.
+osdHit :: Maybe FramePublication -> (M.Map Word32 Word32,Maybe Word32,Maybe (Word32,Word32),Integer) -> Hit
+  -> Either String (M.Map Word32 Word32,Maybe Word32,Maybe (Word32,Word32),Integer)
+osdHit publication (buffers,pending,indices,count) trace
+  | site trace == "render-osd-buffer" && hitLr trace `elem` map Just handOffReturns = do
+      unless (pending == Nothing) (Left "OSD buffer handoff overwritten before increment")
+      let (_,buffer,_,_) = hitRegisters trace
+      Right (buffers,Just buffer,indices,count)
+  | site trace == "render-osd-increment" || (publication /= Nothing && site trace == "frame-owned-osd-increment") = do
+      let (_,_,newFront,_) = hitRegisters trace
+      unless (newFront == 1 || newFront == 2) (Left "OSD increment index out of range")
+      buffer <- maybe (Left "OSD increment has no buffer handoff") Right pending
+      let index = newFront `mod` 2
+      start <- case indices of
+        Nothing -> Right (newFront - 1)
+        Just (initial,previous) -> do
+          unless (newFront == previous + 1) (Left "OSD increments do not alternate within window")
+          Right initial
+      case M.lookup index buffers of Just old -> unless (old == buffer) (Left "OSD stage-0 buffer changed"); Nothing -> Right ()
+      Right (M.insert index buffer buffers,Nothing,Just (start,index),count+1)
+  | otherwise = Right (buffers,pending,indices,count)
+ where
+  handOffReturns = [0x6d7b3c,0x6d7c24,0x6d7d10] ++ maybe [] (pure . publicationHandOffReturn) publication
+
+osdInputsReader :: Maybe FramePublication -> [ObservationReader] -> IO (Either String [(T.Text,J.Value)])
+osdInputsReader publication readers = do
   -- Captures may precede the first observation of both stage-0 buffer addresses.
   complete <- collectBuffers M.empty readers
   case complete of
@@ -656,7 +702,7 @@ osdInputsReader readers = do
     Right bytes -> do
       let ending = fromIntegral (B.head bytes) :: Word32
       if ending > 1 then pure (Left "invalid OSD front byte") else do
-        result <- readerFoldHits reader (hitStep known) (known,Nothing,Nothing,0 :: Integer)
+        result <- readerFoldHits reader (osdHit publication) (known,Nothing,Nothing,0 :: Integer)
         pure $ case result of
           Left problem -> Left problem
           Right (buffers,pending,indices,increments) -> case pending of
@@ -665,26 +711,66 @@ osdInputsReader readers = do
               Nothing -> Right (buffers,ending,increments)
               Just (start,lastFront) | lastFront == ending -> Right (buffers,start,increments)
                                      | otherwise -> Left "OSD end byte disagrees with last increment"
-  hitStep _known (buffers,pending,indices,count) trace
-    | site trace == "render-osd-buffer" && hitLr trace `elem` map Just [0x6d7b3c,0x6d7c24,0x6d7d10] = do
-        unless (pending == Nothing) (Left "OSD buffer handoff overwritten before increment")
-        let (_,buffer,_,_) = hitRegisters trace
-        Right (buffers,Just buffer,indices,count)
-    | site trace == "render-osd-increment" = do
-        let (_,_,newFront,_) = hitRegisters trace
-        unless (newFront == 1 || newFront == 2) (Left "OSD increment index out of range")
-        buffer <- maybe (Left "OSD increment has no buffer handoff") Right pending
-        let index = newFront `mod` 2
-        start <- case indices of
-          Nothing -> Right (newFront - 1)
-          Just (initial,previous) -> do
-            unless (newFront == previous + 1) (Left "OSD increments do not alternate within window")
-            Right initial
-        case M.lookup index buffers of
-          Just old -> unless (old == buffer) (Left "OSD stage-0 buffer changed")
-          Nothing -> Right ()
-        Right (M.insert index buffer buffers,Nothing,Just (start,index),count+1)
-    | otherwise = Right (buffers,pending,indices,count)
+
+-- | Callers of the retained mode setter 0x6cffbc in the live-view producer (id5 0xdbbe74, 0xec5eb0, 0xeeb640),
+-- named by their return addresses.
+producerSetterReturns :: [Word32]
+producerSetterReturns = [0xdbbe78, 0xec5eb4, 0xeeb644]
+
+-- | The setter's call of 0x6c9b00, whose `str r2, [r3, #0x3c]` is the `main-shadow-store` site.
+setterStoreReturn :: Word32
+setterStoreReturn = 0x6cfffc
+
+-- | Engine 1's saved-register block `0x96b9bc + 420`; its `+0x3c` word is the main-plane source shadow.
+engineOneSaved :: Word32
+engineOneSaved = 0x96bb60
+
+data MainFold = MainFold
+  { pendingSets :: M.Map Int (Bool, Word32)
+  , accountedShadow :: Maybe Word32
+  , foreignWrites :: Integer }
+
+-- | A `main-backing-set` hit opens a setter call on its core, attributed to the producer when its caller is one of
+-- `producerSetterReturns`; an engine-1 `main-shadow-store` is the producer's when it closes such a call with the
+-- same 30-bit source. Every other engine-1 shadow store counts as a foreign write.
+mainHit :: MainFold -> Hit -> Either String MainFold
+mainHit fold hit = case site hit of
+  "main-backing-set" -> do
+    let (value,_,_,_) = hitRegisters hit
+    Right fold {pendingSets = M.insert (hitCore hit) (hitLr hit `elem` map Just producerSetterReturns, value) (pendingSets fold)}
+  "main-shadow-store" -> do
+    let (_,_,stored,base) = hitRegisters hit
+        pending = M.lookup (hitCore hit) (pendingSets fold)
+        producer = hitLr hit == Just setterStoreReturn && case pending of
+          Just (True, value) -> value .&. 0x3fffffff == stored .&. 0x3fffffff
+          _ -> False
+        closed = fold {pendingSets = M.delete (hitCore hit) (pendingSets fold)}
+    Right $ if base /= engineOneSaved then closed
+      else closed {accountedShadow = Just stored, foreignWrites = foreignWrites fold + if producer then 0 else 1}
+  _ -> Right fold
+
+-- | Per observation, the retained producer's output-1 pool (`main-producer-pool`, the nonzero first word of each
+-- 0x18-byte record) and the foreign main-plane writes since the first observation. The first observation's
+-- `main-shadow` seeds the accounted value; a later shadow that differs from the last accounted store is a foreign
+-- write.
+mainProducerInputsReader :: [ObservationReader] -> IO (Either String [(T.Text,J.Value)])
+mainProducerInputsReader readers = go (MainFold M.empty Nothing 0) True readers []
+ where
+  go _ _ [] acc = pure (Right acc)
+  go fold first (reader:rest) acc = do
+    folded <- readerFoldHits reader mainHit fold
+    case (folded, readNamedReader "main-shadow" 4 reader, readNamedReader "main-producer-pool" 168 reader) of
+      (Left problem, _, _) -> pure (Left problem)
+      (_, Left problem, _) -> pure (Left problem)
+      (_, _, Left problem) -> pure (Left problem)
+      (Right after, Right shadowBytes, Right poolBytes) -> case (word shadowBytes 0, mapM (word poolBytes) [0,0x18..0x90]) of
+        (Right shadow, Right records) -> do
+          let unaccounted = not first && accountedShadow after /= Just shadow
+              settled = after {accountedShadow = Just shadow, foreignWrites = foreignWrites after + if unaccounted then 1 else 0}
+              pool = [address .&. 0x3fffffff | address <- records, address /= 0]
+          if null pool then pure (Left "main producer pool has no buffer") else
+            go settled False rest (acc ++ [(readerPhase reader, J.object ["pool" J..= pool, "foreign_writes" J..= foreignWrites settled])])
+        _ -> pure (Left "short main producer read")
 
 discoveredBanks :: RenderConfig -> [Draw] -> Either String [Int]
 discoveredBanks config draws = fmap (sort . nub . concat) $ forM draws $ \draw -> do
@@ -753,8 +839,8 @@ renderStackObservations config admission observations = do
   safeFirst (a:_) = Just a
   safeFirst [] = Nothing
 
-osdInputs :: [Observation] -> Either String [(T.Text,J.Value)]
-osdInputs observations = do
+osdInputs :: Maybe FramePublication -> [Observation] -> Either String [(T.Text,J.Value)]
+osdInputs publication observations = do
   known <- foldM (\buffers observation -> do
     (updated,_,_) <- window buffers observation
     pure updated) M.empty observations
@@ -764,7 +850,7 @@ osdInputs observations = do
     bytes <- readNamed "render-osd-front" 1 observation
     let ending = fromIntegral (B.head bytes) :: Word32
     unless (ending <= 1) (Left "invalid OSD front byte")
-    (buffers, pending, indices, increments) <- foldM hit (known,Nothing,Nothing,0 :: Integer) (observationHits observation)
+    (buffers, pending, indices, increments) <- foldM (osdHit publication) (known,Nothing,Nothing,0 :: Integer) (observationHits observation)
     unless (pending == Nothing) (Left "OSD buffer handoff has no increment")
     initial <- case indices of
       Nothing -> Right ending
@@ -777,37 +863,20 @@ osdInputs observations = do
     case (M.lookup 0 buffers,M.lookup 1 buffers) of
       (Just a,Just b) | a /= b -> Right [(observationPhase observation,J.object ["front_byte" J..= initial,"buffers" J..= [a,b],"increments" J..= increments])]
       _ -> if increments == 0 then Right [] else Left "OSD has not observed both stage-0 buffers"
-  hit (buffers,pending,indices,count) trace
-    | site trace == "render-osd-buffer" && hitLr trace `elem` map Just [0x6d7b3c,0x6d7c24,0x6d7d10] = do
-        unless (pending == Nothing) (Left "OSD buffer handoff overwritten before increment")
-        let (_,buffer,_,_) = hitRegisters trace
-        Right (buffers,Just buffer,indices,count)
-    | site trace == "render-osd-increment" = do
-        let (_,_,newFront,_) = hitRegisters trace
-        unless (newFront == 1 || newFront == 2) (Left "OSD increment index out of range")
-        buffer <- maybe (Left "OSD increment has no buffer handoff") Right pending
-        let index = newFront `mod` 2
-        start <- case indices of
-          Nothing -> Right (newFront - 1)
-          Just (initial,previous) -> do
-            unless (newFront == previous + 1) (Left "OSD increments do not alternate within window")
-            Right initial
-        case M.lookup index buffers of Just old -> unless (old == buffer) (Left "OSD stage-0 buffer changed"); Nothing -> Right ()
-        pure (M.insert index buffer buffers,Nothing,Just (start,index),count+1)
-    | otherwise = Right (buffers,pending,indices,count)
 
-data ReadRange = AbsoluteRange Word32 Int | StackRange Int Int deriving (Eq, Show)
+data ReadRange = AbsoluteRange Word32 Int | StackRange Int Int | RegisterRange Int Int Int Bool deriving (Eq, Show)
 
 data DeclarationScope = AllDrawers | RetainedTreePicker deriving (Eq)
 
-validateRenderDeclarations :: RenderConfig -> Role -> J.Value -> J.Parser ()
+-- | `publication` is the owned role's render-frame package, whose front store the receipt must declare.
+validateRenderDeclarations :: RenderConfig -> Role -> Maybe FramePublication -> J.Value -> J.Parser ()
 validateRenderDeclarations = validateDeclarations AllDrawers
 
 validateRetainedRenderDeclarations :: RenderConfig -> J.Value -> J.Parser ()
-validateRetainedRenderDeclarations config = validateDeclarations RetainedTreePicker config StockRole
+validateRetainedRenderDeclarations config = validateDeclarations RetainedTreePicker config StockRole Nothing
 
-validateDeclarations :: DeclarationScope -> RenderConfig -> Role -> J.Value -> J.Parser ()
-validateDeclarations scope config role = J.withObject "render receipt" $ \fields -> do
+validateDeclarations :: DeclarationScope -> RenderConfig -> Role -> Maybe FramePublication -> J.Value -> J.Parser ()
+validateDeclarations scope config role publication = J.withObject "render receipt" $ \fields -> do
   declarations <- fields J..: "declared_trace_sites" >>= mapM (J.withObject "trace declaration" $ \declaration -> do
     label <- declaration J..: "label"
     address <- declaration J..: "address" >>= hex
@@ -834,6 +903,10 @@ validateDeclarations scope config role = J.withObject "render receipt" $ \fields
              , ("rtc-counter-byte-0",(0x6a5cfc,[])),("rtc-counter-byte-1",(0x6a5d08,[]))
              , ("rtc-counter-byte-2",(0x6a5d14,[])),("rtc-counter-byte-3",(0x6a5d20,[])) ]
   forM_ selected $ \(label,value) -> unless ([actual | (name,actual) <- declarations,name == label] == [value]) (fail ("render trace declaration differs: " ++ T.unpack label))
+  case (publication, [actual | (name,actual) <- declarations,name == "frame-owned-osd-increment"]) of
+    (Nothing,[]) -> pure ()
+    (Nothing,_) -> fail "render receipt declares the owned front store without a render-frame package"
+    (Just frame,owned) -> unless (owned == [(publicationFrontStore frame,[])]) (fail "render trace declaration differs: frame-owned-osd-increment")
   when (scope == RetainedTreePicker && any (\(label,_) -> "-adapter" `T.isSuffixOf` label) declarations)
     (fail "retained render receipt declares an owned adapter")
   when (role == OwnedRole) $ forM_ ["render-tree-adapter","render-picker-adapter","render-pane-adapter"] $ \label ->
@@ -845,6 +918,8 @@ validateDeclarations scope config role = J.withObject "render receipt" $ \fields
     _ -> fail "render declaration address requires eight hex digits"
   range = J.withObject "render trace range" $ \fields -> do
     stack <- fields J..:? "sp"
-    case stack of
-      Just offset -> StackRange offset <$> fields J..: "bytes"
-      Nothing -> AbsoluteRange <$> (fields J..: "address" >>= hex) <*> fields J..: "length"
+    register <- fields J..:? "register"
+    case (stack, register) of
+      (Just offset, _) -> StackRange offset <$> fields J..: "bytes"
+      (Nothing, Just index) -> RegisterRange index <$> fields J..: "offset" <*> fields J..: "bytes" <*> fields J..:? "indirect" J..!= False
+      (Nothing, Nothing) -> AbsoluteRange <$> (fields J..: "address" >>= hex) <*> fields J..: "length"

@@ -16,6 +16,7 @@ use fujimod_emulator::{
 use fujimod_emulator_cpu::arm::Coprocessor;
 use crate::adapters::Xm1Adapters;
 use crate::sd_host;
+use crate::second_filter::{self, Scenario};
 use fujimod_emulator_exr2_plan::{Adapter, MemoryChoices, Model, Plan, Resources};
 use serde::Deserialize;
 use serde_json::value::RawValue;
@@ -92,6 +93,8 @@ pub struct RunDocument {
     pub firmware: FirmwareFacts,
     /// Where each plan window and RAM fact address comes from.
     pub provenance: Provenance,
+    #[serde(default)]
+    second_filter_scenario: Option<Scenario>,
 }
 
 fn guest(address: Address) -> Result<Guest, String> {
@@ -292,7 +295,13 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         RunEngine::Unicorn => factory::Engine::Unicorn,
         RunEngine::Hypervisor => factory::Engine::Hypervisor,
     };
-    let bus = Bus::from_graph(Mode::Strict, built.graph)?;
+    let mut nodes = built.node_ids;
+    let mut bus = Bus::from_graph(Mode::Strict, built.graph)?;
+    if let Some((name, id)) = second_filter::register(&mut bus, document.second_filter_scenario)? {
+        if nodes.insert(name.into(), id).is_some() {
+            return Err(format!("run document uses reserved node name {name}"));
+        }
+    }
     let mut board = graph.build(factory::Options { engine, translation_cache_bytes: 16 << 20 }, bus, None)?;
     for controller in built.core_interrupts {
         board.configure_core_interrupts(controller.core, controller.device, Box::new(controller.inputs))?;
@@ -328,7 +337,7 @@ pub fn open(document: &RunDocument, update: &ValidatedUpdate, boot_rom: &[u8]) -
         controls: None,
         contact_driver: None,
         resources: built.resources,
-        nodes: built.node_ids,
+        nodes,
         contacts: built.contacts,
         recording_frames: Default::default(),
     })

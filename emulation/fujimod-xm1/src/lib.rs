@@ -50,6 +50,7 @@ pub mod run;
 pub mod record_medium;
 pub mod reset_observation;
 pub mod sd_host;
+pub mod second_filter;
 pub mod startup_sites;
 pub mod stimulus;
 pub mod trace;

@@ -213,6 +213,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/scanout_pair_route_tests.rs",
     "//emulation:fujimod-xm1/src/scheduler_pair.rs",
     "//emulation:fujimod-xm1/src/sd_host.rs",
+    "//emulation:fujimod-xm1/src/second_filter.rs",
     "//emulation:fujimod-xm1/src/startup_callers.rs",
     "//emulation:fujimod-xm1/src/startup_consumers.rs",
     "//emulation:fujimod-xm1/src/startup_consumers_shared.rs",

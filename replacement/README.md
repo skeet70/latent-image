@@ -57,6 +57,14 @@ Scope: Emulated X-M1 1.50 replay of the finite admitted R1 renderer cohort and o
 
 <!-- /evidence-record E-RENDER-R1-MAIN-COHORT-150 -->
 
+<!-- evidence-record E-RENDER-FRAME-R1-COHORT-150 -->
+
+E-RENDER-FRAME-R1-COHORT-150: The owned VGLIB stage-0 frame step (render-frame archive 4dc600ac16690b5ba9733c0ce70786ed4eff0cfbe072851a24b01bd77a3b5759) passes 65 of 67 full-stock R1 pairs. Presentation passes in 65 pairs and stage-0 submission is equal in 65: 2204 owned frame steps of 2489 compared, 2295380 OpenVG and EGL calls and 20656 vector-engine jobs. The seek-up and seek-down pairs refuse full stock at 34/33 and 34/33 oracle-path steps (stock/owned). Both pass presentation and submission against the render variant with the stock frame step, with 39 and 39 owned frame steps, respectively. Across the full-stock pairs with equal submission, owned frame steps take a mean 4509143 guest instructions per frame from entry to dispatcher return on both cores, against 4159140 for stock on the same frames (108.4%).
+
+Scope: Emulated X-M1 1.50 replay on RC0 DAT e935b1e1c028f3d84d32467d35d0f5cda1ffcb1310a21800d4a53ff8bb56e484 with fixed-bank-image.elf aeaa476c7746d4b21c4999644caa092ed8ad5af170701c23af1245fd2809c795 (scanout rows only). The cohort did not run on the Root single bank. The checks are frame-presentation-check, frame-submission-check and run-render-pairs.sh check. The matched seek baseline uses the render variant with the owned menu engine and stock frame step. Pixels are produced by the retained vector engine.
+
+<!-- /evidence-record E-RENDER-FRAME-R1-COHORT-150 -->
+
 ## Menu engine cutover
 
 `menu-engine-qualify-bounded` runs one stock/owned matrix ([design](../reports/owned-menu-engine-design.md#cutover-qualification)): the value package archive `ee5f49a2` (the increment-7 engine with the owned IMAGE SIZE apply) and its 69 pairs, for the menu cutover and for the time-services `--owned-base` qualification alike. E-MENU-ENGINE-CUTOVER-150 records the earlier engine-only 68-pair matrix; E-MENU-VALUE-CUTOVER-150 records the current one.
@@ -76,6 +84,58 @@ E-MENU-ENGINE-CUTOVER-150: The pinned 68-pair menu-engine matrix is qualified at
 Scope: X-M1 1.50 cardless RAM-push engine-only controlled-RTC cutover: the qualifier's pinned matrix until the value package replaced it (E-MENU-VALUE-CUTOVER-150), which adds the moved open-seek route and links the increment-7 archive owning kind 1 with seek id 0x17, for the menu cutover (14530 seconds at one emulator slot) and for the time-services owned base. Owned renderer, full native and hardware remain separate.
 
 <!-- /evidence-record E-MENU-ENGINE-CUTOVER-150 -->
+
+## Stock hardware baselines
+
+See the [general heap](../reports/stock-heap-survey.md#backing-memory-and-distinct-mechanisms), [task stacks](../reports/rtos-platform-options.md#stock-task-stack-touched-depths), [IMAGE SIZE phase](../reports/full-system-emulation.md#1110-image-size-pipeline-event-boundary), [camera service](../reports/adjustment-and-service-interfaces.md#body-specific-backups-and-stored-gate) and [AF console](../reports/af-observe-instruments-150.md#4-where-the-wall-is) reports.
+
+<!-- evidence-record E-BODY-B-ADJ-BACKUP-150 -->
+
+E-BODY-B-ADJ-BACKUP-150: Two full adjustment-area captures on body B matched byte for byte across all 2491 planned windows. The archive SHA-256 is b2d95b4bd710a7dcc5f84562c4ba5a81ccc1d88f7c06dca78233641be390c3cc. Two host copies were hash-checked on the same disk; the owner confirmed that the second durable location, Proton Drive, matches both host copies at SHA-1 c56e244e52a75224dab977c095787dca9765993c. E-S03-DURABLE-PRESERVATION and E-ADJ-BACKUP-GAP-READ-150 belong to body A.
+
+Scope: Stock X-M1 1.50 body B, adjustment-42000 and backup-gap plans in one jig boot before the stored gate change.
+
+<!-- /evidence-record E-BODY-B-ADJ-BACKUP-150 -->
+
+<!-- evidence-record E-BODY-B-STORED-F7-150 -->
+
+E-BODY-B-STORED-F7-150: commit-f7-enable stored 0xf7 = 0x01 on body B against its own pre-write window 0. The pre-commit gate read was 0xf7=00 0x80=00 0x81=00 0xa2=00; the post-power-cycle read was 0xf7=01 0x80=22 0x81=ff 0xa2=00. Only 0x80, 0x81 and 0xf7 changed across the four gate windows. The owner reports ordinary boot, a successful shot and playback afterwards.
+
+Scope: Stock X-M1 1.50 body B, one enable operation and post-reboot read; ordinary-boot shot and playback reported by the owner.
+
+<!-- /evidence-record E-BODY-B-STORED-F7-150 -->
+
+<!-- evidence-record E-BODY-B-STOCK-HEAP-150 -->
+
+E-BODY-B-STOCK-HEAP-150: On body B, sampled current stock general-heap backing and the boot-to-date maximum both stayed at 132608 bytes through boot, menu, live view, half-press AF, capture, save and playback. The margin above the measured maximum was 1440224 of 1572832 bytes.
+
+Scope: One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-STOCK-HEAP-150 -->
+
+<!-- evidence-record E-BODY-B-STOCK-STACKS-150 -->
+
+E-BODY-B-STOCK-STACKS-150: On body B, all 16 sampled stock task stacks decoded after card-backed AF, capture, save and playback. Task 43 touched at least 2440 of 4096 bytes.
+
+Scope: One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-STOCK-STACKS-150 -->
+
+<!-- evidence-record E-BODY-B-IMAGE-SIZE-LEFT-150 -->
+
+E-BODY-B-IMAGE-SIZE-LEFT-150: The owner reports that with no card in body B, pressing LEFT in the IMAGE SIZE picker immediately applied the highlighted S 16:9 and returned to menu page 1.
+
+Scope: One H07 observation on stock X-M1 1.50 body B with no card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-IMAGE-SIZE-LEFT-150 -->
+
+<!-- evidence-record E-BODY-B-AF-CONSOLE-LIMIT-150 -->
+
+E-BODY-B-AF-CONSOLE-LIMIT-150: On body B, a console bracket spanning 2 half-press AF engagements contained neither expected AF filter ID (0x3b0d or 0x13a5) across 669 captured slots. The bracket yielded no usable ordered request/result pair.
+
+Scope: One console bracket in an ordinary boot of stock X-M1 1.50 body B, with the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-AF-CONSOLE-LIMIT-150 -->
 
 ## Fixed owned image
 
@@ -217,6 +277,26 @@ E-OVERLAY46-STAGED-PAIR-150: The owned overlay-46 Exif writer and save file mach
 Scope: Emulated X-M1 1.50, not the camera. Staging: plain-overlay-stage writes each unit's ELF over the extents its plain-overlay-unit.json declares (Exif writer [0x011c14f0,0x011c1d18), [0x011c1e00,0x011c1e7c), [0x011c2154,0x011c2208), [0x011c2b50,0x011c2b80), [0x011c2c40,0x011c2cb8), [0x011c35f8,0x011c36f8), [0x011cda48,0x011d0404), [0x011db098,0x011db1ac); save file machine [0x011d5090,0x011d5df8)), with the trap word where the ELF defines no byte, refusing any ELF byte outside them, and carries the plain image into the DAT through rebuild-update replace-plain; its census scans image 4, image 5, the plain image (overlays 44, 46 and 47), loaders A and B, image 2 and image 3 for A32 and Thumb branches, pointer words, MOVW/MOVT pairs and ADR into the extents, data words included. Full system: FujiMod RAM-push fresh boot to attach, cardless with OK, DOWN, DOWN, UP, UP, BACK; with the three-JPEG playback card PLAY, LEFT, LEFT, RIGHT, RIGHT and PLAY, OK, DOWN, DOWN, DOWN, OK, OK, OK. Trace sites at the 45 unit entries; the interface is every entry and return whose return address lies outside the extents, with the entry's declared register arguments, r0 when it returns a value and its declared output bytes at return. Fetch watch over the extents, write watch over the units' RAM [0x014ddba8,0x014ddc28) and [0x014e9d50,0x014e9efc). After attach and each key: overlay 46 read back against the plain image the DAT carries, guest DRAM digested per MiB with the extents zeroed, a screen capture and the card state.
 
 <!-- /evidence-record E-OVERLAY46-STAGED-PAIR-150 -->
+
+### Second-filter save scenario
+
+The [opt-in scenario](../emulation/README.md#opt-in-second-filter-save-software-scenario) is for differential save software qualification.
+
+<!-- evidence-record E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150 -->
+
+E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150: The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All 3 focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit 0) and rejected one extra write as a capture-path difference (exit 1).
+
+Scope: Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 a3cd82b284bb63b25f2d12295d0cc05318ecb2e0f1ed135327211b2d8f78c1da. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.
+
+<!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150 -->
+
+<!-- evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
+
+E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150: The cold stock X-M1 1.50 SourceBit0 capture under second-filter-save-software-v1 admits 1 CPU0 word store of zero to 0xfff30010 from PC 0x00689490, sampled at instruction 853573411. It stops at instruction 853576046 with unknown still processor START 0x1000001 (route exit 3). The read-only trace samples the START store at PC 0x006747dc, value 0x01000001 and address 0xfff40004 at instruction 853576045. The three capture-phase DCF lookup entries are reached; the armed DCF write, EXIF writer, and save file machine sites have 0 hits in total. The session reports 0 accepted card writes.
+
+Scope: One cold stock s1-s2 route through the media observer and emulator slot, with the readback bridge SHA-256 a3cd82b284bb63b25f2d12295d0cc05318ecb2e0f1ed135327211b2d8f78c1da and SourceBit0 scenario run document SHA-256 a4e9c3afc52283a0413be4265d7aac58aa85e21ef7417bfbc5a2222da078a6f3. The contact plan and observation budget are unchanged. Image content and capture timing are scenario-defined.
+
+<!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
 
 ## Power lifecycle
 
@@ -866,6 +946,26 @@ E-PROPERTY-SERVICE-RETIREMENT-ADMITTED-150: The public property stager admits re
 Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, full-system natural pair on the IMAGE SIZE-excluded route file (109 routes), one observation per role. Retirement admission is the static reference frontier over image4, image5, plain, both loaders, image2 and image3; computed addresses are outside it. Not the camera. The lifecycle matrix on the composed admitted image is E-SETTINGS-LIFECYCLE-MATRIX-COMPOSED-150; the native cohort on the kept-word view is E-PROPERTY-SERVICE-PUBLIC-NATIVE-COHORT-150.
 
 <!-- /evidence-record E-PROPERTY-SERVICE-RETIREMENT-ADMITTED-150 -->
+
+## Record-store power cycle
+
+[Power-cycle pair](../reports/owned-record-store-design.md#power-cycle) and the [bridge's enumeration](../emulation/README.md#usb-toggle-on-fujimod).
+
+<!-- evidence-record E-RECORD-STORE-POWER-CYCLE-PAIR-150 -->
+
+E-RECORD-STORE-POWER-CYCLE-PAIR-150: The owned record store on candidate DAT f7ecada241a05d53e805fc4d288d7cadeb3113338cc7c0774bba7d8e235e3b79 matches stock across a settings change, POWER OFF at board tick 500000000 and a cold boot from each role's exported NAND: under stock-equality-v1 the erased pair compares matched and the populated pair (area-2 NAND eb33ae15ec676f5dfd9465223500c89179af5c90f14047b4e528a7db741e8682) matched. Each erased role makes 31 external record calls, 7 at POWER OFF (2 appends, 3 NAND programs) and 11 in the cold boot; each populated role makes 31. Erased stock and owned reboot attach on attempt 1 and 2, with lost stages [] and ["set_address"]. Populated stock and owned reboot attach on attempt 1 and 1. The unsealed-append control DAT 544c59d0d6946ea4a13317175d2d6c427621ab7019ed0b0df320d29224fb285d differs before POWER OFF at intervals.0.calls.length (stock 13, control 15). The kind-0-only unsealed control DAT 16b2b5bd6b792183c0259cb031aa5a17815cdfb2375de2099a12355e8109588e first differs at power-off (intervals.13.nand.0.payload.95), and logical block 84 still differs at reboot attach.
+
+Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, standalone record-store carrier 4d98efe58027d9af5e529ddd4fa6b1c2b047d3488b7844d18dda1b1395786d4d, one full-system observation per role and medium on emulation/record-store-pair-power-off-routes.json. The RAM-push bridge cb82985779e15fbe4608bc22b3816f0f85ccd9fb8c1ef8abd6c96bd5c32d9d17 uses run document efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef, bounded enumeration retry and no attach debounce. The finite boot/settings cutover is E-RECORD-STORE-CUTOVER-PAIR-150.
+
+<!-- /evidence-record E-RECORD-STORE-POWER-CYCLE-PAIR-150 -->
+
+<!-- evidence-record E-RECORD-STORE-REBOOT-ATTACH-150 -->
+
+E-RECORD-STORE-REBOOT-ATTACH-150: In the crossed reboots, the stock DAT attached on both power-off exports and the owned DAT attached on neither. The outcome followed the DAT, not the committed NAND pages. In the single-enumeration sweep, stock attached at 30/31 reset offsets (missed 190000) and owned attached at 23/31 (missed 10000,40000,60000,70000,80000,90000,100000,110000). With bounded retry, the stock results are {"attached":31,"boots":31,"failed_offsets":[],"lost_stages":{"set_configuration":1},"successes_by_attempt":[30,1,0]} and owned results are {"attached":31,"boots":31,"failed_offsets":[],"lost_stages":{"set_address":8},"successes_by_attempt":[23,8,0]}; success counts are ordered by attempt, and lost stages include attempts that eventually recovered.
+
+Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 and its standalone record-store candidate. Crossed reboots preserve each export's committed pages and use the booting DAT's flash base. The reset-offset sweeps boot each DAT on its own aligned erased power-off export and reset the USB bus 0 to 300,000 instructions after activation, in steps of 10,000, with activation polled every 1,000 instructions. The retry-only sweep uses diagnostic bridge 7f47c45b526f0938cc04e6ff4b9f8253b8c629bb8a37eb8ed354a99f03f94f0b built from shipping bridge cb82985779e15fbe4608bc22b3816f0f85ccd9fb8c1ef8abd6c96bd5c32d9d17 source with the reset-offset patch.
+
+<!-- /evidence-record E-RECORD-STORE-REBOOT-ATTACH-150 -->
 
 ## Authoritative references
 

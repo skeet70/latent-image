@@ -1,7 +1,7 @@
 {-# LANGUAGE BangPatterns #-}
 {-# LANGUAGE OverloadedStrings #-}
 module Emulation.RecordStorePairCheck
-  ( Role (..), Sidecar (..), sidecarName, Observation (..), Bindings (..)
+  ( Role (..), Sidecar (..), sidecarName, baseSidecars, cycleSidecars, Observation (..), Bindings (..)
   , Qualified, qualify, ComparisonContract, parseComparisonContract, comparisonEvidencePath, validateComparisonEvidence, comparePair, comparisonValue, validateInputs, cacheContract, cacheSymbolLayout
   ) where
 
@@ -23,6 +23,7 @@ import Data.Scientific (toBoundedInteger)
 import qualified Data.Set as S
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
+import qualified Data.Text.Read as TR
 import qualified Data.Vector as V
 import Data.Word (Word32, Word64)
 import Emulation.LocalUiMenu (LocalUiMenu (..), MenuNodeAddress (..), MenuIdentifier (..), SettingIdentifier (..), MenuCursor (..), MenuDepth (..), parseLocalUiMenu, LocalUiMode, parseLocalUiMode)
@@ -34,7 +35,10 @@ import EmulatorUsb (CrawlKey (..))
 import Numeric (readHex, showHex)
 
 data Role = Stock | Owned deriving (Eq, Show)
-data Sidecar = Spec | Extents | Reset | Hits | Steps | MediumFile | Session deriving (Eq, Ord, Show, Enum, Bounded)
+data Sidecar = Spec | Extents | Reset | Hits | Steps | MediumFile | Session | PowerOffFile | RebootReset | RebootHits | RebootSession deriving (Eq, Ord, Show, Enum, Bounded)
+baseSidecars, cycleSidecars :: [Sidecar]
+baseSidecars = [Spec .. Session]
+cycleSidecars = [PowerOffFile .. RebootSession]
 sidecarName :: Sidecar -> String
 sidecarName file = case file of
   Spec -> "spec.json"
@@ -44,6 +48,10 @@ sidecarName file = case file of
   Steps -> "steps.json"
   MediumFile -> "medium.json"
   Session -> "emulator-session.json"
+  PowerOffFile -> "power-off.json"
+  RebootReset -> "reboot/reset-observation.json"
+  RebootHits -> "reboot-hits.jsonl"
+  RebootSession -> "reboot/emulator-session.json"
 data Observation = Observation { receiptBytes :: B.ByteString, sidecars :: M.Map Sidecar B.ByteString }
 data Bindings = Bindings { contractBytes :: B.ByteString, linkedBytes :: B.ByteString, symbolBytes :: B.ByteString, routeBytes :: B.ByteString }
 newtype Address = Address Word32 deriving (Eq, Ord, Show)
@@ -77,7 +85,11 @@ data Pending = Pending Int Entry Hit CallContext deriving (Eq, Show)
 data Retirement = BeforeOpen | AfterOpen deriving (Eq, Show)
 data State = State Retirement Service (M.Map Handle Layout) (M.Map (Int, Address, Address) Pending) deriving (Eq, Show)
 data Interval = Interval T.Text [CrawlKey] [Call] [Nand] Regions Regions (Maybe Press) (Maybe Medium) deriving (Eq, Show)
-data Qualified = Qualified Role [(InputName,Digest)] [Route] [Interval] Medium deriving (Eq, Show)
+data PowerTerms = PowerTerms Word64 Tick deriving (Eq, Show)
+data EnumerationStage = DeviceDescriptor | SetAddress | ConfigurationHeader | ConfigurationDescriptor | SetConfiguration deriving (Eq, Show, Enum, Bounded)
+data AttachEnumeration = AttachEnumeration Int (Maybe [EnumerationStage]) deriving (Eq, Show)
+data AttachObservations = AttachObservations (Maybe AttachEnumeration) (Maybe AttachEnumeration) deriving (Eq, Show)
+data Qualified = Qualified Role [(InputName,Digest)] (Maybe PowerTerms) [Route] [Interval] Medium AttachObservations deriving (Eq, Show)
 data Difference = Difference T.Text Value Value | AmbiguousOutput T.Text Value Value | PreservationViolation T.Text Value Value | OracleViolation Role T.Text Value Value deriving (Eq, Show)
 newtype EvidencePath = EvidencePath FilePath deriving (Eq, Show)
 data SourceEvidence = SourceEvidence EvidencePath Digest deriving (Eq, Show)
@@ -664,15 +676,57 @@ forceInterval (Interval name keys calls nand before after press medium) =
   T.length name `seq` forceKeys keys `seq` forceList forceCall calls `seq` forceList forceNand nand `seq`
   forceRegions before `seq` forceRegions after `seq` forceMaybe forcePress press `seq` forceMaybe forceMedium medium `seq` ()
 
+enumerationStage :: EnumerationStage -> T.Text
+enumerationStage stage = case stage of
+  DeviceDescriptor -> "device_descriptor"
+  SetAddress -> "set_address"
+  ConfigurationHeader -> "configuration_header"
+  ConfigurationDescriptor -> "configuration_descriptor"
+  SetConfiguration -> "set_configuration"
+
+parseAttachEnumeration :: Value -> Parse (Maybe AttachEnumeration)
+parseAttachEnumeration session = case session of
+  Object fields -> case KM.lookup "pre_attach" fields of
+    Nothing -> Right Nothing
+    Just Null -> Right Nothing
+    Just (Object attach) -> case (KM.lookup "enumeration_attempts" attach, KM.lookup "enumeration_lost_stages" attach) of
+      (Nothing, Nothing) -> Right Nothing
+      (Nothing, Just _) -> Left "enumeration lost stages without an attempt count"
+      (Just count, stages) -> do
+        attempts <- int count
+        need (attempts >= 1 && attempts <= 3) "completed attach enumeration attempt count outside 1..3"
+        lost <- traverse (array >=> mapM parseStage) stages
+        need (maybe True ((== attempts - 1) . length) lost) "enumeration lost stages do not account for every retry"
+        pure (Just (AttachEnumeration attempts lost))
+    Just _ -> Left "expected pre_attach object"
+  _ -> Left "expected emulator session object"
+ where
+  (>=>) first second value = first value >>= second
+  parseStage value = do
+    wire <- text value
+    maybe (Left "unrecognized enumeration stage") Right (lookup wire [(enumerationStage stage,stage) | stage <- [minBound..maxBound]])
+
+attachValue :: Qualified -> Value
+attachValue (Qualified _ _ _ _ _ _ (AttachObservations boot reboot)) =
+  object ["boot" .= fmap enumerationValue boot, "reboot" .= fmap enumerationValue reboot]
+ where
+  enumerationValue (AttachEnumeration attempts lost) = object
+    ["attempts" .= attempts, "lost_stages" .= fmap (map enumerationStage) lost]
+
 forceQualified :: Qualified -> ()
-forceQualified (Qualified _ cohort routes intervals medium) =
+forceQualified (Qualified _ cohort terms routes intervals medium _) =
+  forceMaybe (\(PowerTerms budget tick) -> budget `seq` tick `seq` ()) terms `seq`
   forceList (\(InputName name, Digest digestText) -> T.length name `seq` T.length digestText `seq` ()) cohort
   `seq` length routes `seq` forceList forceInterval intervals `seq` forceMedium medium `seq` ()
 
 qualify :: Role -> Bindings -> Observation -> Parse Qualified
 qualify role bindings observation = do
   receipt <- json (receiptBytes observation)
-  need (field "schema" receipt == Right (Number 2)) "unsupported receipt schema"
+  schema <- field "schema" receipt
+  cycled <- case schema of
+    Number 2 -> Right False
+    Number 3 -> Right True
+    _ -> Left "unsupported receipt schema"
   need (field "endpoint_contract" receipt == Right (String "finite-post-settle-prefix-v2")) "endpoint contract differs"
   need (field "post_settle_prefix_ticks" receipt == Right (A.toJSON (tickValue (Tick 833334)))) "post-settle prefix policy differs"
   need (field "role" receipt == Right (String (if role == Stock then "stock" else "owned"))) "receipt role differs"
@@ -681,8 +735,9 @@ qualify role bindings observation = do
   need (field "output_rule" receipt == Right (String "Compare outputs written by the stock contract across roles; require each contract-untouched output to equal its own entry preimage, without comparing residue across roles.")) "caller-output preservation rule differs"
   cohort <- validateInputs bindings role receipt
   fileDigests <- field "files" receipt
-  exact (map (T.pack . sidecarName) [minBound..maxBound]) fileDigests
-  forM_ [minBound..maxBound] $ \file -> do
+  let files = baseSidecars ++ (if cycled then cycleSidecars else [])
+  exact (map (T.pack . sidecarName) files) fileDigests
+  forM_ files $ \file -> do
     bytes <- maybe (Left "missing sidecar") Right (M.lookup file (sidecars observation))
     expected <- field (T.pack (sidecarName file)) fileDigests >>= parseDigest
     need (digest bytes == expected) ("sidecar digest differs: " ++ sidecarName file)
@@ -696,7 +751,7 @@ qualify role bindings observation = do
   _ <- field "rule" extent >>= text
   need (field "ram_rule" receipt == Right extent) "receipt RAM rule differs"
   spec <- load Spec
-  _ <- load Session
+  bootAttach <- load Session >>= parseAttachEnumeration
   need (field "captures" spec == Right captureSpec) "record capture declarations differ"
   contract <- json (contractBytes bindings)
   residuals <- field "reference_scan" contract >>= field "raw_candidates" >>= array
@@ -711,28 +766,22 @@ qualify role bindings observation = do
   need (field "write_ranges" spec == Right (rangesValue writes) && field "read_ranges" spec == Right (rangesValue (retired role)) && field "fetch_ranges" spec == Right (rangesValue fetches)) "observation guard specification differs"
   need (field "hit_limit" spec == Right (Number 1500000) && field "watch_limit" spec == Right (Number 1048576)) "observation limits differ"
   routes <- decodeRouteFile (routeBytes bindings)
-  hitsBytes <- maybe (Left "missing hits") Right (M.lookup Hits (sidecars observation))
-  hits <- mapM (json >=> parseHit) (C.lines hitsBytes)
-  need (length hits < 1500000) "trace limit reached"
   let bridgeSites = [0x1469b20,0x1469b38,0xd806e8,0xd8073c,0x6b0aa8,0x6b0c3c,0x61c490,0x6c6b5c,0x6b0704]
       capturedSites = map (addressValue . entryAddress) [minBound..maxBound] ++ [0x6fb7c8,0x6fb57c]
-  forM_ hits $ \(Hit _ address _ _ _ captured) -> case captured of
-    Nothing -> need (addressValue address `notElem` capturedSites && (addressValue address `elem` bridgeSites || M.member (addressValue address) declaredSites)) "trace hit lacks required capture or has an undeclared site"
-    Just _ -> pure ()
-  reset <- load Reset
-  resetPoint <- field "reset" reset
-  need (field "instructions" resetPoint == Right (Number 0)) "observation did not begin at reset instruction zero"
-  initial <- field "regions_at_reset" reset >>= parseRegions (ResetSnapshot role)
-  segments <- field "segments" reset >>= array
-  need (length segments == 3) "reset phases missing"
-  let empty = State BeforeOpen Unopened M.empty M.empty
-      slice start end = do
-        need (start <= end && end <= length hits) "hit interval outside trace"
-        pure (take (end-start) (drop start hits))
-      interval (State activation service layouts pending) name keys before after start end press medium watch views = do
+      trace file = do
+        bytes <- maybe (Left "missing hits") Right (M.lookup file (sidecars observation))
+        parsed <- mapM (json >=> parseHit) (C.lines bytes)
+        need (length parsed < 1500000) "trace limit reached"
+        forM_ parsed $ \(Hit _ address _ _ _ captured) -> case captured of
+          Nothing -> need (addressValue address `notElem` capturedSites && (addressValue address `elem` bridgeSites || M.member (addressValue address) declaredSites)) "trace hit lacks required capture or has an undeclared site"
+          Just _ -> pure ()
+        pure parsed
+      empty = State BeforeOpen Unopened M.empty M.empty
+      interval traced (State activation service layouts pending) name keys before after start end press medium watch views = do
         nextActivation <- checkWatch role code activation views watch
-        window <- slice start end
-        let opens (Hit _ address _ lr _ captured) = address == entryAddress Open && not (within [(0x6ac2b4,0x6ae114)] (addressValue lr) 1)
+        need (start <= end && end <= length traced) "hit interval outside trace"
+        let window = take (end-start) (drop start traced)
+            opens (Hit _ address _ lr _ captured) = address == entryAddress Open && not (within [(0x6ac2b4,0x6ae114)] (addressValue lr) 1)
               && maybe False (\(event,_,_) -> event == Enter) captured
         when (role == Owned && activation == BeforeOpen && any opens window) $
           need (nextActivation == AfterOpen) "open entry lacks its activation fetch"
@@ -740,22 +789,30 @@ qualify role bindings observation = do
         let State _ _ _ remaining = next
         need (M.null remaining) "interval ends inside an external record call"
         pure (next,Interval name keys calls nand before after press medium)
-  (rootState,rootRegions,rootEnd,phases) <- foldM (\(state,before,start,acc) (phase,segment) -> do
-    name <- field "phase" segment >>= text
-    need (name == attachPhaseWire phase) "reset phases out of order"
-    end <- field "hits_end" segment >>= int
-    after <- field "regions" segment >>= parseRegions (ResetSnapshot role)
-    watch <- field "watch" segment
-    (next,result) <- interval state name [] before after start end Nothing Nothing watch "observe"
-    pure (next,after,end,acc ++ [result])) (empty,initial,0,[]) (zip [minBound..maxBound] segments)
-  let State rootActivation _ _ _ = rootState
-  when (role == Owned) $ need (rootActivation == AfterOpen) "missing first open-veneer fetch"
+      boot prefix traced reset = do
+        resetPoint <- field "reset" reset
+        need (field "instructions" resetPoint == Right (Number 0)) "observation did not begin at reset instruction zero"
+        initial <- field "regions_at_reset" reset >>= parseRegions (ResetSnapshot role)
+        segments <- field "segments" reset >>= array
+        need (length segments == 3) "reset phases missing"
+        result@(State activation _ _ _,_,_,_) <- foldM (\(state,before,start,acc) (phase,segment) -> do
+          name <- field "phase" segment >>= text
+          need (name == attachPhaseWire phase) "reset phases out of order"
+          end <- field "hits_end" segment >>= int
+          after <- field "regions" segment >>= parseRegions (ResetSnapshot role)
+          watch <- field "watch" segment
+          (next,observed) <- interval traced state (prefix <> name) [] before after start end Nothing Nothing watch "observe"
+          pure (next,after,end,acc ++ [observed])) (empty,initial,0,[]) (zip [minBound..maxBound] segments)
+        when (role == Owned) $ need (activation == AfterOpen) "missing first open-veneer fetch"
+        pure result
+  hits <- trace Hits
+  (rootState,rootRegions,rootEnd,phases) <- load Reset >>= boot "" hits
   attachedSettings <- field "settings_at_attach" receipt >>= parseRegions SettingsSnapshot
   need (attachedSettings == rootRegions) "attach settings differ from reset endpoint"
   attachedMedium <- field "medium_at_attach" receipt >>= parseMedium
   stepsBytes <- maybe (Left "missing steps") Right (M.lookup Steps (sidecars observation))
   let expectedPaths = S.fromList [take n keys | route <- routeList routes, let keys = routeKeys route, n <- [1..length keys]]
-  (_,lastEnd,reversedResults,_,paths) <- foldSteps (\(number,start,acc,known,seen) step -> do
+  (_,lastEnd,reversedResults,lastStates,paths) <- foldSteps (\(number,start,acc,known,seen) step -> do
     actual <- field "step" step >>= int
     need (actual == number) "steps are not sequential"
     parent <- field "parent" step >>= int
@@ -781,12 +838,12 @@ qualify role bindings observation = do
     let leaf = not (any (\candidate -> length candidate > length keys && take (length keys) candidate == keys) (S.toList expectedPaths))
     need (leaf == maybe False (const True) finalMedium) "leaf medium capture missing or misplaced"
     watch <- field "watch" step
-    (next,result) <- interval parentState (T.pack (show number)) keys before after first last' (Just (Press menu endpointMenu endpointMode)) finalMedium watch "fixed"
+    (next,result) <- interval hits parentState (T.pack (show number)) keys before after first last' (Just (Press menu endpointMenu endpointMode)) finalMedium watch "fixed"
     let acc' = result:acc
         accumulator = (number+1,last',acc',M.insert number (next,after,keys) known,S.insert keys seen)
     forceInterval result `seq` forceState next `seq` forceRegions after `seq` forceKeys keys `seq` acc' `seq` accumulator `seq` pure accumulator) (1,rootEnd,[],M.empty,S.empty) stepsBytes
   let results = reverse reversedResults
-  need (paths == expectedPaths && lastEnd == length hits) "routes or trace tail unobserved"
+  need (paths == expectedPaths) "routes unobserved"
   forM_ [keys | Route _ (KeyRoute keys (Declared CustomResetDefaults)) <- routeList routes] $ \keys -> do
     case [observed | observed@(Interval _ path _ _ _ _ _ _) <- results, path == keys] of
       [Interval _ _ calls requests _ _ (Just (Press _ _ _)) _] ->
@@ -798,22 +855,64 @@ qualify role bindings observation = do
         Interval _ _ _ _ _ _ _ (Just blocks):_ -> blocks
         _ -> attachedMedium
   need (terminal == lastMedium) "terminal medium differs from final leaf"
-  let qualified = Qualified role cohort (routeList routes) (phases ++ [Interval "attach-medium" [] [] [] rootRegions rootRegions Nothing (Just attachedMedium)] ++ results) terminal
+  (terms,powerCycle,rebootAttach) <- if not cycled then need (lastEnd == length hits) "trace tail unobserved" >> pure (Nothing,[],Nothing) else do
+    budget <- field "power_off_budget" receipt >>= word64
+    need (budget >= 1 && budget <= 4000000000) "power-off budget outside the bridge range"
+    tick <- Tick <$> (field "power_off_tick" receipt >>= word64)
+    (leafState,leafRegions,leafKeys) <- case (routeList routes >>= \route -> [routeKeys route | not (null (routeKeys route))],M.lookupMax lastStates) of
+      ([keys],Just (_,leaf@(_,_,observed))) | observed == keys -> Right leaf
+      _ -> Left "a power cycle follows exactly one key route"
+    off <- load PowerOffFile
+    exact ["aligned","power_off","hits","watch","regions_before","regions_after","medium_after","export"] off
+    aligned <- field "aligned" off >>= field "tick" >>= word64
+    need (Tick aligned == tick) "POWER OFF was not switched at the declared tick"
+    switched <- field "power_off" off >>= field "switched" >>= word64
+    terminal' <- field "power_off" off >>= field "terminal" >>= word64
+    need (terminal' > switched) "POWER OFF did not reach the stock terminal after the switch"
+    window <- field "hits" off >>= array >>= mapM int
+    (first,last') <- case window of [first,last'] | first == lastEnd && last' == length hits -> Right (first,last'); _ -> Left "power-off hit interval does not end the trace"
+    before <- field "regions_before" off >>= parseRegions SettingsSnapshot
+    need (before == leafRegions) "power-off settings do not start from the final leaf"
+    after <- field "regions_after" off >>= parseRegions SettingsSnapshot
+    offMedium <- field "medium_after" off >>= parseMedium
+    watch <- field "watch" off
+    (_,offInterval) <- interval hits leafState "power-off" leafKeys before after first last' Nothing (Just offMedium) watch "fixed"
+    exported <- field "export" off
+    need (field "status" exported == Right (String "exported")) "power-off NAND export refused"
+    exportDigest <- field "artifact" exported >>= field "sha256" >>= parseDigest
+    reboot <- field "reboot" receipt
+    exact ["emulator_start","input_committed_sha256","medium_at_attach","settings_at_attach"] reboot
+    committed <- field "input_committed_sha256" reboot >>= parseDigest
+    consumed <- field "emulator_start" reboot >>= field "inputs" >>= field "committed_nand" >>= parseDigest
+    need (committed == exportDigest && consumed == exportDigest) "reboot did not boot the exported medium"
+    rebootHits <- trace RebootHits
+    (_,rebootRegions,rebootEnd,rebootPhases) <- load RebootReset >>= boot "reboot-" rebootHits
+    need (rebootEnd == length rebootHits) "reboot trace tail unobserved"
+    rebootSettings <- field "settings_at_attach" reboot >>= parseRegions SettingsSnapshot
+    need (rebootSettings == rebootRegions) "reboot attach settings differ from reset endpoint"
+    rebootMedium <- field "medium_at_attach" reboot >>= parseMedium
+    enumeration <- load RebootSession >>= parseAttachEnumeration
+    pure (Just (PowerTerms budget tick),offInterval : rebootPhases ++ [Interval "reboot-attach-medium" [] [] [] rebootRegions rebootRegions Nothing (Just rebootMedium)],enumeration)
+  let qualified = Qualified role cohort terms (routeList routes) (phases ++ [Interval "attach-medium" [] [] [] rootRegions rootRegions Nothing (Just attachedMedium)] ++ results ++ powerCycle) terminal (AttachObservations bootAttach rebootAttach)
   forceQualified qualified `seq` pure qualified
  where
   (>=>) first second value = first value >>= second
 
 coverageValue :: Qualified -> Value
-coverageValue (Qualified role cohort _ intervals _) = object
+coverageValue (Qualified role cohort _ _ intervals _ _) = object (
   [ "role" .= (if role == Stock then "stock" else "owned" :: T.Text)
   , "record_nand_sha256" .= fmap (\(Digest value) -> value) (lookup (InputName "record-nand") cohort)
-  , "external_entries" .= object [K.fromText (entryName entry) .= length [() | Call called _ _ _ <- calls, called == entry] | entry <- [minBound..maxBound]]
-  , "external_entry_total" .= length calls
-  , "nand" .= object ["program" .= length [() | Program _ _ <- requests],"erase" .= length [() | Erase _ _ <- requests]]
-  ]
+  ] ++ counts intervals
+  ++ concat [["power_off" .= object (counts off),"reboot" .= object (counts reboot)] | not (null off)])
  where
-  calls = concat [observed | Interval _ _ observed _ _ _ _ _ <- intervals]
-  requests = concat [observed | Interval _ _ _ observed _ _ _ _ <- intervals]
+  off = [interval | interval@(Interval name _ _ _ _ _ _ _) <- intervals, name == "power-off"]
+  reboot = [interval | interval@(Interval name _ _ _ _ _ _ _) <- intervals, "reboot-" `T.isPrefixOf` name]
+  counts selected =
+    let calls = concat [observed | Interval _ _ observed _ _ _ _ _ <- selected]
+        requests = concat [observed | Interval _ _ _ observed _ _ _ _ <- selected]
+     in [ "external_entries" .= object [K.fromText (entryName entry) .= length [() | Call called _ _ _ <- calls, called == entry] | entry <- [minBound..maxBound]]
+        , "external_entry_total" .= length calls
+        , "nand" .= object ["program" .= length [() | Program _ _ <- requests],"erase" .= length [() | Erase _ _ <- requests]] ]
   entryName entry = case entry of
     Open -> "record_store_open"
     Register -> "record_store_register"
@@ -827,9 +926,13 @@ coverageValue (Qualified role cohort _ intervals _) = object
 
 comparisonValue :: ComparisonContract -> Qualified -> Qualified -> Either Difference [ImageSizeCaseResult] -> Value
 comparisonValue contract stock owned result = object
-  (["schema" .= (2::Int),"comparison_contract" .= contractValue,"coverage" .= object ["stock" .= coverageValue stock,"owned" .= coverageValue owned]] ++ case result of
+  (["schema" .= (2::Int),"comparison_contract" .= contractValue
+   ,"coverage" .= object ["stock" .= coverageValue stock,"owned" .= coverageValue owned]
+   ,"attach" .= object ["stock" .= attachValue stock,"owned" .= attachValue owned]] ++ case result of
     Right cases -> ["outcome" .= (if any stalled cases then "accepted-functional-difference" else "matched"::T.Text),"intended_cases" .= map caseValue cases]
-    Left (Difference path expected actual) -> ["outcome" .= ("different"::T.Text),"path" .= path,"stock" .= expected,"owned" .= actual]
+    Left (Difference path expected actual) ->
+      ["outcome" .= ("different"::T.Text),"path" .= path,"stock" .= expected,"owned" .= actual]
+      ++ ["interval" .= name | Just name <- [differenceInterval path stock]]
     Left (AmbiguousOutput path expected actual) -> ["outcome" .= ("refused"::T.Text),"error" .= ("ambiguous stock output-write effect"::T.Text),"path" .= path,"stock" .= expected,"owned" .= actual]
     Left (PreservationViolation path before after) -> ["outcome" .= ("refused"::T.Text),"error" .= ("contract-untouched owned output changed"::T.Text),"path" .= path,"before" .= before,"after" .= after]
     Left (OracleViolation role path expected actual) -> ["outcome" .= ("different"::T.Text),"error" .= ("intended image-size oracle"::T.Text),"role" .= roleValue role,"path" .= path,"expected" .= expected,"actual" .= actual])
@@ -852,10 +955,19 @@ comparisonValue contract stock owned result = object
       ["classification" .= ("derived-image-size-synchronization"::T.Text),"before" .= (1::Int)
       ,"after" .= (case action of ImageSizeUp -> 1; ImageSizeBack -> 0::Int)
       ,"native_leave_restore" .= (action == ImageSizeBack)]]
+differenceInterval :: T.Text -> Qualified -> Maybe T.Text
+differenceInterval path (Qualified _ _ _ _ intervals _ _) = do
+  suffix <- T.stripPrefix "intervals." path
+  (index, rest) <- either (const Nothing) Just (TR.decimal suffix)
+  case drop index intervals of
+    Interval name _ _ _ _ _ _ _ : _ | "." `T.isPrefixOf` rest -> Just name
+    _ -> Nothing
+
 showValue :: Show a => a -> Value
 showValue = String . T.pack . show
 comparePair :: ComparisonContract -> Qualified -> Qualified -> Either Difference [ImageSizeCaseResult]
-comparePair contract (Qualified Stock stockInputs stockRoutes stock stockMedium) (Qualified Owned ownedInputs ownedRoutes owned ownedMedium) = do
+comparePair contract (Qualified Stock stockInputs stockTerms stockRoutes stock stockMedium _) (Qualified Owned ownedInputs ownedTerms ownedRoutes owned ownedMedium _) = do
+  equal "power-off-terms" stockTerms ownedTerms
   equal "cohort" stockInputs ownedInputs
   equal "interval-count" (length stock) (length owned)
   cases <- case contract of

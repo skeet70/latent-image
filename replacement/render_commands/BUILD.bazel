@@ -37,6 +37,25 @@ xm1_rust_rlib(
     visibility = ["//visibility:public"],
 )
 
+# The crate's unit tests, including the stage-0 submission scenarios of `vglib_scene_tests.rs`.
+genrule(
+    name = "render-commands-tests-build",
+    srcs = [":module", "src/lib.rs", ":libm-host"],
+    outs = ["render-commands-tests-bin"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --test -C opt-level=1 -C linker=$(location @lab_clang//:bin/clang) --extern libm=$(location :libm-host) $(location src/lib.rs) -o $@",
+    executable = True,
+    testonly = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+sh_test(
+    name = "render-commands-tests",
+    size = "medium",
+    srcs = ["tests/run.sh"],
+    args = ["$(location :render-commands-tests-build)"],
+    data = [":render-commands-tests-build"],
+)
+
 rust_source_boundary_test(
     name = "unsafe-boundary-check",
     declaration = "unsafe-boundary.json",

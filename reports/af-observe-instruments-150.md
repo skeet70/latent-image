@@ -56,7 +56,7 @@ The AF orchestration task (`0x2b`) writes no record of its own: no function in i
 
 - The store is cleared by loader A at every boot; the characterized AF/lens captures are maintenance-boot traffic.
 - Maintenance mode still does not dispatch the ordinary shutter/menu route or start ordinary preview (E-SERVICE-SHOOT-150).
-- Ordinary-boot reads remove the old access obstruction, but stock AF under USB and its actual same-boot search trace remain observations to perform. A torn snapshot or a message timestamp does not establish sensor freshness.
+- Ordinary-boot reads remove the access obstruction. On stock 1.50 body B with the owner-reported Viltrox AF 28 mm F4.5 (EXIF `AF 28/4.5 XF`), a bracket spanning two half-press AF engagements contained neither the expected request nor result filter ID in its 669 captured slots (E-BODY-B-AF-CONSOLE-LIMIT-150). The attempt yielded no usable AF trace; it does not show whether the expected messages were sent. A torn snapshot or a message timestamp does not establish sensor freshness.
 
 The firmware's AF debug printer is a separate candidate. **Byte-read:** `0x00f26d78` formats search state, position `0x016b66e8` and focus value `0x016b66e0`; the state setter is `0x00f26ff0`. Output depends on `cache[0xf7]`, the installed text ring at `0x41acb800`, the `0x887d`/`0x887e` gates and `0xe8` bit 7. The 2026-10-08 captures had those debug enables off and text-ring installation flag `0x0089edd4` zero. Those historical captures do not establish the current installation state. Stored `0xf7 = 1` alone does not enable the other gates; no new persistent debug-gate write is part of the AF plan.
 

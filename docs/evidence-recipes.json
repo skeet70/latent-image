@@ -1,5 +1,5 @@
 [
-{
+  {
   "id": "E-FIRST-RECORD-FLASH-BOOT-CHECK-150",
   "claim": "The standalone first stage cold-boots stock-derived DAT {{stock_dat}} and RC0-derived DAT {{rc0_dat}} to shooting menu. Retained stock/RC0: {{retained_stock}}/{{retained_rc0}} at {{retained_stock_instructions}}/{{retained_rc0_instructions}} instructions; FujiMod stock/RC0: {{fujimod_stock}}/{{fujimod_rc0}} at {{fujimod_stock_instructions}}/{{fujimod_rc0_instructions}}. The historical fixed probe passed its positive route ({{fixed_status}}) and body-bit fail-stop ({{corrupt_status}}). The full-size fixed-bank reversible body-bit corruption also passed ({{bank_corrupt_status}}): halted {{bank_corrupt_halted}}, handoff {{bank_corrupt_handoff}}, with {{bank_corrupt_entries}} published-entry calls and {{bank_corrupt_fetches}} fixed-range fetches. The observer attributed {{bank_tail_writes}} transaction to the final unit read, with an admitted tail of {{bank_tail_range}} (exclusive end).",
   "scope": "Emulated X-M1 1.50. The standalone ELF is byte-identical to the qualified standalone pin. The historical fixed probe is scoped to its original layout. The full-bank fixed-loader control flips one body bit in the staged final single-bank DAT, uses the 11-unit load and slicing-by-4 CRC, and watches from reset through fail-stop.",
@@ -176,7 +176,7 @@
     }
   ]
 },
-{
+  {
   "id": "E-RAM-DECODE-OWNERSHIP-150",
   "claim": "The stock-clock-backed RAM image-4 decode completes with state {{state}}, verdict {{verdict}}, {{jobs}} jobs, {{produced}} output bytes and CRC-32 {{crc}}. The clock word remains {{clock_closed}} after driver close and becomes {{clock_after}} after stock bookkeeping release. Install, trajectory and unload checks are {{checks}}. All job status observations, including the last job, are retained. Kernel tick-cell samples extend timing across counter wraps. The retained receipt consumer is {{consumer_status}}; route ownership changes from {{route_held}} to {{route_after}}.",
   "scope": "Fresh cold-start FujiMod qualification of the shared-engine extraction with the compile-time ReservedClock backend, diagnostic engine snapshot after successful acquire and clock/route check, and a trace window beginning after unload completes; boot start kind {{start}}. The changed experiment object is identified by the binary digest receipt. The RAM experiment does not exercise BootClock register writes on silicon or qualify Root's final composed artifact.",
@@ -1982,9 +1982,8 @@
       {"name":"qualifier_source","path":"private-data/scratch/TimeProof14/runs/20261114T190622Z-time-final14-complete/result/verdict.json","pointer":["qualifier_source"]},
       {"name":"qualifier_seconds","path":"private-data/scratch/TimeProof14/runs/20261114T172750Z-time-full67-new-body14/result/measurement.json","pointer":["wall_seconds"]}
     ]
-  }
-  ,
-{
+  },
+  {
   "id": "E-MENU-VALUE-PACKAGE-150",
   "claim": "The controlled-RTC value package selects the owned menu engine and IMAGE SIZE apply seam with stock drawing for {{required_pairs}} routes. At source {{source_head}}, archive {{owned_archive}} and observer {{observer_sha256}}, the recovered inventory has {{completed_roles}} of {{required_roles}} roles complete, {{failed_roles}} failed and {{missing_roles}} missing; full qualification remains {{status}} / {{qualification}}. All {{compared_pairs}} complete pairs pass the frozen engine/value checker, with {{settings_failures}} ordered-settings and {{render_failures}} rendered-artifact comparison failures. Required picker-26 owned still refuses the CPSR handoff: phase {{failure_phase}}, {{forward_writes}} forward and {{reverse_writes}} reverse publication stores, {{active_frames}} active frame and {{failed_oom_kills}} OOM kills; this is not a qualified rollback. The current known-worst stock gate completes={{gate_complete}} with {{gate_watch_rows}} watch rows, {{gate_peak}}-byte host-cgroup peak and {{gate_headroom}}-byte headroom under 2 GiB/no swap. On value-close-pop, {{arm_entries}} executed stock IMAGE SIZE arms each match an owned apply; {{notifications}} calls to 0xd5b350 agree in order over {{segments}} segments and live settings agree in {{live_segments}} segments. The opening apply receives {{owned_token}}; changed_live_bytes={{changed_live_bytes}}, with owned before/after changes {{apply_changes}}. The actual contiguous allocation is {{allocation_bytes}} bytes; linked .menu_engine and .menu_engine_data occupy {{engine_text_bytes}} and {{engine_data_bytes}} bytes. The separate e5b1081c old-session archive {{control_archive}}, relinked at {{control_commit}}, completes its control-only navigation={{control_completed}} and is rejected={{control_rejected}} by {{control_rejected_by}}. It omits stock's Pop notification and leaves different live settings in other-cancel. A separate read-only native probe of the current archive {{diagnostic_archive}} and its exact qqa observer captures actual entry word {{diagnostic_instruction}}, entry CPSR {{diagnostic_expected}}, pre-IRQ CPSR {{diagnostic_pre_irq}}, initial SVC SPSR {{diagnostic_svc_spsr}}, correctly saved IRQ SPSR {{diagnostic_irq_spsr}} and exception-return status {{diagnostic_eret_status}}. The first CPSR.A clear occurs inside helper_cpsr_write_eret_arm, followed by the unchanged guard's actual {{diagnostic_observed}} refusal. The probe does not complete or accept the required qualifier role.",
   "scope": "X-M1 1.50 cardless RAM-push value package under the controlled-RTC run document, stock drawing and a contiguous allocation. The {{compared_pairs}} complete pairs do not accept the full {{required_pairs}}-route qualification. The completed old-session control retains its own v926 observer scope; the current causal probe uses the preserved 6ceb/qqa/87ef inputs and matching installed checkpoint. No owned-renderer, whole-firmware or hardware acceptance; changed-selection confirmation and close/restore remain unreached.",
@@ -2070,8 +2069,8 @@
     {"name":"diagnostic_pre_irq","path":"private-data/scratch/MenuValueFix/runs/20261115T055128Z-current-banked-facts6/result/facts.json","pointer":["pre_irq","cpsr"]},
     {"name":"diagnostic_instruction","path":"private-data/scratch/MenuValueFix/runs/20261115T055128Z-current-banked-facts6/result/facts.json","pointer":["word","word"]}
   ]
-}
-  ,{
+},
+  {
     "id": "E-XM1-STIMULUS-TICK-CLOCK-150",
     "claim": "On the saclac census shoot-without-lens route from each image's post-boot checkpoint, the default instruction clock lands {{control_differing}} of {{control_points}} stimulus points of the time-services image (DAT {{owned_sha256}}) on other board ticks than stock, by up to {{control_max}} ticks. The stock instruction-clock run reproduces the earlier stock receipt's instructions, milestones, presses and dispatcher sequence ({{reference_equal}}). On the board-tick clock with the {{schedule_points}}-point schedule `saclac-census schedule` derives from that stock run, stock lands every point on its scheduled tick in two runs ({{stock_a_on_schedule}}, {{stock_b_on_schedule}}) whose census receipts are byte-identical ({{census_equal}}), and the time-services image lands every point on the same ticks ({{owned_on_schedule}}) while its instruction count since its origin differs from stock's at {{owned_offsets}} points. Both clocks restore the same post-boot checkpoint: stock {{stock_checkpoint}} ({{stock_checkpoint_lookup}} on the board-tick clock), created by the instruction-clock run as {{stock_checkpoint_created}}. Replayed without widening, the time-services image leaves {{raw_undebounced}} key releases undebounced before the next press and ends the DOWN sequence at cursor {{raw_cursor}} instead of {{expected_cursor}}.",
     "scope": "Emulation of stock X-M1 1.50 and the time-services tip image on the controlled-rtc run document under FujiMod 3d90035d, one route; tick ordinals count board ticks from each image's checkpoint, at board tick {{stock_origin_tick}} for stock and {{owned_origin_tick}} for the time-services image. Not a comparison of time-services interface traffic.",
@@ -2133,8 +2132,8 @@
       {"name":"s1_selection","path":"private-data/scratch/FocusRound/runs/20261114T025539Z-focus-round9-evidence-inputs/result/smoke.json","pointer":["s1","selection_requests"]},
       {"name":"s1_focus","path":"private-data/scratch/FocusRound/runs/20261114T025539Z-focus-round9-evidence-inputs/result/smoke.json","pointer":["s1","focus_tables"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-SACLAC-INTERFACE-ROUTES-150",
     "claim": "Judge {{judge_version}} compares the driver-over-stock-module image {{owned_image}} against X-M1 1.50 on the nine instruction-timed routes. Route verdicts, detected controls and used tails: {{routes}}. Stock-derived board-tick reruns: shoot-without-lens {{tick_shoot_verdict}} with control {{tick_shoot_control}}, capture {{tick_capture_verdict}} with control {{tick_capture_control}}. Tick landing, debounce and diagnostic dispatch facts: {{tick_schedule_proof}}. Grounded counted driver relationships: {{driver_causality}}. Executed dispatch-changing command-route control: {{dispatch_control}}.",
     "scope": "Driver, router and dispatcher over retained stock actions, not whole-saclac ownership. Cold boot ends at shooting-menu; resumed routes compare their complete window through window-end. Firmware {{firmware_sha256}}. Completion callback arguments are not captured; internal completion payloads are not compared.",
@@ -2210,8 +2209,8 @@
       {"name":"playback_firmware","path":"private-data/scratch/SaclacInterface/runs/20261114T064017Z-interface15-f34-nine/result/playback/verdict.json","pointer":["firmware_sha256"]},
       {"name":"playback_control","path":"private-data/scratch/SaclacInterface/runs/20261114T064017Z-interface15-f34-nine/result/playback/control-as-candidate-verdict.json","pointer":["verdict"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-RENDER-R1-MAIN-COHORT-150",
     "claim": "The finite R1 render cohort passes {{passed}} of {{cases}} stock/owned pairs: {{draw_cases}} reach drawers and {{draw_free_cases}} are draw-free. Stock engine execution is authenticated in {{stock_engine_executed_cases}} pairs; stock and owned record {{stock_draw_entries}} and {{owned_draw_entries}} drawer entries. The executed selected-tree-row control is detected ({{control_detected}}), with pair/settings/render comparison exits {{control_pair_exit}}/{{control_settings_exit}}/{{control_render_exit}}. Both roles use the same controlled-RTC run document, retaining existing pixel exclusions. The production archive is {{archive_sha256}}; recorded source is {{source_commit}}. The fresh replay uses observer {{observer_sha256}}, with its executed driver and runner retained.",
     "scope": "Emulated X-M1 1.50 replay of the finite admitted R1 renderer cohort and one executed wrong-render control on the recorded new archive and observer. This qualifies neither expanded tree/picker classes nor glyph rasterization through RasterWorkspace.",
@@ -2247,8 +2246,8 @@
       {"name":"control_settings_exit","path":"private-data/scratch/MenuValueFix/runs/20261115T033457Z-current-render-record-facts6/result/facts.json","pointer":["control_settings_exit"]},
       {"name":"control_render_exit","path":"private-data/scratch/MenuValueFix/runs/20261115T033457Z-current-render-record-facts6/result/facts.json","pointer":["control_render_exit"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-SACLAC-ROOT-PERSISTENT-PROVIDERS-150",
     "claim": "Author-run bounded host execution exercised persistent root providers: one active calculation input shared by ShotState and calc0x3c02; stored commands/abort/client publication; persistent lens/Prepare/S1 behavior; callback-task S1 gate transitions. Exposure field widths/refusal, signed lens/target, real Blocking request/wait/callback/admission, dump transitions/guards, shared Geometry recorder and301 history entries/tail/guards passed. Distinct LiveSearch/Shot identity, both owned history-reset callers, platform outputs and subject staging/wait/refusal passed. A reproduced four-byte subject-coordinate shift was repaired and public preparation then observed native-layout geometry. Preparation records passed the actual summary consumer, absent/read-only-refused pointer non-dereference,56/168/124-byte publications and frame35/link14. Statistics staging/queued callbacks passed status/payload/sender/null branches. Motion providers passed tick wrap,12/14-argument signed limits, exposure/gain outputs, owned ratio/chosen word and non-square relative-frame conversion. Borrowed preparation candidates preserve inactive geometry and IDs; public owned geometry calls passed non-square search class-limit order, crop axes, statistics cells and sample cells. Input {{consumer_status}}/{{consumer_exit}}; memory {{memory_status}}/{{memory_exit}}; subjects {{subject_status}}; preparation {{preparation_status}}/{{preparation_exit}}; motion {{motion_status}}/{{motion_exit}}; geometry {{geometry_status}}; latest ARM/host gate exit {{latest_gate_exit}}. Merged production-rlib consumers exercise all17 PipelineRecords and all25 PipelineLibrary methods: record/correction/refusal and signed configuration boundaries, one persistent owned motion plan, borrowed captured-position views, measured-result diagnostic order, distinct calculation packets and callback-safe statistics-progress release. Records {{pipeline_records_status}}/{{pipeline_records_exit}}; library {{pipeline_library_status}}/{{pipeline_library_exit}}. These remain synthetic host observations, not linked-image or native callback acceptance. Finish providers {{finish_status}}/{{finish_exit}} exercise typed records, signed correction/configuration, refused targets and S1 publication under an active router borrow; finite synthetic host scope only.",
     "scope": "X-M1 1.50 synthetic host provider consumers and ARM compilation, not stock or full-system execution. Measurement calculations exercise four request methods and six MeasurementCalc methods with modeled queues, records and logarithm answers. The merged measurement/dump-data consumer exercises all ten methods on b078c367745a3cf26acfd07e53309090627b1524: full-word first/second-list counts/details, 104-byte items, guarded slot stores, canonical record mutation, absent/refused records, workspace reset and signed nonzero PrimaryGrid mutation, settings classification, and guarded configuration export with live adjustment mutation. Expected record-refusal panics are caught by the host consumer. The consumer source, command, binary and production host/ARM rlib identities are preserved. Source ownership is peer3444f30c364e8226c77ec47136083f272424bd34 merged asb078c367745a3cf26acfd07e53309090627b1524; the run commit alone does not establish a clean source tree. The report's source reviews, ARM initializer, resource/admission work and whole-subsystem acceptance remain separate evidence scopes.",
@@ -2473,8 +2472,8 @@
       {"name":"completion_before_status","path":"private-data/scratch/RootCompletionServiceReview/runs/20261115T114204Z-supported-shot-replies-before/result/verdict.json","pointer":["status"]},
       {"name":"completion_fixed_peer_status","path":"private-data/scratch/RootCompletionServiceReview/runs/20261115T115009Z-supported-shot-replies-typed-final/result/verdict.json","pointer":["status"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-SACLAC-CENSUS-RESET-HISTORY-150",
     "claim": "Census board-clock post-boot routes compose independent stock boot/route schedules with checked TickSchedule::followed_by and attach shared pending-context/raw observation before reset startup. Author-run stock half-press executed from origin {{origin_tick}}/{{origin_instructions}} without checkpoint restoration. At boot boundary tick{{boundary_tick}}, raw ordinal{{boot_raw}} and context ordinal{{boot_events}} retain{{pending}} pending calls. The complete observation preserves{{raw_events}}/{{raw_lines}} recorded raw hits/lines and{{context_events}}/{{context_lines}} projected events/lines, with{{route_raw}} route raw hits. Stock action extents fetched{{action_fetches}} instructions; native exit{{native_exit}}, current native build/test gate exit{{gate_exit}}. A bounded owned diagnostic observed {{capacity_writes}} writes to the queue47 capacity word: the publication at instruction {{capacity_write_instruction}} wrote {{capacity_value}}; the first 0x3f26 request compared payload {{configure_payload}} with limit {{configure_limit}} at instruction {{configure_compare_instruction}}, reached {{configure_path}}, and returned allocator/send status {{allocation_status}}/{{send_status}} and represented result {{poster_result}}. The final ordered stock/contiguous-Root/wrong-driver-store run executed the owned image for{{root_owned_instructions}} instructions and returned gate exit{{root_gate_exit}} with verdict {{root_verdict}} and causal violation {{root_causal_violation}}. Its first channel difference is {{root_channel}} occurrence{{root_occurrence}}, operation{{root_stock_operation}} on both sides: projected level bytes stock [{{root_stock_level_low}},{{root_stock_level_high}}], owned [{{root_owned_level_low}},{{root_owned_level_high}}], and completion bytes stock [{{root_stock_callback0}},{{root_stock_callback1}},{{root_stock_callback2}}], owned [{{root_owned_callback0}},{{root_owned_callback1}},{{root_owned_callback2}}]. The run detected the wrong variant ({{root_wrong_detected}}) and kept execution inside declared subsystem extents ({{root_extents}}) for candidate{{root_image_sha256}}.",
     "scope": "X-M1 1.50 original DAT{{firmware_sha256}}, fixed-RTC host emulator, one bounded queue47 publication diagnostic, the compatible ordered half-press schedules, contiguous owned Root candidate{{root_image_sha256}} and its wrong-driver-store control. It establishes successful queue47 publication and the next observed 0x3c0c payload boundary, not interface equality, RTOS-timer coverage, camera operation, capture/playback heap headroom or whole-saclac acceptance.",
@@ -2547,8 +2546,8 @@
       {"name":"root_extents","path":"private-data/scratch/SaclacRoot/runs/20261117T001018Z-root-owned-publication-final-compare/result/interface-verdict.json","pointer":["conditions","0","met"]},
       {"name":"root_image_sha256","path":"private-data/scratch/SaclacRoot/runs/20261117T001018Z-root-owned-publication-final-compare/result/interface-verdict.json","pointer":["image_sha256"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-SACLAC-ROOT-WAKE-REQUEST-150",
     "claim": "The single fixed-bank Root wake interface is {{verdict}} at cycle-window-end (observation {{observation}}). Wrong-driver-store is detected. Exact stock repeat: {{exact_stock_repeat}}. Stock and owned agree across {{cycles}} active deliveries, with {{phase_pairs}} distinct auxiliary-pass and planner-phase pairs (stock/owned). The plateau covers {{read_bytes}} observed mapped input bytes per role with {{plateau_differences}} missing or unequal bytes; the witness refuses changing and unmapped reads. First Fourth and first queue-3 0x13be occur at active deliveries {{stock_fourth}}/{{stock_timing_range}} in stock and {{owned_fourth}}/{{owned_timing_range}} in owned. Each role follows the declared enable-pass sequence. Stock/owned enable ticks are {{stock_enable}}/{{owned_enable}}, first acquisition delivery ticks {{stock_completion}}/{{owned_completion}}, and original anchor ticks {{stock_anchor}}/{{owned_anchor}}; inactive callback counts are {{stock_inactive}}/{{owned_inactive}}. On the full reset-to-half-press route, menu-exit restart is at {{stock_restart}}/{{owned_restart}} ticks. Owned restart completes on the next publish ({{restart_lag}} publish period later), while the A/B cadence keeps its frame parity. Root samples the other exposure bank: queue-44 0x3c0c occurrence {{full_route_occurrence}} carries level {{full_route_stock_level}}/{{full_route_owned_level}}. Separately, the first-stage CRC attribution is a performance estimate: the {{crc_growth}}-byte bank increase adds {{crc_instructions}} core-0 instructions, predicting {{crc_inferred}} of the measured {{crc_measured}} extra ticks under the stated peer-spin assumption. Source-inspected: the planner advances only after both scans drain, matching stock {{planner_range}} (x70view {{planner_x70view}}) and the cited owned Planner source.",
     "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator, stock and single fixed-bank candidate {{owned_candidate}}. The bank's router path is qualified by this delivery-anchored interface comparison and the matching native cycle-step runs. The stock publish anchor was declared in 4bb9def1c0 and applied to cycle dumps in 058d4e0a88. Declaration d0f9d0dab4 starts both lanes at primary acquisition delivery 21 after their own enable, the first such delivery at or after the stock anchor in stock. It compares whole active cycles, without selecting by bank, pass or phase. Stock/owned start on banks A/B ({{stock_bank}}/{{owned_bank}}), at signed delivery offsets {{stock_offset}}/{{owned_offset}} from their own stock-defined anchor. This does not qualify the reset-to-half-press composition or timing on silicon.",
@@ -2614,8 +2613,8 @@
       {"name":"planner_range","path":"private-data/scratch/RootLanding/runs/20261202T185247Z-root-cutover-source-facts/result/source-facts.json","pointer":["planner","stock_range"]},
       {"name":"planner_x70view","path":"private-data/scratch/RootLanding/runs/20261202T185247Z-root-cutover-source-facts/result/source-facts.json","pointer":["planner","x70view_commit"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-SACLAC-ROOT-CYCLE-STEP-150",
     "claim": "Through the Root-to-stock state map, the native stock task-43 wake step matches outputs and mapped next state in {{stock_outputs}} and {{stock_state}} of {{stock_cycles}} stock samples, and in {{owned_outputs}} and {{owned_state}} of {{owned_cycles}} single fixed-bank Root samples. Carrying retained writes through the owned samples matches {{chain_matches}} of {{chain_cycles}} chained steps. The unchanged step gate refuses wrong-wake-publication: {{publication_outputs}} of {{publication_cycles}} outputs match and {{publication_state}} next states match. Earlier reset-to-half-press samples established that wrong-driver-store lies outside the wake step; the delivery-anchored interface judge detects that separate control.",
     "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator. The stock publish anchor (4bb9def1c0, bound to cycle dumps in 058d4e0a88) selects primary acquisition delivery 21 in stock. Declaration d0f9d0dab4 starts each lane at delivery 21 after its own Root enable and captures whole active cycles. Each native step uses that cycle's mapped pre-state and sampled frame; cycle-step equality is not full-route or silicon timing equality.",
@@ -2651,8 +2650,8 @@
       {"name":"capture_exit","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["capture_exit"]},
       {"name":"publication_manifest_sha256","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["manifest_sha256"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-FUJIMOD-XM1-PLAY-JPEG-150",
     "claim": "The stock X-M1 PLAY route's source/layout/extent observation is {{result}} for {{jobs}} completed jobs, with the original card unchanged ({{card_unchanged}}). Preview: {{preview_width}}x{{preview_height}}, {{preview_output}} complete output bytes; {{preview_copy}} exact fixture codestream bytes at offset {{preview_offset}} plus {{preview_tail}} observed preserved pre-copy tail bytes make its {{preview_source}}-byte programmed span, whose literal whole-fixture-subrange identity is {{preview_literal}}. Full image: {{full_width}}x{{full_height}}, {{full_source}} literal fixture bytes and {{full_output}} complete output bytes. Both jobs are sampled before the shared destination is reused, with programmed operands, natural completion status and loaded endpoint bound separately. Independent JuicyPixels RGB-to-packed422 reference comparisons differ by {{preview_differences}} preview bytes and {{full_differences}} full-frame bytes; these are not qualified pixel agreement. The final PNG visibly shows the playback photograph and overlay. A later matching-checkpoint PLAY run independently inspects {{inspection_before_sectors}} sectors before and {{inspection_after_sectors}} after playback in {{inspection_before_reads}}/{{inspection_after_reads}} actual media-read requests, including allocation slack. All inspected sectors match the original file ({{inspection_before_matches}}/{{inspection_after_matches}}), exposed SD state is unchanged ({{inspection_before_state}}/{{inspection_after_state}}), and the whole original card remains unchanged ({{inspection_card_unchanged}}). A distinct installed owned-package PLAY observation executes the source entry {{owned_source_fetches}} times and mode entry {{owned_mode_fetches}} times, with {{owned_original_fetches}} original-body fetches and {{owned_protected_writes}} protected CPU/host/model-bus writes. Its {{owned_allocation}}-byte allocation alone is unchanged ({{owned_allocation_unchanged}}), before/after SHA-256 {{owned_guest_before}}/{{owned_guest_after}}; {{owned_scalar_differences}} upload-to-installed differing bytes are completed ABI7 scalar reports. Publication tables, padding, owned code and retained callback code match the artifact. Runtime {{owned_runtime}} and ELF {{owned_elf}} are the native-qualified package. The historical two-entry probe returns integrated_pair={{owned_pair}} and exit {{owned_exit}} because mode is unobserved. Preview/full independent differences remain {{owned_preview_differences}}/{{owned_full_differences}}, output digests {{owned_preview_digest}}/{{owned_full_digest}}, and pre-press frame equality remains {{owned_frames_equal}}.",
     "scope": "One stock-DAT cold-boot PLAY execution and one later matching-keyed-attach-checkpoint PLAY execution on the unchanged pinned FujiMod runtime and identified card fixture. Full sources are observed before decode and complete source/header-derived output extents before reuse; source, capacity, alias, geometry, padding and endpoint checks pass. The later run adds independent original-file sector comparisons and whole-card hashes, not another cold boot or owned playback acceptance. No added MMIO reads, device-law changes or fitted pixel tolerance. The installed observation restores its separately identified installed checkpoint on the supported PLAY bridge; it is not another cold boot. Source-entry execution supplies image preparation evidence, while JPEG decode/output ownership is independent of the historical two-entry probe outcome. Only the installed allocation is equal across PLAY, not whole RAM.",
@@ -2726,8 +2725,8 @@
       {"name": "owned_full_differences", "path": "private-data/scratch/PlaybackMediaClosure/runs/20261115T223559Z-owned-playback-play-guarded/result/result.json", "pointer": ["findings", "10", "detail", "completed_jobs", "1", "comparison", "different_bytes"]},
       {"name": "owned_full_digest", "path": "private-data/scratch/PlaybackMediaClosure/runs/20261115T223559Z-owned-playback-play-guarded/result/result.json", "pointer": ["findings", "10", "detail", "completed_jobs", "1", "completed", "output_sha256"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-LATER-IMAGE5-SKIP-REFUSAL-NATIVE-150",
     "claim": "The conditional image5 skip/refusal/CPU-fill matrix passes ({{passed}}) over {{executions}} native executions. Retained and linked owned producers are exercised through the actual stock flashloader caller and continuation. Cases cover rejected aligned fill, unaligned BSS base and unaligned BSS length; exact BSS zeroing, unchanged halos and destination, cache publication, done-before-release and callback error agree. Executed producers omitting CPU fill, error status or cache publication reach the declared stop and are rejected by their behavioral oracle. The missing-segment matrix passes ({{missing_passed}}) over {{missing_executions}} executions: retained/owned image5 and plain producers remain at their source-bound refusal loops with status {{missing_status}} after {{missing_instructions}} instructions, keeping busy/done/resource state and destination/BSS unchanged; an executed premature-return control is rejected. Plain skip passes ({{plain_passed}}) over {{plain_executions}} executions through actual progress/notification code. Zero source length sends no progress; length0x40001 makes {{plain_delays}} delay calls and {{plain_notifications}} notifications while destination bytes remain unchanged. Stock image4 is {{image4_sha256}}, owned image5 producer {{owned_sha256}}, and initial matrix runner {{runner_sha256}}.",
     "scope": "Conditional X-M1 1.50 flashloader entry/caller continuation through retained or emitted Rust image5/plain producers, unconfigured-storage refusal, CPU fill, missing-segment loops and plain progress/notification wrapper. Mailbox, nonzero mode, segment/group, rejected fill result, notification recipient and RTOS/cache sinks are synthetic. Nonzero mode skips decoder initialization, feed and finish. Stock instructions confirm NONMATCHING caller/storage C; fill/progress definitions are exact at x70view55436fc85c0560dd252b0410af6f2427fe198cd3. Progress offsets and command completion do not establish fresh executable residency.",
@@ -2755,8 +2754,8 @@
       {"name":"plain_delays","path":"private-data/scratch/LaterLoadingClosure/runs/20261115T213520Z-later-plain-skip-committed-smoke/result/plain-skip.json","pointer":["results","1","delay_calls"]},
       {"name":"plain_notifications","path":"private-data/scratch/LaterLoadingClosure/runs/20261115T213520Z-later-plain-skip-committed-smoke/result/plain-skip.json","pointer":["results","1","notification_count"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-RTOS-PLATFORM-SOURCE-ADMISSION-150",
     "claim": "Platform source admission requires supplied A/B loader bytes to equal the corresponding loaders extracted from the source container. Both domains reject same-size one-bit mismatches and truncation. Actual staging exits {{staging_exit}} and reproduces candidate {{candidate_sha256}} with loaders {{loader_a_sha256}} and {{loader_b_sha256}}. The owned reset/menu observer smoke exits {{smoke_exit}}; its raw observation is retained ({{raw_retained}}). Firmware bytes are unchanged.",
     "scope": "Host admission source snapshot {{source_artifact_sha256}}, synthetic mismatched-loader regressions, canonical staging and an owned reset/menu route smoke. The raw full-system observation expired at successful run close; its digest and command remain, not a fresh paired semantic judgment.",
@@ -2779,8 +2778,8 @@
       {"name":"smoke_exit","path":"private-data/scratch/PlatformComposition/runs/20261115T211158Z-staged-platform-boot/run.json","pointer":["exit_status"]},
       {"name":"raw_retained","path":"private-data/scratch/PlatformComposition/loader-source-qualification.json","pointer":["system_smoke","raw_observation_retained"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-NATIVE-REGION-CAPACITY-150",
     "claim": "The native host/SDK/schema envelope admits 128 logical regions and refuses 129, retaining byte, function, stub, instruction, wall, wire, overlap, permission and host-resource bounds. The demonstrated current-union dispatcher case needs {{required_regions}} disjoint regions. Its direct replay reaches {{runner_status}} after {{runner_instructions}} instructions, while generic judgment remains {{generic_status}} with {{generic_mismatches}} task/frame memory mismatches. The unchanged full S2 suspended-boundary comparator holds ({{full_holds}}): domain A has {{a_cases}} cases/{{a_controls}} control groups and B has {{b_cases}}/{{b_controls}}, under runner {{runner_sha256}}. Stock provenance is A {{a_stock_reuse}} and B {{b_stock_reuse}}; Owned is A {{a_owned_reuse}} and B {{b_owned_reuse}}, with StockRepeat A {{a_repeat_reuse}} and B {{b_repeat_reuse}}. The preserved earlier settings witness has {{settings_regions}} regions, {{settings_bytes}} mapped bytes and {{settings_instructions}} instructions; its {{settings_expected}} declared memory regions match while {{settings_mismatches}} generic extra regions differ.",
     "scope": "Logical-region representation, the full bounded current-union S2 native cohort and preserved historical witnesses, not whole-platform or natural paired qualification. The new complete qualifier runs in the NativeVerification scope under unchanged resource limits; cached stock observations are not retroactively resource-contained executions. The earlier direct replay lacks whole-qualifier native-scope containment. Exact RX/RO separation remains; no absent gap is mapped to fit a count limit. The historical settings witness retains its original packing adapter and runner identities and is not reexecuted or relabeled under the new runner.",
@@ -2820,8 +2819,8 @@
       {"name":"settings_expected","path":"private-data/scratch/NativeRegionCapacity-evidence.json","pointer":["joined_case","package_comparison","declared_memory_regions"],"operation":"length"},
       {"name":"settings_mismatches","path":"private-data/scratch/NativeRegionCapacity-evidence.json","pointer":["joined_case","package_comparison","generic_extra_mismatches"],"operation":"length"}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-RTOS-PLATFORM-CURRENT-UNION-NATIVE-150",
     "claim": "The staged-effective union A {{union_a}} and B {{union_b}} passes all {{cohort_count}} named native cohorts in the cited current matrix under unchanged family contracts, equivalence controls and defect controls. Own-first matches stock ({{own_first_matches}}) over {{own_first_cases}} comparisons across {{own_first_slots}} slots per domain and {{own_first_controls}} control groups; stock returns and controls hold ({{own_first_stock_returned}}, {{own_first_controls_hold}}). Full S2 holds ({{s2_holds}}). Source-grounded host admission repairs admit Timer's {{timer_cases}} cases/{{timer_controls}} controls with {{timer_failures}} failures and Global Lock's {{global_cases}} comparisons/{{global_controls}} controls with {{global_failures}} failures. Timer aggregate cases execute the linked owned wait-release helper; Global Lock validates its six public entries through the canonical byte-bound veneer/thunk resolver. Firmware and comparison rules are unchanged.",
     "scope": "Current staged-effective loader union and complete named native matrix, not complete kernel ownership or natural startup. Each complete qualifier runs under the existing NativeVerification memory limits. Role-specific cached observations remain reused, not newly executed or retroactively contained. Own-first uses the corrected requested-slot-count launcher; earlier cohorts retain their original scheduling provenance. The packaged domain-A application join uses the real loader with a standalone linked application overlay and fixture contexts, registries and scheduler-lock callbacks; it is not final packaged image4 or Root lifetime acceptance.",
@@ -2887,8 +2886,8 @@
       {"name":"global_controls","path":"private-data/scratch/PlatformComposition/runs/20261115T214402Z-scoped-full-GlobalLock-bound/result/native-results.json","pointer":["controls"],"operation":"length"},
       {"name":"global_failures","path":"private-data/scratch/PlatformComposition/runs/20261115T214402Z-scoped-full-GlobalLock-bound/result/native-results.json","pointer":["failures"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-MENU-HANDOFF-PRESERVATION-150",
     "claim": "Historical runtime {{sdk}} (bridge {{bridge}}, model {{model}}, patch {{patch}}) passes {{positive_roles}} synthetic PUSH/IRQ/late-handoff roles and {{negative_controls}} refused controls, with actual native fault={{actual_fault}}. Its separate actual Menu smoke on archive {{archive}} exits {{viewer_exit}}, checks {{started}} PUSH retirements / {{completed}} late states, failure_free={{failure_free}}, production_admission={{production_admission}}, and captures {{irq_windows}} IRQ windows; it does not accept the old installed-checkpoint failure. Native review reproduces {{baseline_timeouts}} bounded stopped-RPC deadlocks, {{baseline_lineages}} stale-lineage cases, stale fault continuation={{baseline_fault}}, genuine retry-chain reuse={{baseline_retry}}, and {{baseline_banks}} admitted coordinated bank corruptions. Previously corrected runtime {{current_sdk}} (bridge {{current_bridge}}, model {{current_model}}, patch {{current_patch}}) passes {{lifecycle_cases}} lifecycle/bank cases, including {{bounded_irq_roles}} successful bounded IRQ roles, {{partial_store_roles}} partial-store roles and {{banks_refused}} refused coordinated bank corruptions. The partial PUSH commits {{partial_words}} saved words before a real fault and emits no retirement certificate. Its {{current_roles}} fresh noninterference roles independently retain equal full enabled/disabled pending/final fingerprints, and all {{current_negatives}} corruption/provenance controls refuse. Independent re-review source {{physical_baseline_source}}, producer patch {{physical_baseline_patch}}, with control runtime {{physical_baseline_sdk}}, reproduces {{physical_baseline_failures}} public physical PUSH-to-NOP-to-PUSH stale-lineage shadow acceptances while {{physical_baseline_immediate}} untouched immediate resumes pass. Latest lifecycle runtime {{physical_sdk}} (bridge {{physical_bridge}}, model {{physical_model}}, patch {{physical_patch}}) passes {{physical_cases}} current lifecycle/bank cases: all {{physical_expired}} physical change-back roles emit SourceChanged and clear resume lineage, {{physical_immediate}} untouched immediate resumes pass, and {{physical_irq}} bounded IRQ roles retain valid evidence. Its {{physical_roles}} fresh roles independently retain equal complete enabled/disabled pending/final fingerprints, and all {{physical_negatives}} corruption/provenance controls refuse. Actual-artifact runtime {{actual_sdk}} (bridge {{actual_bridge}}, model {{actual_model}}, patch {{actual_patch}}, observer {{actual_observer}}, runner {{actual_runner}}, linked ELF {{actual_linked}}, manifest {{actual_manifest}}) restores independently selected snapshot {{actual_snapshot}} and reaches IRQ window={{actual_irq_window}}: {{actual_started}} starts / {{actual_completed}} complete and {{actual_native_events}} native events, with authenticated full chain usable={{actual_chain}}. Entry status {{actual_status_entry}} returns as {{actual_status_return}} (xor {{actual_status_xor}}); unchanged production rejects {{actual_production_failure}}. A copied actual-trace host replay passes its positive path={{context_positive}} and refuses {{context_refused}}/{{context_controls}} mutations through the unchanged inner verifier. Its task kernel is {{context_kernel}}, the wrong-kernel alternative refuses={{context_wrong_kernel}}, and unknown fixture memory returns {{context_unknown_memory}}. A separate bounded passive role records active IRQ CPSR {{phase_current_cpsr}} and active IRQ SPSR {{phase_irq_spsr}}, with pre-IRQ A set={{phase_pre_a}} and active-IRQ A set={{phase_active_a}}. It retains {{phase_raw_equal}} raw LR equalities to a separate run's later banked IRQ LR, but authenticated LR-minus-four normalization yields {{phase_normalized_matches}} matches; contiguous same-run chain bound={{phase_contiguous}}. Current certificate candidate {{candidate_head}} validates a {{p1_unchanged_packets}}-packet unchanged-CPSR IRQ handoff with {{p1_unchanged_issued}} certificates issued, refuses an unnecessary certificate={{p1_unnecessary_refused}}, and refuses {{p1_wrong_controls}} wrong/defect controls. Its exact transforming consumer completes {{consumer_completed}} handoffs with certificates {{consumer_issued}}/{{consumer_consumed}} issued/consumed and {{consumer_entries}}/{{consumer_returns}} balanced entries/returns. The full current-byte qualifier is {{matrix_status}} after {{matrix_completed_roles}}/{{matrix_required_roles}} completed roles, with {{matrix_zero_frame_roles}} zero-frame teardowns and certificates {{matrix_certificates_issued}}/{{matrix_certificates_consumed}} in {{matrix_certificate_role}}.",
     "scope": "Host/emulator observation-only evidence, with historical and corrected runtime identities kept separate. Current equality covers architecture, RAM, clocks, future timers, deadlines/events and queued in-flight completion; the retry fixture uses bounded standalone CPU requests and an existing completed-store observer, not a Board quantum or firmware timing change. The lifecycle receipt records that the actual-artifact diagnostic was held={{diagnostic_held}} at that time; the later separately bound actual run reaches the IRQ window without changing the production guard. The copied replay exercises {{causal_inner}} only; its diagnostic wrapper is {{causal_wrapper}}, and production certificate path={{causal_certificate}}. The passive role retained 16 of {{phase_total}} vector entries and dropped {{phase_dropped}}; it produced no later IRQ-containing PUSH, so it does not join its earlier event to the prior authenticated chain. Production guard changed={{guard_changed}}, value qualification={{qualification}}, actual value qualification={{actual_value_qualification}}, production cutover={{actual_cutover}}, camera operation={{camera_operation}}. Current full matrix qualified={{matrix_qualified}}; hardware behavior and changed-selection close/confirmation/restore remain unestablished. The retained changed-selection route uses the normal input interface and reaches the stock pair-reservation stall. The current run document gives input IRQ 39 and output IRQs 44/45 equal 400000-tick periods but no grounded physical relative phase; source bytes establish the pair callback/release topology, not that missing device law. Completing the boundary requires hardware-grounded relative phase/cadence or an owner-specified equivalent continuation.",
@@ -3114,8 +3113,8 @@
       {"name":"matrix_certificates_consumed","path":"private-data/scratch/MenuValueFix/runs/20261116T081521Z-menu-full-qualification-facts6-final/result/facts.json","pointer":["matrix","certificates_consumed"]},
       {"name":"matrix_certificate_role","path":"private-data/scratch/MenuValueFix/runs/20261116T081521Z-menu-full-qualification-facts6-final/result/facts.json","pointer":["matrix","certificate_role"]}
     ]
-  }
-,{
+  },
+  {
   "id": "E-LATER-IMAGE5-DECODER-ASYNC-OWNED-150",
   "claim": "The opt-in linked asynchronous image5 producer/IRQ/consumer path is accepted ({{accepted}}) at {{instructions}} instructions with saved init-time task {{task}} and {{callbacks}} decoder IRQ callbacks. Canonical image5 and BSS comparisons are {{image_equal}}/{{bss_equal}}; observed stream0x48, engine0x2b, route and public clock0x29 ownership close. The retained clock reservation returns handle {{clock_handle}}. The executed missing-clock-release control is accepted {{defect_accepted}} at {{defect_instructions}} instructions with verdict \"{{defect_error}}\", while its canonical image5/BSS comparisons remain {{defect_image_equal}}/{{defect_bss_equal}}. Separate fresh-reset synthetic aligned progress/final controls are accepted {{progress_accepted}}/{{complete_accepted}} and are not firmware acceptance.",
   "scope": "Historical X-M1 1.50 Method4 producer/IRQ/consumer run on opt-in ELF {{elf_sha256}}, {{body_bytes}} file bytes, BSS [{{bss_start}},{{bss_end}}). Original dispatcher SP {{original_sp}} is 4mod8; the progress/final veneers save r4/LR, align SP to8 and restore the original SP/r4 and return target. Relinked standalone ELF {{relinked_elf}} and BSS {{relinked_bss}} passed host fixed-image admission and staged-contract checks only. The historical async run does not qualify that relink; the decoder linked into the Root bank has separate loading-runtime evidence (E-LATER-TASK60-OWNER-ROOT-BANK-150).",
@@ -3310,7 +3309,7 @@
     }
   ]
 },
-{
+  {
   "id": "E-GENERAL-HEAP-ABI-QUALIFICATION-150",
   "claim": "At the retained stock ABI entries, called one at a time from a natural no-card seed (task {{seed_task}} entering the free core entry 0x89e560 with the lock free, after the menu route and one Up press), the owned general heap matches executed stock bytes at {{owned_compared}} of {{steps}} directed steps and differs only by the declared corrections at the other {{owned_corrections}}. The steps cover {{operations}} calls: zero-size, shrink, grow, same-chunk and zero resize, failed resize preserving bytes, calloc zeroing over reused memory, capacity rejection, exhaustion with {{exhaustion}} successes of 128 KiB before and after coalescence, a refused fragmented request and trim. Executed stock oversized resize leaks {{stock_leak}} recursive depth per call while owned stays balanced; stock calloc of a wrapped product returns {{stock_wrapped}} where owned returns {{owned_wrapped}}; stock trim returned {{stock_trim}}. The Rust GlobalAlloc front end, after the admitted tape, matches stock at {{front_compared}} steps with inapplicable requests {{front_inapplicable}}. Journal controls are refused on target {{owned_controls}} times for the owned ABI and {{front_controls}} for the front end; the executed traffic mutant is refused with {{mutant_error}}. Each role makes {{calls}} harness calls. The J7 canonical stack test passes {{j7_checks}} checks, including one per heap entry that the owned entry's demand with callees is at most its stock counterpart's, and pins the refused whole-task walks with and without the fatal report (S8).",
   "scope": "Whole general-heap artifact behind the retained A32 entries malloc 0x89cda4, free 0x89cdc4, realloc 0x89da3c, calloc 0xbf1c1c and trim 0x89e464, called under the board harness on core 0 with interrupt delivery off from one natural no-card seed per role on the current FujiMod model; uncontended single-task calls, not cross-core contention, interrupt context or silicon timing.",
@@ -3912,8 +3911,8 @@
         ]
       }
     ]
-  }
-  ,{
+  },
+  {
   "id": "E-PLAYBACK-JPEG-TRANSACTION-NATIVE-150",
   "claim": "The 20-hook artifact with a record-specific develop job4 wait and stock's hardware stop on cancel-all qualifies ({{lifecycle_qualified}}): {{lifecycle_comparisons}} retained caller comparisons plus {{lifecycle_builder_comparisons}} builder and develop comparisons (26 stock/owned comparisons), with {{lifecycle_controls}} IRQ omissions, {{lifecycle_first_completion_controls}} first-completion defects, {{lifecycle_builder_controls}} relocated original-builder defects, {{lifecycle_lifecycle_controls}} lifecycle memory defects and {{lifecycle_develop_controls}} develop entry defects returned and rejected (20 controls). Under the same all-bits cancel-all wake, stock and owned job4 submit the same reset/IRQ-release/resource-release/lock-signal sequence and leave equal memory, differing only in the returned status: {{lifecycle_develop_cancel_comparisons}}. {{lifecycle_develop_wake_cases}} owned-only wake cases pass (an unrelated wake followed by the record completion, and completion during the 0x10 clear), and {{lifecycle_develop_wake_controls}} stock job4 run under the same unrelated wake releases with the completion bytes unwritten and is rejected. It owns requirements initialization, both completions, reset, restart/timer, prefix preservation/restoration, submit, finish and whole cancel/restore, plus develop job4 0x00e8fee4, record notification 0x00e8eb18 and clear-record release 0x00d989f8; retained transaction entries={{lifecycle_retained_entries}}. Develop cases cover job4 setup failure, attached completion, sixteen-row packing with a preset pitch and a null plane, and IRQ-delivered record notification; the develop controls omit job4, omit the notification and release without clearing the record. The historical eight-hook consumer artifact qualifies ({{consumer_qualified}}): {{facade_pairs}} retained Playback facade/IRQ pairs plus {{builder_pairs}} builder pairs, including actual develop job4 and notification; returned controls are {{irq_controls}} IRQ omissions, {{builder_controls}} relocated original-builder instruction defects and {{completion_controls}} first-completion defects (11 pairs/14 controls total). Whole ordinary builder d98904..d989f8 and first completion 121fec8..121ff20 cover signed selector/default/7/8 mapping, strict packing byte1, the 101-byte minimum record, requirements forwarding, callback gates, synchronous setup failure and completion reentry. Earlier device cohort separately qualified {{current_pairs}} retained caller pairs and {{device_pairs}} nonpolling device-service CPU pairs, with returned programming-omission rejection={{program_omission}}. Historical transaction cohort separately qualified ({{qualified}}): {{pairs}} original/owned retained requirements/submit/completion/restart/finish pairs and {{controls}} returned IRQ-omission controls. These earlier cohorts retain their original artifact scopes; the historical device matrix was not replayed on the whole-lifecycle artifact.",
   "scope": "{{lifecycle_scope}} Earlier eight-hook consumer scope: {{consumer_scope}} Synchronous failure/lifetime boundary: {{failure_lifetime}} Nine builder controls execute relocated original-source mutants with the owned transaction, not mutated owned Rust stores. Develop controls replace the linked owned entry with a return, or the clear-record entry with a tail branch to owned release. Device/resource/kernel/IRQ/cache/timer/nested-critical and task-event notify/wait providers remain conditional. Earlier device scope: {{device_scope}} Historical transaction scope: {{native_scope}} No native polling, DMA, pixels, physical IRQ timing, allocation/resource/lifetime/unload or general media ownership claim. Preparation and application-mode evidence remains separate.",
@@ -4179,8 +4178,8 @@
       ]
     }
   ]
-} ,
-{
+},
+  {
   "id": "E-PLAYBACK-JPEG-TRANSACTION-INSTALLED-150",
   "claim": "The whole-lifecycle and develop-consumer artifact has {{lifecycle_hooks}} hooks and {{lifecycle_publications}} publication words; install/menu/back checks={{lifecycle_install}}, with all {{lifecycle_restored}} old words restored on rollback. Natural constructor-prefix and PLAY epochs qualify ({{lifecycle_observed}}): preparation observes develop job4, builder, acquire, IRQ, record notification, release and clear-record release, then PLAY observes requirements initialization, prefix preservation, reset, submit, first completion, timer cancel and complete owned cancel/restore 0x0122026c..0x01220294. Guards exclude 33 whole original body extents; bounded guard results={{lifecycle_guards}}. Independent frozen stock source/output/final PNG equality={{lifecycle_equal}}, rendering photograph963-3095; released driver/completion equality and raw request differences={{lifecycle_handbacks}}. Original card unchanged={{lifecycle_card_unchanged}}. The historical eight-hook artifact installs and traverses menu/back with checks {{current_install}}, restoring {{current_restored}} publication words on rollback; the historical six-hook negative installed with checks {{negative_install}} and restored {{negative_restored}} words. Prepared/native/installed runtime and ELF bytes agree ({{prepared_runtime_equal}}). Natural preparation observes builder/acquire/IRQ/release once each in {{prefix_records}} guard records; two fixture PLAY jobs observe acquire/IRQ/release/first-completion twice each in {{play_records}} guard records. The distinct guarded epochs exclude {{excluded_bodies}} original body extents, with {{protected_count}} protected writes and {{body_fetch_count}} original-body fetches. Six complete {{allocation}}-byte snapshots are identical ({{snapshots_equal}}); upload differences per snapshot={{current_scalar_differences}} completed-installer ABI7 scalar bytes, with all {{publications}} publication words exact ({{current_publications_exact}}). Complete independent stock sources, decoded outputs and final PNG compare byte-equal ({{current_source_output_png_equal}}), rendering photograph963-3095. Released 528-byte drivers compare equal ({{current_driver_equal}}); 176-byte request differences={{current_request_differences}} retain raw timer offsets92/93. Independent-reference pixel differences={{current_reference_diff}} bytes; pre-press frame stability={{current_frame_stability}}. The source-length omission remains outcome {{negative_outcome}}, exit {{negative_exit}}, before PLAY: {{negative_matching_writes}} matching programming writes omit the {{negative_expected_length}}-byte length store at 0xfff63110; start is rejected and the strict model reports '{{negative_failure}}'. Historical six-hook artifact: six-hook install={{install}}, menu/back={{trajectory}}, rollback={{unload_check}}, restoring {{restored}} words in {{allocation}} bytes with {{publications}} publications. Historical PLAY completes {{jobs}} jobs, independent source/output/PNG equality={{source_output_png_equal}}, with equal released 528-byte drivers. Preview {{preview_source}} source bytes produce {{preview_output}} bytes; full {{full_source}} source bytes produce {{full_output}} bytes. Historical request offsets={{preview_offsets}}/{{full_offsets}}, stock timers={{preview_stock_timer}}/{{full_stock_timer}}, owned timers={{preview_owned_timer}}/{{full_owned_timer}}, reference differences={{preview_reference_diff}}/{{full_reference_diff}} bytes. Historical runtime before/after differences={{runtime_diff}}, upload differences={{scalar_diff}} completed ABI7 scalar bytes, publication differences={{publication_diff}}. Historical source/acquire/IRQ/release/restart fetches={{source_fetches}}/{{acquire_fetches}}/{{irq_fetches}}/{{release_fetches}}/{{restart_fetches}}, original-body fetches={{original_fetches}}, protected writes={{protected_writes}}. Historical observer exit {{observer_exit}} did not pass run-output: wrapper exit {{wrapper_exit}}, outcome {{wrapper_outcome}}, reason {{wrapper_reason}}.",
   "scope": "Whole-lifecycle installed nominal channel9 reset/program/start/status/event read-and-ACK/endpoint services execute under the existing full-system JPEG model, with two fixture PLAY completions and IRQ/result/release handback. Native high-level device boundaries remain conditional. Allocation equality covers [0x00a81d00,0x00a89d00) and publications, not all RAM. Passive inspection media-state equality={{inspection_before_equal}}/{{inspection_after_equal}} applies within each inspection, not across all PLAY SD activity. Historical integrated-preparation pair={{integrated_pair}}, pre-press frame stability={{frame_stability}}, whole-playback acceptance={{whole_playback}} remain separate limitations. Native cohorts are E-PLAYBACK-JPEG-TRANSACTION-NATIVE-150. Older source/layout/tail provenance is E-FUJIMOD-XM1-PLAY-JPEG-150; earlier preparation cohorts are E-XM1-PLAYBACK-PREPARATION-PAIR-NATIVE-150. Actual PLAY executes whole owned cancel/restore 0x0122026c..0x01220294; 0x01220288 is an interior observation, not the extent. Second completion, restart and finish remain conditional native only. Natural constructor prefix is distinct from the two fixture PLAY jobs. No code-state writes were made by the host observer; protected-write guards cover CPU, host and model-bus writes in declared ranges, not all guest RAM. No allocation/resource/lifetime or general media ownership claim.",
@@ -6685,6 +6684,95 @@
     ]
   },
   {
+    "id": "E-RECORD-STORE-POWER-CYCLE-PAIR-150",
+    "claim": "The owned record store on candidate DAT {{candidate_dat}} matches stock across a settings change, POWER OFF at board tick {{power_off_tick}} and a cold boot from each role's exported NAND: under stock-equality-v1 the erased pair compares {{erased_outcome}} and the populated pair (area-2 NAND {{record_nand}}) {{populated_outcome}}. Each erased role makes {{erased_entries}} external record calls, {{erased_power_off_entries}} at POWER OFF ({{erased_power_off_appends}} appends, {{erased_power_off_programs}} NAND programs) and {{erased_reboot_entries}} in the cold boot; each populated role makes {{populated_entries}}. Erased stock and owned reboot attach on attempt {{erased_stock_attempts}} and {{erased_owned_attempts}}, with lost stages {{erased_stock_lost}} and {{erased_owned_lost}}. Populated stock and owned reboot attach on attempt {{populated_stock_attempts}} and {{populated_owned_attempts}}. The unsealed-append control DAT {{control_dat}} differs before POWER OFF at {{control_path}} (stock {{control_stock}}, control {{control_owned}}). The kind-0-only unsealed control DAT {{kind0_dat}} first differs at {{kind0_interval}} ({{kind0_path}}), and logical block {{kind0_reboot_block}} still differs at reboot attach.",
+    "scope": "Emulated X-M1 1.50 DAT {{firmware_sha256}}, standalone record-store carrier {{carrier_sha256}}, one full-system observation per role and medium on emulation/record-store-pair-power-off-routes.json. The RAM-push bridge {{bridge_sha256}} uses run document {{run_sha256}}, bounded enumeration retry and no attach debounce. The finite boot/settings cutover is E-RECORD-STORE-CUTOVER-PAIR-150.",
+    "notes": "Neither control isolates a divergence that first appears on reboot. Kind 1 and 4 writes, erase-all, collect and physical NAND timing, ECC, partial-program and power-cut laws stay outside this pair.",
+    "artifacts": [
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/power-off-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/power-off-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/receipt-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/receipt-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/power-off-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/power-off-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/receipt-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/receipt-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/power-off-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/power-off-owned.json.gz"
+    ],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-stock-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "candidate_dat", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "power_off_tick", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["power_off_tick"]},
+      {"name": "carrier_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "linked", "sha256"]},
+      {"name": "bridge_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "bridge", "sha256"]},
+      {"name": "run_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "run", "sha256"]},
+      {"name": "erased_outcome", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["outcome"]},
+      {"name": "populated_outcome", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["outcome"]},
+      {"name": "record_nand", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/receipt-owned-summary.json", "pointer": ["inputs", "record-nand", "sha256"]},
+      {"name": "erased_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "external_entry_total"]},
+      {"name": "erased_power_off_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "power_off", "external_entry_total"]},
+      {"name": "erased_power_off_appends", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "power_off", "external_entries", "record_store_append"]},
+      {"name": "erased_power_off_programs", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "power_off", "nand", "program"]},
+      {"name": "erased_reboot_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "reboot", "external_entry_total"]},
+      {"name": "populated_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["coverage", "owned", "external_entry_total"]},
+      {"name": "erased_stock_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "stock", "reboot", "attempts"]},
+      {"name": "erased_owned_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "owned", "reboot", "attempts"]},
+      {"name": "erased_stock_lost", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "stock", "reboot", "lost_stages"]},
+      {"name": "erased_owned_lost", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "owned", "reboot", "lost_stages"]},
+      {"name": "populated_stock_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["attach", "stock", "reboot", "attempts"]},
+      {"name": "populated_owned_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["attach", "owned", "reboot", "attempts"]},
+      {"name": "control_dat", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/receipt-owned-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "control_outcome", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["outcome"], "expected": "different"},
+      {"name": "control_path", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["path"]},
+      {"name": "control_stock", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["stock"]},
+      {"name": "control_owned", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["owned"]},
+      {"name": "kind0_dat", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/receipt-owned-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "kind0_interval", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/verdict.json", "pointer": ["interval"], "expected": "power-off"},
+      {"name": "kind0_path", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/verdict.json", "pointer": ["path"]},
+      {"name": "kind0_reboot_block", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/verdict.json", "pointer": ["reboot_medium_different_kind0_blocks", "0"]}
+    ]
+  },
+  {
+    "id": "E-RECORD-STORE-REBOOT-ATTACH-150",
+    "claim": "In the crossed reboots, the stock DAT attached on both power-off exports and the owned DAT attached on neither. The outcome followed the DAT, not the committed NAND pages. In the single-enumeration sweep, stock attached at {{reset_stock_attached}}/{{boots}} reset offsets (missed {{reset_stock_failed}}) and owned attached at {{reset_owned_attached}}/{{boots}} (missed {{reset_owned_failed}}). With bounded retry, the stock results are {{retry_only_stock}} and owned results are {{retry_only_owned}}; success counts are ordered by attempt, and lost stages include attempts that eventually recovered.",
+    "scope": "Emulated X-M1 1.50 DAT {{firmware_sha256}} and its standalone record-store candidate. Crossed reboots preserve each export's committed pages and use the booting DAT's flash base. The reset-offset sweeps boot each DAT on its own aligned erased power-off export and reset the USB bus 0 to 300,000 instructions after activation, in steps of 10,000, with activation polled every 1,000 instructions. The retry-only sweep uses diagnostic bridge {{diagnostic_bridge}} built from shipping bridge {{shipping_bridge}} source with the reset-offset patch.",
+    "notes": "The cause of the different attach outcomes is unresolved. The bridge's port-reset retry is a harness tolerance for a timed-out enumeration control stage.",
+    "artifacts": [
+      "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/boots.jsonl",
+      "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/reset-offset.patch",
+      "private-data/scratch/RecordStore/runs/20261122T150130Z-reboot-reset-sweep/result/summary.txt",
+      "private-data/scratch/RecordStore/runs/20261122T150130Z-reboot-reset-sweep/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261122T071343Z-reboot-cross/result/summary.txt",
+      "private-data/scratch/RecordStore/runs/20261122T071712Z-reboot-drop/result/summary.txt",
+      "private-data/scratch/RecordStore/runs/20261122T101018Z-reboot-timing/result/summary.txt",
+      "private-data/scratch/RecordStore/inputs/aligned-power-off/stock.nand.gz",
+      "private-data/scratch/RecordStore/inputs/aligned-power-off/owned.nand.gz"
+    ],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/identity.json", "pointer": ["firmware_sha256"]},
+      {"name": "boots", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["owned", "boots"]},
+      {"name": "reset_owned_attached", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["owned", "attached"]},
+      {"name": "reset_owned_failed", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["owned", "failed_offsets"]},
+      {"name": "reset_stock_attached", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["stock", "attached"]},
+      {"name": "reset_stock_failed", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["stock", "failed_offsets"]},
+      {"name": "shipping_bridge", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/identity.json", "pointer": ["bridge_sha256"]},
+      {"name": "diagnostic_bridge", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/identity.json", "pointer": ["diagnostic_sha256"]},
+      {"name": "retry_only_stock", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/attempts.json", "pointer": ["stock"]},
+      {"name": "retry_only_owned", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/attempts.json", "pointer": ["owned"]}
+    ]
+  },
+  {
     "id": "E-PLAYBACK-MACHINES-CARRIER-150",
     "claim": "The X-M1 1.50 queue-4 playback candidate owns machines 0–8, 30, 34, 44–47, 56, 57, 61, 66 and 70 in one in-place plain-image ELF ({{owned_sha256}}). Three native dispatcher groups give {{core_verdict}} over {{core_cases}} cases with {{core_controls}} controls for machines 0/7/30/61, {{early_verdict}} over {{early_cases}} cases with {{early_controls}} controls for 1–6/8/34 and {{late_verdict}} over {{late_cases}} cases with {{late_controls}} controls for 44–47/56/57/66/70 (plain image {{plain_sha256}}, decomp {{decomp_commit}}). The follow-up native run for machines 44 and 46 was {{alias_verdict}} across {{alias_cases}} cases, including aliased pointer destinations in machine 44 action 15 and machine 46 action 13. The 20-machine candidate is {{fresh_playback_verdict}} to stock on playback over {{fresh_playback_events}} interface events and {{fresh_playback_writes}} watched writes, and {{fresh_protect_verdict}} on PROTECT over {{fresh_protect_events}} interface events and {{fresh_protect_writes}} watched writes. Stock reruns are {{fresh_playback_rerun}} on playback and {{fresh_protect_rerun}} on PROTECT. Cardless owned is {{fresh_cardless_verdict}} to stock over {{fresh_cardless_writes}} watched writes; the stock rerun is {{fresh_cardless_rerun}}. Cardless does not exercise the dispatcher. All {{fresh_protect_controls}} new full-system controls differ from stock on PROTECT. The earlier four-machine carrier (0/7/30/61) was {{playback_verdict}} on playback and {{protect_verdict}} on PROTECT. Its four controls were {{playback_navigation_verdict}}, {{playback_m7_verdict}}, {{playback_m30_verdict}} and {{playback_m61_verdict}} on playback and {{protect_navigation_verdict}}, {{protect_m7_verdict}}, {{protect_m30_verdict}} and {{protect_m61_verdict}} on PROTECT.",
     "scope": "Host-only X-M1 1.50 (stock DAT {{firmware_sha256}}). Native cases enter each action through queue-4 dispatcher 0x011e8bf8 on the Cortex-R5F runner over scripted retained services and compare the dispatcher result, ordered service calls, passed bytes and final guest state. The earlier carrier runs used FujiMod RAM-push, a three-JPEG card and the routes PLAY, LEFT, LEFT, RIGHT, RIGHT and PLAY, OK, DOWN, DOWN, DOWN, OK, OK, OK. The observer follows provenance of unstored bytes in playback message 0x119 and compares ordered dispatcher and service events, watched writes, screen digests and card effects.",
@@ -6988,8 +7076,8 @@
       {"name": "protect_count", "path": "private-data/scratch/SaveFileMachine/runs/20261123T083154Z-plain-overlay-pair/result/comparison-protect-owned.json", "pointer": ["other", "entries_reached", "exif_writer:table_count"]},
       {"name": "protect_transfer", "path": "private-data/scratch/SaveFileMachine/runs/20261123T083154Z-plain-overlay-pair/result/comparison-protect-owned.json", "pointer": ["other", "entries_reached", "exif_writer:transfer_saved_parser"]}
     ]
-  }
-  ,{
+  },
+  {
     "id": "E-SACLAC-TASK43-RUNTIME-150",
     "claim": "Candidate DAT {{firmware_sha256}} executes the authentic task43 constructor call at 0xef8d1c {{constructor_entries}} time at model instruction {{constructor_first}}. The owned stack path publishes base {{runtime_base}} and {{runtime_bytes}} bytes at 0x40a5b354; task43 enters 0xf01bc8 {{entry_entries}} time at instruction {{entry_first}} with SP {{entry_sp}}. The final reset-to-preparation snapshot at {{instructions}} instructions retains those runtime words. The retained stock allocation record at 0x40a0fe3c remains base {{stock_base}}, bytes {{stock_bytes}}, active {{stock_active}} and therefore does not describe the owned allocation.",
     "scope": "Host FujiMod execution from reset through the preparation boundary with one X-M1 1.50 candidate, one original constructor call and one task43 entry. The observer exited {{exit_status}}. This establishes the candidate allocation publication and its survival through that boundary, not stop/recreate behavior, eventual release, overlap, heap pressure, cross-core visibility or camera acceptance.",
@@ -7194,6 +7282,401 @@
       {"name": "b_reached", "path": "private-data/scratch/RootLanding/runs/20261122T195136Z-bank-boot-compare/result/boot-pair.json", "pointer": ["family_catalog", "1", "reached"]},
       {"name": "fill_words", "path": "private-data/scratch/RootLanding/runs/20261122T195136Z-bank-boot-compare/result/boot-pair.json", "pointer": ["owned_fill_ranges"]},
       {"name": "owned_fill_fetch", "path": "private-data/scratch/RootLanding/runs/20261122T195136Z-bank-boot-compare/result/boot-pair.json", "pointer": ["original_body_fetch", "owned"]}
+    ]
+  },
+  {
+    "id": "E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150",
+    "claim": "The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All {{tests_passed}} focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit {{equal_pair_exit}}) and rejected one extra write as a capture-path difference (exit {{extra_write_exit}}).",
+    "scope": "Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
+    "notes": "No stock or owned firmware is executed by these controls. They do not establish capture or downstream save equivalence, second-filter behaviour, valid image output or device acceptance.",
+    "artifacts": [
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/tests.log",
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/extra-write.stderr"
+    ],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["firmware_sha256"]},
+      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["bridge_sha256"]},
+      {"name": "tests_passed", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["tests_passed"], "expected": 3},
+      {"name": "equal_pair_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["equal_pair_exit"], "expected": 0},
+      {"name": "extra_write_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["extra_write_exit"], "expected": 1}
+    ]
+  },
+  {
+    "id": "E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150",
+    "claim": "The cold stock X-M1 1.50 SourceBit0 capture under {{scenario}} admits {{admitted_count}} CPU0 word store of zero to 0xfff30010 from PC 0x00689490, sampled at instruction {{filter_instructions}}. It stops at instruction {{stop_instructions}} with {{stop_failure}} (route exit {{route_exit}}). The read-only trace samples the START store at PC {{start_pc}}, value {{start_value}} and address {{start_address}} at instruction {{start_instructions}}. The three capture-phase DCF lookup entries are reached; the armed DCF write, EXIF writer, and save file machine sites have {{save_hits}} hits in total. The session reports {{accepted_card_writes}} accepted card writes.",
+    "scope": "One cold stock s1-s2 route through the media observer and emulator slot, with the readback bridge SHA-256 {{bridge_sha256}} and SourceBit0 scenario run document SHA-256 {{run_document_sha256}}. The contact plan and observation budget are unchanged. Image content and capture timing are scenario-defined.",
+    "notes": "Stock image 4 bytes bind the sampled START site to A32 STR r2,[r3]. START is a separate guest programming write and remains refused. The trace samples PC and operands, not fetched opcodes. No completed capture, FAT walk, saved file, owned comparison, second-filter behaviour, valid image output or device acceptance is established.",
+    "artifacts": [
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/boundary-events.json",
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/invocation.json",
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/result.json"
+    ],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["firmware_sha256"]},
+      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["bridge_sha256"]},
+      {"name": "run_document_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["run_document_sha256"]},
+      {"name": "scenario", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["scenario"], "expected": "second-filter-save-software-v1"},
+      {"name": "frontier", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["verdict"], "expected": "expected-start-refusal"},
+      {"name": "admitted_count", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["admitted_writes"], "operation": "length", "expected": 1},
+      {"name": "filter_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["filter_instructions"]},
+      {"name": "stop_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["boundary", "instructions"]},
+      {"name": "stop_failure", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["boundary", "failure"]},
+      {"name": "route_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["route_exit"]},
+      {"name": "start_pc", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "pc"]},
+      {"name": "start_value", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "value"]},
+      {"name": "start_address", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "address"]},
+      {"name": "start_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "instructions"]},
+      {"name": "dcf_lookup_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["dcf_lookup_hits"], "expected": {"dcf-allocate": 54, "dcf-pair-read": 54, "dcf-selected-group": 54}},
+      {"name": "save_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["save_hits"], "expected": 0},
+      {"name": "accepted_card_writes", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["accepted_card_writes"], "expected": 0},
+      {"name": "original_card_unchanged", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["original_card_unchanged"], "expected": true}
+    ]
+  },
+  {
+    "id": "E-RENDER-FRAME-R1-COHORT-150",
+    "claim": "The owned VGLIB stage-0 frame step (render-frame archive {{archive_sha256}}) passes {{passed}} of {{cases}} full-stock R1 pairs. Presentation passes in {{presentation_passed}} pairs and stage-0 submission is equal in {{submission_equal}}: {{owned_frames}} owned frame steps of {{submitted_frames}} compared, {{calls}} OpenVG and EGL calls and {{jobs}} vector-engine jobs. The seek-up and seek-down pairs refuse full stock at {{seek_up_stock_steps}}/{{seek_up_owned_steps}} and {{seek_down_stock_steps}}/{{seek_down_owned_steps}} oracle-path steps (stock/owned). Both pass presentation and submission against the render variant with the stock frame step, with {{matched_seek_up_frames}} and {{matched_seek_down_frames}} owned frame steps, respectively. Across the full-stock pairs with equal submission, owned frame steps take a mean {{owned_mean}} guest instructions per frame from entry to dispatcher return on both cores, against {{stock_mean}} for stock on the same frames ({{owned_to_stock_percent}}%).",
+    "scope": "Emulated X-M1 1.50 replay on RC0 DAT {{firmware_sha256}} with fixed-bank-image.elf {{fixed_bank_elf_sha256}} (scanout rows only). The cohort did not run on the Root single bank. The checks are frame-presentation-check, frame-submission-check and run-render-pairs.sh check. The matched seek baseline uses the render variant with the owned menu engine and stock frame step. Pixels are produced by the retained vector engine.",
+    "notes": "The full-stock seek count difference tracks the menu-engine composition and is not normalized. Picker-488 allows the retained main producer under the main-producer rule at owned-picker-keys. Submission normalizes the opcode-0xc geometry request address. The cohort does not count fallbacks to the stock object visitor or group walk. No hardware acceptance.",
+    "artifacts": [
+      "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/instructions.md",
+      "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/r1-cohort-13.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T195241Z-frame-package-13/result/identities.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T195336Z-render-package-13/result/identities.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T195959Z-cohort-13-picker-488/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T195959Z-cohort-13-picker-488/result/check/picker-488-render.json",
+      "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/frame-submission.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/frame-submission.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/verdicts.json"
+    ],
+    "facts": [
+      {
+        "name": "fixed_bank_elf_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "fixed_bank_elf_sha256"
+        ]
+      },
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "archive_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "archive_sha256"
+        ]
+      },
+      {
+        "name": "cases",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "cases"
+        ]
+      },
+      {
+        "name": "passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "passed"
+        ]
+      },
+      {
+        "name": "submission_equal",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "submission_equal"
+        ]
+      },
+      {
+        "name": "presentation_passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "presentation_passed"
+        ]
+      },
+      {
+        "name": "submitted_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "submitted_frames"
+        ]
+      },
+      {
+        "name": "owned_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "owned_frames"
+        ]
+      },
+      {
+        "name": "calls",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "calls"
+        ]
+      },
+      {
+        "name": "jobs",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "jobs"
+        ]
+      },
+      {
+        "name": "owned_mean",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "instructions",
+          "owned_mean"
+        ]
+      },
+      {
+        "name": "stock_mean",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "instructions",
+          "stock_mean"
+        ]
+      },
+      {
+        "name": "owned_to_stock_percent",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "instructions",
+          "owned_to_stock_percent"
+        ]
+      },
+      {
+        "name": "failed",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "failed"
+        ]
+      },
+      {
+        "name": "seek_up_stock_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": "oracle-path: ",
+        "suffix": " stock frame steps"
+      },
+      {
+        "name": "seek_up_owned_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": " stock frame steps for ",
+        "suffix": " owned"
+      },
+      {
+        "name": "seek_down_stock_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": "oracle-path: ",
+        "suffix": " stock frame steps"
+      },
+      {
+        "name": "seek_down_owned_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": " stock frame steps for ",
+        "suffix": " owned"
+      },
+      {
+        "name": "bridge_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "bridge_sha256"
+        ]
+      },
+      {
+        "name": "viewer_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "viewer_sha256"
+        ]
+      },
+      {
+        "name": "frame_sources_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "frame_sources_sha256"
+        ]
+      },
+      {
+        "name": "matched_archive_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_archive_sha256"
+        ]
+      },
+      {
+        "name": "matched_sources_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_sources_sha256"
+        ]
+      },
+      {
+        "name": "matched_seek_up_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_seek_up_frames"
+        ]
+      },
+      {
+        "name": "matched_seek_down_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_seek_down_frames"
+        ]
+      },
+      {
+        "name": "matched_seek_up_passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/verdicts.json",
+        "pointer": [
+          "passed"
+        ],
+        "expected": true
+      },
+      {
+        "name": "matched_seek_down_passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/verdicts.json",
+        "pointer": [
+          "passed"
+        ],
+        "expected": true
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-ADJ-BACKUP-150",
+    "claim": "Two full adjustment-area captures on body B matched byte for byte across all {{windows}} planned windows. The archive SHA-256 is {{archive_sha256}}. Two host copies were hash-checked on the same disk; the owner confirmed that the second durable location, Proton Drive, matches both host copies at SHA-1 {{archive_sha1}}. E-S03-DURABLE-PRESERVATION and E-ADJ-BACKUP-GAP-READ-150 belong to body A.",
+    "scope": "Stock X-M1 1.50 body B, adjustment-42000 and backup-gap plans in one jig boot before the stored gate change.",
+    "notes": "Coverage is the union of the two read plans, not the full commit extent or a demonstrated restore. The backup is body-specific.",
+    "artifacts": [
+      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/CameraSession/runs/20261203T040232Z-body-b-backup-verify/result/verify.log",
+      "private-data/sessions/20261203T033436Z-body-b-adjustment-1/journal.v1",
+      "private-data/sessions/20261203T033436Z-body-b-gap-1/journal.v1",
+      "private-data/sessions/20261203T033436Z-body-b-adjustment-2/journal.v1",
+      "private-data/sessions/20261203T033436Z-body-b-gap-2/journal.v1"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"windows","path":"private-data/scratch/CameraSession/runs/20261203T040232Z-body-b-backup-verify/result/verify.log","operation":"decimal-between","prefix":"Distinct windows: ","suffix":"\n","expected":2491},
+      {"name":"archive_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["archive","sha256"]},
+      {"name":"archive_sha1","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["archive","sha1"]}
+    ]
+  },
+  {
+    "id": "E-BODY-B-STORED-F7-150",
+    "claim": "commit-f7-enable stored 0xf7 = 0x01 on body B against its own pre-write window 0. The pre-commit gate read was {{before}}; the post-power-cycle read was {{after}}. Only 0x80, 0x81 and 0xf7 changed across the four gate windows. The owner reports ordinary boot, a successful shot and playback afterwards.",
+    "scope": "Stock X-M1 1.50 body B, one enable operation and post-reboot read; ordinary-boot shot and playback reported by the owner.",
+    "notes": "The four-window comparison does not bound writes across the whole adjustment area.",
+    "artifacts": [
+      "private-data/scratch/CameraSession/results.md",
+      "private-data/sessions/20261203T033436Z-body-b-f7/journal.v1",
+      "private-data/sessions/20261203T033436Z-body-b-commit-f7/journal.v1",
+      "private-data/sessions/20261203T033436Z-body-b-f7-after/journal.v1"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"before","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["gate","before"]},
+      {"name":"after","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["gate","after"]}
+    ]
+  },
+  {
+    "id": "E-BODY-B-STOCK-HEAP-150",
+    "claim": "On body B, sampled current stock general-heap backing and the boot-to-date maximum both stayed at {{backing}} bytes through {{workload}}. The margin above the measured maximum was {{margin}} of {{ceiling}} bytes.",
+    "scope": "One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported {{lens}} (EXIF {{exif}}).",
+    "notes": "An unchanged maximum does not show that nothing allocated in the already-backed heap.",
+    "artifacts": [
+      "private-data/scratch/CameraSession/results.md",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/boot/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/menu/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/view/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/af/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/capture/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/saved/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/play/journal.v1"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"backing","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","heap"],"expected":132608},
+      {"name":"margin","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","margin"]},
+      {"name":"ceiling","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","ceiling"]},
+      {"name":"workload","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","workload"]},
+      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
+    ]
+  },
+  {
+    "id": "E-BODY-B-STOCK-STACKS-150",
+    "claim": "On body B, all {{tasks}} sampled stock task stacks decoded after card-backed AF, capture, save and playback. Task 43 touched at least {{task43_depth}} of {{task43_arena}} bytes.",
+    "scope": "One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported {{lens}} (EXIF {{exif}}).",
+    "notes": "Touched depths are changed-memory lower bounds, not SP minima or guaranteed headroom.",
+    "artifacts": [
+      "private-data/scratch/CameraSession/results.md",
+      "private-data/read-plans/observe-stacks-live-20261203T043334Z-body-b-stock-observe.json",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/stack-map/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/stacks/journal.v1"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"tasks","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","depths"],"operation":"length","expected":16},
+      {"name":"touched_depths","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","depths"]},
+      {"name":"task43_depth","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","task43","depth"],"expected":2440},
+      {"name":"task43_arena","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","task43","arena"],"expected":4096},
+      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
+    ]
+  },
+  {
+    "id": "E-BODY-B-IMAGE-SIZE-LEFT-150",
+    "claim": "The owner reports that with no card in body B, pressing LEFT in the IMAGE SIZE picker immediately applied the highlighted {{selection}} and returned to {{menu_page}}.",
+    "scope": "One H07 observation on stock X-M1 1.50 body B with no card and the owner-reported {{lens}} (EXIF {{exif}}).",
+    "notes": "Under the H07 discriminator, immediate action points toward an emulator phase mismatch rather than stock gate starvation in this setup. It does not identify the exact phase or establish frame/completion ordering.",
+    "artifacts": [
+      "private-data/scratch/CameraPrep/health.md",
+      "private-data/scratch/CameraSession/results.md"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"selection","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["menu","selection"]},
+      {"name":"menu_page","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["menu","page"]},
+      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
+    ]
+  },
+  {
+    "id": "E-BODY-B-AF-CONSOLE-LIMIT-150",
+    "claim": "On body B, a console bracket spanning {{engagements}} half-press AF engagements contained neither expected AF filter ID (0x3b0d or 0x13a5) across {{slots}} captured slots. The bracket yielded no usable ordered request/result pair.",
+    "scope": "One console bracket in an ordinary boot of stock X-M1 1.50 body B, with the owner-reported {{lens}} (EXIF {{exif}}).",
+    "notes": "The bracket does not establish that the expected messages were never sent or how AF behaved internally.",
+    "artifacts": [
+      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/CameraSession/webcam/obs3-sheet.jpg",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/af-before/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/af-after/journal.v1",
+      "private-data/sessions/20261203T043334Z-body-b-stock-observe/af-slots/journal.v1"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"engagements","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["console","engagements"]},
+      {"name":"slots","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["console","slots"]},
+      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
     ]
   },
   {

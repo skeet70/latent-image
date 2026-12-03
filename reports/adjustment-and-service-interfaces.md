@@ -24,6 +24,12 @@ The public `read-plan` generator owns reproducible plans, described in [readplan
 
 The product oracle is adjustment index `0x15c`, byte `0x5c` of window `0x100`; the signature is at `0x202..0x203`. Config opcode `0x1a0002`, function 2, mailbox 1 reads the mirror without the RAM-read gate. The [transport contract](../transport/README.md) owns framing and reply validation.
 
+### Body-specific backups and stored gate
+
+The 1.00 preservation and 1.50 gap captures (E-S03-DURABLE-PRESERVATION, E-ADJ-BACKUP-GAP-READ-150) belong to body A. On body B, two stock 1.50 captures of the combined adjustment and gap plans match byte for byte across all 2,491 distinct windows. Both host copies are verified and sit on one disk; the owner's Proton Drive copy is the second durable location, with its SHA-1 confirmed by the owner (E-BODY-B-ADJ-BACKUP-150). These captures cover the planned windows, not the full commit extent, and are not interchangeable between bodies.
+
+On body B, `commit-f7-enable` persisted `0xf7 = 0x01` across a power cycle. The four gate-window reads before and after the operation differ only at `0x80` (`00` to `22`), `0x81` (`00` to `ff`) and `0xf7` (`00` to `01`); `0xa2` remained `00`. The owner reports a successful ordinary boot, shot and playback after the change (E-BODY-B-STORED-F7-150). On stock 1.50 before the change, body B also gave the ordinary no-memory-card notice on an empty slot and passed card-backed AF, capture, save, playback and host readback. Body A's slot repair and SD boot remain separate checks under [#85](https://github.com/skeet70/latent-image/issues/85).
+
 ### Runtime selector bounds
 
 The later instruction-level analysis closes a gap that the original plans and readplan limits described as open; [the current limits](../readplan/README.md#limits) retain the original scope definitions and link this correction. Provenance is the corrective “Limits and deviations” section of `adj-read-01/findings.md`, also reflected in `adj-windows/findings.md`; E-ADJ-READ-150 records the correction. This is **byte-read** for the five index functions and **static-inference** for the bounded reachable rows.
