@@ -157,6 +157,9 @@ main = do
   expectLeft "owned indirect call through a materialized pruned address refuses admission"
     (\err -> case err of PrunedOwnedCall DomainA (GuestAddress 0x4050c) (GuestAddress 0x40430) -> True; _ -> False)
     (admitOwnedClosure DomainA [GuestAddress 0x40430] caller materializedEntry [instructions])
+  let carrierImports = "{\"fill_word\":\"0xe7f000f0\",\"domains\":{\"a\":{\"carriers\":[],\"entries\":[{\"address\":\"0x40430\",\"symbol\":\"kept\"},{\"address\":\"0x40440\",\"symbol\":\"pruned\"}],\"pruned_entries\":[\"0x40440\"]},\"b\":{\"carriers\":[],\"entries\":[]}}}"
+  check "fixed-bank imports exclude pruned loader entries"
+    (fmap (map Aggregate.carrierEntrySymbol . Aggregate.carrierEntriesA) (Aggregate.parseCarrierUnion carrierImports) == Right ["kept"])
   case arguments of
     [carriersPath, symbolsAPath, symbolsBPath] -> do
       carriersBytes <- B.readFile carriersPath

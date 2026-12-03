@@ -24,13 +24,14 @@ module Replacement.RtosPlatform.Aggregate
   ) where
 
 import Control.Monad (foldM)
-import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:), (.:?))
+import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:), (.:?), (.!=))
 import Data.Bits (shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.Text as T
 import Data.List (isPrefixOf, sortOn)
 import Data.Maybe (catMaybes)
+import qualified Data.Set as S
 import Data.Word (Word32)
 import Numeric (readHex)
 
@@ -106,8 +107,11 @@ instance FromJSON ParsedCarrierUnion where
     pure (ParsedCarrierUnion (CarrierUnion fill (fst a) (fst b) (snd a) (snd b)))
     where
       domainOf value label =
-        withObject "domains" (\domains -> domains .: label >>= withObject "domain" (\one ->
-          (,) <$> (one .: "carriers" >>= mapM carrier) <*> (one .: "entries" >>= mapM entry))) value
+        withObject "domains" (\domains -> domains .: label >>= withObject "domain" (\one -> do
+          extents <- one .: "carriers" >>= mapM carrier
+          pruned <- S.fromList <$> (one .:? "pruned_entries" .!= [] >>= mapM (either fail pure . hexPlacement))
+          entries <- one .: "entries" >>= mapM entry
+          pure (extents, filter (\slot -> S.notMember (carrierEntryAddress slot) pruned) entries))) value
       carrier = withObject "carrier" $ \c ->
         (,) <$> (c .: "start" >>= either fail pure . hexPlacement)
             <*> (c .: "end" >>= either fail pure . hexPlacement)
