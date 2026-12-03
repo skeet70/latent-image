@@ -5,11 +5,13 @@
 //! after code invalidation. MPU region state is checked after each run window.
 
 use fujimod_emulator::board::Board;
+use fujimod_emulator::board::observation::InstructionPoints;
 use fujimod_emulator_cpu::arm::Coprocessor;
 use fujimod_emulator_cpu::{Hook, HookId, HookRange};
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::fmt;
+use std::path::Path;
 
 /// Cortex-R4 implements at most 12 MPU regions.
 const R4_MPU_REGIONS: u32 = 12;
@@ -80,6 +82,8 @@ struct CoreHook {
     core: usize,
     admission: Box<RefCell<Admission>>,
     hook: Option<HookId>,
+    protected_fetches: Option<Box<InstructionPoints>>,
+    protected_hit: Option<u64>,
 }
 
 unsafe fn admit(address: u64, word: u32, thumb: bool, data: *mut c_void) -> bool {
@@ -96,17 +100,46 @@ unsafe fn admit(address: u64, word: u32, thumb: bool, data: *mut c_void) -> bool
 #[derive(Default)]
 pub struct Guard {
     cores: Vec<CoreHook>,
+    protected_words: Vec<u64>,
 }
 
 impl Guard {
+    pub fn for_staged_run() -> Result<Self, String> {
+        let Some(path) = std::env::var_os("XM1_PROTECTED_FETCH_WORDS") else {
+            return Ok(Self::default());
+        };
+        let text = std::fs::read_to_string(Path::new(&path))
+            .map_err(|err| format!("protected loader fetch words {path:?}: {err}"))?;
+        let physical: Vec<u64> = serde_json::from_str(&text)
+            .map_err(|err| format!("protected loader fetch words {path:?}: {err}"))?;
+        Self::protect_loader_words(physical)
+    }
+
+    fn protect_loader_words(mut physical: Vec<u64>) -> Result<Self, String> {
+        if physical.is_empty() || physical.len() > 1024 || physical.iter().any(|at|
+            at % 4 != 0 || !((0x4_0000..0x4_dae0).contains(at) || (0xd_0000..0xd_daa0).contains(at))
+        ) {
+            return Err("protected loader fetch list must contain aligned physical loader words".into());
+        }
+        physical.sort_unstable();
+        if physical.windows(2).any(|pair| pair[0] == pair[1]) {
+            return Err("protected loader fetch list contains duplicate words".into());
+        }
+        let protected_words = physical.into_iter().flat_map(|at| [at, at + 2, at + 0x4000_0000, at + 0x4000_0002]).collect();
+        Ok(Self { protected_words, ..Self::default() })
+    }
+
     /// Admission installation invalidates previously translated code.
     pub fn arm(&mut self, board: &Board) -> Result<(), String> {
         if self.cores.is_empty() {
             self.cores = (0..board.instruction_counts().len())
-                .map(|core| CoreHook { core, admission: Box::default(), hook: None })
+                .map(|core| CoreHook { core, admission: Box::default(), hook: None, protected_fetches: None, protected_hit: None })
                 .collect();
         }
         for core in &mut self.cores {
+            if core.protected_fetches.is_none() && !self.protected_words.is_empty() {
+                core.protected_fetches = Some(board.instruction_points_begin(core.core, self.protected_words.clone())?);
+            }
             if core.hook.is_some() {
                 continue;
             }
@@ -119,6 +152,9 @@ impl Guard {
 
     pub fn disarm(&mut self, board: &Board) -> Result<(), String> {
         for core in &mut self.cores {
+            if let Some(mut points) = core.protected_fetches.take() {
+                board.instruction_points_end(core.core, &mut points)?;
+            }
             if let Some(hook) = core.hook.take() {
                 board.cpu(core.core)?.remove_hook(hook)?;
             }
@@ -127,7 +163,11 @@ impl Guard {
     }
 
     pub fn scan(&mut self, board: &Board) -> Result<(), String> {
-        for core in &self.cores {
+        for core in &mut self.cores {
+            core.protected_hit = core.protected_hit.or_else(|| core.protected_fetches.as_ref().and_then(|points| points.event()));
+            if let Some(at) = core.protected_hit {
+                return Err(format!("protected stock instruction fetched at {at:#010x} on core {}", core.core));
+            }
             if let Some((refusal, at, word)) = core.admission.borrow().refusal {
                 return Err(format!("R4F guard: {refusal} at {at:#010x} (word {word:#010x}, core {})", core.core));
             }
@@ -197,5 +237,44 @@ mod tests {
     fn t32_coprocessor_reads_are_classified_and_t32_divide_is_admitted() {
         assert_eq!(classify_t32(0xee10_0fb0), Some(Refusal::IdRegisterRead { crm: 0, opc2: 5 }));
         assert_eq!(classify_t32(0xfb90_f0f1), None); // sdiv r0, r0, r1
+    }
+
+    #[test]
+    fn protected_word_refuses_before_execution_at_either_loader_alias() {
+        use fujimod_emulator::board::{
+            bus::{Bus, Mode},
+            factory::{Engine, Graph, MemoryMap, Options, Processor, Ram},
+            memory::BusMapping,
+        };
+        use fujimod_emulator_cpu::{ExecutionPolicy, Model, Register, timeline::Ratio};
+        let word = 0x4_4b0c;
+        fujimod_emulator_exr2_board::register_board_builder();
+        fujimod_emulator_models::register();
+        for alias in [0, 0x4000_0000] {
+            let graph = Graph {
+                processors: vec![Processor {
+                    model: Model::CortexR5F, rprofile: Some(Default::default()), mprofile: None,
+                    released: true, registers: vec![(Register::Pc, alias + word - 4), (Register::Pstate, 0x13)],
+                }],
+                ram: vec![Ram { base: 0, size: 0x50000 }],
+                peripherals: vec![], decoders: vec![],
+                dma_mappings: vec![BusMapping::ram(0, 0x50000)],
+                mappings: [0, 0x4000_0000].into_iter().map(|address| MemoryMap {
+                    core: 0, address, physical: 0, size: 0x50000, permissions: 7,
+                }).collect(),
+                instructions_per_tick: Ratio::new(24, 1).unwrap(),
+            };
+            let mut board = graph.build(Options { engine: Engine::Unicorn, translation_cache_bytes: 1 << 20 },
+                Bus::new(Mode::Strict), None).unwrap();
+            board.set_execution_policy(ExecutionPolicy::Exact).unwrap();
+            let code = [0xe3a0_0007_u32, 0xe3a0_0009, 0xeaff_fffe].into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>();
+            board.write_physical(word - 4, &code).unwrap();
+            let mut guard = Guard::protect_loader_words(vec![word]).unwrap();
+            guard.arm(&board).unwrap();
+            board.run_window(4, 4, None, None).unwrap();
+            assert!(guard.scan(&board).unwrap_err().contains(&format!("{:#010x}", alias + word)));
+            assert_eq!(board.read_register(0, Register::Arm32(fujimod_emulator_cpu::arm::Register::R(0))).unwrap(), 7);
+            guard.disarm(&board).unwrap();
+        }
     }
 }

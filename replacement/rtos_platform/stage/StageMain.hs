@@ -109,6 +109,8 @@ main = do
       forM_ domains $ \domain -> B.writeFile (output </> ("loader-" ++ domainLabel domain ++ ".bin")) (stagedLoader staged domain)
       L.writeFile (output </> "contract.json") (J.encode (contractValue staged) <> L.singleton 10)
       L.writeFile (output </> "bank-entries.json") (J.encode (map bankEntryValue (stagedBankEntries staged)) <> L.singleton 10)
+      L.writeFile (output </> "protected-fetch-words.json") (J.encode
+        [address | domain <- domains, GuestAddress address <- mapStockWords (domainMap union domain)] <> L.singleton 10)
     _ -> H.failH "usage: stage-platform fit CARRIERS | references CARRIERS HEX_BASE IMAGE | stage CARRIERS BIN_A SYMBOLS_A DISASM_A PLACEMENT_A BIN_B SYMBOLS_B DISASM_B PLACEMENT_B BANK_SYMBOLS SOURCE_DAT LOADER_A LOADER_B STOCK_IMAGE4 STOCK_IMAGE5 STOCK_IMAGE6 BANK_BODY NEW_OUTPUT_DIRECTORY"
   where
     isLeft (Left _) = True
