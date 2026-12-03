@@ -85,9 +85,20 @@ main = do
   routerWrites <- readIORef (keyCameraWrites (runCamera router))
   check "a replaced notification router is refused before any write" (refused (runOutcome router) && routerWrites == 0)
 
-  peer <- pressOn root stockKeyCameraState { cameraIdentity = 0x5003 } KeyUp defaultHold
+  peer <- pressOn root stockKeyCameraState { cameraIdentity = const 0x5003 } KeyUp defaultHold
   peerEntered <- entered peer
-  check "a bootstrap off CPU0 enters no key event and reports nothing published" (uncertainAt (runOutcome peer) == Just NothingPublished && null peerEntered)
+  check "a bootstrap whose identity has bit 12 set enters no key event and reports nothing published" (uncertainAt (runOutcome peer) == Just NothingPublished && null peerEntered)
+
+  let identityFor code other = \(InputCode word) -> if word == code then other else 0x4003
+  oddPress <- pressOn root stockKeyCameraState { cameraIdentity = const 0x4002 } KeyLeft defaultHold
+  oddPressPublished <- published oddPress
+  check "an unrecognized bit-12-clear identity on the press reports the press as possibly published and sends no release"
+    (uncertainAt (runOutcome oddPress) == Just PressMayBePublished && oddPressPublished == [0x04])
+
+  oddRelease <- pressOn root stockKeyCameraState { cameraIdentity = identityFor 0x81 0x4002 } KeyMenuOk defaultHold
+  oddReleasePublished <- published oddRelease
+  check "an unrecognized bit-12-clear identity on the release reports the release as possibly published"
+    (uncertainAt (runOutcome oddRelease) == Just ReleaseMayBePublished && oddReleasePublished == [0x01,0x81])
 
   let failing code = \(InputCode word) -> if word == code then 0xffffffc2 else 0
   exhausted <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x03 } KeyDown defaultHold

@@ -21,7 +21,8 @@ import qualified FujiAF.Broker as P
 data KeyCameraState = KeyCameraState
   { cameraNotificationSink :: Word32
   , cameraNotificationRouter :: Word32
-  , cameraIdentity :: Word32
+  -- | The CP14 identity the bootstrap reads while running for each code.
+  , cameraIdentity :: InputCode -> Word32
   , cameraPublicationStatus :: InputCode -> Word32
   -- | Codes whose bootstrap query, after the bootstrap ran, is answered with
   -- zero bytes in place of the generic callback reply.
@@ -30,7 +31,7 @@ data KeyCameraState = KeyCameraState
 
 -- | A body past syscont startup on CPU0 whose message pool accepts every event.
 stockKeyCameraState :: KeyCameraState
-stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter 0x4003 (const 0) (const False)
+stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter (const 0x4003) (const 0) (const False)
 
 -- | What key_release_event does besides notifying, for the codes that take
 -- those branches at 0x006a1c70..0x006a1d60.
@@ -106,10 +107,11 @@ newKeyEventCamera state now = do
             target = 0x01469b30 + 8 + signExtend24 (branch .&. 0x00ffffff) `shiftL` 2
         unless (and [words' !! index == word | (index,word) <- allocatorShape] && branch .&. 0xff000000 == 0x0b000000)
           (P.reject ("camera model: request buffer holds no allocator-shaped bootstrap: "++P.hexBytes window))
-        result <- if testBit (cameraIdentity state) 12 then pure tag
+        let identity = cameraIdentity state (InputCode tag)
+        result <- if testBit identity 12 then pure tag
           else if target == unAddress keyEventEntry then keyReleaseEvent (InputCode tag)
           else P.reject ("camera model has no function at "++show target)
-        store (unAddress queryOutputAddress) (word32le result ++ word32le (cameraIdentity state))
+        store (unAddress queryOutputAddress) (word32le result ++ word32le identity)
         writeIORef faultReply (cameraReplyFault state (InputCode tag))
       parse frame
         | frame == P.identityPacket = Identity

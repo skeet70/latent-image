@@ -13,9 +13,9 @@ module FujiAF.KeyPress
   ) where
 
 import Control.Exception (SomeException, displayException, mask, try)
-import Control.Monad (unless)
+import Control.Monad (unless, when)
 import Data.Aeson (Value, object, (.=))
-import Data.Bits ((.&.), (.|.), shiftR)
+import Data.Bits ((.&.), (.|.), shiftR, testBit)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.IORef
@@ -253,8 +253,9 @@ requireWord live address expected message = do
 
 -- | One key_release_event call; the status the stock entry returned. The
 -- progress reads `sent` from the first write of the bootstrap sequence on,
--- and `unsent` once the bootstrap reports it ran off CPU0 or the entry
--- returned a nonzero status, the two outcomes in which no event was sent.
+-- and `unsent` once the bootstrap reports an identity with bit 12 set (it
+-- skipped the call) or the entry returned a nonzero status, the two outcomes
+-- in which no event was sent.
 publish :: Session -> Live -> IORef Progress -> InputCode -> PublicationState -> PublicationState -> IO Word32
 publish session live progress (InputCode code) sent unsent = do
   writeIORef progress (Writing sent)
@@ -265,8 +266,9 @@ publish session live progress (InputCode code) sent unsent = do
       core = wordOf (B.drop 4 output)
   note session "key-event" ("code="++hex32 code++";status="++hex32 status++";core="++hex32 core)
   unless (core == cpu0Identity) $ do
-    writeIORef progress (Writing unsent)
-    P.reject ("bootstrap ran with identity "++hex32 core++", not CPU0; key_release_event was not called")
+    when (testBit core 12) (writeIORef progress (Writing unsent))
+    P.reject ("bootstrap ran with identity "++hex32 core++", not CPU0 "++hex32 cpu0Identity
+      ++(if testBit core 12 then "; key_release_event was not called" else "; bit 12 is clear, so key_release_event was called"))
   unless (status == 0) $ do
     writeIORef progress (Writing unsent)
     P.reject ("key_release_event("++hex32 code++") returned "++hex32 status++"; dispatch_send_message sent nothing")
