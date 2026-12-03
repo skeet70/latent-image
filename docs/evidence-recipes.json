@@ -7198,12 +7198,12 @@
   },
   {
     "id": "E-RENDER-FRAME-R1-COHORT-150",
-    "claim": "The owned VGLIB stage-0 frame step (render-frame archive {{archive_sha256}}) passes {{passed}} of {{cases}} full-stock R1 pairs. Presentation passes in {{presentation_passed}} pairs and stage-0 submission is equal in {{submission_equal}}: {{owned_frames}} owned frame steps of {{submitted_frames}} compared, {{calls}} OpenVG and EGL calls and {{jobs}} vector-engine jobs. The seek-up and seek-down pairs refuse full stock at {{seek_up_stock_steps}}/{{seek_up_owned_steps}} and {{seek_down_stock_steps}}/{{seek_down_owned_steps}} oracle-path steps (stock/owned). Both pass presentation and submission against the retained renderer with the owned menu engine, with {{matched_seek_up_frames}} and {{matched_seek_down_frames}} owned frame steps, respectively. Across the full-stock pairs with equal submission, owned frame steps take a mean {{owned_mean}} guest instructions per frame from entry to dispatcher return on both cores, against {{stock_mean}} for stock on the same frames ({{owned_to_stock_percent}}%).",
-    "scope": "Emulated X-M1 1.50 replay on the combined RC0 and fixed-bank scanout candidate (DAT {{firmware_sha256}}), compared by frame-presentation-check, frame-submission-check and run-render-pairs.sh check. The matched seek baseline uses the render variant with the owned menu engine and stock frame step. Pixels are produced by the retained vector engine.",
+    "claim": "The owned VGLIB stage-0 frame step (render-frame archive {{archive_sha256}}) passes {{passed}} of {{cases}} full-stock R1 pairs. Presentation passes in {{presentation_passed}} pairs and stage-0 submission is equal in {{submission_equal}}: {{owned_frames}} owned frame steps of {{submitted_frames}} compared, {{calls}} OpenVG and EGL calls and {{jobs}} vector-engine jobs. The seek-up and seek-down pairs refuse full stock at {{seek_up_stock_steps}}/{{seek_up_owned_steps}} and {{seek_down_stock_steps}}/{{seek_down_owned_steps}} oracle-path steps (stock/owned). Both pass presentation and submission against the render variant with the stock frame step, with {{matched_seek_up_frames}} and {{matched_seek_down_frames}} owned frame steps, respectively. Across the full-stock pairs with equal submission, owned frame steps take a mean {{owned_mean}} guest instructions per frame from entry to dispatcher return on both cores, against {{stock_mean}} for stock on the same frames ({{owned_to_stock_percent}}%).",
+    "scope": "Emulated X-M1 1.50 replay on RC0 DAT {{firmware_sha256}} with fixed-bank-image.elf {{fixed_bank_elf_sha256}} (scanout rows only). The cohort did not run on the Root single bank. The checks are frame-presentation-check, frame-submission-check and run-render-pairs.sh check. The matched seek baseline uses the render variant with the owned menu engine and stock frame step. Pixels are produced by the retained vector engine.",
     "notes": "The full-stock seek count difference tracks the menu-engine composition and is not normalized. Picker-488 allows the retained main producer under the main-producer rule at owned-picker-keys. Submission normalizes the opcode-0xc geometry request address. The cohort does not count fallbacks to the stock object visitor or group walk. No hardware acceptance.",
     "artifacts": [
-      "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/instructions.md",
-      "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/r1-cohort-13.txt",
+      "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/instructions.md",
+      "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/r1-cohort-13.txt",
       "private-data/scratch/DisplayRender/runs/20261202T195241Z-frame-package-13/result/identities.txt",
       "private-data/scratch/DisplayRender/runs/20261202T195336Z-render-package-13/result/identities.txt",
       "private-data/scratch/DisplayRender/runs/20261202T195959Z-cohort-13-picker-488/result/verdicts.json",
@@ -7221,78 +7221,85 @@
     ],
     "facts": [
       {
+        "name": "fixed_bank_elf_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "fixed_bank_elf_sha256"
+        ]
+      },
+      {
         "name": "firmware_sha256",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "firmware_sha256"
         ]
       },
       {
         "name": "archive_sha256",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "archive_sha256"
         ]
       },
       {
         "name": "cases",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "cases"
         ]
       },
       {
         "name": "passed",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "passed"
         ]
       },
       {
         "name": "submission_equal",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "submission_equal"
         ]
       },
       {
         "name": "presentation_passed",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "presentation_passed"
         ]
       },
       {
         "name": "submitted_frames",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "submitted_frames"
         ]
       },
       {
         "name": "owned_frames",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "owned_frames"
         ]
       },
       {
         "name": "calls",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "calls"
         ]
       },
       {
         "name": "jobs",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "jobs"
         ]
       },
       {
         "name": "owned_mean",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "instructions",
           "owned_mean"
@@ -7300,7 +7307,7 @@
       },
       {
         "name": "stock_mean",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "instructions",
           "stock_mean"
@@ -7308,7 +7315,7 @@
       },
       {
         "name": "owned_to_stock_percent",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "instructions",
           "owned_to_stock_percent"
@@ -7316,7 +7323,7 @@
       },
       {
         "name": "failed",
-        "path": "private-data/scratch/DisplayRender/runs/20261202T215345Z-r1-frame-cohort-summary-13/result/summary.json",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
         "pointer": [
           "failed"
         ]
