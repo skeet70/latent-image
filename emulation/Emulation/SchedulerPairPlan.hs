@@ -266,7 +266,7 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
     unless (all (inLoader . entryAddress) [entry | entry <- entries,entryDomain entry==domain] && all (inLoader . probeAddress) [probe | probe <- probes,probeDomain probe==domain])
       (Left "entry or probe outside loader")
     let bytes lo hi = B.take (fromIntegral (hi-lo)) (B.drop (fromIntegral (lo-base domain)) loader)
-        guards0 = [Guard domain (Address lo) (Address hi) (sha256Hex (sha256 (bytes lo hi))) | Window _ (Address lo) (Address hi) <- selected]
+        ranges = [(lo,hi) | Window _ (Address lo) (Address hi) <- selected]
         fills = [Address address | Window _ (Address lo) (Address hi) <- selected,address <- [lo,lo+4..hi-4],B.unpack (bytes address (address+4))==[0xf0,0x00,0xf0,0xe7]]
         word address = sum [fromIntegral byte `shiftL` (8*index) | (index,byte) <- zip [0..] (B.unpack (bytes address (address+4)))] :: Word32
         mk address kind register = Probe domain (Address address) kind (Register register)
@@ -284,9 +284,8 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
           bound <- aggregate
           linkedEntryBody bound (domain,address)
         bodyWords body = [bodyStart body, bodyStart body+4 .. bodyStart body+bodyBytes body-4]
-        bodyCovered body = any (\(Guard d (Address lo) (Address hi) _) -> d==domain && lo<=bodyStart body && bodyStart body+bodyBytes body<=hi) guards0
-        bodyGuard body = Guard domain (Address (bodyStart body)) (Address (bodyStart body+bodyBytes body))
-          (sha256Hex (sha256 (bytes (bodyStart body) (bodyStart body+bodyBytes body))))
+        bodyCovered body = any (\(lo,hi) -> lo <= bodyStart body && bodyStart body + bodyBytes body <= hi) ranges
+        bodyRange body = (bodyStart body,bodyStart body + bodyBytes body)
         fixedCallbackProbes delta = concat
           [ [mk address Callback (fromIntegral (instruction .&. 15)),mk (address+4) CallbackReturn 0]
           | Entry d (ServiceSemantic DeliverTaskException) (Address start) <- entries,d==domain
@@ -337,9 +336,10 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
                     S.member (d,start) (aggregatePrunedEntries linked), Just body <- [bodyOf start]]
           _ -> []
         usedBodies = dispatchBodies ++ prunedBodies ++ [body | start <- deliverEntries ++ firstEntryEntries, Just body <- [bodyOf start]]
-        familyGuards = if role==Stock || not family then [] else
-          [Guard domain (Address lo) (Address hi) (sha256Hex (sha256 (bytes lo hi))) | (lo,hi) <- familyRanges domain]
-        guards = guards0 ++ familyGuards ++ [bodyGuard body | body <- nub usedBodies, not (bodyCovered body)]
+        familyGuardRanges = if role == Stock || not family then [] else familyRanges domain
+        guards =
+          [Guard domain (Address lo) (Address hi) (sha256Hex (sha256 (bytes lo hi)))
+          | (lo,hi) <- coalesceRanges (ranges ++ familyGuardRanges ++ [bodyRange body | body <- nub usedBodies, not (bodyCovered body)])]
         familyDomainProbes = if family then familyProbes domain else []
     s2Probes<-case aggregate of
       Just linked | role/=Stock && dispatch->linkedDispatchProbes linked domain (ArmInstruction . word . unAddress)
@@ -360,6 +360,14 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
   unAddress (Address address) = address
   stockEntry entry@(Entry domain (DispatchSemantic Select) _) | role==Stock = entry { entryAddress=Address (base domain+0x36ac) }
   stockEntry entry = entry
+
+coalesceRanges :: [(Word32, Word32)] -> [(Word32, Word32)]
+coalesceRanges = merge . sortOn fst
+  where
+    merge ((lo,hi):(nextLo,nextHi):rest)
+      | nextLo <= hi = merge ((lo,max hi nextHi):rest)
+    merge (range:rest) = range : merge rest
+    merge [] = []
 
 -- | The @blx@ in an owned exception-loop body whose register was loaded from @[x+0x1c]@, the
 -- exception handler the stock probe names at its second callback call.

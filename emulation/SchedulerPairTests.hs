@@ -529,6 +529,12 @@ main = do
       movedEntries = [Entry DomainA (HelperSemantic Notify) (Address 0x42110), Entry DomainB (HelperSemantic Notify) (Address 0xd2000)]
   assert "owned scheduler plans observe relocated pruned entries and keep the other veneer"
     (fmap planEntries (derivePlanWith movedNotify Owned B.empty [firstCatalog] emptyLoaders) == Right movedEntries)
+  let extraWindows = Catalog 0xe7f000f0 []
+        [Window DomainA (Address 0x42010) (Address 0x42018), Window DomainA (Address 0x4201c) (Address 0x42020)] []
+      watched plan' = [(guardStart guard, guardEnd guard) | guard <- planGuards plan', guardDomain guard == DomainA]
+  assert "guarded watches combine touching ranges without covering retained gaps"
+    (fmap watched (derivePlan Owned B.empty [firstCatalog,extraWindows] emptyLoaders)
+      == Right [(Address 0x42000,Address 0x42018),(Address 0x4201c,Address 0x42020)])
   let stockImage=either error id (derivePlan Stock B.empty [firstCatalog] emptyLoaders)
       stockImageBytes=L.toStrict (J.encode (planValue stockImage))
       boundImage=either error id (deriveTransitionBinding Nothing stockImageBytes B.empty emptyLoaders)
