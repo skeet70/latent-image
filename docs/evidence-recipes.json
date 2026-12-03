@@ -7566,7 +7566,7 @@
     "scope": "Stock X-M1 1.50 body B, adjustment-42000 and backup-gap plans in one jig boot before the stored gate change.",
     "notes": "Coverage is the union of the two read plans, not the full commit extent or a demonstrated restore. The backup is body-specific.",
     "artifacts": [
-      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md",
       "private-data/scratch/CameraSession/runs/20261203T040232Z-body-b-backup-verify/result/verify.log",
       "private-data/sessions/20261203T033436Z-body-b-adjustment-1/journal.v1",
       "private-data/sessions/20261203T033436Z-body-b-gap-1/journal.v1",
@@ -7574,10 +7574,10 @@
       "private-data/sessions/20261203T033436Z-body-b-gap-2/journal.v1"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["firmware_sha256"]},
       {"name":"windows","path":"private-data/scratch/CameraSession/runs/20261203T040232Z-body-b-backup-verify/result/verify.log","operation":"decimal-between","prefix":"Distinct windows: ","suffix":"\n","expected":2491},
-      {"name":"archive_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["archive","sha256"]},
-      {"name":"archive_sha1","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["archive","sha1"]}
+      {"name":"archive_sha256","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["archive","sha256"]},
+      {"name":"archive_sha1","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["archive","sha1"]}
     ]
   },
   {
@@ -7586,15 +7586,15 @@
     "scope": "Stock X-M1 1.50 body B, one enable operation and post-reboot read; ordinary-boot shot and playback reported by the owner.",
     "notes": "The four-window comparison does not bound writes across the whole adjustment area.",
     "artifacts": [
-      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md",
       "private-data/sessions/20261203T033436Z-body-b-f7/journal.v1",
       "private-data/sessions/20261203T033436Z-body-b-commit-f7/journal.v1",
       "private-data/sessions/20261203T033436Z-body-b-f7-after/journal.v1"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
-      {"name":"before","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["gate","before"]},
-      {"name":"after","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["gate","after"]}
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"before","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["gate","before"]},
+      {"name":"after","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["gate","after"]}
     ]
   },
   {
@@ -7603,7 +7603,7 @@
     "scope": "One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported {{lens}} (EXIF {{exif}}).",
     "notes": "An unchanged maximum does not show that nothing allocated in the already-backed heap.",
     "artifacts": [
-      "private-data/scratch/CameraSession/results.md",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/boot/journal.v1",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/menu/journal.v1",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/view/journal.v1",
@@ -7613,13 +7613,13 @@
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/play/journal.v1"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
-      {"name":"backing","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","heap"],"expected":132608},
-      {"name":"margin","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","margin"]},
-      {"name":"ceiling","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","ceiling"]},
-      {"name":"workload","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["heap","workload"]},
-      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
-      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"backing","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["heap","heap"],"expected":132608},
+      {"name":"margin","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["heap","margin"]},
+      {"name":"ceiling","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["heap","ceiling"]},
+      {"name":"workload","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["heap","workload"]},
+      {"name":"lens","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","exif"]}
     ]
   },
   {
@@ -7628,19 +7628,19 @@
     "scope": "One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported {{lens}} (EXIF {{exif}}).",
     "notes": "Touched depths are changed-memory lower bounds, not SP minima or guaranteed headroom.",
     "artifacts": [
-      "private-data/scratch/CameraSession/results.md",
-      "private-data/read-plans/observe-stacks-live-20261203T043334Z-body-b-stock-observe.json",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/observe-stacks.json",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/stack-map/journal.v1",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/stacks/journal.v1"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
-      {"name":"tasks","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","depths"],"operation":"length","expected":16},
-      {"name":"touched_depths","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","depths"]},
-      {"name":"task43_depth","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","task43","depth"],"expected":2440},
-      {"name":"task43_arena","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["stacks","task43","arena"],"expected":4096},
-      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
-      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"tasks","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["stacks","depths"],"operation":"length","expected":16},
+      {"name":"touched_depths","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["stacks","depths"]},
+      {"name":"task43_depth","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["stacks","task43","depth"],"expected":2440},
+      {"name":"task43_arena","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["stacks","task43","arena"],"expected":4096},
+      {"name":"lens","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","exif"]}
     ]
   },
   {
@@ -7649,15 +7649,15 @@
     "scope": "One H07 observation on stock X-M1 1.50 body B with no card and the owner-reported {{lens}} (EXIF {{exif}}).",
     "notes": "Under the H07 discriminator, immediate action points toward an emulator phase mismatch rather than stock gate starvation in this setup. It does not identify the exact phase or establish frame/completion ordering.",
     "artifacts": [
-      "private-data/scratch/CameraPrep/health.md",
-      "private-data/scratch/CameraSession/results.md"
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/health-h07.md",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
-      {"name":"selection","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["menu","selection"]},
-      {"name":"menu_page","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["menu","page"]},
-      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
-      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"selection","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["menu","selection"]},
+      {"name":"menu_page","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["menu","page"]},
+      {"name":"lens","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","exif"]}
     ]
   },
   {
@@ -7666,18 +7666,18 @@
     "scope": "One console bracket in an ordinary boot of stock X-M1 1.50 body B, with the owner-reported {{lens}} (EXIF {{exif}}).",
     "notes": "The bracket does not establish that the expected messages were never sent or how AF behaved internally.",
     "artifacts": [
-      "private-data/scratch/CameraSession/results.md",
-      "private-data/scratch/CameraSession/webcam/obs3-sheet.jpg",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/obs3-sheet.jpg",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/af-before/journal.v1",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/af-after/journal.v1",
       "private-data/sessions/20261203T043334Z-body-b-stock-observe/af-slots/journal.v1"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["firmware_sha256"]},
-      {"name":"engagements","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["console","engagements"]},
-      {"name":"slots","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["console","slots"]},
-      {"name":"lens","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","lens"]},
-      {"name":"exif","path":"private-data/scratch/CameraRecords/runs/20261203T045557Z-body-b-evidence-facts/result/facts.json","pointer":["lens","exif"]}
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"engagements","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["console","engagements"]},
+      {"name":"slots","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["console","slots"]},
+      {"name":"lens","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","lens"]},
+      {"name":"exif","path":"private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json","pointer":["lens","exif"]}
     ]
   }
 ]
