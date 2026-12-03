@@ -33,6 +33,7 @@ import FujiAF.Routes
 import FujiAF.ReadRam
 import FujiAF.ReadBulk
 import FujiAF.RamPush
+import FujiAF.KeyPress (HoldMs, Key, KeyPressOutcome(..), keyName, keyPressArguments, keyPressResultLine, runKeyPress)
 import FujiAF.PlanDocument (privateRegular, readPlanFile, readRoutePlanFile)
 import FujiAF.AdjustmentTables (sha256Of)
 import FujiAF.JSON (encodeCanonical)
@@ -46,7 +47,7 @@ import RamPushCcIconReviewedPins (reviewedCcIconContract)
 import RamPushToggleReviewedPins (reviewedToggleContract)
 
 data RouteSource = RoutesFixed | RoutesDerived FilePath
-data Operation = Identify | ReadConfig FilePath | EndSetting | ProbeRam | ReadLog | ProbeBootRom | ProbeArea2 | ProbeStraps | ProbeCode | ProbeOwnership | ProbeRoutes RouteSource | DumpRam DumpSegment | ReadMedia | ArmAutoAct DeviceStart | CommitF7 CommitDirection FilePath | ReadRam FilePath (Maybe (Int,Int)) | ProbeSdHost (Maybe (Int,Int)) | ReadBulk Int Int | RamAlloc Int | RamRelink FilePath | RamPush FilePath FilePath | RamFree FilePath | RamUnload FilePath
+data Operation = Identify | ReadConfig FilePath | EndSetting | ProbeRam | ReadLog | ProbeBootRom | ProbeArea2 | ProbeStraps | ProbeCode | ProbeOwnership | ProbeRoutes RouteSource | DumpRam DumpSegment | ReadMedia | ArmAutoAct DeviceStart | CommitF7 CommitDirection FilePath | ReadRam FilePath (Maybe (Int,Int)) | ProbeSdHost (Maybe (Int,Int)) | ReadBulk Int Int | RamAlloc Int | RamRelink FilePath | RamPush FilePath FilePath | RamFree FilePath | RamUnload FilePath | PressKey Key HoldMs
 data Command = Help | Live Operation (Maybe FilePath) | Rehearse Operation | DebugFlag DebugFlagStep (Maybe FilePath) | RamSession String PinPolicy Payload (Maybe FilePath)
 
 -- | The guided debug-flag steps, each built from read-config or commit-f7.
@@ -80,6 +81,7 @@ operationName (RamRelink _) = "ram-relink"
 operationName (RamPush _ _) = "ram-push"
 operationName (RamFree _) = "ram-free"
 operationName (RamUnload _) = "ram-unload"
+operationName (PressKey key _) = "press-key-"++keyName key
 main :: IO ()
 main = (getArgs >>= run) `catch` \(e::SomeException) -> hPutStrLn stderr ("camera: "++displayException e) >> exitFailure
 
@@ -114,6 +116,7 @@ parse ("ram-relink":tokens) = (\(state,directory) -> Live (RamRelink state) (Jus
 parse ("ram-push":tokens) = (\(state,manifest,directory) -> Live (RamPush state manifest) directory) <$> ramPushArguments tokens
 parse ("ram-free":tokens) = (\(state,directory) -> Live (RamFree state) directory) <$> ramFreeArguments tokens
 parse ("ram-unload":tokens) = (\(state,directory) -> Live (RamUnload state) directory) <$> ramUnloadArguments tokens
+parse ("press-key":tokens) = (\(key,hold,directory) -> Live (PressKey key hold) directory) <$> keyPressArguments tokens
 parse ["rehearse","identify"] = Just (Rehearse Identify)
 parse ["rehearse","read-config",plan] = Just (Rehearse (ReadConfig plan))
 parse ["rehearse","end-setting"] = Just (Rehearse EndSetting)
@@ -146,6 +149,9 @@ parse ["rehearse","ram-alloc",size] = case ramAllocArguments [size] of
 parse ["rehearse","ram-push",state,manifest] = Just (Rehearse (RamPush state manifest))
 parse ["rehearse","ram-free",state] = Just (Rehearse (RamFree state))
 parse ["rehearse","ram-unload",state] = Just (Rehearse (RamUnload state))
+parse ("rehearse":"press-key":tokens) = case keyPressArguments tokens of
+  Just (key,hold,Nothing) -> Just (Rehearse (PressKey key hold))
+  _ -> Nothing
 parse ("debug-flag":step:rest) = DebugFlag <$> debugFlagStep step <*> output rest
 parse ("ram-session":"experiment":name:rest) = RamSession ("experiment-"++name) WaivePins <$> experimentSession name <*> output rest
 parse ("ram-session":kind:"--waive-pins":rest) = RamSession kind WaivePins <$> sessionPayload kind <*> output rest
@@ -207,13 +213,14 @@ dispatch Help = putStr $ unlines
   , "ram-push STATE MANIFEST [OUTDIR] upload a manifest linked to the retained allocation, install and write ram-push-state.json"
   , "ram-free STATE [OUTDIR]       free a retained allocation that was not installed"
   , "ram-unload STATE [OUTDIR]     rollback and verify the exact active publication set; allocation remains retained"
+  , "press-key KEY [--hold-ms N] [OUTDIR] one stock button press and release on a body with 0xf7 nonzero after startup: identity, config gate, callback table and slot, key notification cells 0x0095b074 = 0x0072b680 and 0x00829a0c = 0x0072b210, then per event the request-buffer bootstrap that calls key_release_event 0x006a1c50 on CPU0, the press code, N ms (50..10000, default 100), the release code, output descriptor restore, C4; KEY is menu-ok, up, down, left, right, disp-back or half-press"
   , "debug-flag status [OUTDIR]    read-config of the gate-byte plan; prints adjustment bytes 0xf7, 0x80, 0x81 and 0xa2"
   , "debug-flag backup [OUTDIR]    read-config of the adjustment-42000 plan, the whole adjustment area; keeps window 0x000000 as private-data/debug-flag/reference-000000.bin when none is kept, else requires it to match outside 0x80/0x81/0xf7"
   , "debug-flag enable [OUTDIR]    commit-f7-enable with the kept reference"
   , "debug-flag disable [OUTDIR]   commit-f7-restore with the kept reference"
   , "ram-session KIND [--waive-pins] [OUTDIR] relink KIND at its reference base against the compiled pins, then ram-alloc, ram-relink and ram-push into OUTDIR/alloc, OUTDIR/link and OUTDIR/push; KIND is recipe-bank, classic-chrome, classic-chrome-icon or usb-toggle. --waive-pins skips the source-identity and publication-contract comparison and pushes the relink as built; the builders' own input checks, the bank ELF allowlist, the compiled installer entry offsets and the installer's old-word checks still apply"
   , "ram-session experiment NAME [OUTDIR] the same sequence for the developer experiment in experiments/NAME, which has no pins: hook-site, layout, entry-offset and old-word checks only; remove it by taking out the battery"
-  , "rehearse identify|read-config PLAN_JSON|end-setting|probe-ram|read-log|probe-bootrom|probe-area2|probe-straps|probe-code|probe-ownership|probe-routes fixed|probe-routes derived PLAN_JSON|dump-ram SEGMENT|read-media|arm-auto-act|commit-f7-enable REFERENCE_BIN|commit-f7-restore REFERENCE_BIN|read-ram PLAN_JSON [--repeat N --interval-ms M]|probe-sd-host [--repeat N --interval-ms M]|read-bulk ADDRESS LENGTH|ram-alloc SIZE|ram-push STATE MANIFEST|ram-free STATE|ram-unload STATE"
+  , "rehearse identify|read-config PLAN_JSON|end-setting|probe-ram|read-log|probe-bootrom|probe-area2|probe-straps|probe-code|probe-ownership|probe-routes fixed|probe-routes derived PLAN_JSON|dump-ram SEGMENT|read-media|arm-auto-act|commit-f7-enable REFERENCE_BIN|commit-f7-restore REFERENCE_BIN|read-ram PLAN_JSON [--repeat N --interval-ms M]|probe-sd-host [--repeat N --interval-ms M]|read-bulk ADDRESS LENGTH|ram-alloc SIZE|ram-push STATE MANIFEST|ram-free STATE|ram-unload STATE|press-key KEY [--hold-ms N]"
   , "--help"
   , "OUTDIR must be absolute and must not exist; it is created with mode 0700."
   , "Without OUTDIR a live operation writes to"
@@ -250,6 +257,7 @@ dispatch (Rehearse (RamPush state manifest)) = do
 dispatch (Rehearse (RamFree path)) = readRamAllocState path >>= rehearseRamFree
 dispatch (Rehearse (RamUnload path)) = readRamPushState path >>= rehearseRamUnload
 dispatch (Rehearse (RamRelink _)) = P.reject "ram-relink has no rehearsal"
+dispatch (Rehearse (PressKey key hold)) = rehearseKeyPress key hold
 dispatch (DebugFlag step requested) = debugFlag step requested
 dispatch (RamSession kind policy payload requested) = ramSession kind policy payload requested
 dispatch (Live operation requested) = case operation of
@@ -368,6 +376,12 @@ dispatch (Live operation requested) = case operation of
         RamUnloaded -> pure "ram-unload: rollback verified; allocation retained; full power removal and stock recovery checks required"
         RamUnloadRefused reason -> P.reject ("ram-unload refused: "++reason)
         RamUnloadUncertain reason -> P.reject ("ram-unload uncertain: "++reason++";send nothing further and power off")
+  PressKey key hold -> withOutput operation requested $ \directory -> do
+    outcome <- runKeyPress key hold realClock nativeApi directory
+    let line = keyPressResultLine key hold outcome
+    case outcome of
+      KeyPressed -> pure line
+      _ -> P.reject line
 
 -- | The compiled contract of the payload whose allocation has `size` bytes.
 contractFor :: Int -> ReviewedContract

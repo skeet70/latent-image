@@ -1,7 +1,7 @@
 -- Offline rehearsals construct no native provider. Bound operations run
 -- against scripted replies; unbound RAM-push operations prove their
 -- pre-provider refusal.
-module FujiAF.Rehearsal (rehearseIdentify, rehearseReadConfig, rehearseEndSetting, rehearseProbeRam, rehearseReadLog, rehearseProbeBootRom, rehearseProbeArea2, rehearseProbeStraps, rehearseProbeCode, rehearseProbeOwnership, rehearseProbeRoutesFixed, rehearseProbeRoutesDerived, rehearseDumpRam, rehearseReadMedia, rehearseArmAutoAct, rehearseCommitF7, rehearseReadRam, rehearseReadBulk, rehearseRamAlloc, rehearseRamPush, rehearseRamFree, rehearseRamUnload, ScriptedOperation (..), scriptedApi, rehearsalCandidate, identifyScript, readConfigScript, endSettingScript, probeRamScript, readLogScript, probeBootRomScript, probeArea2Script, probeStrapsScript, probeCodeScript, probeOwnershipScript, probeRoutesScript, dumpRamScript, readMediaScript, armAutoActScript, commitF7Script, readRamScript, BulkCamera (..), stockBulkCamera, bulkRehearsalMemory, bulkCameraDevice, bulkCameraApi) where
+module FujiAF.Rehearsal (rehearseIdentify, rehearseReadConfig, rehearseEndSetting, rehearseProbeRam, rehearseReadLog, rehearseProbeBootRom, rehearseProbeArea2, rehearseProbeStraps, rehearseProbeCode, rehearseProbeOwnership, rehearseProbeRoutesFixed, rehearseProbeRoutesDerived, rehearseDumpRam, rehearseReadMedia, rehearseArmAutoAct, rehearseCommitF7, rehearseReadRam, rehearseReadBulk, rehearseRamAlloc, rehearseRamPush, rehearseRamFree, rehearseRamUnload, rehearseKeyPress, ScriptedOperation (..), scriptedApi, rehearsalCandidate, identifyScript, readConfigScript, endSettingScript, probeRamScript, readLogScript, probeBootRomScript, probeArea2Script, probeStrapsScript, probeCodeScript, probeOwnershipScript, probeRoutesScript, dumpRamScript, readMediaScript, armAutoActScript, commitF7Script, readRamScript, BulkCamera (..), stockBulkCamera, bulkRehearsalMemory, bulkCameraDevice, bulkCameraApi) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
@@ -31,6 +31,10 @@ import FujiAF.StoredGate
 import FujiAF.ReadRam
 import FujiAF.ReadBulk
 import FujiAF.RamPush
+import qualified FujiAF.KeyPress as Key
+import FujiAF.KeyPressCamera (KeyEventCamera (..), newKeyEventCamera, stockKeyCameraState)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import qualified FujiAF.ArmAutoAct as Arm
 import qualified FujiAF.Broker as P
 
@@ -251,6 +255,28 @@ rehearseRamUnload state = do
   outcome <- withRehearsalDirectory (runRamUnloadWith PeerCacheUnbound state realClock unavailableApi)
   unless (outcome == RamUnloadRefused "X-M1 peer-core cache binding is unbound; no camera write sent")
     (P.reject ("RAM-unload unbound rehearsal outcome changed: "++show outcome))
+
+-- | press-key against the key-event camera on a stepping clock whose pause
+-- advances it without sleeping; prints every outgoing frame the session
+-- journaled and the codes the camera's channel 1 received.
+rehearseKeyPress :: Key.Key -> Key.HoldMs -> IO ()
+rehearseKeyPress key hold = do
+  putStrLn ("rehearsal: press-key "++Key.keyName key++"; no native provider, USB enumeration or camera execution;hold-ms="++show (Key.holdMilliseconds hold))
+  putStrLn ("bootstrap at 0x01469b20: "++P.hexBytes (B.unpack Key.keyEventBootstrapBytes))
+  tick <- newIORef 1000000000
+  let clock = TimedClock (atomicModifyIORef' tick (\n -> (n+1000,n))) (\ms -> modifyIORef' tick (+ fromIntegral ms*1000000))
+  camera <- newKeyEventCamera stockKeyCameraState (readIORef tick)
+  (outcome, outgoing) <- withRehearsalDirectory $ \directory -> do
+    outcome <- Key.runKeyPress key hold clock (keyCameraApi camera) directory
+    outgoing <- B.readFile (directory </> "outgoing.v1")
+    pure (outcome, outgoing)
+  forM_ (zip [1::Int ..] (C.lines outgoing)) $ \(index,line) -> putStrLn (show index ++ ". " ++ C.unpack line)
+  published <- readIORef (keyCameraPublished camera)
+  let codes = map (Key.inputCodeWord . fst) published
+  putStrLn ("channel 1 received: "++unwords (map (\code -> "0x"++P.hexBytes [fromIntegral code]) codes))
+  unless (outcome == Key.KeyPressed && map fst published == [Key.pressCode key, Key.releaseCode key])
+    (P.reject ("press-key rehearsal outcome changed: "++show outcome))
+  putStrLn ("rehearsed "++Key.keyPressResultLine key hold outcome)
 
 unavailableApi :: UsbApi
 unavailableApi = UsbApi unavailable unavailableList unavailableOpen unavailableClaim unavailableTransfer unavailableRelease unavailableClose unavailableExit

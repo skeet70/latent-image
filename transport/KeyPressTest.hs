@@ -1,0 +1,109 @@
+-- press-key against the key-event camera: what reaches the camera's channel 1,
+-- what the run leaves in camera RAM, and where it stops.
+module Main (main) where
+
+import Control.Monad (forM_, unless)
+import Data.IORef
+import qualified Data.Map.Strict as Map
+import Data.Word (Word8, Word32, Word64)
+import System.Directory (removeDirectoryRecursive)
+import System.FilePath ((</>))
+import FujiAF.KeyPress
+import FujiAF.KeyPressCamera
+import FujiAF.RamPush (Address(..), WordValue(..), callbackSlotAddress, callbackStockWord, queryOutputAddress)
+import FujiAF.TestScratch (scratchDirectory)
+import FujiAF.Transport
+
+check :: String -> Bool -> IO ()
+check label yes = unless yes (error label)
+
+-- | The scanner codes of reports/input-map-150.md section 4.
+expectedCodes :: [(String, Word32, Word32)]
+expectedCodes =
+  [ ("menu-ok",0x01,0x81), ("up",0x02,0x82), ("down",0x03,0x83), ("left",0x04,0x84)
+  , ("right",0x05,0x85), ("disp-back",0x09,0x89), ("half-press",0x07,0x87) ]
+
+data Run = Run { runOutcome :: KeyPressOutcome, runCamera :: KeyEventCamera }
+
+pressOn :: FilePath -> KeyCameraState -> Key -> HoldMs -> IO Run
+pressOn root state key hold = do
+  tick <- newIORef (1000000000 :: Word64)
+  let clock = TimedClock (atomicModifyIORef' tick (\n -> (n+1000,n))) (\ms -> modifyIORef' tick (+ fromIntegral ms*1000000))
+      directory = root </> "session"
+  ensurePrivateDirectory directory
+  camera <- newKeyEventCamera state (readIORef tick)
+  outcome <- runKeyPress key hold clock (keyCameraApi camera) directory
+  removeDirectoryRecursive directory
+  pure (Run outcome camera)
+
+published :: Run -> IO [Word32]
+published run = map (inputCodeWord . fst) <$> readIORef (keyCameraPublished (runCamera run))
+
+entered :: Run -> IO [Word32]
+entered run = map inputCodeWord <$> readIORef (keyCameraEntered (runCamera run))
+
+ram :: Run -> Address -> Int -> IO [Word8]
+ram run (Address address) count = do
+  contents <- readIORef (keyCameraMemory (runCamera run))
+  pure [Map.findWithDefault 0 (address+fromIntegral offset) contents | offset <- [0..count-1]]
+
+uncertain :: KeyPressOutcome -> Bool
+uncertain (KeyPressUncertain _) = True
+uncertain _ = False
+
+refused :: KeyPressOutcome -> Bool
+refused (KeyPressRefused _) = True
+refused _ = False
+
+holdOf :: Int -> HoldMs
+holdOf = either error id . mkHold
+
+main :: IO ()
+main = do
+  root <- scratchDirectory "fuji-af-key-press-XXXXXX"
+  forM_ expectedCodes $ \(name,press,release) -> do
+    key <- maybe (error ("no key named "++name)) pure (parseKey name)
+    run <- pressOn root stockKeyCameraState key (holdOf 250)
+    check (name++" completes") (runOutcome run == KeyPressed)
+    codes <- published run
+    check (name++" publishes its press then its release") (codes == [press,release])
+    times <- map snd <$> readIORef (keyCameraPublished (runCamera run))
+    check (name++" holds the press for the requested time") (case times of [a,b] -> b - a >= 250000000; _ -> False)
+    effects <- readIORef (keyCameraSideEffects (runCamera run))
+    check (name++" takes no other key_release_event branch") (null effects)
+    slot <- ram run callbackSlotAddress 4
+    check (name++" leaves the stock callback slot") (slot == bytes (unWordValue callbackStockWord))
+    descriptor <- ram run queryOutputAddress 8
+    check (name++" restores the output descriptor") (descriptor == outputDescriptorAtRest)
+
+  startup <- pressOn root stockKeyCameraState { cameraNotificationSink = 0x0073ad44 } KeyMenuOk defaultHold
+  writes <- readIORef (keyCameraWrites (runCamera startup))
+  check "a camera still in startup is refused before any write" (refused (runOutcome startup) && writes == 0)
+
+  router <- pressOn root stockKeyCameraState { cameraNotificationRouter = 0 } KeyMenuOk defaultHold
+  routerWrites <- readIORef (keyCameraWrites (runCamera router))
+  check "a replaced notification router is refused before any write" (refused (runOutcome router) && routerWrites == 0)
+
+  peer <- pressOn root stockKeyCameraState { cameraIdentity = 0x5003 } KeyUp defaultHold
+  peerEntered <- entered peer
+  check "a bootstrap off CPU0 enters no key event and stops" (uncertain (runOutcome peer) && null peerEntered)
+
+  let failing code = \(InputCode word) -> if word == code then 0xffffffc2 else 0
+  exhausted <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x03 } KeyDown defaultHold
+  exhaustedEntered <- entered exhausted
+  exhaustedPublished <- published exhausted
+  check "an unpublished press stops before the release" (uncertain (runOutcome exhausted) && exhaustedEntered == [0x03] && null exhaustedPublished)
+
+  lost <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x89 } KeyDispBack defaultHold
+  lostPublished <- published lost
+  check "an unpublished release stops with the press published" (uncertain (runOutcome lost) && lostPublished == [0x09])
+
+  let parsed arguments = (\(key,ms,directory) -> (keyName key, holdMilliseconds ms, directory)) <$> keyPressArguments arguments
+  check "a bare key takes the default hold" (parsed ["up"] == Just ("up", holdMilliseconds defaultHold, Nothing))
+  check "hold and output directory are read" (parsed ["half-press","--hold-ms","1500","/out"] == Just ("half-press",1500,Just "/out"))
+  forM_ [["full-press"],["menu"],["shutter"],["up","--hold-ms","49"],["up","--hold-ms","10001"],["up","--hold-ms","0x64"],["up","--hold-ms"],["up","/a","/b"],["up","--verbose"]] $ \arguments ->
+    check ("refuses "++unwords arguments) (parsed arguments == Nothing)
+  removeDirectoryRecursive root
+  putStrLn "key-press tests: ok"
+  where
+    bytes value = [fromIntegral (value `div` 256^shift) | shift <- [0..3::Int]]

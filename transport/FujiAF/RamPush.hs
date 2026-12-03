@@ -21,6 +21,8 @@ module FujiAF.RamPush
   , pinnedReviewedManifest, withPinnedReviewedBuild, withPinnedReviewedBuildUsing, withRelinkedBuildUsing
   , runRamAlloc, runRamAllocWith, runPropertyAllocationWith, runRamPush, runRamPushWith, runRamRelink
   , runRamFree, runRamFreeWith, runRamUnload, runRamUnloadWith
+  , Live, openLive, identityAndGate, preflightSlot, bootstrapCall, requireGenericCallbackReply, readMemory, writeVerified, cleanupHost
+  , Exchange(..), exchangeTransfers, sessionExchanges, bootstrapExchanges, verifiedWriteExchanges, ramJournalCapFor
   ) where
 
 import Control.Exception

@@ -28,6 +28,8 @@ import FujiAF.TestScratch (scratchDirectory)
 import EmulatorUsb (bridgeUsbApi)
 import FujiAF.DumpRam (DumpSegment (..))
 import FujiAF.Native (NativeCalls (..), nativeApiWith)
+import FujiAF.KeyPress (Key (..), defaultHold, keyPressResultLine, runKeyPress)
+import FujiAF.KeyPressCamera (KeyEventCamera (..), newKeyEventCamera, stockKeyCameraState)
 import FujiAF.RamPush
 import FujiAF.Read (ReadOracle (..), ReadPlan (..), ReadWindow (..))
 import FujiAF.ReadRam (mkPacing, mkRamWatch)
@@ -202,6 +204,14 @@ bulkSession directory provider = do
   window <- either fail pure (mkBulkWindow 0x00bf1a00 0x280000)
   inSession directory (\dir -> readBulkResultLine <$> runReadBulk window clock api dir)
 
+-- press-key half-press on the key-event camera.
+keyPressSession :: FilePath -> Provider -> IO Run
+keyPressSession directory provider = do
+  camera <- newKeyEventCamera stockKeyCameraState (pure 0)
+  api <- provider rehearsalCandidate (\packet -> usbTransfer (keyCameraApi camera) packet transferTimeoutMs)
+  clock <- steppingClock
+  inSession directory (\dir -> keyPressResultLine KeyHalfPress defaultHold <$> runKeyPress KeyHalfPress defaultHold clock api dir)
+
 -- The first file line or outcome where the runs differ; a file one run lacks
 -- reads as empty.
 firstDifference :: Run -> Run -> Maybe String
@@ -250,4 +260,5 @@ main = do
     forM_ operations $ \operation -> compareRuns (scriptedName operation) (scripted session operation)
     compareRuns "ram-alloc, ram-push, ram-unload, ram-free" (ramSessions session)
     compareRuns "read-bulk" (bulkSession session)
+    compareRuns "press-key" (keyPressSession session)
   putStrLn "provider parity: ok"

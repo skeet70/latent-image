@@ -1,0 +1,277 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | @xm1-key-press-e2e@: for each press-key control, from one guest snapshot,
+-- the FujiMod bridge's stock input stimulus (ADC key or S1 GPIO) and the
+-- camera's press-key operation through the emulated ff80 attach. An untraced
+-- pass requires both to leave the same menu reading and UI input-consumer
+-- state, different from the snapshot's; a traced pass requires both to enter
+-- key_release_event (0x006a1c50) with the control's press and release codes.
+module Main (main) where
+
+import Control.Exception (IOException, bracket, catch, displayException)
+import Control.Monad (forM, forM_, unless)
+import Data.Aeson (Value (..), encode, object, toJSON, (.=))
+import Data.Bits (shiftL, (.|.))
+import qualified Data.Aeson.Key as K
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Lazy as BL
+import Data.IORef
+import Data.List (isPrefixOf)
+import Data.Word (Word32, Word64)
+import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
+import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
+import qualified Emulation.ViewerRuntime as Runtime
+import Emulation.WatchObservation (Tick (..))
+import EmulatorUsb hiding (CrawlKey (..))
+import FujiAF.KeyPress
+import FujiAF.RamPush (Address (..))
+import FujiAF.Transport (Clock (..), ensurePrivateDirectory, writePrivateBytes)
+import FujiModPaths (fujimodRamPushBridge, fujimodRun)
+import Numeric (showHex)
+import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
+import System.Environment (getArgs)
+import System.Exit (exitFailure)
+import System.FilePath (splitDirectories, takeDirectory, takeFileName, (</>))
+import System.IO (BufferMode (LineBuffering), hPutStrLn, hSetBuffering, stderr, stdout)
+
+data Options = Options
+  { optNand :: Maybe FilePath
+  , optReceipt :: Maybe FilePath
+  , optFirmware :: Maybe FilePath
+  , optFresh :: Bool
+  }
+
+usage :: String
+usage = unlines
+  [ "xm1-key-press-e2e --installed-nand NAND --receipt-output DIR [--firmware DAT] [--fresh-boot]"
+  , "Boots the emulated X-M1 1.50 cardless to its ordinary-boot ff80 attach on the FujiMod bridge and,"
+  , "per press-key control, compares the bridge's stock input stimulus with press-key from one snapshot."
+  , "NAND must carry stored 0xf7 != 0. Inputs and the new DIR belong beneath private-data/."
+  , "Holds one emulator slot. No camera or USB I/O."
+  ]
+
+parseOptions :: [String] -> IO Options
+parseOptions = go (Options Nothing Nothing Nothing False)
+  where
+    go options [] = pure options
+    go options ("--installed-nand" : value : rest) = go options { optNand = Just value } rest
+    go options ("--receipt-output" : value : rest) = go options { optReceipt = Just value } rest
+    go options ("--firmware" : value : rest) = go options { optFirmware = Just value } rest
+    go options ("--fresh-boot" : rest) = go options { optFresh = True } rest
+    go _ (argument : _) = ioError (userError ("unknown option or missing value: " ++ argument ++ "\n" ++ usage))
+
+privateInput :: Workspace -> String -> Maybe FilePath -> IO FilePath
+privateInput root label supplied = do
+  input <- maybe (ioError (userError (label ++ " is required"))) pure supplied
+  private <- canonicalizePath (resolve root "private-data")
+  path <- canonicalizePath (resolve root input)
+  exists <- doesFileExist path
+  require (exists && splitDirectories private `isPrefixOf` splitDirectories path) (label ++ " must be a file beneath private-data/")
+  pure path
+
+freshReceipt :: Workspace -> Maybe FilePath -> IO FilePath
+freshReceipt root supplied = do
+  input <- maybe (ioError (userError "--receipt-output is required")) pure supplied
+  private <- canonicalizePath (resolve root "private-data")
+  let path = resolve root input
+  parent <- canonicalizePath (takeDirectory path)
+  require (splitDirectories private `isPrefixOf` splitDirectories parent && takeFileName path `notElem` ["", ".", ".."]) "--receipt-output must name a new directory beneath private-data/"
+  let destination = parent </> takeFileName path
+  exists <- (||) <$> doesDirectoryExist destination <*> doesFileExist destination
+  require (not exists) "--receipt-output already exists"
+  ensurePrivateDirectory destination
+  pure destination
+
+writeJson :: FilePath -> Value -> IO ()
+writeJson path value = writePrivateBytes path (BL.toStrict (encode value) <> "\n")
+
+hex :: Word32 -> String
+hex value = "0x" ++ showHex value ""
+
+-- | One control: the bridge's name for its stock stimulus and the stock
+-- presses that bring the UI to where the control acts.
+data Scenario = Scenario Key String [String]
+
+scenarios :: [Scenario]
+scenarios =
+  [ Scenario KeyMenuOk "ok" []
+  , Scenario KeyDown "down" ["ok"]
+  , Scenario KeyUp "up" ["ok", "down"]
+  , Scenario KeyRight "right" ["ok"]
+  , Scenario KeyLeft "left" ["ok", "right"]
+  , Scenario KeyDispBack "back" ["ok"]
+  , Scenario KeyHalfPress "half-press" []
+  ]
+
+-- | The firmware's current menu node id, setting id and cursor, and the UI
+-- input-consumer state word.
+data Observation = Observation { observedMenu :: Maybe (Word32, Word32, Word32), observedConsumer :: Word32 } deriving (Eq, Show)
+
+currentMenu, inputConsumer :: Word32
+currentMenu = 0x009571d0
+inputConsumer = 0x01467778
+
+readWord :: Emulator -> Word32 -> Int -> IO Word32
+readWord emulator address width = B.foldr (\byte rest -> fromIntegral byte .|. rest `shiftL` 8) 0 <$> emulatorReadMemory emulator address width
+
+observe :: Emulator -> IO Observation
+observe emulator = do
+  pointer <- readWord emulator currentMenu 4
+  menu <- if pointer == 0 then pure Nothing else do
+    node <- readWord emulator pointer 4
+    setting <- readWord emulator (pointer + 8) 4
+    cursor <- readWord emulator (currentMenu + 8) 4
+    pure (Just (node, setting, cursor))
+  Observation menu <$> readWord emulator inputConsumer 2
+
+observationValue :: Observation -> Value
+observationValue (Observation menu consumer) = object
+  [ "menu" .= fmap (\(node, setting, cursor) -> object ["menu_id" .= node, "setting_id" .= setting, "cursor" .= cursor]) menu
+  , "input_consumer" .= consumer ]
+
+-- | Board ticks per millisecond of the FujiMod X-M1 run document's 12 MHz clock.
+ticksPerMillisecond :: Word64
+ticksPerMillisecond = 12000
+
+-- | A session clock whose pause runs the guest for the paused time in 10 ms steps.
+guestClock :: Emulator -> IO Clock
+guestClock emulator = do
+  tick <- newIORef (1000000000 :: Word64)
+  pure (TimedClock (atomicModifyIORef' tick (\n -> (n + 1000, n))) (\ms -> do
+    forM_ [1 .. (ms + 9) `div` 10] $ \_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))
+    modifyIORef' tick (+ fromIntegral ms * 1000000)))
+
+-- | The guest time both arms run after their input before they are observed.
+settle :: Emulator -> IO ()
+settle emulator = forM_ [1 .. 30 :: Int] $ \_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))
+
+keyEventSite :: String
+keyEventSite = "key-release-event"
+
+-- | The UI pass arms no trace site. Arming one starts the bridge's keepalive,
+-- which presses the sub-command dial push every fixed number of ff80
+-- transfers (fujimod-xm1 ff80.rs Ff80::transfer), so only the code pass sees
+-- those presses.
+data Pass = UiPass | CodePass deriving (Eq)
+
+passName :: Pass -> String
+passName UiPass = "ui"
+passName CodePass = "codes"
+
+-- | KEY_CMDL_PUSH and its release, the keepalive's input codes.
+keepaliveCodes :: [Word32]
+keepaliveCodes = [0x2b, 0xab]
+
+data Arm = Arm { armObservation :: Observation, armCodes :: [Word32], armCores :: [Int], armRecord :: Value }
+
+armFrom :: Emulator -> Pass -> String -> Int -> Value -> IO Arm
+armFrom emulator pass label start reply = do
+  settle emulator
+  observation <- observe emulator
+  capture <- emulatorCapture emulator label
+  hits <- case pass of
+    UiPass -> pure []
+    CodePass -> filter ((== keyEventSite) . traceSite) . snd <$> emulatorTraceHits emulator start
+  let codes = map traceR0 hits
+  pure (Arm observation codes (map traceCore hits) (object
+    [ "observation" .= observationValue observation, "key_release_event_codes" .= map hex codes
+    , "key_release_event_cores" .= map traceCore hits, "key_release_event_lr" .= map (fmap hex . traceLr) hits
+    , "reply" .= reply, "capture" .= capture ]))
+
+-- | Both arms start from a restore of the snapshot taken after the setup presses.
+runScenario :: Emulator -> FilePath -> Pass -> Scenario -> IO (Bool, Value)
+runScenario emulator receipt pass (Scenario key stimulus setup) = do
+  let name = keyName key
+      directory = receipt </> passName pass </> name
+      InputCode press = pressCode key
+      InputCode release = releaseCode key
+      pre = SnapshotName ("pre-" ++ name)
+      hitTotal = case pass of
+        UiPass -> pure 0
+        CodePass -> emulatorTraceHitTotal emulator
+  ensurePrivateDirectory (receipt </> passName pass)
+  ensurePrivateDirectory directory
+  _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
+  setupReplies <- forM setup (emulatorKey emulator defaultKeyTiming)
+  emulatorSnapshotSave emulator pre
+  before <- observe emulator
+  _ <- emulatorSnapshotRestore emulator pre
+  stimulusStart <- hitTotal
+  stimulusReply <- emulatorKey emulator defaultKeyTiming stimulus
+  stimulusArm <- armFrom emulator pass (passName pass ++ "-" ++ name ++ "-stimulus") stimulusStart stimulusReply
+  _ <- emulatorSnapshotRestore emulator pre
+  injectedStart <- hitTotal
+  clock <- guestClock emulator
+  let session = directory </> "press-key"
+  ensurePrivateDirectory session
+  outcome <- runKeyPress key defaultHold clock (emulatorUsbApi emulator) session
+  injectedArm <- armFrom emulator pass (passName pass ++ "-" ++ name ++ "-press-key") injectedStart (toJSON (keyPressResultLineText outcome))
+  emulatorSnapshotDrop emulator pre
+  let expected = [press, release]
+      withoutKeepalive = filter (`notElem` keepaliveCodes)
+      checks = ("press-key completed", outcome == KeyPressed) : case pass of
+        UiPass ->
+          [ ("stock stimulus changed the UI", armObservation stimulusArm /= before)
+          , ("press-key left the stock stimulus's UI state", armObservation injectedArm == armObservation stimulusArm) ]
+        CodePass ->
+          [ ("stock stimulus entered key_release_event with press then release only", armCodes stimulusArm == expected)
+          , ("press-key entered key_release_event with press then release besides keepalive presses", withoutKeepalive (armCodes injectedArm) == expected)
+          , ("press-key's key_release_event calls ran on core 0", all (== 0) (armCores injectedArm)) ]
+      passed = all snd checks
+      record = object
+        [ "pass" .= passName pass, "key" .= name, "stimulus" .= stimulus, "setup" .= setup, "setup_replies" .= setupReplies
+        , "press_code" .= hex press, "release_code" .= hex release, "hold_ms" .= holdMilliseconds defaultHold
+        , "before" .= observationValue before
+        , "stock_stimulus" .= armRecord stimulusArm, "press_key" .= armRecord injectedArm
+        , "checks" .= object [ K.fromString label .= value | (label, value) <- checks ]
+        , "passed" .= passed ]
+  writeJson (directory </> "scenario.json") record
+  putStrLn (passName pass ++ " " ++ name ++ ": " ++ (if passed then "matches the stock stimulus" else "MISMATCH " ++ show [label | (label, False) <- checks]))
+  pure (passed, record)
+  where
+    keyPressResultLineText result = case result of
+      KeyPressed -> "press-key completed"
+      KeyPressRefused reason -> "refused: " ++ reason
+      KeyPressUncertain reason -> "stopped: " ++ reason
+
+run :: Options -> IO ()
+run options = do
+  hSetBuffering stdout LineBuffering
+  arguments <- getArgs
+  policy <- slotPolicyFromEnvironment
+  reexecInSlot policy arguments
+  root@(Workspace workspace) <- Runtime.workspace Nothing
+  nand <- privateInput root "--installed-nand" (optNand options)
+  receipt <- freshReceipt root (optReceipt options)
+  (Runtime.Runtime destination, _) <- Runtime.stageFujiModRuntime root Nothing (UniqueRuntime "xm1-key-press-e2e") (Firmware <$> optFirmware options)
+  let bridgeArguments =
+        [ "--run", fujimodRun, "--boot-rom", destination </> Runtime.stagedRomPath
+        , "--installed-dat", stagedFirmwarePath, "--adjustment-nand", nand
+        , "--output", receipt </> "bridge"
+        , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod" ]
+        ++ ["--fresh-boot" | optFresh options]
+  results <- bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
+    putStrLn ("emulator start: " ++ show (bootStart start))
+    sink <- readWord emulator (unAddress keyNotificationSink) 4
+    router <- readWord emulator (unAddress deviceNotificationCallback) 4
+    require (sink == keyNotificationDispatcher && router == deviceNotificationRouter)
+      ("the attached guest's key notification cells read " ++ hex sink ++ " and " ++ hex router)
+    emulatorSnapshotSave emulator (SnapshotName "base")
+    uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
+    emulatorTraceSites emulator [(unAddress keyEventEntry, keyEventSite)]
+    codeOutcomes <- forM scenarios (runScenario emulator receipt CodePass)
+    pure (start, sink, router, uiOutcomes ++ codeOutcomes)
+  let (start, sink, router, outcomes) = results
+      passed = all fst outcomes
+  writeJson (receipt </> "result.json") (object
+    [ "schema" .= (1 :: Int)
+    , "scope" .= String "emulated X-M1 1.50 cardless ordinary-boot ff80 attach on the FujiMod RAM-push bridge; stock input stimulus against press-key from one guest snapshot per control"
+    , "emulator_start" .= startRecord start
+    , "key_notification_sink" .= hex sink, "device_notification_callback" .= hex router
+    , "bootstrap" .= concatMap (\byte -> let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits) (B.unpack keyEventBootstrapBytes)
+    , "scenarios" .= map snd outcomes, "passed" .= passed ])
+  putStrLn ("key-press e2e: " ++ receipt </> "result.json")
+  unless passed (ioError (userError "press-key differed from the stock stimulus for at least one control"))
+
+main :: IO ()
+main = (getArgs >>= \arguments -> if arguments == ["--help"] then putStr usage else parseOptions arguments >>= run)
+  `catch` \problem -> hPutStrLn stderr (displayException (problem :: IOException)) >> exitFailure

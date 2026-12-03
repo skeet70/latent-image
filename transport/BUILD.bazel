@@ -29,6 +29,8 @@ haskell_library(
         "FujiAF/EndSetting.hs",
         "FujiAF/Identify.hs",
         "FujiAF/Log.hs",
+        "FujiAF/KeyPress.hs",
+        "FujiAF/KeyPressCamera.hs",
         "FujiAF/Ownership.hs",
         "FujiAF/PlanDocument.hs",
         "FujiAF/Probe.hs",
@@ -64,6 +66,7 @@ haskell_library(
     deps = [
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:cryptohash-sha256",
         "//broker:core",
         "//host:directory",
@@ -435,6 +438,20 @@ haskell_test(
         "//host:unix",
         "//host/firmware:ram-push-layout",
         "//replacement/general_heap:general-heap-artifact",
+    ],
+)
+
+haskell_test(
+    name = "key-press-tests",
+    srcs = ["KeyPressTest.hs"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":camera-core",
+        ":test-scratch",
+        "//host:base",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
     ],
 )
 
