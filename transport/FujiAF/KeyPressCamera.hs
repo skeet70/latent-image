@@ -23,11 +23,14 @@ data KeyCameraState = KeyCameraState
   , cameraNotificationRouter :: Word32
   , cameraIdentity :: Word32
   , cameraPublicationStatus :: InputCode -> Word32
+  -- | Codes whose bootstrap query, after the bootstrap ran, is answered with
+  -- zero bytes in place of the generic callback reply.
+  , cameraReplyFault :: InputCode -> Bool
   }
 
 -- | A body past syscont startup on CPU0 whose message pool accepts every event.
 stockKeyCameraState :: KeyCameraState
-stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter 0x4003 (const 0)
+stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter 0x4003 (const 0) (const False)
 
 -- | What key_release_event does besides notifying, for the codes that take
 -- those branches at 0x006a1c70..0x006a1d60.
@@ -77,6 +80,7 @@ newKeyEventCamera state now = do
   effects <- newIORef []
   writes <- newIORef 0
   s1Stable <- newIORef False
+  faultReply <- newIORef False
   let notify code = do
         let delivered = cameraNotificationSink state == keyNotificationDispatcher && cameraNotificationRouter state == deviceNotificationRouter
             status = if delivered then cameraPublicationStatus state code else 0
@@ -106,6 +110,7 @@ newKeyEventCamera state now = do
           else if target == unAddress keyEventEntry then keyReleaseEvent (InputCode tag)
           else P.reject ("camera model has no function at "++show target)
         store (unAddress queryOutputAddress) (word32le result ++ word32le (cameraIdentity state))
+        writeIORef faultReply (cameraReplyFault state (InputCode tag))
       parse frame
         | frame == P.identityPacket = Identity
         | length frame == 36 && u32 0 frame == 0x1a0002 = Config
@@ -132,7 +137,9 @@ newKeyEventCamera state now = do
         WriteMem address bytes -> pure (concatMap word32le [0x200001,0,0,0,3,0,0,address,fromIntegral bytes])
         Query -> do
           slot <- u32 0 <$> load (unAddress callbackSlotAddress) 4
-          pure (take count (if slot == unAddress bootstrapAddress then concatMap word32le [0x00450006,1,0xffff] ++ repeat 0 else repeat 0))
+          faulted <- readIORef faultReply
+          writeIORef faultReply False
+          pure (take count (if slot == unAddress bootstrapAddress && not faulted then concatMap word32le [0x00450006,1,0xffff] ++ repeat 0 else repeat 0))
       transfer packet _ = case packet of
         P.ControlWrite _ _ _ _ bytes -> do
           case bytes of

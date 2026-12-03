@@ -15,7 +15,7 @@ import qualified Data.Aeson.Key as K
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef
-import Data.List (isPrefixOf)
+import Data.List (isPrefixOf, nub)
 import Data.Word (Word32, Word64)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
@@ -144,8 +144,19 @@ guestClock emulator = do
 settle :: Emulator -> IO ()
 settle emulator = forM_ [1 .. 30 :: Int] $ \_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))
 
-keyEventSite :: String
+keyEventSite, routerTaskSite, routerCodeSite :: String
 keyEventSite = "key-release-event"
+routerTaskSite = "router-sending-task"
+routerCodeSite = "router-input-code"
+
+-- | device_notification_router has the current task from dispatch_current_task
+-- in r0 at 0x0072b22c and the notification's input code in r3 at 0x0072b26c;
+-- a code hit pairs with the latest task hit on its core. A read through r4 at
+-- the first site stopped the bridge for the S1 stimulus's packet at
+-- 0x70001f70 (no physical bus memory), so neither site reads memory.
+routerTaskAddress, routerCodeAddress :: Word32
+routerTaskAddress = 0x0072b22c
+routerCodeAddress = 0x0072b26c
 
 -- | The UI pass arms no trace site. Arming one starts the bridge's keepalive,
 -- which presses the sub-command dial push every fixed number of ff80
@@ -161,20 +172,28 @@ passName CodePass = "codes"
 keepaliveCodes :: [Word32]
 keepaliveCodes = [0x2b, 0xab]
 
-data Arm = Arm { armObservation :: Observation, armCodes :: [Word32], armCores :: [Int], armRecord :: Value }
+data Arm = Arm { armObservation :: Observation, armCodes :: [Word32], armCores :: [Int], armMessages :: [(Word32, Word32)], armRecord :: Value }
 
-armFrom :: Emulator -> Pass -> String -> Int -> Value -> IO Arm
-armFrom emulator pass label start reply = do
+armFrom :: Emulator -> Pass -> [Word32] -> String -> Int -> Value -> IO Arm
+armFrom emulator pass expected label start reply = do
   settle emulator
   observation <- observe emulator
   capture <- emulatorCapture emulator label
   hits <- case pass of
     UiPass -> pure []
-    CodePass -> filter ((== keyEventSite) . traceSite) . snd <$> emulatorTraceHits emulator start
-  let codes = map traceR0 hits
-  pure (Arm observation codes (map traceCore hits) (object
+    CodePass -> snd <$> emulatorTraceHits emulator start
+  let entries = filter ((== keyEventSite) . traceSite) hits
+      codes = map traceR0 entries
+      pairs _ [] = []
+      pairs tasks (hit : rest)
+        | traceSite hit == routerTaskSite = pairs ((traceCore hit, traceR0 hit) : tasks) rest
+        | traceSite hit == routerCodeSite, Just task <- lookup (traceCore hit) tasks = (task, traceR3 hit) : pairs tasks rest
+        | otherwise = pairs tasks rest
+      messages = filter ((`elem` expected) . snd) (pairs [] hits)
+  pure (Arm observation codes (map traceCore entries) messages (object
     [ "observation" .= observationValue observation, "key_release_event_codes" .= map hex codes
-    , "key_release_event_cores" .= map traceCore hits, "key_release_event_lr" .= map (fmap hex . traceLr) hits
+    , "key_release_event_cores" .= map traceCore entries, "key_release_event_lr" .= map (fmap hex . traceLr) entries
+    , "key_messages" .= [ object ["sending_task" .= hex task, "code" .= hex code] | (task, code) <- messages ]
     , "reply" .= reply, "capture" .= capture ]))
 
 -- | Both arms start from a restore of the snapshot taken after the setup presses.
@@ -197,16 +216,17 @@ runScenario emulator receipt pass (Scenario key stimulus setup) = do
   _ <- emulatorSnapshotRestore emulator pre
   stimulusStart <- hitTotal
   stimulusReply <- emulatorKey emulator defaultKeyTiming stimulus
-  stimulusArm <- armFrom emulator pass (passName pass ++ "-" ++ name ++ "-stimulus") stimulusStart stimulusReply
+  stimulusArm <- armFrom emulator pass [press, release] (passName pass ++ "-" ++ name ++ "-stimulus") stimulusStart stimulusReply
   _ <- emulatorSnapshotRestore emulator pre
   injectedStart <- hitTotal
   clock <- guestClock emulator
   let session = directory </> "press-key"
   ensurePrivateDirectory session
   outcome <- runKeyPress key defaultHold clock (emulatorUsbApi emulator) session
-  injectedArm <- armFrom emulator pass (passName pass ++ "-" ++ name ++ "-press-key") injectedStart (toJSON (keyPressResultLineText outcome))
+  injectedArm <- armFrom emulator pass [press, release] (passName pass ++ "-" ++ name ++ "-press-key") injectedStart (toJSON (keyPressResultLine key defaultHold outcome))
   emulatorSnapshotDrop emulator pre
   let expected = [press, release]
+      senders = nub (map fst (armMessages injectedArm))
       withoutKeepalive = filter (`notElem` keepaliveCodes)
       checks = ("press-key completed", outcome == KeyPressed) : case pass of
         UiPass ->
@@ -215,23 +235,20 @@ runScenario emulator receipt pass (Scenario key stimulus setup) = do
         CodePass ->
           [ ("stock stimulus entered key_release_event with press then release only", armCodes stimulusArm == expected)
           , ("press-key entered key_release_event with press then release besides keepalive presses", withoutKeepalive (armCodes injectedArm) == expected)
-          , ("press-key's key_release_event calls ran on core 0", all (== 0) (armCores injectedArm)) ]
+          , ("press-key's key_release_event calls ran on core 0", all (== 0) (armCores injectedArm))
+          , ("press-key's two key messages reached the router from one sending task", map snd (armMessages injectedArm) == expected && length senders == 1) ]
       passed = all snd checks
       record = object
         [ "pass" .= passName pass, "key" .= name, "stimulus" .= stimulus, "setup" .= setup, "setup_replies" .= setupReplies
         , "press_code" .= hex press, "release_code" .= hex release, "hold_ms" .= holdMilliseconds defaultHold
         , "before" .= observationValue before
         , "stock_stimulus" .= armRecord stimulusArm, "press_key" .= armRecord injectedArm
+        , "press_key_sending_task" .= (case (pass, senders) of (CodePass, [task]) -> toJSON (hex task); _ -> Null)
         , "checks" .= object [ K.fromString label .= value | (label, value) <- checks ]
         , "passed" .= passed ]
   writeJson (directory </> "scenario.json") record
   putStrLn (passName pass ++ " " ++ name ++ ": " ++ (if passed then "matches the stock stimulus" else "MISMATCH " ++ show [label | (label, False) <- checks]))
   pure (passed, record)
-  where
-    keyPressResultLineText result = case result of
-      KeyPressed -> "press-key completed"
-      KeyPressRefused reason -> "refused: " ++ reason
-      KeyPressUncertain reason -> "stopped: " ++ reason
 
 run :: Options -> IO ()
 run options = do
@@ -257,7 +274,9 @@ run options = do
       ("the attached guest's key notification cells read " ++ hex sink ++ " and " ++ hex router)
     emulatorSnapshotSave emulator (SnapshotName "base")
     uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
-    emulatorTraceSites emulator [(unAddress keyEventEntry, keyEventSite)]
+    emulatorTraceSitesReading emulator
+      [ (unAddress keyEventEntry, keyEventSite, [])
+      , (routerTaskAddress, routerTaskSite, []), (routerCodeAddress, routerCodeSite, []) ]
     codeOutcomes <- forM scenarios (runScenario emulator receipt CodePass)
     pure (start, sink, router, uiOutcomes ++ codeOutcomes)
   let (start, sink, router, outcomes) = results

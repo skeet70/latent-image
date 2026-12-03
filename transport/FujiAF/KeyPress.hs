@@ -9,7 +9,7 @@ module FujiAF.KeyPress
   , HoldMs, holdMilliseconds, mkHold, defaultHold
   , keyEventEntry, keyEventBootstrapBytes
   , keyNotificationSink, keyNotificationDispatcher, deviceNotificationCallback, deviceNotificationRouter
-  , KeyPressOutcome(..), runKeyPress, keyPressArguments, keyPressJournalCapBytes, keyPressResultLine
+  , KeyPressOutcome(..), PublicationState(..), runKeyPress, keyPressArguments, keyPressJournalCapBytes, keyPressResultLine
   ) where
 
 import Control.Exception (SomeException, displayException, mask, try)
@@ -130,10 +130,20 @@ hex32 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits =
 cpu0Identity :: Word32
 cpu0Identity = 0x4003
 
+-- | What a stop after the first camera write leaves published. A bootstrap
+-- query that was sent may have run key_release_event whatever its reply.
+data PublicationState
+  = NothingPublished
+  | PressMayBePublished
+  | PressPublished
+  | ReleaseMayBePublished
+  | BothPublished
+  deriving (Eq, Show)
+
 data KeyPressOutcome
   = KeyPressed
   | KeyPressRefused String
-  | KeyPressUncertain String
+  | KeyPressUncertain PublicationState String
   deriving (Eq, Show)
 
 -- | KEY [--hold-ms N] [OUTDIR]
@@ -171,15 +181,23 @@ keyPressResultLine key (HoldMs ms) outcome = case outcome of
   KeyPressed -> "press-key: "++keyName key++";published="++hex32 (inputCodeWord (pressCode key))++","++hex32 (inputCodeWord (releaseCode key))
     ++";hold-ms="++show ms++";callback slot and output descriptor restored"
   KeyPressRefused reason -> "press-key refused: "++reason
-  KeyPressUncertain reason -> "press-key stopped after a camera write: "++reason
+  KeyPressUncertain state reason -> "press-key stopped after a camera write: "++publicationText key state++";"++reason
 
-data Phase = NoWrite | BeforePress | PressPublished | Released | Completed deriving (Eq, Show)
+publicationText :: Key -> PublicationState -> String
+publicationText key state = case state of
+  NothingPublished -> "no press published"
+  PressMayBePublished -> "press may have been published, release not sent; treat "++keyName key++" as held"
+  PressPublished -> "press published, release not sent; "++keyName key++" is held until that control is pressed and released or the battery is removed"
+  ReleaseMayBePublished -> "press published, release may not have been published; treat "++keyName key++" as held"
+  BothPublished -> "press and release published"
+
+data Progress = NoWrite | Writing PublicationState | Completed deriving (Eq, Show)
 
 runKeyPress :: Key -> HoldMs -> Clock -> UsbApi -> FilePath -> IO KeyPressOutcome
 runKeyPress key hold clock api directory = do
   session <- newSession clock api directory keyPressJournalCapBytes (keyPressDeadlineMs hold)
   held <- newHeld
-  phase <- newIORef NoWrite
+  progress <- newIORef NoWrite
   opened <- newIORef Nothing
   result <- try $ mask $ \restore -> restore $ do
     live <- openLive session held
@@ -194,35 +212,33 @@ runKeyPress key hold clock api directory = do
     note session "key-press-plan" ("key="++keyName key++";press="++hex32 (inputCodeWord (pressCode key))
       ++";release="++hex32 (inputCodeWord (releaseCode key))++";hold-ms="++show (holdMilliseconds hold)
       ++";bootstrap="++P.hexBytes (B.unpack keyEventBootstrapBytes))
-    writeIORef phase BeforePress
-    pressStatus <- publish session live (pressCode key)
-    writeIORef phase PressPublished
+    pressStatus <- publish session live progress (pressCode key) PressMayBePublished NothingPublished
+    writeIORef progress (Writing PressPublished)
     pauseMs clock (holdMilliseconds hold)
-    releaseStatus <- publish session live (releaseCode key)
-    writeIORef phase Released
+    releaseStatus <- publish session live progress (releaseCode key) ReleaseMayBePublished PressPublished
+    writeIORef progress (Writing BothPublished)
     writeVerified live queryOutputAddress descriptor
     slotAfter <- wordOf <$> readMemory live callbackSlotAddress 4
     unless (slotAfter == unWordValue slot) (P.reject "callback slot differs from its preflight word")
     writePrivateBytes (directory </> "key-press.json") (encodeCanonical (resultValue pressStatus releaseStatus) <> C.pack "\n")
     note session "key-press-complete" (keyName key)
-    writeIORef phase Completed
-  stopped <- readIORef phase
+    writeIORef progress Completed
+  stopped <- readIORef progress
   liveForCleanup <- if stopped `elem` [NoWrite, Completed] then readIORef opened else pure Nothing
   cleanupFailures <- cleanupHost held api liveForCleanup
+  let stateAt = case stopped of
+        Writing state -> state
+        Completed -> BothPublished
+        NoWrite -> NothingPublished
   case (result, cleanupFailures) of
-    (_, failure:_) -> pure (KeyPressUncertain ("cleanup uncertain: "++failure))
+    (_, failure:_) -> pure (KeyPressUncertain stateAt ("cleanup uncertain: "++failure))
     (Right (), []) -> pure KeyPressed
     (Left (failure::SomeException), []) -> do
-      let message = displayException failure ++ ";" ++ phaseText stopped
-      _ <- try (recordWithin keyPressJournalCapBytes directory "key-press-stop" message) :: IO (Either SomeException ())
-      pure (if stopped == NoWrite then KeyPressRefused message else KeyPressUncertain message)
+      let message = displayException failure
+          outcome = if stopped == NoWrite then KeyPressRefused (message++";no camera write sent") else KeyPressUncertain stateAt message
+      _ <- try (recordWithin keyPressJournalCapBytes directory "key-press-stop" (keyPressResultLine key hold outcome)) :: IO (Either SomeException ())
+      pure outcome
   where
-    phaseText stopped = case stopped of
-      NoWrite -> "no camera write sent"
-      BeforePress -> "no press published"
-      PressPublished -> "press published, release not; the camera may treat "++keyName key++" as held until that control is pressed and released or the battery is removed"
-      Released -> "press and release published"
-      Completed -> "press and release published; descriptor and slot verified"
     resultValue :: Word32 -> Word32 -> Value
     resultValue pressStatus releaseStatus = object
       [ "schema" .= (1 :: Int), "key" .= keyName key
@@ -235,15 +251,23 @@ requireWord live address expected message = do
   actual <- wordOf <$> readMemory live address 4
   unless (actual == expected) (P.reject (message++": "++hex32 (unAddress address)++" reads "++hex32 actual++", expected "++hex32 expected))
 
--- | One key_release_event call; the status the stock entry returned.
-publish :: Session -> Live -> InputCode -> IO Word32
-publish session live (InputCode code) = do
+-- | One key_release_event call; the status the stock entry returned. The
+-- progress reads `sent` from the first write of the bootstrap sequence on,
+-- and `unsent` once the bootstrap reports it ran off CPU0 or the entry
+-- returned a nonzero status, the two outcomes in which no event was sent.
+publish :: Session -> Live -> IORef Progress -> InputCode -> PublicationState -> PublicationState -> IO Word32
+publish session live progress (InputCode code) sent unsent = do
+  writeIORef progress (Writing sent)
   reply <- bootstrapCall live keyEventBootstrapBytes code
   requireGenericCallbackReply reply
   output <- readMemory live queryOutputAddress 8
   let status = wordOf output
       core = wordOf (B.drop 4 output)
   note session "key-event" ("code="++hex32 code++";status="++hex32 status++";core="++hex32 core)
-  unless (core == cpu0Identity) (P.reject ("bootstrap ran with identity "++hex32 core++", not CPU0; key_release_event was not called"))
-  unless (status == 0) (P.reject ("key_release_event("++hex32 code++") returned "++hex32 status))
+  unless (core == cpu0Identity) $ do
+    writeIORef progress (Writing unsent)
+    P.reject ("bootstrap ran with identity "++hex32 core++", not CPU0; key_release_event was not called")
+  unless (status == 0) $ do
+    writeIORef progress (Writing unsent)
+    P.reject ("key_release_event("++hex32 code++") returned "++hex32 status++"; dispatch_send_message sent nothing")
   pure status

@@ -47,9 +47,10 @@ ram run (Address address) count = do
   contents <- readIORef (keyCameraMemory (runCamera run))
   pure [Map.findWithDefault 0 (address+fromIntegral offset) contents | offset <- [0..count-1]]
 
-uncertain :: KeyPressOutcome -> Bool
-uncertain (KeyPressUncertain _) = True
-uncertain _ = False
+-- | The publication state an uncertain stop reports.
+uncertainAt :: KeyPressOutcome -> Maybe PublicationState
+uncertainAt (KeyPressUncertain state _) = Just state
+uncertainAt _ = Nothing
 
 refused :: KeyPressOutcome -> Bool
 refused (KeyPressRefused _) = True
@@ -86,17 +87,29 @@ main = do
 
   peer <- pressOn root stockKeyCameraState { cameraIdentity = 0x5003 } KeyUp defaultHold
   peerEntered <- entered peer
-  check "a bootstrap off CPU0 enters no key event and stops" (uncertain (runOutcome peer) && null peerEntered)
+  check "a bootstrap off CPU0 enters no key event and reports nothing published" (uncertainAt (runOutcome peer) == Just NothingPublished && null peerEntered)
 
   let failing code = \(InputCode word) -> if word == code then 0xffffffc2 else 0
   exhausted <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x03 } KeyDown defaultHold
   exhaustedEntered <- entered exhausted
   exhaustedPublished <- published exhausted
-  check "an unpublished press stops before the release" (uncertain (runOutcome exhausted) && exhaustedEntered == [0x03] && null exhaustedPublished)
+  check "an unpublished press stops before the release and reports nothing published"
+    (uncertainAt (runOutcome exhausted) == Just NothingPublished && exhaustedEntered == [0x03] && null exhaustedPublished)
 
   lost <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x89 } KeyDispBack defaultHold
   lostPublished <- published lost
-  check "an unpublished release stops with the press published" (uncertain (runOutcome lost) && lostPublished == [0x09])
+  check "an unpublished release reports the press published" (uncertainAt (runOutcome lost) == Just PressPublished && lostPublished == [0x09])
+
+  let faulting code = \(InputCode word) -> word == code
+  pressReply <- pressOn root stockKeyCameraState { cameraReplyFault = faulting 0x05 } KeyRight defaultHold
+  pressReplyPublished <- published pressReply
+  check "a failed reply after the press ran reports the press as possibly published and sends no release"
+    (uncertainAt (runOutcome pressReply) == Just PressMayBePublished && pressReplyPublished == [0x05])
+
+  releaseReply <- pressOn root stockKeyCameraState { cameraReplyFault = faulting 0x87 } KeyHalfPress defaultHold
+  releaseReplyPublished <- published releaseReply
+  check "a failed reply after the release ran reports the release as possibly published"
+    (uncertainAt (runOutcome releaseReply) == Just ReleaseMayBePublished && releaseReplyPublished == [0x07,0x87])
 
   let parsed arguments = (\(key,ms,directory) -> (keyName key, holdMilliseconds ms, directory)) <$> keyPressArguments arguments
   check "a bare key takes the default hold" (parsed ["up"] == Just ("up", holdMilliseconds defaultHold, Nothing))
