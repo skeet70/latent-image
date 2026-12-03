@@ -28,7 +28,7 @@ import Emulation.OwnedCase
 import qualified Replacement.FixedImage.Layout as Fixed
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import Replacement.RtosTimer.Layout
-import Replacement.RtosTimer.Aggregate (Aggregate, aggregateFunctions, aggregateRegions, aggregateControlRegions, admissionControls)
+import Replacement.RtosTimer.Aggregate (Aggregate, aggregateEntry, aggregateFunctions, aggregateRegions, aggregateControlRegions, admissionControls)
 import System.FilePath ((</>))
 
 data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
@@ -37,6 +37,9 @@ data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
 bankRegions :: Role -> Maybe Image -> [CaseRegion]
 bankRegions Owned (Just bank) = [mkRegion (RegionId "bank") (GuestAddress (fromIntegral (imageBase bank))) (B.length (imageBytes bank)) ReadExecute (imageBytes bank)]
 bankRegions _ _ = []
+
+bankFunctions :: Maybe Image -> [(Word32, Word32)]
+bankFunctions bank = [(imageBase image, fromIntegral (B.length (imageBytes image))) | image <- maybe [] pure bank]
 
 contains :: Image -> Word32 -> Bool
 contains image address = address >= imageBase image && toInteger address + 4 <= toInteger (imageBase image) + toInteger (B.length (imageBytes image))
@@ -827,9 +830,12 @@ caseFor facts domain role stockImage ownedImage ownedSymbols bank aggregates one
   where
     codeRegions
       | role == Owned && not (null aggregates) =
-          concat [aggregateRegions ("aggregate-" ++ show index) aggregate | (index, aggregate) <- zip [0 :: Int ..] aggregates]
+          concat [aggregateRegions ("aggregate-" ++ show index) aggregate | (index, aggregate) <- zip [0 :: Int ..] aggregates] ++ bankRegions role bank
       | otherwise = [mkRegion (RegionId "code") (GuestAddress (fromIntegral codeBase)) (B.length codeBytes) ReadExecute codeBytes] ++ bankRegions role bank
-    entry = case caseCall one of
+    entry = case (role, aggregates) of
+      (Owned, a : b : _) -> aggregateEntry stockEntry (if domain == DomainA then a else b)
+      _ -> stockEntry
+    stockEntry = case caseCall one of
       Initialize -> wordAddress (initializeAddress domain)
       Insert -> insertEntry domain
       Remove -> removeEntry domain
@@ -845,7 +851,7 @@ caseFor facts domain role stockImage ownedImage ownedSymbols bank aggregates one
         let (base, _) = stockBase domain
          in [(base, 0xc4), (base + 0xc4, 0xdc), (insertEntry domain, 0x48), (removeEntry domain, 0xe4), (tickEntry domain, 0x1a0), (stubBase, stubSize), (waitReleaseAddress domain, waitReleaseSize)]
               ++ [(wordAddress (initializeAddress domain), 0x70) | caseCall one == Initialize]
-      Owned -> (if null aggregates then [(ownedAddress symbol, ownedSize symbol) | symbol <- ownedSymbols] ++ [(waitReleaseAddress domain, waitReleaseSize)] else concatMap aggregateFunctions aggregates) ++ [(stubBase, stubSize)]
+      Owned -> (if null aggregates then [(ownedAddress symbol, ownedSize symbol) | symbol <- ownedSymbols] ++ [(waitReleaseAddress domain, waitReleaseSize)] else concatMap aggregateFunctions aggregates ++ bankFunctions bank) ++ [(stubBase, stubSize)]
     initialRegisters =
       [ (register, case lookup register arguments of
           Just value -> value
@@ -1413,13 +1419,17 @@ composeCaseFor facts d role stockImage otherImage timerImage timerSymbols bank s
     , caseKernel = Just (KernelCase (InstructionLimit 40000) Nothing (Just 0x80001234) (Just 0) (Just 0) [R1, R2, R3, R12, Lr, Pc, Cpsr] [] Nothing Nothing)
     }
   where
-    fixture = composeSetup one d (baseFixture facts d)
+    fixture = case role of
+      Stock -> unrelocated
+      Owned -> setW (fixtureTimer (sfDomain (factsScheduler facts) d) + 4) (linkedCallback d aggregates one) unrelocated
+    unrelocated = composeSetup one d (baseFixture facts d)
     codeRegions
       | role == Owned, not (null aggregates) =
           concat [if index == selected then aggregateControlRegions label extra aggregate else aggregateRegions label aggregate
             | (index, aggregate) <- zip [0 :: Int ..] aggregates
             , let selected = if d == DomainA then 0 else 1
                   label = "aggregate-" ++ show index]
+            ++ bankRegions role bank
       | otherwise =
           [ mkRegion (RegionId "code") (GuestAddress (fromIntegral (composeLoaderBase d))) 0x10000 ReadExecute codeBytes
           , mkRegion (RegionId "bodies") (GuestAddress (fromIntegral (composeBodyBase d))) 0x4000 ReadExecute bodies
@@ -1438,8 +1448,7 @@ composeCaseFor facts d role stockImage otherImage timerImage timerSymbols bank s
         Stock -> stockComposeFunctions d (composeKind one)
         Owned
           | null aggregates -> ownedComposeFunctions d timerSymbols s3dSymbols (composeKind one)
-          | otherwise -> concatMap aggregateFunctions aggregates ++
-              [(0x42560, 8), (0x42568, 12), (0xd2560, 8), (0xd2568, 12)])
+          | otherwise -> concatMap aggregateFunctions aggregates ++ bankFunctions bank)
         ++ (if crossOwner && (role == Stock || null aggregates) then [(helpAcquire otherHelpers, 0x3c), (helpRelease otherHelpers, 0x40)] else [])
 
 composeControlName :: ComposeControl -> String
@@ -1451,18 +1460,27 @@ composeControls :: ComposeKind -> [ComposeControl]
 composeControls TimeoutObject = [ControlRemoveCallback, ControlWrongLock, ControlWrongDetach]
 composeControls _ = []
 
-composeRegionDifferences :: Facts -> Domain -> NativeObservation -> NativeObservation -> [String]
-composeRegionDifferences facts domain stock owned =
+linkedCallback :: Domain -> [Aggregate] -> ComposeCase -> Word32
+linkedCallback domain aggregates one = case aggregates of
+  a : b : _ -> aggregateEntry stock (if domain == DomainA then a else b)
+  _ -> stock
+  where stock = callbackOf domain (composeKind one)
+
+composeRegionDifferences :: Facts -> Domain -> (Word32, Word32) -> NativeObservation -> NativeObservation -> [String]
+composeRegionDifferences facts domain (stockCallback, ownedCallback) stock owned =
   [ "region " ++ name ++ " differs"
   | name <- ["data-a", "data-b"]
-  , masked name (lookup (RegionId name) (nativeMemory stock)) /= masked name (lookup (RegionId name) (nativeMemory owned))
+  , masked False name (lookup (RegionId name) (nativeMemory stock)) /= masked True name (lookup (RegionId name) (nativeMemory owned))
   ]
   where
     timerAddress = fixtureTimer (sfDomain (factsScheduler facts) domain)
-    masked name = fmap (maskEntry name)
-    maskEntry name bytes
-      | timerAddress >= base && timerAddress + 4 <= base + fromIntegral (B.length bytes) =
-          B.take offset bytes <> B.replicate 4 0 <> B.drop (offset + 4) bytes
+    masked ownedRole name = fmap (maskEntry ownedRole name)
+    maskEntry ownedRole name bytes
+      | timerAddress >= base && timerAddress + 8 <= base + fromIntegral (B.length bytes) =
+          let blankIndex = B.take offset bytes <> B.replicate 4 0 <> B.drop (offset + 4) bytes
+           in if ownedRole && readWordAt bytes (offset + 4) == ownedCallback && ownedCallback /= stockCallback
+                then B.take (offset + 4) blankIndex <> word32le stockCallback <> B.drop (offset + 8) blankIndex
+                else blankIndex
       | otherwise = bytes
       where
         base = if name == "data-a" then globalsBase DomainA else globalsBase DomainB
@@ -1589,7 +1607,7 @@ runDomain scope runner cacheRoot directory facts domain stockImage otherImage ow
                   (Just stock', Just owned') ->
                     [ "stock: " ++ message | message <- errorsFor Stock checks stock' ]
                       ++ [ "owned: " ++ message | message <- errorsFor Owned checks owned' ]
-                      ++ composeRegionDifferences facts domain stock' owned'
+                      ++ composeRegionDifferences facts domain (callbackOf domain (composeKind one), linkedCallback domain aggregates one) stock' owned'
                   (Nothing, _) -> ["stock case did not run"]
                   (_, Nothing) -> ["owned case did not run"]
               , runReuse = (stockReuse, ownedReuse)

@@ -16,6 +16,9 @@ import FujiAF.Host (failH)
 import FujiAF.StorageBudget (checkStorageBudget)
 import qualified Replacement.FixedImage.Layout as Fixed
 import Replacement.RtosIrqControl.BankSuite
+import qualified Replacement.RtosOwnFirst.Regions as Regions
+import qualified Replacement.RtosPlatform.Aggregate as Platform
+import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
 import System.Environment (getArgs, lookupEnv)
@@ -53,6 +56,25 @@ mutants domain =
     at a b = bankOrigin + if domain == DomainA then a else b
     leaveWord = if domain == DomainA then 0xee0d_2f50 else 0xee0d_3f50
 
+readSymbols :: FilePath -> IO [Platform.AggregateSymbol]
+readSymbols path = B.readFile path >>= either failH pure . Platform.parseAggregateSymbols
+
+findSymbol :: String -> [Platform.AggregateSymbol] -> IO Platform.AggregateSymbol
+findSymbol name symbols = case filter ((== name) . Platform.symbolName) symbols of
+  [symbol] -> pure symbol
+  _ -> failH ("expected one staged symbol named " ++ name)
+
+relocateMutant :: [Platform.AggregateSymbol] -> [Platform.AggregateSymbol] -> Mutant -> IO Mutant
+relocateMutant probe staged mutant =
+  case [symbol | symbol <- probe, let start = Platform.symbolAddress symbol, at >= start, at - start < Platform.symbolSize symbol] of
+    [source] -> do
+      target <- findSymbol (Platform.symbolName source) staged
+      let offset = at - Platform.symbolAddress source
+      unless (offset + 4 <= Platform.symbolSize target) (failH (mutantName mutant ++ ": mutation is outside the linked body"))
+      pure mutant {mutantAddress = Platform.symbolAddress target + offset}
+    _ -> failH (mutantName mutant ++ ": expected one source function at the probe site")
+  where at = mutantAddress mutant
+
 main :: IO ()
 main = do
   runner <- required "--runner" >>= makeAbsolute
@@ -71,14 +93,14 @@ main = do
   unless (sha256Hex digestB == "8fb0c322a22443a3783cdab9071db17212a5629f6375646218ac1e043dc672ec") (failH (loaderB ++ " is not the pinned X-M1 1.50 loader"))
   stockA <- Image 0x40000 <$> B.readFile loaderA
   stockB <- Image 0xd0000 <$> B.readFile loaderB
-  ownedA <- ownedFor DomainA
-  ownedB <- ownedFor DomainB
+  (ownedA, mutantsA) <- ownedFor DomainA stockA
+  (ownedB, mutantsB) <- ownedFor DomainB stockB
   checkStorageBudget (takeDirectory resultsPath)
   createDirectoryIfMissing True cacheRoot
   createDirectoryIfMissing True batchRoot
   createDirectoryIfMissing True (takeDirectory resultsPath)
-  runA <- runBankSuite runner cacheRoot batchRoot DomainA stockA ownedA (mutants DomainA)
-  runB <- runBankSuite runner cacheRoot batchRoot DomainB stockB ownedB (mutants DomainB)
+  runA <- runBankSuite runner cacheRoot batchRoot DomainA stockA ownedA mutantsA
+  runB <- runBankSuite runner cacheRoot batchRoot DomainB stockB ownedB mutantsB
   let runs = [runA, runB]
       failures =
         [(domainLabel (suiteDomain run), name, outcomeText result) | run <- runs, (name, result) <- suiteCases run, result /= Right []]
@@ -93,8 +115,8 @@ main = do
               object
                 [ "loader_a_sha256" .= sha256Hex digestA
                 , "loader_b_sha256" .= sha256Hex digestB
-                , "bank_a_sha256" .= sha256Hex (sha256 (imageBytes (ownedBank ownedA)))
-                , "bank_b_sha256" .= sha256Hex (sha256 (imageBytes (ownedBank ownedB)))
+                , "owned_a_sha256" .= sha256Hex (sha256 (imageBytes (ownedImage ownedA)))
+                , "owned_b_sha256" .= sha256Hex (sha256 (imageBytes (ownedImage ownedB)))
                 ]
           , "cases" .=
               [ object ["domain" .= domainLabel (suiteDomain run), "case" .= name, "result" .= outcomeText result]
@@ -120,11 +142,29 @@ main = do
     outcomeText (Left message) = "failed: " ++ message
     outcomeText (Right []) = "ok"
     outcomeText (Right differences) = "failed: " ++ unwords differences
-    ownedFor domain = do
+    ownedFor domain stock = do
       let label = domainLabel domain
-      pieces <- mapM (\(name, a, b) -> Image (if domain == DomainA then a else b) <$> (required ("--carrier-" ++ label ++ "-" ++ name) >>= B.readFile)) carrierBases
-      bank <- Image bankOrigin <$> (required ("--bank-" ++ label) >>= B.readFile)
-      pure (Owned pieces bank)
+      stagedPath <- optional ("--staged-" ++ label)
+      case stagedPath of
+        Nothing -> do
+          pieces <- mapM (\(name, a, b) -> Image (if domain == DomainA then a else b) <$> (required ("--carrier-" ++ label ++ "-" ++ name) >>= B.readFile)) carrierBases
+          bank <- Image bankOrigin <$> (required ("--bank-" ++ label) >>= B.readFile)
+          pure (BankProbe pieces bank, mutants domain)
+        Just path -> do
+          staged <- Image (imageBase stock) <$> B.readFile path
+          unless (B.length (imageBytes staged) == B.length (imageBytes stock)) (failH "staged loader length differs from stock")
+          symbols <- required ("--staged-" ++ label ++ "-symbols") >>= readSymbols
+          probe <- required ("--probe-" ++ label ++ "-symbols") >>= readSymbols
+          union <- required "--carriers" >>= B.readFile >>= either (failH . show) pure . Union.parseUnion
+          let carriers = Union.domainMap union domain
+              irqEntries = filter ((== Union.IrqCache) . Union.entryGroup) (Union.mapEntries carriers)
+          entries <- mapM (\entry -> do
+            let Regions.GuestAddress stockAt = Union.entryAddress entry
+                name = if entry `elem` Union.activeEntries carriers then Union.entryVeneer entry else Union.entrySymbol entry
+            target <- findSymbol name symbols
+            pure (stockAt, Platform.symbolAddress target)) irqEntries
+          relocated <- mapM (relocateMutant probe symbols) (mutants domain)
+          pure (StagedLoader staged entries, relocated)
 
 required :: String -> IO FilePath
 required flag = optional flag >>= maybe (failH (flag ++ " is required")) pure

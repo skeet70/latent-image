@@ -106,6 +106,7 @@ haskell_binary(
         "//host:json",
         "//host:storage-budget",
         "//replacement/rtos_own_first/stage:own-first-artifact",
+        "//replacement/rtos_platform:aggregate",
         "//replacement/rtos_platform:platform-artifact",
     ],
 )
@@ -168,6 +169,7 @@ haskell_binary(
         "//host:json",
         "//host:storage-budget",
         "//replacement/rtos_own_first/stage:own-first-artifact",
+        "//replacement/rtos_platform:aggregate",
         "//replacement/rtos_platform:platform-artifact",
     ],
 )

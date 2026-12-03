@@ -8,6 +8,7 @@ module Replacement.RtosIrqControl.BankSuite
   , Owned (..)
   , Mutant (..)
   , SuiteRun (..)
+  , ownedImage
   , runBankSuite
   ) where
 
@@ -25,8 +26,11 @@ import System.FilePath ((</>))
 
 data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString}
 
--- | The owned role of one domain: carrier pieces written over the loader, and the bank body.
-data Owned = Owned {ownedCarrier :: [Image], ownedBank :: Image}
+data Owned = BankProbe [Image] Image | StagedLoader Image [(Word32, Word32)]
+
+ownedImage :: Owned -> Image
+ownedImage (BankProbe _ bank) = bank
+ownedImage (StagedLoader loader _) = loader
 
 -- | One instruction substituted in the bank body for one case; the comparison must fail.
 data Mutant = Mutant
@@ -371,13 +375,20 @@ caseSpec domain role loader owned bank suffix one =
     , caseKernel = Just (KernelCase (InstructionLimit 40000) Nothing (caseTpidrurw one) Nothing Nothing [R1, R2, R3, R12, Lr] [] (caseCache one) Nothing)
     }
   where
-    entry = atDomain domain (caseEntryA one)
+    stockEntry = atDomain domain (caseEntryA one)
+    entry = case (role, owned) of
+      (OwnedRole, StagedLoader _ entries) -> maybe (error ("missing staged IRQ entry " ++ hexWord32 stockEntry)) id (lookup stockEntry entries)
+      _ -> stockEntry
     kernelAt = ramAt domain kernelBase
     code = case role of
       Stock -> loader
-      OwnedRole -> foldl patchImage loader (ownedCarrier owned)
+      OwnedRole -> case owned of
+        BankProbe pieces _ -> foldl patchImage loader pieces
+        StagedLoader staged _ -> maybe staged id bank
     bankFor Stock = Nothing
-    bankFor OwnedRole = Just (maybe (ownedBank owned) id bank)
+    bankFor OwnedRole = case owned of
+      BankProbe _ body -> Just (maybe body id bank)
+      StagedLoader {} -> Nothing
 
 seed :: Register -> Word32
 seed register = 0xa5a5_0000 + fromIntegral (fromEnum register)
@@ -417,7 +428,7 @@ runBankSuite runner cacheRoot batchRoot domain loader owned mutants = do
       stockSpecs = map (caseSpec domain Stock loader owned Nothing "") selected
       ownedSpecs = map (caseSpec domain OwnedRole loader owned Nothing "") selected
       planned =
-        [ (mutantName mutant, mutate mutant (ownedBank owned) >>= \bank -> maybe (Left "mutant case is missing") (\one -> Right (one, caseSpec domain OwnedRole loader owned (Just bank) ("-mutant-" ++ mutantName mutant) one)) (M.lookup (mutantCase mutant) byName))
+        [ (mutantName mutant, mutate mutant (ownedImage owned) >>= \image -> maybe (Left "mutant case is missing") (\one -> Right (one, caseSpec domain OwnedRole loader owned (Just image) ("-mutant-" ++ mutantName mutant) one)) (M.lookup (mutantCase mutant) byName))
         | mutant <- mutants
         ]
       mutantSpecs = [spec | (_, Right (_, spec)) <- planned]
@@ -443,10 +454,12 @@ runBankSuite runner cacheRoot batchRoot domain loader owned mutants = do
         [ ( name
           , case plan of
               Left problem -> Left problem
-              Right (one, spec) -> case judge spec (caseId (caseSpec domain Stock loader owned Nothing "" one)) of
-                Left problem -> Left problem
-                Right [] -> Left "mutant was not detected"
-                Right differences -> Right differences
+              Right (one, spec)
+                | lookup (caseName one) results /= Just (Right []) -> Left "nominal case failed"
+                | otherwise -> case judge spec (caseId (caseSpec domain Stock loader owned Nothing "" one)) of
+                    Left problem -> Left problem
+                    Right [] -> Left "mutant was not detected"
+                    Right differences -> Right differences
           )
         | (name, plan) <- planned
         ]

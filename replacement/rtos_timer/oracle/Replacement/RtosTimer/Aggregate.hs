@@ -2,6 +2,8 @@
 
 module Replacement.RtosTimer.Aggregate
   ( Aggregate
+  , CarrierInput (..)
+  , aggregateEntry
   , loadAggregate
   , aggregateRegions
   , aggregateControlRegions
@@ -9,9 +11,10 @@ module Replacement.RtosTimer.Aggregate
   , admissionControls
   ) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (forM, forM_, unless)
 import qualified Data.ByteString as B
-import Data.List (isPrefixOf, nub, sort, sortOn)
+import Data.List (isPrefixOf, nub, sort, sortOn, stripPrefix)
+import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import Emulation.NativeObservation (GuestAddress (..), RegionId (..))
 import Emulation.OwnedCase
@@ -19,7 +22,12 @@ import qualified Replacement.RtosOwnFirst.Regions as R
 import qualified Replacement.RtosPlatform.Aggregate as A
 import qualified Replacement.RtosPlatform.Union as U
 
-data Aggregate = Aggregate A.AggregateImage [A.AggregateSymbol] [A.SectionPlacement]
+data CarrierInput = EffectiveSlice | StagedLoader
+
+data Aggregate = Aggregate A.AggregateImage [A.AggregateSymbol] [A.SectionPlacement] [(Word32, Word32)] [(Word32, Word32)]
+
+aggregateEntry :: Word32 -> Aggregate -> Word32
+aggregateEntry stock (Aggregate _ _ _ entries _) = fromMaybe stock (lookup stock entries)
 
 contains :: Word32 -> Word32 -> Word32 -> Word32 -> Bool
 contains base size address bytes = bytes > 0 && address >= base &&
@@ -31,19 +39,22 @@ disjoint address bytes (R.Extent (R.GuestAddress low) (R.GuestAddress high)) =
 
 placementAdmitted :: U.DomainMap -> A.SectionPlacement -> Bool
 placementAdmitted domain placement =
-  (executable placement || ".rodata" `isPrefixOf` A.placementSection placement) &&
-  any carrierContains (U.mapCarriers domain)
+  (executable placement || ".rodata" `isPrefixOf` inputSection placement) &&
+  any runContains (U.runs domain)
   where
-    carrierContains carrier = case U.carrierExtent carrier of
-      R.Extent (R.GuestAddress low) (R.GuestAddress high) ->
-        contains low (high - low) (A.placementAddress placement) (A.placementBytes placement)
+    runContains (R.Extent (R.GuestAddress low) (R.GuestAddress high)) =
+      contains low (high - low) (A.placementAddress placement) (A.placementBytes placement)
+
+inputSection :: A.SectionPlacement -> String
+inputSection placement = fromMaybe name (stripPrefix ".kernel_owned" name)
+  where name = A.placementSection placement
 
 executable :: A.SectionPlacement -> Bool
-executable = isPrefixOf ".text" . A.placementSection
+executable = isPrefixOf ".text" . inputSection
 
 symbolAdmitted :: U.DomainMap -> [A.SectionPlacement] -> A.AggregateSymbol -> Bool
 symbolAdmitted domain placements symbol
-  | "xm1_platform_veneer_" `isPrefixOf` A.symbolName symbol = any fixed (U.mapEntries domain)
+  | "xm1_platform_veneer_" `isPrefixOf` A.symbolName symbol = any fixed (U.activeEntries domain)
   | otherwise = any packed placements
   where
     fixed entry = A.symbolName symbol == U.entryVeneer entry &&
@@ -51,8 +62,8 @@ symbolAdmitted domain placements symbol
     packed placement = executable placement &&
       contains (A.placementAddress placement) (A.placementBytes placement) (A.symbolAddress symbol) (A.symbolSize symbol)
 
-loadAggregate :: [(Word32, Word32)] -> Word32 -> B.ByteString -> U.DomainMap -> FilePath -> FilePath -> FilePath -> IO Aggregate
-loadAggregate foreignCode loaderBase loaderBytes domain binPath symbolsPath placementsPath = do
+loadAggregate :: CarrierInput -> [(Word32, Word32)] -> Word32 -> B.ByteString -> U.DomainMap -> FilePath -> FilePath -> FilePath -> IO Aggregate
+loadAggregate source foreignCode loaderBase loaderBytes domain binPath symbolsPath placementsPath = do
   forM_ foreignCode $ \(address, bytes) ->
     unless (all (disjoint address bytes . U.carrierExtent) (U.mapCarriers domain))
       (fail ("foreign fixture code overlaps owned aggregate carrier: " ++ show (address, bytes)))
@@ -63,10 +74,15 @@ loadAggregate foreignCode loaderBase loaderBytes domain binPath symbolsPath plac
   forM_ (zip ordered (drop 1 ordered)) $ \(left, right) ->
     unless (toInteger (A.placementAddress left) + toInteger (A.placementBytes left) <= toInteger (A.placementAddress right))
       (fail "aggregate placements overlap")
-  image <- either fail pure . A.aggregateImage symbols =<< B.readFile binPath
+  bytes <- B.readFile binPath
+  image <- case source of
+    EffectiveSlice -> either fail pure (A.aggregateImage symbols bytes)
+    StagedLoader -> do
+      unless (B.length bytes == B.length loaderBytes) (fail "staged aggregate loader length differs from stock")
+      pure (A.AggregateImage loaderBase bytes)
   forM_ placements $ \placement -> do
     unless (placementAdmitted domain placement) (fail ("aggregate placement outside declared carriers: " ++ show placement))
-    forM_ (U.mapEntries domain) $ \entry -> case U.entryAddress entry of
+    forM_ (U.activeEntries domain) $ \entry -> case U.entryAddress entry of
       R.GuestAddress address ->
         unless (disjoint (A.placementAddress placement) (A.placementBytes placement)
           (R.Extent (R.GuestAddress address) (R.GuestAddress (address + 4))))
@@ -74,31 +90,49 @@ loadAggregate foreignCode loaderBase loaderBytes domain binPath symbolsPath plac
     either fail (const (pure ())) (A.sliceAggregate image (A.placementAddress placement) (A.placementBytes placement))
   forM_ symbols $ \symbol ->
     unless (symbolAdmitted domain placements symbol) (fail ("aggregate symbol outside packed code or exact fixed ABI: " ++ show symbol))
-  forM_ (filter ((== U.Timer) . U.entryGroup) (U.mapEntries domain)) $ \entry -> do
+  timerAddresses <- forM timerEntries $ \entry -> do
     let offset = if U.mapDomain domain == R.DomainA then 0 else 0x8ffc0
         expected = [("timer_initialize", 0x44a50), ("timer_insert", 0x44c60),
           ("timer_remove", 0x44ca8), ("timer_tick", 0x44d8c)]
     unless (any (\(name, address) -> U.entryName entry == name &&
       U.entryAddress entry == R.GuestAddress (address + offset)) expected)
       (fail ("aggregate timer ABI address differs: " ++ U.entryName entry))
-    unless (any (\symbol -> A.symbolName symbol == U.entryVeneer entry &&
-      R.GuestAddress (A.symbolAddress symbol) == U.entryAddress entry && A.symbolSize symbol == 4) symbols)
-      (fail ("aggregate timer veneer missing: " ++ U.entryName entry))
-    let body = U.entrySymbol entry ++ "_body"
-    unless (any ((== body) . A.symbolName) symbols) (fail ("aggregate timer body missing: " ++ body))
-  unless (length (filter ((== U.Timer) . U.entryGroup) (U.mapEntries domain)) == 4)
-    (fail "aggregate requires four timer ABI entries")
+    locateEntry symbols entry
+  unless (length timerAddresses == 4) (fail "aggregate requires four timer ABI entries")
+  callbacks <- mapM (locateEntry symbols)
+    [entry | entry <- U.mapEntries domain, U.entryName entry == "xm1_rtos_scheduler_delay_completion"]
   let payload = A.imageBytes image
       payloadBase = A.imageBase image
   unless (payloadBase >= loaderBase &&
       toInteger payloadBase + toInteger (B.length payload) <= toInteger loaderBase + toInteger (B.length loaderBytes))
     (fail "effective aggregate carrier slice is outside its loader")
   let offset = fromIntegral (payloadBase - loaderBase)
-      installed = B.take offset loaderBytes <> payload <> B.drop (offset + B.length payload) loaderBytes
-  pure (Aggregate (A.AggregateImage loaderBase installed) symbols placements)
+      installed = case source of
+        StagedLoader -> payload
+        EffectiveSlice -> B.take offset loaderBytes <> payload <> B.drop (offset + B.length payload) loaderBytes
+  pure (Aggregate (A.AggregateImage loaderBase installed) symbols placements (timerAddresses ++ callbacks) retainedMasks)
+  where
+    timerEntries = filter ((== U.Timer) . U.entryGroup) (U.mapEntries domain)
+    locateEntry symbols entry = do
+      let body = U.entrySymbol entry ++ "_body"
+          R.GuestAddress at = U.entryAddress entry
+      if U.entryAddress entry `elem` U.mapPrunedEntries domain
+        then case filter ((== body) . A.symbolName) symbols of
+          [symbol] -> pure (at, A.symbolAddress symbol)
+          _ -> fail ("aggregate body missing or duplicated: " ++ body)
+        else do
+          unless (any (\symbol -> A.symbolName symbol == U.entryVeneer entry &&
+            R.GuestAddress (A.symbolAddress symbol) == U.entryAddress entry && A.symbolSize symbol == 4) symbols)
+            (fail ("aggregate veneer missing: " ++ U.entryName entry))
+          pure (at, at)
+    retainedMasks =
+      [(at, bytes)
+      | (at, bytes) <- [(loaderBase + 0x2560, 8), (loaderBase + 0x2568, 12)]
+      , not (any ((== R.GuestAddress at) . U.entryAddress) (U.mapEntries domain))
+      ]
 
 aggregateRegions :: String -> Aggregate -> [CaseRegion]
-aggregateRegions label (Aggregate image _ placements) =
+aggregateRegions label (Aggregate image _ placements _ _) =
   [ mkRegion (RegionId (label ++ "-" ++ show index)) (GuestAddress (fromIntegral low))
       (fromIntegral (high - low)) (permission low)
       (either error id (A.sliceAggregate image low (high - low)))
@@ -115,8 +149,8 @@ aggregateRegions label (Aggregate image _ placements) =
       | otherwise = ReadExecute
 
 aggregateControlRegions :: String -> [(Word32, Word32)] -> Aggregate -> [CaseRegion]
-aggregateControlRegions label patches (Aggregate image symbols placements) =
-  aggregateRegions label (Aggregate (A.AggregateImage base patched) symbols placements)
+aggregateControlRegions label patches (Aggregate image symbols placements entries fixtures) =
+  aggregateRegions label (Aggregate (A.AggregateImage base patched) symbols placements entries fixtures)
   where
     base = A.imageBase image
     patched = foldl patch (A.imageBytes image) patches
@@ -128,10 +162,11 @@ aggregateControlRegions label patches (Aggregate image symbols placements) =
            in B.take offset bytes <> word32le value <> B.drop (offset + 4) bytes
 
 aggregateFunctions :: Aggregate -> [(Word32, Word32)]
-aggregateFunctions (Aggregate _ symbols placements) = compactFunctions roots spans
+aggregateFunctions (Aggregate _ symbols placements entries fixtures) = compactFunctions roots spans
   where
-    roots = [A.symbolAddress symbol | symbol <- symbols, "xm1_platform_veneer_" `isPrefixOf` A.symbolName symbol]
-    spans = [(A.symbolAddress symbol, A.symbolAddress symbol + A.symbolSize symbol) | symbol <- symbols] ++
+    roots = map fst fixtures ++ map snd entries ++ [A.symbolAddress symbol | symbol <- symbols, "xm1_platform_veneer_" `isPrefixOf` A.symbolName symbol]
+    spans = [(at, at + bytes) | (at, bytes) <- fixtures] ++
+      [(A.symbolAddress symbol, A.symbolAddress symbol + A.symbolSize symbol) | symbol <- symbols] ++
       [(A.placementAddress placement, A.placementAddress placement + A.placementBytes placement)
       | placement <- placements, executable placement]
 
@@ -175,7 +210,7 @@ admissionControls =
   where
     domain = U.DomainMap R.DomainA (R.GuestAddress 0x1000) 16
       [U.Entry U.Timer "timer" (R.GuestAddress 0x1000) "body" ".text.body" "xm1_platform_veneer_timer" False A.LoaderBody]
-      [U.Carrier U.Timer (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1010))] [] []
+      [U.Carrier U.Timer (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1010))] [] [] [] []
     veneer = A.AggregateSymbol "xm1_platform_veneer_timer" 0x1000 4
     packed = A.SectionPlacement 0x1004 8 ".text.body"
     readonly = A.SectionPlacement 0x100c 4 ".rodata.pool"
