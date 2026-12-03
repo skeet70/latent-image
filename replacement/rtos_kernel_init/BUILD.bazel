@@ -131,6 +131,7 @@ haskell_library(
         "//host:containers",
         "//host:filepath",
         "//replacement/rtos_own_first/stage:own-first-artifact",
+        "//replacement/rtos_timer/oracle:timer-oracle-lib",
     ],
 )
 
@@ -170,6 +171,7 @@ haskell_binary(
         "//host:storage-budget",
         "//replacement/fixed_image:contract",
         "//replacement/rtos_own_first/stage:own-first-artifact",
+        "//replacement/rtos_timer/oracle:timer-oracle-lib",
     ],
 )
 

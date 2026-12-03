@@ -1,5 +1,6 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 -- | Checked parsing of the native runner's output.
 --
 -- The parser owns the wire-independent checks shared by every consumer:
@@ -28,7 +29,8 @@ module Emulation.NativeObservation
   , SystemRegister (..)
   , Maintenance (..)
   , WriteValue (..)
-  , Ordered (..)
+  , Ordered (OrderedWrite, OrderedDeviceRead, OrderedBarrier, OrderedSystemWrite, OrderedMaintenance)
+  , barrierPc
   , KernelObservation (..)
   , Coverage (..)
   , NativeObservation (..)
@@ -212,11 +214,29 @@ data Ordered
   = OrderedWrite Write WriteValue
   | -- | A read of a device region, with the value it loaded.
     OrderedDeviceRead Write WriteValue
-  | OrderedBarrier Barrier
+  | ObservedBarrier Barrier (Maybe GuestAddress)
   | OrderedSystemWrite SystemRegister Word32
   | -- | A maintenance operation and its Rt operand.
     OrderedMaintenance Maintenance Word32
-  deriving (Eq, Show)
+  deriving (Show)
+
+pattern OrderedBarrier :: Barrier -> Ordered
+pattern OrderedBarrier barrier <- ObservedBarrier barrier _
+  where OrderedBarrier barrier = ObservedBarrier barrier Nothing
+
+{-# COMPLETE OrderedWrite, OrderedDeviceRead, OrderedBarrier, OrderedSystemWrite, OrderedMaintenance #-}
+
+barrierPc :: Ordered -> Maybe GuestAddress
+barrierPc (ObservedBarrier _ pc) = pc
+barrierPc _ = Nothing
+
+instance Eq Ordered where
+  OrderedWrite lhs lv == OrderedWrite rhs rv = lhs == rhs && lv == rv
+  OrderedDeviceRead lhs lv == OrderedDeviceRead rhs rv = lhs == rhs && lv == rv
+  OrderedBarrier lhs == OrderedBarrier rhs = lhs == rhs
+  OrderedSystemWrite lhs lv == OrderedSystemWrite rhs rv = lhs == rhs && lv == rv
+  OrderedMaintenance lhs lv == OrderedMaintenance rhs rv = lhs == rhs && lv == rv
+  _ == _ = False
 
 -- | What a kernel case reports beyond a privileged case.
 data KernelObservation = KernelObservation
@@ -539,7 +559,12 @@ parseProvenance limit total value = case value of
       "write" -> (\row stored -> Just (OrderedWrite row stored)) <$> access entry <*> writeValue entry
       "read" -> Nothing <$ access entry
       "device_read" -> (\row loaded -> Just (OrderedDeviceRead row loaded)) <$> access entry <*> writeValue entry
-      "barrier" -> Just . OrderedBarrier <$> barrier (str (get entry "barrier"))
+      "barrier" -> do
+        kind <- barrier (str (get entry "barrier"))
+        pc <- case get entry "pc" of
+          Null -> pure Nothing
+          raw -> maybe (Left MalformedProvenanceAddress) (Right . Just . GuestAddress . fromIntegral) (parseWord32 (str raw))
+        pure (Just (ObservedBarrier kind pc))
       "system" -> Just <$> systemWrite entry
       "maintenance" -> Just <$> maintenance entry
       _ -> Left MalformedProvenanceKind

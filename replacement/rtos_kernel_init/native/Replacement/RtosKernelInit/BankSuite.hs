@@ -8,6 +8,8 @@ module Replacement.RtosKernelInit.BankSuite
   , Owned (..)
   , Mutant (..)
   , SuiteRun (..)
+  , readWordAt
+  , ownedImage
   , runBankSuite
   ) where
 
@@ -21,12 +23,18 @@ import qualified Emulation.NativeObservation as N
 import Emulation.NativeObservation hiding (GuestAddress)
 import Emulation.OwnedCase
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
+import qualified Replacement.RtosTimer.Layout as Timer
 import System.FilePath ((</>))
 
 data Image = Image {imageBase :: Word32, imageBytes :: B.ByteString}
 
--- | The owned role of one domain: carrier pieces written over the loader, and the bank body.
-data Owned = Owned {ownedCarrier :: [Image], ownedBank :: Image}
+data Owned
+  = BankProbe [Image] Image
+  | StagedLoader Image [(String, Word32)] Timer.Facts
+
+ownedImage :: Owned -> Image
+ownedImage (BankProbe _ bank) = bank
+ownedImage (StagedLoader loader _ _) = loader
 
 -- | One instruction substituted in the bank body for one case; the comparison must fail.
 data Mutant = Mutant
@@ -41,6 +49,8 @@ data SuiteRun = SuiteRun
   { suiteDomain :: Domain
   , suiteCases :: [(String, Either String [String])]
   , suiteMutants :: [(String, Either String [String])]
+  , suiteReleaseOrder :: [(String, [String])]
+  , suiteReleaseMutants :: [(String, Either String [String])]
   , suiteReuse :: (BatchReuse, BatchReuse, BatchReuse)
   }
 
@@ -61,10 +71,28 @@ data Entry
   | FixedPools
   | Objects
 
+entrySymbol :: Domain -> Entry -> String
+entrySymbol domain entry = "xm1_rtos_kernel_" ++ name ++ "_" ++ domainLabel domain
+  where
+    name = case entry of
+      Publish -> "publish_interfaces"
+      Start -> "start"
+      TickTimer -> "start_tick_timer"
+      ConfigureCore -> "configure_core"
+      OwnerContexts -> "initialize_owner_contexts"
+      InitializeTasks -> "initialize_tasks"
+      Autostart -> "autostart_tasks"
+      Semaphores -> "initialize_semaphores"
+      EventFlags -> "initialize_event_flags"
+      DataQueues -> "initialize_data_queues"
+      Mailboxes -> "initialize_mailboxes"
+      FixedPools -> "initialize_fixed_pools"
+      Objects -> "initialize_objects"
+
 -- | A stop is a retained routine's entry; 'StopsWithArgument' also compares the R0 it receives.
 data Ending = Returns | StopsAt Retained | StopsWithArgument Retained
 
-data Retained = Rendezvous | Dispatch
+data Retained = Rendezvous | Dispatch | ResetCoreSync
 
 -- | Words are A addresses; 'ramAt' maps them. 'caseWords' override the pattern.
 data Case = Case
@@ -110,6 +138,8 @@ retainedAddress DomainA Rendezvous = 0x43934
 retainedAddress DomainB Rendezvous = 0xd3934
 retainedAddress DomainA Dispatch = 0x43688
 retainedAddress DomainB Dispatch = 0xd3688
+retainedAddress DomainA ResetCoreSync = 0x4386c
+retainedAddress DomainB ResetCoreSync = 0xd386c
 
 -- | `0x424f8`: reads and writes CPACR, which the runner refuses; `bx lr` replaces its first word in both roles.
 vfpEnable :: Domain -> Word32
@@ -284,7 +314,7 @@ caseSpec domain role loader owned bank suffix one =
     { caseId = caseName one ++ suffix ++ "-" ++ domainLabel domain
     , caseProvenance = "X-M1 1.50 kernel startup, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3 and loader disassembly; synthetic kernel, shared, timer and controller state"
     , caseExclusion = "Stack bytes, R0-R3, R12 and LR, NZCV, and at a stop R4-R11 and SP, are excluded. The VFP enable's first word is `bx lr` in both roles. Controller and timer words are memory-backed, not device models."
-    , caseEntry = wire (entryAddress domain (caseAt one))
+    , caseEntry = wire entry
     , caseExit = wire exitAddress
     , caseRegions =
         [ region "code" (imageBase code) (fromIntegral (slot - imageBase code)) ReadExecute (imageBytes (slice code (imageBase code) slot))
@@ -311,23 +341,33 @@ caseSpec domain role loader owned bank suffix one =
         _ -> StopAddress
     , caseExpectedRegisters = case stopOf (caseEnding one) of
         Nothing -> (Sp, stackPointer) : [(register, seed register) | register <- [R4 .. R11]]
-        Just retained -> [(Pc, retainedAddress domain retained)]
+        Just retained -> [(Pc, stop retained)]
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
     , caseCp14Identity = Just (caseIdentity one)
-    , caseKernel = Just (KernelCase (InstructionLimit 4000000) (wire . retainedAddress domain <$> stopOf (caseEnding one)) Nothing Nothing Nothing [R0, R1, R2, R3, R12, Lr] [] Nothing (Just retainedRows))
+    , caseKernel = Just (KernelCase (InstructionLimit 4000000) (wire . stop <$> stopOf (caseEnding one)) Nothing Nothing Nothing [R0, R1, R2, R3, R12, Lr] [] Nothing (Just retainedRows))
     }
   where
     kernelAt = ramAt domain kernelBase
-    entry = entryAddress domain (caseAt one)
+    entry = resolve (entrySymbol domain (caseAt one)) (entryAddress domain (caseAt one))
+    stop Rendezvous = retainedAddress domain Rendezvous
+    stop Dispatch = resolve "xm1_rtos_scheduler_no_save" (retainedAddress domain Dispatch)
+    stop ResetCoreSync = retainedAddress domain ResetCoreSync
+    resolve name fallback = case (role, owned) of
+      (OwnedRole, StagedLoader _ symbols _) -> maybe (error ("missing staged symbol " ++ name)) id (lookup name symbols)
+      _ -> fallback
     slot = vectorSlot domain
     stub = Image (vfpEnable domain) (word32le 0xe12f_ff1e)
     code = case role of
       Stock -> patchImage loader stub
-      OwnedRole -> foldl patchImage loader (ownedCarrier owned ++ [stub])
+      OwnedRole -> case owned of
+        BankProbe pieces _ -> foldl patchImage loader (pieces ++ [stub])
+        StagedLoader staged _ _ -> patchImage (maybe staged id bank) stub
     codeEnd = imageBase code + fromIntegral (B.length (imageBytes code))
     bankFor Stock = Nothing
-    bankFor OwnedRole = Just (maybe (ownedBank owned) id bank)
+    bankFor OwnedRole = case owned of
+      BankProbe _ body -> Just (maybe body id bank)
+      StagedLoader {} -> Nothing
 
 stopOf :: Ending -> Maybe Retained
 stopOf Returns = Nothing
@@ -355,20 +395,80 @@ comparedWrites domain observation = do
   order <- observedOrder kernel
   pure [(write, value) | OrderedWrite write@(Write (N.GuestAddress wide) _) value <- order, inCompared domain (fromIntegral wide)]
 
-compareCase :: Domain -> Case -> CaseSpec -> NativeObservation -> NativeObservation -> [String]
-compareCase domain one spec stock owned =
-  ["stock ended " ++ show (caseOutcome spec stock) | caseOutcome spec stock /= expected]
-    ++ ["owned ended " ++ show (caseOutcome spec owned) | caseOutcome spec owned /= expected]
+data TimerPublication = TimerPublication
+  { publicationRegion :: RegionId
+  , publicationBase :: Word32
+  , publicationAddress :: Word32
+  , publicationStock :: Word32
+  , publicationOwned :: Word32
+  }
+
+timerPublications :: Owned -> Domain -> Case -> [TimerPublication]
+timerPublications (StagedLoader _ _ facts) domain one = case caseAt one of
+  Start -> TimerPublication (RegionId "shared") sharedBase (ownConfig domain + 0x20) stock arena : contextCopy
+  _ -> []
+  where
+    stock = Timer.dfTimerHeap (Timer.domainFacts facts domain)
+    arena = Timer.spanStart (Timer.arenaGuest (Timer.arenaFor facts domain))
+    contextCopy = case caseEnding one of
+      StopsWithArgument Dispatch ->
+        [TimerPublication (RegionId "kernel") (ramAt domain kernelBase)
+          (ownContext domain + Timer.contextTimerHeap (Timer.factsContext facts)) stock arena]
+      _ -> []
+timerPublications (BankProbe _ _) _ _ = []
+
+publicationOffset :: TimerPublication -> Int
+publicationOffset site = fromIntegral (publicationAddress site - publicationBase site)
+
+comparePublications :: [TimerPublication] -> NativeObservation -> NativeObservation -> [String]
+comparePublications publications stock owned =
+  [role ++ " timer publication differs at " ++ hexWord32 (publicationAddress site)
+  | (role, observation, expected) <- [("stock", stock, publicationStock), ("owned", owned, publicationOwned)]
+  , site <- publications
+  , let observed = readWordAt <$> lookup (publicationRegion site) (nativeMemory observation) <*> pure (publicationOffset site)
+  , observed /= Just (expected site)
+  ]
+
+normalizePublicationBytes :: [TimerPublication] -> RegionId -> B.ByteString -> B.ByteString
+normalizePublicationBytes publications ident original = foldl normalize original publications
+  where
+    normalize bytes site
+      | publicationRegion site == ident && readWordAt bytes offset == publicationOwned site =
+          B.take offset bytes <> word32le (publicationStock site) <> B.drop (offset + 4) bytes
+      | otherwise = bytes
+      where offset = publicationOffset site
+
+normalizePublicationWrite :: [TimerPublication] -> (Write, WriteValue) -> (Write, WriteValue)
+normalizePublicationWrite publications original@(write@(Write (N.GuestAddress at) (WriteBytes width)), WriteValue value)
+  | width == 4
+  , [site] <- [site | site <- publications, fromIntegral (publicationAddress site) == at]
+  , fromIntegral (publicationOwned site) == value =
+      (write, WriteValue (fromIntegral (publicationStock site)))
+  | otherwise = original
+
+deviceOrder :: CaseSpec -> NativeObservation -> Maybe [PlatformEvent]
+deviceOrder spec = fmap (filter compared) . platformOrder spec
+  where
+    compared (PlatformBarrier _) = False
+    compared _ = True
+
+compareCase :: Owned -> Domain -> Case -> CaseSpec -> CaseSpec -> NativeObservation -> NativeObservation -> [String]
+compareCase image domain one stockSpec ownedSpec stock owned =
+  ["stock ended " ++ show (caseOutcome stockSpec stock) | caseOutcome stockSpec stock /= expected stockSpec]
+    ++ ["owned ended " ++ show (caseOutcome ownedSpec owned) | caseOutcome ownedSpec owned /= expected ownedSpec]
     ++ registers
     ++ ["CPSR control differs" | fmap cpsrControl (N.lookupRegister Cpsr stock) /= fmap cpsrControl (N.lookupRegister Cpsr owned)]
-    ++ [name ++ " bytes differ" | name <- comparedRegions, lookup (RegionId name) (nativeMemory stock) /= lookup (RegionId name) (nativeMemory owned)]
-    ++ ["ordered writes differ" | comparedWrites domain stock /= comparedWrites domain owned]
+    ++ comparePublications publications stock owned
+    ++ [name ++ " bytes differ" | name <- comparedRegions, let ident = RegionId name,
+          lookup ident (nativeMemory stock) /= (normalizePublicationBytes publications ident <$> lookup ident (nativeMemory owned))]
+    ++ ["ordered writes differ" | comparedWrites domain stock /= (map (normalizePublicationWrite publications) <$> comparedWrites domain owned)]
     ++ ["ordered writes truncated" | comparedWrites domain stock == Nothing || comparedWrites domain owned == Nothing]
-    ++ ["ordered device operations and barriers differ" | platformOrder spec stock /= platformOrder spec owned]
+    ++ ["ordered device and system operations differ" | deviceOrder stockSpec stock /= deviceOrder ownedSpec owned]
   where
-    expected = case stopOf (caseEnding one) of
+    publications = timerPublications image domain one
+    expected spec = case lookup Pc (caseExpectedRegisters spec) of
       Nothing -> OutcomeReturned
-      Just retained -> OutcomeStopped (wire (retainedAddress domain retained))
+      Just retained -> OutcomeStopped (wire retained)
     registers = case caseEnding one of
       Returns ->
         ["callee-saved " ++ show register ++ " differs" | register <- [R4 .. R11], N.lookupRegister register stock /= N.lookupRegister register owned]
@@ -376,14 +476,72 @@ compareCase domain one spec stock owned =
       StopsAt _ -> []
       StopsWithArgument _ -> ["R0 at the stop differs" | N.lookupRegister R0 stock /= N.lookupRegister R0 owned]
 
-runBankSuite :: FilePath -> FilePath -> FilePath -> Domain -> Image -> Owned -> [Mutant] -> IO SuiteRun
-runBankSuite runner cacheRoot batchRoot domain loader owned mutants = do
+data ReleaseOrderFailure = DidNotReachReset | MissingReleaseProvenance | ReleaseBarrierOrder | MissingReleaseObservation
+  deriving (Eq, Show)
+
+releaseOrder :: Domain -> CaseSpec -> NativeObservation -> [ReleaseOrderFailure]
+releaseOrder domain spec observation =
+  [DidNotReachReset | caseOutcome spec observation /= OutcomeStopped (wire (retainedAddress domain ResetCoreSync)) || not linkedCall]
+    ++ case nativeKernel observation >>= observedOrder of
+      Nothing -> [MissingReleaseProvenance]
+      Just events -> case dropWhile (not . releasesPeer) events of
+        _ : after | any dsbSy after -> []
+        _ -> [ReleaseBarrierOrder]
+  where
+    linkedCall = case N.lookupRegister Lr observation of
+      Just lr | lr >= 4 && lr .&. 3 == 0 -> maybe False isCall (wordAt (fromIntegral (lr - 4)))
+      _ -> False
+    isCall word = word .&. 0xff000000 == 0xeb000000 || word .&. 0xfffffff0 == 0xe12fff30
+    releasesPeer (OrderedWrite (Write at (WriteBytes 4)) (WriteValue 1)) = at == wire 0x400a00c4
+    releasesPeer _ = False
+    dsbSy row@(OrderedBarrier Dsb) = case barrierPc row of
+      Just (N.GuestAddress pc) -> wordAt pc == Just 0xf57ff04f
+      Nothing -> False
+    dsbSy _ = False
+    wordAt pc = case [readWordAt code (fromIntegral (pc - start))
+      | CaseRegion description ReadExecute <- caseRegions spec
+      , (_, N.GuestAddress start, bytes) <- N.regionBounds [description]
+      , (_, code) <- N.regionInitialBytes [description]
+      , pc >= start, pc - start + 4 <= fromIntegral bytes
+      ] of
+      [word] -> Just word
+      _ -> Nothing
+
+runReleaseOrder :: FilePath -> FilePath -> FilePath -> Domain -> Image -> Owned -> Mutant
+  -> IO ([(String, [String])], [(String, Either String [String])])
+runReleaseOrder runner cacheRoot directory domain loader owned removeBarrier = do
+  withoutBarrier <- either fail pure (mutate removeBarrier image)
+  beforeRelease <- either fail pure (mutate storeToDsb image >>= mutate dsbToStore)
+  let roles =
+        [ ("stock", Stock, Nothing)
+        , ("owned", OwnedRole, Nothing)
+        , (mutantName removeBarrier, OwnedRole, Just withoutBarrier)
+        , ("start-primary-dsb-before-release", OwnedRole, Just beforeRelease)
+        ]
+      specs = [(role, caseSpec domain kind loader owned patched ("-" ++ role) one) | (role, kind, patched) <- roles]
+  (_, observations) <- writeBatch directory (map snd specs) >>= cachedObservedBatch cacheRoot runner
+  let byId = M.fromList [(caseIdText ident, observation) | (ident, observation) <- observations]
+      judged = [(role, maybe [MissingReleaseObservation] (releaseOrder domain spec) (M.lookup (caseId spec) byId)) | (role, spec) <- specs]
+      (nominal, wrong) = splitAt 2 judged
+      control (name, differences)
+        | any (not . null . snd) nominal = (name, Left "release order nominal case failed")
+        | differences == [ReleaseBarrierOrder] = (name, Right (map show differences))
+        | otherwise = (name, Left ("expected a release order difference, got " ++ show differences))
+  pure ([(role, map show differences) | (role, differences) <- nominal], map control wrong)
+  where
+    one = (base "start-primary-release-order" Start) {caseEnding = StopsAt ResetCoreSync}
+    image = ownedImage owned
+    storeToDsb = removeBarrier {mutantAddress = mutantAddress removeBarrier - 4, mutantExpected = 0xe5801000, mutantWord = 0xf57ff04f}
+    dsbToStore = removeBarrier {mutantWord = 0xe5801000}
+
+runBankSuite :: FilePath -> FilePath -> FilePath -> Domain -> Image -> Owned -> Mutant -> [Mutant] -> IO SuiteRun
+runBankSuite runner cacheRoot batchRoot domain loader owned releaseMutant mutants = do
   let selected = cases domain
       byName = M.fromList [(caseName one, one) | one <- selected]
       stockSpecs = map (caseSpec domain Stock loader owned Nothing "") selected
       ownedSpecs = map (caseSpec domain OwnedRole loader owned Nothing "") selected
       planned =
-        [ (mutantName mutant, mutate mutant (ownedBank owned) >>= \bank -> maybe (Left "mutant case is missing") (\one -> Right (one, caseSpec domain OwnedRole loader owned (Just bank) ("-mutant-" ++ mutantName mutant) one)) (M.lookup (mutantCase mutant) byName))
+        [ (mutantName mutant, mutate mutant (ownedImage owned) >>= \image -> maybe (Left "mutant case is missing") (\one -> Right (one, caseSpec domain OwnedRole loader owned (Just image) ("-mutant-" ++ mutantName mutant) one)) (M.lookup (mutantCase mutant) byName))
         | mutant <- mutants
         ]
       mutantSpecs = [spec | (_, Right (_, spec)) <- planned]
@@ -399,22 +557,25 @@ runBankSuite runner cacheRoot batchRoot domain loader owned mutants = do
       else writeBatch (directory </> "mutants") mutantSpecs >>= cachedObservedBatch cacheRoot runner
   let reference = M.fromList [(caseIdText ident, observation) | (ident, observation) <- stockRaw]
       subject = M.fromList [(caseIdText ident, observation) | (ident, observation) <- ownedRaw ++ mutantRaw]
-      judge one spec stockId = case (M.lookup stockId reference, M.lookup (caseId spec) subject) of
-        (Just stockObservation, Just ownedObservation) -> Right (compareCase domain one spec stockObservation ownedObservation)
+      judge one spec stockSpec = case (M.lookup (caseId stockSpec) reference, M.lookup (caseId spec) subject) of
+        (Just stockObservation, Just ownedObservation) -> Right (compareCase owned domain one stockSpec spec stockObservation ownedObservation)
         (Nothing, _) -> Left "stock case did not run"
         (_, Nothing) -> Left "owned case did not run"
   results <- forM (zip selected stockSpecs) $ \(one, stockSpec) ->
-    pure (caseName one, judge one (caseSpec domain OwnedRole loader owned Nothing "" one) (caseId stockSpec))
+    pure (caseName one, judge one (caseSpec domain OwnedRole loader owned Nothing "" one) stockSpec)
   let mutantResults =
         [ ( name
           , case plan of
               Left problem -> Left problem
-              Right (one, spec) -> case judge one spec (caseId (caseSpec domain Stock loader owned Nothing "" one)) of
-                Left problem -> Left problem
-                Right [] -> Left "mutant was not detected"
-                Right differences -> Right differences
+              Right (one, spec)
+                | lookup (caseName one) results /= Just (Right []) -> Left "nominal case failed"
+                | otherwise -> case judge one spec (caseSpec domain Stock loader owned Nothing "" one) of
+                    Left problem -> Left problem
+                    Right [] -> Left "mutant was not detected"
+                    Right differences -> Right differences
           )
         | (name, plan) <- planned
         ]
   unless (length stockRaw == length selected && length ownedRaw == length selected && length mutantRaw == length mutantSpecs) (fail "native observations do not cover the kernel startup case set")
-  pure (SuiteRun domain results mutantResults (stockReuse, ownedReuse, mutantReuse))
+  (orderCases, orderMutants) <- runReleaseOrder runner cacheRoot (directory </> "release-order") domain loader owned releaseMutant
+  pure (SuiteRun domain results mutantResults orderCases orderMutants (stockReuse, ownedReuse, mutantReuse))
