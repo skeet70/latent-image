@@ -73,11 +73,11 @@ Neither route enters `family-flag-poll`, `family-flag-wait`, `helper-block` or `
 
 In that qualified aggregate the six mailbox extents remain stock; in the standalone stage they are owned and three are entered (`send`, `receive`, `timed receive`), while `create`, `delete` and `poll` are not entered by the boot route. The boot route reaches no flag wait or poll. Run results, the four verdicts and the image identities are in E-RTOS-EVENT-FLAG-AGGREGATE-150.
 
-### Kernel groups in the fixed bank
+### Kernel groups in the pooled loaders
 
-The default fixed link carries the four timer entries, 32 IRQ/cache entries and 13 kernel startup entries per domain. Their loader carriers keep only stock-address veneers and trap fill. IRQ/cache and startup take the stock extents pinned in their native probe links; the timer moves out of its existing carrier. Standalone probe and carrier builds keep their previous switch-table configuration.
+The timer, IRQ/cache and kernel startup groups link into each loader's retired RTOS carriers together with the other owned RTOS sections; the fixed bank is unchanged. `carriers.json` lists per domain the `stock_words` that keep their stock bytes for retained readers and the `pruned_entries` that keep no stock-address veneer. `stage-platform stage` refuses a retained or owned constant that reaches a pruned entry's word: retained loader, image 4/5/6 and bank bytes through the retained-reference scan, owned loader code through the linked ELF (`--emit-relocs`), counting relocations to absolute symbols, unrelocated words and out-of-section branches, and register values formed by MOVW/MOVT, literal loads, MOV and ADD/SUB of an immediate. `stage-platform owned-references CARRIERS ELF_A ELF_B` lists the owned hits.
 
-The [timer](../reports/rtos-timer-family.md), [IRQ/cache](../reports/rtos-irq-cache-services.md) and [kernel startup](../reports/rtos-kernel-startup.md) native comparisons use separate probe links. They do not establish from-reset behavior of the combined bank.
+The [timer](../reports/rtos-timer-family.md), [IRQ/cache](../reports/rtos-irq-cache-services.md) and [kernel startup](../reports/rtos-kernel-startup.md) native comparisons use separate probe links. They do not establish from-reset behavior of the pooled loaders.
 
 ### Mailbox-inclusive placement boundary
 

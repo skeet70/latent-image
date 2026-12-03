@@ -32,8 +32,8 @@ stage() {
     "$out/image5.bin" "$out/entry.DAT" "$out/saclac-contract.json" "$out/artifact/runtime.bin" "$out/publications.json"
   cp "$image.symbols" "$out/artifact/runtime.symbols"
   "$P/stage-platform" stage "$CARRIERS" \
-    "$P/platform-a$suffix.bin" "$P/platform-a$suffix.symbols" "$P/platform-a$suffix.disasm" "$P/placement-a$suffix.json" \
-    "$P/platform-b$suffix.bin" "$P/platform-b$suffix.symbols" "$P/platform-b$suffix.disasm" "$P/placement-b$suffix.json" \
+    "$P/platform-a$suffix.bin" "$P/platform-a$suffix.elf" "$P/platform-a$suffix.symbols" "$P/platform-a$suffix.disasm" "$P/placement-a$suffix.json" \
+    "$P/platform-b$suffix.bin" "$P/platform-b$suffix.elf" "$P/platform-b$suffix.symbols" "$P/platform-b$suffix.disasm" "$P/placement-b$suffix.json" \
     "$image.symbols" "$XM1_RUN_WORK/first-stage.DAT" "$STOCK_LOADER_A" "$STOCK_LOADER_B" "$ID4" "$ID5" "$ID6" "$out/artifact/runtime.bin" "$out/platform"
   "$B/replacement/fixed_image/stage-fixed-image" "$B/lz/lz-encode" "$B/host/firmware/rebuild-update" "$B/lz/fflzd" \
     "$out/platform/candidate.DAT" "$out/artifact/runtime.bin" "$image.symbols" "$out/publications.json" \

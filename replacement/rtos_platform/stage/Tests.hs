@@ -20,6 +20,7 @@ import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress 
 import Replacement.RtosPlatform.Artifact
 import Replacement.RtosPlatform.Bank
 import Replacement.RtosPlatform.Place
+import Replacement.RtosPlatform.Retained
 import Replacement.RtosPlatform.Union
 import qualified Replacement.RtosPlatform.Aggregate as Aggregate
 import System.Environment (getArgs)
@@ -151,12 +152,26 @@ main = do
   expectLeft "retained word cannot be part of a link region"
     (\err -> case err of StockWordInCarrier DomainA (GuestAddress 0x40444) _ -> True; _ -> False)
     (parseUnion (encodeUnion protectedUnion))
-  let caller = GuestAddress 0x40500
-      instructions = Extent caller (GuestAddress 0x40510)
-      materializedEntry = B.concat (map U.putWord32 [0xe3003430, 0xe3a00000, 0xe3403004, 0xe12fff33])
-  expectLeft "owned indirect call through a materialized pruned address refuses admission"
-    (\err -> case err of PrunedOwnedCall DomainA (GuestAddress 0x4050c) (GuestAddress 0x40430) -> True; _ -> False)
-    (admitOwnedClosure DomainA [GuestAddress 0x40430] caller materializedEntry [instructions])
+  let adapter = GuestAddress 0x412bc
+      publisher = OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30102bc, 0xe3400004, 0xe5810018]))] []
+      prunedUse kind site err = case err of
+        OwnedPrunedReference DomainA (Reference (GuestAddress at) found (Extent start _)) -> at == site && found == kind && start == adapter
+        _ -> False
+  expectLeft "owned code publishing a pruned adapter address refuses admission"
+    (prunedUse WideAddress 0x40504) (admitOwnedReferences DomainA [adapter] publisher)
+  expectLeft "an adapter derived by ADD from a split MOVW/MOVT refuses admission"
+    (\err -> case err of OwnedPrunedReference DomainA (Reference (GuestAddress 0x4050c) WideAddress (Extent (GuestAddress 0x412cc) _)) -> True; _ -> False)
+    (admitOwnedReferences DomainA [GuestAddress 0x412cc]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xe59f00a0, 0xe3402004, 0xe2823010]))] []))
+  check "a relocated owned address placed over a pruned entry passes"
+    (admitOwnedReferences DomainA [adapter] publisher
+      { ownedRelocations = [Relocated (GuestAddress site) adapter AddressWord SectionSymbol | site <- [0x40500, 0x40504]] } == Right ())
+  expectLeft "an owned literal-pool word holding a pruned entry refuses admission"
+    (prunedUse AddressWord 0x40508)
+    (admitOwnedReferences DomainA [adapter] (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe59f3000, 0xe12fff33, 0x000412bc]))] []))
+  expectLeft "a relocation to an absolute symbol at a pruned entry refuses admission"
+    (prunedUse DirectBranch 0x40500)
+    (admitOwnedReferences DomainA [adapter] (OwnedLink [(GuestAddress 0x40500, U.putWord32 0xeb00036d)] [Relocated (GuestAddress 0x40500) adapter DirectBranch AbsoluteSymbol]))
   let carrierImports = "{\"fill_word\":\"0xe7f000f0\",\"domains\":{\"a\":{\"carriers\":[],\"entries\":[{\"address\":\"0x40430\",\"symbol\":\"kept\"},{\"address\":\"0x40440\",\"symbol\":\"pruned\"}],\"pruned_entries\":[\"0x40440\"]},\"b\":{\"carriers\":[],\"entries\":[]}}}"
   check "fixed-bank imports exclude pruned loader entries"
     (fmap (map Aggregate.carrierEntrySymbol . Aggregate.carrierEntriesA) (Aggregate.parseCarrierUnion carrierImports) == Right ["kept"])

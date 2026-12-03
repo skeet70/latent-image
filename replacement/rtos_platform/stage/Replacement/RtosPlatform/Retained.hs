@@ -1,15 +1,21 @@
 module Replacement.RtosPlatform.Retained
   ( ReferenceKind (..)
   , Reference (..)
+  , RelocationSymbol (..)
+  , Relocated (..)
+  , OwnedLink (..)
   , retainedReferences
-  , materializedCalls
+  , ownedLink
+  , ownedReferences
   ) where
 
 import qualified A32 as A
+import qualified ArmElf as E
 import Data.Bits ((.&.), (.|.), shiftL, shiftR, testBit)
-import qualified Data.IntMap.Strict as M
 import qualified Data.ByteString as B
 import Data.Int (Int32)
+import qualified Data.IntMap.Strict as M
+import qualified Data.Set as S
 import Data.Word (Word32)
 import qualified FujiAF.UpdateContainer as U
 import Replacement.RtosOwnFirst.Regions (Extent (..), GuestAddress (..), extentContains)
@@ -53,46 +59,89 @@ retainedReferences carriers entries replaced (GuestAddress base) bytes =
       , cond == cond', reg == reg' = [(WideAddress, hi `shiftL` 16 .|. lo, 4)]
       | otherwise = []
 
--- The scan's extents contain instruction bytes only.
-materializedCalls :: GuestAddress -> B.ByteString -> [Extent] -> [(GuestAddress, GuestAddress)]
-materializedCalls (GuestAddress base) bytes = concatMap scan
+data RelocationSymbol = SectionSymbol | AbsoluteSymbol deriving (Eq, Show)
+
+data Relocated = Relocated
+  { relocatedSite :: GuestAddress
+  , relocatedTarget :: GuestAddress
+  , relocatedKind :: ReferenceKind
+  , relocatedSymbol :: RelocationSymbol
+  } deriving (Eq, Show)
+
+-- | The allocated bytes and relocations of one linked owned image.
+data OwnedLink = OwnedLink
+  { ownedSections :: [(GuestAddress, B.ByteString)]
+  , ownedRelocations :: [Relocated]
+  } deriving (Eq, Show)
+
+-- | Requires an image linked with --emit-relocs. A relocation's target is its symbol's value.
+ownedLink :: E.Elf -> Either String OwnedLink
+ownedLink elf = do
+  records <- E.relocationRecords elf
+  pure OwnedLink
+    { ownedSections =
+        [ (GuestAddress (E.sectionAddress s), B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) (E.elfBytes elf)))
+        | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1 ]
+    , ownedRelocations =
+        [ Relocated (GuestAddress (E.relocationSite r)) (GuestAddress (E.symbolValue (E.relocationSymbol r)))
+            (if E.relocationType r `elem` [1, 28, 29] then DirectBranch else AddressWord)
+            (if E.symbolSection (E.relocationSymbol r) == E.Absolute then AbsoluteSymbol else SectionSymbol)
+        | r <- records ]
+    }
+
+-- | Absolute addresses owned code holds: relocations to absolute symbols, unrelocated words and
+-- out-of-section branches, and every value a register receives from unrelocated MOVW/MOVT,
+-- literal loads, MOV and ADD/SUB of an immediate within straight-line code.
+ownedReferences :: OwnedLink -> [Reference]
+ownedReferences (OwnedLink sections relocations) =
+  [reference site kind target | Relocated site (GuestAddress target) kind AbsoluteSymbol <- relocations]
+    ++ concatMap constants sections
   where
-    word address
-      | address >= base && toInteger address + 4 <= toInteger base + toInteger (B.length bytes) =
-          Just (U.word32At bytes (fromIntegral (address - base)))
-      | otherwise = Nothing
-    scan (Extent (GuestAddress lo) (GuestAddress hi)) = go lo M.empty
+    relocated = S.fromList (map relocatedSite relocations)
+    unrelocated at = not (S.member (GuestAddress at) relocated)
+    constants (GuestAddress base, bytes) =
+      [ reference (GuestAddress at) kind target
+      | offset <- [0, 4 .. B.length bytes - 4]
+      , let at = base + fromIntegral offset
+            word = U.word32At bytes offset
+      , unrelocated at
+      , (kind, target) <- (AddressWord, word) : outward at word
+      ] ++ registers base (M.empty :: M.IntMap Word32) 0
       where
-        go at values
-          | toInteger at + 4 > toInteger hi = []
-          | otherwise = case word at of
-            Nothing -> []
-            Just opcode ->
-              let (next, found) = step at values (A.decode at opcode)
-               in found ++ go (at + 4) next
-    step at values instruction = case instruction of
-      A.MoveWide cond (A.Reg dest) low -> (assign cond dest (Just low), [])
-      A.MoveTop cond (A.Reg dest) high ->
-        (assign cond dest (((high `shiftL` 16) .|.) . (.&. 0xffff) <$> M.lookup dest values), [])
-      A.Load cond A.Word _ (A.Reg dest) reg (A.OffsetImmediate offset) A.OffsetOnly | reg == A.pc ->
-        (assign cond dest (word (at + 8 + fromIntegral offset)), [])
-      A.BranchExchange _ _ (A.Reg reg) ->
-        (M.empty, [(GuestAddress at, GuestAddress target) | Just target <- [M.lookup reg values]])
-      A.DataProcessing cond A.MOV _ (A.Reg dest) _ (A.ShiftedImmediate (A.Reg source) A.LSL 0) ->
-        (assign cond dest (M.lookup source values), [])
-      A.DataProcessing cond op _ (A.Reg dest) _ _ | op `notElem` [A.TST, A.TEQ, A.CMP, A.CMN] ->
-        (assign cond dest Nothing, [])
-      A.DataProcessing {} -> (values, [])
-      A.Load _ width _ (A.Reg dest) (A.Reg reg) _ indexing ->
-        (foldr M.delete values ([dest] ++ [dest + 1 | width == A.Dual] ++ [reg | indexing /= A.OffsetOnly]), [])
-      A.Store _ _ _ (A.Reg reg) _ indexing ->
-        (if indexing == A.OffsetOnly then values else M.delete reg values, [])
-      A.Hint _ -> (values, [])
-      _ -> (M.empty, [])
-      where
-        assign cond dest value = case (cond, value) of
-          (A.Cond 14, Just constant) | dest /= 15 -> M.insert dest constant values
-          _ -> M.delete dest values
+        top = toInteger base + toInteger (B.length bytes)
+        outside target = target < base || toInteger target >= top
+        outward at word = [(DirectBranch, target) | (DirectBranch, target, _) <- instructionReferences at word, outside target]
+        pool address
+          | address >= base && toInteger address + 4 <= top && unrelocated address = Just (U.word32At bytes (fromIntegral (address - base)))
+          | otherwise = Nothing
+        registers at values offset
+          | offset + 4 > B.length bytes = []
+          | otherwise =
+              let (next, formed) = step at values (if unrelocated at then A.decode at (U.word32At bytes offset) else A.Rejected A.Unadmitted)
+               in [reference (GuestAddress at) WideAddress value | Just value <- [formed]] ++ registers (at + 4) next (offset + 4)
+        step at values instruction = case instruction of
+          A.MoveWide cond (A.Reg dest) low -> assign cond dest (Just low)
+          A.MoveTop cond (A.Reg dest) high -> assign cond dest (((high `shiftL` 16) .|.) . (.&. 0xffff) <$> M.lookup dest values)
+          A.Load cond A.Word _ (A.Reg dest) reg (A.OffsetImmediate offset) A.OffsetOnly | reg == A.pc ->
+            assign cond dest (pool (at + 8 + fromIntegral offset))
+          A.DataProcessing cond A.MOV _ (A.Reg dest) _ (A.ShiftedImmediate (A.Reg source) A.LSL 0) -> assign cond dest (M.lookup source values)
+          A.DataProcessing cond op _ (A.Reg dest) (A.Reg source) (A.Immediate amount) | op `elem` [A.ADD, A.SUB], source /= 15 ->
+            assign cond dest ((if op == A.ADD then (+ amount) else subtract amount) <$> M.lookup source values)
+          A.DataProcessing cond op _ (A.Reg dest) _ _ | op `notElem` [A.TST, A.TEQ, A.CMP, A.CMN] -> assign cond dest Nothing
+          A.DataProcessing {} -> (values, Nothing)
+          A.Load _ width _ (A.Reg dest) (A.Reg reg) _ indexing ->
+            (foldr M.delete values ([dest] ++ [dest + 1 | width == A.Dual] ++ [reg | indexing /= A.OffsetOnly]), Nothing)
+          A.Store _ _ _ (A.Reg reg) _ indexing -> (if indexing == A.OffsetOnly then values else M.delete reg values, Nothing)
+          A.Hint _ -> (values, Nothing)
+          _ -> (M.empty, Nothing)
+          where
+            assign cond dest value = case (cond, value) of
+              (A.Cond 14, Just constant) | dest /= 15 -> (M.insert dest constant values, Just constant)
+              _ -> (M.delete dest values, Nothing)
+    reference source kind target =
+      let physical = if target .&. 0xc0000000 == 0x40000000 then target .&. 0x3fffffff else target
+          start = if kind == DirectBranch then physical .&. 0xfffffffe else physical
+       in Reference source kind (Extent (GuestAddress start) (GuestAddress (start + if kind == DirectBranch then 1 else 4)))
 
 instructionReferences :: Word32 -> Word32 -> [(ReferenceKind, Word32, Word32)]
 instructionReferences at word = case A.decode at word of

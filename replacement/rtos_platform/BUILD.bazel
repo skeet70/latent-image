@@ -453,7 +453,7 @@ _BANK_IMAGES = {
         ],
         cmd = """
 set -e
-$(location @lab_lld//:bin/ld.lld) -m armelf -T $(location :platform-{name}.gen.ld) $(location :bodies-{domain}.o) -o $(location :platform-{name}.elf)
+$(location @lab_lld//:bin/ld.lld) -m armelf --emit-relocs -T $(location :platform-{name}.gen.ld) $(location :bodies-{domain}.o) -o $(location :platform-{name}.elf)
 $(location @lab_llvm//:bin/llvm-objcopy) -O binary $(location :platform-{name}.elf) $(location :platform-{name}.bin)
 $(location @lab_llvm//:bin/llvm-nm) -S --defined-only --numeric-sort $(location :platform-{name}.elf) > $(location :platform-{name}.symbols)
 $(location @lab_llvm//:bin/llvm-objdump) -d --no-show-raw-insn --triple=armv7r-none-eabi --mcpu=cortex-r4f $(location :platform-{name}.elf) > $(location :platform-{name}.disasm)
@@ -507,6 +507,7 @@ haskell_binary(
     deps = [
         ":platform-artifact",
         "//host:aeson",
+        "//host/firmware:bank-allowlist",
         "//host:base",
         "//host:bytestring",
         "//host:directory",

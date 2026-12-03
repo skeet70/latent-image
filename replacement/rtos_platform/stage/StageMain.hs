@@ -2,7 +2,8 @@
 
 module Main (main) where
 
-import Control.Monad (forM_)
+import qualified ArmElf as E
+import Control.Monad (forM, forM_, (<=<))
 import Data.Aeson (FromJSON (..), Value, object, withObject, (.:), (.=))
 import qualified Data.Aeson as J
 import Data.Aeson.Types (Parser)
@@ -82,7 +83,13 @@ main = do
         _ -> H.failH "reference source base must be hexadecimal without 0x"
       references <- retainedUses union address <$> readInput input
       L.putStr (J.encode (map referenceValue references) <> L.singleton 10)
-    ["stage", carriersPath, binA, symA, disA, placeA, binB, symB, disB, placeB, bankSymbols, datPath, loaderAPath, loaderBPath, image4Path, image5Path, image6Path, bankBodyPath, output] -> do
+    ["owned-references", carriersPath, elfA, elfB] -> do
+      union <- either (H.failH . show) pure . parseUnion =<< readInput carriersPath
+      hits <- forM (zip domains [elfA, elfB]) $ \(domain, path) -> do
+        owned <- readOwned path
+        pure [(domain, use) | use <- prunedOwnedReferences (mapPrunedEntries (domainMap union domain)) owned]
+      L.putStr (J.encode (map referenceValue (concat hits)) <> L.singleton 10)
+    ["stage", carriersPath, binA, elfA, symA, disA, placeA, binB, elfB, symB, disB, placeB, bankSymbols, datPath, loaderAPath, loaderBPath, image4Path, image5Path, image6Path, bankBodyPath, output] -> do
       union <- either (H.failH . show) pure . parseUnion =<< readInput carriersPath
       image4 <- readInput image4Path
       image5 <- readInput image5Path
@@ -101,6 +108,9 @@ main = do
       source <- either (H.failH . show) pure (canonicalSource dat loaderA loaderB)
       linked <- Linked <$> readInput binA <*> readInput symA <*> readInput disA <*> pure spansA <*> readInput binB <*> readInput symB <*> readInput disB <*> pure spansB <*> pure bankSymbolsBytes
       admitted <- either (H.failH . show) pure (admit union source linked)
+      ownedA <- readOwned elfA
+      ownedB <- readOwned elfB
+      either (H.failH . show) pure (admitOwnedLinks admitted ownedA ownedB)
       staged <- either (H.failH . show) pure (stage admitted)
       exists <- doesPathExist output
       H.ensure (not exists) (output ++ " already exists")
@@ -111,10 +121,11 @@ main = do
       L.writeFile (output </> "bank-entries.json") (J.encode (map bankEntryValue (stagedBankEntries staged)) <> L.singleton 10)
       L.writeFile (output </> "protected-fetch-words.json") (J.encode
         [address | domain <- domains, GuestAddress address <- mapStockWords (domainMap union domain)] <> L.singleton 10)
-    _ -> H.failH "usage: stage-platform fit CARRIERS | references CARRIERS HEX_BASE IMAGE | stage CARRIERS BIN_A SYMBOLS_A DISASM_A PLACEMENT_A BIN_B SYMBOLS_B DISASM_B PLACEMENT_B BANK_SYMBOLS SOURCE_DAT LOADER_A LOADER_B STOCK_IMAGE4 STOCK_IMAGE5 STOCK_IMAGE6 BANK_BODY NEW_OUTPUT_DIRECTORY"
+    _ -> H.failH "usage: stage-platform fit CARRIERS | references CARRIERS HEX_BASE IMAGE | owned-references CARRIERS ELF_A ELF_B | stage CARRIERS BIN_A ELF_A SYMBOLS_A DISASM_A PLACEMENT_A BIN_B ELF_B SYMBOLS_B DISASM_B PLACEMENT_B BANK_SYMBOLS SOURCE_DAT LOADER_A LOADER_B STOCK_IMAGE4 STOCK_IMAGE5 STOCK_IMAGE6 BANK_BODY NEW_OUTPUT_DIRECTORY"
   where
     isLeft (Left _) = True
     isLeft _ = False
+    readOwned path = either H.failH pure . (ownedLink <=< E.parseElf) =<< readInput path
     bankEntryValue (BankEntryRow (GuestAddress address) old new) = object ["address" .= address, "old" .= old, "new" .= new]
     referenceValue (domain, Reference (GuestAddress site) kind (Extent (GuestAddress start) (GuestAddress end))) =
       object ["domain" .= domainLabel domain, "site" .= hexText site, "kind" .= show kind, "start" .= hexText start, "end" .= hexText end]
