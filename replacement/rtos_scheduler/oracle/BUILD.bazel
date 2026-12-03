@@ -250,6 +250,39 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "s3b-dispatch",
+    srcs = ["Replacement/RtosScheduler/S3bDispatch.hs"],
+    src_strip_prefix = ".",
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":scheduler-oracle-lib",
+        "//host:base",
+        "//replacement/rtos_platform:aggregate",
+    ],
+)
+
+haskell_test(
+    name = "s3b-dispatch-tests",
+    size = "small",
+    srcs = ["S3bDispatchTests.hs"],
+    main_file = "S3bDispatchTests.hs",
+    ghcopts = _GHCOPTS,
+    args = ["$(rootpath //emulation:native-runner)"],
+    data = ["//emulation:native-runner"],
+    deps = [
+        ":s3b-dispatch",
+        ":scheduler-oracle-lib",
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//replacement/rtos_platform:aggregate",
+    ],
+)
+
 haskell_binary(
     name = "s3b-oracle",
     srcs = ["Replacement/RtosScheduler/S3b.hs"],
@@ -261,6 +294,7 @@ haskell_binary(
         "//replacement/rtos_scheduler:s3b-b.bin",
     ],
     deps = [
+        ":s3b-dispatch",
         ":s3b-service",
         ":scheduler-oracle-lib",
         "//emulation:case-sha256",
