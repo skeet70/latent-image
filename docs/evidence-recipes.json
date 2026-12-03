@@ -7973,5 +7973,41 @@
       {"name":"stock_idle","path":"private-data/scratch/KernelBank/runs/20261203T202829Z-kernel-pooled-cpu-cost-compare/result/cost.json","pointer":["stock","extra_idle"]},
       {"name":"owned_idle","path":"private-data/scratch/KernelBank/runs/20261203T202829Z-kernel-pooled-cpu-cost-compare/result/cost.json","pointer":["owned","extra_idle"]}
     ]
+  },
+  {
+    "id": "E-RTOS-KERNEL-POOLED-ROOT-CYCLE-150",
+    "claim": "The pooled candidate is {{interface_verdict}} at the Root cycle-window-end milestone (observation {{observation}}), with the wrong-driver store control detected. The stock and pooled cycle-step lanes qualify across {{cycles}} cycles and the chained sequence matches. The wrong wake-publication control does not qualify over {{publication_cycles}} cycles despite matching external outputs. Reset-to-enable is {{stock_enable}}/{{owned_enable}} board ticks in stock/pooled, against Root's respective {{root_stock_enable}}/{{root_owned_enable}}. The clean startup split is {{total_delta}} ticks later than Root r7 at the first live-view initialization: ROM {{rom_delta}}, first-stage work before CRC {{before_crc_delta}}, CRC {{crc_delta}}, first-stage work after CRC {{after_crc_delta}}, loader-carrier handoff to kernel start {{carrier_delta}}, kernel start to media-task entry {{kernel_delta}}, and media-task entry to initialization {{media_delta}}.",
+    "scope": "X-M1 1.50 emulated stock and guarded pooled DAT. Delivery 21 after each role's enable starts the same declared 16-cycle observation window. Both controls use the original judges. Clean reset timing uses the same logical landmarks in Root r7 and pooled: first stage entry, CRC entry/exit, first-stage handoff, domain-A kernel startup call, media-task entry and the first live-view initialization store.",
+    "notes": "The timing partition measures elapsed board ticks between guest landmarks. Other tasks and core B can execute within each interval. It is not self-time per function or a hardware result.",
+    "artifacts": [
+      "private-data/scratch/KernelBank/runs/20261203T203440Z-kernel-pooled-root-active-cycle-witness/result/cycle-route.json",
+      "private-data/scratch/KernelBank/runs/20261203T204019Z-kernel-pooled-root-active-witness-judges/result/facts.json",
+      "private-data/scratch/KernelBank/runs/20261203T204019Z-kernel-pooled-root-active-witness-judges/result/interface-verdict.json",
+      "private-data/scratch/KernelBank/runs/20261203T204020Z-kernel-pooled-root-cycle-publication/result/verdict.json",
+      "private-data/scratch/KernelBank/runs/20261203T204330Z-kernel-pooled-root-active-cycle-pair-chain/result/verdict.json",
+      "private-data/scratch/KernelBank/runs/20261203T204555Z-kernel-pooled-root-reset-to-enable/result/reset-to-enable.json",
+      "private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json",
+      "private-data/scratch/KernelBank/runs/20261203T192552Z-kernel-pooled-startup-boundaries/result/root.disasm",
+      "private-data/scratch/KernelBank/runs/20261203T192552Z-kernel-pooled-startup-boundaries/result/pooled.disasm"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/KernelBank/runs/20261203T204019Z-kernel-pooled-root-active-witness-judges/result/interface-verdict.json","pointer":["firmware_sha256"]},
+      {"name":"interface_verdict","path":"private-data/scratch/KernelBank/runs/20261203T204019Z-kernel-pooled-root-active-witness-judges/result/interface-verdict.json","pointer":["verdict"],"expected":"equal-up-to-milestone"},
+      {"name":"observation","path":"private-data/scratch/KernelBank/runs/20261203T204019Z-kernel-pooled-root-active-witness-judges/result/interface-verdict.json","pointer":["milestone","observation"]},
+      {"name":"cycles","path":"private-data/scratch/KernelBank/runs/20261203T204330Z-kernel-pooled-root-active-cycle-pair-chain/result/verdict.json","pointer":["chained","cycles"],"operation":"length","expected":16},
+      {"name":"publication_cycles","path":"private-data/scratch/KernelBank/runs/20261203T204020Z-kernel-pooled-root-cycle-publication/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"length","expected":16},
+      {"name":"stock_enable","path":"private-data/scratch/KernelBank/runs/20261203T204555Z-kernel-pooled-root-reset-to-enable/result/reset-to-enable.json","pointer":["stock","measured"]},
+      {"name":"owned_enable","path":"private-data/scratch/KernelBank/runs/20261203T204555Z-kernel-pooled-root-reset-to-enable/result/reset-to-enable.json","pointer":["owned","measured"]},
+      {"name":"root_stock_enable","path":"private-data/scratch/KernelBank/runs/20261203T204555Z-kernel-pooled-root-reset-to-enable/result/reset-to-enable.json","pointer":["stock","historical"]},
+      {"name":"root_owned_enable","path":"private-data/scratch/KernelBank/runs/20261203T204555Z-kernel-pooled-root-reset-to-enable/result/reset-to-enable.json","pointer":["owned","historical"]},
+      {"name":"total_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","reset_to_init"],"expected":506},
+      {"name":"rom_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","rom"]},
+      {"name":"before_crc_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","loader_before_crc"]},
+      {"name":"crc_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","crc"]},
+      {"name":"after_crc_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","loader_after_crc"]},
+      {"name":"carrier_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","loader_carrier"]},
+      {"name":"kernel_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","kernel_to_media_task"]},
+      {"name":"media_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","media_task_to_init"]}
+    ]
   }
 ]

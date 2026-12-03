@@ -337,6 +337,14 @@ Scope: X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102c
 
 <!-- /evidence-record E-SACLAC-ROOT-CYCLE-STEP-150 -->
 
+<!-- evidence-record E-RTOS-KERNEL-POOLED-ROOT-CYCLE-150 -->
+
+E-RTOS-KERNEL-POOLED-ROOT-CYCLE-150: The pooled candidate is equal-up-to-milestone at the Root cycle-window-end milestone (observation 192), with the wrong-driver store control detected. The stock and pooled cycle-step lanes qualify across 16 cycles and the chained sequence matches. The wrong wake-publication control does not qualify over 16 cycles despite matching external outputs. Reset-to-enable is 142700000/142738698 board ticks in stock/pooled, against Root's respective 142700000/142767339. The clean startup split is 506 ticks later than Root r7 at the first live-view initialization: ROM 0, first-stage work before CRC 183, CRC 1, first-stage work after CRC 0, loader-carrier handoff to kernel start -1, kernel start to media-task entry 488, and media-task entry to initialization -165.
+
+Scope: X-M1 1.50 emulated stock and guarded pooled DAT. Delivery 21 after each role's enable starts the same declared 16-cycle observation window. Both controls use the original judges. Clean reset timing uses the same logical landmarks in Root r7 and pooled: first stage entry, CRC entry/exit, first-stage handoff, domain-A kernel startup call, media-task entry and the first live-view initialization store.
+
+<!-- /evidence-record E-RTOS-KERNEL-POOLED-ROOT-CYCLE-150 -->
+
 | Boundary traffic | Ordered projection | Grounding |
 | --- | --- | --- |
 | Queue 43 input | Operation, sender, declared payload fields | Retained descriptor at `0x72503c` or replacement packed header/stack ABI, plus field declaration |
