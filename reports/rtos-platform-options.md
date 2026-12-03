@@ -11,6 +11,29 @@ This report answers whether projects listed at [arewertosyet.com](https://arewer
 - Cross-core facts that are established: shared locks built from LDREX/STREX, a startup completion store with DSB, activation notifying the peer through `0x433e4/0xd33e4`, and private TCM with banked state [Draft:59-61; Map A.4]. Physical coherence, notification registers and lost-wake races are open [Draft:59-61].
 - Rust toolchain: the pinned rustc 1.98.1 targets `armv7r-none-eabi` with `-C target-cpu=cortex-r4f`. It builds `core` and `compiler_builtins` itself and compiles one crate root per Bazel macro, with no registry or network [`replacement/toolchain/README.md:3,20-28`]. **[INFERENCE]** Any third-party crate or C kernel has to be vendored into the Bazel graph. `docs/principles.md:29` forbids parallel CMake/Cargo-style builds, which rules out west/CMake and cargo build scripts as the build of record.
 
+#### Stock task-stack touched depths
+
+On stock X-M1 1.50 body B, all 16 sampled stock task stacks decoded after card-backed AF, capture, save and playback in the same boot (E-BODY-B-STOCK-STACKS-150). Each stack retained at least 16 bytes of its painted prefix. These are changed-memory depth lower bounds, not minimum stack-pointer readings or a guarantee of headroom.
+
+| Task | Touched / arena bytes |
+| --- | ---: |
+| 1 | 1,196 / 3,072 |
+| 2 | 1,628 / 4,096 |
+| 3 | 1,600 / 4,096 |
+| 4 | 1,388 / 4,096 |
+| 7 | 1,068 / 3,072 |
+| 33 | 2,328 / 4,096 |
+| 35 | 196 / 3,072 |
+| 36 | 420 / 3,072 |
+| 43 | 2,440 / 4,096 |
+| 55 | 1,860 / 3,072 |
+| 56 | 236 / 5,120 |
+| 62 (domain B) | 188 / 4,096 |
+| 64 | 188 / 3,072 |
+| 72 | 544 / 3,072 |
+| 73 | 1,592 / 4,096 |
+| 80 | 216 / 3,072 |
+
 ### 1.2 Service ABI that retained callers keep using
 
 - Each root has **97 callable slots**: 93 at `0..0x170` plus four extensions at `+0x1618..+0x1624`. It also holds a tick pointer at `+0x174`, 120 eleven-word descriptors from `+0x178` and a stack-top word at `+0x1628`, for a total of 1,419 words [Draft:11; Map A.1].

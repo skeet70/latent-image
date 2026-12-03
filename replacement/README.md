@@ -85,6 +85,58 @@ Scope: X-M1 1.50 cardless RAM-push engine-only controlled-RTC cutover: the quali
 
 <!-- /evidence-record E-MENU-ENGINE-CUTOVER-150 -->
 
+## Stock hardware baselines
+
+See the [general heap](../reports/stock-heap-survey.md#backing-memory-and-distinct-mechanisms), [task stacks](../reports/rtos-platform-options.md#stock-task-stack-touched-depths), [IMAGE SIZE phase](../reports/full-system-emulation.md#1110-image-size-pipeline-event-boundary), [camera service](../reports/adjustment-and-service-interfaces.md#body-specific-backups-and-stored-gate) and [AF console](../reports/af-observe-instruments-150.md#4-where-the-wall-is) reports.
+
+<!-- evidence-record E-BODY-B-ADJ-BACKUP-150 -->
+
+E-BODY-B-ADJ-BACKUP-150: Two full adjustment-area captures on body B matched byte for byte across all 2491 planned windows. The archive SHA-256 is b2d95b4bd710a7dcc5f84562c4ba5a81ccc1d88f7c06dca78233641be390c3cc. Two host copies were hash-checked on the same disk; the owner confirmed that the second durable location, Proton Drive, matches both host copies at SHA-1 c56e244e52a75224dab977c095787dca9765993c. E-S03-DURABLE-PRESERVATION and E-ADJ-BACKUP-GAP-READ-150 belong to body A.
+
+Scope: Stock X-M1 1.50 body B, adjustment-42000 and backup-gap plans in one jig boot before the stored gate change.
+
+<!-- /evidence-record E-BODY-B-ADJ-BACKUP-150 -->
+
+<!-- evidence-record E-BODY-B-STORED-F7-150 -->
+
+E-BODY-B-STORED-F7-150: commit-f7-enable stored 0xf7 = 0x01 on body B against its own pre-write window 0. The pre-commit gate read was 0xf7=00 0x80=00 0x81=00 0xa2=00; the post-power-cycle read was 0xf7=01 0x80=22 0x81=ff 0xa2=00. Only 0x80, 0x81 and 0xf7 changed across the four gate windows. The owner reports ordinary boot, a successful shot and playback afterwards.
+
+Scope: Stock X-M1 1.50 body B, one enable operation and post-reboot read; ordinary-boot shot and playback reported by the owner.
+
+<!-- /evidence-record E-BODY-B-STORED-F7-150 -->
+
+<!-- evidence-record E-BODY-B-STOCK-HEAP-150 -->
+
+E-BODY-B-STOCK-HEAP-150: On body B, sampled current stock general-heap backing and the boot-to-date maximum both stayed at 132608 bytes through boot, menu, live view, half-press AF, capture, save and playback. The margin above the measured maximum was 1440224 of 1572832 bytes.
+
+Scope: One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-STOCK-HEAP-150 -->
+
+<!-- evidence-record E-BODY-B-STOCK-STACKS-150 -->
+
+E-BODY-B-STOCK-STACKS-150: On body B, all 16 sampled stock task stacks decoded after card-backed AF, capture, save and playback. Task 43 touched at least 2440 of 4096 bytes.
+
+Scope: One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-STOCK-STACKS-150 -->
+
+<!-- evidence-record E-BODY-B-IMAGE-SIZE-LEFT-150 -->
+
+E-BODY-B-IMAGE-SIZE-LEFT-150: The owner reports that with no card in body B, pressing LEFT in the IMAGE SIZE picker immediately applied the highlighted S 16:9 and returned to menu page 1.
+
+Scope: One H07 observation on stock X-M1 1.50 body B with no card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-IMAGE-SIZE-LEFT-150 -->
+
+<!-- evidence-record E-BODY-B-AF-CONSOLE-LIMIT-150 -->
+
+E-BODY-B-AF-CONSOLE-LIMIT-150: On body B, a console bracket spanning 2 half-press AF engagements contained neither expected AF filter ID (0x3b0d or 0x13a5) across 669 captured slots. The bracket yielded no usable ordered request/result pair.
+
+Scope: One console bracket in an ordinary boot of stock X-M1 1.50 body B, with the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+
+<!-- /evidence-record E-BODY-B-AF-CONSOLE-LIMIT-150 -->
+
 ## Fixed owned image
 
 `replacement/fixed_image/layout.json` defines the layout constants. `//replacement/fixed_image:contract` exposes them through `Replacement.FixedImage.Layout`; `//replacement/fixed_image:layout` exposes the Rust rlib `xm1_fixed_image_layout`. The contiguous reserved RAM range is `[0x00a9b880, 0x00bf1a00)`, ending before stock image 5. Its 32-byte record header precedes the linked body at `0x00a9b8a0`; flash starts at `0x00900000` and holds at most eleven 128 KiB blocks. `imageBase` is also the general heap's ceiling; it moves only by a multiple of 32 bytes, so the body keeps its section alignments and the heap end stays on an allocator granule.
