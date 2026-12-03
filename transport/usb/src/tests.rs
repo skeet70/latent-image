@@ -205,6 +205,15 @@ fn bulk_in_kernel_out_of_memory_returns_libusb_no_memory() {
     assert_eq!(bytes, [0xff; 3]);
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn sysfs_read_out_of_memory_has_a_distinct_status() {
+    use std::io::Error;
+
+    assert_eq!(io_status(&Error::from_raw_os_error(12)), -11);
+    assert_eq!(io_status(&Error::other("read failed")), -1);
+}
+
 #[test]
 fn size_gate_admits_one_chunk_in_and_292_bytes_otherwise() {
     for (kind, size, admitted) in [
