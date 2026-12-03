@@ -7920,5 +7920,32 @@
       {"name":"scanout_checkpoints","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["scanout","checkpoints"]},
       {"name":"scanout_controls","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["scanout","controls"],"expected":2}
     ]
+  },
+  {
+    "id": "E-RTOS-KERNEL-POOLED-HEAP-150",
+    "claim": "On the stock/pooled menu routes, observed heap demand peaks at {{menu_stock}}/{{menu_owned}} bytes above the arena base, leaving {{menu_headroom_stock}}/{{menu_headroom_owned}} bytes to the span limit. Playback with card peaks at {{card_stock}}/{{card_owned}} bytes, and the half-press route at {{half_stock}}/{{half_owned}} bytes. The six lanes observe {{refused}} refused sbrk calls.",
+    "scope": "X-M1 1.50 emulated stock and guarded pooled DAT. Fresh RAM-push boot followed by the menu or playback-card keys, plus the separately clocked half-press census. Measures the heap break's high-water mark on these routes, not allocator fragmentation or unexercised clients.",
+    "notes": "Header, stack and allocator requests inside the observed arena are included in break growth. The remaining span is not a guarantee of a contiguous allocation.",
+    "artifacts": [
+      "private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json",
+      "private-data/scratch/KernelBank/runs/20261203T192323Z-kernel-pooled-heap-menu-stock/result/heap-facts.json",
+      "private-data/scratch/KernelBank/runs/20261203T192332Z-kernel-pooled-heap-card-stock/result/heap-facts.json",
+      "private-data/scratch/KernelBank/runs/20261203T192350Z-kernel-pooled-heap-menu-owned/result/heap-facts.json",
+      "private-data/scratch/KernelBank/runs/20261203T192358Z-kernel-pooled-heap-card-owned/result/heap-facts.json",
+      "private-data/scratch/KernelBank/runs/20261203T192415Z-kernel-pooled-heap-census-stock-half-press/result/heap-facts.json",
+      "private-data/scratch/KernelBank/runs/20261203T192453Z-kernel-pooled-heap-census-owned-half-press/result/heap-facts.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/KernelBank/runs/20261203T171011Z-kernel-pooled-stage-binding/result/default-identities.json","pointer":["dat_sha256"]},
+      {"name":"menu_stock","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["menu","stock","peak"]},
+      {"name":"menu_owned","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["menu","owned","peak"]},
+      {"name":"menu_headroom_stock","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["menu","stock","headroom"]},
+      {"name":"menu_headroom_owned","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["menu","owned","headroom"]},
+      {"name":"card_stock","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["card","stock","peak"]},
+      {"name":"card_owned","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["card","owned","peak"]},
+      {"name":"half_stock","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["half_press","stock","peak"]},
+      {"name":"half_owned","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["half_press","owned","peak"]},
+      {"name":"refused","path":"private-data/scratch/KernelBank/runs/20261203T192654Z-kernel-pooled-heap-summary/result/summary.json","pointer":["refused"],"expected":0}
+    ]
   }
 ]

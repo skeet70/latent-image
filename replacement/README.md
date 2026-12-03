@@ -503,6 +503,14 @@ Scope: Whole general-heap artifact behind retained A32 entries on the finite nat
 
 <!-- /evidence-record E-GENERAL-HEAP-CUTOVER-NATURAL-PAIR-150 -->
 
+<!-- evidence-record E-RTOS-KERNEL-POOLED-HEAP-150 -->
+
+E-RTOS-KERNEL-POOLED-HEAP-150: On the stock/pooled menu routes, observed heap demand peaks at 120320/165376 bytes above the arena base, leaving 51328/6272 bytes to the span limit. Playback with card peaks at 71168/116224 bytes, and the half-press route at 71168/116224 bytes. The six lanes observe 0 refused sbrk calls.
+
+Scope: X-M1 1.50 emulated stock and guarded pooled DAT. Fresh RAM-push boot followed by the menu or playback-card keys, plus the separately clocked half-press census. Measures the heap break's high-water mark on these routes, not allocator fragmentation or unexercised clients.
+
+<!-- /evidence-record E-RTOS-KERNEL-POOLED-HEAP-150 -->
+
 The stock-ABI qualification (`heap-observe --abi-stock|--abi-owned|--abi-check|--abi-controls CONTRACT STOCK_DAT CANDIDATE_DAT ANALYSIS RUN ROM OUTPUT [REPORT_JSON]`, with `heap-bridge-replay ... --abi NEW_JSON` for the Rust front end) is described in the [cutover report](../reports/general-heap-cutover.md#stock-abi-qualification).
 
 <!-- evidence-record E-GENERAL-HEAP-ABI-QUALIFICATION-150 -->
