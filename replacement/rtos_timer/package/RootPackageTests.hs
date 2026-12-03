@@ -27,11 +27,18 @@ import Text.Printf (printf)
 main :: IO ()
 main = do
   source <- either (die . show) pure (Startup.canonical fixtureDat fixtureImage4 fixtureImage5)
-  let domain role base veneer body = Union.DomainMap role (R.GuestAddress base)
-        (if role == R.DomainA then 0xdae0 else 0xdaa0)
-        [Union.Entry Union.Timer "test" (R.GuestAddress (base + 0x430)) body (".text." ++ body) veneer False Aggregate.LoaderBody]
-        [Union.Carrier Union.Timer (R.Extent (R.GuestAddress (base + 0x430)) (R.GuestAddress (base + 0x530)))]
-        [] [Union.Demand Union.Timer body 0x20] [] [] []
+  let domain role base veneer body = Union.DomainMap
+        { Union.mapDomain = role
+        , Union.mapBase = R.GuestAddress base
+        , Union.mapSize = if role == R.DomainA then 0xdae0 else 0xdaa0
+        , Union.mapEntries = [Union.Entry Union.Timer "test" (R.GuestAddress (base + 0x430)) body (".text." ++ body) veneer False Aggregate.LoaderBody]
+        , Union.mapCarriers = [Union.Carrier Union.Timer (R.Extent (R.GuestAddress (base + 0x430)) (R.GuestAddress (base + 0x530)))]
+        , Union.mapExternals = []
+        , Union.mapDemand = [Union.Demand Union.Timer body 0x20]
+        , Union.mapStockWords = []
+        , Union.mapPrunedEntries = []
+        , Union.mapRootStock = []
+        }
       union = Union.Union 0xe7f000f0 (domain R.DomainA 0x40000 "veneer_a" "body_a") (domain R.DomainB 0xd0000 "veneer_b" "body_b") []
       binary = U.putWord32 0xea000002 <> B.replicate 12 0 <> U.putWord32 0xe12fff1e <> U.putWord32 0
         <> B.concat (replicate 6 (U.putWord32 0xe1a00000)) <> B.replicate (0x100 - 0x30) 0
@@ -90,10 +97,18 @@ main = do
       flagAddresses = [0x4d39c, 0x4d434, 0x4813c, 0x4839c, 0x485c0, 0x486f8, 0x489ac, 0x48b30]
       peerAddresses = [0xdd360, 0xdd3f8, 0xd80fc, 0xd835c, 0xd8580, 0xd86b8, 0xd896c, 0xd8af0]
       flagEntry role name address = Union.Entry Union.EventFlag name (R.GuestAddress address) ("xm1_rtos_objects_" ++ name ++ "_" ++ R.domainLabel role) (".text." ++ name) ("xm1_platform_veneer_" ++ name) False Aggregate.BankBody
-      flagDomain role base addresses = Union.DomainMap role (R.GuestAddress base)
-        (if role == R.DomainA then 0xdae0 else 0xdaa0)
-        [flagEntry role ("family_flag_" ++ name) address | (name, address) <- zip flagNames addresses]
-        [] [] [] [] [] []
+      flagDomain role base addresses = Union.DomainMap
+        { Union.mapDomain = role
+        , Union.mapBase = R.GuestAddress base
+        , Union.mapSize = if role == R.DomainA then 0xdae0 else 0xdaa0
+        , Union.mapEntries = [flagEntry role ("family_flag_" ++ name) address | (name, address) <- zip flagNames addresses]
+        , Union.mapCarriers = []
+        , Union.mapExternals = []
+        , Union.mapDemand = []
+        , Union.mapStockWords = []
+        , Union.mapPrunedEntries = []
+        , Union.mapRootStock = []
+        }
       flagUnion = Union.Union 0xe7f000f0 (flagDomain R.DomainA 0x40000 flagAddresses) (flagDomain R.DomainB 0xd0000 peerAddresses) []
       withLoaders a b = maybe (error "target map") id (Targets.targetBytes
         (M.fromList [(target, if target == T.LoaderA then a else if target == T.LoaderB then b else B.replicate 16 0) | target <- [minBound .. maxBound]]))

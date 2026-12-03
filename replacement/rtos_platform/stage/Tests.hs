@@ -28,8 +28,20 @@ import System.Environment (getArgs)
 synthetic :: Union
 synthetic = Union 0xe7f000f0 domainA domainB []
   where
-    domainA = DomainMap DomainA (GuestAddress 0x40000) 0xdae0 [entry 0x40430 "body_a" "veneer_a"] [Carrier FixedPool (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] [] [Demand FixedPool "body_a" 0x20] [] [] []
-    domainB = DomainMap DomainB (GuestAddress 0xd0000) 0xdaa0 [entry 0xd0430 "body_b" "veneer_b"] [Carrier FixedPool (Extent (GuestAddress 0xd0430) (GuestAddress 0xd0530))] [] [Demand FixedPool "body_b" 0x20] [] [] []
+    domain role base body veneer = DomainMap
+      { mapDomain = role
+      , mapBase = GuestAddress base
+      , mapSize = if role == DomainA then 0xdae0 else 0xdaa0
+      , mapEntries = [entry (base + 0x430) body veneer]
+      , mapCarriers = [Carrier FixedPool (Extent (GuestAddress (base + 0x430)) (GuestAddress (base + 0x530)))]
+      , mapExternals = []
+      , mapDemand = [Demand FixedPool body 0x20]
+      , mapStockWords = []
+      , mapPrunedEntries = []
+      , mapRootStock = []
+      }
+    domainA = domain DomainA 0x40000 "body_a" "veneer_a"
+    domainB = domain DomainB 0xd0000 "body_b" "veneer_b"
     entry at symbol veneer = Entry FixedPool "test" (GuestAddress at) symbol (".text." ++ symbol) veneer False Aggregate.LoaderBody
 
 linkedFor :: Union -> Linked

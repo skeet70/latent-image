@@ -208,9 +208,18 @@ admissionControls =
       [(0x1000, 0x1004), (0x1008, 0x100c)] == [(0x1000, 4), (0x1008, 4)])
   ]
   where
-    domain = U.DomainMap R.DomainA (R.GuestAddress 0x1000) 16
-      [U.Entry U.Timer "timer" (R.GuestAddress 0x1000) "body" ".text.body" "xm1_platform_veneer_timer" False A.LoaderBody]
-      [U.Carrier U.Timer (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1010))] [] [] [] [] []
+    domain = U.DomainMap
+      { U.mapDomain = R.DomainA
+      , U.mapBase = R.GuestAddress 0x1000
+      , U.mapSize = 16
+      , U.mapEntries = [U.Entry U.Timer "timer" (R.GuestAddress 0x1000) "body" ".text.body" "xm1_platform_veneer_timer" False A.LoaderBody]
+      , U.mapCarriers = [U.Carrier U.Timer (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1010))]
+      , U.mapExternals = []
+      , U.mapDemand = []
+      , U.mapStockWords = []
+      , U.mapPrunedEntries = []
+      , U.mapRootStock = []
+      }
     veneer = A.AggregateSymbol "xm1_platform_veneer_timer" 0x1000 4
     packed = A.SectionPlacement 0x1004 8 ".text.body"
     readonly = A.SectionPlacement 0x100c 4 ".rodata.pool"
