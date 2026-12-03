@@ -1,6 +1,6 @@
 {
   "unit": "rtos_platform",
-  "summary": "The pooled RTOS loaders keep 137 A and 125 B stock-address veneers, 136 A and 28 B protected words, and 57 external aliases per domain.",
+  "summary": "The pooled RTOS loaders keep 143 A and 131 B stock-address veneers, 134 A and 28 B protected words, and 57 external aliases per domain.",
   "classification": "linked",
   "rows": [
     {
@@ -201,7 +201,7 @@
     },
     {
       "id": "rtos_platform-03",
-      "shim": "137 A and 125 B stock-address veneers and their linked entries in the pooled loaders",
+      "shim": "143 A and 131 B stock-address veneers and their linked entries in the pooled loaders",
       "kind": "veneer or carrier at a stock address",
       "other_side": "stock callers of the replaced root slots",
       "owned": "no",
@@ -241,6 +241,7 @@
             "xm1_platform_veneer_cache_invalidate_data_range",
             "xm1_platform_veneer_cyclic_create",
             "xm1_platform_veneer_cyclic_delete",
+            "xm1_platform_veneer_cyclic_expire",
             "xm1_platform_veneer_cyclic_start",
             "xm1_platform_veneer_cyclic_stop",
             "xm1_platform_veneer_data_queue_create",
@@ -279,6 +280,9 @@
             "xm1_platform_veneer_global_lock_helper_observe",
             "xm1_platform_veneer_global_lock_helper_release",
             "xm1_platform_veneer_global_lock_helper_try",
+            "xm1_platform_veneer_global_lock_observe",
+            "xm1_platform_veneer_global_lock_release",
+            "xm1_platform_veneer_global_lock_try",
             "xm1_platform_veneer_helper_block",
             "xm1_platform_veneer_helper_block_timed",
             "xm1_platform_veneer_helper_check",
@@ -311,6 +315,7 @@
             "xm1_platform_veneer_own_first_slot_14c",
             "xm1_platform_veneer_own_first_slot_150",
             "xm1_platform_veneer_own_first_slot_154",
+            "xm1_platform_veneer_own_first_slot_1618",
             "xm1_platform_veneer_own_first_slot_164",
             "xm1_platform_veneer_own_first_slot_168",
             "xm1_platform_veneer_own_first_slot_16c",
@@ -356,6 +361,7 @@
             "xm1_platform_veneer_s3d_release_wait",
             "xm1_platform_veneer_s3d_terminate",
             "xm1_platform_veneer_s3d_timed_sleep",
+            "xm1_platform_veneer_scheduler_delay_completion",
             "xm1_platform_veneer_scheduler_timeout",
             "xm1_platform_veneer_semaphore_create",
             "xm1_platform_veneer_semaphore_delete",
@@ -556,6 +562,7 @@
             "s3d_timed_sleep",
             "xm1_platform_veneer_cyclic_create",
             "xm1_platform_veneer_cyclic_delete",
+            "xm1_platform_veneer_cyclic_expire",
             "xm1_platform_veneer_cyclic_start",
             "xm1_platform_veneer_cyclic_stop",
             "xm1_platform_veneer_data_queue_create",
@@ -594,6 +601,9 @@
             "xm1_platform_veneer_global_lock_helper_observe",
             "xm1_platform_veneer_global_lock_helper_release",
             "xm1_platform_veneer_global_lock_helper_try",
+            "xm1_platform_veneer_global_lock_observe",
+            "xm1_platform_veneer_global_lock_release",
+            "xm1_platform_veneer_global_lock_try",
             "xm1_platform_veneer_helper_block",
             "xm1_platform_veneer_helper_block_timed",
             "xm1_platform_veneer_helper_check",
@@ -622,6 +632,7 @@
             "xm1_platform_veneer_own_first_slot_14c",
             "xm1_platform_veneer_own_first_slot_150",
             "xm1_platform_veneer_own_first_slot_154",
+            "xm1_platform_veneer_own_first_slot_1618",
             "xm1_platform_veneer_own_first_slot_164",
             "xm1_platform_veneer_own_first_slot_168",
             "xm1_platform_veneer_own_first_slot_16c",
@@ -666,6 +677,7 @@
             "xm1_platform_veneer_s3d_release_wait",
             "xm1_platform_veneer_s3d_terminate",
             "xm1_platform_veneer_s3d_timed_sleep",
+            "xm1_platform_veneer_scheduler_delay_completion",
             "xm1_platform_veneer_scheduler_timeout",
             "xm1_platform_veneer_semaphore_create",
             "xm1_platform_veneer_semaphore_delete",
@@ -895,7 +907,7 @@
     },
     {
       "id": "rtos_platform-pruned-entries",
-      "shim": "40 A and 52 B stock-address veneer sites omitted by the retained-use audit",
+      "shim": "34 A and 46 B stock-address veneer sites omitted by the retained-use audit",
       "kind": "veneer or carrier at a stock address",
       "other_side": "owned calls resolved by symbol and stock readers without execution paths to the omitted entries",
       "owned": "partly",
@@ -905,7 +917,7 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Each pruned entry is enumerated by domain. Byte admission refuses owned paths to a pruned address and excludes any protected stock word from placement."
+          "requirement": "Each pruned entry is enumerated by domain. Byte admission refuses any retained or owned constant that reaches a pruned entry word and excludes protected stock words from placement."
         }
       ],
       "predicates": {
@@ -916,7 +928,7 @@
     },
     {
       "id": "rtos_platform-protected-words",
-      "shim": "136 A and 28 B stock words excluded from pooled linking",
+      "shim": "134 A and 28 B stock words excluded from pooled linking",
       "kind": "guest-memory layout view",
       "other_side": "retained readers of the stock bytes",
       "owned": "no",
@@ -926,7 +938,7 @@
         {
           "kind": "reference-only",
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The stock-word list drives stage preservation and the emulator instruction-fetch guard."
+          "requirement": "The stock-word list drives stage preservation and the emulator instruction-fetch guard. Image 6 word 0x125eb24 is a declared data exemption bound to the pinned image 6 digest."
         }
       ],
       "predicates": {

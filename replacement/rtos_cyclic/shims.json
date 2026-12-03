@@ -23,6 +23,7 @@
           "symbols": [
             "xm1_platform_veneer_cyclic_create",
             "xm1_platform_veneer_cyclic_delete",
+            "xm1_platform_veneer_cyclic_expire",
             "xm1_platform_veneer_cyclic_start",
             "xm1_platform_veneer_cyclic_stop",
             "xm1_rtos_cyclic_configure",
@@ -52,6 +53,7 @@
           "symbols": [
             "xm1_platform_veneer_cyclic_create",
             "xm1_platform_veneer_cyclic_delete",
+            "xm1_platform_veneer_cyclic_expire",
             "xm1_platform_veneer_cyclic_start",
             "xm1_platform_veneer_cyclic_stop",
             "xm1_rtos_cyclic_configure",
