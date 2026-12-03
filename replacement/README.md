@@ -632,9 +632,9 @@ Scope: Host-only X-M1 1.50. Native: per-case runs of the search (find first and 
 
 <!-- evidence-record E-KERNEL-POOLED-FILE-ROUTES-150 -->
 
-E-KERNEL-POOLED-FILE-ROUTES-150: Pooled candidate DAT 69b84e1621819feba4702f977e2b4c0d2678cbd4767f3aa2420fd73523fe5bdd is equal to file-stock on playback with card, equal on instruction-paced cardless playback, equal on tick-paced cardless playback, and equal on PROTECT. All 7, 7, 7 and 10 screenshots respectively match. On cardless fresh attach, retained stock, nominal and the omitted-kind control publish kind 9 1, 1 and 0 times. The control's watched writes equal stock: false; its screenshots equal stock: true.
+E-KERNEL-POOLED-FILE-ROUTES-150: Pooled candidate DAT 69b84e1621819feba4702f977e2b4c0d2678cbd4767f3aa2420fd73523fe5bdd is equal to file-stock on playback with card, equal on instruction-paced cardless playback, equal on tick-paced cardless playback, and equal on PROTECT. All 7, 7, 7 and 10 screenshots respectively match. On cardless fresh attach, retained stock, nominal and the omitted-kind control publish kind 9 1, 1 and 0 times. The control's watched writes equal stock: false; its screenshots equal stock: true. The staged bank's 10 native file suites compare equal on 616 cases and detect all 46 controls.
 
-Scope: Emulated X-M1 1.50. Full-system comparisons use the same board run document and file-stock lane for each route, with the runtime fetch guard on pooled images. The direct publication observer is limited to the instruction-paced cardless route. The stock and nominal store PCs are retained image 4 at 0x00712264 and the owned fixed bank at 0x00bc0590.
+Scope: Emulated X-M1 1.50. Full-system comparisons use the same board run document and file-stock lane for each route, with the runtime fetch guard on pooled images. The direct publication observer is limited to the instruction-paced cardless route. The stock and nominal store PCs are retained image 4 at 0x00712264 and the owned fixed bank at 0x00bc0590. Native cases compare the staged fixed-bank ELF and its controls with image 4 on the per-entry scenarios.
 
 <!-- /evidence-record E-KERNEL-POOLED-FILE-ROUTES-150 -->
 

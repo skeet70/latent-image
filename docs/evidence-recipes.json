@@ -7826,10 +7826,12 @@
   },
   {
     "id": "E-KERNEL-POOLED-FILE-ROUTES-150",
-    "claim": "Pooled candidate DAT {{dat_sha256}} is {{card}} to file-stock on playback with card, {{cardless}} on instruction-paced cardless playback, {{cardless_ticks}} on tick-paced cardless playback, and {{protect}} on PROTECT. All {{card_screens}}, {{cardless_screens}}, {{tick_screens}} and {{protect_screens}} screenshots respectively match. On cardless fresh attach, retained stock, nominal and the omitted-kind control publish kind 9 {{stock_publications}}, {{nominal_publications}} and {{control_publications}} times. The control's watched writes equal stock: {{control_writes_equal}}; its screenshots equal stock: {{control_screens_equal}}.",
-    "scope": "Emulated X-M1 1.50. Full-system comparisons use the same board run document and file-stock lane for each route, with the runtime fetch guard on pooled images. The direct publication observer is limited to the instruction-paced cardless route. The stock and nominal store PCs are retained image 4 at 0x00712264 and the owned fixed bank at 0x00bc0590.",
+    "claim": "Pooled candidate DAT {{dat_sha256}} is {{card}} to file-stock on playback with card, {{cardless}} on instruction-paced cardless playback, {{cardless_ticks}} on tick-paced cardless playback, and {{protect}} on PROTECT. All {{card_screens}}, {{cardless_screens}}, {{tick_screens}} and {{protect_screens}} screenshots respectively match. On cardless fresh attach, retained stock, nominal and the omitted-kind control publish kind 9 {{stock_publications}}, {{nominal_publications}} and {{control_publications}} times. The control's watched writes equal stock: {{control_writes_equal}}; its screenshots equal stock: {{control_screens_equal}}. The staged bank's {{native_suites}} native file suites compare equal on {{native_cases}} cases and detect all {{native_controls}} controls.",
+    "scope": "Emulated X-M1 1.50. Full-system comparisons use the same board run document and file-stock lane for each route, with the runtime fetch guard on pooled images. The direct publication observer is limited to the instruction-paced cardless route. The stock and nominal store PCs are retained image 4 at 0x00712264 and the owned fixed bank at 0x00bc0590. Native cases compare the staged fixed-bank ELF and its controls with image 4 on the per-entry scenarios.",
     "notes": "The instruction-paced and tick-paced nominal lanes reach different final screen digests with the same DAT. Exact screen equality applies within each schedule. The control is detected through the write, not a screen difference. No camera or hardware acceptance.",
     "artifacts": [
+      "private-data/scratch/KernelBank/runs/20261203T191151Z-kernel-pooled-native-file-summary/result/summary.json",
+      "private-data/scratch/KernelBank/runs/20261203T191151Z-kernel-pooled-native-file-summary/result/inputs.sha256",
       "private-data/scratch/KernelBank/runs/20261203T181823Z-kernel-pooled-file-service-playback-card/result/comparison-owned-vs-fs-stock.json",
       "private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json",
       "private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-volume-attach-kind-unset-vs-fs-stock.json",
@@ -7840,6 +7842,9 @@
       "private-data/scratch/KernelBank/runs/20261203T183749Z-kernel-pooled-file-service-write-protect-card/result/comparison-owned-vs-fs-stock.json"
     ],
     "facts": [
+      {"name":"native_suites","path":"private-data/scratch/KernelBank/runs/20261203T191151Z-kernel-pooled-native-file-summary/result/summary.json","pointer":["suites"],"operation":"length","expected":10},
+      {"name":"native_cases","path":"private-data/scratch/KernelBank/runs/20261203T191151Z-kernel-pooled-native-file-summary/result/summary.json","pointer":["cases"],"expected":616},
+      {"name":"native_controls","path":"private-data/scratch/KernelBank/runs/20261203T191151Z-kernel-pooled-native-file-summary/result/summary.json","pointer":["detected"],"expected":46},
       {"name":"firmware_sha256","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json","pointer":["owned","inputs","image4","sha256"]},
       {"name":"dat_sha256","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json","pointer":["owned","inputs","update","sha256"]},
       {"name":"card","path":"private-data/scratch/KernelBank/runs/20261203T181823Z-kernel-pooled-file-service-playback-card/result/comparison-owned-vs-fs-stock.json","pointer":["verdict"],"expected":"equal"},
