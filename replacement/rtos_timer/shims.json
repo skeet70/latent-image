@@ -4,8 +4,8 @@
   "classification": "linked",
   "rows": [
     {
-      "id": "rtos_timer-bank-entry",
-      "shim": "Stock-address veneers to the domain-qualified fixed-bank bodies",
+      "id": "rtos_timer-loader-entry",
+      "shim": "Stock-address veneers and owned timer entry bodies in the pooled loaders",
       "kind": "veneer or carrier at a stock address",
       "other_side": "stock callers in both loader domains",
       "owned": "no",
@@ -16,41 +16,39 @@
           "image": "//replacement/rtos_platform:platform-a",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_timer_initialize",
             "xm1_platform_veneer_timer_insert",
             "xm1_platform_veneer_timer_remove",
-            "xm1_platform_veneer_timer_tick"
+            "xm1_platform_veneer_timer_tick",
+            "xm1_rtos_timer_initialize",
+            "xm1_rtos_timer_initialize_body",
+            "xm1_rtos_timer_insert",
+            "xm1_rtos_timer_insert_body",
+            "xm1_rtos_timer_remove",
+            "xm1_rtos_timer_remove_body",
+            "xm1_rtos_timer_tick",
+            "xm1_rtos_timer_tick_body"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Each stock entry retains its veneer in its own loader."
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
         },
         {
           "image": "//replacement/rtos_platform:platform-b",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_timer_initialize",
             "xm1_platform_veneer_timer_insert",
             "xm1_platform_veneer_timer_remove",
-            "xm1_platform_veneer_timer_tick"
+            "xm1_platform_veneer_timer_tick",
+            "xm1_rtos_timer_initialize",
+            "xm1_rtos_timer_initialize_body",
+            "xm1_rtos_timer_insert",
+            "xm1_rtos_timer_insert_body",
+            "xm1_rtos_timer_remove",
+            "xm1_rtos_timer_remove_body",
+            "xm1_rtos_timer_tick",
+            "xm1_rtos_timer_tick_body"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Each stock entry retains its veneer in its own loader."
-        },
-        {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "export",
-          "symbols": [
-            "xm1_rtos_timer_initialize_a",
-            "xm1_rtos_timer_initialize_b",
-            "xm1_rtos_timer_insert_a",
-            "xm1_rtos_timer_insert_b",
-            "xm1_rtos_timer_remove_a",
-            "xm1_rtos_timer_remove_b",
-            "xm1_rtos_timer_tick_a",
-            "xm1_rtos_timer_tick_b"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The fixed bank exports each domain-qualified body reached by the loader veneers."
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
         }
       ],
       "predicates": {

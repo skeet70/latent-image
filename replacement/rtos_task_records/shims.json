@@ -70,23 +70,23 @@
         },
         {
           "image": "//replacement/rtos_platform:platform-a",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_task_mask_restore",
             "xm1_task_mask_save"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_task_mask_save`/`xm1_task_mask_restore` externs. the stock mask helpers. the RTOS platform owns mask handling"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         },
         {
           "image": "//replacement/rtos_platform:platform-b",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_task_mask_restore",
             "xm1_task_mask_save"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_task_mask_save`/`xm1_task_mask_restore` externs. the stock mask helpers. the RTOS platform owns mask handling"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         }
       ],
       "predicates": {

@@ -100,21 +100,21 @@
         },
         {
           "image": "//replacement/rtos_platform:platform-a",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_fixed_pool_stock_acquire"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_fixed_pool_stock_acquire`, `_release`, `_notify`, `_dispatch` externs. rtos_scheduler. the pool crate links the scheduler crate directly and both sides compare with stock in one image"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         },
         {
           "image": "//replacement/rtos_platform:platform-b",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_fixed_pool_stock_acquire"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_fixed_pool_stock_acquire`, `_release`, `_notify`, `_dispatch` externs. rtos_scheduler. the pool crate links the scheduler crate directly and both sides compare with stock in one image"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         }
       ],
       "predicates": {
@@ -178,21 +178,21 @@
         },
         {
           "image": "//replacement/rtos_platform:platform-a",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_fixed_pool_stock_mask"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_fixed_pool_stock_mask`, `_restore`, `_save_irq`, `_restore_irq`, `_uidivmod` externs. retained mask/restore and divide helpers. the RTOS platform and owned division own those helpers"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         },
         {
           "image": "//replacement/rtos_platform:platform-b",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_fixed_pool_stock_mask"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_fixed_pool_stock_mask`, `_restore`, `_save_irq`, `_restore_irq`, `_uidivmod` externs. retained mask/restore and divide helpers. the RTOS platform and owned division own those helpers"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         }
       ],
       "predicates": {

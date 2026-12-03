@@ -4,8 +4,8 @@
   "classification": "linked",
   "rows": [
     {
-      "id": "rtos_kernel_init-bank-entry",
-      "shim": "Stock-address veneers to the domain-qualified fixed-bank bodies",
+      "id": "rtos_kernel_init-loader-entry",
+      "shim": "Stock-address veneers and owned kernel startup entry bodies in the pooled loaders",
       "kind": "veneer or carrier at a stock address",
       "other_side": "stock callers in both loader domains",
       "owned": "no",
@@ -16,77 +16,106 @@
           "image": "//replacement/rtos_platform:platform-a",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_kernel_autostart_tasks",
-            "xm1_platform_veneer_kernel_configure_core",
-            "xm1_platform_veneer_kernel_initialize_data_queues",
-            "xm1_platform_veneer_kernel_initialize_event_flags",
-            "xm1_platform_veneer_kernel_initialize_fixed_pools",
-            "xm1_platform_veneer_kernel_initialize_mailboxes",
-            "xm1_platform_veneer_kernel_initialize_objects",
-            "xm1_platform_veneer_kernel_initialize_owner_contexts",
-            "xm1_platform_veneer_kernel_initialize_semaphores",
-            "xm1_platform_veneer_kernel_initialize_tasks",
             "xm1_platform_veneer_kernel_publish_interfaces",
             "xm1_platform_veneer_kernel_start",
-            "xm1_platform_veneer_kernel_start_tick_timer"
+            "xm1_primary_initializer_publish",
+            "xm1_rtos_kernel_autostart_tasks_a",
+            "xm1_rtos_kernel_configure_core_a",
+            "xm1_rtos_kernel_initialize_data_queues_a",
+            "xm1_rtos_kernel_initialize_event_flags_a",
+            "xm1_rtos_kernel_initialize_fixed_pools_a",
+            "xm1_rtos_kernel_initialize_mailboxes_a",
+            "xm1_rtos_kernel_initialize_objects_a",
+            "xm1_rtos_kernel_initialize_owner_contexts_a",
+            "xm1_rtos_kernel_initialize_semaphores_a",
+            "xm1_rtos_kernel_initialize_tasks_a",
+            "xm1_rtos_kernel_publish_interfaces_a",
+            "xm1_rtos_kernel_start_a",
+            "xm1_rtos_kernel_start_tick_timer_a"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Each stock entry retains its veneer in its own loader."
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
         },
         {
           "image": "//replacement/rtos_platform:platform-b",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_kernel_autostart_tasks",
-            "xm1_platform_veneer_kernel_configure_core",
-            "xm1_platform_veneer_kernel_initialize_data_queues",
-            "xm1_platform_veneer_kernel_initialize_event_flags",
-            "xm1_platform_veneer_kernel_initialize_fixed_pools",
-            "xm1_platform_veneer_kernel_initialize_mailboxes",
-            "xm1_platform_veneer_kernel_initialize_objects",
-            "xm1_platform_veneer_kernel_initialize_owner_contexts",
-            "xm1_platform_veneer_kernel_initialize_semaphores",
-            "xm1_platform_veneer_kernel_initialize_tasks",
             "xm1_platform_veneer_kernel_publish_interfaces",
             "xm1_platform_veneer_kernel_start",
-            "xm1_platform_veneer_kernel_start_tick_timer"
-          ],
-          "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "Each stock entry retains its veneer in its own loader."
-        },
-        {
-          "image": "//replacement/saclac:saclac-image",
-          "kind": "export",
-          "symbols": [
-            "xm1_rtos_kernel_autostart_tasks_a",
             "xm1_rtos_kernel_autostart_tasks_b",
-            "xm1_rtos_kernel_configure_core_a",
             "xm1_rtos_kernel_configure_core_b",
-            "xm1_rtos_kernel_initialize_data_queues_a",
             "xm1_rtos_kernel_initialize_data_queues_b",
-            "xm1_rtos_kernel_initialize_event_flags_a",
             "xm1_rtos_kernel_initialize_event_flags_b",
-            "xm1_rtos_kernel_initialize_fixed_pools_a",
             "xm1_rtos_kernel_initialize_fixed_pools_b",
-            "xm1_rtos_kernel_initialize_mailboxes_a",
             "xm1_rtos_kernel_initialize_mailboxes_b",
-            "xm1_rtos_kernel_initialize_objects_a",
             "xm1_rtos_kernel_initialize_objects_b",
-            "xm1_rtos_kernel_initialize_owner_contexts_a",
             "xm1_rtos_kernel_initialize_owner_contexts_b",
-            "xm1_rtos_kernel_initialize_semaphores_a",
             "xm1_rtos_kernel_initialize_semaphores_b",
-            "xm1_rtos_kernel_initialize_tasks_a",
             "xm1_rtos_kernel_initialize_tasks_b",
-            "xm1_rtos_kernel_publish_interfaces_a",
             "xm1_rtos_kernel_publish_interfaces_b",
-            "xm1_rtos_kernel_start_a",
             "xm1_rtos_kernel_start_b",
-            "xm1_rtos_kernel_start_tick_timer_a",
             "xm1_rtos_kernel_start_tick_timer_b"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "The fixed bank exports each domain-qualified body reached by the loader veneers."
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "rtos_kernel_init-retained-startup",
+      "shim": "Retained startup calls for zeroing, syslog, IRQ setup, handler context, VFP, core rendezvous, exception and object hooks, and vector patching",
+      "kind": "trampoline into retained stock",
+      "other_side": "retained kernel startup services in both domains",
+      "owned": "no",
+      "removal": "the startup group owns or migrates every retained startup service it calls",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/rtos_platform:platform-a",
+          "kind": "retained-entry",
+          "retained_targets": [
+            265324,
+            265624,
+            267092,
+            267680,
+            271608,
+            275696,
+            276532,
+            276648,
+            276788,
+            277052,
+            314556,
+            314576,
+            315000
+          ],
+          "contract": "replacement/rtos_kernel_init/src/lib.rs",
+          "requirement": "The pooled startup body calls the remaining fixed stock addresses in this domain."
+        },
+        {
+          "image": "//replacement/rtos_platform:platform-b",
+          "kind": "retained-entry",
+          "retained_targets": [
+            855148,
+            855448,
+            856916,
+            857504,
+            861432,
+            865520,
+            866356,
+            866472,
+            866612,
+            866800,
+            904316,
+            904336,
+            904760
+          ],
+          "contract": "replacement/rtos_kernel_init/src/lib.rs",
+          "requirement": "The pooled startup body calls the remaining fixed stock addresses in this domain."
         }
       ],
       "predicates": {
