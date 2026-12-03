@@ -62,12 +62,19 @@ pub struct Hit {
 pub enum SiteRead {
     Absolute([u64; 2]),
     Stack { sp: i32, bytes: usize },
+    /// `bytes` at `register + offset` (r0-r12, 13 for sp), or with `indirect` at the word stored there.
+    Register { register: u8, offset: i32, bytes: usize, #[serde(default)] indirect: bool },
 }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StackRead {
     kind: StackReadKind,
-    sp: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sp: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    register: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offset: Option<i32>,
     address: String,
     bytes: String,
 }
@@ -76,6 +83,8 @@ pub struct StackRead {
 enum StackReadKind {
     #[serde(rename = "sp")]
     Sp,
+    #[serde(rename = "register")]
+    Register,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -111,6 +120,12 @@ pub fn parse_site_reads(
                     return Err("a stack-relative trace read requires 1..4096 bytes".to_owned());
                 }
                 Ok(SiteRead::Stack { sp, bytes })
+            }
+            SiteRead::Register { register, offset, bytes, indirect } => {
+                if register > 13 || !(1..=4096).contains(&bytes) {
+                    return Err("a register-relative trace read requires r0-r12 or sp and 1..4096 bytes".to_owned());
+                }
+                Ok(SiteRead::Register { register, offset, bytes, indirect })
             }
         }).collect::<Result<Vec<_>, String>>()?;
         Ok((address, ranges))
@@ -1075,9 +1090,9 @@ fn register(session: &Session, core: usize, register: arm::Register) -> Result<u
 }
 
 impl TraceSites {
-    pub(crate) fn begin_presentation_tracking(&mut self, session: &Session) -> Result<(), String> {
+    pub(crate) fn begin_presentation_tracking(&mut self, session: &Session, sites: Option<crate::presentation::OwnedSites>) -> Result<(), String> {
         if self.presentation.is_some() { return Err("presentation tracking already active".into()); }
-        self.presentation = Some(crate::presentation::Tracker::default());
+        self.presentation = Some(crate::presentation::Tracker::new(sites));
         self.rearm_points(session, PointScope::UserAndModal)
     }
     pub(crate) fn presentation_tracking_active(&self) -> bool { self.presentation.is_some() }
@@ -1702,8 +1717,8 @@ impl TraceSites {
         if let Some(modal) = modal {
             addresses.extend(modal.sites().map(|pc| u64::from(pc.0)));
         }
-        if self.presentation.is_some() {
-            addresses.extend(crate::presentation::Site::ALL.map(|site| u64::from(site.address())));
+        if let Some(tracker) = &self.presentation {
+            addresses.extend(tracker.addresses().map(u64::from));
         }
         if addresses.is_empty() { return Ok(()); }
         let addresses: Vec<u64> = addresses.into_iter().collect();
@@ -1733,8 +1748,8 @@ impl TraceSites {
         if let Some(modal) = modal {
             addresses.extend(modal.sites().map(|pc| u64::from(pc.0)));
         }
-        if self.presentation.is_some() {
-            addresses.extend(crate::presentation::Site::ALL.map(|site| u64::from(site.address())));
+        if let Some(tracker) = &self.presentation {
+            addresses.extend(tracker.addresses().map(u64::from));
         }
         let addresses: Vec<u64> = addresses.into_iter().collect();
         (0..session.board.instruction_counts().len())
@@ -1836,13 +1851,13 @@ impl TraceSites {
             let Some(pending) = self.pending_points[point_index] else { continue };
             let address = pending.pc.0;
             let pc = u64::from(address);
-            if let Some(tracker) = &mut self.presentation {
-                if let Some(site) = crate::presentation::Site::at(address) {
-                    let mut word = [0; 4];
-                    session.board.read_physical(u64::from(address), &mut word)?;
+            if let Some(tracker) = self.presentation.as_mut().filter(|tracker| tracker.addresses().any(|site| site == address)) {
+                let mut word = [0; 4];
+                session.board.read_physical(u64::from(address), &mut word)?;
+                if let Some(site) = tracker.site(address, u32::from_le_bytes(word))? {
                     let cpsr = register(session, *core, arm::Register::Cpsr)?;
-                    if u32::from_le_bytes(word) != site.word() || cpsr & 0x0100_0220 != 0 {
-                        return Err("presentation instruction differs from X-M1 1.50 A32 source".into());
+                    if cpsr & 0x0100_0220 != 0 {
+                        return Err("presentation instruction is not executing in A32 state".into());
                     }
                     let frame = match site {
                         crate::presentation::Site::Enter => register(session, *core, arm::Register::R(13))?
@@ -1972,6 +1987,22 @@ impl TraceSites {
                             }
                             (address as u64, bytes)
                         }
+                        SiteRead::Register { register: index, offset, bytes, indirect } => {
+                            let base = register(session, *core, arm::Register::R(index))?;
+                            let mut address = i64::from(base) + i64::from(offset);
+                            if address < 0 || address + 4 > 1i64 << 32 {
+                                return Err("register-relative trace read exceeds the guest address space".into());
+                            }
+                            if indirect {
+                                let mut word = [0; 4];
+                                session.board.read_physical(address as u64, &mut word)?;
+                                address = i64::from(u32::from_le_bytes(word));
+                            }
+                            if address + bytes as i64 > 1i64 << 32 {
+                                return Err("register-relative trace read exceeds the guest address space".into());
+                            }
+                            (address as u64, bytes)
+                        }
                     };
                     let mut bytes = vec![0; count];
                     session.board.read_physical(resolved, &mut bytes)?;
@@ -1979,7 +2010,12 @@ impl TraceSites {
                     match *read {
                         SiteRead::Absolute(_) => memory.push(bytes),
                         SiteRead::Stack { sp, .. } => stack_memory.push(StackRead {
-                            kind: StackReadKind::Sp, sp, address: format!("{resolved:#x}"), bytes,
+                            kind: StackReadKind::Sp, sp: Some(sp), register: None, offset: None,
+                            address: format!("{resolved:#x}"), bytes,
+                        }),
+                        SiteRead::Register { register, offset, .. } => stack_memory.push(StackRead {
+                            kind: StackReadKind::Register, sp: None, register: Some(register), offset: Some(offset),
+                            address: format!("{resolved:#x}"), bytes,
                         }),
                     }
                 }

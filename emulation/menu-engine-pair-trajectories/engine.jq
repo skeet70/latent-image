@@ -46,7 +46,78 @@ def render_sites($role; $name):
     ["runtime:rb_render_picker_entry","render-picker-adapter",{"sp":true}],
     ["runtime:rb_render_pane_entry","render-pane-adapter",{"sp":true}]
   ] else [] end) else [] end;
-def render_reads: if render_enabled then render_capture_reads else [] end;
+
+# Frame publication observation (FramePresentation.hs), enabled by `--argjson frame_objects [O(0,0), O(0,1)]`:
+# the stage-0 buffer objects whose +0x1c words are the two display images. `frame_record` is the owned role's
+# rb_render_frame_record address (render-frame-record.json of the installed package); that package's
+# rb_render_frame_scanout_bridge registers owned frames' display completion in place of 0x6d80f0.
+def frame_objects: $ARGS.named.frame_objects // null;
+def frame_record: if $ARGS.named.role == "owned" then $ARGS.named.frame_record // null else null end;
+def frame_enabled:
+  if frame_objects == null then false
+  elif frame_objects | type == "array" and length == 2 and all(.[]; type == "number" and . == floor and . > 0) then true
+  else error("frame_objects must be the two stage-0 object addresses") end;
+def frame_step_reads: [
+  ["008e21f8", 1], ["008e2158", 8],
+  [(frame_objects[0] + 28 | hex8), 4], [(frame_objects[1] + 28 | hex8), 4],
+  ["0096bc10", 4]
+] + (if frame_record != null then [[(frame_record | hex8), 120]] else [] end);
+# The live-view main plane (RenderPair.mainProducerInputs): the retained mode setter 0x6cffbc (r0 the source, lr its
+# caller) and its shadow store `str r2, [r3, #0x3c]` at 0x6c9b20 (r3 = 0x96b9bc + 420 * engine, r2 the stored word).
+def main_sites: [
+  ["006cffbc", "main-backing-set", {"lr": true}],
+  ["006c9b20", "main-shadow-store", {"lr": true}]
+];
+def frame_sites: if frame_enabled then [
+  ["006d7920", "frame-step-entry", {"lr": true, "reads": frame_step_reads}],
+  ["006d6f08", "frame-dispatch-return", {"reads": frame_step_reads}],
+  ["006d7da4", "frame-wait-return"],
+  ["006c9cf4", "frame-item-configuration", {"lr": true}],
+  ["006d80f0", "frame-display-registration"],
+  ["006d7f30", "frame-display-post"]
+] + main_sites + (if frame_record != null then [["runtime:rb_render_frame_scanout_bridge", "frame-owned-display-registration"]] else [] end) else [] end;
+
+# Stage-0 submission observation (FrameSubmission.hs), enabled by `--argjson submission true`: the retained OpenVG
+# and EGL entries VGLIB's render 0x6d724c calls, with the arrays their pointer arguments name, and the vector-engine
+# job boundary: each 104-byte payload at graphics_send_resource_signal 0x892054 and its result at 0x8920ac, each
+# 112-byte command task 72 dispatches at 0x8929f4, and the interrupt status 0x992934 when 0x892718 wakes.
+# `vg-geometry-request` is vgc_submit_thread_request's send 0x85560c: its payload and the 32-byte geometry
+# request whose heap address the payload carries at +0x2c.
+def submission_enabled: $ARGS.named.submission == true;
+def register_read($register; $bytes): {"register": $register, "offset": 0, "bytes": $bytes};
+def submission_sites: if submission_enabled then [
+  ["00858c04", "vg-set-integer"],
+  ["00858b78", "vg-set-float"],
+  ["00858c90", "vg-set-vector", {"reads": [register_read(2; 32)]}],
+  ["00858d24", "vg-set-integers", {"reads": [register_read(2; 16)]}],
+  ["0085a1b0", "vg-clear"],
+  ["00858748", "vg-load-identity"],
+  ["008587c4", "vg-load-matrix", {"reads": [register_read(0; 36)]}],
+  ["008588cc", "vg-multiply-matrix", {"reads": [register_read(0; 36)]}],
+  ["00858950", "vg-translate"],
+  ["00858af4", "vg-rotate"],
+  ["008589dc", "vg-scale"],
+  ["0085afbc", "vg-set-paint"],
+  ["0085ab88", "vg-draw-path"],
+  ["0085b930", "vg-draw-image"],
+  ["008586d8", "vg-finish"],
+  ["00858e60", "vg-get-integer"],
+  ["0088bf94", "egl-make-current", {"reads": [{"register": 13, "offset": 0, "bytes": 44, "indirect": true}]}],
+  ["0088d620", "egl-copy-buffers"],
+  ["00887280", "egl-get-error"],
+  ["00892054", "vg-job-submit", {"reads": [register_read(0; 104)]}],
+  ["0085560c", "vg-geometry-request", {"reads": [register_read(0; 104), {"register": 0, "offset": 44, "bytes": 32, "indirect": true}]}],
+  ["008920ac", "vg-job-submit-return"],
+  ["008929f4", "vg-job-dispatch", {"reads": [register_read(0; 112)]}],
+  ["00892728", "vg-job-completion", {"reads": [["00992934", 4]]}]
+] else [] end;
+# `main-shadow` is engine 1's main-plane source shadow 0x96bb9c; `main-producer-pool` is the live-view producer's
+# seven output-1 pool records of 0x18 bytes at 0x16fed28, each beginning with its buffer address.
+def frame_capture_reads: if frame_enabled then
+  [["frame-display-record", "0095a69c", 20], ["main-shadow", "0096bb9c", 4], ["main-producer-pool", "016fed28", 168]]
+  + (if frame_record != null then [["frame-record", (frame_record | hex8), 120]] else [] end)
+  else [] end;
+def render_reads: (if render_enabled then render_capture_reads else [] end) + frame_capture_reads;
 
 # The owned menu engine pair's reads and trace sites (reports/owned-menu-engine-design.md, Verification).
 # Labels are those of replacement/modal_runtime/Replacement/ModalRuntime/MenuEnginePair.hs.
@@ -71,7 +142,9 @@ def engine_sites($role; $name): [
   ["00bfad04", "menu-seek", {"lr": true}],
   ["0063270c", "menu-event-post"]
 ] + (if $role == "owned" then [["runtime:rb_menu_engine_guard_failure", "menu-engine-guard-failure"]]
-     elif $role == "stock" then [] else error("role must be stock or owned") end) + render_sites($role; $name);
+     elif $role == "stock" then [] else error("role must be stock or owned") end) + render_sites($role; $name) + frame_sites + submission_sites
+  # The owned frame step's front store (r2 = the incremented byte), its counterpart of render-osd-increment.
+  + (if render_enabled and frame_record != null then [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] else [] end);
 def presented_handoff:
   if length == 0 then . else .[-1] |= (if length == 4 then . + [{completion:"presented-frame"}] else .[4].completion = "presented-frame" end) end;
 def render_trajectory:

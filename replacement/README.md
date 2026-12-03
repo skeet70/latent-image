@@ -57,6 +57,14 @@ Scope: Emulated X-M1 1.50 replay of the finite admitted R1 renderer cohort and o
 
 <!-- /evidence-record E-RENDER-R1-MAIN-COHORT-150 -->
 
+<!-- evidence-record E-RENDER-FRAME-R1-COHORT-150 -->
+
+E-RENDER-FRAME-R1-COHORT-150: The owned VGLIB stage-0 frame step (render-frame archive 4dc600ac16690b5ba9733c0ce70786ed4eff0cfbe072851a24b01bd77a3b5759) passes 65 of 67 full-stock R1 pairs. Presentation passes in 65 pairs and stage-0 submission is equal in 65: 2204 owned frame steps of 2489 compared, 2295380 OpenVG and EGL calls and 20656 vector-engine jobs. The seek-up and seek-down pairs refuse full stock at 34/33 and 34/33 oracle-path steps (stock/owned). Both pass presentation and submission against the render variant with the stock frame step, with 39 and 39 owned frame steps, respectively. Across the full-stock pairs with equal submission, owned frame steps take a mean 4509143 guest instructions per frame from entry to dispatcher return on both cores, against 4159140 for stock on the same frames (108.4%).
+
+Scope: Emulated X-M1 1.50 replay on RC0 DAT e935b1e1c028f3d84d32467d35d0f5cda1ffcb1310a21800d4a53ff8bb56e484 with fixed-bank-image.elf aeaa476c7746d4b21c4999644caa092ed8ad5af170701c23af1245fd2809c795 (scanout rows only). The cohort did not run on the Root single bank. The checks are frame-presentation-check, frame-submission-check and run-render-pairs.sh check. The matched seek baseline uses the render variant with the owned menu engine and stock frame step. Pixels are produced by the retained vector engine.
+
+<!-- /evidence-record E-RENDER-FRAME-R1-COHORT-150 -->
+
 ## Menu engine cutover
 
 `menu-engine-qualify-bounded` runs one stock/owned matrix ([design](../reports/owned-menu-engine-design.md#cutover-qualification)): the value package archive `ee5f49a2` (the increment-7 engine with the owned IMAGE SIZE apply) and its 69 pairs, for the menu cutover and for the time-services `--owned-base` qualification alike. E-MENU-ENGINE-CUTOVER-150 records the earlier engine-only 68-pair matrix; E-MENU-VALUE-CUTOVER-150 records the current one.
@@ -850,6 +858,26 @@ E-PROPERTY-SERVICE-RETIREMENT-ADMITTED-150: The public property stager admits re
 Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, full-system natural pair on the IMAGE SIZE-excluded route file (109 routes), one observation per role. Retirement admission is the static reference frontier over image4, image5, plain, both loaders, image2 and image3; computed addresses are outside it. Not the camera. The lifecycle matrix on the composed admitted image is E-SETTINGS-LIFECYCLE-MATRIX-COMPOSED-150; the native cohort on the kept-word view is E-PROPERTY-SERVICE-PUBLIC-NATIVE-COHORT-150.
 
 <!-- /evidence-record E-PROPERTY-SERVICE-RETIREMENT-ADMITTED-150 -->
+
+## Record-store power cycle
+
+[Power-cycle pair](../reports/owned-record-store-design.md#power-cycle) and the [bridge's enumeration](../emulation/README.md#usb-toggle-on-fujimod).
+
+<!-- evidence-record E-RECORD-STORE-POWER-CYCLE-PAIR-150 -->
+
+E-RECORD-STORE-POWER-CYCLE-PAIR-150: The owned record store on candidate DAT f7ecada241a05d53e805fc4d288d7cadeb3113338cc7c0774bba7d8e235e3b79 matches stock across a settings change, POWER OFF at board tick 500000000 and a cold boot from each role's exported NAND: under stock-equality-v1 the erased pair compares matched and the populated pair (area-2 NAND eb33ae15ec676f5dfd9465223500c89179af5c90f14047b4e528a7db741e8682) matched. Each erased role makes 31 external record calls, 7 at POWER OFF (2 appends, 3 NAND programs) and 11 in the cold boot; each populated role makes 31. Erased stock and owned reboot attach on attempt 1 and 2, with lost stages [] and ["set_address"]. Populated stock and owned reboot attach on attempt 1 and 1. The unsealed-append control DAT 544c59d0d6946ea4a13317175d2d6c427621ab7019ed0b0df320d29224fb285d differs before POWER OFF at intervals.0.calls.length (stock 13, control 15). The kind-0-only unsealed control DAT 16b2b5bd6b792183c0259cb031aa5a17815cdfb2375de2099a12355e8109588e first differs at power-off (intervals.13.nand.0.payload.95), and logical block 84 still differs at reboot attach.
+
+Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490, standalone record-store carrier 4d98efe58027d9af5e529ddd4fa6b1c2b047d3488b7844d18dda1b1395786d4d, one full-system observation per role and medium on emulation/record-store-pair-power-off-routes.json. The RAM-push bridge cb82985779e15fbe4608bc22b3816f0f85ccd9fb8c1ef8abd6c96bd5c32d9d17 uses run document efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef, bounded enumeration retry and no attach debounce. The finite boot/settings cutover is E-RECORD-STORE-CUTOVER-PAIR-150.
+
+<!-- /evidence-record E-RECORD-STORE-POWER-CYCLE-PAIR-150 -->
+
+<!-- evidence-record E-RECORD-STORE-REBOOT-ATTACH-150 -->
+
+E-RECORD-STORE-REBOOT-ATTACH-150: In the crossed reboots, the stock DAT attached on both power-off exports and the owned DAT attached on neither. The outcome followed the DAT, not the committed NAND pages. In the single-enumeration sweep, stock attached at 30/31 reset offsets (missed 190000) and owned attached at 23/31 (missed 10000,40000,60000,70000,80000,90000,100000,110000). With bounded retry, the stock results are {"attached":31,"boots":31,"failed_offsets":[],"lost_stages":{"set_configuration":1},"successes_by_attempt":[30,1,0]} and owned results are {"attached":31,"boots":31,"failed_offsets":[],"lost_stages":{"set_address":8},"successes_by_attempt":[23,8,0]}; success counts are ordered by attempt, and lost stages include attempts that eventually recovered.
+
+Scope: Emulated X-M1 1.50 DAT 43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490 and its standalone record-store candidate. Crossed reboots preserve each export's committed pages and use the booting DAT's flash base. The reset-offset sweeps boot each DAT on its own aligned erased power-off export and reset the USB bus 0 to 300,000 instructions after activation, in steps of 10,000, with activation polled every 1,000 instructions. The retry-only sweep uses diagnostic bridge 7f47c45b526f0938cc04e6ff4b9f8253b8c629bb8a37eb8ed354a99f03f94f0b built from shipping bridge cb82985779e15fbe4608bc22b3816f0f85ccd9fb8c1ef8abd6c96bd5c32d9d17 source with the reset-offset patch.
+
+<!-- /evidence-record E-RECORD-STORE-REBOOT-ATTACH-150 -->
 
 ## Authoritative references
 

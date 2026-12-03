@@ -1,7 +1,7 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | menu-engine-pair-check --tables MENU-TABLES.json --package-plan BANK-PLAN.json --stock RECEIPT --owned RECEIPT
+-- | menu-engine-pair-check [--render [--render-frame-record RECORD] ...] --tables MENU-TABLES.json --package-plan BANK-PLAN.json --stock RECEIPT --owned RECEIPT
 --
 -- Checks one owned menu engine guest pair against the menu tables composed with the installed
 -- package's rows: each role's e2e observations by "Replacement.ModalRuntime.MenuEnginePair", then
@@ -15,24 +15,23 @@ import qualified Data.Aeson.Types as J
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString as B
-import Data.Char (isDigit)
-import Data.List (nub, partition, sort, sortOn, stripPrefix)
+import Data.List (nub, partition, sort, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import qualified EngineStack as S
 import Emulation.ObservationStream (countObservationDrawersValue, loadReceiptObservationValues)
 import qualified RenderStack as R
 import Numeric (readHex)
-import RamPushLayout (BankVariant, PublicationAddress (..), menuEngineHookAddress, menuValueHookAddress, modalEngineBankVariant, modalRenderBankVariant, modalValueBankVariant, renderHookAddresses, runtimeAllocationSizeFor, safePublicationOrderForVariant)
+import RamPushLayout (BankVariant, PublicationAddress (..), menuEngineHookAddress, menuValueHookAddress, modalEngineBankVariant, modalRenderBankVariant, modalRenderFrameBankVariant, modalValueBankVariant, parseBankVariantTag, renderHookAddresses, runtimeAllocationSizeFor, safePublicationOrderForVariant)
 import Replacement.ModalRuntime.MenuEngineClass (MenuTree, menuTree)
 import Replacement.ModalRuntime.MenuEnginePair
 import Replacement.ModalRuntime.MenuEngineTree (TablesDocument, composePackage, parsePackagePlan)
 import Replacement.ModalRuntime.RenderPair
 import qualified Replacement.ModalRuntime.RenderStackEvidence as E
-import System.Directory (doesFileExist, listDirectory)
+import System.Directory (doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (exitFailure, exitSuccess)
-import System.FilePath ((</>), takeFileName)
+import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
 data RenderSelection = OwnedRender RenderConfig | RetainedRender RenderConfig deriving (Eq)
@@ -40,32 +39,6 @@ data RenderSelection = OwnedRender RenderConfig | RetainedRender RenderConfig de
 mapSelection :: (RenderConfig -> RenderConfig) -> RenderSelection -> RenderSelection
 mapSelection f (OwnedRender config) = OwnedRender (f config)
 mapSelection f (RetainedRender config) = RetainedRender (f config)
-
--- | The receipt's observations, `e2e-observation-N.json` for each of its N segments in run order;
--- each takes the residency of the segment at its position.
-observations :: FilePath -> IO [ObservationReader]
-observations directory = do
-  resultBytes <- B.readFile (directory </> "e2e-result.json")
-  resultValue <- either (fail . ((directory </> "e2e-result.json: ") ++)) pure (J.eitherDecodeStrict' resultBytes)
-  phases <- either (fail . ((directory </> "e2e-result.json: ") ++)) pure
-    (J.parseEither (J.withObject "e2e result" $ \fields ->
-      fields J..: "phases" >>= mapM (J.withObject "phase" (J..: "name"))) resultValue)
-  let segments = segmentResidencies phases
-  names <- listDirectory directory
-  let numbered = sortOn fst [(read digits :: Int, name) | name <- names, Just rest <- [stripPrefix "e2e-observation-" name]
-        , let digits = takeWhile isDigit rest, not (null digits), drop (length digits) rest == ".json"]
-  unless (map fst numbered == [0 .. length segments - 1])
-    (fail (directory ++ ": observation files " ++ show (map fst numbered) ++ " are not one per segment of the run's " ++ show (length segments)))
-  verified <- either (fail . ((directory ++ ": ") ++)) pure =<< loadReceiptObservationValues directory resultValue
-  unless (map (takeFileName . fst) verified == map snd numbered)
-    (fail (directory ++ ": observation references do not name its numbered documents"))
-  forM numbered $ \(index, name) -> do
-    let path = directory </> name
-    bytes <- B.readFile path
-    value <- either (fail . ((path ++ ": ") ++)) pure (J.eitherDecodeStrict' bytes)
-    phase <- either (fail . ((path ++ ": ") ++)) pure (J.parseEither observationPhaseOf value)
-    residency <- either (fail . ((path ++ ": ") ++)) pure (residencyAt segments index phase)
-    either (fail . ((path ++ ": ") ++)) pure =<< readObservationReader residency path
 
 sessionHits :: FilePath -> IO (Either String [Hit])
 sessionHits directory = do
@@ -83,8 +56,8 @@ checkLifetime directory = do
 
 runRetained :: ArmRequirement -> RenderConfig -> Bool -> MenuTree -> TablesDocument -> TablesDocument -> FilePath -> FilePath -> IO Bool
 runRetained arm config write tree stockTables document stockPath ownedPath = do
-  stock <- observations stockPath
-  owned <- observations ownedPath
+  stock <- receiptObservations stockPath
+  owned <- receiptObservations ownedPath
   unless (not (null stock) && not (null owned)) (fail "a role has no e2e observations")
   results <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
     checked <- checkRoleReader tree role segments
@@ -125,7 +98,7 @@ runRetained arm config write tree stockTables document stockPath ownedPath = do
   forM_ [(StockRole,stockPath,stock),(OwnedRole,ownedPath,owned)] $ \(_,path,segments) -> do
     value <- B.readFile (path </> "e2e-result.json") >>= either fail pure . J.eitherDecodeStrict'
     either fail pure (J.parseEither (validateRetainedRenderDeclarations config) value)
-    when write (writeRenderReceipt path segments)
+    when write (writeRenderReceipt Nothing path segments)
   let renderFailure problem = hPutStrLn stderr ("render: " ++ problem) >> pure False
   unless (map readerPhase stock == map readerPhase owned) (fail "render segment phases differ")
   coverage <- checkRenderCoverageReader config stock owned
@@ -229,7 +202,9 @@ runCheck arguments = do
     ([], rest) -> pure (ArmOptional, rest)
     ([_], rest) -> pure (ArmRequired, rest)
     _ -> fail "--value-arm-required is repeated"
-  (render, writeReceipt, tablesPath, planPath, stockPath, ownedPath) <- either fail pure (options rest)
+  (render, writeReceipt, frameRecord, tablesPath, planPath, stockPath, ownedPath) <- either fail pure (options rest)
+  publication <- forM frameRecord $ \path ->
+    B.readFile path >>= either fail pure . (\bytes -> J.eitherDecodeStrict' bytes >>= J.parseEither parseFramePublication)
   stockTables <- B.readFile tablesPath >>= either fail pure . (J.eitherDecodeStrict' :: B.ByteString -> Either String TablesDocument)
   plan <- B.readFile planPath >>= either fail pure . J.eitherDecodeStrict'
   overlay <- either (fail . ("package plan: " ++)) pure (parsePackagePlan plan)
@@ -241,8 +216,8 @@ runCheck arguments = do
       unless ok exitFailure
       exitSuccess
     _ -> pure ()
-  stock <- observations stockPath
-  owned <- observations ownedPath
+  stock <- receiptObservations stockPath
+  owned <- receiptObservations ownedPath
   unless (not (null stock) && not (null owned)) (fail "a role has no e2e observations")
   results <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
     checked <- checkRoleReader tree role segments
@@ -269,7 +244,12 @@ runCheck arguments = do
   elf <- B.readFile (ownedPath </> "relinked" </> "kernel.elf") >>= either fail pure . ELF.parseElf
   variant <- case render of
     Nothing -> either fail pure (J.eitherDecodeStrict' manifestBytes >>= J.parseEither validateEngineManifest)
-    Just _ -> pure modalRenderBankVariant
+    Just _ -> do
+      tagged <- either fail pure (J.eitherDecodeStrict' manifestBytes >>= J.parseEither (J.withObject "manifest" (J..: "bank_variant")))
+      selected <- either fail pure (parseBankVariantTag tagged)
+      unless (selected `elem` [modalRenderBankVariant, modalRenderFrameBankVariant]) (fail "render manifest is neither the render nor the render-frame variant")
+      unless ((selected == modalRenderFrameBankVariant) == (publication /= Nothing)) (fail "--render-frame-record names the render-frame variant's record, and only that variant's")
+      pure selected
   let size = runtimeAllocationSizeFor variant
   valueSeam <- checkValue arm variant (stockPath, stock) (ownedPath, owned)
   bound <- either fail pure (S.checkEngineStack S.taskOneBudget elf (\address -> base <= address && address - base < size))
@@ -293,10 +273,10 @@ runCheck arguments = do
     Nothing -> pure True
     Just (RetainedRender _) -> pure True
     Just (OwnedRender config) -> do
-      forM_ [(StockRole,stockPath,stock),(OwnedRole,ownedPath,owned)] $ \(role,path,segments) -> do
+      forM_ [(StockRole,stockPath,stock,Nothing),(OwnedRole,ownedPath,owned,publication)] $ \(role,path,segments,frame) -> do
         value <- B.readFile (path </> "e2e-result.json") >>= either fail pure . J.eitherDecodeStrict'
-        either fail pure (J.parseEither (validateRenderDeclarations config role) value)
-        writeRenderReceipt path segments
+        either fail pure (J.parseEither (validateRenderDeclarations config role frame) value)
+        writeRenderReceipt frame path segments
       renderBounds <- either fail pure (R.checkRenderStack elf (\address -> base <= address && address - base < size))
       forM_ [stockPath, ownedPath] checkLifetime
       checked <- (if map readerPhase stock /= map readerPhase owned
@@ -334,39 +314,44 @@ runCheck arguments = do
           pure True
   unless (and (valueSeam : rendered : paired : results ++ stacks)) exitFailure
 
-options :: [String] -> Either String (Maybe RenderSelection,Bool,FilePath,FilePath,FilePath,FilePath)
-options = go Nothing False
+options :: [String] -> Either String (Maybe RenderSelection,Bool,Maybe FilePath,FilePath,FilePath,FilePath,FilePath)
+options = go Nothing False Nothing
  where
   defaults = RenderConfig [0..18] Nothing 0xa4ce00 DrawsRequired
-  go selection _write ("--write-render-receipt":rest) = go selection True rest
-  go Nothing write ("--render":rest) = go (Just (OwnedRender defaults)) write rest
-  go Nothing write ("--retained-render":rest) = go (Just (RetainedRender (defaults {renderCoverage = RetainedObservation}))) write rest
-  go (Just selection) write ("--render-draw-free":rest) = go (Just (mapSelection (\config -> config {renderCoverage = DeclaredDrawFree}) selection)) write rest
-  go (Just selection) write ("--render-banks":banks:rest) = do
+  go selection _write frame ("--write-render-receipt":rest) = go selection True frame rest
+  go Nothing write frame ("--render":rest) = go (Just (OwnedRender defaults)) write frame rest
+  go Nothing write frame ("--retained-render":rest) = go (Just (RetainedRender (defaults {renderCoverage = RetainedObservation}))) write frame rest
+  go (Just selection@(OwnedRender _)) write Nothing ("--render-frame-record":record:rest) = go (Just selection) write (Just record) rest
+  go (Just selection) write frame ("--render-draw-free":rest) = go (Just (mapSelection (\config -> config {renderCoverage = DeclaredDrawFree}) selection)) write frame rest
+  go (Just selection) write frame ("--render-banks":banks:rest) = do
     parsed <- J.eitherDecodeStrict' (B.pack (map (fromIntegral . fromEnum) banks))
-    go (Just (mapSelection (\config -> config {renderBanks = parsed}) selection)) write rest
-  go (Just selection) write ("--render-clock-resource":resource:rest) = case stripPrefix "0x" resource of
-    Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderClock = Just (ResourceId value)}) selection)) write rest
+    go (Just (mapSelection (\config -> config {renderBanks = parsed}) selection)) write frame rest
+  go (Just selection) write frame ("--render-clock-resource":resource:rest) = case stripPrefix "0x" resource of
+    Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderClock = Just (ResourceId value)}) selection)) write frame rest
     _ -> Left "render clock resource requires a hex word"
-  go (Just selection) write ("--render-stack-base":address:rest) = case stripPrefix "0x" address of
-    Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderStackBase = value}) selection)) write rest
+  go (Just selection) write frame ("--render-stack-base":address:rest) = case stripPrefix "0x" address of
+    Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderStackBase = value}) selection)) write frame rest
     _ -> Left "render stack base requires a hex word"
-  go selection write ["--tables",tables,"--package-plan",plan,"--stock",stock,"--owned",owned] = Right (selection,write,tables,plan,stock,owned)
-  go _ _ _ = Left "usage: menu-engine-pair-check [--render|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID] [--render-stack-base 0xBASE]] [--value-arm-required] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
+  go selection write frame ["--tables",tables,"--package-plan",plan,"--stock",stock,"--owned",owned] = Right (selection,write,frame,tables,plan,stock,owned)
+  go _ _ _ _ = Left "usage: menu-engine-pair-check [--render [--render-frame-record RECORD]|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID] [--render-stack-base 0xBASE]] [--value-arm-required] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
 
-writeRenderReceipt :: FilePath -> [ObservationReader] -> IO ()
-writeRenderReceipt directory segments = do
-  fronts <- either fail pure =<< osdInputsReader segments
+-- | `publication` is the role's render-frame package, if it installed one.
+writeRenderReceipt :: Maybe FramePublication -> FilePath -> [ObservationReader] -> IO ()
+writeRenderReceipt publication directory segments = do
+  fronts <- either fail pure =<< osdInputsReader publication segments
+  producers <- if all (\segment -> "main-shadow" `notElem` map fst (readerReads segment)) segments then pure []
+    else either fail pure =<< mainProducerInputsReader segments
   labels <- fmap concat $ forM (zip [0 :: Int ..] segments) $ \(index,segment) -> do
     bytes <- B.readFile (directory </> ("e2e-observation-" ++ show index ++ ".json"))
     label <- either fail pure (J.eitherDecodeStrict' bytes >>= J.parseEither (J.withObject "observation" (\fields -> fields J..:? "capture" :: J.Parser (Maybe String))))
-    pure [(name,input) | Just name <- [label], Just input <- [lookup (readerPhase segment) fronts]]
+    pure [(name,(input,lookup (readerPhase segment) producers)) | Just name <- [label], Just input <- [lookup (readerPhase segment) fronts]]
   value <- B.readFile (directory </> "e2e-result.json") >>= either fail pure . J.eitherDecodeStrict'
   annotated <- either fail pure (J.parseEither (J.withObject "e2e result" $ \fields -> do
     captures <- fields J..: "menu_receipts" :: J.Parser [J.Value]
     updated <- forM captures $ J.withObject "capture" $ \capture -> do
       label <- capture J..: "label"
-      input <- maybe (fail "capture lacks complete OSD front inputs") pure (lookup label labels)
-      pure (J.Object (KM.insert "osd_front" input capture))
+      (input,producer) <- maybe (fail "capture lacks complete OSD front inputs") pure (lookup label labels)
+      when (not (null producers) && producer == Nothing) (fail "capture lacks main producer inputs")
+      pure (J.Object (maybe id (KM.insert "main_producer") producer (KM.insert "osd_front" input capture)))
     pure (J.Object (KM.insert "menu_receipts" (J.toJSON updated) fields))) value)
   BL.writeFile (directory </> "e2e-result-render.json") (J.encode annotated <> "\n")

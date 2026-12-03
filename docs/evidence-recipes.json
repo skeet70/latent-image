@@ -6685,6 +6685,95 @@
     ]
   },
   {
+    "id": "E-RECORD-STORE-POWER-CYCLE-PAIR-150",
+    "claim": "The owned record store on candidate DAT {{candidate_dat}} matches stock across a settings change, POWER OFF at board tick {{power_off_tick}} and a cold boot from each role's exported NAND: under stock-equality-v1 the erased pair compares {{erased_outcome}} and the populated pair (area-2 NAND {{record_nand}}) {{populated_outcome}}. Each erased role makes {{erased_entries}} external record calls, {{erased_power_off_entries}} at POWER OFF ({{erased_power_off_appends}} appends, {{erased_power_off_programs}} NAND programs) and {{erased_reboot_entries}} in the cold boot; each populated role makes {{populated_entries}}. Erased stock and owned reboot attach on attempt {{erased_stock_attempts}} and {{erased_owned_attempts}}, with lost stages {{erased_stock_lost}} and {{erased_owned_lost}}. Populated stock and owned reboot attach on attempt {{populated_stock_attempts}} and {{populated_owned_attempts}}. The unsealed-append control DAT {{control_dat}} differs before POWER OFF at {{control_path}} (stock {{control_stock}}, control {{control_owned}}). The kind-0-only unsealed control DAT {{kind0_dat}} first differs at {{kind0_interval}} ({{kind0_path}}), and logical block {{kind0_reboot_block}} still differs at reboot attach.",
+    "scope": "Emulated X-M1 1.50 DAT {{firmware_sha256}}, standalone record-store carrier {{carrier_sha256}}, one full-system observation per role and medium on emulation/record-store-pair-power-off-routes.json. The RAM-push bridge {{bridge_sha256}} uses run document {{run_sha256}}, bounded enumeration retry and no attach debounce. The finite boot/settings cutover is E-RECORD-STORE-CUTOVER-PAIR-150.",
+    "notes": "Neither control isolates a divergence that first appears on reboot. Kind 1 and 4 writes, erase-all, collect and physical NAND timing, ECC, partial-program and power-cut laws stay outside this pair.",
+    "artifacts": [
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/power-off-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/power-off-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/receipt-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/receipt-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/power-off-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/power-off-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/receipt-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/receipt-owned.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/power-off-stock.json.gz",
+      "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/power-off-owned.json.gz"
+    ],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-stock-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "candidate_dat", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "power_off_tick", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["power_off_tick"]},
+      {"name": "carrier_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "linked", "sha256"]},
+      {"name": "bridge_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "bridge", "sha256"]},
+      {"name": "run_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/receipt-owned-summary.json", "pointer": ["inputs", "run", "sha256"]},
+      {"name": "erased_outcome", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["outcome"]},
+      {"name": "populated_outcome", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["outcome"]},
+      {"name": "record_nand", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/receipt-owned-summary.json", "pointer": ["inputs", "record-nand", "sha256"]},
+      {"name": "erased_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "external_entry_total"]},
+      {"name": "erased_power_off_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "power_off", "external_entry_total"]},
+      {"name": "erased_power_off_appends", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "power_off", "external_entries", "record_store_append"]},
+      {"name": "erased_power_off_programs", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "power_off", "nand", "program"]},
+      {"name": "erased_reboot_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["coverage", "owned", "reboot", "external_entry_total"]},
+      {"name": "populated_entries", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["coverage", "owned", "external_entry_total"]},
+      {"name": "erased_stock_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "stock", "reboot", "attempts"]},
+      {"name": "erased_owned_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "owned", "reboot", "attempts"]},
+      {"name": "erased_stock_lost", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "stock", "reboot", "lost_stages"]},
+      {"name": "erased_owned_lost", "path": "private-data/scratch/RecordStore/runs/20261203T021619Z-review-power-cycle-erased/result/compare.json", "pointer": ["attach", "owned", "reboot", "lost_stages"]},
+      {"name": "populated_stock_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["attach", "stock", "reboot", "attempts"]},
+      {"name": "populated_owned_attempts", "path": "private-data/scratch/RecordStore/runs/20261203T021704Z-review-power-cycle-populated/result/compare.json", "pointer": ["attach", "owned", "reboot", "attempts"]},
+      {"name": "control_dat", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/receipt-owned-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "control_outcome", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["outcome"], "expected": "different"},
+      {"name": "control_path", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["path"]},
+      {"name": "control_stock", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["stock"]},
+      {"name": "control_owned", "path": "private-data/scratch/RecordStore/runs/20261203T021749Z-review-power-cycle-seal/result/compare.json", "pointer": ["owned"]},
+      {"name": "kind0_dat", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/receipt-owned-summary.json", "pointer": ["inputs", "update", "sha256"]},
+      {"name": "kind0_interval", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/verdict.json", "pointer": ["interval"], "expected": "power-off"},
+      {"name": "kind0_path", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/verdict.json", "pointer": ["path"]},
+      {"name": "kind0_reboot_block", "path": "private-data/scratch/RecordStore/runs/20261203T021834Z-review-power-cycle-seal-kind0/result/verdict.json", "pointer": ["reboot_medium_different_kind0_blocks", "0"]}
+    ]
+  },
+  {
+    "id": "E-RECORD-STORE-REBOOT-ATTACH-150",
+    "claim": "In the crossed reboots, the stock DAT attached on both power-off exports and the owned DAT attached on neither. The outcome followed the DAT, not the committed NAND pages. In the single-enumeration sweep, stock attached at {{reset_stock_attached}}/{{boots}} reset offsets (missed {{reset_stock_failed}}) and owned attached at {{reset_owned_attached}}/{{boots}} (missed {{reset_owned_failed}}). With bounded retry, the stock results are {{retry_only_stock}} and owned results are {{retry_only_owned}}; success counts are ordered by attempt, and lost stages include attempts that eventually recovered.",
+    "scope": "Emulated X-M1 1.50 DAT {{firmware_sha256}} and its standalone record-store candidate. Crossed reboots preserve each export's committed pages and use the booting DAT's flash base. The reset-offset sweeps boot each DAT on its own aligned erased power-off export and reset the USB bus 0 to 300,000 instructions after activation, in steps of 10,000, with activation polled every 1,000 instructions. The retry-only sweep uses diagnostic bridge {{diagnostic_bridge}} built from shipping bridge {{shipping_bridge}} source with the reset-offset patch.",
+    "notes": "The cause of the different attach outcomes is unresolved. The bridge's port-reset retry is a harness tolerance for a timed-out enumeration control stage.",
+    "artifacts": [
+      "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/boots.jsonl",
+      "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/reset-offset.patch",
+      "private-data/scratch/RecordStore/runs/20261122T150130Z-reboot-reset-sweep/result/summary.txt",
+      "private-data/scratch/RecordStore/runs/20261122T150130Z-reboot-reset-sweep/result/inputs.sha256",
+      "private-data/scratch/RecordStore/runs/20261122T071343Z-reboot-cross/result/summary.txt",
+      "private-data/scratch/RecordStore/runs/20261122T071712Z-reboot-drop/result/summary.txt",
+      "private-data/scratch/RecordStore/runs/20261122T101018Z-reboot-timing/result/summary.txt",
+      "private-data/scratch/RecordStore/inputs/aligned-power-off/stock.nand.gz",
+      "private-data/scratch/RecordStore/inputs/aligned-power-off/owned.nand.gz"
+    ],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/identity.json", "pointer": ["firmware_sha256"]},
+      {"name": "boots", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["owned", "boots"]},
+      {"name": "reset_owned_attached", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["owned", "attached"]},
+      {"name": "reset_owned_failed", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["owned", "failed_offsets"]},
+      {"name": "reset_stock_attached", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["stock", "attached"]},
+      {"name": "reset_stock_failed", "path": "private-data/scratch/RecordStore/runs/20261122T160844Z-reboot-sweep-summary/result/20261122T150130Z-reboot-reset-sweep.json", "pointer": ["stock", "failed_offsets"]},
+      {"name": "shipping_bridge", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/identity.json", "pointer": ["bridge_sha256"]},
+      {"name": "diagnostic_bridge", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/identity.json", "pointer": ["diagnostic_sha256"]},
+      {"name": "retry_only_stock", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/attempts.json", "pointer": ["stock"]},
+      {"name": "retry_only_owned", "path": "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/attempts.json", "pointer": ["owned"]}
+    ]
+  },
+  {
     "id": "E-PLAYBACK-MACHINES-CARRIER-150",
     "claim": "The X-M1 1.50 queue-4 playback candidate owns machines 0–8, 30, 34, 44–47, 56, 57, 61, 66 and 70 in one in-place plain-image ELF ({{owned_sha256}}). Three native dispatcher groups give {{core_verdict}} over {{core_cases}} cases with {{core_controls}} controls for machines 0/7/30/61, {{early_verdict}} over {{early_cases}} cases with {{early_controls}} controls for 1–6/8/34 and {{late_verdict}} over {{late_cases}} cases with {{late_controls}} controls for 44–47/56/57/66/70 (plain image {{plain_sha256}}, decomp {{decomp_commit}}). The follow-up native run for machines 44 and 46 was {{alias_verdict}} across {{alias_cases}} cases, including aliased pointer destinations in machine 44 action 15 and machine 46 action 13. The 20-machine candidate is {{fresh_playback_verdict}} to stock on playback over {{fresh_playback_events}} interface events and {{fresh_playback_writes}} watched writes, and {{fresh_protect_verdict}} on PROTECT over {{fresh_protect_events}} interface events and {{fresh_protect_writes}} watched writes. Stock reruns are {{fresh_playback_rerun}} on playback and {{fresh_protect_rerun}} on PROTECT. Cardless owned is {{fresh_cardless_verdict}} to stock over {{fresh_cardless_writes}} watched writes; the stock rerun is {{fresh_cardless_rerun}}. Cardless does not exercise the dispatcher. All {{fresh_protect_controls}} new full-system controls differ from stock on PROTECT. The earlier four-machine carrier (0/7/30/61) was {{playback_verdict}} on playback and {{protect_verdict}} on PROTECT. Its four controls were {{playback_navigation_verdict}}, {{playback_m7_verdict}}, {{playback_m30_verdict}} and {{playback_m61_verdict}} on playback and {{protect_navigation_verdict}}, {{protect_m7_verdict}}, {{protect_m30_verdict}} and {{protect_m61_verdict}} on PROTECT.",
     "scope": "Host-only X-M1 1.50 (stock DAT {{firmware_sha256}}). Native cases enter each action through queue-4 dispatcher 0x011e8bf8 on the Cortex-R5F runner over scripted retained services and compare the dispatcher result, ordered service calls, passed bytes and final guest state. The earlier carrier runs used FujiMod RAM-push, a three-JPEG card and the routes PLAY, LEFT, LEFT, RIGHT, RIGHT and PLAY, OK, DOWN, DOWN, DOWN, OK, OK, OK. The observer follows provenance of unstored bytes in playback message 0x119 and compares ordered dispatcher and service events, watched writes, screen digests and card effects.",
@@ -7242,6 +7331,233 @@
       {"name": "save_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["save_hits"], "expected": 0},
       {"name": "accepted_card_writes", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["accepted_card_writes"], "expected": 0},
       {"name": "original_card_unchanged", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["original_card_unchanged"], "expected": true}
+    ]
+  },
+  {
+    "id": "E-RENDER-FRAME-R1-COHORT-150",
+    "claim": "The owned VGLIB stage-0 frame step (render-frame archive {{archive_sha256}}) passes {{passed}} of {{cases}} full-stock R1 pairs. Presentation passes in {{presentation_passed}} pairs and stage-0 submission is equal in {{submission_equal}}: {{owned_frames}} owned frame steps of {{submitted_frames}} compared, {{calls}} OpenVG and EGL calls and {{jobs}} vector-engine jobs. The seek-up and seek-down pairs refuse full stock at {{seek_up_stock_steps}}/{{seek_up_owned_steps}} and {{seek_down_stock_steps}}/{{seek_down_owned_steps}} oracle-path steps (stock/owned). Both pass presentation and submission against the render variant with the stock frame step, with {{matched_seek_up_frames}} and {{matched_seek_down_frames}} owned frame steps, respectively. Across the full-stock pairs with equal submission, owned frame steps take a mean {{owned_mean}} guest instructions per frame from entry to dispatcher return on both cores, against {{stock_mean}} for stock on the same frames ({{owned_to_stock_percent}}%).",
+    "scope": "Emulated X-M1 1.50 replay on RC0 DAT {{firmware_sha256}} with fixed-bank-image.elf {{fixed_bank_elf_sha256}} (scanout rows only). The cohort did not run on the Root single bank. The checks are frame-presentation-check, frame-submission-check and run-render-pairs.sh check. The matched seek baseline uses the render variant with the owned menu engine and stock frame step. Pixels are produced by the retained vector engine.",
+    "notes": "The full-stock seek count difference tracks the menu-engine composition and is not normalized. Picker-488 allows the retained main producer under the main-producer rule at owned-picker-keys. Submission normalizes the opcode-0xc geometry request address. The cohort does not count fallbacks to the stock object visitor or group walk. No hardware acceptance.",
+    "artifacts": [
+      "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/instructions.md",
+      "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/r1-cohort-13.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T195241Z-frame-package-13/result/identities.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T195336Z-render-package-13/result/identities.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T195959Z-cohort-13-picker-488/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T195959Z-cohort-13-picker-488/result/check/picker-488-render.json",
+      "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/frame-submission.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/verdicts.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/frame-presentation.txt",
+      "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/frame-submission.json",
+      "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/verdicts.json"
+    ],
+    "facts": [
+      {
+        "name": "fixed_bank_elf_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "fixed_bank_elf_sha256"
+        ]
+      },
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "archive_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "archive_sha256"
+        ]
+      },
+      {
+        "name": "cases",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "cases"
+        ]
+      },
+      {
+        "name": "passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "passed"
+        ]
+      },
+      {
+        "name": "submission_equal",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "submission_equal"
+        ]
+      },
+      {
+        "name": "presentation_passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "presentation_passed"
+        ]
+      },
+      {
+        "name": "submitted_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "submitted_frames"
+        ]
+      },
+      {
+        "name": "owned_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "owned_frames"
+        ]
+      },
+      {
+        "name": "calls",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "calls"
+        ]
+      },
+      {
+        "name": "jobs",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "jobs"
+        ]
+      },
+      {
+        "name": "owned_mean",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "instructions",
+          "owned_mean"
+        ]
+      },
+      {
+        "name": "stock_mean",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "instructions",
+          "stock_mean"
+        ]
+      },
+      {
+        "name": "owned_to_stock_percent",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "instructions",
+          "owned_to_stock_percent"
+        ]
+      },
+      {
+        "name": "failed",
+        "path": "private-data/scratch/DisplayRender/runs/20261203T020007Z-r1-frame-equal-summary-13/result/summary.json",
+        "pointer": [
+          "failed"
+        ]
+      },
+      {
+        "name": "seek_up_stock_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": "oracle-path: ",
+        "suffix": " stock frame steps"
+      },
+      {
+        "name": "seek_up_owned_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210909Z-cohort-13-oracle-frame-seek-up/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": " stock frame steps for ",
+        "suffix": " owned"
+      },
+      {
+        "name": "seek_down_stock_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": "oracle-path: ",
+        "suffix": " stock frame steps"
+      },
+      {
+        "name": "seek_down_owned_steps",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T210749Z-cohort-13-oracle-frame-seek-down/result/frame-presentation.txt",
+        "operation": "decimal-between",
+        "prefix": " stock frame steps for ",
+        "suffix": " owned"
+      },
+      {
+        "name": "bridge_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "bridge_sha256"
+        ]
+      },
+      {
+        "name": "viewer_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "viewer_sha256"
+        ]
+      },
+      {
+        "name": "frame_sources_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "frame_sources_sha256"
+        ]
+      },
+      {
+        "name": "matched_archive_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_archive_sha256"
+        ]
+      },
+      {
+        "name": "matched_sources_sha256",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_sources_sha256"
+        ]
+      },
+      {
+        "name": "matched_seek_up_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_seek_up_frames"
+        ]
+      },
+      {
+        "name": "matched_seek_down_frames",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215932Z-display-qualification-13/result/bindings.json",
+        "pointer": [
+          "matched_seek_down_frames"
+        ]
+      },
+      {
+        "name": "matched_seek_up_passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215356Z-matched-13-oracle-frame-seek-up/result/verdicts.json",
+        "pointer": [
+          "passed"
+        ],
+        "expected": true
+      },
+      {
+        "name": "matched_seek_down_passed",
+        "path": "private-data/scratch/DisplayRender/runs/20261202T215645Z-matched-13-oracle-frame-seek-down/result/verdicts.json",
+        "pointer": [
+          "passed"
+        ],
+        "expected": true
+      }
     ]
   }
 ]
