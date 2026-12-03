@@ -189,6 +189,14 @@ main = do
   expectLeft "a relocation to an absolute symbol at a pruned entry refuses admission"
     (prunedUse DirectBranch 0x40500)
     (admitOwnedReferences DomainA [adapter] (OwnedLink [(GuestAddress 0x40500, U.putWord32 0xeb00036d)] [Relocated (GuestAddress 0x40500) adapter DirectBranch AbsoluteSymbol]))
+  let outsideAt = OwnedLink . pure . (,) (GuestAddress 0x411b4) . B.concat . map U.putWord32
+  expectLeft "an unrelocated ADD from the PC that leaves its section for a pruned entry refuses admission"
+    (prunedUse PcAddress 0x411b4) (admitOwnedReferences DomainA [adapter] (outsideAt [0xe28f0c01, 0xe12fff1e] []))
+  expectLeft "an unrelocated PC-relative load of a pruned entry outside its section refuses admission"
+    (prunedUse LiteralRead 0x411b4) (admitOwnedReferences DomainA [adapter] (outsideAt [0xe59f0100, 0xe12fff1e] []))
+  check "an ADD from the PC to owned code placed over a pruned entry passes"
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x412b0, B.concat (map U.putWord32 [0xe28f0004, 0xe12fff1e, 0xe1a00000, 0xe12fff1e]))] []) == Right ())
   let carrierImports = "{\"fill_word\":\"0xe7f000f0\",\"domains\":{\"a\":{\"carriers\":[],\"entries\":[{\"address\":\"0x40430\",\"symbol\":\"kept\"},{\"address\":\"0x40440\",\"symbol\":\"pruned\"}],\"pruned_entries\":[\"0x40440\"]},\"b\":{\"carriers\":[],\"entries\":[]}}}"
   check "fixed-bank imports exclude pruned loader entries"
     (fmap (map Aggregate.carrierEntrySymbol . Aggregate.carrierEntriesA) (Aggregate.parseCarrierUnion carrierImports) == Right ["kept"])

@@ -12,6 +12,7 @@ module Replacement.RtosPlatform.Retained
 
 import qualified A32 as A
 import qualified ArmElf as E
+import Data.Bifunctor (first)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR, testBit)
 import qualified Data.ByteString as B
 import Data.Int (Int32)
@@ -85,7 +86,11 @@ ownedLink elf = do
         | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1 ]
     , ownedRelocations =
         [ Relocated (GuestAddress (E.relocationSite r)) (GuestAddress (E.symbolValue (E.relocationSymbol r)))
-            (if E.relocationType r `elem` [1, 28, 29] then DirectBranch else AddressWord)
+            (case E.relocationType r of
+               4 -> LiteralRead
+               58 -> PcAddress
+               kind | kind `elem` [1, 28, 29] -> DirectBranch
+               _ -> AddressWord)
             (if E.symbolSection (E.relocationSymbol r) == E.Absolute then AbsoluteSymbol else SectionSymbol)
         | r <- records ]
     }
@@ -93,9 +98,10 @@ ownedLink elf = do
 parseOwnedLink :: B.ByteString -> Either String OwnedLink
 parseOwnedLink bytes = ownedLink =<< E.parseElf bytes
 
--- | Absolute addresses owned code holds: relocations to absolute symbols, unrelocated words and
--- out-of-section branches, and every value a register receives from unrelocated MOVW/MOVT,
--- literal loads, MOV and ADD/SUB of an immediate within straight-line code.
+-- | Absolute addresses owned code holds: relocations to absolute symbols, unrelocated words,
+-- out-of-section branches and PC-relative loads, and every value a register receives from
+-- unrelocated MOVW/MOVT, literal loads, MOV and ADD/SUB of an immediate within straight-line code.
+-- A value derived from the PC counts only once it leaves its section.
 ownedReferences :: OwnedLink -> [Reference]
 ownedReferences (OwnedLink sections relocations) =
   [reference site kind target | Relocated site (GuestAddress target) kind AbsoluteSymbol <- relocations]
@@ -110,27 +116,30 @@ ownedReferences (OwnedLink sections relocations) =
             word = U.word32At bytes offset
       , unrelocated at
       , (kind, target) <- (AddressWord, word) : outward at word
-      ] ++ registers base (M.empty :: M.IntMap Word32) 0
+      ] ++ registers base (M.empty :: M.IntMap (Word32, ReferenceKind)) 0
       where
         top = toInteger base + toInteger (B.length bytes)
         outside target = target < base || toInteger target >= top
-        outward at word = [(DirectBranch, target) | (DirectBranch, target, _) <- instructionReferences at word, outside target]
+        outward at word = [(kind, target) | (kind, target, _) <- instructionReferences at word, kind `elem` [DirectBranch, LiteralRead], outside target]
         pool address
-          | address >= base && toInteger address + 4 <= top && unrelocated address = Just (U.word32At bytes (fromIntegral (address - base)))
+          | address >= base && toInteger address + 4 <= top && unrelocated address = Just (U.word32At bytes (fromIntegral (address - base)), WideAddress)
           | otherwise = Nothing
         registers at values offset
           | offset + 4 > B.length bytes = []
           | otherwise =
               let (next, formed) = step at values (if unrelocated at then A.decode at (U.word32At bytes offset) else A.Rejected A.Unadmitted)
-               in [reference (GuestAddress at) WideAddress value | Just value <- [formed]] ++ registers (at + 4) next (offset + 4)
+               in [ reference (GuestAddress at) kind value
+                  | Just (value, kind) <- [formed], kind == WideAddress || outside value ]
+                    ++ registers (at + 4) next (offset + 4)
         step at values instruction = case instruction of
-          A.MoveWide cond (A.Reg dest) low -> assign cond dest (Just low)
-          A.MoveTop cond (A.Reg dest) high -> assign cond dest (((high `shiftL` 16) .|.) . (.&. 0xffff) <$> M.lookup dest values)
+          A.MoveWide cond (A.Reg dest) low -> assign cond dest (Just (low, WideAddress))
+          A.MoveTop cond (A.Reg dest) high -> assign cond dest (first (((high `shiftL` 16) .|.) . (.&. 0xffff)) <$> M.lookup dest values)
           A.Load cond A.Word _ (A.Reg dest) reg (A.OffsetImmediate offset) A.OffsetOnly | reg == A.pc ->
             assign cond dest (pool (at + 8 + fromIntegral offset))
           A.DataProcessing cond A.MOV _ (A.Reg dest) _ (A.ShiftedImmediate (A.Reg source) A.LSL 0) -> assign cond dest (M.lookup source values)
-          A.DataProcessing cond op _ (A.Reg dest) (A.Reg source) (A.Immediate amount) | op `elem` [A.ADD, A.SUB], source /= 15 ->
-            assign cond dest ((if op == A.ADD then (+ amount) else subtract amount) <$> M.lookup source values)
+          A.DataProcessing cond op _ (A.Reg dest) (A.Reg source) (A.Immediate amount) | op `elem` [A.ADD, A.SUB] ->
+            let adjust = if op == A.ADD then (+ amount) else subtract amount
+             in assign cond dest (if source == 15 then Just (adjust (at + 8), PcAddress) else first adjust <$> M.lookup source values)
           A.DataProcessing cond op _ (A.Reg dest) _ _ | op `notElem` [A.TST, A.TEQ, A.CMP, A.CMN] -> assign cond dest Nothing
           A.DataProcessing {} -> (values, Nothing)
           A.Load _ width _ (A.Reg dest) (A.Reg reg) _ indexing ->

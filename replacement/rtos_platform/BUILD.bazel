@@ -518,43 +518,55 @@ haskell_binary(
     ],
 )
 
-# An owned ELF whose only word is domain A's first pruned entry.
-genrule(
-    name = "owned-pruned-fixture",
+# Owned ELFs that reach domain A's first pruned entry P: a data word, ADR to an absolute symbol, LDR
+# of an absolute symbol, and LDR of a literal word P in another input section. Each fixture must
+# carry the listed relocation.
+_OWNED_FIXTURES = {
+    "pruned": ("owned:\\n.word P\\n", "0x40000", ""),
+    "adr": ("owned:\\nadr r0, pruned\\nbx lr\\n", "P-0x108", "R_ARM_ALU_PC_G0"),
+    "ldr": ("owned:\\nldr r0, pruned\\nbx lr\\n", "P-0x108", "R_ARM_LDR_PC_G0"),
+    "pool": ('owned:\\nldr r0, lit\\nbx lr\\n.section .text.pool,"ax"\\nlit:\\n.word P\\n', "0x40000", "R_ARM_LDR_PC_G0"),
+}
+
+[genrule(
+    name = "owned-%s-fixture" % form,
     srcs = ["carriers.json"],
-    outs = ["owned-pruned-fixture.elf"],
+    outs = ["owned-%s-fixture.elf" % form],
     cmd = """
 set -e
 tmp=$$(mktemp -d)
 trap 'rm -rf "$$tmp"' EXIT
-printf '.section .text.owned,"ax"\\n.global owned\\nowned:\\n.word %s\\n' "$$($(location @lab_jq//:bin/jq) -r '.domains.a.pruned_entries[0]' $(location carriers.json))" > $$tmp/owned.S
+P=$$($(location @lab_jq//:bin/jq) -r '.domains.a.pruned_entries[0]' $(location carriers.json))
+printf '.section .text.owned,"ax"\\n.global owned\\n%s' | sed "s/P/$$P/g" > $$tmp/owned.S
 $(location @lab_clang//:bin/clang) --target=armv7r-none-eabi -march=armv7-r -marm -c $$tmp/owned.S -o $$tmp/owned.o
-$(location @lab_lld//:bin/ld.lld) -m armelf --emit-relocs -Ttext=0x40000 -e owned $$tmp/owned.o -o $@
-""",
+$(location @lab_lld//:bin/ld.lld) -m armelf --emit-relocs --defsym=pruned=$$P -Ttext=$$(printf 0x%%x $$(( %s ))) -e owned $$tmp/owned.o -o $@
+$(location @lab_llvm//:bin/llvm-readelf) -rW $@ | grep -q '%s'
+""" % (source, base.replace("P", "$$P"), reloc),
     tools = [
         "@lab_clang//:bin/clang",
         "@lab_jq//:bin/jq",
         "@lab_lld//:bin/ld.lld",
+        "@lab_llvm//:bin/llvm-readelf",
     ],
-)
+) for form, (source, base, reloc) in _OWNED_FIXTURES.items()]
 
-sh_test(
-    name = "stage-platform-owned-refusal",
+[sh_test(
+    name = "stage-platform-owned-refusal" + ("" if form == "pruned" else "-" + form),
     size = "small",
     srcs = ["owned-refusal-test.sh"],
     args = [
         "$(rootpath :stage-platform)",
         "$(rootpath carriers.json)",
-        "$(rootpath :owned-pruned-fixture.elf)",
+        "$(rootpath :owned-%s-fixture.elf)" % form,
         "stage",
         "CARRIERS",
     ] + ["DUMMY", "ELF", "DUMMY", "DUMMY", "DUMMY"] * 2 + ["DUMMY"] * 8 + ["OUT"],
     data = [
         "carriers.json",
-        ":owned-pruned-fixture.elf",
+        ":owned-%s-fixture.elf" % form,
         ":stage-platform",
     ],
-)
+) for form in _OWNED_FIXTURES]
 
 haskell_binary(
     name = "place-platform",
