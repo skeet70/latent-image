@@ -234,7 +234,7 @@ The [opt-in scenario](../emulation/README.md#opt-in-second-filter-save-software-
 
 E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150: The FujiMod opt-in second-filter-save-software-v1 records every aligned 32-bit zero store to 0xfff30010 from guest PC 0x00689490. All 3 focused strict-bus and receipt tests passed. The default configuration refuses even the exact store; the scenario refuses other addresses, widths, values and PCs, and all reads. The public comparator accepted identical nonempty synthetic sequences (exit 0) and rejected one extra write as a capture-path difference (exit 1).
 
-Scope: Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 8d85a887175f62b01a090f9315705878afb8b8282ff4e9a70858d0731c2e4f77. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.
+Scope: Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 a3cd82b284bb63b25f2d12295d0cc05318ecb2e0f1ed135327211b2d8f78c1da. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.
 
 <!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-ADMISSION-150 -->
 
@@ -242,7 +242,7 @@ Scope: Host-only default-board, strict-bus and synthetic receipt controls on the
 
 E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150: The cold stock X-M1 1.50 SourceBit0 capture under second-filter-save-software-v1 admits 1 CPU0 word store of zero to 0xfff30010 from PC 0x00689490, sampled at instruction 853573411. It stops at instruction 853576046 with unknown still processor START 0x1000001 (route exit 3). The read-only trace samples the START store at PC 0x006747dc, value 0x01000001 and address 0xfff40004 at instruction 853576045. The three capture-phase DCF lookup entries are reached; the armed DCF write, EXIF writer, and save file machine sites have 0 hits in total. The session reports 0 accepted card writes.
 
-Scope: One cold stock s1-s2 route through the media observer and emulator slot, with the readback bridge SHA-256 fe21544d20722acb06b7eed279e59b5e10b3812b6a08168637c8ba4235e9e66f and SourceBit0 scenario run document SHA-256 a4e9c3afc52283a0413be4265d7aac58aa85e21ef7417bfbc5a2222da078a6f3. The contact plan and observation budget are unchanged. Image content and capture timing are scenario-defined.
+Scope: One cold stock s1-s2 route through the media observer and emulator slot, with the readback bridge SHA-256 a3cd82b284bb63b25f2d12295d0cc05318ecb2e0f1ed135327211b2d8f78c1da and SourceBit0 scenario run document SHA-256 a4e9c3afc52283a0413be4265d7aac58aa85e21ef7417bfbc5a2222da078a6f3. The contact plan and observation budget are unchanged. Image content and capture timing are scenario-defined.
 
 <!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
 

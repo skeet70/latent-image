@@ -7291,15 +7291,15 @@
     "scope": "Host-only default-board, strict-bus and synthetic receipt controls on the readback bridge SHA-256 {{bridge_sha256}}. The default run document is opened without any stock guest code; a single synthetic store tests its real MMIO mapping. Stock and owned must issue the same admitted-write sequence. Image content and capture timing are scenario-defined.",
     "notes": "No stock or owned firmware is executed by these controls. They do not establish capture or downstream save equivalence, second-filter behaviour, valid image output or device acceptance.",
     "artifacts": [
-      "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/tests.log",
-      "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/extra-write.stderr"
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/tests.log",
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/extra-write.stderr"
     ],
     "facts": [
-      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["firmware_sha256"]},
-      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["bridge_sha256"]},
-      {"name": "tests_passed", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["tests_passed"], "expected": 3},
-      {"name": "equal_pair_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["equal_pair_exit"], "expected": 0},
-      {"name": "extra_write_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T201219Z-second-filter-reviewed-admission/result/verdict.json", "pointer": ["extra_write_exit"], "expected": 1}
+      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["firmware_sha256"]},
+      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["bridge_sha256"]},
+      {"name": "tests_passed", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["tests_passed"], "expected": 3},
+      {"name": "equal_pair_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["equal_pair_exit"], "expected": 0},
+      {"name": "extra_write_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-admission/result/verdict.json", "pointer": ["extra_write_exit"], "expected": 1}
     ]
   },
   {
@@ -7308,29 +7308,29 @@
     "scope": "One cold stock s1-s2 route through the media observer and emulator slot, with the readback bridge SHA-256 {{bridge_sha256}} and SourceBit0 scenario run document SHA-256 {{run_document_sha256}}. The contact plan and observation budget are unchanged. Image content and capture timing are scenario-defined.",
     "notes": "Stock image 4 bytes bind the sampled START site to A32 STR r2,[r3]. START is a separate guest programming write and remains refused. The trace samples PC and operands, not fetched opcodes. No completed capture, FAT walk, saved file, owned comparison, second-filter behaviour, valid image output or device acceptance is established.",
     "artifacts": [
-      "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/boundary-events.json",
-      "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/invocation.json",
-      "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/result.json"
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/boundary-events.json",
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/invocation.json",
+      "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/result.json"
     ],
     "facts": [
-      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["firmware_sha256"]},
-      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["bridge_sha256"]},
-      {"name": "run_document_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["run_document_sha256"]},
-      {"name": "scenario", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["scenario"], "expected": "second-filter-save-software-v1"},
-      {"name": "frontier", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["verdict"], "expected": "expected-start-refusal"},
-      {"name": "admitted_count", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["admitted_writes"], "operation": "length", "expected": 1},
-      {"name": "filter_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["filter_instructions"]},
-      {"name": "stop_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["boundary", "instructions"]},
-      {"name": "stop_failure", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["boundary", "failure"]},
-      {"name": "route_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["route_exit"]},
-      {"name": "start_pc", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["start", "pc"]},
-      {"name": "start_value", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["start", "value"]},
-      {"name": "start_address", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["start", "address"]},
-      {"name": "start_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["start", "instructions"]},
-      {"name": "dcf_lookup_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["dcf_lookup_hits"], "expected": {"dcf-allocate": 54, "dcf-pair-read": 54, "dcf-selected-group": 54}},
-      {"name": "save_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["save_hits"], "expected": 0},
-      {"name": "accepted_card_writes", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["accepted_card_writes"], "expected": 0},
-      {"name": "original_card_unchanged", "path": "private-data/scratch/SecondFilterScenario/runs/20261202T195321Z-second-filter-merged-stock/result/verdict.json", "pointer": ["original_card_unchanged"], "expected": true}
+      {"name": "firmware_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["firmware_sha256"]},
+      {"name": "bridge_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["bridge_sha256"]},
+      {"name": "run_document_sha256", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["run_document_sha256"]},
+      {"name": "scenario", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["scenario"], "expected": "second-filter-save-software-v1"},
+      {"name": "frontier", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["verdict"], "expected": "expected-start-refusal"},
+      {"name": "admitted_count", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["admitted_writes"], "operation": "length", "expected": 1},
+      {"name": "filter_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["filter_instructions"]},
+      {"name": "stop_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["boundary", "instructions"]},
+      {"name": "stop_failure", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["boundary", "failure"]},
+      {"name": "route_exit", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["route_exit"]},
+      {"name": "start_pc", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "pc"]},
+      {"name": "start_value", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "value"]},
+      {"name": "start_address", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "address"]},
+      {"name": "start_instructions", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["start", "instructions"]},
+      {"name": "dcf_lookup_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["dcf_lookup_hits"], "expected": {"dcf-allocate": 54, "dcf-pair-read": 54, "dcf-selected-group": 54}},
+      {"name": "save_hits", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["save_hits"], "expected": 0},
+      {"name": "accepted_card_writes", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["accepted_card_writes"], "expected": 0},
+      {"name": "original_card_unchanged", "path": "private-data/scratch/SecondFilterScenario/runs/20261203T033421Z-second-filter-landing-stock/result/verdict.json", "pointer": ["original_card_unchanged"], "expected": true}
     ]
   },
   {
