@@ -14,6 +14,7 @@ use fujimod_xm1::ff80::{Ff80, RENDEZVOUS_LOCKED, RendezvousInputs, Transfer, enc
 use fujimod_xm1::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, Press, RouteKey};
 use fujimod_xm1::machine::{KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, key_pulse};
 use fujimod_xm1::modal_trace::BeginRequest as ModalBeginRequest;
+use fujimod_xm1::presentation::{OwnedPublication, OwnedSites, OWNED_FRONT_STORE, OWNED_HAND_OFF_RETURN};
 use fujimod_xm1::render::MAX_SETTLE;
 use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
@@ -40,7 +41,13 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--attach-hold-key KEY] [--fresh-boot [--reset-observation SPEC.json] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--fresh-boot [--reset-observation SPEC.json] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+
+/// Guest physical RAM `[0, CAPTURED_RAM_BYTES)`, which `--capture-ram` writes beside each capture's PNG.
+const CAPTURED_RAM_BYTES: usize = 0x0400_0000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RamCapture { Disabled, Enabled }
 
 const ATTACH_RECORD: &str = "ram-push-attach.json";
 const INSTALL_RECORD: &str = "ram-push-install.json";
@@ -104,6 +111,12 @@ struct Arguments {
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
     af_reset: AfResetMode,
+    ram_capture: RamCapture,
+    presentation_sites: Option<OwnedSites>,
+}
+
+fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
+    serde_json::from_str(text).map_err(|error| format!("--presentation-sites: {error}"))
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -111,6 +124,8 @@ fn arguments() -> Result<Arguments, String> {
     let mut fresh_boot = false;
     let mut attach_hold = None;
     let mut af_reset = AfResetMode::Disabled;
+    let mut ram_capture = RamCapture::Disabled;
+    let mut sites = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or(USAGE)?.to_owned();
@@ -121,6 +136,18 @@ fn arguments() -> Result<Arguments, String> {
         }
         if flag == "--fresh-boot" {
             fresh_boot = true;
+            continue;
+        }
+        if flag == "--capture-ram" {
+            if ram_capture == RamCapture::Enabled { return Err(USAGE.into()); }
+            ram_capture = RamCapture::Enabled;
+            continue;
+        }
+        if flag == "--presentation-sites" {
+            let text = args.next().ok_or(USAGE)?;
+            if sites.replace(presentation_sites(text.to_str().ok_or(USAGE)?)?).is_some() {
+                return Err("--presentation-sites may appear only once".into());
+            }
             continue;
         }
         if flag == "--attach-hold-key" {
@@ -178,6 +205,8 @@ fn arguments() -> Result<Arguments, String> {
         attach_hold,
         fresh_boot,
         af_reset,
+        ram_capture,
+        presentation_sites: sites,
     })
 }
 
@@ -566,6 +595,8 @@ struct Server {
     nand_source: NandSourceKind,
     modal_request: Option<Vec<u8>>,
     installed_observation: Option<ObservedInstall>,
+    ram_capture: RamCapture,
+    presentation_sites: Option<OwnedSites>,
     /// The guest reached the stock POWER OFF terminal.
     powered_off: bool,
     released_hits: Option<ReleasedHits>,
@@ -647,16 +678,25 @@ const DISPLAY_WAIT: u64 = 60_000_000;
 /// The store entry the render pair arms as `render-osd-buffer`; its callers hand off the stage-0 buffers.
 const PUBLICATION_SITE: u32 = 0x006d_76ec;
 
-fn eligible_publication(hit: &Hit) -> bool {
+fn hex_word(text: &str) -> Option<u32> { u32::from_str_radix(text.trim_start_matches("0x"), 16).ok() }
+
+/// A stage-0 hand-off from a stock caller or, with the render-frame package's sites, from its owned hand-off.
+fn eligible_publication(hit: &Hit, owned: Option<OwnedPublication>) -> bool {
     hit.site == "render-osd-buffer"
-        && u32::from_str_radix(hit.lr.trim_start_matches("0x"), 16)
-            .is_ok_and(|caller| matches!(caller, 0x006d_7b3c | 0x006d_7c24 | 0x006d_7d10))
+        && hex_word(&hit.lr).is_some_and(|caller| matches!(caller, 0x006d_7b3c | 0x006d_7c24 | 0x006d_7d10)
+            || owned.is_some_and(|owned| caller == owned.hand_off_return))
 }
 
-fn publication_pair<'a>(hits: &'a [Hit], start: usize, after: u64) -> Option<(&'a Hit, &'a Hit)> {
+/// The front-byte store at `0x006d7d44` or, with the render-frame package's sites, its owned front store.
+fn front_increment(hit: &Hit, owned: Option<OwnedPublication>) -> bool {
+    hit.site == "render-osd-increment"
+        || owned.is_some_and(|owned| hex_word(&hit.address) == Some(owned.front_store))
+}
+
+fn publication_pair(hits: &[Hit], start: usize, after: u64, owned: Option<OwnedPublication>) -> Option<(&Hit, &Hit)> {
     let hits = hits.get(start..)?;
-    let buffer = hits.iter().find(|hit| eligible_publication(hit) && hit.instructions > after)?;
-    let increment = hits.iter().find(|hit| hit.site == "render-osd-increment" && hit.instructions >= buffer.instructions)?;
+    let buffer = hits.iter().find(|hit| eligible_publication(hit, owned) && hit.instructions > after)?;
+    let increment = hits.iter().find(|hit| front_increment(hit, owned) && hit.instructions >= buffer.instructions)?;
     Some((buffer, increment))
 }
 
@@ -1235,16 +1275,38 @@ impl Server {
         }
     }
 
-    fn publication_armed(&self) -> bool {
-        self.bridge.machine.traces.sites.get(&PUBLICATION_SITE).is_some_and(|label| label == "render-osd-buffer")
+    /// Whether a display key awaits a stage-0 publication. With the render-frame package's sites the trajectory
+    /// must arm both `render-osd-buffer` and the owned front store, or neither.
+    fn publication_armed(&self) -> Result<bool, String> {
+        let sites = &self.bridge.machine.traces.sites;
+        let buffer = sites.get(&PUBLICATION_SITE).is_some_and(|label| label == "render-osd-buffer");
+        let Some(owned) = self.presentation_sites.map(OwnedSites::publication) else { return Ok(buffer) };
+        match (buffer, sites.contains_key(&owned.front_store)) {
+            (armed, front) if armed == front => Ok(armed),
+            _ => Err("an owned render-frame trajectory must arm both render-osd-buffer and the owned front store".into()),
+        }
+    }
+
+    /// Refuses an owned publication site whose instruction differs from the word the package declared.
+    fn check_owned_publication_words(&mut self, owned: OwnedPublication) -> Result<(), String> {
+        for (pc, expected) in [(owned.hand_off_return, OWNED_HAND_OFF_RETURN), (owned.front_store, OWNED_FRONT_STORE)] {
+            let mut word = [0; 4];
+            self.bridge.machine.session.board.read_physical(u64::from(pc), &mut word)?;
+            if u32::from_le_bytes(word) != expected {
+                return Err(format!("owned publication site {pc:#010x} differs from its render-frame instruction"));
+            }
+        }
+        Ok(())
     }
 
     fn await_publication(&mut self, start: usize, after: u64, budget: u64)
         -> Result<(Hit, Hit, fujimod_xm1::presentation::Acknowledgement), String> {
+        let owned = self.presentation_sites.map(OwnedSites::publication);
         let mut waited = 0;
         loop {
-            let found = publication_pair(&self.bridge.machine.traces.hits, start, after)
+            let found = publication_pair(&self.bridge.machine.traces.hits, start, after, owned)
                 .map(|(buffer, increment)| (buffer.clone(), increment.clone(), increment.instructions));
+            if let Some(owned) = owned.filter(|_| found.is_some()) { self.check_owned_publication_words(owned)?; }
             if let Some((buffer, increment, commit)) = found {
                 while self.bridge.machine.instructions() <= commit {
                     if waited >= budget {
@@ -1271,7 +1333,7 @@ impl Server {
         let started = Instant::now();
         let before = self.bridge.machine.instructions();
         let publication_start = self.bridge.machine.traces.hits.len();
-        let publication_armed = matches!(completion, DisplayCompletion::AcknowledgedFrame) && self.publication_armed();
+        let publication_armed = matches!(completion, DisplayCompletion::AcknowledgedFrame) && self.publication_armed()?;
         let pressed = self.bridge.settled_key(key.press, default_pulse(key.press), MAX_SETTLE)
             .and_then(|settle| self.bridge.machine.require_running().map(|()| settle))
             .and_then(|settle| self.await_display_plane(completion).map(|(waited, acknowledgement)| (settle, waited, acknowledgement)));
@@ -1780,9 +1842,15 @@ impl Server {
                 std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
                 let path = directory.join(format!("{label}.png"));
                 let capture = capture.write(&path)?;
-                let shot = json!({"label": label, "path": capture.png.path, "frame_number": null,
+                let mut shot = json!({"label": label, "path": capture.png.path, "frame_number": null,
                     "sha256": capture.png.sha256, "scanout_evidence": capture.scanout_evidence,
                     "menu": menu_value(self.bridge.machine.menu()?)});
+                if self.ram_capture == RamCapture::Enabled {
+                    let bytes = self.bridge.machine.read(0, CAPTURED_RAM_BYTES)?;
+                    let path = directory.join(format!("{label}.ram.bin"));
+                    write(&path, &bytes)?;
+                    shot["ram"] = json!({"path": path, "sha256": sha256(&bytes), "bytes": bytes.len()});
+                }
                 self.screenshots.push(shot.clone());
                 shot
             }
@@ -1956,7 +2024,7 @@ impl Server {
             serde_json::to_writer(&mut *output, value).map_err(|error| error.to_string())?;
             output.write_all(b"\n").and_then(|()| output.flush()).map_err(|error| error.to_string())
         }
-        self.bridge.machine.begin_render_provenance()?;
+        self.bridge.machine.begin_render_provenance(self.presentation_sites)?;
         emit_reply(&mut output, &json!({"ok": true, "event": "ready", "device": encode_hex(&self.attachment.device),
             "configuration": encode_hex(&self.attachment.configuration),
             "pre_attach": self.attachment.pre_attach, "checkpoint": self.checkpoint}))?;
@@ -2320,6 +2388,8 @@ fn drive() -> Result<(), String> {
         nand_source,
         modal_request: None,
         installed_observation,
+        ram_capture: arguments.ram_capture,
+        presentation_sites: arguments.presentation_sites,
         powered_off: false,
         released_hits: None,
     };
@@ -2347,6 +2417,23 @@ mod tests {
     use fujimod_xm1::reset_observation::AttachPhase;
     use fujimod_xm1::run::{RunDocument, ValidatedUpdate};
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    #[test]
+    fn presentation_sites_argument_admits_the_viewer_encoding_and_refuses_malformed_text() {
+        const OWNED: &str = r#""after_wait":{"pc":"0x04010a40","word":"0xe1a04000"},"finish":{"pc":"0x04010b04","word":"0xe1a00004"},"front_store":{"pc":"0x04010c40","word":"0xe5c32160"},"hand_off_return":{"pc":"0x04010c10","word":"0xe8bd8010"}"#;
+        let viewer = format!(r#"{{{OWNED},"published_enter":"0xea4cd0c6"}}"#);
+        assert!(presentation_sites(&viewer).is_ok());
+        for text in [
+            String::new(),
+            "{}".into(),
+            format!("{{{OWNED}}}"),
+            format!(r#"{{{OWNED},"published_enter":"0xe92d49f0"}}"#),
+            format!(r#"{{{OWNED},"published_enter":3930902726}}"#),
+            r#"{"after_wait":{"pc":"0x04010a40","word":"0xe1a04000"},"finish":{"pc":"0x04010b04","word":"0xe1a00004"},"published_enter":"0xea4cd0c6"}"#.into(),
+        ] {
+            assert!(presentation_sites(&text).is_err(), "{text}");
+        }
+    }
 
     #[test]
     fn jpeg_observation_commands_reject_all_arguments() {
@@ -2746,6 +2833,8 @@ mod tests {
             nand_source: NandSourceKind::InitialSeeded,
             modal_request: None,
             installed_observation: None,
+            ram_capture: RamCapture::Disabled,
+            presentation_sites: None,
             powered_off: false,
             released_hits: None,
         }
@@ -3237,6 +3326,26 @@ mod tests {
     }
 
     #[test]
+    fn display_key_refuses_an_owned_trajectory_missing_either_publication_site() {
+        let sites = presentation_sites(concat!(
+            r#"{"published_enter":"0xea4cd0c6","after_wait":{"pc":"0x04010a40","word":"0xe1a04000"},"#,
+            r#""finish":{"pc":"0x04010b04","word":"0xe1a00004"},"hand_off_return":{"pc":"0x04010c10","word":"0xe8bd8010"},"#,
+            r#""front_store":{"pc":"0x04010c40","word":"0xe5c32160"}}"#)).unwrap();
+        for armed in [json!({"0x006d76ec": "render-osd-buffer"}), json!({"0x04010c40": "frame-owned-osd-increment"})] {
+            let mut server = server(&[0xeafffffe]);
+            server.presentation_sites = Some(sites);
+            server.handle(request(json!({"command": "trace-sites", "sites": armed}))).unwrap();
+            let mut output = Vec::new();
+            server.serve_io(b"{\"command\":\"display-key\",\"key\":\"back\"}\n".as_slice(), &mut output).unwrap();
+            let result: Value = output.split(|byte| *byte == b'\n').filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).unwrap()).last().unwrap();
+            assert_eq!(result["ok"], false, "{result}");
+            assert!(result["message"].as_str().unwrap().contains("must arm both render-osd-buffer and the owned front store"), "{result}");
+            std::fs::remove_dir_all(&server.output).unwrap();
+        }
+    }
+
+    #[test]
     fn fixed_watch_protocol_accepts_a_write_only_class() {
         let mut server = server(&[0xeafffffe]);
         let begin = json!({
@@ -3564,8 +3673,10 @@ mod tests {
         assert!(server.bridge.machine.instructions() < 8_000_000);
     }
 
-    #[test]
-    fn active_capture_writes_the_observed_png_without_guest_or_modeled_time_advancement() {
+    const LOWER_PLANE: [u8; 20] = [128, 40, 50, 60, 128, 70, 80, 90, 0, 0, 0, 0, 128, 10, 20, 30, 128, 50, 60, 70];
+
+    /// Scanout instance 0 shows a 2 x 2 frame of graphics planes at RAM 0x3000 (`LOWER_PLANE`) and 0x2000.
+    fn two_by_two_scanout_server() -> Server {
         let mut server = server(&[0xe5810000, 0xeafffffe]);
         let machine = &mut server.bridge.machine;
         for (offset, value) in [
@@ -3602,8 +3713,15 @@ mod tests {
             machine.require_running().unwrap();
         }
         machine.session.board.write_physical(0x4000_2000, &[255, 30, 60, 210].repeat(4)).unwrap();
-        let lower_plane = [128, 40, 50, 60, 128, 70, 80, 90, 0, 0, 0, 0, 128, 10, 20, 30, 128, 50, 60, 70];
-        machine.session.board.write_physical(0x4000_3000, &lower_plane).unwrap();
+        machine.session.board.write_physical(0x4000_3000, &LOWER_PLANE).unwrap();
+        server
+    }
+
+    #[test]
+    fn active_capture_writes_the_observed_png_without_guest_or_modeled_time_advancement() {
+        let mut server = two_by_two_scanout_server();
+        let machine = &mut server.bridge.machine;
+        let lower_plane = LOWER_PLANE;
         let counts = machine.session.board.instruction_counts();
         let before: ModelClock = serde_json::from_value(machine.session.board.observation().unwrap()).unwrap();
         let mut output = Vec::new();
@@ -3696,6 +3814,33 @@ mod tests {
         assert!(receipt.screenshots.is_empty());
         assert!(receipt.bridge_error.is_some());
         assert_eq!(server.bridge.machine.session.board.instruction_counts(), counts);
+    }
+
+    #[test]
+    fn ram_capture_writes_the_guest_ram_image_and_its_digest_only_when_enabled() {
+        for ram_capture in [RamCapture::Disabled, RamCapture::Enabled] {
+            let mut server = two_by_two_scanout_server();
+            server.ram_capture = ram_capture;
+            server.bridge.machine.session.board.write_physical(0x0123_4560, b"ram capture marker").unwrap();
+            let shot = server.handle(request(json!({"command": "capture", "label": "menu"}))).unwrap().unwrap();
+            let image = server.output.join("screenshots").join("menu.ram.bin");
+            match ram_capture {
+                RamCapture::Disabled => {
+                    assert!(shot.get("ram").is_none());
+                    assert!(!image.exists());
+                }
+                RamCapture::Enabled => {
+                    let bytes = std::fs::read(&image).unwrap();
+                    assert_eq!(bytes.len(), 0x0400_0000);
+                    assert_eq!(&bytes[0x0123_4560..0x0123_4572], b"ram capture marker");
+                    assert_eq!(shot["ram"]["sha256"], sha256(&bytes));
+                    assert_eq!(shot["ram"]["bytes"], bytes.len());
+                    assert_eq!(shot["ram"]["path"], json!(image));
+                }
+            }
+            assert!(server.output.join("screenshots").join("menu.png").exists());
+            std::fs::remove_dir_all(&server.output).unwrap();
+        }
     }
 
     #[test]
@@ -3882,6 +4027,22 @@ mod tests {
             "reads": {"0x00000008": [[0, 4]]}}))).is_err());
         assert!(server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
             "reads": {"0x00000004": [[0, 0]]}}))).is_err());
+    }
+
+    #[test]
+    fn trace_site_register_reads_follow_the_register_and_its_pointer() {
+        let mut server = server(&[0xe3a01008, 0xeafffffe, 0x00000000]);
+        server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+            "reads": {"0x00000004": [{"register": 1, "offset": -8, "bytes": 4},
+                {"register": 1, "offset": 0, "bytes": 4, "indirect": true}]}}))).unwrap();
+        assert_eq!(server.bridge.machine.run(20), RunOutcome::Completed);
+        let hits = server.handle(request(json!({"command": "trace-hits", "from": 0}))).unwrap().unwrap();
+        let hits = hits["hits"].as_array().unwrap();
+        assert!(!hits.is_empty() && hits.iter().all(|hit| hit["stack_memory"] == json!([
+            {"kind": "register", "register": 1, "offset": -8, "address": "0x0", "bytes": "0810a0e3"},
+            {"kind": "register", "register": 1, "offset": 0, "address": "0x0", "bytes": "0810a0e3"}])));
+        assert!(server.handle(request(json!({"command": "trace-sites", "sites": {"0x00000004": "loop"},
+            "reads": {"0x00000004": [{"register": 14, "offset": 0, "bytes": 4}]}}))).is_err());
     }
 
     #[test]
@@ -4149,6 +4310,8 @@ mod tests {
             attach_hold: None,
             fresh_boot: false,
             af_reset: AfResetMode::Disabled,
+            ram_capture: RamCapture::Disabled,
+            presentation_sites: None,
         };
         let without = boot_key(&arguments(None), &inputs, &adjustment, None, None).unwrap();
         let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();
