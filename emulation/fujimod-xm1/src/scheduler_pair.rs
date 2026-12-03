@@ -23,13 +23,14 @@ use std::process::ExitCode;
 mod memory_view;
 use memory_view::{MemoryAddress, MemoryCore, TcmRegister, static_span, tcm_window};
 
-const USAGE: &str = "scheduler-pair --check-plan PLAN | --plan PLAN --run RUN --update DAT --boot-rom ROM --trajectory TRAJECTORY --output NEW_DIR";
+const USAGE: &str = "scheduler-pair --check-plan PLAN | --plan PLAN --run RUN --update DAT --boot-rom ROM --trajectory TRAJECTORY --output NEW_DIR [--watch-loader-entries JSON]";
 const SCHEMA: u32 = 3;
 const PLAN_SCHEMA: u32 = 3;
 const ALIAS: u32 = 0x4000_0000;
 const ENTRY_LABEL: &str = "scheduler-entry";
 const CONTINUATION_LABEL: &str = "scheduler-continuation";
 const ARM_LABEL: &str = "scheduler-arm";
+const LOADER_WATCH_LABEL: &str = "loader-entry-watch";
 
 /// The pinned engine refuses more than 4,096 instruction points per core.
 const SITE_LIMIT: usize = 4096;
@@ -1604,6 +1605,7 @@ struct Observer<'p> {
     data_hooks: Vec<(usize, HookId, Box<RefCell<DataCapture>>)>,
     bank_counts: [u64; 2],
     pc_watches: BTreeMap<(Core, u32), PcWatch>,
+    loader_watches: BTreeSet<Hex>,
     dispatched: [bool; 2],
     probe_hits: Vec<ProbeHit>,
     trampoline_loads: [Option<TrampolineLoad>; 2],
@@ -2014,9 +2016,20 @@ impl Observer<'_> {
         Ok(origin)
     }
 
+    fn watch_pc(&mut self, core: Core, address: u32, instructions: u64) {
+        self.pc_watches.entry((core, address)).and_modify(|watch| watch.count += 1)
+            .or_insert(PcWatch { core, address: Hex(address), count: 1, first: instructions });
+    }
+
     fn stop(&mut self, machine: &mut Machine, stops: &[(Core, u32)]) -> Result<(), String> {
         self.drain_data(machine)?;
         for &(core, point) in stops {
+            if machine.traces.sites.get(&point).is_some_and(|label| label == LOADER_WATCH_LABEL)
+                && !self.return_sites.contains(&point) && !self.demand_services.contains_key(&(core, point)) {
+                self.watch_pc(core, point & !ALIAS, machine.instructions());
+                machine.traces.remove_sites(&machine.session, &[Guest(point)])?;
+                continue;
+            }
             let (context, tcm) = Board { machine, maps: &self.maps }.context(core)?;
             if context.pc != point {
                 self.misplaced_stops += 1;
@@ -2078,10 +2091,8 @@ impl Observer<'_> {
                     }
                 }
             }
-            if PC_WATCHES.contains(&(context.pc & !ALIAS)) {
-                let address = context.pc & !ALIAS;
-                self.pc_watches.entry((core, address)).and_modify(|watch| watch.count += 1)
-                    .or_insert(PcWatch { core, address: Hex(address), count: 1, first: context.instructions });
+            if PC_WATCHES.contains(&low) || self.loader_watches.contains(&Hex(low)) {
+                self.watch_pc(core, low, context.instructions);
             }
             let semantic = self.validated.sites.entries.get(&context.pc).map(|&index| self.slot(index).id.semantic);
             let origin = self.dispatch_boundary(machine, &context, tcm, semantic)?;
@@ -2315,10 +2326,10 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     let mut arguments = std::env::args_os().skip(1);
     let mut paths = BTreeMap::new();
     while let Some(flag) = arguments.next() {
-        let name = flag.to_str().filter(|name| OPTIONS.contains(name)).ok_or(USAGE)?.to_owned();
+        let name = flag.to_str().filter(|name| OPTIONS.contains(name) || *name == "--watch-loader-entries").ok_or(USAGE)?.to_owned();
         require(paths.insert(name, PathBuf::from(arguments.next().ok_or(USAGE)?)).is_none(), USAGE)?;
     }
-    require(paths.len() == OPTIONS.len(), USAGE)?;
+    require(OPTIONS.iter().all(|flag| paths.contains_key(*flag)), USAGE)?;
     Ok(paths)
 }
 
@@ -2345,6 +2356,18 @@ fn drive() -> Result<(), String> {
     let (dat, dat_binding) = bound(&paths["--update"])?;
     let (rom, rom_binding) = bound(&paths["--boot-rom"])?;
     let (trajectory_bytes, trajectory_binding) = bound(&paths["--trajectory"])?;
+    let (loader_watches, loader_watches_binding) = match paths.get("--watch-loader-entries") {
+        Some(path) => {
+            let (bytes, binding) = bound(path)?;
+            let addresses: Vec<Hex> = serde_json::from_slice(&bytes).map_err(|error| format!("loader entry watches: {error}"))?;
+            let unique: BTreeSet<_> = addresses.iter().copied().collect();
+            require(!unique.is_empty() && unique.len() == addresses.len() && unique.iter().all(|Hex(address)| {
+                address % 4 == 0 && ((0x40000..0x4dae0).contains(address) || (0xd0000..0xddaa0).contains(address))
+            }), "loader entry watches must be distinct aligned loader addresses")?;
+            (unique, Some(binding))
+        }
+        None => (BTreeSet::new(), None),
+    };
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
     let (_, executable_binding) = bound(&executable)?;
     let plan: Plan = serde_json::from_slice(&plan_bytes).map_err(|error| format!("plan: {error}"))?;
@@ -2396,6 +2419,7 @@ fn drive() -> Result<(), String> {
         milestones: Vec::new(),
         data_hooks: Vec::new(),
         bank_counts: [0; 2], pc_watches: BTreeMap::new(),
+        loader_watches,
         dispatched: [false; 2],
         probe_hits: Vec::new(),
         trampoline_loads: [None; 2], scheduler_stops, demand_paging: Vec::new(), demand_services: BTreeMap::new(),
@@ -2404,7 +2428,7 @@ fn drive() -> Result<(), String> {
         clock_progress: Rc::new([Cell::new(0), Cell::new(0)]),
     };
     machine.traces.bound_full_registers(NonZeroUsize::new(2).ok_or("zero hit bound")?);
-    machine.traces.stop_labels = [ENTRY_LABEL, CONTINUATION_LABEL, ARM_LABEL, "scheduler-pc-watch", "scheduler-probe"]
+    machine.traces.stop_labels = [ENTRY_LABEL, CONTINUATION_LABEL, ARM_LABEL, "scheduler-pc-watch", "scheduler-probe", LOADER_WATCH_LABEL]
         .into_iter().map(str::to_owned).collect();
     let observed = (|| -> Result<(), String> {
         let mut labels = validated.sites.labels();
@@ -2414,6 +2438,9 @@ fn drive() -> Result<(), String> {
         }
         for point in [0xc].into_iter().filter(|_| !validated.task_record_only).chain(observer.scheduler_stops.iter().copied()).flat_map(spellings) {
             labels.insert(point, "scheduler-pc-watch".into());
+        }
+        for address in observer.loader_watches.iter().flat_map(|Hex(address)| spellings(*address)) {
+            labels.entry(address).or_insert_with(|| LOADER_WATCH_LABEL.into());
         }
         machine.traces.arm_mutable(&machine.session, labels)?;
         observer.begin_data(&machine)?;
@@ -2512,7 +2539,8 @@ fn drive() -> Result<(), String> {
     let report = Report {
         schema: SCHEMA,
         role: validated.plan.role,
-        inputs: vec![plan_binding, run_binding, dat_binding, rom_binding, trajectory_binding, executable_binding],
+        inputs: vec![plan_binding, run_binding, dat_binding, rom_binding, trajectory_binding, executable_binding]
+            .into_iter().chain(loader_watches_binding).collect(),
         reset_sha256: sha256(&checkpoint),
         initial_state,
         limits: Limits { sites: SITE_LIMIT, pending: PENDING_LIMIT, classes: CLASS_LIMIT, samples: SAMPLE_LIMIT, instructions: INSTRUCTION_LIMIT, watch_rows: WATCH_LIMIT, lock_events: LOCK_LIMIT, task_records: TASK_RECORD_LIMIT },
