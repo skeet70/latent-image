@@ -772,7 +772,7 @@ xm1_platform_veneer_cyclic_delete:
 .global xm1_platform_veneer_timer_\name
 .type xm1_platform_veneer_timer_\name,%function
 xm1_platform_veneer_timer_\name:
-    b xm1_rtos_timer_\name\()_a
+    b xm1_rtos_timer_\name
 .size xm1_platform_veneer_timer_\name, .-xm1_platform_veneer_timer_\name
 .endm
 

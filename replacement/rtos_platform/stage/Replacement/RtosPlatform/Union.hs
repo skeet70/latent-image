@@ -16,6 +16,7 @@ module Replacement.RtosPlatform.Union
   , parseUnion
   , domainMap
   , groupedRuns
+  , activeEntries
   , EntryTarget (..)
   , branchTarget
   , resolveEntryTarget
@@ -41,7 +42,7 @@ import Numeric (readHex)
 import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress (..), domains, extentBytes, extentContains)
 import qualified Replacement.RtosPlatform.Aggregate as A
 
-data Group = OwnFirst | S1 | S2 | S3a | S3b | S3c | S3d | Semaphore | FixedPool | TaskRecords | DataQueue | GlobalLock | Cyclic | Timer | IrqCache | KernelStartup | EventFlag | Shared
+data Group = OwnFirst | S1 | S2 | S3a | S3b | S3c | S3d | Semaphore | FixedPool | TaskRecords | DataQueue | GlobalLock | Cyclic | Timer | IrqCache | KernelStartup | KernelEarly | EventFlag | Shared
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 groupLabel :: Group -> String
@@ -62,6 +63,7 @@ groupLabel value = case value of
   Timer -> "timer"
   IrqCache -> "irq-cache"
   KernelStartup -> "kernel-startup"
+  KernelEarly -> "kernel-early"
   EventFlag -> "event-flag"
   Shared -> "shared"
 
@@ -94,6 +96,8 @@ data DomainMap = DomainMap
   , mapCarriers :: [Carrier]
   , mapExternals :: [External]
   , mapDemand :: [Demand]
+  , mapStockWords :: [GuestAddress]
+  , mapPrunedEntries :: [GuestAddress]
   }
   deriving (Eq, Show)
 
@@ -118,6 +122,9 @@ data UnionError
   | OwnedOutsideEntries Domain External
   | BankEntryPinned Domain Entry
   | BankSymbolShared Entry
+  | StockWordOutsideLoader Domain GuestAddress
+  | StockWordInCarrier Domain GuestAddress Extent
+  | PrunedEntryInvalid Domain GuestAddress
   deriving (Eq, Show)
 
 data FitError
@@ -190,7 +197,9 @@ instance FromJSON ParsedDomain where
     carriers <- o .: "carriers"
     externals <- o .: "externals"
     demand <- o .: "demand"
-    pure (ParsedDomain (DomainMap (if base == GuestAddress 0x40000 then DomainA else DomainB) base size [e | ParsedEntry e <- entries] [c | ParsedCarrier c <- carriers] [e | ParsedExternal e <- externals] [d | ParsedDemand d <- demand]))
+    stockWords <- traverse (fmap GuestAddress . hexWord) =<< (o .:? "stock_words" .!= [])
+    pruned <- traverse (fmap GuestAddress . hexWord) =<< (o .:? "pruned_entries" .!= [])
+    pure (ParsedDomain (DomainMap (if base == GuestAddress 0x40000 then DomainA else DomainB) base size [e | ParsedEntry e <- entries] [c | ParsedCarrier c <- carriers] [e | ParsedExternal e <- externals] [d | ParsedDemand d <- demand] stockWords pruned))
 
 instance FromJSON Union where
   parseJSON = withObject "union" $ \o -> do
@@ -218,12 +227,23 @@ parseUnion bytes = do
       unless (lo `mod` 4 == 0 && hi `mod` 4 == 0 && lo < hi) (Left (CarrierNotAligned domain e))
       let GuestAddress base = mapBase dm
       unless (lo >= base && hi <= base + fromIntegral (mapSize dm)) (Left (CarrierNotAligned domain e))
+    forM_ (mapStockWords dm) $ \at@(GuestAddress word) -> do
+      let GuestAddress base = mapBase dm
+      unless (word `mod` 4 == 0 && word >= base && word < base + fromIntegral (mapSize dm))
+        (Left (StockWordOutsideLoader domain at))
+      forM_ [extent | carrier <- mapCarriers dm, let extent = carrierExtent carrier, extentContains extent at] $
+        Left . StockWordInCarrier domain at
     forM_ (zip (sortOn (extentStart . carrierExtent) (mapCarriers dm)) (drop 1 (sortOn (extentStart . carrierExtent) (mapCarriers dm)))) $ \(left, right) ->
       when (extentEnd (carrierExtent left) > extentStart (carrierExtent right)) (Left (CarriersOverlap domain (carrierExtent left) (carrierExtent right)))
     forM_ (mapEntries dm) $ \e ->
-      unless (any (\c -> extentContains (carrierExtent c) (entryAddress e)) (mapCarriers dm)) (Left (EntryOutsideCarrier domain e))
+      unless (any (\c -> extentContains (carrierExtent c) (entryAddress e)) (mapCarriers dm)
+              || (entryAddress e `elem` mapStockWords dm && entryAddress e `elem` mapPrunedEntries dm))
+        (Left (EntryOutsideCarrier domain e))
     forM_ (zip (sortOn entryAddress (mapEntries dm)) (drop 1 (sortOn entryAddress (mapEntries dm)))) $ \(left, right) ->
       when (entryAddress left == entryAddress right) (Left (EntryRepeated domain (entryAddress left)))
+    forM_ (mapPrunedEntries dm) $ \at ->
+      unless (any (\e -> entryAddress e == at && entryBody e == A.LoaderBody && not (entryPinned e)) (mapEntries dm))
+        (Left (PrunedEntryInvalid domain at))
     forM_ [e | e <- mapEntries dm, entryBody e == A.BankBody, entryPinned e] $ \e ->
       Left (BankEntryPinned domain e)
     forM_ (mapExternals dm) $ \e -> case externalKind e of
@@ -249,12 +269,21 @@ domainMap union domain = case domain of
   DomainA -> unionA union
   DomainB -> unionB union
 
+activeEntries :: DomainMap -> [Entry]
+activeEntries dm = filter (\e -> entryAddress e `notElem` mapPrunedEntries dm) (mapEntries dm)
+
 -- | The carrier bytes between entry words, in address order, tagged with the
 -- group of the carrier that produced them.
 groupedRuns :: DomainMap -> [(Group, Extent)]
-groupedRuns dm = sortOn (extentStart . snd) (concatMap split (mapCarriers dm))
+groupedRuns dm = concatMap split (if pooled then merge ordered else ordered)
   where
-    addresses = sortOn id (map entryAddress (mapEntries dm))
+    pooled = not (null (mapPrunedEntries dm))
+    ordered = sortOn (extentStart . carrierExtent) (mapCarriers dm)
+    merge (Carrier _ (Extent a b) : Carrier _ (Extent c d) : rest) | b == c =
+      merge (Carrier Shared (Extent a d) : rest)
+    merge (Carrier _ e : rest) = Carrier Shared e : merge rest
+    merge [] = []
+    addresses = sortOn id (map entryAddress (activeEntries dm))
     split carrier = [(carrierGroup carrier, Extent a b) | (a, b) <- zip starts ends, b > a]
       where
         Extent start end = carrierExtent carrier

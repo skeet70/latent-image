@@ -3,12 +3,12 @@
 # Root bank (saclac-image and its retention control) staged with the platform
 # loaders it calls and observed from reset.
 # Run from the worktree root under run-output exec:
-#   loading-runtime-runs.sh CANONICAL_DAT CANONICAL_IMAGE4 CANONICAL_IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B
+#   loading-runtime-runs.sh CANONICAL_DAT CANONICAL_IMAGE4 CANONICAL_IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
 set -euo pipefail
 : "${XM1_RUN_WORK:?}" "${XM1_RUN_RESULT:?}"
-[ "$#" -eq 6 ] || { echo "usage: loading-runtime-runs.sh DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B" >&2; exit 2; }
+[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
 export XM1_EMULATOR_SLOTS=2
-DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6
+DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6 ID6=$7
 RUN=emulation/fujimod-xm1/data/xm1-150.json
 B=bazel-bin
 L=$B/replacement/executable_loading
@@ -35,7 +35,7 @@ stage() {
   "$P/stage-platform" stage "$CARRIERS" \
     "$P/platform-a$suffix.bin" "$P/platform-a$suffix.symbols" "$P/platform-a$suffix.disasm" "$P/placement-a$suffix.json" \
     "$P/platform-b$suffix.bin" "$P/platform-b$suffix.symbols" "$P/platform-b$suffix.disasm" "$P/placement-b$suffix.json" \
-    "$image.symbols" "$XM1_RUN_WORK/first-stage.DAT" "$STOCK_LOADER_A" "$STOCK_LOADER_B" "$out/platform"
+    "$image.symbols" "$XM1_RUN_WORK/first-stage.DAT" "$STOCK_LOADER_A" "$STOCK_LOADER_B" "$ID4" "$ID5" "$ID6" "$out/artifact/runtime.bin" "$out/platform"
   "$B/replacement/fixed_image/stage-fixed-image" "$B/lz/lz-encode" "$B/host/firmware/rebuild-update" "$B/lz/fflzd" \
     "$out/platform/candidate.DAT" "$out/artifact/runtime.bin" "$image.symbols" "$out/publications.json" \
     "$out/platform/bank-entries.json" "$CARRIERS" \

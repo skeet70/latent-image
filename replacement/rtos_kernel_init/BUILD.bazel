@@ -40,6 +40,10 @@ _PIECES = [
             "'feature=\"domain-%s\"'" % domain,
             "--cfg",
             "'feature=\"bank\"'",
+            "--cfg",
+            "'feature=\"carrier\"'",
+            "-C",
+            "jump-tables=yes",
         ],
     )
     for domain in ["a", "b"]

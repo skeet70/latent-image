@@ -27,8 +27,8 @@ import System.Environment (getArgs)
 synthetic :: Union
 synthetic = Union 0xe7f000f0 domainA domainB []
   where
-    domainA = DomainMap DomainA (GuestAddress 0x40000) 0xdae0 [entry 0x40430 "body_a" "veneer_a"] [Carrier FixedPool (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] [] [Demand FixedPool "body_a" 0x20]
-    domainB = DomainMap DomainB (GuestAddress 0xd0000) 0xdaa0 [entry 0xd0430 "body_b" "veneer_b"] [Carrier FixedPool (Extent (GuestAddress 0xd0430) (GuestAddress 0xd0530))] [] [Demand FixedPool "body_b" 0x20]
+    domainA = DomainMap DomainA (GuestAddress 0x40000) 0xdae0 [entry 0x40430 "body_a" "veneer_a"] [Carrier FixedPool (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] [] [Demand FixedPool "body_a" 0x20] [] []
+    domainB = DomainMap DomainB (GuestAddress 0xd0000) 0xdaa0 [entry 0xd0430 "body_b" "veneer_b"] [Carrier FixedPool (Extent (GuestAddress 0xd0430) (GuestAddress 0xd0530))] [] [Demand FixedPool "body_b" 0x20] [] []
     entry at symbol veneer = Entry FixedPool "test" (GuestAddress at) symbol (".text." ++ symbol) veneer False Aggregate.LoaderBody
 
 linkedFor :: Union -> Linked
@@ -136,6 +136,27 @@ main = do
       expectLeft name predicate result = case result of
         Left err -> check name (predicate err)
         Right _ -> check name False
+  let literalUser = GuestAddress 0x40420
+      startupUnion = synthetic
+        { unionA = (unionA synthetic)
+            { mapCarriers = [Carrier KernelStartup (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] }
+        }
+      retainedRead = U.putWord32 0xe59f001c
+  expectLeft "retained literal read into a replacement carrier refuses admission"
+    (\err -> case err of RetainedReference DomainA _ -> True; _ -> False)
+    (admitRetained startupUnion literalUser retainedRead)
+  check "retained literal read outside the replacement carrier passes"
+    (admitRetained startupUnion literalUser (U.putWord32 0xe51f001c) == Right ())
+  let protectedUnion = startupUnion { unionA = (unionA startupUnion) { mapStockWords = [GuestAddress 0x40444] } }
+  expectLeft "retained word cannot be part of a link region"
+    (\err -> case err of StockWordInCarrier DomainA (GuestAddress 0x40444) _ -> True; _ -> False)
+    (parseUnion (encodeUnion protectedUnion))
+  let caller = GuestAddress 0x40500
+      instructions = Extent caller (GuestAddress 0x40510)
+      materializedEntry = B.concat (map U.putWord32 [0xe3003430, 0xe3a00000, 0xe3403004, 0xe12fff33])
+  expectLeft "owned indirect call through a materialized pruned address refuses admission"
+    (\err -> case err of PrunedOwnedCall DomainA (GuestAddress 0x4050c) (GuestAddress 0x40430) -> True; _ -> False)
+    (admitOwnedClosure DomainA [GuestAddress 0x40430] caller materializedEntry [instructions])
   case arguments of
     [carriersPath, symbolsAPath, symbolsBPath] -> do
       carriersBytes <- B.readFile carriersPath
@@ -381,7 +402,7 @@ encodeUnion union = C.pack ("{\"schema\":1,\"fill_word\":\"0xe7f000f0\"" ++ rese
     reservedJson = case unionReserved union of
       [] -> ""
       groups -> ",\"reserved_prefixes\":{" ++ comma ["\"" ++ groupLabel g ++ "\":" ++ list (map (\name -> "\"" ++ name ++ "\"") names) | (g, names) <- groups] ++ "}"
-    domainJson dm = "{\"loader_base\":\"" ++ addressText (mapBase dm) ++ "\",\"loader_size\":" ++ show (mapSize dm) ++ ",\"entries\":" ++ list (map entryJson (mapEntries dm)) ++ ",\"carriers\":" ++ list (map carrierJson (mapCarriers dm)) ++ ",\"externals\":" ++ list (map externalJson (mapExternals dm)) ++ ",\"demand\":" ++ list (map demandJson (mapDemand dm)) ++ "}"
+    domainJson dm = "{\"loader_base\":\"" ++ addressText (mapBase dm) ++ "\",\"loader_size\":" ++ show (mapSize dm) ++ ",\"entries\":" ++ list (map entryJson (mapEntries dm)) ++ ",\"carriers\":" ++ list (map carrierJson (mapCarriers dm)) ++ ",\"externals\":" ++ list (map externalJson (mapExternals dm)) ++ ",\"demand\":" ++ list (map demandJson (mapDemand dm)) ++ ",\"stock_words\":" ++ list [show (addressText word) | word <- mapStockWords dm] ++ "}"
     list xs = "[" ++ comma xs ++ "]"
     comma [] = ""
     comma [x] = x

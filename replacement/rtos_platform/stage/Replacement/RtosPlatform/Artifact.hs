@@ -16,6 +16,10 @@ module Replacement.RtosPlatform.Artifact
   , stage
   , restore
   , installCarrier
+  , admitRetained
+  , admitOwnedClosure
+  , admitStockImages
+  , retainedUses
   , confineChanges
   , stagedLoader
   , containedLoader
@@ -40,6 +44,7 @@ import Replacement.RtosOwnFirst.Frame (Frame, FrameError, framesWith, OwnedCode 
 import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress (..), domains, domainLabel, domainLoaderBase, domainLoaderId, domainLoaderSize, extentBytes, extentContains, hexText)
 import qualified Replacement.RtosPlatform.Aggregate as A
 import Replacement.RtosPlatform.Bank
+import Replacement.RtosPlatform.Retained
 import Replacement.RtosPlatform.Union
 
 data CanonicalSource = CanonicalSource
@@ -114,6 +119,11 @@ data StageError
   | RestoreMismatch
   | ScratchExternal Domain External
   | BankRejected BankError
+  | RetainedReference Domain Reference
+  | LoaderVeneerTarget Domain Entry
+  | StockImageUnpinned GuestAddress
+  | PlacementOutsideCarrier Domain GuestAddress Int
+  | PrunedOwnedCall Domain GuestAddress GuestAddress
   deriving (Eq, Show)
 
 require :: Bool -> StageError -> Either StageError ()
@@ -222,8 +232,46 @@ branchTargets text = concatMap line (C.lines text)
         _ -> []
       _ -> []
 
+kernelCarrier :: Group -> Bool
+kernelCarrier group = group `elem` [Timer, IrqCache, KernelStartup, KernelEarly]
+
+admitRetained :: Union -> GuestAddress -> B.ByteString -> Either StageError ()
+admitRetained union base bytes = case retainedUses union base bytes of
+  [] -> Right ()
+  (domain, use) : _ -> Left (RetainedReference domain use)
+
+admitStockImages :: Union -> B.ByteString -> B.ByteString -> B.ByteString -> Either StageError ()
+admitStockImages union image4 image5 image6 =
+  forM_ [(0x61c400, "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16", image4),
+         (0xbf1a00, "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a", image5),
+         (0x1100000, "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d", image6)] $
+    \(address, digest, bytes) -> do
+      let base = GuestAddress address
+      require (sha bytes == digest) (StockImageUnpinned base)
+      admitRetained union base bytes
+
+admitOwnedClosure :: Domain -> [GuestAddress] -> GuestAddress -> B.ByteString -> [Extent] -> Either StageError ()
+admitOwnedClosure domain pruned base bytes extents =
+  unless (null pruned) $
+    forM_ (materializedCalls base bytes extents) $ \(source, target) ->
+      when (target `elem` pruned) (Left (PrunedOwnedCall domain source target))
+
+retainedUses :: Union -> GuestAddress -> B.ByteString -> [(Domain, Reference)]
+retainedUses union base bytes =
+  [(domain, use) | domain <- domains, use <- retainedReferences (newCarriers domain) entries replaced base bytes]
+  where
+    maps = map (domainMap union) domains
+    entries = concatMap (map entryAddress . activeEntries) maps
+    replaced = concatMap (map carrierExtent . mapCarriers) maps
+    newCarriers domain =
+      let dm = domainMap union domain
+       in map carrierExtent (filter (kernelCarrier . carrierGroup) (mapCarriers dm))
+          ++ [Extent at (GuestAddress (word + 4)) | at@(GuestAddress word) <- mapPrunedEntries dm, at `notElem` mapStockWords dm]
+
 admit :: Union -> CanonicalSource -> Linked -> Either StageError Admitted
 admit union source linked = do
+  forM_ domains $ \domain ->
+    admitRetained union (domainLoaderBase domain) (sourceLoaders source M.! domain)
   forM_ domains $ \domain ->
     forM_ (mapExternals (domainMap union domain)) $ \external ->
       case externalKind external of
@@ -249,13 +297,28 @@ admit union source linked = do
         runExtents = runs dm
     symbols <- symbolRows domain linkedSymbols
     forM_ (dataSymbols linkedSymbols) $ \name -> Left (DataSymbol domain name)
-    forM_ (mapEntries dm) $ \entry -> do
+    forM_ (activeEntries dm) $ \entry -> do
       at <- addressOf domain symbols (entryVeneer entry)
       require (at == entryAddress entry) (EntryMoved domain entry at)
       let veneer = [s | s <- symbols, F.symbolName s == entryVeneer entry]
       forM_ veneer $ \s -> require (F.symbolSize s == 4) (VeneerSize domain entry (fromIntegral (F.symbolSize s)))
-    let veneers = [entryVeneer e | e <- mapEntries dm]
+      when (entryBody entry == A.LoaderBody && entryGroup entry `elem` [IrqCache, KernelStartup]) $ do
+        let GuestAddress address = at
+            GuestAddress first = binBase
+            matching = [F.symbolAddress s | s <- symbols, F.symbolName s == entrySymbol entry, F.symbolSize s > 0]
+            word = U.word32At bin (fromIntegral (address - first))
+        require (case matching of [target] -> branchTarget address word == Just target; _ -> False)
+          (LoaderVeneerTarget domain entry)
+    let veneers = [entryVeneer e | e <- activeEntries dm]
     forM_ (filter (\s -> F.symbolSize s > 0 && F.symbolName s `notElem` veneers) symbols) $ \s -> withinRun domain runExtents s
+    forM_ placements $ \(at, count) -> do
+      let lastExclusive = toInteger at + toInteger count
+          GuestAddress origin = binBase
+          inside (Extent (GuestAddress start) (GuestAddress end)) = start <= at && lastExclusive <= toInteger end
+      require (count > 0 && any inside runExtents && lastExclusive - toInteger origin <= toInteger (B.length bin))
+        (PlacementOutsideCarrier domain (GuestAddress at) count)
+    admitOwnedClosure domain (mapPrunedEntries dm) binBase bin
+      [Extent (GuestAddress (F.symbolAddress s)) (GuestAddress (F.symbolAddress s + F.symbolSize s)) | s <- symbols, F.symbolSize s > 0, F.symbolName s `notElem` veneers]
     forM_ (mapDemand dm) $ \d -> case [s | s <- symbols, F.symbolName s == demandSymbol d] of
       [] -> Left (DemandMissing domain d)
       (s : _) -> require (fromIntegral (F.symbolSize s) == demandBytes d) (DemandSize domain d (fromIntegral (F.symbolSize s)))

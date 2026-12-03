@@ -8,6 +8,7 @@ module Replacement.RtosPlatform.Place
   , parseSections
   , solveSections
   , solveOpenSections
+  , solvePooledSections
   , placeReserved
   , admitPlacement
   , placementValue
@@ -119,6 +120,32 @@ solveOpenSections budget runExtents open sections = do
               case greedy left caps rest cursors' [] of
                 (Just placed, left') -> (Just (preplacedCode ++ preplacedOther ++ placed), left')
                 (Nothing, left') -> if left' <= 0 then (Nothing, 0) else tryCandidates left' more
+
+-- S2's ADR to irq_resume is an A32 modified immediate, not a 12-bit literal offset.
+solvePooledSections :: Int -> [Extent] -> [Section] -> Either PlaceError [Placement]
+solvePooledSections budget extents sections = do
+  let (code, s2, rest) = partitionS2 sections
+      (adjacent, other) = partitionAdjacent (code ++ s2)
+      bundle = adjacent ++ other
+      caps = map extentBytes extents
+      ordered = sortOn (\s -> (negate (sectionBytes s), negate (sectionAlign s), sectionName s)) rest
+      anchors = [run | (run, n) <- zip [0 ..] caps, n >= sum (map sectionBytes bundle)]
+      place run (used, acc) section =
+        let at = alignTo used (sectionAlign section)
+         in (at + sectionBytes section, Placement section run at : acc)
+      try remaining [] = Left (SearchExhausted ["no contiguous S2 placement after " ++ show (budget - remaining) ++ " nodes"])
+      try remaining (run : runs) =
+        let (used, preplaced) = foldl (place run) (0, []) bundle
+            cursors = update run used (replicate (length caps) 0)
+         in case greedy remaining caps ordered cursors preplaced of
+              (Just placements, _) -> admitPlacement extents sections placements >> pure placements
+              (Nothing, left) | left > 0 -> try left runs
+              _ -> try 0 []
+  unless (length adjacent == 2) (Left (SearchExhausted ["missing S2 IRQ return/resume pair"]))
+  try budget anchors
+  where
+    pair = [".text.s2_irq_return", ".text.s2_irq_resume"]
+    partitionAdjacent xs = ([s | n <- pair, s <- xs, sectionName s == n], filter ((`notElem` pair) . sectionName) xs)
 
 onRun :: [Int] -> Placement -> Placement
 onRun open placement = placement {placementRun = open !! placementRun placement}

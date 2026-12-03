@@ -38,6 +38,52 @@ macro_rules! bank_name {
     };
 }
 
+#[cfg(feature = "carrier")]
+extern "C" {
+    #[link_name = bank_name!("irq_identity")]
+    fn linked_core_index() -> u32;
+    #[link_name = bank_name!("irq_slot_enable")]
+    fn linked_irq_enable(line: u32) -> i32;
+    #[link_name = bank_name!("irq_define")]
+    fn linked_irq_define(line: u32, request: u32) -> i32;
+    fn xm1_rtos_timer_initialize();
+    fn xm1_rtos_cyclic_initialize();
+    fn xm1_rtos_cyclic_configure();
+    fn xm1_rtos_scheduler_no_save(reason: u32);
+    fn xm1_rtos_scheduler_reset(task: u32);
+    fn xm1_rtos_scheduler_prepare(context: u32, task: u32);
+}
+
+#[cfg(feature = "carrier")]
+#[inline(always)]
+fn call_owned(routine: CodeAddress, args: [u32; 3]) -> Option<u32> {
+    let r = &STARTUP.routines;
+    unsafe {
+        if routine == r.core_index {
+            return Some(linked_core_index());
+        }
+        if routine == r.enable_irq_slot {
+            return Some(linked_irq_enable(args[0]) as u32);
+        }
+        if routine == r.initialize_timers {
+            xm1_rtos_timer_initialize();
+        } else if routine == r.initialize_cyclics {
+            xm1_rtos_cyclic_initialize();
+        } else if routine == r.configure_cyclics {
+            xm1_rtos_cyclic_configure();
+        } else if routine == r.dispatch {
+            xm1_rtos_scheduler_no_save(args[0]);
+        } else if routine == r.reset_task {
+            xm1_rtos_scheduler_reset(args[0]);
+        } else if routine == r.make_ready {
+            xm1_rtos_scheduler_prepare(args[0], args[1]);
+        } else {
+            return None;
+        }
+    }
+    Some(0)
+}
+
 struct Cpu;
 
 impl Machine for Cpu {
@@ -63,12 +109,20 @@ impl Machine for Cpu {
 
     #[inline(always)]
     fn call(&self, routine: CodeAddress, arguments: [u32; 3]) -> u32 {
+        #[cfg(feature = "carrier")]
+        if let Some(result) = call_owned(routine, arguments) {
+            return result;
+        }
         let routine = unsafe { core::mem::transmute::<usize, extern "C" fn(u32, u32, u32) -> u32>(routine.0 as usize) };
         routine(arguments[0], arguments[1], arguments[2])
     }
 
     #[inline(always)]
     fn call_with_record(&self, routine: CodeAddress, first: u32, record: &[u32; 5]) -> u32 {
+        #[cfg(feature = "carrier")]
+        if routine == STARTUP.routines.define_irq {
+            return unsafe { linked_irq_define(first, record.as_ptr() as u32) as u32 };
+        }
         let routine = unsafe { core::mem::transmute::<usize, extern "C" fn(u32, *const u32) -> u32>(routine.0 as usize) };
         routine(first, record.as_ptr())
     }
