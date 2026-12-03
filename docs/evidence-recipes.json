@@ -7823,5 +7823,38 @@
       {"name": "loader_a", "path": "private-data/scratch/KernelInit/runs/20261122T225533Z-kernel-bank-cohort/result/results.json", "pointer": ["inputs", "loader_a_sha256"]},
       {"name": "loader_b", "path": "private-data/scratch/KernelInit/runs/20261122T225533Z-kernel-bank-cohort/result/results.json", "pointer": ["inputs", "loader_b_sha256"]}
     ]
+  },
+  {
+    "id": "E-KERNEL-POOLED-FILE-ROUTES-150",
+    "claim": "Pooled candidate DAT {{dat_sha256}} is {{card}} to file-stock on playback with card, {{cardless}} on instruction-paced cardless playback, {{cardless_ticks}} on tick-paced cardless playback, and {{protect}} on PROTECT. All {{card_screens}}, {{cardless_screens}}, {{tick_screens}} and {{protect_screens}} screenshots respectively match. On cardless fresh attach, retained stock, nominal and the omitted-kind control publish kind 9 {{stock_publications}}, {{nominal_publications}} and {{control_publications}} times. The control's watched writes equal stock: {{control_writes_equal}}; its screenshots equal stock: {{control_screens_equal}}.",
+    "scope": "Emulated X-M1 1.50. Full-system comparisons use the same board run document and file-stock lane for each route, with the runtime fetch guard on pooled images. The direct publication observer is limited to the instruction-paced cardless route. The stock and nominal store PCs are retained image 4 at 0x00712264 and the owned fixed bank at 0x00bc0590.",
+    "notes": "The instruction-paced and tick-paced nominal lanes reach different final screen digests with the same DAT. Exact screen equality applies within each schedule. The control is detected through the write, not a screen difference. No camera or hardware acceptance.",
+    "artifacts": [
+      "private-data/scratch/KernelBank/runs/20261203T181823Z-kernel-pooled-file-service-playback-card/result/comparison-owned-vs-fs-stock.json",
+      "private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json",
+      "private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-volume-attach-kind-unset-vs-fs-stock.json",
+      "private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/fs-stock/volume-publication.json",
+      "private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/owned/volume-publication.json",
+      "private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/owned-volume-attach-kind-unset/volume-publication.json",
+      "private-data/scratch/KernelBank/runs/20261203T183706Z-kernel-pooled-file-service-playback-cardless-ticks/result/comparison-owned-vs-fs-stock.json",
+      "private-data/scratch/KernelBank/runs/20261203T183749Z-kernel-pooled-file-service-write-protect-card/result/comparison-owned-vs-fs-stock.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json","pointer":["owned","inputs","image4","sha256"]},
+      {"name":"dat_sha256","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json","pointer":["owned","inputs","update","sha256"]},
+      {"name":"card","path":"private-data/scratch/KernelBank/runs/20261203T181823Z-kernel-pooled-file-service-playback-card/result/comparison-owned-vs-fs-stock.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"card_screens","path":"private-data/scratch/KernelBank/runs/20261203T181823Z-kernel-pooled-file-service-playback-card/result/comparison-owned-vs-fs-stock.json","pointer":["screens","comparison","owned_length"]},
+      {"name":"cardless","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"cardless_screens","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-vs-fs-stock.json","pointer":["screens","comparison","owned_length"]},
+      {"name":"cardless_ticks","path":"private-data/scratch/KernelBank/runs/20261203T183706Z-kernel-pooled-file-service-playback-cardless-ticks/result/comparison-owned-vs-fs-stock.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"tick_screens","path":"private-data/scratch/KernelBank/runs/20261203T183706Z-kernel-pooled-file-service-playback-cardless-ticks/result/comparison-owned-vs-fs-stock.json","pointer":["screens","comparison","owned_length"]},
+      {"name":"protect","path":"private-data/scratch/KernelBank/runs/20261203T183749Z-kernel-pooled-file-service-write-protect-card/result/comparison-owned-vs-fs-stock.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"protect_screens","path":"private-data/scratch/KernelBank/runs/20261203T183749Z-kernel-pooled-file-service-write-protect-card/result/comparison-owned-vs-fs-stock.json","pointer":["screens","comparison","owned_length"]},
+      {"name":"stock_publications","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/fs-stock/volume-publication.json","pointer":["publications"],"expected":1},
+      {"name":"nominal_publications","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/owned/volume-publication.json","pointer":["publications"],"expected":1},
+      {"name":"control_publications","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/owned-volume-attach-kind-unset/volume-publication.json","pointer":["publications"],"expected":0},
+      {"name":"control_writes_equal","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-volume-attach-kind-unset-vs-fs-stock.json","pointer":["watched_writes","equal"],"expected":false},
+      {"name":"control_screens_equal","path":"private-data/scratch/KernelBank/runs/20261203T183547Z-kernel-pooled-file-service-playback-cardless/result/comparison-owned-volume-attach-kind-unset-vs-fs-stock.json","pointer":["screens","comparison","equal"],"expected":true}
+    ]
   }
 ]
