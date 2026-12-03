@@ -72,9 +72,9 @@ pub fn configure<M: Machine>(
     count: u32,
     callback: u32,
 ) {
+    m.store_word(configuration.offset(0x6c), callback);
     m.store_word(configuration.offset(0x60), controls.0);
     m.store_word(configuration.offset(0x64), count);
-    m.store_word(configuration.offset(0x6c), callback);
 }
 
 #[cfg_attr(all(feature = "stage", not(feature = "component")), inline(never))]
