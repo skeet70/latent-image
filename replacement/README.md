@@ -511,6 +511,14 @@ Scope: X-M1 1.50 emulated stock and guarded pooled DAT. Fresh RAM-push boot foll
 
 <!-- /evidence-record E-RTOS-KERNEL-POOLED-HEAP-150 -->
 
+<!-- evidence-record E-RTOS-KERNEL-POOLED-CPU-COST-150 -->
+
+E-RTOS-KERNEL-POOLED-CPU-COST-150: In the shared stock/pooled half-press schedule, reset to route origin costs 283851476/313979294 executed instructions; press through one tick after release costs 9622709/9648868; the remainder until route end costs 16650684/23228858; a further 60 million board ticks cost 109731106/143489922.
+
+Scope: X-M1 1.50 stock and guarded pooled DAT, restarted from reset for the short, ordinary and idle-tail versions of the same Root clocked schedule. Cumulative two-core execution counts are differenced at matched schedule boundaries.
+
+<!-- /evidence-record E-RTOS-KERNEL-POOLED-CPU-COST-150 -->
+
 The stock-ABI qualification (`heap-observe --abi-stock|--abi-owned|--abi-check|--abi-controls CONTRACT STOCK_DAT CANDIDATE_DAT ANALYSIS RUN ROM OUTPUT [REPORT_JSON]`, with `heap-bridge-replay ... --abi NEW_JSON` for the Rust front end) is described in the [cutover report](../reports/general-heap-cutover.md#stock-abi-qualification).
 
 <!-- evidence-record E-GENERAL-HEAP-ABI-QUALIFICATION-150 -->
