@@ -48,6 +48,44 @@ fn listing_describes_eligible_devices_only() {
 }
 
 #[test]
+fn opening_a_listed_device_refuses_a_changed_vendor_or_product() {
+    let listed_descriptor = [18, 1, 0, 2, 0, 0, 0, 64, 0xcb, 0x04, 0x80, 0xff, 0, 1, 0, 0, 0, 1];
+    for changed_byte in [None, Some(8), Some(10)] {
+        let devices = [std::cell::Cell::new(listed_descriptor)];
+        let entries = inventory(
+            &devices,
+            |device| {
+                let descriptor = DeviceDescriptor::new(&device.get()).unwrap();
+                (descriptor.vendor_id(), descriptor.product_id())
+            },
+            |device| {
+                let descriptor = DeviceDescriptor::new(&device.get()).unwrap();
+                let mut entry = Entry::ineligible(descriptor.vendor_id(), descriptor.product_id());
+                entry.path = "001:2.3".into();
+                Ok(entry)
+            },
+        )
+        .unwrap();
+        let listing: Vec<_> = devices.into_iter().zip(entries).collect();
+        let status = open_listed(
+            &listing,
+            b"001:2.3",
+            |device| {
+                let mut descriptor = device.get();
+                if let Some(index) = changed_byte {
+                    descriptor[index] ^= 1;
+                }
+                device.set(descriptor);
+                Ok(device.get())
+            },
+            |descriptor| DeviceDescriptor::new(descriptor).unwrap(),
+        )
+        .map_or_else(|status| status, |_| 0);
+        assert_eq!(status, if changed_byte.is_some() { -117 } else { 0 });
+    }
+}
+
+#[test]
 fn listing_refuses_more_than_64_devices() {
     let devices = [(0_u16, 0_u16); MAX_DEVICES + 1];
     assert_eq!(inventory(&devices, |device| *device, |_| unreachable!()), Err(refusal::TOO_MANY));
@@ -148,6 +186,32 @@ fn partial_transfers_keep_their_bytes_and_status() {
     assert_eq!(completion_outcome(Err(TransferError::Stall), 0, 12), (libusb::PIPE, 0));
     assert_eq!(completion_outcome(Ok(()), 12, 12), (0, 12));
     assert_eq!(completion_outcome(Ok(()), 512, 128), (libusb::OVERFLOW, 128));
+}
+
+#[test]
+fn bulk_in_overflow_reports_the_requested_count_and_bytes() {
+    let mut bytes = [0; 3];
+    let completion = Completion { buffer: Buffer::from(&[1, 2, 3, 4][..]), actual_len: 4, status: Ok(()) };
+    assert_eq!(finish_bulk_in(completion, &mut bytes), (-8, 3));
+    assert_eq!(bytes, [1, 2, 3]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn bulk_in_kernel_out_of_memory_returns_libusb_no_memory() {
+    let mut bytes = [0xff; 3];
+    let completion = Completion { buffer: Buffer::new(3), actual_len: 0, status: Err(TransferError::Unknown(12)) };
+    assert_eq!(finish_bulk_in(completion, &mut bytes), (-11, 0));
+    assert_eq!(bytes, [0xff; 3]);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn sysfs_read_out_of_memory_has_a_distinct_status() {
+    use std::io::Error;
+
+    assert_eq!(io_status(&Error::from_raw_os_error(12)), -11);
+    assert_eq!(io_status(&Error::other("read failed")), -1);
 }
 
 #[test]

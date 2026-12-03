@@ -11,8 +11,8 @@ use std::ffi::{c_char, c_int, c_uint, CStr};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use nusb::descriptors::{ConfigurationDescriptor, TransferType};
-use nusb::transfer::{Buffer, Bulk, ControlOut, ControlType, In, Out, Recipient, TransferError};
+use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, TransferType};
+use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, In, Out, Recipient, TransferError};
 use nusb::{Device, DeviceInfo, ErrorKind, Interface, MaybeFuture};
 
 const VENDOR: u16 = 0x04cb;
@@ -29,6 +29,9 @@ const BULK_IN_CEILING: c_int = 0x10_0000;
 const TRANSFER_CEILING: c_int = 292;
 const CONTROL_BYTES: c_int = 12;
 
+#[cfg(target_os = "linux")]
+const ENOMEM: u32 = 12;
+
 /// Device and transfer statuses in libusb's numbering, which journals record.
 mod libusb {
     use std::ffi::c_int;
@@ -41,6 +44,8 @@ mod libusb {
     pub const TIMEOUT: c_int = -7;
     pub const OVERFLOW: c_int = -8;
     pub const PIPE: c_int = -9;
+    #[cfg(target_os = "linux")]
+    pub const NO_MEM: c_int = -11;
     pub const NOT_SUPPORTED: c_int = -12;
     pub const OTHER: c_int = -99;
 }
@@ -63,6 +68,7 @@ mod refusal {
     pub const TRANSFER: c_int = -114;
     pub const CONTROL_SIZE: c_int = -115;
     pub const KIND: c_int = -116;
+    pub const DEVICE_CHANGED: c_int = -117;
 }
 
 /// One listed device. Fields 0 and 1 are the vendor and product ids; the rest
@@ -197,19 +203,38 @@ pub unsafe extern "C" fn fuji_usb_open(path: *const c_char) -> c_int {
     }
     // SAFETY: the caller passes a NUL-terminated string.
     let path = unsafe { CStr::from_ptr(path) }.to_bytes();
-    let mut matches = listing.iter().filter(|(_, entry)| entry.path.as_bytes() == path);
-    let info = match (matches.next(), matches.next()) {
-        (Some(_), Some(_)) => return refusal::AMBIGUOUS,
-        (Some((info, entry)), None) if entry.eligible() => info.clone(),
-        _ => return refusal::NOT_ELIGIBLE,
-    };
-    match info.open().wait() {
-        Ok(device) => {
-            session.opened = Some((info, device));
+    match open_listed(
+        listing,
+        path,
+        |info| info.open().wait().map_err(|error| error_status(&error)),
+        Device::device_descriptor,
+    ) {
+        Ok((info, device)) => {
+            session.opened = Some((info.clone(), device));
             0
         }
-        Err(error) => error_status(&error),
+        Err(status) => status,
     }
+}
+
+fn open_listed<'a, T, D>(
+    listing: &'a [(T, Entry)],
+    path: &[u8],
+    open: impl FnOnce(&T) -> Result<D, c_int>,
+    descriptor: impl FnOnce(&D) -> DeviceDescriptor,
+) -> Result<(&'a T, D), c_int> {
+    let mut matches = listing.iter().filter(|(_, entry)| entry.path.as_bytes() == path);
+    let (info, entry) = match (matches.next(), matches.next()) {
+        (Some(_), Some(_)) => return Err(refusal::AMBIGUOUS),
+        (Some(listed), None) if listed.1.eligible() => listed,
+        _ => return Err(refusal::NOT_ELIGIBLE),
+    };
+    let device = open(info)?;
+    let descriptor = descriptor(&device);
+    if [c_int::from(descriptor.vendor_id()), c_int::from(descriptor.product_id())] != entry.fields[..2] {
+        return Err(refusal::DEVICE_CHANGED);
+    }
+    Ok((info, device))
 }
 
 /// Claims interface 0 of the open device, refusing while a kernel driver holds
@@ -319,7 +344,10 @@ fn bulk_in(interface: &Interface, address: u8, bytes: &mut [u8], timeout: Durati
         Err(error) => return (error_status(&error), 0),
     };
     let requested = bytes.len().next_multiple_of(endpoint.max_packet_size().max(1));
-    let completion = endpoint.transfer_blocking(endpoint.allocate(requested), timeout);
+    finish_bulk_in(endpoint.transfer_blocking(endpoint.allocate(requested), timeout), bytes)
+}
+
+fn finish_bulk_in(completion: Completion, bytes: &mut [u8]) -> (c_int, usize) {
     let (status, count) = completion_outcome(completion.status, completion.actual_len, bytes.len());
     bytes[..count].copy_from_slice(&completion.buffer[..count]);
     (status, count)
@@ -518,6 +546,10 @@ fn kernel_driver_bound(_info: &DeviceInfo) -> Result<bool, c_int> {
 }
 
 fn error_status(error: &nusb::Error) -> c_int {
+    #[cfg(target_os = "linux")]
+    if error.os_error() == Some(ENOMEM) {
+        return libusb::NO_MEM;
+    }
     match error.kind() {
         ErrorKind::Disconnected => libusb::NO_DEVICE,
         ErrorKind::Busy => libusb::BUSY,
@@ -533,6 +565,7 @@ fn io_status(error: &std::io::Error) -> c_int {
     match error.kind() {
         std::io::ErrorKind::NotFound => libusb::NO_DEVICE,
         std::io::ErrorKind::PermissionDenied => libusb::ACCESS,
+        std::io::ErrorKind::OutOfMemory => libusb::NO_MEM,
         _ => libusb::IO,
     }
 }
@@ -544,6 +577,8 @@ fn transfer_status(error: TransferError) -> c_int {
         TransferError::Disconnected => libusb::NO_DEVICE,
         TransferError::Fault => libusb::IO,
         TransferError::InvalidArgument => libusb::INVALID_PARAM,
+        #[cfg(target_os = "linux")]
+        TransferError::Unknown(ENOMEM) => libusb::NO_MEM,
         _ => libusb::OTHER,
     }
 }
