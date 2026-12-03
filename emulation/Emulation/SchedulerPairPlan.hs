@@ -11,6 +11,7 @@ import qualified Data.ByteString as B
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
 import Data.List (nub, sortOn)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Word (Word32)
 import Emulation.SchedulerPairCatalog
 import Emulation.Sha256 (Sha256, parseSha256Hex, sha256, sha256Hex)
@@ -39,9 +40,14 @@ data Body = Body { bodyStart :: Word32, bodyBytes :: Word32 } deriving (Eq, Show
 data Aggregate = Aggregate
   { aggregateSymbols :: M.Map Domain (M.Map String Body)
   , aggregateEntrySymbols :: M.Map (Domain, Word32) String
+  , aggregatePrunedEntries :: S.Set (Domain, Word32)
   }
 emptyAggregate :: Aggregate
-emptyAggregate = Aggregate M.empty M.empty
+emptyAggregate = Aggregate M.empty M.empty S.empty
+linkedEntryBody :: Aggregate -> (Domain, Word32) -> Maybe Body
+linkedEntryBody linked pair@(domain,_) = do
+  symbol <- M.lookup pair (aggregateEntrySymbols linked)
+  M.lookup symbol (M.findWithDefault M.empty domain (aggregateSymbols linked))
 
 data StopKind = FirstEntryStop deriving (Eq, Show, Enum, Bounded)
 stopKindName :: StopKind -> String
@@ -230,14 +236,19 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
   unless (not (null catalogs) && all ((==0xe7f000f0) . catalogFill) catalogs) (Left "regions fill differs")
   let publishedEntries = map stockEntry (concatMap catalogEntries catalogs)
       targets=deriveDispatchTargets aggregate role
-      observed entry=case (role,aggregate,entrySemantic entry) of
-        (Stock,_,_)->entry
-        (_,Just linked,DispatchSemantic point)->case linkedDispatchBody linked (entryDomain entry) point of
-          Just body->entry {entryAddress=Address (bodyStart body)}
-          Nothing->entry
-        _->entry
-      entries=map observed publishedEntries
-      keys = [(entryDomain entry,entryAddress entry) | entry <- entries]
+      observed entry = case (role,aggregate,entrySemantic entry) of
+        (Stock,_,_) -> pure entry
+        (_,Just linked,DispatchSemantic point) -> pure $ case linkedDispatchBody linked (entryDomain entry) point of
+          Just body -> entry {entryAddress=Address (bodyStart body)}
+          Nothing -> entry
+        (_,Just linked,_) | let pair = (entryDomain entry,unAddress (entryAddress entry))
+                          , S.member pair (aggregatePrunedEntries linked) ->
+          case linkedEntryBody linked pair of
+            Just body -> pure entry {entryAddress=Address (bodyStart body)}
+            Nothing -> Left "pruned scheduler entry has no linked body"
+        _ -> pure entry
+  entries <- mapM observed publishedEntries
+  let keys = [(entryDomain entry,entryAddress entry) | entry <- entries]
       windows = nub (concatMap catalogWindows catalogs)
       probes = concatMap catalogProbes catalogs
       family = any isObservedEntry entries
@@ -267,12 +278,11 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
             [mk (offset+0x36b4) SelectedRead 1,mk (offset+0x377c) SelectedRead 0,mk (offset+0x3788) DiscardedRead 0]
           else
             [mk (offset+0x36ac) SelectedRead 1,mk (offset+0x3650) DiscardedRead 3,mk (offset+0x3778) DiscardedRead 0,mk (offset+0x3788) SelectedRead 0])
-        deliverEntries = [start | Entry d (ServiceSemantic DeliverTaskException) (Address start) <- entries, d==domain]
+        deliverEntries = [start | Entry d (ServiceSemantic DeliverTaskException) (Address start) <- publishedEntries, d==domain]
         firstEntryEntries = [start | Entry d (DispatchSemantic FirstEntry) (Address start) <- publishedEntries, d==domain]
         bodyOf address = do
           bound <- aggregate
-          symbol <- M.lookup (domain, address) (aggregateEntrySymbols bound)
-          M.lookup symbol (M.findWithDefault M.empty domain (aggregateSymbols bound))
+          linkedEntryBody bound (domain,address)
         bodyWords body = [bodyStart body, bodyStart body+4 .. bodyStart body+bodyBytes body-4]
         bodyCovered body = any (\(Guard d (Address lo) (Address hi) _) -> d==domain && lo<=bodyStart body && bodyStart body+bodyBytes body<=hi) guards0
         bodyGuard body = Guard domain (Address (bodyStart body)) (Address (bodyStart body+bodyBytes body))
@@ -321,7 +331,12 @@ derivePlanWithAggregate aggregate role dat catalogs loaders = do
         dispatchBodies=case aggregate of
           Just linked | role/=Stock && dispatch->[body | point<-[Save,Resume,NoSave,Select,FirstEntry,IrqReturn,IrqResume,IrqTail],Just body<-[linkedDispatchBody linked domain point]]
           _->[]
-        usedBodies = dispatchBodies++[body | start <- deliverEntries ++ firstEntryEntries, Just body <- [bodyOf start]]
+        prunedBodies = case aggregate of
+          Just linked | role /= Stock ->
+            [body | Entry d _ (Address start) <- publishedEntries, d == domain,
+                    S.member (d,start) (aggregatePrunedEntries linked), Just body <- [bodyOf start]]
+          _ -> []
+        usedBodies = dispatchBodies ++ prunedBodies ++ [body | start <- deliverEntries ++ firstEntryEntries, Just body <- [bodyOf start]]
         familyGuards = if role==Stock || not family then [] else
           [Guard domain (Address lo) (Address hi) (sha256Hex (sha256 (bytes lo hi))) | (lo,hi) <- familyRanges domain]
         guards = guards0 ++ familyGuards ++ [bodyGuard body | body <- nub usedBodies, not (bodyCovered body)]

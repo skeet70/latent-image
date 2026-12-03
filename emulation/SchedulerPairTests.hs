@@ -524,7 +524,12 @@ main = do
     Right planned -> planEntries planned==catalogEntries firstCatalog++catalogEntries secondCatalog && planProbes planned==catalogProbes secondCatalog && length (planGuards planned)==3 && planArmingEntries planned==retainedArmingEntries
     Left _ -> False)
   let emptyLoaders=M.fromList [(DomainA,B.replicate 0xdae0 0),(DomainB,B.replicate 0xdaa0 0)]
-      stockImage=either error id (derivePlan Stock B.empty [firstCatalog] emptyLoaders)
+  let movedNotify = Aggregate (M.singleton DomainA (M.singleton "notify" (Body 0x42110 4)))
+        (M.singleton (DomainA,0x42000) "notify") (S.singleton (DomainA,0x42000))
+      movedEntries = [Entry DomainA (HelperSemantic Notify) (Address 0x42110), Entry DomainB (HelperSemantic Notify) (Address 0xd2000)]
+  assert "owned scheduler plans observe relocated pruned entries and keep the other veneer"
+    (fmap planEntries (derivePlanWith movedNotify Owned B.empty [firstCatalog] emptyLoaders) == Right movedEntries)
+  let stockImage=either error id (derivePlan Stock B.empty [firstCatalog] emptyLoaders)
       stockImageBytes=L.toStrict (J.encode (planValue stockImage))
       boundImage=either error id (deriveTransitionBinding Nothing stockImageBytes B.empty emptyLoaders)
       alteredLoader=B.replicate 0x2000 0<>B.singleton 1<>B.replicate (0xdae0-0x2001) 0
@@ -582,6 +587,7 @@ main = do
                     ,(DomainB, M.fromList ([("s3c_exception_loop",Body bodyB (fromIntegral (4*length callbackBody))),("xm1_rtos_scheduler_first_entry",Body firstB (fromIntegral (4*length firstBody)))]++dispatcherSymbols DomainB))])
         (M.fromList [((DomainA,0x441b4),"s3c_exception_loop"),((DomainA,0x43728),"xm1_rtos_scheduler_first_entry")
                     ,((DomainB,0xd4174),"s3c_exception_loop"),((DomainB,0xd3728),"xm1_rtos_scheduler_first_entry")])
+        S.empty
       boundaryWithFirst = boundaryCatalog { catalogEntries = boundaryEntries ++
         [Entry d (DispatchSemantic FirstEntry) (Address (base d+0x3728)) | d <- [DomainA,DomainB]] }
       probeIn planned d pc kind register = Probe d (Address pc) kind (Register register) `elem` planProbes planned
