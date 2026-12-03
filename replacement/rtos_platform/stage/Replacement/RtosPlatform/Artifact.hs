@@ -17,6 +17,9 @@ module Replacement.RtosPlatform.Artifact
   , restore
   , installCarrier
   , admitRetained
+  , RetainedExemption (..)
+  , admitRetainedExcept
+  , image6ByteTable
   , admitOwnedReferences
   , admitOwnedLinks
   , prunedOwnedReferences
@@ -60,10 +63,12 @@ data Linked = Linked
   , linkedSymbolsA :: B.ByteString
   , linkedDisasmA :: B.ByteString
   , linkedPlacementsA :: [(Word32, Int)]
+  , linkedOwnedA :: OwnedLink
   , linkedBinB :: B.ByteString
   , linkedSymbolsB :: B.ByteString
   , linkedDisasmB :: B.ByteString
   , linkedPlacementsB :: [(Word32, Int)]
+  , linkedOwnedB :: OwnedLink
   , linkedBankSymbols :: B.ByteString
   }
 
@@ -239,9 +244,38 @@ kernelCarrier :: Group -> Bool
 kernelCarrier group = group `elem` [Timer, IrqCache, KernelStartup, KernelEarly]
 
 admitRetained :: Union -> GuestAddress -> B.ByteString -> Either StageError ()
-admitRetained union base bytes = case retainedUses union base bytes of
-  [] -> Right ()
-  (domain, use) : _ -> Left (RetainedReference domain use)
+admitRetained = admitRetainedExcept []
+
+-- | A retained word the scan reads as an address but which is data. It applies only to its
+-- image (base and digest) while the word holds its stock value.
+data RetainedExemption = RetainedExemption
+  { exemptBase :: GuestAddress
+  , exemptDigest :: String
+  , exemptSite :: GuestAddress
+  , exemptWord :: Word32
+  } deriving (Eq, Show)
+
+-- | Image 6 byte table 0x125eab4, byte 0x70. Function 0x125b404 forms its only bases
+-- (0x125ec44/0x125ee9c + 600n, 0x125e924/0x125eab4 + 400n at 0x125b440/0x125b44c/0x125b470/0x125b47c)
+-- and reads them only by `ldrb [base, r5]` at 0x125b4fc and 0x125b564; no literal word in images
+-- 4, 5 or 6 points into [0x125e800, 0x125ed00).
+image6ByteTable :: RetainedExemption
+image6ByteTable = RetainedExemption (GuestAddress 0x1100000)
+  "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d" (GuestAddress 0x125eb24) 0x00041306
+
+admitRetainedExcept :: [RetainedExemption] -> Union -> GuestAddress -> B.ByteString -> Either StageError ()
+admitRetainedExcept exemptions union base bytes =
+  case filter (not . exempt . snd) (retainedUses union base bytes) of
+    [] -> Right ()
+    (domain, use) : _ -> Left (RetainedReference domain use)
+  where
+    digest = sha bytes
+    exempt use = any (covers use) exemptions
+    covers use (RetainedExemption at expected site@(GuestAddress word) value) =
+      at == base && expected == digest && referenceSource use == site && referenceKind use == AddressWord
+        && word >= unAddress base && toInteger (word - unAddress base) + 4 <= toInteger (B.length bytes)
+        && U.word32At bytes (fromIntegral (word - unAddress base)) == value
+    unAddress (GuestAddress value) = value
 
 admitStockImages :: Union -> B.ByteString -> B.ByteString -> B.ByteString -> Either StageError ()
 admitStockImages union image4 image5 image6 =
@@ -251,7 +285,7 @@ admitStockImages union image4 image5 image6 =
     \(address, digest, bytes) -> do
       let base = GuestAddress address
       require (sha bytes == digest) (StockImageUnpinned base)
-      admitRetained union base bytes
+      admitRetainedExcept [image6ByteTable] union base bytes
 
 -- | Owned references whose bytes overlap a pruned entry's word.
 prunedOwnedReferences :: [GuestAddress] -> OwnedLink -> [Reference]
@@ -266,18 +300,10 @@ admitOwnedReferences domain pruned link = case prunedOwnedReferences pruned link
   [] -> Right ()
   use : _ -> Left (OwnedPrunedReference domain use)
 
--- | Each domain's ELF must hold that domain's admitted linked bytes.
-admitOwnedLinks :: Admitted -> OwnedLink -> OwnedLink -> Either StageError ()
-admitOwnedLinks admitted linkA linkB = forM_ [(DomainA, linkA, linkedBinA linked), (DomainB, linkB, linkedBinB linked)] $
-  \(domain, owned, bin) -> do
-    let dm = domainMap (admittedUnion admitted) domain
-        GuestAddress origin = minimum (map (extentStart . carrierExtent) (mapCarriers dm))
-    forM_ (ownedSections owned) $ \(at@(GuestAddress address), bytes) ->
-      require (address >= origin && B.take (B.length bytes) (B.drop (fromIntegral (address - origin)) bin) == bytes)
-        (LinkedImageMismatch domain at)
-    admitOwnedReferences domain (mapPrunedEntries dm) owned
-  where
-    linked = admittedLinked admitted
+-- | Callers run this before the rest of their staging; `admit` repeats it on the linked images.
+admitOwnedLinks :: Union -> OwnedLink -> OwnedLink -> Either StageError ()
+admitOwnedLinks union linkA linkB = forM_ [(DomainA, linkA), (DomainB, linkB)] $ \(domain, owned) ->
+  admitOwnedReferences domain (mapPrunedEntries (domainMap union domain)) owned
 
 retainedUses :: Union -> GuestAddress -> B.ByteString -> [(Domain, Reference)]
 retainedUses union base bytes =
@@ -286,9 +312,11 @@ retainedUses union base bytes =
     maps = map (domainMap union) domains
     entries = concatMap (map entryAddress . activeEntries) maps
     replaced = concatMap (map carrierExtent . mapCarriers) maps
+    -- A pooled domain (one with pruned entries) relinks every carrier.
     newCarriers domain =
       let dm = domainMap union domain
-       in map carrierExtent (filter (kernelCarrier . carrierGroup) (mapCarriers dm))
+          relinked = if null (mapPrunedEntries dm) then filter (kernelCarrier . carrierGroup) else id
+       in map carrierExtent (relinked (mapCarriers dm))
           ++ [Extent at (GuestAddress (word + 4)) | at@(GuestAddress word) <- mapPrunedEntries dm, at `notElem` mapStockWords dm]
 
 admit :: Union -> CanonicalSource -> Linked -> Either StageError Admitted
@@ -340,6 +368,12 @@ admit union source linked = do
           inside (Extent (GuestAddress start) (GuestAddress end)) = start <= at && lastExclusive <= toInteger end
       require (count > 0 && any inside runExtents && lastExclusive - toInteger origin <= toInteger (B.length bin))
         (PlacementOutsideCarrier domain (GuestAddress at) count)
+    let owned = if domain == DomainA then linkedOwnedA linked else linkedOwnedB linked
+        GuestAddress origin = binBase
+    forM_ (ownedSections owned) $ \(at@(GuestAddress address), bytes) ->
+      require (address >= origin && B.take (B.length bytes) (B.drop (fromIntegral (address - origin)) bin) == bytes)
+        (LinkedImageMismatch domain at)
+    admitOwnedReferences domain (mapPrunedEntries dm) owned
     forM_ (mapDemand dm) $ \d -> case [s | s <- symbols, F.symbolName s == demandSymbol d] of
       [] -> Left (DemandMissing domain d)
       (s : _) -> require (fromIntegral (F.symbolSize s) == demandBytes d) (DemandSize domain d (fromIntegral (F.symbolSize s)))

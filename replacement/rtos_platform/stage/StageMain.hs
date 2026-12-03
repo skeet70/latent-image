@@ -2,8 +2,7 @@
 
 module Main (main) where
 
-import qualified ArmElf as E
-import Control.Monad (forM, forM_, (<=<))
+import Control.Monad (forM, forM_)
 import Data.Aeson (FromJSON (..), Value, object, withObject, (.:), (.=))
 import qualified Data.Aeson as J
 import Data.Aeson.Types (Parser)
@@ -91,6 +90,9 @@ main = do
       L.putStr (J.encode (map referenceValue (concat hits)) <> L.singleton 10)
     ["stage", carriersPath, binA, elfA, symA, disA, placeA, binB, elfB, symB, disB, placeB, bankSymbols, datPath, loaderAPath, loaderBPath, image4Path, image5Path, image6Path, bankBodyPath, output] -> do
       union <- either (H.failH . show) pure . parseUnion =<< readInput carriersPath
+      ownedA <- readOwned elfA
+      ownedB <- readOwned elfB
+      either (H.failH . show) pure (admitOwnedLinks union ownedA ownedB)
       image4 <- readInput image4Path
       image5 <- readInput image5Path
       image6 <- readInput image6Path
@@ -106,11 +108,9 @@ main = do
       spansA <- either H.failH pure . placementSpans =<< readInput placeA
       spansB <- either H.failH pure . placementSpans =<< readInput placeB
       source <- either (H.failH . show) pure (canonicalSource dat loaderA loaderB)
-      linked <- Linked <$> readInput binA <*> readInput symA <*> readInput disA <*> pure spansA <*> readInput binB <*> readInput symB <*> readInput disB <*> pure spansB <*> pure bankSymbolsBytes
+      linked <- Linked <$> readInput binA <*> readInput symA <*> readInput disA <*> pure spansA <*> pure ownedA
+        <*> readInput binB <*> readInput symB <*> readInput disB <*> pure spansB <*> pure ownedB <*> pure bankSymbolsBytes
       admitted <- either (H.failH . show) pure (admit union source linked)
-      ownedA <- readOwned elfA
-      ownedB <- readOwned elfB
-      either (H.failH . show) pure (admitOwnedLinks admitted ownedA ownedB)
       staged <- either (H.failH . show) pure (stage admitted)
       exists <- doesPathExist output
       H.ensure (not exists) (output ++ " already exists")
@@ -125,7 +125,7 @@ main = do
   where
     isLeft (Left _) = True
     isLeft _ = False
-    readOwned path = either H.failH pure . (ownedLink <=< E.parseElf) =<< readInput path
+    readOwned path = either H.failH pure . parseOwnedLink =<< readInput path
     bankEntryValue (BankEntryRow (GuestAddress address) old new) = object ["address" .= address, "old" .= old, "new" .= new]
     referenceValue (domain, Reference (GuestAddress site) kind (Extent (GuestAddress start) (GuestAddress end))) =
       object ["domain" .= domainLabel domain, "site" .= hexText site, "kind" .= show kind, "start" .= hexText start, "end" .= hexText end]

@@ -21,6 +21,7 @@ import qualified Replacement.RecordStore.References as References
 import qualified Replacement.RtosOwnFirst.Regions as R
 import qualified Replacement.RtosPlatform.Aggregate as Aggregate
 import qualified Replacement.RtosPlatform.Artifact as Platform
+import qualified Replacement.RtosPlatform.Retained as Retained
 import qualified Replacement.RtosPlatform.Union as Union
 import qualified Replacement.RtosTaskRecords.System as TaskRecords
 import Replacement.RtosTimer.Candidate
@@ -38,8 +39,8 @@ import System.Environment (getArgs, getExecutablePath)
 import System.FilePath ((</>), takeDirectory, takeFileName)
 
 data InputRole = Composer | Encoder | Rebuilder | Decoder | StartupManifest | PlatformUnion
-  | PlatformA | PlatformASymbols | PlatformADisassembly | PlatformAPlacements
-  | PlatformB | PlatformBSymbols | PlatformBDisassembly | PlatformBPlacements | BankSymbols
+  | PlatformA | PlatformAElf | PlatformASymbols | PlatformADisassembly | PlatformAPlacements
+  | PlatformB | PlatformBElf | PlatformBSymbols | PlatformBDisassembly | PlatformBPlacements | BankSymbols
   | PropertyImage | PropertySymbols | PropertyElf | RecordImage | RecordSymbols | PlainImage | Image2 | FunctionIndex
   deriving Show
 
@@ -84,21 +85,26 @@ bindRecipeEdit arguments = case arguments of
 
 stageCandidate :: [String] -> IO ()
 stageCandidate arguments = do
-  let (candidateArguments, recipeArguments) = splitAt 25 arguments
+  let (candidateArguments, recipeArguments) = splitAt 27 arguments
   unless (null recipeArguments || length recipeArguments == 11)
     (H.failH "recipe publication requires PREPUBLICATION RECIPE_BIN RECIPE_SYMBOLS RECIPE_ELF EDIT_C EDIT_H STORAGE_C ARM_S FIELDS UI_H SDK_QUALIFICATION")
   case candidateArguments of
-    [encoder, rebuild, decoder, carriersPath, binA, symbolsA, disasmA, placementsA,
-     binB, symbolsB, disasmB, placementsB, bankSymbols, propertyBin, propertySymbols, propertyElf, recordBin, recordSymbols,
+    [encoder, rebuild, decoder, carriersPath, binA, elfA, symbolsA, disasmA, placementsA,
+     binB, elfB, symbolsB, disasmB, placementsB, bankSymbols, propertyBin, propertySymbols, propertyElf, recordBin, recordSymbols,
      canonicalPath, manifestPath, plainPath, image2Path, indexPath, scratchPath, output] -> do
       executable <- getExecutablePath
-      snapshot <- forM ([executable, encoder, rebuild, decoder, carriersPath, binA, symbolsA, disasmA, placementsA,
-        binB, symbolsB, disasmB, placementsB, bankSymbols, propertyBin, propertySymbols, propertyElf, recordBin, recordSymbols,
+      snapshot <- forM ([executable, encoder, rebuild, decoder, carriersPath, binA, elfA, symbolsA, disasmA, placementsA,
+        binB, elfB, symbolsB, disasmB, placementsB, bankSymbols, propertyBin, propertySymbols, propertyElf, recordBin, recordSymbols,
         manifestPath, plainPath, image2Path, indexPath] ++ take 10 recipeArguments) $ \path -> do
           resolved <- canonicalizePath path
           bytes <- H.readRegular (64 * 1024 * 1024) resolved
           pure (path, bytes)
       let input path = maybe (H.failH "candidate input missing from immutable snapshot") pure (lookup path snapshot)
+          ownedLinkAt path = either H.failH pure . Retained.parseOwnedLink =<< input path
+      union <- shown . Union.parseUnion =<< input carriersPath
+      ownedA <- ownedLinkAt elfA
+      ownedB <- ownedLinkAt elfB
+      shown (Platform.admitOwnedLinks union ownedA ownedB)
       tools <- Tools.Tools <$> canonicalizePath encoder <*> canonicalizePath rebuild <*> canonicalizePath decoder
       scratch <- Tools.validateScratchDirectory scratchPath
       source <- Startup.loadCanonical tools scratch canonicalPath
@@ -110,7 +116,6 @@ stageCandidate arguments = do
         S.TaskStorage, S.IdleTask, S.RootTask, S.Image5Producer, S.PlainProducer, S.GeneralHeap,
         S.ApplicationPump, S.Task1Actor, S.Image5Initializer, S.TaskConstructors, S.AppCallback] $ \kind ->
           H.ensure (kind `elem` installedKinds) ("candidate manifest omits implemented startup subsystem: " ++ show kind)
-      union <- shown . Union.parseUnion =<< input carriersPath
       forM_ R.domains $ \domain -> do
         let entries = Union.mapEntries (Union.domainMap union domain)
         H.ensure (length (filter ((== Union.Timer) . Union.entryGroup) entries) == 4 &&
@@ -118,8 +123,8 @@ stageCandidate arguments = do
           "candidate requires timer and cyclic installation in both loader domains"
       aSpans <- placements =<< input placementsA
       bSpans <- placements =<< input placementsB
-      linked <- Platform.Linked <$> input binA <*> input symbolsA <*> input disasmA <*> pure aSpans
-        <*> input binB <*> input symbolsB <*> input disasmB <*> pure bSpans <*> input bankSymbols
+      linked <- Platform.Linked <$> input binA <*> input symbolsA <*> input disasmA <*> pure aSpans <*> pure ownedA
+        <*> input binB <*> input symbolsB <*> input disasmB <*> pure bSpans <*> pure ownedB <*> input bankSymbols
       package <- shown (joinRootPlatform source composition startupDat observed union linked)
       let original = Compose.canonicalTargets source
           four = Targets.targetOf original S.Image4
@@ -219,8 +224,8 @@ stageCandidate arguments = do
       identities <- forM
         [ (Composer, executable), (Encoder, encoder), (Rebuilder, rebuild), (Decoder, decoder)
         , (StartupManifest, manifestPath), (PlatformUnion, carriersPath)
-        , (PlatformA, binA), (PlatformASymbols, symbolsA), (PlatformADisassembly, disasmA), (PlatformAPlacements, placementsA)
-        , (PlatformB, binB), (PlatformBSymbols, symbolsB), (PlatformBDisassembly, disasmB), (PlatformBPlacements, placementsB), (BankSymbols, bankSymbols)
+        , (PlatformA, binA), (PlatformAElf, elfA), (PlatformASymbols, symbolsA), (PlatformADisassembly, disasmA), (PlatformAPlacements, placementsA)
+        , (PlatformB, binB), (PlatformBElf, elfB), (PlatformBSymbols, symbolsB), (PlatformBDisassembly, disasmB), (PlatformBPlacements, placementsB), (BankSymbols, bankSymbols)
         , (PropertyImage, propertyBin), (PropertySymbols, propertySymbols), (PropertyElf, propertyElf), (RecordImage, recordBin), (RecordSymbols, recordSymbols)
         , (PlainImage, plainPath), (Image2, image2Path), (FunctionIndex, indexPath)
         ] $ \(role, path) -> do

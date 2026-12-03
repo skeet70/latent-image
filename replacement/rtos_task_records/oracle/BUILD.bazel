@@ -1,4 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -132,6 +133,23 @@ haskell_binary(
         "//host:host-support",
         "//replacement/rtos_platform:aggregate",
         "//replacement/rtos_platform:platform-artifact",
+    ],
+)
+
+sh_test(
+    name = "task-records-system-plan-owned-refusal",
+    size = "small",
+    srcs = ["//replacement/rtos_platform:owned-refusal-test.sh"],
+    args = [
+        "$(rootpath :task-records-system-plan)",
+        "$(rootpath //replacement/rtos_platform:carriers.json)",
+        "$(rootpath //replacement/rtos_platform:owned-pruned-fixture.elf)",
+        "CARRIERS",
+    ] + ["DUMMY", "ELF", "DUMMY", "DUMMY", "DUMMY"] * 2 + ["DUMMY"] * 5 + ["OUT", "OUT"],
+    data = [
+        ":task-records-system-plan",
+        "//replacement/rtos_platform:carriers.json",
+        "//replacement/rtos_platform:owned-pruned-fixture.elf",
     ],
 )
 

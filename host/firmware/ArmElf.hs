@@ -246,10 +246,11 @@ relocationTables elf = mapM readTable tables
       pure (filter ((/= 0) . relocationType) records)
 
 -- | Resolved references retained by --emit-relocs, including relocated MOVW/MOVT pairs.
+-- PC-relative LDR_PC_G0 and ALU_PC_G0 relocations yield no reference.
 addressRelocations :: Elf -> Either String [AddressRelocation]
 addressRelocations elf = concat <$> (mapM resolveTable =<< relocationTables elf)
  where
-  resolveTable records = forM records $ \(Relocation site kind symbol content relocated) -> do
+  resolveTable records = forM (filter ((`notElem` [4, 58]) . relocationType) records) $ \(Relocation site kind symbol content relocated) -> do
         direct <- case kind of
           1 -> branchTarget site content
           28 -> branchTarget site content

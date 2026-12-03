@@ -12,6 +12,7 @@ import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
 import Data.Word (Word8, Word32)
 import Numeric (showHex)
+import qualified Emulation.Sha256 as SHA
 import Fixtures (fixtureDat, patternBytes)
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.UpdateContainer as U
@@ -33,7 +34,10 @@ synthetic = Union 0xe7f000f0 domainA domainB []
     entry at symbol veneer = Entry FixedPool "test" (GuestAddress at) symbol (".text." ++ symbol) veneer False Aggregate.LoaderBody
 
 linkedFor :: Union -> Linked
-linkedFor _ = Linked (bin (GuestAddress 0x40430)) (symbols (GuestAddress 0x40430) "veneer_a" "body_a") "" [(0x40460, 8)] (bin (GuestAddress 0xd0430)) (symbols (GuestAddress 0xd0430) "veneer_b" "body_b") "" [(0xd0460, 8)] bankSymbolsText
+linkedFor _ = Linked (bin (GuestAddress 0x40430)) (symbols (GuestAddress 0x40430) "veneer_a" "body_a") "" [(0x40460, 8)] noOwned (bin (GuestAddress 0xd0430)) (symbols (GuestAddress 0xd0430) "veneer_b" "body_b") "" [(0xd0460, 8)] noOwned bankSymbolsText
+
+noOwned :: OwnedLink
+noOwned = OwnedLink [] []
 
 -- | The record's first body byte.
 bodyStart, familyA, familyB, bodyEnd :: Word32
@@ -69,7 +73,7 @@ bankUnion = synthetic
 -- | Platform links whose only owned bytes are the bank-entry veneers.
 bankLinked :: Word32 -> Word32 -> Linked
 bankLinked targetA targetB =
-  Linked (veneerBin 0x40430 targetA) (veneerSymbol 0x40430 "veneer_a") "" [] (veneerBin 0xd0430 targetB) (veneerSymbol 0xd0430 "veneer_b") "" [] bankSymbolsText
+  Linked (veneerBin 0x40430 targetA) (veneerSymbol 0x40430 "veneer_a") "" [] noOwned (veneerBin 0xd0430 targetB) (veneerSymbol 0xd0430 "veneer_b") "" [] noOwned bankSymbolsText
   where
     veneerBin at target = U.putWord32 (branchWord at target) <> B.replicate 0xfc 0
     veneerSymbol at veneer = C.pack (hex at ++ " 00000004 T " ++ veneer ++ "\n")
@@ -152,6 +156,19 @@ main = do
   expectLeft "retained word cannot be part of a link region"
     (\err -> case err of StockWordInCarrier DomainA (GuestAddress 0x40444) _ -> True; _ -> False)
     (parseUnion (encodeUnion protectedUnion))
+  let tableUnion = synthetic { unionA = (unionA synthetic) { mapCarriers = [Carrier KernelStartup (Extent (GuestAddress 0x41300) (GuestAddress 0x41320))] } }
+      tableBase = GuestAddress 0x1100000
+      table value = B.concat (map U.putWord32 [0x0e121300, value])
+      declared bytes = RetainedExemption tableBase (SHA.sha256Hex (SHA.sha256 bytes)) (GuestAddress 0x1100004) 0x00041306
+      refused result = case result of Left (RetainedReference DomainA _) -> True; _ -> False
+  check "a declared data word inside a carrier admits its image"
+    (admitRetainedExcept [declared (table 0x00041306)] tableUnion tableBase (table 0x00041306) == Right ())
+  check "the same data word without its declaration still protects the carrier"
+    (refused (admitRetainedExcept [] tableUnion tableBase (table 0x00041306)))
+  check "a changed word refuses under the declaration"
+    (refused (admitRetainedExcept [declared (table 0x00041306)] tableUnion tableBase (table 0x00041307)))
+  check "the declaration does not cover another image"
+    (refused (admitRetainedExcept [declared (table 0x00041306)] tableUnion (GuestAddress 0x61c400) (table 0x00041306)))
   let adapter = GuestAddress 0x412bc
       publisher = OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30102bc, 0xe3400004, 0xe5810018]))] []
       prunedUse kind site err = case err of

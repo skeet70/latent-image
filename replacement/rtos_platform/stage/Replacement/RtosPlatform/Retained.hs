@@ -6,6 +6,7 @@ module Replacement.RtosPlatform.Retained
   , OwnedLink (..)
   , retainedReferences
   , ownedLink
+  , parseOwnedLink
   , ownedReferences
   ) where
 
@@ -88,6 +89,9 @@ ownedLink elf = do
             (if E.symbolSection (E.relocationSymbol r) == E.Absolute then AbsoluteSymbol else SectionSymbol)
         | r <- records ]
     }
+
+parseOwnedLink :: B.ByteString -> Either String OwnedLink
+parseOwnedLink bytes = ownedLink =<< E.parseElf bytes
 
 -- | Absolute addresses owned code holds: relocations to absolute symbols, unrelocated words and
 -- out-of-section branches, and every value a register receives from unrelocated MOVW/MOVT,

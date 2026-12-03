@@ -4,6 +4,7 @@ import Control.Monad (forM, unless)
 import qualified Data.ByteString as B
 import Data.List (isInfixOf)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Word (Word32)
 import Emulation.SchedulerPairPlan
 import qualified FujiAF.UpdateContainer as Update
@@ -32,7 +33,9 @@ systemPlansForPackaged source staged candidate = do
         bytes=if domain==DomainA then F.linkedSymbolsA linked else F.linkedSymbolsB linked
     parsed<-A.parseAggregateSymbols bytes
     pure (domain,M.fromList [(A.symbolName symbol,Body (A.symbolAddress symbol) (A.symbolSize symbol)) | symbol<-parsed,A.symbolSize symbol>0])
-  let aggregate=Aggregate (M.fromList symbols) M.empty
+  let union=F.admittedUnion admitted
+      pruned=S.fromList [(domain,address) | domain<-domains, GuestAddress address<-U.mapPrunedEntries (U.domainMap union domain)]
+      aggregate=Aggregate (M.fromList symbols) M.empty pruned
   stock<-derivePlan Stock (F.sourceDat source) [catalog {catalogProbes=[]}] (F.sourceLoaders source)
   owned<-derivePlanWith aggregate Owned candidate [catalog] (F.sourceLoaders carried)
   stockArmings<-loaderArmings source

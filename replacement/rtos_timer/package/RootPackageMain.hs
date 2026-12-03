@@ -8,6 +8,7 @@ import qualified FujiAF.Host as H
 import qualified Replacement.RtosOwnFirst.Regions as R
 import qualified Replacement.RtosPlatform.Aggregate as Aggregate
 import qualified Replacement.RtosPlatform.Artifact as Platform
+import qualified Replacement.RtosPlatform.Retained as Retained
 import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosTimer.RootPackage
 import qualified Replacement.StartupArtifact.Manifest as Manifest
@@ -23,7 +24,11 @@ main = do
   arguments <- getArgs
   case arguments of
     encoder : rebuild : decoder : rest -> case splitAt 24 rest of
-      (imagePaths, [carriersPath, binA, symbolsA, disasmA, placementsA, binB, symbolsB, disasmB, placementsB, bankSymbols, canonicalPath, guardPath, scratchPath, output]) -> do
+      (imagePaths, [carriersPath, binA, elfA, symbolsA, disasmA, placementsA, binB, elfB, symbolsB, disasmB, placementsB, bankSymbols, canonicalPath, guardPath, scratchPath, output]) -> do
+        union <- either (H.failH . show) pure . Union.parseUnion =<< input carriersPath
+        ownedA <- ownedLinkAt elfA
+        ownedB <- ownedLinkAt elfB
+        either (H.failH . show) pure (Platform.admitOwnedLinks union ownedA ownedB)
         paths <- mapM canonicalizePath imagePaths
         guardBytes <- input guardPath
         initialBytes <- either H.failH pure (j5Manifest guardBytes [] paths)
@@ -36,7 +41,6 @@ main = do
         manifestBytes <- either H.failH pure (j5Manifest guardBytes appCarriers paths)
         manifest <- either (H.failH . show) pure (Manifest.parseManifest manifestBytes)
         (startupDat, observed, startupContract, composition) <- Startup.stageLoadedManifest tools scratch source manifestBytes manifest derived
-        union <- either (H.failH . show) pure . Union.parseUnion =<< input carriersPath
         forM_ R.domains $ \domain -> do
           let entries = Union.mapEntries (Union.domainMap union domain)
           H.ensure (length (filter ((== Union.Timer) . Union.entryGroup) entries) == 4 &&
@@ -44,8 +48,8 @@ main = do
             "root platform requires all timer and cyclic ABI entries in both domains"
         aSpans <- placements placementsA
         bSpans <- placements placementsB
-        linked <- Platform.Linked <$> input binA <*> input symbolsA <*> input disasmA <*> pure aSpans
-          <*> input binB <*> input symbolsB <*> input disasmB <*> pure bSpans <*> input bankSymbols
+        linked <- Platform.Linked <$> input binA <*> input symbolsA <*> input disasmA <*> pure aSpans <*> pure ownedA
+          <*> input binB <*> input symbolsB <*> input disasmB <*> pure bSpans <*> pure ownedB <*> input bankSymbols
         package <- either H.failH pure (joinRootPlatform source composition startupDat observed union linked)
         effective <- either H.failH pure (packageCarriers package)
         Startup.writeOutputs output (packageDat package) (packageTargets package) (packageContract startupContract startupDat package)
@@ -58,6 +62,7 @@ main = do
   where
     usage = H.failH "usage: stage-root-platform (Bazel supplies tools and linked J5/platform inputs) CANONICAL_DAT J5_GUARD_MANIFEST SCRATCH_DIR NEW_OUTPUT"
     input path = H.readRegular (64 * 1024 * 1024) path
+    ownedLinkAt path = either H.failH pure . Retained.parseOwnedLink =<< input path
     placements path = do
       rows <- either H.failH pure . Aggregate.parsePlacements =<< input path
       pure [(Aggregate.placementAddress row, fromIntegral (Aggregate.placementBytes row)) | row <- rows]

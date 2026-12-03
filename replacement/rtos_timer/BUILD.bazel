@@ -217,10 +217,12 @@ _ROOT_LINKED_INPUTS = [
     "//replacement/rtos_cyclic:app-callback.symbols",
     "//replacement/rtos_platform:carriers.json",
     "//replacement/rtos_platform:platform-a.bin",
+    "//replacement/rtos_platform:platform-a.elf",
     "//replacement/rtos_platform:platform-a.symbols",
     "//replacement/rtos_platform:platform-a.disasm",
     "//replacement/rtos_platform:placement-a.json",
     "//replacement/rtos_platform:platform-b.bin",
+    "//replacement/rtos_platform:platform-b.elf",
     "//replacement/rtos_platform:platform-b.symbols",
     "//replacement/rtos_platform:platform-b.disasm",
     "//replacement/rtos_platform:placement-b.json",
@@ -324,6 +326,34 @@ haskell_binary(
         "//replacement/startup_artifact:startup-artifact",
         "//transport:camera-core",
     ],
+)
+
+_OWNED_REFUSAL_DATA = [
+    "//replacement/rtos_platform:carriers.json",
+    "//replacement/rtos_platform:owned-pruned-fixture.elf",
+]
+
+_OWNED_REFUSAL_INPUTS = [
+    "$(rootpath //replacement/rtos_platform:carriers.json)",
+    "$(rootpath //replacement/rtos_platform:owned-pruned-fixture.elf)",
+]
+
+_OWNED_PLATFORM = ["CARRIERS"] + ["DUMMY", "ELF", "DUMMY", "DUMMY", "DUMMY"] * 2
+
+sh_test(
+    name = "stage-root-platform-owned-refusal",
+    size = "small",
+    srcs = ["//replacement/rtos_platform:owned-refusal-test.sh"],
+    args = ["$(rootpath :stage-root-platform)"] + _OWNED_REFUSAL_INPUTS + ["DUMMY"] * 27 + _OWNED_PLATFORM + ["DUMMY"] * 4 + ["OUT"],
+    data = [":stage-root-platform"] + _OWNED_REFUSAL_DATA,
+)
+
+sh_test(
+    name = "stage-owned-candidate-owned-refusal",
+    size = "small",
+    srcs = ["//replacement/rtos_platform:owned-refusal-test.sh"],
+    args = ["$(rootpath :stage-owned-candidate)"] + _OWNED_REFUSAL_INPUTS + ["DUMMY"] * 3 + _OWNED_PLATFORM + ["DUMMY"] * 12 + ["OUT"],
+    data = [":stage-owned-candidate"] + _OWNED_REFUSAL_DATA,
 )
 
 haskell_test(

@@ -12,6 +12,7 @@ import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.RtosOwnFirst.Regions as R
 import qualified Replacement.RtosPlatform.Aggregate as Aggregate
 import qualified Replacement.RtosPlatform.Artifact as Platform
+import qualified Replacement.RtosPlatform.Retained as Retained
 import qualified Replacement.FixedImage.Layout as Fixed
 import qualified Replacement.RtosPlatform.Union as Union
 import Replacement.RtosTimer.RootPackage
@@ -30,7 +31,7 @@ main = do
         (if role == R.DomainA then 0xdae0 else 0xdaa0)
         [Union.Entry Union.Timer "test" (R.GuestAddress (base + 0x430)) body (".text." ++ body) veneer False Aggregate.LoaderBody]
         [Union.Carrier Union.Timer (R.Extent (R.GuestAddress (base + 0x430)) (R.GuestAddress (base + 0x530)))]
-        [] [Union.Demand Union.Timer body 0x20]
+        [] [Union.Demand Union.Timer body 0x20] [] []
       union = Union.Union 0xe7f000f0 (domain R.DomainA 0x40000 "veneer_a" "body_a") (domain R.DomainB 0xd0000 "veneer_b" "body_b") []
       binary = U.putWord32 0xea000002 <> B.replicate 12 0 <> U.putWord32 0xe12fff1e <> U.putWord32 0
         <> B.concat (replicate 6 (U.putWord32 0xe1a00000)) <> B.replicate (0x100 - 0x30) 0
@@ -38,7 +39,8 @@ main = do
       symbolsB = "000d0430 00000004 T veneer_b\n000d0440 00000020 T body_b\n"
       bodyStart = Fixed.imageBase + Fixed.headerBytes
       bankSymbols = printf "%08x 00000000 T __fixed_body_start\n%08x 00000000 T __fixed_body_end\n" bodyStart (bodyStart + 0x20) :: String
-      linked = Platform.Linked binary (C.pack symbolsA) "" [(0x40460,8)] binary (C.pack symbolsB) "" [(0xd0460,8)] (C.pack bankSymbols)
+      noOwned = Retained.OwnedLink [] []
+      linked = Platform.Linked binary (C.pack symbolsA) "" [(0x40460,8)] noOwned binary (C.pack symbolsB) "" [(0xd0460,8)] noOwned (C.pack bankSymbols)
       piece kind = T.Piece kind Set.empty [] [] [] []
         (T.Catalog [] [] (T.EnumeratedWrites [] (T.Premised (T.Premise "synthetic fixture"))) []) T.NoFacts
       pieces = map piece [T.TaskStorage,T.RootTask,T.AppCallback]
@@ -91,7 +93,7 @@ main = do
       flagDomain role base addresses = Union.DomainMap role (R.GuestAddress base)
         (if role == R.DomainA then 0xdae0 else 0xdaa0)
         [flagEntry role ("family_flag_" ++ name) address | (name, address) <- zip flagNames addresses]
-        [] [] []
+        [] [] [] [] []
       flagUnion = Union.Union 0xe7f000f0 (flagDomain R.DomainA 0x40000 flagAddresses) (flagDomain R.DomainB 0xd0000 peerAddresses) []
       withLoaders a b = maybe (error "target map") id (Targets.targetBytes
         (M.fromList [(target, if target == T.LoaderA then a else if target == T.LoaderB then b else B.replicate 16 0) | target <- [minBound .. maxBound]]))
