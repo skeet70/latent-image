@@ -23,6 +23,17 @@ config_setting(
     flag_values = {":fixed_body_codegen": "true"},
 )
 
+config_setting(
+    name = "xm1_rust_debuginfo_layout",
+    values = {"define": "xm1_rust_debuginfo=layout"},
+)
+
+config_setting(
+    name = "layout_fixed_body_without_jump_tables",
+    values = {"define": "xm1_rust_debuginfo=layout"},
+    flag_values = {":fixed_body_codegen": "true"},
+)
+
 exports_files([
     "README.md",
     "rust.bzl",

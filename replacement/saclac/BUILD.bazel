@@ -145,9 +145,8 @@ xm1_rust_rlib(
     for suffix, variant in BANK_VARIANTS.items()
 ]
 
-# The same production graph with a link script that keeps DWARF. Build it with
-# `--define=xm1_rust_debuginfo=2 --platform_suffix=xm1-debuginfo`; its .bin and
-# .symbols are the production bytes while its ELF carries the layout evidence.
+# Build with `--define=xm1_rust_debuginfo=2 --platform_suffix=xm1-debuginfo`.
+# DWARF may change allocation and code generation.
 [
     xm1_rust_elf(
         name = "saclac-image%s-debug" % suffix,
@@ -788,6 +787,82 @@ haskell_test(
         "//host:bytestring",
         "//host:cryptohash-sha256",
         "//host:host-support",
+    ],
+)
+
+genrule(
+    name = "owner-rustc-path",
+    outs = ["owner-rustc.path"],
+    cmd = "realpath $(location @lab_xm1_rust//:bin/rustc) > $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+haskell_binary(
+    name = "owner-compare",
+    srcs = [
+        "OwnerCompareMain.hs",
+        "Replacement/Saclac/OwnerCompare.hs",
+        "Replacement/Saclac/OwnerLayout.hs",
+        "Replacement/Saclac/OwnerRelease.hs",
+        "//host/firmware:ArmElf.hs",
+    ],
+    main_file = "OwnerCompareMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
+    deps = [
+        ":qualification-layout",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:cryptohash-sha256",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+        "//host:transformers",
+    ],
+)
+
+xm1_rust_staticlib(
+    name = "owner-compare-fixture",
+    src = "owner-compare-fixture.rs",
+    debuginfo_override = "2",
+    testonly = True,
+)
+
+[
+    xm1_rust_elf(
+        name = "owner-fixture-" + role,
+        rust_staticlib = ":owner-compare-fixture",
+        asm_srcs = ["owner-compare-fixture.S"],
+        link_script = "owner-compare-fixture.ld",
+        entry = "dispatch",
+        extra_ldflags = ["-Wl,--defsym,base=" + base, "-Wl,--gc-sections", "-Wl,--icf=" + folding],
+        testonly = True,
+    )
+    for role, base, folding in [("old", "0x10000", "all"), ("new", "0x20000", "none")]
+]
+
+sh_test(
+    name = "owner-compare-tests",
+    size = "small",
+    srcs = ["owner-compare-test.sh"],
+    args = [
+        "$(rootpath :owner-compare)",
+        "$(rootpath :owner-fixture-old.elf)",
+        "$(rootpath :owner-fixture-new.elf)",
+        "$(rootpath @lab_llvm//:bin/llvm-dwarfdump)",
+        "$(rootpath @lab_llvm//:bin/llvm-objcopy)",
+        "$(rootpath @lab_llvm//:bin/llvm-nm)",
+        "$(rootpath @lab_jq//:bin/jq)",
+    ],
+    data = [
+        ":owner-compare",
+        ":owner-fixture-old.elf",
+        ":owner-fixture-new.elf",
+        "@lab_llvm//:bin/llvm-dwarfdump",
+        "@lab_llvm//:bin/llvm-objcopy",
+        "@lab_llvm//:bin/llvm-nm",
+        "@lab_jq//:bin/jq",
     ],
 )
 
