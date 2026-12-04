@@ -221,6 +221,7 @@ pub mod shared {
     pub const TIMER_CONTROL: GuestAddress = GuestAddress(0xfff9_1008);
 }
 
+pub const OWNERS: u32 = 2;
 pub const READY_PRIORITIES: u32 = 16;
 pub const TICK_IRQ: u32 = 32;
 pub const TICK_RELOAD: u32 = 30_000;
@@ -296,20 +297,20 @@ impl Startup {
         }
     }
 
-    /// The executing loader's own context and config.
+    /// The owner number of the executing loader's own context and config.
     #[inline(always)]
-    pub const fn own_owner(&self) -> Domain {
-        self.domain
+    pub const fn own_owner(&self) -> u32 {
+        self.domain.id().word()
     }
 
     #[inline(always)]
-    pub const fn config(&self, owner: Domain) -> KernelConfig {
-        KernelConfig(shared::CONFIGS.offset((owner.id().word() - 1) * KernelConfig::SIZE))
+    pub const fn config(&self, owner: u32) -> KernelConfig {
+        KernelConfig(shared::CONFIGS.offset((owner - 1) * KernelConfig::SIZE))
     }
 
     #[inline(always)]
-    pub const fn context(&self, owner: Domain) -> KernelContext {
-        KernelContext(self.words.contexts.offset((owner.id().word() - 1) * KernelContext::SIZE))
+    pub const fn context(&self, owner: u32) -> KernelContext {
+        KernelContext(self.words.contexts.offset((owner - 1) * KernelContext::SIZE))
     }
 
     #[inline(always)]
@@ -426,7 +427,7 @@ pub fn configure_core<M: Machine>(machine: &M, startup: &Startup) {
     let config = startup.config(owner);
     let words = &startup.words;
     machine.store(startup.config_pointer, config.0 .0);
-    machine.store(config.id(), owner.id().word());
+    machine.store(config.id(), owner);
     machine.store(words.scheduler_lock, 0);
     machine.store(config.scheduler_lock_word(), words.scheduler_lock.0);
     machine.store(words.object_lock, 0);
@@ -440,12 +441,12 @@ pub fn configure_core<M: Machine>(machine: &M, startup: &Startup) {
 pub fn initialize_owner_contexts<M: Machine>(machine: &M, startup: &Startup) {
     let acquire = startup.lock_acquire.0;
     let release = startup.lock_release.0;
-    for owner in [Domain::A, Domain::B] {
+    for owner in 1..=OWNERS {
         let config = startup.config(owner);
         let context = startup.context(owner);
         let id = if owner == startup.own_owner() { 0 } else { machine.load(config.id()) };
         machine.store(context.id(), id);
-        machine.store(context.owner(), owner.id().word());
+        machine.store(context.owner(), owner);
         machine.store(context.scheduler_lock().acquire(), acquire);
         machine.store(context.scheduler_lock().release(), release);
         machine.store(context.object_lock().acquire(), acquire);
