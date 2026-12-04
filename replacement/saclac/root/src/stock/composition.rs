@@ -157,7 +157,7 @@ unsafe fn initialize(marker: &'static u32) -> &'static Root {
             word!(cb::xm1_saclac_root_subject_selected));
         InPlaceCell::initialize(field!(services), |slot| Services::initialize(slot, peers, super::round_callbacks::callbacks()));
         InPlaceCell::initialize(field!(geometry), |slot| {
-            ProfileGeometry::initialize_storage(slot, GeometryMemory(Guest), |slot| { let _ = |value: &GeometryBindings<Guest, Peer, Isp>| { let GeometryBindings { stages: crate::stages::StageDriver { arguments: _, machine: _, isp: StockIsp { exclusion: KernelExclusion(_) } }, peers: _ } = value; };
+            ProfileGeometry::initialize_storage(slot, GeometryMemory(Guest), |slot| { if let Some(GeometryBindings { stages: crate::stages::StageDriver { arguments: _, machine: _, isp: StockIsp { exclusion: KernelExclusion(_) } }, peers: _ }) = None::<&GeometryBindings<Guest, Peer, Isp>> {}
                 let stages = place_field!(slot, stages);
                 place_fields!(stages; arguments = StageMemory, machine = Guest);
                 place_field!(place_field!(place_field!(stages, isp), exclusion), 0).write(poster.kernel());
@@ -181,7 +181,7 @@ unsafe fn initialize(marker: &'static u32) -> &'static Root {
         let s1_record = &*addr_of!((*owner).s1_record);
         InPlaceCell::initialize(field!(placement), |slot| ExposurePlacement::initialize(slot, &exposure.context).expect("guest exposure address"));
         let placement = &*addr_of!((*owner).placement);
-        InPlaceCell::initialize(field!(shot), |slot| { let _ = |value: &ShotMemory| { let super::shot::ShotMemory(_, _) = value; }; let _ = |value: &External| { let Libraries { services: _, geometry: _, recognition: _, placement: _, exposure: _, peers: _, record: _, live_search_record: _, subjects: _, capture: _, motion: _, callbacks: _ } = value; };
+        InPlaceCell::initialize(field!(shot), |slot| { if let Some(super::shot::ShotMemory(_, _)) = None::<&ShotMemory> {} if let Some(Libraries { services: _, geometry: _, recognition: _, placement: _, exposure: _, peers: _, record: _, live_search_record: _, subjects: _, capture: _, motion: _, callbacks: _ }) = None::<&External> {}
             ShotPorts::initialize(slot, |slot| place_fields!(slot; 0 = Guest, 1 = &exposure.context), |slot| {
                 place_fields!(slot; services = services, geometry = geometry, recognition = recognition, placement = placement,
                     exposure = exposure, record = no_record, live_search_record = live_record,
