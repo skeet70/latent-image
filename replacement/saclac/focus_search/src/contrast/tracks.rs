@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The evaluation rings a return keeps beside the channel ring: the extent ring, which takes
 //! the channel ring over once enough of its levels are high, and the scan ring, which keeps the
 //! samples since the highest contrast (0xf44e38, 0xf43e90 and their helpers).
 
+use xm1_saclac_shared::{in_place::elements, place_field, place_fields};
 use super::sample::RingEntry;
 use super::settings::Setting;
 use super::{Context, FitPoint, Phase, Platform};
@@ -82,6 +83,25 @@ impl Tracks {
             path: ReturnPath::Contrast,
             mark: 0,
             turn: false,
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot;
+                extent_newest = None, extent_mark = None, scan_newest = None, scan_mark = None, crossings = 0,
+                turns = 0, steep_rises = 0, flag = 0, path = ReturnPath::Contrast, mark = 0, turn = false,
+            );
+            for item in elements(place_field!(slot, extent)) {
+                RingEntry::initialize_in_place(item);
+            }
+            for item in elements(place_field!(slot, scan)) {
+                RingEntry::initialize_in_place(item);
+            }
+            for item in elements(place_field!(slot, runs)) {
+                place_fields!(item; on = 0, off = 0);
+            }
         }
     }
 

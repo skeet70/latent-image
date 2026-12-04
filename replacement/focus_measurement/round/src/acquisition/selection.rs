@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The selection both acquisitions keep: the lens preset a result is compared against, the
 //! record's selection taken from a result and its publication, and the window and setting a
@@ -7,6 +7,7 @@
 use crate::pipeline::{GainStep, PipelineWord};
 use xm1_saclac_interface::round_acquisition::{SelectionRequest, SelectionResult, SelectionSetting, SelectionWindow};
 use xm1_saclac_interface::RecordHandle;
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 
 use super::ports::{
     AcquisitionSettings, Branch, GridReference, ModeInputs, PositionInputs, PositionSlot, Ports, RecordView, SelectionNotice,
@@ -31,6 +32,19 @@ pub struct SelectionMemory {
 impl SelectionMemory {
     pub const fn new() -> Self {
         Self { current: LensPreset { word: 0, halfwords: [0; 2] }, saved: LensPreset { word: 0, halfwords: [0; 2] }, value_changed: false }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; value_changed = false);
+            let initialize_preset = |preset: &mut core::mem::MaybeUninit<LensPreset>| {
+                place_fields!(preset; word = 0);
+                fill(place_field!(preset, halfwords), 0);
+            };
+            initialize_preset(place_field!(slot, current));
+            initialize_preset(place_field!(slot, saved));
+        }
     }
 
     /// The controllers' report that the selection value changed; the next S1 restore applies it.

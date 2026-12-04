@@ -1,4 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+
+use xm1_saclac_shared::place_fields;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Calculation { Auxiliary, Window, Source }
@@ -29,6 +31,13 @@ pub struct CalculationJob {
 
 impl CalculationJob {
     pub const fn new(calculation: Calculation) -> Self { Self { calculation, state: State::Disabled } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, calculation: Calculation) {
+        unsafe {
+            place_fields!(slot; calculation = calculation, state = State::Disabled);
+        }
+    }
 
     pub fn control(&mut self, control: Control, ports: &mut impl CalculationPorts) -> Result<Outcome, InvalidTransition> {
         let effect = match (self.state, control) {

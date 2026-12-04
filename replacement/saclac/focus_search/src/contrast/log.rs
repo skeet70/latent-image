@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The focus log entry each evaluation appends (0xf47598) and the debug display that shows
 //! the newest one (0xf47e00).
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use super::peak_search::{percent_of, Channels};
 use super::sample::{RingEntry, Watch};
 use super::settings::Setting;
@@ -78,6 +79,16 @@ pub(crate) struct DebugDisplay {
 
 impl DebugDisplay {
     pub(crate) const fn new() -> Self { Self { initialized: false, skipped: 0, rows: [[0; 32]; ROWS], shown: 0 } }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; initialized = false, skipped = 0, shown = 0);
+            for item in elements(place_field!(slot, rows)) {
+                fill(item, 0);
+            }
+        }
+    }
 }
 
 /// How a row shows its value: a word of all ones as `-`.

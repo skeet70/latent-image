@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The live acquisition: the exposure it starts from, calc1's primary evaluation and secondary
 //! selection over the primary statistics, the selection table it publishes to imgdc, and the
 //! statistics it hands on when it stops.
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use crate::auxiliary::ResourceIndex;
 use crate::pipeline::{PipelineWord, Statistics, TimingWord};
 use crate::record::TraceMark;
@@ -22,6 +23,7 @@ use super::ports::{
 use super::selection::{self, LensPreset, Publication};
 use super::statistics::{classify, offset_values, release_offset, StatisticsSet, VALUES};
 use super::Branch;
+use crate::profile::RetainedWord;
 use crate::profile::{ProfileSelection, StatisticsInUse};
 use crate::stock::profile_selection_byte;
 
@@ -71,6 +73,57 @@ pub struct LiveWork {
 impl Default for LiveWork { fn default() -> Self { Self::new() } }
 
 impl LiveWork {
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; program_changed = false, recording_selection = false, timing = TimingWord(0), changed = false);
+            {
+                let slot = place_field!(slot, program_tail);
+                place_fields!(slot; 0 = 0, 1 = false);
+            }
+            {
+                let slot = place_field!(slot, summary);
+                place_fields!(slot; base = 0, exposure = PipelineWord(0), level = 0, second = 0, offset = 0, aspect = 0, correction = 0, timing = TimingWord(0), code = 0, selected = 0);
+                fill(place_field!(slot, rate_pair), 0);
+            }
+            {
+                let slot = place_field!(slot, statistics);
+                place_fields!(slot; exposure = PipelineWord(0), level = 0, offset = 0, aspect = 0, halfword = 0, gain_offset = 0, correction = 0, count = 0, selected = 0);
+                fill(place_field!(slot, buffers), StatisticsBuffer(0));
+            }
+            {
+                let slot = place_field!(slot, change);
+                place_fields!(slot; category = 0, mode_is_one = 0, lens = 0, unbounded = 0, kind = 0);
+                fill(place_field!(slot, pair), 0);
+            }
+            {
+                let slot = place_field!(slot, guard);
+                place_fields!(slot; eligible = 0, reuse = 0, lens = ResourceIndex(0));
+            }
+            {
+                let slot = place_field!(slot, selection);
+                place_fields!(slot; first = false, mode = 0, halfword = 0, third_word = RetainedWord(0), zero_word = RetainedWord(0), mode_word = 0, byte = 0, second_halfword = 0,
+                lens = 0, converted_step = 0, converted_level = 0, reference = 0, restore_adjustment = 0, selection_word = 0,
+                selection = 0, exposure = 0, summary_level = 0, lens_halfword = 0, lens_reference = 0, gain_step = 0, unrestored = false, correction = 0,
+                aspect = 0, decade = 0, adjustment_class = 0, eighth_word = RetainedWord(0), grid_count = 0, second_word = RetainedWord(0), adjustment = 0,
+                signed_word = 0, seventh_word = RetainedWord(0), fourth_word = RetainedWord(0), fifth_word = RetainedWord(0), focus_word = 0, word = 0, rate_mode = 0,
+                resource_level = 0, mode_flag = 0, kind = 0, ninth_word = RetainedWord(0), option = 0, pair_word = 0, program_word = 0,
+                rate_flag = false, program = 0, request = 0, eligible = 0, window = false, shot_copy = false, scale_change = false,
+                program_changed = 0, program_flag = 0, offset_mode = 0, recording = false);
+                fill(place_field!(slot, limit_halfwords), 0);
+                fill(place_field!(slot, area), 0);
+                {
+                    let slot = place_field!(slot, limits);
+                    place_fields!(slot; step = 0, lower = 0, upper = 0, byte = 0);
+                }
+                {
+                    let slot = place_field!(slot, s1);
+                    place_fields!(slot; halfword = 0, margin = 0, byte = 0, position = 0);
+                }
+            }
+        }
+    }
     pub const fn new() -> Self {
         Self {
             summary: ExposureSummary {
