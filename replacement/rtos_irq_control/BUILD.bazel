@@ -267,6 +267,6 @@ haskell_binary(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel", "stage/abi.rs"],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

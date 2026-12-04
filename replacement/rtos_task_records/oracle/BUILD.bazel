@@ -145,7 +145,7 @@ sh_test(
         "$(rootpath //replacement/rtos_platform:carriers.json)",
         "$(rootpath //replacement/rtos_platform:owned-pruned-fixture.elf)",
         "CARRIERS",
-    ] + ["DUMMY", "ELF", "DUMMY", "DUMMY", "DUMMY"] * 2 + ["DUMMY"] * 5 + ["OUT", "OUT"],
+    ] + ["DUMMY", "ELF", "DUMMY", "DUMMY", "DUMMY"] * 2 + ["DUMMY"] * 9 + ["OUT", "OUT"],
     data = [
         ":task-records-system-plan",
         "//replacement/rtos_platform:carriers.json",

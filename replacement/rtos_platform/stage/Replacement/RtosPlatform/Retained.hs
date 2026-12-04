@@ -76,23 +76,23 @@ data OwnedLink = OwnedLink
   , ownedRelocations :: [Relocated]
   } deriving (Eq, Show)
 
--- | Requires an image linked with --emit-relocs. A relocation's target is its symbol's value.
+-- | Requires an image linked with --emit-relocs. Targets include the addend held in the linked bytes.
 ownedLink :: E.Elf -> Either String OwnedLink
 ownedLink elf = do
   records <- E.relocationRecords elf
+  resolved <- E.addressRelocations elf
+  let symbolKind symbol = if E.symbolSection symbol == E.Absolute then AbsoluteSymbol else SectionSymbol
   pure OwnedLink
     { ownedSections =
         [ (GuestAddress (E.sectionAddress s), B.take (fromIntegral (E.sectionSize s)) (B.drop (fromIntegral (E.sectionOffset s)) (E.elfBytes elf)))
         | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1 ]
     , ownedRelocations =
-        [ Relocated (GuestAddress (E.relocationSite r)) (GuestAddress (E.symbolValue (E.relocationSymbol r)))
-            (case E.relocationType r of
-               4 -> LiteralRead
-               58 -> PcAddress
-               kind | kind `elem` [1, 28, 29] -> DirectBranch
-               _ -> AddressWord)
-            (if E.symbolSection (E.relocationSymbol r) == E.Absolute then AbsoluteSymbol else SectionSymbol)
-        | r <- records ]
+        [ Relocated (GuestAddress site) (GuestAddress target)
+            (if kind == E.DirectReference then DirectBranch else AddressWord) (symbolKind symbol)
+        | E.AddressRelocation site target kind symbol <- resolved ]
+          ++ [ Relocated (GuestAddress (E.relocationSite r)) (GuestAddress target) kind (symbolKind (E.relocationSymbol r))
+             | r <- records, E.relocationType r `elem` [4, 58]
+             , (kind, target, _) <- take 1 (instructionReferences (E.relocationSite r) (E.relocationContent r)) ]
     }
 
 parseOwnedLink :: B.ByteString -> Either String OwnedLink
@@ -101,6 +101,7 @@ parseOwnedLink bytes = ownedLink =<< E.parseElf bytes
 -- | Absolute addresses owned code holds: relocations to absolute symbols, unrelocated words,
 -- out-of-section branches and PC-relative loads, and every value a register receives from
 -- unrelocated MOVW/MOVT, literal loads, MOV and ADD/SUB of an immediate within straight-line code.
+-- A call keeps r4-r11; barriers, CPS and coprocessor transfers keep every register they do not write.
 -- A value derived from the PC counts only once it leaves its section.
 ownedReferences :: OwnedLink -> [Reference]
 ownedReferences (OwnedLink sections relocations) =
@@ -127,11 +128,12 @@ ownedReferences (OwnedLink sections relocations) =
         registers at values offset
           | offset + 4 > B.length bytes = []
           | otherwise =
-              let (next, formed) = step at values (if unrelocated at then A.decode at (U.word32At bytes offset) else A.Rejected A.Unadmitted)
+              let word = U.word32At bytes offset
+                  (next, formed) = step at values word (if unrelocated at then A.decode at word else A.Rejected A.Unadmitted)
                in [ reference (GuestAddress at) kind value
                   | Just (value, kind) <- [formed], kind == WideAddress || outside value ]
                     ++ registers (at + 4) next (offset + 4)
-        step at values instruction = case instruction of
+        step at values word instruction = case instruction of
           A.MoveWide cond (A.Reg dest) low -> assign cond dest (Just (low, WideAddress))
           A.MoveTop cond (A.Reg dest) high -> assign cond dest (first (((high `shiftL` 16) .|.) . (.&. 0xffff)) <$> M.lookup dest values)
           A.Load cond A.Word _ (A.Reg dest) reg (A.OffsetImmediate offset) A.OffsetOnly | reg == A.pc ->
@@ -145,9 +147,23 @@ ownedReferences (OwnedLink sections relocations) =
           A.Load _ width _ (A.Reg dest) (A.Reg reg) _ indexing ->
             (foldr M.delete values ([dest] ++ [dest + 1 | width == A.Dual] ++ [reg | indexing /= A.OffsetOnly]), Nothing)
           A.Store _ _ _ (A.Reg reg) _ indexing -> (if indexing == A.OffsetOnly then values else M.delete reg values, Nothing)
+          A.LoadMultiple _ (A.Reg block) _ writeback loaded | A.pc `notElem` loaded ->
+            (foldr M.delete values ([r | A.Reg r <- loaded] ++ [block | writeback]), Nothing)
+          A.StoreMultiple _ (A.Reg block) _ writeback _ -> (if writeback then M.delete block values else values, Nothing)
+          A.Branch _ True _ -> (callClobbers, Nothing)
+          A.BranchExchange _ True _ -> (callClobbers, Nothing)
+          A.ReadStatus _ (A.Reg dest) -> (M.delete dest values, Nothing)
+          A.Compute _ written -> (foldr M.delete values [r | A.Reg r <- written], Nothing)
+          A.ZeroExtend _ (A.Reg dest) _ _ _ -> (M.delete dest values, Nothing)
+          A.Multiply _ (A.Reg dest) _ _ _ -> (M.delete dest values, Nothing)
+          A.WriteApplicationFlags {} -> (values, Nothing)
           A.Hint _ -> (values, Nothing)
+          A.Rejected A.Barrier -> (values, Nothing)
+          A.Rejected A.InterruptMask -> (values, Nothing)
+          A.Rejected (A.Coprocessor _) -> (foldr M.delete values (coprocessorWrites word), Nothing)
           _ -> (M.empty, Nothing)
           where
+            callClobbers = foldr M.delete values [0, 1, 2, 3, 12, 14]
             assign cond dest value = case (cond, value) of
               (A.Cond 14, Just constant) | dest /= 15 -> (M.insert dest constant values, Just constant)
               _ -> (M.delete dest values, Nothing)
@@ -155,6 +171,18 @@ ownedReferences (OwnedLink sections relocations) =
       let physical = if target .&. 0xc0000000 == 0x40000000 then target .&. 0x3fffffff else target
           start = if kind == DirectBranch then physical .&. 0xfffffffe else physical
        in Reference source kind (Extent (GuestAddress start) (GuestAddress (start + if kind == DirectBranch then 1 else 4)))
+
+-- | Core registers a coprocessor transfer writes: MRC Rt (APSR when Rt is the PC), MRRC Rt and Rt2,
+-- and the base of an LDC/STC with writeback.
+coprocessorWrites :: Word32 -> [Int]
+coprocessorWrites word
+  | word .&. 0x0f000010 == 0x0e000010 = [rt | testBit word 20, rt /= 15]
+  | word .&. 0x0fe00000 == 0x0c400000 = if testBit word 20 then [rt, rn] else []
+  | word .&. 0x0e000000 == 0x0c000000 = [rn | testBit word 21]
+  | otherwise = []
+  where
+    rt = fromIntegral ((word `shiftR` 12) .&. 15)
+    rn = fromIntegral ((word `shiftR` 16) .&. 15)
 
 instructionReferences :: Word32 -> Word32 -> [(ReferenceKind, Word32, Word32)]
 instructionReferences at word = case A.decode at word of

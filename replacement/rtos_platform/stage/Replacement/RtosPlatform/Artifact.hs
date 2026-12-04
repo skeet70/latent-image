@@ -24,7 +24,8 @@ module Replacement.RtosPlatform.Artifact
   , admitOwnedReferences
   , admitOwnedLinks
   , prunedOwnedReferences
-  , admitStockImages
+  , RetainedImages (..)
+  , pinRetainedImages
   , retainedUses
   , confineChanges
   , stagedLoader
@@ -134,6 +135,7 @@ data StageError
   | PlacementOutsideCarrier Domain GuestAddress Int
   | OwnedPrunedReference Domain Reference
   | LinkedImageMismatch Domain GuestAddress
+  | BankBodySize Int
   deriving (Eq, Show)
 
 require :: Bool -> StageError -> Either StageError ()
@@ -251,19 +253,7 @@ newtype RetainedScope = RetainedScope (M.Map Domain [Extent])
 
 -- | Kernel carriers, pruned entry words without stock protection, and every word Root left
 -- stock that the pooled loader changes. Root left a word stock when all four of its bytes equal
--- stock in the pinned Root staged image; Root qualified with every other word already written.
--- A retained reference covers every word its bytes overlap.
---
--- Findings behind the scope:
---
--- * Image 6 word 0x125eb24 (0x00041306) lies in the byte table 0x125eab4, which function
---   0x125b404 reads only by @ldrb [base, r5]@ (0x125b4fc, 0x125b564); Root's veneer at 0x41304
---   already wrote the words it names.
--- * Image 5 word 0xdb2b54 (0x00043800) is a field of the 12-byte header template 0xdb2b54 that
---   0xdb0934 copies by @bl 0x4357c@ into a byte record; A loader word 0x43800 stays stock.
--- * Image 6 words 0x13f9ff0, 0x13f9ff8 and 0x13fa000 (0x000d3800/01/08) are the code and size
---   halfwords of @network_descriptor_handlers@ entries at 0x13f9fb8, read by @ldrh@ in
---   0x13f9414; B loader words 0xd3800, 0xd3804 and 0xd3808 stay stock.
+-- stock in the pinned Root staged image. A retained reference covers every word its bytes overlap.
 retainedScope :: Union -> M.Map Domain B.ByteString -> M.Map Domain B.ByteString -> RetainedScope
 retainedScope union stock pooled = RetainedScope (M.fromList [(domain, scope domain) | domain <- domains])
   where
@@ -303,12 +293,20 @@ admitRetained scope union base bytes = case retainedUses scope union base bytes 
   [] -> Right ()
   (domain, use) : _ -> Left (RetainedReference domain use)
 
-admitStockImages :: B.ByteString -> B.ByteString -> B.ByteString -> Either StageError ()
-admitStockImages image4 image5 image6 =
-  forM_ [(0x61c400, "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16", image4),
-         (0xbf1a00, "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a", image5),
-         (0x1100000, "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d", image6)] $
-    \(address, digest, bytes) -> require (sha bytes == digest) (StockImageUnpinned (GuestAddress address))
+-- | The stock images 4, 5 and 6 at their load addresses, and the fixed bank body.
+data RetainedImages = RetainedImages
+  { retainedStockImages :: [(GuestAddress, B.ByteString)]
+  , retainedBankBody :: B.ByteString
+  }
+
+-- | Requires the pinned X-M1 1.50 images 4, 5 and 6.
+pinRetainedImages :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> Either StageError RetainedImages
+pinRetainedImages image4 image5 image6 bankBody = do
+  let images = [(0x61c400, "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16", image4),
+                (0xbf1a00, "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a", image5),
+                (0x1100000, "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d", image6)]
+  forM_ images $ \(address, digest, bytes) -> require (sha bytes == digest) (StockImageUnpinned (GuestAddress address))
+  pure (RetainedImages [(GuestAddress address, bytes) | (address, _, bytes) <- images] bankBody)
 
 -- | Owned references whose bytes overlap a pruned entry's word.
 prunedOwnedReferences :: [GuestAddress] -> OwnedLink -> [Reference]
@@ -336,12 +334,15 @@ retainedUses (RetainedScope scope) union base bytes =
     entries = concatMap (map entryAddress . activeEntries) maps
     replaced = concatMap (map carrierExtent . mapCarriers) maps
 
--- | Refuses a retained reference from either stock loader into its scope.
-admit :: Union -> CanonicalSource -> Linked -> Either StageError Admitted
-admit union source linked = do
+-- | Refuses a retained reference into the scope from either stock loader, the stock images or the bank body.
+admit :: Union -> CanonicalSource -> Linked -> RetainedImages -> Either StageError Admitted
+admit union source linked images = do
   admitted <- admitLinked union source linked
-  forM_ domains $ \domain ->
-    admitRetained (admittedScope admitted) union (domainLoaderBase domain) (sourceLoaders source M.! domain)
+  bank <- either (Left . BankRejected) Right (parseBank (linkedBankSymbols linked))
+  require (B.length (retainedBankBody images) == fromIntegral (bankEnd bank - bankStart bank)) (BankBodySize (B.length (retainedBankBody images)))
+  forM_ ([(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains]
+      ++ retainedStockImages images ++ [(GuestAddress (bankStart bank), retainedBankBody images)]) $ \(base, bytes) ->
+    admitRetained (admittedScope admitted) union base bytes
   pure admitted
 
 admitLinked :: Union -> CanonicalSource -> Linked -> Either StageError Admitted

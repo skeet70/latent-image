@@ -30,19 +30,20 @@ discover root = do
       tokens <- readMetadata build
       source <- hasFirmwareSource directory
       pure [InventoryUnit name | source && firmwareMetadata tokens]
-  let rootBuild = replacement </> "rtos_timer/BUILD.bazel"
-  hasRoot <- doesFileExist rootBuild
-  constituents <- if not hasRoot then pure [] else do
-    tokens <- readMetadata rootBuild
-    either H.failH pure (immutableMetadata tokens)
+  let stageBuild = replacement </> "rtos_platform/BUILD.bazel"
+  hasStage <- doesFileExist stageBuild
+  constituents <- if not hasStage then pure [] else do
+    tokens <- readMetadata stageBuild
     let bindings = assignments tokens
-        stages = [body | body <- calls "haskell_binary" tokens, M.lookup "name" (fields body) == Just [Literal "stage-root-platform"]]
+        stages = [body | body <- calls "haskell_binary" tokens, M.lookup "name" (fields body) == Just [Literal "stage-platform"]]
     stage <- case stages of
       [body] -> pure body
-      _ -> H.failH "Root packager build declaration is missing or ambiguous"
-    inputs <- either H.failH pure (resolve bindings (M.findWithDefault [] "data" (fields stage)))
+      _ -> H.failH "platform stage build declaration is missing or ambiguous"
+    let declaration = M.findWithDefault [] "data" (fields stage)
+    either H.failH pure (immutableInputs bindings declaration tokens)
+    inputs <- either H.failH pure (resolve bindings declaration)
     let images = [InventoryImage (take (length label - 4) label) | label <- inputs, "//" `isPrefixOf` label, ".bin" `isSuffixOf` label]
-    H.ensure (not (null images)) "Root packager declares no linked image inputs"
+    H.ensure (not (null images)) "platform stage declares no linked image inputs"
     pure images
   pure (BuildInventory units (sort (nub constituents)))
 
@@ -85,14 +86,19 @@ readMetadata path = do
     escaped = char '\\' >> get
     triple delimiter = Literal <$> between (string (replicate 3 delimiter)) (string (replicate 3 delimiter)) (manyTill get (look >>= \remaining -> if replicate 3 delimiter `isPrefixOf` remaining then pure () else pfail))
 
-immutableMetadata :: [Token] -> Either String ()
-immutableMetadata = inspect . filter (/= Punctuation '\n')
+-- | Refuses a method call, indexed assignment or augmented assignment on any name the stage inputs
+-- reach or any alias bound to one of them.
+immutableInputs :: M.Map String [Token] -> [Token] -> [Token] -> Either String ()
+immutableInputs bindings declaration = inspect . filter (/= Punctuation '\n')
   where
+    named body = S.fromList [name | Identifier name <- body]
+    reach seen = let next = S.unions (seen : [named body | (name, body) <- M.toList bindings, S.member name seen]) in if next == seen then seen else reach next
+    alias seen = let next = S.union seen (M.keysSet (M.filter (not . S.null . S.intersection seen . named) bindings)) in if next == seen then seen else alias next
+    protected = alias (reach (named declaration))
     inspect tokens = case tokens of
-      Punctuation '.' : Identifier _ : Punctuation '(' : _ -> Left "method invocation in immutable Root metadata"
-      Punctuation ']' : Punctuation '=' : Punctuation '=' : rest -> inspect rest
-      Punctuation ']' : Punctuation '=' : _ -> Left "indexed assignment in immutable Root metadata"
-      Punctuation operator : Punctuation '=' : _ | operator `elem` ("+-*/%|" :: String) -> Left "augmented assignment in immutable Root metadata"
+      Identifier name : Punctuation '.' : Identifier _ : Punctuation '(' : _ | S.member name protected -> Left "method invocation on platform stage inputs"
+      Identifier name : Punctuation '[' : rest | S.member name protected, Punctuation '=' : after <- snd (balanced ']' rest), take 1 after /= [Punctuation '='] -> Left "indexed assignment to platform stage inputs"
+      Identifier name : Punctuation operator : Punctuation '=' : _ | S.member name protected, operator `elem` ("+-*/%|" :: String) -> Left "augmented assignment to platform stage inputs"
       _ : rest -> inspect rest
       [] -> Right ()
 

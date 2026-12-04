@@ -64,7 +64,7 @@ The task package from `agent/RtosTaskRecords` at `d2c8f0a5` is ported onto `3fe7
 
 The prior immutable qualification is bound by `private-data/scratch/RtosTaskRecords/natural-final-01/reset-source-fix-01/integration-packet.json`. Its native result is 66 comparisons and 496 controls, not a natural lifecycle qualification. Both retained natural captures still refuse `MissingLifecycle DomainA ResetDeleted`; the Reset source correction does not rebind or promote those observations.
 
-Candidate plan emission requires the current composed candidate CLI to call `systemPlansForPackaged` using the proved platform stage and final candidate bytes. The historical prerequisite is `39dcabbe`; candidate composition itself belongs to its independent current source port.
+`task-records-system-plan` derives both plans from the independently restaged aggregate DAT; its admission scans the pinned stock images 4, 5 and 6 and the fixed bank body for retained references, as `stage-platform` does.
 
 Current host qualification passes all five selected tests: task-records host, task system, scheduler pair, scheduler semaphore and platform tests. The system-check, system-plan and native oracle CLIs and both platform binaries build in the same invocation `6dc63684-8693-44a4-9bb2-780059ff33b0`, bounded at 6 GiB RAM plus 2 GiB swap.
 

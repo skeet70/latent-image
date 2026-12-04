@@ -209,6 +209,40 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
+    },
+    {
+      "id": "rtos_irq_control-retained-log",
+      "shim": "Retained stock kernel log called by the pooled IRQ enter body",
+      "kind": "trampoline into retained stock",
+      "other_side": "retained kernel log in both domains",
+      "owned": "no",
+      "removal": "the IRQ group owns or migrates the kernel log",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/rtos_platform:platform-a",
+          "kind": "retained-entry",
+          "retained_targets": [
+            267880
+          ],
+          "contract": "replacement/rtos_irq_control/stage/abi.rs",
+          "requirement": "The pooled IRQ enter body calls the stock kernel log at 0x41668."
+        },
+        {
+          "image": "//replacement/rtos_platform:platform-b",
+          "kind": "retained-entry",
+          "retained_targets": [
+            857704
+          ],
+          "contract": "replacement/rtos_irq_control/stage/abi.rs",
+          "requirement": "The pooled IRQ enter body calls the stock kernel log at 0xd1668."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }

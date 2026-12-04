@@ -49,9 +49,8 @@ impl Cache {
     }
 }
 
-/// Stock `0x425c8`/`0x425d0`. Returns the SCTLR bit, stock's r0. Each invalidation is an `mcreq`
-/// after `tst r0, #bit`, so enabling the I-cache invalidates the data cache and enabling the
-/// D-cache invalidates the instruction cache.
+/// Stock `0x425c8`/`0x425d0`. Returns the SCTLR bit, stock's r0. Enabling the I-cache
+/// invalidates the data cache; enabling the D-cache invalidates the instruction cache.
 #[inline(always)]
 pub fn enable<C: Cp15>(c: &C, cache: Cache) -> u32 {
     let bit = cache.sctlr_bit();

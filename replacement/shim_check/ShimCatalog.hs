@@ -222,7 +222,8 @@ checkImage units image digest elf = do
       declaredTargets = S.fromList (concatMap (evidenceTargets . snd) active
         ++ [GuestAddress (E.symbolValue symbol) | symbol <- E.globalSymbols elf, E.symbolSection symbol == E.Absolute, SymbolName (E.symbolName symbol) `elem` imageImports image, S.member (SymbolName (E.symbolName symbol)) declared]
         ++ [GuestAddress (E.symbolValue symbol) | symbol <- E.globalSymbols elf, E.symbolSection symbol `notElem` [E.Undefined,E.Absolute], S.member (SymbolName (E.symbolName symbol)) published])
-  forM_ (S.toList linkedReferences) $ \target@(GuestAddress address) -> require (allocated address || S.member target declaredTargets) UnexpectedImport (show (imageId image,target))
+  let unexpected = [target | target@(GuestAddress address) <- S.toList linkedReferences, not (allocated address || S.member target declaredTargets)]
+  require (null unexpected) UnexpectedImport (show (imageId image,unexpected))
   forM_ [(row,evidence) | unit <- units, unitId unit `elem` imageUnits image, row <- unitRows unit, evidence <- rowEvidence row, evidenceKind evidence == Reference] $ \(row,evidence) ->
     forM_ (evidenceSymbols evidence) $ \name -> require (not (M.member name symbols)) ContradictorySeam (show (rowId row,imageId image,name))
   pure (ImageOutcome (imageId image) digest [RowOutcome (rowId row) (removalTruth (rowPredicates row)) (rowState row) | row <- participating])

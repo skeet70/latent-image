@@ -86,6 +86,7 @@ fn call_owned(routine: CodeAddress, args: [u32; 3]) -> Option<u32> {
 
 struct Cpu;
 
+// Each address is a mapped, word-aligned kernel word or A32 stock entry of the executing domain.
 impl Machine for Cpu {
     #[inline(always)]
     fn load(&self, at: GuestAddress) -> u32 {

@@ -243,6 +243,7 @@ mod bank {
     const _: () = assert!(EXCEPTION.handler_table.0 == TABLE.base().0);
     const _: () = assert!(EXCEPTION.unhandled_vector.0 == TABLE.default_handler().get());
 
+    // Each asm block is a privileged-mode CPSR access the executing core permits.
     impl Cpsr for Cpu {
         #[inline(always)]
         fn read_cpsr(&self) -> u32 {
@@ -274,6 +275,7 @@ mod bank {
         }
     }
 
+    // Each asm block is a CP15 access the Cortex-R4 permits in privileged mode.
     impl Cp15 for Cpu {
         #[inline(always)]
         fn read_sctlr(&self) -> u32 {
@@ -354,6 +356,7 @@ mod bank {
         primary: Cell<bool>,
     }
 
+    // Each address is a mapped, word-aligned kernel word or A32 stock entry of the executing domain.
     impl exception::Machine for ExceptionCpu {
         #[inline(always)]
         fn load_word(&self, at: exception::GuestAddress) -> u32 {

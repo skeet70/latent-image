@@ -81,6 +81,10 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   computedResult <- run (withRow row {rowEvidence = [evidence,retained]}) (Manifest [computedImage] [])
   unless (isRight computedResult) (H.failH "constant retained calls preserve callee-saved address provenance")
   expect UnexpectedImport (run (withRow row {rowEvidence = [evidence,retained {evidenceTargets = [GuestAddress 0x2000]}]}) (Manifest [computedImage] []))
+  let joinedBytes = fixtureWithInstructions [0xe3500000,0x0a000001,0xe59f3010,0xea000000,0xe59f300c,0xe12fff33,0xe12fff1e,0xe1a00000,0x2000,0x3000] [("xm1_fixture",1,0x12)]
+  B.writeFile (root </> "fixture.elf") joinedBytes
+  joinedResult <- run (withRow row {rowEvidence = [evidence,retained {evidenceTargets = [GuestAddress 0x2000,GuestAddress 0x3000]}]}) (Manifest [image {imageExpected = Just (digestBytes joinedBytes)}] [])
+  unless (isRight joinedResult) (H.failH "each constant reaching a joined call yields its target")
   let scalarBytes = fixtureWithInstructions [0xe12fff1e,0x3000] [("xm1_fixture",1,0x12)]
   B.writeFile (root </> "fixture.elf") scalarBytes
   expect UnboundSeam (run (withRow row {rowEvidence = [evidence,retained {evidenceTargets = [GuestAddress 0x3000]}]}) (Manifest [image {imageExpected = Just (digestBytes scalarBytes)}] []))
@@ -114,6 +118,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
         observed <- run owners (Manifest [candidate {imageExpected = Just (digestBytes fixtureBytes)}] [])
         pure (label,expected,refusalCode observed)
       conditionalBytes = fixtureWithInstructions [0x059ff000,0xe12fff1e,0x2000] [("xm1_fixture",1,0x12)]
+      barrierBytes = fixtureWithInstructions [0xe59f3008,0xf57ff04f,0xe12fff33,0xe12fff1e,0x2000] [("xm1_fixture",1,0x12)]
       untypedBytes = fixtureWithBindings [("xm1_fixture",1,0x10)]
       privateExportBytes = fixtureWithBindings [("xm1_fixture",1,0x02)]
       absoluteExportBytes = fixtureWithBindings [("xm1_fixture",0xfff1,0x12)]
@@ -122,6 +127,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   B.writeFile (root </> "foreign-comparison.json") foreignProof
   regressions <- sequence
     [ regression "conditional constant PC transfer" UnexpectedImport conditionalBytes [unit] image
+    , regression "call through a register after a barrier" UnexpectedImport barrierBytes [unit] image
     , regression "allowlisted import without family" MissingDeclaration absoluteBytes [unit] image {imageImports = [SymbolName "retained_service"]}
     , regression "comparison participant outside image" FalseRemoval bytes [unit {unitRows = [row,removedRow {rowComparison = Just foreignComparison}]}] image
     , regression "untyped global without family" MissingDeclaration untypedBytes [unit {unitRows = []}] image
@@ -147,23 +153,23 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   endpointResult <- run (withRow row {rowEvidence = [evidence,endpointLabel]}) (Manifest [endpointImage] [])
   unless (isRight endpointResult) (H.failH "a published endpoint label of this image should bound its own reference")
   let undeclaredDirectory = root </> "replacement/undeclared"
-      rootDirectory = root </> "replacement/rtos_timer"
+      rootDirectory = root </> "replacement/rtos_platform"
   createDirectoryIfMissing True undeclaredDirectory
   writeFile (undeclaredDirectory </> "BUILD.bazel") "xm1_rust_elf(name = \"new-image\", asm_srcs = [\"entry.S\"])\n"
   writeFile (undeclaredDirectory </> "entry.S") ""
   undeclared <- regression "new firmware unit without declaration" MissingDeclaration bytes [unit] image
   removeDirectoryRecursive undeclaredDirectory
   createDirectoryIfMissing True rootDirectory
-  writeFile (rootDirectory </> "BUILD.bazel") "_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\", \"//fixture:image.symbols\"]\nhaskell_binary(name = \"stage-root-platform\", data = _ROOT_LINKED_INPUTS)\n"
+  writeFile (rootDirectory </> "BUILD.bazel") "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\", \"//fixture:image.symbols\"]\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
   baselineComposition <- run [unit] manifest
-  unless (isRight baselineComposition) (H.failH "declared Root constituent should remain admitted")
-  writeFile (rootDirectory </> "BUILD.bazel") "_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\", \"//fixture:image.symbols\", \"//fixture:new.bin\", \"//fixture:new.symbols\"]\nhaskell_binary(name = \"stage-root-platform\", data = _ROOT_LINKED_INPUTS)\n"
-  missingConstituent <- regression "new Root constituent without image binding" MissingDeclaration bytes [unit] image
-  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_PLATFORM_INPUTS = [\"//fixture:new.bin\"]\n_ROOT_LINKED_INPUTS = _STARTUP_INPUTS + _PLATFORM_INPUTS\nhaskell_binary(name = \"stage-root-platform\", data = _ROOT_LINKED_INPUTS)\n"
-  aliasedConstituent <- regression "Root alias concatenation hides platform constituent" MissingDeclaration bytes [unit] image
-  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\", \"//fixture:new.bin\"]\n_PLATFORM_INPUTS = []\n_ROOT_LINKED_INPUTS = _STARTUP_INPUTS + _PLATFORM_INPUTS\nhaskell_binary(name = \"stage-root-platform\", data = _ROOT_LINKED_INPUTS)\n"
-  aliasedStartup <- regression "Root alias concatenation hides startup constituent" MissingDeclaration bytes [unit] image
-  writeFile (rootDirectory </> "BUILD.bazel") "haskell_binary(name = \"stage-root-platform\", data = [\"//fixture:image.bin\"])\n"
+  unless (isRight baselineComposition) (H.failH "declared platform stage input should remain admitted")
+  writeFile (rootDirectory </> "BUILD.bazel") "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\", \"//fixture:image.symbols\", \"//fixture:new.bin\", \"//fixture:new.symbols\"]\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
+  missingConstituent <- regression "new platform stage input without image binding" MissingDeclaration bytes [unit] image
+  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_PLATFORM_INPUTS = [\"//fixture:new.bin\"]\n_STAGE_LINKED_INPUTS = _STARTUP_INPUTS + _PLATFORM_INPUTS\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
+  aliasedConstituent <- regression "Stage alias concatenation hides platform constituent" MissingDeclaration bytes [unit] image
+  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\", \"//fixture:new.bin\"]\n_PLATFORM_INPUTS = []\n_STAGE_LINKED_INPUTS = _STARTUP_INPUTS + _PLATFORM_INPUTS\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
+  aliasedStartup <- regression "Stage alias concatenation hides startup constituent" MissingDeclaration bytes [unit] image
+  writeFile (rootDirectory </> "BUILD.bazel") "haskell_binary(name = \"stage-platform\", data = [\"//fixture:image.bin\"])\n"
   createDirectoryIfMissing True undeclaredDirectory
   writeFile (undeclaredDirectory </> "entry.rs") ""
   writeFile (undeclaredDirectory </> "BUILD.bazel") "genrule(name = \"firmware\", srcs = [\"entry.rs\"], outs = [\"firmware.o\"], cmd = \"output=$$(nix-build --no-out-link firmware.nix); $(location @lab_lld//:bin/ld.lld) -m armelf -r $$output/lib/firmware.a -o $@\", tools = [\"@lab_lld//:bin/ld.lld\"])\n"
@@ -172,33 +178,33 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let failures = [(label,expected,observed) | (label,expected,observed) <- regressions ++ [undeclared,missingConstituent,aliasedConstituent,aliasedStartup,nativeNixUnit], observed /= Just expected]
   mapM_ print failures
   unless (null failures) (H.failH "linked admission regressions failed")
-  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_PLATFORM_INPUTS = []\n_ALIAS = (_STARTUP_INPUTS + _PLATFORM_INPUTS)\n_ROOT_LINKED_INPUTS = _ALIAS\nhaskell_binary(name = \"stage-root-platform\", data = _ROOT_LINKED_INPUTS)\n"
+  writeFile (rootDirectory </> "BUILD.bazel") "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_PLATFORM_INPUTS = []\n_ALIAS = (_STARTUP_INPUTS + _PLATFORM_INPUTS)\n_STAGE_LINKED_INPUTS = _ALIAS\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n"
   aliasedBaseline <- run [unit] manifest
   unless (aliasedBaseline == accepted) (H.failH "alias and concatenation refactoring changes admitted composition")
   mapM_ (\declarations -> do
-    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\nhaskell_binary(name = \"stage-root-platform\", data = _ROOT_LINKED_INPUTS)\n")
+    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n")
     attempt <- tryIOError (run [unit] manifest)
     unless (either (const True) (either (const True) (const False)) attempt) (H.failH "unresolved or unsupported composition metadata was admitted"))
-    [ "_ROOT_LINKED_INPUTS = _MISSING"
-    , "_ROOT_LINKED_INPUTS = _ALIAS\n_ALIAS = _ROOT_LINKED_INPUTS"
-    , "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_ROOT_LINKED_INPUTS = _STARTUP_INPUTS[0:]"
-    , "_ROOT_LINKED_INPUTS = []"
-    , "_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ROOT_LINKED_INPUTS += [\"//fixture:new.bin\"]"
-    , "_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ROOT_LINKED_INPUTS.append(\"//fixture:new.bin\")"
-    , "_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ROOT_LINKED_INPUTS = [\"//fixture:new.bin\"]"
+    [ "_STAGE_LINKED_INPUTS = _MISSING"
+    , "_STAGE_LINKED_INPUTS = _ALIAS\n_ALIAS = _STAGE_LINKED_INPUTS"
+    , "_STARTUP_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS = _STARTUP_INPUTS[0:]"
+    , "_STAGE_LINKED_INPUTS = []"
+    , "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS += [\"//fixture:new.bin\"]"
+    , "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS.append(\"//fixture:new.bin\")"
+    , "_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS = [\"//fixture:new.bin\"]"
     ]
   mutationOutcomes <- mapM (\(label,declarations) -> do
-    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\nhaskell_binary(name = \"stage-root-platform\", data = _ROOT_LINKED_INPUTS)\n")
+    writeFile (rootDirectory </> "BUILD.bazel") (declarations ++ "\nhaskell_binary(name = \"stage-platform\", data = _STAGE_LINKED_INPUTS)\n")
     attempt <- tryIOError (run [unit] manifest)
     pure (label,either (const True) (either (const True) (const False)) attempt))
-    [ ("mutation through reverse alias" :: String,"_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _ROOT_LINKED_INPUTS\n_ALIAS.append(\"//fixture:new.bin\")")
-    , ("indexed constituent replacement","_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ROOT_LINKED_INPUTS[0] = \"//fixture:new.bin\"")
-    , ("mutation assigned to unrelated binding","_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _ROOT_LINKED_INPUTS\n_UNUSED = _ALIAS.append(\"//fixture:new.bin\")")
-    , ("augmentation through reverse alias","_ROOT_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _ROOT_LINKED_INPUTS\n_ALIAS += [\"//fixture:new.bin\"]")
+    [ ("mutation through reverse alias" :: String,"_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _STAGE_LINKED_INPUTS\n_ALIAS.append(\"//fixture:new.bin\")")
+    , ("indexed constituent replacement","_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_STAGE_LINKED_INPUTS[0] = \"//fixture:new.bin\"")
+    , ("mutation assigned to unrelated binding","_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _STAGE_LINKED_INPUTS\n_UNUSED = _ALIAS.append(\"//fixture:new.bin\")")
+    , ("augmentation through reverse alias","_STAGE_LINKED_INPUTS = [\"//fixture:image.bin\"]\n_ALIAS = _STAGE_LINKED_INPUTS\n_ALIAS += [\"//fixture:new.bin\"]")
     ]
   let admittedMutations = filter (not . snd) mutationOutcomes
   mapM_ print admittedMutations
-  unless (null admittedMutations) (H.failH "mutable Root composition metadata was admitted")
+  unless (null admittedMutations) (H.failH "mutable platform stage metadata was admitted")
   putStrLn "shim checker behavioral admission and refusal cases passed"
 
 refusalCode :: Either Refusal a -> Maybe ErrorCode

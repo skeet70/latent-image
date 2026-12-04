@@ -232,26 +232,9 @@ XM1_EMULATOR_SLOTS=1 devenv shell -- host-build run --jobs=4 \
 
 This bounded qualifier executes registration, repeated ticks, delivery and unregistration through the published root/interface tables into the actual union image. Admission reconstructs that loader from pinned stock, declared UDF-filled carriers, emitted functions and every allocated section, including readonly zeros. The shared cyclic aggregate binder preserves readonly exclusions and public ABI fetch boundaries. Every owned observation must retain its complete loader bytes. Contexts, registry, heap and lock callbacks remain fixture state; this does not boot the staged DAT or exercise a core-1 app caller. Run only with an admitted emulator slot and retained-output allowance.
 
-### Composed root and timer package
+### Composed root package
 
-`//replacement/rtos_timer:stage-root-platform` binds the existing nine-piece J5 composition, including the reduced-bound task-storage helper, owned root task and owned app dispatcher/caller, to the actual platform union. Bazel supplies all linked inputs and tools, including `//replacement/saclac:saclac-image.symbols`, whose `__fixed_body_start`/`__fixed_body_end` bound the fixed bank holding the event-flag family bodies. The stager verifies the admitted startup bytes, rejects intersecting startup/platform carriers, stages both aggregate loaders and requires inverse platform restoration to recover the admitted startup DAT. It writes `composed.DAT`, all six decoded targets, `composed-contract.json`, the two pre-platform `startup-loader-*.bin` references and two `effective-carrier-*.bin` slices. The effective slices include actual staged gaps and carrier fill, not unallocated raw linker bytes.
-
-Supply the existing J5 manifest as the guard source. The stager preserves its `primary-publisher/entry-core0` peer, residency, register, allowance and relation declarations, then appends resident coverage for the actual admitted app carriers. Image4 is resident at that boundary. Empty residency declarations are refused. The old empty-guard counterexample is preserved in `TimerAppSystemJoin/root-closure-compose-control-2tbhayg8/stage.log`.
-
-The nested startup contract describes the pre-platform input. Its attach, application and frame runtime witnesses require requalification on the final package. No continuous arena or natural-root acceptance follows from byte composition. The earlier `TimerAppSystemJoin/root-closure-stage-01` remains loader-only and has stock image4; its closed allowance must not be reused for this package.
-
-The completed file-only invocation used the following inputs. Its output now exists; another invocation requires its own grant and a fresh output directory.
-
-```sh
-HB=/nix/store/aab2pmlkgb0nvabv3g8hhxnbw6dk8l41-host-build/bin/host-build
-OB=/home/murph/.cache/bazel/latent-image-TimerAppSystemJoin
-devenv shell -- "$HB" --output_base="$OB" run --jobs=4 \
-  //replacement/rtos_timer:stage-root-platform -- \
-  "$PWD/private-data/firmware/x-m1-1.50/FWUP0002.DAT" \
-  "$PWD/private-data/scratch/J5Root155/manifest-j5-v1.json" \
-  "$PWD/private-data/scratch/TimerAppSystemJoin" \
-  "$PWD/private-data/scratch/TimerAppSystemJoin/root-closure-composed-01"
-```
+No J5 composition joins the pooled loaders: their kernel-early carriers cover A `0x40430..0x40b00` and B `0xd0430..0xd0b00`, the ranges of the J5 primary-initializer and loader-orchestration pieces. `//replacement/rtos_platform:stage-platform` stages the pooled loaders (see [Kernel groups in the pooled loaders](#kernel-groups-in-the-pooled-loaders)). The `TimerAppSystemJoin/root-closure-composed-01` package used below is the output of the former J5 packager, recorded in `rtos_timer/root-closure-plan.json`.
 
 For that package, the app join additionally takes `--startup-loader-a PACKAGE/startup-loader-a.bin --packaged-image4 PACKAGE/image4.bin`. Loader admission reconstructs the platform change over the recorded admitted startup loader instead of canonical stock; stock comparison still uses pinned canonical input. App admission checks the emitted dispatcher and caller spans in final image4. Owned execution maps its app, dispatcher and retained callback/checker bytes from that final image4. These bounded mappings do not execute the complete image4 or boot its root task.
 
@@ -322,28 +305,13 @@ The default-full timer, cyclic and packaged app cohorts pass 56/48/28 comparison
 
 The launcher commands above describe the completed legacy admission recipe, not a new launch authorization. New host builds use the parent-approved `/nix/store/4daiijs9y231gjv2i8q5251hpcpkxrj8-host-build/bin/host-build` through devenv. New native scopes use `private-data/scratch/HostAdmission/bin/emulator-slot-weighted-5d1ea738 --native COMMAND`; new full-system guests remain paused. Completed scopes retain their original admission identities.
 
-## Current-base candidate producer
+## Synthetic combined publication
 
-`//replacement/rtos_timer:stage-owned-candidate` consumes the complete startup manifest and the current platform/property/record artifacts, including the Root image symbols that bound the fixed bank. It preserves the startup attach guard, full resource set, exact changed extents, carrier collision checks, readback and inverse admission. `stage-root-platform` retains its existing guard-manifest argument and guard-preserving behavior.
-
-```sh
-devenv shell -- host-build run --jobs=2 \
-  //replacement/rtos_timer:stage-owned-candidate -- \
-  CANONICAL_DAT STARTUP_MANIFEST PLAIN IMAGE2 FUNCTION_INDEX \
-  PRIVATE_SCRATCH NEW_OUTPUT
-```
-
-Bazel supplies the tools, both linked platform images and placements, canonical property bytes/symbols/ELF and record-store bytes/symbols. Canonical property admission uses the current Settings production artifact policy, including ELF/mapping identities and retirement-reference guards. An older candidate receipt does not admit a new stage-4 image or discharge current retained references. All non-image4 DAT resources remain unchanged by the final image4 replacement.
-
-Outputs include the candidate DAT, decoded targets, composition contract and `stock-task-record-plan.json`/`owned-task-record-plan.json`. The contract binds both task-plan hashes. Plans derive from the original canonical DAT/loaders, the packaged platform and final candidate DAT; there is no task-plan-directory option.
-
-`Replacement.RtosTimer.BankPackage` exposes an opaque source-bound `RecipeEditPackage` and `GetterBinding`. Preliminary admission binds the real bank ELF/runtime, allocation, zero reserved config/table and six edit-session source identities. `bind-recipe-edit PREPUBLICATION EDIT_C EDIT_H STORAGE_C ARM_S FIELDS UI_H NEW_OUTPUT` emits the actual package-specific `recipe-edit-getter.ld`. Its `xm1_recipe_edit_get` symbol names the ordinary AAPCS `rb_stage_edit_get`, not a legacy frame-popping arm. The getter implementation remains retained C.
+`Replacement.RtosTimer.BankPackage` exposes an opaque source-bound `RecipeEditPackage` and `GetterBinding`. Preliminary admission binds the real bank ELF/runtime, allocation, zero reserved config/table and six edit-session source identities. `//replacement/rtos_timer:synthetic-combined bind PREPUBLICATION EDIT_C EDIT_H STORAGE_C ARM_S FIELDS UI_H NEW_OUTPUT` emits the actual package-specific `recipe-edit-getter.ld`. Its `xm1_recipe_edit_get` symbol names the ordinary AAPCS `rb_stage_edit_get`, not a legacy frame-popping arm. The getter implementation remains retained C.
 
 Set `RB_PROPERTY_PUBLICATION=1` with the `modal75,menu-engine,render` RAM builder variant to reserve the property publication layout. Its runtime allocation is 253056 bytes (`0x3dc80`), with capacity for 3977 total publication records and the inverse/service extents. Actual publication counts derive from the admitted canonical-to-recipe delta, not padding or a fixed historical example count. The original 228-record vector loses exactly eighteen obsolete getter/setter table writes before the property delta is inserted ahead of activation.
 
-After linking the recipe property image with the generated include, append `PREPUBLICATION RECIPE_BIN RECIPE_SYMBOLS RECIPE_ELF EDIT_C EDIT_H STORAGE_C ARM_S FIELDS UI_H SDK_QUALIFICATION` to candidate generation. Admission consumes the actual ELF with bytes and symbols. Combined output adds completed `runtime.bin`, `kernel.elf`, `ram-push-manifest.json` and `modal-lifetime-source.json`; config/table capacity, readonly runtime code, canonical preimages, collision, readback and inverse checks remain active. Property-mode installer publication stores use the `STR r3,[r1]` lifetime-consumer ABI. Other installer variants retain their existing store path.
-
-`SDK_QUALIFICATION` is the immutable `private-data/scratch/CandidateMainIntegration/sdk-context-qualification.json`, SHA-256 `fe928fec604f0c950970423c9c098f563d49adcd8209ab79b09f4ae7c3aab678`. It binds Main's complete exercised SDK gate and exact source/model/output identities. Admission checks its entire byte identity and passing verdict, then reads and hashes the compiler-selected driver, RAM-push bridge and run document at those exact store paths. Missing artifacts, changed bytes, another output path or another packet refuse before final candidate generation. The historical SDK qualification packet remains unchanged.
+`SDK_QUALIFICATION` is the immutable `private-data/scratch/CandidateMainIntegration/sdk-context-qualification.json`, SHA-256 `fe928fec604f0c950970423c9c098f563d49adcd8209ab79b09f4ae7c3aab678`. It binds Main's complete exercised SDK gate and exact source/model/output identities. Admission checks its entire byte identity and passing verdict, then reads and hashes the compiler-selected driver, RAM-push bridge and run document at those exact store paths. Missing artifacts, changed bytes, another output path or another packet refuse before generation. The historical SDK qualification packet remains unchanged.
 
 The manual `//host/firmware:synthetic-host-source-validation` target emits actual runtime/ELF, linked recipe, publication table, directly parseable manifest and proof with explicit synthetic provenance. Its separately declared `runtime-source.json` binds the runtime, ELF, manifest and qualified SDK without a loader catalogue. Supply absolute `--repo_env=SYNTHETIC_SPEC=...`, `SYNTHETIC_IMAGE4`, `SYNTHETIC_IMAGE5`, `SYNTHETIC_PLAIN`, `SYNTHETIC_SERVICE_ARCHIVE`, `SYNTHETIC_MENU_TABLES`, `SYNTHETIC_MODAL75_TABLE`, `SYNTHETIC_SDK_QUALIFICATION` and `SYNTHETIC_SOURCE_ROOT` inputs. Its local repository watches every input. Private-input helpers are manual and ordinary wildcard builds do not require these inputs. With none of them set the repository still loads, so `query //...` works, and each input fails when a build asks for it; a partial set is refused at load. The declared `0x02000000` base is synthetic, not an allocation witness or candidate admission.
 
@@ -351,4 +319,4 @@ Current-base host qualification emitted the real 253056-byte runtime, ELF, direc
 
 Main integration separately generated `private-data/scratch/CandidateMainIntegration/synthetic-main-01.tar` against its compiler-selected SDK and immutable Main qualification packet. Its runtime and SDK identities are distinct from the frozen current-port archive. The old certificate/compiler mismatch remains a refused counterexample. SDK test-suite cardinality is not an admission identifier.
 
-This is synthetic host source validation, not an admitted candidate DAT. The current canonical stage-4 producer still refuses its 193 retained references; that guard was not bypassed. The `0x02000000` layout has no live allocation witness. A permanent boot producer, actual retained allocation lifetime, current installer/task identity, worker delivery and both-core cache handback remain runtime prerequisites. The edit getter and application draw resolver remain retained C/application code. `total`, candidate admission for synthetic outputs and installed-lifetime admission remain false.
+This is synthetic host source validation, not an admitted candidate DAT. The `0x02000000` layout has no live allocation witness. A permanent boot producer, actual retained allocation lifetime, current installer/task identity, worker delivery and both-core cache handback remain runtime prerequisites. The edit getter and application draw resolver remain retained C/application code. `total`, candidate admission for synthetic outputs and installed-lifetime admission remain false.

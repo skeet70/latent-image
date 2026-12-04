@@ -1,4 +1,4 @@
-module Replacement.RtosTaskRecords.System (systemPlans, systemPlansForPackaged) where
+module Replacement.RtosTaskRecords.System (systemPlans) where
 
 import Control.Monad (forM, unless)
 import qualified Data.ByteString as B
@@ -13,28 +13,20 @@ import qualified Replacement.RtosPlatform.Aggregate as A
 import qualified Replacement.RtosPlatform.Artifact as F
 import qualified Replacement.RtosPlatform.Union as U
 
-systemPlans :: U.Union -> F.CanonicalSource -> F.Linked -> B.ByteString -> Either String (Plan,Plan)
-systemPlans union source linked candidate = do
+systemPlans :: U.Union -> F.CanonicalSource -> F.Linked -> F.RetainedImages -> B.ByteString -> Either String (Plan,Plan)
+systemPlans union source linked images candidate = do
   either (Left . show) Right (F.requirePinned source)
-  admitted<-either (Left . show) Right (F.admit union source linked)
+  admitted<-either (Left . show) Right (F.admit union source linked images)
   staged<-either (Left . show) Right (F.stage admitted)
   unless (candidate==F.stagedDat staged) (Left "candidate is not the independently restaged aggregate DAT")
-  systemPlansForPackaged source staged candidate
-
-systemPlansForPackaged :: F.CanonicalSource -> F.Staged -> B.ByteString -> Either String (Plan,Plan)
-systemPlansForPackaged source staged candidate = do
-  either (Left . show) Right (F.requirePinned source)
   carried<-either (Left . show) Right (F.canonicalSource candidate (F.stagedLoader staged DomainA) (F.stagedLoader staged DomainB))
   unless (F.sourceLoaders carried==F.stagedLoaders staged) (Left "final package loaders differ from the proved platform stage")
-  let admitted=F.stagedAdmitted staged
-  catalog<-catalogFor (F.admittedUnion admitted) (F.admittedLinked admitted) staged
+  catalog<-catalogFor union linked staged
   symbols<-forM domains $ \domain->do
-    let linked=F.admittedLinked admitted
-        bytes=if domain==DomainA then F.linkedSymbolsA linked else F.linkedSymbolsB linked
+    let bytes=if domain==DomainA then F.linkedSymbolsA linked else F.linkedSymbolsB linked
     parsed<-A.parseAggregateSymbols bytes
     pure (domain,M.fromList [(A.symbolName symbol,Body (A.symbolAddress symbol) (A.symbolSize symbol)) | symbol<-parsed,A.symbolSize symbol>0])
-  let union=F.admittedUnion admitted
-      pruned=S.fromList [(domain,address) | domain<-domains, GuestAddress address<-U.mapPrunedEntries (U.domainMap union domain)]
+  let pruned=S.fromList [(domain,address) | domain<-domains, GuestAddress address<-U.mapPrunedEntries (U.domainMap union domain)]
       aggregate=Aggregate (M.fromList symbols) M.empty pruned
   stock<-derivePlan Stock (F.sourceDat source) [catalog {catalogProbes=[]}] (F.sourceLoaders source)
   owned<-derivePlanWith aggregate Owned candidate [catalog] (F.sourceLoaders carried)

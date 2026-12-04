@@ -88,12 +88,13 @@ main = do
         , "b" .= map runValue (runsByDomain M.! DomainB)
         ]) <> L.singleton 10)
     "retained-references" : inputs@[_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _] -> do
-      (union, linked, source, stockImages, bank, bankBody) <- readStage inputs
+      (union, linked, source, images) <- readStage inputs
       admitted <- either (H.failH . show) pure (admitLinked union source linked)
+      bank <- either (H.failH . show) pure (parseBank (linkedBankSymbols linked))
       let scope = admittedScope admitted
-          images = [(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains]
-            ++ stockImages ++ [(GuestAddress (bankStart bank), bankBody)]
-      L.putStr (J.encode [referenceValue hit | (base, bytes) <- images, hit <- retainedUses scope union base bytes] <> L.singleton 10)
+          scanned = [(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains]
+            ++ retainedStockImages images ++ [(GuestAddress (bankStart bank), retainedBankBody images)]
+      L.putStr (J.encode [referenceValue hit | (base, bytes) <- scanned, hit <- retainedUses scope union base bytes] <> L.singleton 10)
     ["owned-references", carriersPath, elfA, elfB] -> do
       union <- either (H.failH . show) pure . parseUnion =<< readInput carriersPath
       hits <- forM (zip domains [elfA, elfB]) $ \(domain, path) -> do
@@ -101,10 +102,8 @@ main = do
         pure [(domain, use) | use <- prunedOwnedReferences (mapPrunedEntries (domainMap union domain)) owned]
       L.putStr (J.encode (map referenceValue (concat hits)) <> L.singleton 10)
     "stage" : inputs@[_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, output] -> do
-      (union, linked, source, stockImages, bank, bankBody) <- readStage (init inputs)
-      admitted <- either (H.failH . show) pure (admit union source linked)
-      forM_ (stockImages ++ [(GuestAddress (bankStart bank), bankBody)]) $ \(base, bytes) ->
-        either (H.failH . show) pure (admitRetained (admittedScope admitted) union base bytes)
+      (union, linked, source, images) <- readStage (init inputs)
+      admitted <- either (H.failH . show) pure (admit union source linked images)
       staged <- either (H.failH . show) pure (stage admitted)
       exists <- doesPathExist output
       H.ensure (not exists) (output ++ " already exists")
@@ -129,17 +128,15 @@ main = do
         image4 <- readInput image4Path
         image5 <- readInput image5Path
         image6 <- readInput image6Path
-        either (H.failH . show) pure (admitStockImages image4 image5 image6)
-        bankSymbolsBytes <- readInput bankSymbols
-        bank <- either (H.failH . show) pure (parseBank bankSymbolsBytes)
         bankBody <- readInput bankBodyPath
-        H.ensure (B.length bankBody == fromIntegral (bankEnd bank - bankStart bank)) "fixed body differs from bank symbol bounds"
+        images <- either (H.failH . show) pure (pinRetainedImages image4 image5 image6 bankBody)
+        bankSymbolsBytes <- readInput bankSymbols
         source <- either (H.failH . show) pure =<< (canonicalSource <$> readInput datPath <*> readInput loaderAPath <*> readInput loaderBPath)
         spansA <- either H.failH pure . placementSpans =<< readInput placeA
         spansB <- either H.failH pure . placementSpans =<< readInput placeB
         linked <- Linked <$> readInput binA <*> readInput symA <*> readInput disA <*> pure spansA <*> pure ownedA
           <*> readInput binB <*> readInput symB <*> readInput disB <*> pure spansB <*> pure ownedB <*> pure bankSymbolsBytes
-        pure (union, linked, source, [(GuestAddress 0x61c400, image4), (GuestAddress 0xbf1a00, image5), (GuestAddress 0x1100000, image6)], bank, bankBody)
+        pure (union, linked, source, images)
       _ -> H.failH "stage inputs: wrong argument count"
     bankEntryValue (BankEntryRow (GuestAddress address) old new) = object ["address" .= address, "old" .= old, "new" .= new]
     referenceValue (domain, Reference (GuestAddress site) kind (Extent (GuestAddress start) (GuestAddress end))) =

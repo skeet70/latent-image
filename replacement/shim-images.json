@@ -484,8 +484,7 @@
       "classification": "production",
       "contracts": [
         "replacement/loader_prefix/loader-prefix.ld",
-        "replacement/secondary_stage/secondary-stage.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/secondary_stage/secondary-stage.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -767,8 +766,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/first_stage/first-stage.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/first_stage/first-stage.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -860,8 +858,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/idle_task/idle-task.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/idle_task/idle-task.ld"
       ],
       "required_exports": [],
       "allowed_imports": [],
@@ -1039,8 +1036,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/kernel_install/kernel-install.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/kernel_install/kernel-install.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1071,8 +1067,7 @@
       "classification": "production",
       "contracts": [
         "replacement/loader_orchestration/loader-a.ld",
-        "replacement/loader_orchestration/loader-orchestration.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/loader_orchestration/loader-orchestration.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1111,8 +1106,7 @@
       "classification": "production",
       "contracts": [
         "replacement/loader_orchestration/loader-b.ld",
-        "replacement/loader_orchestration/loader-orchestration.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/loader_orchestration/loader-orchestration.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1622,8 +1616,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/primary_initializer/primary-initializer.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/primary_initializer/primary-initializer.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1772,8 +1765,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/root_task/root-task.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/root_task/root-task.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1823,8 +1815,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/rtos_cyclic/app-callback.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/rtos_cyclic/app-callback.ld"
       ],
       "required_exports": [],
       "allowed_imports": [],
@@ -1924,8 +1915,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/rtos_platform/carriers.json",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/rtos_platform/carriers.json"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1987,8 +1977,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/rtos_platform/carriers.json",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/rtos_platform/carriers.json"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -2485,8 +2474,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/startup_dispatch/startup-dispatch.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/startup_dispatch/startup-dispatch.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -2598,8 +2586,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/task_storage/task-storage.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/task_storage/task-storage.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -2616,8 +2603,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/task_submission/task-submission.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/task_submission/task-submission.ld"
       ],
       "required_exports": [],
       "allowed_imports": [

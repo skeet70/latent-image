@@ -121,7 +121,8 @@ fixtureLoader domain =
 withLink :: Union -> Linked -> Either StageError (CanonicalSource, Admitted, Staged)
 withLink union linked = do
   source <- sourceFor
-  admitted <- admit union source linked
+  bank <- either (Left . BankRejected) Right (parseBank (linkedBankSymbols linked))
+  admitted <- admit union source linked (RetainedImages [] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0))
   staged <- stage admitted
   pure (source, admitted, staged)
 
@@ -189,6 +190,17 @@ main = do
     (\err -> case err of OwnedPrunedReference DomainA (Reference (GuestAddress 0x4050c) WideAddress (Extent (GuestAddress 0x412cc) _)) -> True; _ -> False)
     (admitOwnedReferences DomainA [GuestAddress 0x412cc]
       (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xe59f00a0, 0xe3402004, 0xe2823010]))] []))
+  expectLeft "an adapter derived by ADD from a callee-saved literal after a call and a barrier refuses admission"
+    (prunedUse WideAddress 0x4050c)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe59f6008, 0xebfffffd, 0xf57ff04f, 0xe2863010, 0x000412ac]))] []))
+  expectLeft "a MOVW/MOVT pair split by CPSID I refuses admission"
+    (prunedUse WideAddress 0x40508)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xf10c0080, 0xe3402004, 0xe12fff1e]))] []))
+  check "a call drops an argument register's value"
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe59f3008, 0xebfffffd, 0xe2833010, 0xe12fff1e, 0x000412ac]))] []) == Right ())
   check "a relocated owned address placed over a pruned entry passes"
     (admitOwnedReferences DomainA [adapter] publisher
       { ownedRelocations = [Relocated (GuestAddress site) adapter AddressWord SectionSymbol | site <- [0x40500, 0x40504]] } == Right ())
@@ -286,6 +298,15 @@ main = do
       check "candidate DAT differs" (stagedDat staged /= fixtureDat)
       check "restore yields the fixture" (restore admitted (stagedDat staged) == Right fixtureDat)
       check "confined candidate changes only the carrier" (confineChanges admitted (stagedDat staged) == Right ())
+      let rootStockUnion = synthetic { unionA = (unionA synthetic) { mapRootStock = [Extent (GuestAddress 0x40000) (GuestAddress 0x40600)] } }
+          imagesWith word = case parseBank bankSymbolsText of
+            Right bank -> RetainedImages [(GuestAddress 0x61c400, U.putWord32 word)] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0)
+            Left _ -> RetainedImages [] B.empty
+      expectLeft "a stock image word reaching a word Root left stock and pooling overwrites refuses admission"
+        (\err -> case err of RetainedReference DomainA (Reference (GuestAddress 0x61c400) AddressWord _) -> True; _ -> False)
+        (admit rootStockUnion source (linkedFor synthetic) (imagesWith 0x40460))
+      check "a stock image word outside the retained scope passes admission"
+        (either (const False) (const True) (admit rootStockUnion source (linkedFor synthetic) (imagesWith 0x40600)))
       check "staged loader differs from stock" (stagedLoader staged DomainA /= sourceLoaders source M.! DomainA)
       check "staged loader B differs from stock" (stagedLoader staged DomainB /= sourceLoaders source M.! DomainB)
       case canonicalSource (stagedDat staged) (stagedLoader staged DomainA) (stagedLoader staged DomainB) of

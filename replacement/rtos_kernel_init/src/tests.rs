@@ -420,6 +420,7 @@ fn object_initialization_resets_every_creation_record_then_runs_the_initializers
     let recorder = Recorder::new(Core::Primary);
     recorder.poke(A.config_pointer.0, 0x400c_0818);
     recorder.poke(A.task_count.0 .0, 1);
+    recorder.poke(0x4dab0, 2);
     initialize_objects(&recorder, &A);
     let w = A.words;
     let definition = |slot: u32, offset: u32| recorder.peek(w.task_definitions.0 + (slot - 1) * 0x28 + offset);
@@ -439,7 +440,8 @@ fn object_initialization_resets_every_creation_record_then_runs_the_initializers
     let written = |at: u32| stores.iter().any(|(address, _)| *address == at);
     assert!(!written(w.cyclic_configs.0) && written(w.cyclic_configs.0 + 4) && written(w.cyclic_configs.0 + 63 * 24 + 0x14));
     assert!(written(0x4005_dcd8 + 63 * 12 + 8) && written(0x4005_f578 + 8));
-    assert!(!written(0x4005_f578 + 12) && !written(w.flag_configs.0 + 120 * 12));
+    let pool = w.fixed_pool_controls.0;
+    assert!(stores.iter().filter(|(address, _)| *address == pool).all(|(_, value)| *value == pool) && !written(w.flag_configs.0 + 120 * 12));
     let calls: Vec<u32> = recorder
         .events()
         .into_iter()
@@ -450,7 +452,13 @@ fn object_initialization_resets_every_creation_record_then_runs_the_initializers
         .collect();
     let r = A.routines;
     assert_eq!(calls, [r.reset_task.0, r.configure_cyclics.0, r.object_hook.0, r.patch_vectors.0]);
-    assert_eq!(recorder.peek(0x400c_0818 + 0x5c), recorder.peek(0x4dab0));
+    for index in 0..2 {
+        let control = pool + index * 0x14;
+        let config = w.fixed_pool_configs.0 + index * 0x14;
+        assert_eq!([0, 4, 8, 0xc, 0x10].map(|offset| recorder.peek(control + offset)), [control, control, config, recorder.peek(config + 8), 0]);
+    }
+    assert!(!written(pool + 2 * 0x14));
+    assert_eq!((recorder.peek(0x400c_0818 + 0x58), recorder.peek(0x400c_0818 + 0x5c)), (pool, 2));
 }
 
 #[test]

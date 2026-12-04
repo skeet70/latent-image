@@ -16,3 +16,7 @@ status=0
 qualify nominal control.json > /dev/null 2> refusal.log || status=$?
 [[ $status == 5 ]]
 awk 'index($0,"fresh attach did not publish kind 9") {seen=1} END {exit !seen}' refusal.log
+status=0
+qualify control nominal.json > /dev/null 2> control-refusal.log || status=$?
+[[ $status == 5 ]]
+awk 'index($0,"control did not omit the kind publication") {seen=1} END {exit !seen}' control-refusal.log

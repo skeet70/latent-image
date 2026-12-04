@@ -500,11 +500,25 @@ haskell_library(
     ],
 )
 
+_STAGE_LINKED_INPUTS = [
+    "//replacement/rtos_platform:platform-a.bin",
+    "//replacement/rtos_platform:platform-a.elf",
+    "//replacement/rtos_platform:platform-a.symbols",
+    "//replacement/rtos_platform:platform-a.disasm",
+    "//replacement/rtos_platform:placement-a.json",
+    "//replacement/rtos_platform:platform-b.bin",
+    "//replacement/rtos_platform:platform-b.elf",
+    "//replacement/rtos_platform:platform-b.symbols",
+    "//replacement/rtos_platform:platform-b.disasm",
+    "//replacement/rtos_platform:placement-b.json",
+    "//replacement/saclac:saclac-image.symbols",
+]
+
 haskell_binary(
     name = "stage-platform",
     srcs = ["stage/StageMain.hs"],
     main_file = "stage/StageMain.hs",
-    data = ["carriers.json"],
+    data = ["carriers.json"] + _STAGE_LINKED_INPUTS,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":platform-artifact",

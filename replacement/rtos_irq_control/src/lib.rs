@@ -1,7 +1,7 @@
 //! IRQ enable, disable and handler definition for the X-M1 1.50 root slots `+0x158`,
-//! `+0x15c` and `+0x160`, and the retained controller, CPSR mask and cache entries they
-//! sit beside. The slot's loader domain selects the 128-entry registration table; the
-//! executing core selects the controller bank.
+//! `+0x15c` and `+0x160`, and the controller, CPSR mask and cache entries beside them.
+//! The slot's loader domain selects the 128-entry registration table; the executing core
+//! selects the controller bank.
 
 #![cfg_attr(not(test), no_std)]
 
