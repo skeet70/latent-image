@@ -76,6 +76,7 @@ enum Event {
     Completed(S1Completion),
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct S1Search {
     state: State,
     evaluating: bool,
@@ -338,4 +339,14 @@ impl S1Search {
         }
         ChildOutcome::Pending
     }
+}
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_s1_search_over_nonzero_storage() {
+    let mut slot = core::mem::MaybeUninit::<S1Search>::uninit();
+    unsafe { slot.as_mut_ptr().write_bytes(0xa5, 1) };
+    S1Search::initialize(&mut slot);
+    assert_eq!(unsafe { slot.assume_init_ref() }, &S1Search::new());
 }

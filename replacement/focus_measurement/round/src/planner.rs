@@ -80,6 +80,7 @@ pub struct Plan {
     pub cycle_complete: bool,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Planner {
     first_cursor: usize,
     second_cursor: usize,

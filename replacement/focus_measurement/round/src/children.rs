@@ -12,6 +12,7 @@ pub trait Ports: acquisition::ports::Ports {
     fn fault(&mut self);
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct S1Acquisition {
     acquisition: Acquisition,
     work: S1Work,
@@ -75,3 +76,13 @@ impl S1Acquisition {
 
 #[cfg(saclac_qualification)]
 pub mod qualification;
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_s1_acquisition_over_nonzero_storage() {
+    let mut slot = core::mem::MaybeUninit::<S1Acquisition>::uninit();
+    unsafe { slot.as_mut_ptr().write_bytes(0xa5, 1) };
+    S1Acquisition::initialize(&mut slot);
+    assert_eq!(unsafe { slot.assume_init_ref() }, &S1Acquisition::new());
+}

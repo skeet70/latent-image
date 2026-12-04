@@ -162,6 +162,7 @@ impl Ring {
 }
 
 /// The auxiliary lane's state between rounds.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Auxiliary {
     pass: u8,
     readings: u8,

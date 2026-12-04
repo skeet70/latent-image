@@ -23,6 +23,7 @@ use super::Branch;
 const GAIN_STEP: GainStep = GainStep(3);
 
 /// The S1 acquisition's state between machine actions.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct S1Work {
     level: u16,
     rate_pair: [u32; 2],

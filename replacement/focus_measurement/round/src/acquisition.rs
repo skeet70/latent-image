@@ -59,6 +59,7 @@ pub trait Work {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Stage { Disabled, Ready, Primary(Pass), Secondary, StoppingPrimary, StoppingSecondary }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Acquisition {
     branch: Branch,
     stage: Stage,

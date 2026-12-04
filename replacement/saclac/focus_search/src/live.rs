@@ -395,3 +395,28 @@ impl<S: LiveStrategy> LiveSearch<S> {
         status
     }
 }
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_live_search_over_nonzero_storage() {
+    use crate::contrast::{Context, ContrastSearch};
+    use crate::test_platform::Fake;
+    use core::mem::MaybeUninit;
+
+    let mut slot = MaybeUninit::<LiveSearch<ContrastSearch<Fake>>>::uninit();
+    unsafe {
+        slot.as_mut_ptr().write_bytes(0xa5, 1);
+        LiveSearch::initialize(&mut slot, |strategy| {
+            strategy.write(ContrastSearch::new(Fake::new()));
+        }, Context::initialize);
+    }
+    let actual = unsafe { slot.assume_init() };
+    let expected = LiveSearch::new(ContrastSearch::new(Fake::new()), Context::new());
+    assert_eq!(actual.context(), expected.context());
+    assert_eq!(actual.strategy.platform().position, expected.strategy.platform().position);
+    assert_eq!(actual.lane, expected.lane);
+    assert_eq!(actual.activity, expected.activity);
+    assert_eq!(actual.evaluating, expected.evaluating);
+    assert_eq!(actual.bridging, expected.bridging);
+}
