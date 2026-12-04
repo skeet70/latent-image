@@ -37,14 +37,14 @@ The owned bodies keep the three corrections of §4.15: a popped or removed entry
 
 ## Fixed-bank form
 
-`replacement/rtos_timer/stage/abi.rs` with feature `bank` exports the four bodies as `xm1_rtos_timer_{initialize,insert,remove,tick}_{a,b}` and emits no stock-address veneer; the sift helpers, the post-removal repair, `finish` and the lock release are private to each domain's crate. I is set and cleared with `cpsid i`/`cpsie i`, the form the bank's stack admission accepts. The bodies reference only absolute kernel words and function pointers read from the context, so they import nothing from the loaders. `//replacement/rtos_timer:timer-bank-{a,b}` are the rlibs a bank root links.
+`replacement/rtos_timer/stage/abi.rs` with feature `bank` exports the four bodies as `xm1_rtos_timer_{initialize,insert,remove,tick}_{a,b}` and emits no stock-address veneer; the sift helpers, the post-removal repair, `finish` and the lock release are private to each domain's crate. I is set and cleared with `cpsid i`/`cpsie i`. The bodies reference only absolute kernel words and function pointers read from the context, so they import nothing from the loaders. `//replacement/rtos_timer:timer-bank-{a,b}` are the rlibs; the staged candidate links them into the pooled loaders, as [Kernel groups in the pooled loaders](../replacement/rtos.md#kernel-groups-in-the-pooled-loaders) describes.
 
-In a bank image each stock entry keeps a four-byte veneer, a branch to its domain's bank body, and the rest of the timer carrier (`[0x44a50,0x44f2c)`, `[0xd4a10,0xd4eec)`) is fill. The other families keep calling the stock entry addresses.
+In the probe form each stock entry keeps a four-byte veneer, a branch to its domain's bank body, and the rest of the timer carrier (`[0x44a50,0x44f2c)`, `[0xd4a10,0xd4eec)`) is fill.
 
 `//replacement/rtos_timer:timer-bank-probe-{a,b}` link the same bodies at the fixed body origin `0x00ba0020` behind those veneers, with the carrier filled, and `-split` extracts the carrier and bank binaries. `//replacement/rtos_timer/oracle:timer-oracle` maps the bank binary as one more owned region when given `--bank-{a,b}-{bin,symbols}` (`:timer-bank-oracle` binds them). Cases, checks, mutants and controls are the existing timer cohort's; only the code mapping changes. The result is E-RTOS-TIMER-BANK-NATIVE-150.
 
 ## Open
 
-- Bank placement and the from-reset pair need joint bank/loader admission, which is not on main.
+- The pooled loaders run only in emulation.
 - The cross-domain cyclic insert and remove are not exercised by a native case; they reach the same entry code with the other context.
 - Core-1 instruction visibility of the bank is the physical limit recorded for the flag/mailbox bank.

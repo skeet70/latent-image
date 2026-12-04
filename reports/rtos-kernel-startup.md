@@ -1,4 +1,4 @@
-# RTOS kernel startup: contract and fixed-bank form
+# RTOS kernel startup: contract and pooled form
 
 Part of [#156](https://github.com/skeet70/latent-image/issues/156) for [#117](https://github.com/skeet70/latent-image/issues/117). Sources: x70view `55436fc85c0560dd252b0410af6f2427fe198cd3`, `decomp/firmwares/xm1-150/kernel0/src/` (`core/kernel_start.c`, `core/kernel_publication.c`, `core/context_initialize.c`, `object/object_setup.c`, `sched/task_initialize.c`, `sched/task_setup.c`, `sync/{semaphore,event_flag,data_queue,mailbox,fixed_pool}_initialize.c`, `cpu/core_sync.c`, `cpu/core_sync_wait.c`, `native_recovery/native_globals.c`), `symbols/kernel{0,1}.txt`, and the pinned loaders `loader-40000` (A) and `loader-d0000` (B). Every address, constant, store order and caller below was read from the loader disassembly of both domains (`private-data/analysis/x-m1-1.50/decode/loader-{40000,d0000}.dis`); where a decomp name or comment disagrees with the bytes, the bytes are used.
 
@@ -22,7 +22,9 @@ Part of [#156](https://github.com/skeet70/latent-image/issues/156) for [#117](ht
 
 The group is 4,172 bytes in A and 4,180 in B. Apart from code and RAM addresses the two loaders differ only in the core configuration and owner contexts (below). Contiguous extents form eleven carriers per domain: publish plus `kernel_start`, and configuration plus owner contexts, are one carrier each.
 
-Outside the group, and called at their stock addresses: the core-sync routines (`0x43834` sets `g_interrupt_context`, `0x4386c` resets the sync block, `kernel_wait_core_sync` `0x438a8`, the rendezvous `0x43934`; `cpu/core_sync*.c`), the IRQ initializer wrapper `0x43a3c`/`0xd39f0`, the VFP enable `0x424f8`, the IRQ-120 registration `0x40d98`, the exception-hook setter `0x40c6c`, the empty hooks `0x4ce78`/`0xdce38` and `0x4ccbc`/`0xdcc7c`, `kernel_patch_vectors` `0x4ccd0`/`0xdcc90`, `syslog_initialize` `0x41354`, `syslog_core0_record` `0x415a0`, `kernel_initialize_timers` `0x44a50`/`0xd4a10`, `cyclic_configure` `0x4be3c`/`0xdbdfc`, `cyclic_initialize` `0x4bf3c`/`0xdbefc`, `kernel_zero_words` `0x434f0`, `kernel_core_index` `0x427b8`, the dispatcher `0x43688`, `kernel_reset_task` `0x43dd0`/`0xd3d8c` and the make-ready helper `0x43f70`/`0xd3f2c`. The last two are also called by the task lifecycle services. The tick callback `0x40b24` and the IRQ-120 callback `0x40b00` are interrupt-time code, registered here but not part of startup. B entries are A + `0x90000` unless listed.
+Outside the group, startup calls: the core-sync routines (`0x43834` sets `g_interrupt_context`, `0x4386c` resets the sync block, `kernel_wait_core_sync` `0x438a8`, the rendezvous `0x43934`; `cpu/core_sync*.c`), the IRQ initializer wrapper `0x43a3c`/`0xd39f0`, the VFP enable `0x424f8`, the IRQ-120 registration `0x40d98`, the exception-hook setter `0x40c6c`, the empty hooks `0x4ce78`/`0xdce38` and `0x4ccbc`/`0xdcc7c`, `kernel_patch_vectors` `0x4ccd0`/`0xdcc90`, `syslog_initialize` `0x41354`, `syslog_core0_record` `0x415a0`, `kernel_initialize_timers` `0x44a50`/`0xd4a10`, `cyclic_configure` `0x4be3c`/`0xdbdfc`, `cyclic_initialize` `0x4bf3c`/`0xdbefc`, `kernel_zero_words` `0x434f0`, `kernel_core_index` `0x427b8`, the dispatcher `0x43688`, the IRQ slot enable `0x41108`, `kernel_define_irq` `0x4d8fc`/`0xdd8c0`, `kernel_reset_task` `0x43dd0`/`0xd3d8c` and the make-ready helper `0x43f70`/`0xd3f2c`. The last two are also called by the task lifecycle services. The tick callback `0x40b24` and the IRQ-120 callback `0x40b00` are interrupt-time code, registered here but not part of startup. B entries are A + `0x90000` unless listed.
+
+Routing depends on the build form. Under the `carrier` feature, which the pooled loaders use, nine callees link by symbol to their owned bodies: `kernel_core_index` (`xm1_rtos_irq_identity_<d>`), the slot enable and `kernel_define_irq` (`xm1_rtos_irq_slot_enable_<d>`, `xm1_rtos_irq_define_<d>`), `kernel_initialize_timers` (`xm1_rtos_timer_initialize`), `cyclic_initialize`, `cyclic_configure` (`xm1_rtos_cyclic_initialize`, `xm1_rtos_cyclic_configure`), the dispatcher (`xm1_rtos_scheduler_no_save`), `kernel_reset_task` (`xm1_rtos_scheduler_reset`) and the make-ready helper (`xm1_rtos_scheduler_prepare`). Their stock entries are pruned where the owned group retires them (`carriers.json` `pruned_entries`; in A among others the dispatcher `0x43688`, `0x44a50`, `0x4be3c` and `0x4bf3c`). Every other routine above stays stock and is called at its loader address. The probe form, without `carrier`, calls all of them at their stock addresses.
 
 ## Entries and callers
 
@@ -69,16 +71,18 @@ Addresses are A; B is A + `0x8ffc0` for kernel RAM. Shared words (`0x400a....`, 
 
 ## Declared differences
 
-- Retained routines are called through a register (`blx`) at their stock addresses; the stock code uses `bl`. Stack frames differ and the tick-timer descriptor may be read from the bank's read-only data instead of the stack; stack bytes are not part of the contract.
+- Callees linked by symbol are called with `bl`; retained routines are called through a register (`blx`) at their stock addresses, where the stock code uses `bl`. Stack frames differ and the tick-timer descriptor may be read from read-only data instead of the stack; stack bytes are not part of the contract.
 - The owned tick timer computes the first reload as `30000 - 16 * (c1 % 1875)`, equal to stock's expression for every 32-bit count.
-- After the dispatcher returns, the bank `kernel_start` tail-calls `syslog_core0_record` and spins in its export; stock calls it and spins in place.
-- B's publication repeats loader B's 93 service words in the bank; `replacement/interface_initializer` publishes the same words from the loader-prefix image and is not reusable from a bank crate.
+- After the dispatcher returns, the owned `kernel_start` tail-calls `syslog_core0_record` and spins in its export; stock calls it and spins in place.
+- B's publication repeats loader B's 93 service words in the owned body; `replacement/interface_initializer` publishes the same words from the loader-prefix image and is not reusable from the rlib.
 
-## Fixed-bank form
+## Pooled form
 
-`//replacement/rtos_kernel_init:kernel-bank-{a,b}` are the rlibs a bank root links: `stage/abi.rs` with feature `bank` exports `xm1_rtos_kernel_<entry>_{a,b}` for `publish_interfaces`, `start`, `start_tick_timer`, `configure_core`, `initialize_owner_contexts`, `initialize_tasks`, `autostart_tasks`, `initialize_semaphores`, `initialize_event_flags`, `initialize_data_queues`, `initialize_mailboxes`, `initialize_fixed_pools` and `initialize_objects`. The semantics are in `src/lib.rs`, generic over a `Machine` that supplies guest words, retained calls, the phase routine, `dsb` and `nop`; the host tests in `src/tests.rs` drive it. Loader A's publication is `replacement/primary_initializer/src.rs`, compiled into the bank with its panic handler excluded; its own image is unchanged. Group entries call each other directly, so a bank `kernel_start` reaches the bank bodies without veneers.
+`//replacement/rtos_kernel_init:kernel-bank-{a,b}` are rlibs built from `stage/abi.rs` with features `bank` and `carrier`. They export `xm1_rtos_kernel_<entry>_{a,b}` for `publish_interfaces`, `start`, `start_tick_timer`, `configure_core`, `initialize_owner_contexts`, `initialize_tasks`, `autostart_tasks`, `initialize_semaphores`, `initialize_event_flags`, `initialize_data_queues`, `initialize_mailboxes`, `initialize_fixed_pools` and `initialize_objects`. The semantics are in `src/lib.rs`, generic over a `Machine` that supplies guest words, retained calls, the phase routine, `dsb` and `nop`; the host tests in `src/tests.rs` drive it. Loader A's publication is `replacement/primary_initializer/src.rs`, compiled into the rlib with its panic handler excluded.
 
-`:kernel-bank-probe-{a,b}` link the same bodies at the fixed body origin `0x00ba0020` behind a four-byte `b` veneer at each of the 13 stock entries, the rest of each carrier `udf`-filled; `-split` writes one binary per carrier and `-bank.bin`. The probe does not replace `primary_initializer`'s J5 piece at `0x40430` or `loader_orchestration`'s `kernel_start` carrier `[0x409ac,0x40b00)` in a startup package; a bank image takes the bank bodies or those pieces, not both. No RTOS platform carrier intersects the group.
+`//replacement/rtos_platform:kernel-bodies-{a,b}` (`replacement/rtos_platform/BUILD.bazel:359-392`) links these rlibs with the timer and IRQ/cache rlibs, rooted at the `timer`, `irq-cache` and `kernel-startup` carrier symbols of `carriers.json`, and renames their sections `.kernel_owned*`. The platform link places them in the pooled loaders A and B, not in the fixed bank. Each of the 13 stock entries of the group is a `kernel-startup` carrier in `carriers.json`; the carriers cover A `0x40430..0x40b00` and B `0xd0430..0xd0b00` with the other startup extents. Group entries call each other directly.
+
+`:kernel-bank-probe-{a,b}` link the same bodies without `carrier` at the fixed body origin `0x00ba0020` behind a four-byte `b` veneer at each of the 13 stock entries, the rest of each carrier `udf`-filled; `-split` writes one binary per carrier and `-bank.bin`. The probe exists for the native cohort below.
 
 ## Native comparison
 
@@ -92,7 +96,11 @@ Each domain also runs 16 bank mutants, one instruction each, on the case that ex
 
 Harness limitation: the runner refuses CPACR writes, so the VFP enable `0x424f8` / `0xd24f8` returns at its first word in both roles and its effect is not compared.
 
+## Staged results
+
+On the pooled staged loaders (A `d4352d29…`, B `c599e1f0…`), run `20261203T172343Z-kernel-pooled-startup-staged` makes 40 comparisons with 30 mutants detected. The comparison maps the timer arena as declared (A `0x4005d718` to `0x40a5a200`, B `0x400ed6d8` to `0x40a5aa00`) and omits barriers from value comparison. A separate release-order check (release store, `dsb sy`, `bl reset_core_sync`) finds no difference in 4/4 stock and owned runs and detects 4/4 reordered mutants. The timer cohort `20261203T172715Z` makes 56 comparisons with 280 controls, and the IRQ/cache cohort `20261203T172907Z` 366 with 20. Results: [E-RTOS-KERNEL-POOLED-PLACEMENT-150](../replacement/README.md).
+
 ## Open
 
-- Linking into the default bank waits for Root to land on main, and the from-reset pair needs a bank image.
+- Hardware: the pooled loaders run only in emulation.
 - Core 0's path after the rendezvous (owner contexts, tick timer, `phase(1)`, `phase(3)`) is compared through the single-entry cases, not inside `kernel_start`: a single-core case cannot pass the rendezvous after core 0 has reset the sync block.

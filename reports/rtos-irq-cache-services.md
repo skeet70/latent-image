@@ -85,7 +85,7 @@ The stock helpers issue CP15 operations with no memory access:
 
 `replacement/rtos_irq_control/stage/abi.rs` with feature `bank` exports every service as `xm1_rtos_<name>_{a,b}`: `mask_{save,restore}_{irq_fiq,irq,fiq}`, `cache_{enable,disable}_{instruction,data}`, `cache_invalidate_instruction_range`, `cache_clean_invalidate_data_range`, `cache_clean_data_range`, `cache_invalidate_data_range`, `irq_identity`, `irq_core_index`, `irq_initialize`, `irq_configure`, `irq_reset`, `irq_handler`, `irq_enable`, `irq_disable`, `irq_enter`, `irq_leave`, `irq_set_enable`, `irq_clear`, `irq_raise`, `irq_clear_pending`, `irq_copy_active`, `irq_slot_enable`, `irq_slot_disable` and `irq_define`. The semantics live in `src/mask.rs`, `src/cache.rs`, `src/controller.rs` and the existing `src/lib.rs` (enable, disable, define); enter and leave are `rtos_exception`'s `acknowledge` and `end_of_interrupt` behind its `Machine` trait. Bank builds set and clear I and F only with `cps`. `//replacement/rtos_irq_control:irq-bank-{a,b}` are the rlibs a bank root links. The in-place `irq-a`/`irq-b` stage is unchanged.
 
-In a bank image each stock entry keeps a four-byte `b` veneer to its domain's bank body and the rest of each extent is `udf` fill; `0x42840` and the lock helpers stay stock. `//replacement/rtos_irq_control:irq-bank-probe-{a,b}` link the bodies at the fixed body origin `0x00ba0020` behind those veneers, and `-split` extracts one carrier binary per extent (`-slots`, `-mask-cache`, `-controller`, `-define`, each starting at its extent base) and `-bank.bin`. The bank calls the retained log `0x41668` / `0xd1668` by absolute address. `rtos_exception`'s in-place stage also patches `0x430a8..0x432f8`; a bank image takes one of the two, not both.
+In the probe form each stock entry keeps a four-byte `b` veneer to its domain's bank body and the rest of each extent is `udf` fill; `0x42840` and the lock helpers stay stock. `//replacement/rtos_irq_control:irq-bank-probe-{a,b}` link the bodies at the fixed body origin `0x00ba0020` behind those veneers, and `-split` extracts one carrier binary per extent (`-slots`, `-mask-cache`, `-controller`, `-define`, each starting at its extent base) and `-bank.bin`. The probe calls the retained log `0x41668` / `0xd1668` by absolute address. The staged candidate does not use the probe: `irq-bank-{a,b}` link into the pooled loaders, as [Kernel groups in the pooled loaders](../replacement/rtos.md#kernel-groups-in-the-pooled-loaders) describes.
 
 ## Native comparison
 
@@ -97,7 +97,7 @@ A debug run before the recorded one found the owned cache enables invalidating t
 
 ## Open
 
-- Bank placement and the from-reset pair need joint bank/loader admission, which is not on main.
+- The pooled loaders run only in emulation; see [Kernel groups in the pooled loaders](../replacement/rtos.md#kernel-groups-in-the-pooled-loaders).
 - The vector bodies stay in `rtos_exception`'s carrier; the native runner refuses their banked and mode-changing status writes.
 - Device regions in the native runner are memory-backed: equal reads need equal prior writes, so the cohort compares access order and values, not controller semantics.
 - Cache maintenance is recorded, not modeled; CLIDR and CCSIDR are case inputs, so the cohort qualifies the operation sequence for the declared geometries, not X-M1's cache geometry.
