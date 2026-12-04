@@ -73,6 +73,18 @@ main = do
       functions = [("root", base, 20), ("callee", base + 20, 12)]
       table = [0xe3500001,0x8a000007,0xe28f1000,0xe791f100,base+24,base+32,sub16,0xe12fff1e,0xe24dd008,0xe12fff1e,0xe12fff1e]
       tableSymbols = [("table",base,44),("$d",base+16,0),("$a",base+24,0)]
+      indirect = either error id (ELF.parseElf (textElf base
+        [push4lr, 0xe12fff30, pop4pc, 0xe12fff11, sub16, 0xe12fff1e]
+        [("root", base, 12), ("callback", base + 12, 4), ("leaf", base + 16, 8)]))
+      rootRow = ("root", 4, "fixture register binding", [OwnedTarget "callback"])
+      callbackRow targets = ("callback", 0, "fixture tail binding", targets)
+      declare = either error id . stackTable 64
+      indirectPath rows = stackPathWithTable indirect inRuntime (declare rows) "root"
+      inventory tableInput = fmap (map (\site -> (transferSymbol site, transferOffset site, transferLinks site)))
+        (stackInventory indirect inRuntime tableInput "root")
+      missingCallback = case indirectPath [rootRow] of
+        Left (UndeclaredTransfer site) -> transferSymbol site == "callback" && transferOffset site == 0
+        _ -> False
       cases =
         [ ("a frame adds its pushes, its reservation and its deepest callee", depthOf (root ++ callee) functions "root" == Right 44)
         , ("the path reports the deeper sibling rather than summing sibling frames",
@@ -99,6 +111,16 @@ main = do
         , ("an SP mask that is not a power-of-two realignment refuses",
             depthOf [push4lr, 0xe3cdd006, pop4pc] [("masked", base, 12)] "masked" == Left (InstructionRefused (base + 4) W.UnaccountedSpWrite))
         , ("indirect owned callees are outside the reported direct depth", depthOf [push4lr, 0xe12fff30, pop4pc, sub16, 0xe12fff1e] [("root", base, 12), ("callback", base + 12, 8)] "root" == Right 8)
+        , ("an undeclared transfer in an indirect owned callee refuses", missingCallback)
+        , ("a declared owned tail target adds its frame", (pathBytes <$> indirectPath [rootRow, callbackRow [OwnedTarget "leaf"]]) == Right 24)
+        , ("a retained alternative adds one reserve to the calling path",
+            (pathBytes <$> indirectPath [rootRow, callbackRow [OwnedTarget "leaf", RetainedTarget 0x100]]) == Right 72)
+        , ("table mode charges retained direct calls without adding sibling frames",
+            (pathBytes <$> stackPathWithTable (either error id (ELF.parseElf (textElf base (root ++ callee) functions)))
+              inRuntime (declare []) "root") == Right 108)
+        , ("inventory discovers nested transfers through a partial table",
+            inventory Nothing == Right [("root", 4, True)] &&
+              inventory (Just (declare [rootRow])) == Right [("root",4,True), ("callback",0,False)])
         , ("a restore of sp from r11 is accepted", depthOf [push4lr, sub16, 0xe1a0d00b, pop4pc] [("restore", base, 16)] "restore" == Right 24)
         , ("a register move into sp refuses", isLeft (depthOf [push4lr, 0xe1a0d000, pop4pc] [("moved", base, 12)] "moved"))
         , ("a load into sp refuses", isLeft (depthOf [push4lr, 0xe590d000, pop4pc] [("loaded", base, 12)] "loaded"))

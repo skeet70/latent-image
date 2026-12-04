@@ -98,7 +98,7 @@ const BANK_DOMAINS: [(u32, u32); 3] = [(0x016f_30cc, 0x016f_447c), FRAME_INPUTS[
 pub(super) const CURRENT_TASK: u32 = 0x4005_4760;
 pub(super) const CONTEXT_DEPTH: u32 = 0x4005_45a4;
 pub(super) const fn task_cell_physical(address: u32) -> u32 { address & !0x4000_0000 }
-const ROOT_TASK_NODE: u32 = 0x4005_ff0c + 56 * 42;
+pub(super) const ROOT_TASK_NODE: u32 = 0x4005_ff0c + 56 * 42;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct ReadDifference { address: u32, first: u8, later: u8 }

@@ -23,6 +23,7 @@ use std::process::ExitCode;
 mod saclac_cycle_route;
 use saclac_cycle_route::{AcquisitionPost, CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK, task_cell_physical};
 mod saclac_interface;
+mod saclac_retained_stack;
 mod time_interface;
 
 const CONTEXT_HIT_LIMIT: usize = 500_000;
@@ -608,6 +609,8 @@ struct DiagnosticDocument {
     #[serde(default)]
     dumps: Vec<DiagnosticDumpDecl>,
     lowest_after: Option<String>,
+    #[serde(default)]
+    retained_calls: Vec<saclac_retained_stack::Declaration>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -635,12 +638,14 @@ struct DiagnosticPlan {
     writes: Vec<DiagnosticRange>,
     dumps: Vec<DiagnosticDump>,
     lowest_after: Option<Address>,
+    retained_calls: Option<saclac_retained_stack::Calls>,
 }
 
 fn load_diagnostic(bytes: &[u8]) -> Result<DiagnosticPlan, String> {
     let document: DiagnosticDocument = serde_json::from_slice(bytes).map_err(|error| format!("diagnostic: {error}"))?;
     require(document.schema == 1, "diagnostic: unsupported schema")?;
-    require(!document.sites.is_empty() && document.sites.len() <= DIAGNOSTIC_SITE_LIMIT, "diagnostic: site count is outside bounds")?;
+    require((!document.sites.is_empty() || !document.retained_calls.is_empty()) && document.sites.len() <= DIAGNOSTIC_SITE_LIMIT,
+        "diagnostic: site count is outside bounds")?;
     require(!document.writes.is_empty() && document.writes.len() <= DIAGNOSTIC_RANGE_LIMIT, "diagnostic: write range count is outside bounds")?;
     let mut labels = BTreeSet::new();
     let mut addresses = BTreeSet::new();
@@ -700,7 +705,11 @@ fn load_diagnostic(bytes: &[u8]) -> Result<DiagnosticPlan, String> {
         sites.iter().find(|site| site.label == label).map(|site| site.address)
             .ok_or_else(|| "diagnostic: lowest-after names an undeclared site".to_owned())
     }).transpose()?;
-    Ok(DiagnosticPlan { sites, reads, writes, dumps, lowest_after })
+    let retained_calls = if document.retained_calls.is_empty() { None } else {
+        require(writes.len() == 1, "diagnostic: retained calls need one physical task stack range")?;
+        Some(saclac_retained_stack::Calls::parse(document.retained_calls, writes[0].clone())?)
+    };
+    Ok(DiagnosticPlan { sites, reads, writes, dumps, lowest_after, retained_calls })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -742,6 +751,8 @@ struct DiagnosticReport {
     dump_overflow: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     lowest: Option<LowestWrites>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_calls: Option<saclac_retained_stack::Calls>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -824,6 +835,7 @@ impl DiagnosticState {
     }
 
     fn hit(&mut self, machine: &Machine, stop: &Stop) -> Result<(), String> {
+        if let Some(calls) = &mut self.plan.retained_calls { calls.hit(machine, stop)?; }
         self.mark_site(Address(stop.address), stop.instructions);
         let Some(site) = self.plan.sites.iter().find(|site| site.address.0 == stop.address) else { return Ok(()) };
         if self.hits.len() >= DIAGNOSTIC_HIT_LIMIT {
@@ -887,6 +899,9 @@ impl DiagnosticState {
             let Some(start) = row.get("physical").and_then(serde_json::Value::as_u64) else { continue };
             let end = start.saturating_add(row.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0));
             if !self.plan.writes.iter().any(|range| start < u64::from(range.end.0) && u64::from(range.start.0) < end) { continue }
+            if let Some(calls) = &mut self.plan.retained_calls {
+                if source == "cpu-write" { calls.store(start, row)?; }
+            }
             if let Some(lowest) = &mut self.lowest {
                 if source == "cpu-write" {
                     let instructions = row.get("instructions").and_then(serde_json::Value::as_u64)
@@ -896,6 +911,7 @@ impl DiagnosticState {
                 }
                 continue;
             }
+            if self.plan.retained_calls.is_some() { continue; }
             if self.writes.len() < DIAGNOSTIC_WRITE_LIMIT {
                 self.writes.push(row.clone());
             } else {
@@ -921,6 +937,7 @@ impl DiagnosticState {
             write_overflow: self.write_overflow,
             dump_overflow: self.dump_overflow,
             lowest: self.lowest.clone(),
+            retained_calls: self.plan.retained_calls.clone(),
         }
     }
 }
@@ -2126,6 +2143,9 @@ fn drive() -> Result<(), String> {
     if let Some(diagnostic) = &diagnostic {
         for site in &diagnostic.plan.sites {
             require(sites.insert(site.address.0, SITE_LABEL.to_owned()).is_none(), "diagnostic: a site overlaps another trace site")?;
+        }
+        if let Some(calls) = &diagnostic.plan.retained_calls {
+            for address in calls.sites() { sites.entry(address.0).or_insert_with(|| SITE_LABEL.to_owned()); }
         }
     }
     if let Some(anchor) = &anchor {
