@@ -1,4 +1,5 @@
--- | Bounds owned frames and the direct call graph. Indirect owned callees are not covered.
+{-# LANGUAGE LambdaCase #-}
+-- | Bounds owned frames and direct or declared indirect calls.
 module EngineStack
   ( StackBudget (..)
   , taskOneBudget
@@ -8,6 +9,12 @@ module EngineStack
   , StackPath (..)
   , StackFrame (..)
   , stackPath
+  , RegisterSite (..)
+  , StackTarget (..)
+  , StackTable
+  , stackTable
+  , stackPathWithTable
+  , stackInventory
   , checkEngineStack
   ) where
 
@@ -52,6 +59,10 @@ data StackRefusal
   | MissingExtent Word32 Word32
   | DepthOverflow Word32
   | MissingRoot String
+  | UndeclaredTransfer RegisterSite
+  | InvalidTransferRow String Word32
+  | AmbiguousTransferRow Word32
+  | InvalidRetainedTarget Word32
   deriving (Eq, Show)
 
 data Function = Function {functionName :: String, functionStart :: Word32, functionEnd :: Word32}
@@ -69,11 +80,48 @@ data StackPath = StackPath
   }
   deriving (Eq, Show)
 
+data RegisterSite = RegisterSite
+  { transferSymbol :: String
+  , transferOffset :: Word32
+  , transferAddress :: Word32
+  , transferWord :: Word32
+  , transferRegister :: A32.Reg
+  , transferLinks :: Bool
+  }
+  deriving (Eq, Show)
+
+data StackTarget = OwnedTarget String | RetainedTarget Word32 deriving (Eq, Ord, Show)
+data StackTable = StackTable Word32 [(String, Word32, [StackTarget])] deriving Show
+
+stackTable :: Word32 -> [(String, Word32, String, [StackTarget])] -> Either String StackTable
+stackTable reserve rows = do
+  let keys = [(symbol, offset) | (symbol, offset, _, _) <- rows]
+  unless (length keys == S.size (S.fromList keys)) (Left "duplicate indirect stack site")
+  entries <- mapM (\(symbol, offset, evidence, targets) -> do
+    unless (not (null symbol) && offset `mod` 4 == 0 && any (`notElem` " \t\r\n") evidence
+      && not (null targets) && length targets == S.size (S.fromList targets)) (Left "invalid indirect stack row")
+    unless (reserve > 0 || all (\case OwnedTarget _ -> True; RetainedTarget _ -> False) targets)
+      (Left "retained indirect target needs a positive reserve")
+    pure (symbol, offset, targets)) rows
+  pure (StackTable reserve entries)
+
+data Analysis = Bound (Maybe StackTable) | Inventory (Maybe StackTable)
+data Edge = OwnedEdge Function | RetainedEdge Word32
+
 stackDepth :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal Word32
 stackDepth elf inRuntime root = pathBytes <$> stackPath elf inRuntime root
 
 stackPath :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal StackPath
-stackPath elf inRuntime root = do
+stackPath elf inRuntime root = fst <$> analyzeStack elf inRuntime (Bound Nothing) root
+
+stackPathWithTable :: ELF.Elf -> (Word32 -> Bool) -> StackTable -> String -> Either StackRefusal StackPath
+stackPathWithTable elf inRuntime table root = fst <$> analyzeStack elf inRuntime (Bound (Just table)) root
+
+stackInventory :: ELF.Elf -> (Word32 -> Bool) -> Maybe StackTable -> String -> Either StackRefusal [RegisterSite]
+stackInventory elf inRuntime table root = snd <$> analyzeStack elf inRuntime (Inventory table) root
+
+analyzeStack :: ELF.Elf -> (Word32 -> Bool) -> Analysis -> String -> Either StackRefusal (StackPath, [RegisterSite])
+analyzeStack elf inRuntime mode root = do
   let functions =
         [ Function (ELF.symbolName symbol) (ELF.symbolValue symbol) (ELF.symbolValue symbol + ELF.symbolSize symbol)
         | symbol <- ELF.elfSymbols elf, ELF.symbolKind symbol == ELF.FunctionSymbol, ELF.symbolSize symbol > 0
@@ -87,6 +135,33 @@ stackPath elf inRuntime root = do
         Nothing -> find (\function -> functionStart function <= target && target < functionEnd function) functions
       code function = [(address, word) | address <- [functionStart function, functionStart function + 4 .. functionEnd function - 4]
         , not (isData address), Just word <- [ELF.wordAt elf address]]
+      transfers function =
+        [ RegisterSite (functionName function) (address - functionStart function) address word register links
+        | (address, word) <- code function, Just (register, links) <- [registerTransfer address word] ]
+      named name = case [function | function <- functions, functionName function == name] of
+        [function] -> Right function
+        _ -> Left (MissingRoot name)
+      ownedEdge address target = OwnedEdge <$> maybe (Left (MissingExtent address target)) Right (owner target)
+      directEdge (address, target) = ownedEdge address target
+      fixedTarget address
+        | inRuntime pc = Just pc
+        | otherwise = do
+            word <- ELF.wordAt elf pc
+            case A32.decode pc word of
+              A32.Branch (A32.Cond 14) False target | inRuntime target -> Just target
+              _ -> Nothing
+        where pc = address .&. 0xbfffffff
+      declaredTarget (RetainedTarget address)
+        | address /= 0, address `mod` 4 == 0, fixedTarget address == Nothing = Right (RetainedEdge address)
+        | otherwise = Left (InvalidRetainedTarget address)
+      declaredTarget (OwnedTarget name) = OwnedEdge <$> named name
+      resolveRow byPc (name, offset, targets) = do
+        function <- named name
+        site <- maybe (Left (InvalidTransferRow name offset)) Right (find ((== offset) . transferOffset) (transfers function))
+        let address = transferAddress site
+        when (M.member address byPc) (Left (AmbiguousTransferRow address))
+        edges <- mapM declaredTarget targets
+        pure (M.insert address edges byPc)
       frame function = foldM (\depth (address, word) -> case effect function address word of
           W.Reserve amount -> pure (depth + toInteger amount)
           W.Refuse reason | reason `elem` [W.VariableReservation, W.UnaccountedSpWrite, W.FloatingPoint] ->
@@ -115,27 +190,60 @@ stackPath elf inRuntime root = do
         [ (address, target)
         | (address, word) <- code function
         , Just target <- [A32.directTarget address word]
-        , inRuntime target
+        , extended || inRuntime target
         , let call = case A32.decode address word of A32.Branch _ linked _ -> linked; _ -> True
         , call || target < functionStart function || target >= functionEnd function ]
+      table = case mode of Bound t -> t; Inventory t -> t
+      strict = case mode of Bound (Just _) -> True; _ -> False
+      extended = case mode of Bound Nothing -> False; _ -> True
+      extendedEdge (address, target) = case fixedTarget target of
+        Just owned -> ownedEdge address owned
+        Nothing -> Right (RetainedEdge target)
+      reserve = case table of Just (StackTable bytes _) -> bytes; Nothing -> 0
+      empty = StackPath 0 []
+  byPc <- case table of
+    Nothing -> Right M.empty
+    Just (StackTable _ rows) -> foldM resolveRow M.empty rows
+  entry <- named root
+  let edges function = do
+        direct <- mapM extendedEdge (callees function)
+        indirect <- mapM (\site -> case M.lookup (transferAddress site) byPc of
+          Just targets -> Right targets
+          Nothing | strict -> Left (UndeclaredTransfer site)
+          Nothing -> Right []) (transfers function)
+        pure (direct ++ concat indirect)
+      inventory seen [] = Right (M.elems seen)
+      inventory seen (function:rest)
+        | M.member (functionStart function) seen = inventory seen rest
+        | otherwise = do
+            next <- edges function
+            inventory (M.insert (functionStart function) (transfers function) seen) ([callee | OwnedEdge callee <- next] ++ rest)
       depthOf memo visiting function
         | Just depth <- M.lookup (functionStart function) memo = Right (depth, memo)
         | S.member (functionStart function) visiting = Left (Recursion (functionStart function))
         | otherwise = do
             local <- frame function
-            (deepest, memo') <- foldM (\(best, current) (address, target) -> do
-                callee <- maybe (Left (MissingExtent address target)) Right (owner target)
-                (path, after) <- depthOf current (S.insert (functionStart function) visiting) callee
-                pure (if pathBytes path > pathBytes best then path else best, after)) (StackPath 0 [], memo) (callees function)
+            next <- if strict then edges function else mapM directEdge (callees function)
+            (deepest, memo') <- foldM (\(best, current) edge -> do
+                (path, after) <- case edge of
+                  OwnedEdge callee -> depthOf current (S.insert (functionStart function) visiting) callee
+                  RetainedEdge address -> Right (StackPath reserve [StackFrame "<retained reserve>" address reserve], current)
+                pure (if pathBytes path > pathBytes best then path else best, after)) (empty, memo) next
             let depth = local + toInteger (pathBytes deepest)
             unless (depth <= toInteger (maxBound :: Word32)) (Left (DepthOverflow (functionStart function)))
             let path = StackPath (fromInteger depth)
                   (StackFrame (functionName function) (functionStart function) (fromInteger local) : pathFrames deepest)
             pure (path, M.insert (functionStart function) path memo')
-  entry <- case [function | function <- functions, functionName function == root] of
-    [function] -> Right function
-    _ -> Left (MissingRoot root)
-  fst <$> depthOf M.empty S.empty entry
+  case mode of
+    Inventory _ -> (empty,) . concat <$> inventory M.empty [entry]
+    Bound _ -> (,[]) . fst <$> depthOf M.empty S.empty entry
+
+registerTransfer :: Word32 -> Word32 -> Maybe (A32.Reg, Bool)
+registerTransfer address word = case A32.decode address word of
+  A32.BranchExchange _ links register | links || register /= A32.lr -> Just (register, links)
+  A32.DataProcessing _ A32.MOV False rd _ (A32.ShiftedImmediate register A32.LSL 0)
+    | rd == A32.pc && register /= A32.lr -> Just (register, False)
+  _ -> Nothing
 
 -- | The engine's depth from `rb_menu_engine_entry` plus the owned modal dispatcher's depth from
 -- `rb_modal_entry`, which can be above it, plus the stock margin, within the headroom.
