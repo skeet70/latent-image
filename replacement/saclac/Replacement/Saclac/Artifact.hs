@@ -17,6 +17,7 @@ module Replacement.Saclac.Artifact
   , retainedRegions
   , taskStackRuntime
   , taskStackBytes
+  , task43StackAllowances
   , taskCreateSite
   , taskCreateWord
   , trapWord
@@ -604,12 +605,12 @@ symbolKinds bytes =
 -- | Task43 receives the linked stack contract before its retained creation call.
 -- The linked gate counts direct owned frames. The other allowances are charged outside it.
 ownedStackBudget :: Word32
-ownedStackBudget = taskStackBytes - guardBand - retainedReserve - callbackAllowance - kernelFrames - interruptFrames
+ownedStackBudget = taskStackBytes - guardBand - 4096 - callbackAllowance - kernelFrames - interruptFrames
   where
-    retainedReserve = 4096
-    callbackAllowance = 2440
-    kernelFrames = 668
-    interruptFrames = 64
+    (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances
+
+task43StackAllowances :: (Word32, Word32, Word32)
+task43StackAllowances = (2440, 668, 64)
 
 guardBand :: Word32
 guardBand = 4096

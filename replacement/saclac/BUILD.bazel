@@ -246,6 +246,22 @@ sh_test(
     ] + _BANK_STACK_IMAGE,
 )
 
+_TASK43_BUDGET_INPUTS = [
+    ":saclac-extents",
+    "@lab_jq//:bin/jq",
+    ":saclac-image.elf",
+    "//replacement/rtos_platform:task43-platform-stack",
+    "task43-escaped-owned.jsonl",
+]
+
+sh_test(
+    name = "task43-stack-allowance-tests",
+    size = "small",
+    srcs = ["task43-budget-test.sh"],
+    args = ["$(rootpath %s)" % label for label in _TASK43_BUDGET_INPUTS],
+    data = _TASK43_BUDGET_INPUTS,
+)
+
 # One owned post, owned callback and client call entry per compared Root image variant, bound from
 # each link, so a single sites file observes the candidate and its wrong-driver-store control
 # through every relink. Owned callbacks come from the payload contract's declared identities.

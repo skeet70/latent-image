@@ -10,6 +10,7 @@ module EngineStack
   , StackPath (..)
   , StackFrame (..)
   , stackPath
+  , stackDirectPaths
   , RegisterSite (..)
   , StackTarget (..)
   , StackTable
@@ -164,6 +165,9 @@ stackDepth elf inRuntime root = pathBytes <$> stackPath elf inRuntime root
 
 stackPath :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal StackPath
 stackPath elf inRuntime root = fst <$> analyzeStack [StackImage elf inRuntime] (Bound Nothing) (StackEntrySymbol root)
+
+stackDirectPaths :: [StackImage] -> [StackEntry] -> [Either StackRefusal StackPath]
+stackDirectPaths images = map (fmap fst . analyzeStack images (Bound Nothing))
 
 stackPathWithTable :: ELF.Elf -> (Word32 -> Bool) -> StackTable -> String -> Either StackRefusal StackPath
 stackPathWithTable elf inRuntime table root =

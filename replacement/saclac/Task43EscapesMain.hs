@@ -48,14 +48,16 @@ audit elfPath bodyPath ownerPath tablePath output = do
       sources = M.fromListWith (<>) [(target, [source]) | (target, source) <- references <> raw <> callbacks, M.member target functions]
       interior = [(target, source) | (target, source) <- references, inside target, not (M.member target functions)]
       frame item = J.object ["symbol" .= W.frameSymbol item, "entry" .= W.frameEntry item, "bytes" .= W.frameBytes item]
-      strict = W.stackLinkedPaths [W.StackImage elf inside] table (map W.StackEntryAddress (M.keys sources))
-      bounds = M.fromAscList (zip (M.keys sources) strict)
+      images = [W.StackImage elf inside]
+      entries = map W.StackEntryAddress (M.keys sources)
+      directBounds = M.fromAscList (zip (M.keys sources) (W.stackDirectPaths images entries))
+      strictBounds = M.fromAscList (zip (M.keys sources) (W.stackLinkedPaths images table entries))
       report target sourcesAt =
         let names = N.sortWith (\name -> (take 1 name == "$", length name, name)) (N.fromList (functions M.! target))
-            result = case W.stackPath elf inside (N.head names) of
+            result = case directBounds M.! target of
               Left refusal -> ["refusal" .= show refusal]
               Right bound -> ["direct_bytes" .= W.pathBytes bound, "worst_direct_path" .= map frame (W.pathFrames bound)]
-            strictResult = case bounds M.! target of
+            strictResult = case strictBounds M.! target of
               Left refusal -> ["strict_refusal" .= show refusal]
               Right bound -> ["strict_bytes" .= W.pathBytes bound]
         in J.object (["address" .= target, "symbols" .= names, "evidence" .= sourcesAt, "has_address_relocation" .= S.member target sourceTargets] <> result <> strictResult)
