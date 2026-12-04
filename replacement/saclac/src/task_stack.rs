@@ -4,10 +4,24 @@ use core::{ptr::{addr_of_mut, read_volatile, write_volatile}, sync::atomic::{Ato
 
 const TASK: u32 = 43;
 const STOCK_STACK_BYTES: u32 = 0x1000;
-pub const STACK_BYTES: u32 = 0xb000;
+pub const STACK_BYTES: u32 = 0x8000;
 const HEAP_START: u32 = 0xa71a00;
 const ALLOCATING: u32 = 1;
 static STACK: AtomicU32 = AtomicU32::new(0);
+
+#[cold]
+#[inline(never)]
+fn halt_stack_guard() -> ! {
+    unsafe { core::arch::asm!("cpsid if", "2: b 2b", options(noreturn, nostack)) }
+}
+
+#[no_mangle]
+#[inline(never)]
+pub(super) extern "C" fn xm1_saclac_check_stack_guard() {
+    let base = STACK.load(Ordering::Acquire);
+    if base < HEAP_START { halt_stack_guard(); }
+    crate::driver::check_stack_paint(|at| unsafe { read_volatile((base + at) as *const u32) }, halt_stack_guard);
+}
 
 extern "C" {
     fn __saclac_runtime_malloc(bytes: u32) -> u32;

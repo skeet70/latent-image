@@ -45,5 +45,38 @@ pub fn receive_one<B: Backend>(queue: MessageQueue, caller: &TaskContext<'_, B>,
 }
 
 pub fn run<B: Backend>(queue: MessageQueue, caller: &TaskContext<'_, B>, ports: &mut impl Ports) -> ! {
-    loop { receive_one(queue, caller, ports); }
+    loop {
+        #[cfg(target_arch = "arm")]
+        crate::task_stack::xm1_saclac_check_stack_guard();
+        receive_one(queue, caller, ports);
+    }
+}
+
+#[cfg(any(test, target_arch = "arm"))]
+pub(super) const GUARD_BYTES: u32 = 4096;
+
+#[cfg(any(test, target_arch = "arm"))]
+pub(super) fn check_stack_paint(mut read: impl FnMut(u32) -> u32, halt: fn() -> !) {
+    for at in (0..GUARD_BYTES).step_by(size_of::<u32>()) {
+        if read(at) != u32::from_ne_bytes([43; size_of::<u32>()]) {
+            halt();
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn changed_stack_paint_does_not_return() {
+    struct Halted;
+    fn halt() -> ! { std::panic::panic_any(Halted) }
+
+    const PAINT: u32 = 0x2b2b_2b2b;
+    let mut band = [PAINT; 1024];
+    check_stack_paint(|at| band[at as usize / 4], halt);
+    for word in [0, 521, 1023] {
+        band[word] ^= 0x0000_0100;
+        let result = std::panic::catch_unwind(|| check_stack_paint(|at| band[at as usize / 4], halt));
+        assert!(result.is_err_and(|failure| failure.is::<Halted>()));
+        band[word] = PAINT;
+    }
 }

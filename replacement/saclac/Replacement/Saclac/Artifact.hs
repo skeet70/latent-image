@@ -321,7 +321,7 @@ taskStackRuntime :: Retained
 taskStackRuntime = Retained "__saclac_runtime_stack_words" 0x40a5b354
 
 taskStackBytes, taskCreateSite, taskCreateWord :: Word32
-taskStackBytes = 0xb000
+taskStackBytes = 32768
 taskCreateSite = 0xef8d1c
 taskCreateWord = 0xebe0b42d
 
@@ -602,9 +602,15 @@ symbolKinds bytes =
   ]
 
 -- | Task43 receives the linked stack contract before its retained creation call.
--- The retained reserve is separate from owned demand, not a callee-depth proof.
+-- The linked gate counts direct owned frames. The other allowances are charged outside it.
 ownedStackBudget :: Word32
-ownedStackBudget = taskStackBytes - 4096
+ownedStackBudget = taskStackBytes - guardBand - retainedReserve - callbackAllowance - kernelFrames - interruptFrames
+  where
+    guardBand = 4096
+    retainedReserve = 4096
+    callbackAllowance = 2440
+    kernelFrames = 668
+    interruptFrames = 64
 
 -- | Owned stack bytes a scanout or file-service entry may use.
 unitStackBudget :: Word32
