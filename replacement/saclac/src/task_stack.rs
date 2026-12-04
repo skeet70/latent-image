@@ -2,7 +2,7 @@
 
 use core::{ptr::{addr_of_mut, read_volatile, write_volatile}, sync::atomic::{AtomicU32, Ordering}};
 
-const TASK: u32 = 43;
+const TASK: u32 = crate::driver::TASK as u32;
 const STOCK_STACK_BYTES: u32 = 0x1000;
 pub const STACK_BYTES: u32 = 0x8000;
 const HEAP_START: u32 = 0xa71a00;
@@ -38,6 +38,7 @@ pub struct StackContract {
     runtime: *mut u32,
     heap_start: u32,
     heap_end: u32,
+    guard_bytes: u32,
 }
 unsafe impl Sync for StackContract {}
 
@@ -51,6 +52,7 @@ pub static XM1_SACLAC_TASK_STACK: StackContract = StackContract {
     runtime: addr_of_mut!(__saclac_runtime_stack_words).cast::<u32>(),
     heap_start: HEAP_START,
     heap_end: xm1_fixed_image_layout::IMAGE_BASE,
+    guard_bytes: crate::driver::GUARD_BYTES,
 };
 
 #[repr(transparent)]

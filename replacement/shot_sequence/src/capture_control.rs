@@ -84,6 +84,7 @@ impl CaptureControl {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, held: _, secondary_pending: _, setting_result: _ } = value; };
         unsafe {
             place_fields!(slot; record = None, held = false, secondary_pending = false);
             fill(place_field!(place_field!(slot, setting_result), 0), 0);

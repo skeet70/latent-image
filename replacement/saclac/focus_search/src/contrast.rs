@@ -340,6 +340,7 @@ impl FitPoint {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { contrast: _, position: _ } = value; };
         unsafe {
             place_fields!(slot; contrast = u32::MAX, position = 0x7fff);
         }
@@ -484,6 +485,7 @@ impl Context {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { phase: _, initial: _, accepted: _, samples: _, retained_beyond_high: _, hold: _, limits: _, step: _, direction: _, previous_direction: _, positions: _, reported: _, lens: _, previous_lens: _, lens_count: _, lens_changed: _, classes: _, reported_class: _, focus_entered: _, focus_position: _, focus_speed: _, focus_started: _, recent_peak: _, corrected: _, watch_reference: _, focus: _, display: _, pacing: _, stage: _, values: _, frame: _, bridge: _, ring: _, transition: _, monitor: _, search: _, peak: _, motion: _, tracks: _ } = value; };
         unsafe {
             place_fields!(slot;
                 phase = Phase::Direction, initial = Phase::Direction, accepted = false, samples = 0,

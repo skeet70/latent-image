@@ -33,6 +33,7 @@ impl S1Profile {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { taken: _, records: _ } = value; };
         use xm1_saclac_shared::{in_place::fill, place_field};
         unsafe {
             Taken::initialize(place_field!(slot, taken));

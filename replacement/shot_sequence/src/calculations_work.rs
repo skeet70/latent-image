@@ -42,6 +42,7 @@ impl Default for Processing {
 impl Processing {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self(_) = value; };
         unsafe { fill(place_field!(slot, 0), 0) };
     }
 
@@ -167,6 +168,7 @@ impl CalculationsWork {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, jobs: _, detail: _, processing: _, delivered: _ } = value; };
         unsafe {
             place_fields!(slot; record = None, jobs = 0, detail = 0, delivered = None);
             Processing::initialize(place_field!(slot, processing));

@@ -35,6 +35,7 @@ pub struct SubjectList {
 impl SubjectList {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { count: _, entries: _ } = value; };
         unsafe {
             place_field!(slot, count).write(0);
             for entry in elements(place_field!(slot, entries)) {
@@ -104,6 +105,7 @@ impl<T: Records + Platform + SubjectServices> Boundary for T {}
 impl Candidates {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { lists: _, tracked: _, summary: _, source: _, found: _ } = value; };
         unsafe {
             for list in elements(place_field!(slot, lists)) { SubjectList::initialize(list); }
             SubjectList::initialize(place_field!(slot, tracked));

@@ -52,6 +52,7 @@ pub struct Measurement {
 impl Measurement {
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { round: _, history: _, acquisition: _, acquisition_work: _, auxiliary: _, auxiliary_work: _, window: _, window_work: _, source: _, source_work: _, image: _, bookkeeping: _ } = value; };
         unsafe {
             Round::initialize(place_field!(slot, round));
             MeasurementHistory::initialize(place_field!(slot, history));

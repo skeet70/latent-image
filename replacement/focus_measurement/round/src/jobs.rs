@@ -35,6 +35,7 @@ impl CalculationJob {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, calculation: Calculation) {
+        let _ = |value: &Self| { let Self { calculation: _, state: _ } = value; };
         unsafe {
             place_fields!(slot; calculation = calculation, state = State::Disabled);
         }

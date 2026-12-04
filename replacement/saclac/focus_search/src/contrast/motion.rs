@@ -27,6 +27,7 @@ impl Motion {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { samples: _, level: _, interval: _, movement: _ } = value; };
         unsafe {
             place_fields!(slot; level = 0, interval = 0);
             fill(place_field!(slot, samples), 0);

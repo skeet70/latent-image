@@ -18,6 +18,7 @@ impl Return {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, state).write(ReturnState::Idle); }
     }
 
@@ -85,6 +86,7 @@ impl Secondary {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, state).write(SecondaryState::Idle); }
     }
 
@@ -179,6 +181,7 @@ impl Primary {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, record: _ } = value; };
         use xm1_saclac_shared::place_fields;
         unsafe { place_fields!(slot; state = PrimaryState::Idle, record = None); }
     }
@@ -447,6 +450,7 @@ impl Calculations {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, state).write(CalculationsState::Idle); }
     }
 

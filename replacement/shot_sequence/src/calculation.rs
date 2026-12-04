@@ -17,6 +17,7 @@ impl Calculation {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { pending: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, pending).write(Pending::None); }
     }
 

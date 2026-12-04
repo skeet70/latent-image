@@ -92,6 +92,7 @@ impl<M: StateMemory, X> ShotPorts<M, X> {
         memory: impl FnOnce(&mut MaybeUninit<M>),
         external: impl FnOnce(&mut MaybeUninit<X>),
     ) {
+        let _ = |value: &Self| { let Self { state: _, prepared: _, exposure: _, calculation: _, pipeline: _, finish: _, control: _, lens_return: _, secondary: _, primary: _, calculations: _, external: _, branch: _ } = value; };
         unsafe {
             ShotState::initialize(place_field!(slot, state), memory);
             Prepared::initialize(place_field!(slot, prepared));

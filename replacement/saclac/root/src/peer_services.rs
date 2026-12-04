@@ -36,6 +36,7 @@ impl<'a, M, B: Backend, L> Peers<'a, M, B, L> {
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, poster: &'a Poster<B>, machine: M, lens: L,
         adjustment: StockCallbackWord, lens_callback: StockCallbackWord, subject: StockCallbackWord,
     ) {
+        let _ = |value: &Self| { let Self { poster: _, machine: _, lens: _, callbacks: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; poster = poster, machine = machine, lens = lens);

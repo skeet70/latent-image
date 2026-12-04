@@ -60,6 +60,7 @@ impl Series {
 
     #[allow(unsafe_code)]
     fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { len: _, seconds: _, combined: _, reference: _ } = value; };
         unsafe {
             place_fields!(slot; len = 0);
             fill(place_field!(slot, seconds), 0);
@@ -137,6 +138,7 @@ impl PeakSearch {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { series: _, channel: _, channels: _, highest: _, lowest: _, peaks: _, fall_percent: _, rise_percent: _, best: _, best_class: _, rose: _, passed: _, turns: _, focus: _, stalls: _, directed: _, direction: _ } = value; };
         unsafe {
             place_fields!(slot;
                 channel = PeakChannel::Seconds, channels = Channels::NONE, fall_percent = 0, rise_percent = 0,

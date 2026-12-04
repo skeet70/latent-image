@@ -17,6 +17,7 @@ impl Contexts {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { slots: _ } = value; };
         use xm1_saclac_shared::{in_place::elements, place_field, place_fields};
         unsafe {
             for pair in elements(place_field!(slot, slots)) { place_fields!(pair; current = None, previous = None); }

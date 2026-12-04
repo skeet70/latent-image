@@ -28,6 +28,7 @@ pub struct State {
 impl State {
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { configuration: _, scan_drive: _, history: _ } = value; };
         use xm1_saclac_shared::place_field;
         unsafe {
             Configuration::initialize(place_field!(slot, configuration));
@@ -95,6 +96,7 @@ impl RecordBinding {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>, record: RecordHandle) {
+        let _ = |value: &Self| { let Self(_) = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, 0).write(Cell::new(record)); }
     }
     pub fn set(&self, record: RecordHandle) {

@@ -39,6 +39,7 @@ impl Pipeline {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { stage: _, active: _, record: _ } = value; };
         use xm1_saclac_shared::place_fields;
         unsafe { place_fields!(slot; stage = Stage::Idle, active = false, record = None); }
     }

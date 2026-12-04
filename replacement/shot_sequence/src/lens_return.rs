@@ -79,6 +79,7 @@ impl LensReturn {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, request: _, lens_state: _, target: _, delta: _, speed: _ } = value; };
         unsafe {
             place_fields!(slot; record = None, lens_state = 0, target = 0, delta = 0, speed = 0);
             ReferenceRequest::initialize_zero(place_field!(slot, request));

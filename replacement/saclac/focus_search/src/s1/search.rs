@@ -295,6 +295,7 @@ impl Search {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { phase: _, evaluated: _, samples: _, record: _, record_step: _, timing: _, frame: _, values: _, limits: _, beyond_high: _, step: _, rate: _, speed: _, direction: _, previous_direction: _, positions: _, reported: _, classes: _, reported_class: _, report_status: _, best: _, trend: _, climb: _, track: _, fit: _, sweep: _ } = value; };
         unsafe {
             place_fields!(slot;
                 phase = None, evaluated = false, samples = 0, record_step = 0, timing = 0, beyond_high = false,

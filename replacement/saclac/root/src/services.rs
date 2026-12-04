@@ -37,6 +37,7 @@ impl<P> Services<xm1_saclac_shared::stock::Guest, xm1_saclac_profile_records::st
     pub(crate) unsafe fn initialize(slot: &mut core::mem::MaybeUninit<Self>, peers: impl FnOnce(&mut core::mem::MaybeUninit<P>),
         round_callbacks: crate::round_services::Callbacks,
     ) {
+        let _ = |value: &Self| { let Self { machine: _, stock: _, commands: _, records: _, entries: _, peers: _, acquisition: _, search: _, selection_publication: _, round_callbacks: _, pipeline: _, s1_waiting: _ } = value; };
         use xm1_saclac_profile_records::stock::{Stock as Entries, StockMemory};
         use xm1_saclac_shared::{place_field, place_fields, stock::Guest};
         unsafe {

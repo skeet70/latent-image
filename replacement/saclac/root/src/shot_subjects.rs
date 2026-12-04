@@ -19,6 +19,7 @@ pub struct Workspace { bytes: [u8; BYTES] }
 impl Workspace {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { bytes: _ } = value; };
         use xm1_saclac_shared::{in_place::fill, place_field};
         unsafe { fill(place_field!(slot, bytes), 0) };
     }

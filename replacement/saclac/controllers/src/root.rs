@@ -64,6 +64,7 @@ impl Root {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { mode: _, release_s1: _ } = value; };
         use xm1_saclac_shared::place_fields;
         unsafe { place_fields!(slot; mode = Mode::Stopped, release_s1 = false); }
     }

@@ -88,6 +88,7 @@ impl Tracks {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { extent: _, extent_newest: _, extent_mark: _, scan: _, scan_newest: _, scan_mark: _, crossings: _, turns: _, steep_rises: _, runs: _, flag: _, path: _, mark: _, turn: _ } = value; };
         unsafe {
             place_fields!(slot;
                 extent_newest = None, extent_mark = None, scan_newest = None, scan_mark = None, crossings = 0,

@@ -110,6 +110,7 @@ impl Search {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { probes: _, turns: _, falling: _, rising: _, still: _, climbing: _, probed: _, waits: _, lens_seen: _, decision: _, reported: _, retrace: _, trend: _, previous_trend: _, sum: _, average: _, previous_average: _, count: _, contrast: _, previous_contrast: _, start_contrast: _, change: _, previous_change: _, position: _, previous_position: _, class: _, settle: _, settle_armed: _, peak_start: _, peak_marks: _, peak_contrast: _, focus_motion: _, focus_marks: _, focus_bytes: _, restart_pending: _, second_channel: _, fit: _, fit_points: _, selected_bytes: _, level_holds: _ } = value; };
         unsafe {
             place_fields!(slot;
                 probes = 0, turns = 0, falling = 0, rising = 0, still = 0, climbing = false, probed = 0, waits = 0,

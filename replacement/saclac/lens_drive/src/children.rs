@@ -20,6 +20,7 @@ impl LensChildren {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { bring_up: _, live: _, s1: _ } = value; };
         use xm1_saclac_shared::place_field;
         unsafe {
             bring_up::BringUp::initialize(place_field!(slot, bring_up));

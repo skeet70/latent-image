@@ -162,6 +162,7 @@ impl Source {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { tick: _, summary: _, means: _, rows: _, lengths: _, positions: _, strength: _, submitted_timing: _, submitted_level: _, changed: _ } = value; };
         unsafe {
             place_fields!(slot; tick = 0, strength = SourceStrength(0), submitted_timing = TimingWord(0), submitted_level = 0, changed = false);
             {

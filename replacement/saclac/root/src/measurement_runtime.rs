@@ -48,6 +48,7 @@ impl<'s, M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Cal
         geometry: &'s InPlaceCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>, record: &'s RecordBinding,
         shot: &'s InPlaceCell<ShotPorts<S, X>>,
     ) {
+        let _ = |value: &Self| { let Self { services: _, geometry: _, recognition: _, shot: _, session: _, measurement: _, search: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; services = services, geometry = geometry, recognition = recognition, shot = shot);

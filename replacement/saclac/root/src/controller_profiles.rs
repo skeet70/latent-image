@@ -24,6 +24,7 @@ pub struct Profiles {
 impl Profiles {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { live: _, live_record: _, statistics: _, view: _, s1_statistics: _, s1_profile: _, preparation: _ } = value; };
         unsafe {
             place_field!(slot, live_record).write(Cell::new(record_handle_from_a2(u32::MAX)));
             InPlaceCell::initialize(place_field!(slot, live), LiveProfile::initialize);

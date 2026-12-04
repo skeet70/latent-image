@@ -521,6 +521,7 @@ impl Controller {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, current: _, measured: _, restore: _, ready: _, preparation: _, motion: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; state = State::Idle, current = None, measured = false, motion = MotionSetting(0));

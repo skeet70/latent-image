@@ -24,6 +24,7 @@ impl<'a> ExposurePlacement<'a> {
     /// A host pointer outside the guest's 32-bit address space is refused, never truncated.
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>, context: &'a InPlaceCell<ExposureContext>) -> Result<(), AddressWidth> {
+        let _ = |value: &Self| { let Self { context: _, columns: _, measurements: _, subjects: _ } = value; };
         let exposure = context.borrow();
         unsafe {
             place_field!(slot, context).write(context);

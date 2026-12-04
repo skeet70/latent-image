@@ -90,6 +90,7 @@ impl Round {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { phase: _, fan: _, selected: _, enabling: _, draining: _, search_allowed: _, pending_clear: _, planner: _ } = value; };
         unsafe {
             place_fields!(slot; phase = Phase::Dormant, fan = Fan::Ready, selected = Lanes::empty(), enabling = Lanes::empty(),
             draining = Lanes::empty(), search_allowed = false, pending_clear = None);

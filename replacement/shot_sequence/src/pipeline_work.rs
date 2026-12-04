@@ -444,6 +444,7 @@ impl PipelineWork {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, mode: _, plan: _, work: _, flags: _, progress: _, frame: _, phase: _, sample: _, scan_request: _, adjustment_gated: _, tone_status: _, raw_check: _, snapshot: _, scaled_index: _, bound: _, frame_point: _ } = value; };
         use xm1_saclac_interface::pipeline::ScanWindow;
         unsafe {
             place_fields!(slot; record = None, mode = 0, plan = None, work = None, frame = FrameFlags(0), phase = 0,

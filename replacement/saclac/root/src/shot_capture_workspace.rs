@@ -23,6 +23,7 @@ impl Default for Workspace {
 impl Workspace {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { configuration: _, reference: _, areas: _ } = value; };
         use xm1_saclac_shared::{in_place::fill, place_field};
         unsafe {
             CaptureConfiguration::initialize(place_field!(slot, configuration));

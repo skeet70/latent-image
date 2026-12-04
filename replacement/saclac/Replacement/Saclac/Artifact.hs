@@ -606,11 +606,13 @@ symbolKinds bytes =
 ownedStackBudget :: Word32
 ownedStackBudget = taskStackBytes - guardBand - retainedReserve - callbackAllowance - kernelFrames - interruptFrames
   where
-    guardBand = 4096
     retainedReserve = 4096
     callbackAllowance = 2440
     kernelFrames = 668
     interruptFrames = 64
+
+guardBand :: Word32
+guardBand = 4096
 
 -- | Owned stack bytes a scanout or file-service entry may use.
 unitStackBudget :: Word32
@@ -737,10 +739,10 @@ checkTaskStackContract admitted = do
         && sectionLow section <= low
         && toInteger low + toInteger bytes <= toInteger (sectionLow section) + toInteger (sectionBytes section))
         (admittedSections admitted)
-  require (F.symbolSize metadata == 24 && begin `mod` 4 == 0
-    && allocatedReadOnly begin 24
-    && map (wordAt admitted . (begin +)) [0, 4 .. 20]
-       == [0x31545354, 43, taskStackBytes, retainedAddress taskStackRuntime, 0xa71a00, Fixed.imageBase]
+  require (F.symbolSize metadata == 28 && begin `mod` 4 == 0
+    && allocatedReadOnly begin 28
+    && map (wordAt admitted . (begin +)) [0, 4 .. 24]
+       == [0x31545354, 43, taskStackBytes, retainedAddress taskStackRuntime, 0xa71a00, Fixed.imageBase, guardBand]
     && F.symbolSize constructor == 56 && constructorBegin `mod` 4 == 0
     && allocatedReadOnly constructorBegin 56
     && map (wordAt admitted . (constructorBegin +)) [0, 4 .. 52]

@@ -39,6 +39,7 @@ impl S1Lens {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, state).write(State::Idle); }
     }
 

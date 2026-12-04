@@ -36,6 +36,7 @@ impl SelectionMemory {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { current: _, saved: _, value_changed: _ } = value; };
         unsafe {
             place_fields!(slot; value_changed = false);
             let initialize_preset = |preset: &mut core::mem::MaybeUninit<LensPreset>| {

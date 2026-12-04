@@ -117,6 +117,7 @@ impl ImageJob {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { phase: _, image_pending: _, channel: _, image: _, snapshot: _, area: _ } = value; };
         unsafe {
             place_fields!(slot; phase = Phase::Disabled, image_pending = false, channel = ImageChannel(0), image = None, snapshot = None);
             {

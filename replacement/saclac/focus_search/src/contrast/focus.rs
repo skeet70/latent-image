@@ -55,6 +55,7 @@ impl Focus {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { contrast: _, count: _, strikes: _, falls: _, rises: _, inputs: _, outputs: _, fall_percent: _, rise_percent: _, step_base: _, watch_tens: _, strike_limit: _, pinned_setting: _ } = value; };
         unsafe {
             place_fields!(slot;
                 contrast = 0, count = 0, strikes = 0, falls = 0, rises = 0, fall_percent = 0, rise_percent = 0,

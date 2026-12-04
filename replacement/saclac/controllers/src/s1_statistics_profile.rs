@@ -85,6 +85,7 @@ pub struct Taken {
 impl Taken {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { job: _, capture_window: _, format_value: _, output_fourth: _, exposure: _, corrected: _, source: _, capture_first: _, option_first: _ } = value; };
         use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
         unsafe {
             place_fields!(slot; format_value = 0, output_fourth = 0, capture_first = 0, option_first = 0);

@@ -71,6 +71,7 @@ impl Acquisition {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, branch: Branch) {
+        let _ = |value: &Self| { let Self { branch: _, stage: _, pass: _ } = value; };
         unsafe {
             place_fields!(slot; branch = branch, stage = Stage::Disabled, pass = Pass::First);
         }

@@ -43,6 +43,7 @@ impl Series {
 
     #[allow(unsafe_code)]
     fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { len: _, seconds: _, combined: _, reference: _ } = value; };
         unsafe {
             place_fields!(slot; len = 0);
             fill(place_field!(slot, seconds), 0);
@@ -100,6 +101,7 @@ impl Sweep {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { ends: _, combined: _, follows: _, rose: _, passed: _, highest: _, lowest: _, series: _, best: _, best_class: _, near: _ } = value; };
         unsafe {
             place_fields!(slot;
                 combined = false, follows = Channels::NONE, rose = Channels::NONE, passed = Channels::NONE,

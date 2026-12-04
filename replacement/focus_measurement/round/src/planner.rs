@@ -96,6 +96,7 @@ impl Planner {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { first_cursor: _, second_cursor: _, phase: _, mode: _, first_running: _, second_running: _ } = value; };
         unsafe {
             place_fields!(slot; first_cursor = 0, second_cursor = 0, phase = Phase::First, mode = Mode::Default, first_running = None, second_running = None);
         }

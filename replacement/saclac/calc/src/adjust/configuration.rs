@@ -268,6 +268,7 @@ impl Default for Configuration {
 impl Configuration {
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { acquisition_timing: _, refresh: _, controller_flags: _, classes: _, offsets: _, measurement: _, class: _, dominant: _, offset: _, average: _ } = value; };
         use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
         unsafe {
             place_fields!(slot; acquisition_timing = 0, refresh = false, class = MotionClass::Zero,

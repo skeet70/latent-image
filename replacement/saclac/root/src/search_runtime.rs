@@ -31,6 +31,7 @@ impl<M, R, E, P> Clone for SearchSession<'_, M, R, E, P> {
 impl<'s, M: Machine + Clone, R: Memory, E: StockEntries, P> SearchSession<'s, M, R, E, P> {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, services: &'s InPlaceCell<Services<M, R, E, P>>, record: &'s RecordBinding) {
+        let _ = |value: &Self| { let Self { services: _, record: _ } = value; };
         use xm1_saclac_shared::place_fields;
         unsafe { place_fields!(slot; services = services, record = record); }
     }

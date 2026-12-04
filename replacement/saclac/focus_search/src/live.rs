@@ -121,6 +121,7 @@ impl<S: LiveStrategy> LiveSearch<S> {
         strategy: impl FnOnce(&mut core::mem::MaybeUninit<S>),
         context: impl FnOnce(&mut core::mem::MaybeUninit<S::Context>),
     ) {
+        let _ = |value: &Self| { let Self { strategy: _, context: _, lane: _, activity: _, evaluating: _, bridging: _ } = value; };
         unsafe {
             strategy(place_field!(slot, strategy));
             context(place_field!(slot, context));

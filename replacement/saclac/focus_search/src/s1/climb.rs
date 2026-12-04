@@ -43,6 +43,7 @@ impl Climb {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { samples: _, toward: _, still: _, turns: _, rising: _, unsettled: _, settled: _, reported: _ } = value; };
         unsafe {
             place_fields!(slot; samples = 0, still = 0, turns = 0, rising = false, unsettled = 0, settled = false);
             fill(place_field!(slot, toward), 0);

@@ -133,6 +133,7 @@ pub struct CaptureConfiguration {
 impl CaptureConfiguration {
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { published: _ } = value; };
         unsafe { core::ptr::addr_of_mut!((*slot.as_mut_ptr()).published).write(false) };
     }
 

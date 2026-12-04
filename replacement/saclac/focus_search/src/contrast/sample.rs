@@ -88,6 +88,7 @@ impl Values {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { level: _, previous_level: _, combined: _, seconds: _, levels: _, reference: _, unsettled: _, flag: _, scan_pairs: _, scan_reference: _, scan_levels: _, focus_raw: _, focus_value: _, focus_correction: _, contrast: _, contrast_other: _ } = value; };
         unsafe {
             place_fields!(slot;
                 level = 0, previous_level = 0, reference = 0, unsettled = false, flag = 0, scan_reference = 0,
@@ -176,6 +177,7 @@ impl Frame {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { selected: _, previous_selected: _, selected_samples: _, pinned: _, parameter: _, status_flag: _, profile_class: _, corrects_position: _, correction_source: _, correction_class: _, record_mode: _, pinned_setting: _, mark: _, step_class: _, watch: _, scan_allowed: _, scan: _, levels: _, scan_flag: _ } = value; };
         unsafe {
             place_fields!(slot;
                 selected = 0, previous_selected = 0, selected_samples = 0, pinned = 0, parameter = 0,
@@ -238,6 +240,7 @@ impl Bridge {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { speed: _, window: _, lead: _, lens_mode: _, rate: _, scanning: _, scan: _, scan_sampled: _, last_report: _ } = value; };
         unsafe {
             place_fields!(slot;
                 speed = 0, lead = 0, lens_mode = 0, rate = 0, scanning = false, scan = ScanState::Running,
@@ -301,6 +304,7 @@ const RING_ENTRY: RingEntry = RingEntry { contrast: 0, area_levels: [0; 2], focu
 impl RingEntry {
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { contrast: _, area_levels: _, focus_value: _, position: _, class: _ } = value; };
         unsafe {
             place_fields!(slot; contrast = 0, focus_value = 0, position = LensPosition(0), class = 0);
             fill(place_field!(slot, area_levels), 0);
@@ -322,6 +326,7 @@ impl Ring {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { entries: _, newest: _ } = value; };
         unsafe {
             place_fields!(slot; newest = None);
             for item in elements(place_field!(slot, entries)) {
@@ -369,6 +374,7 @@ impl Transition {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { restarted: _, focus_ready: _, return_ready: _, hold_mode: _, focus_reported: _, return_stage: _, peak_stage: _, cleared: _ } = value; };
         unsafe {
             place_fields!(slot;
                 restarted = 0, focus_ready = 0, return_ready = 0, hold_mode = 0, focus_reported = 0,
@@ -407,6 +413,7 @@ impl Monitor {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { active: _, watch: _, settled: _, restart: _, moved: _, mark: _ } = value; };
         unsafe {
             place_fields!(slot; active = false, watch = Watch::Scene, settled = false, restart = false, moved = None, mark = 0);
         }

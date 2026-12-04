@@ -23,6 +23,7 @@ pub struct ExposureState {
 impl ExposureState {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { context: _, selected: _ } = value; };
         unsafe {
             InPlaceCell::initialize(place_field!(slot, context), ExposureContext::initialize);
             place_field!(slot, selected).write(Cell::new(None));

@@ -229,6 +229,7 @@ impl S1Statistics {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, view_active: _, retune_pending: _, restart_requested: _, lens_pending: _, results_closed: _, finished: _, restarted: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; state = State::Idle, view_active = false, retune_pending = false, restart_requested = false,

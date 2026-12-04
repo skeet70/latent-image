@@ -77,6 +77,7 @@ impl LiveWork {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { summary: _, statistics: _, change: _, selection: _, guard: _, program_changed: _, recording_selection: _, program_tail: _, timing: _, changed: _ } = value; };
         unsafe {
             place_fields!(slot; program_changed = false, recording_selection = false, timing = TimingWord(0), changed = false);
             {

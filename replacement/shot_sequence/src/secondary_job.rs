@@ -102,6 +102,7 @@ impl SecondaryResult {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { enabled: _, key: _, evaluation: _ } = value; };
         unsafe {
             place_field!(slot, enabled).write(false);
             fill(place_field!(slot, key), 0);
@@ -162,6 +163,7 @@ impl SecondaryJob {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, selection: _, measurements: _, delivered: _, processing: _, geometry: _ } = value; };
         unsafe {
             place_fields!(slot; record = None, measurements = 0, delivered = None);
             place_fields!(place_field!(slot, selection); selection = 0, first = 0, second = 0, auxiliary = 0);

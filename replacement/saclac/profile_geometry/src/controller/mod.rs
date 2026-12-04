@@ -133,6 +133,7 @@ impl<M: Memory, P, T: ProfileTables> ProfileGeometry<M, P, T> {
     pub unsafe fn initialize_storage(slot: &mut core::mem::MaybeUninit<Self>, memory: M,
         ports: impl FnOnce(&mut core::mem::MaybeUninit<P>), tables: T,
     ) {
+        let _ = |value: &Self| { let Self { memory: _, ports: _, profiles: _ } = value; };
         use xm1_saclac_shared::place_field;
         unsafe {
             place_field!(slot, memory).write(memory);

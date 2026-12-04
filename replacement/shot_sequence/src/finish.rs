@@ -18,6 +18,7 @@ impl Finish {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { moves: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, moves).write(None); }
     }
 

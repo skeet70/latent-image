@@ -19,6 +19,7 @@ pub struct Steps {
 impl Steps {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { exposure: _, calculation: _, pipeline: _, finish: _ } = value; };
         use xm1_saclac_shared::place_field;
         unsafe {
             Exposure::initialize(place_field!(slot, exposure));
@@ -60,6 +61,7 @@ impl HalfPress {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { step: _, record: _ } = value; };
         use xm1_saclac_shared::place_fields;
         unsafe { place_fields!(slot; step = HalfPressStep::Idle, record = None); }
     }
@@ -148,6 +150,7 @@ impl Live {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { step: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, step).write(LiveStep::Idle); }
     }
 

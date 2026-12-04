@@ -56,9 +56,12 @@ pub fn run<B: Backend>(queue: MessageQueue, caller: &TaskContext<'_, B>, ports: 
 pub(super) const GUARD_BYTES: u32 = 4096;
 
 #[cfg(any(test, target_arch = "arm"))]
+pub(super) const TASK: u8 = 43;
+
+#[cfg(any(test, target_arch = "arm"))]
 pub(super) fn check_stack_paint(mut read: impl FnMut(u32) -> u32, halt: fn() -> !) {
     for at in (0..GUARD_BYTES).step_by(size_of::<u32>()) {
-        if read(at) != u32::from_ne_bytes([43; size_of::<u32>()]) {
+        if read(at) != u32::from_ne_bytes([TASK; size_of::<u32>()]) {
             halt();
         }
     }

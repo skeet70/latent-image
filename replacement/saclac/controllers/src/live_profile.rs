@@ -139,6 +139,7 @@ impl LiveProfile {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { selection_active: _, primary_applied: _, prepared: _, selection_mode: _ } = value; };
         use xm1_saclac_shared::place_fields;
         unsafe { place_fields!(slot; selection_active = false, primary_applied = false, prepared = Prepared::None, selection_mode = 0); }
     }

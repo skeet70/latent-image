@@ -153,6 +153,7 @@ impl<T: ProfileTables> Profiles<T> {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, tables: T) {
+        let _ = |value: &Self| { let Self { tables: _ } = value; };
         unsafe { xm1_saclac_shared::place_field!(slot, tables).write(tables); }
     }
 

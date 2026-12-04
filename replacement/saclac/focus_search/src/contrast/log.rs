@@ -82,6 +82,7 @@ impl DebugDisplay {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { initialized: _, skipped: _, rows: _, shown: _ } = value; };
         unsafe {
             place_fields!(slot; initialized = false, skipped = 0, shown = 0);
             for item in elements(place_field!(slot, rows)) {

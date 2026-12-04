@@ -97,6 +97,7 @@ impl S1Search {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, evaluating: _, driving: _, search: _ } = value; };
         unsafe {
             place_fields!(slot; state = State::Idle, evaluating = false, driving = false);
             Search::initialize_in_place(place_field!(slot, search));

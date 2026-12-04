@@ -68,6 +68,21 @@ macro_rules! word {
 
 fn initialize_shot_callbacks(slot: &mut MaybeUninit<shot_services::Callbacks<'static>>) {
     unsafe {
+        let _ = |value: &shot_services::Callbacks<'_>| {
+            use shot_services::*;
+            let Callbacks {
+                exposure: crate::exposure_services::Callbacks { evaluation: _, correction: _ },
+                calculation: _, statistics: _, capture_selection_hook: _,
+                capture_calculations: CaptureCalculationCallbacks { first: _, second: _, third: _, fourth: _, area_evaluation: _ },
+                moves: LensMoveCallbacks { finish_relative: _, finish_absolute: _, capture_relative: _, capture_absolute: _ },
+                capture_statistics: CaptureStatisticsCallbacks { setup: _, setting: _, primary_setting: _ },
+                measurement: MeasurementCallbacks { finished: _, ready: _, transferred: _ },
+                capture_image: CaptureImageCallbacks { end: _, outputs: _, readout: _, delivery: _, complete: _, notice: _, command_c: _, command_28: _ },
+                pipeline: PipelineCallbacks { raw_calculated: _, tone_calculated: _, gradation_calculated: _, raw_checked: _,
+                    frame_prepared: _, tone_progress: _, tone_finished: _, output: _, commit: _, statistics: _,
+                    statistics_commit: _, statistics_progress: _, progress_gate: _ },
+            } = value;
+        };
         place_fields!(place_field!(slot, exposure);
             evaluation = word!(cb::xm1_saclac_root_exposure_evaluated),
             correction = word!(cb::xm1_saclac_root_exposure_corrected));
@@ -125,6 +140,10 @@ fn initialize_shot_callbacks(slot: &mut MaybeUninit<shot_services::Callbacks<'st
 
 #[inline(never)]
 unsafe fn initialize(marker: &'static u32) -> &'static Root {
+    let _ = |value: &Owner| {
+        let Owner { poster: _, services: _, geometry: _, recognition: _, exposure: _, placement: _, subjects: _,
+            capture: _, motion: _, live_record: _, s1_record: _, shot: _, root: _ } = value;
+    };
     let owner = unsafe { READY.initialize::<_, Infallible>(addr_of_mut!(OWNER), |owner| {
         macro_rules! field {
             ($name:ident) => { project(addr_of_mut!((*owner).$name)) };

@@ -51,6 +51,7 @@ impl Window {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { power_held: _ } = value; };
         unsafe {
             place_fields!(slot; power_held = false);
         }

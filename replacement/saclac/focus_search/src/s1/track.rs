@@ -23,6 +23,7 @@ impl Track {
 
     #[allow(unsafe_code)]
     pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { rises: _, turns: _, unsteady: _, rising: _ } = value; };
         unsafe {
             place_fields!(slot; rises = 0, turns = 0, unsteady = 0, rising = false);
         }

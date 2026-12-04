@@ -176,6 +176,7 @@ impl StatisticsSetting {
 
     #[allow(unsafe_code)]
     pub fn initialize_zero(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self(_) = value; };
         unsafe {
             let bytes = addr_of_mut!((*slot.as_mut_ptr()).0).cast::<[MaybeUninit<u8>; Self::BYTES]>();
             for byte in &mut *bytes { byte.write(0); }

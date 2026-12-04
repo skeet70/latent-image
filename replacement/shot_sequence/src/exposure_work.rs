@@ -42,6 +42,7 @@ pub struct ExposureSetup {
 impl ExposureSetup {
     #[allow(unsafe_code)]
     fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, live: _, mask: _, mode: _, selection: _, lens_reference: _, source: _, option: _, refinement_pass: _, subjects: _, summary: _, frame: _ } = value; };
         unsafe {
             place_fields!(slot; record = None, live = false, mask = HalfPressMask(0), mode = HalfPressMode(0),
                 selection = SelectionKind(0), lens_reference = LensReference(0), source = 0, option = 0, refinement_pass = false, frame = None);
@@ -77,6 +78,7 @@ pub struct ExposureWork {
 impl ExposureWork {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { setup: _, measured: _, checked: _, release: _, evaluation: _, correction: _, last_correction: _, area_values: _, return_mode: _ } = value; };
         unsafe {
             ExposureSetup::initialize(place_field!(slot, setup));
             place_fields!(slot; measured = MeasuredEntry(0), checked = MeasuredEntry(0), release = ReleaseStatus(0), return_mode = 0);

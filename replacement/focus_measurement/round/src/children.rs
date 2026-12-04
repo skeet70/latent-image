@@ -27,6 +27,7 @@ impl S1Acquisition {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { acquisition: _, work: _ } = value; };
         unsafe {
             Acquisition::initialize(place_field!(slot, acquisition), Branch::S1);
             S1Work::initialize_in_place(place_field!(slot, work));

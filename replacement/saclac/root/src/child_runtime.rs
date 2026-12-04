@@ -37,6 +37,7 @@ impl<'s, M: Machine + Clone, R: Memory, E: StockEntries,
         geometry: &'s InPlaceCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>,
         live_record: &'s RecordBinding, s1_record: &'s RecordBinding, shot_ports: &'s InPlaceCell<ShotPorts<S, X>>,
     ) {
+        let _ = |value: &Self| { let Self { services: _, measurement: _, acquisition: _, search: _, session: _, lens: _, shot: _, shot_ports: _, terminal: _ } = value; };
         unsafe {
             place_fields!(slot; services = services, shot_ports = shot_ports, terminal = Cell::new(None));
             SearchSession::initialize(place_field!(slot, session), services, s1_record);

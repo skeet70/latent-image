@@ -162,6 +162,7 @@ impl Router {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, waiting: _, deferred: _, lens_stop: _, bridge: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; state = State::Idle, deferred = 0, lens_stop = false);

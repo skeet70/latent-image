@@ -39,6 +39,7 @@ impl S1Work {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { level: _, rate_pair: _, primary_pending: _, selection_pending: _, program: _ } = value; };
         unsafe {
             place_fields!(slot; level = 0, primary_pending = false, selection_pending = false, program = Program(0));
             fill(place_field!(slot, rate_pair), 0);

@@ -29,6 +29,7 @@ impl Capture {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, record: _, lens_return: _, secondary: _, primary: _, calculations: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; state = State::Idle, record = None);

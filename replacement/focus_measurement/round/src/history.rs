@@ -62,6 +62,7 @@ impl MeasurementHistory {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { started: _, newest: _, entries: _ } = value; };
         unsafe {
             place_fields!(slot; started = false, newest = HistorySlot(0));
             for item in elements(place_field!(slot, entries)) {

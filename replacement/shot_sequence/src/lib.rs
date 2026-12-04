@@ -68,6 +68,7 @@ impl Shot {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { steps: _, half_press: _, live: _, capture: _ } = value; };
         use xm1_saclac_shared::place_field;
         unsafe {
             Steps::initialize(place_field!(slot, steps));

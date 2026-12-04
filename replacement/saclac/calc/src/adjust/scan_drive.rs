@@ -133,6 +133,7 @@ pub struct ScanDrive {
 impl ScanDrive {
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { profile: _, start_time: _, interval: _, timing: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; start_time = 0, interval = 0);

@@ -39,6 +39,7 @@ impl Default for AcquisitionState {
 impl AcquisitionState {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { selection: _, grids: _ } = value; };
         use xm1_saclac_shared::{in_place::{elements, fill}, place_field};
         unsafe {
             SelectionMemory::initialize(place_field!(slot, selection));

@@ -68,7 +68,7 @@ impl Drop for ResetOnFailure<'_> {
 }
 
 /// The value is valid whenever the cell is valid. The borrow gate covers all access to it.
-/// Like `RefCell<T>`, the borrow flag is at offset zero and the value starts at its alignment.
+/// `repr(C)` puts the borrow flag first; the composition asserts the linked cell sizes.
 #[repr(C)]
 pub struct InPlaceCell<T> {
     borrow: RefCell<()>,
@@ -85,6 +85,7 @@ impl<T> InPlaceCell<T> {
 
     /// The initializer must leave a valid `T` in the slot on return.
     pub unsafe fn initialize(slot: &mut MaybeUninit<Self>, initialize: impl FnOnce(&mut MaybeUninit<T>)) {
+        let _ = |value: &Self| { let Self { borrow: _, value: _ } = value; };
         let slot = slot.as_mut_ptr();
         unsafe {
             addr_of_mut!((*slot).borrow).write(RefCell::new(()));
@@ -188,5 +189,23 @@ mod tests {
         assert!(catch_unwind(AssertUnwindSafe(|| cell.borrow())).is_err());
         drop(update);
         assert_eq!(*cell.borrow(), 11);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn nested_projection_initializes_dirty_storage() {
+    struct Inner { tag: u8, values: [u16; 3] }
+    struct Outer { prefix: u32, inner: Inner, suffix: u8 }
+
+    let mut slot = MaybeUninit::<Outer>::uninit();
+    unsafe {
+        slot.as_mut_ptr().cast::<u8>().write_bytes(0xa5, size_of::<Outer>());
+        crate::place_fields!(&mut slot; prefix = 17, suffix = 19);
+        let inner = crate::place_field!(&mut slot, inner);
+        crate::place_field!(inner, tag).write(3);
+        fill(crate::place_field!(crate::place_field!(&mut slot, inner), values), 5);
+        let value = slot.assume_init();
+        assert_eq!((value.prefix, value.inner.tag, value.inner.values, value.suffix), (17, 3, [5; 3], 19));
     }
 }

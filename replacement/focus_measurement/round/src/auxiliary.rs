@@ -182,6 +182,7 @@ impl Auxiliary {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { pass: _, readings: _, unsettled: _, following: _, averages: _, ring: _, means: _, request: _, changed: _ } = value; };
         unsafe {
             place_fields!(slot; pass = 0, readings = 0, unsettled = 0, following = false, request = None, changed = false);
             fill(place_field!(slot, averages), 0);

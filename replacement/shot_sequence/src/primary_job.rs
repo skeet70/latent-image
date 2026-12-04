@@ -164,6 +164,7 @@ impl PrimaryJob {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, command_c: _, command_28: _, start: _, calibration: _, calibration_word: _, output: _, delivered: _, progress_published: _, statistics_seen: _, accounted: _, relative: _, transfer: _, setting_template: _, received: _ } = value; };
         unsafe {
             place_fields!(slot; record = None, command_c = false, command_28 = false, calibration_word = 0, delivered = false,
                 progress_published = false, statistics_seen = false, accounted = false);

@@ -9,12 +9,6 @@ let
   };
 in pkgs.writeShellApplication {
   name = "task43-miri";
-  runtimeInputs = [ toolchain pkgs.coreutils ];
-  text = ''
-    source_file=$PWD/replacement/saclac/shared/src/in_place.rs
-    export CARGO_HOME="$XM1_RUN_WORK/cargo" XDG_CACHE_HOME="$XM1_RUN_WORK/cache"
-    cd "$XM1_RUN_WORK"
-    printf '[package]\nname = "task43-storage-test"\nversion = "0.0.0"\nedition = "2021"\n[lib]\npath = "%s"\n' "$source_file" > Cargo.toml
-    cargo miri test --offline 2>&1 | tee "$XM1_RUN_RESULT/miri.log"
-  '';
+  runtimeInputs = [ toolchain pkgs.coreutils pkgs.git pkgs.gnugrep ];
+  text = builtins.readFile ./task43-miri.sh;
 }

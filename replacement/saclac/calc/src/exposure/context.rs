@@ -264,7 +264,7 @@ fn initialize_absent_addresses<const N: usize>(
 impl ExposureContext {
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
-        // Each projection stays within the slot, and every field is written.
+        let _ = |value: &Self| { let Self { binding: _, levels: _, outcome: _, snapshot: _, span: _, program: _, areas: _, selection: _, evaluation: _, correction: _, adjustment: _, saved: _, metered_level: _ } = value; };
         unsafe {
             let initialize_subjects = |slot: &mut core::mem::MaybeUninit<SubjectList>| {
                 place_fields!(slot; count = 0);

@@ -198,6 +198,7 @@ impl FinishWork {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, point: _, target: _, correction: _, remembered: _ } = value; };
         unsafe {
             place_fields!(slot; record = None, target = NO_STATE, correction = 0, remembered = 0);
             place_fields!(place_field!(slot, point); position = 0, detail = 0, reference = LensReference(0), state = NO_STATE, kind = UNDIRECTED);
