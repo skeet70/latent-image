@@ -8062,5 +8062,56 @@
       {"name":"nominal_a","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["0","all_nominal"],"expected":true},
       {"name":"nominal_b","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["1","all_nominal"],"expected":true}
     ]
+  },
+  {
+    "id": "E-SACLAC-TASK43-STACK-150",
+    "claim": "The pooled-kernel/Root task 43 first touches {{peak}} bytes at the memcpy prologue during one-time composition initialization in every measured boot. The post-initialization maximum is {{steady}} bytes, including {{wake_window}} bytes within the 16-cycle wake window itself. The linked owned direct-call bound is {{static_bound}} bytes, with {{initialize_frame}} in composition::initialize and {{shot_frame}} in ShotPorts::new. The initializer copies by-value {{shot_type}}-byte ShotPorts and {{root_type}}-byte Runtime results into the existing {{owner_type}}-byte bank Owner. Touched depth plus the retained reserve projects {{shrink_stack}} bytes of stack and {{shrink_heap}} bytes of body B heap demand against {{heap_span}} bytes, before allocator overhead. In-place construction using the existing Owner projects {{in_place_4k}} bytes of stack and {{in_place_heap}} bytes of heap at the measured steady depth; the initialization-excluded static bound is {{residual}} bytes and instead projects {{residual_4k}} bytes of stack and {{residual_heap}} bytes of heap with the same reserve and page rounding.",
+    "scope": "Exact X-M1 1.50 staged DAT and linked ELF restaged at 1808a4b59b. Fresh FujiMod boot to shooting menu, card playback, half-press input, shutter sequence with shoot-without-lens enabled, and the controlled RTC live-view 16-cycle wake route. Coordinates are global guest instructions and physical byte addresses. The host observes the stock task-ID paint and subsequent writes without using the guest stack. The initialization peak follows driver entry, driver::run, router, composition::dispatch, composition::initialize, ShotPorts::new, SecondaryJob::new, __aeabi_memcpy8, __aeabi_memcpy4 and compiler_builtins::mem::memcpy. Figures include route and post-initialization coordinates, ARM type sizes, and placement options.",
+    "notes": "Touched depth is not minimum SP or a production bound. The shutter contact sequence and post-window ran, without a second-filter event or a card write. Body B demand and arena availability are projections, not qualification of a placement or a relink. The direct-call analysis excludes retained and indirect calls; the residual excludes only the current initializer and does not bound a future initializer. The sampled task and separate-storage pool tails are not reserved for task 43.",
+    "artifacts": [
+      "private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json",
+      "private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/inputs.sha256",
+      "private-data/scratch/Task43Stack/runs/20261204T060421Z-task43-steady-menu/result/stack-facts.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060441Z-task43-steady-playback/result/stack-facts.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060441Z-task43-steady-playback/result/arena-cursors.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060121Z-task43-playback/result/peak-trace.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060529Z-task43-steady-half-press/result/stack-facts.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060620Z-task43-steady-capture/result/stack-facts.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060620Z-task43-steady-capture/result/trace-summary.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060620Z-task43-steady-capture/result/transcript.jsonl",
+      "private-data/scratch/Task43Stack/runs/20261204T055800Z-task43-wake-low/result/wake-facts.json",
+      "private-data/scratch/Task43Stack/runs/20261204T055930Z-task43-wake-high/result/wake-facts.json",
+      "private-data/scratch/Task43Stack/runs/20261204T061844Z-task43-wake-steady/result/wake-steady.json",
+      "private-data/scratch/Task43Stack/runs/20261204T055452Z-task43-static-path/result/staged-stack.json",
+      "private-data/scratch/Task43Stack/runs/20261204T061431Z-task43-steady-static/result/bound.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060710Z-task43-layout/result/types.json",
+      "private-data/scratch/Task43Stack/runs/20261204T060710Z-task43-layout/result/staged-copy-sites.txt",
+      "private-data/scratch/KernelBank/runs/20261204T053102Z-kernel-review-final-gate/result/restage/identities.sha256",
+      "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"routes","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["routes"]},
+      {"name":"peak","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["peak"]},
+      {"name":"steady","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["steady"]},
+      {"name":"wake_window","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["routes","wake","window_touched"]},
+      {"name":"static_frames","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["static_frames"]},
+      {"name":"static_bound","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["static_bound"]},
+      {"name":"initialize_frame","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["static_frames","4","bytes"]},
+      {"name":"shot_frame","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["static_frames","5","bytes"]},
+      {"name":"types","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["types"]},
+      {"name":"shot_type","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["types","shot_ports"]},
+      {"name":"root_type","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["types","root"]},
+      {"name":"owner_type","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["types","owner"]},
+      {"name":"heap_span","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["heap_span"]},
+      {"name":"shrink_stack","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options","shrink_exact","stack"]},
+      {"name":"shrink_heap","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options","shrink_exact","body_b_demand"]},
+      {"name":"in_place_4k","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options","construct_in_place","rounded_4k","stack"]},
+      {"name":"in_place_heap","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options","construct_in_place","rounded_4k","body_b_demand"]},
+      {"name":"residual","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options","construct_in_place","residual_owned_static_bytes"]},
+      {"name":"residual_4k","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options","construct_in_place","residual_rounded_4k","stack"]},
+      {"name":"residual_heap","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options","construct_in_place","residual_rounded_4k","body_b_demand"]},
+      {"name":"options","path":"private-data/scratch/Task43Stack/runs/20261204T062047Z-task43-sizing/result/facts.json","pointer":["options"]}
+    ]
   }
 ]

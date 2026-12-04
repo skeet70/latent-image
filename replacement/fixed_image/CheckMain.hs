@@ -85,18 +85,22 @@ check allowlistPath elfPath bodyPath entries output = do
     [A.AddressRange (E.sectionAddress section) (fromInteger (end section)) | section <- code]
     (map E.sectionName allocated) []))
   depths <- forM entries $ \(EntryName entryName, OwnedStackBudget budget) ->
-    either (\refusal -> H.failH (entryName ++ ": " ++ show refusal)) (\depth -> pure (entryName, depth, budget))
-      (S.stackDepth elf inside entryName)
+    either (\refusal -> H.failH (entryName ++ ": " ++ show refusal)) (\path -> pure (entryName, path, budget))
+      (S.stackPath elf inside entryName)
   bodyDigest <- H.sha256 body
   elfDigest <- H.sha256 elfBytes
   B.writeFile output (L.toStrict (encode (object
     ["interface" .= A.reportValue report
-    ,"entries" .= object [K.fromString name .= object ["owned_stack_bytes" .= depth, "owned_stack_budget" .= budget] | (name, depth, budget) <- depths]
+    ,"entries" .= object [K.fromString name .= object
+      [ "owned_stack_bytes" .= S.pathBytes path, "owned_stack_budget" .= budget
+      , "worst_path" .= [object ["symbol" .= S.frameSymbol frame, "entry" .= S.frameEntry frame, "bytes" .= S.frameBytes frame]
+                        | frame <- S.pathFrames path]]
+      | (name, path, budget) <- depths]
     ,"body_sha256" .= bodyDigest, "elf_sha256" .= elfDigest])))
   mapM_ (putStrLn . A.renderFinding) (A.violations report)
   H.ensure (null (A.violations report)) "fixed image interface admission failed"
-  forM_ depths $ \(name, depth, budget) -> putStrLn (name ++ ": " ++ show depth ++ " of " ++ show budget ++ " owned stack bytes")
-  let exceeded = [name | (name, depth, budget) <- depths, depth > budget]
+  forM_ depths $ \(name, path, budget) -> putStrLn (name ++ ": " ++ show (S.pathBytes path) ++ " of " ++ show budget ++ " owned stack bytes")
+  let exceeded = [name | (name, path, budget) <- depths, S.pathBytes path > budget]
   unless (null exceeded) (H.failH ("fixed image owned stack budget exceeded: " ++ unwords exceeded))
   putStrLn ("fixed image admitted: " ++ show (A.reportInstructions report) ++ " instructions, "
     ++ show (A.reportProvenBranches report) ++ " direct transfers, " ++ show (length depths) ++ " entries")

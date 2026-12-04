@@ -57,6 +57,11 @@ depthOf code functions root = do
   let elf = either error id (ELF.parseElf (textElf base code functions))
   stackDepth elf inRuntime root
 
+pathOf :: [Word32] -> [(String, Word32, Word32)] -> String -> Either StackRefusal StackPath
+pathOf code functions root = do
+  elf <- either error pure (ELF.parseElf (textElf base code functions))
+  stackPath elf inRuntime root
+
 main :: IO ()
 main = do
   let push4lr = 0xe92d4010; pop4pc = 0xe8bd8010; sub16 = 0xe24dd010; add16 = 0xe28dd010
@@ -70,6 +75,10 @@ main = do
       tableSymbols = [("table",base,44),("$d",base+16,0),("$a",base+24,0)]
       cases =
         [ ("a frame adds its pushes, its reservation and its deepest callee", depthOf (root ++ callee) functions "root" == Right 44)
+        , ("the path reports the deeper sibling rather than summing sibling frames",
+            pathOf [push4lr, bl (base + 4) (base + 16), bl (base + 8) (base + 24), pop4pc, sub16, 0xe12fff1e, push47lr, pop47pc]
+              [("root", base, 16), ("first", base + 16, 8), ("second", base + 24, 8)] "root"
+              == Right (StackPath 28 [StackFrame "root" base 8, StackFrame "second" (base + 24) 20]))
         , ("a stock callee adds nothing", depthOf (root ++ callee) functions "callee" == Right 20)
         , ("recursion reports its reason and entry", depthOf [push4lr, bl base base, pop4pc] [("loop", base, 12)] "loop" == Left (Recursion base))
         , ("a variable reservation reports its reason and site", depthOf [push4lr, 0xe04dd000, pop4pc] [("alloca", base, 12)] "alloca" == Left (InstructionRefused (base + 4) W.VariableReservation))

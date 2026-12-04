@@ -5,6 +5,9 @@ module EngineStack
   , StackReport (..)
   , StackRefusal (..)
   , stackDepth
+  , StackPath (..)
+  , StackFrame (..)
+  , stackPath
   , checkEngineStack
   ) where
 
@@ -53,8 +56,24 @@ data StackRefusal
 
 data Function = Function {functionName :: String, functionStart :: Word32, functionEnd :: Word32}
 
+data StackFrame = StackFrame
+  { frameSymbol :: String
+  , frameEntry :: Word32
+  , frameBytes :: Word32
+  }
+  deriving (Eq, Show)
+
+data StackPath = StackPath
+  { pathBytes :: Word32
+  , pathFrames :: [StackFrame]
+  }
+  deriving (Eq, Show)
+
 stackDepth :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal Word32
-stackDepth elf inRuntime root = do
+stackDepth elf inRuntime root = pathBytes <$> stackPath elf inRuntime root
+
+stackPath :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal StackPath
+stackPath elf inRuntime root = do
   let functions =
         [ Function (ELF.symbolName symbol) (ELF.symbolValue symbol) (ELF.symbolValue symbol + ELF.symbolSize symbol)
         | symbol <- ELF.elfSymbols elf, ELF.symbolKind symbol == ELF.FunctionSymbol, ELF.symbolSize symbol > 0
@@ -106,15 +125,17 @@ stackDepth elf inRuntime root = do
             local <- frame function
             (deepest, memo') <- foldM (\(best, current) (address, target) -> do
                 callee <- maybe (Left (MissingExtent address target)) Right (owner target)
-                (depth, after) <- depthOf current (S.insert (functionStart function) visiting) callee
-                pure (max best depth, after)) (0, memo) (callees function)
-            let depth = local + deepest
+                (path, after) <- depthOf current (S.insert (functionStart function) visiting) callee
+                pure (if pathBytes path > pathBytes best then path else best, after)) (StackPath 0 [], memo) (callees function)
+            let depth = local + toInteger (pathBytes deepest)
             unless (depth <= toInteger (maxBound :: Word32)) (Left (DepthOverflow (functionStart function)))
-            pure (depth, M.insert (functionStart function) depth memo')
+            let path = StackPath (fromInteger depth)
+                  (StackFrame (functionName function) (functionStart function) (fromInteger local) : pathFrames deepest)
+            pure (path, M.insert (functionStart function) path memo')
   entry <- case [function | function <- functions, functionName function == root] of
     [function] -> Right function
     _ -> Left (MissingRoot root)
-  fromInteger . fst <$> depthOf M.empty S.empty entry
+  fst <$> depthOf M.empty S.empty entry
 
 -- | The engine's depth from `rb_menu_engine_entry` plus the owned modal dispatcher's depth from
 -- `rb_modal_entry`, which can be above it, plus the stock margin, within the headroom.
