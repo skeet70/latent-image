@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The live lens child: profile and setting requests, the lens drive and its cancellation,
 //! position steps and selections while live processing runs.
@@ -105,6 +105,11 @@ impl Default for LiveLens {
 
 impl LiveLens {
     pub const fn new() -> Self { Self { state: State::Idle } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe { xm1_saclac_shared::place_field!(slot, state).write(State::Idle); }
+    }
 
     pub fn handle(&mut self, event: Event<'_>, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         match (self.state, event) {

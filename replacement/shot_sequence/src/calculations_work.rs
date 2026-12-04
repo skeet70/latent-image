@@ -1,14 +1,16 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the capture's calculations job: which of calc 0x3c0f, 0x3c10, 0x3c0e and 0x3c11 the
 //! capture command enables, the processing configuration the readout selects, the binned
 //! statistics planes the client reads, each job's input and what each result leaves in the record
 //! and the client's memory.
 
+use core::mem::MaybeUninit;
 use crate::ports::{CalculationsEffect, CalculationsJob, CalculationsQuery};
 use xm1_saclac_interface::capture_results::{FirstResult, FourthResult, ReadoutPayload, SecondResult, ThirdResult};
 use xm1_saclac_interface::stock::capture_results;
 use xm1_saclac_interface::{Completed, Completion, RecordHandle};
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 
 /// Capture-command job bits: calc 0x3c0f, 0x3c10 (either bit), 0x3c0e and 0x3c11.
 const FIRST: u32 = 1 << 4;
@@ -38,6 +40,11 @@ impl Default for Processing {
 }
 
 impl Processing {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe { fill(place_field!(slot, 0), 0) };
+    }
+
     fn word(&self, offset: usize) -> u32 { u32::from_le_bytes(self.0[offset..offset + 4].try_into().unwrap_or([0; 4])) }
 
     /// The two halves the client takes with the binned planes.
@@ -157,6 +164,14 @@ pub fn binned(statistics: &StatisticsPlanes) -> BinnedPlanes {
 
 impl CalculationsWork {
     pub const fn new() -> Self { Self { record: None, jobs: 0, detail: 0, processing: Processing([0; PROCESSING_BYTES]), delivered: None } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; record = None, jobs = 0, detail = 0, delivered = None);
+            Processing::initialize(place_field!(slot, processing));
+        }
+    }
 
     /// Takes the readout or a job result a completion delivers.
     pub fn receive(&mut self, completed: Completed<'_>) {

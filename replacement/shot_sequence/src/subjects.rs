@@ -1,10 +1,12 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Subject candidates for a half press: the lists the subject services fill, the subjects common
 //! to them, and what the bound record publishes of them.
 
+use core::mem::MaybeUninit;
 use crate::boundary::{Adjustment, LensReference, Platform, Publication, PublishedList, Records, Setting, SummaryWord};
 use crate::ports::HalfPressMode;
+use xm1_saclac_shared::{in_place::elements, place_field, place_fields};
 
 pub const CAPACITY: usize = 10;
 pub const DETAIL_BYTES: usize = 100;
@@ -31,6 +33,17 @@ pub struct SubjectList {
 }
 
 impl SubjectList {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            place_field!(slot, count).write(0);
+            for entry in elements(place_field!(slot, entries)) {
+                place_field!(entry, id).write(SubjectId(0));
+                for byte in elements(place_field!(entry, detail)) { byte.write(0); }
+            }
+        }
+    }
+
     fn listed(&self) -> &[Subject] { &self.entries[..(self.count as usize).min(CAPACITY)] }
 
     fn contains(&self, id: SubjectId) -> bool { self.listed().iter().any(|subject| subject.id == id) }
@@ -89,6 +102,16 @@ pub trait Boundary: Records + Platform + SubjectServices {}
 impl<T: Records + Platform + SubjectServices> Boundary for T {}
 
 impl Candidates {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            for list in elements(place_field!(slot, lists)) { SubjectList::initialize(list); }
+            SubjectList::initialize(place_field!(slot, tracked));
+            for word in elements(place_field!(place_field!(slot, summary), 0)) { word.write(0); }
+            place_fields!(slot; source = 0, found = false);
+        }
+    }
+
     /// Clears what the record publishes of subjects and, when `refresh`, asks the subject source
     /// the record names for new candidates.
     pub fn reset(&mut self, refresh: bool, lens_reference: LensReference, boundary: &mut impl Boundary) {

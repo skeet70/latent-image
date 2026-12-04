@@ -1,6 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-use core::cell::RefCell;
+use core::{cell::RefCell, mem::MaybeUninit};
 use xm1_saclac_calc::{exposure::ports::Placement, scene_recognition::SceneRecognition};
 use xm1_saclac_controllers::{children::{ChildOutcome, ChildRequest}, live, root::{Branch, Input, Outcome, Root}, s1, search::SearchTerminal};
 use xm1_saclac_imaging::driver::Isp;
@@ -8,7 +8,7 @@ use xm1_saclac_interface::{calc::SharedAddress, Calc, Calc1, ImageProcessor, Img
 use xm1_saclac_profile_geometry::controller::{ProfileGeometry, Tables};
 use xm1_saclac_profile_records::{Memory, StockEntries};
 use xm1_saclac_search_bindings::RecordBinding;
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_shared::{in_place::InPlaceCell, place_field, place_fields, stock::Machine};
 use xm1_shot_sequence::{shot_ports::{ExternalPorts, ShotPorts}, state::StateMemory};
 use crate::{child_runtime::ChildRuntime, command_source::CommandSource, controller_layers::Layers, controller_profiles::Profiles, controller_services::WindowExtent, geometry::GeometryBindings, live_router_ports::LivePorts, record_contexts::Contexts, root_ports::RootPorts, s1_router_ports::S1Ports, services::Services, statistics_results::Delivery, stock::geometry::Memory as GeometryMemory};
 
@@ -23,31 +23,43 @@ pub struct Dispatch { pub outcome: Outcome, pub terminal: Option<SearchTerminal>
 
 /// Storage and external-library views are placed first; this owner never reconstructs an engine.
 pub struct Runtime<'s, M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, S, X, A, D> {
-    services: &'s RefCell<Services<M, R, E, P>>,
-    geometry: &'s RefCell<Geometry<M, P, I, T>>,
+    services: &'s InPlaceCell<Services<M, R, E, P>>,
+    geometry: &'s InPlaceCell<Geometry<M, P, I, T>>,
     recognition: &'s RefCell<SceneRecognition>,
-    placement: &'s RefCell<A>,
-    shot_ports: &'s RefCell<ShotPorts<S, X>>,
-    root: RefCell<Root>,
-    live: RefCell<live::Router>,
-    s1: RefCell<s1::Router>,
-    contexts: RefCell<Contexts>,
+    placement: &'s InPlaceCell<A>,
+    shot_ports: &'s InPlaceCell<ShotPorts<S, X>>,
+    root: InPlaceCell<Root>,
+    live: InPlaceCell<live::Router>,
+    s1: InPlaceCell<s1::Router>,
+    contexts: InPlaceCell<Contexts>,
     profiles: Profiles,
     children: ChildRuntime<'s, M, R, E, P, I, T, S, X>,
-    delivery: RefCell<D>,
+    delivery: InPlaceCell<D>,
     callbacks: Callbacks,
     results: SharedAddress,
 }
 impl<'s, M: Machine + Clone, R: Memory, E: StockEntries,
     P: ImageProcessor + Calc + Calc1 + ImgDc + LensDc + xm1_saclac_interface::Statistics, I: Isp, T: Tables, S, X, A, D>
     Runtime<'s, M, R, E, P, I, T, S, X, A, D> {
-    pub fn new(services: &'s RefCell<Services<M, R, E, P>>, geometry: &'s RefCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>, placement: &'s RefCell<A>, shot_ports: &'s RefCell<ShotPorts<S, X>>, live_record: &'s RecordBinding, s1_record: &'s RecordBinding, callbacks: Callbacks, results: SharedAddress, delivery: D) -> Self {
-        Self {
-            services, geometry, recognition, placement, shot_ports,
-            root: RefCell::new(Root::new()), live: RefCell::new(live::Router::new()), s1: RefCell::new(s1::Router::new()),
-            contexts: RefCell::new(Contexts::new()), profiles: Profiles::new(),
-            children: ChildRuntime::new(services, geometry, recognition, live_record, s1_record, shot_ports),
-            delivery: RefCell::new(delivery), callbacks, results,
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>, services: &'s InPlaceCell<Services<M, R, E, P>>,
+        geometry: &'s InPlaceCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>, placement: &'s InPlaceCell<A>,
+        shot_ports: &'s InPlaceCell<ShotPorts<S, X>>, live_record: &'s RecordBinding, s1_record: &'s RecordBinding,
+        callbacks: Callbacks, results: SharedAddress, delivery: D,
+    ) {
+        unsafe {
+            place_fields!(slot; services = services, geometry = geometry, recognition = recognition, placement = placement,
+                shot_ports = shot_ports, results = results);
+            let published = place_field!(slot, callbacks);
+            place_field!(place_field!(published, root), lens_status).write(callbacks.root.lens_status);
+            place_field!(place_field!(published, live), lens_corrected).write(callbacks.live.lens_corrected);
+            InPlaceCell::initialize(place_field!(slot, root), Root::initialize);
+            InPlaceCell::initialize(place_field!(slot, live), live::Router::initialize);
+            InPlaceCell::initialize(place_field!(slot, s1), s1::Router::initialize);
+            InPlaceCell::initialize(place_field!(slot, contexts), Contexts::initialize);
+            Profiles::initialize(place_field!(slot, profiles));
+            ChildRuntime::initialize(place_field!(slot, children), services, geometry, recognition, live_record, s1_record, shot_ports);
+            InPlaceCell::initialize(place_field!(slot, delivery), |slot| { slot.write(delivery); });
         }
     }
 }

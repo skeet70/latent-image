@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use xm1_saclac_calc::adjust::configuration::ControllerFlag;
 use xm1_saclac_controllers::live_profile::AdjustmentPending;
@@ -30,7 +30,30 @@ pub struct Services<M, R, E, P> {
     pub(crate) s1_waiting: xm1_saclac_controllers::s1::Waiting,
 }
 
+#[cfg(target_arch = "arm")]
+impl<P> Services<xm1_saclac_shared::stock::Guest, xm1_saclac_profile_records::stock::StockMemory, xm1_saclac_profile_records::stock::Stock, P> {
+    /// `peers` must initialize its slot on return.
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn initialize(slot: &mut core::mem::MaybeUninit<Self>, peers: impl FnOnce(&mut core::mem::MaybeUninit<P>),
+        round_callbacks: crate::round_services::Callbacks,
+    ) {
+        use xm1_saclac_profile_records::stock::{Stock as Entries, StockMemory};
+        use xm1_saclac_shared::{place_field, place_fields, stock::Guest};
+        unsafe {
+            place_fields!(slot; machine = Guest, stock = Stock::new(Guest), commands = Commands::new(Stock::new(Guest)),
+                records = ProfileRecords::new(StockMemory), entries = Entries, round_callbacks = Some(round_callbacks));
+            peers(place_field!(slot, peers));
+            crate::acquisition::AcquisitionState::initialize(place_field!(slot, acquisition));
+            xm1_saclac_search_bindings::State::initialize(place_field!(slot, search));
+            place_fields!(place_field!(slot, selection_publication); kind = 0, speed = 0, area = 0, exposure = 0);
+            place_fields!(place_field!(slot, pipeline); restart = false, frame = None);
+            place_fields!(place_field!(slot, s1_waiting); shot = false, capture = false, bridge = false, release = false);
+        }
+    }
+}
+
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Services<M, R, E, P> {
+    #[cfg(test)]
     pub fn new(machine: M, records: R, entries: E, peers: P) -> Self {
         Self {
             stock: Stock::new(machine.clone()),

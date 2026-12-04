@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! A persistent search lane borrows services only while advancing its strategy or posting a
 //! request. Acquisition can use those same services between search events.
@@ -14,12 +14,12 @@ use xm1_saclac_interface::search::{BridgeReport, Evaluation, SearchRecord};
 use xm1_saclac_interface::{Calc, ImgDc};
 use xm1_saclac_profile_records::{Memory, StockEntries};
 use xm1_saclac_search_bindings::{RecordBinding, Session};
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_shared::{in_place::InPlaceCell, stock::Machine};
 
 use crate::services::Services;
 
 pub struct SearchSession<'s, M, R, E, P> {
-    services: &'s RefCell<Services<M, R, E, P>>,
+    services: &'s InPlaceCell<Services<M, R, E, P>>,
     record: &'s RecordBinding,
 }
 
@@ -29,8 +29,10 @@ impl<M, R, E, P> Clone for SearchSession<'_, M, R, E, P> {
 }
 
 impl<'s, M: Machine + Clone, R: Memory, E: StockEntries, P> SearchSession<'s, M, R, E, P> {
-    pub const fn new(services: &'s RefCell<Services<M, R, E, P>>, record: &'s RecordBinding) -> Self {
-        Self { services, record }
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, services: &'s InPlaceCell<Services<M, R, E, P>>, record: &'s RecordBinding) {
+        use xm1_saclac_shared::place_fields;
+        unsafe { place_fields!(slot; services = services, record = record); }
     }
 
     pub fn set_record(&self, record: xm1_saclac_interface::RecordHandle) { self.record.set(record); }

@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::calculation::Calculation;
 use crate::exposure::Exposure;
@@ -17,6 +17,17 @@ pub struct Steps {
 }
 
 impl Steps {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::place_field;
+        unsafe {
+            Exposure::initialize(place_field!(slot, exposure));
+            Calculation::initialize(place_field!(slot, calculation));
+            Pipeline::initialize(place_field!(slot, pipeline));
+            Finish::initialize(place_field!(slot, finish));
+        }
+    }
+
     fn signal(&mut self, step: Step, signal: Signal, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         match signal {
             Signal::Completion(completion) => match step {
@@ -46,6 +57,12 @@ impl Default for HalfPress { fn default() -> Self { Self::new() } }
 
 impl HalfPress {
     pub const fn new() -> Self { Self { step: HalfPressStep::Idle, record: None } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::place_fields;
+        unsafe { place_fields!(slot; step = HalfPressStep::Idle, record = None); }
+    }
 
     pub fn start(&mut self, record: RecordHandle, steps: &mut Steps, ports: &mut impl Ports) -> Outcome {
         if self.step != HalfPressStep::Idle { return fault(ports); }
@@ -128,6 +145,11 @@ impl Default for Live { fn default() -> Self { Self::new() } }
 
 impl Live {
     pub const fn new() -> Self { Self { step: LiveStep::Idle } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe { xm1_saclac_shared::place_field!(slot, step).write(LiveStep::Idle); }
+    }
 
     pub fn start(&mut self, record: RecordHandle, steps: &mut Steps, ports: &mut impl Ports) -> Outcome {
         ports.effect(Effect::Sequence(S::NoteLiveRecord(record)));

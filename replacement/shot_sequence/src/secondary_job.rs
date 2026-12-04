@@ -1,10 +1,11 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the capture's secondary job: the measurement of the record's areas inside a band
 //! of the frame (imgdc 0x3f46), its statistics, the evaluation (calc 0x3c0d) and what the
 //! evaluation leaves in the record, and the transfer (imgdc 0x3f47). The job's state is read by
 //! the capture controller, the calculations job and the primary job.
 
+use core::mem::MaybeUninit;
 use crate::boundary::Frame;
 use crate::calculations_work::{Processing, SecondaryMeasurement};
 use crate::capture_boundary::{CaptureAdjustment, CaptureClient, CaptureParameters, CapturePlatform, CaptureRecords, RecordField, SlotField};
@@ -22,6 +23,7 @@ use xm1_saclac_interface::area_measurement::{
 use xm1_saclac_interface::calc::AreaGeometry;
 use xm1_saclac_interface::stock::area_measurement as payloads;
 use xm1_saclac_interface::{Completed, Completion, RecordHandle};
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 
 pub trait SecondaryBoundary:
     CaptureRecords
@@ -98,6 +100,15 @@ impl Default for SecondaryResult {
 impl SecondaryResult {
     pub const fn new() -> Self { Self { enabled: false, key: [0; 2], evaluation: Evaluation([0; Evaluation::BYTES]) } }
 
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            place_field!(slot, enabled).write(false);
+            fill(place_field!(slot, key), 0);
+            fill(place_field!(place_field!(slot, evaluation), 0), 0);
+        }
+    }
+
     /// Set by a nonzero evaluation and an alternative pass; the capture controller sets and reads
     /// it when it prepares a job.
     pub fn enabled(&self) -> bool { self.enabled }
@@ -146,6 +157,22 @@ impl SecondaryJob {
             delivered: None,
             processing: [Processing::default(); 2],
             geometry: AreaGeometry::default(),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; record = None, measurements = 0, delivered = None);
+            place_fields!(place_field!(slot, selection); selection = 0, first = 0, second = 0, auxiliary = 0);
+            for processing in elements(place_field!(slot, processing)) { Processing::initialize(processing); }
+            let geometry = place_field!(slot, geometry);
+            place_fields!(geometry; active = false, list = None, count = 0, scale = 0, list_value = 0, area_count = 0,
+                span = 0, shift = 0, record_value = 0, within_limit = false, slot_rate = 0);
+            fill(place_field!(geometry, settings), 0);
+            fill(place_field!(geometry, shares), 0);
+            fill(place_field!(geometry, accepted), false);
+            for area in elements(place_field!(geometry, areas)) { fill(place_field!(area, 0), 0); }
         }
     }
 

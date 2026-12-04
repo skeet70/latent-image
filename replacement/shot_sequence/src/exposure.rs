@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::outcome::{fault, Outcome};
 use crate::ports::{Branch, Effect, ExposureEffect as E, ExposureQuery as Q, Ports, Query};
@@ -25,6 +25,11 @@ impl Default for Exposure { fn default() -> Self { Self::new() } }
 
 impl Exposure {
     pub const fn new() -> Self { Self { state: State::Idle } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe { xm1_saclac_shared::place_field!(slot, state).write(State::Idle); }
+    }
 
     pub fn start(&mut self, branch: Branch, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         if self.state != State::Idle { return fault(ports); }

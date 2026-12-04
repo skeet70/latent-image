@@ -1,7 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Memory the calc task reads through the pointers of a calc request, and the result a calc
 //! 0x3c02 request has it write.
+
+use core::{mem::MaybeUninit, ptr::addr_of_mut};
 
 /// The reference block a calc 0x3c02 request points at (X-M1 1.50 id5 0xf601fc posts its address
 /// in the second payload word). 0xf1fc5c fills it from its template and shifts it to a lens
@@ -31,6 +33,14 @@ impl ReferenceRequest {
     const OPTION: usize = 0x8c;
 
     pub const fn from_bytes(bytes: [u8; Self::BYTES]) -> Self { Self(bytes) }
+
+    #[allow(unsafe_code)]
+    pub fn initialize_zero(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            let bytes = addr_of_mut!((*slot.as_mut_ptr()).0).cast::<[MaybeUninit<u8>; Self::BYTES]>();
+            for byte in &mut *bytes { byte.write(0); }
+        }
+    }
 
     pub const fn bytes(&self) -> &[u8; Self::BYTES] { &self.0 }
 

@@ -1,5 +1,5 @@
 #![cfg_attr(not(test), no_std)]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Record-bound search ports over the composition root's borrowed services.
 
@@ -26,6 +26,16 @@ pub struct State {
 }
 
 impl State {
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::place_field;
+        unsafe {
+            Configuration::initialize(place_field!(slot, configuration));
+            ScanDrive::initialize(place_field!(slot, scan_drive));
+            place_field!(slot, history).write(None);
+        }
+    }
+
     pub fn set_sample_timing(&mut self, timing: SampleTiming) {
         self.scan_drive.set_timing(timing);
     }
@@ -81,6 +91,11 @@ pub struct RecordBinding(Cell<RecordHandle>);
 impl RecordBinding {
     pub const fn new(record: RecordHandle) -> Self {
         Self(Cell::new(record))
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>, record: RecordHandle) {
+        unsafe { xm1_saclac_shared::place_field!(slot, 0).write(Cell::new(record)); }
     }
     pub fn set(&self, record: RecordHandle) {
         self.0.set(record);

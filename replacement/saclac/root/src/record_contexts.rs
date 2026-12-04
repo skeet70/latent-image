@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use xm1_saclac_controllers::root::{Allocation, Context, Generation, Input};
 use xm1_saclac_interface::{stock::record_handle_from_a2, CommandKind, Message, RecordHandle};
@@ -14,6 +14,14 @@ pub struct Contexts { slots: [Pair; 4] }
 impl Default for Contexts { fn default() -> Self { Self::new() } }
 impl Contexts {
     pub const fn new() -> Self { Self { slots: [Pair { current: None, previous: None }; 4] } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::{in_place::elements, place_field, place_fields};
+        unsafe {
+            for pair in elements(place_field!(slot, slots)) { place_fields!(pair; current = None, previous = None); }
+        }
+    }
     pub fn reset(&mut self) { self.slots.fill(Pair::default()); }
 
     pub fn record(&self, context: Context) -> RecordHandle {

@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::outcome::{fault, Outcome};
 use crate::ports::{Effect, FinishEffect as E, FinishKind, FinishQuery, LensMove, Ports, Query, Reply, Signal};
@@ -15,6 +15,11 @@ impl Default for Finish { fn default() -> Self { Self::new() } }
 
 impl Finish {
     pub const fn new() -> Self { Self { moves: None } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe { xm1_saclac_shared::place_field!(slot, moves).write(None); }
+    }
 
     pub fn start(&mut self, kind: FinishKind, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         if self.moves.is_some() { return fault(ports); }

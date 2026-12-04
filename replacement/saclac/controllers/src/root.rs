@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::lifecycle::{self, Startup};
 use xm1_saclac_interface::{CommandKind as K, Message, Parameters, RecordHandle};
@@ -60,6 +60,12 @@ impl Default for Root { fn default() -> Self { Self::new() } }
 impl Root {
     pub const fn new() -> Self {
         Self { mode: Mode::Stopped, release_s1: false }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::place_fields;
+        unsafe { place_fields!(slot; mode = Mode::Stopped, release_s1 = false); }
     }
 
     fn dispatch(&mut self, branch: Branch, input: Input<'_>, allocation: Allocation, port: &mut impl Port) -> Outcome {

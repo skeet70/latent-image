@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The shot's state where other tasks read it: the calculation block with its selection grid,
 //! the retained and set-aside results, the shot context and the saved calculation input.
@@ -6,12 +6,14 @@
 //! `ShotState` also holds what only the shot's steps share: the secondary job's result and the
 //! frame dump's tag.
 
+use core::mem::MaybeUninit;
 use crate::absorb::{AuxiliaryOutcome, CalculationResults};
 use crate::secondary_job::SecondaryResult;
 use crate::statistics_dump::StatisticsDump;
 use crate::stock::state as layout;
 use xm1_saclac_interface::calculation::{AreaAt, AreaIndex, AreaResult, AreaRow, AreaTarget, CellSummary, FocusSummary, GridCell, GridPass, ReferenceRequest, ResultPass, TrackedKind};
 use xm1_saclac_interface::selection::{CellCode, ClassifyStage, ResultBuffer, SelectionClass, SelectionList, SelectionSlot};
+use xm1_saclac_shared::place_field;
 
 /// A location of shot state; only `stock::state` makes one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -39,6 +41,15 @@ pub struct ShotState<M> {
 
 impl<M: StateMemory> ShotState<M> {
     pub const fn new(memory: M) -> Self { Self { memory, secondary: SecondaryResult::new(), frame_dump: StatisticsDump { armed: false } } }
+
+    #[allow(unsafe_code)]
+    pub(crate) unsafe fn initialize(slot: &mut MaybeUninit<Self>, memory: impl FnOnce(&mut MaybeUninit<M>)) {
+        unsafe {
+            memory(place_field!(slot, memory));
+            SecondaryResult::initialize(place_field!(slot, secondary));
+            place_field!(place_field!(slot, frame_dump), armed).write(false);
+        }
+    }
 
     pub fn memory(&mut self) -> &mut M { &mut self.memory }
 

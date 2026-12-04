@@ -1,6 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-use core::cell::{Cell, RefCell};
+use core::{cell::{Cell, RefCell}, mem::MaybeUninit};
 use xm1_focus_measurement_round::children::S1Acquisition;
 use xm1_saclac_calc::scene_recognition::SceneRecognition;
 use xm1_saclac_controllers::{children::{ChildOutcome, ChildRequest, Children, ShotEvent}, search::SearchTerminal};
@@ -11,7 +11,7 @@ use xm1_saclac_lens_drive::children::LensChildren;
 use xm1_saclac_profile_geometry::controller::{ProfileGeometry, Tables};
 use xm1_saclac_profile_records::{Memory, StockEntries};
 use xm1_saclac_search_bindings::RecordBinding;
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_shared::{in_place::InPlaceCell, place_field, place_fields, stock::Machine};
 use xm1_shot_sequence::{shot_ports::{ExternalPorts, ShotPorts}, state::StateMemory, Shot};
 use crate::{geometry::GeometryBindings, lens_ports::LensPorts, measurement_runtime::MeasurementRuntime, search_runtime::SearchSession, services::Services, shot_services::BindRecord, stock::geometry::Memory as GeometryMemory};
 
@@ -19,30 +19,33 @@ type Geometry<M, P, I, T> = ProfileGeometry<GeometryMemory<M>, GeometryBindings<
 
 /// All child engines survive queue dispatch. The ShotPorts owner is shared with profile views.
 pub struct ChildRuntime<'s, M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, S, X> {
-    services: &'s RefCell<Services<M, R, E, P>>,
-    measurement: RefCell<MeasurementRuntime<'s, M, R, E, P, I, T, S, X>>,
-    acquisition: RefCell<S1Acquisition>,
-    search: RefCell<S1Search>,
+    services: &'s InPlaceCell<Services<M, R, E, P>>,
+    measurement: InPlaceCell<MeasurementRuntime<'s, M, R, E, P, I, T, S, X>>,
+    acquisition: InPlaceCell<S1Acquisition>,
+    search: InPlaceCell<S1Search>,
     session: SearchSession<'s, M, R, E, P>,
-    lens: RefCell<LensChildren>,
-    shot: RefCell<Shot>,
-    shot_ports: &'s RefCell<ShotPorts<S, X>>,
+    lens: InPlaceCell<LensChildren>,
+    shot: InPlaceCell<Shot>,
+    shot_ports: &'s InPlaceCell<ShotPorts<S, X>>,
     terminal: Cell<Option<SearchTerminal>>,
 }
 impl<'s, M: Machine + Clone, R: Memory, E: StockEntries,
     P: ImageProcessor + Calc + Calc1 + ImgDc + LensDc + xm1_saclac_interface::Statistics, I: Isp, T: Tables, S, X>
     ChildRuntime<'s, M, R, E, P, I, T, S, X> {
-    pub fn new(services: &'s RefCell<Services<M, R, E, P>>, geometry: &'s RefCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>, live_record: &'s RecordBinding, s1_record: &'s RecordBinding, shot_ports: &'s RefCell<ShotPorts<S, X>>) -> Self {
-        Self {
-            services,
-            measurement: RefCell::new(MeasurementRuntime::new(services, geometry, recognition, live_record, shot_ports)),
-            acquisition: RefCell::new(S1Acquisition::new()),
-            search: RefCell::new(S1Search::new()),
-            session: SearchSession::new(services, s1_record),
-            lens: RefCell::new(LensChildren::new()),
-            shot: RefCell::new(Shot::new()),
-            shot_ports,
-            terminal: Cell::new(None),
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>, services: &'s InPlaceCell<Services<M, R, E, P>>,
+        geometry: &'s InPlaceCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>,
+        live_record: &'s RecordBinding, s1_record: &'s RecordBinding, shot_ports: &'s InPlaceCell<ShotPorts<S, X>>,
+    ) {
+        unsafe {
+            place_fields!(slot; services = services, shot_ports = shot_ports, terminal = Cell::new(None));
+            SearchSession::initialize(place_field!(slot, session), services, s1_record);
+            InPlaceCell::initialize(place_field!(slot, measurement),
+                |slot| MeasurementRuntime::initialize(slot, services, geometry, recognition, live_record, shot_ports));
+            InPlaceCell::initialize(place_field!(slot, acquisition), S1Acquisition::initialize);
+            InPlaceCell::initialize(place_field!(slot, search), S1Search::initialize);
+            InPlaceCell::initialize(place_field!(slot, lens), LensChildren::initialize);
+            InPlaceCell::initialize(place_field!(slot, shot), Shot::initialize);
         }
     }
     pub fn take_terminal(&self) -> Option<SearchTerminal> { self.terminal.take() }

@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 statistics configuration's profile values: what it takes at the S1 begin and the
 //! imaging and statistics requests it builds from them.
@@ -83,6 +83,30 @@ pub struct Taken {
 }
 
 impl Taken {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
+        unsafe {
+            place_fields!(slot; format_value = 0, output_fourth = 0, capture_first = 0, option_first = 0);
+            fill(place_field!(slot, capture_window), 0);
+            fill(place_field!(slot, exposure), 0);
+            let corrected = place_field!(slot, corrected);
+            fill(place_field!(corrected, window), 0);
+            place_field!(corrected, extent).write(0);
+            place_fields!(place_field!(slot, source); word = 0, byte = 0);
+            let job = place_field!(slot, job);
+            place_fields!(job; lens_index = 0, lens_word = 0, selection = 0, step = 0, step_limit = 0, step_mode = 0,
+                output = 0, view_mode = 0, exposure = 0, exposure_offset = 0, view_active = 0, unselected_view = 0,
+                view_byte = 0, ratio = 0, span = 0, class = 0, unselected = 0, scene = 0);
+            fill(place_field!(job, levels), 0);
+            fill(place_field!(job, curves), 0);
+            fill(place_field!(job, descriptors), 0);
+            fill(place_field!(job, setup), 0);
+            fill(place_field!(job, window), 0);
+            fill(place_field!(job, classes), 0);
+        }
+    }
+
     pub const fn view_active(&self) -> bool { self.job.view_active != 0 }
 }
 

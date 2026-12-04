@@ -216,20 +216,6 @@ capture_calculation_callback!(xm1_saclac_root_capture_fourth, Calculation9a, 6);
 capture_calculation_callback!(xm1_saclac_root_area_evaluated, Calculation94, 84);
 capture_calculation_callback!(xm1_saclac_root_area_refined, Calculation95, 84);
 
-#[cfg(target_arch = "arm")]
-pub fn capture_calculation_callbacks() -> crate::shot_services::CaptureCalculationCallbacks {
-    use xm1_saclac_interface::stock::StockCallbackWord;
-    crate::shot_services::CaptureCalculationCallbacks {
-        first: StockCallbackWord(xm1_saclac_root_capture_first as *const () as usize as u32),
-        second: StockCallbackWord(xm1_saclac_root_capture_second as *const () as usize as u32),
-        third: StockCallbackWord(xm1_saclac_root_capture_third as *const () as usize as u32),
-        fourth: StockCallbackWord(xm1_saclac_root_capture_fourth as *const () as usize as u32),
-        area_evaluation: [
-            StockCallbackWord(xm1_saclac_root_area_evaluated as *const () as usize as u32),
-            StockCallbackWord(xm1_saclac_root_area_refined as *const () as usize as u32),
-        ],
-    }
-}
 
 // Capture/return35/3a callbacks post, then trace13030000/13030100; Finish only posts.
 #[cfg(target_arch = "arm")]
@@ -246,16 +232,6 @@ pub extern "C" fn xm1_saclac_root_capture_lens_absolute() {
     crate::completion_callbacks::capture_lens_moved(&poster, &Guest, xm1_saclac_interface::Completion::Lens3a).expect("absolute capture lens completion");
 }
 
-#[cfg(target_arch = "arm")]
-pub fn capture_move_callbacks() -> crate::shot_services::LensMoveCallbacks {
-    use xm1_saclac_interface::stock::StockCallbackWord;
-    crate::shot_services::LensMoveCallbacks {
-        finish_relative: StockCallbackWord(xm1_saclac_root_finish_lens_relative as *const () as usize as u32),
-        finish_absolute: StockCallbackWord(xm1_saclac_root_finish_lens_absolute as *const () as usize as u32),
-        capture_relative: StockCallbackWord(xm1_saclac_root_capture_lens_relative as *const () as usize as u32),
-        capture_absolute: StockCallbackWord(xm1_saclac_root_capture_lens_absolute as *const () as usize as u32),
-    }
-}
 
 #[cfg(target_arch = "arm")]
 #[no_mangle]
@@ -278,15 +254,6 @@ pub extern "C" fn xm1_saclac_root_primary_statistics_setting(status: u32, result
     crate::completion_callbacks::capture_setting(&poster, &Guest, xm1_saclac_interface::Completion::Statistics7d, status, result).expect("primary statistics setting post");
 }
 
-#[cfg(target_arch = "arm")]
-pub fn capture_statistics_callbacks() -> crate::shot_services::CaptureStatisticsCallbacks {
-    use xm1_saclac_interface::stock::StockCallbackWord;
-    crate::shot_services::CaptureStatisticsCallbacks {
-        setup: StockCallbackWord(xm1_saclac_root_capture_statistics_setup as *const () as u32),
-        setting: StockCallbackWord(xm1_saclac_root_capture_statistics_setting as *const () as u32),
-        primary_setting: StockCallbackWord(xm1_saclac_root_primary_statistics_setting as *const () as u32),
-    }
-}
 
 #[cfg(target_arch = "arm")]
 #[no_mangle]
@@ -326,15 +293,6 @@ pub extern "C" fn xm1_saclac_root_measurement_transferred(status: u32) {
     crate::completion_callbacks::post(&poster, xm1_saclac_interface::Completion::Image5d, &status.to_le_bytes()).expect("measurement transferred post");
 }
 
-#[cfg(target_arch = "arm")]
-pub fn measurement_callbacks() -> crate::shot_services::MeasurementCallbacks {
-    use xm1_saclac_interface::stock::StockCallbackWord;
-    crate::shot_services::MeasurementCallbacks {
-        finished: StockCallbackWord(xm1_saclac_root_measurement_finished as *const () as u32),
-        ready: StockCallbackWord(xm1_saclac_root_measurement_ready as *const () as u32),
-        transferred: StockCallbackWord(xm1_saclac_root_measurement_transferred as *const () as u32),
-    }
-}
 
 #[cfg(target_arch = "arm")]
 #[no_mangle]
@@ -378,17 +336,3 @@ pub extern "C" fn xm1_saclac_root_command_28_finished(status: u32) {
     crate::controller_replies::scalar_reply(Guest, xm1_saclac_interface::CommandKind::Command28, xm1_saclac_interface::CompletionStatus(status as i32));
 }
 
-#[cfg(target_arch = "arm")]
-pub fn capture_image_callbacks() -> crate::shot_services::CaptureImageCallbacks {
-    use xm1_saclac_interface::stock::StockCallbackWord;
-    crate::shot_services::CaptureImageCallbacks {
-        end: StockCallbackWord(xm1_saclac_root_primary_end as *const () as u32),
-        outputs: StockCallbackWord(xm1_saclac_root_primary_output as *const () as u32),
-        readout: StockCallbackWord(xm1_saclac_root_primary_readout as *const () as u32),
-        delivery: StockCallbackWord(xm1_saclac_root_primary_delivery as *const () as u32),
-        complete: StockCallbackWord(xm1_saclac_root_primary_complete as *const () as u32),
-        notice: StockCallbackWord(xm1_saclac_root_primary_notice as *const () as u32),
-        command_c: StockCallbackWord(xm1_saclac_root_command_c_finished as *const () as u32),
-        command_28: StockCallbackWord(xm1_saclac_root_command_28_finished as *const () as u32),
-    }
-}

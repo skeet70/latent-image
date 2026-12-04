@@ -1,5 +1,6 @@
 use super::*;
 use core::{cell::{RefCell, RefMut}, ops::{Deref, DerefMut}};
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::{adjust::configuration::{Centroid, FrameInterval as MotionTiming, GridPair, LibraryDiagnostics, MotionSource, ProfileStore}, exposure::ports::ProfileAccess, profile::Profile, scene_recognition::SceneRecognition};
 use xm1_saclac_profile_records::ProfileRecords;
 use xm1_focus_measurement_round::{lanes::Selection, profile::{ProfileRecords as RoundRecords, StatisticsInUse, PublishedResult, Profile as RoundProfile, ProfileGeometry as RoundGeometry, WindowRecord, WindowStatus as RoundWindowStatus, WindowPosition, IntervalHistory}};
@@ -7,7 +8,7 @@ use xm1_shot_sequence::{grid_boundary::GridLayers, shot_ports::ShotPorts, state:
 use xm1_saclac_interface::Statistics as StatisticsPeer;
 
 pub(crate) struct ServicesLoan<'a, M, R, E, P> {
-    source: &'a RefCell<Services<M, R, E, P>>,
+    source: &'a InPlaceCell<Services<M, R, E, P>>,
     active: Option<RefMut<'a, Services<M, R, E, P>>>,
 }
 
@@ -23,11 +24,11 @@ impl<M, R, E, P> DerefMut for ServicesLoan<'_, M, R, E, P> {
 pub struct Acquisition<'a, M, R, E, P, S, X> {
     pub(crate) services: ServicesLoan<'a, M, R, E, P>,
     recognition: &'a RefCell<SceneRecognition>,
-    shot: &'a RefCell<ShotPorts<S, X>>,
+    shot: &'a InPlaceCell<ShotPorts<S, X>>,
 }
 
 impl<'a, M, R, E, P, S, X> Acquisition<'a, M, R, E, P, S, X> {
-    pub fn new(services: &'a RefCell<Services<M, R, E, P>>, recognition: &'a RefCell<SceneRecognition>, shot: &'a RefCell<ShotPorts<S, X>>) -> Self {
+    pub fn new(services: &'a InPlaceCell<Services<M, R, E, P>>, recognition: &'a RefCell<SceneRecognition>, shot: &'a InPlaceCell<ShotPorts<S, X>>) -> Self {
         Self { services: ServicesLoan { source: services, active: Some(services.borrow_mut()) }, recognition, shot }
     }
 }

@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The live statistics configuration: starts, retunes, holds and stops the statistics
 //! task's live measurement for the live view, and answers the profile commands the live view
@@ -265,6 +265,15 @@ impl Default for LiveStatistics { fn default() -> Self { Self::new() } }
 impl LiveStatistics {
     pub const fn new() -> Self {
         Self { state: State::Idle, owed: None, groups: Groups { processing: false, geometry: false, measurement: false }, captured: false, shot_idle: false }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::{place_field, place_fields};
+        unsafe {
+            place_fields!(slot; state = State::Idle, owed = None, captured = false, shot_idle = false);
+            place_fields!(place_field!(slot, groups); processing = false, geometry = false, measurement = false);
+        }
     }
 
     /// The S1 router's shot state, which a stop reports to the statistics task.

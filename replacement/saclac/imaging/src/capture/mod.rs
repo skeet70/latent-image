@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! saclac's capture-pipeline layer (L10): the readout timing of capture profiles, the gains a
 //! capture request selects, and the statistics a completed capture leaves.

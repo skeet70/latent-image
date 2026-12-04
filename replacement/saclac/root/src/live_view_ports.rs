@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::exposure::ports::Placement;
 use xm1_saclac_controllers::{children::{ChildEvent, ChildOutcome, ChildRequest, Children, MeasurementControl, ShotEvent}, live_statistics::LiveStatistics, live_statistics_profile::Leaf, live_view::{Application, Condition, Effect, MotionSetting, Port, Preparation, ReplyStatus, StatisticsCall, StatisticsOutcome, ViewRequest}, root::Outcome};
 use xm1_saclac_imaging::driver::Isp;
@@ -14,7 +14,7 @@ use crate::{controller_layers::Layers, statistics_results::Delivery};
 /// A view entry borrows the persistent profile, statistics and children independently.
 pub struct View<'a, 'entry, M, R, E, P, I, T, S, X, A, C, D> {
     pub layers: &'entry mut Layers<'a, M, R, E, P, I, T, S, X, A, C, D>,
-    pub statistics: &'entry RefCell<LiveStatistics>,
+    pub statistics: &'entry InPlaceCell<LiveStatistics>,
 }
 
 impl<M: Machine + Clone, R: Memory, E: StockEntries,

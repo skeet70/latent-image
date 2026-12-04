@@ -131,6 +131,21 @@ pub struct ScanDrive {
 }
 
 impl ScanDrive {
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::{place_field, place_fields};
+        unsafe {
+            place_fields!(slot; start_time = 0, interval = 0);
+            let profile = place_field!(slot, profile);
+            place_fields!(profile; start = 0, end = 0, reverse = false, cruise_distance = 0, cruise_duration = 0);
+            place_fields!(place_field!(profile, first); speed = 0, acceleration = 0, distance = 0, duration = 0);
+            place_fields!(place_field!(profile, second); speed = 0, acceleration = 0, distance = 0, duration = 0);
+            place_fields!(place_field!(slot, timing); level = 0, source = 0, areas = SampleAreas::Primary(AreaTiming {
+                exposure: 0, start: 0, gap: 0, rows: 0, count: 0,
+            }));
+        }
+    }
+
     pub fn set_timing(&mut self, timing: SampleTiming) { self.timing = timing; }
 
     /// Plans the scan's step and its drive for the frame the search took in (0xf3ec50 after the

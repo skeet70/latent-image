@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the capture controller: the record binding, the statistics setup and the capture
 //! setting, the decisions between lens return, secondary and primary job, the job preparation of
 //! the record and the client's slots, and the release after a capture.
 
+use core::mem::MaybeUninit;
 use crate::boundary::{Frame, Lens, LensReading};
 use crate::capture_boundary::{
     AreaReference, CalcLibrary, CaptureAdjustment, CaptureClient, CaptureDiagnostics, CaptureParameters, CapturePeers, CapturePlatform,
@@ -20,6 +21,7 @@ use crate::subjects::{Candidates, SubjectList};
 use xm1_saclac_interface::area_measurement::AreaEntry;
 use xm1_saclac_interface::statistics::{SettingOverrides, StatisticsSetting};
 use xm1_saclac_interface::{Completed, Completion, RecordHandle};
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 
 /// The resource kind that compares the lens with the record's fifth reference.
 const COMPARING_KIND: u32 = 2;
@@ -77,6 +79,14 @@ impl CaptureControl {
             held: false,
             secondary_pending: false,
             setting_result: SettingResult([0; 5]),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; record = None, held = false, secondary_pending = false);
+            fill(place_field!(place_field!(slot, setting_result), 0), 0);
         }
     }
 

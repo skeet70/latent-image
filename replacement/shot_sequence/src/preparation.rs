@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the half-press and live sequences: binding the record, preparing the records and
 //! lens state the steps read, the half-press lens status and the live resource release.
 
+use core::mem::MaybeUninit;
 use crate::boundary::{Adjustment, Client, ClientRef, Diagnostics, Dump, Frame, Hold, Lens, LensReading, LensReference, Platform, Publication, Records, Setting, Trace};
 use crate::capture_boundary::ReferencePair;
 use crate::ports::{HalfPressMode, HalfPressNotifications};
@@ -10,6 +11,7 @@ use crate::subjects::{self, Candidates, SubjectServices};
 use crate::summary;
 use crate::lens_return::ReturnPoint;
 use xm1_saclac_interface::RecordHandle;
+use xm1_saclac_shared::{place_field, place_fields};
 
 /// Notification and publication mask of the half-press parameters.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -98,6 +100,18 @@ pub struct Prepared {
     /// The preparation leaves it at 2.
     pub pipeline_gate: u32,
     pub lens_return: ReturnPoint,
+}
+
+impl Prepared {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; record = None, live_record = None, parameters = None, refinement_pass = false,
+                lens_control = 0, level = 0, pipeline_gate = 0);
+            Candidates::initialize(place_field!(slot, candidates));
+            place_fields!(place_field!(slot, lens_return); saved = None, armed = false, pending = false);
+        }
+    }
 }
 
 pub trait Boundary: Records + Lens + Client + Diagnostics + Platform + SubjectServices {}

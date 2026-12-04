@@ -1,17 +1,17 @@
 #![cfg(target_arch = "arm")]
 
-use core::{cell::RefCell, mem::MaybeUninit, ptr::{addr_of_mut, read_volatile, write_volatile}};
+use core::{cell::RefCell, convert::Infallible, mem::MaybeUninit, ptr::{addr_of, addr_of_mut}};
 use xm1_kernel::{Context, SlotTable};
 use xm1_saclac_calc::{adjust::motion::state::MotionState, scene_recognition::SceneRecognition};
 use xm1_saclac_imaging::stock::StockIsp;
 use xm1_saclac_interface::{calc::SharedAddress, stock::{self as wire, StockCallbackWord}, Completed, Message};
 use xm1_saclac_peers::EmulatorOnly;
-use xm1_saclac_profile_geometry::{controller::ProfileGeometry, profile::Profiles, stock::StockTables};
+use xm1_saclac_profile_geometry::{controller::ProfileGeometry, stock::StockTables};
 use xm1_saclac_profile_records::stock::{Stock, StockMemory};
 use xm1_saclac_search_bindings::RecordBinding;
-use xm1_saclac_shared::stock::{Guest, Machine};
+use xm1_saclac_shared::{in_place::{elements, project, InPlaceCell, Readiness}, place_field, place_fields, stock::{Guest, Machine}};
 use xm1_shot_sequence::shot_ports::ShotPorts;
-use crate::{command_source::CommandSource, exposure_memory::ExposurePlacement, exposure_services::ExposureState, geometry::GeometryBindings, peer_context::Poster, peer_services::{self, Peers}, runtime::Runtime, services::Services, shot_services::{self, Libraries, PipelineCallbacks}, stages::{KernelExclusion, StageDriver}};
+use crate::{command_source::CommandSource, exposure_memory::ExposurePlacement, exposure_services::ExposureState, geometry::GeometryBindings, peer_context::Poster, peer_services::Peers, runtime::Runtime, services::Services, shot_services::{self, Libraries}, stages::KernelExclusion};
 use super::{callbacks as cb, geometry::Memory as GeometryMemory, stages::StageMemory, statistics::NativeDelivery};
 
 type Peer = Peers<'static, Guest, SlotTable, EmulatorOnly>;
@@ -26,22 +26,22 @@ type Root = Runtime<'static, Guest, StockMemory, Stock, Peer, Isp, StockTables, 
 // Every address lent to a peer comes from immovable factory storage or a declared shared ABI block.
 struct Owner {
     poster: Poster<SlotTable>,
-    services: RefCell<Services<Guest, StockMemory, Stock, Peer>>,
-    geometry: RefCell<Geometry>,
+    services: InPlaceCell<Services<Guest, StockMemory, Stock, Peer>>,
+    geometry: InPlaceCell<Geometry>,
     recognition: &'static RefCell<SceneRecognition>,
     exposure: ExposureState,
-    placement: RefCell<Placement>,
-    subjects: RefCell<crate::shot_subjects::Workspace>,
-    capture: RefCell<crate::shot_capture_workspace::Workspace>,
-    motion: RefCell<Option<MotionState>>,
+    placement: InPlaceCell<Placement>,
+    subjects: InPlaceCell<crate::shot_subjects::Workspace>,
+    capture: InPlaceCell<crate::shot_capture_workspace::Workspace>,
+    motion: InPlaceCell<Option<MotionState>>,
     live_record: RecordBinding,
     s1_record: RecordBinding,
-    shot: RefCell<Shot>,
+    shot: InPlaceCell<Shot>,
     root: Root,
 }
 
-static mut OWNER: MaybeUninit<Owner> = MaybeUninit::uninit();
-static mut READY: bool = false;
+static mut OWNER: MaybeUninit<Owner> = MaybeUninit::zeroed();
+static READY: Readiness = Readiness::empty();
 static mut RECOGNITION: RefCell<SceneRecognition> = RefCell::new(SceneRecognition::new());
 /// The statistics task copies its 0x414-byte result here (0x0102ff04's copy to the address a
 /// 0x4002/0x4004 notice carries); only Root reads it, through `statistics_results::ResultBuffer`.
@@ -54,97 +54,130 @@ macro_rules! word {
     ($function:path) => { StockCallbackWord($function as *const () as u32) };
 }
 
-fn shot_callbacks() -> shot_services::Callbacks<'static> {
-    shot_services::Callbacks {
-        exposure: crate::exposure_services::Callbacks {
-            evaluation: word!(cb::xm1_saclac_root_exposure_evaluated),
-            correction: word!(cb::xm1_saclac_root_exposure_corrected),
-        },
-        calculation: word!(cb::xm1_saclac_root_calculated),
-        statistics: word!(cb::xm1_saclac_root_exposure_statistics),
-        capture_selection_hook: word!(xm1_power_lifecycle::record_task43_selection_publish::xm1_power_record_helper_10029a8),
-        capture_calculations: cb::capture_calculation_callbacks(),
-        moves: cb::capture_move_callbacks(),
-        capture_statistics: cb::capture_statistics_callbacks(),
-        measurement: cb::measurement_callbacks(),
-        capture_image: cb::capture_image_callbacks(),
-        pipeline: PipelineCallbacks {
-            raw_calculated: word!(cb::xm1_saclac_root_pipeline_raw_calculated),
-            tone_calculated: word!(cb::xm1_saclac_root_pipeline_tone_calculated),
-            gradation_calculated: word!(cb::xm1_saclac_root_pipeline_gradation_calculated),
-            raw_checked: word!(cb::xm1_saclac_root_pipeline_raw_checked),
-            frame_prepared: word!(cb::xm1_saclac_root_pipeline_frame_finished),
-            tone_progress: word!(cb::xm1_saclac_root_pipeline_tone_progress),
-            tone_finished: word!(cb::xm1_saclac_root_pipeline_tone_finished),
-            output: word!(cb::xm1_saclac_root_pipeline_output_finished),
-            commit: word!(cb::xm1_saclac_root_pipeline_commit_finished),
-            statistics: word!(cb::xm1_saclac_root_pipeline_statistics_finished),
-            statistics_commit: word!(cb::xm1_saclac_root_pipeline_statistics_committed),
-            statistics_progress: word!(cb::xm1_saclac_root_pipeline_statistics_progress),
-            progress_gate: &super::statistics::PIPELINE_PROGRESS,
-        },
+fn initialize_shot_callbacks(slot: &mut MaybeUninit<shot_services::Callbacks<'static>>) {
+    unsafe {
+        place_fields!(place_field!(slot, exposure);
+            evaluation = word!(cb::xm1_saclac_root_exposure_evaluated),
+            correction = word!(cb::xm1_saclac_root_exposure_corrected));
+        place_fields!(slot;
+            calculation = word!(cb::xm1_saclac_root_calculated),
+            statistics = word!(cb::xm1_saclac_root_exposure_statistics),
+            capture_selection_hook = word!(xm1_power_lifecycle::record_task43_selection_publish::xm1_power_record_helper_10029a8));
+        let calculations = place_field!(slot, capture_calculations);
+        place_fields!(calculations;
+            first = word!(cb::xm1_saclac_root_capture_first),
+            second = word!(cb::xm1_saclac_root_capture_second),
+            third = word!(cb::xm1_saclac_root_capture_third),
+            fourth = word!(cb::xm1_saclac_root_capture_fourth));
+        let evaluation = elements(place_field!(calculations, area_evaluation));
+        evaluation[0].write(word!(cb::xm1_saclac_root_area_evaluated));
+        evaluation[1].write(word!(cb::xm1_saclac_root_area_refined));
+        place_fields!(place_field!(slot, moves);
+            finish_relative = word!(cb::xm1_saclac_root_finish_lens_relative),
+            finish_absolute = word!(cb::xm1_saclac_root_finish_lens_absolute),
+            capture_relative = word!(cb::xm1_saclac_root_capture_lens_relative),
+            capture_absolute = word!(cb::xm1_saclac_root_capture_lens_absolute));
+        place_fields!(place_field!(slot, capture_statistics);
+            setup = word!(cb::xm1_saclac_root_capture_statistics_setup),
+            setting = word!(cb::xm1_saclac_root_capture_statistics_setting),
+            primary_setting = word!(cb::xm1_saclac_root_primary_statistics_setting));
+        place_fields!(place_field!(slot, measurement);
+            finished = word!(cb::xm1_saclac_root_measurement_finished),
+            ready = word!(cb::xm1_saclac_root_measurement_ready),
+            transferred = word!(cb::xm1_saclac_root_measurement_transferred));
+        place_fields!(place_field!(slot, capture_image);
+            end = word!(cb::xm1_saclac_root_primary_end),
+            outputs = word!(cb::xm1_saclac_root_primary_output),
+            readout = word!(cb::xm1_saclac_root_primary_readout),
+            delivery = word!(cb::xm1_saclac_root_primary_delivery),
+            complete = word!(cb::xm1_saclac_root_primary_complete),
+            notice = word!(cb::xm1_saclac_root_primary_notice),
+            command_c = word!(cb::xm1_saclac_root_command_c_finished),
+            command_28 = word!(cb::xm1_saclac_root_command_28_finished));
+        place_fields!(place_field!(slot, pipeline);
+            raw_calculated = word!(cb::xm1_saclac_root_pipeline_raw_calculated),
+            tone_calculated = word!(cb::xm1_saclac_root_pipeline_tone_calculated),
+            gradation_calculated = word!(cb::xm1_saclac_root_pipeline_gradation_calculated),
+            raw_checked = word!(cb::xm1_saclac_root_pipeline_raw_checked),
+            frame_prepared = word!(cb::xm1_saclac_root_pipeline_frame_finished),
+            tone_progress = word!(cb::xm1_saclac_root_pipeline_tone_progress),
+            tone_finished = word!(cb::xm1_saclac_root_pipeline_tone_finished),
+            output = word!(cb::xm1_saclac_root_pipeline_output_finished),
+            commit = word!(cb::xm1_saclac_root_pipeline_commit_finished),
+            statistics = word!(cb::xm1_saclac_root_pipeline_statistics_finished),
+            statistics_commit = word!(cb::xm1_saclac_root_pipeline_statistics_committed),
+            statistics_progress = word!(cb::xm1_saclac_root_pipeline_statistics_progress),
+            progress_gate = &super::statistics::PIPELINE_PROGRESS);
     }
 }
 
 #[inline(never)]
 unsafe fn initialize(marker: &'static u32) -> &'static Root {
-    let owner = addr_of_mut!(OWNER).cast::<Owner>();
-    let lens = EmulatorOnly::new(marker).expect("root image requires emulator lens admission");
-    unsafe { addr_of_mut!((*owner).poster).write(Poster::new(SlotTable)); }
-    let poster = unsafe { &*addr_of_mut!((*owner).poster) };
-    let peers = || Peers::new(poster, Guest, lens, peer_services::Callbacks {
-        adjustment: word!(cb::xm1_saclac_root_adjustment_synchronized),
-        lens: word!(cb::xm1_saclac_root_lens_synchronized),
-        subject: word!(cb::xm1_saclac_root_subject_selected),
-    });
-    unsafe {
-        addr_of_mut!((*owner).services).write(RefCell::new(Services::new(Guest, StockMemory, Stock, peers())));
-        addr_of_mut!((*owner).geometry).write(RefCell::new(ProfileGeometry::new(GeometryMemory(Guest), GeometryBindings {
-            stages: StageDriver { isp: StockIsp { exclusion: KernelExclusion(poster.kernel()) }, arguments: StageMemory, machine: Guest }, peers: peers(),
-        }, Profiles::new(StockTables))));
-        addr_of_mut!((*owner).recognition).write(&*addr_of_mut!(RECOGNITION));
-        addr_of_mut!((*owner).exposure).write(ExposureState::default());
-        addr_of_mut!((*owner).subjects).write(const { RefCell::new(crate::shot_subjects::Workspace::new()) });
-        addr_of_mut!((*owner).capture).write(RefCell::new(crate::shot_capture_workspace::Workspace::default()));
-        addr_of_mut!((*owner).motion).write(RefCell::new(None));
-        addr_of_mut!((*owner).live_record).write(RecordBinding::new(wire::record_handle_from_a2(u32::MAX)));
-        addr_of_mut!((*owner).s1_record).write(RecordBinding::new(wire::record_handle_from_a2(u32::MAX)));
-    }
-    let services = unsafe { &*addr_of_mut!((*owner).services) };
-    let geometry = unsafe { &*addr_of_mut!((*owner).geometry) };
-    let recognition = unsafe { *addr_of_mut!((*owner).recognition) };
-    let exposure = unsafe { &*addr_of_mut!((*owner).exposure) };
-    let live_record = unsafe { &*addr_of_mut!((*owner).live_record) };
-    let s1_record = unsafe { &*addr_of_mut!((*owner).s1_record) };
-    unsafe { addr_of_mut!((*owner).placement).write(RefCell::new(ExposurePlacement::new(&exposure.context).expect("guest exposure address"))); }
-    let placement = unsafe { &*addr_of_mut!((*owner).placement) };
-    let libraries = Libraries {
-        services, geometry, recognition, placement, exposure, peers: peers(), record: wire::record_handle_from_a2(u32::MAX), live_search_record: live_record,
-        subjects: unsafe { &*addr_of_mut!((*owner).subjects) }, capture: unsafe { &*addr_of_mut!((*owner).capture) }, motion: unsafe { &*addr_of_mut!((*owner).motion) }, callbacks: shot_callbacks(),
-    };
-    unsafe { addr_of_mut!((*owner).shot).write(RefCell::new(ShotPorts::new(super::shot::ShotMemory(Guest, &exposure.context), libraries))); }
-    let shot = unsafe { &*addr_of_mut!((*owner).shot) };
-    services.borrow_mut().bind_round_callbacks(super::round_callbacks::callbacks());
-    let results = SharedAddress(addr_of_mut!(XM1_SACLAC_ROOT_STATISTICS_RESULTS) as u32);
-    unsafe {
-        addr_of_mut!((*owner).root).write(Runtime::new(services, geometry, recognition, placement, shot, live_record, s1_record,
+    let owner = unsafe { READY.initialize::<_, Infallible>(addr_of_mut!(OWNER), |owner| {
+        macro_rules! field {
+            ($name:ident) => { project(addr_of_mut!((*owner).$name)) };
+        }
+        let lens = EmulatorOnly::new(marker).expect("root image requires emulator lens admission");
+        field!(poster).write(Poster::new(SlotTable));
+        let poster = &*addr_of!((*owner).poster);
+        let peers = |slot: &mut MaybeUninit<Peer>| Peers::initialize(slot, poster, Guest, lens,
+            word!(cb::xm1_saclac_root_adjustment_synchronized),
+            word!(cb::xm1_saclac_root_lens_synchronized),
+            word!(cb::xm1_saclac_root_subject_selected));
+        InPlaceCell::initialize(field!(services), |slot| Services::initialize(slot, peers, super::round_callbacks::callbacks()));
+        InPlaceCell::initialize(field!(geometry), |slot| {
+            ProfileGeometry::initialize_storage(slot, GeometryMemory(Guest), |slot| {
+                let stages = place_field!(slot, stages);
+                place_fields!(stages; arguments = StageMemory, machine = Guest);
+                place_field!(place_field!(place_field!(stages, isp), exclusion), 0).write(poster.kernel());
+                peers(place_field!(slot, peers));
+            }, StockTables);
+        });
+        let recognition = &*addr_of!(RECOGNITION);
+        field!(recognition).write(recognition);
+        ExposureState::initialize(field!(exposure));
+        InPlaceCell::initialize(field!(subjects), crate::shot_subjects::Workspace::initialize);
+        InPlaceCell::initialize(field!(capture), crate::shot_capture_workspace::Workspace::initialize);
+        InPlaceCell::initialize(field!(motion), |slot| { slot.write(None); });
+        let no_record = wire::record_handle_from_a2(u32::MAX);
+        RecordBinding::initialize(field!(live_record), no_record);
+        RecordBinding::initialize(field!(s1_record), no_record);
+
+        let services = &*addr_of!((*owner).services);
+        let geometry = &*addr_of!((*owner).geometry);
+        let exposure = &*addr_of!((*owner).exposure);
+        let live_record = &*addr_of!((*owner).live_record);
+        let s1_record = &*addr_of!((*owner).s1_record);
+        InPlaceCell::initialize(field!(placement), |slot| ExposurePlacement::initialize(slot, &exposure.context).expect("guest exposure address"));
+        let placement = &*addr_of!((*owner).placement);
+        InPlaceCell::initialize(field!(shot), |slot| {
+            ShotPorts::initialize(slot, |slot| place_fields!(slot; 0 = Guest, 1 = &exposure.context), |slot| {
+                place_fields!(slot; services = services, geometry = geometry, recognition = recognition, placement = placement,
+                    exposure = exposure, record = no_record, live_search_record = live_record,
+                    subjects = &*addr_of!((*owner).subjects), capture = &*addr_of!((*owner).capture), motion = &*addr_of!((*owner).motion));
+                peers(place_field!(slot, peers));
+                initialize_shot_callbacks(place_field!(slot, callbacks));
+            });
+        });
+        let shot = &*addr_of!((*owner).shot);
+        let results = SharedAddress(addr_of_mut!(XM1_SACLAC_ROOT_STATISTICS_RESULTS) as u32);
+        Runtime::initialize(field!(root), services, geometry, recognition, placement, shot, live_record, s1_record,
             crate::runtime::Callbacks {
                 root: crate::root_utilities::Callbacks { lens_status: word!(cb::xm1_saclac_root_lens_status) },
                 live: crate::live_router_ports::Callbacks { lens_corrected: word!(cb::xm1_saclac_root_lens_corrected) },
-            }, results, NativeDelivery));
-        write_volatile(addr_of_mut!(READY), true);
-    }
-    unsafe { &*addr_of_mut!((*owner).root) }
+            }, results, NativeDelivery);
+        Ok(())
+    }) }.unwrap();
+    &owner.root
 }
 
-pub(super) fn area_services() -> (&'static RefCell<Services<Guest, StockMemory, Stock, Peer>>, &'static RefCell<Geometry>) {
+pub(super) fn area_services() -> (&'static InPlaceCell<Services<Guest, StockMemory, Stock, Peer>>, &'static InPlaceCell<Geometry>) {
     match xm1_kernel::Kernel::new(SlotTable).context() {
         Context::Task(context) if context.id().get() == 43 => {}
         _ => panic!("completion areas require task43"),
     }
-    assert!(unsafe { read_volatile(addr_of_mut!(READY)) }, "completion before root initialization");
-    let owner = addr_of_mut!(OWNER).cast::<Owner>();
-    unsafe { (&*addr_of_mut!((*owner).services), &*addr_of_mut!((*owner).geometry)) }
+    let owner = unsafe { READY.get(addr_of!(OWNER)) }.expect("completion before root initialization");
+    (&owner.services, &owner.geometry)
 }
 
 /// Only task43 owns the aggregate; callback tasks post without borrowing it.
@@ -153,9 +186,8 @@ pub fn dispatch(event: u32, parameters: &[u8], marker: &'static u32) -> i32 {
         Context::Task(context) if context.id().get() == 43 => {}
         _ => panic!("root dispatch requires task43"),
     }
-    let owner = addr_of_mut!(OWNER).cast::<Owner>();
-    let root = if unsafe { read_volatile(addr_of_mut!(READY)) } {
-        unsafe { &*addr_of_mut!((*owner).root) }
+    let root = if let Some(owner) = unsafe { READY.get(addr_of!(OWNER)) } {
+        &owner.root
     } else {
         unsafe { initialize(marker) }
     };

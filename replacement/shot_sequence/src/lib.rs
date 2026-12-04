@@ -1,5 +1,5 @@
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 pub mod absorb;
 pub mod boundary;
@@ -65,6 +65,17 @@ pub struct Shot {
 
 impl Shot {
     pub fn new() -> Self { Self::default() }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::place_field;
+        unsafe {
+            Steps::initialize(place_field!(slot, steps));
+            HalfPress::initialize(place_field!(slot, half_press));
+            Live::initialize(place_field!(slot, live));
+            Capture::initialize(place_field!(slot, capture));
+        }
+    }
 
     pub fn handle(&mut self, event: ShotEvent<'_>, ports: &mut impl Ports) -> Outcome {
         match event {

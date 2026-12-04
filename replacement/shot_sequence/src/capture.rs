@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::jobs::{Calculations, Primary, Return, Secondary};
 use crate::outcome::{fault, Outcome};
@@ -25,6 +25,18 @@ impl Default for Capture { fn default() -> Self { Self::new() } }
 impl Capture {
     pub const fn new() -> Self {
         Self { state: State::Idle, record: None, lens_return: Return::new(), secondary: Secondary::new(), primary: Primary::new(), calculations: Calculations::new() }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::{place_field, place_fields};
+        unsafe {
+            place_fields!(slot; state = State::Idle, record = None);
+            Return::initialize(place_field!(slot, lens_return));
+            Secondary::initialize(place_field!(slot, secondary));
+            Primary::initialize(place_field!(slot, primary));
+            Calculations::initialize(place_field!(slot, calculations));
+        }
     }
 
     pub fn start(&mut self, record: RecordHandle, ports: &mut impl Ports) -> Outcome {

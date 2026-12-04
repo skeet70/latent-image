@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Payloads of the requests saclac's live statistics configuration posts to the statistics task
 //! (queue 48), and the setting record of a statistics 0x4005 request. The blocks carry profile
 //! values whose meaning stays with the statistics task.
 
+use core::{mem::MaybeUninit, ptr::addr_of_mut};
 use crate::calc::SharedAddress;
 use crate::stock::StockCallbackWord;
 
@@ -172,6 +173,15 @@ pub struct SettingOverrides {
 
 impl StatisticsSetting {
     pub const BYTES: usize = 144;
+
+    #[allow(unsafe_code)]
+    pub fn initialize_zero(slot: &mut MaybeUninit<Self>) {
+        unsafe {
+            let bytes = addr_of_mut!((*slot.as_mut_ptr()).0).cast::<[MaybeUninit<u8>; Self::BYTES]>();
+            for byte in &mut *bytes { byte.write(0); }
+        }
+    }
+
     const SELECTOR: usize = 0x20;
     const WORDS: usize = 0x24;
     const EXTRA: usize = 56 + 16 + 16;

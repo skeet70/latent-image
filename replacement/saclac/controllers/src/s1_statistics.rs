@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 statistics configuration: from the S1 router's begin it brings up the S1 imaging
 //! job and the statistics task's S1 measurement, runs the S1 acquisition and search children
@@ -224,6 +224,17 @@ impl S1Statistics {
             results_closed: false,
             finished: Finished { acquisition: false, search: false },
             restarted: Restarted { stopped: false, acquisition: false },
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::{place_field, place_fields};
+        unsafe {
+            place_fields!(slot; state = State::Idle, view_active = false, retune_pending = false, restart_requested = false,
+                lens_pending = false, results_closed = false);
+            place_fields!(place_field!(slot, finished); acquisition = false, search = false);
+            place_fields!(place_field!(slot, restarted); stopped = false, acquisition = false);
         }
     }
 

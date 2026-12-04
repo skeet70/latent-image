@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The lens children behind the controllers' child contract.
 
@@ -16,6 +16,16 @@ pub struct LensChildren {
 impl LensChildren {
     pub const fn new() -> Self {
         Self { bring_up: bring_up::BringUp::new(), live: live::LiveLens::new(), s1: s1::S1Lens::new() }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        use xm1_saclac_shared::place_field;
+        unsafe {
+            bring_up::BringUp::initialize(place_field!(slot, bring_up));
+            live::LiveLens::initialize(place_field!(slot, live));
+            s1::S1Lens::initialize(place_field!(slot, s1));
+        }
     }
 
     /// `ChildRequest::LensBringUp`.

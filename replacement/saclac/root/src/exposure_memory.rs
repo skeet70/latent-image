@@ -1,11 +1,12 @@
-use core::cell::RefCell;
+use core::mem::MaybeUninit;
 use xm1_saclac_calc::{exposure::{context::ExposureContext, ports::{InPlace, Placement}}, selection::ROWS};
 use xm1_saclac_interface::calc::SharedAddress;
+use xm1_saclac_shared::{in_place::{elements, InPlaceCell}, place_field};
 
 /// Addresses into the canonical context, whose borrowed container cannot move while this lives.
 /// Only C-layout measurements, subject lists and plain arrays cross the native boundary.
 pub struct ExposurePlacement<'a> {
-    context: &'a RefCell<ExposureContext>,
+    context: &'a InPlaceCell<ExposureContext>,
     columns: [SharedAddress; ROWS],
     measurements: [SharedAddress; ROWS],
     subjects: [SharedAddress; 4],
@@ -21,24 +22,27 @@ fn address<T>(value: &T) -> Result<SharedAddress, AddressWidth> {
 impl<'a> ExposurePlacement<'a> {
     /// Construct after placing the context in its persistent guest storage.
     /// A host pointer outside the guest's 32-bit address space is refused, never truncated.
-    pub fn new(context: &'a RefCell<ExposureContext>) -> Result<Self, AddressWidth> {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>, context: &'a InPlaceCell<ExposureContext>) -> Result<(), AddressWidth> {
         let exposure = context.borrow();
-        let mut columns = [SharedAddress(0); ROWS];
-        let mut measurements = [SharedAddress(0); ROWS];
-        for index in 0..ROWS {
-            columns[index] = address(&exposure.selection.columns[index].regions)?;
-            measurements[index] = address(&exposure.selection.rows[index].measurement)?;
+        unsafe {
+            place_field!(slot, context).write(context);
+            for (out, entry) in elements(place_field!(slot, columns)).iter_mut().zip(&exposure.selection.columns) {
+                out.write(address(&entry.regions)?);
+            }
+            for (out, entry) in elements(place_field!(slot, measurements)).iter_mut().zip(&exposure.selection.rows) {
+                out.write(address(&entry.measurement)?);
+            }
+            let subjects = elements(place_field!(slot, subjects));
+            subjects[0].write(address(&exposure.binding.subjects)?);
+            subjects[1].write(address(&exposure.binding.summary)?);
+            subjects[2].write(address(&exposure.snapshot.subjects)?);
+            subjects[3].write(address(&exposure.snapshot.table_words)?);
         }
-        let subjects = [
-            address(&exposure.binding.subjects)?,
-            address(&exposure.binding.summary)?,
-            address(&exposure.snapshot.subjects)?,
-            address(&exposure.snapshot.table_words)?,
-        ];
-        Ok(Self { context, columns, measurements, subjects })
+        Ok(())
     }
 
-    pub fn context(&self) -> &'a RefCell<ExposureContext> { self.context }
+    pub fn context(&self) -> &'a InPlaceCell<ExposureContext> { self.context }
 }
 
 impl Placement for ExposurePlacement<'_> {

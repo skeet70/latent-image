@@ -1,5 +1,5 @@
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! saclac's lens children: the bring-up child the root enters for LensBringUp and LensStop,
 //! the live child the live router enters and the S1 child the S1 router enters. Every
