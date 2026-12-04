@@ -252,6 +252,15 @@ pub struct ExposureContext {
     pub metered_level: i16,
 }
 
+// Passing an option to `fill` can copy its unspecified inactive payload.
+fn initialize_absent_addresses<const N: usize>(
+    slot: &mut core::mem::MaybeUninit<[Option<SharedAddress>; N]>,
+) {
+    for address in elements(slot) {
+        address.write(None);
+    }
+}
+
 impl ExposureContext {
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
@@ -369,8 +378,8 @@ impl ExposureContext {
                 fill(place_field!(slot, statistics), 0);
                 fill(place_field!(slot, rates), 0);
                 fill(place_field!(slot, dimensions), 0);
-                fill(place_field!(slot, level_curves), None);
-                fill(place_field!(slot, subject_curves), None);
+                initialize_absent_addresses(place_field!(slot, level_curves));
+                initialize_absent_addresses(place_field!(slot, subject_curves));
             }
             {
                 let slot = place_field!(slot, correction);
@@ -383,10 +392,10 @@ impl ExposureContext {
                     header_61 = 0, header_47 = 0, unmeasured = false, record_20 = 0, frame = None,
                 );
                 fill(place_field!(slot, list_words), 0);
-                fill(place_field!(slot, level_curves), None);
+                initialize_absent_addresses(place_field!(slot, level_curves));
                 fill(place_field!(slot, ratio), 0);
-                fill(place_field!(slot, subject_curves), None);
-                fill(place_field!(slot, buffers), None);
+                initialize_absent_addresses(place_field!(slot, subject_curves));
+                initialize_absent_addresses(place_field!(slot, buffers));
             }
             {
                 let slot = place_field!(slot, adjustment);
