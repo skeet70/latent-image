@@ -269,7 +269,7 @@ impl LiveStatistics {
 
     #[allow(unsafe_code)]
     pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
-        let _ = |value: &Self| { let Self { state: _, owed: _, groups: _, captured: _, shot_idle: _ } = value; };
+        let _ = |value: &Self| { let Self { state: _, owed: _, groups: Groups { processing: _, geometry: _, measurement: _ }, captured: _, shot_idle: _ } = value; };
         use xm1_saclac_shared::{place_field, place_fields};
         unsafe {
             place_fields!(slot; state = State::Idle, owed = None, captured = false, shot_idle = false);

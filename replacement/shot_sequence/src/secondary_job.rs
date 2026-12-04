@@ -163,7 +163,7 @@ impl SecondaryJob {
 
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
-        let _ = |value: &Self| { let Self { record: _, selection: _, measurements: _, delivered: _, processing: _, geometry: _ } = value; };
+        let _ = |value: &Self| { let Self { record: _, selection: CaptureSelection { selection: _, first: _, second: _, auxiliary: _ }, measurements: _, delivered: _, processing: _, geometry: AreaGeometry { active: _, list: _, count: _, scale: _, list_value: _, area_count: _, span: _, shift: _, record_value: _, within_limit: _, slot_rate: _, settings: _, shares: _, accepted: _, areas: _ } } = value; };
         unsafe {
             place_fields!(slot; record = None, measurements = 0, delivered = None);
             place_fields!(place_field!(slot, selection); selection = 0, first = 0, second = 0, auxiliary = 0);

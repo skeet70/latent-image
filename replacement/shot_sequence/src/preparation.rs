@@ -105,7 +105,7 @@ pub struct Prepared {
 impl Prepared {
     #[allow(unsafe_code)]
     pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
-        let _ = |value: &Self| { let Self { record: _, live_record: _, parameters: _, refinement_pass: _, lens_control: _, candidates: _, level: _, pipeline_gate: _, lens_return: _ } = value; };
+        let _ = |value: &Self| { let Self { record: _, live_record: _, parameters: _, refinement_pass: _, lens_control: _, candidates: _, level: _, pipeline_gate: _, lens_return: ReturnPoint { saved: _, armed: _, pending: _ } } = value; };
         unsafe {
             place_fields!(slot; record = None, live_record = None, parameters = None, refinement_pass = false,
                 lens_control = 0, level = 0, pipeline_gate = 0);

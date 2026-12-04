@@ -316,12 +316,13 @@
   },
   "receipts": [
     "20261204T202343Z-task43-review-stock-static",
-    "20261204T202543Z-task43-review-static",
+    "20261204T203944Z-task43-final-static",
     "20261204T202641Z-task43-review-stock-witnesses",
     "20261204T202741Z-task43-review-rebound-provenance",
     "20261204T202841Z-task43-review-bank-bounds",
     "20261204T202921Z-task43-review-slot-bindings",
-    "20261204T202943Z-task43-review-escaped"
+    "20261204T202943Z-task43-review-escaped",
+    "20261204T203952Z-task43-final-retained-direct"
   ],
   "remaining_retained": [
     {
@@ -332,9 +333,18 @@
     },
     {
       "cell": "Per-command parameter block word 0 and selected reply records",
-      "known_writers": "Retained command producer paths through 0xef9a94 and linked copy at 0xbbe064; four route watches, 46 selected words.",
+      "known_writers": "Retained command producer paths through 0xef9a94 and linked copy at 0xbbe0d0; four route watches, 46 selected words.",
       "refusal": "Stock same-cell proven only for audited source fields, not for every incoming client producer.",
       "site": "Guest::enter via 0x00b9f9fc"
+    },
+    {
+      "cell": "0x0169d05c",
+      "known_writers": "The route watch saw a computed copy of 0xdefcb0. The literal store scan found no writer.",
+      "refusal": "The observed target has a 584 B conditional bound, but neither an exhaustive writer proof nor a rooted stock dispatch witness closes this cell.",
+      "site": "0x00ae8890",
+      "observed_target": "0xdefcb0",
+      "stock_load": "0xefa868",
+      "stock_dispatch": "0xefa8b0"
     }
   ],
   "schema": 1,
@@ -550,88 +560,88 @@
     }
   ],
   "stock_static_basis": {
-    "conditions": [
-      "FatalReportExcluded",
-      "SlotWordsFixed",
-      "ErrorCallbackClosed",
-      "TraceCallbackClosed"
-    ],
-    "observed_callback": {
-      "cell": "0x0169d05c",
-      "dispatch": "0xefa8b0",
-      "load": "0xefa868",
-      "site": "0x00ae8890",
-      "stack_bytes": 584,
-      "stock_task43_witness": false,
-      "target": "0xdefcb0"
-    },
+    "scope": "Bounds are per target. The bound for 0xdefcb0 does not close the unresolved callback site.",
     "targets": [
       {
+        "conditions": ["SlotWordsFixed", "ErrorCallbackClosed", "TraceCallbackClosed", "NoTaskException", "ContextLocksFixed", "LoadedWordsClosed", "FatalReportExcluded"],
         "reserve_margin_bytes": 3512,
         "stack_bytes": 584,
         "target": "0xdefcb0"
       },
       {
+        "conditions": [],
         "reserve_margin_bytes": 4092,
         "stack_bytes": 4,
         "target": "0x6e3400"
       },
       {
+        "conditions": ["FatalReportExcluded"],
         "reserve_margin_bytes": 4068,
         "stack_bytes": 28,
         "target": "0x6e3488"
       },
       {
+        "conditions": ["FatalReportExcluded"],
         "reserve_margin_bytes": 4052,
         "stack_bytes": 44,
         "target": "0x6e35f4"
       },
       {
+        "conditions": ["FatalReportExcluded"],
         "reserve_margin_bytes": 3988,
         "stack_bytes": 108,
         "target": "0x6e3744"
       },
       {
+        "conditions": ["FatalReportExcluded"],
         "reserve_margin_bytes": 4028,
         "stack_bytes": 68,
         "target": "0x6e384c"
       },
       {
+        "conditions": [],
         "reserve_margin_bytes": 4092,
         "stack_bytes": 4,
         "target": "0x6e3b0c"
       },
       {
+        "conditions": ["SlotWordsFixed", "ErrorCallbackClosed", "TraceCallbackClosed", "NoTaskException", "ContextLocksFixed", "FatalReportExcluded"],
         "reserve_margin_bytes": 3408,
         "stack_bytes": 688,
         "target": "0x740384"
       },
       {
+        "conditions": ["SlotWordsFixed", "ErrorCallbackClosed", "TraceCallbackClosed", "NoTaskException", "ContextLocksFixed", "FatalReportExcluded"],
         "reserve_margin_bytes": 3464,
         "stack_bytes": 632,
         "target": "0x740ad8"
       },
       {
+        "conditions": ["SlotWordsFixed", "ErrorCallbackClosed", "TraceCallbackClosed", "NoTaskException", "ContextLocksFixed", "FatalReportExcluded"],
         "reserve_margin_bytes": 3464,
         "stack_bytes": 632,
         "target": "0x740c3c"
       },
       {
+        "conditions": ["SlotWordsFixed"],
         "reserve_margin_bytes": 3560,
         "stack_bytes": 536,
         "target": "0xd6b3f8"
       },
       {
+        "conditions": ["SlotWordsFixed", "FatalReportExcluded"],
         "reserve_margin_bytes": 3712,
         "stack_bytes": 384,
         "target": "0xd9ffe8"
       },
       {
+        "conditions": ["SlotWordsFixed", "FatalReportExcluded"],
         "reserve_margin_bytes": 3720,
         "stack_bytes": 376,
         "target": "0xda035c"
       },
       {
+        "conditions": ["SlotWordsFixed", "TraceCallbackClosed"],
         "reserve_margin_bytes": 3752,
         "stack_bytes": 344,
         "target": "0xeecd94"

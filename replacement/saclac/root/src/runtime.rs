@@ -47,7 +47,7 @@ impl<'s, M: Machine + Clone, R: Memory, E: StockEntries,
         shot_ports: &'s InPlaceCell<ShotPorts<S, X>>, live_record: &'s RecordBinding, s1_record: &'s RecordBinding,
         callbacks: Callbacks, results: SharedAddress, delivery: D,
     ) {
-        let _ = |value: &Self| { let Self { services: _, geometry: _, recognition: _, placement: _, shot_ports: _, root: _, live: _, s1: _, contexts: _, profiles: _, children: _, delivery: _, callbacks: _, results: _ } = value; };
+        let _ = |value: &Self| { let Self { services: _, geometry: _, recognition: _, placement: _, shot_ports: _, root: _, live: _, s1: _, contexts: _, profiles: _, children: _, delivery: _, callbacks: Callbacks { root: crate::root_utilities::Callbacks { lens_status: _ }, live: crate::live_router_ports::Callbacks { lens_corrected: _ } }, results: _ } = value; };
         unsafe {
             place_fields!(slot; services = services, geometry = geometry, recognition = recognition, placement = placement,
                 shot_ports = shot_ports, results = results);

@@ -44,7 +44,7 @@ impl<M: StateMemory> ShotState<M> {
 
     #[allow(unsafe_code)]
     pub(crate) unsafe fn initialize(slot: &mut MaybeUninit<Self>, memory: impl FnOnce(&mut MaybeUninit<M>)) {
-        let _ = |value: &Self| { let Self { memory: _, secondary: _, frame_dump: _ } = value; };
+        let _ = |value: &Self| { let Self { memory: _, secondary: _, frame_dump: StatisticsDump { armed: _ } } = value; };
         unsafe {
             memory(place_field!(slot, memory));
             SecondaryResult::initialize(place_field!(slot, secondary));
