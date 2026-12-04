@@ -546,6 +546,22 @@ haskell_binary(
     ],
 )
 
+sh_test(
+    name = "cycle-step-barrier-tests",
+    size = "small",
+    srcs = ["cycle-step-barrier-test.sh"],
+    args = [
+        "$(rootpath :cycle-step-run)",
+        "$(rootpath //emulation:native-runner)",
+        "$(rootpath @lab_jq//:bin/jq)",
+    ],
+    data = [
+        ":cycle-step-run",
+        "//emulation:native-runner",
+        "@lab_jq//:bin/jq",
+    ],
+)
+
 haskell_test(
     name = "cycle-step-tests",
     size = "small",
