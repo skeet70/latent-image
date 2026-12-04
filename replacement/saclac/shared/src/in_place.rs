@@ -68,12 +68,16 @@ impl Drop for ResetOnFailure<'_> {
 }
 
 /// The value is valid whenever the cell is valid. The borrow gate covers all access to it.
+/// Like `RefCell<T>`, the borrow flag is at offset zero and the value starts at its alignment.
+#[repr(C)]
 pub struct InPlaceCell<T> {
     borrow: RefCell<()>,
     value: UnsafeCell<T>,
 }
 
 impl<T> InPlaceCell<T> {
+    pub const VALUE_OFFSET: usize = core::mem::offset_of!(Self, value);
+
     #[cfg(not(target_arch = "arm"))]
     pub const fn new(value: T) -> Self {
         Self { borrow: RefCell::new(()), value: UnsafeCell::new(value) }

@@ -23,6 +23,18 @@ type ShotMemory = super::shot::ShotMemory<'static, Guest>;
 type Shot = ShotPorts<ShotMemory, External>;
 type Root = Runtime<'static, Guest, StockMemory, Stock, Peer, Isp, StockTables, ShotMemory, External, Placement, NativeDelivery>;
 
+const _: () = {
+    const fn check_cell<T>(old_size: usize) {
+        assert!(InPlaceCell::<T>::VALUE_OFFSET == 4);
+        assert!(core::mem::size_of::<InPlaceCell<T>>() == old_size);
+    }
+
+    check_cell::<Shot>(9540);
+    check_cell::<Services<Guest, StockMemory, Stock, Peer>>(2828);
+    check_cell::<xm1_saclac_calc::exposure::context::ExposureContext>(6572);
+    check_cell::<crate::measurement_runtime::MeasurementRuntime<'static, Guest, StockMemory, Stock, Peer, Isp, StockTables, ShotMemory, External>>(10888);
+};
+
 // Every address lent to a peer comes from immovable factory storage or a declared shared ABI block.
 struct Owner {
     poster: Poster<SlotTable>,
