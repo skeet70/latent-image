@@ -3,7 +3,7 @@ use core::{cell::{BorrowError, Cell, Ref, RefCell, RefMut, UnsafeCell}, mem::May
 #[macro_export]
 macro_rules! place_field {
     ($slot:expr, $field:tt) => {
-        &mut *core::ptr::addr_of_mut!((*($slot).as_mut_ptr()).$field).cast::<core::mem::MaybeUninit<_>>()
+        $crate::in_place::project(core::ptr::addr_of_mut!((*($slot).as_mut_ptr()).$field))
     };
 }
 
@@ -12,6 +12,12 @@ macro_rules! place_fields {
     ($slot:expr; $($field:tt = $value:expr),+ $(,)?) => {
         $($crate::place_field!($slot, $field).write($value);)+
     };
+}
+
+/// `field` must be aligned, writable and exclusive for `'a`.
+#[doc(hidden)]
+pub unsafe fn project<'a, T>(field: *mut T) -> &'a mut MaybeUninit<T> {
+    unsafe { &mut *field.cast() }
 }
 
 pub fn elements<T, const N: usize>(slot: &mut MaybeUninit<[T; N]>) -> &mut [MaybeUninit<T>; N] {
