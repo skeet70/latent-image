@@ -1312,6 +1312,7 @@ main=do
   when(name=="instruction-budget.json")$ensure(get result "instructions"==s "3" && get result "trace"==arr(replicate 3(obj[("pc",s "0x00001004"),("instruction",s "0xeafffffe")])) )"exact budget trace"
   when(name=="wall-budget.json")$ensure(num(get result "elapsed_ns")<1000000000)"wall bound"
   when(name=="kernel-barriers.json")$ensure(map(\p->(get p "kind",get p "barrier"))provenance==[(s "write",Null),(s "barrier",s "dmb"),(s "barrier",s "dsb"),(s "barrier",s "isb")])"barrier markers in execution order"
+  when(name=="user-barriers.json")$ensure(map(\p->(get p "kind",get p "barrier"))provenance==[(s "barrier",s "dmb"),(s "barrier",s "dsb"),(s "barrier",s "isb")])"user barrier markers in execution order"
   when(name=="kernel-device-load.json")$ensure(map(\p->(get p "kind",get p "address",get p "value"))provenance==[(s "device_read",s "0xfffb30cc",s "0x0000000000000000")])"device load provenance"
  dispatchRegressions runner
  functionLimitRegressions runner
