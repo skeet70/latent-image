@@ -822,6 +822,20 @@ haskell_binary(
     ],
 )
 
+haskell_binary(
+    name = "task43-escaped-stack",
+    srcs = ["Task43EscapesMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
 xm1_rust_staticlib(
     name = "owner-compare-fixture",
     src = "owner-compare-fixture.rs",

@@ -1,0 +1,42 @@
+{
+  "schema": 1,
+  "status": "refused",
+  "elf_sha256": "f4120c5f2b6e0105f0188cc83e6ebc2efd82f1d2800d53329c3bbc880806f5a9",
+  "escaped_owned_receipt": "task43-escaped-owned.jsonl",
+  "stock_reserve_bytes": 4096,
+  "owned_fallback_bytes": null,
+  "owned_fallback_refusal": "165 of 203 conservative escaped entry candidates refuse strict analysis, including 126 of 164 relocation-backed candidates. Sending the relocation-backed adjusted_values closure at 0xb2df58 back through the shared Guest veneers makes EngineStack refuse Recursion 11722584. A per-driver global allowance cannot be closed from a call-site-only table.",
+  "stock_same_cell": [
+    {"site": "0xae8824", "cell": "0x0169d05c", "stock_load": ["0xefa868"], "stock_call": ["0xefa8b0"]},
+    {"site": "0xb9f744", "caller": "0xb4db0c", "cell": "0x009191a4", "stock_load": ["0x756bac"], "stock_call": ["0xf19fa0"]},
+    {"site": "0xb9f710", "caller": "0xb68d38", "cell": "0x009191b0", "stock_load": ["0x756c84"], "stock_call": ["0xf39bd4", "0xf39bec", "0xf39bfc", "0xf3a108"]},
+    {"site": "0xb9f744", "caller": ["0xb4ee90", "0xb70038"], "cell": "0x009191b8", "stock_load": ["0x756d14"], "stock_call": ["0xf24734", "0xf30880", "0xf50cc8"]},
+    {"site": "0xb556e4", "cell": "selected profile record + 0x2114", "stock_load": ["0x75573c"], "stock_call": ["0xf3c024"]},
+    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698a58", "stock_load": ["0xee3820"], "stock_call": ["0xee3844"]},
+    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698b54", "stock_load": ["0xee3918"], "stock_call": ["0xee392c"]},
+    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698d54", "stock_load": ["0xee3990"], "stock_call": ["0xee39a4"]},
+    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698f54", "stock_load": ["0xee3d74"], "stock_call": ["0xee3d90"]},
+    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x0169910c", "stock_load": ["0xee40b4"], "stock_call": ["0xee40cc"]},
+    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x016991f8", "stock_load": ["0xee38a0"], "stock_call": ["0xee38b0"]},
+    {"site": "0xb80a90", "caller": "xm1_power_record_helper_efab18", "cell": "0x0169d09c", "stock_load": ["0xef9c08", "0xefae6c"], "stock_call": ["0xefae7c"]},
+    {"site": "0xb80a90", "caller": "xm1_power_record_helper_efae88", "cell": "0x0169d0d8", "stock_load": ["0xef9c24", "0xefaf08"], "stock_call": ["0xefaf18"]},
+    {"site": ["0xbaf8fc", "0xbb35b8", "0xbb38f8", "0xbb3e84"], "cell": "0x4089ea8c", "stock_load": ["0x7233a8"], "stock_call": ["0x7233ac"]},
+    {"site": ["0xbaf974", "0xbb37d0"], "cell": "0x4089ea94", "stock_load": ["0x7250c4"], "stock_call": ["0x7250cc"]},
+    {"site": "0xbafa9c", "cell": "0x4004f15c", "stock_load": ["0x41578"], "stock_call": ["0x41598"]},
+    {"site": "0xb9f5b0", "caller": "Guest::enter_client lens notifier", "cell": "0x00954dd8", "stock_load": ["0xefba1c"], "stock_call": ["0xefba3c"]}
+  ],
+  "remaining_retained": [
+    {"site": "0xbb1af8", "cell": "INGRESS 0x00beeb2c..0x00beeb37; trait call slot +0x0c", "known_writers": "Owned install_lens_queue_ingress is the only source-level publisher; it is not linked in this ELF and the literal store scan found none.", "refusal": "No stock consumer of the owned trait object and no exhaustive proof for computed stores. No empty row admitted."},
+    {"site": "Guest::enter via 0xb9f990", "cell": "Per-command parameter block word 0 and selected reply records", "known_writers": "Retained command producer paths through 0xef9a94 and linked copy at 0xbbe064; four route watches, 46 selected words.", "refusal": "Stock same-cell proven only for audited source fields, not for every incoming client producer."}
+  ],
+  "receipts": [
+    "20261204T192103Z-task43-root-platform-slot-bindings",
+    "20261204T192823Z-task43-escaped-strict-census",
+    "20261204T193109Z-task43-same-cell-registry-witnesses",
+    "20261204T193142Z-task43-escaped-guest-cycle",
+    "20261204T193204Z-task43-loader-log-provenance",
+    "20261204T193223Z-task43-loader-log-call",
+    "20261204T193445Z-task43-escaped-audit-reproduce",
+    "20261204T193522Z-task43-lens-notifier-provenance"
+  ]
+}
