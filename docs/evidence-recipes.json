@@ -7888,15 +7888,17 @@
       "private-data/scratch/KernelBank/runs/20261203T180404Z-kernel-pooled-loading-runtime/result/fujimod-receipt.json",
       "private-data/scratch/KernelBank/runs/20261203T180404Z-kernel-pooled-loading-runtime/result/retention-receipt.json",
       "private-data/scratch/KernelBank/runs/20261203T180404Z-kernel-pooled-loading-runtime/result/native.json",
-      "private-data/scratch/KernelBank/runs/20261203T180732Z-kernel-pooled-scanout-qualify/result/qualification.json"
+      "private-data/scratch/KernelBank/runs/20261203T180732Z-kernel-pooled-scanout-qualify/result/qualification.json",
+      "private-data/scratch/KernelBank/runs/20261204T052949Z-kernel-pooled-retained-census/result/inputs.sha256",
+      "private-data/scratch/KernelBank/runs/20261204T053011Z-kernel-pooled-owned-reference-census/result/inputs.sha256"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/KernelBank/runs/20261203T174445Z-kernel-pooled-bank-cohorts/result/Objects/verdict-a.json","pointer":["firmware_sha256"]},
       {"name":"dat_sha256","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["stage","dat_sha256"]},
       {"name":"loader_a_sha256","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["stage","loader_a_sha256"]},
       {"name":"loader_b_sha256","path":"private-data/scratch/KernelBank/runs/20261203T190101Z-kernel-pooled-placement-summary/result/summary.json","pointer":["stage","loader_b_sha256"]},
-      {"name":"retained_hits","path":"private-data/scratch/KernelBank/runs/20261203T171017Z-kernel-pooled-retained-census/result/hits.json","operation":"length","expected":0},
-      {"name":"owned_hits","path":"private-data/scratch/KernelBank/runs/20261203T171038Z-kernel-pooled-owned-reference-census/result/hits.json","operation":"length","expected":0},
+      {"name":"retained_hits","path":"private-data/scratch/KernelBank/runs/20261204T052949Z-kernel-pooled-retained-census/result/hits.json","operation":"length","expected":0},
+      {"name":"owned_hits","path":"private-data/scratch/KernelBank/runs/20261204T053011Z-kernel-pooled-owned-reference-census/result/hits.json","operation":"length","expected":0},
       {"name":"corrupt_end","path":"private-data/scratch/KernelBank/runs/20261203T171524Z-kernel-pooled-fixed-bank-corrupt/result/fixed-image.json","pointer":["load_write_end"],"expected":12524032},
       {"name":"corrupt_entries","path":"private-data/scratch/KernelBank/runs/20261203T171524Z-kernel-pooled-fixed-bank-corrupt/result/fixed-image.json","pointer":["published_entry_calls"],"expected":0},
       {"name":"corrupt_fetches","path":"private-data/scratch/KernelBank/runs/20261203T171524Z-kernel-pooled-fixed-bank-corrupt/result/fixed-image.json","pointer":["fixed_instruction_fetches"],"expected":0},
