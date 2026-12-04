@@ -66,6 +66,7 @@ enum Phase { Dormant, Idle, Armed, Running, Stopping }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Fan { Ready, Draining, Stopping }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Round {
     phase: Phase,
     fan: Fan,

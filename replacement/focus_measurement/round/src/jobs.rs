@@ -24,6 +24,7 @@ pub trait CalculationPorts {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum State { Disabled, Ready, Running, Stopping }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct CalculationJob {
     calculation: Calculation,
     state: State,

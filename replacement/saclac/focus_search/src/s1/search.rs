@@ -198,6 +198,7 @@ impl FitWindow {
     pub(super) fn fit(&self, platform: &mut impl Platform) -> LensPosition { platform.fit_peak([self.before, self.best, self.after]) }
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Search {
     /// `None` before the first initialization and after the search finished.
     pub phase: Option<S1Phase>,

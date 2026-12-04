@@ -39,6 +39,7 @@ pub trait Ports: RecordPorts {
     fn window_result(&mut self, completed: Completed<'_>) -> Option<WindowResult>;
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Window {
     power_held: bool,
 }

@@ -651,3 +651,13 @@ pub fn travel_limits(platform: &mut impl Platform, force: bool) -> Option<Travel
     let offset = platform.table_offset(lens, offset_kind).wrapping_add(bias);
     Some(TravelLimits { low, high, inner_low, inner_high, offset })
 }
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_contrast_context_over_nonzero_storage() {
+    let mut slot = core::mem::MaybeUninit::<Context>::uninit();
+    unsafe { slot.as_mut_ptr().write_bytes(0xa5, 1) };
+    Context::initialize(&mut slot);
+    assert_eq!(unsafe { slot.assume_init_ref() }, &Context::new());
+}

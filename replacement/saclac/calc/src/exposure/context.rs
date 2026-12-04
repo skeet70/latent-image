@@ -405,3 +405,13 @@ impl ExposureContext {
         }
     }
 }
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_exposure_context_over_nonzero_storage() {
+    let mut slot = core::mem::MaybeUninit::<ExposureContext>::uninit();
+    unsafe { slot.as_mut_ptr().write_bytes(0xa5, 1) };
+    ExposureContext::initialize(&mut slot);
+    assert_eq!(unsafe { slot.assume_init_ref() }, &ExposureContext::default());
+}

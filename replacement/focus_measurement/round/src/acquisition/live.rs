@@ -56,6 +56,7 @@ enum Gate { Primary, Secondary }
 enum Refresh { Started, Released }
 
 /// The live acquisition's state between machine actions.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct LiveWork {
     summary: ExposureSummary,
     statistics: StatisticsSet,

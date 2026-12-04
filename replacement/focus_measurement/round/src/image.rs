@@ -101,6 +101,7 @@ pub trait Ports: ReplyPorts + ProfileRecords {
 enum Phase { Disabled, Ready, Imaging, Stopping }
 
 /// The image lane's machine. Its calculation request never becomes ready.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct ImageJob {
     phase: Phase,
     image_pending: bool,

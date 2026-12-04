@@ -142,6 +142,7 @@ pub trait Ports: RecordPorts {
     fn publish_source(&mut self, record: RecordHandle, publication: SourcePublication<'_>);
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Source {
     tick: u8,
     summary: Summary,
