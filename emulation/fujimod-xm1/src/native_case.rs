@@ -24,8 +24,10 @@
 //! The case's call contract is tracked from the decoded control-flow words
 //! (B, BL, BX, BLX, single-register POP with PC, LDM with PC and the two LDR-to-PC
 //! dispatch forms). All other instruction semantics belong to the backend, which executes the
-//! Cortex-R5F instruction set. The user-ARM case profile refuses coprocessor,
-//! supervisor-call, unconditional-space, non-APSR status writes, hint and
+//! Cortex-R5F instruction set. The user-ARM case profile admits DMB/DSB with a
+//! defined option and ISB SY, each recorded as a barrier row, and refuses
+//! coprocessor (including the CP15 barriers), supervisor-call, other
+//! unconditional-space, non-APSR status writes, hint and other
 //! synchronization-primitive words, and ARMv7 UNPREDICTABLE transfer and
 //! multiply forms.
 //!
@@ -41,7 +43,7 @@
 //!
 //! A privileged case may also be a kernel case. Beyond the privileged profile it
 //! admits `nop` (the only hint), word `ldrex`/`strex`/`clrex` against a single-core
-//! local monitor, DMB/DSB with a defined option, ISB SY and CP15 c7 c10 5/4,
+//! local monitor, CP15 c7 c10 5/4,
 //! TPIDRURW, CPACR and FPEXC accesses when the case declares that register (FPEXC
 //! also needs CPACR cp10 and cp11 granting equal access), `mov pc, lr` as a tracked
 //! return, a stop address, and device regions: word-aligned, word-multiple spans
@@ -695,6 +697,23 @@ enum Barrier {
     Isb,
 }
 
+impl Barrier {
+    /// DMB or DSB with a defined option, or ISB SY.
+    fn of(word: u32) -> Option<Self> {
+        if word == ISB_SY {
+            return Some(Self::Isb);
+        }
+        if !BARRIER_OPTIONS.contains(&(word & 15)) {
+            return None;
+        }
+        match word & !15 {
+            DMB => Some(Self::Dmb),
+            DSB => Some(Self::Dsb),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SystemRegister {
@@ -759,15 +778,7 @@ impl Kernel {
         match word {
             NOP => return Some(ProfileWord::Ordinary),
             CLREX => return kernel(KernelWord::ClearExclusive),
-            ISB_SY => return kernel(KernelWord::Barrier(Barrier::Isb)),
             _ => {}
-        }
-        if BARRIER_OPTIONS.contains(&(word & 15)) {
-            match word & !15 {
-                DMB => return kernel(KernelWord::Barrier(Barrier::Dmb)),
-                DSB => return kernel(KernelWord::Barrier(Barrier::Dsb)),
-                _ => {}
-            }
         }
         let (rn, rt, rm) = ((word >> 16 & 15) as usize, (word >> 12 & 15) as usize, (word & 15) as usize);
         if word >> 28 == 15 || rt == 15 {
@@ -863,6 +874,9 @@ impl Profile {
     }
 
     fn classify(&self, word: u32) -> ProfileWord {
+        if let Some(barrier) = Barrier::of(word) {
+            return ProfileWord::Kernel(KernelWord::Barrier(barrier));
+        }
         let Self::Privileged { identity, kernel, .. } = self else {
             return if excluded(word) { ProfileWord::Excluded } else { ProfileWord::Ordinary };
         };
