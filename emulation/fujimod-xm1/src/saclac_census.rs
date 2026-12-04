@@ -817,6 +817,12 @@ impl DiagnosticState {
         }
     }
 
+    fn begin_route(&mut self, instructions: u64) {
+        if let Some(lowest) = &mut self.lowest {
+            lowest.route_after = Some(instructions);
+        }
+    }
+
     fn hit(&mut self, machine: &Machine, stop: &Stop) -> Result<(), String> {
         self.mark_site(Address(stop.address), stop.instructions);
         let Some(site) = self.plan.sites.iter().find(|site| site.address.0 == stop.address) else { return Ok(()) };
@@ -2255,8 +2261,8 @@ fn drive() -> Result<(), String> {
             }
         }
         route_origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
-        if let Some(lowest) = census.diagnostic.as_mut().and_then(|d| d.lowest.as_mut()) {
-            lowest.route_after = Some(route_origin.instructions);
+        if let Some(diagnostic) = &mut census.diagnostic {
+            diagnostic.begin_route(route_origin.instructions);
         }
         match cycle_deadline {
             Some(deadline) => census.cycle_half_press(&mut machine, deadline),
@@ -2433,7 +2439,7 @@ mod tests {
         state.mark_site(Address(0x1000), 20);
         state.restart();
         state.stores(&[write(0x2040, 11, "cpu-write")]).unwrap();
-        state.lowest.as_mut().unwrap().route_after = Some(30);
+        state.begin_route(30);
         state.restart();
         state.stores(&[write(0x20a0, 31, "cpu-write"), write(0x2000, 32, "host-write"),
             write(0x2040, 33, "cpu-write"), write(0x2040, 34, "cpu-write")]).unwrap();
