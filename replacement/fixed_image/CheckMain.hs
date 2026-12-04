@@ -6,9 +6,9 @@ import qualified A32
 import qualified ArmElf as E
 import qualified BankAllowlist as A
 import Control.Monad (forM, forM_, unless)
-import Data.Aeson (FromJSON (parseJSON), eitherDecodeStrict', encode, object, withObject, (.:), (.=))
+import Data.Aeson (eitherDecodeStrict', encode, object, (.=))
 import qualified Data.Aeson.Key as K
-import qualified Data.Aeson.KeyMap as KM
+import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 import Data.Bits (shiftL, shiftR, (.&.))
@@ -25,33 +25,10 @@ import Text.Read (readMaybe)
 newtype EntryName = EntryName String
 newtype OwnedStackBudget = OwnedStackBudget Word32
 
-newtype TableInput = TableInput S.StackTable
-newtype TargetInput = TargetInput S.StackTarget
-
-instance FromJSON TargetInput where
-  parseJSON = withObject "stack target" $ \o -> case KM.keys o of
-    ["owned"] -> TargetInput . S.OwnedTarget <$> o .: "owned"
-    ["retained"] -> TargetInput . S.RetainedTarget <$> o .: "retained"
-    _ -> fail "stack target needs exactly one owned symbol or retained address"
-
-instance FromJSON TableInput where
-  parseJSON = withObject "stack table" $ \o -> do
-    schema <- o .: "schema"
-    unless (schema == (1 :: Int)) (fail "unsupported stack table schema")
-    reserve <- o .: "retained_reserve"
-    rows <- mapM (withObject "stack site" $ \row -> do
-      symbol <- row .: "symbol"
-      offset <- row .: "offset"
-      evidence <- row .: "evidence"
-      targets <- map (\(TargetInput target) -> target) <$> row .: "targets"
-      pure (symbol, offset, evidence, targets)) =<< o .: "sites"
-    either fail (pure . TableInput) (S.stackTable reserve rows)
-
 readTable :: FilePath -> IO S.StackTable
 readTable file = do
   bytes <- H.readRegularWith (pure ()) False 0x100000 file
-  TableInput table <- either H.failH pure (eitherDecodeStrict' bytes)
-  pure table
+  either H.failH pure (eitherDecodeStrict' bytes >>= parseEither S.parseStackTable)
 
 fixedSections :: E.Elf -> ([E.Section], [E.Section])
 fixedSections elf = partition (\section -> sectionEnd section <= toInteger imageBase || E.sectionAddress section >= imageLimit)
@@ -69,13 +46,15 @@ inventory table elfPath root output = do
   elf <- either H.failH pure (E.parseElf bytes)
   digest <- H.sha256 bytes
   let inside = inCode (filter E.sectionExecutable (snd (fixedSections elf)))
-  sites <- either (H.failH . show) pure (S.stackInventory elf inside table root)
+  sites <- either (H.failH . show) pure (S.stackEdges elf inside table root)
   B.writeFile output (L.toStrict (encode (object
     ["elf_sha256" .= digest, "root" .= root, "sites" .=
       [object ["symbol" .= S.transferSymbol site, "offset" .= S.transferOffset site
               , "address" .= S.transferAddress site, "word" .= S.transferWord site
               , "register" .= A32.regName (S.transferRegister site), "links" .= S.transferLinks site]
-      | site <- sites]])))
+      | site <- S.inventoryRegisters sites]
+    ,"direct_retained_sites" .= [object ["address" .= S.directAddress site, "target" .= S.directTarget site]
+                                | site <- S.inventoryDirect sites]])))
 
 main :: IO ()
 main = do

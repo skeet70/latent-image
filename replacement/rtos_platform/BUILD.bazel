@@ -473,6 +473,41 @@ $(location @lab_llvm//:bin/llvm-objdump) -d --no-show-raw-insn --triple=armv7r-n
     for suffix, (bank, testonly) in _BANK_IMAGES.items()
 ]
 
+haskell_binary(
+    name = "platform-stack",
+    srcs = ["StackMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":aggregate",
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:host-support",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+genrule(
+    name = "task43-platform-stack",
+    srcs = [
+        "carriers.json",
+        "task43-stack-a.json",
+        "task43-stack-b.json",
+        ":platform-a.elf",
+        ":platform-b.elf",
+        "//replacement/saclac:saclac-image.elf",
+    ],
+    outs = ["task43-platform-stack.json"],
+    tools = [":platform-stack"],
+    cmd = """
+$(location :platform-stack) $(location carriers.json) $(location //replacement/saclac:saclac-image.elf) \
+    $(location :platform-a.elf) $(location task43-stack-a.json) \
+    $(location :platform-b.elf) $(location task43-stack-b.json) $@
+""",
+)
+
 haskell_library(
     name = "platform-artifact",
     srcs = [
@@ -522,6 +557,7 @@ haskell_binary(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":platform-artifact",
+        "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

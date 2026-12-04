@@ -8114,5 +8114,32 @@
       {"name":"residual_heap","path":"private-data/scratch/Task43Stack/runs/20261204T150739Z-task43-sizing-reviewed/result/facts.json","pointer":["options","construct_in_place","residual_rounded_4k","body_b_demand"]},
       {"name":"options","path":"private-data/scratch/Task43Stack/runs/20261204T150739Z-task43-sizing-reviewed/result/facts.json","pointer":["options"]}
     ]
+  },
+  {
+    "id": "E-SACLAC-TASK43-PLATFORM-STACK-150",
+    "claim": "The closed owned bound across {{entry_count}} task-43-reachable kernel entry points per domain is {{max_a}} bytes on A and {{max_b}} bytes on B, excluding the retained reserve. The data-queue dispatcher gives the maximum. Charge another {{irq_bytes}} bytes for the IRQ vector's saved state and the deferred scheduler save. Timer and cyclic handlers run on the dedicated IRQ stack at 0x70002000. Task 43's exception-handler word is zero at creation, the published exception services cannot install one, and the retained address scan found no writer to it.",
+    "scope": "Pooled platform-a and platform-b ELFs plus Root's linked bank. The export covers the task-context slots used by Root and the admitted retained paths, with strict register-transfer declarations. Kernel startup phase calls precede the task's first dispatch. The exception-write scan covers the staged loaders, retained images 4, 5 and 6, and bank bytes. Only initialization writes a zero handler through the reported task-definition references; mailbox-admission references use the following table's one-based index.",
+    "notes": "The owned per-entry bounds include each shared dispatcher's other arms and exclude retained depth. Add the retained reserve and the separately reported IRQ charge to the Root bound as applicable. The address scan follows the repository's A32 reference model; it cannot prove the absence of arbitrary computed writes or memory corruption. A different link or exception registration contract needs new analysis.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json",
+      "private-data/scratch/Task43PlatformStack/runs/20261204T191442Z-task43-platform-generated/result/task43-platform-stack.json",
+      "private-data/scratch/Task43PlatformStack/runs/20261204T191442Z-task43-platform-generated/result/inputs.sha256",
+      "private-data/scratch/Task43PlatformStack/runs/20261204T190532Z-task43-exception-refs/result/loader-a.json",
+      "private-data/scratch/Task43PlatformStack/runs/20261204T190532Z-task43-exception-refs/result/loader-b.json",
+      "private-data/scratch/Task43PlatformStack/runs/20261204T190655Z-task43-exception-refs-full-tables/result/bank.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"max_a","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["platform","0","bytes"],"expected":668},
+      {"name":"max_b","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["platform","1","bytes"],"expected":668},
+      {"name":"entry_count","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["platform","0","count"],"expected":15},
+      {"name":"irq_bytes","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["platform","0","interrupt","bytes"],"expected":64},
+      {"name":"irq_stack_top","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["dedicated_irq_top"],"expected":1879056384},
+      {"name":"platform","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["platform"]},
+      {"name":"exception_cells","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["exception_cells"]},
+      {"name":"retained_writer_hits","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["retained_writer_hits"],"expected":0},
+      {"name":"reference_disposition","path":"private-data/scratch/Task43PlatformStack/runs/20261204T191633Z-task43-platform-scope-facts/result/facts.json","pointer":["disposition"]}
+    ]
   }
 ]

@@ -2,6 +2,8 @@ module Main (main) where
 
 import qualified ArmElf as ELF
 import Control.Monad (unless)
+import Data.Aeson (eitherDecodeStrict')
+import Data.Aeson.Types (parseEither)
 import Data.Bits (shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -85,6 +87,21 @@ main = do
       missingCallback = case indirectPath [rootRow] of
         Left (UndeclaredTransfer site) -> transferSymbol site == "callback" && transferOffset site == 0
         _ -> False
+      remote = base + 0x10000
+      linkedImages =
+        [ StackImage (load base [push4lr, bl (base + 4) (base + 12), pop4pc, bl (base + 12) remote - 0x01000000]
+            [("loader_root", base, 12)]) (\address -> base <= address && address < base + 12)
+        , StackImage (load remote [sub16, bl (remote + 4) 0x00d52684, add16, 0xe12fff1e] [("bank_target", remote, 16)])
+            (\address -> remote <= address && address < remote + 16)
+        ]
+      load at words_ symbols = either error id (ELF.parseElf (textElf at words_ symbols))
+      pivot = load base
+        [push4lr, bl (base + 4) (base + 12), pop4pc
+        , 0xe3500000, 0x0a000001, 0xe590d000, 0xe12fff11, sub16, 0xe12fff1e]
+        [("root", base, 12), ("pivot", base + 12, 24)]
+      switchTable word = either error id (eitherDecodeStrict' (C.pack
+        ("{\"schema\":1,\"retained_reserve\":0,\"sites\":[],\"switches\":[{\"symbol\":\"pivot\",\"offset\":8,\"word\":"
+        ++ show (word :: Word32) ++ ",\"evidence\":\"fixture leaves the current stack\"}]}")) >>= parseEither parseStackTable)
       cases =
         [ ("a frame adds its pushes, its reservation and its deepest callee", depthOf (root ++ callee) functions "root" == Right 44)
         , ("the path reports the deeper sibling rather than summing sibling frames",
@@ -121,6 +138,16 @@ main = do
         , ("inventory discovers nested transfers through a partial table",
             inventory Nothing == Right [("root", 4, True)] &&
               inventory (Just (declare [rootRow])) == Right [("root",4,True), ("callback",0,False)])
+        , ("an explicitly unreachable transfer does not behave like a missing row",
+            (pathBytes <$> indirectPath [rootRow, callbackRow []]) == Right 8)
+        , ("a direct veneer into a second ELF charges the remote frame, and reports the retained edge",
+            stackLinkedPaths linkedImages (declare []) [StackEntryAddress base] == [Right (StackPath 88
+              [StackFrame "loader_root" base 8, StackFrame "bank_target" remote 16, StackFrame "<retained reserve>" 0x00d52684 64])]
+              && stackLinkedInventory linkedImages Nothing [StackEntryAddress base] == [Right (StackInventory [] [DirectSite (remote + 4) 0x00d52684])])
+        , ("a stack switch drops downstream transfers but keeps the branch still on the current stack",
+            (pathBytes <$> stackPathWithTable pivot inRuntime (switchTable 0xe590d000) "root") == Right 24)
+        , ("a changed stack-switch instruction refuses instead of silently removing its path",
+            stackPathWithTable pivot inRuntime (switchTable 0xe590d004) "root" == Left (InvalidStackSwitch "pivot" 8))
         , ("a restore of sp from r11 is accepted", depthOf [push4lr, sub16, 0xe1a0d00b, pop4pc] [("restore", base, 16)] "restore" == Right 24)
         , ("a register move into sp refuses", isLeft (depthOf [push4lr, 0xe1a0d000, pop4pc] [("moved", base, 12)] "moved"))
         , ("a load into sp refuses", isLeft (depthOf [push4lr, 0xe590d000, pop4pc] [("loaded", base, 12)] "loaded"))

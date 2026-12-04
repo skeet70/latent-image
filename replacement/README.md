@@ -175,6 +175,14 @@ Scope: Exact X-M1 1.50 staged DAT and linked ELF restaged at 1808a4b59b. Fresh F
 
 <!-- /evidence-record E-SACLAC-TASK43-STACK-150 -->
 
+<!-- evidence-record E-SACLAC-TASK43-PLATFORM-STACK-150 -->
+
+E-SACLAC-TASK43-PLATFORM-STACK-150: The closed owned bound across 15 task-43-reachable kernel entry points per domain is 668 bytes on A and 668 bytes on B, excluding the retained reserve. The data-queue dispatcher gives the maximum. Charge another 64 bytes for the IRQ vector's saved state and the deferred scheduler save. Timer and cyclic handlers run on the dedicated IRQ stack at 0x70002000. Task 43's exception-handler word is zero at creation, the published exception services cannot install one, and the retained address scan found no writer to it.
+
+Scope: Pooled platform-a and platform-b ELFs plus Root's linked bank. The export covers the task-context slots used by Root and the admitted retained paths, with strict register-transfer declarations. Kernel startup phase calls precede the task's first dispatch. The exception-write scan covers the staged loaders, retained images 4, 5 and 6, and bank bytes. Only initialization writes a zero handler through the reported task-definition references; mailbox-admission references use the following table's one-based index.
+
+<!-- /evidence-record E-SACLAC-TASK43-PLATFORM-STACK-150 -->
+
 The Task43 constructor receives the stock seven-word descriptor `[task, name, priority, stack bytes, entry, argument, flags]`. It validates entry word 4, replaces stack word 3, and leaves the other five words unchanged.
 
 `stage-fixed-image --ceiling-only ENCODER REBUILD DECODER SOURCE_DAT OUTPUT_DAT` stages only the stock heap ceiling for placement measurements. `//emulation:heap-observe --placement prepare|capture|playback|reset-watch --run RUN --update DAT --boot-rom ROM --checkpoint FILE --output DIR` records heap-break high-water and guards `[imageBase, 0x00bf1a00)`. Preparation writes a post-setup live-view checkpoint and its identity; capture and playback restore that checkpoint. `reset-watch` runs the canonical stock DAT from reset and requires one boot fill and no later write into the partition. That observer retains its historical 256 KiB margin check; it and the previous placement receipts do not accept this composition. Track demand in the actual affected heap and temporary stock-plus-Rust residency separately from final reclaimed code. Space optimization waits for an actual on-camera problem, not emulator size projections; no camera run is authorized by this layout.
