@@ -2457,6 +2457,7 @@
             "xm1_rtos_own_first_slot_1618_body",
             "xm1_rtos_own_first_slot_164",
             "xm1_rtos_own_first_slot_168",
+            "xm1_saclac_check_stack_guard",
             "xm1_saclac_client_call",
             "xm1_saclac_create_task",
             "xm1_saclac_driver",
