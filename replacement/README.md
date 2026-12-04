@@ -345,6 +345,14 @@ Scope: X-M1 1.50 emulated stock and guarded pooled DAT. Delivery 21 after each r
 
 <!-- /evidence-record E-RTOS-KERNEL-POOLED-ROOT-CYCLE-150 -->
 
+<!-- evidence-record E-RTOS-KERNEL-POOLED-S3B-150 -->
+
+E-RTOS-KERNEL-POOLED-S3B-150: The pooled staged DAT 69b84e1621819feba4702f977e2b4c0d2678cbd4767f3aa2420fd73523fe5bdd matches stock on all six S3b services in each domain: 3984/3984 native comparisons in domains A/B, with owned and register-scrambled equivalent results equal to stock on every case, and 6/6 deliberately wrong entry stubs detected. Each of the twelve single-service splits is judged equal by the unchanged generic judge with only its own entry bound.
+
+Scope: X-M1 1.50 native per-case cohorts on the pinned loader slices with the staged platform images, fixed bank and carriers. Stock cases stop at the stock dispatcher entry 0x43640/0xd3640, and owned cases at the linked dispatcher body xm1_rtos_scheduler_save. Emulation only.
+
+<!-- /evidence-record E-RTOS-KERNEL-POOLED-S3B-150 -->
+
 | Boundary traffic | Ordered projection | Grounding |
 | --- | --- | --- |
 | Queue 43 input | Operation, sender, declared payload fields | Retained descriptor at `0x72503c` or replacement packed header/stack ABI, plus field declaration |

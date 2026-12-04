@@ -8009,5 +8009,36 @@
       {"name":"kernel_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","kernel_to_media_task"]},
       {"name":"media_delta","path":"private-data/scratch/KernelBank/runs/20261203T204556Z-kernel-pooled-startup-split/result/split.json","pointer":["delta","segments","media_task_to_init"]}
     ]
+  },
+  {
+    "id": "E-RTOS-KERNEL-POOLED-S3B-150",
+    "claim": "The pooled staged DAT {{dat_sha256}} matches stock on all six S3b services in each domain: {{comparisons_a}}/{{comparisons_b}} native comparisons in domains A/B, with owned and register-scrambled equivalent results equal to stock on every case, and {{controls_a}}/{{controls_b}} deliberately wrong entry stubs detected. Each of the twelve single-service splits is judged equal by the unchanged generic judge with only its own entry bound.",
+    "scope": "X-M1 1.50 native per-case cohorts on the pinned loader slices with the staged platform images, fixed bank and carriers. Stock cases stop at the stock dispatcher entry 0x43640/0xd3640, and owned cases at the linked dispatcher body xm1_rtos_scheduler_save. Emulation only.",
+    "notes": "A dispatcher call ends the case, so scheduling after the switch is not compared here.",
+    "artifacts": [
+      "private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json",
+      "private-data/scratch/KernelBank/runs/20261203T213127Z-kernel-pooled-s3b-A-Activate/result/S3b/verdict-a.json",
+      "private-data/scratch/KernelBank/runs/20261203T220039Z-kernel-pooled-s3b-A-InterruptActivate/result/S3b/verdict-a.json",
+      "private-data/scratch/KernelBank/runs/20261203T223047Z-kernel-pooled-s3b-A-CancelActivation/result/S3b/verdict-a.json",
+      "private-data/scratch/KernelBank/runs/20261203T230222Z-kernel-pooled-s3b-A-Wake/result/S3b/verdict-a.json",
+      "private-data/scratch/KernelBank/runs/20261203T233847Z-kernel-pooled-s3b-A-InterruptWake/result/S3b/verdict-a.json",
+      "private-data/scratch/KernelBank/runs/20261204T001002Z-kernel-pooled-s3b-A-CancelWake/result/S3b/verdict-a.json",
+      "private-data/scratch/KernelBank/runs/20261204T004508Z-kernel-pooled-s3b-B-Activate/result/S3b/verdict-b.json",
+      "private-data/scratch/KernelBank/runs/20261204T011749Z-kernel-pooled-s3b-B-InterruptActivate/result/S3b/verdict-b.json",
+      "private-data/scratch/KernelBank/runs/20261204T014904Z-kernel-pooled-s3b-B-CancelActivation/result/S3b/verdict-b.json",
+      "private-data/scratch/KernelBank/runs/20261204T022505Z-kernel-pooled-s3b-B-Wake/result/S3b/verdict-b.json",
+      "private-data/scratch/KernelBank/runs/20261204T025928Z-kernel-pooled-s3b-B-InterruptWake/result/S3b/verdict-b.json",
+      "private-data/scratch/KernelBank/runs/20261204T033254Z-kernel-pooled-s3b-B-CancelWake/result/S3b/verdict-b.json"
+    ],
+    "facts": [
+      {"name":"dat_sha256","path":"private-data/scratch/KernelBank/runs/20261203T171011Z-kernel-pooled-stage-binding/result/default-identities.json","pointer":["dat_sha256"]},
+      {"name":"firmware_sha256","path":"private-data/scratch/KernelBank/runs/20261203T171011Z-kernel-pooled-stage-binding/result/default-identities.json","pointer":["dat_sha256"]},
+      {"name":"comparisons_a","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["0","comparisons"],"expected":3984},
+      {"name":"comparisons_b","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["1","comparisons"],"expected":3984},
+      {"name":"controls_a","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["0","wrong_controls"],"expected":6},
+      {"name":"controls_b","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["1","wrong_controls"],"expected":6},
+      {"name":"nominal_a","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["0","all_nominal"],"expected":true},
+      {"name":"nominal_b","path":"private-data/scratch/KernelBank/runs/20261204T040725Z-kernel-pooled-s3b-aggregate/result/aggregate.json","pointer":["1","all_nominal"],"expected":true}
+    ]
   }
 ]
