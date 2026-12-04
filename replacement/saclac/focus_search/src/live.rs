@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The live contrast search, the round's search lane. At most one evaluation and one
 //! lens-bridge request are in flight; both drain before the lane stops, suspends or resumes.
 
+use xm1_saclac_shared::{place_field, place_fields};
 use crate::requests::{BridgeMotion, Request};
 use xm1_saclac_controllers::search::{FocusSearch, SearchDecision, SearchInput, SearchStep, SearchTerminal};
 use xm1_saclac_interface::search::{BridgeReport, BridgeStatus};
@@ -110,6 +111,21 @@ pub struct LiveSearch<S: LiveStrategy> {
 impl<S: LiveStrategy> LiveSearch<S> {
     pub fn new(strategy: S, context: S::Context) -> Self {
         Self { strategy, context, lane: Lane::Idle, activity: Activity::Idle, evaluating: false, bridging: false }
+    }
+
+    /// # Safety
+    /// Both callbacks must leave valid values in their slots before returning.
+    #[allow(unsafe_code)]
+    pub unsafe fn initialize(
+        slot: &mut core::mem::MaybeUninit<Self>,
+        strategy: impl FnOnce(&mut core::mem::MaybeUninit<S>),
+        context: impl FnOnce(&mut core::mem::MaybeUninit<S::Context>),
+    ) {
+        unsafe {
+            strategy(place_field!(slot, strategy));
+            context(place_field!(slot, context));
+            place_fields!(slot; lane = Lane::Idle, activity = Activity::Idle, evaluating = false, bridging = false);
+        }
     }
 
     pub fn context(&self) -> &S::Context {

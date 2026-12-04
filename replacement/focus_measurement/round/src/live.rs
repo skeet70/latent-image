@@ -1,5 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+use xm1_saclac_shared::{place_field, place_fields};
 use crate::acquisition::live::LiveWork;
 use crate::acquisition::{self, Acquisition, Branch, LiveSteps};
 use crate::auxiliary::{self, Auxiliary};
@@ -47,9 +48,30 @@ pub struct Measurement {
     bookkeeping: Bookkeeping,
 }
 
+#[cfg(test)]
 impl Default for Measurement { fn default() -> Self { Self::new() } }
 
 impl Measurement {
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            Round::initialize(place_field!(slot, round));
+            MeasurementHistory::initialize(place_field!(slot, history));
+            Acquisition::initialize(place_field!(slot, acquisition), Branch::Live);
+            LiveWork::initialize_in_place(place_field!(slot, acquisition_work));
+            CalculationJob::initialize(place_field!(slot, auxiliary), Calculation::Auxiliary);
+            Auxiliary::initialize_in_place(place_field!(slot, auxiliary_work));
+            CalculationJob::initialize(place_field!(slot, window), Calculation::Window);
+            Window::initialize(place_field!(slot, window_work));
+            CalculationJob::initialize(place_field!(slot, source), Calculation::Source);
+            Source::initialize_in_place(place_field!(slot, source_work));
+            ImageJob::initialize(place_field!(slot, image));
+            place_fields!(slot; bookkeeping = Bookkeeping::Disabled);
+        }
+    }
+
+    #[cfg(test)]
     pub const fn new() -> Self {
         Self {
             round: Round::new(),

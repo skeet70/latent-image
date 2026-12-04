@@ -1,7 +1,8 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Stock X-M1 1.50's contrast search, the first strategy in the #109 slot.
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use xm1_saclac_controllers::search::LensPosition;
 
 mod accept;
@@ -336,6 +337,13 @@ pub struct FitPoint {
 
 impl FitPoint {
     pub(crate) const EMPTY: Self = Self { contrast: u32::MAX, position: 0x7fff };
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; contrast = u32::MAX, position = 0x7fff);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -474,9 +482,52 @@ impl Context {
         }
     }
 
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot;
+                phase = Phase::Direction, initial = Phase::Direction, accepted = false, samples = 0,
+                retained_beyond_high = false, hold = false, step = 0, direction = 1, previous_direction = 1,
+                reported = LensPosition(0), lens = LensIdentity(0), previous_lens = LensIdentity(0), lens_count = 0,
+                lens_changed = false, reported_class = 2, focus_entered = false, focus_position = LensPosition(0),
+                focus_speed = 0, focus_started = false, recent_peak = false, watch_reference = 0,
+                stage = Stage::Idle,
+            );
+            {
+                let slot = place_field!(slot, limits);
+                place_fields!(slot;
+                    low = LensPosition(0), high = LensPosition(0), inner_low = LensPosition(0),
+                    inner_high = LensPosition(0), offset = 0,
+                );
+            }
+            fill(place_field!(slot, positions), LensPosition(0));
+            fill(place_field!(slot, classes), 2);
+            {
+                let slot = place_field!(slot, corrected);
+                place_fields!(slot; frame = LensPosition(0), drive = LensPosition(0));
+            }
+            focus::Focus::initialize_in_place(place_field!(slot, focus));
+            log::DebugDisplay::initialize_in_place(place_field!(slot, display));
+            let [first, second, third] = elements(place_field!(slot, pacing));
+            first.write(0);
+            second.write(1);
+            third.write(1);
+            sample::Values::initialize_in_place(place_field!(slot, values));
+            sample::Frame::initialize_in_place(place_field!(slot, frame));
+            sample::Bridge::initialize_in_place(place_field!(slot, bridge));
+            sample::Ring::initialize_in_place(place_field!(slot, ring));
+            sample::Transition::initialize_in_place(place_field!(slot, transition));
+            sample::Monitor::initialize_in_place(place_field!(slot, monitor));
+            direction::Search::initialize_in_place(place_field!(slot, search));
+            peak_search::PeakSearch::initialize_in_place(place_field!(slot, peak));
+            motion::Motion::initialize_in_place(place_field!(slot, motion));
+            tracks::Tracks::initialize_in_place(place_field!(slot, tracks));
+        }
+    }
+
     /// 0xf3c17c: forget the previous search, keep the lens it was on, and publish an
     /// inactive status.
-    pub fn initialize(&mut self, platform: &mut impl Platform) {
+    pub(crate) fn reset(&mut self, platform: &mut impl Platform) {
         self.accepted = false;
         self.samples = 0;
         self.hold = false;

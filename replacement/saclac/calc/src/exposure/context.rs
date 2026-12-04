@@ -2,6 +2,7 @@
 //! evaluates, the selection bank, the requests built for calc, and the results other saclac
 //! modules read back.
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use xm1_saclac_interface::calc::SharedAddress;
 use xm1_saclac_interface::exposure::{CorrectionRequest, EvaluationRequest};
 use xm1_saclac_interface::RecordHandle;
@@ -231,7 +232,8 @@ impl Default for SavedTables {
     fn default() -> Self { Self { curves: [[0; CURVE_POINTS]; LEVEL_CURVES], subjects: [[0; SUBJECT_POINTS]; LEVEL_CURVES], start: 0 } }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct ExposureContext {
     pub binding: Binding,
     pub levels: Levels,
@@ -248,4 +250,158 @@ pub struct ExposureContext {
     pub saved: SavedTables,
     /// The record's metered level relative to the lens (0xf61c70..0xf61cb8).
     pub metered_level: i16,
+}
+
+impl ExposureContext {
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        // Each projection stays within the slot, and every field is written.
+        unsafe {
+            let initialize_subjects = |slot: &mut core::mem::MaybeUninit<SubjectList>| {
+                place_fields!(slot; count = 0);
+                for item in elements(place_field!(slot, entries)) {
+                    place_fields!(item; id = 0);
+                    fill(place_field!(item, detail), 0);
+                }
+            };
+            place_fields!(slot; metered_level = 0);
+            {
+                let slot = place_field!(slot, binding);
+                place_fields!(slot;
+                    mask = 0, mode = 0, exposure_mode = ExposureMode(0), frame = None, lens_reference = 0, source = 0,
+                    option = 0, snapshot_record = None, record = None, refinement_pass = false, live = false,
+                );
+                initialize_subjects(place_field!(slot, subjects));
+                fill(place_field!(slot, summary), 0);
+            }
+            {
+                let slot = place_field!(slot, levels);
+                place_fields!(slot; target = 0, start = 0, measured = 0, curve = 0, unmeasured = false, policy = 0);
+            }
+            {
+                let slot = place_field!(slot, outcome);
+                place_fields!(slot; treated = false, first_treatment = false, adjusting = false, focus_reused = false);
+            }
+            {
+                let slot = place_field!(slot, snapshot);
+                place_fields!(slot; valid = 0, extent = 0, offset = 0, limit_word = 0);
+                {
+                    let slot = place_field!(slot, focus);
+                    place_fields!(slot;
+                        reference = 0, valid = 0, lens = 0, limit = 0, pinned = 0, level_tables = None,
+                        subject_levels = None, level_bias = 0, level_classes = None, statistics = None, lens_detail = 0,
+                        extent = 0, adjustment_kind = 0, subject_count = 0, adjustment_level = 0,
+                    );
+                    fill(place_field!(slot, terms), 0);
+                    fill(place_field!(slot, weights), 0);
+                    fill(place_field!(slot, levels), 0);
+                    fill(place_field!(slot, adjustment), 0);
+                }
+                fill(place_field!(slot, bounds), 0);
+                initialize_subjects(place_field!(slot, subjects));
+                fill(place_field!(slot, table_words), 0);
+                fill(place_field!(slot, table_block), 0);
+                fill(place_field!(slot, limits), 0);
+            }
+            {
+                let slot = place_field!(slot, span);
+                place_fields!(slot;
+                    first = 0, last = 0, low = 0, high = 0, start = 0, end = 0, first_step = 0, step = 0,
+                    bound = StartBound::Margin,
+                );
+            }
+            for item in elements(place_field!(slot, program)) {
+                place_fields!(item;
+                    index = 0, position = 0, offset = 0, level = 0, profile = 0, next_profile = 0, lens_step = 0,
+                    converted = 0, extended = false,
+                );
+            }
+            for item in elements(place_field!(slot, areas)) {
+                place_fields!(item; profile = 0, next_profile = 0, lens_step = 0, converted = 0, level = 0, extended = false);
+            }
+            {
+                let slot = place_field!(slot, selection);
+                place_fields!(slot; count = 0, filled = 0, first = 0, reference_level = 0, highest_below = 0, any_range = false);
+                for item in elements(place_field!(slot, candidates)) {
+                    place_fields!(item; value = 0, level = 0, state = 0);
+                }
+                {
+                    let slot = place_field!(slot, expected);
+                    place_fields!(slot; lowest = 0, highest = 0);
+                }
+                for item in elements(place_field!(slot, rows)) {
+                    place_fields!(item; enabled = false, phase = crate::selection::RowPhase::Idle, slot = None);
+                    {
+                        let slot = place_field!(item, measurement);
+                        place_fields!(slot; reply = 0);
+                        for row in elements(place_field!(slot, pairs)) {
+                            fill(row, 0);
+                        }
+                        fill(place_field!(slot, statistics), 0);
+                    }
+                }
+                for item in elements(place_field!(slot, columns)) {
+                    place_fields!(item; count = 0);
+                    for row in elements(place_field!(item, regions)) {
+                        fill(row, 0);
+                    }
+                }
+                {
+                    let slot = place_field!(slot, first_limits);
+                    place_fields!(slot; lowest = false, highest = false);
+                }
+                {
+                    let slot = place_field!(slot, second_limits);
+                    place_fields!(slot; lowest = false, highest = false);
+                }
+            }
+            {
+                let slot = place_field!(slot, evaluation);
+                place_fields!(slot;
+                    row = 0, row_buffer = None, after_reference = false, value = 0, lower_value = 0,
+                    tolerance_above = 0, tolerance_below = 0, floor = 0, direction = 0, column_count = 0,
+                    column_regions = None, column_buffer = None, next_profile = 0, level_classes = None, frame = None,
+                    selection_flags = None,
+                );
+                for row in elements(place_field!(slot, measured)) {
+                    fill(row, 0);
+                }
+                fill(place_field!(slot, statistics), 0);
+                fill(place_field!(slot, rates), 0);
+                fill(place_field!(slot, dimensions), 0);
+                fill(place_field!(slot, level_curves), None);
+                fill(place_field!(slot, subject_curves), None);
+            }
+            {
+                let slot = place_field!(slot, correction);
+                place_fields!(slot;
+                    style = 0, measurement_selection = 0, selection_kind = 0, selection_flags = 0, record_kind = 0,
+                    record_44 = 0, focus_class = 0, record_32 = 0, record_3e = 0, variant = 0, lens_reference = 0,
+                    selection_auxiliary = 0, image_word = 0, rate = 0, list_byte = 0, list_word = 0, start = 0,
+                    start_above_target = 0, reference_offset = 0, curve_table = 0, rate_setting = 0, reference = 0,
+                    second_step = false, treated = false, first_treatment = false, subjects = None, summary = None,
+                    header_61 = 0, header_47 = 0, unmeasured = false, record_20 = 0, frame = None,
+                );
+                fill(place_field!(slot, list_words), 0);
+                fill(place_field!(slot, level_curves), None);
+                fill(place_field!(slot, ratio), 0);
+                fill(place_field!(slot, subject_curves), None);
+                fill(place_field!(slot, buffers), None);
+            }
+            {
+                let slot = place_field!(slot, adjustment);
+                place_fields!(slot; level = 0, state = 0, code = 0);
+            }
+            {
+                let slot = place_field!(slot, saved);
+                place_fields!(slot; start = 0);
+                for row in elements(place_field!(slot, curves)) {
+                    fill(row, 0);
+                }
+                for row in elements(place_field!(slot, subjects)) {
+                    fill(row, 0);
+                }
+            }
+        }
+    }
 }

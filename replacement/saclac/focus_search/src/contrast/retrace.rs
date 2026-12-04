@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The return and the approach: the lens steps along the contrast it follows, turning on a
 //! fall, until the trend says to drive to the best position, search the peak again or start
 //! over (0xf46754 and 0xf46074 with 0xf460ec, 0xf45a80, 0xf45460, 0xf44afc and 0xf44150).
 
+use xm1_saclac_shared::place_fields;
 use super::direction::{level_strikes, model_scaled};
 use super::peak_search::percent_of;
 use super::sample::RingEntry;
@@ -24,6 +25,13 @@ pub(crate) struct Trend {
 
 impl Trend {
     pub(crate) const fn new() -> Self { Self { rises: 0, peaks: 0, strikes: 0, rising: false } }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; rises = 0, peaks = 0, strikes = 0, rising = false);
+        }
+    }
 }
 
 impl Context {

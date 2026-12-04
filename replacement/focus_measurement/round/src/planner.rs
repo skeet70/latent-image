@@ -1,5 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+use xm1_saclac_shared::place_fields;
 use crate::lanes::{Lane, Lanes};
 use crate::profile::FrameRate;
 
@@ -91,6 +92,13 @@ pub struct Planner {
 impl Default for Planner { fn default() -> Self { Self::new() } }
 
 impl Planner {
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; first_cursor = 0, second_cursor = 0, phase = Phase::First, mode = Mode::Default, first_running = None, second_running = None);
+        }
+    }
     pub const fn new() -> Self {
         Self { first_cursor: 0, second_cursor: 0, phase: Phase::First, mode: Mode::Default, first_running: None, second_running: None }
     }

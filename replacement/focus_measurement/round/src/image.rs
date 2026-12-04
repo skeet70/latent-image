@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The image lane: client image and snapshot commands, their interruption, the requests they
 //! make of imgdc and the replies their clients receive.
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use crate::profile::{ProfileRecords, StatisticsInUse};
 use crate::replies;
 use xm1_saclac_interface::round_image::{CancelArgument, ImageArea, ImageArguments, ImageChannel, ImageLaneRequest, SnapshotArgument};
@@ -112,6 +113,17 @@ pub struct ImageJob {
 impl Default for ImageJob { fn default() -> Self { Self::new() } }
 
 impl ImageJob {
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        unsafe {
+            place_fields!(slot; phase = Phase::Disabled, image_pending = false, channel = ImageChannel(0), image = None, snapshot = None);
+            {
+                let slot = place_field!(slot, area);
+                fill(place_field!(slot, 0), 0);
+            }
+        }
+    }
     pub const fn new() -> Self {
         Self { phase: Phase::Disabled, image_pending: false, channel: ImageChannel(0), image: None, snapshot: None, area: ImageArea([0; 2]) }
     }
