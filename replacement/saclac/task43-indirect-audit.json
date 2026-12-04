@@ -1,42 +1,642 @@
 {
-  "schema": 1,
-  "status": "refused",
-  "elf_sha256": "f4120c5f2b6e0105f0188cc83e6ebc2efd82f1d2800d53329c3bbc880806f5a9",
+  "body_sha256": "bb065fad424f646e0c085cadc127180e16aad41f3a31ed4654c6de4d87ea517e",
+  "direct_callback_allowance_bytes": 2440,
+  "direct_owned_stack_bytes": 20080,
+  "elf_sha256": "02ec6fecbe32f2d1b8d8c509b2ed4274fc39d2740f8b52e88947564acab732d9",
   "escaped_owned_receipt": "task43-escaped-owned.jsonl",
-  "stock_reserve_bytes": 4096,
+  "finite_producer_provenance": "task43-retained-provenance.jsonl",
+  "guard_band_bytes": 4096,
+  "guard_limits": {
+    "detection": "Only at receive-cycle checks; a frame can step over the band, and a same-paint write is invisible.",
+    "halt": "The halt masks IRQ/FIQ on core 0 only. Core 1, DMA and already issued IRQ-completed operations continue.",
+    "owned_frames_larger_than_band": [
+      5744,
+      5272,
+      4856
+    ]
+  },
+  "kernel_slot_edges": [
+    {
+      "call_symbol": "_RNvNtCscXXqLdmqdgi_18xm1_power_services18osal_task_priority4root",
+      "evidence": "power_lifecycle/src/osal_task_priority.rs root primary core identity",
+      "offset": 24,
+      "owned_bytes": 8,
+      "site": 12257116,
+      "slot": 5656,
+      "target": 266940,
+      "target_symbol": "xm1_rtos_own_first_slot_1618",
+      "word": 3778019120
+    },
+    {
+      "call_symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "evidence": "power_lifecycle/src/shutdown_rtos.rs post_to context; linked r1=328 at 0xbb1b80",
+      "offset": 240,
+      "owned_bytes": 8,
+      "site": 12262388,
+      "slot": 328,
+      "target": 314328,
+      "target_symbol": "xm1_rtos_own_first_slot_148",
+      "word": 3778019120
+    },
+    {
+      "call_symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "evidence": "power_lifecycle/src/shutdown_rtos.rs post_to allocate(id, &mut block)",
+      "offset": 320,
+      "owned_bytes": 112,
+      "site": 12262468,
+      "slot": 368,
+      "target": 266700,
+      "target_symbol": "xm1_rtos_fixed_pool_poll_unchecked",
+      "word": 3778019127
+    },
+    {
+      "call_symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "evidence": "power_lifecycle/src/shutdown_rtos.rs post_to selected send(id, block)",
+      "offset": 436,
+      "owned_bytes": 668,
+      "site": 12262584,
+      "slot": 172,
+      "target": 299784,
+      "target_symbol": "xm1_rtos_data_queue_send_poll",
+      "word": 3778019122
+    },
+    {
+      "call_symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "evidence": "power_lifecycle/src/shutdown_rtos.rs post_to selected send(id, block)",
+      "offset": 436,
+      "owned_bytes": 668,
+      "site": 12262584,
+      "slot": 176,
+      "target": 300328,
+      "target_symbol": "xm1_rtos_data_queue_send_poll_handler",
+      "word": 3778019122
+    },
+    {
+      "call_symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "evidence": "power_lifecycle/src/shutdown_rtos.rs post_to release on send error",
+      "offset": 476,
+      "owned_bytes": 292,
+      "site": 12262624,
+      "slot": 248,
+      "target": 309944,
+      "target_symbol": "xm1_rtos_fixed_pool_release",
+      "word": 3778019130
+    },
+    {
+      "call_symbol": "_RNvXs_NtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6nativeNtB4_18NativeShutdownRtosNtNtB8_8shutdown12ShutdownRtos12current_task",
+      "evidence": "power_lifecycle/src/shutdown_rtos.rs NativeShutdownRtos::current_task",
+      "offset": 24,
+      "owned_bytes": 24,
+      "site": 12266084,
+      "slot": 364,
+      "target": 266636,
+      "target_symbol": "xm1_rtos_own_first_slot_16c",
+      "word": 3778019088
+    },
+    {
+      "call_symbol": "xm1_power_current_task",
+      "evidence": "power_lifecycle/src/shutdown_rtos.rs xm1_power_current_task",
+      "offset": 44,
+      "owned_bytes": 24,
+      "site": 12267212,
+      "slot": 364,
+      "target": 266636,
+      "target_symbol": "xm1_rtos_own_first_slot_16c",
+      "word": 3778019088
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend11flags_clear",
+      "evidence": "kernel/src/slot_table.rs flags_clear",
+      "offset": 52,
+      "owned_bytes": 528,
+      "site": 12269288,
+      "slot": 144,
+      "target": 296384,
+      "target_symbol": "xm1_rtos_objects_family_flag_clear_a",
+      "word": 3778019123
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "evidence": "kernel/src/slot_table/messages.rs post allocation",
+      "offset": 192,
+      "owned_bytes": 112,
+      "site": 12269668,
+      "slot": 368,
+      "target": 266700,
+      "target_symbol": "xm1_rtos_fixed_pool_poll_unchecked",
+      "word": 3778019123
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "evidence": "kernel/src/slot_table/messages.rs post selected task/handler send",
+      "offset": 360,
+      "owned_bytes": 668,
+      "site": 12269836,
+      "slot": 172,
+      "target": 299784,
+      "target_symbol": "xm1_rtos_data_queue_send_poll",
+      "word": 3778019123
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "evidence": "kernel/src/slot_table/messages.rs post selected task/handler send",
+      "offset": 360,
+      "owned_bytes": 668,
+      "site": 12269836,
+      "slot": 176,
+      "target": 300328,
+      "target_symbol": "xm1_rtos_data_queue_send_poll_handler",
+      "word": 3778019123
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "evidence": "kernel/src/slot_table/messages.rs post failure release",
+      "offset": 420,
+      "owned_bytes": 292,
+      "site": 12269896,
+      "slot": 248,
+      "target": 309944,
+      "target_symbol": "xm1_rtos_fixed_pool_release",
+      "word": 3778019123
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend14flags_wait_any",
+      "evidence": "kernel/src/slot_table.rs flags_wait_any",
+      "offset": 100,
+      "owned_bytes": 528,
+      "site": 12270152,
+      "slot": 156,
+      "target": 297776,
+      "target_symbol": "xm1_rtos_objects_family_flag_timed_wait_a",
+      "word": 3778019124
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend15message_receive",
+      "evidence": "kernel/src/slot_table/messages.rs receive timeout",
+      "offset": 96,
+      "owned_bytes": 668,
+      "site": 12270372,
+      "slot": 200,
+      "target": 304492,
+      "target_symbol": "xm1_rtos_data_queue_receive_timeout",
+      "word": 3778019123
+    },
+    {
+      "call_symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend15message_receive",
+      "evidence": "kernel/src/slot_table/messages.rs receive release",
+      "offset": 192,
+      "owned_bytes": 292,
+      "site": 12270468,
+      "slot": 248,
+      "target": 309944,
+      "target_symbol": "xm1_rtos_fixed_pool_release",
+      "word": 3778019123
+    },
+    {
+      "call_symbol": "_RNvXs0_NtNtCsjPY53278zkB_10xm1_kernel10slot_table8messagesNtB5_13ReceivedBlockNtNtNtCsjw6Ar5Xz5I4_4core3ops4drop4Drop4drop",
+      "evidence": "kernel/src/slot_table/messages.rs Drop for ReceivedBlock",
+      "offset": 36,
+      "owned_bytes": 292,
+      "site": 12271116,
+      "slot": 248,
+      "target": 309944,
+      "target_symbol": "xm1_rtos_fixed_pool_release",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 204,
+      "site": 12271344,
+      "slot": 108,
+      "target": 292356,
+      "target_symbol": "xm1_rtos_semaphore_signal",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 204,
+      "site": 12271344,
+      "slot": 112,
+      "target": 292932,
+      "target_symbol": "xm1_rtos_semaphore_interrupt_signal",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 224,
+      "site": 12271344,
+      "slot": 124,
+      "target": 294352,
+      "target_symbol": "xm1_rtos_semaphore_timed_wait",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 8,
+      "site": 12271344,
+      "slot": 328,
+      "target": 314328,
+      "target_symbol": "xm1_rtos_own_first_slot_148",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 8,
+      "site": 12271344,
+      "slot": 356,
+      "target": 266560,
+      "target_symbol": "xm1_rtos_own_first_slot_164",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 8,
+      "site": 12271344,
+      "slot": 360,
+      "target": 266596,
+      "target_symbol": "xm1_rtos_own_first_slot_168",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 24,
+      "site": 12271344,
+      "slot": 364,
+      "target": 266636,
+      "target_symbol": "xm1_rtos_own_first_slot_16c",
+      "word": 3778019091
+    },
+    {
+      "call_symbol": "xm1_kernel_enter_slot",
+      "evidence": "linked StockGuest::enter callers: semaphore_signal, semaphore_wait, in_handler, irq_mask, irq_restore, current_task and core_index; the additional error hook caller at 0xbb3434 reads 0x4089ea8c",
+      "offset": 32,
+      "owned_bytes": 8,
+      "site": 12271344,
+      "slot": 5656,
+      "target": 266940,
+      "target_symbol": "xm1_rtos_own_first_slot_1618",
+      "word": 3778019091
+    }
+  ],
+  "linked_register_transfer_count": 97,
   "owned_fallback_bytes": null,
-  "owned_fallback_refusal": "165 of 203 conservative escaped entry candidates refuse strict analysis, including 126 of 164 relocation-backed candidates. Sending the relocation-backed adjusted_values closure at 0xb2df58 back through the shared Guest veneers makes EngineStack refuse Recursion 11722584. A per-driver global allowance cannot be closed from a call-site-only table.",
-  "stock_same_cell": [
-    {"site": "0xae8824", "cell": "0x0169d05c", "stock_load": ["0xefa868"], "stock_call": ["0xefa8b0"]},
-    {"site": "0xb9f744", "caller": "0xb4db0c", "cell": "0x009191a4", "stock_load": ["0x756bac"], "stock_call": ["0xf19fa0"]},
-    {"site": "0xb9f710", "caller": "0xb68d38", "cell": "0x009191b0", "stock_load": ["0x756c84"], "stock_call": ["0xf39bd4", "0xf39bec", "0xf39bfc", "0xf3a108"]},
-    {"site": "0xb9f744", "caller": ["0xb4ee90", "0xb70038"], "cell": "0x009191b8", "stock_load": ["0x756d14"], "stock_call": ["0xf24734", "0xf30880", "0xf50cc8"]},
-    {"site": "0xb556e4", "cell": "selected profile record + 0x2114", "stock_load": ["0x75573c"], "stock_call": ["0xf3c024"]},
-    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698a58", "stock_load": ["0xee3820"], "stock_call": ["0xee3844"]},
-    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698b54", "stock_load": ["0xee3918"], "stock_call": ["0xee392c"]},
-    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698d54", "stock_load": ["0xee3990"], "stock_call": ["0xee39a4"]},
-    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x01698f54", "stock_load": ["0xee3d74"], "stock_call": ["0xee3d90"]},
-    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x0169910c", "stock_load": ["0xee40b4"], "stock_call": ["0xee40cc"]},
-    {"site": ["0xb9f5c8", "0xb9f744"], "caller": "0xb68124", "cell": "0x016991f8", "stock_load": ["0xee38a0"], "stock_call": ["0xee38b0"]},
-    {"site": "0xb80a90", "caller": "xm1_power_record_helper_efab18", "cell": "0x0169d09c", "stock_load": ["0xef9c08", "0xefae6c"], "stock_call": ["0xefae7c"]},
-    {"site": "0xb80a90", "caller": "xm1_power_record_helper_efae88", "cell": "0x0169d0d8", "stock_load": ["0xef9c24", "0xefaf08"], "stock_call": ["0xefaf18"]},
-    {"site": ["0xbaf8fc", "0xbb35b8", "0xbb38f8", "0xbb3e84"], "cell": "0x4089ea8c", "stock_load": ["0x7233a8"], "stock_call": ["0x7233ac"]},
-    {"site": ["0xbaf974", "0xbb37d0"], "cell": "0x4089ea94", "stock_load": ["0x7250c4"], "stock_call": ["0x7250cc"]},
-    {"site": "0xbafa9c", "cell": "0x4004f15c", "stock_load": ["0x41578"], "stock_call": ["0x41598"]},
-    {"site": "0xb9f5b0", "caller": "Guest::enter_client lens notifier", "cell": "0x00954dd8", "stock_load": ["0xefba1c"], "stock_call": ["0xefba3c"]}
+  "owned_fallback_refusal": {
+    "cycle": "Recursion 11722692",
+    "status": "No strict callback closure",
+    "strict_refusals": 165
+  },
+  "platform": {
+    "a": {
+      "elf_sha256": "03497d81dc92c43a0c19e4b149747345458215e0ba067acf028677545e944b23",
+      "entries": 15,
+      "interrupt_bytes": 64,
+      "max_bytes": 668
+    },
+    "b": {
+      "elf_sha256": "60f93f1c0a0693ba2f4f9899a8d119b0e3f66d0032a5e804fc120f5018105130",
+      "entries": 15,
+      "interrupt_bytes": 64,
+      "max_bytes": 668
+    },
+    "bank_elf_sha256": "02ec6fecbe32f2d1b8d8c509b2ed4274fc39d2740f8b52e88947564acab732d9"
+  },
+  "receipts": [
+    "20261204T202343Z-task43-review-stock-static",
+    "20261204T202543Z-task43-review-static",
+    "20261204T202641Z-task43-review-stock-witnesses",
+    "20261204T202741Z-task43-review-rebound-provenance",
+    "20261204T202841Z-task43-review-bank-bounds",
+    "20261204T202921Z-task43-review-slot-bindings",
+    "20261204T202943Z-task43-review-escaped"
   ],
   "remaining_retained": [
-    {"site": "0xbb1af8", "cell": "INGRESS 0x00beeb2c..0x00beeb37; trait call slot +0x0c", "known_writers": "Owned install_lens_queue_ingress is the only source-level publisher; it is not linked in this ELF and the literal store scan found none.", "refusal": "No stock consumer of the owned trait object and no exhaustive proof for computed stores. No empty row admitted."},
-    {"site": "Guest::enter via 0xb9f990", "cell": "Per-command parameter block word 0 and selected reply records", "known_writers": "Retained command producer paths through 0xef9a94 and linked copy at 0xbbe064; four route watches, 46 selected words.", "refusal": "Stock same-cell proven only for audited source fields, not for every incoming client producer."}
+    {
+      "cell": "INGRESS 0x00beeba4..0x00beebaf; trait call slot +0x0c",
+      "known_writers": "Owned install_lens_queue_ingress is the only source-level publisher; it is not linked in this ELF and the literal store scan found none.",
+      "refusal": "No stock consumer of the owned trait object and no exhaustive proof for computed stores. No empty row admitted.",
+      "site": "0x00bb1b64"
+    },
+    {
+      "cell": "Per-command parameter block word 0 and selected reply records",
+      "known_writers": "Retained command producer paths through 0xef9a94 and linked copy at 0xbbe064; four route watches, 46 selected words.",
+      "refusal": "Stock same-cell proven only for audited source fields, not for every incoming client producer.",
+      "site": "Guest::enter via 0x00b9f9fc"
+    }
   ],
-  "receipts": [
-    "20261204T192103Z-task43-root-platform-slot-bindings",
-    "20261204T192823Z-task43-escaped-strict-census",
-    "20261204T193109Z-task43-same-cell-registry-witnesses",
-    "20261204T193142Z-task43-escaped-guest-cycle",
-    "20261204T193204Z-task43-loader-log-provenance",
-    "20261204T193223Z-task43-loader-log-call",
-    "20261204T193445Z-task43-escaped-audit-reproduce",
-    "20261204T193522Z-task43-lens-notifier-provenance"
-  ]
+  "schema": 1,
+  "status": "refused",
+  "stock_reserve_bytes": 4096,
+  "stock_same_cell": [
+    {
+      "caller": "0x00b4db78",
+      "cell": "0x009191a4",
+      "site": "0x00b9f7b0",
+      "stock_call": [
+        "0xf19fa0"
+      ],
+      "stock_load": [
+        "0x756bac"
+      ]
+    },
+    {
+      "caller": "0x00b68da4",
+      "cell": "0x009191b0",
+      "site": "0x00b9f77c",
+      "stock_call": [
+        "0xf39bd4",
+        "0xf39bec",
+        "0xf39bfc",
+        "0xf3a108"
+      ],
+      "stock_load": [
+        "0x756c84"
+      ]
+    },
+    {
+      "caller": [
+        "0x00b4eefc",
+        "0x00b700a4"
+      ],
+      "cell": "0x009191b8",
+      "site": "0x00b9f7b0",
+      "stock_call": [
+        "0xf24734",
+        "0xf50cc8"
+      ],
+      "stock_load": [
+        "0x756d14"
+      ]
+    },
+    {
+      "cell": "selected profile record + 0x2114",
+      "site": "0x00b55750",
+      "stock_call": [
+        "0xf3c024"
+      ],
+      "stock_load": [
+        "0x75573c"
+      ]
+    },
+    {
+      "caller": "0x00b68190",
+      "cell": "0x01698a58",
+      "site": [
+        "0x00b9f634",
+        "0x00b9f7b0"
+      ],
+      "stock_call": [
+        "0xee3844"
+      ],
+      "stock_load": [
+        "0xee3820"
+      ]
+    },
+    {
+      "caller": "0x00b68190",
+      "cell": "0x01698b54",
+      "site": [
+        "0x00b9f634",
+        "0x00b9f7b0"
+      ],
+      "stock_call": [
+        "0xee392c"
+      ],
+      "stock_load": [
+        "0xee3918"
+      ]
+    },
+    {
+      "caller": "0x00b68190",
+      "cell": "0x01698d54",
+      "site": [
+        "0x00b9f634",
+        "0x00b9f7b0"
+      ],
+      "stock_call": [
+        "0xee39a4"
+      ],
+      "stock_load": [
+        "0xee3990"
+      ]
+    },
+    {
+      "caller": "0x00b68190",
+      "cell": "0x01698f54",
+      "site": [
+        "0x00b9f634",
+        "0x00b9f7b0"
+      ],
+      "stock_call": [
+        "0xee3d90"
+      ],
+      "stock_load": [
+        "0xee3d74"
+      ]
+    },
+    {
+      "caller": "0x00b68190",
+      "cell": "0x0169910c",
+      "site": [
+        "0x00b9f634",
+        "0x00b9f7b0"
+      ],
+      "stock_call": [
+        "0xee40cc"
+      ],
+      "stock_load": [
+        "0xee40b4"
+      ]
+    },
+    {
+      "caller": "0x00b68190",
+      "cell": "0x016991f8",
+      "site": [
+        "0x00b9f634",
+        "0x00b9f7b0"
+      ],
+      "stock_call": [
+        "0xee38b0"
+      ],
+      "stock_load": [
+        "0xee38a0"
+      ]
+    },
+    {
+      "caller": "xm1_power_record_helper_efab18",
+      "cell": "0x0169d09c",
+      "site": "0x00b80afc",
+      "stock_call": [
+        "0xefae7c"
+      ],
+      "stock_load": [
+        "0xef9c08",
+        "0xefae6c"
+      ]
+    },
+    {
+      "caller": "xm1_power_record_helper_efae88",
+      "cell": "0x0169d0d8",
+      "site": "0x00b80afc",
+      "stock_call": [
+        "0xefaf18"
+      ],
+      "stock_load": [
+        "0xef9c24",
+        "0xefaf08"
+      ]
+    },
+    {
+      "cell": "0x4089ea8c",
+      "site": [
+        "0x00baf968",
+        "0x00bb3624",
+        "0x00bb3964",
+        "0x00bb3ef0"
+      ],
+      "stock_call": [
+        "0x7233ac"
+      ],
+      "stock_load": [
+        "0x7233a8"
+      ]
+    },
+    {
+      "cell": "0x4089ea94",
+      "site": [
+        "0x00baf9e0",
+        "0x00bb383c"
+      ],
+      "stock_call": [
+        "0x7250cc"
+      ],
+      "stock_load": [
+        "0x7250c4"
+      ]
+    },
+    {
+      "cell": "0x4004f15c",
+      "site": "0x00bafb08",
+      "stock_call": [
+        "0x41598"
+      ],
+      "stock_load": [
+        "0x41578"
+      ]
+    },
+    {
+      "caller": "Guest::enter_client lens notifier",
+      "cell": "0x00954dd8",
+      "site": "0x00b9f61c",
+      "stock_call": [
+        "0xefba3c"
+      ],
+      "stock_load": [
+        "0xefba1c"
+      ]
+    }
+  ],
+  "stock_static_basis": {
+    "conditions": [
+      "FatalReportExcluded",
+      "SlotWordsFixed",
+      "ErrorCallbackClosed",
+      "TraceCallbackClosed"
+    ],
+    "observed_callback": {
+      "cell": "0x0169d05c",
+      "dispatch": "0xefa8b0",
+      "load": "0xefa868",
+      "site": "0x00ae8890",
+      "stack_bytes": 584,
+      "stock_task43_witness": false,
+      "target": "0xdefcb0"
+    },
+    "targets": [
+      {
+        "reserve_margin_bytes": 3512,
+        "stack_bytes": 584,
+        "target": "0xdefcb0"
+      },
+      {
+        "reserve_margin_bytes": 4092,
+        "stack_bytes": 4,
+        "target": "0x6e3400"
+      },
+      {
+        "reserve_margin_bytes": 4068,
+        "stack_bytes": 28,
+        "target": "0x6e3488"
+      },
+      {
+        "reserve_margin_bytes": 4052,
+        "stack_bytes": 44,
+        "target": "0x6e35f4"
+      },
+      {
+        "reserve_margin_bytes": 3988,
+        "stack_bytes": 108,
+        "target": "0x6e3744"
+      },
+      {
+        "reserve_margin_bytes": 4028,
+        "stack_bytes": 68,
+        "target": "0x6e384c"
+      },
+      {
+        "reserve_margin_bytes": 4092,
+        "stack_bytes": 4,
+        "target": "0x6e3b0c"
+      },
+      {
+        "reserve_margin_bytes": 3408,
+        "stack_bytes": 688,
+        "target": "0x740384"
+      },
+      {
+        "reserve_margin_bytes": 3464,
+        "stack_bytes": 632,
+        "target": "0x740ad8"
+      },
+      {
+        "reserve_margin_bytes": 3464,
+        "stack_bytes": 632,
+        "target": "0x740c3c"
+      },
+      {
+        "reserve_margin_bytes": 3560,
+        "stack_bytes": 536,
+        "target": "0xd6b3f8"
+      },
+      {
+        "reserve_margin_bytes": 3712,
+        "stack_bytes": 384,
+        "target": "0xd9ffe8"
+      },
+      {
+        "reserve_margin_bytes": 3720,
+        "stack_bytes": 376,
+        "target": "0xda035c"
+      },
+      {
+        "reserve_margin_bytes": 3752,
+        "stack_bytes": 344,
+        "target": "0xeecd94"
+      }
+    ]
+  },
+  "task43_stack_bytes": 32768
 }
