@@ -101,6 +101,11 @@ main = do
         owned <- readOwned path
         pure [(domain, use) | use <- prunedOwnedReferences (mapPrunedEntries (domainMap union domain)) owned]
       L.putStr (J.encode (map referenceValue (concat hits)) <> L.singleton 10)
+    ["formed-references", elfA, elfB] -> do
+      formed <- forM (zip domains [elfA, elfB]) $ \(domain, path) -> do
+        owned <- readOwned path
+        pure [(domain, use) | use <- ownedReferences owned, referenceKind use `elem` [WideAddress, PcAddress]]
+      L.putStr (J.encode (map referenceValue (concat formed)) <> L.singleton 10)
     "stage" : inputs@[_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, output] -> do
       (union, linked, source, images) <- readStage (init inputs)
       admitted <- either (H.failH . show) pure (admit union source linked images)
@@ -114,7 +119,7 @@ main = do
       L.writeFile (output </> "bank-entries.json") (J.encode (map bankEntryValue (stagedBankEntries staged)) <> L.singleton 10)
       L.writeFile (output </> "protected-fetch-words.json") (J.encode
         [address | domain <- domains, GuestAddress address <- mapStockWords (domainMap union domain)] <> L.singleton 10)
-    _ -> H.failH "usage: stage-platform fit CARRIERS | root-stock STOCK_DAT STOCK_LOADER_A STOCK_LOADER_B ROOT_DAT ROOT_LOADER_A ROOT_LOADER_B | owned-references CARRIERS ELF_A ELF_B | retained-references STAGE_INPUTS | stage STAGE_INPUTS NEW_OUTPUT_DIRECTORY, where STAGE_INPUTS = CARRIERS BIN_A ELF_A SYMBOLS_A DISASM_A PLACEMENT_A BIN_B ELF_B SYMBOLS_B DISASM_B PLACEMENT_B BANK_SYMBOLS SOURCE_DAT LOADER_A LOADER_B STOCK_IMAGE4 STOCK_IMAGE5 STOCK_IMAGE6 BANK_BODY"
+    _ -> H.failH "usage: stage-platform fit CARRIERS | root-stock STOCK_DAT STOCK_LOADER_A STOCK_LOADER_B ROOT_DAT ROOT_LOADER_A ROOT_LOADER_B | owned-references CARRIERS ELF_A ELF_B | formed-references ELF_A ELF_B | retained-references STAGE_INPUTS | stage STAGE_INPUTS NEW_OUTPUT_DIRECTORY, where STAGE_INPUTS = CARRIERS BIN_A ELF_A SYMBOLS_A DISASM_A PLACEMENT_A BIN_B ELF_B SYMBOLS_B DISASM_B PLACEMENT_B BANK_SYMBOLS SOURCE_DAT LOADER_A LOADER_B STOCK_IMAGE4 STOCK_IMAGE5 STOCK_IMAGE6 BANK_BODY"
   where
     isLeft (Left _) = True
     isLeft _ = False

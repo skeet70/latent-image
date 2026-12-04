@@ -119,6 +119,8 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
         pure (label,expected,refusalCode observed)
       conditionalBytes = fixtureWithInstructions [0x059ff000,0xe12fff1e,0x2000] [("xm1_fixture",1,0x12)]
       barrierBytes = fixtureWithInstructions [0xe59f3008,0xf57ff04f,0xe12fff33,0xe12fff1e,0x2000] [("xm1_fixture",1,0x12)]
+      statusBytes = fixtureWithInstructions [0xe59f3008,0xe121f000,0xe12fff33,0xe12fff1e,0x2000] [("xm1_fixture",1,0x12)]
+      exclusiveBytes = fixtureWithInstructions [0xe59f3008,0xe1901f9f,0xe12fff33,0xe12fff1e,0x2000] [("xm1_fixture",1,0x12)]
       untypedBytes = fixtureWithBindings [("xm1_fixture",1,0x10)]
       privateExportBytes = fixtureWithBindings [("xm1_fixture",1,0x02)]
       absoluteExportBytes = fixtureWithBindings [("xm1_fixture",0xfff1,0x12)]
@@ -128,6 +130,8 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   regressions <- sequence
     [ regression "conditional constant PC transfer" UnexpectedImport conditionalBytes [unit] image
     , regression "call through a register after a barrier" UnexpectedImport barrierBytes [unit] image
+    , regression "call through a register after MSR" UnexpectedImport statusBytes [unit] image
+    , regression "call through a register after LDREX of another register" UnexpectedImport exclusiveBytes [unit] image
     , regression "allowlisted import without family" MissingDeclaration absoluteBytes [unit] image {imageImports = [SymbolName "retained_service"]}
     , regression "comparison participant outside image" FalseRemoval bytes [unit {unitRows = [row,removedRow {rowComparison = Just foreignComparison}]}] image
     , regression "untyped global without family" MissingDeclaration untypedBytes [unit {unitRows = []}] image

@@ -5,8 +5,10 @@ import qualified ArmElf as E
 import Data.Bits ((.&.), (.|.), complement, shiftL, xor)
 import Data.List (isPrefixOf, sortOn)
 import qualified Data.Map.Strict as M
+import Data.Maybe (isJust)
 import qualified Data.Set as S
 import Data.Word (Word32)
+import RegisterWalk (continuingWrites, walkStates)
 import qualified StackWalk as W
 
 linkedReferences :: E.Elf -> Either String (S.Set Word32)
@@ -30,26 +32,15 @@ linkedReferences elf = do
       [] -> True
       markers -> snd (last markers)
     direct = S.fromList [target | (address,word) <- M.toList code, Just target <- [E.directBranchTarget address word]]
-    -- Each address keeps up to eight distinct incoming register states, so constants reaching a join on
-    -- different paths each yield their target; further states are merged.
-    walk (start,size) = visit M.empty [(start,M.empty)] S.empty
+    walk (start,size) = S.fromList (walkStates meet M.empty step [start])
       where
         inside address = start <= address && toInteger address < toInteger start + toInteger size && M.member address code
-        visit _ [] targets = targets
-        visit seen ((address,incoming):rest) targets
-          | not (inside address) = visit seen rest targets
-          | otherwise =
-              let states = M.findWithDefault [] address seen
-                  registers = if length states < 8 then incoming else foldr meet incoming states
-               in if registers `elem` states then visit seen rest targets else
-                    case M.lookup address code of
-                      Nothing -> visit seen rest targets
-                      Just word ->
-                        let instruction = A.decode address word
-                            (taken,after) = transfer address word instruction registers
-                            destinations = successors address instruction registers taken after
-                            found = transferTargets address instruction registers taken
-                         in visit (M.insert address (registers : states) seen) (filter (inside . fst) destinations ++ rest) (S.union targets (S.fromList found))
+        step address registers = case M.lookup address code of
+          Just word | inside address ->
+            let instruction = A.decode address word
+                (taken,after) = transfer address word instruction registers
+             in (filter (inside . fst) (successors address word instruction registers taken after), transferTargets address instruction registers taken)
+          _ -> ([],[])
     meet left right = M.filterWithKey (\register constant -> M.lookup register right == Just constant) left
     value address registers register
       | register == A.pc = Just (address+8)
@@ -62,6 +53,7 @@ linkedReferences elf = do
         | otherwise -> assign condition destination (calculate operation (value address before source) (operandValue address before operand))
       A.Load condition A.Word False destination base (A.OffsetImmediate offset) A.OffsetOnly
         | base == A.pc -> assign condition destination (E.wordAt elf (address+8+fromIntegral offset))
+      A.Rejected reason | Just written <- continuingWrites word reason -> let after = foldr M.delete before (written ++ W.writes address word) in (after,after)
       _ -> let after = foldr M.delete before (writes address word instruction) in (after,after)
       where
         assign condition destination known =
@@ -87,7 +79,7 @@ linkedReferences elf = do
       A.BIC -> (\a b -> a .&. complement b) <$> left <*> right
       A.EOR -> xor <$> left <*> right
       _ -> Nothing
-    successors address instruction before taken after = case instruction of
+    successors address word instruction before taken after = case instruction of
       A.Branch condition False target -> (target,before) : fallthrough condition
       A.Branch _ True _ -> [(address+4,after)]
       A.BranchExchange _ True _ -> [(address+4,after)]
@@ -95,12 +87,11 @@ linkedReferences elf = do
       A.Load condition _ _ destination _ _ _ | destination == A.pc -> [(target,taken) | Just target <- [M.lookup A.pc taken]] ++ fallthrough condition
       A.LoadMultiple condition _ _ _ registers | A.pc `elem` registers -> fallthrough condition
       A.DataProcessing condition _ _ destination _ _ | destination == A.pc -> [(target,taken) | Just target <- [M.lookup A.pc taken]] ++ fallthrough condition
-      A.Rejected reason | reason `elem` [A.Barrier, A.InterruptMask] || isCoprocessor reason -> [(address+4,after)]
+      A.Rejected reason | isJust (continuingWrites word reason) -> [(address+4,after)]
       A.Rejected _ -> []
       _ -> [(address+4,after)]
       where
         fallthrough condition = if condition == A.Cond 14 then [] else [(address+4,before)]
-        isCoprocessor reason = case reason of A.Coprocessor _ -> True; _ -> False
     transferTargets address instruction before after = case instruction of
       A.Branch _ _ target -> [target]
       A.BranchExchange _ _ register -> maybe [] pure (value address before register)

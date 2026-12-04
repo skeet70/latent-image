@@ -801,7 +801,7 @@ Scope: Current staged-effective loader union and complete named native matrix, n
 
 ## Fixed-bank timer family
 
-The [timer family contract](../reports/rtos-timer-family.md) fixes the family's four entries per domain, their callers and raw consumers. `//replacement/rtos_timer:timer-bank-{a,b}` are the bank rlibs, exporting `xm1_rtos_timer_{initialize,insert,remove,tick}_{a,b}`. `:timer-bank-probe-{a,b}` link them at the fixed body origin behind stock-address veneers, and `//replacement/rtos_timer/oracle:timer-bank-oracle --loader-a LOADER_A --loader-b LOADER_B --results RESULTS` runs the timer cohort with the bank mapped.
+The [timer family contract](../reports/rtos-timer-family.md) fixes the family's four entries per domain, their callers and raw consumers. The pooled loaders link the in-place `//replacement/rtos_platform:timer-{a,b}-rlib` (`mrs`/`msr` masking, unsuffixed `xm1_rtos_timer_*` names). `//replacement/rtos_timer:timer-bank-{a,b}` are the `cps` bank rlibs, exporting `xm1_rtos_timer_{initialize,insert,remove,tick}_{a,b}`, and serve only the probe cohort: `:timer-bank-probe-{a,b}` link them at the fixed body origin behind stock-address veneers, and `//replacement/rtos_timer/oracle:timer-bank-oracle --loader-a LOADER_A --loader-b LOADER_B --results RESULTS` runs the timer cohort with the bank mapped.
 
 <!-- evidence-record E-RTOS-TIMER-BANK-NATIVE-150 -->
 

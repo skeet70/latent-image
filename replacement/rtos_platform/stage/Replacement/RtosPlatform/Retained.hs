@@ -20,9 +20,11 @@ import qualified Data.IntMap.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
 import qualified FujiAF.UpdateContainer as U
+import RegisterWalk (continuingWrites, walkStates)
 import Replacement.RtosOwnFirst.Regions (Extent (..), GuestAddress (..), extentContains)
+import qualified StackWalk as W
 
-data ReferenceKind = DirectBranch | LiteralRead | PcAddress | WideAddress | AddressWord deriving (Eq, Show)
+data ReferenceKind = DirectBranch | LiteralRead | PcAddress | WideAddress | AddressWord deriving (Eq, Ord, Show)
 
 data Reference = Reference
   { referenceSource :: GuestAddress
@@ -100,8 +102,10 @@ parseOwnedLink bytes = ownedLink =<< E.parseElf bytes
 
 -- | Absolute addresses owned code holds: relocations to absolute symbols, unrelocated words,
 -- out-of-section branches and PC-relative loads, and every value a register receives from
--- unrelocated MOVW/MOVT, literal loads, MOV and ADD/SUB of an immediate within straight-line code.
--- A call keeps r4-r11; barriers, CPS and coprocessor transfers keep every register they do not write.
+-- unrelocated MOVW/MOVT, literal loads, MOV and ADD/SUB of an immediate. Register values follow
+-- control flow within a section: a branch target in the section receives the branch's state, a
+-- conditional branch also falls through with it, and a join meets its incoming states. A call keeps
+-- r4-r11; barriers, CPS, MSR, coprocessor and exclusive transfers keep every register they do not write.
 -- A value derived from the PC counts only once it leaves its section.
 ownedReferences :: OwnedLink -> [Reference]
 ownedReferences (OwnedLink sections relocations) =
@@ -117,22 +121,39 @@ ownedReferences (OwnedLink sections relocations) =
             word = U.word32At bytes offset
       , unrelocated at
       , (kind, target) <- (AddressWord, word) : outward at word
-      ] ++ registers base (M.empty :: M.IntMap (Word32, ReferenceKind)) 0
+      ] ++ [ reference (GuestAddress at) kind value
+           | (at, kind, value) <- S.toList (S.fromList (walkStates meet M.empty registers [base, base + 4 .. end - 4])) ]
       where
         top = toInteger base + toInteger (B.length bytes)
+        end = base + fromIntegral (B.length bytes - B.length bytes `mod` 4)
+        inSection address = address >= base && toInteger address + 4 <= top
         outside target = target < base || toInteger target >= top
         outward at word = [(kind, target) | (kind, target, _) <- instructionReferences at word, kind `elem` [DirectBranch, LiteralRead], outside target]
         pool address
-          | address >= base && toInteger address + 4 <= top && unrelocated address = Just (U.word32At bytes (fromIntegral (address - base)), WideAddress)
+          | inSection address && unrelocated address = Just (U.word32At bytes (fromIntegral (address - base)), WideAddress)
           | otherwise = Nothing
-        registers at values offset
-          | offset + 4 > B.length bytes = []
+        meet left right = M.filterWithKey (\register constant -> M.lookup register right == Just constant) left
+        registers at values
+          | not (inSection at) = ([], [])
           | otherwise =
-              let word = U.word32At bytes offset
-                  (next, formed) = step at values word (if unrelocated at then A.decode at word else A.Rejected A.Unadmitted)
-               in [ reference (GuestAddress at) kind value
-                  | Just (value, kind) <- [formed], kind == WideAddress || outside value ]
-                    ++ registers (at + 4) next (offset + 4)
+              let word = U.word32At bytes (fromIntegral (at - base))
+                  instruction = A.decode at word
+                  (next, formed) = if unrelocated at then step at values word instruction else (relocatedStep at values word instruction, Nothing)
+               in ( [(target, state) | (target, state) <- successors at values next instruction, inSection target]
+                  , [(at, kind, value) | Just (value, kind) <- [formed], kind == WideAddress || outside value] )
+        successors at before after instruction = case instruction of
+          A.Branch cond False target -> (target, before) : fallthrough cond
+          A.BranchExchange cond False _ -> fallthrough cond
+          A.Load cond _ _ (A.Reg 15) _ _ _ -> fallthrough cond
+          A.LoadMultiple cond _ _ _ loaded | A.pc `elem` loaded -> fallthrough cond
+          A.DataProcessing cond _ _ (A.Reg 15) _ _ -> fallthrough cond
+          _ -> [(at + 4, after)]
+          where
+            fallthrough cond = [(at + 4, before) | cond /= A.Cond 14]
+        relocatedStep at values word instruction = case instruction of
+          A.Branch _ True _ -> callClobbers values
+          _ -> foldr M.delete values [r | A.Reg r <- W.writes at word]
+        callClobbers values = foldr M.delete values [0, 1, 2, 3, 12, 14]
         step at values word instruction = case instruction of
           A.MoveWide cond (A.Reg dest) low -> assign cond dest (Just (low, WideAddress))
           A.MoveTop cond (A.Reg dest) high -> assign cond dest (first (((high `shiftL` 16) .|.) . (.&. 0xffff)) <$> M.lookup dest values)
@@ -150,20 +171,19 @@ ownedReferences (OwnedLink sections relocations) =
           A.LoadMultiple _ (A.Reg block) _ writeback loaded | A.pc `notElem` loaded ->
             (foldr M.delete values ([r | A.Reg r <- loaded] ++ [block | writeback]), Nothing)
           A.StoreMultiple _ (A.Reg block) _ writeback _ -> (if writeback then M.delete block values else values, Nothing)
-          A.Branch _ True _ -> (callClobbers, Nothing)
-          A.BranchExchange _ True _ -> (callClobbers, Nothing)
+          A.Branch _ True _ -> (callClobbers values, Nothing)
+          A.BranchExchange _ True _ -> (callClobbers values, Nothing)
           A.ReadStatus _ (A.Reg dest) -> (M.delete dest values, Nothing)
           A.Compute _ written -> (foldr M.delete values [r | A.Reg r <- written], Nothing)
           A.ZeroExtend _ (A.Reg dest) _ _ _ -> (M.delete dest values, Nothing)
           A.Multiply _ (A.Reg dest) _ _ _ -> (M.delete dest values, Nothing)
           A.WriteApplicationFlags {} -> (values, Nothing)
           A.Hint _ -> (values, Nothing)
-          A.Rejected A.Barrier -> (values, Nothing)
-          A.Rejected A.InterruptMask -> (values, Nothing)
-          A.Rejected (A.Coprocessor _) -> (foldr M.delete values (coprocessorWrites word), Nothing)
+          A.Branch {} -> (values, Nothing)
+          A.BranchExchange {} -> (values, Nothing)
+          A.Rejected reason | Just written <- continuingWrites word reason -> (foldr M.delete values [r | A.Reg r <- written], Nothing)
           _ -> (M.empty, Nothing)
           where
-            callClobbers = foldr M.delete values [0, 1, 2, 3, 12, 14]
             assign cond dest value = case (cond, value) of
               (A.Cond 14, Just constant) | dest /= 15 -> (M.insert dest constant values, Just constant)
               _ -> (M.delete dest values, Nothing)
@@ -171,18 +191,6 @@ ownedReferences (OwnedLink sections relocations) =
       let physical = if target .&. 0xc0000000 == 0x40000000 then target .&. 0x3fffffff else target
           start = if kind == DirectBranch then physical .&. 0xfffffffe else physical
        in Reference source kind (Extent (GuestAddress start) (GuestAddress (start + if kind == DirectBranch then 1 else 4)))
-
--- | Core registers a coprocessor transfer writes: MRC Rt (APSR when Rt is the PC), MRRC Rt and Rt2,
--- and the base of an LDC/STC with writeback.
-coprocessorWrites :: Word32 -> [Int]
-coprocessorWrites word
-  | word .&. 0x0f000010 == 0x0e000010 = [rt | testBit word 20, rt /= 15]
-  | word .&. 0x0fe00000 == 0x0c400000 = if testBit word 20 then [rt, rn] else []
-  | word .&. 0x0e000000 == 0x0c000000 = [rn | testBit word 21]
-  | otherwise = []
-  where
-    rt = fromIntegral ((word `shiftR` 12) .&. 15)
-    rn = fromIntegral ((word `shiftR` 16) .&. 15)
 
 instructionReferences :: Word32 -> Word32 -> [(ReferenceKind, Word32, Word32)]
 instructionReferences at word = case A.decode at word of

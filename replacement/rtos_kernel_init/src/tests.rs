@@ -441,7 +441,9 @@ fn object_initialization_resets_every_creation_record_then_runs_the_initializers
     assert!(!written(w.cyclic_configs.0) && written(w.cyclic_configs.0 + 4) && written(w.cyclic_configs.0 + 63 * 24 + 0x14));
     assert!(written(0x4005_dcd8 + 63 * 12 + 8) && written(0x4005_f578 + 8));
     let pool = w.fixed_pool_controls.0;
-    assert!(stores.iter().filter(|(address, _)| *address == pool).all(|(_, value)| *value == pool) && !written(w.flag_configs.0 + 120 * 12));
+    assert_eq!(A.vector_patch.0 + 12, pool);
+    assert!(stores.iter().all(|&(address, value)| address != pool || value == pool), "a fourth vector-patch word was cleared");
+    assert!(!written(w.flag_configs.0 + 120 * 12));
     let calls: Vec<u32> = recorder
         .events()
         .into_iter()

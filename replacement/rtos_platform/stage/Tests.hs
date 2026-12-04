@@ -198,6 +198,19 @@ main = do
     (prunedUse WideAddress 0x40508)
     (admitOwnedReferences DomainA [adapter]
       (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xf10c0080, 0xe3402004, 0xe12fff1e]))] []))
+  expectLeft "a literal reaching an ADD only through a taken conditional branch refuses admission"
+    (prunedUse WideAddress 0x40514)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32
+        [0xe59f6018, 0xe3500000, 0x0a000001, 0xe3a03000, 0xea000000, 0xe2863010, 0xe12fff33, 0xe12fff1e, 0x000412ac]))] []))
+  expectLeft "a MOVW/MOVT pair split by MSR refuses admission"
+    (prunedUse WideAddress 0x40508)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xe121f000, 0xe3402004, 0xe12fff1e]))] []))
+  expectLeft "a MOVW/MOVT pair split by LDREX of another register refuses admission"
+    (prunedUse WideAddress 0x40508)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xe1901f9f, 0xe3402004, 0xe12fff1e]))] []))
   check "a call drops an argument register's value"
     (admitOwnedReferences DomainA [adapter]
       (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe59f3008, 0xebfffffd, 0xe2833010, 0xe12fff1e, 0x000412ac]))] []) == Right ())
