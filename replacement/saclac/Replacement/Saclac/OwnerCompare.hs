@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.Saclac.OwnerCompare
-  ( Image, Receipt, bindImage, bindReleaseImage, verifySections, compareOwner, capturePlan, describeLayout, describeWords
+  ( Image, Receipt, bindImage, bindReleaseImage, verifySections, compareOwner, capturePlan
+  , describeLayout, describeWords, describeFields, bindingSummary
   ) where
 
 import ArmElf
@@ -45,6 +46,9 @@ data WordComparison = Normalized (Maybe Value) | RawStock
 data VerifiedSections = VerifiedSections Elf Elf
 
 data LayoutBinding = ByteIdentical | ReleaseProved ReleaseReceipt Int
+
+bindingSummary :: Image -> Value
+bindingSummary = bindingJson . imageBinding
 
 bindingJson :: LayoutBinding -> Value
 bindingJson ByteIdentical = object ["method" .= ("byte_identical_alloc_sections" :: String)]
@@ -145,8 +149,9 @@ compareOwner old oldBytes oldReceipt new newBytes newReceipt = do
   unless (receiptBridge oldReceipt == receiptBridge newReceipt) (Left "capture bridge digests differ")
   a <- snapshotLayout (imageLayout old) oldBytes
   b <- snapshotLayout (imageLayout new) newBytes
-  unless (B.length oldBytes == B.length newBytes && addresses a == addresses b && padding a == padding b &&
-    inactive a == inactive b && integers a == integers b)
+  let addressLayout = map (\field -> (fieldSpan field, fieldType field)) . addresses
+  unless (B.length oldBytes == B.length newBytes && addressLayout a == addressLayout b && padding a == padding b &&
+    inactive a == inactive b && map fieldSpan (integers a) == map fieldSpan (integers b))
     (Left "old and new active DWARF layouts differ")
   let verdicts = map compareWord (addresses a)
       errors = [err | Left err <- verdicts]
@@ -212,7 +217,7 @@ compareOwner old oldBytes oldReceipt new newBytes newReceipt = do
 
 resolve :: Elf -> Word32 -> Either String Target
 resolve elf address
-  | any ownedRange (elfSections elf) = case ownedSymbols elf address of
+  | inOwnedRange elf address = case ownedSymbols elf address of
       [] -> Left "word lies in an owned range but names no symbol"
       symbol : aliases
         | all ((== extent symbol) . extent) aliases ->
@@ -221,9 +226,12 @@ resolve elf address
   | any stockSymbol (elfSymbols elf) = Right Stock
   | otherwise = Left "word names no stock symbol"
  where
-  ownedRange section = sectionAllocated section && inside (sectionAddress section) (sectionSize section) address
   stockSymbol symbol = symbolSection symbol == Absolute && not (null (symbolName symbol)) && contains address symbol
   extent symbol = (symbolValue symbol, symbolSize symbol, symbolSection symbol)
+
+inOwnedRange :: Elf -> Word32 -> Bool
+inOwnedRange elf address = any (\section -> sectionAllocated section &&
+  inside (sectionAddress section) (sectionSize section) address) (elfSections elf)
 
 ownedSymbols :: Elf -> Word32 -> [Symbol]
 ownedSymbols elf address = nub [s | s <- elfSymbols elf, not (null (symbolName s)), inAllocated elf s,
@@ -237,10 +245,14 @@ findIntegers role image snapshot = mapMaybe row . integers
  where
   row field = do
     let value = word snapshot (fieldSpan field)
-    if value > toInteger (maxBound :: Word32) then Nothing else case ownedSymbols (imageElf image) (fromInteger value) of
-      [] -> Nothing
-      symbols -> Just $ object ["image" .= role, "field" .= fieldPath field, "span" .= spanJson (fieldSpan field),
-        "value" .= value, "symbols" .= map symbolName symbols]
+        address = fromInteger value
+        elf = imageElf image
+    if value > toInteger (maxBound :: Word32) || not (inOwnedRange elf address)
+      then Nothing
+      else case ownedSymbols elf address of
+        [] -> Nothing
+        symbols -> Just $ object ["image" .= role, "field" .= fieldPath field, "span" .= spanJson (fieldSpan field),
+          "value" .= value, "symbols" .= map symbolName symbols]
 
 word :: B.ByteString -> Span -> Integer
 word snapshot span' = sum [toInteger (B.index snapshot (start span' + i)) `shiftL` (8 * i) | i <- [0 .. bytes span' - 1]]
@@ -261,9 +273,18 @@ describeWords elf snapshot layout =
       "value" .= value, "target" .= target (resolve elf value)]
   | field <- addresses layout, let value = fromInteger (word snapshot (fieldSpan field))]
  where
-  target (Right (Owned names _)) = object ["owned" .= names]
+  target (Right (Owned names offset)) = object ["owned" .= names, "offset" .= offset]
   target (Right Stock) = object ["stock" .= True]
   target (Left reason) = object ["unresolved" .= reason]
+
+describeFields :: Layout -> Value
+describeFields layout = object
+  [ "active" .= map fieldJson (activeFields layout)
+  , "inactive" .= map fieldJson (inactiveFields layout)
+  , "aggregates" .= map fieldJson (aggregateFields layout)
+  ]
+ where
+  fieldJson field = object ["field" .= fieldPath field, "span" .= spanJson (fieldSpan field)]
 
 spanJson :: Span -> Value
 spanJson span' = object ["offset" .= start span', "bytes" .= bytes span']

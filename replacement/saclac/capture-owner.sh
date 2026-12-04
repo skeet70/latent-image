@@ -5,6 +5,10 @@ if [[ $# != 8 ]]; then
   printf 'usage: bash capture-owner.sh BRIDGE RUN BOOT_ROM NAND GUARD STAGED_DAT ELF PLAN_JSON\n' >&2
   exit 2
 fi
+if [[ -n $(git status --porcelain) ]]; then
+  printf 'OWNER capture requires a clean source commit\n' >&2
+  exit 1
+fi
 bridge=$1 run=$2 rom=$3 nand=$4 guard=$5 dat=$6 elf=$7 plan=$8
 R=${XM1_RUN_RESULT:?run under run-output exec} W=${XM1_RUN_WORK:?run under run-output exec}
 source "$guard"

@@ -5,6 +5,10 @@ if [[ $# != 1 ]]; then
   printf 'usage: bash build-owner-layout-proof.sh STAGED_ELF\n' >&2
   exit 2
 fi
+if [[ -n $(git status --porcelain) ]]; then
+  printf 'OWNER layout proof requires a clean source commit\n' >&2
+  exit 1
+fi
 staged=$1
 R=${XM1_RUN_RESULT:?run under run-output exec} W=${XM1_RUN_WORK:?run under run-output exec}
 run=${R%/result}

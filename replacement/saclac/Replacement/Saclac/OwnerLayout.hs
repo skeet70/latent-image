@@ -30,6 +30,9 @@ data Layout = Layout
   , integers :: [Field ()]
   , padding :: [Span]
   , inactive :: [Span]
+  , activeFields :: [Field ()]
+  , inactiveFields :: [Field ()]
+  , aggregateFields :: [Field ()]
   } deriving (Show)
 
 data LayoutRoot = LayoutRoot
@@ -43,7 +46,7 @@ data LayoutRoot = LayoutRoot
 
 data Variants = Selected | AllVariants deriving (Eq)
 
-data Piece = Data Span | Pointer (Field AddressClass) | IntegerField (Field ()) | Inactive Span
+data Piece = Data (Field ()) | Pointer (Field AddressClass) | IntegerField (Field ()) | Inactive (Field ()) | Aggregate (Field ())
 
 data MemberFact = MemberFact String Span deriving (Eq, Ord, Show)
 data VariantFact = VariantFact String [MemberFact] deriving (Eq, Ord, Show)
@@ -153,21 +156,25 @@ snapshotLayout :: LayoutRoot -> B.ByteString -> Either String Layout
 snapshotLayout root image = do
   unless (B.length image == ownerSize root) (Left "snapshot size differs from OWNER type")
   fields <- walk Selected [] 0 (rootType root)
-  gaps <- complement (Span 0 (ownerSize root)) (map pieceSpan [field | field <- fields, not (isInactive field)])
-  let inactiveBytes = I.fromList [i | Inactive span' <- fields, i <- spanOffsets span']
+  gaps <- complement (Span 0 (ownerSize root)) (map pieceSpan (filter isActive fields))
+  let inactiveMembers = [field | Inactive field <- fields]
+      inactiveBytes = I.fromList (concatMap (spanOffsets . fieldSpan) inactiveMembers)
       unused = concatMap spanOffsets gaps
   pure (Layout
     (sortOn fieldSpan [field | Pointer field <- fields])
     (sortOn fieldSpan [field | IntegerField field <- fields])
     (runs [i | i <- unused, I.notMember i inactiveBytes])
-    (runs [i | i <- unused, I.member i inactiveBytes]))
+    (runs [i | i <- unused, I.member i inactiveBytes])
+    (sortOn fieldSpan (map pieceField (filter isActive fields)))
+    inactiveMembers
+    [field | Aggregate field <- fields])
  where
   unit = rootObject root
   walk mode path offset die = do
     width <- typeSize unit die
     let area = Span offset width
         field = Field area (reverse path)
-        scalar = [Data area | width > 0]
+        scalar = [Data (field ()) | width > 0]
         descend = walk mode path offset
     case addressClass unit die of
       Just kind -> do
@@ -191,7 +198,7 @@ snapshotLayout root image = do
         "DW_TAG_structure_type" -> do
           ordinary <- concat <$> mapM (memberFields mode path area) (children "DW_TAG_member" die)
           parts <- concat <$> mapM (variantFields mode path area) (children "DW_TAG_variant_part" die)
-          pure (ordinary ++ parts)
+          pure (Aggregate (field ()) : ordinary ++ parts)
         "DW_TAG_union_type" | "MaybeUninit<" `isPrefixOf` fromMaybe "" (nameOf die) -> do
           active <- one "MaybeUninit value" (filter ((== Just "value") . nameOf) (children "DW_TAG_member" die))
           memberFields mode path area active
@@ -199,7 +206,8 @@ snapshotLayout root image = do
           cell <- typeOf unit die
           stride <- typeSize unit cell
           unless (stride > 0 && width `mod` stride == 0) (bad path "array shape differs from element size")
-          concat <$> forM [0 .. width `div` stride - 1] (\i -> walk mode (("[" ++ show i ++ "]") : path) (offset + i * stride) cell)
+          members <- concat <$> forM [0 .. width `div` stride - 1] (\i -> walk mode (("[" ++ show i ++ "]") : path) (offset + i * stride) cell)
+          pure (Aggregate (field ()) : members)
         tag -> bad path ("unsupported occupied layout tag " ++ tag ++ " " ++ show (nameOf die))
   memberFields mode path area member = do
     offset <- intAttr "DW_AT_data_member_location" member
@@ -235,9 +243,9 @@ snapshotLayout root image = do
         alternatives <- fieldsFor AllVariants (concatMap members (filter ((/= dieOffset active) . dieOffset) variants))
         let tagSpan = Span (start area + offset) width
         -- A niche discriminant can overlap an occupied field in the selected variant.
-        discriminant <- if any (overlaps tagSpan . pieceSpan) (filter (not . isInactive) body)
+        discriminant <- if any (overlaps tagSpan . pieceSpan) (filter isActive body)
           then pure [] else fieldsFor Selected [tag]
-        pure (discriminant ++ body ++ map (Inactive . pieceSpan) alternatives)
+        pure (discriminant ++ body ++ map (Inactive . pieceField) (filter isActive alternatives))
   wordFrom offset width = sum [toInteger (B.index image (offset + i)) `shiftL` (8 * i) | i <- [0 .. width - 1]]
   discriminantOf ty area =
     let width = bytes area
@@ -249,14 +257,19 @@ snapshotLayout root image = do
   bad path detail = Left (intercalate "." (reverse path) ++ ": " ++ detail)
 
 pieceSpan :: Piece -> Span
-pieceSpan (Data span') = span'
-pieceSpan (Pointer field) = fieldSpan field
-pieceSpan (IntegerField field) = fieldSpan field
-pieceSpan (Inactive span') = span'
+pieceSpan = fieldSpan . pieceField
 
-isInactive :: Piece -> Bool
-isInactive (Inactive _) = True
-isInactive _ = False
+pieceField :: Piece -> Field ()
+pieceField (Data field) = field
+pieceField (Pointer field) = Field (fieldSpan field) (fieldPath field) ()
+pieceField (IntegerField field) = field
+pieceField (Inactive field) = field
+pieceField (Aggregate field) = field
+
+isActive :: Piece -> Bool
+isActive (Inactive _) = False
+isActive (Aggregate _) = False
+isActive _ = True
 
 spanOffsets :: Span -> [Int]
 spanOffsets span' = [start span' .. start span' + bytes span' - 1]

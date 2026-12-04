@@ -85,7 +85,7 @@ proveTuples :: FilePath -> [TupleProof] -> IO (Either String ())
 proveTuples compiler proofs = do
   let program = unlines ("#![no_std]" : "const _: () = {" : [assertions | TupleProof assertions <- proofs] ++ ["};"])
       flags = ["--target=armv7r-none-eabi", "--edition=2021", "--crate-name=xm1_owner_tuple_layout",
-        "-Ctarget-cpu=cortex-r4f", "-Cpanic=abort", "-Copt-level=3", "--crate-type=lib", "--emit=metadata", "-o", "/dev/null", "-"]
+        "-Ctarget-cpu=cortex-r4f", "-Cpanic=abort", "-Copt-level=3", "--crate-type=lib", "--emit=mir", "-o", "-", "-"]
   (code, _, err) <- readProcessWithExitCode compiler flags program
   pure $ case code of
     ExitSuccess -> Right ()
