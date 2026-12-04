@@ -9,6 +9,7 @@ pub struct Payload {
     callback: unsafe extern "C" fn() -> u32,
     integer: u32,
     choice: Choice,
+    end: *const (),
 }
 
 #[repr(C, u32)]
@@ -19,6 +20,7 @@ pub enum Choice {
 
 unsafe extern "C" {
     static stock: u32;
+    static OWNER_END: u8;
     fn initialize() -> u32;
 }
 
@@ -36,6 +38,7 @@ pub static mut OWNER: Payload = Payload {
     callback: initialize,
     integer: 0,
     choice: Choice::Absent,
+    end: (&raw const OWNER_END).cast(),
 };
 
 #[unsafe(no_mangle)]

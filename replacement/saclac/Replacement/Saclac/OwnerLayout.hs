@@ -3,6 +3,7 @@ module Replacement.Saclac.OwnerLayout
   ( AddressClass(..), Span(..), Field(..), Layout(..), LayoutRoot(..)
   , readLayoutDwarf, layoutRoot, snapshotLayout, addressClassName, spanOffsets, runs
   , TypeFact(..), MemberFact(..), VariantFact(..), layoutFacts
+  , declaredPath
   ) where
 
 import Control.Exception (evaluate)
@@ -30,9 +31,11 @@ data Layout = Layout
   , integers :: [Field ()]
   , padding :: [Span]
   , inactive :: [Span]
+  , zeroSizedPointees :: S.Set Span
   , activeFields :: [Field ()]
   , inactiveFields :: [Field ()]
   , aggregateFields :: [Field ()]
+  , inPlaceCells :: S.Set [String]
   } deriving (Show)
 
 data LayoutRoot = LayoutRoot
@@ -46,7 +49,7 @@ data LayoutRoot = LayoutRoot
 
 data Variants = Selected | AllVariants deriving (Eq)
 
-data Piece = Data (Field ()) | Pointer (Field AddressClass) | IntegerField (Field ()) | Inactive (Field ()) | Aggregate (Field ())
+data Piece = Data (Field ()) | Pointer (Field AddressClass) Bool | IntegerField (Field ()) | Inactive (Field ()) | Aggregate (Field ()) Bool
 
 data MemberFact = MemberFact String Span deriving (Eq, Ord, Show)
 data VariantFact = VariantFact String [MemberFact] deriving (Eq, Ord, Show)
@@ -161,13 +164,15 @@ snapshotLayout root image = do
       inactiveBytes = I.fromList (concatMap (spanOffsets . fieldSpan) inactiveMembers)
       unused = concatMap spanOffsets gaps
   pure (Layout
-    (sortOn fieldSpan [field | Pointer field <- fields])
+    (sortOn fieldSpan [field | Pointer field _ <- fields])
     (sortOn fieldSpan [field | IntegerField field <- fields])
     (runs [i | i <- unused, I.notMember i inactiveBytes])
     (runs [i | i <- unused, I.member i inactiveBytes])
+    (S.fromList [fieldSpan field | Pointer field True <- fields])
     (sortOn fieldSpan (map pieceField (filter isActive fields)))
     inactiveMembers
-    [field | Aggregate field <- fields])
+    [field | Aggregate field _ <- fields]
+    (S.fromList [fieldPath field | Aggregate field True <- fields]))
  where
   unit = rootObject root
   walk mode path offset die = do
@@ -179,7 +184,10 @@ snapshotLayout root image = do
     case addressClass unit die of
       Just kind -> do
         unless (width == 4) (bad path "address field does not occupy one ARM word")
-        pure [Pointer (field kind)]
+        let zeroSized = case typeOf unit die >>= typeSize unit of
+              Right 0 -> True
+              _ -> False
+        pure [Pointer (field kind) zeroSized]
       Nothing | width == 0 -> pure []
       Nothing -> case dieTag die of
         "DW_TAG_base_type" -> pure $ if integerType die
@@ -198,7 +206,7 @@ snapshotLayout root image = do
         "DW_TAG_structure_type" -> do
           ordinary <- concat <$> mapM (memberFields mode path area) (children "DW_TAG_member" die)
           parts <- concat <$> mapM (variantFields mode path area) (children "DW_TAG_variant_part" die)
-          pure (Aggregate (field ()) : ordinary ++ parts)
+          pure (Aggregate (field ()) ("InPlaceCell<" `isPrefixOf` fromMaybe "" (nameOf die)) : ordinary ++ parts)
         "DW_TAG_union_type" | "MaybeUninit<" `isPrefixOf` fromMaybe "" (nameOf die) -> do
           active <- one "MaybeUninit value" (filter ((== Just "value") . nameOf) (children "DW_TAG_member" die))
           memberFields mode path area active
@@ -207,7 +215,7 @@ snapshotLayout root image = do
           stride <- typeSize unit cell
           unless (stride > 0 && width `mod` stride == 0) (bad path "array shape differs from element size")
           members <- concat <$> forM [0 .. width `div` stride - 1] (\i -> walk mode (("[" ++ show i ++ "]") : path) (offset + i * stride) cell)
-          pure (Aggregate (field ()) : members)
+          pure (Aggregate (field ()) False : members)
         tag -> bad path ("unsupported occupied layout tag " ++ tag ++ " " ++ show (nameOf die))
   memberFields mode path area member = do
     offset <- intAttr "DW_AT_data_member_location" member
@@ -261,15 +269,22 @@ pieceSpan = fieldSpan . pieceField
 
 pieceField :: Piece -> Field ()
 pieceField (Data field) = field
-pieceField (Pointer field) = Field (fieldSpan field) (fieldPath field) ()
+pieceField (Pointer field _) = Field (fieldSpan field) (fieldPath field) ()
 pieceField (IntegerField field) = field
 pieceField (Inactive field) = field
-pieceField (Aggregate field) = field
+pieceField (Aggregate field _) = field
 
 isActive :: Piece -> Bool
 isActive (Inactive _) = False
-isActive (Aggregate _) = False
+isActive (Aggregate _ _) = False
 isActive _ = True
+
+declaredPath :: Layout -> [String] -> [String]
+declaredPath layout = go []
+ where
+  go prefix ("borrow" : "borrow" : rest) | S.member prefix (inPlaceCells layout) = prefix ++ ("borrow" : rest)
+  go prefix (member : rest) = go (prefix ++ [member]) rest
+  go prefix [] = prefix
 
 spanOffsets :: Span -> [Int]
 spanOffsets span' = [start span' .. start span' + bytes span' - 1]

@@ -14,6 +14,8 @@ import Data.Bits (shiftL, testBit)
 import qualified Data.ByteString as B
 import qualified Data.IntSet as I
 import Data.List (group, isSuffixOf, nub, sort, sortOn)
+import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Maybe (mapMaybe)
 import Data.Word (Word32)
 import Numeric (showHex)
@@ -150,55 +152,66 @@ compareOwner old oldBytes oldReceipt new newBytes newReceipt = do
   a <- snapshotLayout (imageLayout old) oldBytes
   b <- snapshotLayout (imageLayout new) newBytes
   let addressLayout = map (\field -> (fieldSpan field, fieldType field)) . addresses
-  unless (B.length oldBytes == B.length newBytes && addressLayout a == addressLayout b && padding a == padding b &&
-    inactive a == inactive b && map fieldSpan (integers a) == map fieldSpan (integers b))
-    (Left "old and new active DWARF layouts differ")
-  let verdicts = map compareWord (addresses a)
-      errors = [err | Left err <- verdicts]
-      normalized = length [() | Right (Normalized _) <- verdicts]
-      aliases = [row | Right (Normalized (Just row)) <- verdicts]
-      raw = length [() | Right RawStock <- verdicts]
-      paddingOffsets = concatMap spanOffsets (padding a)
-      inactiveOffsets = concatMap spanOffsets (inactive a)
-      atOld = B.index oldBytes
-      atNew = B.index newBytes
-      nonzeroNew = filter ((/= 0) . atNew) paddingOffsets
-      nonzeroInactive = filter ((/= 0) . atNew) inactiveOffsets
-      excludedPadding = filter ((/= 0) . atOld) paddingOffsets
-      excludedInactive = filter ((/= 0) . atOld) inactiveOffsets
-      ordinary = I.fromDistinctAscList [0 .. B.length oldBytes - 1]
-        `I.difference` I.fromList (excludedPadding ++ excludedInactive ++ concatMap (spanOffsets . fieldSpan) (addresses a))
-      changed = I.toAscList (I.filter (\i -> atOld i /= atNew i) ordinary)
-      status = if null errors && null nonzeroNew && null nonzeroInactive && null changed then "equal" else "different" :: String
-  pure (object
-    [ "verdict" .= status
-    , "old_elf_sha256" .= receiptElf oldReceipt, "new_elf_sha256" .= receiptElf newReceipt
-    , "old_snapshot_sha256" .= receiptSnapshot oldReceipt, "new_snapshot_sha256" .= receiptSnapshot newReceipt
-    , "bridge_sha256" .= receiptBridge oldReceipt, "prior_bridge_sha256" .= receiptPriorBridge oldReceipt
-    , "old_layout_binding" .= bindingJson (imageBinding old), "new_layout_binding" .= bindingJson (imageBinding new)
-    , "compared_bytes" .= (I.size ordinary + 4 * raw)
-    , "normalized_words" .= normalized, "raw_stock_words" .= raw
-    , "changed_aliases" .= aliases
-    , "padding_bytes" .= length excludedPadding, "padding_layout_bytes" .= length paddingOffsets
-    , "excluded_padding" .= map spanJson (runs excludedPadding)
-    , "nonzero_new_padding" .= map spanJson (runs nonzeroNew)
-    , "inactive_bytes" .= length excludedInactive, "inactive_layout_bytes" .= length inactiveOffsets
-    , "excluded_inactive" .= map spanJson (runs excludedInactive)
-    , "nonzero_new_inactive" .= map spanJson (runs nonzeroInactive)
-    , "changed_bytes" .= map spanJson (runs changed), "address_mismatches" .= errors
-    , "old_layout" .= describeLayout a (imageOwner old) (imageReady old)
-    , "new_layout" .= describeLayout b (imageOwner new) (imageReady new)
-    , "plain_integer_owned_targets" .= (findIntegers "old" old oldBytes a ++ findIntegers "new" new newBytes b)
-    ], status == "equal")
+      byteLayoutsMatch = B.length oldBytes == B.length newBytes && addressLayout a == addressLayout b && padding a == padding b &&
+        inactive a == inactive b && map fieldSpan (integers a) == map fieldSpan (integers b)
+      values = fieldValues old a oldBytes new b newBytes
+  if byteLayoutsMatch
+    then compareBytes a b values
+    else pure (object
+      [ "verdict" .= ("refused" :: String), "mode" .= ("strict_bytes" :: String)
+      , "error" .= ("old and new active DWARF layouts differ" :: String)
+      , "old_layout_binding" .= bindingSummary old, "new_layout_binding" .= bindingSummary new
+      , "field_values" .= values
+      ], False)
  where
+  compareBytes a b values = do
+    let verdicts = map (compareWord a b) (addresses a)
+        errors = [err | Left err <- verdicts]
+        normalized = length [() | Right (Normalized _) <- verdicts]
+        aliases = [row | Right (Normalized (Just row)) <- verdicts]
+        raw = length [() | Right RawStock <- verdicts]
+        paddingOffsets = concatMap spanOffsets (padding a)
+        inactiveOffsets = concatMap spanOffsets (inactive a)
+        atOld = B.index oldBytes
+        atNew = B.index newBytes
+        nonzeroNew = filter ((/= 0) . atNew) paddingOffsets
+        nonzeroInactive = filter ((/= 0) . atNew) inactiveOffsets
+        excludedPadding = filter ((/= 0) . atOld) paddingOffsets
+        excludedInactive = filter ((/= 0) . atOld) inactiveOffsets
+        ordinary = I.fromDistinctAscList [0 .. B.length oldBytes - 1]
+          `I.difference` I.fromList (excludedPadding ++ excludedInactive ++ concatMap (spanOffsets . fieldSpan) (addresses a))
+        changed = I.toAscList (I.filter (\i -> atOld i /= atNew i) ordinary)
+        status = if null errors && null nonzeroNew && null nonzeroInactive && null changed then "equal" else "different" :: String
+    pure (object
+      [ "verdict" .= status, "mode" .= ("strict_bytes" :: String), "field_values" .= values
+      , "old_elf_sha256" .= receiptElf oldReceipt, "new_elf_sha256" .= receiptElf newReceipt
+      , "old_snapshot_sha256" .= receiptSnapshot oldReceipt, "new_snapshot_sha256" .= receiptSnapshot newReceipt
+      , "bridge_sha256" .= receiptBridge oldReceipt, "prior_bridge_sha256" .= receiptPriorBridge oldReceipt
+      , "old_layout_binding" .= bindingSummary old, "new_layout_binding" .= bindingSummary new
+      , "compared_bytes" .= (I.size ordinary + 4 * raw)
+      , "normalized_words" .= normalized, "raw_stock_words" .= raw
+      , "changed_aliases" .= aliases
+      , "padding_bytes" .= length excludedPadding, "padding_layout_bytes" .= length paddingOffsets
+      , "excluded_padding" .= map spanJson (runs excludedPadding)
+      , "nonzero_new_padding" .= map spanJson (runs nonzeroNew)
+      , "inactive_bytes" .= length excludedInactive, "inactive_layout_bytes" .= length inactiveOffsets
+      , "excluded_inactive" .= map spanJson (runs excludedInactive)
+      , "nonzero_new_inactive" .= map spanJson (runs nonzeroInactive)
+      , "changed_bytes" .= map spanJson (runs changed), "address_mismatches" .= errors
+      , "old_layout" .= describeLayout a (imageOwner old) (imageReady old)
+      , "new_layout" .= describeLayout b (imageOwner new) (imageReady new)
+      , "plain_integer_owned_targets" .= (findIntegers "old" old oldBytes a ++ findIntegers "new" new newBytes b)
+      ], status == "equal")
   verify image captured receipt = do
     unless (receiptElf receipt == sha256 (elfBytes (imageElf image))) (Left "capture ELF digest differs")
     unless (receiptSnapshot receipt == sha256 captured) (Left "capture snapshot digest differs")
     unless (length (receiptBridge receipt) == 64 && all (`elem` ("0123456789abcdef" :: String)) (receiptBridge receipt)) (Left "capture bridge digest is malformed")
-  compareWord field =
-    let a = fromInteger (word oldBytes (fieldSpan field))
-        b = fromInteger (word newBytes (fieldSpan field))
-        pair = (resolve (imageElf old) a, resolve (imageElf new) b)
+  compareWord oldLayout newLayout field =
+    let area = fieldSpan field
+        a = fromInteger (word oldBytes area)
+        b = fromInteger (word newBytes area)
+        pair = (resolveTyped (imageElf old) (imageOwner old) oldLayout area a,
+                resolveTyped (imageElf new) (imageOwner new) newLayout area b)
         failure :: String -> Either Value WordComparison
         failure reason = Left (object ["field" .= fieldPath field, "offset" .= start (fieldSpan field),
           "old" .= a, "new" .= b, "reason" .= reason])
@@ -214,6 +227,62 @@ compareOwner old oldBytes oldReceipt new newBytes newReceipt = do
       (Right _, Right _) -> failure "mixed ownership"
       (Left reason, _) -> failure ("old " ++ reason)
       (_, Left reason) -> failure ("new " ++ reason)
+
+resolveTyped :: Elf -> Symbol -> Layout -> Span -> Word32 -> Either String Target
+resolveTyped elf owner layout area address
+  | S.member area (zeroSizedPointees layout) && toInteger address == toInteger (symbolValue owner) + toInteger (symbolSize owner) =
+      Right (Owned [symbolName owner] (symbolSize owner))
+  | otherwise = resolve elf address
+
+fieldValues :: Image -> Layout -> B.ByteString -> Image -> Layout -> B.ByteString -> Value
+fieldValues old a oldBytes new b newBytes = object
+  [ "equal" .= (null mismatches && noDuplicates && null paddingDirty && null inactiveDirty)
+  , "active_equal" .= (null mismatches && noDuplicates)
+  , "ambiguous_paths" .= not noDuplicates, "differences" .= mismatches
+  , "new_nonzero_padding" .= map spanJson paddingDirty, "new_nonzero_inactive" .= map spanJson inactiveDirty
+  ]
+ where
+  oldFields = index a
+  newFields = index b
+  index layout = M.fromList [(declaredPath layout (fieldPath field), fieldSpan field) | field <- activeFields layout]
+  noDuplicates = M.size oldFields == length (activeFields a) && M.size newFields == length (activeFields b)
+  oldAddresses = addressIndex a
+  newAddresses = addressIndex b
+  addressIndex = M.fromList . map (\field -> (fieldSpan field, fieldType field)) . addresses
+  mismatches = mapMaybe check (M.keys (M.union oldFields newFields))
+  check path = case (M.lookup path oldFields, M.lookup path newFields) of
+    (Just x, Just y) ->
+      let ox = word oldBytes x
+          ny = word newBytes y
+          comparison = case (M.lookup x oldAddresses, M.lookup y newAddresses) of
+            (Nothing, Nothing) -> ox == ny && bytes x == bytes y
+            (Just c, Just d) -> c == d && targetEqual ox ny
+            _ -> False
+          targetEqual p q = case (resolveTyped (imageElf old) (imageOwner old) a x (fromInteger p),
+                                  resolveTyped (imageElf new) (imageOwner new) b y (fromInteger q)) of
+            (Right Stock, Right Stock) -> p == q
+            (Right (Owned ns u), Right (Owned ms v)) -> any (`elem` ms) ns &&
+              if symbolName (imageOwner old) `elem` ns && symbolName (imageOwner new) `elem` ms
+                then if u == symbolSize (imageOwner old) || v == symbolSize (imageOwner new)
+                  then u == symbolSize (imageOwner old) && v == symbolSize (imageOwner new)
+                  else not (S.disjoint (targetPaths a u) (targetPaths b v))
+                else u == v
+            _ -> False
+      in if comparison then Nothing else Just $ object
+           ["field" .= path, "old_span" .= spanJson x, "new_span" .= spanJson y,
+            "old_value" .= ox, "new_value" .= ny, "address" .= M.member x oldAddresses]
+    (x, y) -> Just $ object ["field" .= path, "old_span" .= fmap spanJson x, "new_span" .= fmap spanJson y,
+      "reason" .= ("field path exists in only one image" :: String)]
+  targetPaths layout offset =
+    let fields = [(declaredPath layout (fieldPath field), fromIntegral offset - start area)
+          | field <- activeFields layout ++ aggregateFields layout, let area = fieldSpan field,
+            not (null (fieldPath field)), inside (fromIntegral (start area)) (fromIntegral (bytes area)) offset]
+        exact = filter ((== 0) . snd) fields
+        depth = maximum (0 : map (length . fst) fields)
+    in S.fromList (if null exact then filter ((== depth) . length . fst) fields else exact)
+  paddingDirty = dirty (padding b)
+  inactiveDirty = dirty (inactive b)
+  dirty = runs . filter ((/= 0) . B.index newBytes) . concatMap spanOffsets
 
 resolve :: Elf -> Word32 -> Either String Target
 resolve elf address
@@ -267,10 +336,11 @@ describeLayout layout owner ready = object
   , "inactive" .= map spanJson (inactive layout)
   ]
 
-describeWords :: Elf -> B.ByteString -> Layout -> [Value]
-describeWords elf snapshot layout =
-  [ object ["field" .= fieldPath field, "offset" .= start (fieldSpan field), "class" .= addressClassName (fieldType field),
-      "value" .= value, "target" .= target (resolve elf value)]
+describeWords :: Elf -> Symbol -> B.ByteString -> Layout -> [Value]
+describeWords elf owner snapshot layout =
+  [ object ["field" .= fieldPath field, "path" .= declaredPath layout (fieldPath field),
+      "offset" .= start (fieldSpan field), "class" .= addressClassName (fieldType field),
+      "value" .= value, "target" .= target (resolveTyped elf owner layout (fieldSpan field) value)]
   | field <- addresses layout, let value = fromInteger (word snapshot (fieldSpan field))]
  where
   target (Right (Owned names offset)) = object ["owned" .= names, "offset" .= offset]
@@ -284,7 +354,8 @@ describeFields layout = object
   , "aggregates" .= map fieldJson (aggregateFields layout)
   ]
  where
-  fieldJson field = object ["field" .= fieldPath field, "span" .= spanJson (fieldSpan field)]
+  fieldJson field = object ["field" .= fieldPath field, "path" .= declaredPath layout (fieldPath field),
+    "span" .= spanJson (fieldSpan field)]
 
 spanJson :: Span -> Value
 spanJson span' = object ["offset" .= start span', "bytes" .= bytes span']

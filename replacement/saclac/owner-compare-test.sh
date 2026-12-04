@@ -47,9 +47,12 @@ patch_address() {
 receipt "$old" "$before"
 receipt "$new" "$after"
 invoke "$new_debug" "$after"
-"$jq" -e '.verdict == "equal" and .compared_bytes == 20 and .normalized_words == 2 and .raw_stock_words == 1 and .padding_bytes == 0' "$verdict"
+"$jq" -e '.verdict == "equal" and .field_values.equal and .compared_bytes == 20
+  and .normalized_words == 3 and .raw_stock_words == 1 and .padding_bytes == 0' "$verdict"
 "$jq" -e '.changed_aliases | map({old,new}) == [{old:["initialize","initialize_alias"], new:["initialize"]}]' "$verdict"
 "$jq" -e '.old_layout_binding.method == "byte_identical_alloc_sections" and .new_layout_binding.method == .old_layout_binding.method' "$verdict"
+"$compare" inspect-layout --elf "$new" --debug "$new_debug" --snapshot "$after" --symbol OWNER > "$work/layout.json"
+"$jq" -e '.address_words | any(.field == ["end"] and .target == {owned:["OWNER"],offset:32})' "$work/layout.json"
 patch_byte 0 '\x06'
 refuses "$new_debug" "$mutant" '.changed_bytes == [{offset:0,bytes:1}]'
 patch_address OTHER 4
@@ -82,7 +85,7 @@ changed_debug=$work/changed-debug.elf
 refuses "$changed_debug" "$after" '.verdict == "refused" and (.error|startswith("sidecar allocated section differs"))'
 proof=$work/rust-layout.txt
 cat > "$proof" <<'EOF'
-print-type-size type: `Payload`: 28 bytes, alignment: 4 bytes
+print-type-size type: `Payload`: 32 bytes, alignment: 4 bytes
 print-type-size     field `.value`: 1 bytes
 print-type-size     padding: 3 bytes
 print-type-size     field `.owned`: 4 bytes
@@ -90,6 +93,7 @@ print-type-size     field `.stock`: 4 bytes
 print-type-size     field `.callback`: 4 bytes
 print-type-size     field `.integer`: 4 bytes
 print-type-size     field `.choice`: 8 bytes
+print-type-size     field `.end`: 4 bytes
 print-type-size type: `Choice`: 8 bytes, alignment: 4 bytes
 print-type-size     discriminant: 4 bytes
 print-type-size     variant `Present`: 4 bytes

@@ -59,7 +59,7 @@ run tool request = case request of
     checked $ unless (symbolSize owner == fromIntegral (ownerSize layout) && symbolSize ready == fromIntegral (readySize layout))
       (Left "diagnostic DWARF disagrees with staged ELF symbol sizes")
     pure (object ["verdict" .= ("unbound_debug_layout" :: String), "layout" .= describeLayout projected owner ready,
-      "address_words" .= describeWords staged snapshot projected, "fields" .= describeFields projected], True)
+      "address_words" .= describeWords staged owner snapshot projected, "fields" .= describeFields projected], True)
   Compare old new name _ -> do
     (a, x, rx) <- loadImage tool old name
     (b, y, ry) <- loadImage tool new name

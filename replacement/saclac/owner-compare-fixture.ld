@@ -1,4 +1,5 @@
 stock = 0x4000;
+OWNER_END = ADDR(.owner) + SIZEOF(.owner);
 EXTERN(initialize_alias)
 EXTERN(OWNER READY TARGET OTHER)
 SECTIONS {
