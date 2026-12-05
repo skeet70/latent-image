@@ -17,8 +17,16 @@ use std::path::Path;
 const R4_MPU_REGIONS: u32 = 12;
 const R5_MPU_REGIONS: u32 = 16;
 
-/// `1` opts a staged run into [`Substitution`]; unset leaves the guard refusing.
+/// `1` opts a staged run into [`Substitution`]; unset leaves the guard refusing. A process that
+/// has not called [`admit_substitution_flag`] refuses to stage a run while it is set.
 pub const SUBSTITUTION_FLAG: &str = "XM1_R4F_SUBSTITUTION";
+
+static SUBSTITUTION_ADMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the RAM-push bridge, whose start record carries [`Guard::substitution`].
+pub fn admit_substitution_flag() {
+    SUBSTITUTION_ADMITTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
 
 /// The engine's answers while substitution is on, for privileged A32 only:
 /// MIDR, MPUIR and MPIDR read `SYNTHETIC_ID_BASE | opc2`, PMSELR and
@@ -137,7 +145,8 @@ impl Guard {
     pub fn for_staged_run() -> Result<Self, String> {
         let substitution = match std::env::var(SUBSTITUTION_FLAG) {
             Err(std::env::VarError::NotPresent) => false,
-            Ok(value) if value == "1" => true,
+            Ok(value) if value == "1" && SUBSTITUTION_ADMITTED.load(std::sync::atomic::Ordering::SeqCst) => true,
+            Ok(value) if value == "1" => return Err(format!("{SUBSTITUTION_FLAG} is admitted only by the RAM-push e2e bridge")),
             _ => return Err(format!("{SUBSTITUTION_FLAG} must be unset or 1")),
         };
         let mut guard = match std::env::var_os("XM1_PROTECTED_FETCH_WORDS") {

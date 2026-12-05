@@ -146,6 +146,7 @@ unsafe fn pmu_program(saved: &PmuState) {
     mcr!(0, "c9", "c13", 1, EVENT_INSTRUCTIONS);
     select(1);
     mcr!(0, "c9", "c13", 1, EVENT_DUAL_ISSUED);
+    mcr!(0, "c9", "c12", 2, saved.cntens & !PMU_COUNTERS);
     mcr!(0, "c9", "c12", 1, PMU_COUNTERS);
     mcr!(0, "c9", "c12", 0, (saved.pmnc | 1) & !(PMNC_DIVIDER | PMNC_RESETS));
 }
@@ -163,6 +164,7 @@ unsafe fn pmu_read() -> Counters {
 unsafe fn pmu_restore(saved: &PmuState) -> [u32; 3] {
     mcr!(0, "c9", "c12", 2, PMU_COUNTERS & !saved.cntens);
     mcr!(0, "c9", "c12", 0, saved.pmnc & !PMNC_RESETS);
+    mcr!(0, "c9", "c12", 1, saved.cntens & !PMU_COUNTERS);
     for counter in 0..2 {
         select(counter);
         mcr!(0, "c9", "c13", 1, saved.types[counter as usize]);
