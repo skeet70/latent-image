@@ -269,7 +269,7 @@ genrule(
         ":saclac-image.elf",
         ":saclac-image.symbols",
         "task43-callback-fields.tsv",
-        "task43-partial-table.json",
+        "task43-transfer-table.json",
     ],
     outs = ["task43-escaped-owned.generated.jsonl"],
     cmd = " ".join([
@@ -281,7 +281,7 @@ genrule(
         "$(location :saclac-image.elf)",
         "$(location :saclac-image.symbols)",
         "$(location task43-callback-fields.tsv)",
-        "$(location task43-partial-table.json)",
+        "$(location task43-transfer-table.json)",
         "$@",
     ]),
     tools = [
@@ -305,6 +305,26 @@ sh_test(
         ":task43-escaped-owned",
         "task43-escaped-owned.jsonl",
     ],
+)
+
+_TASK43_ESCAPED_OWNED_INPUTS = [
+    "task43-escaped-owned.sh",
+    "@lab_jq//:bin/jq",
+    ":task43-escaped-stack",
+    "//replacement/fixed_image:check-fixed-image",
+    "//replacement/file_service:file-service-stage",
+    ":saclac-image.elf",
+    ":saclac-image.symbols",
+    "task43-callback-fields.tsv",
+    "task43-transfer-table.json",
+]
+
+sh_test(
+    name = "task43-escaped-owned-refusal-tests",
+    size = "small",
+    srcs = ["task43-escaped-owned-refusal-test.sh"],
+    args = ["$(rootpath %s)" % label for label in _TASK43_ESCAPED_OWNED_INPUTS],
+    data = _TASK43_ESCAPED_OWNED_INPUTS,
 )
 
 # One owned post, owned callback and client call entry per compared Root image variant, bound from

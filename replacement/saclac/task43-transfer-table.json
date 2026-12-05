@@ -4,7 +4,8 @@
   "sites": [
     {
       "symbol": "_RINvNtCs5dX5h91vudr_10xm1_saclac6driver3runNtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtNtB4_5stock11DriverPortsEB4_",
-      "offset": 96,
+      "word": 3778019123,
+      "occurrence": 0,
       "evidence": "Stock driver fault reaction: retired task 43 calls 0xf46c20 at 0xf01c00.",
       "targets": [
         {
@@ -14,7 +15,8 @@
     },
     {
       "symbol": "xm1_saclac_driver",
-      "offset": 96,
+      "word": 3778019126,
+      "occurrence": 0,
       "evidence": "Stock driver fault reaction: retired task 43 calls 0xf46c20 at 0xf01c00.",
       "targets": [
         {
@@ -24,7 +26,8 @@
     },
     {
       "symbol": "_RINvMs_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast3logNtB7_7Context21refresh_debug_displayINtCsaIjtcu5l7Aa_26xm1_saclac_search_bindings7SessionNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3f_5StockINtNtCsdKWFKxhINoS_15xm1_saclac_root13peer_services5PeersB2q_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEEEB4x_",
-      "offset": 616,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "focus_search/src/contrast/log.rs: FIRST_ROWS, SECOND_ROWS, THIRD_ROWS; the function word in each linked 12-byte row.",
       "targets": [
         {
@@ -94,7 +97,8 @@
     },
     {
       "symbol": "_RINvNtCs6ECFkKPbTyO_19xm1_power_lifecycle21record_completion_six8completeNCINvXs_NtNtCsdKWFKxhINoS_15xm1_saclac_root5stock11shot_nativeNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtB1l_11shot_native14ProfileReplies16half_press_replyNCNvXs_NtB1l_12shot_repliesINtNtB1l_13shot_services9LibrariesB29_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB4U_5StockINtNtB1l_13peer_services5PeersB29_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1l_6stages15KernelExclusionB6F_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1l_15exposure_memory17ExposurePlacementB67_ENtNtCsayn3iKVQa2U_17xm1_shot_sequence8boundary7Replies5reply0NCB3R_s_0E0NCB1b_s_0NCB1b_s0_0EB1l_",
-      "offset": 1732,
+      "word": 3778019124,
+      "occurrence": 0,
       "evidence": "Record callback word 0x169d05c: stock helper literal 0xef9bd8, stock load 0xefa868 and dispatch 0xefa8b0. Runtime word watchers in task43-final-callback-* observed 0xdefcb0.",
       "targets": [
         {
@@ -104,7 +108,8 @@
     },
     {
       "symbol": "_RINvNtCslAcvdY2SyaO_17xm1_saclac_config8compiled15snapshot_streamNtNtB4_5stock19StockStreamSnapshotINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry8HardwareNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEEB1G_",
-      "offset": 72,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb011c8; stock witnesses: 0xd6b3c8 (retired entry or call chain seeded by action load 0xefcb08, 0xf12b60).",
       "targets": [
         {
@@ -114,7 +119,8 @@
     },
     {
       "symbol": "_RINvNtCslAcvdY2SyaO_17xm1_saclac_config8compiled15snapshot_streamNtNtB4_5stock19StockStreamSnapshotINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry8HardwareNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEEB1G_",
-      "offset": 116,
+      "word": 3778019127,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb011f4; stock witnesses: 0xd6b3e0 (retired entry or call chain seeded by action load 0xefcb08, 0xf12b60).",
       "targets": [
         {
@@ -124,7 +130,8 @@
     },
     {
       "symbol": "_RINvNtCslAcvdY2SyaO_17xm1_saclac_config8compiled16snapshot_optionsNtNtB4_5stock19StockStreamSnapshotINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry8HardwareNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEEB1H_",
-      "offset": 32,
+      "word": 3778019127,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb01240; stock witnesses: 0xd6b478 (retired entry or call chain seeded by action load 0xefcb08, 0xf12b60).",
       "targets": [
         {
@@ -134,7 +141,8 @@
     },
     {
       "symbol": "_RINvNtCslAcvdY2SyaO_17xm1_saclac_config8compiled16snapshot_optionsNtNtB4_5stock19StockStreamSnapshotINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry8HardwareNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEEB1H_",
-      "offset": 84,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb01274; stock witnesses: 0xd6b49c (retired entry or call chain seeded by action load 0xefcb08, 0xf12b60).",
       "targets": [
         {
@@ -144,7 +152,8 @@
     },
     {
       "symbol": "_RINvNtNtCs2rKfsDZP3qS_15xm1_saclac_calc6adjust10shot_trace16selection_recordINtNtCsdKWFKxhINoS_15xm1_saclac_root16shot_trace_views5BlockNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtB1f_5CellsB2a_EINtNtB1h_20calculation_services11CalculationB2a_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB44_5StockINtNtB1h_13peer_services5PeersB2a_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1h_6stages15KernelExclusionB5P_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1h_15exposure_memory17ExposurePlacementENCINvB2_16write_selectionsB3g_B1c_B2Y_NCINvB2_21trace_plain_selectionB3g_B1c_B2Y_E0E0EB1h_",
-      "offset": 460,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "calc/src/adjust/shot_trace.rs: write_selections passes FIRST_TABLES.plan = plan_first.",
       "targets": [
         {
@@ -154,7 +163,8 @@
     },
     {
       "symbol": "_RINvNtNtCs2rKfsDZP3qS_15xm1_saclac_calc6adjust10shot_trace16selection_recordINtNtCsdKWFKxhINoS_15xm1_saclac_root16shot_trace_views5BlockNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtB1f_5CellsB2a_EINtNtB1h_8services8ServicesB2a_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3N_5StockINtNtB1h_13peer_services5PeersB2a_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEENCINvB2_16write_selectionsB3g_B1c_B2Y_NCINvB2_15trace_selectionB3g_B1c_B2Y_E0E0EB1h_",
-      "offset": 464,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "calc/src/adjust/shot_trace.rs: write_selections passes FIRST_TABLES.plan = plan_first.",
       "targets": [
         {
@@ -164,7 +174,8 @@
     },
     {
       "symbol": "_RINvNtNtCs2rKfsDZP3qS_15xm1_saclac_calc6adjust10shot_trace16selection_recordINtNtCsdKWFKxhINoS_15xm1_saclac_root16shot_trace_views5BlockNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtB1f_5CellsB2a_EINtNtB1h_8services8ServicesB2a_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3N_5StockINtNtB1h_13peer_services5PeersB2a_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEENCINvB2_22trace_second_selectionB3g_B1c_B2Y_Es_0EB1h_",
-      "offset": 468,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "calc/src/adjust/shot_trace.rs: the trace_selection loop passes SECOND_TABLES.plan = plan_second.",
       "targets": [
         {
@@ -174,7 +185,8 @@
     },
     {
       "symbol": "_RINvXs0_NtNtNtCsjw6Ar5Xz5I4_4core4iter8adapters3mapINtB6_3MapINtNtNtBc_3ops5range5RangemENCNCNCINvNtNtCs2rKfsDZP3qS_15xm1_saclac_calc5stock6motion13clear_sectionINtNtCsdKWFKxhINoS_15xm1_saclac_root20calculation_services11CalculationNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB4x_5StockINtNtB2E_13peer_services5PeersB3I_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB2E_6stages15KernelExclusionB6i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB2E_15exposure_memory17ExposurePlacementEEs6_0s_00ENtNtNtBa_6traits8iterator8Iterator4folduQQNCINvNvBbw_8for_each4callmNCB1t_s0_0E0EB2E_",
-      "offset": 64,
+      "word": 3778019123,
+      "occurrence": 0,
       "evidence": "calc/src/stock/motion.rs: clear_channel passes its word writer through the vtable at 0xbcb73c; call slot +0x10 holds 0xb2e184.",
       "targets": [
         {
@@ -184,7 +196,8 @@
     },
     {
       "symbol": "_RINvXs_NtNtNtCsjw6Ar5Xz5I4_4core4iter8adapters5chainINtB5_5ChainINtNtB7_7flatten7FlatMapINtNtNtBb_3ops5range5RangemEINtNtB7_3map3MapB1o_NCNCNCINvNtNtCs2rKfsDZP3qS_15xm1_saclac_calc5stock6motion13clear_sectionINtNtCsdKWFKxhINoS_15xm1_saclac_root20calculation_services11CalculationNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB5i_5StockINtNtB3p_13peer_services5PeersB4t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB3p_6stages15KernelExclusionB73_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB3p_15exposure_memory17ExposurePlacementEEs6_0s_00ENCB2e_s_0EINtNtNtBb_5array4iter8IntoItermKj1_EENtNtNtB9_6traits8iterator8Iterator4folduNCINvNvBd2_8for_each4callmNCB2e_s0_0E0EB3p_",
-      "offset": 188,
+      "word": 3778019126,
+      "occurrence": 0,
       "evidence": "calc/src/stock/motion.rs: clear_channel passes its word writer through the vtable at 0xbcb73c; call slot +0x10 holds 0xb2e184.",
       "targets": [
         {
@@ -194,7 +207,8 @@
     },
     {
       "symbol": "_RNvXNtCsbw7cinrRrPX_18xm1_saclac_imaging5stockINtB2_8StockIspINtNtCsdKWFKxhINoS_15xm1_saclac_root6stages15KernelExclusionNtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableEENtNtB4_6driver3Isp3logB12_",
-      "offset": 76,
+      "word": 3778019132,
+      "occurrence": 0,
       "evidence": "Linked Isp::log loads 0x684908 from 0xb4a3fc and ORs 0x40.",
       "targets": [
         {
@@ -204,7 +218,8 @@
     },
     {
       "symbol": "_RNvXNtCsbw7cinrRrPX_18xm1_saclac_imaging5stockINtB2_8StockIspINtNtCsdKWFKxhINoS_15xm1_saclac_root6stages15KernelExclusionNtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableEENtNtB4_6driver3Isp3logB12_",
-      "offset": 124,
+      "word": 3778019100,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb4a3f8; stock witnesses: 0x664f24 (retired entry or call chain seeded by action load 0xefcb08, 0xf10834), 0x6764e0 (retired entry or call chain seeded by action load 0xefcb08, 0xf10834).",
       "targets": [
         {
@@ -214,7 +229,8 @@
     },
     {
       "symbol": "_RNvXs0_NtNtCsjw6Ar5Xz5I4_4core5array5drainQINtB5_5DrainmNCINvMNtNtB9_3ops9try_traitINtBY_17NeverShortCircuitlE10wrap_mut_1mNCNCINvNtCslAcvdY2SyaO_17xm1_saclac_config7profile15adjusted_valuesINtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5StockNtB35_5GuestEEs_00E0EINtNtB10_8function5FnMutTjEE8call_mutCsdKWFKxhINoS_15xm1_saclac_root",
-      "offset": 48,
+      "word": 3778019090,
+      "occurrence": 0,
       "evidence": "config/src/profile.rs: both quadruple reads in adjusted_values are passed as Fn trait objects; their linked vtable call slots are 0xbcb518 and 0xbcb530.",
       "targets": [
         {
@@ -227,7 +243,8 @@
     },
     {
       "symbol": "_RNvXsd_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_17StockCompiledScanNtNtB7_8compiled12CompiledScan8set_fourCsdKWFKxhINoS_15xm1_saclac_root",
-      "offset": 44,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb75338; stock witnesses: 0xd65410 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830), 0xd5e1ac (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -237,7 +254,8 @@
     },
     {
       "symbol": "_RNvXsd_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_17StockCompiledScanNtNtB7_8compiled12CompiledScan8set_nineCsdKWFKxhINoS_15xm1_saclac_root",
-      "offset": 48,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb75378; stock witnesses: 0xd649dc (retired entry or call chain seeded by action load 0xefcb08, 0xf10830), 0xd5e0c8 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -247,7 +265,8 @@
     },
     {
       "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series5taken",
-      "offset": 16,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "focus_search/src/contrast/peak_search.rs: the only Series accessor words are SECONDS, COMBINED, REFERENCE.",
       "targets": [
         {
@@ -263,7 +282,8 @@
     },
     {
       "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series6newest",
-      "offset": 16,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "focus_search/src/contrast/peak_search.rs: the only Series accessor words are SECONDS, COMBINED, REFERENCE.",
       "targets": [
         {
@@ -279,7 +299,8 @@
     },
     {
       "symbol": "_RNvXs_NtCs5kAHsEiqitj_26xm1_saclac_profile_records5stockNtB4_5StockNtNtB6_7entries12StockEntries10initialize",
-      "offset": 16,
+      "word": 3778019088,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb980d8; stock witnesses: 0xf14684 (retired entry or call chain seeded by action load 0xefcb08, 0xf117b8).",
       "targets": [
         {
@@ -289,7 +310,8 @@
     },
     {
       "symbol": "_RNvXs_NtCs5kAHsEiqitj_26xm1_saclac_profile_records5stockNtB4_5StockNtNtB6_7entries12StockEntries11header_byte",
-      "offset": 92,
+      "word": 3778019089,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9813c; stock witnesses: 0xf067d4 (retired entry or call chain seeded by action load 0xefcb08, 0xf134bc), 0xf068fc (retired entry or call chain seeded by action load 0xefcb08, 0xf134c0).",
       "targets": [
         {
@@ -299,7 +321,8 @@
     },
     {
       "symbol": "_RNvXs_NtCs5kAHsEiqitj_26xm1_saclac_profile_records5stockNtB4_5StockNtNtB6_7entries12StockEntries14replace_header",
-      "offset": 24,
+      "word": 3778019091,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb98160; stock witnesses: 0xf147e0 (retired entry or call chain seeded by action load 0xefcb08, 0xf117b8).",
       "targets": [
         {
@@ -309,7 +332,8 @@
     },
     {
       "symbol": "_RNvXs_NtCs5kAHsEiqitj_26xm1_saclac_profile_records5stockNtB4_5StockNtNtB6_7entries12StockEntries16lens_designation",
-      "offset": 48,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb98198; stock witnesses: 0xf17170 (retired entry or call chain seeded by action load 0xefcb08, 0xf13db0), 0xf240d4 (retired entry or call chain seeded by action load 0xefcb08, 0xf11744).",
       "targets": [
         {
@@ -319,7 +343,8 @@
     },
     {
       "symbol": "_RNvXs_NtCs5kAHsEiqitj_26xm1_saclac_profile_records5stockNtB4_5StockNtNtB6_7entries12StockEntries21measurement_selection",
-      "offset": 16,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb981c8; stock witnesses: 0xf02640 (retired entry or call chain seeded by action load 0xefcb08, 0xf1181c), 0xf067c4 (retired entry or call chain seeded by action load 0xefcb08, 0xf134bc).",
       "targets": [
         {
@@ -329,7 +354,8 @@
     },
     {
       "symbol": "_RNvXs_NtCs5kAHsEiqitj_26xm1_saclac_profile_records5stockNtB4_5StockNtNtB6_7entries12StockEntries4open",
-      "offset": 60,
+      "word": 3778019090,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9822c; stock witnesses: 0xf14a58 (retired entry or call chain seeded by action load 0xefcb08, 0xf117f0).",
       "targets": [
         {
@@ -339,7 +365,8 @@
     },
     {
       "symbol": "_RNvXs_NtCs5kAHsEiqitj_26xm1_saclac_profile_records5stockNtB4_5StockNtNtB6_7entries12StockEntries5close",
-      "offset": 20,
+      "word": 3778019089,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9824c; stock witnesses: 0xf14acc (retired entry or call chain seeded by action load 0xefcb08, 0xf11830).",
       "targets": [
         {
@@ -349,7 +376,8 @@
     },
     {
       "symbol": "_RINvMNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configurationNtB3_20CaptureConfiguration9configureNtNtNtB7_5stock10statistics18StockConfigurationEB7_",
-      "offset": 444,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9b854; stock witnesses: 0xffc41c (retired entry or call chain seeded by action load 0xefcb08, 0xf13d7c), 0xfe9d58 (retired entry or call chain seeded by action load 0xefcb08, 0xf142c4).",
       "targets": [
         {
@@ -359,7 +387,8 @@
     },
     {
       "symbol": "_RINvMNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configurationNtB3_20CaptureConfiguration9configureNtNtNtB7_5stock10statistics18StockConfigurationEB7_",
-      "offset": 584,
+      "word": 3778019121,
+      "occurrence": 1,
       "evidence": "Linked A32 literal producer before 0xb9b8e0; stock witnesses: 0xf2325c (retired entry or call chain seeded by action load 0xefcb08, 0xf1170c), 0xf39dd0 (retired entry or call chain seeded by action load 0xefcb08, 0xf1153c).",
       "targets": [
         {
@@ -369,7 +398,8 @@
     },
     {
       "symbol": "_RINvMs_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture10statisticsNtB5_8Transfer3newNtNtNtB9_5stock7capture12StockCaptureEB9_",
-      "offset": 40,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9b9e8; stock witnesses: 0xf242a4 (retired entry or call chain seeded by action load 0xefcb08, 0xf142b0), 0xf24538 (retired entry or call chain seeded by action load 0xefcb08, 0xf142c4).",
       "targets": [
         {
@@ -379,7 +409,8 @@
     },
     {
       "symbol": "_RINvMs_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture10statisticsNtB5_8Transfer3newNtNtNtB9_5stock7capture12StockCaptureEB9_",
-      "offset": 60,
+      "word": 3778019121,
+      "occurrence": 1,
       "evidence": "Linked A32 literal producer before 0xb9b9fc; stock witnesses: 0xf03108 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e4c), 0xf032b0 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e68).",
       "targets": [
         {
@@ -389,7 +420,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture10statistics7prepareNtNtNtB6_5stock7capture12StockCaptureEB6_",
-      "offset": 52,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9bc78; stock witnesses: 0xffc41c (retired entry or call chain seeded by action load 0xefcb08, 0xf13d7c), 0xfe9d58 (retired entry or call chain seeded by action load 0xefcb08, 0xf142c4).",
       "targets": [
         {
@@ -399,7 +431,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture10statistics7rescaleNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 52,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9bf2c; stock witnesses: 0xf2aef8 (retired entry or call chain seeded by action load 0xefcb08, 0xf13d74), 0xffc688 (retired entry or call chain seeded by action load 0xefcb08, 0xf13d7c).",
       "targets": [
         {
@@ -409,7 +442,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture10statistics7rescaleNtNtNtB6_5stock7capture12StockCaptureEB6_",
-      "offset": 52,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9c1cc; stock witnesses: 0xf2aef8 (retired entry or call chain seeded by action load 0xefcb08, 0xf13d74), 0xffc688 (retired entry or call chain seeded by action load 0xefcb08, 0xf13d7c).",
       "targets": [
         {
@@ -419,7 +453,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration10level_gainNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 36,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9c45c; stock witnesses: 0xf1a95c (retired entry or call chain seeded by action load 0xefcb08, 0xf1206c), 0xffdc00 (retired entry or call chain seeded by action load 0xefcb08, 0xf1198c).",
       "targets": [
         {
@@ -429,7 +464,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration10level_gainNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 40,
+      "word": 3778019125,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9c460; stock witnesses: 0xef74ec (retired entry or call chain seeded by action load 0xefcb08, 0xf12928), 0xf1a964 (retired entry or call chain seeded by action load 0xefcb08, 0xf1206c).",
       "targets": [
         {
@@ -439,7 +475,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration10level_gainNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 64,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9c478; stock witnesses: 0xf242a4 (retired entry or call chain seeded by action load 0xefcb08, 0xf142b0), 0xf24538 (retired entry or call chain seeded by action load 0xefcb08, 0xf142c4).",
       "targets": [
         {
@@ -449,7 +486,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration10level_gainNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 84,
+      "word": 3778019121,
+      "occurrence": 1,
       "evidence": "Linked A32 literal producer before 0xb9c48c; stock witnesses: 0xf24280 (retired entry or call chain seeded by action load 0xefcb08, 0xf142b0), 0xf351b0 (retired entry or call chain seeded by action load 0xefcb08, 0xf12d70).",
       "targets": [
         {
@@ -459,7 +497,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration14correct_levelsNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 80,
+      "word": 3778019123,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9c528; stock witnesses: 0xffd70c (retired entry or call chain seeded by action load 0xefcb08, 0xf1198c).",
       "targets": [
         {
@@ -469,7 +508,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration14correct_levelsNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 136,
+      "word": 3778019123,
+      "occurrence": 1,
       "evidence": "Linked A32 literal producer before 0xb9c560; stock witnesses: 0xffd71c (retired entry or call chain seeded by action load 0xefcb08, 0xf1198c).",
       "targets": [
         {
@@ -479,7 +519,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration14correct_levelsNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 264,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked correct_levels loads 0xedb0ac from 0xb9c7a4 and ORs 0x950.",
       "targets": [
         {
@@ -489,7 +530,8 @@
     },
     {
       "symbol": "_RINvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging7capture13configuration14correct_levelsNtNtNtB6_5stock10statistics18StockConfigurationEB6_",
-      "offset": 448,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9c698; stock witnesses: 0xffc41c (retired entry or call chain seeded by action load 0xefcb08, 0xf13d7c), 0xfe9d58 (retired entry or call chain seeded by action load 0xefcb08, 0xf142c4).",
       "targets": [
         {
@@ -499,7 +541,8 @@
     },
     {
       "symbol": "_RNvNtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock10statistics9completed",
-      "offset": 36,
+      "word": 3778019132,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9d2ac; stock witnesses: 0xfeacf0 (retired entry or call chain seeded by action load 0xefcb08, 0xf11988), 0xffd074 (retired entry or call chain seeded by action load 0xefcb08, 0xf13d7c).",
       "targets": [
         {
@@ -509,7 +552,8 @@
     },
     {
       "symbol": "_RNvXs1_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock10statisticsNtB5_18StockConfigurationNtNtNtB9_7capture13configuration18ConfigurationPorts7publish",
-      "offset": 116,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9de60; stock witnesses: 0xf31370 (retired entry or call chain seeded by action load 0xefcb08, 0xf128ec), 0xffd488 (retired entry or call chain seeded by action load 0xefcb08, 0xf1198c).",
       "targets": [
         {
@@ -519,7 +563,8 @@
     },
     {
       "symbol": "_RNvXs1_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock10statisticsNtB5_18StockConfigurationNtNtNtB9_7capture13configuration18ConfigurationPorts7publish",
-      "offset": 460,
+      "word": 3778019126,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9dfb8; stock witnesses: 0xffd558 (retired entry or call chain seeded by action load 0xefcb08, 0xf1198c).",
       "targets": [
         {
@@ -529,7 +574,8 @@
     },
     {
       "symbol": "_RNvXs2_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock7captureNtB5_12StockCaptureNtNtNtB9_7capture5ports12ControlState13sample_period",
-      "offset": 36,
+      "word": 3778019123,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9e148; stock witnesses: 0x1006614 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -539,7 +585,8 @@
     },
     {
       "symbol": "_RNvXs3_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock7captureNtB5_12StockCaptureNtNtNtB9_7capture5ports7Runtime15reference_ratio",
-      "offset": 28,
+      "word": 3778019123,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9e208; stock witnesses: 0x100576c (retired entry or call chain seeded by action load 0xefcb08, 0xf10828), 0x1005788 (retired entry or call chain seeded by action load 0xefcb08, 0xf10828).",
       "targets": [
         {
@@ -549,7 +596,8 @@
     },
     {
       "symbol": "_RNvXs5_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock7captureNtB5_12StockCaptureNtNtNtB9_7capture5ports13PixelGeometry14channel_pixels",
-      "offset": 48,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9e254; stock witnesses: 0xf6c0a8 (retired entry or call chain seeded by action load 0xefcb08, 0xf1430c), 0xf6c25c (retired entry or call chain seeded by action load 0xefcb08, 0xf1430c).",
       "targets": [
         {
@@ -559,7 +607,8 @@
     },
     {
       "symbol": "_RNvXs_NtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock9detectionNtB4_14StockDetectionNtNtNtB8_7capture9detection14DetectionPorts9detection",
-      "offset": 44,
+      "word": 3778019121,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9e2b0; stock witnesses: 0x1051140 (retired entry or call chain seeded by action load 0xefcb08, 0xf13db0), 0x1051324 (retired entry or call chain seeded by action load 0xefcb08, 0xf13db0).",
       "targets": [
         {
@@ -569,7 +618,8 @@
     },
     {
       "symbol": "_RNvYNtNtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock10statistics18StockConfigurationNtNtNtB8_7capture5ports11Adjustments8halfwordB8_",
-      "offset": 20,
+      "word": 3778019126,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9e47c; stock witnesses: 0xf03108 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e4c), 0xf032b0 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e68).",
       "targets": [
         {
@@ -579,7 +629,8 @@
     },
     {
       "symbol": "_RNvYNtNtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock10statistics18StockConfigurationNtNtNtB8_7capture5ports11Adjustments8halfwordB8_",
-      "offset": 32,
+      "word": 3778019126,
+      "occurrence": 1,
       "evidence": "Linked A32 literal producer before 0xb9e488; stock witnesses: 0xf03108 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e4c), 0xf032b0 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e68).",
       "targets": [
         {
@@ -589,7 +640,8 @@
     },
     {
       "symbol": "_RNvYNtNtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock7capture12StockCaptureNtNtNtB8_7capture5ports11Adjustments8halfwordB8_",
-      "offset": 20,
+      "word": 3778019126,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9e4ac; stock witnesses: 0xf03108 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e4c), 0xf032b0 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e68).",
       "targets": [
         {
@@ -599,7 +651,8 @@
     },
     {
       "symbol": "_RNvYNtNtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock7capture12StockCaptureNtNtNtB8_7capture5ports11Adjustments8halfwordB8_",
-      "offset": 32,
+      "word": 3778019126,
+      "occurrence": 1,
       "evidence": "Linked A32 literal producer before 0xb9e4b8; stock witnesses: 0xf03108 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e4c), 0xf032b0 (retired entry or call chain seeded by action load 0xefcb08, 0xf12e68).",
       "targets": [
         {
@@ -609,7 +662,8 @@
     },
     {
       "symbol": "_RNvXNtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB2_11StockMemoryNtB2_11GuestMemory4fill",
-      "offset": 28,
+      "word": 3778019100,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9ed48; stock witnesses: 0x722240 (retired entry or call chain seeded by action load 0xefcb08, 0xf1295c), 0xfa2844 (retired entry or call chain seeded by action load 0xefcb08, 0xf12a6c).",
       "targets": [
         {
@@ -619,7 +673,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE13fill_geometry",
-      "offset": 48,
+      "word": 3778019132,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9edc0; stock witnesses: 0xd5e0ec (retired entry or call chain seeded by action load 0xefcb08, 0xf11958), 0xd64b78 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -629,7 +684,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE13fill_settings",
-      "offset": 28,
+      "word": 3778019091,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9edec; stock witnesses: 0xd5dfcc (retired entry or call chain seeded by action load 0xefcb08, 0xf11958), 0xd64928 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -639,7 +695,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE15finish_defaults",
-      "offset": 20,
+      "word": 3778019125,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9ee08; stock witnesses: 0xd792d4 (retired entry or call chain seeded by action load 0xefcb08, 0xf11958).",
       "targets": [
         {
@@ -649,7 +706,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE15finish_defaults",
-      "offset": 36,
+      "word": 3778019089,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9ee18; stock witnesses: 0xd792dc (retired entry or call chain seeded by action load 0xefcb08, 0xf11958).",
       "targets": [
         {
@@ -659,7 +717,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE4four",
-      "offset": 48,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9ee50; stock witnesses: 0xd5e13c (retired entry or call chain seeded by action load 0xefcb08, 0xf11958), 0xd65404 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -669,7 +728,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE4nine",
-      "offset": 48,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9eef4; stock witnesses: 0xd5e008 (retired entry or call chain seeded by action load 0xefcb08, 0xf11958), 0xd649d0 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -679,7 +739,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE5apply",
-      "offset": 216,
+      "word": 3778019122,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9f02c; stock witnesses: 0xd5e454 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -689,7 +750,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE5apply",
-      "offset": 268,
+      "word": 3778019127,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9f060; stock witnesses: 0xd5e228 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -699,7 +761,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE5apply",
-      "offset": 416,
+      "word": 3778019122,
+      "occurrence": 1,
       "evidence": "config/src/stock.rs: StockPart::Seventeenth enumerates these six entries.",
       "targets": [
         {
@@ -724,7 +787,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE5apply",
-      "offset": 460,
+      "word": 3778019090,
+      "occurrence": 0,
       "evidence": "config/src/stock.rs: StockScanLibrary::apply tail branches converge at 0xb9f110; the Fifteenth pair and Fourth second call take the same tail transfer.",
       "targets": [
         {
@@ -770,7 +834,8 @@
     },
     {
       "symbol": "_RNvXs8_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_16StockScanLibraryINtNtB7_4scan11ScanLibraryNtB5_15StockScanBlocksE5apply",
-      "offset": 480,
+      "word": 3778019122,
+      "occurrence": 2,
       "evidence": "Linked A32 literal producer before 0xb9f134; stock witnesses: 0xd5e2f0 (retired entry or call chain seeded by action load 0xefcb08, 0xf10830).",
       "targets": [
         {
@@ -780,7 +845,8 @@
     },
     {
       "symbol": "_RNvXsg_NtCslAcvdY2SyaO_17xm1_saclac_config5stockNtB5_20StockDumpDerivationsNtNtB7_4dump15DumpDerivations17transformed_value",
-      "offset": 24,
+      "word": 3778019091,
+      "occurrence": 0,
       "evidence": "Linked A32 literal producer before 0xb9f174; stock witnesses: 0x7489ac (retired entry or call chain seeded by action load 0xefcb08, 0xf133d4), 0xf4d3f8 (retired entry or call chain seeded by action load 0xefcb08, 0xf13710).",
       "targets": [
         {

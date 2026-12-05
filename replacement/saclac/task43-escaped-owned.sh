@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Usage: task43-escaped-owned.sh JQ ESCAPED_STACK CHECK_FIXED_IMAGE FILE_SERVICE_STAGE ELF SYMBOLS CALLBACK_FIELDS PARTIAL_TABLE OUT
+# Usage: task43-escaped-owned.sh JQ ESCAPED_STACK CHECK_FIXED_IMAGE FILE_SERVICE_STAGE ELF SYMBOLS CALLBACK_FIELDS TRANSFERS OUT
 # Writes task43-escaped-owned.jsonl for the bank link ELF/SYMBOLS. CALLBACK_FIELDS names the staged symbols each
 # OWNER callback cell holds; each cell's word is that symbol's address in this link, and every alias must agree.
+# TRANSFERS names each register-transfer site by function, instruction word and occurrence among that function's
+# sites with that word; its offset is bound from this link's driver stack inventory.
 set -euo pipefail
-jq=$1 escaped_stack=$2 check=$3 stage=$4 elf=$5 symbols=$6 fields=$7 table=$8 out=$9
+jq=$1 escaped_stack=$2 check=$3 stage=$4 elf=$5 symbols=$6 fields=$7 transfers=$8 out=$9
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
+table=$work/task43-partial-table.json
 "$stage" body "$elf" "$work/body.bin" > /dev/null
 "$jq" -Rrn --rawfile symbols "$symbols" '
   ($symbols | split("\n") | map(select(length > 0) | split(" ")) | map({key: .[-1], value: .[0]}) | from_entries) as $address |
@@ -13,6 +16,12 @@ trap 'rm -rf "$work"' EXIT
     | if length == 1 then "0x" + .[0] else error("aliases " + $names + " have different addresses") end;
   (input | if . != "owner_offset\tfield\tstaged_symbols\ttarget_offset" then error("unexpected callback field header") else "owner_offset\tfield\tword\tstaged_symbols\ttarget_offset" end),
   (inputs | split("\t") | select(length == 4) | [.[0], .[1], word(.[2]), .[2], .[3]] | join("\t"))' < "$fields" > "$work/callback-targets.tsv"
+"$check" --stack-inventory "$elf" xm1_saclac_driver "$work/root-inventory.json" > /dev/null
+"$jq" --indent 2 --slurpfile i "$work/root-inventory.json" '.sites |= map(. as $s
+  | ([$i[0].sites[] | select(.symbol == $s.symbol and .word == $s.word) | .offset] | sort) as $offsets
+  | if $offsets == [] then error("transfer table function " + $s.symbol + " has no transfer word \($s.word) in the link")
+    elif $s.occurrence >= ($offsets | length) then error("transfer table function " + $s.symbol + " has \($offsets | length) sites with word \($s.word), not \($s.occurrence + 1)")
+    else {symbol, offset: $offsets[$s.occurrence], evidence, targets} end)' "$transfers" > "$table"
 "$escaped_stack" "$elf" "$work/body.bin" "$work/callback-targets.tsv" "$table" "$work/escaped.json"
 "$check" --stack-inventory --stack-table "$table" "$elf" xm1_saclac_driver "$work/inventory.json" > /dev/null
 target=$("$jq" -er '.entries[] | select(.symbols[0] | contains("adjusted_valuesINt") and contains("EEs0_0Csd")) | .symbols[0]' "$work/escaped.json")
