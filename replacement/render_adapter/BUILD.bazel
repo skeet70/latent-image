@@ -97,14 +97,13 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The frame step alone, for `//emulation:frame-step-cases`. The native runner refuses coprocessor words, so this
-# link's own code is built for cortex-r4 (no VFP); the package builds it for cortex-r4f.
+# The frame step alone, for `//emulation:frame-step-cases`, built with the package's cortex-r4f flags.
 xm1_rust_staticlib(
     name = "frame-step-case",
     src = "native/frame_step.rs",
     data = [":module"],
     rlib_deps = {"render_commands": "//replacement/render_commands:runtime-arm", "libm": "//replacement/render_commands:libm-arm"},
-    rustc_flags = ["--cfg", "rb_render_frame_owned", "-C", "llvm-args=-min-jump-table-entries=4096", "-C", "target-cpu=cortex-r4"],
+    rustc_flags = ["--cfg", "rb_render_frame_owned", "-C", "llvm-args=-min-jump-table-entries=4096"],
     testonly = True,
 )
 
