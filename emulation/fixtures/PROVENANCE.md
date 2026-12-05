@@ -127,4 +127,51 @@ The `privileged-*` fixtures instead enter in SVC (`0x13`) or SYS (`0x1f`) with t
 | kernel-stop-address | Kernel case, `stop` `0x1040` in its own executable region. BL `0x1040` (`eb00000d`) from `0x1004` sets LR `0x1008`, and the case ends `stop_address` with pc `0x1040` before that address executes. |
 | kernel-bank-store / kernel-device-load / kernel-device-byte-load-refused | Kernel case, the `data` region replaced by the zeroed device word `0xfffb30cc`, r2 `0xfffb30cc`. DSB SY then STR r1,[r2] stores 5 there and returns; LDR r0,[r2] (`e5920000`) with r0 `0x77` loads 0 and returns, logged as a `device_read` row; LDRB r0,[r2] (`e5d20000`) fails as `memory_guard` before the access because a device region takes word accesses only. |
 
+## VFP movement golden
+
+`vfp_movement_admits_exactly_the_llvm_golden_set_and_no_neighbour_outside_it` in `fujimod-xm1/tests/native_case.rs` holds the line count (868,557) and SHA-256 (`2f7265413ec3857660bc36e81f5b803e065aeedb3b1b455cbf7cee11b3bab31a`) of a list LLVM derived, not the runner. The list is one sorted `WORD load|store|core WORDS` line for each condition-E word with bits 27:24 in `1100`-`1110` and bits 11:9 `101` (6,291,456 words) that LLVM 21.1.8 (`nixpkgs#llvmPackages_21.llvm`) decodes for `armv7r-none-eabi` with `+vfp3d16,-neon` as VFP data movement the profile admits. The filter keeps:
+
+- `vldr`/`vstr` with any base, counting two words for a D register and one for an S register;
+- `vldm*`/`vstm*`/`vpush`/`vpop` whose base is not PC, counting the printed register list. Lists where that count disagrees with the encoded word count in bits 7:0 are dropped: LLVM prints lists past S31 or D15, and zero counts, clamped;
+- `vmov` and `vmov.32` with at least one core and one S or D operand, no PC operand, and different core registers when moving two to core.
+
+```bash
+nix shell nixpkgs#llvmPackages_21.llvm nixpkgs#xxd nixpkgs#gawk -c bash -c '
+gawk "BEGIN{for(t=12;t<=14;t++)for(m=0;m<4096;m++)for(b=0;b<2;b++)for(l=0;l<256;l++){w=0xe0000000+t*2^24+m*2^12+0xa00+b*256+l; printf \"%02x%02x%02x%02x\", w%256, int(w/256)%256, int(w/65536)%256, int(w/16777216)}}" | xxd -r -p > space.bin
+llvm-objcopy -I binary -O elf32-littlearm space.bin space.o
+llvm-objdump -D --triple=armv7r-none-eabi --mattr=+vfp3d16,-neon space.o 2>/dev/null | gawk -F"\t" -f admitted.awk | LC_ALL=C sort | sha256sum'
+```
+
+with `admitted.awk`:
+
+```awk
+function core(r) { return r ~ /^(r[0-9]+|sp|lr|pc)$/ }
+function vfp(r) { return r ~ /^[sd][0-9]+(\[[01]\])?$/ }
+NF >= 3 {
+  split($1, head, " "); w = head[2]; m = $2; o = $3
+  sub(/ *@.*/, "", o); sub(/ +$/, "", o)
+  imm8 = strtonum("0x" substr(w, 7, 2))
+  if (m == "vldr" || m == "vstr") {
+    words = substr(o, 1, 1) == "d" ? 2 : 1
+    print w, (m == "vldr" ? "load" : "store"), words
+  } else if (m ~ /^(vldm|vstm)(ia|db)$/ || m == "vpush" || m == "vpop") {
+    if (m ~ /^v(ldm|stm)/) { base = o; sub(/[!,].*/, "", base); if (base == "pc") next }
+    list = o; sub(/^[^{]*\{/, "", list); sub(/\}.*/, "", list)
+    n = split(list, regs, ", ")
+    words = substr(regs[1], 1, 1) == "d" ? 2 * n : n
+    if (words != imm8) next
+    print w, (m ~ /^(vldm|vpop)/ ? "load" : "store"), words
+  } else if (m == "vmov" || m == "vmov.32") {
+    n = split(o, ops, ", "); cores = 0; vfps = 0
+    for (i = 1; i <= n; i++) { if (ops[i] == "pc") next; if (core(ops[i])) cores++; else if (vfp(ops[i])) vfps++; else next }
+    if (cores == 0 || vfps == 0) next
+    if (n == 4 && core(ops[1]) && ops[1] == ops[2]) next
+    if (n == 3 && core(ops[1]) && core(ops[2]) && ops[1] == ops[2]) next
+    print w, "core", 0
+  }
+}
+```
+
+The test also requires every condition-F word in that space to be refused, and every one-bit neighbour of an admitted word outside the space to be refused unless only its condition changed to one other than `1111`.
+
 The test suite additionally mutates required state, addresses, hashes, permissions, budgets and expectations; sends malformed wire directly to the runner; verifies a wrong expected sum fails despite a normal native return; rejects a mismatched stub input; and kills an unresponsive substitute engine while preserving its partial output. These tests establish only bounded host execution and fail-closed contracts. They do not establish stock behavior, target ABI, recovery, AF improvement, or G3 acceptance.

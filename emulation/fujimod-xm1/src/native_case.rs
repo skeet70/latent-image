@@ -2433,6 +2433,23 @@ impl VfpMove {
     }
 }
 
+/// A VFP data-movement word every case profile admits; `Load` and `Store` carry the words moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VfpMovement {
+    Load(u32),
+    Store(u32),
+    Core,
+}
+
+/// The VFP data movement the runner admits for an A32 word, whatever its condition outcome.
+pub fn vfp_movement(word: u32) -> Option<VfpMovement> {
+    VfpMove::of(word).map(|movement| match movement {
+        VfpMove::Memory(Transfer { words, need: Need::Read }) => VfpMovement::Load(words),
+        VfpMove::Memory(Transfer { words, .. }) => VfpMovement::Store(words),
+        VfpMove::Core => VfpMovement::Core,
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Instruction {
     pc: u32,

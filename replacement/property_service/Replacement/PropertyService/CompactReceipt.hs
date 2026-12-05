@@ -335,7 +335,7 @@ word value = do
 
 parseMetadata :: Value -> Either String RunnerMetadata
 parseMetadata runner = do
-  knownFields ["wire_version","status","detail","unicorn_error","instructions","elapsed_ns","registers","memory","events","trace_total","trace","access_total","accesses","memory_provenance_total","memory_provenance","kernel"] runner
+  knownFields ["wire_version","status","detail","unicorn_error","instructions","elapsed_ns","registers","memory","events","trace_total","trace","access_total","accesses","memory_provenance_total","memory_provenance_limit","memory_provenance","executed","executed_unobserved","coverage","kernel","vfp"] runner
   version <- field "wire_version" runner >>= unsigned
   unless (version == 1) (Left "unsupported native wire version")
   case runner of

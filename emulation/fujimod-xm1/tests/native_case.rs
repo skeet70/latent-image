@@ -3875,9 +3875,84 @@ fn a_vfp_transfer_past_its_region_is_refused_before_any_word_moves() {
 }
 
 #[test]
+fn a_vfp_load_past_its_region_is_refused_without_writeback() {
+    /// `vldmia r2!, {d0-d1}`.
+    const VLDMIA_R2_WB_D0_D1: u32 = 0xecb2_0b04;
+    for word in [VLDR_D3_R2, VLDMIA_R2_WB_D0_D1] {
+        let observed = Case::new(&[word, BX_LR]).region(DATA, READ_WRITE, &[0; 12]).register(2, DATA + 8).run();
+        observed.assert_stopped(Status::MemoryGuard, CODE);
+        assert_eq!(observed.register("r2"), DATA + 8, "{word:#010x}");
+        assert_eq!(observed.observation.memory_provenance_total, "0", "{word:#010x}");
+    }
+}
+
+#[test]
 fn a_vfp_access_off_a_word_boundary_is_refused() {
     let observed = Case::new(&[VLDR_D3_R2, BX_LR]).region(DATA, READ_WRITE, &[0; 16]).register(2, DATA + 2).run();
     observed.assert_stopped(Status::MemoryGuard, CODE);
+}
+
+/// `vldr s0, [pc, #4]` and `vstr s0, [pc, #4]`, which address the word after the next.
+const VLDR_S0_LITERAL: u32 = 0xed9f_0a01;
+const VSTR_S0_LITERAL: u32 = 0xed8f_0a01;
+
+#[test]
+fn a_pc_relative_vldr_reads_its_literal() {
+    let observed = Case::new(&[VLDR_S0_LITERAL, 0xee10_1a10, BX_LR, 0x1234_5678]).run();
+    observed.assert_returned();
+    assert_eq!(observed.register("r1"), 0x1234_5678);
+}
+
+#[test]
+fn a_pc_relative_vstr_into_code_is_refused() {
+    let case = Case::new(&[VSTR_S0_LITERAL, BX_LR, BX_LR, 0x1234_5678]);
+    let observed = case.run();
+    observed.assert_stopped(Status::MemoryGuard, CODE);
+    assert_eq!(observed.bytes(CODE), hex_bytes(&case.regions[0].bytes));
+}
+
+/// Line count and SHA-256 of the sorted `WORD load|store|core WORDS` lines for every
+/// condition-E cp10/cp11 word LLVM 21 decodes as admitted VFP movement; the derivation is in
+/// emulation/fixtures/PROVENANCE.md.
+const VFP_GOLDEN_LINES: usize = 868_557;
+const VFP_GOLDEN_SHA256: &str = "2f7265413ec3857660bc36e81f5b803e065aeedb3b1b455cbf7cee11b3bab31a";
+
+/// Bits 27:24 in 1100-1110 and bits 11:9 101, in ascending order.
+fn vfp_space(condition: u32) -> impl Iterator<Item = u32> {
+    [0xc, 0xd, 0xe].into_iter().flat_map(move |top| {
+        (0..1 << 12).flat_map(move |middle| (0..1 << 9).map(move |low| condition << 28 | top << 24 | middle << 12 | 0xa00 | low))
+    })
+}
+
+#[test]
+fn vfp_movement_admits_exactly_the_llvm_golden_set_and_no_neighbour_outside_it() {
+    use native_case::{VfpMovement, vfp_movement};
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let in_space = |word: u32| word >> 28 == 0xe && (0xc..=0xe).contains(&(word >> 24 & 15)) && word >> 9 & 7 == 5;
+    let (mut digest, mut lines, mut line) = (Sha256::new(), 0, String::new());
+    for word in vfp_space(0xe) {
+        let Some(movement) = vfp_movement(word) else { continue };
+        let (kind, words) = match movement {
+            VfpMovement::Load(words) => ("load", words),
+            VfpMovement::Store(words) => ("store", words),
+            VfpMovement::Core => ("core", 0),
+        };
+        line.clear();
+        writeln!(line, "{word:08x} {kind} {words}").unwrap();
+        digest.update(line.as_bytes());
+        lines += 1;
+        for bit in 0..32 {
+            let neighbour = word ^ 1 << bit;
+            if !in_space(neighbour) {
+                let expected = (bit >= 28 && neighbour >> 28 != 15).then_some(movement);
+                assert_eq!(vfp_movement(neighbour), expected, "{neighbour:#010x}");
+            }
+        }
+    }
+    let hex: String = digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!((lines, hex.as_str()), (VFP_GOLDEN_LINES, VFP_GOLDEN_SHA256));
+    assert!(vfp_space(0xf).all(|word| vfp_movement(word).is_none()));
 }
 
 #[test]
@@ -3934,6 +4009,10 @@ fn vfp_arithmetic_conversion_compare_status_and_malformed_moves_are_refused() {
         0xec02_0a00, // P, U and W clear, not a register move
         0xfd92_0b00, // vldr d0, [r2] in the unconditional space
         0xfe00_0a10, // vmov s0, r0 in the unconditional space
+        0xef13_3a90, // svc, a VMOV-with-S mask missing bit 24
+        0xee13_3e90, // mrc p14, a VMOV-with-S mask missing bit 10
+        0xec43_1f1f, // mcrr p15, a two-register VMOV mask missing bit 10
+        0xed09_dede, // stc p14, a load/store mask missing bit 10
     ] {
         for privileged in [false, true] {
             let user = Case::new(&[word, BX_LR]).region(DATA, READ_WRITE, &[0; 0x100]).register(2, DATA);
