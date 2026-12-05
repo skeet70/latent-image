@@ -872,7 +872,7 @@ receiptHashes directory = do
 
 -- | The owned role's admitted lifetime vectors: the render seams, and the render seams with the frame step.
 ownedPublicationVectors :: [(T.Text, Int)]
-ownedPublicationVectors = [("modal75,menu-engine,render", 228), ("modal75,menu-engine,render,render-frame", 229)]
+ownedPublicationVectors = [("modal75,menu-engine,render", 228), ("modal75,menu-engine,render,render-frame", 242)]
 
 decodeReceipt :: Expected -> Maybe T.Text -> J.Value -> J.Value -> J.Value -> [Int] -> Either String ReceiptIdentity
 decodeReceipt expected relinkedVariant result session modal indices =

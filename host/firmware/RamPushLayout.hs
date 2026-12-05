@@ -40,6 +40,12 @@ module RamPushLayout
   , renderFrameHookAddress
   , renderFrameStockWord
   , renderFrameHookWordFor
+  , presenterCallSites
+  , PresenterTarget (..)
+  , presenterRetiredAddresses
+  , presenterRetiredIndices
+  , legacyPublicationCountFor
+  , renderFrameRetiredBodies
   , menuEngineHookAddress
   , menuEngineHookWordFor
   , menuEngineRegionStart
@@ -272,14 +278,21 @@ bankVariantFromIdentity tag count = do
   pure variant
 
 publicationCountFor :: BankVariant -> Int
-publicationCountFor variant = publicationCount + sum (map groupCount (publicationGroups variant))
+publicationCountFor variant = legacyPublicationCountFor variant + sum (map groupCount (publicationGroups variant))
  where
   groupCount LifecyclePublications = 3
   groupCount Modal75Publication = 1
   groupCount MenuEnginePublication = 1
   groupCount RenderPublication = 3
   groupCount MenuValuePublication = 1
-  groupCount RenderFramePublication = 1
+  groupCount RenderFramePublication = length presenterCallSites + 1
+
+-- | The bank, Classic Chrome, D3 and capture publications a variant keeps.
+legacyPublicationCountFor :: BankVariant -> Int
+legacyPublicationCountFor variant = publicationCount - length (retiredLegacyIndicesFor variant)
+
+retiredLegacyIndicesFor :: BankVariant -> [Int]
+retiredLegacyIndicesFor variant = if hasPublicationGroup RenderFramePublication variant then presenterRetiredIndices else []
 
 publicationActivationCountFor :: BankVariant -> Int
 publicationActivationCountFor variant = publicationCountFor variant - publicationSetupCount
@@ -445,9 +458,14 @@ publicationCount = legacyPublicationCount + 1
 -- | Map the reviewed order onto the actual logical addresses and insert the
 -- capture hook after the ready setup records, before prior activations.
 safePublicationOrderFor :: [PublicationAddress] -> Either String [PublicationIndex]
-safePublicationOrderFor addresses = do
-  when (length addresses /= publicationCount) $
-    Left ("publication count " ++ show (length addresses) ++ ", not " ++ show publicationCount)
+safePublicationOrderFor = safeLegacyOrderWithout []
+
+-- | `safePublicationOrderFor` over the reviewed order without the `retired` reviewed indices.
+safeLegacyOrderWithout :: [Int] -> [PublicationAddress] -> Either String [PublicationIndex]
+safeLegacyOrderWithout retired addresses = do
+  let count = publicationCount - length retired
+  when (length addresses /= count) $
+    Left ("publication count " ++ show (length addresses) ++ ", not " ++ show count)
   let sortedAddresses = sort addresses
   when (or (zipWith (==) sortedAddresses (drop 1 sortedAddresses))) $
     Left "duplicate logical publication address"
@@ -455,12 +473,14 @@ safePublicationOrderFor addresses = do
     (Left "capture hook publication missing")
     (Right . PublicationIndex)
     (elemIndex captureHookAddress addresses)
-  let adjust (PublicationIndex oldIndex) =
+  let kept = [PublicationIndex (oldIndex - length (filter (< oldIndex) retired)) | PublicationIndex oldIndex <- legacySafePublicationOrder, oldIndex `notElem` retired]
+      keptSetup = legacyPublicationSetupCount - length [() | PublicationIndex oldIndex <- take legacyPublicationSetupCount legacySafePublicationOrder, oldIndex `elem` retired]
+      adjust (PublicationIndex oldIndex) =
         PublicationIndex (if oldIndex < publicationIndex captureIndex then oldIndex else oldIndex + 1)
-      mappedSetup = map adjust (take legacyPublicationSetupCount legacySafePublicationOrder)
-      mappedActivation = map adjust (drop legacyPublicationSetupCount legacySafePublicationOrder)
+      mappedSetup = map adjust (take keptSetup kept)
+      mappedActivation = map adjust (drop keptSetup kept)
       order = mappedSetup ++ [captureIndex] ++ mappedActivation
-  when (sort (map publicationIndex order) /= [0 .. publicationCount - 1]) $
+  when (sort (map publicationIndex order) /= [0 .. count - 1]) $
     Left "derived publication order is not a permutation"
   pure order
 
@@ -486,6 +506,43 @@ renderFrameHookAddress = PublicationAddress 0x006d7920
 -- | `push {r4-r8,r11,lr}` at `0x006d7920`.
 renderFrameStockWord :: Word32
 renderFrameStockWord = 0xe92d49f0
+
+-- | The owned presenter a retargeted call site reaches.
+data PresenterTarget = BankPresent | RenderPresentD40094
+  deriving (Eq, Show)
+
+-- | The image-5 `bl` sites that pass event `0x816` to the presenter `0x00d3d894`, its forwarder `0x00d40760`
+-- (`0x00c2eba0`) or `0x00d40094`, with their stock words. The render-frame group retargets them after the
+-- render hooks, so `0x00d3d894` stays a retained service for every other event.
+presenterCallSites :: [(PublicationAddress, Word32, PresenterTarget)]
+presenterCallSites =
+  [ (PublicationAddress address, word, target)
+  | (address, word, target) <-
+      [ (0x00c32404, 0xeb042d22, BankPresent), (0x00ca02c0, 0xeb027573, BankPresent), (0x00ca030c, 0xeb027560, BankPresent)
+      , (0x00ca4824, 0xeb02641a, BankPresent), (0x00ca5070, 0xeb026207, BankPresent), (0x00cc464c, 0xeb01e490, BankPresent)
+      , (0x00d152a4, 0xeb00a17a, BankPresent), (0x00d449ac, 0xebffe3b8, BankPresent), (0x00d44d24, 0xebffe2da, BankPresent)
+      , (0x00c2eba0, 0xeb0446ee, BankPresent)
+      , (0x00c2da10, 0xeb04499f, RenderPresentD40094), (0x00c2eb6c, 0xeb044548, RenderPresentD40094)
+      , (0x00c2f368, 0xeb044349, RenderPresentD40094), (0x00c2f39c, 0xeb04433c, RenderPresentD40094)
+      , (0x00c32298, 0xeb04377d, RenderPresentD40094), (0x00c32360, 0xeb04374b, RenderPresentD40094) ] ]
+
+-- | The bank publications the render-frame variant drops: the presenter entry branch and the two current-value
+-- calls inside the pane body, which the owned pane replaces.
+presenterRetiredAddresses :: [PublicationAddress]
+presenterRetiredAddresses = map PublicationAddress [0x00d3d894, 0x0116657c, 0x011675c4]
+
+-- | `presenterRetiredAddresses`' reviewed indices: the bank's 97 sorted by activation priority, then address.
+presenterRetiredIndices :: [Int]
+presenterRetiredIndices = [91, 95, 96]
+
+-- | The stock bodies the render-frame unit takes over, each without its published entry word: frame step, menu
+-- dispatch, draw root, picker, tree and pane. No core may fetch them while the package is installed. The modal
+-- dispatcher body `[0x00bfb02c,0x00bfb124)` is absent: the modal trace guards each of its instructions and counts
+-- their fetches itself.
+renderFrameRetiredBodies :: [(Word32, Word32)]
+renderFrameRetiredBodies =
+  [ (0x006d7924, 0x006d7e00), (0x00bf95cc, 0x00bf95f4), (0x01158160, 0x01158188)
+  , (0x01163f30, 0x01164e1c), (0x01164e20, 0x01165aa0), (0x011662a4, 0x011675ec) ]
 
 -- | The owned engine's code and tree, placed after the scoped modal
 -- allocation's end.
@@ -526,7 +583,7 @@ safePublicationOrderForVariant variant addresses = do
       finalHooks = [modalHookAddress | modalSelected] <> [menuEngineHookAddress | engineSelected]
         <> [menuValueHookAddress | valueSelected]
         <> [hook | hasPublicationGroup RenderPublication variant, hook <- renderHookAddresses]
-        <> [renderFrameHookAddress | frameSelected]
+        <> [site | frameSelected, (site, _, _) <- presenterCallSites] <> [renderFrameHookAddress | frameSelected]
   when (not (null finalHooks) && drop (length addresses - length finalHooks) addresses /= finalHooks) $
     Left "scoped modal hook must occur once at the final logical index"
   when (not modalSelected && modalHookAddress `elem` addresses) $
@@ -537,12 +594,17 @@ safePublicationOrderForVariant variant addresses = do
     Left "menu value hook present without its publication group"
   when (not frameSelected && renderFrameHookAddress `elem` addresses) $
     Left "render frame hook present without its publication group"
+  when (not frameSelected && any (\(site, _, _) -> site `elem` addresses) presenterCallSites) $
+    Left "presenter call site present without the render-frame group"
+  when (any (`elem` addresses) [address | frameSelected, address <- presenterRetiredAddresses]) $
+    Left "render-frame variant keeps a retired presenter publication"
   let lifecycleAddresses = if hasPublicationGroup LifecyclePublications variant then lifecycleHookAddresses else []
       selectedAddresses = lifecycleAddresses <> finalHooks
-  when (drop publicationCount addresses /= selectedAddresses) $
+      legacyCount = legacyPublicationCountFor variant
+  when (drop legacyCount addresses /= selectedAddresses) $
     Left "publication group destinations or logical order differ"
-  order <- safePublicationOrderFor (take publicationCount addresses)
-  pure (order <> map PublicationIndex [publicationCount .. publicationCountFor variant - 1])
+  order <- safeLegacyOrderWithout (retiredLegacyIndicesFor variant) (take legacyCount addresses)
+  pure (order <> map PublicationIndex [legacyCount .. publicationCountFor variant - 1])
 
 modalHookWordFor :: BankVariant -> Word32 -> Word32 -> Word32 -> Either String Word32
 modalHookWordFor variant base target source = do

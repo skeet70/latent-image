@@ -67,6 +67,12 @@ modeLifecycle FlashPackage {} = False
 modeLifecycle (RamPush variant _ _ _ _ _ _) =
   hasPublicationGroup LifecyclePublications variant
 
+-- | The render-frame unit leaves the presenter entry `0x00d3d894` stock and owns the pane body; its plan has no
+-- presenter entry branch and no in-body current-value calls.
+modeRenderFrame :: BuildMode -> Bool
+modeRenderFrame (RamPush variant _ _ _ _ _ _) = hasPublicationGroup RenderFramePublication variant
+modeRenderFrame _ = False
+
 -- | Refuses unless the relink script ran with exactly the compiled tool paths.
 requirePinnedToolchain :: IO ()
 requirePinnedToolchain = forM_ pinned $ \(variable, expected) -> do
@@ -657,9 +663,10 @@ main = do
       drawBranch <- either H.failH pure (armTailBranchWord 0x0115815c drawRoot)
       drawSelectedBranch <- either H.failH pure (armBranchWord 0x011089d8 drawSelected)
       redrawDispatchBranch <- either H.failH pure (armBranchWord 0x00bfb1f0 redrawDispatch)
-      previewWrites <- retargetSites (sourceBytes plain) (sourceBase plain) "plain_sites"
-        "bank current-value preview call" currentValueLabel armBranchWord
-        [0x0116657c, 0x011675c4] [0xebea4b97, 0xebea4785]
+      previewWrites <- if modeRenderFrame buildMode then pure [] else
+        retargetSites (sourceBytes plain) (sourceBase plain) "plain_sites"
+          "bank current-value preview call" currentValueLabel armBranchWord
+          [0x0116657c, 0x011675c4] [0xebea4b97, 0xebea4785]
       -- the stock mode-apply calls a dial move runs: bl FUN_00d1a7d8 in the UI
       -- event 0x52 handler, and bl FUN_006439ac in UI state 53's events 2 and 0x11
       dialApply <- linked symbols "rb_mode_dial_apply"
@@ -681,8 +688,8 @@ main = do
           pure (saveWrites ++ permitWrites)
         else pure []
       pure $ workerWrites ++ previewWrites ++ dialWrites ++ pairWrites ++ lifecycleWrites ++
-        [ wordWrite sources "image5" 0x00d3d894 presentBranch "bank presenter entry branch"
-        , wordWrite sources "plain_sites" 0x0115815c drawBranch "bank list graphics entry branch"
+        [wordWrite sources "image5" 0x00d3d894 presentBranch "bank presenter entry branch" | not (modeRenderFrame buildMode)] ++
+        [ wordWrite sources "plain_sites" 0x0115815c drawBranch "bank list graphics entry branch"
         , wordWrite sources "plain_sites" 0x011089d8 drawSelectedBranch "bank failure after selected drawer"
         , wordWrite sources "image5" 0x00bfb1f0 redrawDispatchBranch "bank redraw handoff after MainUI drain"
         , wordWrite sources "image5" 0x00d04188 keyRight "modal75 RIGHT action66 bank navigation"
@@ -1284,7 +1291,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
       H.failH ("ram-push: RC0 old bytes differ at " ++ hex32 address)
     let newBytes = freshBytes <> B.drop (B.length freshBytes) oldBytes
     pure (RamPublication address old (readWord newBytes address address))
-  let expectedSites =
+  let bankSites =
         [0x0078eab8,0x0078eabc,0x0081bc40,0x0081bc64,0x0081bc84,0x0081bb60,0x0071fa9c,0x0071f7dc,
          0x0071c4d4,0x0071c108,0x0071c28c,0x007115a4,0x007116e4,0x00711768] <>
         [siteBase + 4 * host | siteBase <- [0x0061e128,0x006246c8,0x0081b09c], host <- [0x267 .. 0x26f]] <>
@@ -1301,20 +1308,26 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
          0x00d526fc,0x00bfa3f0,0x00bfa7ec,0x00bfacf0,
          0x00d04084,0x00cd20a4,0x00cd211c,0x00cd243c,0x00d3d894,0x0115815c,0x011089d8,0x0116657c,0x011675c4,
          0x00bfb1f0,0x00d04188,0x00d04114,0x00cd24b4,0x00c2dfbc,0x00c2cf88,0x00c2d278]
-      legacyPriority publication
-        | ramAddress publication `elem` legacyActivationSites = 2 :: Int
-        | ramAddress publication >= 0x01100000 = 0
+      sitePriority address
+        | address `elem` legacyActivationSites = 2 :: Int
+        | address >= 0x01100000 = 0
         | otherwise = 1
+      reviewedKey address = (sitePriority address, address)
       lifecycleSites = [0x00e99e8c, 0x00e6a754, 0x00e6bb90]
       lifecyclePairs = [p | p <- publicationPairs, ramAddress p `elem` lifecycleSites]
       legacyPairs = [p | p <- publicationPairs, ramAddress p `notElem` lifecycleSites]
-      legacyOrdered = sortOn (\publication -> (legacyPriority publication, ramAddress publication)) legacyPairs
+      legacyOrdered = sortOn (reviewedKey . ramAddress) legacyPairs
+      retired = [address | hasPublicationGroup RenderFramePublication variant, PublicationAddress address <- presenterRetiredAddresses]
+      expectedSites = filter (`notElem` retired) bankSites
+      reviewedPositions = sortOn reviewedKey bankSites
       publicationCore index
-        | index >= 97 = "unknown"
+        | index >= length legacyOrdered = "unknown"
         | index <= 35 || index >= 54 && index <= 71 || index >= 75 = "cpu0"
         | otherwise = "unknown"
+  unless ([i | (i, address) <- zip [0 ..] reviewedPositions, PublicationAddress address `elem` presenterRetiredAddresses] == presenterRetiredIndices) $
+    H.failH "ram-push: retired presenter publications moved in the reviewed bank order"
   unless
-    ( length legacyOrdered == 97
+    ( length legacyOrdered == length expectedSites
         && sortOn id (map ramAddress legacyOrdered) == sortOn id expectedSites
     ) $
     H.failH "ram-push: publication destinations differ from the bank contract"
@@ -1409,10 +1422,15 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
     else pure []
   renderFramePublications <- if hasPublicationGroup RenderFramePublication variant
     then do
+      callSites <- forM presenterCallSites $ \(PublicationAddress site, stockWord, presenter) -> do
+        unless (readWord rc0Id5 0x00bf1a00 site == stockWord) $
+          H.failH ("ram-push: stock presenter call differs at " ++ hex32 site)
+        callee <- linked symbols (case presenter of BankPresent -> "rb_bank_present"; RenderPresentD40094 -> "rb_render_present_d40094")
+        RamPublication site stockWord <$> either H.failH pure (armBranchWord site callee)
       target <- linked symbols "rb_render_frame_entry"
       let address = publicationAddress renderFrameHookAddress
       word <- either H.failH pure (renderFrameHookWordFor variant base target (readWord rc0Id4 0x0061c340 address))
-      pure [RamPublication address renderFrameStockWord word]
+      pure (callSites <> [RamPublication address renderFrameStockWord word])
     else do
       when (any ((== "rb_render_frame_entry") . symbolName) symbols) $
         H.failH "ram-push: unselected render frame entry is linked"

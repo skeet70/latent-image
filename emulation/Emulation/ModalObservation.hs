@@ -1342,9 +1342,12 @@ bindModalRuntimeSource writers manifest elfBytes = do
   let bindings = [PublicationBinding (watchAddress (Ram.unAddress (Ram.publicationAddress publication)))
         (Ram.publicationOld publication) (Ram.publicationNew publication) | publication <- publications]
   validatePropertyPublicationPlan runtimeExtent propertyPlan bindings
+  retired <- if variant == Layout.modalRenderFrameBankVariant
+    then mapM (\(low, high) -> watchRange (watchAddress low) (watchAddress high)) Layout.renderFrameRetiredBodies
+    else Right []
   pure (ModalRuntimeSource (ModalLifetimeSource variant Catalogue.StockContextCatalogue
     runtimeExtent residentExtent readonly install rollback bindings [] (Just (sha256 elfBytes)) (Just runtimeDigest)
-    (Just manifestHash) [] writers [stockSettingsReload, stockSettingsRestore, stockSettingsHeaderReload]
+    (Just manifestHash) retired writers [stockSettingsReload, stockSettingsRestore, stockSettingsHeaderReload]
     Nothing Nothing RuntimeContextUnbound propertyPlan))
 
 littleWord :: Word32 -> B.ByteString

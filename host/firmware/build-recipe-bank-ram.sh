@@ -92,12 +92,12 @@ case "${RB_PUBLICATION_GROUPS:-}" in
     ;;
   modal75,menu-engine,render,render-frame)
     builder_mode=(--ram-push-variant modal75,menu-engine,render,render-frame)
-    allocation_size=0x6dd00
-    publication_count=229
-    activation_count=98
+    allocation_size=0x6dde0
+    publication_count=242
+    activation_count=111
     modal_link=(-Wl,--undefined=rb_modal_entry -Wl,--undefined=rb_menu_engine_entry
       -Wl,--undefined=rb_render_tree_entry -Wl,--undefined=rb_render_picker_entry -Wl,--undefined=rb_render_pane_entry
-      -Wl,--undefined=rb_render_frame_entry)
+      -Wl,--undefined=rb_render_frame_entry -Wl,--undefined=rb_bank_present -Wl,--undefined=rb_render_present_d40094)
     engine_link=(-Wl,-T,menu/recipe_bank_ram_engine.ld)
     variant_link=(-Wl,--defsym=RAM_PUSH_BANK_VARIANT=3 -Wl,--defsym=RAM_PUSH_RENDER_FRAME=1)
     gc_link=(-Wl,--gc-sections -Wl,--undefined=ram_push_install
@@ -164,8 +164,11 @@ printf -v rb_bank_end '0x%08x' "$bank_end"
 printf -v rb_installer_start '0x%08x' "$installer_start"
 if (( ${#engine_link[@]} )); then
   engine_start=$((base_value + 0x1dcc0))
-  if [[ ${RB_PUBLICATION_GROUPS:-} == modal75,menu-engine,render || ${RB_PUBLICATION_GROUPS:-} == modal75,menu-engine,render,render-frame || ${RB_PUBLICATION_GROUPS:-} == modal75,menu-engine,menu-value ]]; then
+  if [[ ${RB_PUBLICATION_GROUPS:-} == modal75,menu-engine,render || ${RB_PUBLICATION_GROUPS:-} == modal75,menu-engine,menu-value ]]; then
     engine_start=$((base_value + 0x1dd00))
+  fi
+  if [[ ${RB_PUBLICATION_GROUPS:-} == modal75,menu-engine,render,render-frame ]]; then
+    engine_start=$((base_value + 0x1dde0))
   fi
   if [[ ${RB_PROPERTY_PUBLICATION:-0} == 1 ]]; then
     engine_start=$((base_value + 0x2dcc0))
@@ -193,7 +196,8 @@ if (( ${#engine_link[@]} )); then
 fi
 render_unit=()
 case "${RB_PUBLICATION_GROUPS:-}" in
-  modal75,menu-engine,render|modal75,menu-engine,render,render-frame) render_unit=(-DRB_RENDER_UNIT=1) ;;
+  modal75,menu-engine,render) render_unit=(-DRB_RENDER_UNIT=1) ;;
+  modal75,menu-engine,render,render-frame) render_unit=(-DRB_RENDER_UNIT=1 -DRB_RENDER_FRAME=1) ;;
 esac
 for src in menu/recipe_bank_arm.S menu/recipe_bank_probe.c menu/recipe_bank_hook.c \
   menu/recipe_bank_storage.c menu/recipe_bank_actions.c menu/recipe_bank_edit.c \
