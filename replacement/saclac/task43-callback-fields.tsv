@@ -32,7 +32,7 @@ owner_offset	field	staged_symbols	target_offset
 0x9eb8	value.value.__0.shot.value.value.external.callbacks.exposure.correction	xm1_saclac_root_exposure_corrected	0
 0x9ebc	value.value.__0.shot.value.value.external.callbacks.calculation	xm1_saclac_root_calculated	0
 0x9ec0	value.value.__0.shot.value.value.external.callbacks.statistics	xm1_saclac_root_exposure_statistics	0
-0x9ec4	value.value.__0.shot.value.value.external.callbacks.capture_selection_hook	xm1_power_record_helper_10029a8,xm1_power_record_helper_f290a4,xm1_power_record_helper_f3b0fc,xm1_power_record_helper_f46b9c	0
+0x9ec4	value.value.__0.shot.value.value.external.callbacks.capture_selection_hook	xm1_power_record_helper_10029a8	0
 0x9ec8	value.value.__0.shot.value.value.external.callbacks.capture_calculations.area_evaluation.[0]	xm1_saclac_root_area_evaluated	0
 0x9ecc	value.value.__0.shot.value.value.external.callbacks.capture_calculations.area_evaluation.[1]	xm1_saclac_root_area_refined	0
 0x9ed0	value.value.__0.shot.value.value.external.callbacks.capture_calculations.first	xm1_saclac_root_capture_first	0

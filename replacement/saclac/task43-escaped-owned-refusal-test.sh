@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-generator=$1 jq=$2 escaped_stack=$3 transfers=$4 check=$5 stage=$6 elf=$7 symbols=$8 fields=$9 declaration=${10}
+generator=$1 jq=$2 escaped_stack=$3 transfers=$4 check=$5 stage=$6 elf=$7 symbols=$8 fields=$9 declaration=${10} objcopy=${11}
 work=${TEST_TMPDIR:?}
 # refused DESCRIPTION EXPECTED_TEXT SYMBOLS FIELDS DECLARATION
 refused() {
@@ -19,7 +19,7 @@ refused "a link without a declared callback symbol" "callback symbol $callback i
 awk -v name="$callback" '{print} $NF == name {print}' "$symbols" > "$work/symbols"
 refused "a callback symbol with two symbol rows" "callback symbol $callback has 2 symbol rows" "$work/symbols" "$fields" "$declaration"
 
-awk -F '\t' -v OFS='\t' 'index($3, ",") && !done {$3 = $3 ",xm1_saclac_driver"; done = 1} {print}' "$fields" > "$work/fields.tsv"
+edited_fields 'NR == 2 {$3 = $3 ",xm1_saclac_driver"} {print}'
 refused "callback aliases with different addresses" "have different addresses in the link" "$symbols" "$work/fields.tsv" "$declaration"
 
 { cat "$fields"; printf '0x0\tvalue\txm1_saclac_driver\n'; } > "$work/fields.tsv"
@@ -51,18 +51,20 @@ awk 'index($0, "not occurrence 7") {seen = 1} END {exit !seen}' "$work/refusal.l
 declared '.sites[0].word = 0'
 refused "a transfer word the function lacks" "transfer table function $first has no transfer word 0x0 in the link" "$symbols" "$fields" "$work/declaration.json"
 
-duplicated=$(awk '$3 ~ /^[tT]$/ && $2 != "00000000" {rows[$4]++} END {for (name in rows) if (rows[name] > 1) {print name; exit}}' "$symbols")
-declared --arg s "$duplicated" '.sites[0].symbol = $s'
-refused "a transfer function with several symbol rows" "transfer table function $duplicated has" "$symbols" "$fields" "$work/declaration.json"
+other=$(awk '$3 ~ /^[tT]$/ && $2 != "00000000" && $4 ~ /core3fmt/ {print $4; exit}' "$symbols")
+"$objcopy" --redefine-sym "$other=$first" "$elf" "$work/duplicated.elf"
+elf=$work/duplicated.elf refused "a transfer function with several symbol rows" "transfer table function $first has 2" "$symbols" "$fields" "$declaration"
 awk 'index($0, "symbol rows in the link") {seen = 1} END {exit !seen}' "$work/refusal.log"
 
-declared '(.sites[] | select(.evidence | startswith("calc/src/adjust/shot_trace.rs: write_selections")) | .loads_target) = true'
+declared '(.sites[] | select(.evidence | startswith("focus_search/src/contrast/peak_search.rs")) | .loads_target) = true'
 refused "an untraceable site on a loads_target row" "loads no value computable from the link" "$symbols" "$fields" "$work/declaration.json"
 
 "$check" --stack-inventory "$elf" xm1_saclac_driver "$work/inventory.json" > /dev/null
+"$jq" -r '.sites[].symbol' "$declaration" > "$work/declared-symbols"
 read -r untraced word < <("$transfers" describe "$elf" "$work/inventory.json" | sort | awk -F '\t' '
-  {key = $2 " " $3; total[key]++; if ($5 == "unresolved") unresolved[key]++}
-  END {for (key in total) if (total[key] == 2 && unresolved[key] == 2) {print key; exit}}')
+  FNR == NR {declared[$0] = 1; next}
+  !($2 in declared) {key = $2 " " $3; total[key]++; if ($5 == "unresolved") unresolved[key]++}
+  END {for (key in total) if (total[key] == 2 && unresolved[key] == 2) {print key; exit}}' "$work/declared-symbols" -)
 declared --arg s "$untraced" --argjson w "$((word))" \
   '.sites += [{symbol: $s, word: $w, occurrence: 0, evidence: "a", targets: [{retained: 16018464}]}, {symbol: $s, word: $w, occurrence: 1, evidence: "b", targets: [{retained: 16018468}]}]'
 refused "two untraceable sites with different targets" "has rows with different targets, and more than one binds a site whose loaded value cannot be computed" "$symbols" "$fields" "$work/declaration.json"
@@ -80,13 +82,13 @@ awk 'index($0, "unknown placeholder") {seen = 1} END {exit !seen}' "$work/refusa
 declared '(.sites[] | select(.evidence | startswith("config/src/profile.rs")) | .evidence) |= sub("\\{slots:0\\}"; "{slot:0}")'
 refused "a slot held by two data words" "2 data words hold" "$symbols" "$fields" "$work/declaration.json"
 
-declared '(.sites[] | select(.evidence | startswith("calc/src/adjust/shot_trace.rs: write_selections")) | .evidence) += " {literal}"'
+declared '(.sites[] | select(.evidence | startswith("focus_search/src/contrast/peak_search.rs")) | .evidence) += " {literal}"'
 refused "a literal on an untraceable site" "the site's paths do not all load one literal" "$symbols" "$fields" "$work/declaration.json"
 
-declared '(.sites[] | select(.evidence | startswith("calc/src/adjust/shot_trace.rs: the trace_selection")) | .evidence) += " {join}"'
+declared '(.sites[] | select(.evidence | startswith("focus_search/src/contrast/peak_search.rs")) | .evidence) += " {join}"'
 refused "a join with no preceding branch target" "no branch target precedes the site" "$symbols" "$fields" "$work/declaration.json"
 
-declared '(.sites[] | select(.symbol | contains("16StockScanLibrary")) | select(.occurrence == 2) | .evidence) += " {join}"'
+declared '(.sites[] | select(.symbol | contains("8settings14capture_window")) | select(.occurrence == 1) | .evidence) += " {join}"'
 refused "a join with one incoming path" "has one incoming path" "$symbols" "$fields" "$work/declaration.json"
 
 group=$("$jq" -r '[.sites | group_by([.symbol, .word])[] | select(length > 1)][0][0].symbol' "$declaration")

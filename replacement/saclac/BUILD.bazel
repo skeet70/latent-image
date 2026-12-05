@@ -307,8 +307,8 @@ sh_test(
     name = "task43-escaped-owned-refusal-tests",
     size = "medium",
     srcs = ["task43-escaped-owned-refusal-test.sh"],
-    args = ["$(rootpath %s)" % label for label in ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA],
-    data = ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA,
+    args = ["$(rootpath %s)" % label for label in ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA + ["@lab_llvm//:bin/llvm-objcopy"]],
+    data = ["task43-escaped-owned.sh", "@lab_llvm//:bin/llvm-objcopy"] + _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA,
 )
 
 # One owned post, owned callback and client call entry per compared Root image variant, bound from

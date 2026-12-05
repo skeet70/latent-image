@@ -610,7 +610,7 @@ ownedStackBudget = taskStackBytes - guardBand - 4096 - callbackAllowance - kerne
     (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances
 
 task43StackAllowances :: (Word32, Word32, Word32)
-task43StackAllowances = (2440, 668, 64)
+task43StackAllowances = (2576, 668, 64)
 
 guardBand :: Word32
 guardBand = 4096
