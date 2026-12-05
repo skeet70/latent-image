@@ -1,9 +1,9 @@
 [
   {
     "id": "E-FIRST-RECORD-FLASH-BOOT-CHECK-150",
-    "claim": "The standalone first stage cold-boots stock-derived DAT {{stock_dat}} and RC0-derived DAT {{rc0_dat}} to shooting menu. Retained stock/RC0: {{retained_stock}}/{{retained_rc0}} at {{retained_stock_instructions}}/{{retained_rc0_instructions}} instructions; FujiMod stock/RC0: {{fujimod_stock}}/{{fujimod_rc0}} at {{fujimod_stock_instructions}}/{{fujimod_rc0_instructions}}. The historical fixed probe passed its positive route ({{fixed_status}}) and body-bit fail-stop ({{corrupt_status}}). The full-size fixed-bank reversible body-bit corruption also passed ({{bank_corrupt_status}}): halted {{bank_corrupt_halted}}, handoff {{bank_corrupt_handoff}}, with {{bank_corrupt_entries}} published-entry calls and {{bank_corrupt_fetches}} fixed-range fetches. Load writes ended at {{bank_load_end}}, IMAGE_LIMIT, with no transaction admitted beyond it; the CRC took {{bank_crc_ticks}} emulator board ticks.",
+    "claim": "The standalone first stage cold-boots stock-derived DAT {{stock_dat}} and RC0-derived DAT {{rc0_dat}} to shooting menu. Retained stock/RC0: {{retained_stock}}/{{retained_rc0}} at {{retained_stock_instructions}}/{{retained_rc0_instructions}} instructions; FujiMod stock/RC0: {{fujimod_stock}}/{{fujimod_rc0}} at {{fujimod_stock_instructions}}/{{fujimod_rc0_instructions}}. The historical fixed probe passed its positive route ({{fixed_status}}) and body-bit fail-stop ({{corrupt_status}}). The full-size fixed-bank reversible body-bit corruption also passed ({{bank_corrupt_status}}): halted {{bank_corrupt_halted}}, handoff {{bank_corrupt_handoff}}, with {{bank_corrupt_entries}} published-entry calls and {{bank_corrupt_fetches}} fixed-range fetches. Load writes ended at {{bank_load_end}}, IMAGE_LIMIT, and no load write crossed IMAGE_LIMIT; the CRC took {{bank_crc_ticks}} emulator board ticks.",
     "scope": "Emulated X-M1 1.50. The standalone ELF is byte-identical to the qualified standalone pin. The historical fixed probe is scoped to its original layout. The full-bank fixed-loader control flips one body bit in the staged in-place task 43 bank DAT, uses the 11-unit load and slicing-by-4 CRC, and watches from reset through fail-stop.",
-    "notes": "The full-bank observer admits no corrupt-record DMA write at or beyond IMAGE_LIMIT. The control establishes no handoff or pre-handoff fixed fetch, not a bound on the unmodified loader. Clock behavior on silicon and cache coherence remain unqualified.",
+    "notes": "The full-bank observer watches [IMAGE_BASE, IMAGE_LIMIT) and refuses any load write that crosses IMAGE_LIMIT; a write wholly beyond the limit is not watched. The control establishes no handoff or pre-handoff fixed fetch, not a bound on the unmodified loader. Clock behavior on silicon and cache coherence remain unqualified.",
     "artifacts": [
       "private-data/scratch/LaterLoadingClosure/runs/20261116T042627Z-first-stage-shared-engine-runtime-comparison/result/identities.sha256",
       "private-data/scratch/LaterLoadingClosure/runs/20261116T042627Z-first-stage-shared-engine-runtime-comparison/result/new-fixed.elf",
@@ -1635,7 +1635,7 @@
   {
     "id": "E-TIME-INTERFACE-STREAMS-150",
     "claim": "The historical application time-service body has {{interface_verdict}} cold-boot, menu, half-press and RTC comparisons under the original timing, delay and callback-cadence bounds. Its semantic controls report {{control_verdict}} ({{detected_controls}} detected), and scoped real-kernel probes report {{failure_verdict}}. The composed qualification is {{qualifier_status}}: {{qualified_pairs}} passing pairs and {{completed_roles}} completed roles, with {{failed_roles}} failed and {{partial_roles}} partial roles; {{executed_roles}} matrix executions and {{reused_roles}} reused current gate role. The relinked ELF {{relinked_elf}} produces body {{relinked_body}} and DAT {{relinked_dat}} with {{relinked_publications}} authenticated staged words; the host regenerated its owned interface.",
-    "scope": "Historical runtime qualification on X-M1 1.50 application tasks 6 and 9, firmware source 0d83f65f3eebecc1755ac1eb6a84433212d2f5e9, body {{owned_body_sha256}}, composed DAT {{composed_dat_sha256}}, observer {{observer_sha256}}. Preparation uses original strict reset, drained history and {{board_period}}-tick cadence. Composed qualification used source {{qualification_source}}, qualifier source {{qualifier_source}} and {{qualifier_seconds}} seconds. The new layout's qualification here is host publication, interface generation and staging only; the historical runtime matrix is not transferred.",
+    "scope": "Historical runtime qualification on X-M1 1.50 application tasks 6 and 9, firmware source 0d83f65f3eebecc1755ac1eb6a84433212d2f5e9, body {{owned_body_sha256}}, composed DAT {{composed_dat_sha256}}, observer {{observer_sha256}}. Preparation uses original strict reset, drained history and {{board_period}}-tick cadence. Composed qualification used source {{qualification_source}}, qualifier source {{qualifier_source}} and {{qualifier_seconds}} seconds. The Root-cutover layout's qualification here is host publication, interface generation and staging only; the historical runtime matrix is not transferred.",
     "notes": "The generic judge retains its no-verdict solely for the separate wrong-control requirement; the existing integration combines equal traffic with fresh strict semantic-failure receipts rather than relabeling failed controls complete. Observer refusal and interruption are not detections. All pending frames are retained; named queue receives do not prove empty queues or equal private machine state. Original per-phase raw-hit budgets and monotonic total history are preserved. No event filtering, firmware timing fit or historical body-bound phase allowance enters current comparison. Failed-dispatch wrapper absence does not prove an omitted direct-slot wait; deletion returns do not prove eventual task reclamation. Original instruction-prepared observations and raw differences remain retained. Terminal resource defaults are descriptive metadata, not measured concurrency; the launcher and validated role policy establish the single-guest configuration. Bounded Census preparation reuse belongs to its composition owner and does not gate this result. Hardware, persistence and complete RTOS ownership remain separate.",
     "artifacts": [
       "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/inputs.sha256",
@@ -2794,200 +2794,59 @@
     ]
   },
   {
-  "id": "E-LATER-IMAGE5-DECODER-ASYNC-OWNED-150",
-  "claim": "The opt-in linked asynchronous image5 producer/IRQ/consumer path is accepted ({{accepted}}) at {{instructions}} instructions with saved init-time task {{task}} and {{callbacks}} decoder IRQ callbacks. Canonical image5 and BSS comparisons are {{image_equal}}/{{bss_equal}}; observed stream0x48, engine0x2b, route and public clock0x29 ownership close. The retained clock reservation returns handle {{clock_handle}}. The executed missing-clock-release control is accepted {{defect_accepted}} at {{defect_instructions}} instructions with verdict \"{{defect_error}}\", while its canonical image5/BSS comparisons remain {{defect_image_equal}}/{{defect_bss_equal}}. Separate fresh-reset synthetic aligned progress/final controls are accepted {{progress_accepted}}/{{complete_accepted}} and are not firmware acceptance.",
-  "scope": "Historical X-M1 1.50 Method4 producer/IRQ/consumer run on opt-in ELF {{elf_sha256}}, {{body_bytes}} file bytes, BSS [{{bss_start}},{{bss_end}}). Original dispatcher SP {{original_sp}} is 4mod8; the progress/final veneers save r4/LR, align SP to8 and restore the original SP/r4 and return target. Relinked standalone ELF {{relinked_elf}} and BSS {{relinked_bss}} passed host fixed-image admission and staged-contract checks only. The historical async run does not qualify that relink; the decoder linked into the Root bank has separate loading-runtime evidence (E-LATER-TASK60-OWNER-ROOT-BANK-150).",
-  "notes": "The public clock0x29 oracle is the successful retained reservation output and the retained release invocation before engine0x2b release, not the owned engine clock field or inferred physical gate sharing. Source ABI: reserve [0x649c4c,0x649ddc), release [0x649ddc,0x64a010). Stock ignores registration/stream semaphore statuses and halts on engine acquire/release errors with reached ownership retained. Final Root contiguous composition/link/staging, sole panic/runtime closure, zero-once BSS and constructor/resource/stack qualification remain open. Lower stock plain-read ownership and accepted error/cleanup/stuck-stop corrections remain retained and unqualified here. Malformed input, decoder failure or missing IRQ, cancellation/safe quiescence, repeated sessions, concurrent engine clients, unobserved callers/cores, computed-caller closure, whole-machine lifetime/write confinement and physical cache/DMA coherence remain unobserved. First image5 entry does not establish later task1 context or initializer completion.",
-  "artifacts": [
-    "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/inputs.sha256",
-    "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/decoder-admission.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261115T230112Z-image5-decoder-source/result/source.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T004646Z-image5-decoder-final-irq-abi-contract/result/decoder-contract.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T000954Z-image5-decoder-irq-abi-fixed-admission/result/admission.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-verification.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/inputs.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-memory.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-continuations.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-contract.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/inputs.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-memory.json",
-    "private-data/scratch/LaterLoadingClosure/inputs/decoder-progress-aligned-v2/decoder-verification.json",
-    "private-data/scratch/LaterLoadingClosure/inputs/decoder-progress-aligned-v2/decoder-continuations.json",
-    "private-data/scratch/LaterLoadingClosure/inputs/decoder-complete-aligned-v2/decoder-verification.json",
-    "private-data/scratch/LaterLoadingClosure/inputs/decoder-complete-aligned-v2/decoder-continuations.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T004916Z-image5-decoder-progress-aligned-v2/run.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T004931Z-image5-decoder-complete-aligned-v2/run.json",
-    "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/defect.json"
-  ],
-  "facts": [
-    {"name":"relinked_elf","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/layout-facts.json","pointer":["decoder_elf"]},
-    {"name":"relinked_bss","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/decoder-contract.json","pointer":["bss"]},
-    {
-      "name": "accepted",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-verification.json",
-      "pointer": [
-        "accepted"
-      ]
-    },
-    {
-      "name": "instructions",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-verification.json",
-      "pointer": [
-        "instructions"
-      ]
-    },
-    {
-      "name": "task",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
-      "pointer": [
-        "events",
-        "5",
-        "registers",
-        "r",
-        "0"
-      ]
-    },
-    {
-      "name": "callbacks",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
-      "pointer": [
-        "callbacks"
-      ],
-      "operation": "length"
-    },
-    {
-      "name": "image_equal",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
-      "pointer": [
-        "snapshots",
-        "0",
-        "expected_equal"
-      ]
-    },
-    {
-      "name": "bss_equal",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
-      "pointer": [
-        "snapshots",
-        "1",
-        "expected_equal"
-      ]
-    },
-    {
-      "name": "clock_handle",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
-      "pointer": [
-        "calls",
-        "4",
-        "output",
-        "values",
-        "0"
-      ]
-    },
-    {
-      "name": "original_sp",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
-      "pointer": [
-        "callbacks",
-        "0",
-        "original_sp"
-      ]
-    },
-    {
-      "name": "defect_accepted",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json",
-      "pointer": [
-        "accepted"
-      ]
-    },
-    {
-      "name": "defect_instructions",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json",
-      "pointer": [
-        "instructions"
-      ]
-    },
-    {
-      "name": "defect_error",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json",
-      "pointer": [
-        "error"
-      ]
-    },
-    {
-      "name": "defect_image_equal",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-continuations.json",
-      "pointer": [
-        "snapshots",
-        "0",
-        "expected_equal"
-      ]
-    },
-    {
-      "name": "defect_bss_equal",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-continuations.json",
-      "pointer": [
-        "snapshots",
-        "1",
-        "expected_equal"
-      ]
-    },
-    {
-      "name": "progress_accepted",
-      "path": "private-data/scratch/LaterLoadingClosure/inputs/decoder-progress-aligned-v2/decoder-verification.json",
-      "pointer": [
-        "accepted"
-      ]
-    },
-    {
-      "name": "complete_accepted",
-      "path": "private-data/scratch/LaterLoadingClosure/inputs/decoder-complete-aligned-v2/decoder-verification.json",
-      "pointer": [
-        "accepted"
-      ]
-    },
-    {
-      "name": "firmware_sha256",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json",
-      "pointer": [
-        "firmware_sha256"
-      ]
-    },
-    {
-      "name": "body_bytes",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json",
-      "pointer": [
-        "body_bytes"
-      ]
-    },
-    {
-      "name": "bss_start",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json",
-      "pointer": [
-        "bss",
-        "0"
-      ]
-    },
-    {
-      "name": "bss_end",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json",
-      "pointer": [
-        "bss",
-        "1"
-      ]
-    },
-    {
-      "name": "elf_sha256",
-      "path": "private-data/scratch/LaterLoadingClosure/runs/20261116T000954Z-image5-decoder-irq-abi-fixed-admission/result/admission.json",
-      "pointer": [
-        "elf_sha256"
-      ]
-    }
-  ]
-},
+    "id": "E-LATER-IMAGE5-DECODER-ASYNC-OWNED-150",
+    "claim": "The opt-in linked asynchronous image5 producer/IRQ/consumer path is accepted ({{accepted}}) at {{instructions}} instructions with saved init-time task {{task}} and {{callbacks}} decoder IRQ callbacks. Canonical image5 and BSS comparisons are {{image_equal}}/{{bss_equal}}; observed stream0x48, engine0x2b, route and public clock0x29 ownership close. The retained clock reservation returns handle {{clock_handle}}. The executed missing-clock-release control is accepted {{defect_accepted}} at {{defect_instructions}} instructions with verdict \"{{defect_error}}\", while its canonical image5/BSS comparisons remain {{defect_image_equal}}/{{defect_bss_equal}}. Separate fresh-reset synthetic aligned progress/final controls are accepted {{progress_accepted}}/{{complete_accepted}} and are not firmware acceptance.",
+    "scope": "Historical X-M1 1.50 Method4 producer/IRQ/consumer run on opt-in ELF {{elf_sha256}}, {{body_bytes}} file bytes, BSS [{{bss_start}},{{bss_end}}). Original dispatcher SP {{original_sp}} is 4mod8; the progress/final veneers save r4/LR, align SP to8 and restore the original SP/r4 and return target. Relinked standalone ELF {{relinked_elf}} and BSS {{relinked_bss}} passed host fixed-image admission and staged-contract checks only. The historical async run does not qualify that relink; the decoder linked into the Root bank has separate loading-runtime evidence (E-LATER-TASK60-OWNER-ROOT-BANK-150), and the decoder in the current in-place task 43 bank has E-RTOS-KERNEL-POOLED-PLACEMENT-150.",
+    "notes": "The public clock0x29 oracle is the successful retained reservation output and the retained release invocation before engine0x2b release, not the owned engine clock field or inferred physical gate sharing. Source ABI: reserve [0x649c4c,0x649ddc), release [0x649ddc,0x64a010). Stock ignores registration/stream semaphore statuses and halts on engine acquire/release errors with reached ownership retained. Final Root contiguous composition/link/staging, sole panic/runtime closure, zero-once BSS and constructor/resource/stack qualification remain open. Lower stock plain-read ownership and accepted error/cleanup/stuck-stop corrections remain retained and unqualified here. Malformed input, decoder failure or missing IRQ, cancellation/safe quiescence, repeated sessions, concurrent engine clients, unobserved callers/cores, computed-caller closure, whole-machine lifetime/write confinement and physical cache/DMA coherence remain unobserved. First image5 entry does not establish later task1 context or initializer completion.",
+    "artifacts": [
+      "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/decoder-admission.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261115T230112Z-image5-decoder-source/result/source.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T004646Z-image5-decoder-final-irq-abi-contract/result/decoder-contract.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T000954Z-image5-decoder-irq-abi-fixed-admission/result/admission.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-verification.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/inputs.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-memory.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-continuations.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-contract.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/inputs.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-memory.json",
+      "private-data/scratch/LaterLoadingClosure/inputs/decoder-progress-aligned-v2/decoder-verification.json",
+      "private-data/scratch/LaterLoadingClosure/inputs/decoder-progress-aligned-v2/decoder-continuations.json",
+      "private-data/scratch/LaterLoadingClosure/inputs/decoder-complete-aligned-v2/decoder-verification.json",
+      "private-data/scratch/LaterLoadingClosure/inputs/decoder-complete-aligned-v2/decoder-continuations.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T004916Z-image5-decoder-progress-aligned-v2/run.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T004931Z-image5-decoder-complete-aligned-v2/run.json",
+      "private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/defect.json"
+    ],
+    "facts": [
+      {"name":"relinked_elf","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/layout-facts.json","pointer":["decoder_elf"]},
+      {"name":"relinked_bss","path":"private-data/scratch/RootLanding/runs/20261202T190808Z-root-cutover-layout-host/result/decoder-contract.json","pointer":["bss"]},
+      {"name":"accepted","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-verification.json","pointer":["accepted"]},
+      {"name":"instructions","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-verification.json","pointer":["instructions"]},
+      {"name":"task","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json","pointer":["events","5","registers","r","0"]},
+      {"name":"callbacks","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json","pointer":["callbacks"],"operation":"length"},
+      {"name":"image_equal","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json","pointer":["snapshots","0","expected_equal"]},
+      {"name":"bss_equal","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json","pointer":["snapshots","1","expected_equal"]},
+      {"name":"clock_handle","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json","pointer":["calls","4","output","values","0"]},
+      {"name":"original_sp","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-continuations.json","pointer":["callbacks","0","original_sp"]},
+      {"name":"defect_accepted","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json","pointer":["accepted"]},
+      {"name":"defect_instructions","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json","pointer":["instructions"]},
+      {"name":"defect_error","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-verification.json","pointer":["error"]},
+      {"name":"defect_image_equal","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-continuations.json","pointer":["snapshots","0","expected_equal"]},
+      {"name":"defect_bss_equal","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T011257Z-image5-decoder-clock-release-defect/result/decoder-continuations.json","pointer":["snapshots","1","expected_equal"]},
+      {"name":"progress_accepted","path":"private-data/scratch/LaterLoadingClosure/inputs/decoder-progress-aligned-v2/decoder-verification.json","pointer":["accepted"]},
+      {"name":"complete_accepted","path":"private-data/scratch/LaterLoadingClosure/inputs/decoder-complete-aligned-v2/decoder-verification.json","pointer":["accepted"]},
+      {"name":"firmware_sha256","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json","pointer":["firmware_sha256"]},
+      {"name":"body_bytes","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json","pointer":["body_bytes"]},
+      {"name":"bss_start","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json","pointer":["bss","0"]},
+      {"name":"bss_end","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T005431Z-image5-decoder-natural-irq-v2-preserved/result/decoder-contract.json","pointer":["bss","1"]},
+      {"name":"elf_sha256","path":"private-data/scratch/LaterLoadingClosure/runs/20261116T000954Z-image5-decoder-irq-abi-fixed-admission/result/admission.json","pointer":["elf_sha256"]}
+    ]
+  },
   {
   "id": "E-GENERAL-HEAP-ABI-QUALIFICATION-150",
   "claim": "At the retained stock ABI entries, called one at a time from a natural no-card seed (task {{seed_task}} entering the free core entry 0x89e560 with the lock free, after the menu route and one Up press), the owned general heap matches executed stock bytes at {{owned_compared}} of {{steps}} directed steps and differs only by the declared corrections at the other {{owned_corrections}}. The steps cover {{operations}} calls: zero-size, shrink, grow, same-chunk and zero resize, failed resize preserving bytes, calloc zeroing over reused memory, capacity rejection, exhaustion with {{exhaustion}} successes of 128 KiB before and after coalescence, a refused fragmented request and trim. Executed stock oversized resize leaks {{stock_leak}} recursive depth per call while owned stays balanced; stock calloc of a wrapped product returns {{stock_wrapped}} where owned returns {{owned_wrapped}}; stock trim returned {{stock_trim}}. The Rust GlobalAlloc front end, after the admitted tape, matches stock at {{front_compared}} steps with inapplicable requests {{front_inapplicable}}. Journal controls are refused on target {{owned_controls}} times for the owned ABI and {{front_controls}} for the front end; the executed traffic mutant is refused with {{mutant_error}}. Each role makes {{calls}} harness calls. The J7 canonical stack test passes {{j7_checks}} checks, including one per heap entry that the owned entry's demand with callees is at most its stock counterpart's, and pins the refused whole-task walks with and without the fatal report (S8).",
@@ -6771,7 +6630,7 @@
     "id": "E-SACLAC-TASK43-RUNTIME-150",
     "claim": "Candidate DAT {{firmware_sha256}} executes the authentic task43 constructor call at 0xef8d1c {{constructor_entries}} time at model instruction {{constructor_first}}. The owned stack path publishes base {{runtime_base}} and {{runtime_bytes}} bytes at 0x40a5b354; task43 enters 0xf01bc8 {{entry_entries}} time at instruction {{entry_first}} with SP {{entry_sp}}. The final reset-to-preparation snapshot at {{instructions}} instructions retains those runtime words. The retained stock allocation record at 0x40a0fe3c remains base {{stock_base}}, bytes {{stock_bytes}}, active {{stock_active}} and therefore does not describe the owned allocation.",
     "scope": "Host FujiMod execution from reset through the preparation boundary with one X-M1 1.50 candidate, one original constructor call and one task43 entry. The observer exited {{exit_status}}. This establishes the candidate allocation publication and its survival through that boundary, not stop/recreate behavior, eventual release, overlap, heap pressure, cross-core visibility or camera acceptance.",
-    "notes": "The runtime words and task-entry SP are the owned resource evidence. The stock allocation record is reported only to prevent it from being mistaken for the owned allocation's active flag. The observed lifetime ends at the final preparation snapshot; no destructor or second constructor executes in this route.",
+    "notes": "The runtime words and task-entry SP are the owned resource evidence. The stock allocation record is reported only to prevent it from being mistaken for the owned allocation's active flag. The observed lifetime ends at the final preparation snapshot; no destructor or second constructor executes in this route. The 65,536-byte stack is this historical candidate's; the current in-place bank's task 43 stack is in E-SACLAC-TASK43-STACK-150.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/SaclacRoot/runs/20261116T010756Z-root4-candidate-task43-resource/result/resource-observation.json",
@@ -7462,7 +7321,7 @@
   },
   {
     "id": "E-RTOS-KERNEL-POOLED-PLACEMENT-150",
-    "claim": "The pooled staged DAT {{dat_sha256}} contains loader A {{loader_a_sha256}} and loader B {{loader_b_sha256}}. The retained- and owned-reference censuses find {{retained_hits}} and {{owned_hits}} prohibited references. Standard corrupt-record loading ends at {{corrupt_end}} (IMAGE_LIMIT), halts, and makes {{corrupt_entries}} published-entry calls and {{corrupt_fetches}} fixed-range instruction fetches. On clean boot, the CRC routine spans {{clean_crc_ticks}} emulator board ticks. The first live-view initialization is {{candidate_init_delta}} ticks after Root r6, against Root r7's {{root_init_delta}} ticks. The natural-boot pair reaches equal menus and trajectory with {{stock_instructions}} stock and {{owned_instructions}} owned instructions. Staged native comparisons/controls are {{startup_cases}}/{{startup_controls}} for startup, {{timer_cases}}/{{timer_controls}} for timer, {{irq_cases}}/{{irq_controls}} for IRQ/cache, {{objects_cases}}/{{objects_controls}} for objects, {{semaphore_cases}}/{{semaphore_controls}} for semaphores and {{pool_cases}}/{{pool_controls}} for fixed pools. The startup release-order check (release store, dsb sy, bl reset_core_sync) finds no difference in {{release_order_checks}} stock and owned runs across domains A/B and detects {{release_order_mutants}} reordered mutants. The loading source, owned and native receipts pass. Scanout qualifies at {{scanout_checkpoints}} checkpoints and catches {{scanout_controls}} wrong controls.",
+    "claim": "The pooled staged DAT {{dat_sha256}} contains loader A {{loader_a_sha256}} and loader B {{loader_b_sha256}}. The retained- and owned-reference censuses find {{retained_hits}} and {{owned_hits}} prohibited references. Standard corrupt-record loading ends at {{corrupt_end}} (IMAGE_LIMIT), halts, and makes {{corrupt_entries}} published-entry calls and {{corrupt_fetches}} fixed-range instruction fetches. On clean boot, the CRC routine spans {{clean_crc_ticks}} emulator board ticks. The first live-view initialization is {{candidate_init_delta}} emulator board ticks after Root r6, against Root r7's {{root_init_delta}} emulator board ticks. The natural-boot pair reaches equal menus and trajectory with {{stock_instructions}} stock and {{owned_instructions}} owned instructions. Staged native comparisons/controls are {{startup_cases}}/{{startup_controls}} for startup, {{timer_cases}}/{{timer_controls}} for timer, {{irq_cases}}/{{irq_controls}} for IRQ/cache, {{objects_cases}}/{{objects_controls}} for objects, {{semaphore_cases}}/{{semaphore_controls}} for semaphores and {{pool_cases}}/{{pool_controls}} for fixed pools. The generic judges return, in domains A/B, Objects {{objects_judge_a}}/{{objects_judge_b}} for the nominal image and {{objects_wrong_a}}/{{objects_wrong_b}} for its wrong variant, Semaphore {{semaphore_judge_a}}/{{semaphore_judge_b}} and {{semaphore_wrong_a}}/{{semaphore_wrong_b}}, and FixedPool {{pool_judge_a}}/{{pool_judge_b}} and {{pool_wrong_a}}/{{pool_wrong_b}}. On the natural boot each domain declares {{family_entries_a}}/{{family_entries_b}} flag/mailbox family entries, {{mailbox_entries_a}}/{{mailbox_entries_b}} of them mailbox; the boot reaches {{family_reached_a}} on A and {{family_reached_b}} on B and enters {{mailbox_entered}} of the {{mailbox_services}} mailbox services in either role. The owned plan watches {{fill_ranges}} vacated original-body fill ranges as CPU-fetch classes from each domain's loader-entry arming; the recorded original-body fetch is {{body_fetch_stock}}/{{body_fetch_owned}} in stock/owned. The startup release-order check (release store, dsb sy, bl reset_core_sync) finds no difference in {{release_order_checks}} stock and owned runs across domains A/B and detects {{release_order_mutants}} reordered mutants. The loading source, owned and native receipts pass. On this DAT the task60 success role's callback reports failed={{task60_success_failed}} with {{task60_deadlines}} configured deadlines for {{task60_deadlines}} posts, a {{task60_timeout_ms}} ms stock-wrapper timeout and final latches {{task60_latches}}; the false-drain role {{task60_retention_dat}} reports failed={{task60_retention_failed}}, NAND state {{task60_nand_state}} and busy {{task60_busy}} with the lease retained; the native harness passed ({{task60_native}}). Scanout qualifies at {{scanout_checkpoints}} checkpoints and catches {{scanout_controls}} wrong controls.",
     "scope": "X-M1 1.50. Staged native cases use the actual linked loader slices and fixed bank, and full-system evidence uses guarded pooled images when the owned or composed role is selected. Startup uses the declared timer-arena correspondence, omits barriers from value comparison and checks the release store, dsb sy and reset_core_sync order separately.",
     "notes": "The first live-view initialization delta includes all work between reset and that store. No Root interface, S3b or hardware acceptance is inferred from these receipts. Core-1 instruction visibility of the bank is a physical limit: the first stage's post-load ICIALLU invalidates only core 0's instruction cache, and no emulated run observes per-core instruction-cache state. Natural mailbox traffic and reset/delete/reuse remain unobserved.",
     "artifacts": [
@@ -7485,7 +7344,9 @@
       "private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/native.json",
       "private-data/scratch/Task43InPlace/runs/20261205T072656Z-kernel-pooled-scanout-qualify/result/qualification.json",
       "private-data/scratch/Task43InPlace/runs/20261205T055117Z-kernel-pooled-retained-census/result/inputs.sha256",
-      "private-data/scratch/Task43InPlace/runs/20261205T060004Z-kernel-pooled-owned-reference-census/result/inputs.sha256"
+      "private-data/scratch/Task43InPlace/runs/20261205T060004Z-kernel-pooled-owned-reference-census/result/inputs.sha256",
+      "private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/inputs.sha256"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Objects/verdict-a.json","pointer":["firmware_sha256"]},
@@ -7521,7 +7382,39 @@
       {"name":"release_order_a_owned","path":"private-data/scratch/Task43InPlace/runs/20261205T094959Z-kernel-pooled-startup-staged/result/results.json","pointer":["release_order","1","differences"],"operation":"length","expected":0},
       {"name":"release_order_b_stock","path":"private-data/scratch/Task43InPlace/runs/20261205T094959Z-kernel-pooled-startup-staged/result/results.json","pointer":["release_order","2","differences"],"operation":"length","expected":0},
       {"name":"release_order_b_owned","path":"private-data/scratch/Task43InPlace/runs/20261205T094959Z-kernel-pooled-startup-staged/result/results.json","pointer":["release_order","3","differences"],"operation":"length","expected":0},
-      {"name":"release_order_mutants","path":"private-data/scratch/Task43InPlace/runs/20261205T094959Z-kernel-pooled-startup-staged/result/results.json","pointer":["release_order_mutants"],"operation":"count-true","field":"detected","expected":4}
+      {"name":"release_order_mutants","path":"private-data/scratch/Task43InPlace/runs/20261205T094959Z-kernel-pooled-startup-staged/result/results.json","pointer":["release_order_mutants"],"operation":"count-true","field":"detected","expected":4},
+      {"name":"objects_judge_a","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Objects/verdict-a.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"objects_judge_b","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Objects/verdict-b.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"objects_wrong_a","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Objects/wrong-verdict-a.json","pointer":["verdict"],"expected":"different"},
+      {"name":"objects_wrong_b","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Objects/wrong-verdict-b.json","pointer":["verdict"],"expected":"different"},
+      {"name":"semaphore_judge_a","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Semaphore/verdict-a.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"semaphore_judge_b","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Semaphore/verdict-b.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"semaphore_wrong_a","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Semaphore/wrong-verdict-a.json","pointer":["verdict"],"expected":"different"},
+      {"name":"semaphore_wrong_b","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/Semaphore/wrong-verdict-b.json","pointer":["verdict"],"expected":"different"},
+      {"name":"pool_judge_a","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/FixedPool/verdict-a.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"pool_judge_b","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/FixedPool/verdict-b.json","pointer":["verdict"],"expected":"equal"},
+      {"name":"pool_wrong_a","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/FixedPool/wrong-verdict-a.json","pointer":["verdict"],"expected":"different"},
+      {"name":"pool_wrong_b","path":"private-data/scratch/Task43InPlace/runs/20261205T095554Z-kernel-pooled-bank-cohorts/result/FixedPool/wrong-verdict-b.json","pointer":["verdict"],"expected":"different"},
+      {"name":"family_entries_a","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["domains","0","entries"]},
+      {"name":"family_entries_b","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["domains","1","entries"]},
+      {"name":"mailbox_entries_a","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["domains","0","mailbox_entries"]},
+      {"name":"mailbox_entries_b","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["domains","1","mailbox_entries"]},
+      {"name":"family_reached_a","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["domains","0","reached"]},
+      {"name":"family_reached_b","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["domains","1","reached"]},
+      {"name":"mailbox_entered","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["mailbox_entries_entered"],"expected":0},
+      {"name":"mailbox_services","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["mailbox_services"]},
+      {"name":"fill_ranges","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["owned_fill_ranges"]},
+      {"name":"body_fetch_stock","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["original_body_fetch","stock"],"expected":null},
+      {"name":"body_fetch_owned","path":"private-data/scratch/Task43InPlace/runs/20261205T165222Z-requal-placement-coverage-facts/result/facts.json","pointer":["original_body_fetch","owned"],"expected":null},
+      {"name":"task60_success_failed","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/fujimod-receipt.json","pointer":["callbacks","0","failed"],"expected":0},
+      {"name":"task60_deadlines","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/fujimod-receipt.json","pointer":["deadline_calls"]},
+      {"name":"task60_timeout_ms","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/fujimod-runtime-contract.json","pointer":["deadline_policy","timeout_ms"]},
+      {"name":"task60_latches","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/fujimod-receipt.json","pointer":["final_state","latches"]},
+      {"name":"task60_retention_dat","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/retention-runtime-contract.json","pointer":["candidate_dat_sha256"]},
+      {"name":"task60_retention_failed","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/retention-receipt.json","pointer":["callbacks","0","failed"],"expected":1},
+      {"name":"task60_nand_state","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/retention-receipt.json","pointer":["final_state","nand_state"]},
+      {"name":"task60_busy","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/retention-receipt.json","pointer":["final_state","busy"]},
+      {"name":"task60_native","path":"private-data/scratch/Task43InPlace/runs/20261205T072021Z-kernel-pooled-loading-runtime/result/native.json","pointer":["passed"],"expected":true}
     ]
   },
   {
@@ -7555,7 +7448,7 @@
   },
   {
     "id": "E-RTOS-KERNEL-POOLED-CPU-COST-150",
-    "claim": "In the shared stock/pooled half-press schedule, reset to route origin costs {{stock_boot}}/{{owned_boot}} executed instructions; press through one tick after release costs {{stock_press}}/{{owned_press}}; the remainder until route end costs {{stock_tail}}/{{owned_tail}}; a further 60 million emulator board ticks cost {{stock_idle}}/{{owned_idle}}.",
+    "claim": "In the shared stock/pooled half-press schedule, reset to route origin costs {{stock_boot}}/{{owned_boot}} executed instructions; press through one emulator board tick after release costs {{stock_press}}/{{owned_press}}; the remainder until route end costs {{stock_tail}}/{{owned_tail}}; a further 60 million emulator board ticks cost {{stock_idle}}/{{owned_idle}}.",
     "scope": "X-M1 1.50 stock and guarded pooled DAT, restarted from reset for the short, ordinary and idle-tail versions of the same Root clocked schedule. Cumulative two-core execution counts are differenced at matched schedule boundaries.",
     "notes": "The counters measure executed instructions including guest idle work, not elapsed hardware latency or owned code in isolation. Per-address histograms can overflow while total instruction counts remain available.",
     "artifacts": [
@@ -7580,10 +7473,47 @@
     ]
   },
   {
+    "id": "E-SACLAC-ROOT-CYCLE-STEP-150",
+    "claim": "Through the Root-to-stock state map, the native stock task-43 wake step matches outputs and mapped next state in {{stock_outputs}} and {{stock_state}} of {{stock_cycles}} stock samples, and in {{owned_outputs}} and {{owned_state}} of {{owned_cycles}} single fixed-bank Root samples. Carrying retained writes through the owned samples matches {{chain_matches}} of {{chain_cycles}} chained steps. The unchanged step gate refuses wrong-wake-publication: {{publication_outputs}} of {{publication_cycles}} outputs match and {{publication_state}} next states match. Earlier reset-to-half-press samples established that wrong-driver-store lies outside the wake step; the delivery-anchored interface judge detects that separate control.",
+    "scope": "X-M1 1.50 DAT {{firmware_sha256}}, fixed-RTC host emulator. The stock publish anchor (4bb9def1c0, bound to cycle dumps in 058d4e0a88) selects primary acquisition delivery 21 in stock. Declaration d0f9d0dab4 starts each lane at delivery 21 after its own Root enable and captures whole active cycles. Each native step uses that cycle's mapped pre-state and sampled frame; cycle-step equality is not full-route or silicon timing equality. Bound to the Root-only bank and DAT named here; it does not cover the in-place task 43 image, whose cycle-step evidence is E-RTOS-KERNEL-POOLED-ROOT-CYCLE-150.",
+    "notes": "The publication capture used the pre-suffix launcher revision (KEEP=cycle-state-active); its exit 1 after lane completion is consistent with an inferred keep-destination collision with the earlier capture. The custody run compared the full publication receipt and each judged dump with the original capture by SHA-256.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "replacement/saclac/settled-live-view-route.json",
+      "replacement/saclac/settled-root-cycle-route.json",
+      "private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json",
+      "private-data/scratch/RootLanding/runs/20261202T174824Z-root-active-cycle-witness/result/publication/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T185155Z-root-cutover-host-judges/result/cycle-step-inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T185247Z-root-cutover-source-facts/result/capture-provenance.json",
+      "private-data/scratch/RootLanding/runs/20261202T185247Z-root-cutover-source-facts/result/capture-launcher-reconstruction.sh",
+      "private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/captured.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/judged.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T180247Z-root-active-cycle-positive/result/inputs.sha256",
+      "private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/inputs.sha256"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/RootLanding/runs/20261202T043409Z-root-cycle-step-facts/result/cycle-step-facts.json","pointer":["firmware_sha256"]},
+      {"name":"stock_cycles","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"length","expected":16},
+      {"name":"stock_outputs","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"outputs_equal","expected":16},
+      {"name":"stock_state","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"state_equal","expected":16},
+      {"name":"owned_cycles","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","1","cycles"],"operation":"length","expected":16},
+      {"name":"owned_outputs","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","1","cycles"],"operation":"count-true","field":"outputs_equal","expected":16},
+      {"name":"owned_state","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["lanes","1","cycles"],"operation":"count-true","field":"state_equal","expected":16},
+      {"name":"chain_cycles","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["chained","cycles"],"operation":"length","expected":16},
+      {"name":"chain_matches","path":"private-data/scratch/RootLanding/runs/20261202T181807Z-root-active-cycle-pair-chain/result/verdict.json","pointer":["chained","cycles"],"operation":"count-true","field":"match","expected":16},
+      {"name":"publication_cycles","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"length","expected":16},
+      {"name":"publication_outputs","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"outputs_equal","expected":16},
+      {"name":"publication_state","path":"private-data/scratch/RootLanding/runs/20261202T175911Z-root-active-witness-judges/result/verdict.json","pointer":["lanes","0","cycles"],"operation":"count-true","field":"state_equal","expected":0},
+      {"name":"capture_exit","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["capture_exit"]},
+      {"name":"publication_manifest_sha256","path":"private-data/scratch/RootLanding/runs/20261202T180236Z-root-publication-custody/result/custody.json","pointer":["manifest_sha256"]}
+    ]
+  },
+  {
     "id": "E-RTOS-KERNEL-POOLED-ROOT-CYCLE-150",
     "claim": "The pooled candidate is {{interface_verdict}} at the Root cycle-window-end milestone (observation {{observation}}), with the wrong-driver store control detected. The stock and pooled cycle-step lanes qualify across {{cycles}} cycles and the chained sequence matches. The wrong wake-publication control does not qualify over {{publication_cycles}} cycles despite matching external outputs. Reset-to-enable is {{stock_enable}}/{{owned_enable}} emulator board ticks in stock/pooled, against Root's respective {{root_stock_enable}}/{{root_owned_enable}}. At the first live-view initialization the clean startup split differs from Root r7 by {{total_delta}} emulator board ticks, pooled minus Root: ROM {{rom_delta}}, first-stage work before CRC {{before_crc_delta}}, CRC {{crc_delta}}, first-stage work after CRC {{after_crc_delta}}, loader-carrier handoff to kernel start {{carrier_delta}}, kernel start to media-task entry {{kernel_delta}}, and media-task entry to initialization {{media_delta}}.",
     "scope": "X-M1 1.50 emulated stock and guarded pooled DAT. Delivery 21 after each role's enable starts the same declared 16-cycle observation window. Both controls use the original judges. Clean reset timing uses the same logical landmarks in Root r7 and pooled: first stage entry, CRC entry/exit, first-stage handoff, domain-A kernel startup call, media-task entry and the first live-view initialization store.",
-    "notes": "The timing partition measures elapsed board ticks between guest landmarks. Other tasks and core B can execute within each interval. It is not self-time per function or a hardware result.",
+    "notes": "The timing partition measures elapsed emulator board ticks between guest landmarks. Other tasks and core B can execute within each interval. It is not self-time per function or a hardware result. The cycle-step judge counts barrier rows and leaves them out of its verdict: 0 in the stock lane and 32 in the owned map runs of the pair-chain lane, and 32 in the wrong wake-publication lane's map runs.",
     "artifacts": [
       "private-data/scratch/Task43InPlace/runs/20261205T065829Z-kernel-pooled-root-active-cycle-witness/result/cycle-route.json",
       "private-data/scratch/Task43InPlace/runs/20261205T070824Z-kernel-pooled-root-active-witness-judges/result/facts.json",
@@ -7593,7 +7523,9 @@
       "private-data/scratch/Task43InPlace/runs/20261205T071822Z-kernel-pooled-root-reset-to-enable/result/reset-to-enable.json",
       "private-data/scratch/Task43InPlace/runs/20261205T094808Z-kernel-pooled-startup-split/result/split.json",
       "private-data/scratch/Task43InPlace/runs/20261205T094807Z-kernel-pooled-startup-boundaries/result/root.disasm",
-      "private-data/scratch/Task43InPlace/runs/20261205T094807Z-kernel-pooled-startup-boundaries/result/pooled.disasm"
+      "private-data/scratch/Task43InPlace/runs/20261205T094807Z-kernel-pooled-startup-boundaries/result/pooled.disasm",
+      "private-data/scratch/Task43InPlace/runs/20261205T161700Z-kernel-pooled-root-active-cycle-pair-chain/result/barrier-rows.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T161604Z-kernel-pooled-root-cycle-publication/result/barrier-rows.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T070824Z-kernel-pooled-root-active-witness-judges/result/interface-verdict.json","pointer":["firmware_sha256"]},
@@ -7660,13 +7592,13 @@
   },
   {
     "id": "E-SACLAC-TASK43-STACK-150",
-    "claim": "With Root's Owner initialized in place, task 43 runs on a {{stack_bytes}}-byte guarded stack and touched {{touched}} bytes on every measured route: menu, card playback, half-press, shutter, and the clocked half-press and Root wake routes. The 16-cycle wake window touched {{wake_window}} bytes. The linked direct owned bound at xm1_saclac_driver is {{driver_direct}} of {{direct_budget}} bytes, and composition::initialize's direct bound is {{initializer_direct}} bytes. Boot-to-menu OWNER equals the earlier bank's OWNER over {{owner_compared}} bytes, with {{owner_normalized}} address words normalized and {{owner_padding}} padding and {{owner_inactive}} inactive bytes of the earlier layout excluded. composition::initialize stores {{stores}} times at {{store_sites}} sites; {{inactive_hits}} stores reach inactive payloads of the new layout and write {{inactive_written}} bytes, all zero. With this stack the body B heap break peaked at {{menu_heap}} bytes on the menu route and {{card_heap}} bytes on the card and half-press routes, with no backing request refused. The stock sampled peak plus the stack projects {{projection}} bytes of body B heap demand against {{span}}, leaving {{remainder}} before allocator overhead. The stack size is a function of the linked direct owned bound D: the 4 KiB round-up of D + {{reserve}} retained reserve + {{kernel_charge}} kernel entry + {{prologue}} exception prologue ({{closed_sum}} at this D), plus one {{callback}}-byte callback path and the {{band}}-byte paint band; at D = {{driver_direct}} that is {{allocation}} bytes with {{spare}} spare, and body B demand is the stock sampled peak plus that allocation.",
+    "claim": "With Root's Owner initialized in place, task 43 runs on a {{stack_bytes}}-byte guarded stack and touched {{touched}} bytes on every measured route: menu, card playback, half-press, shutter, and the clocked half-press and Root wake routes. The 16-cycle wake window touched {{wake_window}} bytes. The linked direct owned bound at xm1_saclac_driver is {{driver_direct}} of {{direct_budget}} bytes, and composition::initialize's direct bound is {{initializer_direct}} bytes. Boot-to-menu OWNER equals the earlier bank's OWNER over {{owner_compared}} bytes, with {{owner_normalized}} address words normalized and {{owner_padding}} padding and {{owner_inactive}} inactive bytes of the earlier layout excluded. composition::initialize stores {{stores}} times at {{store_sites}} sites; {{inactive_hits}} stores reach inactive payloads of the new layout and write {{inactive_written}} bytes, all zero. In the emulator, the heap break peaked at {{menu_heap}} bytes on the menu route, {{card_heap}} bytes on the card and half-press routes and {{shutter_heap}} bytes on the shutter route, {{shutter_headroom}} bytes below the span, with no backing request refused. The stock sampled peak plus the stack projects {{projection}} bytes of body B heap demand against {{span}}, leaving {{remainder}} before allocator overhead. The stack size is a function of the linked direct owned bound D: the 4 KiB round-up of D + {{reserve}} retained reserve + {{kernel_charge}} kernel entry + {{prologue}} exception prologue + one {{callback}}-byte callback path, the largest direct path among {{callback_entries}} escaped non-task entries, + the {{band}}-byte paint band from the linked stack contract (closed sum {{closed_sum}} and full sum {{full_sum}} at this D); at D = {{driver_direct}} that is {{allocation}} bytes with {{spare}} spare, and body B demand is the stock sampled peak plus that allocation.",
     "scope": "Exact X-M1 1.50 staged DAT {{dat_sha256}}, bank ELF {{elf_sha256}} and body {{body_sha256}}, staged from 7af9ea190. FujiMod fresh boots on the campaign SDK to the shooting menu, card playback, half-press, the shutter sequence with shoot-without-lens enabled, and the controlled-RTC half-press and Root wake routes. Coordinates are global guest instructions and physical byte addresses. The host observes the stock task-ID paint and later writes without using the guest stack.",
-    "notes": "Touched depth is not minimum SP or a transitive stack bound. The strict indirect bound stays refused: {{escaped}} escaped owned candidates, {{strict_refused}} of them strict refusals, and unresolved Guest and registry dispatch; the guard admits {{driver_direct}} bytes direct owned, a 4,096-byte retained reserve, the {{kernel_max}}-byte kernel entry over {{kernel_entries}} slot edges, a 64-byte exception prologue and one 2,440-byte callback path above a 4,096-byte paint band. The guard is checked at receive-cycle boundaries, not on each write. Body B demand is a projection and qualifies no placement.",
+    "notes": "Touched depth is not minimum SP or a transitive stack bound. The strict indirect bound stays refused: 203 escaped owned candidates, 165 of them strict refusals, and unresolved Guest and registry dispatch; the guard admits 20,080 bytes direct owned, a 4,096-byte retained reserve, the 668-byte kernel entry over 25 slot edges, a 64-byte exception prologue and one 2,440-byte callback path above a 4,096-byte paint band. The guard is checked at receive-cycle boundaries, not on each write. Body B demand is a projection and qualifies no placement. No MPU region guards the stack: the stock bootstrap and image 4 use regions 0-7, and body B's MPUIR reports 8 regions. The 4,096-byte retained reserve rests on stock provenance and independent static bounds; the shutter per-call observer timed out and is not qualified.",
     "camera_state_change": "none",
     "artifacts": [
-      "private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json",
-      "private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/inputs.sha256",
+      "private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/inputs.sha256",
       "private-data/scratch/Task43InPlace/runs/20261204T211251Z-requal-campaign-build/result/identities.sha256",
       "private-data/scratch/Task43InPlace/runs/20261205T051742Z-requal-task43-bank-bounds/result/bank-stack.json",
       "private-data/scratch/Task43InPlace/runs/20261205T051819Z-requal-task43-owner-strict/result/verdict.json",
@@ -7680,48 +7612,70 @@
       "private-data/scratch/Task43InPlace/runs/20261205T052258Z-requal-task43-escaped/result/escaped.json",
       "private-data/scratch/Task43InPlace/runs/20261205T052257Z-requal-task43-slot-bindings/result/slot-edges.json",
       "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/facts.json",
-      "private-data/scratch/Task43InPlace/runs/20261205T104132Z-requal-task43-platform-facts/result/facts.json"
+      "private-data/scratch/Task43InPlace/runs/20261205T104132Z-requal-task43-platform-facts/result/facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T064841Z-requal-task43-depth-menu/result/stack-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T064841Z-requal-task43-depth-menu/result/heap-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T064841Z-requal-task43-depth-menu/run.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T064900Z-requal-task43-depth-playback/result/stack-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T064900Z-requal-task43-depth-playback/result/heap-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T064900Z-requal-task43-depth-playback/run.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065010Z-requal-task43-depth-half-press/result/stack-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065010Z-requal-task43-depth-half-press/result/heap-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065010Z-requal-task43-depth-half-press/run.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065116Z-requal-task43-depth-capture/result/stack-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065116Z-requal-task43-depth-capture/result/heap-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065116Z-requal-task43-depth-capture/run.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065229Z-requal-task43-clocked-wake/result/stack-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065229Z-requal-task43-clocked-wake/result/heap-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065229Z-requal-task43-clocked-wake/run.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065548Z-requal-task43-clocked-half-press/result/stack-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065548Z-requal-task43-clocked-half-press/result/heap-facts.json",
+      "private-data/scratch/Task43InPlace/runs/20261205T065548Z-requal-task43-clocked-half-press/run.json"
     ],
     "facts": [
       {"name":"firmware_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T104132Z-requal-task43-platform-facts/result/facts.json","pointer":["firmware_sha256"]},
-      {"name":"dat_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["dat_sha256"],"expected":"ee1c12ff3b7ca54c8881e1d95853bdf01fc493e8500786737bbcbb3bb58a9752"},
-      {"name":"elf_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["elf_sha256"],"expected":"02ec6fecbe32f2d1b8d8c509b2ed4274fc39d2740f8b52e88947564acab732d9"},
-      {"name":"body_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["body_sha256"],"expected":"bb065fad424f646e0c085cadc127180e16aad41f3a31ed4654c6de4d87ea517e"},
-      {"name":"stack_bytes","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","stack_bytes"]},
-      {"name":"touched","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["touched_max"]},
-      {"name":"touched_min","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["touched_min"],"expected":7336},
-      {"name":"wake_window","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["routes","wake","window_touched"]},
-      {"name":"driver_direct","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["driver_direct"]},
-      {"name":"direct_budget","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["direct_budget"]},
-      {"name":"initializer_direct","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["initializer_direct"]},
-      {"name":"owner_verdict","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["owner","verdict"],"expected":"equal"},
-      {"name":"owner_compared","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["owner","compared_bytes"]},
-      {"name":"owner_normalized","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["owner","normalized_words"]},
-      {"name":"owner_padding","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["owner","padding_bytes"]},
-      {"name":"owner_inactive","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["owner","inactive_bytes"]},
-      {"name":"stores","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["stores","stores"]},
-      {"name":"store_sites","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["stores","sites"]},
-      {"name":"inactive_hits","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["stores","inactive_hits"]},
-      {"name":"inactive_written","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["stores","inactive_bytes_written"]},
-      {"name":"menu_heap","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","menu","owned","peak"]},
-      {"name":"card_heap","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","card","owned","peak"]},
-      {"name":"half_press_heap","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","half_press","owned","peak"]},
-      {"name":"heap_refused","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","refused"],"expected":0},
-      {"name":"projection","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","projection"]},
-      {"name":"span","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","span"]},
-      {"name":"remainder","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","remainder"]},
-      {"name":"escaped","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["escaped","count"]},
-      {"name":"strict_refused","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["escaped","strict_refused"]},
-      {"name":"kernel_max","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["kernel_slots","maximum"]},
-      {"name":"kernel_entries","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["kernel_slots","entries"]},
-      {"name":"reserve","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","reserve"]},
-      {"name":"kernel_charge","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","kernel"]},
-      {"name":"prologue","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","prologue"]},
-      {"name":"callback","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","callback"]},
-      {"name":"band","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","band"]},
-      {"name":"closed_sum","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","closed_sum"]},
-      {"name":"allocation","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","allocation"]},
-      {"name":"spare","path":"private-data/scratch/Task43InPlace/runs/20261205T162156Z-requal-task43-record-facts/result/facts.json","pointer":["size","spare"]}
+      {"name":"dat_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["dat_sha256"],"expected":"ee1c12ff3b7ca54c8881e1d95853bdf01fc493e8500786737bbcbb3bb58a9752"},
+      {"name":"elf_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["elf_sha256"],"expected":"02ec6fecbe32f2d1b8d8c509b2ed4274fc39d2740f8b52e88947564acab732d9"},
+      {"name":"body_sha256","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["body_sha256"],"expected":"bb065fad424f646e0c085cadc127180e16aad41f3a31ed4654c6de4d87ea517e"},
+      {"name":"stack_bytes","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","stack_bytes"]},
+      {"name":"touched","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["touched_max"]},
+      {"name":"touched_min","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["touched_min"],"expected":7336},
+      {"name":"wake_window","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["routes","wake","window_touched"]},
+      {"name":"driver_direct","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["driver_direct"]},
+      {"name":"direct_budget","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["direct_budget"]},
+      {"name":"initializer_direct","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["initializer_direct"]},
+      {"name":"owner_verdict","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["owner","verdict"],"expected":"equal"},
+      {"name":"owner_compared","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["owner","compared_bytes"]},
+      {"name":"owner_normalized","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["owner","normalized_words"]},
+      {"name":"owner_padding","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["owner","padding_bytes"]},
+      {"name":"owner_inactive","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["owner","inactive_bytes"]},
+      {"name":"stores","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["stores","stores"]},
+      {"name":"store_sites","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["stores","sites"]},
+      {"name":"inactive_hits","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["stores","inactive_hits"]},
+      {"name":"inactive_written","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["stores","inactive_bytes_written"]},
+      {"name":"menu_heap","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","menu","owned","peak"]},
+      {"name":"card_heap","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","card","owned","peak"]},
+      {"name":"half_press_heap","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","half_press","owned","peak"]},
+      {"name":"heap_refused","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["pooled_heap","refused"],"expected":0},
+      {"name":"projection","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","projection"]},
+      {"name":"span","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","span"]},
+      {"name":"remainder","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["body_b","remainder"]},
+      {"name":"escaped","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["escaped","count"]},
+      {"name":"strict_refused","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["escaped","strict_refused"]},
+      {"name":"kernel_max","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["kernel_slots","maximum"]},
+      {"name":"kernel_entries","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["kernel_slots","entries"]},
+      {"name":"reserve","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","reserve"]},
+      {"name":"kernel_charge","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","kernel"]},
+      {"name":"prologue","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","prologue"]},
+      {"name":"callback","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","callback"]},
+      {"name":"band","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","band"]},
+      {"name":"closed_sum","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","closed_sum"]},
+      {"name":"allocation","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","allocation"]},
+      {"name":"spare","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","spare"]},
+      {"name":"shutter_heap","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["routes","capture","heap_peak"]},
+      {"name":"shutter_headroom","path":"private-data/scratch/Task43InPlace/runs/20261205T065116Z-requal-task43-depth-capture/result/heap-facts.json","pointer":["headroom_vs_span"]},
+      {"name":"callback_entries","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","callback_entries"]},
+      {"name":"full_sum","path":"private-data/scratch/Task43InPlace/runs/20261205T165215Z-requal-task43-record-facts/result/facts.json","pointer":["size","full_sum"]}
     ]
   },
   {
