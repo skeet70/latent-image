@@ -85,9 +85,24 @@ word!(
 pub enum RowChild {
     Leaf,
     Node(NodeRef),
-    /// A child word read from linked package data or past a terminator, by
-    /// its record address.
+}
+
+/// A child word as the engine reads it: from the tree, or by its record
+/// address from linked package data or memory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Child {
+    Leaf,
+    Node(NodeRef),
     Record(RecordAddress),
+}
+
+impl From<RowChild> for Child {
+    fn from(child: RowChild) -> Self {
+        match child {
+            RowChild::Leaf => Self::Leaf,
+            RowChild::Node(node) => Self::Node(node),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,27 +133,31 @@ impl Values {
             Self::Rows(rows) => rows.len(),
             Self::Linked(words) => words
                 .chunks_exact(2)
-                .position(|pair| pair[0] == RowToken::TERMINATOR.get() && pair[1] == 0)
+                .position(|pair| matches!(pair, [token, 0] if *token == RowToken::TERMINATOR.get()))
                 .unwrap_or(words.len() / 2),
         }
     }
 
-    /// Row `index` when it is before the terminator.
-    pub fn row(self, index: usize) -> Option<Row> {
-        if index >= self.len() {
-            return None;
-        }
+    /// The token of row `index` when it is before the terminator.
+    pub fn token(self, index: usize) -> Option<RowToken> {
         match self {
             Self::Null => None,
-            Self::Rows(rows) => rows.get(index).copied(),
-            Self::Linked(words) => {
-                let token = RowToken::new(*words.get(2 * index)?);
-                let child = match *words.get(2 * index + 1)? {
-                    0 => RowChild::Leaf,
-                    record => RowChild::Record(RecordAddress::new(record)),
-                };
-                Some(Row { token, child })
-            }
+            Self::Rows(rows) => rows.get(index).map(|row| row.token),
+            Self::Linked(words) if index < self.len() => words.get(2 * index).map(|&token| RowToken::new(token)),
+            Self::Linked(_) => None,
+        }
+    }
+
+    /// The child of row `index` when it is before the terminator.
+    pub fn child(self, index: usize) -> Option<Child> {
+        match self {
+            Self::Null => None,
+            Self::Rows(rows) => rows.get(index).map(|row| row.child.into()),
+            Self::Linked(words) if index < self.len() => words.get(2 * index + 1).map(|&word| match word {
+                0 => Child::Leaf,
+                record => Child::Record(RecordAddress::new(record)),
+            }),
+            Self::Linked(_) => None,
         }
     }
 }

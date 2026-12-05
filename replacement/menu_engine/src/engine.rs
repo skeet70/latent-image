@@ -18,7 +18,7 @@ use super::frame::{
 };
 use super::frame::{word, NodeId, NodeType};
 use super::state::{CursorFrame, EngineState, LastMove, MenuOpen, RowCount, RowState, StackDepth, ROW_STATES, STACK_FRAMES};
-use super::tree::{Availability, Node, NodeIndex, NodeRef, NodeWord10, Remember, Row, RowChild, Tree, Values, Wrap};
+use super::tree::{Availability, Child, Node, NodeIndex, NodeRef, NodeWord10, Remember, Tree, Values, Wrap};
 
 word!(
     /// The node word of a stage event, and the node argument the engine passes
@@ -485,19 +485,21 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
 
     /// `values[row]` of `node` from the tree, `None` past the terminator or
     /// for a null values pointer.
-    fn tree_row(&self, node: NodeRef, row: RowIndex) -> Result<Option<Row>, Refusal> {
+    fn tree_row(&self, node: NodeRef, row: RowIndex) -> Result<Option<(RowToken, Child)>, Refusal> {
         let values = self.node(node)?.values;
         let index = row.get() as usize;
-        let len = values.len();
-        if !values.is_present() || index > len {
+        if !values.is_present() || index > values.len() {
             return Ok(None);
         }
-        Ok(Some(values.row(index).unwrap_or(Row { token: RowToken::TERMINATOR, child: RowChild::Leaf })))
+        Ok(Some(match (values.token(index), values.child(index)) {
+            (Some(token), Some(child)) => (token, child),
+            _ => (RowToken::TERMINATOR, Child::Leaf),
+        }))
     }
 
     fn token(&mut self, node: NodeRef, row: RowIndex) -> Result<RowToken, Refusal> {
-        if let Some(found) = self.tree_row(node, row)? {
-            return Ok(found.token);
+        if let Some((token, _)) = self.tree_row(node, row)? {
+            return Ok(token);
         }
         if !self.node(node)?.values.is_present() && row.get() == 0 {
             return Err(Refusal::NullValues);
@@ -508,16 +510,16 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     /// The node a child word names, `None` for a leaf.
     fn child(&mut self, node: NodeRef, row: RowIndex) -> Result<Option<NodeRef>, Refusal> {
         let child = match self.tree_row(node, row)? {
-            Some(found) => found.child,
+            Some((_, child)) => child,
             None => match self.services.row_word(&self.state, node, row, RowWord::Child) {
-                0 => RowChild::Leaf,
-                record => RowChild::Record(RecordAddress::new(record)),
+                0 => Child::Leaf,
+                record => Child::Record(RecordAddress::new(record)),
             },
         };
         match child {
-            RowChild::Leaf => Ok(None),
-            RowChild::Node(child) => Ok(Some(child)),
-            RowChild::Record(record) => self.services.node_at(record).map(Some).ok_or(Refusal::UnknownChild),
+            Child::Leaf => Ok(None),
+            Child::Node(child) => Ok(Some(child)),
+            Child::Record(record) => self.services.node_at(record).map(Some).ok_or(Refusal::UnknownChild),
         }
     }
 
@@ -577,8 +579,8 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         let node = self.node(node)?;
         let mut hidden = 0u32;
         for index in 0..node.values.len() {
-            let Some(row) = node.values.row(index) else { break };
-            if row.token == token {
+            let Some(row_token) = node.values.token(index) else { break };
+            if row_token == token {
                 return Ok((index as u32).wrapping_sub(hidden));
             }
             if mode == OrdinalMode::Visible && Self::queried(node) && self.row_state(index as u32)? == RowState::HIDDEN {
@@ -745,7 +747,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
             self.set_remembered(index.get(), token)?;
         }
         if index == PROPERTY_NODE && R::PROPERTY_WRITE {
-            let remembered = self.state.remembered[PROPERTY_NODE.get() as usize];
+            let remembered = self.state.remembered.get(PROPERTY_NODE.get() as usize).copied().ok_or(Refusal::BlockWord)?;
             let value = RowIndex::new(self.ordinal(remembered, OrdinalMode::Index)?);
             self.perform(Effect::PropertyWrite { property: PropertyId::REMEMBERED_7A, value });
         }
@@ -867,7 +869,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
             let cursor = self.state.live.cursor;
             let ordinal = self.visible_ordinal_at(cursor)?.get();
             if page {
-                if ordinal % rows_per_page == 0 {
+                if remainder(ordinal, rows_per_page) == 0 {
                     break;
                 }
             } else {
@@ -1126,7 +1128,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
             }
             while depth > 0 {
                 depth -= 1;
-                match pending[depth] {
+                match pending.get(depth).copied().ok_or(Refusal::ChainDepth)? {
                     Pending::Store(slot) => self.store(slot),
                     Pending::AfterNestedPop if result => {
                         if let Some(follow) = self.framed_follow_after_nested_pop()? {
@@ -1359,7 +1361,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         self.state.stack = [CursorFrame::ZERO; STACK_FRAMES];
         self.state.live = CursorFrame::ZERO;
         self.state.total = RowCount::new(self.count(CountMode::All)?);
-        let remembered = self.state.remembered[index.index()];
+        let remembered = self.state.remembered.get(index.index()).copied().ok_or(Refusal::RegistrySlot)?;
         self.state.live.cursor = RowIndex::new(self.ordinal(remembered, OrdinalMode::Index)?);
         let opened = self.open_rows(OpenMode::Open(StageKind::Open), node_word, Direction::Down)?;
         if self.finish_open(opened)? {
@@ -1419,11 +1421,11 @@ impl RowValues for RowsView {
     }
 
     fn token(self, row: RowIndex) -> RowToken {
-        self.0.row(row.get() as usize).map_or(RowToken::TERMINATOR, |row| row.token)
+        self.0.token(row.get() as usize).unwrap_or(RowToken::TERMINATOR)
     }
 
     fn has_child(self, row: RowIndex) -> bool {
-        self.0.row(row.get() as usize).is_some_and(|row| row.child != RowChild::Leaf)
+        self.0.child(row.get() as usize).is_some_and(|child| child != Child::Leaf)
     }
 }
 
@@ -1491,6 +1493,11 @@ impl<'a> FrameCells for View<'a> {
     fn page(&self, rows: RowsPerPage, visible: VisibleOrdinal) -> PageNumber {
         PageNumber::new(divide(rows.get().wrapping_add(visible.get()), rows.get()))
     }
+}
+
+/// `numerator % divisor` without a library call, by `divide`.
+fn remainder(numerator: u32, divisor: u32) -> u32 {
+    numerator.wrapping_sub(divide(numerator, divisor).wrapping_mul(divisor))
 }
 
 /// Unsigned division without a library call; a zero divisor gives 0 where

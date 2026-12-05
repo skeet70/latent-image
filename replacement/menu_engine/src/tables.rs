@@ -8,13 +8,13 @@ use super::block::{decode, mirror, DecodeError, RecordTable};
 use super::engine::{apply, Effect, EngineServices, Refusal, RowWord, StageEvent, StageKind, StageNode, UiStateWord, CHAIN};
 use super::frame::{FrameDepth, MenuClass, MenuFrameSnapshot, RowIndex, RowToken};
 use super::state::{EngineState, MenuOpen, RowState, ROW_STATES, STACK_FRAMES};
-use super::tree::{NodeIndex, NodeRef, RowChild, Tree, REGISTRY_SLOTS};
+use super::tree::{Child, NodeIndex, NodeRef, Tree, REGISTRY_SLOTS};
 
 #[allow(unused_imports)]
 use super::{
     block::RecordAddress,
     frame::{NodeId, NodeType, RowsPerPage},
-    tree::{Availability, Label, Node, NodeWord10, Remember, Row, StringId, TreeIdentity, Values, Wrap},
+    tree::{Availability, Label, Node, NodeWord10, Remember, Row, RowChild, StringId, TreeIdentity, Values, Wrap},
 };
 
 include!(env!("RB_MENU_ENGINE_TREE"));
@@ -35,8 +35,8 @@ fn node(node: NodeRef) -> &'static Node {
     TREE.node(node).expect("in the tree")
 }
 
-fn children(of: &Node) -> impl Iterator<Item = RowChild> + '_ {
-    (0..of.values.len()).filter_map(move |index| of.values.row(index)).map(|row| row.child)
+fn children(of: &Node) -> impl Iterator<Item = Child> + '_ {
+    (0..of.values.len()).filter_map(move |index| of.values.child(index))
 }
 
 fn ancestors(of: NodeRef) -> Vec<NodeRef> {
@@ -55,7 +55,7 @@ fn height(of: NodeRef, seen: usize) -> usize {
     assert!(seen <= TREE.nodes.len(), "child cycle at {of:?}");
     children(node(of))
         .filter_map(|child| match child {
-            RowChild::Node(child) => Some(1 + height(child, seen + 1)),
+            Child::Node(child) => Some(1 + height(child, seen + 1)),
             _ => None,
         })
         .max()
@@ -76,7 +76,7 @@ fn every_reference_in_the_tree_names_a_node() {
         let of = node(at);
         assert!(of.parent.map_or(true, valid), "{at:?} parent");
         for child in children(of) {
-            assert!(!matches!(child, RowChild::Node(child) if !valid(child)), "{at:?} child");
+            assert!(!matches!(child, Child::Node(child) if !valid(child)), "{at:?} child");
         }
     }
     assert!(TREE.registry.iter().flatten().all(|&node| valid(node)));
@@ -100,7 +100,7 @@ fn the_record_table_serves_the_tree_and_every_engine_state_decodes() {
 fn every_linked_values_array_holds_only_leaf_rows() {
     for at in refs() {
         if let Values::Linked(_) = node(at).values {
-            assert!(children(node(at)).all(|child| child == RowChild::Leaf), "{at:?}");
+            assert!(children(node(at)).all(|child| child == Child::Leaf), "{at:?}");
         }
     }
 }
