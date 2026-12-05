@@ -130,14 +130,14 @@ The older non-Root banks (`DisplayRender`, `FileServiceRead`, `DisplayScanout` i
 
 The bank's code at `0xa9b8a0` executes from image 4's hook. Its execute permission comes from boot-record region 0 (`[0,0x40000000)`, XN clear, E-XM1-MPU-BOOT-RECORD-150) unless a higher-numbered region overrides it there.
 
-From the bytes (`lz/id4.dis`): image 4 programs regions 5-7 only through `0x61c700` (RGNR, DRACR = 3, DRBAR, DRSR) and clears them through `0x61c724`. DRACR 3 is AP `000` (no access), XN clear, so regions 5-7 are no-access guards, not execute-never regions. Their worker `0x73ba50` enables only the subregions that lie wholly inside the requested `[start, start+length)`, so a guard never extends past its request. The requests come from `0x73badc` at four sites:
+From the bytes (`lz/id4.dis`): image 4 programs regions 5-7 only through `0x61c700` (RGNR, DRACR = 3, DRBAR, DRSR) and clears them through `0x61c724`. DRACR 3 is AP `000` with XN clear: no access at all, so a guard blocks instruction fetch as well as loads and stores wherever it is enabled. What protects the bank is that no guard covers it. The worker `0x73ba50` enables only the subregions that lie wholly inside the requested `[start, start+length)`, so a guard never extends past its request. The requests come from `0x73badc` at four sites:
 - `0x73bcdc`: the plain-image window from the table descriptor at `0x61c1a4` (`0x1100000`, `0x360000`, E-SEGTABLE-RUNTIME-150);
 - `0x73bdd8`: a sub-range of the same window, from the lowest extent row above a cursor to the window's end, which is saved at `0x40a6c7e0`;
 - `0x73bc14` and `0x73bc34`: callbacks registered through `0x6b0aa8`/`0x6b0e1c`, which re-apply the saved window or the saved sub-range.
 
 Every guard therefore lies inside `[0x1100000,0x1460000)` and none covers `0xa9b880`-`0xa9b910` [static-inference over byte-read; the extent rows and cursor values are runtime table data]. Writes by code outside these setters are not excluded (E-XM1-MPU-BOOT-RECORD-150's limit).
 
-On body B, the TS1 sampler (run `private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts`, recorded on main) read MPUIR (8 regions) and SCTLR (MPU on), not the region registers. TS1's code executed at `0x00a858a8` in image-4 BSS on body B (its `ts1-decode.json` placement), 88 KiB below the bank. That shows no region forbade execution at that address, and says nothing about region 5-7 placement at `0xa9b8a0`. The point stays open as a silicon measurement; a prefetch abort there would be a hang ended by battery removal, not a write.
+On body B, E-BODY-B-CPU-IDENTITY-150 read MPUIR (8 regions) and SCTLR (MPU on), not the region registers. TS1's code executed at `0x00a858a8` in image-4 BSS on body B (its `ts1-decode.json` placement), 88 KiB below the bank. That shows no region forbade execution at that address, and says nothing about region 5-7 placement at `0xa9b8a0`. The point stays open as a silicon measurement. A prefetch abort there enters the record's stub hang or, after the vector rewrite, loader A's crash path `0x40cac`, whose registered hook is not traced; battery removal ends it.
 
 ## 5. Read plans for the camera session
 
@@ -160,7 +160,7 @@ Attach USB only after the shooting screen, on a start without DISP/BACK; the upd
 - The ROM's mode-1 path is not run: no SD controller grammar, FAT parse or 23 MiB card transfer, and the controller and SRAM state the ROM leaves are mode 4's (NAND controller initialized, `0xfff98000` mode bits for mode 4). The stock record re-initializes storage at `0x2034`.
 - The probe's mode-1 code paths are exercised only to the shooting menu on the first-start route. No capture, playback, settings retention, power-off or USB route was driven.
 - Regions 5-7 at `0xa9b8a0` on silicon are unmeasured (section 4.3).
-- The heap overrun of #180 and the lens safety contract apply unchanged to Root-based images; the Root candidate image was built, not run.
+- The lens safety contract applies unchanged to Root-based images, and this work does not evaluate them against #180's landed fix; the Root candidate image was built, not run.
 - No card image is built; the FAT32 card and its ROM-model check (`BootCard.mountRom`, generalized to a 23 MiB file) remain.
 - Silicon timing, card compatibility and cache behaviour are not modelled.
 
