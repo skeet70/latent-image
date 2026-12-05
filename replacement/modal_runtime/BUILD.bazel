@@ -740,7 +740,7 @@ haskell_test(
 haskell_binary(
     name = "menu-engine-pair-native",
     srcs = ["MenuEnginePairNativeMain.hs"],
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
     visibility = ["//visibility:public"],
     deps = [
         "//emulation:native-observation",

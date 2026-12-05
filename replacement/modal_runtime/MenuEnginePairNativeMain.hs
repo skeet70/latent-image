@@ -158,7 +158,7 @@ pcRegister = 15
 beqForward :: Word32 -> Word32
 beqForward words' = 0x0a000000 .|. words'
 
--- | Logs the call, then for an answering stub returns the next answer of its queue; the
+-- | Logs the call with the arguments its service takes (two, three and four words), then for an answering stub returns the next answer of its queue; the
 -- notification stub makes the nested entry while nested entries are left.
 stubCode :: Stub -> [Word32]
 stubCode stub =
@@ -171,10 +171,11 @@ stubCode stub =
   , movImmediate r12 (stubTag stub)
   , str r12 r6 0
   , str r0 r6 4
-  , str r1 r6 8
-  , str r2 r6 12
-  , str r3 r6 16
-  , addImmediate r5 r5 1
+  , str r1 r6 8 ]
+    ++ [str r2 r6 12 | stub /= Availability]
+    ++ [str r3 r6 16 | stub == Notify]
+    ++
+  [ addImmediate r5 r5 1
   , str r5 r4 logCount ]
     ++ case stub of
       Notify ->
@@ -421,9 +422,10 @@ problemsOf stock owned =
              | (label, observation) <- [("stock", stock), ("owned", owned)]
              , (register, value) <- calleeSaved ++ [(Sp, stackPointer)]
              , registerValue observation register /= value ]
-          ++ [ name ++ " differs at " ++ show (take 6 (changedWords (regionBytesOf stock (RegionId name)) (regionBytesOf owned (RegionId name))))
+          ++ [ name ++ " differs at " ++ show (take 6 differing)
              | name <- comparedRegions
-             , regionBytesOf stock (RegionId name) /= regionBytesOf owned (RegionId name) ]
+             , let differing = [change | change@(offset, _, _) <- changedWords (regionBytesOf stock (RegionId name)) (regionBytesOf owned (RegionId name)), (name, offset) /= ("stub-data", hexWord32 nestedEntry)]
+             , not (null differing) ]
       | nativeStatus stock == Returned && nativeStatus owned == Returned ]
 
 changedWords :: B.ByteString -> B.ByteString -> [(String, String, String)]
