@@ -23,6 +23,7 @@ usage :: String
 usage = unlines
   [ "usage: build-sd-ram-image FFLZD build OFFICIAL_DAT [--candidate DAT] PRIVATE_DATA_SUBDIRECTORY"
   , "       build-sd-ram-image FFLZD compare-fujimod OFFICIAL_DAT FUJIMOD_FFBOOT FUJIMOD_FFSYS PRIVATE_DATA_SUBDIRECTORY"
+  , "       build-sd-ram-image FFLZD compare-ram FFBOOT RAM_DUMP FUNCTION_RANGES_TSV OUTPUT_JSON"
   ]
 
 privateOutput :: FilePath -> IO FilePath
@@ -125,14 +126,50 @@ compareFujimod decoder officialPath ffbootPath ffsysPath outArg = do
       byte value = let text = showHex value "" in replicate (2 - length text) '0' ++ text
   unless (B.length production == B.length fujiBoot) (H.failH "production and FujiMod images differ in length")
   writeFile (output </> "self-check.txt") report
+  BL.writeFile (output </> "self-check.json") (encode (object
+    [ "official_dat" .= datValue (officialFirmware official)
+    , "fujimod_ffboot_sha256" .= fujiBootDigest, "fujimod_ffsys_sha256" .= fujiSysDigest
+    , "comparison_ffboot_sha256" .= comparisonDigest, "ffsys_sha256" .= sysDigest
+    , "ffboot_equal" .= bootEqual, "ffsys_equal" .= sysEqual
+    , "production_ffboot_sha256" .= productionDigest
+    , "production_differing_bytes" .= length differences
+    , "production_differing_outside_stub" .= [object ["offset" .= hexWord offset, "production" .= byte ours, "fujimod" .= byte theirs] | (offset,ours,theirs) <- listed]
+    ]) <> "\n")
   putStr report
   unless (bootEqual && sysEqual) (H.failH "self-check failed: the comparison mode does not reproduce FujiMod's files")
   putStrLn "self-check passed. No camera, card or USB I/O was performed."
+
+-- | Compares a RAM dump with the image it started from over the decomp's function ranges and
+-- the bank record; exits nonzero when a code byte differs.
+compareRam :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+compareRam imagePath ramPath rangesPath outPath = do
+  image <- H.readRegular (32*1024*1024) =<< resolve imagePath
+  ram <- H.readRegular (32*1024*1024) =<< resolve ramPath
+  rangeText <- H.readRegular (64*1024*1024) =<< resolve rangesPath
+  functions <- either H.failH pure (parseFunctionRanges rangeText)
+  let ranges = functions ++ maybe [] pure (bankCodeRange image)
+  differing <- either H.failH pure (codeDifferences ranges image ram)
+  digests <- mapM H.sha256 [image, ram, rangeText]
+  let total = length (filter id (B.zipWith (/=) image ram))
+      rangeValue range = object ["name" .= rangeName range, "address" .= hexWord (rangeAddress range), "bytes" .= rangeBytes range]
+      intact = null differing
+  out <- resolve outPath
+  BL.writeFile out (encode (object
+    [ "image_sha256" .= (digests !! 0), "ram_sha256" .= (digests !! 1), "function_ranges_sha256" .= (digests !! 2)
+    , "code_ranges" .= length ranges, "code_bytes" .= sum (map rangeBytes ranges)
+    , "bank_record" .= fmap rangeValue (bankCodeRange image)
+    , "differing_bytes" .= total
+    , "code_ranges_differing" .= [object ["range" .= rangeValue (differingRange d), "differing_bytes" .= differingBytes d] | d <- differing]
+    , "code_intact" .= intact
+    ]) <> "\n")
+  putStrLn (show total ++ " differing bytes; " ++ show (length differing) ++ " of " ++ show (length ranges) ++ " code ranges differ")
+  unless intact (H.failH "code bytes differ from the image")
 
 run :: [String] -> IO ()
 run (decoder:"build":official:"--candidate":candidate:[output]) = build (DecoderExecutable decoder) official (Just candidate) output
 run [decoder,"build",official,output] = build (DecoderExecutable decoder) official Nothing output
 run [decoder,"compare-fujimod",official,ffboot,ffsys,output] = compareFujimod (DecoderExecutable decoder) official ffboot ffsys output
+run [_,"compare-ram",image,ram,ranges,output] = compareRam image ram ranges output
 run _ = H.failH usage
 
 main :: IO ()

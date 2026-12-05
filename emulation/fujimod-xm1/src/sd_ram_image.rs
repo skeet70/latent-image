@@ -99,6 +99,10 @@ impl RamImage {
     pub fn read(path: &Path) -> Result<Self, String> {
         Self::new(std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?)
     }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

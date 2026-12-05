@@ -9,13 +9,16 @@ module SdRamImage
   , MarkerStub, readMarkerStub, Mechanism (..)
   , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), SdRamImage (..)
   , composeSdRamImage, renderImage, powerHoldSystemConfig, byteDifferences
+  , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, codeDifferences
   ) where
 
 import Control.Exception (bracket_)
 import Control.Monad (forM, forM_, unless, when)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
 import Data.List (sortOn)
 import Data.Word (Word8, Word32)
+import Numeric (readHex)
 import BootCard (Config, powerHoldConfig, stockConfig)
 import FirmwareComponents
 import qualified FujiAF.Host as H
@@ -322,3 +325,47 @@ byteDifferences a b = go 0 a b
       Nothing -> []
       Just offset -> (base+offset, B.index x offset, B.index y offset)
         : go (base+offset+1) (B.drop (offset+1) x) (B.drop (offset+1) y)
+
+-- | A code extent in RAM: a function row of the x70view decomp index, or the bank record.
+data CodeRange = CodeRange
+  { rangeAddress :: Word32
+  , rangeBytes :: Int
+  , rangeName :: String
+  } deriving (Eq, Show)
+
+data RangeDifference = RangeDifference
+  { differingRange :: CodeRange
+  , differingBytes :: Int
+  } deriving (Eq, Show)
+
+-- | The `range` rows of an `xm1-decomp-index` TSV: kind, unit, section, address, offset, size,
+-- SHA-256, name.
+parseFunctionRanges :: B.ByteString -> Either String [CodeRange]
+parseFunctionRanges text = mapM row [fields | line <- BC.lines text, let fields = BC.split '\t' line, take 1 fields == [BC.pack "range"]]
+  where
+    row fields = case map BC.unpack fields of
+      [_, _, _, '0':'x':address, _, size, _, name] | [(a,"")] <- readHex address, [(n,"")] <- reads size, n > 0 ->
+        Right (CodeRange a n name)
+      other -> Left ("malformed function-range row: " ++ unwords other)
+
+-- | The fixed-image record a RAM image carries at `imageBase`, header and body.
+bankCodeRange :: B.ByteString -> Maybe CodeRange
+bankCodeRange image
+  | B.length image >= base + 12 && U.word32At image base == L.recordMagic && U.word32At image (base+4) == L.imageBase =
+      Just (CodeRange L.imageBase (fromIntegral (U.word32At image (base+8))) "bank record")
+  | otherwise = Nothing
+  where base = fromIntegral L.imageBase
+
+-- | The ranges whose bytes differ between `image` and `ram`, with the count of differing bytes.
+-- Both must be the same length and contain every range.
+codeDifferences :: [CodeRange] -> B.ByteString -> B.ByteString -> Either String [RangeDifference]
+codeDifferences ranges image ram = do
+  unless (B.length image == B.length ram) (Left "image and RAM lengths differ")
+  fmap concat $ forM ranges $ \range -> do
+    let start = fromIntegral (rangeAddress range)
+        end = start + rangeBytes range
+        piece = B.take (rangeBytes range) . B.drop start
+    unless (end <= B.length image) (Left ("code range " ++ rangeName range ++ " leaves the image"))
+    let ours = piece image
+        theirs = piece ram
+    pure [RangeDifference range count | ours /= theirs, let count = length (filter id (B.zipWith (/=) ours theirs))]

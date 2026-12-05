@@ -63,6 +63,13 @@ fn machine() -> Machine {
     Machine::new(document, session).unwrap()
 }
 
+/// A fresh directory for one test's receipt and RAM dump.
+fn receipt_directory(name: &str) -> std::path::PathBuf {
+    let directory = std::env::temp_dir().join(format!("sd-ram-image-{name}-{}", std::process::id()));
+    std::fs::create_dir(&directory).unwrap();
+    directory
+}
+
 #[test]
 fn the_swapped_image_runs_from_the_handoff_with_the_power_hold_set() {
     let mut machine = machine();
@@ -75,10 +82,14 @@ fn the_swapped_image_runs_from_the_handoff_with_the_power_hold_set() {
     assert_eq!(machine.word(MARK).unwrap(), MARK_VALUE);
     open.stop(&machine);
     assert!(open.commands().none_mutating());
-    let receipt = std::env::temp_dir().join(format!("sd-ram-image-{}.json", std::process::id()));
-    let passed = open.finish(&machine, &receipt).unwrap();
-    std::fs::remove_file(&receipt).unwrap();
+    let directory = receipt_directory("swap");
+    let passed = open.finish(&machine, &directory.join("sd-ram-image.json")).unwrap();
+    let dump = std::fs::read(directory.join("ram-at-finish.bin")).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
     assert!(passed);
+    let mut expected = image(false).bytes().to_vec();
+    expected[MARK as usize..MARK as usize + 4].copy_from_slice(&MARK_VALUE.to_le_bytes());
+    assert!(dump == expected, "the dump is the image with the one word the image wrote");
 }
 
 #[test]
@@ -91,8 +102,8 @@ fn a_nand_program_command_after_the_swap_fails_the_receipt() {
     let mutating = &open.commands().mutating;
     assert_eq!(mutating.len(), 1);
     assert_eq!((mutating[0].command, mutating[0].value), (NandCommand::Program, 0x80_2362));
-    let receipt = std::env::temp_dir().join(format!("sd-ram-image-program-{}.json", std::process::id()));
-    let passed = open.finish(&machine, &receipt).unwrap();
-    std::fs::remove_file(&receipt).unwrap();
+    let directory = receipt_directory("program");
+    let passed = open.finish(&machine, &directory.join("sd-ram-image.json")).unwrap();
+    std::fs::remove_dir_all(&directory).unwrap();
     assert!(!passed);
 }
