@@ -1225,6 +1225,8 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
         putStrLn ("render frame stack: " ++ show (Render.entryDepth frame)
           ++ " bytes + stock margin " ++ show (Render.entryStockMargin frame)
           ++ ", headroom " ++ show (Render.entryHeadroom frame))
+        presenter <- either (H.failH . ("ram-push: " ++)) pure (Render.renderPresentDepths elf inRuntime)
+        forM_ presenter $ \(name, depth) -> putStrLn ("render presenter stack: " ++ name ++ " " ++ show depth ++ " bytes")
         record <- case [s | s <- ELF.elfSymbols elf, ELF.symbolName s == "rb_render_frame_record"] of
           [s] -> pure s
           _ -> H.failH "ram-push: rb_render_frame_record is missing or repeated"
