@@ -18,7 +18,7 @@ if (any($spec[0].write_ranges[]; . == [$address, $address + 4]) | not)
 then error("the resolved context field was not watched") else . end |
 ([$segments[].field[] | select(in_call($start; $end) and .source == "cpu-write" and .physical == $address and .size == 4)]) as $writes |
 ([$writes[] | select(.value == 9)]) as $publications |
-(if $lane == "file-stock" then 7414372 elif $lane == "nominal" then 12322192 elif $lane == "control" then null
+(if $lane == "control" then null elif $lane == "file-stock" or $lane == "nominal" then $store
  else error("invalid volume role") end) as $store |
 if $store == null then
   if ($publications | length) != 0 or ($writes[-1].value != 0) then error("control did not omit the kind publication") else . end
