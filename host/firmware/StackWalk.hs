@@ -199,11 +199,19 @@ classify strictness address word = case A32.decode address word of
   vfpDataProcessing = word .&. 0x0f000e10 == 0x0e000a00
   vfpCoreTransfer = word .&. 0x0f000e10 == 0x0e000a10 && field 15 12 `notElem` [13, 15]
   vfpLoad = word .&. 0x0f300e00 == 0x0d100a00
+  -- VSTR: cond 1101 UD00 Rn Vd 101s imm8, an immediate-offset store without writeback.
+  vfpStore = word .&. 0x0f300e00 == 0x0d000a00
   strictVfp
     | field 31 28 == 14, word .&. 0x0fbf0f00 == 0x0d2d0b00, Just bytes <- vfpStackBytes = Reserve (4 * bytes)
     | field 31 28 == 14, word .&. 0x0fbf0f00 == 0x0cbd0b00, Just bytes <- vfpStackBytes = Release (4 * bytes)
     | vfpStatusTransfer || vfpDataProcessing || vfpCoreTransfer || vfpLoad = Neutral
+    | vfpStore = strictVfpStore
     | otherwise = Refuse FloatingPoint
+  -- The R4F's VFPv3-D16 has no d16-d31, and a PC-relative store writes code.
+  strictVfpStore
+    | field 19 16 == 15 || (testBit word 8 && testBit word 22) = Refuse FloatingPoint
+    | field 19 16 == 13 && not (testBit word 23) = Refuse BelowStackWrite
+    | otherwise = Neutral
   -- Extension-register transfers: cond 110P UDWL Rn Vd 101x imm8. P=U=W=0 with D=1 is a 64-bit
   -- core transfer, P=1 with W=0 is VLDR/VSTR, P=0 with U=1 and P=1 with U=0, W=1 transfer imm8
   -- words; the other encodings are undefined.

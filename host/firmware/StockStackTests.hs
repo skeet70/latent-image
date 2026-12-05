@@ -184,6 +184,10 @@ main = do
         , ("a store below SP without writeback refuses", depth [0xe50d0004, bxLr] none noTargets noSwitches == Left (Refusal (at 0) W.BelowStackWrite))
         , ("stmdb sp without writeback refuses", depth [0xe90d0010, bxLr] none noTargets noSwitches == Left (Refusal (at 0) W.BelowStackWrite))
         , ("clrex continues", bytesOf (depth [pushR4Lr, 0xf57ff01f, popR4Pc] none noTargets noSwitches) == Just 8)
+        , ("vstr of a single register continues", bytesOf (depth [pushR4Lr, 0xed860a02, popR4Pc] none noTargets noSwitches) == Just 8)
+        , ("vstr below SP refuses", depth [0xed0d0a02, bxLr] none noTargets noSwitches == Left (Refusal (at 0) W.BelowStackWrite))
+        , ("vstr of d16 refuses", depth [0xedc60b02, bxLr] none noTargets noSwitches == Left (Refusal (at 0) W.FloatingPoint))
+        , ("a pc-relative vstr refuses", depth [0xed8f0a02, bxLr] none noTargets noSwitches == Left (Refusal (at 0) W.FloatingPoint))
         , ("msr of a tracked SVC constant keeps the mode", bytesOf (depth [pushR4Lr, 0xe3a00013, 0xe121f000, popR4Pc] none noTargets noSwitches) == Just 8)
         , ("an mrc into the constant's register forgets it",
             depth [pushR4Lr, 0xe3a00013, 0xee110f10, 0xe121f000, popR4Pc] none noTargets noSwitches == Left (ModeChange (at 3)))
