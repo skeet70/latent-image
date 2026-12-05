@@ -525,7 +525,7 @@ parseModalReport limit value = do
   contextSpans <- ModalCount <$> (modalField "context_source_spans" value >>= modalWord)
   unless (countValue contextSpans `elem` [0,16]) (Left "modal context source span count is neither zero nor complete16")
   guard <- modalField "physical_guard" value >>= parseNullable parsePhysicalGuard
-  tasks <- modalField "task_entries" value >>= modalList limit >>= mapM parseTaskEntry
+  tasks <- modalField "task_entries" value >>= modalList limit >>= mapM (parseTaskEntry policy)
   lifetime <- modalField "lifetime" value >>= parseNullable parseLifetimeReceipt
   watch <- modalField "watch" value >>= parseNullable parseModalWatchSummary
   shadow <- maybe (Right Nothing) (parseNullable (parseShadowReport lifetime)) (optionalField "preservation_shadow" value)
@@ -1659,8 +1659,9 @@ parseModalBytes upper (Array bytes) = do
     pure (fromIntegral byte)) (V.toList bytes)
 parseModalBytes _ _ = Left "modal source is not a byte array"
 
-parseTaskEntry :: Value -> Either String TaskEntry
-parseTaskEntry value = do
+-- | An owned entry's task: the scoped policy owns controller 75 alone, the global policy every controller.
+parseTaskEntry :: ModalPolicy -> Value -> Either String TaskEntry
+parseTaskEntry policy value = do
   modalKeys ["core", "pc", "instructions", "controller", "sp", "lr", "cpsr", "identity", "fetch"] value
   core <- modalField "core" value >>= parseCore
   pc <- modalField "pc" value >>= modalWord32
@@ -1684,7 +1685,7 @@ parseTaskEntry value = do
       (nodeBase, creationBase) = case kernel of
         PrimaryKernel -> (0x4005ff0c, 0x4005beac)
         SecondaryKernel -> (0x400efecc, 0x400ebe6c)
-  unless (pc == 0x00bfb028 && controller == CapturedController 75 && taskId >= 1 && taskId <= 120
+  unless (pc == 0x00bfb028 && (policy == GlobalOwned || controller == CapturedController 75) && taskId >= 1 && taskId <= 120
     && node == nodeBase + (taskId - 1) * 56 && creation == creationBase + (taskId - 1) * 40
     && sp `mod` 4 == 0 && stackHigh <= 0x20000000 && stackLow <= physicalSp && physicalSp <= stackHigh
     && cpsr .&. 0x010002bf == 0x13 && (kernel == PrimaryKernel) == (core == Core0))
