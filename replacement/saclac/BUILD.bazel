@@ -914,17 +914,41 @@ haskell_binary(
     ],
 )
 
+haskell_library(
+    name = "task43-transfer-analysis",
+    srcs = ["Replacement/Saclac/Task43Transfers.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:base",
+        "//host:containers",
+        "//host:transformers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
 haskell_binary(
     name = "task43-transfers",
     srcs = ["Task43TransfersMain.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":task43-transfer-analysis",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
         "//host:containers",
-        "//host:transformers",
         "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_test(
+    name = "task43-transfer-analysis-tests",
+    size = "small",
+    srcs = ["Task43TransfersTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":task43-transfer-analysis",
+        "//host:base",
     ],
 )
 
