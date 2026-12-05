@@ -1530,6 +1530,14 @@ runtimeBindingTests ownedInputs = do
         (set "lifetime" (set "retired" (get "r" (object ["r" .= (pairs :: [[Word32]])])) scopedLifetime) (modalBeginRequestJson scopedBase)))
   retiredRequest <- either (error . ("retired declaration fixture: " ++)) pure (parseModalBeginRequest (retiredDeclarationWith retiredPairs))
   check "typed lifetime request preserves adjacent retired extents" (modalBeginRequestJson retiredRequest == retiredDeclarationWith retiredPairs)
+  retiredSource <- maybe (error "retired declaration fixture lacks its lifetime") pure (modalRequestLifetime retiredRequest)
+  let retiredOf = get "retired" . get "lifetime" . modalLifetimeSourceJson
+      pairsValue pairs = get "r" (object ["r" .= (pairs :: [[Word32]])])
+  check "added retired extents join the source's own"
+    (fmap retiredOf (withRetiredExecution [range 0x00c7b000 0x00c7b010] retiredSource)
+      == Right (pairsValue (retiredPairs ++ [[0x00c7b000, 0x00c7b010]])))
+  check "an added retired extent overlapping the source's own refuses"
+    (isLeft (withRetiredExecution [range 0x00c7af00 0x00c7af10] retiredSource))
   mapM_ (\(label, pairs) -> check ("lifetime request refuses retired " ++ label) (isLeft (parseModalBeginRequest (retiredDeclarationWith pairs))))
     [ ("overlap", [[0x00c7aef4, 0x00c7af70], [0x00c7af6c, 0x00c7afc8]])
     , ("unaligned", [[0x00c7aef6, 0x00c7af6c]])

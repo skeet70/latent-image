@@ -26,6 +26,7 @@ module Emulation.ModalObservation
   , ModalHelpers (..)
   , modalScope
   , ModalRequest
+  , modalRequestLifetime
   , modalRequest
   , modalRequestLimit
   , preservationShadowRequest
@@ -875,6 +876,9 @@ parseRecordedModalBeginRequest observation = do
 modalRequestLimit :: ModalRequest -> ModalLimit
 modalRequestLimit (ModalRequest _ _ limit _ _) = limit
 
+modalRequestLifetime :: ModalRequest -> Maybe ModalLifetimeSource
+modalRequestLifetime (ModalRequest _ _ _ source _) = source
+
 data ScopedModalSource = ScopedModalSource ModalLinked ModalScope Sha256 Sha256
 
 parseScopedModalSource :: WatchAddress -> B.ByteString -> B.ByteString -> Value -> Either String ScopedModalSource
@@ -1167,10 +1171,10 @@ checkRetiredExtents retired = do
     && and (zipWith (\(_, high) (low, _) -> high <= low) bounds (drop 1 bounds)))
     (Left "modal retired extents must be at most 64 sorted aligned disjoint canonical extents")
 
--- | Adds retired extents to a bound lifetime source; they must lie outside its runtime.
+-- | Adds retired extents to a bound lifetime source's own; together they must lie outside its runtime.
 withRetiredExecution :: [WatchRange] -> ModalLifetimeSource -> Either String ModalLifetimeSource
 withRetiredExecution retired source = do
-  let sorted = sortOn watchRangeBounds retired
+  let sorted = sortOn watchRangeBounds (lifetimeRetired source ++ retired)
   checkRetiredExtents sorted
   unless (not (any (rangesOverlap (lifetimeRuntime source)) sorted))
     (Left "modal retired extents overlap the uploaded runtime")
