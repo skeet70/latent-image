@@ -111,3 +111,32 @@ rb_menu_engine_guard_failure:
 1:
     b       1b
 .size rb_menu_engine_guard_failure, .-rb_menu_engine_guard_failure
+
+@ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Stores them and the caller's lr after the
+@ magic `RBHL`, then stops at the traced rb_unit_halt_site.
+.section .text.rb_menu_engine_unit_halt,"ax",%progbits
+.balign 4
+.global rb_unit_halt
+.type rb_unit_halt,%function
+rb_unit_halt:
+    movw    r12, #:lower16:rb_unit_halt_record
+    movt    r12, #:upper16:rb_unit_halt_record
+    str     r0, [r12, #4]
+    str     r1, [r12, #8]
+    str     r2, [r12, #12]
+    str     lr, [r12, #16]
+.global rb_unit_halt_site
+rb_unit_halt_site:
+    nop
+1:
+    b       1b
+.size rb_unit_halt, .-rb_unit_halt
+
+.section .data.rb_menu_engine_unit_halt_record,"aw",%progbits
+.balign 4
+.global rb_unit_halt_record
+.type rb_unit_halt_record,%object
+rb_unit_halt_record:
+    .word   0x4c484252
+    .word   0, 0, 0, 0
+.size rb_unit_halt_record, .-rb_unit_halt_record

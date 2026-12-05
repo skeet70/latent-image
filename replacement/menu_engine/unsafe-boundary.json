@@ -11,6 +11,10 @@
       "reason": "Retained engine block, stock service ABI and entry veneer."
     },
     {
+      "path": "src/halt.rs",
+      "reason": "The unit halt's assembly entry in the adapter."
+    },
+    {
       "path": "../bank/tables/menu-tree.rs",
       "reason": "Generated menu-tree section placement."
     },

@@ -7,11 +7,6 @@
       "source": "replacement/render_adapter/tree.rs; retained nested selection resolver"
     },
     {
-      "address": "0x011662a4",
-      "name": "__rb_render_pane_stock_resume",
-      "source": "replacement/render_adapter/entry.S; pane after push r4-r11,lr"
-    },
-    {
       "address": "0x01165aa0",
       "name": "rb_render_call_1165aa0",
       "source": "replacement/render_adapter/pane.rs; retained pane preparation"
@@ -65,16 +60,6 @@
       "address": "0x0112eb38",
       "name": "rb_render_call_112eb38",
       "source": "replacement/render_adapter/pane.rs; final grid text"
-    },
-    {
-      "address": "0x01163f30",
-      "name": "__rb_render_picker_stock_resume",
-      "source": "replacement/render_adapter/entry.S; picker after push r4-r11,lr"
-    },
-    {
-      "address": "0x01164e20",
-      "name": "__rb_render_tree_stock_resume",
-      "source": "replacement/render_adapter/entry.S; tree after push r4-r11,lr"
     },
     {
       "address": "0x00043550",
@@ -225,11 +210,6 @@
       "address": "0x0116e264",
       "name": "rb_render_call_116e264",
       "source": "replacement/render_adapter/tree.rs; stock draw service ABI"
-    },
-    {
-      "address": "0x0061ca2c",
-      "name": "rb_render_call_61ca2c",
-      "source": "replacement/render_adapter/mod.rs; read-only live kind getter, stock snapshot readers shim"
     },
     {
       "address": "0x0004da6c",

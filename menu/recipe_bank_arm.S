@@ -121,9 +121,15 @@ rb_call_stock_present:
 
 .global rb_call_stock_draw_root
 .type rb_call_stock_draw_root,%function
+#if RB_RENDER_UNIT
+@ The renderer unit owns the draw root's body.
+rb_call_stock_draw_root:
+    b       rb_render_draw_root
+#else
 rb_call_stock_draw_root:
     push    {r4, r5, r11, lr}
     b       rb_stock_draw_root_continue
+#endif
 .size rb_call_stock_draw_root, .-rb_call_stock_draw_root
 
 @ Shooting navigation rows have no current-setting label.

@@ -1399,13 +1399,9 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
         H.failH "ram-push: unselected menu value arm is linked"
       pure []
   renderPublications <- if hasPublicationGroup RenderPublication variant
-    then forM (zip3 renderHookAddresses ["rb_render_tree_entry", "rb_render_picker_entry", "rb_render_pane_entry"]
-      ["__rb_render_tree_stock_resume", "__rb_render_picker_stock_resume", "__rb_render_pane_stock_resume"]) $ \(hook, entry, resumeSymbol) -> do
+    then forM (zip renderHookAddresses ["rb_render_tree_entry", "rb_render_picker_entry", "rb_render_pane_entry"]) $ \(hook, entry) -> do
       target <- linked symbols entry
       let address = publicationAddress hook
-      resume <- linked symbols resumeSymbol
-      unless (resume == address + 4) $
-        H.failH "ram-push: render stock resume differs from the hook continuation"
       word <- either H.failH pure $ case extension of
         Nothing -> renderHookWordFor variant base hook target (readWord rc0Plain 0x01100000 address)
         Just layout -> propertyHookWordFor layout base hook target (readWord rc0Plain 0x01100000 address)
@@ -1462,8 +1458,9 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
   linkedBytes <- B.readFile (linkedDir ++ "/linked.bin")
   unless (B.length linkedBytes == fromIntegral (linkedImageEnd - linkedStart)) $
     H.failH "ram-push: linked binary extent differs from its symbols"
+  let modalGlobal = hasPublicationGroup MenuEnginePublication variant
   modalScope <- if hasPublicationGroup Modal75Publication variant
-    then Just <$> modalScopeMetadata base linkedDir symbols linkedStart linkedBytes
+    then Just <$> modalScopeMetadata modalGlobal base linkedDir symbols linkedStart linkedBytes
     else pure Nothing
   publicationsStart <- linked symbols "__ram_push_publications_start"
   publicationsEnd <- linked symbols "__ram_push_publications_end"
@@ -1712,19 +1709,20 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
       <> extensionMetadata))
   setFileMode manifestPath 0o600
   forM_ modalScope $ \scope -> do
-    B.writeFile (out ++ "/modal-scope.json") (encodeCanonical (H.obj
+    B.writeFile (out ++ "/modal-scope.json") (encodeCanonical (H.obj (
       [ ("schema", H.n 1)
-      , ("global_admission", Bool False)
-      , ("controller", H.n 75)
+      , ("global_admission", Bool modalGlobal)
       , ("stock_entry", H.s "0x00bfb028")
-      , ("stock_resume", H.s "0x00bfb02c")
       , ("runtime_sha256", H.s runtimeHash)
       , ("bound_elf", scope)
-      ]))
+      ] <> if modalGlobal then [("machines", H.n 174)]
+           else [("controller", H.n 75), ("stock_resume", H.s "0x00bfb02c")])))
     setFileMode (out ++ "/modal-scope.json") 0o600
 
-modalScopeMetadata :: Word32 -> FilePath -> [LinkSymbol] -> Word32 -> B.ByteString -> IO Value
-modalScopeMetadata base linkedDir symbols linkedStart linkedBytes = do
+-- | The bound modal functions. A global entry is the 4-byte branch to `rb_modal_dispatch` for every machine id; a
+-- scoped entry is the 56-byte controller-75 seam that resumes stock at `0x00bfb02c`.
+modalScopeMetadata :: Bool -> Word32 -> FilePath -> [LinkSymbol] -> Word32 -> B.ByteString -> IO Value
+modalScopeMetadata global base linkedDir symbols linkedStart linkedBytes = do
   elfBytes <- B.readFile (linkedDir ++ "/kernel.elf")
   elf <- either H.failH pure (ELF.parseElf elfBytes)
   elfHash <- H.sha256 elfBytes
@@ -1746,17 +1744,18 @@ modalScopeMetadata base linkedDir symbols linkedStart linkedBytes = do
         && runtimeExecutableBase base <= address && end <= toInteger (runtimeDataBase base)
         && any textContains (ELF.elfSections elf)) $
       H.failH ("ram-push: invalid bound modal function extent: " ++ name)
-    when (name == "rb_modal_entry" && bytes /= 56) $
-      H.failH "ram-push: modal entry seam must be exactly 56 bytes"
+    when (name == "rb_modal_entry" && bytes /= (if global then 4 else 56)) $
+      H.failH "ram-push: modal entry differs from its 4-byte global or 56-byte scoped form"
     unless (and
         [ ELF.byteAt elf at == Just (B.index linkedBytes (fromIntegral (at - linkedStart)))
         | at <- [address .. address + bytes - 1]
         ]) $
       H.failH ("ram-push: bound ELF differs from linked modal bytes: " ++ name)
     pure (name, H.obj [("address", H.s (hex32 address)), ("size", H.n (fromIntegral bytes))])
-  resume <- linked symbols "__rb_modal_stock_resume"
-  unless (resume == 0x00bfb02c) $
-    H.failH "ram-push: modal stock resume moved"
+  unless global $ do
+    resume <- linked symbols "__rb_modal_stock_resume"
+    unless (resume == 0x00bfb02c) $
+      H.failH "ram-push: modal stock resume moved"
   pure (H.obj [("sha256", H.s elfHash), ("functions", H.obj ranges)])
 
 assemble :: Word32 -> [(Word32, B.ByteString)] -> IO B.ByteString

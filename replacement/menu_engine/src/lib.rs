@@ -9,6 +9,7 @@
 pub mod block;
 pub mod engine;
 pub mod frame;
+pub mod halt;
 pub mod state;
 pub mod tree;
 

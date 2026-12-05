@@ -191,6 +191,10 @@ engine_sources=()
 if (( ${#engine_link[@]} )); then
   engine_sources=(replacement/property_service/storage-boundary.S)
 fi
+render_unit=()
+case "${RB_PUBLICATION_GROUPS:-}" in
+  modal75,menu-engine,render|modal75,menu-engine,render,render-frame) render_unit=(-DRB_RENDER_UNIT=1) ;;
+esac
 for src in menu/recipe_bank_arm.S menu/recipe_bank_probe.c menu/recipe_bank_hook.c \
   menu/recipe_bank_storage.c menu/recipe_bank_actions.c menu/recipe_bank_edit.c \
   menu/recipe_bank_diagnostic.c replacement/service/rb_service_stock.S \
@@ -200,7 +204,7 @@ for src in menu/recipe_bank_arm.S menu/recipe_bank_probe.c menu/recipe_bank_hook
   case "$src" in
     *.c) NIX_HARDENING_ENABLE= "$CLANG" "${ARM[@]}" "${FREE[@]}" -Oz -Wall -Wextra -I. \
       -DRB_VOLATILE_BANK=1 -DRB_CC_BANK=1 -DRB_NAME_RECORD="$rb_name_record" -c "$src" -o "$obj" ;;
-    *.S) NIX_HARDENING_ENABLE= "$CLANG" "${ARM[@]}" -c "$src" -o "$obj" ;;
+    *.S) NIX_HARDENING_ENABLE= "$CLANG" "${ARM[@]}" "${render_unit[@]}" -c "$src" -o "$obj" ;;
   esac
   objects+=("$obj")
 done
