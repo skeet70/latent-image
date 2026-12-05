@@ -10,7 +10,7 @@ import System.Directory (removeDirectoryRecursive)
 import System.FilePath ((</>))
 import FujiAF.KeyPress
 import FujiAF.KeyPressCamera
-import FujiAF.RamPush (Address(..), WordValue(..), callbackSlotAddress, callbackStockWord, queryOutputAddress)
+import FujiAF.RamPush (Address(..), WordValue(..), bootstrapAddress, callbackSlotAddress, callbackStockWord, queryOutputAddress)
 import FujiAF.TestScratch (scratchDirectory)
 import FujiAF.Transport
 
@@ -26,13 +26,19 @@ expectedCodes =
 data Run = Run { runOutcome :: KeyPressOutcome, runCamera :: KeyEventCamera }
 
 pressOn :: FilePath -> KeyCameraState -> Key -> HoldMs -> IO Run
-pressOn root state key hold = do
+pressOn root = pressWithTransferCost root 0
+
+-- | A run whose clock advances by `cost` nanoseconds on every USB transfer.
+pressWithTransferCost :: FilePath -> Word64 -> KeyCameraState -> Key -> HoldMs -> IO Run
+pressWithTransferCost root cost state key hold = do
   tick <- newIORef (1000000000 :: Word64)
   let clock = TimedClock (atomicModifyIORef' tick (\n -> (n+1000,n))) (\ms -> modifyIORef' tick (+ fromIntegral ms*1000000))
       directory = root </> "session"
   ensurePrivateDirectory directory
   camera <- newKeyEventCamera state (readIORef tick)
-  outcome <- runKeyPress key hold clock (keyCameraApi camera) directory
+  let api = keyCameraApi camera
+      timed = api { usbTransfer = \transfer timeout -> modifyIORef' tick (+cost) >> usbTransfer api transfer timeout }
+  outcome <- runKeyPress key hold clock timed directory
   removeDirectoryRecursive directory
   pure (Run outcome camera)
 
@@ -56,6 +62,10 @@ refused :: KeyPressOutcome -> Bool
 refused (KeyPressRefused _) = True
 refused _ = False
 
+completedWithin :: Word64 -> Word64 -> KeyPressOutcome -> Bool
+completedWithin low high (KeyPressed interval) = intervalMicroseconds interval >= low && intervalMicroseconds interval <= high
+completedWithin _ _ _ = False
+
 holdOf :: Int -> HoldMs
 holdOf = either error id . mkHold
 
@@ -65,7 +75,7 @@ main = do
   forM_ expectedCodes $ \(name,press,release) -> do
     key <- maybe (error ("no key named "++name)) pure (parseKey name)
     run <- pressOn root stockKeyCameraState key (holdOf 250)
-    check (name++" completes") (runOutcome run == KeyPressed)
+    check (name++" completes with the press-to-release interval it observed") (completedWithin 250000 260000 (runOutcome run))
     codes <- published run
     check (name++" publishes its press then its release") (codes == [press,release])
     times <- map snd <$> readIORef (keyCameraPublished (runCamera run))
@@ -77,6 +87,13 @@ main = do
     descriptor <- ram run queryOutputAddress 8
     check (name++" restores the output descriptor") (descriptor == outputDescriptorAtRest)
 
+  slow <- pressWithTransferCost root 30000000 stockKeyCameraState KeyMenuOk (holdOf 100)
+  slowTimes <- map snd <$> readIORef (keyCameraPublished (runCamera slow))
+  check "at 30 ms per transfer the release reaches channel 1 within the hold plus 150 ms of the press"
+    (case slowTimes of [a,b] -> b - a >= 100000000 && b - a <= 250000000; _ -> False)
+  check "at 30 ms per transfer the reported interval covers the press query and the hold"
+    (completedWithin 100000 400000 (runOutcome slow))
+
   startup <- pressOn root stockKeyCameraState { cameraNotificationSink = 0x0073ad44 } KeyMenuOk defaultHold
   writes <- readIORef (keyCameraWrites (runCamera startup))
   check "a camera still in startup is refused before any write" (refused (runOutcome startup) && writes == 0)
@@ -85,37 +102,39 @@ main = do
   routerWrites <- readIORef (keyCameraWrites (runCamera router))
   check "a replaced notification router is refused before any write" (refused (runOutcome router) && routerWrites == 0)
 
+  unretargeted <- pressOn root stockKeyCameraState { cameraRefusedSlotWord = (== unAddress bootstrapAddress) } KeyUp defaultHold
+  unretargetedEntered <- entered unretargeted
+  unretargetedSlot <- ram unretargeted callbackSlotAddress 4
+  check "a stop before the press query reports nothing published, enters no key event and restores the slot"
+    (uncertainAt (runOutcome unretargeted) == Just NothingPublished && null unretargetedEntered && unretargetedSlot == bytes (unWordValue callbackStockWord))
+
   peer <- pressOn root stockKeyCameraState { cameraIdentity = const 0x5003 } KeyUp defaultHold
   peerEntered <- entered peer
-  check "a bootstrap whose identity has bit 12 set enters no key event and reports nothing published" (uncertainAt (runOutcome peer) == Just NothingPublished && null peerEntered)
+  check "a release bootstrap whose identity has bit 12 set reports the release unpublished and the press unconfirmed"
+    (uncertainAt (runOutcome peer) == Just PressMayBePublished && null peerEntered)
 
-  let identityFor code other = \(InputCode word) -> if word == code then other else 0x4003
-  oddPress <- pressOn root stockKeyCameraState { cameraIdentity = const 0x4002 } KeyLeft defaultHold
-  oddPressPublished <- published oddPress
-  check "an unrecognized bit-12-clear identity on the press reports the press as possibly published and sends no release"
-    (uncertainAt (runOutcome oddPress) == Just PressMayBePublished && oddPressPublished == [0x04])
-
-  oddRelease <- pressOn root stockKeyCameraState { cameraIdentity = identityFor 0x81 0x4002 } KeyMenuOk defaultHold
-  oddReleasePublished <- published oddRelease
-  check "an unrecognized bit-12-clear identity on the release reports the release as possibly published"
-    (uncertainAt (runOutcome oddRelease) == Just ReleaseMayBePublished && oddReleasePublished == [0x01,0x81])
+  oddCore <- pressOn root stockKeyCameraState { cameraIdentity = const 0x4002 } KeyLeft defaultHold
+  oddCorePublished <- published oddCore
+  check "an unrecognized bit-12-clear identity reports press and release as possibly published"
+    (uncertainAt (runOutcome oddCore) == Just ReleaseMayBePublished && oddCorePublished == [0x04,0x84])
 
   let failing code = \(InputCode word) -> if word == code then 0xffffffc2 else 0
   exhausted <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x03 } KeyDown defaultHold
-  exhaustedEntered <- entered exhausted
   exhaustedPublished <- published exhausted
-  check "an unpublished press stops before the release and reports nothing published"
-    (uncertainAt (runOutcome exhausted) == Just NothingPublished && exhaustedEntered == [0x03] && null exhaustedPublished)
+  check "a press the pool refuses is not observed; its release follows and is published alone"
+    (completedWithin 100000 110000 (runOutcome exhausted) && exhaustedPublished == [0x83])
 
   lost <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x89 } KeyDispBack defaultHold
   lostPublished <- published lost
-  check "an unpublished release reports the press published" (uncertainAt (runOutcome lost) == Just PressPublished && lostPublished == [0x09])
+  check "an unpublished release reports the press as possibly published and the release unpublished"
+    (uncertainAt (runOutcome lost) == Just PressMayBePublished && lostPublished == [0x09])
 
   let faulting code = \(InputCode word) -> word == code
   pressReply <- pressOn root stockKeyCameraState { cameraReplyFault = faulting 0x05 } KeyRight defaultHold
   pressReplyPublished <- published pressReply
-  check "a failed reply after the press ran reports the press as possibly published and sends no release"
-    (uncertainAt (runOutcome pressReply) == Just PressMayBePublished && pressReplyPublished == [0x05])
+  pressReplySlot <- ram pressReply callbackSlotAddress 4
+  check "a failed reply after the press ran reports the press as possibly published, sends no release and restores the slot"
+    (uncertainAt (runOutcome pressReply) == Just PressMayBePublished && pressReplyPublished == [0x05] && pressReplySlot == bytes (unWordValue callbackStockWord))
 
   releaseReply <- pressOn root stockKeyCameraState { cameraReplyFault = faulting 0x87 } KeyHalfPress defaultHold
   releaseReplyPublished <- published releaseReply
@@ -124,8 +143,8 @@ main = do
 
   let parsed arguments = (\(key,ms,directory) -> (keyName key, holdMilliseconds ms, directory)) <$> keyPressArguments arguments
   check "a bare key takes the default hold" (parsed ["up"] == Just ("up", holdMilliseconds defaultHold, Nothing))
-  check "hold and output directory are read" (parsed ["half-press","--hold-ms","1500","/out"] == Just ("half-press",1500,Just "/out"))
-  forM_ [["full-press"],["menu"],["shutter"],["up","--hold-ms","49"],["up","--hold-ms","10001"],["up","--hold-ms","0x64"],["up","--hold-ms"],["up","/a","/b"],["up","--verbose"]] $ \arguments ->
+  check "hold and output directory are read" (parsed ["half-press","--hold-ms","1000","/out"] == Just ("half-press",1000,Just "/out"))
+  forM_ [["full-press"],["menu"],["shutter"],["up","--hold-ms","49"],["up","--hold-ms","1001"],["up","--hold-ms","0x64"],["up","--hold-ms"],["up","/a","/b"],["up","--verbose"]] $ \arguments ->
     check ("refuses "++unwords arguments) (parsed arguments == Nothing)
   removeDirectoryRecursive root
   putStrLn "key-press tests: ok"

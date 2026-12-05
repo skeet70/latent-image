@@ -274,7 +274,10 @@ rehearseKeyPress key hold = do
   published <- readIORef (keyCameraPublished camera)
   let codes = map (Key.inputCodeWord . fst) published
   putStrLn ("channel 1 received: "++unwords (map (\code -> "0x"++P.hexBytes [fromIntegral code]) codes))
-  unless (outcome == Key.KeyPressed && map fst published == [Key.pressCode key, Key.releaseCode key])
+  let completed = case outcome of
+        Key.KeyPressed _ -> True
+        _ -> False
+  unless (completed && map fst published == [Key.pressCode key, Key.releaseCode key])
     (P.reject ("press-key rehearsal outcome changed: "++show outcome))
   putStrLn ("rehearsed "++Key.keyPressResultLine key hold outcome)
 

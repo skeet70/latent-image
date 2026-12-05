@@ -21,7 +21,7 @@ module FujiAF.RamPush
   , pinnedReviewedManifest, withPinnedReviewedBuild, withPinnedReviewedBuildUsing, withRelinkedBuildUsing
   , runRamAlloc, runRamAllocWith, runPropertyAllocationWith, runRamPush, runRamPushWith, runRamRelink
   , runRamFree, runRamFreeWith, runRamUnload, runRamUnloadWith
-  , Live, openLive, identityAndGate, preflightSlot, bootstrapCall, requireGenericCallbackReply, readMemory, writeVerified, cleanupHost
+  , Live, openLive, identityAndGate, preflightSlot, bootstrapCall, BootstrapRetarget(..), withBootstrapRetarget, requireGenericCallbackReply, readMemory, writeVerified, cleanupHost
   , Exchange(..), exchangeTransfers, sessionExchanges, bootstrapExchanges, verifiedWriteExchanges, ramJournalCapFor
   ) where
 
@@ -1237,9 +1237,22 @@ withCallbackRetarget target restoreSlot action = mask $ \restore -> do
                 ++displayException failure++"; restore failed: "++displayException restoreFailure)
 
 bootstrapCall :: Live -> B.ByteString -> Word32 -> IO B.ByteString
-bootstrapCall live window tag = do
+bootstrapCall live window tag = withBootstrapRetarget live window (\retarget -> bootstrapQuery retarget tag)
+
+-- | The callback slot retargeted to the request-buffer bootstrap for the
+-- queries `action` sends. Every frame from the bounded-descriptor write to
+-- the verified slot restore is a 164-byte frame carrying `window`.
+data BootstrapRetarget = BootstrapRetarget
+  { bootstrapQuery :: Word32 -> IO B.ByteString
+  -- | Writes back the output descriptor read before the retarget.
+  , bootstrapOutputRestore :: IO ()
+  }
+
+withBootstrapRetarget :: Live -> B.ByteString -> (BootstrapRetarget -> IO a) -> IO a
+withBootstrapRetarget live window action = do
   savedOutput <- readMemory live queryOutputAddress 8
   let boundedOutput = B.pack (word32le (unAddress bootstrapAddress) ++ word32le 32)
+      restoreOutput = writeMemoryPadded live queryOutputAddress savedOutput window
       restoreSlot = do
         writeMemoryPadded live callbackSlotAddress (B.pack (word32le (unWordValue callbackStockWord))) window
         restored <- wordAt <$> readMemory live callbackSlotAddress 4
@@ -1250,9 +1263,9 @@ bootstrapCall live window tag = do
     _ <- queryPadded live 0 32 window
     writeMemoryPadded live callbackSlotAddress (B.pack (word32le (unAddress cacheControl))) window
     _ <- queryPadded live 0 32 window
-    writeMemoryPadded live queryOutputAddress savedOutput window
+    restoreOutput
     writeMemoryPadded live callbackSlotAddress (B.pack (word32le (unAddress bootstrapAddress))) window
-    queryPadded live tag 32 window
+    action (BootstrapRetarget (\tag -> queryPadded live tag 32 window) restoreOutput)
 
 requireGenericCallbackReply :: B.ByteString -> IO ()
 requireGenericCallbackReply reply =

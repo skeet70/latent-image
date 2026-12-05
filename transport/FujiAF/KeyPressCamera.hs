@@ -27,11 +27,14 @@ data KeyCameraState = KeyCameraState
   -- | Codes whose bootstrap query, after the bootstrap ran, is answered with
   -- zero bytes in place of the generic callback reply.
   , cameraReplyFault :: InputCode -> Bool
+  -- | Callback-slot words whose write the camera answers with a zero count
+  -- without storing them.
+  , cameraRefusedSlotWord :: Word32 -> Bool
   }
 
 -- | A body past syscont startup on CPU0 whose message pool accepts every event.
 stockKeyCameraState :: KeyCameraState
-stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter (const 0x4003) (const 0) (const False)
+stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter (const 0x4003) (const 0) (const False) (const False)
 
 -- | What key_release_event does besides notifying, for the codes that take
 -- those branches at 0x006a1c70..0x006a1d60.
@@ -121,10 +124,13 @@ newKeyEventCamera state now = do
         | length frame >= 32 && u32 0 frame == 0x450006 = Query
         | otherwise = error ("camera model: unknown frame "++P.hexBytes frame)
       request frame = case parse frame of
-        WriteMem address count -> do
-          store address (take count (drop 36 frame))
-          modifyIORef' writes (+1)
-          writeIORef pending (WriteMem address count)
+        WriteMem address count
+          | address == unAddress callbackSlotAddress && count == 4 && cameraRefusedSlotWord state (u32 36 frame) ->
+              writeIORef pending (WriteMem address 0)
+          | otherwise -> do
+              store address (take count (drop 36 frame))
+              modifyIORef' writes (+1)
+              writeIORef pending (WriteMem address count)
         Query -> do
           slot <- u32 0 <$> load (unAddress callbackSlotAddress) 4
           when (slot == unAddress bootstrapAddress) (runBootstrap (u32 16 frame))

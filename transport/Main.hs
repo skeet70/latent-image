@@ -213,7 +213,7 @@ dispatch Help = putStr $ unlines
   , "ram-push STATE MANIFEST [OUTDIR] upload a manifest linked to the retained allocation, install and write ram-push-state.json"
   , "ram-free STATE [OUTDIR]       free a retained allocation that was not installed"
   , "ram-unload STATE [OUTDIR]     rollback and verify the exact active publication set; allocation remains retained"
-  , "press-key KEY [--hold-ms N] [OUTDIR] one stock button press and release on a body with 0xf7 nonzero after startup: identity, config gate, callback table and slot, key notification cells 0x0095b074 = 0x0072b680 and 0x00829a0c = 0x0072b210, then per event the request-buffer bootstrap that calls key_release_event 0x006a1c50 on CPU0, the press code, N ms (50..10000, default 100), the release code, output descriptor restore, C4; KEY is menu-ok, up, down, left, right, disp-back or half-press"
+  , "press-key KEY [--hold-ms N] [OUTDIR] one stock button press and release on a body with 0xf7 nonzero after startup: identity, config gate, callback table and slot, key notification cells 0x0095b074 = 0x0072b680 and 0x00829a0c = 0x0072b210, then one request-buffer bootstrap retarget that calls key_release_event 0x006a1c50 on CPU0 with the press code, N ms after the press reply (50..1000, default 100) with the release code, the release output read, output descriptor restore, C4; KEY is menu-ok, up, down, left, right, disp-back or half-press"
   , "debug-flag status [OUTDIR]    read-config of the gate-byte plan; prints adjustment bytes 0xf7, 0x80, 0x81 and 0xa2"
   , "debug-flag backup [OUTDIR]    read-config of the adjustment-42000 plan, the whole adjustment area; keeps window 0x000000 as private-data/debug-flag/reference-000000.bin when none is kept, else requires it to match outside 0x80/0x81/0xf7"
   , "debug-flag enable [OUTDIR]    commit-f7-enable with the kept reference"
@@ -380,7 +380,7 @@ dispatch (Live operation requested) = case operation of
     outcome <- runKeyPress key hold realClock nativeApi directory
     let line = keyPressResultLine key hold outcome
     case outcome of
-      KeyPressed -> pure line
+      KeyPressed _ -> pure line
       _ -> P.reject line
 
 -- | The compiled contract of the payload whose allocation has `size` bytes.

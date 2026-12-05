@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | press-key: one stock X-M1 1.50 button press and its release, each
--- published through the key scanner's post-debounce entry key_release_event
--- (0x006a1c50) by a request-buffer bootstrap on the ff80 query callback.
+-- | press-key: one stock X-M1 1.50 button press and its release, published
+-- through the key scanner's post-debounce entry key_release_event
+-- (0x006a1c50) by a request-buffer bootstrap on the ff80 query callback, two
+-- bootstrap queries under one callback retarget.
 -- reports/key-press-injection.md records the evidence and the review request.
 module FujiAF.KeyPress
   ( Key(..), keys, keyName, parseKey
@@ -9,7 +10,7 @@ module FujiAF.KeyPress
   , HoldMs, holdMilliseconds, mkHold, defaultHold
   , keyEventEntry, keyEventBootstrapBytes
   , keyNotificationSink, keyNotificationDispatcher, deviceNotificationCallback, deviceNotificationRouter
-  , KeyPressOutcome(..), PublicationState(..), runKeyPress, keyPressArguments, keyPressJournalCapBytes, keyPressResultLine
+  , KeyPressOutcome(..), PressInterval(..), intervalMicroseconds, PublicationState(..), runKeyPress, keyPressArguments, keyPressJournalCapBytes, keyPressResultLine
   ) where
 
 import Control.Exception (SomeException, displayException, mask, try)
@@ -19,7 +20,7 @@ import Data.Bits ((.&.), (.|.), shiftR, testBit)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.IORef
-import Data.Word (Word8, Word32)
+import Data.Word (Word8, Word32, Word64)
 import Numeric (showHex)
 import System.FilePath ((</>))
 import FujiAF.JSON (encodeCanonical)
@@ -67,7 +68,9 @@ pressCode key = InputCode $ case key of
 releaseCode :: Key -> InputCode
 releaseCode key = InputCode (inputCodeWord (pressCode key) .|. 0x80)
 
--- | Host time between the press and the release publication.
+-- | Host time from the press query's reply to the release query. The UI's
+-- MENU/OK long-press timer is 2,700 ms (FUN_00d0bbec), so the cap keeps the
+-- release before it with margin for the query round trips.
 newtype HoldMs = HoldMs Int deriving (Eq, Show)
 
 holdMilliseconds :: HoldMs -> Int
@@ -75,8 +78,8 @@ holdMilliseconds (HoldMs ms) = ms
 
 mkHold :: Int -> Either String HoldMs
 mkHold ms
-  | ms >= 50 && ms <= 10000 = Right (HoldMs ms)
-  | otherwise = Left "--hold-ms must be 50..10000"
+  | ms >= 50 && ms <= 1000 = Right (HoldMs ms)
+  | otherwise = Left "--hold-ms must be 50..1000"
 
 defaultHold :: HoldMs
 defaultHold = HoldMs 100
@@ -130,18 +133,26 @@ hex32 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits =
 cpu0Identity :: Word32
 cpu0Identity = 0x4003
 
--- | What a stop after the first camera write leaves published. A bootstrap
--- query that was sent may have run key_release_event whatever its reply.
+-- | What a stop after the first camera write leaves published. The press
+-- query's output is overwritten by the release query's, so only the release
+-- call is observed; a bootstrap query that was sent may have run
+-- key_release_event whatever its reply.
 data PublicationState
   = NothingPublished
   | PressMayBePublished
-  | PressPublished
   | ReleaseMayBePublished
-  | BothPublished
+  | ReleasePublished
   deriving (Eq, Show)
 
+-- | Host time from the start of the press query to the start of the release
+-- query, both on the session clock.
+newtype PressInterval = PressInterval Word64 deriving (Eq, Show)
+
+intervalMicroseconds :: PressInterval -> Word64
+intervalMicroseconds (PressInterval ns) = ns `div` 1000
+
 data KeyPressOutcome
-  = KeyPressed
+  = KeyPressed PressInterval
   | KeyPressRefused String
   | KeyPressUncertain PublicationState String
   deriving (Eq, Show)
@@ -161,12 +172,13 @@ keyPressArguments arguments = case arguments of
       _ -> Nothing
 
 -- | Reads of the table pointer, callback slot, both notification cells and
--- the output descriptor; two bootstrap publications with their output reads;
--- the descriptor restore and the final slot read.
+-- the output descriptor; the bootstrap sequence with the press query, the
+-- descriptor restore and the release query; the release output read, the
+-- descriptor restore and the final slot read.
 keyPressExchanges :: [Exchange]
 keyPressExchanges =
   replicate 4 (ReadExchange 4) ++ [ReadExchange 8]
-  ++ concat (replicate 2 (bootstrapExchanges ++ [ReadExchange 8]))
+  ++ bootstrapExchanges ++ [PaddedWriteExchange, PaddedQueryExchange 32, ReadExchange 8]
   ++ verifiedWriteExchanges 8 ++ [ReadExchange 4]
 
 keyPressJournalCapBytes :: Int
@@ -178,18 +190,18 @@ keyPressDeadlineMs (HoldMs ms) =
 
 keyPressResultLine :: Key -> HoldMs -> KeyPressOutcome -> String
 keyPressResultLine key (HoldMs ms) outcome = case outcome of
-  KeyPressed -> "press-key: "++keyName key++";published="++hex32 (inputCodeWord (pressCode key))++","++hex32 (inputCodeWord (releaseCode key))
-    ++";hold-ms="++show ms++";callback slot and output descriptor restored"
+  KeyPressed interval -> "press-key: "++keyName key++";queried="++hex32 (inputCodeWord (pressCode key))++","++hex32 (inputCodeWord (releaseCode key))
+    ++";release published on CPU0;hold-ms="++show ms++";press-to-release-query-us="++show (intervalMicroseconds interval)
+    ++";callback slot and output descriptor restored"
   KeyPressRefused reason -> "press-key refused: "++reason
   KeyPressUncertain state reason -> "press-key stopped after a camera write: "++publicationText key state++";"++reason
 
 publicationText :: Key -> PublicationState -> String
 publicationText key state = case state of
-  NothingPublished -> "no press published"
-  PressMayBePublished -> "press may have been published, release not sent; treat "++keyName key++" as held"
-  PressPublished -> "press published, release not sent; "++keyName key++" is held until that control is pressed and released or the battery is removed"
-  ReleaseMayBePublished -> "press published, release may not have been published; treat "++keyName key++" as held"
-  BothPublished -> "press and release published"
+  NothingPublished -> "no key event published"
+  PressMayBePublished -> "press may have been published, release not published; treat "++keyName key++" as held"
+  ReleaseMayBePublished -> "press and release may have been published; treat "++keyName key++" as held"
+  ReleasePublished -> "release published"
 
 data Progress = NoWrite | Writing PublicationState | Completed deriving (Eq, Show)
 
@@ -212,64 +224,72 @@ runKeyPress key hold clock api directory = do
     note session "key-press-plan" ("key="++keyName key++";press="++hex32 (inputCodeWord (pressCode key))
       ++";release="++hex32 (inputCodeWord (releaseCode key))++";hold-ms="++show (holdMilliseconds hold)
       ++";bootstrap="++P.hexBytes (B.unpack keyEventBootstrapBytes))
-    pressStatus <- publish session live progress (pressCode key) PressMayBePublished NothingPublished
-    writeIORef progress (Writing PressPublished)
-    pauseMs clock (holdMilliseconds hold)
-    releaseStatus <- publish session live progress (releaseCode key) ReleaseMayBePublished PressPublished
-    writeIORef progress (Writing BothPublished)
+    writeIORef progress (Writing NothingPublished)
+    interval <- withBootstrapRetarget live keyEventBootstrapBytes $ \retarget -> do
+      writeIORef progress (Writing PressMayBePublished)
+      pressStart <- nowNS clock
+      requireGenericCallbackReply =<< bootstrapQuery retarget (inputCodeWord (pressCode key))
+      pressReplied <- nowNS clock
+      bootstrapOutputRestore retarget
+      restored <- nowNS clock
+      pauseMs clock (max 0 (holdMilliseconds hold - fromIntegral ((restored - pressReplied) `div` 1000000)))
+      writeIORef progress (Writing ReleaseMayBePublished)
+      releaseStart <- nowNS clock
+      requireGenericCallbackReply =<< bootstrapQuery retarget (inputCodeWord (releaseCode key))
+      pure (PressInterval (releaseStart - pressStart))
+    note session "key-press-interval" ("press-to-release-query-us="++show (intervalMicroseconds interval))
+    releaseStatus <- releaseOutcome session live progress (releaseCode key)
+    writeIORef progress (Writing ReleasePublished)
     writeVerified live queryOutputAddress descriptor
     slotAfter <- wordOf <$> readMemory live callbackSlotAddress 4
     unless (slotAfter == unWordValue slot) (P.reject "callback slot differs from its preflight word")
-    writePrivateBytes (directory </> "key-press.json") (encodeCanonical (resultValue pressStatus releaseStatus) <> C.pack "\n")
+    writePrivateBytes (directory </> "key-press.json") (encodeCanonical (resultValue releaseStatus interval) <> C.pack "\n")
     note session "key-press-complete" (keyName key)
     writeIORef progress Completed
+    pure interval
   stopped <- readIORef progress
   liveForCleanup <- if stopped `elem` [NoWrite, Completed] then readIORef opened else pure Nothing
   cleanupFailures <- cleanupHost held api liveForCleanup
   let stateAt = case stopped of
         Writing state -> state
-        Completed -> BothPublished
+        Completed -> ReleasePublished
         NoWrite -> NothingPublished
   case (result, cleanupFailures) of
     (_, failure:_) -> pure (KeyPressUncertain stateAt ("cleanup uncertain: "++failure))
-    (Right (), []) -> pure KeyPressed
+    (Right interval, []) -> pure (KeyPressed interval)
     (Left (failure::SomeException), []) -> do
       let message = displayException failure
           outcome = if stopped == NoWrite then KeyPressRefused (message++";no camera write sent") else KeyPressUncertain stateAt message
       _ <- try (recordWithin keyPressJournalCapBytes directory "key-press-stop" (keyPressResultLine key hold outcome)) :: IO (Either SomeException ())
       pure outcome
   where
-    resultValue :: Word32 -> Word32 -> Value
-    resultValue pressStatus releaseStatus = object
-      [ "schema" .= (1 :: Int), "key" .= keyName key
+    resultValue :: Word32 -> PressInterval -> Value
+    resultValue releaseStatus interval = object
+      [ "schema" .= (2 :: Int), "key" .= keyName key
       , "press_code" .= hex32 (inputCodeWord (pressCode key)), "release_code" .= hex32 (inputCodeWord (releaseCode key))
-      , "press_status" .= hex32 pressStatus, "release_status" .= hex32 releaseStatus
-      , "hold_ms" .= holdMilliseconds hold, "entry" .= hex32 (unAddress keyEventEntry) ]
+      , "release_status" .= hex32 releaseStatus
+      , "hold_ms" .= holdMilliseconds hold, "press_to_release_query_us" .= intervalMicroseconds interval
+      , "entry" .= hex32 (unAddress keyEventEntry) ]
 
 requireWord :: Live -> Address -> Word32 -> String -> IO ()
 requireWord live address expected message = do
   actual <- wordOf <$> readMemory live address 4
   unless (actual == expected) (P.reject (message++": "++hex32 (unAddress address)++" reads "++hex32 actual++", expected "++hex32 expected))
 
--- | One key_release_event call; the status the stock entry returned. The
--- progress reads `sent` from the first write of the bootstrap sequence on,
--- and `unsent` once the bootstrap reports an identity with bit 12 set (it
--- skipped the call) or the entry returned a nonzero status, the two outcomes
--- in which no event was sent.
-publish :: Session -> Live -> IORef Progress -> InputCode -> PublicationState -> PublicationState -> IO Word32
-publish session live progress (InputCode code) sent unsent = do
-  writeIORef progress (Writing sent)
-  reply <- bootstrapCall live keyEventBootstrapBytes code
-  requireGenericCallbackReply reply
+-- | The release call's {status, identity}, which overwrote the press call's.
+-- An identity with bit 12 set skipped the call and a nonzero status sent
+-- nothing, so either leaves the release unpublished.
+releaseOutcome :: Session -> Live -> IORef Progress -> InputCode -> IO Word32
+releaseOutcome session live progress (InputCode code) = do
   output <- readMemory live queryOutputAddress 8
   let status = wordOf output
       core = wordOf (B.drop 4 output)
   note session "key-event" ("code="++hex32 code++";status="++hex32 status++";core="++hex32 core)
   unless (core == cpu0Identity) $ do
-    when (testBit core 12) (writeIORef progress (Writing unsent))
+    when (testBit core 12) (writeIORef progress (Writing PressMayBePublished))
     P.reject ("bootstrap ran with identity "++hex32 core++", not CPU0 "++hex32 cpu0Identity
       ++(if testBit core 12 then "; key_release_event was not called" else "; bit 12 is clear, so key_release_event was called"))
   unless (status == 0) $ do
-    writeIORef progress (Writing unsent)
+    writeIORef progress (Writing PressMayBePublished)
     P.reject ("key_release_event("++hex32 code++") returned "++hex32 status++"; dispatch_send_message sent nothing")
   pure status

@@ -172,7 +172,21 @@ passName CodePass = "codes"
 keepaliveCodes :: [Word32]
 keepaliveCodes = [0x2b, 0xab]
 
-data Arm = Arm { armObservation :: Observation, armCodes :: [Word32], armCores :: [Int], armMessages :: [(Word32, Word32)], armRecord :: Value }
+-- | Guest instructions per millisecond of the UI's software timers, from the
+-- 2,700 ms MENU/OK long-press timer (armed at 0x00d0bc3c with 0xa8c, expiry
+-- FUN_00d0a978) spanning 59,507,924 instructions in this bridge
+-- (reports/key-press-injection.md section 4).
+uiTimerInstructionsPerMs :: Integer
+uiTimerInstructionsPerMs = 22040
+
+longPressTimerMs :: Integer
+longPressTimerMs = 2700
+
+data Arm = Arm
+  { armObservation :: Observation, armCodes :: [Word32], armCores :: [Int], armMessages :: [(Word32, Word32)]
+  -- | UI-timer milliseconds between the expected press and release entries.
+  , armHoldMs :: Maybe Integer
+  , armRecord :: Value }
 
 armFrom :: Emulator -> Pass -> [Word32] -> String -> Int -> Value -> IO Arm
 armFrom emulator pass expected label start reply = do
@@ -190,10 +204,14 @@ armFrom emulator pass expected label start reply = do
         | traceSite hit == routerCodeSite, Just task <- lookup (traceCore hit) tasks = (task, traceR3 hit) : pairs tasks rest
         | otherwise = pairs tasks rest
       messages = filter ((`elem` expected) . snd) (pairs [] hits)
-  pure (Arm observation codes (map traceCore entries) messages (object
+      holdMs = case [ traceInstructions hit | hit <- entries, traceR0 hit `elem` expected ] of
+        [pressAt, releaseAt] -> Just ((releaseAt - pressAt) `div` uiTimerInstructionsPerMs)
+        _ -> Nothing
+  pure (Arm observation codes (map traceCore entries) messages holdMs (object
     [ "observation" .= observationValue observation, "key_release_event_codes" .= map hex codes
     , "key_release_event_cores" .= map traceCore entries, "key_release_event_lr" .= map (fmap hex . traceLr) entries
     , "key_messages" .= [ object ["sending_task" .= hex task, "code" .= hex code] | (task, code) <- messages ]
+    , "press_to_release_ui_timer_ms" .= holdMs
     , "reply" .= reply, "capture" .= capture ]))
 
 -- | Both arms start from a restore of the snapshot taken after the setup presses.
@@ -228,7 +246,10 @@ runScenario emulator receipt pass (Scenario key stimulus setup) = do
   let expected = [press, release]
       senders = nub (map fst (armMessages injectedArm))
       withoutKeepalive = filter (`notElem` keepaliveCodes)
-      checks = ("press-key completed", outcome == KeyPressed) : case pass of
+      completed = case outcome of
+        KeyPressed _ -> True
+        _ -> False
+      checks = ("press-key completed", completed) : case pass of
         UiPass ->
           [ ("stock stimulus changed the UI", armObservation stimulusArm /= before)
           , ("press-key left the stock stimulus's UI state", armObservation injectedArm == armObservation stimulusArm) ]
@@ -236,7 +257,8 @@ runScenario emulator receipt pass (Scenario key stimulus setup) = do
           [ ("stock stimulus entered key_release_event with press then release only", armCodes stimulusArm == expected)
           , ("press-key entered key_release_event with press then release besides keepalive presses", withoutKeepalive (armCodes injectedArm) == expected)
           , ("press-key's key_release_event calls ran on core 0", all (== 0) (armCores injectedArm))
-          , ("press-key's two key messages reached the router from one sending task", map snd (armMessages injectedArm) == expected && length senders == 1) ]
+          , ("press-key's two key messages reached the router from one sending task", map snd (armMessages injectedArm) == expected && length senders == 1)
+          , ("press-key's release entered key_release_event before the 2,700 ms long-press timer", maybe False (< longPressTimerMs) (armHoldMs injectedArm)) ]
       passed = all snd checks
       record = object
         [ "pass" .= passName pass, "key" .= name, "stimulus" .= stimulus, "setup" .= setup, "setup_replies" .= setupReplies
