@@ -2,7 +2,9 @@
 -- what the run leaves in camera RAM, and where it stops.
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Exception (throwIO)
+import Control.Monad (forM_, unless, when)
+import Data.List (isInfixOf)
 import Data.IORef
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word32, Word64)
@@ -26,18 +28,29 @@ expectedCodes =
 data Run = Run { runOutcome :: KeyPressOutcome, runCamera :: KeyEventCamera }
 
 pressOn :: FilePath -> KeyCameraState -> Key -> HoldMs -> IO Run
-pressOn root = pressWithTransferCost root 0
+pressOn root = pressWith root 0 False
 
--- | A run whose clock advances by `cost` nanoseconds on every USB transfer.
 pressWithTransferCost :: FilePath -> Word64 -> KeyCameraState -> Key -> HoldMs -> IO Run
-pressWithTransferCost root cost state key hold = do
+pressWithTransferCost root cost = pressWith root cost False
+
+-- | A run whose clock advances by `cost` nanoseconds on every USB transfer;
+-- with `disconnectInHold` every transfer after the first nonzero pause fails
+-- as a vanished device.
+pressWith :: FilePath -> Word64 -> Bool -> KeyCameraState -> Key -> HoldMs -> IO Run
+pressWith root cost disconnectInHold state key hold = do
   tick <- newIORef (1000000000 :: Word64)
-  let clock = TimedClock (atomicModifyIORef' tick (\n -> (n+1000,n))) (\ms -> modifyIORef' tick (+ fromIntegral ms*1000000))
+  gone <- newIORef False
+  let clock = TimedClock (atomicModifyIORef' tick (\n -> (n+1000,n)))
+        (\ms -> when (disconnectInHold && ms > 0) (writeIORef gone True) >> modifyIORef' tick (+ fromIntegral ms*1000000))
       directory = root </> "session"
   ensurePrivateDirectory directory
   camera <- newKeyEventCamera state (readIORef tick)
   let api = keyCameraApi camera
-      timed = api { usbTransfer = \transfer timeout -> modifyIORef' tick (+cost) >> usbTransfer api transfer timeout }
+      timed = api { usbTransfer = \transfer timeout -> do
+        vanished <- readIORef gone
+        when vanished (throwIO (ProviderFailure (-4) 0 []))
+        modifyIORef' tick (+cost)
+        usbTransfer api transfer timeout }
   outcome <- runKeyPress key hold clock timed directory
   removeDirectoryRecursive directory
   pure (Run outcome camera)
@@ -58,6 +71,10 @@ uncertainAt :: KeyPressOutcome -> Maybe PublicationState
 uncertainAt (KeyPressUncertain state _) = Just state
 uncertainAt _ = Nothing
 
+uncertainWith :: PublicationState -> String -> KeyPressOutcome -> Bool
+uncertainWith expected text (KeyPressUncertain state reason) = state == expected && text `isInfixOf` reason
+uncertainWith _ _ _ = False
+
 refused :: KeyPressOutcome -> Bool
 refused (KeyPressRefused _) = True
 refused _ = False
@@ -65,6 +82,9 @@ refused _ = False
 completedWithin :: Word64 -> Word64 -> KeyPressOutcome -> Bool
 completedWithin low high (KeyPressed interval) = intervalMicroseconds interval >= low && intervalMicroseconds interval <= high
 completedWithin _ _ _ = False
+
+boundNs :: Word64
+boundNs = fromIntegral pressToReleaseBoundMs * 1000000
 
 holdOf :: Int -> HoldMs
 holdOf = either error id . mkHold
@@ -87,12 +107,47 @@ main = do
     descriptor <- ram run queryOutputAddress 8
     check (name++" restores the output descriptor") (descriptor == outputDescriptorAtRest)
 
+
   slow <- pressWithTransferCost root 30000000 stockKeyCameraState KeyMenuOk (holdOf 100)
   slowTimes <- map snd <$> readIORef (keyCameraPublished (runCamera slow))
-  check "at 30 ms per transfer the release reaches channel 1 within the hold plus 150 ms of the press"
-    (case slowTimes of [a,b] -> b - a >= 100000000 && b - a <= 250000000; _ -> False)
-  check "at 30 ms per transfer the reported interval covers the press query and the hold"
-    (completedWithin 100000 400000 (runOutcome slow))
+  check "at 30 ms per transfer the release reaches channel 1 within the hold plus 300 ms of the press"
+    (case slowTimes of [a,b] -> b - a >= 100000000 && b - a <= 400000000; _ -> False)
+  check "at 30 ms per transfer the run completes with an interval inside the bound"
+    (completedWithin 100000 600000 (runOutcome slow))
+
+  forM_ [30000000, 120000000, 130000000, 180000000, 350000000] $ \cost -> do
+    run <- pressWithTransferCost root cost stockKeyCameraState KeyMenuOk (holdOf 1000)
+    times <- map snd <$> readIORef (keyCameraPublished (runCamera run))
+    let label = show (cost `div` 1000000)++" ms per transfer"
+        succeeded = case runOutcome run of
+          KeyPressed interval -> intervalMicroseconds interval * 1000 < boundNs
+          _ -> False
+    check ("at "++label++" a completed run reports an interval inside the bound")
+      (succeeded || not (completedWithin 0 maxBound (runOutcome run)))
+    check ("at "++label++" no release reaches channel 1 the bound or more after the press")
+      (case times of [a,b] -> b - a < boundNs; _ -> True)
+
+  late <- pressWithTransferCost root 130000000 stockKeyCameraState KeyMenuOk (holdOf 1000)
+  latePublished <- published late
+  check "a release sent inside the bound whose reply ends after it is a stop with the release possibly published"
+    (uncertainAt (runOutcome late) == Just ReleaseMayBePublished && latePublished == [0x01,0x81])
+
+  unreleased <- pressWithTransferCost root 180000000 stockKeyCameraState KeyMenuOk (holdOf 1000)
+  unreleasedPublished <- published unreleased
+  check "a confirmed press whose release cannot be sent inside the bound stops with the press published and no release"
+    (uncertainAt (runOutcome unreleased) == Just PressPublished && unreleasedPublished == [0x01])
+
+  stalled <- pressWithTransferCost root 350000000 stockKeyCameraState KeyMenuOk (holdOf 1000)
+  stalledPublished <- published stalled
+  check "at 350 ms per transfer the run stops at the bound before the press is read, with no release sent"
+    (uncertainAt (runOutcome stalled) == Just PressMayBePublished && stalledPublished == [0x01])
+
+  dropped <- pressWith root 0 True stockKeyCameraState KeyUp defaultHold
+  droppedPublished <- published dropped
+  droppedSlot <- ram dropped callbackSlotAddress 4
+  check "a device lost during the hold stops with the release possibly published, warns to power off, and leaves the retargeted slot unrestored"
+    (uncertainWith ReleaseMayBePublished "power it off now" (runOutcome dropped) && droppedPublished == [0x02]
+      && droppedSlot == bytes (unAddress bootstrapAddress))
 
   startup <- pressOn root stockKeyCameraState { cameraNotificationSink = 0x0073ad44 } KeyMenuOk defaultHold
   writes <- readIORef (keyCameraWrites (runCamera startup))
@@ -110,24 +165,30 @@ main = do
 
   peer <- pressOn root stockKeyCameraState { cameraIdentity = const 0x5003 } KeyUp defaultHold
   peerEntered <- entered peer
-  check "a release bootstrap whose identity has bit 12 set reports the release unpublished and the press unconfirmed"
-    (uncertainAt (runOutcome peer) == Just PressMayBePublished && null peerEntered)
+  check "a press bootstrap whose identity has bit 12 set reports nothing published and sends no release"
+    (uncertainAt (runOutcome peer) == Just NothingPublished && null peerEntered)
 
-  oddCore <- pressOn root stockKeyCameraState { cameraIdentity = const 0x4002 } KeyLeft defaultHold
-  oddCorePublished <- published oddCore
-  check "an unrecognized bit-12-clear identity reports press and release as possibly published"
-    (uncertainAt (runOutcome oddCore) == Just ReleaseMayBePublished && oddCorePublished == [0x04,0x84])
+  let identityFor code other = \(InputCode word) -> if word == code then other else 0x4003
+  oddPress <- pressOn root stockKeyCameraState { cameraIdentity = const 0x4002 } KeyLeft defaultHold
+  oddPressPublished <- published oddPress
+  check "an unrecognized bit-12-clear identity on the press reports the press as possibly published and sends no release"
+    (uncertainAt (runOutcome oddPress) == Just PressMayBePublished && oddPressPublished == [0x04])
+
+  oddRelease <- pressOn root stockKeyCameraState { cameraIdentity = identityFor 0x81 0x4002 } KeyMenuOk defaultHold
+  oddReleasePublished <- published oddRelease
+  check "an unrecognized bit-12-clear identity on the release reports the release as possibly published"
+    (uncertainAt (runOutcome oddRelease) == Just ReleaseMayBePublished && oddReleasePublished == [0x01,0x81])
 
   let failing code = \(InputCode word) -> if word == code then 0xffffffc2 else 0
   exhausted <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x03 } KeyDown defaultHold
+  exhaustedEntered <- entered exhausted
   exhaustedPublished <- published exhausted
-  check "a press the pool refuses is not observed; its release follows and is published alone"
-    (completedWithin 100000 110000 (runOutcome exhausted) && exhaustedPublished == [0x83])
+  check "a press the pool refuses stops before the release and reports nothing published"
+    (uncertainAt (runOutcome exhausted) == Just NothingPublished && exhaustedEntered == [0x03] && null exhaustedPublished)
 
   lost <- pressOn root stockKeyCameraState { cameraPublicationStatus = failing 0x89 } KeyDispBack defaultHold
   lostPublished <- published lost
-  check "an unpublished release reports the press as possibly published and the release unpublished"
-    (uncertainAt (runOutcome lost) == Just PressMayBePublished && lostPublished == [0x09])
+  check "a release the pool refuses reports the press published" (uncertainAt (runOutcome lost) == Just PressPublished && lostPublished == [0x09])
 
   let faulting code = \(InputCode word) -> word == code
   pressReply <- pressOn root stockKeyCameraState { cameraReplyFault = faulting 0x05 } KeyRight defaultHold

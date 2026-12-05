@@ -119,7 +119,7 @@ newKeyEventCamera state now = do
       parse frame
         | frame == P.identityPacket = Identity
         | length frame == 36 && u32 0 frame == 0x1a0002 = Config
-        | length frame == 36 && u32 0 frame == 0x200001 && u32 16 frame == 2 = ReadMem (u32 28 frame) (fromIntegral (u32 32 frame))
+        | length frame `elem` [36, 0xa4] && u32 0 frame == 0x200001 && u32 16 frame == 2 = ReadMem (u32 28 frame) (fromIntegral (u32 32 frame))
         | length frame >= 36 && u32 0 frame == 0x200001 && u32 16 frame == 3 = WriteMem (u32 28 frame) (fromIntegral (u32 32 frame))
         | length frame >= 32 && u32 0 frame == 0x450006 = Query
         | otherwise = error ("camera model: unknown frame "++P.hexBytes frame)
