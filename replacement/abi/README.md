@@ -18,8 +18,8 @@ The test prints the positive status, the defect's changed ABI result, and the pa
 - rustc: `1.98.1 (48a229cea 2026-09-01) (built from a source tarball)` from the `devenv.lock` nixpkgs revision.
 - Target: `armv7r-none-eabi`, `-C target-cpu=cortex-r4f`, `-C relocation-model=static`, `-C panic=abort`, `-C codegen-units=1`, `-C debuginfo=0`, `-C opt-level=z`.
 - Target spec: `panic-strategy=abort`, `relocation-model=static`, `llvm-floatabi=soft`, `frame-pointer=always`, `max-atomic-width=64`.
-- `core`: `libcore-22ab4ea25c29b795.rlib`, SHA-256 `1280983b85cb9bf44577775635204ec609d75ff9e9eacb9aab378d2f9efa9844`, built from `rustLibSrc/core` with the target flags above.
-- `compiler_builtins` 0.1.160: `libcompiler_builtins-4306dd84dbb95647.rlib`, SHA-256 `a47dace0bb08e82bac6fa976cac8aeea6cd9afb192d53440024858156a749c82`, built from `rustLibSrc/compiler-builtins/compiler-builtins`.
+- `core`: `libcore-a56942ac16981fba.rlib`, SHA-256 `ffaa598410281dc769ff3bfc7f4f8e0de380d09752455b9647f0865afbd9d702`, built from `rustLibSrc/core` with the target flags above and `-C embed-bitcode=yes`, which the fat-LTO bank link needs.
+- `compiler_builtins` 0.1.160: `libcompiler_builtins-ea49836e9f66a2ce.rlib`, SHA-256 `b94da35db785367ae5be843baf2db55b80f1a49c109c2f65ded33c265d1e98d1`, built from `rustLibSrc/compiler-builtins/compiler-builtins`.
 - `@lab_xm1_rust//:share/xm1-rust/build-facts.txt` carries the same identity for build manifests.
 
 ## Panic and runtime

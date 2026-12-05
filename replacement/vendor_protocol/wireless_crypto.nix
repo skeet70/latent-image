@@ -27,7 +27,7 @@ pkgs.stdenv.mkDerivation {
     export CARGO_TARGET_DIR="$TMPDIR/target"
     export CARGO_NET_OFFLINE=true
     export RUSTC="${toolchain}/bin/rustc"
-    export CARGO_TARGET_ARMV7R_NONE_EABI_RUSTFLAGS="-C target-cpu=cortex-r4f -C target-feature=+strict-align -C relocation-model=static -C panic=abort -C debuginfo=0 -C jump-tables=no"
+    export CARGO_TARGET_ARMV7R_NONE_EABI_RUSTFLAGS="-C target-cpu=cortex-r4f -C target-feature=+strict-align -C relocation-model=static -C panic=abort -C debuginfo=0 -C jump-tables=no -C embed-bitcode=yes"
     mkdir -p .cargo
     cat > .cargo/config.toml <<EOF
     [source.crates-io]

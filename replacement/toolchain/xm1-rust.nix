@@ -1,6 +1,7 @@
 { pkgs ? import ../../build-support/nixpkgs.nix { config = { }; overlays = [ ]; } }:
 # The pinned rustc ships no armv7r-none-eabi core; core and compiler_builtins
-# are built from its matching rustLibSrc and installed beside the host std.
+# are built from its matching rustLibSrc and installed beside the host std,
+# with embedded bitcode for the fat-LTO bank link.
 let
   inherit (pkgs) rustc cargo;
   target = "armv7r-none-eabi";
@@ -61,7 +62,7 @@ replace-with = "vendored-sources"
 [source.vendored-sources]
 directory = "${library}/vendor"
 [target.${target}]
-rustflags = ["-C", "target-cpu=cortex-r4f", "-C", "relocation-model=static", "-C", "debuginfo=0"]
+rustflags = ["-C", "target-cpu=cortex-r4f", "-C", "relocation-model=static", "-C", "debuginfo=0", "-C", "embed-bitcode=yes"]
 EOF
 
     ( cd "$probe"
