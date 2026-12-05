@@ -314,7 +314,7 @@ main = do
         , [Modal75Publication, MenuEnginePublication, MenuValuePublication, RenderFramePublication]])
   check "render-frame hook branches from push r4-r8,r11,lr into the engine region"
     (renderFrameHookWordFor frameVariant frameBase frameTarget renderFrameStockWord == Right frameExpected
-      && renderFrameStockWord == 0xe92d49f0 && renderFrameStockResume == publicationAddress renderFrameHookAddress + 0x10)
+      && renderFrameStockWord == 0xe92d49f0)
   check "render-frame hook refuses the wrong stock word, misaligned or out-of-region targets and other variants"
     (isLeft (renderFrameHookWordFor frameVariant frameBase frameTarget 0xe92d4ff0)
       && all (\entry -> isLeft (renderFrameHookWordFor frameVariant frameBase entry renderFrameStockWord))

@@ -1410,9 +1410,6 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
   renderFramePublications <- if hasPublicationGroup RenderFramePublication variant
     then do
       target <- linked symbols "rb_render_frame_entry"
-      resume <- linked symbols "__rb_render_frame_stock_resume"
-      unless (resume == renderFrameStockResume) $
-        H.failH "ram-push: render frame stock resume differs from the step after its lock call"
       let address = publicationAddress renderFrameHookAddress
       word <- either H.failH pure (renderFrameHookWordFor variant base target (readWord rc0Id4 0x0061c340 address))
       pure [RamPublication address renderFrameStockWord word]

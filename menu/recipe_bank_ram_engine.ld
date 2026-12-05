@@ -21,7 +21,6 @@ xm1_backup_write6a59b8 = 0x006a59b8;
 xm1_backup_report633594 = 0x00633594;
 __rb_menu_value_stock_arm = 0x00d51b58;
 __rb_menu_value_shared_tail = 0x00d52674;
-PROVIDE(__rb_render_frame_stock_resume = 0x006d7930);
 PROVIDE(rb_render_stock_6c7318 = 0x006c7318);
 PROVIDE(rb_render_stock_6d7f30 = 0x006d7f30);
 

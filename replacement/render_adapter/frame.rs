@@ -1,11 +1,10 @@
-//! Owned stage-0 body of VGLIB's `0x5902` frame step `0x6d7920` (reports/display-render-contracts/vglib-frame.md).
-//! `frame.S` reproduces the stock prologue and the lock `0x6d9478` before calling `rb_render_frame_apply`, and resumes
-//! stock at `0x6d7930` with that frame and lock when it returns `Fallback`. Every refusal happens before the first
-//! stock call after the lock, so a fallback leaves stock state as the stock step finds it at `0x6d7930`. On `Owned`,
-//! `frame.S` calls `rb_render_frame_commit`, which submits the frame's OpenVG calls to the retained OpenVG client
-//! (`render_commands::vglib_scene::render_stage`, which decodes each object when it visits it and hands objects and
-//! groups it does not own to stock's visitor `0x6d7324` and group walk `0x6d909c`); a nonzero commit result is the
-//! step's return value, otherwise the `0xfefe` wait and `rb_render_frame_complete` follow.
+//! Owned VGLIB `0x5902` frame step `0x6d7920` (reports/display-render-contracts/vglib-frame.md). `frame.S` reproduces
+//! the stock prologue and the lock `0x6d9478`, then calls `rb_render_frame_commit`. A steady stage-0 frame whose scene
+//! decodes is drawn by the owned publisher (`render_commands::vglib_scene::render_stage`, which hands objects and groups
+//! it does not own to stock's visitor `0x6d7324` and group walk `0x6d909c`). Every other frame runs `stock_sequence`,
+//! the stock body's surface transitions, dual outputs and stage renders from owned code through the retained VGLIB
+//! services. A nonzero commit result is the step's return value, otherwise the `0xfefe` wait and
+//! `rb_render_frame_complete` follow.
 
 use crate::render_commands::publisher::{BufferIndex, BufferState, ContextId, DrainState, FrameId, Publisher, PublisherError, SubmissionError};
 use crate::render_commands::resources::{DataAddress, DataRegion, ResourceMemory};
@@ -77,14 +76,10 @@ static VISIT_FILTER: i32 = -1;
 /// The frame step's return for a refused surface selection (`I4:6d7ac0-6d7ac8`, `6d7ddc-6d7dfc`).
 const SURFACE_REFUSED: i32 = -255;
 
-#[repr(u32)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FrameOutcome { Fallback = 0, Owned = 1 }
-
-/// Index into `FrameRecord::fallbacks`.
+/// Index into `FrameRecord::fallbacks`, which counts the frames `stock_sequence` drew by why the publisher did not.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FallbackReason {
-    /// Requested mode differs from current: stock performs the surface transition.
+    /// Requested mode differs from current: a surface transition.
     ModeTransition = 0,
     /// Current mode 8 or 10 renders two passes.
     DualOutput = 1,
@@ -100,7 +95,7 @@ enum FallbackReason {
     Scene = 7,
     /// The back buffer is not `Free` in the publisher.
     PublisherBusy = 9,
-    /// Counted when `vglib_select_surface` fails after the frame was owned; slots 6 and 8 are unused.
+    /// Counted when `vglib_select_surface` fails on a publisher frame; slots 6 and 8 are unused.
     SurfaceRefused = 10,
     Publisher = 11,
 }
@@ -165,11 +160,9 @@ struct FrameState {
     /// A stock frame step ran since the last owned frame.
     stock_since: bool,
     next_context: u64,
-    /// The frame `rb_render_frame_apply` admitted for `rb_render_frame_commit`.
-    prepared: Option<Prepared>,
 }
 
-static mut STATE: FrameState = FrameState { publisher: None, buffers: None, owned_front: None, stock_since: false, next_context: 1, prepared: None };
+static mut STATE: FrameState = FrameState { publisher: None, buffers: None, owned_front: None, stock_since: false, next_context: 1 };
 static mut SNAPSHOT: [VglibObject; GROUP_SNAPSHOT] = [VglibObject(DataAddress(0)); GROUP_SNAPSHOT];
 static mut REGIONS: [DataRegion<'static>; 2] = [DataRegion { base: DataAddress(0), bytes: &[] }; 2];
 /// Accessed only through `with_latch`.
@@ -180,6 +173,9 @@ unsafe extern "C" {
     fn rb_render_call_6499d0(group: u32, index: u32, value: u32) -> i32;
     fn rb_render_call_6d76ec(geometry: u32, address: u32, mode: u32, result: u32);
     fn rb_render_frame_advance_front() -> u8;
+    fn rb_render_call_6d70a8(stage: i32, create: u32) -> i32;
+    fn rb_render_call_6d788c(surface: u32) -> i32;
+    fn rb_render_call_6d724c(pass: i32, width: u32, height: u32, surface: u32, image: u32) -> u32;
     fn rb_render_call_6cfc68(vector: u32);
     fn rb_render_call_723ce8(ticks: u32) -> i32;
     fn rb_render_call_6d7324(filter: *const i32, object: u32) -> u32;
@@ -283,35 +279,104 @@ impl StageDevice for StockStage {
     fn stock_walk(&mut self, group: GroupIndex) { unsafe { rb_render_call_6d909c(group.sentinel(), STOCK_VISITOR, &VISIT_FILTER); } }
 }
 
-/// Owned work before the first stock call after the lock; `Owned` leaves the frame for `rb_render_frame_commit`.
-#[no_mangle]
-pub unsafe extern "C" fn rb_render_frame_apply() -> FrameOutcome {
-    let state = unsafe { &mut *(&raw mut STATE) };
-    match decide(state) {
-        Ok(prepared) => {
-            state.prepared = Some(prepared);
-            FrameOutcome::Owned
-        }
-        Err(reason) => {
-            state.stock_since = true;
-            count_fallback(reason);
-            publish_record(state);
-            FrameOutcome::Fallback
-        }
-    }
-}
-
 fn count_fallback(reason: FallbackReason) {
     let record = unsafe { &mut *(&raw mut rb_render_frame_record) };
     record.fallbacks[reason as usize] = record.fallbacks[reason as usize].wrapping_add(1);
 }
 
-/// Called by `frame.S` after `Owned`, from the 48-byte stock frame, so the stock services run above that frame only.
-/// Returns 0, or the frame step's return value when it ends before the wait.
+/// Called by `frame.S` from the 48-byte stock frame, so the stock services run above that frame only. Returns 0, or
+/// the frame step's return value when it ends before the wait.
 #[no_mangle]
 pub unsafe extern "C" fn rb_render_frame_commit() -> i32 {
     let state = unsafe { &mut *(&raw mut STATE) };
-    match state.prepared.take() { Some(prepared) => commit(state, prepared), None => 0 }
+    match decide(state) {
+        Ok(prepared) => commit(state, prepared),
+        Err(reason) => {
+            state.stock_since = true;
+            count_fallback(reason);
+            publish_record(state);
+            stock_sequence()
+        }
+    }
+}
+
+/// `render_manage_surface`'s "no stage" argument.
+const NO_STAGE: i32 = -1;
+/// `R+0xf0`/`R+0xf4`: the second surface and image of mode 10 (`I4:6d7cb0`, `6d7cd8-6d7cdc`).
+const MODE10_SURFACE: u32 = RENDER_STATE + 0xf0;
+const MODE10_IMAGE: u32 = RENDER_STATE + 0xf4;
+/// The stock display registration `0x6d80f0` queued at `R+0x130` (`I4:6d7d80-6d7d90`).
+const STOCK_REGISTRATION: u32 = 0x006d_80f0;
+
+fn manage(stage: i32, create: u32) -> i32 { unsafe { rb_render_call_6d70a8(stage, create) } }
+fn select(surface: u32) -> bool { unsafe { rb_render_call_6d788c(surface) == 0 } }
+fn stage_surface(stage: u32, slot: u32) -> u32 { word(SURFACES + 8 * stage + 4 * slot) }
+fn stage_image(stage: u32, slot: u32) -> u32 { word(IMAGES + 8 * stage + 4 * slot) }
+fn geometry(stage: u32) -> u32 { GEOMETRY + 16 * stage }
+fn render(pass: i32, stage: u32, surface: u32, image: u32) -> u32 {
+    let at = geometry(stage);
+    unsafe { rb_render_call_6d724c(pass, u32::from(half(at)), u32::from(half(at + 2)), surface, image) }
+}
+fn hand_off(stage: u32, image: u32, mode: u32, result: u32) {
+    unsafe { rb_render_call_6d76ec(geometry(stage), word(image + IMAGE_ADDRESS), mode, result & 0xff); }
+}
+
+/// The stock body from the lock to the wait (`I4:6d7938-6d7d90`): surface transitions, then the mode-8 (stages 0
+/// and 3), mode-10 (stage 0 and the `R+0xf0` surface) or single-stage render of the back buffer and its hand-off,
+/// the front advance, the option restore and the stock display registration.
+fn stock_sequence() -> i32 {
+    unsafe { rb_render_call_6499d0(OPTION_GROUP, OPTION_INDEX, OPTION_RENDER); }
+    let requested = word(REQUESTED_MODE);
+    let current = word(CURRENT_MODE);
+    let (release, stage) = if requested == current {
+        (NO_STAGE, render_stage_index(requested) as i32)
+    } else if requested == 8 || requested == 10 {
+        if manage(0, 1) != 0 || manage(if requested == 8 { 3 } else { 5 }, 1) != 0 { return SURFACE_REFUSED; }
+        set_word(CURRENT_MODE, requested);
+        (NO_STAGE, NO_STAGE)
+    } else {
+        let old = match current { 8 => 3, 10 => 5, mode => render_stage_index(mode) as i32 };
+        let new = render_stage_index(requested) as i32;
+        let release = if new == old {
+            NO_STAGE
+        } else {
+            if manage(new, 1) != 0 { return SURFACE_REFUSED; }
+            old
+        };
+        set_word(CURRENT_MODE, requested);
+        (release, new)
+    };
+    manage(release, 0);
+    let slot = self::slot(render_next_buffer(unsafe { read_volatile(FRONT as *const u8) })) as u32;
+    match word(CURRENT_MODE) {
+        8 => {
+            if !select(stage_surface(0, slot)) { return SURFACE_REFUSED; }
+            let first = render(0, 0, stage_surface(0, slot), stage_image(0, slot));
+            if !select(stage_surface(3, slot)) { return SURFACE_REFUSED; }
+            let second = render(3, 3, stage_surface(3, slot), stage_image(3, slot));
+            hand_off(0, stage_image(0, slot), 1, first);
+            hand_off(3, stage_image(3, slot), 0, second);
+        }
+        10 => {
+            if !select(stage_surface(0, slot)) { return SURFACE_REFUSED; }
+            let first = render(0, 0, stage_surface(0, slot), stage_image(0, slot));
+            if !select(word(MODE10_SURFACE)) { return SURFACE_REFUSED; }
+            let second = render(3, 0, word(MODE10_SURFACE), word(MODE10_IMAGE));
+            hand_off(0, stage_image(0, slot), 1, first);
+            hand_off(5, stage_image(5, slot), 0, second);
+        }
+        _ => {
+            let stage = stage as u32;
+            if !select(stage_surface(stage, slot)) { return SURFACE_REFUSED; }
+            let result = render(-1, stage, stage_surface(stage, slot), stage_image(stage, slot));
+            hand_off(stage, stage_image(stage, slot), 0, result);
+        }
+    }
+    unsafe { rb_render_frame_advance_front(); }
+    unsafe { rb_render_call_6499d0(OPTION_GROUP, OPTION_INDEX, word(OPTION_RESTORE)); }
+    set_word(CALLBACK_VECTOR, STOCK_REGISTRATION);
+    unsafe { rb_render_call_6cfc68(CALLBACK_VECTOR); }
+    0
 }
 
 /// Called by `frame.S` with the `0xfefe` wait's result: the stock sequence after the wait (`I4:6d7da4-6d7df0`).

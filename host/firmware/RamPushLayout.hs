@@ -39,7 +39,6 @@ module RamPushLayout
   , renderHookWordFor
   , renderFrameHookAddress
   , renderFrameStockWord
-  , renderFrameStockResume
   , renderFrameHookWordFor
   , menuEngineHookAddress
   , menuEngineHookWordFor
@@ -487,10 +486,6 @@ renderFrameHookAddress = PublicationAddress 0x006d7920
 -- | `push {r4-r8,r11,lr}` at `0x006d7920`.
 renderFrameStockWord :: Word32
 renderFrameStockWord = 0xe92d49f0
-
--- | The stock step after its prologue and the lock call `bl 0x6d9478` (`0x006d7920..0x006d792c`).
-renderFrameStockResume :: Word32
-renderFrameStockResume = 0x006d7930
 
 -- | The owned engine's code and tree, placed after the scoped modal
 -- allocation's end.
