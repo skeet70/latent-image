@@ -56,6 +56,19 @@ pub const MEDIA_TASK: u8 = 0x1c;
 pub const OPEN_SET_SLOTS: usize = 20;
 pub const DEFERRED_SLOTS: usize = 48;
 
+/// The request a replay routes: one deferred slot's 96 bytes, copied out of the slot.
+pub struct ReplayRequest(core::mem::MaybeUninit<[u32; 24]>);
+
+impl ReplayRequest {
+    pub fn new() -> ReplayRequest {
+        ReplayRequest(core::mem::MaybeUninit::uninit())
+    }
+
+    pub fn as_mut_ptr(&mut self) -> *mut u32 {
+        self.0.as_mut_ptr().cast()
+    }
+}
+
 /// The stock worker table the media task searches: eight-byte rows of code then worker.
 pub const WORKER_TABLE: u32 = 0x814740;
 
@@ -144,9 +157,9 @@ pub trait Mediamsg {
     /// Copies the header and `length` payload bytes into the slot and points the copy's
     /// payload at them; a zero length keeps the original payload address.
     fn store_deferred(&mut self, slot: usize, header: Header);
-    /// Copies the slot's 96 bytes to a request of its own, clears the slot, points the
-    /// copy's payload at the copy's payload bytes and routes the copy.
-    fn replay(&mut self, slot: usize, route: fn(&mut Self, Header) -> i32) -> i32;
+    /// Copies the slot's 96 bytes into `request`, clears the slot, points the copy's payload at
+    /// the copy's payload bytes and returns the copy's header.
+    fn take_deferred(&mut self, slot: usize, request: &mut ReplayRequest) -> Header;
 
     /// The interceptor every forwarded open completes through.
     fn interceptor(&self) -> u32;
@@ -157,6 +170,13 @@ pub trait Mediamsg {
 }
 
 const REFUSED: i32 = -255;
+
+/// A request's routing result, or a close that emptied the open set and so drains the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Routed {
+    Done(i32),
+    Drain,
+}
 
 /// Queues a request of the blocked session class until the open class closes.
 pub fn defer<P: Mediamsg>(port: &mut P, header: Header) -> i32 {
@@ -223,36 +243,61 @@ fn open<P: Mediamsg>(port: &mut P, header: Header, blocked: SessionClass, class:
     0
 }
 
-fn close<P: Mediamsg>(port: &mut P, header: Header, blocked: SessionClass, handle: u32) -> i32 {
+fn close<P: Mediamsg>(port: &mut P, header: Header, blocked: SessionClass, handle: u32) -> Routed {
     if port.class() == blocked {
         defer(port, header);
-        return 0;
+        return Routed::Done(0);
     }
     let sent = forward(port, header);
     if sent != 0 {
-        return sent;
+        return Routed::Done(sent);
     }
     if let Some(slot) = (0..OPEN_SET_SLOTS).find(|&slot| port.open_handle(slot) == handle) {
         port.set_open_handle(slot, 0);
         port.set_open_count(port.open_count().wrapping_sub(1));
     }
     if port.open_count() != 0 {
-        return 0;
+        return Routed::Done(0);
     }
     port.set_class(SessionClass::IDLE);
-    for slot in 0..DEFERRED_SLOTS {
+    Routed::Drain
+}
+
+/// Replays the deferred slots in order once the last handle closes. A replayed close that
+/// empties the open set again starts a nested scan from slot 0; when that scan ends, the scan
+/// it interrupted resumes at its next slot, and a replay that fails ends only its own scan.
+/// Every nested scan begins with a close taken from a slot, so at most `DEFERRED_SLOTS` nest
+/// under the first.
+fn drain<P: Mediamsg>(port: &mut P) {
+    let mut next = [0u8; DEFERRED_SLOTS + 1];
+    let mut scans = 1;
+    let mut request = ReplayRequest::new();
+    while scans > 0 {
+        let slot = usize::from(next[scans - 1]);
+        if slot == DEFERRED_SLOTS {
+            scans -= 1;
+            continue;
+        }
         let pending = port.deferred_count();
         if pending == 0 {
-            break;
+            scans -= 1;
+            continue;
         }
-        if port.deferred_code(slot).0 != 0 {
-            port.set_deferred_count(pending.wrapping_sub(1));
-            if port.replay(slot, route) != 0 {
-                break;
+        next[scans - 1] = slot as u8 + 1;
+        if port.deferred_code(slot).0 == 0 {
+            continue;
+        }
+        port.set_deferred_count(pending.wrapping_sub(1));
+        let header = port.take_deferred(slot, &mut request);
+        match route_one(port, header) {
+            Routed::Drain => {
+                next[scans] = 0;
+                scans += 1;
             }
+            Routed::Done(0) => {}
+            Routed::Done(_) => scans -= 1,
         }
     }
-    0
 }
 
 fn detach<P: Mediamsg>(port: &mut P, header: Header) -> i32 {
@@ -270,11 +315,21 @@ fn detach<P: Mediamsg>(port: &mut P, header: Header) -> i32 {
 
 /// mediamsg's routing of one request, by code.
 pub fn route<P: Mediamsg>(port: &mut P, header: Header) -> i32 {
+    match route_one(port, header) {
+        Routed::Done(result) => result,
+        Routed::Drain => {
+            drain(port);
+            0
+        }
+    }
+}
+
+fn route_one<P: Mediamsg>(port: &mut P, header: Header) -> Routed {
     let handle = |port: &P| port.word(port.payload(header).wrapping_add(4));
     match port.code(header).0 {
-        0x2c01 => detach(port, header),
-        0x2c17 => open(port, header, SessionClass::ALTERNATE, SessionClass::PRIMARY),
-        0x2c2d => open(port, header, SessionClass::PRIMARY, SessionClass::ALTERNATE),
+        0x2c01 => Routed::Done(detach(port, header)),
+        0x2c17 => Routed::Done(open(port, header, SessionClass::ALTERNATE, SessionClass::PRIMARY)),
+        0x2c2d => Routed::Done(open(port, header, SessionClass::PRIMARY, SessionClass::ALTERNATE)),
         0x2c1a | 0x2c1b | 0x2c1d => {
             let handle = handle(port);
             close(port, header, SessionClass::ALTERNATE, handle)
@@ -283,8 +338,8 @@ pub fn route<P: Mediamsg>(port: &mut P, header: Header) -> i32 {
             let handle = handle(port);
             close(port, header, SessionClass::PRIMARY, handle)
         }
-        0x2c2e | 0x2c2f | 0x2c31..=0x2c34 => pass(port, header, SessionClass::PRIMARY),
-        _ => pass(port, header, SessionClass::ALTERNATE),
+        0x2c2e | 0x2c2f | 0x2c31..=0x2c34 => Routed::Done(pass(port, header, SessionClass::PRIMARY)),
+        _ => Routed::Done(pass(port, header, SessionClass::ALTERNATE)),
     }
 }
 

@@ -462,9 +462,8 @@ impl Mediamsg for StockMediamsg {
         }
     }
 
-    fn replay(&mut self, slot: usize, route: fn(&mut Self, Header) -> i32) -> i32 {
+    fn take_deferred(&mut self, slot: usize, request: &mut routing::ReplayRequest) -> Header {
         let entry = DEFERRED + DEFERRED_BYTES * slot as u32;
-        let mut request = core::mem::MaybeUninit::<[u32; 24]>::uninit();
         let address = request.as_mut_ptr() as u32;
         let mut offset = 0;
         while offset < DEFERRED_BYTES {
@@ -473,7 +472,7 @@ impl Mediamsg for StockMediamsg {
             offset += 4;
         }
         write_word(address + 8, address + 16);
-        route(self, Header(address))
+        Header(address)
     }
 
     fn interceptor(&self) -> u32 {
