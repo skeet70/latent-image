@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.text
+.section .text.xm1_power_record_task43_selection_timing_residue,"ax",%progbits
 .align 2
 .global xm1_power_record_helper_f19634
 .type xm1_power_record_helper_f19634,%function

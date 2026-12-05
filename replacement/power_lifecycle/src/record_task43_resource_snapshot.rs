@@ -105,6 +105,7 @@ pub unsafe extern "C" fn xm1_power_record_helper_f241d4(first: u32, second: u32)
 
 #[cfg(target_arch = "arm")]
 core::arch::global_asm!(
+    ".pushsection .text.xm1_power_record_helper_f24bd0,\"ax\",%progbits",
     ".arm",
     ".global xm1_power_record_helper_f24bd0",
     ".type xm1_power_record_helper_f24bd0,%function",
@@ -116,6 +117,7 @@ core::arch::global_asm!(
     "bl xm1_power_record_snapshot_frame",
     "sub sp,r11,#28",
     "pop {r4,r5,r6,r7,r8,r10,r11,pc}",
+    ".popsection",
     options(raw),
 );
 
@@ -322,6 +324,7 @@ pub unsafe extern "C" fn xm1_power_record_helper_f241a8(first: u32, second: u32)
 
 #[cfg(target_arch = "arm")]
 core::arch::global_asm!(
+    ".pushsection .text.xm1_power_record_helper_f242ec,\"ax\",%progbits",
     ".arm",
     ".global xm1_power_record_helper_f242ec",
     ".type xm1_power_record_helper_f242ec,%function",
@@ -334,6 +337,7 @@ core::arch::global_asm!(
     "bl xm1_power_record_profile_frame",
     "sub sp,r11,#12",
     "pop {r4,r5,r11,pc}",
+    ".popsection",
     options(raw),
 );
 

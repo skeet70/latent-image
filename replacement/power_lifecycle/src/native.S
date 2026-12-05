@@ -1,7 +1,7 @@
 .syntax unified
 .arm
 .arch armv7-a
-.text
+.section .text.xm1_power_services_native,"ax",%progbits
 .align 2
 .global xm1_power_standby_task
 .type xm1_power_standby_task,%function

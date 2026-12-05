@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.text
+.section .text.xm1_power_capture_profile_secondary_entry,"ax",%progbits
 .balign 4
 .global xm1_power_record_helper_738800
 .type xm1_power_record_helper_738800, %function

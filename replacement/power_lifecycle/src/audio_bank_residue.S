@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.text
+.section .text.xm1_power_audio_bank_residue,"ax",%progbits
 .balign 4
 .global xm1_power_audio_bank_complete
 .type xm1_power_audio_bank_complete,%function

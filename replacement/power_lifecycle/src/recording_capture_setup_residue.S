@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.text
+.section .text.xm1_power_recording_capture_setup_residue,"ax",%progbits
 .align 2
 .global xm1_power_recording_capture_initialize_profile
 .type xm1_power_recording_capture_initialize_profile,%function

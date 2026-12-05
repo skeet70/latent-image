@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.text
+.section .text.xm1_power_mode_frontend_residue,"ax",%progbits
 .align 2
 .global rb_power_save_action
 .type rb_power_save_action, %function

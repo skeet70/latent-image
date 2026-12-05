@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.text
+.section .text.xm1_power_mode_events_residue,"ax",%progbits
 .align 2
 .global xm1_power_application_post
 .type xm1_power_application_post, %function

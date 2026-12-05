@@ -34,6 +34,7 @@ unsafe fn write(address: usize, value: u32) { unsafe { write_volatile(address as
 
 #[cfg(target_arch = "arm")]
 core::arch::global_asm!(
+    ".pushsection .text.xm1_power_record_helper_f2711c,\"ax\",%progbits",
     ".arm",
     ".global xm1_power_record_helper_f2711c",
     ".type xm1_power_record_helper_f2711c,%function",
@@ -45,6 +46,7 @@ core::arch::global_asm!(
     "bl xm1_power_record_caf_frame",
     "sub sp,r11,#16",
     "pop {r4,r5,r6,r11,pc}",
+    ".popsection",
     options(raw),
 );
 
@@ -368,6 +370,7 @@ unsafe fn complete_peak(value: u32, position: i16) -> bool {
 
 #[cfg(target_arch = "arm")]
 core::arch::global_asm!(
+    ".pushsection .text.xm1_power_record_helper_f27c2c,\"ax\",%progbits",
     ".arm",
     ".global xm1_power_record_helper_f27c2c",
     ".type xm1_power_record_helper_f27c2c,%function",
@@ -379,6 +382,7 @@ core::arch::global_asm!(
     "bl xm1_power_record_caf_interpolation_frame",
     "sub sp,r11,#8",
     "pop {r4,r11,pc}",
+    ".popsection",
     options(raw),
 );
 

@@ -1,6 +1,6 @@
 .syntax unified
 .arm
-.text
+.section .text.xm1_power_settings_shutdown_residue,"ax",%progbits
 .balign 4
 .global xm1_power_settings_reconstruct
 .type xm1_power_settings_reconstruct,%function
