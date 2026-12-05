@@ -262,6 +262,51 @@ sh_test(
     data = _TASK43_BUDGET_INPUTS,
 )
 
+# task43-escaped-owned.jsonl regenerated from this bank link. Copy the output over the checked-in file after a relink.
+genrule(
+    name = "task43-escaped-owned",
+    srcs = [
+        ":saclac-image.elf",
+        ":saclac-image.symbols",
+        "task43-callback-fields.tsv",
+        "task43-partial-table.json",
+    ],
+    outs = ["task43-escaped-owned.generated.jsonl"],
+    cmd = " ".join([
+        "bash $(location task43-escaped-owned.sh)",
+        "$(location @lab_jq//:bin/jq)",
+        "$(location :task43-escaped-stack)",
+        "$(location //replacement/fixed_image:check-fixed-image)",
+        "$(location //replacement/file_service:file-service-stage)",
+        "$(location :saclac-image.elf)",
+        "$(location :saclac-image.symbols)",
+        "$(location task43-callback-fields.tsv)",
+        "$(location task43-partial-table.json)",
+        "$@",
+    ]),
+    tools = [
+        "task43-escaped-owned.sh",
+        ":task43-escaped-stack",
+        "//replacement/fixed_image:check-fixed-image",
+        "//replacement/file_service:file-service-stage",
+        "@lab_jq//:bin/jq",
+    ],
+)
+
+sh_test(
+    name = "task43-escaped-owned-tests",
+    size = "small",
+    srcs = ["task43-escaped-owned-test.sh"],
+    args = [
+        "$(rootpath :task43-escaped-owned)",
+        "$(rootpath task43-escaped-owned.jsonl)",
+    ],
+    data = [
+        ":task43-escaped-owned",
+        "task43-escaped-owned.jsonl",
+    ],
+)
+
 # One owned post, owned callback and client call entry per compared Root image variant, bound from
 # each link, so a single sites file observes the candidate and its wrong-driver-store control
 # through every relink. Owned callbacks come from the payload contract's declared identities.
