@@ -7,29 +7,24 @@ use super::tree::{NodeRef, NodeWord10, REGISTRY_SLOTS};
 pub const ROW_STATES: usize = 0x4f;
 pub const STACK_FRAMES: usize = 10;
 
-/// A row state from `FUN_00d52684`; the engine selects rows below `Disabled`.
-#[repr(u32)]
+/// A row-state word: the answer of `FUN_00d52684`, which the engine stores as
+/// it is. Rows below `DISABLED` are selectable.
+#[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RowState {
-    Offered = 0,
-    Variant = 1,
-    Disabled = 2,
-    Hidden = 3,
-}
+pub struct RowState(u32);
 
 impl RowState {
-    pub const fn parse(raw: u32) -> Option<Self> {
-        match raw {
-            0 => Some(Self::Offered),
-            1 => Some(Self::Variant),
-            2 => Some(Self::Disabled),
-            3 => Some(Self::Hidden),
-            _ => None,
-        }
+    pub const OFFERED: Self = Self(0);
+    pub const VARIANT: Self = Self(1);
+    pub const DISABLED: Self = Self(2);
+    pub const HIDDEN: Self = Self(3);
+
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
     }
 
     pub const fn raw(self) -> u32 {
-        self as u32
+        self.0
     }
 }
 
@@ -38,7 +33,8 @@ word!(
     RowCount
 );
 word!(
-    /// Index into `EngineState::stack`, `0x009575f4`.
+    /// Index into `EngineState::stack`, `0x009575f4`; pops below the first
+    /// frame wrap it.
     StackDepth
 );
 
@@ -118,7 +114,7 @@ impl EngineState {
         live: CursorFrame::ZERO,
         total: RowCount::new(0),
         visible_at_open: VisibleCount::new(0),
-        row_states: [RowState::Offered; ROW_STATES],
+        row_states: [RowState::OFFERED; ROW_STATES],
         saved: CursorFrame::ZERO,
         remembered: [RowToken::new(0); REGISTRY_SLOTS],
         stack: [CursorFrame::ZERO; STACK_FRAMES],

@@ -25,7 +25,7 @@ import Numeric (readHex)
 import RamPushLayout (BankVariant, PublicationAddress (..), menuEngineHookAddress, menuValueHookAddress, modalEngineBankVariant, modalRenderBankVariant, modalRenderFrameBankVariant, modalValueBankVariant, parseBankVariantTag, renderHookAddresses, runtimeAllocationSizeFor, safePublicationOrderForVariant)
 import Replacement.ModalRuntime.MenuEngineClass (MenuTree, menuTree)
 import Replacement.ModalRuntime.MenuEnginePair
-import Replacement.ModalRuntime.MenuEngineTree (TablesDocument, composePackage, parsePackagePlan)
+import Replacement.ModalRuntime.MenuEngineTree (Composed (..), TablesDocument, composePackage, parsePackagePlan, parseStockArrays)
 import Replacement.ModalRuntime.RenderPair
 import qualified Replacement.ModalRuntime.RenderStackEvidence as E
 import System.Directory (doesFileExist)
@@ -205,10 +205,12 @@ runCheck arguments = do
   (render, writeReceipt, frameRecord, tablesPath, planPath, stockPath, ownedPath) <- either fail pure (options rest)
   publication <- forM frameRecord $ \path ->
     B.readFile path >>= either fail pure . (\bytes -> J.eitherDecodeStrict' bytes >>= J.parseEither parseFramePublication)
-  stockTables <- B.readFile tablesPath >>= either fail pure . (J.eitherDecodeStrict' :: B.ByteString -> Either String TablesDocument)
+  tablesBytes <- B.readFile tablesPath
+  stockTables <- either fail pure (J.eitherDecodeStrict' tablesBytes :: Either String TablesDocument)
+  arrays <- either fail pure (J.eitherDecodeStrict' tablesBytes >>= parseStockArrays)
   plan <- B.readFile planPath >>= either fail pure . J.eitherDecodeStrict'
   overlay <- either (fail . ("package plan: " ++)) pure (parsePackagePlan plan)
-  document <- either (fail . ("package overlay: " ++)) pure (composePackage overlay stockTables)
+  document <- either (fail . ("package overlay: " ++)) pure (composedDocument <$> composePackage overlay arrays stockTables)
   let tree = menuTree document
   case render of
     Just (RetainedRender config) -> do

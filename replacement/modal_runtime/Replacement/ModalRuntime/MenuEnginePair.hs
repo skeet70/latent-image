@@ -3,9 +3,8 @@
 
 -- | The owned menu engine's guest pair checks over RAM-push e2e observations
 -- (`e2e-observation-N.json`): each role's events are classified at `0xd4dd2c`, the owned role
--- fails on an entry to `0xbfa234` from the fallback call or to `0xbfad04` for an owned class, or
--- on the adapter's guard trap, and the two roles must read the same engine state and post the
--- same `0x1d` events.
+-- fails on any entry to `0xbfa234` or `0xbfad04` while the engine is published and on the unit
+-- halt, and the two roles must read the same engine state and post the same `0x1d` events.
 module Replacement.ModalRuntime.MenuEnginePair
   ( Role (..)
   , Hit (..)
@@ -83,7 +82,7 @@ data RtcByteIndex = RtcByte0 | RtcByte1 | RtcByte2 | RtcByte3 deriving (Eq, Ord,
 data ValueSite = ValueApply | StockValueArm | ValueNotify
   deriving (Eq, Ord, Show, Enum, Bounded)
 
-data Site = StageEntry | KindSwitch | Seek | EventPost | GuardTrap | CalendarSample | RtcCounterByte RtcByteIndex | ValueSite ValueSite | OtherSite T.Text
+data Site = StageEntry | KindSwitch | Seek | EventPost | UnitHalt | CalendarSample | RtcCounterByte RtcByteIndex | ValueSite ValueSite | OtherSite T.Text
   deriving (Eq, Show)
 
 parseSite :: T.Text -> Site
@@ -92,7 +91,7 @@ parseSite label = case label of
   "menu-kind-switch" -> KindSwitch
   "menu-seek" -> Seek
   "menu-event-post" -> EventPost
-  "menu-engine-guard-failure" -> GuardTrap
+  "unit-halt" -> UnitHalt
   "rtc-calendar-sampled" -> CalendarSample
   "rtc-counter-byte-0" -> RtcCounterByte RtcByte0
   "rtc-counter-byte-1" -> RtcCounterByte RtcByte1
@@ -130,8 +129,7 @@ data Observation = Observation
   }
   deriving (Eq, Show)
 
--- | The return address of `0xbf95c8`'s call to `0xbfa234`: the owned adapter's fallback resumes
--- stock there, and every service call into `0xbfa234` returns elsewhere.
+-- | The return address of stock `0xbf95c8`'s call to `0xbfa234`.
 fallbackReturn :: Word32
 fallbackReturn = 0x00bf95d4
 
@@ -419,7 +417,7 @@ checkStack required observations = do
 data Coverage = Coverage {coverageResidency :: Residency, coverageOwned :: Bool, coverageClass :: String}
   deriving (Eq, Ord, Show)
 
--- | A role's events by class and its fallback-site entries.
+-- | A role's events by class and its entries to `0xbfa234` from `0xbf95c8`.
 data RoleSummary = RoleSummary
   { summaryClasses :: !(M.Map Coverage Int)
   , summaryFallbackEntries :: !Int
@@ -427,16 +425,11 @@ data RoleSummary = RoleSummary
   }
   deriving (Eq, Show)
 
--- | The latest stage entry's class on a core, and whether `0xbfa234` has since been entered as the
--- `kind_switch` service.
-data Latest = Latest {latestClass :: !EventClass, latestServiceSwitch :: !Bool}
-
-data Walk = Walk {walkLatest :: !(M.Map Int Latest), walkSummary :: !RoleSummary, walkFailures :: ![String]}
+-- | The latest stage entry's class on each core.
+data Walk = Walk {walkLatest :: !(M.Map Int EventClass), walkSummary :: !RoleSummary, walkFailures :: ![String]}
 
 -- | Classifies each stage entry from its registers and its block read; for the owned role while the
--- engine is published, an entry to `0xbfa234` returning to 'fallbackReturn' fails when the latest
--- stage entry on its core has an owned class, and so does an entry to `0xbfad04` unless a
--- `kind_switch` service entry follows that stage entry on the core; any guard-trap entry fails.
+-- engine is published, any entry to `0xbfa234` or `0xbfad04` fails, and any unit-halt entry fails.
 checkRole :: MenuTree -> Role -> [Observation] -> Either String RoleSummary
 checkRole tree role observations = do
   walk <- foldM step (Walk M.empty (RoleSummary M.empty 0 0) [])
@@ -454,30 +447,28 @@ checkRole tree role observations = do
             class_ = deriveClass tree block (StageEvent kind node ident extra)
             summary = walkSummary walk
         pure walk
-          { walkLatest = M.insert (hitCore hit) (Latest class_ False) (walkLatest walk)
+          { walkLatest = M.insert (hitCore hit) class_ (walkLatest walk)
           , walkSummary = summary
               { summaryClasses = M.insertWith (+) (Coverage residency (isOwned class_) (show class_)) 1 (summaryClasses summary)
               , summaryEvents = summaryEvents summary + 1 } }
-    | hitSite hit == KindSwitch && hitLr hit == Just fallbackReturn = do
+    | hitSite hit == KindSwitch = do
         let summary = walkSummary walk
-            counted = walk {walkSummary = summary {summaryFallbackEntries = summaryFallbackEntries summary + 1}}
-        pure $ case (role, residency, latestClass <$> M.lookup (hitCore hit) (walkLatest walk)) of
-          (OwnedRole, EngineResident, Just class_) | isOwned class_ ->
-            counted {walkFailures = ("fallback entry for owned class " ++ show class_ ++ " in " ++ T.unpack phase) : walkFailures walk}
-          (OwnedRole, EngineResident, Nothing) ->
-            counted {walkFailures = ("fallback entry with no stage entry on its core in " ++ T.unpack phase) : walkFailures walk}
-          _ -> counted
-    | hitSite hit == KindSwitch && hitLr hit == Nothing =
-        Left ("kind-switch entry without lr in " ++ T.unpack phase)
-    | hitSite hit == KindSwitch =
-        pure walk {walkLatest = M.adjust (\latest -> latest {latestServiceSwitch = True}) (hitCore hit) (walkLatest walk)}
-    | hitSite hit == Seek = pure $ case (role, residency, M.lookup (hitCore hit) (walkLatest walk)) of
-        (OwnedRole, EngineResident, Just (Latest class_ False)) | isOwned class_ ->
-          walk {walkFailures = ("seek entry for owned class " ++ show class_ ++ " in " ++ T.unpack phase) : walkFailures walk}
-        _ -> walk
-    | hitSite hit == GuardTrap =
-        pure walk {walkFailures = ("adapter guard trap entered in " ++ T.unpack phase) : walkFailures walk}
+            counted = walk {walkSummary = summary {summaryFallbackEntries = summaryFallbackEntries summary + (if hitLr hit == Just fallbackReturn then 1 else 0)}}
+        pure (ownedEntry "0xbfa234" phase residency hit counted)
+    | hitSite hit == Seek = pure (ownedEntry "0xbfad04" phase residency hit walk)
+    | hitSite hit == UnitHalt =
+        pure walk {walkFailures = ("unit halt entered in " ++ T.unpack phase) : walkFailures walk}
     | otherwise = pure walk
+
+  ownedEntry = ownedStockEntry role
+
+-- | For the owned role while the engine is published, an entry to a stock engine body fails.
+ownedStockEntry :: Role -> String -> T.Text -> Residency -> Hit -> Walk -> Walk
+ownedStockEntry role body phase residency hit walk = case (role, residency) of
+  (OwnedRole, EngineResident) ->
+    let class_ = maybe "no stage entry" show (M.lookup (hitCore hit) (walkLatest walk))
+     in walk {walkFailures = ("entry to stock " ++ body ++ " after " ++ class_ ++ " in " ++ T.unpack phase) : walkFailures walk}
+  _ -> walk
 
 -- | Both roles ran the same segments, read the same engine state at the end of each and posted the
 -- same `0x1d` events in the same order.
@@ -653,6 +644,7 @@ requireValueDeclarations role = J.parseEither $ J.withObject "e2e result" $ \fie
 checkRoleReader :: MenuTree -> Role -> [ObservationReader] -> IO (Either String RoleSummary)
 checkRoleReader tree role readers = go (Walk M.empty (RoleSummary M.empty 0 0) []) readers
  where
+  ownedEntry = ownedStockEntry role
   go walk [] = pure (case walkFailures walk of [] -> Right (walkSummary walk); failures -> Left (unlines (reverse failures)))
   go walk (reader : rest) = do
     result <- readerFoldHits reader (\state hit -> step (readerPhase reader) (readerResidency reader) state hit) walk
@@ -668,29 +660,17 @@ checkRoleReader tree role readers = go (Walk M.empty (RoleSummary M.empty 0 0) [
             class_ = deriveClass tree block (StageEvent kind node ident extra)
             summary = walkSummary walk
         pure walk
-          { walkLatest = M.insert (hitCore hit) (Latest class_ False) (walkLatest walk)
+          { walkLatest = M.insert (hitCore hit) class_ (walkLatest walk)
           , walkSummary = summary
               { summaryClasses = M.insertWith (+) (Coverage residency (isOwned class_) (show class_)) 1 (summaryClasses summary)
               , summaryEvents = summaryEvents summary + 1 } }
-    | hitSite hit == KindSwitch && hitLr hit == Just fallbackReturn = do
+    | hitSite hit == KindSwitch = do
         let summary = walkSummary walk
-            counted = walk {walkSummary = summary {summaryFallbackEntries = summaryFallbackEntries summary + 1}}
-        pure $ case (role, residency, latestClass <$> M.lookup (hitCore hit) (walkLatest walk)) of
-          (OwnedRole, EngineResident, Just class_) | isOwned class_ ->
-            counted {walkFailures = ("fallback entry for owned class " ++ show class_ ++ " in " ++ T.unpack phase) : walkFailures walk}
-          (OwnedRole, EngineResident, Nothing) ->
-            counted {walkFailures = ("fallback entry with no stage entry on its core in " ++ T.unpack phase) : walkFailures walk}
-          _ -> counted
-    | hitSite hit == KindSwitch && hitLr hit == Nothing =
-        Left ("kind-switch entry without lr in " ++ T.unpack phase)
-    | hitSite hit == KindSwitch =
-        pure walk {walkLatest = M.adjust (\latest -> latest {latestServiceSwitch = True}) (hitCore hit) (walkLatest walk)}
-    | hitSite hit == Seek = pure $ case (role, residency, M.lookup (hitCore hit) (walkLatest walk)) of
-        (OwnedRole, EngineResident, Just (Latest class_ False)) | isOwned class_ ->
-          walk {walkFailures = ("seek entry for owned class " ++ show class_ ++ " in " ++ T.unpack phase) : walkFailures walk}
-        _ -> walk
-    | hitSite hit == GuardTrap =
-        pure walk {walkFailures = ("adapter guard trap entered in " ++ T.unpack phase) : walkFailures walk}
+            counted = walk {walkSummary = summary {summaryFallbackEntries = summaryFallbackEntries summary + (if hitLr hit == Just fallbackReturn then 1 else 0)}}
+        pure (ownedEntry "0xbfa234" phase residency hit counted)
+    | hitSite hit == Seek = pure (ownedEntry "0xbfad04" phase residency hit walk)
+    | hitSite hit == UnitHalt =
+        pure walk {walkFailures = ("unit halt entered in " ++ T.unpack phase) : walkFailures walk}
     | otherwise = pure walk
 
 checkStackReader :: Word32 -> [ObservationReader] -> IO (Either String StackReport)

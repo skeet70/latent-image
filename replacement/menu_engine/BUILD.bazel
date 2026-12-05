@@ -113,6 +113,31 @@ sh_test(
     data = [":menu-engine-tests-build"],
 )
 
+# The engine over the composed tables the guest links (src/tables.rs).
+genrule(
+    name = "menu-engine-table-tests-build",
+    srcs = [
+        ":module",
+        "src/lib.rs",
+        "src/tables.rs",
+        "src/tests.rs",
+        "//replacement/bank/tables:menu-records.rs",
+        "//replacement/bank/tables:menu-tree.rs",
+    ],
+    outs = ["menu-engine-table-tests-bin"],
+    cmd = "RB_MENU_ENGINE_TREE=$$PWD/$(location //replacement/bank/tables:menu-tree.rs) RB_MENU_ENGINE_RECORDS=$$PWD/$(location //replacement/bank/tables:menu-records.rs) $(location @lab_rustc//:bin/rustc) --edition=2021 --test --cfg rb_menu_engine_tables -C linker=$(location @lab_clang//:bin/clang) $(location src/lib.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+sh_test(
+    name = "menu-engine-table-tests",
+    size = "small",
+    srcs = ["//emulation:recovery-task-state-tests.sh"],
+    args = ["$(location :menu-engine-table-tests-build)"],
+    data = [":menu-engine-table-tests-build"],
+)
+
 genrule(
     name = "host-library",
     srcs = [":module", "src/lib.rs"],

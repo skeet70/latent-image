@@ -68,7 +68,7 @@ impl RecordTable {
         self.records.get(node.index()).copied()
     }
 
-    fn node(&self, address: RecordAddress) -> Option<NodeRef> {
+    pub fn node(&self, address: RecordAddress) -> Option<NodeRef> {
         self.records.iter().position(|&record| record == address).map(|index| NodeRef::new(index as u16))
     }
 }
@@ -82,9 +82,20 @@ pub fn values_pointer_address(records: &RecordTable, node: NodeRef) -> Option<u3
 pub enum DecodeError {
     TableMismatch,
     UnknownRecord(RecordAddress),
-    RowState { row: usize, raw: u32 },
     PushClassifier(u32),
     MenuOpen(u32),
+}
+
+impl DecodeError {
+    /// The halt argument.
+    pub const fn code(self) -> u32 {
+        match self {
+            Self::TableMismatch => 1,
+            Self::UnknownRecord(_) => 2,
+            Self::PushClassifier(_) => 3,
+            Self::MenuOpen(_) => 4,
+        }
+    }
 }
 
 fn word(bytes: &[u8], offset: usize) -> u32 {
@@ -169,10 +180,8 @@ pub fn decode_into<B: BlockWords>(
     };
 
     for row in 0..ROW_STATES {
-        let raw = block.block_word(ROW_STATE_WORDS + 4 * row);
-        let parsed = RowState::parse(raw).ok_or(DecodeError::RowState { row, raw })?;
         if let Some(slot) = state.row_states.get_mut(black_box(row)) {
-            *slot = parsed;
+            *slot = RowState::new(block.block_word(ROW_STATE_WORDS + 4 * row));
         }
     }
     for index in 0..REGISTRY_SLOTS {
@@ -205,6 +214,15 @@ pub fn decode_into<B: BlockWords>(
 pub fn mirror_word(state: &EngineState, records: &RecordTable, offset: usize) -> u32 {
     match offset {
         NODE => state.node.and_then(|node| records.address(node)).map_or(0, RecordAddress::get),
+        _ => state_word(state, offset).unwrap_or(0),
+    }
+}
+
+/// The block word at a 4-aligned offset below `BLOCK_LEN` other than the node
+/// word, which needs the record table.
+pub fn state_word(state: &EngineState, offset: usize) -> Option<u32> {
+    Some(match offset {
+        NODE => return None,
         WORD10 => u32::from(state.word10.get()) | (u32::from(u16::from_le_bytes(state.word10_high)) << 16),
         TOTAL => state.total.get(),
         VISIBLE_AT_OPEN => state.visible_at_open.get(),
@@ -212,11 +230,69 @@ pub fn mirror_word(state: &EngineState, records: &RecordTable, offset: usize) ->
         PUSH_CLASSIFIER => state.push_classifier.raw(),
         MENU_OPEN => state.menu_open.raw(),
         _ if (LIVE..TOTAL).contains(&offset) => cursor_frame_word(state.live, offset - LIVE),
-        _ if (ROW_STATE_WORDS..SAVED).contains(&offset) => state.row_states.get((offset - ROW_STATE_WORDS) / 4).map_or(0, |row| row.raw()),
+        _ if (ROW_STATE_WORDS..SAVED).contains(&offset) => state.row_states.get((offset - ROW_STATE_WORDS) / 4)?.raw(),
         _ if (SAVED..REMEMBERED).contains(&offset) => cursor_frame_word(state.saved, offset - SAVED),
-        _ if (REMEMBERED..STACK).contains(&offset) => state.remembered.get((offset - REMEMBERED) / 4).map_or(0, |token| token.get()),
-        _ => state.stack.get((offset - STACK) / 16).map_or(0, |frame| cursor_frame_word(*frame, (offset - STACK) % 16)),
+        _ if (REMEMBERED..STACK).contains(&offset) => state.remembered.get((offset - REMEMBERED) / 4)?.get(),
+        _ if (STACK..DEPTH).contains(&offset) => cursor_frame_word(*state.stack.get((offset - STACK) / 16)?, (offset - STACK) % 16),
+        _ => return None,
+    })
+}
+
+/// Why `set_state_word` left the state unchanged.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WordError {
+    /// The node word, an offset past the block or a value its word cannot hold.
+    Unrepresentable,
+}
+
+fn set_cursor_frame_word(frame: &mut CursorFrame, offset: usize, value: u32) {
+    match offset {
+        0 => frame.cursor = RowIndex::new(value),
+        4 => frame.ordinal = VisibleOrdinal::new(value),
+        8 => frame.count = VisibleCount::new(value),
+        _ => frame.scroll = ScrollTop::new(value),
     }
+}
+
+/// Stores `value` at a 4-aligned block offset, as a stock word store there
+/// would.
+pub fn set_state_word(state: &mut EngineState, offset: usize, value: u32) -> Result<(), WordError> {
+    match offset {
+        WORD10 => {
+            state.word10 = NodeWord10::new(value as u16);
+            state.word10_high = ((value >> 16) as u16).to_le_bytes();
+        }
+        TOTAL => state.total = RowCount::new(value),
+        VISIBLE_AT_OPEN => state.visible_at_open = VisibleCount::new(value),
+        DEPTH => state.depth = StackDepth::new(value),
+        PUSH_CLASSIFIER => state.push_classifier = FrameDepth::parse(value).ok_or(WordError::Unrepresentable)?,
+        MENU_OPEN => state.menu_open = MenuOpen::parse(value).ok_or(WordError::Unrepresentable)?,
+        _ if (LIVE..TOTAL).contains(&offset) => set_cursor_frame_word(&mut state.live, offset - LIVE, value),
+        _ if (ROW_STATE_WORDS..SAVED).contains(&offset) => {
+            *state.row_states.get_mut((offset - ROW_STATE_WORDS) / 4).ok_or(WordError::Unrepresentable)? = RowState::new(value)
+        }
+        _ if (SAVED..REMEMBERED).contains(&offset) => set_cursor_frame_word(&mut state.saved, offset - SAVED, value),
+        _ if (REMEMBERED..STACK).contains(&offset) => {
+            *state.remembered.get_mut((offset - REMEMBERED) / 4).ok_or(WordError::Unrepresentable)? = RowToken::new(value)
+        }
+        _ if (STACK..DEPTH).contains(&offset) => {
+            let frame = state.stack.get_mut((offset - STACK) / 16).ok_or(WordError::Unrepresentable)?;
+            set_cursor_frame_word(frame, (offset - STACK) % 16, value)
+        }
+        _ => return Err(WordError::Unrepresentable),
+    }
+    Ok(())
+}
+
+/// The block offset of cursor-stack entry `index`, which `0xbfab98` computes
+/// without a bound: `STACK + 16 * index` modulo 2^32.
+pub fn stack_offset(index: u32) -> u32 {
+    (STACK as u32).wrapping_add(index.wrapping_mul(16))
+}
+
+/// The block offset of remembered-row slot `index`, modulo 2^32.
+pub fn remembered_offset(index: u32) -> u32 {
+    (REMEMBERED as u32).wrapping_add(index.wrapping_mul(4))
 }
 
 /// Word 0 (class) or 1 (token) of the last-move pair.

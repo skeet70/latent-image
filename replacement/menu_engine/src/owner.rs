@@ -6,19 +6,19 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::block::{decode, mirror, snapshot_address, RecordTable, BLOCK_LEN, LAST_MOVE_LEN};
 use super::engine::{
-    apply_with, Effect, EngineResult, EngineServices, KindSwitchCall, MenuEvent, PropertyId, Rules, SeekCall, StageEvent,
-    StageKind, StageNode, Stock,
+    apply_with, Effect, EngineResult, EngineServices, PropertyId, Rules, RowWord, StageEvent, StageKind, StageNode, Stock,
+    UiStateWord,
 };
 use super::frame::{MenuClass, MenuFrameSnapshot, RowIndex, RowToken};
 use super::state::{EngineState, LastMove, RowState};
-use super::tree::{Node, Tree};
+use super::tree::{Node, NodeRef, Tree};
 
 /// Names the generated tree and record table use.
 #[allow(unused_imports)]
 use super::{
     block::RecordAddress,
     frame::{NodeId, NodeType, RowsPerPage},
-    tree::{Availability, Label, NodeRef, NodeWord10, Remember, Row, RowChild, StringId, TreeIdentity, Wrap},
+    tree::{Availability, Label, NodeWord10, Remember, Row, RowChild, StringId, TreeIdentity, Values, Wrap},
 };
 
 include!(env!("RB_MENU_ENGINE_TREE"));
@@ -150,23 +150,23 @@ impl EngineServices for Answers<'_> {
         }
     }
 
-    fn kind_switch(&mut self, _: &mut EngineState, call: KindSwitchCall) -> EngineResult {
-        self.mismatch.get_or_insert(format!("call {} {call:x?}: no receipt shows a nested kind switch", self.next));
-        EngineResult::Rejected
+    fn row_word(&mut self, _: &EngineState, node: NodeRef, row: RowIndex, word: RowWord) -> u32 {
+        self.mismatch.get_or_insert(format!("call {} {node:?} values[{row:?}].{word:?}: no receipt shows a read past the rows", self.next));
+        0
     }
 
-    fn seek(&mut self, _: &mut EngineState, call: SeekCall) -> EngineResult {
-        self.mismatch.get_or_insert(format!("call {} {call:x?}: no receipt shows a seek", self.next));
-        EngineResult::Rejected
+    fn node_at(&mut self, record: RecordAddress) -> Option<NodeRef> {
+        RECORDS.node(record)
     }
 
-    fn token_past_rows(&mut self, _: &EngineState, row: RowIndex) -> RowToken {
-        self.mismatch.get_or_insert(format!("call {} values[{row:?}]: no receipt shows a read past the rows", self.next));
-        RowToken::TERMINATOR
+    fn live_snapshot(&mut self, _: &EngineState) -> MenuFrameSnapshot {
+        self.mismatch.get_or_insert(format!("call {}: no receipt shows a snapshot past the rows", self.next));
+        MenuFrameSnapshot::DETACHED
     }
 
-    fn invariant_failure(&mut self) -> ! {
-        panic!("invariant failure after call {}", self.next)
+    fn ui_state(&mut self) -> UiStateWord {
+        self.mismatch.get_or_insert(format!("call {}: no receipt shows the 0x944580 read", self.next));
+        UiStateWord::new(0)
     }
 }
 
@@ -194,11 +194,10 @@ fn record_writes(address: u32, record: &MenuFrameSnapshot) -> impl Iterator<Item
 fn run_case<R: Rules>(case: &Case) -> Result<(), String> {
     let before_pair = last_move_before(case);
     let mut state = decode(&case.before, &last_move_bytes(before_pair), &TREE, &RECORDS).map_err(|error| format!("decode {error:?}"))?;
-    let event = MenuEvent::decode(case.event, &TREE, &state);
     let mut answers = Answers { case, next: 0, snapshot_writes: Vec::new(), mismatch: None, page_entries: 0 };
-    let applied = catch_unwind(AssertUnwindSafe(|| apply_with::<R, _, _>(&TREE, &mut state, event, &mut answers)))
+    let applied = catch_unwind(AssertUnwindSafe(|| apply_with::<R, _, _>(&TREE, &mut state, case.event, &mut answers)))
         .map_err(|_| "engine panicked".to_string())?;
-    let result = applied.map_err(|reason| format!("not owned: {reason:?}"))?;
+    let result = applied.map_err(|refusal| format!("refused: {refusal:?}"))?;
     if let Some(mismatch) = answers.mismatch {
         return Err(mismatch);
     }
@@ -342,7 +341,7 @@ impl Rules for NoWrap {
 struct InvertedSkip;
 impl Rules for InvertedSkip {
     fn selectable(state: RowState) -> bool {
-        state.raw() >= RowState::Disabled.raw()
+        state.raw() >= RowState::DISABLED.raw()
     }
 }
 
