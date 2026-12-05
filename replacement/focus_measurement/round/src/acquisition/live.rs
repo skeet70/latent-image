@@ -630,6 +630,8 @@ impl LiveWork {
     }
 
     /// Publishes calc1's primary result, takes its statistics and gates the next selection.
+    // The Root cycle route's acquisition probe traces this function's entry in the fixed bank.
+    #[inline(never)]
     pub fn collect_primary(&mut self, record: RecordHandle, completed: Completed<'_>, ports: &mut impl Ports) {
         let Some(result) = ports.acquisition_result(completed) else { return };
         let view = ports.record_view(record);

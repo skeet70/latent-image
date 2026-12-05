@@ -105,6 +105,8 @@ impl Planner {
         Self { first_cursor: 0, second_cursor: 0, phase: Phase::First, mode: Mode::Default, first_running: None, second_running: None }
     }
 
+    // The Root cycle route's planner probe traces this function's entry in the fixed bank.
+    #[inline(never)]
     pub fn next(&mut self, enabled: Lanes, policy: &mut impl Policy) -> Plan {
         if self.first_cursor == 0 && self.second_cursor == 0 { self.mode = policy.mode(); }
         let mut plan = Plan { first: None, second: None, primary_considered: false, cycle_complete: false };

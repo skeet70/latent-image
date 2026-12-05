@@ -241,6 +241,8 @@ impl Auxiliary {
         if ports.adjustment_words().controllers == RetainedWord(1) { ports.rotate_adjustment_snapshot(record); }
     }
 
+    // The Root cycle route's enable probe traces this function's entry in the fixed bank.
+    #[inline(never)]
     fn enable(&mut self, record: RecordHandle, ports: &mut impl Ports) {
         self.pass = 0;
         self.ring.newest = 0;

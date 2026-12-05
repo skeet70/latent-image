@@ -150,6 +150,8 @@ pub trait Port {
 }
 
 /// The attach worker at 0x7120d8 for code 0x2c00; it returns 0.
+// The volume-attach trace observes this function's entry and its call to `attach_fresh`.
+#[inline(never)]
 pub fn attach<P: Port>(port: &mut P) -> u32 {
     let callback = Callback(port.word(CALLBACK));
     let volume = port.device_for_letter(Letter(port.byte(attach::LETTER)));
@@ -216,6 +218,8 @@ fn select<P: Port>(port: &mut P, volume: Volume) {
     port.release_volume(volume);
 }
 
+// The volume-attach trace observes this function's entry, its kind store and its return.
+#[inline(never)]
 fn attach_fresh<P: Port>(port: &mut P) -> Residue {
     if port.word(attach::FLAGGED) == FLAGGED {
         port.flagged_prepare();

@@ -212,6 +212,8 @@ pub(super) fn area_services() -> (&'static InPlaceCell<Services<Guest, StockMemo
 }
 
 /// Only task43 owns the aggregate; callback tasks post without borrowing it.
+// `owner-compare capture-plan` binds the call to `initialize` inside this function.
+#[inline(never)]
 pub fn dispatch(event: u32, parameters: &[u8], marker: &'static u32) -> i32 {
     match xm1_kernel::Kernel::new(SlotTable).context() {
         Context::Task(context) if context.id().get() == 43 => {}
