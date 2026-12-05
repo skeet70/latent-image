@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 sweep (0xf287e8): runs through the travel range until a channel's contrast has risen
 //! and passed its peak, or both ends were reached, and concludes at the best position.
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use super::search::{Best, S1Phase, Search};
 use crate::contrast::settings::{Setting, StepKind};
 use crate::contrast::{recent_levels_high, Platform};
@@ -39,6 +40,17 @@ struct Series {
 
 impl Series {
     const fn new() -> Self { Self { len: 0, seconds: [0; SERIES], combined: [0; SERIES], reference: [0; SERIES] } }
+
+    #[allow(unsafe_code)]
+    fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { len: _, seconds: _, combined: _, reference: _ } = value; };
+        unsafe {
+            place_fields!(slot; len = 0);
+            fill(place_field!(slot, seconds), 0);
+            fill(place_field!(slot, combined), 0);
+            fill(place_field!(slot, reference), 0);
+        }
+    }
 
     fn push(&mut self, seconds: u32, combined: u32, reference: u32) {
         let index = usize::from(self.len).min(SERIES - 1);
@@ -84,6 +96,21 @@ impl Sweep {
             best: LensPosition(0),
             best_class: 0,
             near: 0,
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { ends: _, combined: _, follows: _, rose: _, passed: _, highest: _, lowest: _, series: _, best: _, best_class: _, near: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                combined = false, follows = Channels::NONE, rose = Channels::NONE, passed = Channels::NONE,
+                best = LensPosition(0), best_class = 0, near = 0,
+            );
+            fill(place_field!(slot, ends), false);
+            fill(place_field!(slot, highest), 0);
+            fill(place_field!(slot, lowest), 0);
+            Series::initialize_in_place(place_field!(slot, series));
         }
     }
 

@@ -1,5 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+use xm1_saclac_shared::{place_field, place_fields};
 use crate::acquisition::live::LiveWork;
 use crate::acquisition::{self, Acquisition, Branch, LiveSteps};
 use crate::auxiliary::{self, Auxiliary};
@@ -32,6 +33,7 @@ pub trait Effects: RecordPorts + image::Ports + window::Ports + auxiliary::Ports
 enum Bookkeeping { Disabled, Enabled }
 
 /// The live measurement child: the round and its lanes.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Measurement {
     round: Round,
     history: MeasurementHistory,
@@ -47,9 +49,27 @@ pub struct Measurement {
     bookkeeping: Bookkeeping,
 }
 
-impl Default for Measurement { fn default() -> Self { Self::new() } }
-
 impl Measurement {
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { round: _, history: _, acquisition: _, acquisition_work: _, auxiliary: _, auxiliary_work: _, window: _, window_work: _, source: _, source_work: _, image: _, bookkeeping: _ } = value; };
+        unsafe {
+            Round::initialize(place_field!(slot, round));
+            MeasurementHistory::initialize(place_field!(slot, history));
+            Acquisition::initialize(place_field!(slot, acquisition), Branch::Live);
+            LiveWork::initialize_in_place(place_field!(slot, acquisition_work));
+            CalculationJob::initialize(place_field!(slot, auxiliary), Calculation::Auxiliary);
+            Auxiliary::initialize_in_place(place_field!(slot, auxiliary_work));
+            CalculationJob::initialize(place_field!(slot, window), Calculation::Window);
+            Window::initialize(place_field!(slot, window_work));
+            CalculationJob::initialize(place_field!(slot, source), Calculation::Source);
+            Source::initialize_in_place(place_field!(slot, source_work));
+            ImageJob::initialize(place_field!(slot, image));
+            place_fields!(slot; bookkeeping = Bookkeeping::Disabled);
+        }
+    }
+
+    #[cfg(test)]
     pub const fn new() -> Self {
         Self {
             round: Round::new(),
@@ -254,3 +274,13 @@ impl<E: Effects> Environment for Lanes<'_, E> {
 
 #[cfg(saclac_qualification)]
 pub mod qualification;
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_measurement_over_nonzero_storage() {
+    let mut slot = core::mem::MaybeUninit::<Measurement>::uninit();
+    unsafe { slot.as_mut_ptr().write_bytes(0xa5, 1) };
+    Measurement::initialize(&mut slot);
+    assert_eq!(unsafe { slot.assume_init_ref() }, &Measurement::new());
+}

@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::outcome::{fault, Outcome};
 use crate::ports::{
@@ -15,6 +15,12 @@ pub struct Return { state: ReturnState }
 
 impl Return {
     pub const fn new() -> Self { Self { state: ReturnState::Idle } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
+        unsafe { xm1_saclac_shared::place_field!(slot, state).write(ReturnState::Idle); }
+    }
 
     pub fn start(&mut self, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         if self.state != ReturnState::Idle { return fault(ports); }
@@ -77,6 +83,12 @@ pub struct Secondary { state: SecondaryState }
 
 impl Secondary {
     pub const fn new() -> Self { Self { state: SecondaryState::Idle } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
+        unsafe { xm1_saclac_shared::place_field!(slot, state).write(SecondaryState::Idle); }
+    }
 
     pub fn start(&mut self, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         if self.state != SecondaryState::Idle { return fault(ports); }
@@ -166,6 +178,13 @@ pub struct Primary { state: PrimaryState, record: Option<RecordHandle> }
 
 impl Primary {
     pub const fn new() -> Self { Self { state: PrimaryState::Idle, record: None } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, record: _ } = value; };
+        use xm1_saclac_shared::place_fields;
+        unsafe { place_fields!(slot; state = PrimaryState::Idle, record = None); }
+    }
 
     pub fn start(&mut self, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         if self.state != PrimaryState::Idle { return fault(ports); }
@@ -428,6 +447,12 @@ pub struct Calculations { state: CalculationsState }
 
 impl Calculations {
     pub const fn new() -> Self { Self { state: CalculationsState::Idle } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
+        unsafe { xm1_saclac_shared::place_field!(slot, state).write(CalculationsState::Idle); }
+    }
 
     pub fn signal(&mut self, signal: Signal, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         use CalculationsJob::*;

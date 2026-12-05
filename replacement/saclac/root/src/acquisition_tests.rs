@@ -1,6 +1,7 @@
 //! Synthetic X-M1 1.50 stock-memory fixtures. No stock instructions or devices execute here.
 
 use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::scene_recognition::SceneRecognition;
 use xm1_focus_measurement_round::acquisition::live::LiveWork;
 use xm1_focus_measurement_round::acquisition::ports::{Branch, ExposureRecordUpdate, Ports, PositionInputs, ProgramInputs};
@@ -49,9 +50,9 @@ fn unused_callbacks(gate: &crate::statistics_results::ReportingGate) -> crate::s
 
 macro_rules! acquisition {
     ($root:ident, $recognition:ident, $cx:ident) => {
-        let owner = RefCell::new($root);
+        let owner = InPlaceCell::new($root);
         let machine = owner.borrow().machine.clone();
-        let geometry = RefCell::new(xm1_saclac_profile_geometry::controller::ProfileGeometry::new(
+        let geometry = InPlaceCell::new(xm1_saclac_profile_geometry::controller::ProfileGeometry::new(
             crate::stock::geometry::Memory(machine.clone()),
             crate::geometry::GeometryBindings {
                 stages: crate::stages::StageDriver { isp: NoHardware, arguments: crate::stock::stages::StageMemory, machine: machine.clone() },
@@ -60,10 +61,10 @@ macro_rules! acquisition {
             xm1_saclac_profile_geometry::profile::Profiles::new(xm1_saclac_profile_geometry::stock::StockTables),
         ));
         let exposure = crate::exposure_services::ExposureState::default();
-        let placement = RefCell::new(NoHardware);
-        let subjects = RefCell::new(crate::shot_subjects::Workspace::default());
-        let capture = RefCell::new(crate::shot_capture_workspace::Workspace::default());
-        let motion = RefCell::new(None);
+        let placement = InPlaceCell::new(NoHardware);
+        let subjects = InPlaceCell::new(crate::shot_subjects::Workspace::default());
+        let capture = InPlaceCell::new(crate::shot_capture_workspace::Workspace::default());
+        let motion = InPlaceCell::new(None);
         let record = xm1_saclac_interface::stock::record_handle_from_a2(u32::MAX);
         let binding = xm1_saclac_search_bindings::RecordBinding::new(record);
         let progress = crate::statistics_results::ReportingGate::new(false);
@@ -72,7 +73,7 @@ macro_rules! acquisition {
             peers: (), record, live_search_record: &binding, subjects: &subjects, capture: &capture, motion: &motion,
             callbacks: unused_callbacks(&progress),
         };
-        let shot = RefCell::new(xm1_shot_sequence::shot_ports::ShotPorts::new(
+        let shot = InPlaceCell::new(xm1_shot_sequence::shot_ports::ShotPorts::new(
             crate::stock::shot::ShotMemory(machine, &exposure.context), library,
         ));
         let mut $root = crate::acquisition::Acquisition::new(&owner, &$recognition, &shot);

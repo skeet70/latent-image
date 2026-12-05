@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 statistics configuration's port over its layers: its children, record mode, replies,
 //! the parameter applies and the conditions it branches on. Where stock reads the live view's
@@ -30,6 +30,16 @@ pub struct S1Profile {
 
 impl S1Profile {
     pub fn new() -> Self { Self { taken: Taken::default(), records: [0; RECORD_QUERY_BYTES] } }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { taken: _, records: _ } = value; };
+        use xm1_saclac_shared::{in_place::fill, place_field};
+        unsafe {
+            Taken::initialize(place_field!(slot, taken));
+            fill(place_field!(slot, records), 0);
+        }
+    }
 }
 
 impl Default for S1Profile {

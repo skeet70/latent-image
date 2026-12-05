@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The direction search: which way the lens should move to raise the contrast (0xf429d0,
 //! 0xf41c48 and its helpers).
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use super::retrace::Trend;
 use super::sample::Watch;
 use super::settings::{Setting, StepKind, TrendBasis};
@@ -104,6 +105,30 @@ impl Search {
             fit_points: [FitPoint::EMPTY; 4],
             selected_bytes: [0; 2],
             level_holds: 0,
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { probes: _, turns: _, falling: _, rising: _, still: _, climbing: _, probed: _, waits: _, lens_seen: _, decision: _, reported: _, retrace: _, trend: _, previous_trend: _, sum: _, average: _, previous_average: _, count: _, contrast: _, previous_contrast: _, start_contrast: _, change: _, previous_change: _, position: _, previous_position: _, class: _, settle: _, settle_armed: _, peak_start: _, peak_marks: _, peak_contrast: _, focus_motion: _, focus_marks: _, focus_bytes: _, restart_pending: _, second_channel: _, fit: _, fit_points: _, selected_bytes: _, level_holds: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                probes = 0, turns = 0, falling = 0, rising = 0, still = 0, climbing = false, probed = 0, waits = 0,
+                lens_seen = false, decision = 0, trend = 1, previous_trend = 1, sum = 0, average = 0,
+                previous_average = 0, count = 0, contrast = 0, previous_contrast = 0, start_contrast = 0,
+                change = 0, previous_change = 0, position = LensPosition(0), previous_position = LensPosition(0),
+                class = 2, settle = 0, settle_armed = 0, peak_start = LensPosition(0), peak_contrast = 0,
+                focus_motion = 0, restart_pending = false, second_channel = false, fit = 0, level_holds = 0,
+            );
+            fill(place_field!(slot, reported), 0);
+            Trend::initialize_in_place(place_field!(slot, retrace));
+            fill(place_field!(slot, peak_marks), 0);
+            fill(place_field!(slot, focus_marks), 0);
+            fill(place_field!(slot, focus_bytes), 0);
+            for item in elements(place_field!(slot, fit_points)) {
+                FitPoint::initialize(item);
+            }
+            fill(place_field!(slot, selected_bytes), 0);
         }
     }
 }

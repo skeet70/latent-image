@@ -6,6 +6,8 @@
 
 pub mod commands;
 pub mod display;
+#[allow(unsafe_code)]
+pub mod in_place;
 pub mod image_registers;
 pub mod lens;
 pub mod lens_com;

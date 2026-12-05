@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The peak search: the lens runs through its travel range, stepped or in one scanning drive,
 //! until the contrast has risen and fallen again (0xf438c4 with 0xf411b8 and 0xf42abc).
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use super::sample::ScanState;
 use super::settings::{Setting, StepKind};
 use super::{travel_limits, Context, FitPoint, MonitorStepQuery, Phase, Platform, ScanQuery};
@@ -56,6 +57,17 @@ pub(crate) struct Series {
 
 impl Series {
     const fn new() -> Self { Self { len: 0, seconds: [0; SERIES], combined: [0; SERIES], reference: [0; SERIES] } }
+
+    #[allow(unsafe_code)]
+    fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { len: _, seconds: _, combined: _, reference: _ } = value; };
+        unsafe {
+            place_fields!(slot; len = 0);
+            fill(place_field!(slot, seconds), 0);
+            fill(place_field!(slot, combined), 0);
+            fill(place_field!(slot, reference), 0);
+        }
+    }
 
     fn push(&mut self, seconds: u32, combined: u32, reference: u32) {
         let index = usize::from(self.len).min(SERIES - 1);
@@ -121,6 +133,24 @@ impl PeakSearch {
             stalls: 0,
             directed: false,
             direction: 1,
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { series: _, channel: _, channels: _, highest: _, lowest: _, peaks: _, fall_percent: _, rise_percent: _, best: _, best_class: _, rose: _, passed: _, turns: _, focus: _, stalls: _, directed: _, direction: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                channel = PeakChannel::Seconds, channels = Channels::NONE, fall_percent = 0, rise_percent = 0,
+                best = LensPosition(0), best_class = 0, rose = Channels::NONE, passed = Channels::NONE, stalls = 0,
+                directed = false, direction = 1,
+            );
+            Series::initialize_in_place(place_field!(slot, series));
+            fill(place_field!(slot, highest), 0);
+            fill(place_field!(slot, lowest), 0);
+            fill(place_field!(slot, peaks), 0);
+            fill(place_field!(slot, turns), 0);
+            fill(place_field!(slot, focus), 0);
         }
     }
 }

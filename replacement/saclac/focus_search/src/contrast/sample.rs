@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! What every evaluation does around the phase step (machine 23's evaluation actions), and
 //! what the search tells the lens bridge.
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use super::settings::Setting;
 use super::{Context, FocusStatus, LensMove, Phase, PinnedStatus, Platform, ScanFrame, TransitionTrace};
 use xm1_saclac_controllers::search::{Direction, LensPosition, SearchStep, Travel};
@@ -85,6 +86,24 @@ impl Values {
         }
     }
 
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { level: _, previous_level: _, combined: _, seconds: _, levels: _, reference: _, unsettled: _, flag: _, scan_pairs: _, scan_reference: _, scan_levels: _, focus_raw: _, focus_value: _, focus_correction: _, contrast: _, contrast_other: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                level = 0, previous_level = 0, reference = 0, unsettled = false, flag = 0, scan_reference = 0,
+                focus_raw = 0, focus_value = 0, focus_correction = 0, contrast = 0, contrast_other = 0,
+            );
+            fill(place_field!(slot, combined), 0);
+            fill(place_field!(slot, seconds), 0);
+            fill(place_field!(slot, levels), 0);
+            for item in elements(place_field!(slot, scan_pairs)) {
+                fill(item, 0);
+            }
+            fill(place_field!(slot, scan_levels), 0);
+        }
+    }
+
     fn forget(&mut self) {
         *self = Self {
             combined: self.combined,
@@ -155,6 +174,25 @@ impl Frame {
             scan_flag: 0,
         }
     }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { selected: _, previous_selected: _, selected_samples: _, pinned: _, parameter: _, status_flag: _, profile_class: _, corrects_position: _, correction_source: _, correction_class: _, record_mode: _, pinned_setting: _, mark: _, step_class: _, watch: _, scan_allowed: _, scan: _, levels: _, scan_flag: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                selected = 0, previous_selected = 0, selected_samples = 0, pinned = 0, parameter = 0,
+                status_flag = 0, profile_class = 0, corrects_position = false, correction_source = 0,
+                correction_class = 0, record_mode = 0, pinned_setting = 0, mark = 0, step_class = 0, watch = 0,
+                scan_allowed = false, scan_flag = 0,
+            );
+            {
+                let slot = place_field!(slot, scan);
+                place_fields!(slot; parameter_index = 0, current_lens = 0, stage_last = 0);
+                fill(place_field!(slot, stage_halves), 0);
+            }
+            fill(place_field!(slot, levels), 0);
+        }
+    }
 }
 
 /// The positions the scan drive gave the evaluated frame (0xf3edcc).
@@ -197,6 +235,18 @@ impl Bridge {
             scan: ScanState::Running,
             scan_sampled: false,
             last_report: BridgeStatus::Moved,
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { speed: _, window: _, lead: _, lens_mode: _, rate: _, scanning: _, scan: _, scan_sampled: _, last_report: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                speed = 0, lead = 0, lens_mode = 0, rate = 0, scanning = false, scan = ScanState::Running,
+                scan_sampled = false, last_report = BridgeStatus::Moved,
+            );
+            fill(place_field!(slot, window), 0);
         }
     }
 }
@@ -251,6 +301,17 @@ pub(crate) struct RingEntry {
 
 const RING_ENTRY: RingEntry = RingEntry { contrast: 0, area_levels: [0; 2], focus_value: 0, position: LensPosition(0), class: 0 };
 
+impl RingEntry {
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { contrast: _, area_levels: _, focus_value: _, position: _, class: _ } = value; };
+        unsafe {
+            place_fields!(slot; contrast = 0, focus_value = 0, position = LensPosition(0), class = 0);
+            fill(place_field!(slot, area_levels), 0);
+        }
+    }
+}
+
 /// The last seven evaluations, oldest first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Ring {
@@ -262,6 +323,17 @@ impl Ring {
     pub(crate) const CAPACITY: usize = 7;
 
     pub(crate) const fn new() -> Self { Self { entries: [RING_ENTRY; Self::CAPACITY], newest: None } }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { entries: _, newest: _ } = value; };
+        unsafe {
+            place_fields!(slot; newest = None);
+            for item in elements(place_field!(slot, entries)) {
+                RingEntry::initialize_in_place(item);
+            }
+        }
+    }
 
     /// Appends `entry`; a full ring drops its oldest.
     pub(crate) fn push(&mut self, entry: RingEntry) {
@@ -299,6 +371,17 @@ impl Transition {
     pub(crate) const fn new() -> Self {
         Self { restarted: 0, focus_ready: 0, return_ready: 0, hold_mode: 0, focus_reported: 0, return_stage: 0, peak_stage: 0, cleared: 0 }
     }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { restarted: _, focus_ready: _, return_ready: _, hold_mode: _, focus_reported: _, return_stage: _, peak_stage: _, cleared: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                restarted = 0, focus_ready = 0, return_ready = 0, hold_mode = 0, focus_reported = 0,
+                return_stage = 0, peak_stage = 0, cleared = 0,
+            );
+        }
+    }
 }
 
 /// What the monitor runs to follow the lens (0xf467cc).
@@ -327,6 +410,14 @@ pub(crate) struct Monitor {
 
 impl Monitor {
     pub(crate) const fn new() -> Self { Self { active: false, watch: Watch::Scene, settled: false, restart: false, moved: None, mark: 0 } }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { active: _, watch: _, settled: _, restart: _, moved: _, mark: _ } = value; };
+        unsafe {
+            place_fields!(slot; active = false, watch = Watch::Scene, settled = false, restart = false, moved = None, mark = 0);
+        }
+    }
 
     pub(crate) const fn following_lens(&self) -> bool { matches!(self.watch, Watch::Scene | Watch::Return) }
 }

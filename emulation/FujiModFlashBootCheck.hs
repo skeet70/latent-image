@@ -6,7 +6,8 @@
 module Main where
 
 import Control.Exception (IOException, catch, displayException)
-import Data.Aeson (Value (..), encode, object, toJSON, (.=))
+import Data.Aeson (Value (..), eitherDecodeFileStrict, encode, object, toJSON, (.=))
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as BL
 import Data.List (sort)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
@@ -14,7 +15,7 @@ import Emulation.FlashBootRoute
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Runtime (..), freshRuntime, resolve, validateFirmware, workspace)
 import FujiModPaths (fujimodDriver, fujimodRun)
 import GHC.Clock (getMonotonicTime)
-import System.Directory (getFileSize, listDirectory)
+import System.Directory (doesFileExist, getFileSize, listDirectory)
 import System.Environment (getArgs)
 import System.Exit (ExitCode, exitFailure)
 import System.FilePath ((</>), takeExtension)
@@ -23,7 +24,7 @@ import System.Process (proc, readCreateProcessWithExitCode, readProcess)
 
 usage :: String
 usage = unlines
-  [ "Usage: bazel run //emulation:fujimod-flash-boot-check -- --firmware DAT [--output DIR]"
+  [ "Usage: bazel run //emulation:fujimod-flash-boot-check -- --firmware DAT [--sd-ram-image FFBOOT | --nand-command-watch] [--output DIR]"
   , ""
   , "Cold-boot the exact DAT bytes with the captured X-M1 ROM on FujiMod's EXR II runtime,"
   , "drive the route of //emulation:flash-boot-check and exit 0 only at SHOOTING MENU"
@@ -31,23 +32,33 @@ usage = unlines
   , "(@lab_fujimod_xm1, build-support/fujimod-xm1.nix) on first use. Host-only: no"
   , "camera or card-reader I/O."
   , ""
-  , "  --firmware PATH  Candidate X-M1 1.50-compatible DAT"
-  , "  --output PATH    Fresh directory beneath workspace/private-data/"
-  , "                   (default: private-data/fujimod-flash-boot-check-PID-MICROS)"
+  , "  --firmware PATH      Candidate X-M1 1.50-compatible DAT"
+  , "  --sd-ram-image PATH  An ffboot.bin RAM image swapped into DRAM 0 at the ROM's mode-4"
+  , "                       handoff, with the power hold set; DAT then supplies only the NAND."
+  , "                       The check then also requires 0x61c008 = 1, no NAND program or"
+  , "                       erase command and an unchanged NAND medium"
+  , "  --nand-command-watch The same command watch on the ordinary NAND boot, as a control"
+  , "  --output PATH        Fresh directory beneath workspace/private-data/"
+  , "                       (default: private-data/fujimod-flash-boot-check-PID-MICROS)"
   ]
 
-data Command = Help | Check (Maybe Runtime) Firmware
+-- | An `ffboot.bin` swapped in at the ROM handoff, or the NAND boot under the same command watch.
+data SdBoot = SdImage FilePath | NandControl
+
+data Command = Help | Check (Maybe Runtime) Firmware (Maybe SdBoot)
 
 parseCommand :: [String] -> IO Command
 parseCommand arguments
   | "--help" `elem` arguments = pure Help
-  | otherwise = go Nothing Nothing arguments
+  | otherwise = go Nothing Nothing Nothing arguments
   where
-    go output (Just firmware) [] = pure (Check output firmware)
-    go _ Nothing [] = ioError (userError ("--firmware is required\n" ++ usage))
-    go output _ ("--firmware" : value : rest) | not (null value) = go output (Just (Firmware value)) rest
-    go _ firmware ("--output" : value : rest) | not (null value) = go (Just (Runtime value)) firmware rest
-    go _ _ (argument : _) = ioError (userError ("Unknown option or missing value: " ++ argument ++ "\n" ++ usage))
+    go output (Just firmware) boot [] = pure (Check output firmware boot)
+    go _ Nothing _ [] = ioError (userError ("--firmware is required\n" ++ usage))
+    go output _ boot ("--firmware" : value : rest) | not (null value) = go output (Just (Firmware value)) boot rest
+    go output firmware Nothing ("--sd-ram-image" : value : rest) | not (null value) = go output firmware (Just (SdImage value)) rest
+    go output firmware Nothing ("--nand-command-watch" : rest) = go output firmware (Just NandControl) rest
+    go _ firmware boot ("--output" : value : rest) | not (null value) = go (Just (Runtime value)) firmware boot rest
+    go _ _ _ (argument : _) = ioError (userError ("Unknown option or missing value: " ++ argument ++ "\n" ++ usage))
 
 sha256File :: FilePath -> IO Sha256
 sha256File path = do
@@ -79,11 +90,28 @@ failureValue failure = case failure of
 exitText :: ExitCode -> String -> String
 exitText code errors = unlines (reverse (take 3 (reverse (lines errors)))) ++ "exit: " ++ show code
 
-check :: Maybe Runtime -> Firmware -> IO ()
-check output (Firmware supplied) = do
+-- | The driver's `sd-ram-image.json` and its `passed` verdict; a driver that stopped before
+-- writing it has failed.
+sdReceipt :: FilePath -> IO (Value, Bool)
+sdReceipt path = do
+  present <- doesFileExist path
+  decoded <- if present then eitherDecodeFileStrict path else pure (Right Null)
+  case decoded of
+    Right value@(Object fields) | Just (Bool passed) <- KM.lookup "passed" fields -> pure (value, passed)
+    Right Null -> pure (Null, False)
+    Right _ -> ioError (userError (path ++ ": no passed verdict"))
+    Left message -> ioError (userError (path ++ ": " ++ message))
+
+check :: Maybe Runtime -> Firmware -> Maybe SdBoot -> IO ()
+check output (Firmware supplied) boot = do
   root <- workspace Nothing
   let dat = resolve root supplied
       rom = resolve root "private-data/analysis/x-m1-1.50/bootrom/bootrom-0x80000000-4000.bin"
+      imagePath = case boot of Just (SdImage path) -> Just (resolve root path); _ -> Nothing
+      bootFlags = case boot of
+        Just (SdImage _) -> maybe [] (\path -> ["--sd-ram-image", path]) imagePath
+        Just NandControl -> ["--nand-command-watch", "control"]
+        Nothing -> []
   validateFirmware (Firmware dat)
   arguments <- getArgs
   policy <- slotPolicyFromEnvironment
@@ -92,28 +120,35 @@ check output (Firmware supplied) = do
       run = fujimodRun
   Runtime directory <- freshRuntime root output (UniqueRuntime "fujimod-flash-boot-check")
   let commands = [probeCommand step | (_, steps) <- freshBootRoute, step <- steps] ++ ["quit"]
+      frames = directory </> "frames"
   started <- getMonotonicTime
   (code, transcript, errors) <- readCreateProcessWithExitCode
-    (proc driver ["--run", run, "--update", dat, "--boot-rom", rom, "--output", directory </> "frames"])
+    (proc driver (["--run", run, "--update", dat, "--boot-rom", rom, "--output", frames] ++ bootFlags))
     (unlines commands)
   finished <- getMonotonicTime
   writeFile (directory </> "drive.stdout") transcript
   writeFile (directory </> "drive.stderr") errors
   putStr transcript
   let DriveResult milestones final failure = judgeProbeOutput (exitText code errors) transcript
+  substitution <- traverse (const (sdReceipt (frames </> "sd-ram-image.json"))) boot
+  imageDigest <- traverse sha256File imagePath
+  let substitutionFailed = maybe False (not . snd) substitution
+      passed = null failure && not substitutionFailed
   datDigest <- sha256File dat
   datBytes <- getFileSize dat
   driverDigest <- sha256File driver
   runDigest <- sha256File run
   romDigest <- sha256File rom
-  pngs <- map ((directory </> "frames") </>) . filter ((== ".png") . takeExtension) . sort <$> listDirectory (directory </> "frames")
+  pngs <- map (frames </>) . filter ((== ".png") . takeExtension) . sort <$> listDirectory frames
   let receiptPath = directory </> "fujimod-flash-boot-receipt.json"
       receipt = object
         [ "schema" .= (1 :: Int)
         , "scope" .= ("emulated X-M1 1.50 cold boot of an exact DAT to SHOOTING MENU on FujiMod's EXR II runtime" :: String)
-        , "result" .= (maybe "passed" (const "failed") failure :: String)
+        , "result" .= (if passed then "passed" else "failed" :: String)
         , "failure" .= fmap failureValue failure
         , "firmware" .= object ["path" .= dat, "bytes" .= datBytes, "sha256" .= sha256Text datDigest]
+        , "sd_ram_image" .= fmap (\(driverReceipt, _) -> object
+            [ "path" .= imagePath, "sha256" .= fmap sha256Text imageDigest, "receipt" .= driverReceipt ]) substitution
         , "emulator_source" .= object
             [ "driver" .= object ["path" .= driver, "sha256" .= sha256Text driverDigest]
             , "run_document" .= object ["path" .= run, "sha256" .= sha256Text runDigest]
@@ -129,16 +164,19 @@ check output (Firmware supplied) = do
         ]
   BL.writeFile receiptPath (encode receipt <> "\n")
   putStrLn ("fujimod-flash-boot-check receipt: " ++ receiptPath)
-  case failure of
-    Nothing -> putStrLn ("fujimod-flash-boot-check: passed: SHA-256 " ++ sha256Text datDigest ++ " reached SHOOTING MENU")
-    Just stopped -> do
+  case (failure, substitutionFailed) of
+    (Nothing, False) -> putStrLn ("fujimod-flash-boot-check: passed: SHA-256 " ++ sha256Text datDigest ++ " reached SHOOTING MENU")
+    (Just stopped, _) -> do
       hPutStrLn stderr ("fujimod-flash-boot-check: failed: SHA-256 " ++ sha256Text datDigest ++ ": " ++ show stopped)
+      exitFailure
+    (Nothing, True) -> do
+      hPutStrLn stderr "fujimod-flash-boot-check: failed: the SD RAM image receipt did not pass"
       exitFailure
 
 main :: IO ()
 main = (getArgs >>= parseCommand >>= run) `catch` report
   where
     run Help = putStr usage
-    run (Check output firmware) = check output firmware
+    run (Check output firmware boot) = check output firmware boot
     report :: IOException -> IO ()
     report errorValue = hPutStrLn stderr (displayException errorValue) >> exitFailure

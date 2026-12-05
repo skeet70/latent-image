@@ -1,0 +1,12 @@
+{
+  "entries": [266560, 266596, 266636, 266700, 266940, 292356, 292932, 294352, 296384, 297776, 299784, 300328, 304492, 309944, 314328],
+  "table": {
+    "schema": 1,
+    "retained_reserve": 0,
+    "sites": [],
+    "switches": [
+      {"symbol": "xm1_rtos_scheduler_select", "offset": 52, "word": 3851538456, "evidence": "rtos_scheduler/src/s2.rs:94: restore the selected task's SP before resuming. Same-task resume releases the saved registers; task 43 has no registered task exception routine."},
+      {"symbol": "xm1_rtos_scheduler_select", "offset": 72, "word": 3818969098, "evidence": "rtos_scheduler/src/s2.rs:99: move to the domain A idle stack."}
+    ]
+  }
+}

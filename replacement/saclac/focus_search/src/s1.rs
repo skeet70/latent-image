@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 search (machine 34), which the S1 controller runs during a half press. At most one
 //! evaluation (calc 0x3c09) and one lens drive (imgdc 0x3f44) are in flight; a stop, cancel or
@@ -11,6 +11,7 @@ mod track;
 
 pub use search::{S1Record, S1Snapshot};
 
+use xm1_saclac_shared::{place_field, place_fields};
 use crate::contrast::Platform;
 use crate::intake::RecordReads;
 use search::{S1Phase, Search, Stepping};
@@ -75,6 +76,7 @@ enum Event {
     Completed(S1Completion),
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct S1Search {
     state: State,
     evaluating: bool,
@@ -91,6 +93,15 @@ impl Default for S1Search {
 impl S1Search {
     pub const fn new() -> Self {
         Self { state: State::Idle, evaluating: false, driving: false, search: Search::new() }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, evaluating: _, driving: _, search: _ } = value; };
+        unsafe {
+            place_fields!(slot; state = State::Idle, evaluating = false, driving = false);
+            Search::initialize_in_place(place_field!(slot, search));
+        }
     }
 
     /// `ChildRequest::S1Search`.
@@ -329,4 +340,14 @@ impl S1Search {
         }
         ChildOutcome::Pending
     }
+}
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_s1_search_over_nonzero_storage() {
+    let mut slot = core::mem::MaybeUninit::<S1Search>::uninit();
+    unsafe { slot.as_mut_ptr().write_bytes(0xa5, 1) };
+    S1Search::initialize(&mut slot);
+    assert_eq!(unsafe { slot.assume_init_ref() }, &S1Search::new());
 }

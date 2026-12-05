@@ -119,6 +119,8 @@ main = do
   invoke "write"
   putJson "recipes.json" (recipe ["missing" :: String])
   refuses "write"
+  putJson "recipes.json" [replace "notes" (String "Cases {{cases}}.") r | r <- recipe ["cases" :: String]]
+  refuses "write"
   putJson "recipes.json" ([] :: [Value])
   refuses "check"
   refuses "check-available"
