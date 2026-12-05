@@ -47,7 +47,5 @@ RB_PUBLICATION_GROUPS="$variant_tag" \
   RC0_PLAIN=private-data/analysis/x-m1-1.50/lz/plain-01100000.bin \
   "${external}lab_bash/bin/bash" host/firmware/build-recipe-bank-ram.sh "$base" "$out"
 bazel-bin/host/firmware/check-bank-allowlist "$out/bank-allowlist-input.json" "$out/kernel.elf" --report "$out/bank-allowlist-report.json"
-if [[ ${RB_RENDER_FRAME:-0} == 0 ]]; then
-  bazel-bin/transport/render-manifest-admission-tests "$PWD/$out/ram-push-manifest.json"
-fi
+bazel-bin/transport/render-manifest-admission-tests "$PWD/$out/ram-push-manifest.json"
 sha256sum "$out/runtime.bin" "$out/kernel.elf" "$out/ram-push-manifest.json"

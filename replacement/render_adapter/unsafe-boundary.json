@@ -30,6 +30,14 @@
     {
       "path": "frame.rs",
       "reason": "Retained VGLIB frame-step state at 0x8e2098, its stage-0 display buffers as transferred publisher tokens, guest RAM as scene resource regions, frame callbacks, stock frame services and the retained OpenVG and EGL client calls."
+    },
+    {
+      "path": "native/frame_step.rs",
+      "reason": "Native-runner link of the frame step: the adapter's entry and frame assembly."
+    },
+    {
+      "path": "native/present.rs",
+      "reason": "Native-runner link of the presenter arm: the adapter's entry assembly and the bank trampolines it calls."
     }
   ],
   "boundary_items": [],

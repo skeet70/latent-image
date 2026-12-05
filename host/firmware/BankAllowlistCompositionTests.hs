@@ -56,8 +56,8 @@ main = do
   render <- B.readFile sourceRenderPath
   rendered <- either fail pure (composeBankAllowlist modalRenderBankVariant
     [(basePath, empty), (modalPath, syntheticModal), (enginePath, empty), (renderPath, render)] >>= parseAllowlist)
-  check "render interfaces retain both stock resumes"
-    (all (`elem` map stockCallAddress (stockCalls rendered)) [0x01164e20, 0x01163f30])
+  check "render interfaces admit no drawer stock body"
+    (not (any (`elem` map stockCallAddress (stockCalls rendered)) [0x01164e20, 0x01163f30, 0x011662a4]))
   check "missing selected fragment refuses" (isLeft (composeBankAllowlist modalLifecycleBankVariant (take 2 sources)))
   check "reordered selected fragments refuse" (isLeft (composeBankAllowlist modalLifecycleBankVariant (reverse sources)))
   check "unselected fragment refuses" (isLeft (composeBankAllowlist standardBankVariant sources))

@@ -158,7 +158,7 @@ xm1_rust_elf(
 rust_source_boundary_test(
     name = "unsafe-boundary-check",
     declaration = "unsafe-boundary.json",
-    srcs = glob(["*.rs"]),
+    srcs = glob(["*.rs", "native/*.rs"]),
 )
 
 filegroup(

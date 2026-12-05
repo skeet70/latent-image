@@ -263,6 +263,7 @@ renderSourceIdentityPaths =
   , "replacement/render_adapter/picker.rs"
   , "replacement/render_adapter/tree.rs"
   , "replacement/render_adapter/pane.rs"
+  , "replacement/render_adapter/present.rs"
   , "replacement/render_adapter/build.sh"
   , "replacement/render_commands/src/lib.rs"
   , "replacement/menu_widgets/src/lib.rs"
