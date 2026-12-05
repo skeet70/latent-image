@@ -54,8 +54,8 @@ checkLifetime directory = do
   lifetime <- either fail pure (J.eitherDecodeStrict' bytes)
   either fail pure (E.checkLifetimeCoverage lifetime)
 
-runRetained :: ArmRequirement -> RenderConfig -> Bool -> MenuTree -> TablesDocument -> TablesDocument -> FilePath -> FilePath -> IO Bool
-runRetained arm config write tree stockTables document stockPath ownedPath = do
+runRetained :: ArmRequirement -> RenderConfig -> Bool -> MenuTree -> FilePath -> FilePath -> IO Bool
+runRetained arm config write tree stockPath ownedPath = do
   stock <- receiptObservations stockPath
   owned <- receiptObservations ownedPath
   unless (not (null stock) && not (null owned)) (fail "a role has no e2e observations")
@@ -111,17 +111,17 @@ runRetained arm config write tree stockTables document stockPath ownedPath = do
         (Left problem, _) -> renderFailure problem
         (_, Left problem) -> renderFailure problem
         (Right (), Right _) -> do
-          stockDrawsResult <- collectDrawsReader config stockTables document StockRole stock
+          stockDrawsResult <- collectDrawsReader config StockRole stock
           case stockDrawsResult of
             Left problem -> renderFailure problem
             Right stockDraws -> do
-              drawsChecked <- compareDrawsReaderRole StockRole config stockTables document stockDraws owned
+              drawsChecked <- compareDrawsReaderRole StockRole config stockDraws owned
               case drawsChecked of
                 Left problem -> renderFailure problem
                 Right () -> do
                   stockStackResult <- checkRetainedRenderStackObservationsReader config stock
                   ownedStackResult <- checkRetainedRenderStackObservationsReader config owned
-                  banksResult <- discoveredBanksReaderRole StockRole config stockTables document owned
+                  banksResult <- discoveredBanksReaderRole StockRole config owned
                   case (stockStackResult, ownedStackResult, banksResult) of
                     (Left problem, _, _) -> renderFailure problem
                     (_, Left problem, _) -> renderFailure problem
@@ -212,7 +212,7 @@ runCheck arguments = do
   let tree = menuTree document
   case render of
     Just (RetainedRender config) -> do
-      ok <- runRetained arm config writeReceipt tree stockTables document stockPath ownedPath
+      ok <- runRetained arm config writeReceipt tree stockPath ownedPath
       unless ok exitFailure
       exitSuccess
     _ -> pure ()
@@ -286,17 +286,17 @@ runCheck arguments = do
           case coverage of
             Left failure -> pure (Left failure)
             Right () -> do
-              stockDrawsResult <- collectDrawsReader config stockTables document StockRole stock
+              stockDrawsResult <- collectDrawsReader config StockRole stock
               case stockDrawsResult of
                 Left failure -> pure (Left failure)
                 Right stockDraws -> do
-                  drawsChecked <- compareDrawsReader config stockTables document stockDraws owned
+                  drawsChecked <- compareDrawsReader config stockDraws owned
                   case drawsChecked of
                     Left failure -> pure (Left failure)
                     Right () -> do
-                      stockStackResult <- checkRenderStackObservationsReader config renderBounds stockTables document stock
-                      ownedStackResult <- checkRenderStackObservationsReader config renderBounds stockTables document owned
-                      banksResult <- discoveredBanksReader config stockTables document owned
+                      stockStackResult <- checkRenderStackObservationsReader config renderBounds stock
+                      ownedStackResult <- checkRenderStackObservationsReader config renderBounds owned
+                      banksResult <- discoveredBanksReader config owned
                       let stockBanksResult = discoveredBanks config stockDraws
                       case (stockStackResult, ownedStackResult, banksResult, stockBanksResult) of
                         (Left failure, _, _, _) -> pure (Left failure)

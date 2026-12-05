@@ -98,7 +98,7 @@ fn handoff(layout: Layout, entry: Snapshot) -> Snapshot {
         _ => layout.policy().route(ControllerId(entry.registers[0])),
     };
     match route {
-        Route::Owned75 => Snapshot {
+        Route::Owned => Snapshot {
             pc: layout.owned().unwrap().start(), entry_instruction: EntryInstruction::NotEntry, ..entry
         },
         Route::StockFallback => {
@@ -171,7 +171,7 @@ fn scoped_policy_compares_the_full_controller_word_on_both_cores() {
     let layout = scoped_layout();
     let mut monitor = monitor::<2>(layout);
     for core in 0..2 {
-        for (controller, route) in [(0, Route::StockFallback), (75, Route::Owned75), (0x1_004b, Route::StockFallback), (0xffff_004b, Route::StockFallback), (u32::MAX, Route::StockFallback)] {
+        for (controller, route) in [(0, Route::StockFallback), (75, Route::Owned), (0x1_004b, Route::StockFallback), (0xffff_004b, Route::StockFallback), (u32::MAX, Route::StockFallback)] {
             let call = entry(core, controller, SP, RETURN);
             enter_and_handoff(&mut monitor, layout, call, route);
             monitor.observe(returned(call)).unwrap();
@@ -186,12 +186,45 @@ fn scoped_policy_compares_the_full_controller_word_on_both_cores() {
 }
 
 #[test]
+fn global_policy_hands_every_controller_to_owned_code_and_refuses_the_stock_body() {
+    let layout = Layout::new(
+        CodeRange::new(SEAM, Guest(SEAM.0 + 4)).unwrap(),
+        CodeRange::new(OWNED, Guest(OWNED.0 + 0x100)).unwrap(),
+    ).unwrap();
+    assert_eq!(layout.policy(), Policy::GlobalOwned);
+    let mut all = monitor::<2>(layout);
+    for core in 0..2 {
+        for controller in [0, 74, 75, 173, 174, u32::MAX] {
+            let call = entry(core, controller, SP, RETURN);
+            enter_and_handoff(&mut all, layout, call, Route::Owned);
+            all.observe(returned(call)).unwrap();
+        }
+    }
+    let receipt = all.finish().unwrap();
+    assert_eq!(receipt.entries, Count(12));
+    assert_eq!(receipt.owned_handoffs, Count(12));
+    assert_eq!(receipt.fallback_handoffs, Count(0));
+    let mut fetching = monitor::<2>(layout);
+    let call = entry(0, 12, SP, RETURN);
+    enter_and_handoff(&mut fetching, layout, call, Route::Owned);
+    assert_eq!(
+        fetching.observe(Snapshot { pc: STOCK_RESUME, entry_instruction: EntryInstruction::NotEntry, ..call }),
+        Err(Failure::WrongRoute { core: CoreId(0), expected: Route::Owned, observed: Route::StockFallback }),
+    );
+    let mut unentered = monitor::<2>(layout);
+    assert_eq!(
+        unentered.observe(Snapshot { pc: STOCK_RESUME, entry_instruction: EntryInstruction::NotEntry, ..call }),
+        Err(Failure::MissingPermit { core: CoreId(0), pc: STOCK_RESUME }),
+    );
+}
+
+#[test]
 fn opposite_routes_can_nest_in_either_direction_on_either_core() {
     let layout = scoped_layout();
     for core in 0..2 {
         for (outer_controller, outer_route, inner_controller, inner_route, continuation) in [
-            (75, Route::Owned75, 12, Route::StockFallback, Guest(OWNED.0 + 8)),
-            (12, Route::StockFallback, 75, Route::Owned75, Guest(STOCK_RESUME.0 + 8)),
+            (75, Route::Owned, 12, Route::StockFallback, Guest(OWNED.0 + 8)),
+            (12, Route::StockFallback, 75, Route::Owned, Guest(STOCK_RESUME.0 + 8)),
         ] {
             let mut monitor = monitor::<2>(layout);
             let outer = entry(core, outer_controller, SP, RETURN);
@@ -306,9 +339,9 @@ fn wrong_route_is_rejected_before_and_after_handoff() {
             monitor.observe(call).unwrap();
             if after_handoff { monitor.observe(handoff(layout, call)).unwrap(); }
             let (expected, observed, pc) = if controller == 75 {
-                (Route::Owned75, Route::StockFallback, STOCK_RESUME)
+                (Route::Owned, Route::StockFallback, STOCK_RESUME)
             } else {
-                (Route::StockFallback, Route::Owned75, OWNED)
+                (Route::StockFallback, Route::Owned, OWNED)
             };
             assert_eq!(monitor.observe(Snapshot { pc, entry_instruction: instruction_at(pc), ..call }), Err(Failure::WrongRoute { core: CoreId(0), expected, observed }));
         }
@@ -389,7 +422,7 @@ fn fallback_requires_all_nine_saved_stock_words_in_address_order() {
 #[test]
 fn return_requires_exact_entry_stack_and_never_pops_on_wrong_stack() {
     let layout = scoped_layout();
-    for (controller, route) in [(75, Route::Owned75), (12, Route::StockFallback)] {
+    for (controller, route) in [(75, Route::Owned), (12, Route::StockFallback)] {
         let mut monitor = monitor::<1>(layout);
         let call = entry(0, controller, SP, RETURN);
         enter_and_handoff(&mut monitor, layout, call, route);
@@ -406,7 +439,7 @@ fn an_outer_return_cannot_pop_an_unresolved_inner_call() {
     for same_return_pc in [false, true] {
         let mut monitor = monitor::<2>(layout);
         let outer = entry(0, 75, SP, RETURN);
-        enter_and_handoff(&mut monitor, layout, outer, Route::Owned75);
+        enter_and_handoff(&mut monitor, layout, outer, Route::Owned);
         let inner = entry(0, 12, Guest(SP.0 - 0x100), if same_return_pc { RETURN } else { Guest(OWNED.0 + 8) });
         enter_and_handoff(&mut monitor, layout, inner, Route::StockFallback);
         assert_eq!(monitor.observe(returned(outer)), Err(Failure::WrongReturnOrder(CoreId(0))));
@@ -419,7 +452,7 @@ fn an_unknown_continuation_does_not_pop_the_frame() {
     let layout = scoped_layout();
     let mut monitor = monitor::<1>(layout);
     let call = entry(0, 75, SP, RETURN);
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     assert_eq!(monitor.observe(Snapshot { pc: Guest(RETURN.0 + 4), entry_instruction: EntryInstruction::NotEntry, ..call }), Ok(Observation::Continue));
     assert_eq!(monitor.finish(), Err(Failure::ActiveFrames(Depth(1))));
     assert_eq!(monitor.receipt().returns, Count(0));
@@ -449,7 +482,7 @@ fn pending_contexts_cannot_return_reenter_or_escape_before_handoff() {
 #[test]
 fn nested_entry_must_be_below_the_parent_stack_and_stock_save_area() {
     let layout = scoped_layout();
-    for (controller, route, nested_sp) in [(75, Route::Owned75, SP), (75, Route::Owned75, Guest(SP.0 + 8)), (12, Route::StockFallback, Guest(SP.0 - 32))] {
+    for (controller, route, nested_sp) in [(75, Route::Owned, SP), (75, Route::Owned, Guest(SP.0 + 8)), (12, Route::StockFallback, Guest(SP.0 - 32))] {
         let mut monitor = monitor::<2>(layout);
         let outer = entry(0, controller, SP, RETURN);
         enter_and_handoff(&mut monitor, layout, outer, route);
@@ -462,14 +495,14 @@ fn nested_continuation_cannot_point_into_the_opposite_parent_route() {
     let layout = scoped_layout();
     let mut monitor = monitor::<2>(layout);
     let outer = entry(0, 75, SP, RETURN);
-    enter_and_handoff(&mut monitor, layout, outer, Route::Owned75);
-    assert_eq!(monitor.observe(entry(0, 12, Guest(SP.0 - 0x100), STOCK_RESUME)), Err(Failure::WrongRoute { core: CoreId(0), expected: Route::Owned75, observed: Route::StockFallback }));
+    enter_and_handoff(&mut monitor, layout, outer, Route::Owned);
+    assert_eq!(monitor.observe(entry(0, 12, Guest(SP.0 - 0x100), STOCK_RESUME)), Err(Failure::WrongRoute { core: CoreId(0), expected: Route::Owned, observed: Route::StockFallback }));
 }
 
 #[test]
 fn repeated_handoff_cannot_reuse_a_consumed_entry_permit() {
     let layout = scoped_layout();
-    for (controller, route) in [(75, Route::Owned75), (12, Route::StockFallback)] {
+    for (controller, route) in [(75, Route::Owned), (12, Route::StockFallback)] {
         let mut monitor = monitor::<1>(layout);
         let call = entry(0, controller, SP, RETURN);
         enter_and_handoff(&mut monitor, layout, call, route);
@@ -505,7 +538,7 @@ fn depth_bounds_fail_without_overwriting_live_frames() {
     assert_eq!(monitor::<0>(layout).observe(entry(0, 75, SP, RETURN)), Err(Failure::DepthOverflow(CoreId(0))));
     let mut monitor = monitor::<1>(layout);
     let outer = entry(0, 75, SP, RETURN);
-    enter_and_handoff(&mut monitor, layout, outer, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, outer, Route::Owned);
     assert_eq!(monitor.observe(entry(0, 12, Guest(SP.0 - 0x100), Guest(OWNED.0 + 8))), Err(Failure::DepthOverflow(CoreId(0))));
     assert_eq!(monitor.receipt().entries, Count(1));
     assert_eq!(monitor.receipt().active_frames, Depth(1));
@@ -516,7 +549,7 @@ fn counter_bound_failure_is_sticky_and_preserves_the_last_receipt() {
     let layout = scoped_layout();
     let mut monitor = Monitor::<1>::new(layout, ObservationLimit(NonZeroU64::new(2).unwrap()));
     let call = entry(0, 75, SP, RETURN);
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     let receipt = *monitor.receipt();
     assert_eq!(monitor.observe(returned(call)), Err(Failure::CounterOverflow));
     assert_eq!(monitor.failure(), Some(Failure::CounterOverflow));
@@ -652,10 +685,10 @@ fn same_task_owned_continuation_nesting_and_returns_remain_valid() {
     let layout = scoped_layout();
     let mut monitor = monitor::<2>(layout);
     let outer = entry(0, 75, SP, RETURN);
-    enter_and_handoff(&mut monitor, layout, outer, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, outer, Route::Owned);
     assert_eq!(monitor.observe(Snapshot { pc: Guest(OWNED.0 + 4), entry_instruction: EntryInstruction::NotEntry, ..outer }), Ok(Observation::Continue));
     let inner = entry(0, 75, Guest(SP.0 - 0x100), Guest(OWNED.0 + 8));
-    enter_and_handoff(&mut monitor, layout, inner, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, inner, Route::Owned);
     monitor.observe(returned(inner)).unwrap();
     monitor.observe(returned(outer)).unwrap();
     assert_eq!(monitor.finish().unwrap().returns, Count(2));
@@ -689,13 +722,13 @@ fn migration_is_refused_even_with_an_occupied_same_route_destination() {
         for pc in [STOCK_ENTRY, OWNED, Guest(OWNED.0 + 4), RETURN] {
             let mut monitor = monitor::<2>(layout);
             let source = entry(0, 75, SP, RETURN);
-            enter_and_handoff(&mut monitor, layout, source, Route::Owned75);
+            enter_and_handoff(&mut monitor, layout, source, Route::Owned);
             if occupied {
                 let destination = Snapshot {
                     task: TaskMemory::new(KernelId::Secondary, 2).stack_at(SECOND_SP).task(1, SECOND_SP),
                     ..entry(1, 75, SECOND_SP, RETURN)
                 };
-                enter_and_handoff(&mut monitor, layout, destination, Route::Owned75);
+                enter_and_handoff(&mut monitor, layout, destination, Route::Owned);
             }
             let before = *monitor.receipt();
             let migrated = Snapshot { core: CoreId(1), pc, entry_instruction: instruction_at(pc), ..source };
@@ -714,7 +747,7 @@ fn mutable_scheduler_fields_and_selected_pointer_do_not_change_ownership() {
     let task = memory.task(0, SP).unwrap();
     let call = Snapshot { task: Ok(task), ..entry(0, 75, SP, RETURN) };
     let mut monitor = monitor::<1>(layout);
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     for (offset, value) in [(12, 0x00ff_ff05), (24, 0xdead_beef), (28, 0xcafe_babe)] {
         memory.put(Guest(task.identity().node.address().0 + offset), value);
     }
@@ -757,7 +790,7 @@ fn changed_creation_metadata_cannot_continue_an_existing_owner() {
         let owner = memory.task(0, SP).unwrap();
         let mut monitor = monitor::<1>(layout);
         let call = Snapshot { task: Ok(owner), ..entry(0, 75, SP, RETURN) };
-        enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+        enter_and_handoff(&mut monitor, layout, call, Route::Owned);
         memory.put(Guest(owner.identity().creation.address().0 + offset), value);
         assert_eq!(monitor.observe(Snapshot {
             pc: Guest(OWNED.0 + 4), entry_instruction: EntryInstruction::NotEntry, task: memory.task(0, SP), ..call
@@ -775,7 +808,7 @@ fn active_identity_extents_cover_full_creation_and_only_node_backlink() {
     let node = owner.identity().node.address();
     let write = |address| PhysicalExtent::new(address, 1).unwrap();
     assert!(!monitor.overlaps_active_identity(write(creation)));
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     for offset in 0..40 {
         assert!(monitor.overlaps_active_identity(write(Guest(creation.0 + offset))));
     }
@@ -795,7 +828,7 @@ fn metadata_writes_refuse_equal_value_reuse_and_remain_sticky() {
     for backlink in [false, true] {
         let mut monitor = monitor::<1>(layout);
         let call = entry(0, 75, SP, RETURN);
-        enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+        enter_and_handoff(&mut monitor, layout, call, Route::Owned);
         let owner = call.task.unwrap().identity();
         let address = if backlink { Guest(owner.node.address().0 + 8) } else { owner.creation.address() };
         let write = PhysicalExtent::new(address, if backlink { 4 } else { 40 }).unwrap();
@@ -812,7 +845,7 @@ fn writes_to_scheduler_fields_and_inactive_identities_keep_valid_permits() {
     let layout = scoped_layout();
     let mut monitor = monitor::<1>(layout);
     let call = entry(0, 75, SP, RETURN);
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     let owner = call.task.unwrap().identity();
     for (offset, bytes) in [(0, 8), (12, 44)] {
         let write = PhysicalExtent::new(Guest(owner.node.address().0 + offset), bytes).unwrap();
@@ -835,7 +868,7 @@ fn original_scoped_and_restored_entries_share_one_continuous_monitor() {
     let mut monitor = monitor::<2>(layout);
     for instruction in [EntryInstruction::OriginalPush, EntryInstruction::ScopedBranch, EntryInstruction::OriginalPush] {
         let call = Snapshot { entry_instruction: instruction, ..entry(0, 75, SP, RETURN) };
-        let route = if instruction == EntryInstruction::ScopedBranch { Route::Owned75 } else { Route::StockFallback };
+        let route = if instruction == EntryInstruction::ScopedBranch { Route::Owned } else { Route::StockFallback };
         enter_and_handoff(&mut monitor, layout, call, route);
         monitor.observe(returned(call)).unwrap();
     }
@@ -855,7 +888,7 @@ fn existing_frame_route_survives_entry_instruction_publication_changes() {
     };
     enter_and_handoff(&mut monitor, layout, original, Route::StockFallback);
     let scoped = entry(0, 75, Guest(SP.0 - 0x100), Guest(STOCK_RESUME.0 + 8));
-    enter_and_handoff(&mut monitor, layout, scoped, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, scoped, Route::Owned);
     monitor.observe(returned(scoped)).unwrap();
     monitor.observe(returned(original)).unwrap();
     assert_eq!(monitor.finish().unwrap().returns, Count(2));
@@ -884,7 +917,7 @@ fn restored_creation_values_do_not_revive_invalidated_ownership() {
     let owner = memory.task(0, SP).unwrap();
     let call = Snapshot { task: Ok(owner), ..entry(0, 75, SP, RETURN) };
     let mut monitor = monitor::<1>(layout);
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     let created = Guest(owner.identity().creation.address().0 + 36);
     let write = PhysicalExtent::new(created, 4).unwrap();
     let failure = Failure::ActiveIdentityWrite { owner: owner.identity(), write };
@@ -902,7 +935,7 @@ fn live_sp_outside_owned_stack_is_refused_even_with_an_unchanged_sample() {
     let layout = scoped_layout();
     let mut monitor = monitor::<1>(layout);
     let call = entry(0, 75, SP, RETURN);
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     assert!(matches!(monitor.observe(Snapshot {
         pc: Guest(OWNED.0 + 4), entry_instruction: EntryInstruction::NotEntry,
         sp: Guest(SP.0 + 0x2004), ..call
@@ -919,8 +952,8 @@ fn identity_write_query_includes_owners_on_both_cores_and_spanning_writes() {
         task: TaskMemory::new(KernelId::Secondary, 1).stack_at(SECOND_SP).task(1, SECOND_SP),
         ..entry(1, 75, SECOND_SP, RETURN)
     };
-    enter_and_handoff(&mut monitor, layout, first, Route::Owned75);
-    enter_and_handoff(&mut monitor, layout, second, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, first, Route::Owned);
+    enter_and_handoff(&mut monitor, layout, second, Route::Owned);
     for call in [first, second] {
         let owner = call.task.unwrap();
         for extent in owner.identity_extents() {
@@ -951,7 +984,7 @@ fn original_controller75_never_borrows_an_owned_permit_from_linked_layout() {
     assert_eq!(monitor.observe(Snapshot {
         pc: OWNED, entry_instruction: EntryInstruction::NotEntry, ..call
     }), Err(Failure::WrongRoute {
-        core: CoreId(0), expected: Route::StockFallback, observed: Route::Owned75,
+        core: CoreId(0), expected: Route::StockFallback, observed: Route::Owned,
     }));
     assert_eq!(monitor.receipt().owned_handoffs, Count(0));
 }
@@ -1044,7 +1077,7 @@ fn changing_nzcv_does_not_change_task_ownership_after_handoff() {
     let memory = TaskMemory::new(KernelId::Primary, 1);
     let call = entry(0, 75, SP, RETURN);
     let mut monitor = monitor::<1>(layout);
-    enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+    enter_and_handoff(&mut monitor, layout, call, Route::Owned);
     for flags in [0, 0x1000_0000, 0xa000_0000, 0xf000_0000] {
         let cpsr = Cpsr((TASK_CPSR.0 & !0xf000_0000) | flags);
         assert_eq!(monitor.observe(Snapshot {
@@ -1063,13 +1096,13 @@ fn copied_stack_migration_is_refused_despite_different_valid_identity_metadata()
         for pc in [STOCK_ENTRY, OWNED, Guest(OWNED.0 + 4), RETURN] {
             let mut monitor = monitor::<1>(layout);
             let source = entry(0, 75, SP, RETURN);
-            enter_and_handoff(&mut monitor, layout, source, Route::Owned75);
+            enter_and_handoff(&mut monitor, layout, source, Route::Owned);
             if occupied {
                 let destination = Snapshot {
                     task: TaskMemory::new(KernelId::Secondary, 2).stack_at(SECOND_SP).task(1, SECOND_SP),
                     ..entry(1, 75, SECOND_SP, RETURN)
                 };
-                enter_and_handoff(&mut monitor, layout, destination, Route::Owned75);
+                enter_and_handoff(&mut monitor, layout, destination, Route::Owned);
             }
             let copied = TaskMemory::new(KernelId::Secondary, 3).task(1, SP).unwrap();
             let before = *monitor.receipt();
@@ -1171,7 +1204,7 @@ fn fallback_frames_cannot_enter_owned_helpers_before_or_after_handoff() {
                     assert_eq!(monitor.observe(Snapshot {
                         pc, entry_instruction: EntryInstruction::NotEntry, ..call
                     }), Err(Failure::WrongRoute {
-                        core: CoreId(0), expected: Route::StockFallback, observed: Route::Owned75,
+                        core: CoreId(0), expected: Route::StockFallback, observed: Route::Owned,
                     }));
                 }
             }
@@ -1185,7 +1218,7 @@ fn running_owned_frames_can_execute_all_helper_words_and_nested_helper_returns()
     for helper in layout.helpers() {
         let mut monitor = monitor::<2>(layout);
         let outer = entry(0, 75, SP, RETURN);
-        enter_and_handoff(&mut monitor, layout, outer, Route::Owned75);
+        enter_and_handoff(&mut monitor, layout, outer, Route::Owned);
         for address in (helper.start().0..helper.end().0).step_by(4) {
             assert_eq!(monitor.observe(Snapshot {
                 pc: Guest(address), entry_instruction: EntryInstruction::NotEntry, ..outer
@@ -1193,7 +1226,7 @@ fn running_owned_frames_can_execute_all_helper_words_and_nested_helper_returns()
         }
         for controller in [75, 12] {
             let inner = entry(0, controller, Guest(SP.0 - 0x100), Guest(helper.start().0 + 4));
-            let route = if controller == 75 { Route::Owned75 } else { Route::StockFallback };
+            let route = if controller == 75 { Route::Owned } else { Route::StockFallback };
             enter_and_handoff(&mut monitor, layout, inner, route);
             assert_eq!(monitor.observe(returned(inner)), Ok(Observation::Return { core: CoreId(0), route }));
         }
@@ -1209,7 +1242,7 @@ fn helper_execution_requires_the_running_frames_validated_owner() {
         for unavailable in [false, true] {
             let mut monitor = monitor::<1>(layout);
             let call = entry(0, 75, SP, RETURN);
-            enter_and_handoff(&mut monitor, layout, call, Route::Owned75);
+            enter_and_handoff(&mut monitor, layout, call, Route::Owned);
             let task = if unavailable {
                 Err(TaskError::Unavailable)
             } else {
@@ -1235,7 +1268,7 @@ fn owned_frame_query_tracks_pending_frames_and_owned_ancestors_under_fallback() 
     let layout = scoped_layout();
     for core in [0, 1] {
         for (outer_controller, outer_route, inner_controller) in [
-            (75, Route::Owned75, 12),
+            (75, Route::Owned, 12),
             (12, Route::StockFallback, 75),
         ] {
             let mut monitor = monitor::<2>(layout);
@@ -1243,10 +1276,10 @@ fn owned_frame_query_tracks_pending_frames_and_owned_ancestors_under_fallback() 
             assert!(!monitor.has_owned_frame(CoreId(2)));
             let outer = entry(core, outer_controller, SP, RETURN);
             monitor.observe(outer).unwrap();
-            assert_eq!(monitor.has_owned_frame(CoreId(core)), outer_route == Route::Owned75);
+            assert_eq!(monitor.has_owned_frame(CoreId(core)), outer_route == Route::Owned);
             monitor.observe(handoff(layout, outer)).unwrap();
             let continuation = match outer_route {
-                Route::Owned75 => Guest(OWNED.0 + 8),
+                Route::Owned => Guest(OWNED.0 + 8),
                 Route::StockFallback => Guest(STOCK_RESUME.0 + 8),
             };
             let inner = entry(core, inner_controller, Guest(SP.0 - 0x100), continuation);
@@ -1256,7 +1289,7 @@ fn owned_frame_query_tracks_pending_frames_and_owned_ancestors_under_fallback() 
             monitor.observe(handoff(layout, inner)).unwrap();
             assert!(monitor.has_owned_frame(CoreId(core)));
             monitor.observe(returned(inner)).unwrap();
-            assert_eq!(monitor.has_owned_frame(CoreId(core)), outer_route == Route::Owned75);
+            assert_eq!(monitor.has_owned_frame(CoreId(core)), outer_route == Route::Owned);
             monitor.observe(returned(outer)).unwrap();
             assert!(!monitor.has_owned_frame(CoreId(core)));
             assert!(monitor.finish().is_ok());

@@ -1,8 +1,11 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
+-- | The render drawers' guest pair checks. Each drawer entry is published to the owned adapter for every caller; the
+-- adapter draws its classes and halts at `rb_unit_halt_site` on the rest, which the menu engine pair check fails on.
+-- While the package is resident, every owned-role draw enters the adapter and none reaches a stock body.
 module Replacement.ModalRuntime.RenderPair
-  ( RenderConfig(..), DrawCoverage(..), ResourceId(..), DrawClass(..), DrawFunction(..), Draw(..)
-  , deriveDrawClass, renderDraws, compareDraws, checkRenderStackObservations, checkRetainedRenderStackObservations
+  ( RenderConfig(..), DrawCoverage(..), ResourceId(..), DrawFunction(..), Draw(..)
+  , renderDraws, compareDraws, checkRenderStackObservations, checkRetainedRenderStackObservations
   , validateRenderDeclarations, validateRetainedRenderDeclarations, DeclarationScope (..), checkRenderCoverage
   , FramePublication (..), parseFramePublication
   , osdInputs, discoveredBanks
@@ -19,22 +22,20 @@ import Data.Bits ((.&.), shiftL, shiftR)
 import qualified Data.ByteString as B
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (listToMaybe)
+import Data.Maybe (isJust, listToMaybe)
 import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.Word (Word8, Word32)
 import Numeric (readHex, showHex)
 import qualified RenderStack as S
 import Replacement.ModalRuntime.MenuEnginePair
-import Replacement.ModalRuntime.MenuEngineTree
 import Replacement.ModalRuntime.RenderObjectProvenance
 
 newtype ResourceId = ResourceId Word32 deriving (Eq, Show)
 data DrawCoverage = DrawsRequired | RetainedObservation | DeclaredDrawFree deriving (Eq, Show)
 data RenderConfig = RenderConfig { renderBanks :: [Int], renderClock :: Maybe ResourceId, renderStackBase :: Word32, renderCoverage :: DrawCoverage } deriving (Eq, Show)
 data DrawFunction = TreeDraw | PickerDraw | PaneDraw deriving (Eq, Show)
-data DrawClass = OwnedDraw DrawFunction | StockDraw DrawFunction deriving (Eq, Show)
-data Draw = Draw { drawClass :: DrawClass, drawMemory :: [B.ByteString], drawHandles :: M.Map ObjectAddress HandleIdentity } deriving (Eq, Show)
+data Draw = Draw { drawFunction :: DrawFunction, drawMemory :: [B.ByteString], drawHandles :: M.Map ObjectAddress HandleIdentity } deriving (Eq, Show)
 
 word :: B.ByteString -> Int -> Either String Word32
 word bytes offset
@@ -52,75 +53,6 @@ checkRenderCoverage config stock owned = forM_ [(StockRole,stock),(OwnedRole,own
     (DeclaredDrawFree,True) -> Left (show role ++ ": draw entry contradicts explicit draw-free declaration")
     _ -> Right ()
 
--- I4:61ca2c..61cd0c, including the identity-zero override at 61cce8.
-liveKind :: TablesDocument -> TableNode -> Word32 -> Either String Word32
-liveKind document node cursor = do
-  let setting = nodeClass node
-      row = case nodeRows node of
-        Just rows -> case drop (fromIntegral cursor) rows of
-          x:_ -> Just x
-          [] -> Nothing
-        Nothing -> Nothing
-      selected = maybe (Left "render cursor outside composed rows") (Right . rowToken) row
-      child = maybe (Left "render cursor outside composed rows") (Right . rowChild) row
-      hasChild = (/= LeafChild) <$> child
-      parent = case nodeParent node of Nothing -> Right Nothing; Just at -> maybe (Left "render parent missing from composed records") (Right . Just) (lookup at [(nodeAddress n,n) | n <- documentNodes document])
-  flag <- if setting `elem` [5,0x220,0x247,0x245,0x47,0xdf,0xe0,0x240,0x1bb,0x1b9,0xd0,0x185,0x246] then Right True
-    else do
-      special <- case setting of
-        0xed -> (==3) <$> selected
-        0xe5 -> (==0) <$> selected
-        0x141 -> (==0x1b) <$> selected
-        _ -> Right False
-      if special then Right False else do
-        one <- case setting of 7 -> (==1) <$> selected; 0x166 -> (==0) <$> selected; _ -> Right False
-        if one then Right True
-        else if setting `elem` [0x2d,0x43,0xad,0xe6,0x100,0x101,0x102,0xdc,0xfc] then Right False
-        else do
-          zero <- if setting == 0x27 then (==0) <$> selected else Right False
-          if zero then Right False else do
-            p <- parent
-            case p of
-              Nothing -> hasChild
-              Just ancestor | nodeId ancestor == nodeId node -> Right False
-                            | nodeClass ancestor /= 5 -> Right True
-                            | otherwise -> hasChild
-  pure (if nodeId node == 0 then 0 else if flag then 1 else 2)
-
-deriveDrawClass :: TablesDocument -> TablesDocument -> DrawFunction -> Hit -> Either String DrawClass
-deriveDrawClass stock composed function hit = do
-  (args, block) <- case hitMemory hit of a:b:_ | B.length a == 28 && B.length b == 0x430 -> Right (a,b); _ -> Left "render entry lacks arguments/menu block"
-  mode <- if function == PaneDraw then let (_,mode_,_,_) = hitRegisters hit in Right mode_ else word args 20
-  record <- Address <$> word block 0
-  cursor <- word block 8
-  caller <- maybe (Left "render entry lacks lr") Right (hitLr hit)
-  let (nodeId_,_,_,_) = hitRegisters hit
-      current = lookup record [(nodeAddress n,n) | n <- documentNodes composed]
-      stockOrigin = any (\n -> nodeAddress n == record && nodeId n == nodeId_) (documentNodes stock)
-      saved = case function of
-        PaneDraw -> mode `elem` [2,5,7,11,13]
-        _ -> mode <= 13 && ((1 `shiftL` fromIntegral mode :: Word32) .&. (if function == TreeDraw then 0x3ae0 else 0x2280)) /= 0
-      skipped = function == PickerDraw && mode `elem` [2,3]
-      wantedCallers = case function of TreeDraw -> [0x1167a60]; PickerDraw -> [0x1168ce4,0x116c588]; PaneDraw -> [0x1158184]
-  owned <- if not stockOrigin || saved || skipped || caller `notElem` wantedCallers then Right False else case current of
-    Nothing -> Left "render record absent from composed tree"
-    Just node | nodeId node /= nodeId_ -> Right False
-              | function == PickerDraw -> Right True
-              | function == PaneDraw -> do
-                  depth <- liveKind composed node cursor
-                  pure (nodeId_ == 1 && mode `elem` [0,1,3,4,6,8,9,10,12,14,255]
-                    && depth `elem` [0,1,2] && nodeType node `elem` [0,1,2,3,9])
-              | otherwise -> do
-                  kind <- liveKind composed node cursor
-                  selected <- case nodeRows node of
-                    Just rows -> case drop (fromIntegral cursor) rows of
-                      r:_ -> Right (rowToken r)
-                      [] -> Left "render cursor outside rows"
-                    Nothing -> Right 0
-                  let flatOverride = (nodeId_ == 0x25 && nodeClass node == 0x27 && selected == 0) || (nodeId_ == 0x38 && nodeClass node == 0x228 && selected == 11)
-                  pure (flatOverride || kind == 1)
-  pure ((if owned then OwnedDraw else StockDraw) function)
-
 -- Only a draw boundary belongs to a draw: the pane leaf sites share the
 -- "render-pane-" prefix but are entry arguments, not entries, bodies or returns.
 functionOf :: T.Text -> Maybe DrawFunction
@@ -131,8 +63,8 @@ functionOf label
   | "render-pane-" `T.isPrefixOf` label = Just PaneDraw
   | otherwise = Nothing
 
-renderDraws :: RenderConfig -> TablesDocument -> TablesDocument -> Role -> [Observation] -> Either String [[Draw]]
-renderDraws config stock composed role observations = do
+renderDraws :: RenderConfig -> Role -> [Observation] -> Either String [[Draw]]
+renderDraws config role observations = do
   unless (sort (nub (renderBanks config)) == sort (renderBanks config) && all (\b -> b >= 0 && b < 19) (renderBanks config)) (Left "invalid render bank declaration")
   (_,draws) <- foldM segment (emptyProvenance,[]) observations
   pure (reverse draws)
@@ -156,24 +88,24 @@ renderDraws config stock composed role observations = do
             core = hitCore hit
         if "-entry" `T.isSuffixOf` label then do
           unless (maybe True (\(_,_,previous) -> unpairedCaller previous) (M.lookup core active)) (Left "nested render draw")
-          klass <- deriveDrawClass stock composed function hit
-          pure (M.insert core (klass,False,hit) active,draws,current)
+          unless (isJust (hitLr hit)) (Left "render entry lacks lr")
+          pure (M.insert core (function,False,hit) active,draws,current)
         else case M.lookup core active of
           Nothing -> Left "render body/adapter/return without entry"
-          Just (klass,adapter,entry) -> do
-            unless (klass == OwnedDraw function || klass == StockDraw function) (Left "render function changed within draw")
-            let residentOwned = role == OwnedRole && observationResidency observation == EngineResident && klass == OwnedDraw function
+          Just (entered,adapter,entry) -> do
+            unless (entered == function) (Left "render function changed within draw")
+            let resident = role == OwnedRole && observationResidency observation == EngineResident
             if "-adapter" `T.isSuffixOf` label then do
               when adapter (Left "duplicate render adapter entry")
-              pure (M.insert core (klass,True,entry) active,draws,current)
+              pure (M.insert core (entered,True,entry) active,draws,current)
             else if "-stock" `T.isSuffixOf` label then do
-              when residentOwned (Left "resident owned render class reached stock body")
+              when resident (Left "resident owned render draw reached stock body")
               pure (active,draws,current)
             else if "-return" `T.isSuffixOf` label then do
-              when (residentOwned && not adapter) (Left "resident owned render draw lacks adapter entry")
+              when (resident && not adapter) (Left "resident owned render draw lacks adapter entry")
               validateReturn config entry hit
               handles <- drawHandleIdentities (fst current) (hitMemory hit)
-              pure (M.delete core active,Draw klass (hitMemory hit) handles:draws,current)
+              pure (M.delete core active,Draw function (hitMemory hit) handles:draws,current)
             else Right (active,draws,current)
   drawHandleIdentities snapshot memory = M.fromList . concat <$> forM (zip [0..] (renderBanks config)) (\(position,bank) ->
     concat <$> forM [0..127] (\index -> do
@@ -252,7 +184,7 @@ drawVisibleHandles config draw = case renderClock config of
     in maybe True (\i -> resourceAt i /= Right resource) position) (drawHandles draw)
 
 sameDrawValue :: RenderConfig -> Draw -> Draw -> Bool
-sameDrawValue config left right = drawClass left == drawClass right && sameMemoryValue config left right
+sameDrawValue config left right = drawFunction left == drawFunction right && sameMemoryValue config left right
 
 memorySegments :: RenderConfig -> [B.ByteString] -> [(Int,Int,B.ByteString)]
 memorySegments config memory = case renderClock config of
@@ -322,7 +254,7 @@ sameMemoryValue config left right =
 
 drawDifference :: RenderConfig -> Draw -> Draw -> String
 drawDifference config left right
-  | drawClass left /= drawClass right = "class stock=" ++ show (drawClass left) ++ " owned=" ++ show (drawClass right)
+  | drawFunction left /= drawFunction right = "drawer stock=" ++ show (drawFunction left) ++ " owned=" ++ show (drawFunction right)
   | Just detail <- handleDifference = detail
   | Just detail <- prefixDifference = detail
   | length (drop prefix a) /= length (drop prefix b) = "state chunk count stock=" ++ show (length (drop prefix a)) ++ " owned=" ++ show (length (drop prefix b))
@@ -400,12 +332,12 @@ collapseDraws config (a:b:rest) | renderClock config /= Nothing && drawKeyValue 
 collapseDraws config (a:rest) = a : collapseDraws config rest
 collapseDraws _ [] = []
 
-drawKeyValue :: RenderConfig -> Draw -> (DrawClass, [B.ByteString], M.Map ObjectAddress HandleIdentity)
-drawKeyValue config draw = (drawClass draw, normalized config draw, drawVisibleHandles config draw)
+drawKeyValue :: RenderConfig -> Draw -> (DrawFunction, [B.ByteString], M.Map ObjectAddress HandleIdentity)
+drawKeyValue config draw = (drawFunction draw, normalized config draw, drawVisibleHandles config draw)
 
-foldRenderDraws :: RenderConfig -> TablesDocument -> TablesDocument -> Role -> [ObservationReader]
+foldRenderDraws :: RenderConfig -> Role -> [ObservationReader]
   -> (a -> Draw -> Either String a) -> a -> IO (Either String a)
-foldRenderDraws config stock composed role readers onDraw initial
+foldRenderDraws config role readers onDraw initial
   | not (sort (nub (renderBanks config)) == sort (renderBanks config) && all (\b -> b >= 0 && b < 19) (renderBanks config)) =
       pure (Left "invalid render bank declaration")
   | otherwise = go initial emptyProvenance readers
@@ -437,24 +369,24 @@ foldRenderDraws config stock composed role readers onDraw initial
             core = hitCore hit
         if "-entry" `T.isSuffixOf` label then do
           unless (maybe True (\(_,_,previous) -> unpairedCaller previous) (M.lookup core active)) (Left "nested render draw")
-          klass <- deriveDrawClass stock composed function hit
-          Right (state, M.insert core (klass,False,hit) active, current)
+          unless (isJust (hitLr hit)) (Left "render entry lacks lr")
+          Right (state, M.insert core (function,False,hit) active, current)
         else case M.lookup core active of
           Nothing -> Left "render body/adapter/return without entry"
-          Just (klass,adapter,entry) -> do
-            unless (klass == OwnedDraw function || klass == StockDraw function) (Left "render function changed within draw")
-            let residentOwned = role == OwnedRole && readerResidency reader == EngineResident && klass == OwnedDraw function
+          Just (entered,adapter,entry) -> do
+            unless (entered == function) (Left "render function changed within draw")
+            let resident = role == OwnedRole && readerResidency reader == EngineResident
             if "-adapter" `T.isSuffixOf` label then do
               when adapter (Left "duplicate render adapter entry")
-              Right (state, M.insert core (klass,True,entry) active, current)
+              Right (state, M.insert core (entered,True,entry) active, current)
             else if "-stock" `T.isSuffixOf` label then do
-              when residentOwned (Left "resident owned render class reached stock body")
+              when resident (Left "resident owned render draw reached stock body")
               Right (state, active, current)
             else if "-return" `T.isSuffixOf` label then do
-              when (residentOwned && not adapter) (Left "resident owned render draw lacks adapter entry")
+              when (resident && not adapter) (Left "resident owned render draw lacks adapter entry")
               validateReturn config entry hit
               handles <- drawHandleIdentities (fst current) (hitMemory hit)
-              next <- onDraw state (Draw klass (hitMemory hit) handles)
+              next <- onDraw state (Draw function (hitMemory hit) handles)
               Right (next, M.delete core active, current)
             else Right (state, active, current)
   drawHandleIdentities snapshot memory = M.fromList . concat <$> forM (zip [0..] (renderBanks config)) (\(position,bank) ->
@@ -466,17 +398,17 @@ foldRenderDraws config stock composed role readers onDraw initial
       pure [(object,value) | Just value <- [identity]]))
   unpairedCaller hit = hitLr hit `notElem` [Just 0x1167a60,Just 0x1168ce4,Just 0x116c588,Just 0x1158184]
 
-collectDrawsReader :: RenderConfig -> TablesDocument -> TablesDocument -> Role -> [ObservationReader] -> IO (Either String [Draw])
-collectDrawsReader config stock composed role readers =
-  fmap (fmap reverse) (foldRenderDraws config stock composed role readers (\acc draw -> Right (draw:acc)) [])
+collectDrawsReader :: RenderConfig -> Role -> [ObservationReader] -> IO (Either String [Draw])
+collectDrawsReader config role readers =
+  fmap (fmap reverse) (foldRenderDraws config role readers (\acc draw -> Right (draw:acc)) [])
 
-compareDrawsReader :: RenderConfig -> TablesDocument -> TablesDocument -> [Draw] -> [ObservationReader] -> IO (Either String ())
+compareDrawsReader :: RenderConfig -> [Draw] -> [ObservationReader] -> IO (Either String ())
 compareDrawsReader = compareDrawsReaderRole OwnedRole
 
-compareDrawsReaderRole :: Role -> RenderConfig -> TablesDocument -> TablesDocument -> [Draw] -> [ObservationReader] -> IO (Either String ())
-compareDrawsReaderRole role config stock composed stockDraws ownedReaders = do
+compareDrawsReaderRole :: Role -> RenderConfig -> [Draw] -> [ObservationReader] -> IO (Either String ())
+compareDrawsReaderRole role config stockDraws ownedReaders = do
   let left = collapseDraws config stockDraws
-  result <- foldRenderDraws config stock composed role ownedReaders step (left, Nothing, 0, 0, Nothing)
+  result <- foldRenderDraws config role ownedReaders step (left, Nothing, 0, 0, Nothing)
   pure $ case result of
     Left problem -> Left problem
     Right (remaining, previous, leftCount, rightCount, failure) ->
@@ -499,12 +431,12 @@ compareDrawsReaderRole role config stock composed stockDraws ownedReaders = do
     next : rest | sameDrawValue config next draw -> (rest, leftCount + 1, failure)
     _ -> (remaining, leftCount, Just "render draw order/state differs")
 
-discoveredBanksReader :: RenderConfig -> TablesDocument -> TablesDocument -> [ObservationReader] -> IO (Either String [Int])
+discoveredBanksReader :: RenderConfig -> [ObservationReader] -> IO (Either String [Int])
 discoveredBanksReader = discoveredBanksReaderRole OwnedRole
 
-discoveredBanksReaderRole :: Role -> RenderConfig -> TablesDocument -> TablesDocument -> [ObservationReader] -> IO (Either String [Int])
-discoveredBanksReaderRole role config stock composed readers = do
-  result <- foldRenderDraws config stock composed role readers step []
+discoveredBanksReaderRole :: Role -> RenderConfig -> [ObservationReader] -> IO (Either String [Int])
+discoveredBanksReaderRole role config readers = do
+  result <- foldRenderDraws config role readers step []
   pure result
  where
   step banks draw = fmap (\found -> sort (nub (banks ++ found))) (discoveredBanks config [draw])
@@ -529,8 +461,8 @@ checkRenderCoverageReader config stock owned = go [(StockRole,stock),(OwnedRole,
       Right True -> pure (Right True)
       Right False -> anyDraw rest
 
-checkRenderStackObservationsReader :: RenderConfig -> S.RenderStackReport -> TablesDocument -> TablesDocument -> [ObservationReader] -> IO (Either String StackReport)
-checkRenderStackObservationsReader config bounds stock composed readers
+checkRenderStackObservationsReader :: RenderConfig -> S.RenderStackReport -> [ObservationReader] -> IO (Either String StackReport)
+checkRenderStackObservationsReader config bounds readers
   | case readers of first:_ -> readerPhase first /= "render-baseline"; [] -> True = pure (Left "missing pre-segment render stack baseline")
   | otherwise = do
       snapshots <- forM readers $ \reader -> do
@@ -566,18 +498,13 @@ checkRenderStackObservationsReader config bounds stock composed readers
   step floors hit
     | site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"] = do
         let function = case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw
-        klass <- deriveDrawClass stock composed function hit
         case drop 5 (hitMemory hit) of
           current:node:record:_ -> do
             unless (word current 0 == Right 0x4006060c) (Left "render seam is not task 33 on primary")
             checkDescriptor config node record
           _ -> Left "render seam lacks task descriptor"
-        if klass /= OwnedDraw function then Right floors else do
-          sp <- maybe (Left "render entry lacks sp") Right (hitSp hit)
-          let bound = case function of TreeDraw -> S.reportTree bounds; PickerDraw -> S.reportPicker bounds; PaneDraw -> S.reportPane bounds
-              floor_ = toInteger sp - toInteger (S.entryDepth bound) - toInteger (S.entryStockMargin bound)
-          unless (floor_ >= toInteger (renderStackBase config)) (Left "render static floor below task 33 stack")
-          Right (floor_ : floors)
+        floor_ <- entryFloor config bounds function hit
+        Right (floor_ : floors)
     | otherwise = Right floors
 
 readNamedReader :: T.Text -> Int -> ObservationReader -> Either String B.ByteString
@@ -794,13 +721,22 @@ checkDescriptor config node record = do
   unless (word node 0 == Right 0x4005c3ac) (Left "task 33 creation record moved")
   unless (and [word record offset == Right value | (offset,value) <- [(8,0x1109130),(12,8),(16,4096),(20,renderStackBase config),(32,33)]]) (Left "task 33 descriptor identity/extent differs")
 
-checkRenderStackObservations :: RenderConfig -> S.RenderStackReport -> TablesDocument -> TablesDocument -> [Observation] -> Either String StackReport
-checkRenderStackObservations config bounds stock composed = renderStackObservations config (Just (bounds,stock,composed))
+-- | The static floor of a draw entered at `hit`: its sp less the adapter's bound depth and stock margin.
+entryFloor :: RenderConfig -> S.RenderStackReport -> DrawFunction -> Hit -> Either String Integer
+entryFloor config bounds function hit = do
+  sp <- maybe (Left "render entry lacks sp") Right (hitSp hit)
+  let bound = case function of TreeDraw -> S.reportTree bounds; PickerDraw -> S.reportPicker bounds; PaneDraw -> S.reportPane bounds
+      floor_ = toInteger sp - toInteger (S.entryDepth bound) - toInteger (S.entryStockMargin bound)
+  unless (floor_ >= toInteger (renderStackBase config)) (Left "render static floor below task 33 stack")
+  pure floor_
+
+checkRenderStackObservations :: RenderConfig -> S.RenderStackReport -> [Observation] -> Either String StackReport
+checkRenderStackObservations config bounds = renderStackObservations config (Just bounds)
 
 checkRetainedRenderStackObservations :: RenderConfig -> [Observation] -> Either String StackReport
 checkRetainedRenderStackObservations config = renderStackObservations config Nothing
 
-renderStackObservations :: RenderConfig -> Maybe (S.RenderStackReport,TablesDocument,TablesDocument) -> [Observation] -> Either String StackReport
+renderStackObservations :: RenderConfig -> Maybe S.RenderStackReport -> [Observation] -> Either String StackReport
 renderStackObservations config admission observations = do
   unless (case observations of first:_ -> observationPhase first == "render-baseline"; [] -> False) (Left "missing pre-segment render stack baseline")
   snapshots <- forM observations $ \observation -> do
@@ -812,15 +748,8 @@ renderStackObservations config admission observations = do
   unless (all (\(record,_) -> Just record == fmap fst (safeFirst snapshots)) snapshots) (Left "task 33 descriptor changed")
   floors <- case admission of
     Nothing -> pure []
-    Just (bounds,stock,composed) -> fmap concat $ forM [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]] $ \hit -> do
-      let function = case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw
-      klass <- deriveDrawClass stock composed function hit
-      if klass /= OwnedDraw function then pure [] else do
-        sp <- maybe (Left "render entry lacks sp") Right (hitSp hit)
-        let bound = case function of TreeDraw -> S.reportTree bounds; PickerDraw -> S.reportPicker bounds; PaneDraw -> S.reportPane bounds
-            floor_ = toInteger sp - toInteger (S.entryDepth bound) - toInteger (S.entryStockMargin bound)
-        unless (floor_ >= toInteger (renderStackBase config)) (Left "render static floor below task 33 stack")
-        pure [floor_]
+    Just bounds -> forM [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]] $ \hit ->
+      entryFloor config bounds (case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw) hit
   forM_ [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]] $ \hit -> case drop 5 (hitMemory hit) of
     current:node:record:_ -> do
       unless (word current 0 == Right 0x4006060c) (Left "render seam is not task 33 on primary")

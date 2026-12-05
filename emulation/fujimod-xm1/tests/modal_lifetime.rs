@@ -1183,14 +1183,15 @@ fn render_frame_request(added: u32) -> Value {
 }
 
 #[test]
-fn render_frame_variant_admits_229_publications_only_under_its_tag() {
-    assert!(config(render_frame_request(6)).is_ok());
-    assert!(matches!(config(render_frame_request(5)), Err(LifetimeFailure::InvalidRequest)));
-    let mut render_tag = render_frame_request(6);
+fn render_frame_variant_admits_242_publications_only_under_its_tag() {
+    assert!(config(render_frame_request(19)).is_ok());
+    assert!(matches!(config(render_frame_request(18)), Err(LifetimeFailure::InvalidRequest)));
+    assert!(matches!(config(render_frame_request(6)), Err(LifetimeFailure::InvalidRequest)));
+    let mut render_tag = render_frame_request(19);
     render_tag["bank_variant"] = json!("modal75,menu-engine,render");
     assert!(matches!(config(render_tag), Err(LifetimeFailure::InvalidRequest)));
     for tag in ["render-frame", "modal75,menu-engine,render-frame", "modal75,menu-engine,menu-value,render-frame"] {
-        let mut unknown = render_frame_request(6);
+        let mut unknown = render_frame_request(19);
         unknown["bank_variant"] = json!(tag);
         assert!(matches!(config(unknown), Err(LifetimeFailure::InvalidRequest)), "{tag}");
     }

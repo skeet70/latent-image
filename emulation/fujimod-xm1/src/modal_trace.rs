@@ -148,7 +148,7 @@ impl Config {
         let mut entry_branch = None;
         match (layout.policy(), linked.as_ref()) {
             (Policy::StockBaseline, None) => {}
-            (Policy::ScopedOwned75, Some(image)) => {
+            (Policy::ScopedOwned75 | Policy::GlobalOwned, Some(image)) => {
                 let seam = layout.seam().ok_or("modal seam is missing")?;
                 let owned = layout.owned().ok_or("owned modal range is missing")?;
                 if !image.contains(seam) || !image.contains(owned)
@@ -174,7 +174,7 @@ impl Config {
 
     pub fn with_owned_prehook(mut self, pc: Option<Guest>) -> Result<Self, String> {
         if let Some(pc) = pc {
-            if pc.0 % 4 != 0 || self.layout.policy() != Policy::ScopedOwned75
+            if pc.0 % 4 != 0 || self.layout.policy() == Policy::StockBaseline
                 || !self.images.iter().skip(1).any(|image| image.includes(pc)) {
                 return Err("owned prehook leaves the linked modal source image".into());
             }
@@ -184,7 +184,7 @@ impl Config {
     }
 
     fn with_lifetime(mut self, contexts: Vec<SourceImage>, request: LifetimeRequest) -> Result<Self, String> {
-        if self.layout.policy() == Policy::ScopedOwned75 {
+        if self.layout.policy() != Policy::StockBaseline {
             let mut helpers = self.layout.helpers();
             let prehook = helpers.next().ok_or("scoped lifetime requires both complete owned modal helpers")?;
             if helpers.count() != 1 || self.owned_prehook != Some(prehook.start()) {
@@ -347,6 +347,7 @@ fn serialize_policy<S: serde::Serializer>(policy: &Policy, serializer: S) -> Res
     serializer.serialize_str(match policy {
         Policy::StockBaseline => "stock-baseline",
         Policy::ScopedOwned75 => "scoped-owned75",
+        Policy::GlobalOwned => "global-owned",
     })
 }
 
@@ -405,7 +406,7 @@ impl ModalTrace {
         if let (Some(guard), Some(projection)) = (&guard, &mut af_ownership) {
             guard.sync_af_retention(projection);
         }
-        let task_capacity = if guard.is_some() && config.layout.policy() == Policy::ScopedOwned75 { capacity } else { 0 };
+        let task_capacity = if guard.is_some() && config.layout.policy() != Policy::StockBaseline { capacity } else { 0 };
         let preservation_shadow = config.preservation_shadow.take().map(|request| {
             crate::modal_shadow::Capture::new(request,
                 guard.as_ref().ok_or("preservation shadow requires the installed guard")?, session)
@@ -578,7 +579,8 @@ impl ModalTrace {
             Some(StockFrame(words))
         } else { None };
         let needs_task = self.guard.is_some() && (self.monitor.has_owned_frame(CoreId(core))
-            || (entry_instruction == EntryInstruction::ScopedBranch && registers[0] == 75));
+            || (entry_instruction == EntryInstruction::ScopedBranch
+                && self.config.layout.policy().route(ControllerId(registers[0])) == Route::Owned));
         let task = if needs_task {
             modal_task::sample(&FixedMemory { session, maps: &self.config.maps }, CoreId(core), sp, cpsr)
         } else { Err(TaskError::Unavailable) };
@@ -605,7 +607,7 @@ impl ModalTrace {
                 .ok_or("causal certificate producer disappeared before consumption")?
                 .consume_certificate()?;
         }
-        if let Observation::Entry { route: Route::Owned75, .. } = observation {
+        if let Observation::Entry { route: Route::Owned, .. } = observation {
             if self.task_entries.len() == self.config.limit.0.get() as usize {
                 return Err("modal task-entry evidence limit reached".into());
             }

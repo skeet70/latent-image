@@ -785,10 +785,14 @@ syntheticModalElf :: Word32 -> B.ByteString
 syntheticModalElf textFlags = syntheticModalElfWithSections textFlags [1,1,1,1]
 
 syntheticModalElfWithSections :: Word32 -> [Word32] -> B.ByteString
-syntheticModalElfWithSections textFlags symbolSections = header <> syntheticModalText <> symbols <> names <> sectionNames <> padding <> sections
+syntheticModalElfWithSections = syntheticModalElfWith 56
+
+-- | Bound modal text at 0x10000: the entry of `entryBytes`, then the dispatcher, prehook and call helpers.
+syntheticModalElfWith :: Word32 -> Word32 -> [Word32] -> B.ByteString
+syntheticModalElfWith entryBytes textFlags symbolSections = header <> syntheticModalText <> symbols <> names <> sectionNames <> padding <> sections
  where
-  fields = [("rb_modal_entry", 0x10000, 56), ("rb_modal_dispatch", 0x10038, 32),
-    ("rb_modal_call_prehook", 0x10058, 16), ("rb_modal_call", 0x10068, 20)] :: [(B.ByteString, Word32, Word32)]
+  fields = [("rb_modal_entry", 0x10000, entryBytes), ("rb_modal_dispatch", 0x10000 + entryBytes, 32),
+    ("rb_modal_call_prehook", 0x10020 + entryBytes, 16), ("rb_modal_call", 0x10030 + entryBytes, 20)] :: [(B.ByteString, Word32, Word32)]
   nameOffsets = scanl (+) 1 [fromIntegral (B.length name + 1) | (name, _, _) <- fields]
   names = B.singleton 0 <> B.concat [name <> B.singleton 0 | (name, _, _) <- fields]
   symbols = B.replicate 16 0 <> B.concat
@@ -818,15 +822,27 @@ syntheticScopeMetadata runtime elf = object
   [ "schema" .= (1 :: Int), "global_admission" .= False, "controller" .= (75 :: Int)
   , "stock_entry" .= ("0x00bfb028" :: String), "stock_resume" .= ("0x00bfb02c" :: String)
   , "runtime_sha256" .= sha256Hex (sha256 runtime)
-  , "bound_elf" .= object ["sha256" .= sha256Hex (sha256 elf), "functions" .= object
-    [ "rb_modal_entry" .= function "0x00010000" 56
-    , "rb_modal_dispatch" .= function "0x00010038" 32
-    , "rb_modal_call_prehook" .= function "0x00010058" 16
-    , "rb_modal_call" .= function "0x00010068" 20 ]]
+  , "bound_elf" .= syntheticBoundElf 56 elf
   ]
+
+syntheticGlobalScopeMetadata :: Word32 -> B.ByteString -> B.ByteString -> Value
+syntheticGlobalScopeMetadata entryBytes runtime elf = object
+  [ "schema" .= (1 :: Int), "global_admission" .= True, "machines" .= (174 :: Int)
+  , "stock_entry" .= ("0x00bfb028" :: String)
+  , "runtime_sha256" .= sha256Hex (sha256 runtime)
+  , "bound_elf" .= syntheticBoundElf entryBytes elf
+  ]
+
+syntheticBoundElf :: Word32 -> B.ByteString -> Value
+syntheticBoundElf entryBytes elf = object ["sha256" .= sha256Hex (sha256 elf), "functions" .= object
+  [ "rb_modal_entry" .= function 0x10000 entryBytes
+  , "rb_modal_dispatch" .= function (0x10000 + entryBytes) 32
+  , "rb_modal_call_prehook" .= function (0x10020 + entryBytes) 16
+  , "rb_modal_call" .= function (0x10030 + entryBytes) 20 ]]
  where
-  function :: String -> Int -> Value
-  function address size = object ["address" .= address, "size" .= size]
+  function :: Word32 -> Word32 -> Value
+  function address size = object ["address" .= ("0x" ++ replicate (8 - length digits) '0' ++ digits), "size" .= size]
+   where digits = showHex address ""
 
 scopedSourceTests :: IO ()
 scopedSourceTests = do
@@ -877,6 +893,22 @@ scopedSourceTests = do
     check ("scoped source refuses " ++ label) (isLeft (parse runtimeBytes elfBytes description))) malformed
   check "linked text outside uploaded runtime refuses" $
     isLeft (parseScopedModalSource (watchAddress 0x20000) runtime elf metadata)
+  let globalElf = syntheticModalElfWith 4 6 [1,1,1,1]
+      globalMetadata = syntheticGlobalScopeMetadata 4 runtime globalElf
+  global <- either (error . ("synthetic global modal source: " ++)) pure (parse runtime globalElf globalMetadata)
+  globalRequest <- either error pure (scopedModalRequest stock permitLimit global)
+  check "the global entry binds a 4-byte seam before the owned dispatcher" $
+    get "seam" (modalBeginRequestJson globalRequest) == pair 0x10000 0x10004
+      && get "owned" (modalBeginRequestJson globalRequest) == pair 0x10004 0x10024
+      && get "global_admission" (scopedModalSourceJson global) == Bool True
+  check "the scoped entry reports no global admission" (get "global_admission" (scopedModalSourceJson source) == Bool False)
+  mapM_ (\(label, elfBytes, description) ->
+    check ("global source refuses " ++ label) (isLeft (parse runtime elfBytes description)))
+    [ ("a 56-byte entry", elf, syntheticGlobalScopeMetadata 56 runtime elf)
+    , ("a 4-byte entry claimed as scoped", globalElf, set "bound_elf" (get "bound_elf" globalMetadata) metadata)
+    , ("another machine count", globalElf, set "machines" (Number 173) globalMetadata)
+    , ("a stock resume", globalElf, set "stock_resume" (String "0x00bfb02c") globalMetadata)
+    , ("a controller", globalElf, set "controller" (Number 75) globalMetadata) ]
 
 observerConfigurationTests :: IO ()
 observerConfigurationTests = do
