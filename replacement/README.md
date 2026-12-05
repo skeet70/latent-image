@@ -87,7 +87,7 @@ Scope: X-M1 1.50 cardless RAM-push engine-only controlled-RTC cutover: the quali
 
 ## Stock hardware baselines
 
-See the [general heap](../reports/stock-heap-survey.md#backing-memory-and-distinct-mechanisms), [task stacks](../reports/rtos-platform-options.md#stock-task-stack-touched-depths), [IMAGE SIZE phase](../reports/full-system-emulation.md#1110-image-size-pipeline-event-boundary), [camera service](../reports/adjustment-and-service-interfaces.md#body-specific-backups-and-stored-gate) and [AF console](../reports/af-observe-instruments-150.md#4-where-the-wall-is) reports.
+See the [general heap](../reports/stock-heap-survey.md#backing-memory-and-distinct-mechanisms), [task stacks](../reports/rtos-platform-options.md#stock-task-stack-touched-depths), [IMAGE SIZE phase](../reports/full-system-emulation.md#1110-image-size-pipeline-event-boundary), [camera service](../reports/adjustment-and-service-interfaces.md#body-specific-backups-and-stored-gate), [AF console](../reports/af-observe-instruments-150.md#4-where-the-wall-is) and [device fidelity](../reports/emulator-device-fidelity-audit.md#42-body-b-results-parts-a-and-b) reports.
 
 <!-- evidence-record E-BODY-B-ADJ-BACKUP-150 -->
 
@@ -136,6 +136,62 @@ E-BODY-B-AF-CONSOLE-LIMIT-150: On body B, a console bracket spanning 2 half-pres
 Scope: One console bracket in an ordinary boot of stock X-M1 1.50 body B, with the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
 
 <!-- /evidence-record E-BODY-B-AF-CONSOLE-LIMIT-150 -->
+
+<!-- evidence-record E-BODY-B-DECODE-TEST-REFUSAL-150 -->
+
+E-BODY-B-DECODE-TEST-REFUSAL-150: On body B, the RAM-pushed first-stage decode test refused at its input check when MENU opened the shooting menu: state 0x00000003 (refused stream), stream CRC 0x85c169e8 over 0x00146567 bytes at 0x42e40000 against the pinned record CRC 0x20159a32, after 0x0000002b handler calls, with jobs 0x00000000, produced 0x00000000, reset_polls 0x00000000, clock_held 0x00000000, route_held 0x00000000 and clock_closed 0x00000000. A record read before MENU found state 0x00000000 and 0x00000000 handler calls. After a battery-out reboot the comparator passed 12 of 12 checks, with the hook words at 0x00bfb028 and the slot at 0x015c22ac back at stock.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one decode-test session on Day 2 (2026-12-05 UTC) under the owner's go, at the shooting screen with no card change.
+
+<!-- /evidence-record E-BODY-B-DECODE-TEST-REFUSAL-150 -->
+
+<!-- evidence-record E-BODY-B-DECODE-INPUT-PROBE-150 -->
+
+E-BODY-B-DECODE-INPUT-PROBE-150: In an ordinary body B boot with no RAM push, five 248-byte windows of 0x42e40000 (head, +0x10000, +0x80000, +0x100000 and the record tail at 0x42f86470) matched the stock compressed image-4 record: 5 of 5 at idle and 5 of 5 with the shooting menu open.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, the battery-out boot after the press-key session, read-ram only, Day 2 (2026-12-05 UTC).
+
+<!-- /evidence-record E-BODY-B-DECODE-INPUT-PROBE-150 -->
+
+<!-- evidence-record E-BODY-B-PRESS-KEY-MENU-OK-150 -->
+
+E-BODY-B-PRESS-KEY-MENU-OK-150: On body B, one live press-key menu-ok at the idle shooting screen published press 0x00000001 and release 0x00000081 with statuses 0x00000000 and 0x00000000 and restored its callback slot and output descriptor, but the shooting menu did not open. The release request went out 3.21 s after the press request against a requested hold of 100 ms. After a battery-out reboot the comparator passed 12 of 12 checks.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one press under the owner's go on Day 2 (2026-12-05 UTC), binary 5d504bad925e6b7781c9abc8b345a896f9d625322ac6a4395893077d607d9860; the webcam frames show the screen.
+
+<!-- /evidence-record E-BODY-B-PRESS-KEY-MENU-OK-150 -->
+
+<!-- evidence-record E-BODY-B-STOCK-ATTACH-150 -->
+
+E-BODY-B-STOCK-ATTACH-150: Body B enumerated as 04cb:ff80 on port 5-2 at all 32 stock attaches from device 10 to 41, with 32 enumeration attempts and 0 kernel error lines, so none was retried. 27 of them were power-switch cycles under the attach watcher, which counted 0 with a retry.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, ordinary boots with no card on Day 2 (2026-12-05 UTC): 5 attaches in the session's boots and 27 from power-switch cycles.
+
+<!-- /evidence-record E-BODY-B-STOCK-ATTACH-150 -->
+
+<!-- evidence-record E-BODY-B-CONSOLE-RESTART-150 -->
+
+E-BODY-B-CONSOLE-RESTART-150: On body B, camera-observe console-controls refused two boots that followed a power-switch off with "last console slot is not pristine" and "last console slot is not pristine", and admitted the boot after a battery-out restart with Console (Slot 234) (Tick 2730) (Tick 2789).
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one controls check per boot, read-ram only, Day 2 (2026-12-05 UTC).
+
+<!-- /evidence-record E-BODY-B-CONSOLE-RESTART-150 -->
+
+<!-- evidence-record E-BODY-B-FIDELITY-BOOT-INPUTS-150 -->
+
+E-BODY-B-FIDELITY-BOOT-INPUTS-150: In an ordinary cardless body B boot after a power-switch off, the boot-time GPIO port mirror at 0x400a0000 read ports 0-15 as ["0xd6e","0x0","0x2ff","0x300","0x3dc2","0x4","0x3e","0x4","0x80","0x0","0x0","0x8","0xe8","0xd2","0x0","0xf"], the companion boot status at 0x400a00c0 read 0x12, and the companion header at 0x400a00d0 read a4 17 74 00 d0 07 01 ff 00 80 01 07 00 00 aa c8, its 16 bytes summing to 0 mod 256. Interrupt line 0x5e's handler packet held handler 0x42840 at priority 15. Console slots 0-15 held type ["0f"] records at ticks [127878,127879].
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, F1 part A: one read-ram pass at the shooting screen, USB attached about 10 s after boot, Day 2 (2026-12-05 UTC).
+
+<!-- /evidence-record E-BODY-B-FIDELITY-BOOT-INPUTS-150 -->
+
+<!-- evidence-record E-BODY-B-IRQ-SAVE-SLOTS-150 -->
+
+E-BODY-B-IRQ-SAVE-SLOTS-150: Over 600 idle passes and 600 passes during AF half-presses on body B, the domain-A IRQ nesting counter at 0x400545a4 read {"0":600} and {"0":600} (value: passes), and word 0 of all 16 save slots at 0x40054500 was 0 in every pass (0 and 0 slots ever nonzero). Word 1 held a line in these slots, as slot, line, passes: idle [{"line":31,"line_hex":"0x1f","samples":562,"slot":7},{"line":94,"line_hex":"0x5e","samples":38,"slot":7},{"line":69,"line_hex":"0x45","samples":24,"slot":13}]; AF [{"line":31,"line_hex":"0x1f","samples":541,"slot":7},{"line":94,"line_hex":"0x5e","samples":59,"slot":7},{"line":10,"line_hex":"0xa","samples":598,"slot":8},{"line":92,"line_hex":"0x5c","samples":3,"slot":10},{"line":55,"line_hex":"0x37","samples":18,"slot":11},{"line":15,"line_hex":"0xf","samples":3,"slot":12},{"line":69,"line_hex":"0x45","samples":7,"slot":13},{"line":88,"line_hex":"0x58","samples":2,"slot":13}]; every other word 1 read 0xffffffff. Stock acknowledge (loader A 0x43194-0x431a8) stores the +0x1c0 read and the line together, at the slot named by the line's packet priority, and init and EOI store {0, 0xffffffff}, so every {0, line} slot was written by an acknowledge whose +0x1c0 read returned 0. The model's law, top active line or 0xffff, would store {line, line}, as the FujiMod calibration dump does for line 0x45 in slot 13.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, F1 part B: read-ram of the slot table and counter every 100 ms in the same boot as part A, Day 2 (2026-12-05 UTC). The acknowledge and EOI stores are byte-read in loaders A and B.
+
+<!-- /evidence-record E-BODY-B-IRQ-SAVE-SLOTS-150 -->
 
 ## Fixed owned image
 

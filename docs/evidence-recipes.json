@@ -6757,7 +6757,7 @@
     "id": "E-RECORD-STORE-REBOOT-ATTACH-150",
     "claim": "In the crossed reboots, the stock DAT attached on both power-off exports and the owned DAT attached on neither. The outcome followed the DAT, not the committed NAND pages. In the single-enumeration sweep, stock attached at {{reset_stock_attached}}/{{boots}} reset offsets (missed {{reset_stock_failed}}) and owned attached at {{reset_owned_attached}}/{{boots}} (missed {{reset_owned_failed}}). With bounded retry, the stock results are {{retry_only_stock}} and owned results are {{retry_only_owned}}; success counts are ordered by attempt, and lost stages include attempts that eventually recovered.",
     "scope": "Emulated X-M1 1.50 DAT {{firmware_sha256}} and its standalone record-store candidate. Crossed reboots preserve each export's committed pages and use the booting DAT's flash base. The reset-offset sweeps boot each DAT on its own aligned erased power-off export and reset the USB bus 0 to 300,000 instructions after activation, in steps of 10,000, with activation polled every 1,000 instructions. The retry-only sweep uses diagnostic bridge {{diagnostic_bridge}} built from shipping bridge {{shipping_bridge}} source with the reset-offset patch.",
-    "notes": "The cause of the different attach outcomes is unresolved. The bridge's port-reset retry is a harness tolerance for a timed-out enumeration control stage.",
+    "notes": "The cause of the different attach outcomes is unresolved. The bridge's port-reset retry is a harness tolerance for a timed-out enumeration control stage. The emulated stock retry rate is not seen on silicon: body B needed no retry in 32 stock attaches (E-BODY-B-STOCK-ATTACH-150), a count that does not exclude that rate. The owned and emulated figures remain open.",
     "artifacts": [
       "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/inputs.sha256",
       "private-data/scratch/RecordStore/runs/20261203T021953Z-review-retry-only-offset-sweep/result/boots.jsonl",
@@ -8113,6 +8113,627 @@
       {"name":"residual_4k","path":"private-data/scratch/Task43Stack/runs/20261204T150739Z-task43-sizing-reviewed/result/facts.json","pointer":["options","construct_in_place","residual_rounded_4k","stack"]},
       {"name":"residual_heap","path":"private-data/scratch/Task43Stack/runs/20261204T150739Z-task43-sizing-reviewed/result/facts.json","pointer":["options","construct_in_place","residual_rounded_4k","body_b_demand"]},
       {"name":"options","path":"private-data/scratch/Task43Stack/runs/20261204T150739Z-task43-sizing-reviewed/result/facts.json","pointer":["options"]}
+    ]
+  },
+  {
+    "id": "E-BODY-B-DECODE-TEST-REFUSAL-150",
+    "claim": "On body B, the RAM-pushed first-stage decode test refused at its input check when MENU opened the shooting menu: state {{state}} (refused stream), stream CRC {{stream_digest}} over {{stream_length}} bytes at 0x42e40000 against the pinned record CRC {{pinned_crc}}, after {{handler_calls}} handler calls, with jobs {{jobs}}, produced {{produced}}, reset_polls {{reset_polls}}, clock_held {{clock_held}}, route_held {{route_held}} and clock_closed {{clock_closed}}. A record read before MENU found state {{before_menu_state}} and {{before_menu_handler_calls}} handler calls. After a battery-out reboot the comparator passed {{post_reboot_pass}} of {{post_reboot_checks}} checks, with the hook words at 0x00bfb028 and the slot at 0x015c22ac back at stock.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one decode-test session on Day 2 (2026-12-05 UTC) under the owner's go, at the shooting screen with no card change.",
+    "notes": "The handler returns at once once its state is non-idle, so the hook stayed inert until the battery pull. No decode, engine, clock or route action ran, so the session says nothing about the decoder on silicon. Why the input differed is open (E-BODY-B-DECODE-INPUT-PROBE-150).",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/day2-results.md",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/decode.json",
+      "private-data/sessions/20261205T022904Z-body-b-decode/alloc/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-decode/push/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-decode/push/ram-push-state.json",
+      "private-data/sessions/20261205T022904Z-body-b-decode/link/ram-push-manifest.json",
+      "private-data/sessions/20261205T022904Z-body-b-decode-manifest.log",
+      "private-data/sessions/20261205T022904Z-body-b-decode-record/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-decode-record.log",
+      "private-data/sessions/20261205T022904Z-body-b-decode-record-menu/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-decode-record-menu.log",
+      "private-data/sessions/20261205T022904Z-body-b-after/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-after-compare.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "state",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "state"
+        ]
+      },
+      {
+        "name": "stream_digest",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "stream_digest"
+        ]
+      },
+      {
+        "name": "stream_length",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "stream_length"
+        ]
+      },
+      {
+        "name": "pinned_crc",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "pinned_crc"
+        ]
+      },
+      {
+        "name": "handler_calls",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "handler_calls"
+        ]
+      },
+      {
+        "name": "jobs",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "jobs"
+        ]
+      },
+      {
+        "name": "produced",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "produced"
+        ]
+      },
+      {
+        "name": "reset_polls",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "reset_polls"
+        ]
+      },
+      {
+        "name": "clock_held",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "clock_held"
+        ]
+      },
+      {
+        "name": "route_held",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "route_held"
+        ]
+      },
+      {
+        "name": "clock_closed",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "clock_closed"
+        ]
+      },
+      {
+        "name": "before_menu_state",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "before_menu_state"
+        ]
+      },
+      {
+        "name": "before_menu_handler_calls",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "before_menu_handler_calls"
+        ]
+      },
+      {
+        "name": "post_reboot_pass",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "post_reboot_pass"
+        ],
+        "expected": 12
+      },
+      {
+        "name": "post_reboot_checks",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "decode",
+          "post_reboot_checks"
+        ],
+        "expected": 12
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-DECODE-INPUT-PROBE-150",
+    "claim": "In an ordinary body B boot with no RAM push, five 248-byte windows of 0x42e40000 (head, +0x10000, +0x80000, +0x100000 and the record tail at 0x42f86470) matched the stock compressed image-4 record: {{idle_match}} of {{idle_windows}} at idle and {{menu_match}} of {{menu_windows}} with the shooting menu open.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, the battery-out boot after the press-key session, read-ram only, Day 2 (2026-12-05 UTC).",
+    "notes": "The windows cover 1,240 of 1,336,679 record bytes. The decode boot's buffer was not read, so its CRC mismatch (E-BODY-B-DECODE-TEST-REFUSAL-150) is unexplained: candidates are an overwrite by the RAM-push install path and a stale cached view in the payload.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/day2-results.md",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/probe.json",
+      "private-data/read-plans/body-b-decode-input-probe.json",
+      "private-data/sessions/20261205T022904Z-body-b-probe-idle/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-probe-idle-compare.log",
+      "private-data/sessions/20261205T022904Z-body-b-probe-menu/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-probe-menu-compare.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "idle_match",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "probe",
+          "idle_match"
+        ],
+        "expected": 5
+      },
+      {
+        "name": "idle_windows",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "probe",
+          "idle_windows"
+        ],
+        "expected": 5
+      },
+      {
+        "name": "menu_match",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "probe",
+          "menu_match"
+        ],
+        "expected": 5
+      },
+      {
+        "name": "menu_windows",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "probe",
+          "menu_windows"
+        ],
+        "expected": 5
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-PRESS-KEY-MENU-OK-150",
+    "claim": "On body B, one live press-key menu-ok at the idle shooting screen published press {{press_code}} and release {{release_code}} with statuses {{press_status}} and {{release_status}} and restored its callback slot and output descriptor, but the shooting menu did not open. The release request went out {{measured_hold_s}} s after the press request against a requested hold of {{requested_hold_ms}} ms. After a battery-out reboot the comparator passed {{post_reboot_pass}} of 12 checks.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one press under the owner's go on Day 2 (2026-12-05 UTC), binary 5d504bad925e6b7781c9abc8b345a896f9d625322ac6a4395893077d607d9860; the webcam frames show the screen.",
+    "notes": "Why the UI did not act is open: the physical MENU/OK opened the menu afterwards, and in the emulator the same operation opens it.",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/day2-results.md",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/press.json",
+      "private-data/sessions/20261205T024728Z-press-key-menu-ok/journal.v1",
+      "private-data/sessions/20261205T024728Z-press-key-menu-ok/outgoing.v1",
+      "private-data/sessions/20261205T024728Z-press-key-menu-ok/key-press.json",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035330Z-body-b-day2-frames/result/20261205T024704Z-c-ready.jpg",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035330Z-body-b-day2-frames/result/20261205T024756Z-c-after-press.jpg",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035330Z-body-b-day2-frames/result/c-press-sheet.jpg",
+      "private-data/sessions/20261205T022904Z-body-b-after-press/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-after-press-compare.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "press_code",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "press",
+          "press_code"
+        ]
+      },
+      {
+        "name": "press_status",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "press",
+          "press_status"
+        ]
+      },
+      {
+        "name": "release_code",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "press",
+          "release_code"
+        ]
+      },
+      {
+        "name": "release_status",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "press",
+          "release_status"
+        ]
+      },
+      {
+        "name": "requested_hold_ms",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "press",
+          "requested_hold_ms"
+        ]
+      },
+      {
+        "name": "measured_hold_s",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "press",
+          "measured_hold_s"
+        ]
+      },
+      {
+        "name": "post_reboot_pass",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "press",
+          "post_reboot_pass"
+        ],
+        "expected": 12
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-STOCK-ATTACH-150",
+    "claim": "Body B enumerated as 04cb:ff80 on port 5-2 at all {{attaches}} stock attaches from device {{first_device}} to {{last_device}}, with {{attempts}} enumeration attempts and {{error_lines}} kernel error lines, so none was retried. {{watch_attaches}} of them were power-switch cycles under the attach watcher, which counted {{watch_with_retry}} with a retry.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, ordinary boots with no card on Day 2 (2026-12-05 UTC): 5 attaches in the session's boots and 27 from power-switch cycles.",
+    "notes": "At the emulated stock rate of 1 retry in 31 boots (E-RECORD-STORE-REBOOT-ATTACH-150), 32 attaches show no retry with probability about 0.35, so this count does not exclude that rate.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/day2-results.md",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/attach.json",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/kernel-usb-5-2.log",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/attach-watch.log",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/attach-watch-summary.txt"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "attaches",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "attach",
+          "attaches"
+        ]
+      },
+      {
+        "name": "first_device",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "attach",
+          "first_device"
+        ]
+      },
+      {
+        "name": "last_device",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "attach",
+          "last_device"
+        ]
+      },
+      {
+        "name": "attempts",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "attach",
+          "attempts"
+        ]
+      },
+      {
+        "name": "error_lines",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "attach",
+          "error_lines"
+        ]
+      },
+      {
+        "name": "watch_attaches",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "attach",
+          "watch_attaches"
+        ]
+      },
+      {
+        "name": "watch_with_retry",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "attach",
+          "watch_with_retry"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-CONSOLE-RESTART-150",
+    "claim": "On body B, camera-observe console-controls refused two boots that followed a power-switch off with \"{{f1_boot}}\" and \"{{power_switch}}\", and admitted the boot after a battery-out restart with {{battery_out}}.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one controls check per boot, read-ram only, Day 2 (2026-12-05 UTC).",
+    "notes": "A single controls check per boot kind. Which state survives a power-switch off, and why, is open; the F1 boot's first 16 console slots held records at ticks 127,878 to 127,879 (E-BODY-B-FIDELITY-BOOT-INPUTS-150).",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/console-controls.json",
+      "private-data/sessions/20261205T022904Z-body-b-key-before/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-key-before2/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-key-before3/journal.v1"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "f1_boot",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "console",
+          "f1_boot",
+          "output"
+        ]
+      },
+      {
+        "name": "power_switch",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "console",
+          "power_switch_restart",
+          "output"
+        ]
+      },
+      {
+        "name": "battery_out",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "console",
+          "battery_out_restart",
+          "output"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-FIDELITY-BOOT-INPUTS-150",
+    "claim": "In an ordinary cardless body B boot after a power-switch off, the boot-time GPIO port mirror at 0x400a0000 read ports 0-15 as {{gpio_mirror}}, the companion boot status at 0x400a00c0 read {{boot_status}}, and the companion header at 0x400a00d0 read {{header}}, its 16 bytes summing to {{header_sum}} mod 256. Interrupt line 0x5e's handler packet held handler {{line94_handler}} at priority {{line94_priority}}. Console slots 0-15 held type {{slot_types}} records at ticks {{slot_ticks}}.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, F1 part A: one read-ram pass at the shooting screen, USB attached about 10 s after boot, Day 2 (2026-12-05 UTC).",
+    "notes": "The mirror is the firmware's boot-time sample, not the live port registers. Console ticks near 127,878 mean these slots are not this boot's opening records, so they give no boot elapsed-time datum. Model comparison: reports/emulator-device-fidelity-audit.md section 4.2.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/fidelity-a.json",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/console-slots-0-15.bin",
+      "private-data/read-plans/body-b-fidelity-a.json",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-a/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-a/ram/000-400a0000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-a/ram/000-400a00c0.bin",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-a/ram/000-400a00d0.bin",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-a/ram/000-400a0834.bin",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-a/ram/000-400a092c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-a/ram/000-400541cc.bin"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "gpio_mirror",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "gpio_mirror"
+        ]
+      },
+      {
+        "name": "boot_status",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "boot_status"
+        ],
+        "expected": "0x12"
+      },
+      {
+        "name": "header",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "header"
+        ]
+      },
+      {
+        "name": "header_sum",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "header_byte_sum_mod_256"
+        ],
+        "expected": 0
+      },
+      {
+        "name": "line94_handler",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "line94_handler"
+        ]
+      },
+      {
+        "name": "line94_priority",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "line94_priority"
+        ]
+      },
+      {
+        "name": "slot_types",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "console_slot_types"
+        ]
+      },
+      {
+        "name": "slot_ticks",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_a",
+          "console_slot_ticks"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-IRQ-SAVE-SLOTS-150",
+    "claim": "Over {{idle_samples}} idle passes and {{af_samples}} passes during AF half-presses on body B, the domain-A IRQ nesting counter at 0x400545a4 read {{idle_counter}} and {{af_counter}} (value: passes), and word 0 of all 16 save slots at 0x40054500 was 0 in every pass ({{idle_word0}} and {{af_word0}} slots ever nonzero). Word 1 held a line in these slots, as slot, line, passes: idle {{idle_lines}}; AF {{af_lines}}; every other word 1 read 0xffffffff. Stock acknowledge (loader A 0x43194-0x431a8) stores the +0x1c0 read and the line together, at the slot named by the line's packet priority, and init and EOI store {0, 0xffffffff}, so every {0, line} slot was written by an acknowledge whose +0x1c0 read returned 0. The model's law, top active line or 0xffff, would store {line, line}, as the FujiMod calibration dump does for line 0x45 in slot 13.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, F1 part B: read-ram of the slot table and counter every 100 ms in the same boot as part A, Day 2 (2026-12-05 UTC). The acknowledge and EOI stores are byte-read in loaders A and B.",
+    "notes": "Slots and counter are separate requests in each pass. The slots stay populated with the counter at 0, and slot 7 held a line in all 1,200 passes, as the stale-slot reading of Run-3 has it; staleness does not change word 0. Line 0x5e reached slot 7 while its packet, read once 8 s before, held priority 15; that is unexplained. What +0x1c0 reads outside the acknowledge, after init writes 0xffff to it, is unmeasured.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/fidelity-b.json",
+      "private-data/read-plans/body-b-fidelity-b.json",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-b1/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-fidelity-b2/journal.v1"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "idle_samples",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "idle",
+          "samples"
+        ],
+        "expected": 600
+      },
+      {
+        "name": "af_samples",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "af",
+          "samples"
+        ],
+        "expected": 600
+      },
+      {
+        "name": "idle_counter",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "idle",
+          "counter"
+        ]
+      },
+      {
+        "name": "af_counter",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "af",
+          "counter"
+        ]
+      },
+      {
+        "name": "idle_word0",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "idle",
+          "word0_nonzero_slots"
+        ],
+        "operation": "length",
+        "expected": 0
+      },
+      {
+        "name": "af_word0",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "af",
+          "word0_nonzero_slots"
+        ],
+        "operation": "length",
+        "expected": 0
+      },
+      {
+        "name": "idle_lines",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "idle",
+          "line_samples"
+        ]
+      },
+      {
+        "name": "af_lines",
+        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "pointer": [
+          "fidelity_b",
+          "af",
+          "line_samples"
+        ]
+      }
     ]
   }
 ]
