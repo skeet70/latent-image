@@ -12,8 +12,14 @@ import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import qualified Emulation.NativeCase as C
 import qualified Emulation.NativeObservation as N
-import Emulation.Sha256 (Sha256, sha256, sha256Hex)
+import Emulation.Sha256 (Sha256, parseSha256Hex, sha256, sha256Hex)
 import FujiAF.Host (get, list, str)
+import System.Environment (getArgs)
+import Data.Bits (shiftR)
+import Data.Word (Word32)
+import FujiAF.JSON (encodeCanonical)
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
+import System.FilePath ((</>))
 import qualified Replacement.PropertyService.Oracle as O
 import Replacement.PropertyService.CompactReceipt
 
@@ -70,6 +76,7 @@ receipt claims writes = either error id (parse claims (native writes) (report wr
 
 main :: IO ()
 main = do
+  actualRunnerObservation
   base <- case O.comparedRegions of
     (_, address, _) : _ -> pure address
     [] -> fail "receipt fixture has no compared RAM"
@@ -122,3 +129,49 @@ main = do
   failedEncoded <- either fail pure (eitherDecodeStrict' (encodePairReceipt (pairReceipt Nothing unknown unknown)) :: Either String Value)
   check "serialized SDK retains exact unknown diagnostic" (map str (list (get (get (get failedEncoded "stock") "sdk") "mismatches")) == ["future SDK diagnostic"])
   where getValue name value = get value name
+
+-- A case mapping every compared property-service region, whose code moves r0 and r1 through
+-- d8, a VPUSH and a VPOP into r2 and r3 on a scratch stack, run by the native runner and parsed
+-- as the compact path parses it.
+actualRunnerObservation :: IO ()
+actualRunnerObservation = do
+  args <- getArgs
+  runner <- case args of
+    [path] -> pure path
+    _ -> fail "usage: property-compact-receipt-tests NATIVE-RUNNER"
+  root <- (</> "compact-receipt-actual") <$> getTemporaryDirectory
+  removePathForcibly root
+  createDirectoryIfMissing True root
+  let code = B.pack [fromIntegral (word `shiftR` shift) | word <- [0xec410b18, 0xed2d8b02, 0xecbd0a02, 0xec532a10, 0xe12fff1e :: Word32], shift <- [0, 8, 16, 24]]
+      (scratch, scratchBytes, entry, exit) = (0x10000, 0x100, 0x1000, 0x1080) :: (Word32, Word32, Word32, Word32)
+      hex = N.hexWord32
+      zeroRegion name base size permissions = object ["id" .= name, "address" .= hex base, "size" .= size, "permissions" .= (permissions :: String), "initial" .= object ["zero" .= True]]
+      registers = object ([K.fromString ('r' : show index) .= hex 0 | index <- [2 .. 12 :: Int]] ++ ["r0" .= hex 0x01234567, "r1" .= hex 0x89abcdef, "sp" .= hex (scratch + scratchBytes), "lr" .= hex exit, "cpsr" .= hex 0x10])
+      caseValue = object
+        [ "schema_version" .= (1 :: Int), "id" .= ("compact-actual" :: String), "origin" .= ("synthetic" :: String)
+        , "provenance" .= ("compact receipt parser control" :: String)
+        , "cpu" .= object ["architecture" .= ("arm" :: String), "model" .= ("cortex-r5f" :: String), "mode" .= ("arm" :: String), "endian" .= ("little" :: String)]
+        , "artifacts" .= [object ["id" .= ("code" :: String), "path" .= ("code.bin" :: String), "size" .= B.length code, "sha256" .= sha256Hex (sha256 code)]]
+        , "entry" .= hex entry, "exit" .= hex exit, "registers" .= registers
+        , "regions" .= ([ object ["id" .= ("code" :: String), "address" .= hex entry, "size" .= B.length code, "permissions" .= ("rx" :: String), "initial" .= object ["artifact" .= ("code" :: String), "offset" .= (0 :: Int), "length" .= B.length code]]
+                        , zeroRegion ("exit" :: String) exit (4 :: Int) "rx", zeroRegion ("scratch" :: String) scratch (fromIntegral scratchBytes :: Int) "rw" ]
+                        ++ [zeroRegion (N.regionName ident) base size "rw" | (ident, base, size) <- O.comparedRegions])
+        , "functions" .= [object ["address" .= hex entry, "size" .= B.length code]], "stubs" .= ([] :: [Value])
+        , "limits" .= object ["instructions" .= (100 :: Int), "wall_ms" .= (1000 :: Int)]
+        , "expected" .= object
+            [ "status" .= ("returned" :: String), "registers" .= object ["r2" .= hex 0x01234567, "r3" .= hex 0x89abcdef, "pc" .= hex exit]
+            , "memory" .= [object ["region" .= ("scratch" :: String), "offset" .= (scratchBytes - 8), "hex" .= ("67452301efcdab89" :: String)]]
+            , "events" .= ([] :: [Value]) ]
+        , "exclusions" .= ["synthetic parser control; no X-M1 behavior claim" :: String] ]
+      path = root </> "compact-actual.json"
+  B.writeFile (root </> "code.bin") code
+  B.writeFile path (encodeCanonical caseValue)
+  (_, regions, _, caseIdentity) <- C.loadCase path
+  (code', actual) <- C.runCase runner path
+  check ("the control case passes under the runner: " ++ show actual) (code' == 0)
+  exit' <- either (fail . N.renderObservationError) pure (N.reportRunnerExit actual)
+  observed <- either (fail . N.renderObservationError) pure (N.observeNative exit' regions (get actual "runner"))
+  runnerDigest <- either fail pure (parseSha256Hex (str (get actual "runner_sha256")))
+  case parseObservationReceipt False runnerDigest (C.CaseId (str (get actual "case_id"))) caseIdentity observed actual of
+    Left problem -> fail ("an actual runner observation was refused: " ++ problem)
+    Right parsed -> check "an actual runner observation passes" (observationPassed parsed)
