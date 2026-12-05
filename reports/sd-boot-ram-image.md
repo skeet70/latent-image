@@ -1,8 +1,8 @@
 # SD-boot RAM image builder and emulator stage 3a
 
-Host and emulator work, 2026-12-04/05, branch `agent/SdBootBuilder` from main `3712638c83`. No camera, card or USB device was used. Labels: **byte-read**, **emulated** (FujiMod run, run id given), **[INFERENCE]**.
+Host and emulator work, 2026-12-04/05, branch `agent/SdBootBuilder`. No camera, card or USB device was used. Labels: **byte-read**, **emulated** (FujiMod run, run id given), **[INFERENCE]**. Run ids are under `private-data/scratch/SdBootBuilder/runs/`.
 
-This implements stages 1, 2 and 3a of the SD-boot feasibility study (`private-data/scratch/SdBootOwned/feasibility.md`), route (a0): FujiMod's reviewed record patches applied to the stock first boot record, with an admitted DAT's loaders, decoded images 4 and 5 and fixed bank record dropped in unchanged. Body B entered SD boot with FujiMod's card (E-BODY-B-FUJIMOD-SD-ENTRY-150).
+This implements stages 1, 2 and 3a of the SD-boot feasibility study (`private-data/scratch/SdBootOwned/feasibility.md`), route (a0): FujiMod's reviewed record patches applied to the stock first boot record, with an admitted DAT's loaders, decoded images 4 and 5 and fixed bank record dropped in unchanged. Body B entered SD boot with FujiMod's card (E-BODY-B-FUJIMOD-SD-ENTRY-150). The independent review of `b2ffe2693` is `private-data/scratch/SdBootBuilder/review-b2ffe2693.md`; its findings F1-F4 are applied at `ed01a077d`.
 
 ## 1. The builder
 
@@ -25,12 +25,12 @@ Composition, RAM order:
 | `[0x40000,0x60000)`, `[0xd0000,0xf0000)` | loaders A and B, whole 128 KiB flash windows as the record's `0x231c` copy loads them | input |
 | `[0x130000,…)`, `[0x3bc000,…)` | resources 2 and 3, declared sizes | input (= official) |
 | `[0x61c000,0x61c400)` | section table with `0x61c008` = 1, validated by the shared table binder | input (= official) |
-| `0x61c400`, `0xbf1a00` | images 4 and 5, strict `fflzd` decodes, unchanged | input |
+| `0x61c400`, `0xbf1a00` | images 4 and 5, strict `fflzd` decodes; image 4 with the one word below | input |
 | `[0x1100000,0x1460000)` | plain image | input (= official) |
 | `0xa9b880` | fixed bank record, header and body, when the input carries one | input |
 | elsewhere | zero, including both BSS ranges and the bank BSS | |
 
-Production mechanism bytes, all in the stock record except the table word (byte-read against the review's `ffboot-vs-stock-cmp.txt`):
+Production mechanism bytes (byte-read against the review's `ffboot-vs-stock-cmp.txt`): FujiMod's reviewed set minus its marker stub and reset literal.
 
 | Address | Before | After | Purpose |
 | --- | --- | --- | --- |
@@ -38,91 +38,82 @@ Production mechanism bytes, all in the stock record except the table word (byte-
 | `0x1d58` | `0xeb00016f` `bl 0x231c` | `0xe320f000` nop | skip loader B copy |
 | `0x1d5c` | `0xeb00013b` `bl 0x2250` | `0xe3a00000` `mov r0,#0` | skip image-4 decode and BSS fill |
 | `0x1f5c` | `0xebffff98` `bl 0x1dc4` | `0xe320f000` nop | skip section-table read |
+| `0x1cb8` | `0xffff000f` | `0xffff000b` | green lamp: port 15 output-data row word, stored to `0xfff893c0` by the record's GPIO init `0x25d4`; pin 2 (green, active low) is lit from record start |
 | `0x61c008` | 0 | 1 | preloaded flag |
+| `0x6a97e8` | `0xebfffdcb` `bl 0x6a8f1c` | `0xe3a00000` `mov r0,#0` | skip the preloaded branch's image-5 NAND read (section 4.1) |
 
-Left out of production, present only in the comparison mode: the reset literal `0x20` (`0x1800` → `0x103000`), FujiMod's 472-byte marker stub at `0x103000`, the GPIO table word `0x1cb8` (`0xffff000f` → `0xffff000b`, which only keeps the stub's pin 2 low) and the image-4 word `0x6a97e8` (`bl 0x6a8f1c` → `mov r0,#0`). The reset vector stays `0x1800`: the vector only enters the stub, which ends `ldr pc → 0x1800`. `0x6a97e8` is left so image 4 stays byte-identical to its input; in mode 1 it is a NAND read of compressed image 5 into staging `0x43e40000` that is never copied into the image-5 window (study section 2.3), the same read a NAND boot makes. The marker stub is read from FujiMod's file (pinned `0d501a1b…`) only inside `compare-fujimod`; no FujiMod byte is in the repository or in a production image.
+`0x1cb8` alone lights the green lamp that F3's DISP/BACK timing uses: the stub's port-15 writes are overwritten by the record's GPIO init microseconds later (review section 2). The reset literal stays `0x1800` and no stub is placed; the stub adds nothing visible. Its bytes are read from FujiMod's file (pinned `0d501a1b…`) only inside `compare-fujimod`; no FujiMod byte is in the repository or in a production image.
 
 `ffsys.bin` is the official 1024-byte configuration with `+0x10` bit 0 set (`BootCard.powerHoldConfig`), so `0xfff88084` stays 1 through the ROM's read.
 
-Refusals. The input is admitted only when it differs from the official DAT in nothing but the main checksum word and the media windows of: boot records `[0x40000,0x80000)`, loader A and B windows, image 4 and 5 windows (from the official table) and the bank record window `[0x900000,0xa60000)` (`replacement/fixed_image/layout.json`). Header, restore lists and length must be equal. The candidate's own boot records are admitted but not used: (a0) runs the stock record. A non-erased bank window must hold a fixed-image record passing the checks of `replacement/first_stage/fixed_image.rs` (magic, load `0xa9b880`, length, BSS bounds, CRC-32 over the body, erased tail), must lie inside image-4 BSS, and image 4 must carry every `reservationPublications` word (`Record.hs`), including the clamp at `0x69ce18`/`0x69ce1c` without which image 4's mode-1 BSS clear zeroes the bank. The build id is recorded, not checked: (a0) has no owned first stage to compare it with.
+Refusals. The input is admitted only when it differs from the official DAT in nothing but the main checksum word and the media windows of: boot records `[0x40000,0x80000)`, loader A and B windows, image 4 and 5 windows (from the official table) and the bank record window `[0x900000,0xa60000)` (`replacement/fixed_image/layout.json`). Header, restore lists and length must be equal. The candidate's own boot records are admitted but not used: (a0) runs the stock record. A non-erased bank window must hold a fixed-image record passing the checks of `replacement/first_stage/fixed_image.rs` (magic, load `0xa9b880`, length, BSS bounds, CRC-32 over the body, erased tail), must lie inside image-4 BSS, and image 4 must carry every `reservationPublications` word (`Record.hs`), including the clamp at `0x69ce18`/`0x69ce1c` without which image 4's mode-1 BSS clear zeroes the bank. The build id is recorded, not checked: (a0) has no owned first stage to compare it with. Every patch checks its preimage.
 
-## 2. Self-check (byte-read, run `20261205T050407Z-sd-ram-images`)
+## 2. Self-check (byte-read, run `20261205T164710Z-sd-ram-image-self-check` at `ed01a077d`)
 
 `compare-fujimod` on the official DAT with FujiMod's files from `private-data/firmware/fujimod-recovery-x-m1-1.50-9d934523/`:
 
 | File | Builder | FujiMod |
 | --- | --- | --- |
-| comparison-mode `ffboot.bin` | `0d501a1bba7869b30214df71974f698bcdff0e93940ba8362e10bc42ccfa3ab1` | equal |
+| comparison-mode `ffboot.bin` (production + stub + reset literal) | `0d501a1bba7869b30214df71974f698bcdff0e93940ba8362e10bc42ccfa3ab1` | equal |
 | `ffsys.bin` | `c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e` | equal |
 
-Production (stock-only) image against FujiMod's `ffboot.bin`: 186 differing bytes, 179 of them the nonzero stub bytes in `[0x103000,0x1031d8)` (zero in production), and these seven:
+The production image differs from FujiMod's `ffboot.bin` only in the stub's nonzero bytes in `[0x103000,0x1031d8)` (zero in production) and the reset literal: `0x21` `18`/`30`, `0x22` `00`/`10` (production/FujiMod).
 
-| Offset | Production | FujiMod |
-| --- | --- | --- |
-| `0x21` | `18` | `30` |
-| `0x22` | `00` | `10` |
-| `0x1cb8` | `0f` | `0b` |
-| `0x6a97e8` | `cb` | `00` |
-| `0x6a97e9` | `fd` | `00` |
-| `0x6a97ea` | `ff` | `a0` |
-| `0x6a97eb` | `eb` | `e3` |
+Tests: `//recovery:sd-ram-image-tests` (synthetic containers: an identical input changes nothing; loader, boot-record, image and bank differences are admitted and named; differences in resource 2, the plain image, the section table, the configuration, after the bank window, or the container header are refused at the first differing offset; the RAM-dump comparison reports a rewritten function or bank byte and ignores data and BSS writes) and `//recovery:sd-ram-image-self-check` (manual, local, `--test_env=XM1_PRIVATE_DATA=…`: the comparison mode reproduces both FujiMod files, and production differs from FujiMod only at `0x21`-`0x22` outside the stub, with no stub byte). Both pass at `ed01a077d`.
 
-The candidate image, with FujiMod's record region and stub substituted, gives `8499cfec…00b5` and with `0x6a97e8` as well `5ec766a6…f9c2`, the study's two independent compositions.
-
-Tests: `//recovery:sd-ram-image-tests` (synthetic containers: an identical input changes nothing; loader, boot-record, image and bank differences are admitted and named; differences in resource 2, the plain image, the section table, the configuration, after the bank window, or the container header are refused at the first differing offset) and `//recovery:sd-ram-image-self-check` (manual, local, `--test_env=XM1_PRIVATE_DATA=…`: the comparison mode reproduces both FujiMod files, and production differs from FujiMod only at the seven offsets above and the stub, with no stub byte). Both pass.
-
-## 3. Digests (run `20261205T050407Z-sd-ram-images`, kept in `private-data/scratch/SdBootBuilder/inputs/`)
+## 3. Digests (run `20261205T164708Z-sd-ram-images` at `ed01a077d`, kept in `private-data/scratch/SdBootBuilder/inputs/`)
 
 | Image | Input DAT | Changed components | `ffboot.bin` SHA-256 |
 | --- | --- | --- | --- |
-| stock-only | official `43d67afa…1490` | none | `adc5894859444420a89bd0bdcb59ca7e6c1e25a2ca2035d6b9077deb78ab3f91` |
-| fixed probe | `94808688…95d5` | BootRecords, Image4, BankRecordWindow | `2d1de1d8ed753a9d51fc281bd6d764ee86da49486414c9aac1a598013b5851f6` |
-| Root candidate (emulator-only, not run) | `ee1c12ff…a9752` | BootRecords, LoaderA, LoaderB, Image4, Image5, BankRecordWindow | `2414ed337bfb05360b6d837e4fcfd4d8bb228bb2584e5201b11306ff1d678c5a` |
+| stock-only | official `43d67afa…1490` | none | `ebf77d9e0117237ff5406a26373103d0c41072c7a53816099e069b9b53de31f7` |
+| fixed probe | `94808688…95d5` | BootRecords, Image4, BankRecordWindow | `fc28b2c24da80c9a4af43fa44835a39bf38cb8d1cf3833f43f998f0b25ff2980` |
+| Root candidate (emulator-only, not run) | `ee1c12ff…a9752` | BootRecords, LoaderA, LoaderB, Image4, Image5, BankRecordWindow | `bdf9b24363b01c27ff6eb11ae12f38e8b9a53fb5de334557f309e6fa17331cc5` |
 
-All three share `ffsys.bin` `c393cd3c…c19e`. The probe's bank record is 136 bytes at `0xa9b880`, BSS `[0xa9b908,0xa9b910)`.
+All three share `ffsys.bin` `c393cd3c…c19e`. The stock-only image equals FujiMod's `0d501a1b…` with the stub zeroed and `0x20` = `0x1800`, the review's independent rebuild. The probe image is the stock-only image plus the probe's image-4 words (hook `0x69cdf8` → `b 0xa9b8a0`, clamp `0x69ce18`/`0x69ce1c`, heap ceiling `0x72b12c`/`0x72b130`) and its 136-byte record at `0xa9b880`, BSS `[0xa9b908,0xa9b910)`.
 
 ## 4. Emulator stage 3a
 
-Mechanism (`emulation/fujimod-xm1/src/sd_ram_image.rs`, driver `--sd-ram-image`, launcher `//emulation:fujimod-flash-boot-check --sd-ram-image FFBOOT`, documented in `emulation/README.md`): the captured ROM boots mode 4 on the official DAT's NAND to its handoff `mov pc, r0` at `0x800022c0`; the driver writes the image at DRAM 0, stores 1 to `0xfff88084` through the clock model, and the ordinary first-start route continues to SHOOTING MENU. A bus watch classifies every write to the NAND command register `0xfff52008` by the command the controller model starts (program `0x882062/0x882004/0x802064/0x802362/0x802342`, erase `0x800006/0x800046/0x802046`), and the NAND medium fingerprint is compared before the swap and at the end. `--nand-command-watch` runs the same watch on the plain NAND boot as a control.
+Mechanism (`emulation/fujimod-xm1/src/sd_ram_image.rs`, driver `--sd-ram-image`, launcher `//emulation:fujimod-flash-boot-check --sd-ram-image FFBOOT`, documented in `emulation/README.md`): the captured ROM boots mode 4 on the official DAT's NAND to its handoff `mov pc, r0` at `0x800022c0`; the driver writes the image at DRAM 0, stores 1 to `0xfff88084` through the clock model, and the ordinary first-start route continues to SHOOTING MENU. A bus watch classifies every write to the NAND command register `0xfff52008` by the command the controller model starts (program `0x882062/0x882004/0x802064/0x802362/0x802342`, erase `0x800006/0x800046/0x802046`), and the NAND medium fingerprint is compared before the swap and at the end. `--nand-command-watch` runs the same watch on the plain NAND boot as a control. At the end the driver writes RAM over the image extent to `ram-at-finish.bin`, and the run script `private-data/scratch/SdBootBuilder/sd-3a.sh` runs `compare-ram` on it and records the probe's bank BSS words. The script records the launcher's verdict in `result/check.json` and closes `passed` once the receipts exist.
 
-Results (emulated, FujiMod pin `3d90035d`, run document `xm1-150.json`, captured ROM; run ids under `private-data/scratch/SdBootBuilder/runs/`). The ledger record E-SD-BOOT-RAM-IMAGE-150 cites the reruns at `3cf1c1e22` (`20261205T162749Z-sd-3a-stock`, `20261205T162755Z-sd-3a-probe`, `20261205T162806Z-sd-3a-control`, self-check `20261205T162741Z-sd-ram-image-self-check`), whose figures equal the earlier runs below; their run script records the launcher's failed verdict in `result/check.json` and closes `passed` once the receipts exist.
+Results (emulated, FujiMod pin `3d90035d`, run document `xm1-150.json`, captured ROM, all at `ed01a077d`):
 
-| Run | Handoff | Route | `0x61c008` at end | NAND commands after swap | Program commands |
-| --- | --- | --- | --- | --- | --- |
-| `20261205T061735Z-sd-3a-stock` (also `20261205T060201Z`) | 59,995 instr. | SHOOTING MENU (1,5,2) at 383,059,995 | 1 | 1,199 read/other, 61 control | 64 × `0x802362`, PC `0x006ddd38`, ticks 1,371,724-1,375,746 |
-| `20261205T061629Z-sd-3a-probe` | 59,995 | SHOOTING MENU at 383,809,995 | 1 | 1,199, 61 | 64 × `0x802362`, PC `0x006ddd38`, ticks 1,284,163-1,288,187 |
-| `20261205T061553Z-sd-3a-nand-control` (NAND boot, no swap) | none | SHOOTING MENU at 383,750,000 | 0 | 1,402, 224 | 64 × `0x802362`, PC `0x006ddd38`, ticks 1,153,874-1,157,898 |
+| Run | Handoff | Route | `0x61c008` at end | Commands after swap (other, control) | Program commands | Code ranges at the menu |
+| --- | --- | --- | --- | --- | --- | --- |
+| `20261205T164805Z-sd-3a-stock` | 59,995 instr. | SHOOTING MENU (1,5,2) at 382,559,995 | 1 | 1,176, 60 | 64 × `0x802362`, PC `0x006ddd38` | intact, 41,910 ranges |
+| `20261205T164812Z-sd-3a-probe` | 59,995 | SHOOTING MENU at 383,809,995 | 1 | 1,176, 60 | 64 × `0x802362`, PC `0x006ddd38` | intact, 41,910 ranges + bank record |
+| `20261205T164727Z-sd-3a-control` (NAND boot, no swap) | none | SHOOTING MENU at 383,750,000 | 0 | 1,402, 224 | 64 × `0x802362`, PC `0x006ddd38` | not applicable |
 
-No erase command and no dropped transaction in any run. The launcher reports all three as failed because its zero-program criterion is not met.
+No erase command and no dropped transaction in any run. The launcher reports all three as failed because its zero-program criterion is not met. The control's counts run from reset and include the ROM's mode-4 record load; the SD runs' run from the handoff.
 
 What this shows:
 
-- Both SD images boot from the swapped RAM through the stock record's skipped loads to the shooting menu with no model stop, and `0x61c008` reads 1 at the menu (emulated), so image 4 took its preloaded-flag branches [INFERENCE: the branch sites were not instrumented]. The study's [INFERENCE] that the flag stays 1 at runtime holds in emulation.
-- The command counts are not comparable across the columns: the control's are counted from reset and include the ROM's mode-4 record load, the SD runs' from the handoff.
-- The 64 page programs (one 128 KiB block) are not caused by the SD image: the NAND-boot control makes the same 64 programs from the same image-4 flash-driver site `0x006ddd38`, early in boot. They are the stock application's write on this route's erased-settings first start [INFERENCE: settings-area initialization; the programmed row was not recorded]. So "no NAND write" is not established on this route for any boot, and the stage-3a criterion is unmet as stated. A route over a NAND that already holds programmed settings (for example the `--installed-nand` committed images the updater route uses) is needed to test zero writes; body B's NAND holds programmed settings, so the erased-settings write is not the camera case [INFERENCE].
-- The fixed probe reaches the stage its flash-boot qualification reaches (SHOOTING MENU). Its bank entry call was not observed here: the `heap-observe --fixed-image-check` lane binds to the owned first stage, which (a0) does not run.
+- Both SD images boot from the swapped RAM through the stock record's skipped loads to the shooting menu with no model stop, and `0x61c008` reads 1 at the menu, so the study's [INFERENCE] that the flag stays 1 at runtime holds in emulation. That image 4 took its preloaded-flag branches is [INFERENCE]; the branch sites were not instrumented.
+- The 64 page programs (one 128 KiB block) are not caused by the SD image: the NAND-boot control makes the same 64 programs from the same image-4 flash-driver site `0x006ddd38`, early in boot. They are the stock application's write on this route's erased-settings first start [INFERENCE: settings-area initialization; the programmed row was not recorded]. So "no NAND write" is not established on this route for any boot. A route over a NAND that already holds programmed settings (for example the `--installed-nand` committed images the updater route uses) is needed to test zero writes; body B's NAND holds programmed settings, so the erased-settings write is not the camera case [INFERENCE].
+- The probe's bank entry ran: at the menu its call counter `0xa9b908` reads 6 and its integrity flag `0xa9b90c` reads 0 (`result/check.json`). This is indirect evidence, from the bank's own stores: by its disassembly only the bank writes `[0xa9b908,0xa9b910)`, incrementing the counter on each entry and storing 1 to the flag when its record word `0xa9b904` is not `0x13579bdf` (review section 1). E-FIXED-IMAGE-PLACEMENT-150 reports the same 6 calls for its NAND-boot staging of the same 104-byte body.
 
-Harness tests: the in-crate classification tests and `emulation/fujimod-xm1/tests/sd_ram_image.rs` (a synthetic ROM selects DRAM at 0; the swap at that handoff runs the image with the power hold set and an unchanged medium, and an image that issues a NAND program command is counted and fails the receipt).
+Harness tests: the in-crate classification tests and `emulation/fujimod-xm1/tests/sd_ram_image.rs` (a synthetic ROM selects DRAM at 0; the swap at that handoff runs the image with the power hold set and an unchanged medium, and the RAM dump equals the image plus the one word the image wrote; an image that issues a NAND program command is counted and fails the receipt). Run `20261205T162740Z-swap-tests` at `3cf1c1e22`, whose driver and test bytes are unchanged at `ed01a077d`.
 
 ### 4.1 Preloaded bytes at the shooting menu
 
-At the end of each swap run the driver writes RAM `[0,len)` to `ram-at-finish.bin`. `build-sd-ram-image compare-ram` compares it with `ffboot.bin` over every function-range row of the x70view decomp index at `55436fc85c` (41,910 rows, 8,672,100 bytes: loaders A and B, images 4 and 5, the plain-image overlays) and over the bank record when the image carries one, and writes `result/code-check.json`. The table below groups all differing bytes by region. Runs `20261205T064255Z-sd-3a-ramcheck-stock` and `20261205T064420Z-sd-3a-ramcheck-probe` (emulated, both at SHOOTING MENU with `0x61c008` = 1), repeated at `3cf1c1e22` with the code check in the run:
+`compare-ram` compares the dump with `ffboot.bin` over every function-range row of the x70view decomp index at `55436fc85c` (41,910 rows, 8,672,100 bytes: loaders A and B, images 4 and 5, the plain-image overlays) and over the bank record when the image carries one. In both final-image runs no byte of any range differs (`code_intact: true`), so nothing reloaded code from NAND over the preloaded image; the 2,701,782 (stock) and 2,701,399 (probe) differing bytes lie outside those ranges.
 
-| Region | Differing runs, bytes (stock / probe) | Where |
+Where those bytes are, from the dumps of runs `20261205T064255Z-sd-3a-ramcheck-stock` and `20261205T064420Z-sd-3a-ramcheck-probe` (the images before `0x1cb8` and `0x6a97e8` were taken, closed failed on the launcher verdict; differing runs merged across gaps of 16 bytes or less):
+
+| Region | Differing runs, bytes (stock) | Where |
 | --- | --- | --- |
 | record `[0,0x40000)` | 7, 4,019 | exception target words `0x24-0x3f` (the seven rewrites of `reports/bootrom-window.md` section 2), handoff and record data `0x42e4-0x5280`, `0x14c60-0x14ca0`, `0x20000` |
 | loader A | 122, 18,508 | from `0x4dad4`: the last three data words of the 0xdae0-byte image, then its BSS/stack above `0x4dae0` |
 | loader B | 95, 16,887 | all at or above `0xddaa0`, the image's end |
 | section table | 4, 5 | `0x61c188-0x61c1f1`, the plain-image extent publication fields |
-| image 4 | 55, 519 | `0x820f24-0x89ebed`, data words (no A32 instruction word among them) |
-| image 5 | 6, 57 | single bytes at `0xd0cd9c`, `0xd3d53c`, `0xdca960` on data words between functions (`0xff`, `0x1`, `0x0`), and `0x1065a04-0x1065bb8`, `0x10e3850` in data |
+| image 4 | 55, 519 | `0x820f24-0x89ebed`, data |
+| image 5 | 6, 57 | `0xd0cd9c`, `0xd3d53c`, `0xdca960` on data words between functions, and `0x1065a04-0x1065bb8`, `0x10e3850` in data |
 | plain image | 1, 2 | `0x11098e0` |
-| bank (probe) | 1 byte | `0xa9b908`, the first byte of the bank BSS; header and body unchanged |
+| bank (probe) | 1 byte | `0xa9b908`, the bank's call counter; header and body unchanged |
 | BSS and gaps | rest | image-4 BSS 786,805, image-5 BSS 24,096, `[0x60024,0x61c000)` 1,850,813 |
 
-No byte of any decomp function range differs, nor any byte of the probe's 136-byte bank record (`code_intact: true` in both runs' `code-check.json`), so nothing reloaded code from NAND over the preloaded image. All 2,701,711 (stock) and 2,701,437 (probe) differing bytes lie outside those ranges, in the data and BSS listed above. Their writers were not instrumented, which a write watch over the listed ranges would add.
+The writers of the data ranges were not instrumented, which a write watch over the listed ranges would add.
 
-`0x6a8f1c` (byte-read, `lz/id4.dis`): image 4's image-5 loader calls the preloaded-flag getter at `0x6a9750`. With the flag 0 it reads the compressed image-5 blocks into staging `0x43e40000` with the decode drain callback `0x6ae500` (`0x6a9798`); with the flag 1 (`0x6a97cc`) it calls the same reader `0x6a8f1c` with the same block range, the same staging destination `0x43e40000` and no callback (`r3 = 0`). The read is not gated off by `0x61c008`; the flag removes only the decode. Its destination, DRAM `0x03e40000` upward, is outside the image extent `[0,0x171be40)`, and the runs above show the image-5 window intact. On body B it stages stock compressed image 5, which nothing decodes. No owned byte of a candidate image is in its range, so the builder keeps `0x6a97e8` unpatched.
+`0x6a97e8` (byte-read, `lz/id4.dis`): image 4's image-5 loader calls the preloaded-flag getter at `0x6a9750`. With the flag 0 it reads the compressed image-5 blocks into staging `0x43e40000` with the decode drain callback `0x6ae500` (`0x6a9798`). With the flag 1 a different branch (`0x6a97cc`) calls the same reader `0x6a8f1c` with the same blocks and staging destination and no callback (`r3 = 0`), and its status gates image-5 entry: it is the return value of `0x6a96c0`, and a nonzero status means `0x73c56c` never posts `0x4b04`, so image 5 is not entered (review section 2). That branch has never run on silicon. `0x6a97e8` = `mov r0,#0` removes the read, its ~2.9 MB of NAND traffic and the dependency, as in F3's silicon-tested image. The probe's and the candidate's image 4 carry the same `0xebfffdcb` there, so the patch applies to them unchanged.
 
 ### 4.2 Which image puts the most owned code on silicon without Root
 
@@ -130,23 +121,53 @@ Staged fixed-image DATs under the current rules (`private-data/scratch/*/inputs`
 
 | DAT | Owned bytes an (a0) image runs | Gate |
 | --- | --- | --- |
-| fixed probe `94808688…` | 136-byte bank at `0xa9b880` (test entry `xm1_fixed_test_entry`), 5 image-4 publication words (the `0x69ce18`/`0x69ce1c` clamp, the `0x72b12c`/`0x72b130` heap ceiling and one entry publication); stock loaders | `emulator_only: false`, no lens contract; #180 not engaged (no Root task) [INFERENCE] |
+| fixed probe `94808688…` | 136-byte bank at `0xa9b880` (test entry `xm1_fixed_test_entry`), 5 image-4 publication words (the hook `0x69cdf8`, the `0x69ce18`/`0x69ce1c` clamp and the `0x72b12c`/`0x72b130` heap ceiling); stock loaders | `emulator_only: false`, no lens contract; #180 not engaged (no Root task) [INFERENCE] |
 | Root candidate `ee1c12ff…` and its controls (`stock.DAT`, `fs-stock.DAT`, `final-control-*`) | pooled-kernel loaders A and B, 4,519 image-4 words, 581 image-5 words, 1.34 MB Root bank | `emulator_only: true`, lens safety contract, #180 |
 
-The older non-Root banks (`DisplayRender`, `FileServiceRead`, `DisplayScanout` inputs, `emulator_only: false`) predate the fixed-image record: the builder refuses them (a section-table change at `0x1400d4`, or a bank window that is neither erased nor a fixed-image record). No staged DAT carries the pooled-kernel loaders without the Root bank: every DAT with loader entry words (38) is a Root staging, and those words bind the loaders to bank entries [INFERENCE from `loader_entry_words`; not traced]. So today the fixed probe is the most owned code that can go on silicon without Root lens activity. A pooled-loader image with a non-Root bank needs a new staging: the pooled loaders linked against a bank that provides their 38 entries without Root's lens path, then the lens-contract marker must come out of the linked bank. That is new mechanism, not a re-staging of existing artifacts.
+The older non-Root banks (`DisplayRender`, `FileServiceRead`, `DisplayScanout` inputs, `emulator_only: false`) predate the fixed-image record: the builder refuses them (a section-table change at `0x1400d4`, or a bank window that is neither erased nor a fixed-image record). No staged DAT carries the pooled-kernel loaders without the Root bank: every DAT with loader entry words (38) is a Root staging, and those words bind the loaders to bank entries [INFERENCE from `loader_entry_words`; not traced]. So the fixed probe is the most owned code that can go on silicon without Root lens activity. A pooled-loader image with a non-Root bank needs a new staging: the pooled loaders linked against a bank that provides their 38 entries without Root's lens path, with the lens-contract marker absent from the linked bank. That is new mechanism, not a re-staging of existing artifacts.
 
-## 5. Limits
+### 4.3 MPU coverage of the probe's bank
+
+The bank's code at `0xa9b8a0` executes from image 4's hook. Its execute permission comes from boot-record region 0 (`[0,0x40000000)`, XN clear, E-XM1-MPU-BOOT-RECORD-150) unless a higher-numbered region overrides it there.
+
+From the bytes (`lz/id4.dis`): image 4 programs regions 5-7 only through `0x61c700` (RGNR, DRACR = 3, DRBAR, DRSR) and clears them through `0x61c724`. DRACR 3 is AP `000` (no access), XN clear, so regions 5-7 are no-access guards, not execute-never regions. Their worker `0x73ba50` enables only the subregions that lie wholly inside the requested `[start, start+length)`, so a guard never extends past its request. The requests come from `0x73badc` at four sites:
+- `0x73bcdc`: the plain-image window from the table descriptor at `0x61c1a4` (`0x1100000`, `0x360000`, E-SEGTABLE-RUNTIME-150);
+- `0x73bdd8`: a sub-range of the same window, from the lowest extent row above a cursor to the window's end, which is saved at `0x40a6c7e0`;
+- `0x73bc14` and `0x73bc34`: callbacks registered through `0x6b0aa8`/`0x6b0e1c`, which re-apply the saved window or the saved sub-range.
+
+Every guard therefore lies inside `[0x1100000,0x1460000)` and none covers `0xa9b880`-`0xa9b910` [static-inference over byte-read; the extent rows and cursor values are runtime table data]. Writes by code outside these setters are not excluded (E-XM1-MPU-BOOT-RECORD-150's limit).
+
+On body B, the TS1 sampler (run `private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts`, recorded on main) read MPUIR (8 regions) and SCTLR (MPU on), not the region registers. TS1's code executed at `0x00a858a8` in image-4 BSS on body B (its `ts1-decode.json` placement), 88 KiB below the bank. That shows no region forbade execution at that address, and says nothing about region 5-7 placement at `0xa9b8a0`. The point stays open as a silicon measurement; a prefetch abort there would be a hang ended by battery removal, not a write.
+
+## 5. Read plans for the camera session
+
+Plans, mode 0600, rehearsed in run `20261205T164828Z-read-plan-rehearse` (`rehearse read-ram`, no write sent):
+
+| Plan | SHA-256 | Windows |
+| --- | --- | --- |
+| `private-data/read-plans/body-b-sd-boot-stock-flag.json` | `ef5eded4…15d4` | `0x0061c008` 4 B (1 request) |
+| `private-data/read-plans/body-b-sd-boot-probe.json` | `230d56f1…c815` | `0x0061c008` 4 B, `0x00a9b880` 136 B, `0x00a9b908` 8 B (3 requests) |
+
+Decode:
+- `0x61c008` = 1: the running image is the SD RAM image; 0: a NAND boot (`0x1f5c` unpatched rewrites the table from NAND).
+- `0xa9b880`: equal to the image's 136 record bytes means the record is intact.
+- `0xa9b908` ≥ 1: the bank entry ran on silicon; `0xa9b90c` = 0: its integrity check passed.
+
+Attach USB only after the shooting screen, on a start without DISP/BACK; the update screen's USB behaviour is unobserved. With `0x1cb8` the green lamp is the primary stage indicator and the read is the confirmation.
+
+## 6. Limits and risks
 
 - The ROM's mode-1 path is not run: no SD controller grammar, FAT parse or 23 MiB card transfer, and the controller and SRAM state the ROM leaves are mode 4's (NAND controller initialized, `0xfff98000` mode bits for mode 4). The stock record re-initializes storage at `0x2034`.
-- The candidate's and probe's mode-1 code paths are exercised only to the shooting menu on the first-start route. No capture, playback, settings retention, power-off or USB route was driven.
+- The probe's mode-1 code paths are exercised only to the shooting menu on the first-start route. No capture, playback, settings retention, power-off or USB route was driven.
+- Regions 5-7 at `0xa9b8a0` on silicon are unmeasured (section 4.3).
 - The heap overrun of #180 and the lens safety contract apply unchanged to Root-based images; the Root candidate image was built, not run.
 - No card image is built; the FAT32 card and its ROM-model check (`BootCard.mountRom`, generalized to a 23 MiB file) remain.
 - Silicon timing, card compatibility and cache behaviour are not modelled.
 
-## 6. What stage 3b (full ROM SD boot in the emulator) still needs
+## 7. What stage 3b (full ROM SD boot in the emulator) still needs
 
-Study section 3, unchanged by this work: a run-document overlay with GPIO port-0 bits 11:10 clear (mode 1); ROM grammar in `sd_host.rs` beside the application grammar (CMD17 PIO and SDMA, byte accesses to `+0x28`, `+0x29`, `+0x2f`, ACMD41 `0x40100000`, the `+0x2c` clock helper), with tests per command; a whole-card backing for a FAT32 card of `ffsys.bin` and `ffboot.bin`; a runner that records the ROM's selected mode, staged byte count and handoff and then reuses this report's command watch and `0x61c008` read; and a check of the ROM's low-alias table read at `0x22e0`. It also needs a non-erased-settings NAND so a zero-program criterion can hold.
+Study section 3, unchanged by this work: a run-document overlay with GPIO port-0 bits 11:10 clear (mode 1); ROM grammar in `sd_host.rs` beside the application grammar (CMD17 PIO and SDMA, byte accesses to `+0x28`, `+0x29`, `+0x2f`, ACMD41 `0x40100000`, the `+0x2c` clock helper), with tests per command; a whole-card backing for a FAT32 card of `ffsys.bin` and `ffboot.bin`; a runner that records the ROM's selected mode, staged byte count and handoff and then reuses this report's command watch, code check and `0x61c008` read; and a check of the ROM's low-alias table read at `0x22e0`. It also needs a non-erased-settings NAND so a zero-program criterion can hold.
 
-## 7. Review request
+## 8. Review status
 
-New mechanism bytes for an H2 camera run: the four record words and the table word in section 1 (stock-only image `adc58948…3f91`), and `ffsys.bin` `c393cd3c…c19e`, which equals FujiMod's reviewed file. Please review that the production patch set equals FujiMod's reviewed set minus the stub, reset literal, GPIO word and `0x6a97e8`, and whether leaving `0x6a97e8` unpatched (a stock NAND read in mode 1) is acceptable for silicon, given that FujiMod's silicon-observed image patches it. Without the stub there is no visible marker: the study's RAM witness (`read-ram 0x61c008` after USB attach) is the stage indicator.
+The review of `b2ffe2693` found the builder correct and recommended the first card be F3's image minus the stub and reset literal. That is the stock-only image `ebf77d9e…31f7` with `ffsys.bin` `c393cd3c…c19e`. A narrow re-review of the `ed01a077d` diff (the two production words, the self-check expectation) follows.
