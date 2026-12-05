@@ -825,6 +825,36 @@ haskell_test(
     ],
 )
 
+_BANK_EXPORT_REGISTERS = [
+    "shims.json",
+    "//replacement/display_scanout:shims.json",
+    "//replacement/executable_loading:shims.json",
+    "//replacement/file_service:shims.json",
+    "//replacement/rtos_objects:shims.json",
+]
+
+haskell_test(
+    name = "bank-link-tests",
+    size = "small",
+    srcs = ["BankLinkTests.hs"],
+    main_file = "BankLinkTests.hs",
+    args = [
+        "$(rootpath :saclac-image.symbols)",
+        "$(rootpath :saclac-image.disasm)",
+    ] + ["$(rootpath %s)" % register for register in _BANK_EXPORT_REGISTERS],
+    data = [
+        ":saclac-image.symbols",
+        ":saclac-image.disasm",
+    ] + _BANK_EXPORT_REGISTERS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:containers",
+        "//host:text",
+    ],
+)
+
 genrule(
     name = "owner-rustc-path",
     outs = ["owner-rustc.path"],

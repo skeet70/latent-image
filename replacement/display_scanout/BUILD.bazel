@@ -4,7 +4,7 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_r
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(glob(["src/*.rs"]))
+exports_files(glob(["src/*.rs"]) + ["shims.json"])
 
 core_sources = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/*_tests.rs"])
 

@@ -4,6 +4,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_r
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["shims.json"])
+
 xm1_rust_staticlib(
     name = "objects-rust",
     src = "src/lib.rs",

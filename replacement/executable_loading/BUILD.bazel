@@ -3,6 +3,8 @@ load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "
 
 package(default_visibility = ["//visibility:public"])
 
+exports_files(["shims.json"])
+
 _CORE = [
     "src/bss.rs",
     "src/client.rs",
