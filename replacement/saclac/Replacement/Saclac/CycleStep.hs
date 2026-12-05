@@ -35,6 +35,10 @@ module Replacement.Saclac.CycleStep
   , spanBytes
   , compareState
   , Difference (..)
+  , ProvenanceRow (..)
+  , StepJudgement (..)
+  , judgeStep
+  , postsEqual
     -- * Windows
   , Window (..)
   , windowContains
@@ -388,6 +392,32 @@ compareState spans changed predicted observed =
   ]
   where
     addresses = Set.fromList changed `Set.union` Set.fromList (concatMap (\span' -> [spanLow span' .. spanHigh span' - 1]) spans)
+
+-- | A native run's provenance row.
+data ProvenanceRow = BarrierRow | AccessRow deriving (Eq, Show)
+
+-- | One native step held against its observed completion: native posts (with any
+-- projection problem) against the observed posts, and the state differences.
+-- Barrier rows are counted and do not enter the verdict.
+data StepJudgement = StepJudgement
+  { judgedOutputsEqual :: Bool
+  , judgedStateEqual :: Bool
+  , judgedBarrierRows :: Int
+  }
+  deriving (Eq, Show)
+
+judgeStep :: [ProvenanceRow] -> [(Int, Int, [Word8], String)] -> [(Int, Int, [Word8])] -> [Difference] -> StepJudgement
+judgeStep provenance native observed differences = StepJudgement
+  { judgedOutputsEqual = postsEqual native observed
+  , judgedStateEqual = null differences
+  , judgedBarrierRows = length (filter (== BarrierRow) provenance)
+  }
+
+postsEqual :: [(Int, Int, [Word8], String)] -> [(Int, Int, [Word8])] -> Bool
+postsEqual native observed = length native == length observed && and (zipWith same native observed)
+  where
+    same (queue, operation, payload, problem) (queue', operation', payload') =
+      queue == queue' && operation == operation' && payload == payload' && null problem
 
 -- ---------------------------------------------------------------------------
 -- Code windows

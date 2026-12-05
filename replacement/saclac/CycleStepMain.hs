@@ -487,7 +487,7 @@ data RunResult = RunResult
   , runRunnerSha :: String
   , runProvenance :: [Value]
   , runProvenanceTotal :: Integer
-  , runBarriers :: Integer
+  , runProvenanceRows :: [ProvenanceRow]
   , runTrace :: [Value]
   }
 
@@ -529,7 +529,7 @@ runPlanned options plan = do
               , runRunnerSha = str (get report "runner_sha256")
               , runProvenance = list (get runner "memory_provenance")
               , runProvenanceTotal = intOf (get runner "memory_provenance_total")
-              , runBarriers = fromIntegral (length [() | row <- list (get runner "memory_provenance"), str (get row "kind") == "barrier"])
+              , runProvenanceRows = [if str (get row "kind") == "barrier" then BarrierRow else AccessRow | row <- list (get runner "memory_provenance")]
               , runTrace = list (get runner "trace")
               })
 
@@ -700,7 +700,7 @@ runQualification options qual ident state call = go (0 :: Int) (mapMaybe (granul
                 , qualReads = coverageRead' (coverageAddresses isStateRegion run)
                 , qualInstructions = runInstructions run
                 , qualCaseSha = runCaseSha run
-                , qualBarriers = runBarriers run
+                , qualBarriers = fromIntegral (length (filter (== BarrierRow) (runProvenanceRows run)))
                 }
               _ -> Left "the runner did not report the map's scratch region"
             "memory_guard" -> case reverse (runAccesses run) of
@@ -1047,12 +1047,6 @@ projectPost :: Payload.Role -> Payload.Declaration -> Int -> Int -> [Word8] -> E
 projectPost role declaration queue operation =
   Payload.projectPayload role declaration Payload.Outgoing (Payload.QueueId (fromIntegral queue)) (Payload.Operation (fromIntegral operation))
 
-postsEqual :: [(Int, Int, [Word8], String)] -> [(Int, Int, [Word8])] -> Bool
-postsEqual native observed = length native == length observed && and (zipWith same native observed)
-  where
-    same (queue, operation, payload, problem) (queue', operation', payload') =
-      queue == queue' && operation == operation' && payload == payload' && null problem
-
 firstDifference :: [(Int, Int, [Word8], String)] -> [(Int, Int, [Word8])] -> Maybe String
 firstDifference native observed = go 0 native observed
   where
@@ -1185,23 +1179,24 @@ runLane options images qualification shared spans arity declaration store lane =
                         then Left ("refused: the step read stock-private state no field maps: " ++ unwords [hexText low ++ ".." ++ hexText high | (low, high) <- take 16 (ranges unmapped)])
                         else Right ()
                       observed' <- projectObserved (laneRole lane) declaration (observedPosts (optionServices options) cycle)
-                      let report = CycleReport
+                      let judgement = judgeStep (runProvenanceRows run) posts observed' differences
+                          report = CycleReport
                             { reportIndex = index
                             , reportWake = cycleWake cycle
                             , reportFrame = cycleFrame cycle
                             , reportCompletion = cycleCompletion cycle
-                            , reportOutputsEqual = postsEqual posts observed'
+                            , reportOutputsEqual = judgedOutputsEqual judgement
                             , reportNativePosts = posts
                             , reportObservedPosts = observed'
                             , reportFirstDifference = firstDifference posts observed'
-                            , reportStateEqual = null differences
+                            , reportStateEqual = judgedStateEqual judgement
                             , reportDifferences = differences
                             , reportNativeStatus = runStatus run
                             , reportNativePc = runPc run
                             , reportNativeDetail = runDetail run
                             , reportRunnerSha = runRunnerSha run
-                            , reportAccessTotal = runProvenanceTotal run - runBarriers run
-                            , reportBarriers = runBarriers run
+                            , reportAccessTotal = runProvenanceTotal run - fromIntegral (judgedBarrierRows judgement)
+                            , reportBarriers = fromIntegral (judgedBarrierRows judgement)
                             , reportTrace = if runStatus run == "stub_contract" then [] else runTrace run
                             , reportStateRead = coverageRead' (coverageAddresses isStateRegion run)
                             , reportStateWritten = coverageWritten' (coverageAddresses isStateRegion run)
