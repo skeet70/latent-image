@@ -1,4 +1,4 @@
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::exposure::context::ExposureContext;
 use xm1_saclac_interface::stock::{record_handle_from_a2, record_handle_word};
 use xm1_shot_sequence::state::{StateAddress, StateMemory};
@@ -7,7 +7,7 @@ use xm1_saclac_shared::stock::Machine;
 
 /// ShotState shares the engine's exposure fields. Its active input is the same machine-backed
 /// wire buffer the external calc actor reads; no typed input copy persists in ExposureContext.
-pub struct ShotMemory<'a, M>(pub M, pub &'a RefCell<ExposureContext>);
+pub struct ShotMemory<'a, M>(pub M, pub &'a InPlaceCell<ExposureContext>);
 
 /// The exposure context bytes reads and writes go through `context_word` or are refused, except `INPUT`.
 const CONTEXT_END: u32 = EXPOSURE_CONTEXT + 0x126c;

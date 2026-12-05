@@ -1,4 +1,4 @@
-use core::cell::{Cell, RefCell};
+use core::{cell::Cell, mem::MaybeUninit};
 use xm1_saclac_calc::{
     adjust::context_trace,
     diagnostics::{self, CorrectionExport},
@@ -10,15 +10,35 @@ use xm1_saclac_imaging::driver::Isp;
 use xm1_saclac_interface::{calc::SharedAddress, exposure::{Correction, Evaluation, MeasuredEntry, STATISTICS_AREAS_BYTES}, stock::StockCallbackWord, Calc, Calc1, ImageProcessor, RecordHandle};
 use xm1_saclac_profile_geometry::controller::Tables;
 use xm1_saclac_profile_records::{Memory, StockEntries};
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_shared::{in_place::InPlaceCell, place_field, stock::Machine};
 use xm1_shot_sequence::{boundary::{CorrectionRequest, ExportKind, ExposureCalculation, ExposureLevels, Frame, SelectionKind}, exposure_work::ExposureSetup, ports::{EvaluationIndex, HalfPressMode}};
 use crate::{acquisition::CalculationPeers, calculation_services::Calculation, services::Services};
 
 /// The engine context and its selected measured row persist across shot events.
-#[derive(Default)]
 pub struct ExposureState {
-    pub context: RefCell<ExposureContext>,
+    pub context: InPlaceCell<ExposureContext>,
     selected: Cell<Option<RowIndex>>,
+}
+
+impl ExposureState {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { context: _, selected: _ } = value; };
+        unsafe {
+            InPlaceCell::initialize(place_field!(slot, context), ExposureContext::initialize);
+            place_field!(slot, selected).write(Cell::new(None));
+        }
+    }
+}
+
+#[cfg(test)]
+impl Default for ExposureState {
+    #[allow(unsafe_code)]
+    fn default() -> Self {
+        let mut slot = MaybeUninit::uninit();
+        Self::initialize(&mut slot);
+        unsafe { slot.assume_init() }
+    }
 }
 
 #[derive(Clone, Copy)]

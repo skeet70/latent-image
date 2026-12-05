@@ -1,4 +1,5 @@
 use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_focus_measurement_round::{
     acquisition::{ports::*, selection::SelectionMemory}, auxiliary,
     history::MeasurementHistory, image, live::{Effects as LiveEffects, Measurement},
@@ -31,10 +32,10 @@ pub struct Dispatch {
 }
 
 pub struct MeasurementRuntime<'s, M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, S, X> {
-    services: &'s RefCell<Services<M, R, E, P>>,
-    geometry: &'s RefCell<Geometry<M, P, I, T>>,
+    services: &'s InPlaceCell<Services<M, R, E, P>>,
+    geometry: &'s InPlaceCell<Geometry<M, P, I, T>>,
     recognition: &'s RefCell<SceneRecognition>,
-    shot: &'s RefCell<ShotPorts<S, X>>,
+    shot: &'s InPlaceCell<ShotPorts<S, X>>,
     session: SearchSession<'s, M, R, E, P>,
     measurement: Measurement,
     search: LiveSearch<SearchSession<'s, M, R, E, P>>,
@@ -42,9 +43,20 @@ pub struct MeasurementRuntime<'s, M: Machine + Clone, R: Memory, E: StockEntries
 
 impl<'s, M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Calc + Calc1 + ImgDc + StatisticsPeer, I: Isp, T: Tables, S, X>
     MeasurementRuntime<'s, M, R, E, P, I, T, S, X> {
-    pub fn new(services: &'s RefCell<Services<M, R, E, P>>, geometry: &'s RefCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>, record: &'s RecordBinding, shot: &'s RefCell<ShotPorts<S, X>>) -> Self {
-        let session = SearchSession::new(services, record);
-        Self { services, geometry, recognition, shot, session, measurement: Measurement::new(), search: LiveSearch::new(session, Context::new()) }
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, services: &'s InPlaceCell<Services<M, R, E, P>>,
+        geometry: &'s InPlaceCell<Geometry<M, P, I, T>>, recognition: &'s RefCell<SceneRecognition>, record: &'s RecordBinding,
+        shot: &'s InPlaceCell<ShotPorts<S, X>>,
+    ) {
+        let _ = |value: &Self| { let Self { services: _, geometry: _, recognition: _, shot: _, session: _, measurement: _, search: _ } = value; };
+        use xm1_saclac_shared::{place_field, place_fields};
+        unsafe {
+            place_fields!(slot; services = services, geometry = geometry, recognition = recognition, shot = shot);
+            SearchSession::initialize(place_field!(slot, session), services, record);
+            Measurement::initialize(place_field!(slot, measurement));
+            LiveSearch::initialize(place_field!(slot, search),
+                |strategy| SearchSession::initialize(strategy, services, record), Context::initialize);
+        }
     }
 
     pub fn handle(&mut self, event: ChildEvent<'_, MeasurementControl>) -> Dispatch where S: StateMemory, X: GridLayers {
@@ -61,10 +73,10 @@ impl<'s, M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor + Cal
 }
 
 struct MeasurementEffects<'a, 's, M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, S, X> {
-    services: &'s RefCell<Services<M, R, E, P>>,
-    geometry: &'s RefCell<Geometry<M, P, I, T>>,
+    services: &'s InPlaceCell<Services<M, R, E, P>>,
+    geometry: &'s InPlaceCell<Geometry<M, P, I, T>>,
     recognition: &'s RefCell<SceneRecognition>,
-    shot: &'s RefCell<ShotPorts<S, X>>,
+    shot: &'s InPlaceCell<ShotPorts<S, X>>,
     session: SearchSession<'s, M, R, E, P>,
     search: &'a mut LiveSearch<SearchSession<'s, M, R, E, P>>,
     auxiliary_buffer: Option<u32>,

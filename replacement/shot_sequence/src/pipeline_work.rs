@@ -1,10 +1,11 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the half-press pipeline (machine 28, with machine 20's bind): the plan the motion
 //! library makes for the half press, the frame, scan, tone and gradation requests and what their
 //! results leave behind, the focus outcome published into the bound record, and the pipeline
 //! state the finish reads.
 
+use core::mem::MaybeUninit;
 use crate::boundary::{Client, Frame, Lens, LensPoint, LensReference};
 use crate::finish_work::{AreaPositions, CorrectionRecord, FinishPipeline};
 use crate::ports::{PipelineEffect as E, PipelinePhase, PipelineQuery as Q, PipelineRequest as R};
@@ -17,6 +18,7 @@ use xm1_saclac_interface::pipeline::{
 };
 use xm1_saclac_interface::stock::pipeline as results;
 use xm1_saclac_interface::{Completed, Completion, RecordHandle};
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 
 const IMMEDIATE_MODE: u32 = 5;
 const FINISH_ONLY_MODE: u32 = 6;
@@ -439,6 +441,27 @@ const fn grid_cell(cell: u32) -> (u32, u32) { (cell % AREA_GRID, cell / AREA_GRI
 
 impl PipelineWork {
     pub fn new() -> Self { Self::default() }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, mode: _, plan: _, work: _, flags: Flags { upload_done: _, tone_statistics: _, statistics_ready: _, weighted: _, statistics_pending: _, finish_done: _, tone_result: _, tone_skipped: _ }, progress: ToneProgress { status: _, level: _ }, frame: _, phase: _, sample: Sample { level: _, matched: _ }, scan_request: ScanRequest { start: _, span: _, selection_word: _, index_base: _, weighting: _, tolerance_kind: _, window: _, selection_setting: _, correction: _, positions: _, windows: _ }, adjustment_gated: _, tone_status: _, raw_check: _, snapshot: SampleSnapshot(_), scaled_index: _, bound: _, frame_point: LensPoint { position: _, detail: _, reference: _, state: _, kind: _ } } = value; };
+        use xm1_saclac_interface::pipeline::ScanWindow;
+        unsafe {
+            place_fields!(slot; record = None, mode = 0, plan = None, work = None, frame = FrameFlags(0), phase = 0,
+                adjustment_gated = false, tone_status = ToneStatus(0), raw_check = RawCheck(0), scaled_index = 0, bound = None);
+            place_fields!(place_field!(slot, flags); upload_done = false, tone_statistics = false, statistics_ready = false,
+                weighted = false, statistics_pending = false, finish_done = false, tone_result = false, tone_skipped = false);
+            place_fields!(place_field!(slot, progress); status = 0, level = 0);
+            place_fields!(place_field!(slot, sample); level = 0, matched = 0);
+            let scan = place_field!(slot, scan_request);
+            place_fields!(scan; start = 0, span = 0, selection_word = 0, index_base = 0, weighting = 0,
+                tolerance_kind = 0, window = ScanWindow::None, selection_setting = 0, correction = 0);
+            fill(place_field!(scan, positions), 0);
+            fill(place_field!(scan, windows), 0);
+            fill(place_field!(place_field!(slot, snapshot), 0), 0);
+            place_fields!(place_field!(slot, frame_point); position = 0, detail = 0, reference = LensReference(0), state = 0, kind = 0);
+        }
+    }
 
     /// The statistics upload of the half press completed (0x16b5430).
     pub fn upload_done(&self) -> bool { self.flags.upload_done }

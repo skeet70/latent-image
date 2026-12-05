@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The window calculation's peer work: its request to calc, its result in the
 //! shared record and the measurement power it holds.
 
+use xm1_saclac_shared::place_fields;
 use crate::jobs;
 use crate::pipeline::{PipelineSnapshot, Statistics};
 use crate::profile::{ProfileMode, ProfileSelection, RetainedWord, StatisticsInUse, WindowPosition, WindowRecord, WindowStatus};
@@ -38,6 +39,7 @@ pub trait Ports: RecordPorts {
     fn window_result(&mut self, completed: Completed<'_>) -> Option<WindowResult>;
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Window {
     power_held: bool,
 }
@@ -46,6 +48,14 @@ impl Default for Window { fn default() -> Self { Self::new() } }
 
 impl Window {
     pub const fn new() -> Self { Self { power_held: false } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { power_held: _ } = value; };
+        unsafe {
+            place_fields!(slot; power_held = false);
+        }
+    }
 
     /// `completed` is the completion a `Collect` follows.
     pub fn effect(&mut self, effect: jobs::Effect, record: RecordHandle, completed: Option<Completed<'_>>, ports: &mut impl Ports) {

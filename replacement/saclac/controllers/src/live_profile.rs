@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The live view's operations on the profile: preparation, parameter application, view
 //! requests, the conditions the controller branches on and the effects it asks for.
@@ -135,6 +135,13 @@ pub struct LiveProfile {
 impl LiveProfile {
     pub const fn new() -> Self {
         Self { selection_active: false, primary_applied: false, prepared: Prepared::None, selection_mode: 0 }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { selection_active: _, primary_applied: _, prepared: _, selection_mode: _ } = value; };
+        use xm1_saclac_shared::place_fields;
+        unsafe { place_fields!(slot; selection_active = false, primary_applied = false, prepared = Prepared::None, selection_mode = 0); }
     }
 
     pub const fn primary_applied(&self) -> bool { self.primary_applied }

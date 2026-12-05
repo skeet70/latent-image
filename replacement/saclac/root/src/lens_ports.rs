@@ -1,13 +1,13 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_interface::{lens::{LensMode, PositionStep, ProfileSlotReference}, LensDc, ParameterValue, RecordHandle};
 use xm1_saclac_lens_drive::ports::*;
 use xm1_saclac_profile_records::{Memory, StockEntries};
 use xm1_saclac_shared::stock::Machine;
 use crate::services::Services;
 
-pub struct LensPorts<'a, M, R, E, P>(pub &'a RefCell<Services<M, R, E, P>>);
+pub struct LensPorts<'a, M, R, E, P>(pub &'a InPlaceCell<Services<M, R, E, P>>);
 
 macro_rules! delegate {
     ($contract:path { $(fn $name:ident(&mut self $(, $argument:ident: $type:ty)*) $(-> $result:ty)?;)* }) => {

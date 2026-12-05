@@ -5,6 +5,7 @@ package(default_visibility = ["//visibility:public"])
 _SOURCES = [
     "src/commands.rs",
     "src/display.rs",
+    "src/in_place.rs",
     "src/image_registers.rs",
     "src/lens.rs",
     "src/lens_com.rs",

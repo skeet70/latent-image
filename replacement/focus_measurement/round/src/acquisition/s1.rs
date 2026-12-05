@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 acquisition: calc1's primary evaluation over the S1 sample on each pass, then one
 //! selection whose result restores the shot's saved selection, publishes the record's selection
 //! and posts the focus table to imgdc.
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use crate::auxiliary::ResourceIndex;
 use crate::pipeline::{GainStep, PipelineWord};
 use crate::profile::ProfileSelection;
@@ -22,6 +23,7 @@ use super::Branch;
 const GAIN_STEP: GainStep = GainStep(3);
 
 /// The S1 acquisition's state between machine actions.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct S1Work {
     level: u16,
     rate_pair: [u32; 2],
@@ -34,6 +36,15 @@ pub struct S1Work {
 impl Default for S1Work { fn default() -> Self { Self::new() } }
 
 impl S1Work {
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { level: _, rate_pair: _, primary_pending: _, selection_pending: _, program: _ } = value; };
+        unsafe {
+            place_fields!(slot; level = 0, primary_pending = false, selection_pending = false, program = Program(0));
+            fill(place_field!(slot, rate_pair), 0);
+        }
+    }
     pub const fn new() -> Self {
         Self { level: 0, rate_pair: [0; 2], primary_pending: false, selection_pending: false, program: Program(0) }
     }

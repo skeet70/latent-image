@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 climb (0xf2751c): steps toward rising contrast and decides, from trend counts or
 //! from settled evaluations, whether to sweep the travel range or track a peak.
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use super::search::{S1Phase, Search};
 use crate::contrast::settings::{Setting, StepKind, TrendBasis};
 use crate::contrast::Platform;
@@ -39,6 +40,16 @@ impl Climb {
         settled: false,
         reported: [LensPosition(0); 2],
     };
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { samples: _, toward: _, still: _, turns: _, rising: _, unsettled: _, settled: _, reported: _ } = value; };
+        unsafe {
+            place_fields!(slot; samples = 0, still = 0, turns = 0, rising = false, unsettled = 0, settled = false);
+            fill(place_field!(slot, toward), 0);
+            fill(place_field!(slot, reported), LensPosition(0));
+        }
+    }
 
     pub(super) fn restart(&mut self) { *self = Self { reported: self.reported, ..Self::START }; }
 }

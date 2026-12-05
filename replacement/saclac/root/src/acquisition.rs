@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The live and S1 acquisitions share one selection and use the same record, calculation and
 //! peer bindings. Guest layouts and retained entry calls stay in `stock::acquisition`.
@@ -34,6 +34,18 @@ pub struct AcquisitionState {
 
 impl Default for AcquisitionState {
     fn default() -> Self { Self { selection: SelectionMemory::new(), grids: [AcquisitionGrid([0; 1236]); 2] } }
+}
+
+impl AcquisitionState {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { selection: _, grids: _ } = value; };
+        use xm1_saclac_shared::{in_place::{elements, fill}, place_field};
+        unsafe {
+            SelectionMemory::initialize(place_field!(slot, selection));
+            for grid in elements(place_field!(slot, grids)) { fill(place_field!(grid, 0), 0); }
+        }
+    }
 }
 
 fn branch_index(branch: Branch) -> usize { match branch { Branch::Live => 0, Branch::S1 => 1 } }

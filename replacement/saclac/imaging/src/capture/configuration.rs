@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! saclac's processing configuration of a completed capture (0xffd3a0, entered through 0xfeacac):
 //! it keeps the capture's raw statistics, publishes them to the processing client and hands the
@@ -131,6 +131,12 @@ pub struct CaptureConfiguration {
 }
 
 impl CaptureConfiguration {
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { published: _ } = value; };
+        unsafe { core::ptr::addr_of_mut!((*slot.as_mut_ptr()).published).write(false) };
+    }
+
     /// Cleared when the first store takes a capture, set when it is published (0xffde8c).
     pub const fn first_published(&self) -> bool { self.published }
 

@@ -1,7 +1,8 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 search's state and the steps its three phases share.
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use super::sweep::Sweep;
 use super::track::Track;
 use super::{climb::Climb, S1Ports};
@@ -197,6 +198,7 @@ impl FitWindow {
     pub(super) fn fit(&self, platform: &mut impl Platform) -> LensPosition { platform.fit_peak([self.before, self.best, self.after]) }
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct Search {
     /// `None` before the first initialization and after the search finished.
     pub phase: Option<S1Phase>,
@@ -288,6 +290,73 @@ impl Search {
             track: Track::START,
             fit: FitWindow::EMPTY,
             sweep: Sweep::new(),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { phase: _, evaluated: _, samples: _, record: _, record_step: _, timing: _, frame: _, values: _, limits: _, beyond_high: _, step: _, rate: _, speed: _, direction: _, previous_direction: _, positions: _, reported: _, classes: _, reported_class: _, report_status: _, best: _, trend: _, climb: _, track: _, fit: _, sweep: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                phase = None, evaluated = false, samples = 0, record_step = 0, timing = 0, beyond_high = false,
+                step = 0, rate = 0, speed = 0, direction = 0, previous_direction = 0, reported = LensPosition(0),
+                reported_class = 0, report_status = BridgeStatus::Moved,
+            );
+            {
+                let slot = place_field!(slot, record);
+                place_fields!(slot;
+                    first = false, settled = false, level_matched = false, selection = 0, mode = 0, range_offset = 0,
+                    frame_mode = 0, scan = false, profile_class = 0, resource = 0,
+                    scan_evaluation = ScanEvaluation::Plain, timing = 0, decade = 0, correction = 0, limit = 0,
+                );
+                fill(place_field!(slot, scale), 0);
+                fill(place_field!(slot, ratio), 0);
+                fill(place_field!(slot, range), 0);
+                fill(place_field!(slot, extent), 0);
+                fill(place_field!(slot, window), 0);
+                fill(place_field!(slot, size), 0);
+            }
+            {
+                let slot = place_field!(slot, frame);
+                place_fields!(slot;
+                    mode = 0, phase_mode = 0, lens = LensIdentity(0), pinned_setting = 0, interval_tracking = 0,
+                    near = 0,
+                );
+            }
+            {
+                let slot = place_field!(slot, values);
+                place_fields!(slot; seconds = 0, combined = 0, reference = 0, settled = 0, flag = 0, contrast = 0);
+            }
+            {
+                let slot = place_field!(slot, limits);
+                place_fields!(slot;
+                    low = LensPosition(0), high = LensPosition(0), inner_low = LensPosition(0),
+                    inner_high = LensPosition(0), offset = 0,
+                );
+            }
+            fill(place_field!(slot, positions), LensPosition(0));
+            fill(place_field!(slot, classes), 0);
+            {
+                let slot = place_field!(slot, best);
+                place_fields!(slot; contrast = 0, position = LensPosition(0), speed = 0);
+            }
+            {
+                let slot = place_field!(slot, trend);
+                place_fields!(slot;
+                    contrast = 0, previous = 0, change = 0, previous_change = 0, position = LensPosition(0),
+                    previous_position = LensPosition(0), class = 2,
+                );
+            }
+            Climb::initialize_in_place(place_field!(slot, climb));
+            Track::initialize_in_place(place_field!(slot, track));
+            {
+                let slot = place_field!(slot, fit);
+                FitPoint::initialize(place_field!(slot, before));
+                FitPoint::initialize(place_field!(slot, best));
+                FitPoint::initialize(place_field!(slot, after));
+                FitPoint::initialize(place_field!(slot, newest));
+            }
+            Sweep::initialize_in_place(place_field!(slot, sweep));
         }
     }
 

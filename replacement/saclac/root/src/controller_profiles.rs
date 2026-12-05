@@ -1,37 +1,38 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
-use core::cell::{Cell, RefCell};
+use core::{cell::Cell, mem::MaybeUninit};
 use xm1_saclac_calc::exposure::ports::Placement;
 use xm1_saclac_controllers::{children::Children, live_profile::LiveProfile, live_statistics::LiveStatistics, live_view::{Controller, PreparationOverride, Signal}, root::Outcome, s1::StatisticsEvent, s1_statistics::S1Statistics, s1_statistics_leaf::{Leaf, S1Profile}};
 use xm1_saclac_imaging::driver::Isp;
 use xm1_saclac_interface::{stock::record_handle_from_a2, Calc, Calc1, ImageProcessor, ImgDc, LensDc, RecordHandle, Statistics};
 use xm1_saclac_profile_geometry::controller::Tables;
 use xm1_saclac_profile_records::{Memory, StockEntries};
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_shared::{in_place::InPlaceCell, place_field, stock::Machine};
 use xm1_shot_sequence::state::StateMemory;
 use crate::{controller_layers::Layers, live_view_ports::View, statistics_results::Delivery};
 
 /// Both live and S1 entries share these profile and preparation owners across queue messages.
 pub struct Profiles {
-    pub live: RefCell<LiveProfile>,
+    pub live: InPlaceCell<LiveProfile>,
     pub live_record: Cell<RecordHandle>,
-    pub statistics: RefCell<LiveStatistics>,
-    pub view: RefCell<Controller>,
-    pub s1_statistics: RefCell<S1Statistics>,
-    pub s1_profile: RefCell<S1Profile>,
-    pub preparation: RefCell<PreparationOverride>,
+    pub statistics: InPlaceCell<LiveStatistics>,
+    pub view: InPlaceCell<Controller>,
+    pub s1_statistics: InPlaceCell<S1Statistics>,
+    pub s1_profile: InPlaceCell<S1Profile>,
+    pub preparation: InPlaceCell<PreparationOverride>,
 }
-impl Default for Profiles { fn default() -> Self { Self::new() } }
 impl Profiles {
-    pub fn new() -> Self {
-        Self {
-            live: RefCell::new(LiveProfile::new()),
-            live_record: Cell::new(record_handle_from_a2(u32::MAX)),
-            statistics: RefCell::new(LiveStatistics::new()),
-            view: RefCell::new(Controller::new()),
-            s1_statistics: RefCell::new(S1Statistics::new()),
-            s1_profile: RefCell::new(S1Profile::new()),
-            preparation: RefCell::new(PreparationOverride::None),
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { live: _, live_record: _, statistics: _, view: _, s1_statistics: _, s1_profile: _, preparation: _ } = value; };
+        unsafe {
+            place_field!(slot, live_record).write(Cell::new(record_handle_from_a2(u32::MAX)));
+            InPlaceCell::initialize(place_field!(slot, live), LiveProfile::initialize);
+            InPlaceCell::initialize(place_field!(slot, statistics), LiveStatistics::initialize);
+            InPlaceCell::initialize(place_field!(slot, view), Controller::initialize);
+            InPlaceCell::initialize(place_field!(slot, s1_statistics), S1Statistics::initialize);
+            InPlaceCell::initialize(place_field!(slot, s1_profile), S1Profile::initialize);
+            InPlaceCell::initialize(place_field!(slot, preparation), |slot| { slot.write(PreparationOverride::None); });
         }
     }
 

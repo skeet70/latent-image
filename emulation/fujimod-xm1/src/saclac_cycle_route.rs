@@ -18,7 +18,16 @@ struct Document {
 }
 
 #[derive(Deserialize)]
-struct ImageDocument { sha256: String, enable: String, pass: String }
+struct ImageDocument {
+    sha256: String,
+    enable: String,
+    pass: String,
+    owned_probes: Option<OwnedProbes>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnedProbes { acquisition: String, planner: String }
 
 #[derive(Clone, Copy)]
 pub(super) enum DeliveryProbe { StockReceive, OwnedCollector(Address) }
@@ -98,7 +107,7 @@ const BANK_DOMAINS: [(u32, u32); 3] = [(0x016f_30cc, 0x016f_447c), FRAME_INPUTS[
 pub(super) const CURRENT_TASK: u32 = 0x4005_4760;
 pub(super) const CONTEXT_DEPTH: u32 = 0x4005_45a4;
 pub(super) const fn task_cell_physical(address: u32) -> u32 { address & !0x4000_0000 }
-const ROOT_TASK_NODE: u32 = 0x4005_ff0c + 56 * 42;
+pub(super) const ROOT_TASK_NODE: u32 = 0x4005_ff0c + 56 * 42;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 struct ReadDifference { address: u32, first: u8, later: u8 }
@@ -173,10 +182,17 @@ impl CycleRoute {
         require(matches.next().is_none(), "Root cycle route: repeated DAT binding")?;
         let wake_callback = Address(parse_hex(&doc.wake_callback)?);
         let enable_entry = Address(parse_hex(&image.enable)?);
-        let (delivery_probe, planner_probe) = match enable_entry.0 {
-            0x00f3_7e90 => (DeliveryProbe::StockReceive, PlannerProbe::Stock),
-            0x00aa_94a4 => (DeliveryProbe::OwnedCollector(Address(0x00ad_a170)), PlannerProbe::OwnedEntry(Address(0x00ac_11a0))),
-            0x00aa_94b0 => (DeliveryProbe::OwnedCollector(Address(0x00ad_a17c)), PlannerProbe::OwnedEntry(Address(0x00ac_11ac))),
+        let (delivery_probe, planner_probe) = match (enable_entry.0, &image.owned_probes) {
+            (0x00f3_7e90, None) => (DeliveryProbe::StockReceive, PlannerProbe::Stock),
+            (0x00aa_94a4, None) => (DeliveryProbe::OwnedCollector(Address(0x00ad_a170)), PlannerProbe::OwnedEntry(Address(0x00ac_11a0))),
+            (0x00aa_94b0, None) => (DeliveryProbe::OwnedCollector(Address(0x00ad_a17c)), PlannerProbe::OwnedEntry(Address(0x00ac_11ac))),
+            (_, Some(probes)) => {
+                let acquisition = parse_hex(&probes.acquisition)?;
+                let planner = parse_hex(&probes.planner)?;
+                require([enable_entry.0, acquisition, planner].into_iter().all(|address| address != 0 && address % 4 == 0),
+                    "Root cycle route: invalid owned probe address")?;
+                (DeliveryProbe::OwnedCollector(Address(acquisition)), PlannerProbe::OwnedEntry(Address(planner)))
+            }
             _ => return Err("Root cycle route: no bound acquisition and planner probes for this enable entry".into()),
         };
         require(wake_callback.0 % 4 == 0, "Root cycle route: unaligned wake callback")?;

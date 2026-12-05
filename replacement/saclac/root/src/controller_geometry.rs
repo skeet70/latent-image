@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_controllers::layers::{CorrectedWindow, DisplayRecords, RecordChannel, RecordMode, StatisticsGeometry, WindowInputs};
 use xm1_saclac_imaging::{capture::gains::{self, GainClass, GainRequest, GainSources}, driver::Isp};
 use xm1_saclac_interface::ImageProcessor;
@@ -11,7 +11,7 @@ use crate::{capture_gains::Sources as GainPorts, geometry::GeometryBindings, sto
 type Layer<M, P, I, T> = ProfileGeometry<Memory<M>, GeometryBindings<M, P, I>, T>;
 
 pub struct GeometryServices<'a, M, P, I, T> {
-    pub geometry: &'a RefCell<Layer<M, P, I, T>>,
+    pub geometry: &'a InPlaceCell<Layer<M, P, I, T>>,
 }
 
 impl<M: Machine + Clone, P: ImageProcessor, I: Isp, T: Tables> DisplayRecords for GeometryServices<'_, M, P, I, T> {
