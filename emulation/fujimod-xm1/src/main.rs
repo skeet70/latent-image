@@ -5,6 +5,7 @@ use fujimod_xm1::guest::Press;
 use fujimod_xm1::machine::{KeyPulse, Machine};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::{peer_witness, power_hold::PowerHold, witness};
+use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufRead, Write},
@@ -12,7 +13,7 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: fujimod-xm1 --run RUN.json --update DAT --boot-rom ROM --output DIR [--witness CONTRACT.json | --peer-witness CONTRACT.json]\n\
+const USAGE: &str = "Usage: fujimod-xm1 --run RUN.json --update DAT --boot-rom ROM --output DIR [--witness CONTRACT.json | --peer-witness CONTRACT.json | --sd-ram-image FFBOOT.bin | --nand-command-watch control]\n\
 The caller validates DAT as X-M1 1.50-compatible. Commands on stdin:\n\
   key NAME HOLD RELEASE | run COUNT | quit\n";
 
@@ -26,6 +27,15 @@ struct Arguments {
     output: PathBuf,
     witness: Option<PathBuf>,
     peer_witness: Option<PathBuf>,
+    /// The receipt is `DIR/sd-ram-image.json`.
+    sd_boot: Option<SdBoot>,
+}
+
+enum SdBoot {
+    /// Swapped into DRAM at the ROM handoff.
+    Image(PathBuf),
+    /// The NAND boot with the same command watch.
+    NandControl,
 }
 
 fn arguments() -> Result<Arguments, String> {
@@ -35,6 +45,7 @@ fn arguments() -> Result<Arguments, String> {
     let mut output = None;
     let mut witness = None;
     let mut peer_witness = None;
+    let mut sd_boot = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(flag) = args.next() {
         let value = args.next().map(PathBuf::from).ok_or_else(|| USAGE.to_owned())?;
@@ -45,15 +56,17 @@ fn arguments() -> Result<Arguments, String> {
             Some("--output") => output = Some(value),
             Some("--witness") => witness = Some(value),
             Some("--peer-witness") => peer_witness = Some(value),
+            Some("--sd-ram-image") => sd_boot = Some(SdBoot::Image(value)),
+            Some("--nand-command-watch") if value.as_os_str() == "control" => sd_boot = Some(SdBoot::NandControl),
             _ => return Err(USAGE.into()),
         }
     }
-    if witness.is_some() && peer_witness.is_some() {
-        return Err("first-stage and peer witnesses are mutually exclusive".into());
+    if [witness.is_some(), peer_witness.is_some(), sd_boot.is_some()].into_iter().filter(|given| *given).count() > 1 {
+        return Err("first-stage witness, peer witness and SD boot watch are mutually exclusive".into());
     }
     match (run, update, boot_rom, output) {
         (Some(run), Some(update), Some(boot_rom), Some(output)) => {
-            Ok(Arguments { run, update, boot_rom, output, witness, peer_witness })
+            Ok(Arguments { run, update, boot_rom, output, witness, peer_witness, sd_boot })
         }
         _ => Err(USAGE.into()),
     }
@@ -142,8 +155,8 @@ fn drive() -> Result<(), String> {
     let boot_rom = read(&arguments.boot_rom)?;
     std::fs::create_dir_all(&arguments.output).map_err(|e| format!("{}: {e}", arguments.output.display()))?;
     let power_hold_log = std::env::var_os("XM1_POWER_HOLD_LOG").map(PathBuf::from);
-    if power_hold_log.is_some() && (arguments.witness.is_some() || arguments.peer_witness.is_some()) {
-        return Err("XM1_POWER_HOLD_LOG applies only to the route driver, not a witness".into());
+    if power_hold_log.is_some() && (arguments.witness.is_some() || arguments.peer_witness.is_some() || arguments.sd_boot.is_some()) {
+        return Err("XM1_POWER_HOLD_LOG applies only to the route driver without an SD RAM image".into());
     }
     if let Some(path) = &arguments.peer_witness {
         let contract = peer_witness::PeerContract::parse(&read(path)?)?;
@@ -154,7 +167,7 @@ fn drive() -> Result<(), String> {
     let mut session = run::open(&document, &update, &boot_rom)?;
     session.board.set_execution_policy(document.execution_policy.into())?;
     let boot = document.boot_instructions;
-    let machine = Machine::new(document, session)?;
+    let mut machine = Machine::new(document, session)?;
     let output = arguments.output;
     if let Some(contract_path) = &arguments.witness {
         let contract = witness::WitnessContract::parse(&read(contract_path)?)?;
@@ -164,20 +177,31 @@ fn drive() -> Result<(), String> {
         Some(path) => Some(PowerHold::begin(&machine, path)?),
         None => None,
     };
+    let mut substitution = match &arguments.sd_boot {
+        Some(SdBoot::Image(path)) => Some(Substitution::begin(&mut machine, &RamImage::read(path)?)?),
+        Some(SdBoot::NandControl) => Some(Substitution::control(&machine)?),
+        None => None,
+    };
+    let receipt = output.join("sd-ram-image.json");
     let mut driver = Driver { machine, output, frames: 0 };
-    let result = interact(&mut driver, boot, &mut power_hold);
-    match (result, power_hold.map(|log| log.finish(&driver.machine))) {
-        (Err(route), Some(Err(log))) => Err(format!("{route}; power-hold log: {log}")),
-        (Err(route), _) => Err(route),
-        (Ok(()), Some(Err(log))) => Err(format!("power-hold log: {log}")),
-        (Ok(()), _) => Ok(()),
+    let result = interact(&mut driver, boot, &mut power_hold, &mut substitution);
+    let substituted = substitution.map(|open| open.finish(&driver.machine, &receipt));
+    match (result, power_hold.map(|log| log.finish(&driver.machine)), substituted) {
+        (Err(route), Some(Err(log)), _) => Err(format!("{route}; power-hold log: {log}")),
+        (Err(route), _, _) => Err(route),
+        (Ok(()), Some(Err(log)), _) => Err(format!("power-hold log: {log}")),
+        (Ok(()), _, Some(Err(receipt))) => Err(format!("SD RAM image receipt: {receipt}")),
+        (Ok(()), _, _) => Ok(()),
     }
 }
 
-fn interact(driver: &mut Driver, boot: u64, power_hold: &mut Option<PowerHold>) -> Result<(), String> {
+fn interact(driver: &mut Driver, boot: u64, power_hold: &mut Option<PowerHold>, substitution: &mut Option<Substitution>) -> Result<(), String> {
     driver.machine.run(boot);
     if let Some(log) = power_hold {
         log.stop(&driver.machine, "boot");
+    }
+    if let Some(open) = substitution {
+        open.stop(&driver.machine);
     }
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
@@ -191,6 +215,9 @@ fn interact(driver: &mut Driver, boot: u64, power_hold: &mut Option<PowerHold>) 
         let result = command(driver, &line);
         if let (Some(log), Ok(true) | Err(_)) = (power_hold.as_mut(), &result) {
             log.stop(&driver.machine, &line);
+        }
+        if let (Some(open), Ok(true) | Err(_)) = (substitution.as_mut(), &result) {
+            open.stop(&driver.machine);
         }
         match result {
             Ok(false) => break,

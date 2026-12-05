@@ -1,0 +1,78 @@
+-- | Admission of an input DAT against a reference: synthetic containers whose section tables
+-- place every component in its own 128 KiB window.
+module Main where
+
+import Control.Monad (unless)
+import Data.Bits (complement)
+import qualified Data.ByteString as B
+import Data.Word (Word32)
+import qualified FujiAF.UpdateContainer as U
+import RecoveryFirmware (Firmware, readFirmware)
+import SdRamImage
+import System.Environment (getEnv)
+import System.FilePath ((</>))
+
+mainLength :: Int
+mainLength = 0xb00000
+
+-- | Segment flash windows 0..7: loaders A and B, resources 2 and 3, images 4 and 5, plain, reserved.
+windows :: [Word32]
+windows = [0x80000,0xa0000,0xc0000,0xe0000,0x160000,0x180000,0x1a0000,0x1c0000]
+
+put :: Int -> B.ByteString -> B.ByteString -> B.ByteString
+put offset value bytes = B.take offset bytes <> value <> B.drop (offset + B.length value) bytes
+
+flip' :: Int -> B.ByteString -> B.ByteString
+flip' offset bytes = put offset (B.singleton (complement (B.index bytes offset))) bytes
+
+-- | Flash media with the section table at `0x140000`.
+media :: B.ByteString
+media = foldr (\(offset,value) bytes -> put offset (U.putWord32 value) bytes) (B.replicate mainLength 0) $
+  [(0x140000,0x4061c040),(0x140004,0x4061c010),(0x140040+8*36,0xffffffff)]
+  ++ concat [[(entry,fromIntegral index),(entry+20,flash),(entry+24,0x20000)] | (index,flash) <- zip [0 :: Int ..] windows, let entry = 0x140040+36*index]
+
+-- | A container around `flash`, with its checksums.
+container :: B.ByteString -> B.ByteString
+container flash =
+  let body = B.map complement flash
+      header = foldr (\(offset,value) bytes -> put offset (U.putWord32 value) bytes) (B.replicate U.stagingLength 0)
+        [ (0,4),(0x240,fromIntegral mainLength),(0x244,fromIntegral mainLength),(0x250,fromIntegral mainLength)
+        , (U.mainChecksumOffset,U.mainChecksum body),(0x24c,U.auxChecksum B.empty),(0x258,U.auxChecksum B.empty) ]
+  in header <> body
+
+load :: FilePath -> String -> B.ByteString -> IO Firmware
+load directory name bytes = do
+  let path = directory </> name
+  B.writeFile path bytes
+  readFirmware path
+
+expect :: String -> Bool -> IO ()
+expect name ok = unless ok (ioError (userError ("failed: " ++ name)))
+
+changed :: Either Refusal Admitted -> Either Refusal [Component]
+changed = fmap admittedChanged
+
+main :: IO ()
+main = do
+  directory <- getEnv "TEST_TMPDIR"
+  reference <- load directory "reference.DAT" (container media)
+  let admitted name flash = admitInput reference <$> load directory name (container flash)
+  same <- admitted "same.DAT" media
+  expect "an identical input changes no component" (changed same == Right [])
+  loader <- admitted "loader-a.DAT" (flip' 0x80010 media)
+  expect "a loader-A difference is admitted as LoaderA" (changed loader == Right [LoaderA])
+  several <- admitted "several.DAT" (flip' 0x40100 (flip' 0x160010 (flip' 0x180010 (flip' 0x900100 media))))
+  expect "boot-record, image and bank differences are admitted" (changed several == Right [BootRecords,Image4,Image5,BankRecordWindow])
+  resource <- admitted "resource-2.DAT" (flip' 0xc0010 media)
+  expect "a resource-2 difference is refused" (changed resource == Left (MediaOutsideComponents 0xc0010))
+  plain <- admitted "plain.DAT" (flip' 0x1a0004 (flip' 0x160010 media))
+  expect "a plain-image difference is refused beside an admitted one" (changed plain == Left (MediaOutsideComponents 0x1a0004))
+  table <- admitted "table.DAT" (flip' 0x140300 media)
+  expect "a section-table difference is refused" (changed table == Left (MediaOutsideComponents 0x140300))
+  config <- admitted "config.DAT" (flip' 0x100 media)
+  expect "a configuration difference is refused" (changed config == Left (MediaOutsideComponents 0x100))
+  beyond <- admitted "beyond-bank.DAT" (flip' 0xa60000 media)
+  expect "a difference after the bank window is refused" (changed beyond == Left (MediaOutsideComponents 0xa60000))
+  identity <- admitInput reference <$> load directory "identity.DAT" (put 0x10 (B.singleton 1) (container media))
+  expect "a container identity difference is refused" (changed identity == Left (ContainerHeaderDiffers 0x10))
+  putStrLn "sd-ram-image admission tests passed"

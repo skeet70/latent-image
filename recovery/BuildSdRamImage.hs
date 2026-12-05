@@ -1,0 +1,143 @@
+{-# LANGUAGE OverloadedStrings #-}
+module Main where
+
+import BootCard (configBytes)
+import Control.Exception (SomeException, bracket, displayException, try)
+import Control.Monad (forM, unless)
+import Data.Aeson (Value (..), encode, object, (.=))
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Lazy as BL
+import Data.List (isPrefixOf)
+import FirmwareComponents (DecoderExecutable (..))
+import qualified FujiAF.Host as H
+import Numeric (showHex)
+import RecoveryFirmware (Firmware (..), FirmwareDigest (..), readFirmware, resolve)
+import SdRamImage
+import System.Directory (canonicalizePath, createDirectory, removeDirectoryRecursive)
+import System.Environment (getArgs)
+import System.Exit (exitFailure)
+import System.FilePath ((</>), addTrailingPathSeparator, takeDirectory, takeFileName)
+import System.IO (hPutStrLn, stderr)
+
+usage :: String
+usage = unlines
+  [ "usage: build-sd-ram-image FFLZD build OFFICIAL_DAT [--candidate DAT] PRIVATE_DATA_SUBDIRECTORY"
+  , "       build-sd-ram-image FFLZD compare-fujimod OFFICIAL_DAT FUJIMOD_FFBOOT FUJIMOD_FFSYS PRIVATE_DATA_SUBDIRECTORY"
+  ]
+
+privateOutput :: FilePath -> IO FilePath
+privateOutput given = do
+  output <- resolve given
+  root <- resolve "private-data" >>= canonicalizePath
+  parent <- canonicalizePath (takeDirectory output)
+  H.ensure (takeFileName output `notElem` ["", ".", ".."] && addTrailingPathSeparator root `isPrefixOf` addTrailingPathSeparator parent) "output must be a new directory beneath private-data"
+  createDirectory output
+  pure output
+
+withWork :: FilePath -> (FilePath -> IO a) -> IO a
+withWork output = bracket (createDirectory work >> pure work) removeDirectoryRecursive
+  where work = output </> "work"
+
+admit :: OfficialDat -> Firmware -> IO Admitted
+admit official input = either (H.failH . refusalText) pure (admitInput (officialFirmware official) input)
+
+hexWord :: Integral a => a -> String
+hexWord value = "0x" ++ showHex (toInteger value) ""
+
+datValue :: Firmware -> Value
+datValue firmware = let FirmwareDigest digest = firmwareDigest firmware in object ["path" .= firmwarePath firmware, "sha256" .= digest]
+
+build :: DecoderExecutable -> FilePath -> Maybe FilePath -> FilePath -> IO ()
+build decoder officialPath candidatePath outArg = do
+  official <- readOfficialDat officialPath
+  input <- maybe (pure (officialFirmware official)) readFirmware candidatePath
+  admitted <- admit official input
+  output <- privateOutput outArg
+  image <- withWork output $ \work -> composeSdRamImage decoder work Production official admitted
+  config <- powerHoldSystemConfig official
+  let ffboot = renderImage image
+      ffsys = configBytes config
+  bootDigest <- H.sha256 ffboot
+  sysDigest <- H.sha256 ffsys
+  regions <- forM (imagePlacements image) $ \placement -> do
+    digest <- H.sha256 (placementBytes placement)
+    pure (object
+      [ "region" .= show (placementName placement), "address" .= hexWord (placementAddress placement)
+      , "bytes" .= B.length (placementBytes placement), "source" .= show (placementSource placement), "sha256" .= digest ])
+  let manifest = object
+        [ "schema" .= (1 :: Int)
+        , "route" .= ("a0: stock first boot record with NAND loads skipped, preloaded flag set" :: String)
+        , "official_dat" .= datValue (officialFirmware official)
+        , "input_dat" .= datValue input
+        , "input_changed_components" .= map show (admittedChanged admitted)
+        , "ffboot" .= object ["bytes" .= B.length ffboot, "sha256" .= bootDigest]
+        , "ffsys" .= object ["bytes" .= B.length ffsys, "sha256" .= sysDigest]
+        , "patches" .= [object ["address" .= hexWord (patchAddress p), "before" .= hexWord (patchBefore p), "after" .= hexWord (patchAfter p), "purpose" .= show (patchPurpose p)] | p <- imagePatches image]
+        , "regions" .= regions
+        , "bank_record" .= fmap (\bank -> object
+            [ "load" .= hexWord (bankLoad bank), "bytes" .= bankLength bank, "crc32" .= hexWord (bankCrc bank)
+            , "build_id" .= hexWord (bankBuildId bank), "bss" .= [hexWord (bankBssBegin bank), hexWord (bankBssEnd bank)] ]) (imageBank image)
+        ]
+  B.writeFile (output </> "ffboot.bin") ffboot
+  B.writeFile (output </> "ffsys.bin") ffsys
+  BL.writeFile (output </> "manifest.json") (encode manifest <> "\n")
+  putStrLn ("input components changed from official: " ++ unwords (map show (admittedChanged admitted)))
+  putStrLn (output </> "ffboot.bin" ++ ": " ++ show (B.length ffboot) ++ " bytes, sha256 " ++ bootDigest)
+  putStrLn (output </> "ffsys.bin" ++ ": " ++ show (B.length ffsys) ++ " bytes, sha256 " ++ sysDigest)
+  putStrLn "No camera, card or USB I/O was performed."
+
+stubRange :: (Int,Int)
+stubRange = (0x103000,0x1031d8)
+
+compareFujimod :: DecoderExecutable -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+compareFujimod decoder officialPath ffbootPath ffsysPath outArg = do
+  official <- readOfficialDat officialPath
+  stub <- readMarkerStub ffbootPath
+  fujiBoot <- H.readRegular (32*1024*1024) =<< resolve ffbootPath
+  fujiSys <- H.readRegular 4096 =<< resolve ffsysPath
+  admitted <- admit official (officialFirmware official)
+  output <- privateOutput outArg
+  (comparison,production) <- withWork output $ \work -> do
+    fujimodMode <- composeSdRamImage decoder work (FujiModComparison stub) official admitted
+    stockOnly <- composeSdRamImage decoder work Production official admitted
+    pure (renderImage fujimodMode,renderImage stockOnly)
+  ffsys <- configBytes <$> powerHoldSystemConfig official
+  comparisonDigest <- H.sha256 comparison
+  sysDigest <- H.sha256 ffsys
+  productionDigest <- H.sha256 production
+  fujiBootDigest <- H.sha256 fujiBoot
+  fujiSysDigest <- H.sha256 fujiSys
+  let bootEqual = comparison == fujiBoot
+      sysEqual = ffsys == fujiSys
+      differences = byteDifferences production fujiBoot
+      inStub (offset,_,_) = offset >= fst stubRange && offset < snd stubRange
+      listed = filter (not . inStub) differences
+      report = unlines $
+        [ "FujiMod ffboot.bin " ++ fujiBootDigest
+        , "FujiMod ffsys.bin  " ++ fujiSysDigest
+        , "comparison-mode ffboot.bin " ++ comparisonDigest ++ (if bootEqual then " equal" else " DIFFERS")
+        , "production ffsys.bin       " ++ sysDigest ++ (if sysEqual then " equal" else " DIFFERS")
+        , "production ffboot.bin      " ++ productionDigest
+        , "production vs FujiMod ffboot.bin: " ++ show (length differences) ++ " differing bytes, "
+            ++ show (length differences - length listed) ++ " of them in the marker stub [" ++ hexWord (fst stubRange) ++ "," ++ hexWord (snd stubRange) ++ ")"
+        , "offset production fujimod"
+        ] ++ [hexWord offset ++ " " ++ byte ours ++ " " ++ byte theirs | (offset,ours,theirs) <- listed]
+      byte value = let text = showHex value "" in replicate (2 - length text) '0' ++ text
+  unless (B.length production == B.length fujiBoot) (H.failH "production and FujiMod images differ in length")
+  writeFile (output </> "self-check.txt") report
+  putStr report
+  unless (bootEqual && sysEqual) (H.failH "self-check failed: the comparison mode does not reproduce FujiMod's files")
+  putStrLn "self-check passed. No camera, card or USB I/O was performed."
+
+run :: [String] -> IO ()
+run (decoder:"build":official:"--candidate":candidate:[output]) = build (DecoderExecutable decoder) official (Just candidate) output
+run [decoder,"build",official,output] = build (DecoderExecutable decoder) official Nothing output
+run [decoder,"compare-fujimod",official,ffboot,ffsys,output] = compareFujimod (DecoderExecutable decoder) official ffboot ffsys output
+run _ = H.failH usage
+
+main :: IO ()
+main = do
+  result <- try (getArgs >>= run) :: IO (Either SomeException ())
+  case result of
+    Left e -> hPutStrLn stderr (displayException e) >> exitFailure
+    Right () -> pure ()
