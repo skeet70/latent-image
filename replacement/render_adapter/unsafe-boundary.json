@@ -24,6 +24,10 @@
       "reason": "Retained pane drawing services and resource pointers."
     },
     {
+      "path": "present.rs",
+      "reason": "Retained presenter callees and the volatile settings, menu and presenter cells the 0x816 arm reads and writes."
+    },
+    {
       "path": "frame.rs",
       "reason": "Retained VGLIB frame-step state at 0x8e2098, its stage-0 display buffers as transferred publisher tokens, guest RAM as scene resource regions, frame callbacks, stock frame services and the retained OpenVG and EGL client calls."
     }

@@ -15,6 +15,7 @@ mod picker;
 mod tree;
 mod pane;
 mod calls;
+mod present;
 #[cfg(rb_render_frame_owned)]
 mod frame;
 

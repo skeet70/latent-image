@@ -122,6 +122,7 @@ genrule(
     visibility = [
         "//replacement/modal_runtime:__pkg__",
         "//replacement/recipe_ui:__pkg__",
+        "//replacement/render_adapter:__pkg__",
     ],
 )
 

@@ -112,6 +112,17 @@ RB_RENDER_CALL rb_render_call_bf963c, 0xbf963c, 0
 RB_RENDER_CALL rb_render_call_bf9660, 0xbf9660, 0
 RB_RENDER_CALL rb_render_call_bf9688, 0xbf9688, 0
 RB_RENDER_CALL rb_render_call_112eb38, 0x112eb38, 0
+RB_RENDER_CALL rb_render_call_d3cdfc, 0xd3cdfc, 0
+RB_RENDER_CALL rb_render_call_d297ac, 0xd297ac, 0
+RB_RENDER_CALL rb_render_call_d38d28, 0xd38d28, 0
+RB_RENDER_CALL rb_render_call_d18640, 0xd18640, 0
+RB_RENDER_CALL rb_render_call_d1f0e0, 0xd1f0e0, 0
+RB_RENDER_CALL rb_render_call_d18bc4, 0xd18bc4, 0
+RB_RENDER_CALL rb_render_call_d15904, 0xd15904, 0
+RB_RENDER_CALL rb_render_call_61d018, 0x61d018, 0
+RB_RENDER_CALL rb_render_call_61d1a4, 0x61d1a4, 0
+RB_RENDER_CALL rb_render_call_63c28c, 0x63c28c, 0
+RB_RENDER_CALL rb_render_call_d3b198, 0xd3b198, 0
 
 .section .text.rb_render_remainder,"ax",%progbits
 .balign 4

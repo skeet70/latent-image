@@ -64,6 +64,19 @@ The viewer's `recipe-bank-modal75-menu-engine` payload name is shared with rende
 
 The pane increment expands only the render variant to 228 publications and 97 activations. Its final logical and activation hooks are modal `0x00bfb028`, engine `0x00bf95c8`, tree `0x01164e1c`, picker `0x01163f2c`, pane `0x011662a0`. Rollback reverses that order. The bank's existing value-call publications `0x0116657c` and `0x011675c4` remain inside the pane body `[0x011662a0,0x011675ec)`: they precede the entry hook on installation and follow its removal on rollback. Stock fallback still executes those patched calls; the owned pane applies their node-1 navigation-child zero-resource rule in its value service.
 
+## Presenter `0x816` arm
+
+`present.rs` owns the `0x816` arm of the presenter `0x00d3d894` (`I5:d3e2e0-d40094`, NONMATCHING C, confirmed from the bytes): `0x635944(0)`, then the stock jump table's 134 nodes from `0x61d154()`, 100 case bodies, then `*(0x01467a08) = 0`. `rb_render_present(event)` runs it; `rb_render_present_d40094(event)` owns the `0x816` path of `0x00d40094` (`I5:d40094-d401c4`) and enters the owned arm where stock calls the presenter. Any other event halts `Presenter`/`PresenterEvent`, a node past 133 `Presenter`/`PresenterNode`. The callees go through `rb_render_call_*` trampolines and the bank's `rb_call_redraw`, `rb_call_preview_clear` and `rb_lifecycle_*` trampolines. No publication branches to these entries yet.
+
+`//emulation:presenter-arm-cases` runs stock `0xd3d894` with `r0 = 0x816` and `0xd40094`, and `//replacement/render_adapter:present-case-image`, with every callee a scripted stub and every cell the arm touches its own region. Per node it explores stock path by path, varying each cell the path read and each callee answer it consumed over the values the arm's comparisons separate, and requires the owned image to reproduce every path's events, preserved registers and memory. It fails unless every case body's words execute and every conditional word both passes and fails.
+
+```sh
+devenv shell -- host-build build //emulation:presenter-arm-cases //emulation:native-runner //replacement/render_adapter:present-case-image
+devenv shell -- run-output exec --label presenter-arm-cases -- bash -c 'bazel-bin/emulation/presenter-arm-cases --image5 private-data/analysis/x-m1-1.50/lz/id5-00bf1a00.bin --candidate bazel-bin/replacement/render_adapter/present-case-image.bin --symbols bazel-bin/replacement/render_adapter/present-case-image.symbols --output "$XM1_RUN_WORK/out" --runner bazel-bin/emulation/native-runner --jobs 14'
+```
+
+`//replacement/render_adapter:present-host-tests` checks the halt classes.
+
 ## Owned VGLIB frame step (`render-frame` variant)
 
 `--cfg rb_render_frame_owned` (`//replacement/render_adapter:arm-frame`, `//replacement/bank:bank-modal75-engine-render-frame`) adds `frame.rs` and `frame.S` to the render unit. Variant `modal75,menu-engine,render,render-frame` (`RB_RENDER_FRAME=1` for `build.sh` and `relink.sh`, wrapper `host/firmware/build-recipe-bank-modal-render-frame-ram.sh`) has 229 publications and 98 activations; its last activation is `0x006d7920`, old word `0xe92d49f0` (`push {r4-r8,r11,lr}`), after the tree, picker and pane hooks. Its allocation is `0x6dd00`: the render engine region starts at base + `0x1dd00` with extent `0x50000`, `0x30000` more than the render variant. The larger allocation moves each role's heap break, which the opcode-0xc geometry-request normalization covers. The 228-publication render variant and the property layout are unchanged.

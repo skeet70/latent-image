@@ -215,7 +215,18 @@
       "address": "0x0004da6c",
       "name": "rb_render_remainder",
       "source": "replacement/render_adapter/tree.rs; quotient and remainder, remainder in r1"
-    }
+    },
+    {"address": "0x00d3cdfc", "name": "rb_render_call_d3cdfc", "source": "replacement/render_adapter/present.rs; state range test"},
+    {"address": "0x00d297ac", "name": "rb_render_call_d297ac", "source": "replacement/render_adapter/present.rs; presenter dialog"},
+    {"address": "0x00d38d28", "name": "rb_render_call_d38d28", "source": "replacement/render_adapter/present.rs; presenter request 0xa00"},
+    {"address": "0x00d18640", "name": "rb_render_call_d18640", "source": "replacement/render_adapter/present.rs; presenter callee"},
+    {"address": "0x00d1f0e0", "name": "rb_render_call_d1f0e0", "source": "replacement/render_adapter/present.rs; presenter callee"},
+    {"address": "0x00d18bc4", "name": "rb_render_call_d18bc4", "source": "replacement/render_adapter/present.rs; presenter callee"},
+    {"address": "0x00d15904", "name": "rb_render_call_d15904", "source": "replacement/render_adapter/present.rs; 0xd40094 callee"},
+    {"address": "0x0061d018", "name": "rb_render_call_61d018", "source": "replacement/render_adapter/present.rs; 0xd40094 callee"},
+    {"address": "0x0061d1a4", "name": "rb_render_call_61d1a4", "source": "replacement/render_adapter/present.rs; 0xd40094 callee"},
+    {"address": "0x0063c28c", "name": "rb_render_call_63c28c", "source": "replacement/render_adapter/present.rs; 0xd40094 option test"},
+    {"address": "0x00d3b198", "name": "rb_render_call_d3b198", "source": "replacement/render_adapter/present.rs; 0xd40094 callee"}
   ],
   "stock_regions": [
     {
