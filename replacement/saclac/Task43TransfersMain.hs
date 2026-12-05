@@ -2,28 +2,30 @@
 -- | Binds the declared task-43 transfer rows to this link's driver stack inventory and renders their evidence.
 --
 -- A row names its site by function, instruction word and occurrence among that function's sites with that
--- word, sorted by offset; every such site needs a row. When the site's transfer register value can be
--- computed backwards from the site, through literal loads, moves and immediate arithmetic, it must be the
--- address of one of the row's targets; a row with `loads_target` requires that value. In a group of
--- same-word sites whose rows declare different targets, at most one row may bind a site whose value cannot
--- be computed.
+-- word, sorted by offset; every such site needs a row. A site's loaded values are collected back from the
+-- site over every incoming path in its function, through literal loads, moves and immediate arithmetic.
+-- When they can be collected, each must be the address of one of the row's targets; a row with
+-- `loads_target` requires them. In a group of same-word sites whose rows declare different targets, at most
+-- one row may bind a site whose values cannot be collected.
 --
--- Evidence placeholders: {site} the site address; {literal} the address of the literal the producer loads;
+-- Evidence placeholders: {site} the site address; {literal} the one literal address every path loads;
 -- {target:N} the address of owned target N; {slot:N} the one data word holding owned target N's address,
 -- and {slot:N-K} that address less K; {slots:N} every data word holding it, joined by "/"; {join} the last
--- branch target at or before the site in its function.
+-- branch target before the site, where at least two paths meet and from which the code runs straight to it.
 module Main (main) where
 
 import qualified A32
 import qualified ArmElf as E
 import Control.Monad (forM, forM_, unless, when)
+import Control.Monad.Trans.Class (lift)
+import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, put)
 import qualified Data.Aeson as J
 import Data.Aeson ((.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson.Types as J
 import Data.Bits (complement, shiftL, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
-import Data.List (intercalate, sortOn)
+import Data.List (intercalate, isPrefixOf, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -46,7 +48,10 @@ data Row = Row
   }
 
 -- | A value the transfer register holds at the site, and the literal it was loaded from.
-data Produced = Produced {producedValue :: Word32, producedLiteral :: Maybe Word32}
+data Produced = Produced {producedValue :: Word32, producedLiteral :: Maybe Word32} deriving (Eq, Ord)
+
+-- | A function's A32 instructions, outside `$d` data, and the in-function sources of each direct branch target.
+data Code = Code {codeStart :: Word32, codeInstructions :: M.Map Word32 A32.Instruction, codeBranchesTo :: M.Map Word32 [Word32]}
 
 main :: IO ()
 main = getArgs >>= \args -> case args of
@@ -57,10 +62,15 @@ main = getArgs >>= \args -> case args of
     L.writeFile output (J.encode bound)
   ["describe", elfPath, inventoryPath] -> do
     (elf, sites) <- load elfPath inventoryPath
+    let functions = functionsOf elf
     forM_ sites $ \site -> putStrLn $ concat
       [ hex (siteAddress site), "\t", siteSymbol site, "\t", hex (siteWord site), "\tr", show (siteRegister site), "\t"
-      , maybe "unresolved" (\p -> hex (producedValue p) ++ maybe "" (\at -> "\tliteral " ++ hex at) (producedLiteral p)) (produce elf site) ]
+      , case M.findWithDefault [] (siteSymbol site) functions of
+          [owner] -> maybe "unresolved" (intercalate ", " . map shown) (produce elf (codeOf elf owner) site)
+          found -> show (length found) ++ " symbol rows" ]
   _ -> die "usage: task43-transfers bind ELF INVENTORY_JSON DECLARATION_JSON OUTPUT_JSON | task43-transfers describe ELF INVENTORY_JSON"
+ where
+  shown p = hex (producedValue p) ++ maybe "" (\at -> " (literal " ++ hex at ++ ")") (producedLiteral p)
 
 load :: FilePath -> FilePath -> IO (E.Elf, [Site])
 load elfPath inventoryPath = do
@@ -93,9 +103,24 @@ parseRow = J.withObject "transfer row" $ \o ->
       (Nothing, Just address) -> pure (Retained address)
       _ -> fail "a transfer target needs exactly one owned symbol or retained address"
 
+functionsOf :: E.Elf -> M.Map String [E.Symbol]
+functionsOf elf = M.fromListWith (++) [(E.symbolName s, [s]) | s <- E.elfSymbols elf, E.symbolKind s == E.FunctionSymbol, E.symbolSize s > 0]
+
+codeOf :: E.Elf -> E.Symbol -> Code
+codeOf elf owner = Code start instructions branches
+ where
+  start = E.symbolValue owner
+  mapping = M.fromList [(E.symbolValue s, "$d" `isPrefixOf` E.symbolName s) | s <- E.elfSymbols elf, take 2 (E.symbolName s) `elem` ["$a", "$d"]]
+  instructions = M.fromList
+    [ (address, A32.decode address word)
+    | address <- [start, start + 4 .. start + E.symbolSize owner - 4]
+    , not (maybe False snd (M.lookupLE address mapping)), Just word <- [E.wordAt elf address] ]
+  branches = M.fromListWith (flip (++))
+    [ (target, [address]) | (address, A32.Branch _ False target) <- M.toList instructions, M.member target instructions ]
+
 bind :: E.Elf -> [Site] -> [Row] -> Either String [J.Value]
 bind elf sites rows = do
-  let functions = M.fromListWith (++) [(E.symbolName s, [s]) | s <- E.elfSymbols elf, E.symbolKind s == E.FunctionSymbol, E.symbolSize s > 0]
+  let functions = functionsOf elf
       groups = M.fromListWith (flip (++)) [((rowSymbol row, rowWord row), [row]) | row <- rows]
       address (Retained value) = Right value
       address (Owned name) = E.symbolValue <$> function name
@@ -112,13 +137,15 @@ bind elf sites rows = do
       site : _ | rowOccurrence row >= 0 -> Right site
       _ -> Left (described ++ " has " ++ show (length candidates) ++ " sites, not occurrence " ++ show (rowOccurrence row))
     targets <- mapM address (rowTargets row)
-    let produced = produce elf site
+    let code = codeOf elf owner
+        produced = produce elf code site
         at = described ++ " occurrence " ++ show (rowOccurrence row) ++ " at " ++ hex (siteAddress site)
     case produced of
-      Just p | producedValue p `notElem` targets -> Left (at ++ " loads " ++ hex (producedValue p) ++ ", which is none of its declared targets")
+      Just values | p : _ <- filter ((`notElem` targets) . producedValue) values ->
+        Left (at ++ " loads " ++ hex (producedValue p) ++ ", which is none of its declared targets")
       Nothing | rowLoadsTarget row -> Left (at ++ " loads no value computable from the link, and the row requires one of its targets")
       _ -> Right ()
-    evidence <- render elf functions owner site produced row
+    evidence <- render elf functions code site produced row
     pure ((rowSymbol row, rowWord row), (siteAddress site, produced), J.object ["offset" .= siteOffset site, "evidence" .= evidence])
   forM_ (M.toList groups) $ \(key@(name, word), group) -> do
     let present = length [() | site <- sites, siteSymbol site == name, siteWord site == word]
@@ -130,8 +157,8 @@ bind elf sites rows = do
   unless (S.size (S.fromList addresses) == length addresses) (Left "two transfer rows bind the same site")
   pure [value | (_, _, value) <- bound]
 
-render :: E.Elf -> M.Map String [E.Symbol] -> E.Symbol -> Site -> Maybe Produced -> Row -> Either String String
-render elf functions owner site produced row = go (rowEvidence row)
+render :: E.Elf -> M.Map String [E.Symbol] -> Code -> Site -> Maybe [Produced] -> Row -> Either String String
+render elf functions code site produced row = go (rowEvidence row)
  where
   go text = case break (== '{') text of
     (plain, []) -> Right plain
@@ -143,10 +170,10 @@ render elf functions owner site produced row = go (rowEvidence row)
   explain name reason = Left ("evidence placeholder {" ++ name ++ "} for " ++ rowSymbol row ++ " at " ++ hex (siteAddress site) ++ ": " ++ reason)
   placeholder name = case break (== ':') name of
     ("site", "") -> Right (hex (siteAddress site))
-    ("literal", "") -> maybe (explain name "the producer loads no literal") (Right . hex) (produced >>= producedLiteral)
-    ("join", "") -> case [target | (address, word) <- code, A32.Branch _ False target <- [A32.decode address word], target >= E.symbolValue owner, target <= siteAddress site] of
-      [] -> explain name "no branch target precedes the site"
-      targets -> Right (hex (maximum targets))
+    ("literal", "") -> case S.toList . S.fromList . map producedLiteral <$> produced of
+      Just [Just literal] -> Right (hex literal)
+      _ -> explain name "the site's paths do not all load one literal"
+    ("join", "") -> either (explain name) (Right . hex) (joinPoint code (siteAddress site))
     ("target", ':' : index) -> hex <$> ownedAddress name index
     ("slots", ':' : index) -> do
       address <- ownedAddress name index
@@ -169,7 +196,6 @@ render elf functions owner site produced row = go (rowEvidence row)
       [s] -> Right (E.symbolValue s)
       found -> explain name ("owned target " ++ symbol ++ " has " ++ show (length found) ++ " symbol rows")
     _ -> explain name "not an owned target index"
-  code = [(address, word) | address <- [E.symbolValue owner, E.symbolValue owner + 4 .. E.symbolValue owner + E.symbolSize owner - 4], Just word <- [E.wordAt elf address]]
   slots address =
     [ E.sectionAddress section + fromIntegral offset
     | section <- E.elfSections elf, E.sectionAllocated section, not (E.sectionExecutable section), E.sectionType section == 1
@@ -179,49 +205,105 @@ render elf functions owner site produced row = go (rowEvidence row)
   number ('0' : 'x' : digits) | [(n, "")] <- readHex digits = Just n
   number digits = readMaybe digits
 
--- | The value the site's transfer register holds, found by walking back from the site within its function.
-produce :: E.Elf -> Site -> Maybe Produced
-produce elf site = solve (10 :: Int) (siteAddress site - 4) (siteRegister site)
+-- | The last branch target at or before the site, when at least two paths reach it and every instruction from it
+-- to the site falls through.
+joinPoint :: Code -> Word32 -> Either String Word32
+joinPoint code site = case [target | target <- M.keys (codeBranchesTo code), target <= site] of
+  [] -> Left "no branch target precedes the site"
+  targets -> do
+    let point = maximum targets
+        between = [M.lookup address (codeInstructions code) | address <- [point, point + 4 .. site - 4], point < site]
+    when (length (predecessors code point) < 2) (Left (hex point ++ " has one incoming path"))
+    unless (all (maybe False fallsThrough) between) (Left ("the code from " ++ hex point ++ " does not run straight to the site"))
+    pure point
+
+predecessors :: Code -> Word32 -> [Word32]
+predecessors code pc =
+  [pc - 4 | pc /= codeStart code, Just instruction <- [M.lookup (pc - 4) (codeInstructions code)], fallsThrough instruction]
+    ++ M.findWithDefault [] pc (codeBranchesTo code)
+
+fallsThrough :: A32.Instruction -> Bool
+fallsThrough instruction = case instruction of
+  A32.Branch cond False _ -> not (always cond)
+  A32.BranchExchange cond False _ -> not (always cond)
+  A32.LoadMultiple cond _ _ _ registers | A32.Reg 15 `elem` registers -> not (always cond)
+  A32.Load cond _ _ (A32.Reg 15) _ _ _ -> not (always cond)
+  A32.DataProcessing cond op _ (A32.Reg 15) _ _ | op `notElem` [A32.TST, A32.TEQ, A32.CMP, A32.CMN] -> not (always cond)
+  _ -> True
+
+-- | Every value the site's transfer register can hold, collected over every incoming path within its function.
+-- A conditional write splits the path into one where its condition held and one where it did not; later
+-- conditional instructions under the same flags follow that outcome. `Nothing` when a path reaches the
+-- function entry or an instruction whose effect on the register is not tracked, or when the walk exceeds its
+-- budget.
+produce :: E.Elf -> Code -> Site -> Maybe [Produced]
+produce elf code site = case evalStateT (before S.empty Nothing (siteAddress site) (siteRegister site)) (4096 :: Int) of
+  Just values@(_ : _) -> Just (S.toList (S.fromList values))
+  _ -> Nothing
  where
-  start = siteAddress site - siteOffset site
-  solve depth at register
-    | depth < 0 || at < start = Nothing
+  before :: S.Set (Word32, Int, Maybe (A32.Cond, Bool)) -> Maybe (A32.Cond, Bool) -> Word32 -> Int -> StateT Int Maybe [Produced]
+  before seen assumed pc register
+    | S.member (pc, register, assumed) seen = pure []
     | otherwise = do
-        word <- E.wordAt elf at
-        let instruction = A32.decode at word
-            continue = solve depth (at - 4) register
-            clobbered = register < 4 || register == 12 || register == 14
-        case instruction of
-          A32.Branch _ True _ -> if clobbered then Nothing else continue
-          A32.BranchExchange _ True _ -> if clobbered then Nothing else continue
-          A32.Branch cond False _ -> if always cond then Nothing else continue
-          A32.BranchExchange cond False _ -> if always cond then Nothing else continue
-          _ | not (writes register instruction) -> continue
-            | not (always (condition instruction)) -> Nothing
-            | otherwise -> value depth at instruction
-  value depth at instruction = case instruction of
-    A32.MoveWide _ _ v -> plain v
-    A32.MoveTop _ (A32.Reg rd) v -> (\low -> low {producedValue = (v `shiftL` 16) .|. (producedValue low .&. 0xffff)}) <$> solve (depth - 1) (at - 4) rd
-    A32.DataProcessing _ A32.MOV _ _ _ (A32.Immediate v) -> plain v
-    A32.DataProcessing _ A32.MVN _ _ _ (A32.Immediate v) -> plain (complement v)
-    A32.DataProcessing _ A32.MOV _ _ _ (A32.ShiftedImmediate (A32.Reg rm) A32.LSL 0) -> solve (depth - 1) (at - 4) rm
+        fuel <- get
+        when (fuel <= 0) (lift Nothing)
+        put (fuel - 1)
+        case predecessors code pc of
+          [] -> lift Nothing
+          sources -> concat <$> mapM (after (S.insert (pc, register, assumed) seen) assumed register) sources
+  after seen assumed register at = case instruction of
+    A32.Branch _ True _ | clobbered -> lift Nothing
+    A32.BranchExchange _ True _ | clobbered -> lift Nothing
+    _ | not (writes register instruction) -> before seen (earlier assumed) at register
+      | always cond -> value seen (earlier assumed) at instruction
+      | otherwise -> case decided of
+          Just True -> value seen (earlier assumed) at instruction
+          Just False -> before seen (earlier assumed) at register
+          Nothing -> (++) <$> value seen (earlier (Just (cond, True))) at instruction <*> before seen (earlier (Just (cond, False))) at register
+   where
+    instruction = codeInstructions code M.! at
+    cond = condition instruction
+    clobbered = register < 4 || register == 12 || register == 14
+    decided = case assumed of
+      Just (known, held) | known == cond -> Just held
+                         | known == A32.negateCond cond -> Just (not held)
+      _ -> Nothing
+    earlier outcome = if setsFlags instruction then Nothing else outcome
+  value seen assumed at instruction = case instruction of
+    A32.MoveWide _ _ v -> pure [plain v]
+    A32.MoveTop _ (A32.Reg rd) v -> map (\low -> low {producedValue = (v `shiftL` 16) .|. (producedValue low .&. 0xffff)}) <$> before seen assumed at rd
+    A32.DataProcessing _ A32.MOV _ _ _ (A32.Immediate v) -> pure [plain v]
+    A32.DataProcessing _ A32.MVN _ _ _ (A32.Immediate v) -> pure [plain (complement v)]
+    A32.DataProcessing _ A32.MOV _ _ _ (A32.ShiftedImmediate (A32.Reg rm) A32.LSL 0) -> before seen assumed at rm
     A32.DataProcessing _ op _ _ (A32.Reg rn) (A32.Immediate v) | Just f <- arithmetic op -> do
-      base <- if rn == 15 then pure (Produced (at + 8) Nothing) else solve (depth - 1) (at - 4) rn
-      pure base {producedValue = f (producedValue base) v}
+      bases <- if rn == 15 then pure [plain (at + 8)] else before seen assumed at rn
+      pure [base {producedValue = f (producedValue base) v} | base <- bases]
     A32.Load _ A32.Word False _ (A32.Reg 15) (A32.OffsetImmediate offset) A32.OffsetOnly -> do
       let literal = fromIntegral (toInteger at + 8 + toInteger offset)
-      loaded <- E.wordAt elf literal
-      pure (Produced loaded (Just literal))
+      loaded <- lift (E.wordAt elf literal)
+      pure [Produced loaded (Just literal)]
+    _ -> lift Nothing
+  plain v = Produced v Nothing
+  arithmetic op = case op of
+    A32.ADD -> Just (+)
+    A32.SUB -> Just (-)
+    A32.ORR -> Just (.|.)
+    A32.BIC -> Just (\a b -> a .&. complement b)
     _ -> Nothing
-   where
-    plain v = Just (Produced v Nothing)
-    arithmetic op = case op of
-      A32.ADD -> Just (+)
-      A32.SUB -> Just (-)
-      A32.ORR -> Just (.|.)
-      A32.BIC -> Just (\a b -> a .&. complement b)
-      _ -> Nothing
-  always (A32.Cond c) = c == 14
+
+always :: A32.Cond -> Bool
+always (A32.Cond c) = c == 14
+
+setsFlags :: A32.Instruction -> Bool
+setsFlags instruction = case instruction of
+  A32.DataProcessing _ _ flags _ _ _ -> flags
+  A32.WriteApplicationFlags _ _ -> True
+  A32.Branch _ link _ -> link
+  A32.BranchExchange _ link _ -> link
+  A32.Compute {} -> True
+  A32.Multiply {} -> True
+  A32.Rejected _ -> True
+  _ -> False
 
 writes :: Int -> A32.Instruction -> Bool
 writes register instruction = case instruction of
@@ -237,6 +319,8 @@ writes register instruction = case instruction of
   A32.Store _ _ _ (A32.Reg rn) _ indexing -> indexing /= A32.OffsetOnly && rn == register
   A32.LoadMultiple _ (A32.Reg rn) _ writeback registers -> A32.Reg register `elem` registers || (writeback && rn == register)
   A32.StoreMultiple _ (A32.Reg rn) _ writeback _ -> writeback && rn == register
+  A32.Branch {} -> False
+  A32.BranchExchange {} -> False
   A32.WriteApplicationFlags _ _ -> False
   A32.Hint _ -> False
   _ -> True

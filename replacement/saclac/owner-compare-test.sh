@@ -142,6 +142,12 @@ if callback_cells "$work/cells-without-second.tsv"; then
   exit 1
 fi
 "$jq" -e '.undeclared_cells == [{offset:4,field:"second"}] and .wiring_mismatches == []' "$cells_verdict"
+printf '0x8\tthird\tdispatch\t0\n' | cat "$work/cells.tsv" - > "$work/cells-with-third.tsv"
+if callback_cells "$work/cells-with-third.tsv"; then
+  printf 'unexpected acceptance of a callback cell the layout lacks\n' >&2
+  exit 1
+fi
+"$jq" -e '.absent_cells == [{offset:8,field:"third"}] and .undeclared_cells == [] and .wiring_mismatches == []' "$cells_verdict"
 write_address "$cells" 4 initialize
 if callback_cells "$work/cells.tsv"; then
   printf 'unexpected acceptance of a miswired callback cell\n' >&2

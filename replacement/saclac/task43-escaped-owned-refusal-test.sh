@@ -9,7 +9,8 @@ refused() {
   [[ $status != 0 ]] || { echo "accepted $1"; exit 1; }
   awk -v text="$2" 'index($0, text) {seen = 1} END {exit !seen}' "$work/refusal.log" || { echo "refusal of $1 does not say: $2"; cat "$work/refusal.log"; exit 1; }
 }
-declared() { "$jq" --indent 2 "$1" "$declaration" > "$work/declaration.json"; }
+declared() { "$jq" --indent 2 "$@" "$declaration" > "$work/declaration.json"; }
+edited_fields() { awk -F '\t' -v OFS='\t' "$1" "$fields" > "$work/fields.tsv"; }
 callback=$(awk -F '\t' 'NR == 2 {split($3, names, ","); print names[1]}' "$fields")
 
 awk -v name="$callback" '$NF != name' "$symbols" > "$work/symbols"
@@ -24,6 +25,21 @@ refused "callback aliases with different addresses" "have different addresses in
 { cat "$fields"; printf '0x0\tvalue\txm1_saclac_driver\n'; } > "$work/fields.tsv"
 refused "a malformed callback field row" "has 3 fields, not 4" "$symbols" "$work/fields.tsv" "$declaration"
 
+edited_fields 'NR == 2 {$1 = "0x10000"} {print}'
+refused "a callback offset outside OWNER" "callback cell offset 0x10000 is not a word inside OWNER" "$symbols" "$work/fields.tsv" "$declaration"
+
+edited_fields 'NR == 2 {$1 = "3de0"} {print}'
+refused "a callback offset that is not hexadecimal" "callback cell offset 3de0 is not hexadecimal" "$symbols" "$work/fields.tsv" "$declaration"
+
+edited_fields 'NR == 2 {print; $2 = $2 ".again"} {print}'
+refused "a repeated callback offset" "callback field offsets repeat" "$symbols" "$work/fields.tsv" "$declaration"
+
+edited_fields '{print} END {$1 = "0x0"; print}'
+refused "a repeated callback field" "callback fields repeat" "$symbols" "$work/fields.tsv" "$declaration"
+
+edited_fields 'NR == 2 {$4 = "4"} {print}'
+refused "a nonzero callback target offset" "has target offset 4, not 0" "$symbols" "$work/fields.tsv" "$declaration"
+
 declared '.sites[0].symbol = "xm1_saclac_absent_transfer_function"'
 refused "a transfer function the link lacks" "transfer table function xm1_saclac_absent_transfer_function is not in the link" "$symbols" "$fields" "$work/declaration.json"
 
@@ -34,6 +50,45 @@ awk 'index($0, "not occurrence 7") {seen = 1} END {exit !seen}' "$work/refusal.l
 
 declared '.sites[0].word = 0'
 refused "a transfer word the function lacks" "transfer table function $first has no transfer word 0x0 in the link" "$symbols" "$fields" "$work/declaration.json"
+
+duplicated=$(awk '$3 ~ /^[tT]$/ && $2 != "00000000" {rows[$4]++} END {for (name in rows) if (rows[name] > 1) {print name; exit}}' "$symbols")
+declared --arg s "$duplicated" '.sites[0].symbol = $s'
+refused "a transfer function with several symbol rows" "transfer table function $duplicated has" "$symbols" "$fields" "$work/declaration.json"
+awk 'index($0, "symbol rows in the link") {seen = 1} END {exit !seen}' "$work/refusal.log"
+
+declared '(.sites[] | select(.evidence | startswith("calc/src/adjust/shot_trace.rs: write_selections")) | .loads_target) = true'
+refused "an untraceable site on a loads_target row" "loads no value computable from the link" "$symbols" "$fields" "$work/declaration.json"
+
+"$check" --stack-inventory "$elf" xm1_saclac_driver "$work/inventory.json" > /dev/null
+read -r untraced word < <("$transfers" describe "$elf" "$work/inventory.json" | sort | awk -F '\t' '
+  {key = $2 " " $3; total[key]++; if ($5 == "unresolved") unresolved[key]++}
+  END {for (key in total) if (total[key] == 2 && unresolved[key] == 2) {print key; exit}}')
+declared --arg s "$untraced" --argjson w "$((word))" \
+  '.sites += [{symbol: $s, word: $w, occurrence: 0, evidence: "a", targets: [{retained: 16018464}]}, {symbol: $s, word: $w, occurrence: 1, evidence: "b", targets: [{retained: 16018468}]}]'
+refused "two untraceable sites with different targets" "has rows with different targets, and more than one binds a site whose loaded value cannot be computed" "$symbols" "$fields" "$work/declaration.json"
+
+declared '[.sites | to_entries | group_by([.value.symbol, .value.word])[] | select(length == 2 and .[0].value.targets == .[1].value.targets)][0] as [$a, $b] | .sites[$b.key].occurrence = $a.value.occurrence'
+refused "two rows binding one site" "two transfer rows bind the same site" "$symbols" "$fields" "$work/declaration.json"
+
+declared '(.sites[] | select(.symbol | contains("12StockEntries11header_byte")) | .targets) |= map(select(.retained != 7668716))'
+refused "a join where one path loads an undeclared target" "loads 0x7503ec, which is none of its declared targets" "$symbols" "$fields" "$work/declaration.json"
+
+declared '.sites[0].evidence += " {unknown}"'
+refused "an unknown evidence placeholder" "evidence placeholder {unknown} for $first" "$symbols" "$fields" "$work/declaration.json"
+awk 'index($0, "unknown placeholder") {seen = 1} END {exit !seen}' "$work/refusal.log"
+
+declared '(.sites[] | select(.evidence | startswith("config/src/profile.rs")) | .evidence) |= sub("\\{slots:0\\}"; "{slot:0}")'
+refused "a slot held by two data words" "2 data words hold" "$symbols" "$fields" "$work/declaration.json"
+
+declared '(.sites[] | select(.evidence | startswith("calc/src/adjust/shot_trace.rs: write_selections")) | .evidence) += " {literal}"'
+refused "a literal on an untraceable site" "the site's paths do not all load one literal" "$symbols" "$fields" "$work/declaration.json"
+
+declared '(.sites[] | select(.evidence | startswith("calc/src/adjust/shot_trace.rs: the trace_selection")) | .evidence) += " {join}"'
+refused "a join with no preceding branch target" "no branch target precedes the site" "$symbols" "$fields" "$work/declaration.json"
+
+declared '(.sites[] | select(.symbol | contains("16StockScanLibrary")) | select(.occurrence == 2) | .evidence) += " {join}"'
+refused "a join with one incoming path" "has one incoming path" "$symbols" "$fields" "$work/declaration.json"
+
 group=$("$jq" -r '[.sites | group_by([.symbol, .word])[] | select(length > 1)][0][0].symbol' "$declaration")
 "$jq" --indent 2 --arg s "$group" '.sites |= (([to_entries[] | select(.value.symbol == $s) | .key] | max) as $last | del(.[$last]))' "$declaration" > "$work/declaration.json"
 refused "a same-word site without a row" "transfer table function $group has" "$symbols" "$fields" "$work/declaration.json"

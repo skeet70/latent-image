@@ -324,10 +324,22 @@
       "word": 3778019089,
       "occurrence": 0,
       "loads_target": true,
-      "evidence": "Linked A32 literal producer before {site}; stock witnesses: 0xf067d4 (retired entry or call chain seeded by action load 0xefcb08, 0xf134bc), 0xf068fc (retired entry or call chain seeded by action load 0xefcb08, 0xf134c0).",
+      "evidence": "profile_records/src/stock/mod.rs: header_byte_entry maps the five SharedHeaderByte readers, and every path to {site} loads one of them through a linked A32 literal producer. Stock witnesses (task43-retained-provenance.jsonl): 0xf067d4 calls 0x74e648, 0xf24c0c calls 0x74f9a4, 0xf47358 calls 0x74fa2c, 0xf3be28 calls 0x74fc64, 0xf398e0 calls 0x7503ec.",
       "targets": [
         {
           "retained": 7661128
+        },
+        {
+          "retained": 7666084
+        },
+        {
+          "retained": 7666220
+        },
+        {
+          "retained": 7666788
+        },
+        {
+          "retained": 7668716
         }
       ]
     },
