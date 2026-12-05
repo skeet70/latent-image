@@ -87,7 +87,7 @@ Scope: X-M1 1.50 cardless RAM-push engine-only controlled-RTC cutover: the quali
 
 ## Stock hardware baselines
 
-See the [general heap](../reports/stock-heap-survey.md#backing-memory-and-distinct-mechanisms), [task stacks](../reports/rtos-platform-options.md#stock-task-stack-touched-depths), [IMAGE SIZE phase](../reports/full-system-emulation.md#1110-image-size-pipeline-event-boundary), [camera service](../reports/adjustment-and-service-interfaces.md#body-specific-backups-and-stored-gate) and [AF console](../reports/af-observe-instruments-150.md#4-where-the-wall-is) reports.
+See the [general heap](../reports/stock-heap-survey.md#backing-memory-and-distinct-mechanisms), [task stacks](../reports/rtos-platform-options.md#stock-task-stack-touched-depths), [IMAGE SIZE phase](../reports/full-system-emulation.md#1110-image-size-pipeline-event-boundary), [camera service](../reports/adjustment-and-service-interfaces.md#body-specific-backups-and-stored-gate), [AF console](../reports/af-observe-instruments-150.md#4-where-the-wall-is) and [device fidelity](../reports/emulator-device-fidelity-audit.md#42-body-b-results-parts-a-and-b) reports.
 
 <!-- evidence-record E-BODY-B-ADJ-BACKUP-150 -->
 
@@ -136,6 +136,86 @@ E-BODY-B-AF-CONSOLE-LIMIT-150: On body B, a console bracket spanning 2 half-pres
 Scope: One console bracket in an ordinary boot of stock X-M1 1.50 body B, with the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
 
 <!-- /evidence-record E-BODY-B-AF-CONSOLE-LIMIT-150 -->
+
+<!-- evidence-record E-BODY-B-DECODE-TEST-REFUSAL-150 -->
+
+E-BODY-B-DECODE-TEST-REFUSAL-150: On body B, the RAM-pushed first-stage decode test refused at its input check when MENU opened the shooting menu: state 0x00000003 (refused stream), stream CRC 0x85c169e8 over 0x00146567 bytes at 0x42e40000 against the pinned record CRC 0x20159a32, after 0x0000002b handler calls on core 0x00004003, with jobs 0x00000000, produced 0x00000000, reset_polls 0x00000000, clock_held 0x00000000, route_held 0x00000000 and clock_closed 0x00000000. The payload's record shows all five header words at 0x42e40000 as 0x8080fefe, the stock display fill word. A record read before MENU found state 0x00000000 and 0x00000000 handler calls. After a battery-out reboot the comparator passed 12 of 12 checks, with the hook words at 0x00bfb028 and the slot at 0x015c22ac back at stock. Cause, static-inference from the 1.50 images and the pushed runtime: stock 0x00ec5f48 fills 0x42e40000 with 0x8080fefe for width*height*2 bytes and posts job 0x2f03, called from system-control module 10 (0x00ec3864) on a display reconfiguration, so after boot 0x42e40000 is a live stock display buffer, not a retained copy of image 4. The install path stores nothing in that range and sends every 0x450006 query with the callback slot retargeted, and the payload reads 0x42e40000 through an MPU region that is already non-cacheable, so neither the install nor a cached view caused the mismatch.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one decode-test session on Day 2 (2026-12-05 UTC) under the owner's go, at the shooting screen with no card change. The cause rests on static reading of the pinned images and runtime.bin, frozen in the cited analysis.
+
+<!-- /evidence-record E-BODY-B-DECODE-TEST-REFUSAL-150 -->
+
+<!-- evidence-record E-BODY-B-DECODE-INPUT-PROBE-150 -->
+
+E-BODY-B-DECODE-INPUT-PROBE-150: In an ordinary body B boot with no RAM push, five 248-byte windows of 0x42e40000 (head, +0x10000, +0x80000, +0x100000 and the record tail at 0x42f86470) matched the stock compressed image-4 record: 5 of 5 at idle and 5 of 5 with the shooting menu open.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, the battery-out boot after the press-key session, read-ram only, Day 2 (2026-12-05 UTC).
+
+<!-- /evidence-record E-BODY-B-DECODE-INPUT-PROBE-150 -->
+
+<!-- evidence-record E-BODY-B-PRESS-KEY-MENU-OK-150 -->
+
+E-BODY-B-PRESS-KEY-MENU-OK-150: On body B, press-key menu-ok published press 0x00000001 and release 0x00000081 with statuses 0x00000000 and 0x00000000 and restored its callback slot and output descriptor in two runs at the idle shooting screen, and the shooting menu did not open either time. In the traced run the console holds the injected press from task 0x24 at tick 5740 and the release at tick 6060 (320 ticks; the journal's press-to-release query gap was 3.22 s), the UI long-press event 0x0a10 from timer task 0x09 270 ticks after the press, and no {03,01,0x020c} or 0x0837 at the release (menu opened: false). A physical long-hold bracket (L1) shows the same timer, as press tick, release tick, hold, 0x0a10 delay from the press, menu opened at release: [{"expiry_after_press_ticks":271,"hold_ticks":293,"menu_open_at_release":false,"press_tick":14069,"release_tick":14362,"reply_0837_at_release":false,"sender":"25"},{"expiry_after_press_ticks":270,"hold_ticks":327,"menu_open_at_release":false,"press_tick":14517,"release_tick":14844,"reply_0837_at_release":false,"sender":"25"},{"expiry_after_press_ticks":null,"hold_ticks":248,"menu_open_at_release":true,"press_tick":14944,"release_tick":15192,"reply_0837_at_release":true,"sender":"25"}]. Cause: each injected hold (the first run's was 3.21 s) outlasted the UI's 2,700 ms long-press timer, so the UI took the long-press path and the release did nothing. Source-inspected from NONMATCHING decomp: ui_m74_action_84 arms the one-shot through FUN_00d0bbec, FUN_00d0a978 clears its handle at 0x0094f970 and sends 0x0a10 on expiry, and ui_m74_action_97 returns at once on release when the handle is clear.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, Day 2 (2026-12-05 UTC): two press-key runs under the owner's gos with binary 5d504bad925e6b7781c9abc8b345a896f9d625322ac6a4395893077d607d9860, the second inside a console bracket in a battery-out boot, and one physical MENU/OK bracket in a later battery-out boot. Console ticks are about 10 ms.
+
+<!-- /evidence-record E-BODY-B-PRESS-KEY-MENU-OK-150 -->
+
+<!-- evidence-record E-BODY-B-STOCK-ATTACH-150 -->
+
+E-BODY-B-STOCK-ATTACH-150: Body B enumerated as 04cb:ff80 on port 5-2 at all 32 stock attaches from device 10 to 41, with 32 enumeration attempts and 0 kernel error lines, so none was retried. 27 of them were power-switch cycles under the attach watcher, which counted 0 with a retry.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, ordinary boots with no card on Day 2 (2026-12-05 UTC): 5 attaches in the session's boots and 27 from power-switch cycles.
+
+<!-- /evidence-record E-BODY-B-STOCK-ATTACH-150 -->
+
+<!-- evidence-record E-BODY-B-CONSOLE-RESTART-150 -->
+
+E-BODY-B-CONSOLE-RESTART-150: On body B, camera-observe console-controls refused two boots that followed a power-switch off with "last console slot is not pristine" and "last console slot is not pristine", and admitted the boot after a battery-out restart with Console (Slot 234) (Tick 2730) (Tick 2789).
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one controls check per boot, read-ram only, Day 2 (2026-12-05 UTC).
+
+<!-- /evidence-record E-BODY-B-CONSOLE-RESTART-150 -->
+
+<!-- evidence-record E-BODY-B-FIDELITY-BOOT-INPUTS-150 -->
+
+E-BODY-B-FIDELITY-BOOT-INPUTS-150: In an ordinary cardless body B boot after a power-switch off, the boot-time GPIO port mirror at 0x400a0000 read ports 0-15 as ["0xd6e","0x0","0x2ff","0x300","0x3dc2","0x4","0x3e","0x4","0x80","0x0","0x0","0x8","0xe8","0xd2","0x0","0xf"], the companion boot status at 0x400a00c0 read 0x12, and the companion header at 0x400a00d0 read a4 17 74 00 d0 07 01 ff 00 80 01 07 00 00 aa c8, its 16 bytes summing to 0 mod 256. Interrupt line 0x5e's handler packet held handler 0x42840 at priority 15. Console slots 0-15 held type ["0f"] records at ticks [127878,127879].
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, F1 part A: one read-ram pass at the shooting screen, USB attached about 10 s after boot, Day 2 (2026-12-05 UTC).
+
+<!-- /evidence-record E-BODY-B-FIDELITY-BOOT-INPUTS-150 -->
+
+<!-- evidence-record E-BODY-B-IRQ-SAVE-SLOTS-150 -->
+
+E-BODY-B-IRQ-SAVE-SLOTS-150: Over 600 idle passes and 600 passes during AF half-presses on body B, the domain-A IRQ nesting counter at 0x400545a4 read {"0":600} and {"0":600} (value: passes), and word 0 of all 16 save slots at 0x40054500 was 0 in every pass (0 and 0 slots ever nonzero). Word 1 held a line in these slots, as slot, line, passes: idle [{"line":31,"line_hex":"0x1f","samples":562,"slot":7},{"line":94,"line_hex":"0x5e","samples":38,"slot":7},{"line":69,"line_hex":"0x45","samples":24,"slot":13}]; AF [{"line":31,"line_hex":"0x1f","samples":541,"slot":7},{"line":94,"line_hex":"0x5e","samples":59,"slot":7},{"line":10,"line_hex":"0xa","samples":598,"slot":8},{"line":92,"line_hex":"0x5c","samples":3,"slot":10},{"line":55,"line_hex":"0x37","samples":18,"slot":11},{"line":15,"line_hex":"0xf","samples":3,"slot":12},{"line":69,"line_hex":"0x45","samples":7,"slot":13},{"line":88,"line_hex":"0x58","samples":2,"slot":13}]; every other word 1 read 0xffffffff. Stock acknowledge (loader A 0x43194-0x431a8) stores the +0x1c0 read and the line together, at the slot named by the line's packet priority, and init and EOI store {0, 0xffffffff}, so every {0, line} slot was written by an acknowledge whose +0x1c0 read returned 0. The model's law, top active line or 0xffff, would store {line, line}, as the FujiMod calibration dump does for line 0x45 in slot 13.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, F1 part B: read-ram of the slot table and counter every 100 ms in the same boot as part A, Day 2 (2026-12-05 UTC). The acknowledge and EOI stores are byte-read in loaders A and B.
+
+<!-- /evidence-record E-BODY-B-IRQ-SAVE-SLOTS-150 -->
+
+<!-- evidence-record E-BODY-B-FUJIMOD-SD-ENTRY-150 -->
+
+E-BODY-B-FUJIMOD-SD-ENTRY-150: On body B, the boot ROM's SD route entered on cold start 2 from a card holding only FujiMod's ffsys.bin (c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e) and ffboot.bin (0d501a1bba7869b30214df71974f698bcdff0e93940ba8362e10bc42ccfa3ab1). The owner held Fn and the sub-command dial at switch-on and DISP/BACK at the green lamp flash, which came about 15 to 19 s after switch-on; the firmware-update prompt lit about 21 to 25 s after switch-on. No update was confirmed: the supply was cut at the prompt, the card read back with the same two files and digests, and the next ordinary boot's gate read gave f7=01 80=22 81=ff a2=00 with window 0 c16c5e7ad8b1fadd7109c5f2e1190c68226fcd29472d0169a9d678247f558872, identical to the post-commit read (true), journal 3d4eaf14876887707e54e9ff104e058528f2eb22d5fed5d317b6cf1fc13f1217. [INFERENCE] Start 1, with no DISP/BACK call before the screen, probably also entered through the SD image and continued to normal shooting: it stayed dark for about 17.5 s after switch-on, and a faint green point shows only in the frame where the screen lit.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, F3 entry-only on Day 2 (2026-12-05 UTC) under the owner's H2 go, dummy battery, USB unplugged during the starts. The card's ffsys.bin has power-hold bit 0 of +0x10 = 1. Timings come from the webcam clip at 2 frames per second and a whisper transcription of the owner's calls, about ±1 s; the green flash and the button holds are owner-reported and webcam-observed.
+
+<!-- /evidence-record E-BODY-B-FUJIMOD-SD-ENTRY-150 -->
+
+<!-- evidence-record E-BODY-B-CPU-IDENTITY-150 -->
+
+E-BODY-B-CPU-IDENTITY-150: The TS1 sampler on body B read CP15 on core 0x00004003, entered at CPSR 0x60000053 (mode 0x13 SVC, T 0, F 1, I 0, A 0). MIDR 0x411fc144: implementer 0x41 (ARM), variant 1, architecture 0xf, part 0xc14 (Cortex-R4), revision 4, so Cortex-R4 r1p4. MPIDR 0x00000000. MPUIR 0x00000800: 8 regions, unified (S 0). SCTLR 0x00e5187d: M 1 (MPU on), A 0, C 1 (data cache on), Z 1 (branch prediction on), I 1 (instruction cache on), V 0 (low vectors), RR 0, BR 0, DZ 0, FI 1, VE 0, EE 0, NMFI 0, TE 0, IE 0, with the should-be-one bits 6:3 at 15 and bits 16, 18, 22 and 23 at [1,1,1,1]. ACTLR 0x00000020. CLIDR 0x09000003: level 1 type 3 (separate instruction and data caches), LoC 1, LoUU 1. CCSIDR 0xf00fe019 for both caches (equal: true): 32-byte lines, 4 ways, 128 sets, 16384 bytes each, write-through, write-back, read-allocate and write-allocate support [1,1,1,1]. ATCM region register 0x70000011: base 0x70000000, size code 4 (8 KiB), enabled 1; BTCM register 0x00000000 (disabled). PMNC 0x41141800: implementer 0x41, PMU id 0x14, 3 event counters, counters off at entry (E 0); saved and restored equal (true) with 0 restore mismatches.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one RAM-pushed timer_sampler session (TimerSampler ef199ffb1, independently reviewed) under the owner's go in a battery-out boot on Day 2 (2026-12-05 UTC); core 0 only, peer not parked. Comparators before and after: 12 and 12 of 12.
+
+<!-- /evidence-record E-BODY-B-CPU-IDENTITY-150 -->
+
+<!-- evidence-record E-BODY-B-TIMER-CPU-RATE-150 -->
+
+E-BODY-B-TIMER-CPU-RATE-150: With IRQ and FIQ masked (CPSR 0x600000d3), the TS1 sampler on body B core 0 read the kernel timer reload as 30000 and took 4096 counter reads from 8372 to 10210 (1838 counts): 0 decreases, 0 values at or above the period, 2257 repeats, largest step 1, 0.449 counts per read. Instructions per counter step by class, with the PMU's instructions-executed count, dual-issued pairs, cycles per instruction and cycles per step between the K = 64 and K = 1024 spans: [{"body_instructions":1920,"class":"tight","cycles_per_instruction":2,"cycles_per_step":101.1,"dual_issue_pairs":0,"inference_minstr_per_s_by_median":152,"instructions_events":1920,"per_step_by_median":50.5,"per_step_by_min":51.9},{"body_instructions":990,"class":"dependent-add","cycles_per_instruction":0.98,"cycles_per_step":97.4,"dual_issue_pairs":15,"inference_minstr_per_s_by_median":297,"instructions_events":990,"per_step_by_median":99,"per_step_by_min":110},{"body_instructions":990,"class":"independent-mix","cycles_per_instruction":0.55,"cycles_per_step":90,"dual_issue_pairs":480,"inference_minstr_per_s_by_median":495,"instructions_events":990,"per_step_by_median":165,"per_step_by_min":165},{"body_instructions":990,"class":"warm-loads","cycles_per_instruction":0.99,"cycles_per_step":108.4,"dual_issue_pairs":15,"inference_minstr_per_s_by_median":330,"instructions_events":990,"per_step_by_median":110,"per_step_by_min":110}]. The executed-instruction event equals the body instruction count in every class, so it counts both halves of a dual-issued pair. The model declares 24 instructions per board tick and 4 board ticks per counter step, shared by runnable cores: 96 per step for one core, 48 each for two. [INFERENCE, assuming 3 counter steps per µs: 30,000 per 10 ms kernel tick] A read takes about 150 ns, the masked span lasted about 612.7 µs, the per-class figures inference_minstr_per_s_by_median above are million instructions per second, and cycles per step times 3 is the core clock in MHz.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, the same TS1 session as E-BODY-B-CPU-IDENTITY-150: core 0, peer not parked, code, samples, load buffer and stack in cached DRAM, 8 valid spans per variant.
+
+<!-- /evidence-record E-BODY-B-TIMER-CPU-RATE-150 -->
 
 ## Fixed owned image
 
