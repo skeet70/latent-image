@@ -189,6 +189,7 @@ impl ExposureWork {
         }
     }
 
+    #[inline(never)] // task 43 stack bound under fat LTO
     fn begin_live(&mut self, record: RecordHandle, lens_reference: LensReference, boundary: &mut impl Boundary) {
         boundary.trace(Trace::ExposureBegun);
         self.setup = ExposureSetup {

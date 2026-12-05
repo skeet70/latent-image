@@ -246,6 +246,7 @@ fn word(value: u32) -> Argument { Argument::Word(value) }
 
 fn enter(machine: &impl Machine, address: u32, arguments: &[Argument]) -> u32 { machine.enter_with(address, arguments, &mut []) }
 
+#[inline(never)] // task 43 stack bound under fat LTO
 fn read_bytes<const N: usize>(machine: &impl Machine, address: u32) -> [u8; N] {
     core::array::from_fn(|index| {
         let at = address.wrapping_add(index as u32);

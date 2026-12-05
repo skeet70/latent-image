@@ -251,6 +251,7 @@ enum FieldKind { Word, Half, SignedHalf }
 
 /// The 12-byte statistics descriptor of 0x7567ec (0x9190f0) and the five 552-byte entries its third
 /// word names.
+#[inline(never)] // task 43 stack bound under fat LTO
 pub fn area_statistics(descriptor: &[u8; 12], entries: &[u8; ENTRIES * AREA_ENTRY_BYTES]) -> AreaStatistics {
     let mut statistics = AreaStatistics { present: word(descriptor, 0).unwrap_or(0), layout: descriptor[4], ..AreaStatistics::default() };
     for (index, entry) in statistics.entries.iter_mut().enumerate() {
@@ -282,6 +283,7 @@ const SUMMARY_TAG: u32 = 0x5354_5253;
 const SUMMARY_END_TAG: u32 = 0x4c41_5253;
 
 /// Every word 0xf16ae0 stores for `summary`, as (offset from `FRAME_SUMMARY`, value), in no order.
+#[inline(never)] // task 43 stack bound under fat LTO
 pub fn summary_words(summary: &FrameSummary, mut store: impl FnMut(u32, u32)) {
     store(0, SUMMARY_TAG);
     store(0x99c, SUMMARY_END_TAG);

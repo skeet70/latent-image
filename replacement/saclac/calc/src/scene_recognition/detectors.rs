@@ -509,6 +509,7 @@ impl SceneRecognition {
     }
 
     /// Whether the frame changed from the reference frame by `detector`'s measure (table 0xf52c54).
+    #[inline(never)] // task 43 stack bound under fat LTO
     pub fn changed_from_reference(&mut self, ports: &mut impl DetectorPorts, handle: RecordHandle, detector: ChangeDetector) -> bool {
         let noted = self.evaluation.against_reference.reference.note;
         match detector {
@@ -545,6 +546,7 @@ impl SceneRecognition {
 
     /// Whether the frame changed from the snapshot by `detector`'s measure; the stationary
     /// detector also records its decision in the stationary history (table 0xf52c6c).
+    #[inline(never)] // task 43 stack bound under fat LTO
     pub fn changed_from_snapshot(&mut self, ports: &mut impl DetectorPorts, handle: RecordHandle, detector: ChangeDetector) -> bool {
         let noted = self.evaluation.snapshot;
         match detector {

@@ -291,6 +291,7 @@ fn announce_frame(parameters: HalfPressParameters, boundary: &mut impl Client) -
     Some(frame)
 }
 
+#[inline(never)] // task 43 stack bound under fat LTO
 fn dump_frame<P: Boundary>(frame: Frame, shot: &mut impl PreparationShot<P>, boundary: &mut P) {
     let argument = boundary.setting(Setting::DumpArgument);
     if boundary.adjustment(Adjustment::StatisticsDump) & 0x80 != 0 { shot.dump_statistics(frame, argument == 1, boundary); }

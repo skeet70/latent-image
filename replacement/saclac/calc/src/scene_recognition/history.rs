@@ -171,6 +171,7 @@ impl SceneRecognition {
 
     /// Notes the frame as a reference with `recognition`, makes the primary codes the reference
     /// codes, and records the group hint (0xf4d968). Without a source the note's grid is zero.
+    #[inline(never)] // task 43 stack bound under fat LTO
     pub(crate) fn note_reference(&mut self, memory: &mut impl StockMemory, recognition: Recognition) {
         let code = Code::of(recognition);
         if code.recordable() {

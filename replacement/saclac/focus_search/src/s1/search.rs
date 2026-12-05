@@ -234,6 +234,7 @@ pub(super) struct Search {
 }
 
 impl Search {
+    #[inline(never)] // task 43 stack bound under fat LTO
     pub const fn new() -> Self {
         Self {
             phase: None,
@@ -362,6 +363,7 @@ impl Search {
 
     /// 0xf26a60: forget the last search and choose where the next one starts, or `None` when
     /// the record does not run the S1 search.
+    #[inline(never)] // task 43 stack bound under fat LTO
     pub fn initialize(&mut self, ports: &mut impl S1Ports) -> Option<Stepping> {
         let record = ports.record();
         if ports.setting(Setting::S1Search) == 0 || record.selection != 0 || !(4..=6).contains(&record.mode) {

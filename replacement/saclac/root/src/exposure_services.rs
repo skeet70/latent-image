@@ -130,6 +130,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: ImageProcessor, I: Isp, 
     fn correction_needed(&mut self) -> bool {
         self.state.context.borrow().selection.range_is_valid(self.calculation.services)
     }
+    #[inline(never)] // task 43 stack bound under fat LTO
     fn request_correction(&mut self, setup: &ExposureSetup) -> CorrectionRequest {
         let mut context = self.state.context.borrow_mut();
         if setup.mode.0 == 7 { context.binding = binding(setup); }

@@ -91,6 +91,7 @@ fn summarize_entry(entry: &AreaEntry) -> EntrySummary {
     EntrySummary { values, weights, means, fields: entry.fields }
 }
 
+#[inline(never)] // task 43 stack bound under fat LTO
 pub fn summarize(statistics: &AreaStatistics) -> FrameSummary {
     if statistics.present == 0 { return FrameSummary { present: 0, detail: None }; }
     let entries = statistics.entries.map(|entry| (entry.id != 0).then(|| summarize_entry(&entry)));

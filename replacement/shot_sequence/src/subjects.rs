@@ -154,6 +154,7 @@ impl Candidates {
         }
     }
 
+    #[inline(never)] // task 43 stack bound under fat LTO
     fn primary(&mut self, lens_reference: LensReference, boundary: &mut impl Boundary) {
         let query = Self::query(lens_reference, boundary);
         let detection = boundary.primary_detect(24, &query);

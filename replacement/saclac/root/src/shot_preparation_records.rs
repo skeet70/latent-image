@@ -47,6 +47,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q> Records for 
     fn clear_exposure_record(&mut self) {
         let _ = self.services.borrow_mut().records.write_shared(self.record, &s::group_18::AT_00E0, [0; 64]);
     }
+    #[inline(never)] // task 43 stack bound under fat LTO
     fn area_statistics(&mut self) -> AreaStatistics {
         let services = self.services.borrow();
         let descriptor = services.shared_bytes(self.record, &s::group_16::AREA_STATISTICS);
