@@ -52,6 +52,8 @@ pub enum Wrap {
 pub enum Availability {
     Queried,
     Fixed,
+    /// A word other than 0 and 1, in a record read from memory.
+    Other(u32),
 }
 
 /// Node word `+0x18`.

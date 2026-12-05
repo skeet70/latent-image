@@ -1,13 +1,13 @@
 use crate::block::{decode, last_move_writes, mirror, DecodeError, RecordAddress, RecordTable, BLOCK_LEN, LAST_MOVE_LEN};
 use crate::engine::{
-    apply, Effect, EngineResult, EngineServices, Notify, Refusal, RowWord, SnapshotSlot, StageEvent, StageId, StageKind,
+    apply, Effect, EngineResult, EngineServices, Notify, Refusal, SnapshotSlot, StageEvent, StageId, StageKind,
     StageNode, UiStateWord,
 };
 use crate::frame::{
     FrameDepth, MenuClass, MenuFrameSnapshot, NodeId, NodeType, PageNumber, RowIndex, RowToken, RowsPerPage, ScrollTop,
     VisibleCount, VisibleOrdinal,
 };
-use crate::state::{CursorFrame, EngineState, LastMove, MenuOpen, RowCount, RowState, StackDepth, ROW_STATES, STACK_FRAMES};
+use crate::state::{CursorFrame, EngineState, LastMove, MenuOpen, OpenNode, RowCount, RowState, StackDepth, ROW_STATES, STACK_FRAMES};
 use crate::tree::{
     Availability, Node, NodeRef, NodeWord10, Remember, Row, RowChild, Tree, TreeIdentity, Values, Wrap, REGISTRY_SLOTS,
 };
@@ -102,7 +102,7 @@ fn closed() -> EngineState {
 
 fn at(node: NodeRef, live: CursorFrame, total: u32, depth: u32) -> EngineState {
     EngineState {
-        node: Some(node),
+        node: OpenNode::Tree(node),
         word10: NodeWord10::new(0x2a),
         live,
         total: RowCount::new(total),
@@ -118,7 +118,7 @@ enum Call {
     Perform(Effect),
     Availability(MenuClass, RowToken),
     InitialRow(StageKind, StageNode, MenuClass),
-    RowWord(NodeRef, RowIndex, RowWord),
+    Memory(u32),
     LiveSnapshot,
     UiState,
 }
@@ -128,7 +128,7 @@ enum Call {
 struct Answers {
     availability: Vec<RowState>,
     initial_row: Vec<Option<RowToken>>,
-    row_words: Vec<u32>,
+    memory: Vec<(u32, u32)>,
     records: Vec<(RecordAddress, NodeRef)>,
     ui_state: u32,
     calls: Vec<Call>,
@@ -149,13 +149,20 @@ impl EngineServices for Answers {
         self.initial_row.remove(0)
     }
 
-    fn row_word(&mut self, _: &EngineState, node: NodeRef, row: RowIndex, word: RowWord) -> u32 {
-        self.calls.push(Call::RowWord(node, row, word));
-        self.row_words.remove(0)
+    fn memory_word(&mut self, address: u32) -> u32 {
+        self.calls.push(Call::Memory(address));
+        self.memory.iter().find(|(at, _)| *at == address).map_or(0, |(_, word)| *word)
     }
 
-    fn node_at(&mut self, record: RecordAddress) -> Option<NodeRef> {
-        self.records.iter().find(|(address, _)| *address == record).map(|(_, node)| *node)
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode {
+        self.records.iter().find(|(address, _)| *address == record).map_or(OpenNode::Record(record), |(_, node)| OpenNode::Tree(*node))
+    }
+
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress {
+        match node {
+            OpenNode::Tree(node) => RECORD_ADDRESSES[node.index()],
+            OpenNode::Record(address) => address,
+        }
     }
 
     fn live_snapshot(&mut self, _: &EngineState) -> MenuFrameSnapshot {
@@ -256,13 +263,13 @@ fn last_move_pair_stores_each_word_that_differs() {
 }
 
 #[test]
-fn decode_refuses_values_outside_the_block_domains() {
+fn decode_refuses_words_outside_the_block_domains_and_keeps_unknown_records() {
     let (block, last_move) = mirror(&at(PICKER, frame(0, 0, 4, 0), 4, 1), &RECORDS);
     let mut unknown_record = block;
     unknown_record[0..4].copy_from_slice(&0x0078_0004u32.to_le_bytes());
     assert_eq!(
-        decode(&unknown_record, &last_move, &TREE, &RECORDS),
-        Err(DecodeError::UnknownRecord(RecordAddress::new(0x0078_0004)))
+        decode(&unknown_record, &last_move, &TREE, &RECORDS).map(|state| state.node),
+        Ok(OpenNode::Record(RecordAddress::new(0x0078_0004)))
     );
     let mut classifier = block;
     classifier[0x428] = 3;
@@ -270,7 +277,7 @@ fn decode_refuses_values_outside_the_block_domains() {
     let other_tree = RecordTable { tree: TreeIdentity([8; 32]), records: &RECORD_ADDRESSES };
     assert_eq!(decode(&block, &last_move, &TREE, &other_tree), Err(DecodeError::TableMismatch));
     let zero_block = [0u8; BLOCK_LEN];
-    assert_eq!(decode(&zero_block, &[0; LAST_MOVE_LEN], &TREE, &RECORDS).expect("closed").node, None);
+    assert_eq!(decode(&zero_block, &[0; LAST_MOVE_LEN], &TREE, &RECORDS).expect("closed").node, OpenNode::NONE);
 }
 
 #[test]
@@ -398,7 +405,7 @@ fn push_notifies_before_it_asks_availability_and_opens_the_child_at_its_initial_
     let transition = run(&state, 0xe, 1, 0x1d, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
     let after = transition.state;
-    assert_eq!(after.node, Some(PICKER));
+    assert_eq!(after.node, OpenNode::Tree(PICKER));
     assert_eq!(after.depth, StackDepth::new(2));
     assert_eq!(after.stack[1], frame(1, 1, 3, 0));
     assert_eq!(after.remembered[1], RowToken::new(0x21));
@@ -420,13 +427,14 @@ fn push_notifies_before_it_asks_availability_and_opens_the_child_at_its_initial_
 fn push_keeping_a_restored_cursor_past_the_rows_reads_the_words_after_them() {
     let mut state = at(PAGE, frame(1, 1, 3, 0), 3, 1);
     state.stack[2] = frame(20, 19, 20, 13);
-    let mut answers =
-        Answers { availability: vec![RowState::OFFERED; 4], initial_row: vec![None], row_words: vec![2, 2], ..Answers::default() };
+    let values = 0x0090_0000;
+    let memory = vec![(0x0078_0080 + 0x20, values), (values + 8 * 20, 2)];
+    let mut answers = Answers { availability: vec![RowState::OFFERED; 4], initial_row: vec![None], memory, ..Answers::default() };
     let transition = run(&state, 0xe, 1, 0x1d, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
     assert_eq!(transition.state.live, frame(20, 2, 4, 0));
-    assert_eq!(&answers.calls[7..9], &[Call::RowWord(PICKER, RowIndex::new(20), RowWord::Token); 2]);
-    assert_eq!(answers.calls[9], Call::Perform(Effect::StoreFromBlock { slot: SnapshotSlot::new(1) }));
+    assert!(answers.calls.contains(&Call::Memory(values + 8 * 20)));
+    assert!(answers.calls.contains(&Call::Perform(Effect::StoreFromBlock { slot: SnapshotSlot::new(1) })));
 }
 
 #[test]
@@ -439,7 +447,7 @@ fn push_into_a_node_without_selectable_rows_pops_back_and_reopens_the_parent() {
     let transition = run(&state, 0xe, 1, 0x1d, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
     let after = transition.state;
-    assert_eq!(after.node, Some(PAGE));
+    assert_eq!(after.node, OpenNode::Tree(PAGE));
     assert_eq!(after.depth, StackDepth::new(1));
     assert_eq!(after.live, frame(1, 1, 3, 0));
     assert_eq!(after.stack[2], frame(2, 2, 4, 0));
@@ -471,7 +479,7 @@ fn pop_restores_the_parent_cursor() {
     let transition = run(&state, 0xf, 1, 0x1a, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
     let after = transition.state;
-    assert_eq!(after.node, Some(PAGE));
+    assert_eq!(after.node, OpenNode::Tree(PAGE));
     assert_eq!(after.depth, StackDepth::new(1));
     assert_eq!(after.stack[2], frame(0, 0, 4, 0));
     assert_eq!(after.live, frame(1, 1, 3, 0));
@@ -487,7 +495,7 @@ fn a_pop_below_the_first_stack_frame_restores_the_words_before_the_stack() {
     let mut answers = Answers::offering(1);
     let transition = run(&state, 0xf, 1, 0x1a, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
-    assert_eq!(transition.state.node, Some(TOP));
+    assert_eq!(transition.state.node, OpenNode::Tree(TOP));
     assert_eq!(transition.state.depth, StackDepth::new(u32::MAX));
     assert_eq!(transition.state.stack[0], frame(1, 1, 3, 0));
     assert_eq!(transition.state.live.cursor, RowIndex::new(1));
@@ -512,7 +520,7 @@ fn open_steps_past_a_hidden_initial_row() {
     let transition = run(&state, 1, 1, 0, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
     let after = transition.state;
-    assert_eq!(after.node, Some(PAGE));
+    assert_eq!(after.node, OpenNode::Tree(PAGE));
     assert_eq!(after.menu_open, MenuOpen::Open);
     assert_eq!(after.depth, StackDepth::new(1));
     assert_eq!(after.stack, [CursorFrame::ZERO; STACK_FRAMES]);
@@ -530,22 +538,64 @@ fn open_with_seek_id_0xe_pushes_into_the_cursor_rows_child() {
     let mut answers = Answers::offering(3 + 4);
     let transition = run(&state, 1, 1, 0xe, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
-    assert_eq!(transition.state.node, Some(PICKER));
+    assert_eq!(transition.state.node, OpenNode::Tree(PICKER));
     assert_eq!(transition.state.depth, StackDepth::new(2));
     assert_eq!(answers.notifies(), [notify(StageKind::Open, 1, 0x1d, 5), notify(StageKind::Push, 1, 0x1d, 5)]);
 }
 
 #[test]
-fn open_of_an_empty_or_out_of_range_registry_slot_is_refused() {
-    assert_eq!(run(&closed(), 1, 2, 0, &mut Answers::default()).err(), Some(Refusal::RegistrySlot));
-    assert_eq!(run(&closed(), 1, REGISTRY_SLOTS as u32, 0, &mut Answers::default()).err(), Some(Refusal::RegistrySlot));
+fn open_of_an_empty_registry_slot_reads_the_record_at_address_0() {
+    let memory = vec![(0x20, 0x0090_0000), (0x0090_0000, 0x40), (0x0090_0008, 0x7fff_fffe), (0x1c, 0)];
+    let mut answers = Answers { availability: vec![RowState::OFFERED], initial_row: vec![None], memory, ..Answers::default() };
+    let transition = run(&closed(), 1, 2, 0, &mut answers).expect("owned");
+    assert_eq!(transition.state.node, OpenNode::NONE);
+    assert_eq!(transition.state.total, RowCount::new(0));
+    assert_eq!(transition.result, EngineResult::Rejected);
+    assert_eq!(transition.state.menu_open, MenuOpen::Closed);
 }
 
 #[test]
-fn an_event_on_a_block_without_an_open_node_is_refused() {
-    for kind in [2, 4, 0xe, 3] {
-        assert_eq!(run(&closed(), kind, 1, 0x1d, &mut Answers::default()).err(), Some(Refusal::NoOpenNode), "kind {kind:#x}");
+fn open_of_a_slot_past_the_registry_opens_the_record_its_word_names() {
+    let slot = REGISTRY_SLOTS as u32 + 4;
+    let record = 0x0091_0000;
+    let values = 0x0092_0000;
+    let memory = vec![
+        (0x0081_babc + 4 * slot, record),
+        (record, 0x55),
+        (record + 8, 0x199),
+        (record + 0xc, 7),
+        (record + 0x20, values),
+        (values, 0x40),
+        (values + 8, 0x41),
+        (values + 16, 0x7fff_fffe),
+    ];
+    let mut answers = Answers { availability: vec![RowState::OFFERED; 2], initial_row: vec![None], memory, ..Answers::default() };
+    let transition = run(&closed(), 1, slot, 0, &mut answers).expect("owned");
+    assert_eq!(transition.result, EngineResult::Accepted);
+    assert_eq!(transition.state.node, OpenNode::Record(RecordAddress::new(record)));
+    assert_eq!(transition.state.total, RowCount::new(2));
+    assert_eq!(answers.notifies(), [notify(StageKind::Open, slot, 0x1d, 0x199)]);
+    assert!(answers.calls.contains(&Call::Perform(Effect::StoreFromBlock { slot: SnapshotSlot::new(0x55) })));
+}
+
+#[test]
+fn an_event_without_an_open_node_reads_the_record_at_address_0() {
+    let memory = vec![(0, 0x33), (8, 0x104), (0x10, 1)];
+    for (kind, result) in [(4, EngineResult::Accepted), (0xe, EngineResult::Rejected), (3, EngineResult::Rejected)] {
+        let mut answers = Answers { memory: memory.clone(), ..Answers::default() };
+        let transition = run(&closed(), kind, 1, 1, &mut answers).expect("owned");
+        assert_eq!(transition.result, result, "kind {kind:#x}");
+        assert_eq!(transition.state.node, OpenNode::NONE, "kind {kind:#x}");
+        assert!(answers.calls.contains(&Call::Memory(0)), "kind {kind:#x}");
     }
+    let mut answers = Answers { memory: memory.clone(), ..Answers::default() };
+    let moved = run(&closed(), 4, 1, 1, &mut answers).expect("owned");
+    assert_eq!(moved.state.live.cursor, RowIndex::new(1));
+    let mut answers = Answers { memory, ..Answers::default() };
+    let close = run(&closed(), 2, 1, 0x1d, &mut answers).expect("owned");
+    assert_eq!(close.result, EngineResult::Accepted);
+    assert_eq!(answers.notifies(), [notify(StageKind::Close, 1, 0x1d, 0x104)]);
+    assert_eq!(close.state.remembered, closed().remembered);
 }
 
 #[test]
@@ -556,7 +606,7 @@ fn kind_0x10_pushes_twice_the_second_time_from_the_landed_node() {
     let mut answers = Answers::offering(3 + 4);
     let transition = run(&state, 0x10, 0, 0x1d, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
-    assert_eq!(transition.state.node, Some(PICKER));
+    assert_eq!(transition.state.node, OpenNode::Tree(PICKER));
     assert_eq!(transition.state.depth, StackDepth::new(3));
     assert_eq!(answers.notifies(), [notify(StageKind::Push, 1, 0x1d, 5), notify(StageKind::Push, 1, 0x1d, 5)]);
     assert_eq!(transition.state.remembered[0], RowToken::new(0x10));
@@ -571,13 +621,13 @@ fn kinds_0x11_and_0x12_pop_two_and_three_levels() {
     let mut answers = Answers::offering(3 + 1);
     let twice = run(&state, 0x11, 1, 0x1a, &mut answers).expect("owned");
     assert_eq!(twice.result, EngineResult::Accepted);
-    assert_eq!(twice.state.node, Some(TOP));
+    assert_eq!(twice.state.node, OpenNode::Tree(TOP));
     assert_eq!(twice.state.depth, StackDepth::new(1));
     assert_eq!(answers.notifies(), [notify(StageKind::Pop, 1, 0x1a, 0x104), notify(StageKind::Pop, 0, 0x1a, 5)]);
     let mut answers = Answers::offering(3 + 1);
     let thrice = run(&state, 0x12, 1, 0x1a, &mut answers).expect("owned");
     assert_eq!(thrice.result, EngineResult::Rejected);
-    assert_eq!(thrice.state.node, Some(TOP));
+    assert_eq!(thrice.state.node, OpenNode::Tree(TOP));
     assert_eq!(answers.notifies().len(), 2);
 }
 
@@ -616,11 +666,12 @@ fn a_remembered_row_for_a_node_word_past_the_block_is_stored_in_memory_after_it(
 fn a_block_total_other_than_the_open_nodes_rows_steps_past_the_terminator() {
     let mut state = at(PAGE, frame(3, 3, 3, 0), 5, 1);
     state.saved = frame(0, 0, 3, 0);
-    let mut answers = Answers { row_words: vec![0x99; 3], ..Answers::default() };
+    let values = 0x0090_0000;
+    let mut answers = Answers { memory: vec![(0x0078_0040 + 0x20, values), (values + 8 * 4, 0x99)], ..Answers::default() };
     let transition = run(&state, 4, 1, 1, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
     assert_eq!(transition.state.live.cursor, RowIndex::new(4));
-    assert_eq!(&answers.calls[..3], &[Call::RowWord(PAGE, RowIndex::new(4), RowWord::Token); 3]);
+    assert!(answers.calls.contains(&Call::Memory(values + 8 * 4)));
     assert_eq!(answers.notifies(), [notify(StageKind::MoveDown, 1, 0x1d, 5)]);
     assert_eq!(answers.calls.iter().filter(|call| **call == Call::Perform(Effect::StoreFromBlock { slot: SnapshotSlot::new(1) })).count(), 2);
 }
@@ -632,7 +683,7 @@ fn kind_9_pushes_moves_up_and_pops() {
     let mut answers = Answers::offering(7);
     let transition = run(&state, 9, 1, 1, &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
-    assert_eq!(transition.state.node, Some(PAGE));
+    assert_eq!(transition.state.node, OpenNode::Tree(PAGE));
     assert_eq!(transition.state.last_move, LastMove { class: MenuClass::new(0x104), token: RowToken::new(1) });
     let kinds: Vec<StageKind> = answers.notifies().iter().map(|notify| notify.kind).collect();
     assert_eq!(kinds, [StageKind::Push, StageKind::MoveUp, StageKind::Pop]);
@@ -643,7 +694,7 @@ fn kind_0xe_with_seek_id_0x18_seeks_the_target_row_and_pushes_before_its_own_ste
     let state = at(PAGE, frame(0, 0, 3, 0), 3, 1);
     let mut answers = Answers::offering(4);
     let transition = run_on(&TREE, &state, StageEvent { kind: 0xe, node: 1, id: 0x18, extra: 0x21 }, &mut answers).expect("owned");
-    assert_eq!(transition.state.node, Some(PICKER));
+    assert_eq!(transition.state.node, OpenNode::Tree(PICKER));
     assert_eq!(transition.result, EngineResult::Rejected);
     assert_eq!(answers.notifies(), [notify(StageKind::MoveDown, 1, 0x1d, 5), notify(StageKind::Push, 1, 0x1d, 5)]);
 }
@@ -673,7 +724,7 @@ fn a_pop_onto_a_type_5_parent_pops_again_with_the_events_id() {
     let mut answers = Answers::offering(3);
     let transition = run_on(&SECTION_TREE, &section_page(), stage(0xf, 0x41, 0x1a), &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Accepted);
-    assert_eq!(transition.state.node, Some(TOP));
+    assert_eq!(transition.state.node, OpenNode::Tree(TOP));
     assert_eq!(transition.state.depth, StackDepth::new(1));
     assert_eq!(answers.notifies(), [notify(StageKind::Pop, 0x41, 0x1a, 0x111), notify(StageKind::Pop, 0, 0x1a, 0x110)]);
 }
@@ -684,7 +735,7 @@ fn a_nested_pop_landing_on_a_type_5_node_pops_again() {
     state.stack[1] = frame(0, 0, 1, 0);
     let mut answers = Answers { availability: [[RowState::DISABLED; 4].as_slice(), &[RowState::OFFERED; 2], &[RowState::OFFERED]].concat(), initial_row: vec![None; 2], ..Answers::default() };
     let transition = run_on(&SECTION_TREE, &state, stage(0xe, 0x41, 0x1d), &mut answers).expect("owned");
-    assert_eq!(transition.state.node, Some(TOP));
+    assert_eq!(transition.state.node, OpenNode::Tree(TOP));
     assert_eq!(transition.state.depth, StackDepth::new(1));
     assert_eq!(
         answers.notifies(),
@@ -703,7 +754,7 @@ fn a_seek_push_move_pop_on_a_type_5_node_pushes_instead_of_seeking_then_finds_no
     let mut answers = Answers::offering(4 + 4 + 2);
     let transition = run_on(&SECTION_TREE, &state, StageEvent { kind: 0xa, node: 0x41, id: 1, extra: 0x31 }, &mut answers).expect("owned");
     assert_eq!(answers.notifies(), [notify(StageKind::Push, 0x41, 0x1d, 0x110)]);
-    assert_eq!(transition.state.node, Some(SECTION_PAGE));
+    assert_eq!(transition.state.node, OpenNode::Tree(SECTION_PAGE));
     assert_eq!(transition.result, EngineResult::Rejected);
 }
 
@@ -745,14 +796,16 @@ fn a_linked_values_array_gives_rows_through_its_terminator_and_children_by_recor
     let state = at(NodeRef::new(0), frame(0, 0, 1, 0), 1, 1);
     let mut answers = Answers::offering(2);
     let pushed = run_on(&LINKED_TREE, &state, stage(0xe, 1, 0x1d), &mut answers).expect("owned");
-    assert_eq!(pushed.state.node, Some(NodeRef::new(1)));
+    assert_eq!(pushed.state.node, OpenNode::Tree(NodeRef::new(1)));
     assert_eq!(pushed.state.total, RowCount::new(2));
     let mut onward = pushed.state;
     onward.live = frame(1, 1, 2, 0);
     let mut answers = Answers { records: vec![(RecordAddress::new(0x0078_0080), NodeRef::new(2))], ..Answers::offering(4) };
     let deeper = run_on(&LINKED_TREE, &onward, stage(0xe, 1, 0x1d), &mut answers).expect("owned");
-    assert_eq!(deeper.state.node, Some(NodeRef::new(2)));
-    assert_eq!(run_on(&LINKED_TREE, &onward, stage(0xe, 1, 0x1d), &mut Answers::offering(4)).err(), Some(Refusal::UnknownChild));
+    assert_eq!(deeper.state.node, OpenNode::Tree(NodeRef::new(2)));
+    let mut answers = Answers::offering(4);
+    let raw = run_on(&LINKED_TREE, &onward, stage(0xe, 1, 0x1d), &mut answers).expect("owned");
+    assert_eq!(raw.state.node, OpenNode::Record(RecordAddress::new(0x0078_0080)));
 }
 
 static EMPTY_PARENT_ROWS: [Row; 1] = [row(0x10, Some(NodeRef::new(1)))];
@@ -766,13 +819,13 @@ static WITHOUT_VALUES_TREE: Tree = Tree { nodes: &WITHOUT_VALUES_NODES, registry
 fn a_second_push_from_a_node_without_values_reads_its_child_word_from_memory() {
     let mut state = at(NodeRef::new(0), frame(0, 0, 1, 0), 1, 1);
     state.stack[2] = frame(3, 0, 0, 0);
-    let mut answers = Answers { row_words: vec![0], ..Answers::default() };
+    let mut answers = Answers::default();
     let transition = run_on(&WITHOUT_VALUES_TREE, &state, stage(0x10, 5, 0x1d), &mut answers).expect("owned");
     assert_eq!(transition.result, EngineResult::Rejected);
-    assert_eq!(transition.state.node, Some(NodeRef::new(1)));
+    assert_eq!(transition.state.node, OpenNode::Tree(NodeRef::new(1)));
     assert_eq!(transition.state.total, RowCount::new(0));
-    assert!(answers.calls.contains(&Call::RowWord(NodeRef::new(1), RowIndex::new(3), RowWord::Child)));
-    let mut answers = Answers { row_words: vec![0x0123_4560], ..Answers::default() };
-    let unknown = run_on(&WITHOUT_VALUES_TREE, &state, stage(0x10, 5, 0x1d), &mut answers);
-    assert_eq!(unknown.err(), Some(Refusal::UnknownChild));
+    assert!(answers.calls.contains(&Call::Memory(8 * 3 + 4)));
+    let mut answers = Answers { memory: vec![(8 * 3 + 4, 0x0123_4560)], ..Answers::default() };
+    let pushed = run_on(&WITHOUT_VALUES_TREE, &state, stage(0x10, 5, 0x1d), &mut answers).expect("owned");
+    assert_eq!(pushed.state.node, OpenNode::Record(RecordAddress::new(0x0123_4560)));
 }

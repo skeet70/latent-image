@@ -23,11 +23,11 @@ use crate::menu_engine::block::{
     FIRST_DEPTH_SNAPSHOTS, LAST_MOVE_ADDRESS, ROOT_SNAPSHOT, SECOND_DEPTH_SNAPSHOTS, SNAPSHOT_LEN,
 };
 use crate::menu_engine::engine::{
-    apply, Effect, EngineResult, EngineServices, Refusal, RowWord, StageEvent, StageKind, StageNode, UiStateWord,
+    apply, Effect, EngineResult, EngineServices, StageEvent, StageKind, StageNode, UiStateWord,
 };
-use crate::menu_engine::frame::{FrameDepth, MenuClass, MenuFrameSnapshot, NodeId, RowIndex, RowToken};
+use crate::menu_engine::frame::{FrameDepth, MenuClass, MenuFrameSnapshot, NodeId, RowToken};
 use crate::menu_engine::halt::{halt, Halt, HaltClass, UnitEntry};
-use crate::menu_engine::state::{EngineState, RowState};
+use crate::menu_engine::state::{EngineState, OpenNode, RowState};
 use crate::menu_engine::tree::{NodeRef, Tree};
 #[allow(unused_imports)]
 use crate::menu_engine::{
@@ -109,10 +109,29 @@ fn write_record(address: u32, record: &MenuFrameSnapshot) {
     }
 }
 
+/// `FUN_0061ceac`'s stores of `record` at `slot` of `depth`'s area.
+#[inline(never)]
+fn store_snapshot(depth: FrameDepth, slot: u32, record: &MenuFrameSnapshot) {
+    let offset = slot.wrapping_mul(SNAPSHOT_LEN);
+    match depth {
+        FrameDepth::Root => write_record(ROOT_SNAPSHOT, record),
+        FrameDepth::First => write_record(FIRST_DEPTH_SNAPSHOTS.wrapping_add(offset), record),
+        FrameDepth::Second => write_record(SECOND_DEPTH_SNAPSHOTS.wrapping_add(offset), record),
+    }
+}
+
+/// `FUN_0061c91c(property, value, 0)`.
+#[inline(never)]
+fn write_property(property: u32, value: u32) {
+    if let Some(id) = ServicePropertyId::decode(property) {
+        let mut properties = unsafe { Properties::stock() };
+        properties.write(id, WriteValue::Value(ValueBits::new(value)), SettingsBank::Active);
+    }
+}
+
 struct Stock;
 
 impl EngineServices for Stock {
-    #[inline]
     fn perform(&mut self, state: &EngineState, effect: Effect) {
         write_state(state);
         match effect {
@@ -121,24 +140,12 @@ impl EngineServices for Stock {
                     rb_menu_engine_call_notify(notify.kind.raw(), notify.node.get(), notify.id.get(), notify.class.get())
                 }
             }
-            Effect::StoreSnapshot { depth, slot, record } => {
-                let offset = slot.get().wrapping_mul(SNAPSHOT_LEN);
-                match depth {
-                    FrameDepth::Root => write_record(ROOT_SNAPSHOT, &record),
-                    FrameDepth::First => write_record(FIRST_DEPTH_SNAPSHOTS.wrapping_add(offset), &record),
-                    FrameDepth::Second => write_record(SECOND_DEPTH_SNAPSHOTS.wrapping_add(offset), &record),
-                }
-            }
+            Effect::StoreSnapshot { depth, slot, record } => store_snapshot(depth, slot.get(), &record),
             Effect::StoreFromBlock { slot } => {
                 crate::owned_menu::frame::rb_menu_frame_store(NodeId::new(slot.get()));
             }
             Effect::PageEntry => unsafe { rb_ui_probe_visit() },
-            Effect::PropertyWrite { property, value } => {
-                if let Some(id) = ServicePropertyId::decode(property.get()) {
-                    let mut properties = unsafe { Properties::stock() };
-                    properties.write(id, WriteValue::Value(ValueBits::new(value.get())), SettingsBank::Active);
-                }
-            }
+            Effect::PropertyWrite { property, value } => write_property(property.get(), value.get()),
             Effect::StoreBeyondBlock { offset, value } => store_word(BLOCK_ADDRESS.wrapping_add(offset), value.get()),
         }
     }
@@ -156,15 +163,16 @@ impl EngineServices for Stock {
         }
     }
 
-    fn row_word(&mut self, _: &EngineState, node: NodeRef, row: RowIndex, word: RowWord) -> u32 {
-        let Some(field) = block::values_pointer_address(&RECORDS, node) else {
-            engine_halt(Refusal::TreeRef.code())
-        };
-        load_word(load_word(field).wrapping_add(row.get().wrapping_mul(8)).wrapping_add(4 * word as u32))
+    fn memory_word(&mut self, address: u32) -> u32 {
+        load_word(address)
     }
 
-    fn node_at(&mut self, record: RecordAddress) -> Option<NodeRef> {
-        RECORDS.node(record)
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode {
+        RECORDS.open_node(record)
+    }
+
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress {
+        RECORDS.record_of(node)
     }
 
     fn live_snapshot(&mut self, state: &EngineState) -> MenuFrameSnapshot {

@@ -33,18 +33,20 @@ import System.FilePath ((</>))
 
 data Layout = Layout {layoutBase :: Word32, layoutEnd :: Word32}
 
-engineCode, frameCode, fillCode, nodesData, registryData, blockArea, snapshotArea, lastMoveArea, stubData, stackArea, exitArea :: Layout
+engineCode, frameCode, fillCode, nodesData, registryData, blockArea, snapshotArea, lastMoveArea, stubData, stackArea, exitArea, lowArea, wrapArea :: Layout
 engineCode = Layout 0x00bf95c8 0x00bfaf84
 frameCode = Layout 0x0061ca2c 0x0061d384
 fillCode = Layout 0x007221a0 0x00722218
 nodesData = Layout 0x00776000 0x00792000
-registryData = Layout 0x0081bab8 0x0081bcd4
+registryData = Layout 0x0081bab8 0x0081bd00
 blockArea = Layout 0x00957000 0x00958000
 snapshotArea = Layout 0x0093e000 0x00945000
 lastMoveArea = Layout 0x01467000 0x01468000
 stubData = Layout 0x00958000 0x0095c000
 stackArea = Layout 0x0095c000 0x0095e000
 exitArea = Layout 0x0095e000 0x0095e004
+lowArea = Layout 0x00000000 0x00001000
+wrapArea = Layout 0x0013b000 0x0013d000
 
 blockAddress, stackPointer :: Word32
 blockAddress = 0x009571d0
@@ -267,6 +269,18 @@ scenarios =
       (Just (BlockSpec root 5 11 1 [] [])) (0xe, 0, 0x1d, 0) (Just (0xe, 0x2a, 0x1d, 0)) (offered (4 + 16)) [noSelection, noSelection]
   , Scenario "nested-open" "an open of slot 0 whose notification enters the wrapper again with kind 0x13"
       Nothing (1, 0, 0, 0) (Just (0x13, 0, 0x15, 0)) (offered (11 + 11)) [noSelection, noSelection]
+  , Scenario "no-node-move" "kind 4 on an all-zero block: the record at address 0"
+      Nothing (4, 0, 1, 0) Nothing [] []
+  , Scenario "no-node-close" "kind 2 on an all-zero block"
+      Nothing (2, 0, 0x1d, 0) Nothing [] []
+  , Scenario "no-node-push" "kind 0xe on an all-zero block: row 0's child word from 0x300"
+      Nothing (0xe, 0, 0x1d, 0) Nothing [] []
+  , Scenario "empty-slot-open" "kind 1 of the empty registry slot 2: opens the record at address 0"
+      Nothing (1, 2, 0, 0) Nothing (offered 3) [noSelection]
+  , Scenario "slot-past-registry" "kind 1 of slot 0x86, whose word past the registry is the root"
+      Nothing (1, 0x86, 0, 0) Nothing (offered 11) [noSelection]
+  , Scenario "wrapped-slot-open" "kind 1 of a slot whose registry word wraps to 0x100: opens the record at 0x200, then seek 0x11 pops to the root and from it"
+      Nothing (1, wrappedSlot, 0x11, 0) Nothing (offered (2 + 11)) [noSelection, noSelection]
   , Scenario "default-arm" "kind 3: the default arm returns 0"
       (Just (BlockSpec page 2 16 2 [] [])) (3, 0x2a, 0x1d, 0) Nothing [] []
   , Scenario "no-parent" "kind 0xf on the root: no parent, returns 0"
@@ -274,6 +288,22 @@ scenarios =
   , Scenario "no-child" "kind 0xe from 0x77c5f8's leaf row 14: no child, returns 0"
       (Just (BlockSpec page 14 16 2 [] [])) (0xe, 0x2a, 0x1d, 0) Nothing [] []
   ]
+
+-- | Memory from address 0, which stock reads as a node record when the block's node word is 0
+-- and as a registry word for a slot whose `0x81babc + 4 * slot` wraps there: a record at 0 with
+-- three rows at 0x300, the word 0x200 at 0x100, and at 0x200 a record whose parent is the root and
+-- whose two rows are at 0x340. A slot that reads 0x100 reads its remembered row in `wrapArea`.
+lowBytes :: B.ByteString
+lowBytes = foldl (\bytes (at, words') -> overlay bytes at (assemble words')) (B.replicate 0x1000 0)
+  [ (0, [0x33, 0, 0x104, 7, 0, 0, 1, 0, 0x300, 0, 0x2a])
+  , (0x100, [0x200])
+  , (0x200, [0x44, 0, 0x105, 7, 0, 0, 1, root, 0x340, 0, 0x10])
+  , (0x300, [0x60, 0, 0x61, 0, 0x62, 0, noSelection, 0])
+  , (0x340, [0x70, 0, 0x71, 0, noSelection, 0]) ]
+
+-- | The kind-1 slot whose registry word is at 0x100.
+wrappedSlot :: Word32
+wrappedSlot = (0x100 - 0x0081babc) `div` 4
 
 -- * Cases
 
@@ -389,7 +419,9 @@ caseSpec context role scenario =
     , region "last-move" lastMoveArea ReadWrite (B.replicate (fromIntegral (layoutEnd lastMoveArea - layoutBase lastMoveArea)) 0)
     , region "stub-data" stubData ReadWrite (stubDataBytes role context scenario)
     , region "stack" stackArea ReadWrite (B.replicate (fromIntegral (layoutEnd stackArea - layoutBase stackArea)) 0x3c)
-    , region "exit" exitArea ReadExecute (assemble [0xe12fff1e]) ]
+    , region "exit" exitArea ReadExecute (assemble [0xe12fff1e])
+    , region "low" lowArea ReadOnly lowBytes
+    , region "wrap" wrapArea ReadWrite (B.replicate (fromIntegral (layoutEnd wrapArea - layoutBase wrapArea)) 0) ]
       ++ stubRegions
   code = case role of
     Original -> []
@@ -400,7 +432,7 @@ caseSpec context role scenario =
 
 -- | The regions both runs must leave equal.
 comparedRegions :: [String]
-comparedRegions = ["block", "snapshots", "last-move", "stub-data"]
+comparedRegions = ["block", "snapshots", "last-move", "stub-data", "wrap"]
 
 data Outcome = Outcome {outcomeId :: String, outcomeStock :: NativeObservation, outcomeOwned :: NativeObservation, outcomeProblems :: [String]}
 
@@ -442,7 +474,7 @@ runScenario context scenario = do
       problems = problemsOf stock owned ++ ["stock made no service call" | calls == 0 && scenarioId scenario `notElem` quiet]
   pure (Outcome (scenarioId scenario) stock owned problems)
  where
-  quiet = ["page-down", "page-up", "page-node-word-zero", "zero-step", "default-arm", "no-parent", "no-child"]
+  quiet = ["page-down", "page-up", "page-node-word-zero", "zero-step", "default-arm", "no-parent", "no-child", "no-node-push", "empty-slot-open"]
 
 -- | A control changes the owned run's first initial-row answer; the pair must then differ.
 runControl :: Context -> IO (String, Bool)
@@ -491,7 +523,12 @@ main = do
         | s <- ELF.elfSymbols elf, ELF.symbolKind s == ELF.FunctionSymbol, ELF.symbolSize s > 0, inRuntime (ELF.symbolValue s) ]
       probe = symbol "rb_ui_probe_visit"
       patched = [(base, if base <= probe && probe < base + fromIntegral (B.length bytes) then overlay bytes (fromIntegral (probe - base)) (assemble [0xe12fff1e]) else bytes, permission) | (base, bytes, permission) <- segments]
-  stack <- either (fail . show) pure (S.stackDepth elf inRuntime "rb_menu_engine_entry")
+  path <- either (fail . show) pure (S.stackPath elf inRuntime "rb_menu_engine_entry")
+  let stack = S.pathBytes path
+  modal <- either (fail . show) pure (S.stackDepth elf inRuntime "rb_modal_entry")
+  let bound = S.checkEngineStack S.taskOneBudget elf inRuntime
+  putStrLn ("EngineStack: engine " ++ show stack ++ ", modal " ++ show modal ++ ", " ++ either id (const "within the task-1 bound") bound)
+  putStrLn ("owned engine stack path: " ++ unwords [S.frameSymbol frame ++ "=" ++ show (S.frameBytes frame) | frame <- S.pathFrames path])
   createDirectoryIfMissing True output
   let context = Context runner output id4 id5 loader patched (dedupe functions) (symbol "rb_menu_engine_entry")
   outcomes <- forM scenarios (runScenario context)
@@ -506,7 +543,9 @@ main = do
         , "service_calls" .= logRecords (outcomeStock outcome)
         , "problems" .= outcomeProblems outcome ] | outcome <- outcomes ]
     , "control" .= object ["id" .= fst control, "differs" .= snd control]
-    , "owned_engine_stack_bytes" .= stack ]))
+    , "owned_engine_stack_bytes" .= stack
+    , "owned_modal_stack_bytes" .= modal
+    , "engine_stack_bound" .= either id (const "within the task-1 bound") bound ]))
   mapM_ (\outcome -> putStrLn (outcomeId outcome ++ ": " ++ show (outcomeProblems outcome))) failed
   putStrLn ("ran " ++ show (length outcomes) ++ " stock/owned pairs: " ++ show (length outcomes - length failed) ++ " equal; owned engine stack "
     ++ show stack ++ " bytes; control " ++ (if snd control then "differs as required" else "FAILED"))

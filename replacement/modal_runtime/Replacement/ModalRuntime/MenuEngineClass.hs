@@ -2,9 +2,8 @@
 
 -- | The event class of a stage event at `0xd4dd2c`, derived from the menu tables, the event's
 -- registers and the block at entry. The owned engine (`replacement/menu_engine/src/engine.rs`)
--- runs every kind of `0xbfa234`, its default arm included; an event halts the unit only when the
--- block names a record outside the tables, no node is open, or kind 1 names an empty or
--- out-of-range registry slot.
+-- runs every kind of `0xbfa234`, its default arm included, on any block, reading the record of a
+-- node word outside the tables, 0 included, from memory as stock does.
 module Replacement.ModalRuntime.MenuEngineClass
   ( StageEvent (..)
   , MenuBlock (..)
@@ -15,17 +14,15 @@ module Replacement.ModalRuntime.MenuEngineClass
   , GroupKind (..)
   , FrameKind (..)
   , OwnedClass (..)
-  , Halting (..)
   , EventClass (..)
   , deriveClass
-  , isOwned
   ) where
 
 import qualified Data.ByteString as B
 import Data.Bits (shiftL, (.|.))
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
-import Replacement.ModalRuntime.MenuEngineTree (Address (..), RegistryEntry (..), TableNode (..), TablesDocument (..))
+import Replacement.ModalRuntime.MenuEngineTree (Address (..), TableNode (..), TablesDocument (..))
 
 -- | The four words `0xd4dd2c` receives in r0-r3: kind, node, id, extra.
 data StageEvent = StageEvent {stageKind :: Word32, stageNode :: Word32, stageId :: Word32, stageExtra :: Word32}
@@ -64,13 +61,11 @@ menuBlock bytes
   record = word 0
   word offset = foldr (\index acc -> (acc `shiftL` 8) .|. fromIntegral (B.index bytes (offset + index))) 0 [0 .. 3]
 
--- | The menu tables by record address, with the registry `0x0081babc` by slot.
-data MenuTree = MenuTree {treeNodes :: M.Map Address TableNode, treeRegistry :: M.Map Word32 Address}
+-- | The menu tables by record address.
+newtype MenuTree = MenuTree {treeNodes :: M.Map Address TableNode}
 
 menuTree :: TablesDocument -> MenuTree
-menuTree document = MenuTree
-  (M.fromList [(nodeAddress node, node) | node <- documentNodes document])
-  (M.fromList [(registrySlot entry, at) | entry <- documentRegistry document, Just at <- [registryAddress entry]])
+menuTree document = MenuTree (M.fromList [(nodeAddress node, node) | node <- documentNodes document])
 
 data Direction = Down | Up deriving (Eq, Show)
 
@@ -110,54 +105,36 @@ data OwnedClass
     DefaultArm Word32
   deriving (Eq, Show)
 
--- | Why the engine halts on an event.
-data Halting
-  = NoOpenNode
-  | UnknownRecord Address
-  | RegistrySlot
-  deriving (Eq, Show)
-
-data EventClass = OwnedEvent OwnedClass | HaltEvent Halting deriving (Eq, Show)
-
-isOwned :: EventClass -> Bool
-isOwned (OwnedEvent _) = True
-isOwned (HaltEvent _) = False
-
-registrySlots :: Word32
-registrySlots = 0x86
+-- | The class an event takes; every class is owned.
+newtype EventClass = OwnedEvent OwnedClass deriving (Eq, Show)
 
 deriveClass :: MenuTree -> MenuBlock -> StageEvent -> EventClass
-deriveClass tree block event = either HaltEvent OwnedEvent $ do
-  current <- case blockOpenRecord block of
-    Nothing -> Right Nothing
-    Just at -> maybe (Left (UnknownRecord at)) (Right . Just) (M.lookup at (treeNodes tree))
-  case stageKind event of
-    1
-      | stageNode event < registrySlots, M.member (stageNode event) (treeRegistry tree) -> Right Open
-      | otherwise -> Left RegistrySlot
-    kind -> do
-      open <- maybe (Left NoOpenNode) Right current
-      Right $ case kind of
-        2 -> Close
-        4 -> rowMove open Down
-        5 -> rowMove open Up
-        6 -> FrameMove PopMoveDownPush
-        7 -> FrameMove PopMoveUpPush
-        8 -> FrameMove PushMoveDownPop
-        9 -> FrameMove PushMoveUpPop
-        0xa -> FrameMove SeekPushMoveDownPop
-        0xb -> FrameMove SeekPushMoveUpPop
-        0xe -> Push
-        0xf -> Pop
-        0x13 -> Reopen
-        0x45 -> GroupMove GroupBack
-        0x46 -> GroupMove GroupForward
-        0x47 -> GroupMove GroupStepUp
-        0x48 -> GroupMove GroupStepDown
-        _ | kind `elem` [0x10, 0x11, 0x12] -> MultiLevel kind
-        _ -> DefaultArm kind
+deriveClass tree block event = OwnedEvent $ case stageKind event of
+  1 -> Open
+  2 -> Close
+  4 -> rowMove Down
+  5 -> rowMove Up
+  6 -> FrameMove PopMoveDownPush
+  7 -> FrameMove PopMoveUpPush
+  8 -> FrameMove PushMoveDownPop
+  9 -> FrameMove PushMoveUpPop
+  0xa -> FrameMove SeekPushMoveDownPop
+  0xb -> FrameMove SeekPushMoveUpPop
+  0xe -> Push
+  0xf -> Pop
+  0x13 -> Reopen
+  0x45 -> GroupMove GroupBack
+  0x46 -> GroupMove GroupForward
+  0x47 -> GroupMove GroupStepUp
+  0x48 -> GroupMove GroupStepDown
+  kind
+    | kind `elem` [0x10, 0x11, 0x12] -> MultiLevel kind
+    | otherwise -> DefaultArm kind
  where
-  rowMove open direction
-    | nodeRowsPerPage open == stageId event && stageNode event /= 0 = PageMove direction
+  -- With no node in the tables the rows per page is a word of memory the trace does not carry,
+  -- so a move classifies as a row move.
+  rowMove direction
+    | Just open <- blockOpenRecord block >>= (`M.lookup` treeNodes tree)
+    , nodeRowsPerPage open == stageId event && stageNode event /= 0 = PageMove direction
     | stageId event == 0 = ZeroStep
     | otherwise = RowMove direction

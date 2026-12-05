@@ -6,12 +6,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::block::{decode, mirror, snapshot_address, RecordTable, BLOCK_LEN, LAST_MOVE_LEN};
 use super::engine::{
-    apply_with, Effect, EngineResult, EngineServices, PropertyId, Rules, RowWord, StageEvent, StageKind, StageNode, Stock,
+    apply_with, Effect, EngineResult, EngineServices, PropertyId, Rules, StageEvent, StageKind, StageNode, Stock,
     UiStateWord,
 };
 use super::frame::{MenuClass, MenuFrameSnapshot, RowIndex, RowToken};
-use super::state::{EngineState, LastMove, RowState};
-use super::tree::{Node, NodeRef, Tree};
+use super::state::{EngineState, LastMove, OpenNode, RowState};
+use super::tree::{Node, NodeRef, Tree, Wrap as NodeWrap};
 
 /// Names the generated tree and record table use.
 #[allow(unused_imports)]
@@ -150,13 +150,17 @@ impl EngineServices for Answers<'_> {
         }
     }
 
-    fn row_word(&mut self, _: &EngineState, node: NodeRef, row: RowIndex, word: RowWord) -> u32 {
-        self.mismatch.get_or_insert(format!("call {} {node:?} values[{row:?}].{word:?}: no receipt shows a read past the rows", self.next));
+    fn memory_word(&mut self, address: u32) -> u32 {
+        self.mismatch.get_or_insert(format!("call {} memory {address:#x}: no receipt shows a read outside the tables", self.next));
         0
     }
 
-    fn node_at(&mut self, record: RecordAddress) -> Option<NodeRef> {
-        RECORDS.node(record)
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode {
+        RECORDS.open_node(record)
+    }
+
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress {
+        RECORDS.record_of(node)
     }
 
     fn live_snapshot(&mut self, _: &EngineState) -> MenuFrameSnapshot {
@@ -333,7 +337,7 @@ fn owner_injected_refusals_match_stock() {
 
 struct NoWrap;
 impl Rules for NoWrap {
-    fn wraps(_: &Node) -> bool {
+    fn wraps(_: NodeWrap) -> bool {
         false
     }
 }
@@ -435,7 +439,7 @@ impl Rules for GroupAsRowStep {
 
 struct AlwaysWrap;
 impl Rules for AlwaysWrap {
-    fn wraps(_: &Node) -> bool {
+    fn wraps(_: NodeWrap) -> bool {
         true
     }
 }

@@ -6,7 +6,7 @@ use core::hint::black_box;
 use super::engine::SnapshotSlot;
 use super::frame::{FrameDepth, MenuClass, RowIndex, RowToken, ScrollTop, VisibleCount, VisibleOrdinal};
 use super::state::{
-    CursorFrame, EngineState, LastMove, MenuOpen, RowCount, RowState, StackDepth, ROW_STATES, STACK_FRAMES,
+    CursorFrame, EngineState, LastMove, MenuOpen, OpenNode, RowCount, RowState, StackDepth, ROW_STATES, STACK_FRAMES,
 };
 use super::tree::{NodeRef, NodeWord10, Tree, TreeIdentity, REGISTRY_SLOTS};
 
@@ -14,6 +14,8 @@ pub const BLOCK_ADDRESS: u32 = 0x0095_71d0;
 pub const BLOCK_LEN: usize = 0x430;
 pub const LAST_MOVE_ADDRESS: u32 = 0x0146_7580;
 pub const LAST_MOVE_LEN: usize = 8;
+/// The registry `0x0081babc`, which kind 1 indexes without a bound.
+pub const REGISTRY_ADDRESS: u32 = 0x0081_babc;
 
 const NODE: usize = 0x00;
 const WORD10: usize = 0x04;
@@ -64,7 +66,7 @@ impl RecordTable {
         self.tree == tree.identity && self.records.len() == tree.nodes.len()
     }
 
-    fn address(&self, node: NodeRef) -> Option<RecordAddress> {
+    pub fn address(&self, node: NodeRef) -> Option<RecordAddress> {
         self.records.get(node.index()).copied()
     }
 
@@ -73,15 +75,24 @@ impl RecordTable {
     }
 }
 
-/// Word `+0x20` of a node record.
-pub fn values_pointer_address(records: &RecordTable, node: NodeRef) -> Option<u32> {
-    records.address(node).map(|record| record.get().wrapping_add(0x20))
+impl RecordTable {
+    /// The open node a record address names.
+    pub fn open_node(&self, address: RecordAddress) -> OpenNode {
+        self.node(address).map_or(OpenNode::Record(address), OpenNode::Tree)
+    }
+
+    /// The record address of an open node; 0 for a `NodeRef` past the table.
+    pub fn record_of(&self, node: OpenNode) -> RecordAddress {
+        match node {
+            OpenNode::Tree(node) => self.address(node).unwrap_or(RecordAddress::new(0)),
+            OpenNode::Record(address) => address,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum DecodeError {
     TableMismatch,
-    UnknownRecord(RecordAddress),
     PushClassifier(u32),
     MenuOpen(u32),
 }
@@ -91,7 +102,6 @@ impl DecodeError {
     pub const fn code(self) -> u32 {
         match self {
             Self::TableMismatch => 1,
-            Self::UnknownRecord(_) => 2,
             Self::PushClassifier(_) => 3,
             Self::MenuOpen(_) => 4,
         }
@@ -171,13 +181,7 @@ pub fn decode_into<B: BlockWords>(
     if !records.serves(tree) {
         return Err(DecodeError::TableMismatch);
     }
-    state.node = match block.block_word(NODE) {
-        0 => None,
-        raw => {
-            let address = RecordAddress::new(raw);
-            Some(records.node(address).ok_or(DecodeError::UnknownRecord(address))?)
-        }
-    };
+    state.node = records.open_node(RecordAddress::new(block.block_word(NODE)));
 
     for row in 0..ROW_STATES {
         if let Some(slot) = state.row_states.get_mut(black_box(row)) {
@@ -213,7 +217,7 @@ pub fn decode_into<B: BlockWords>(
 /// The block word at a 4-aligned offset below `BLOCK_LEN`.
 pub fn mirror_word(state: &EngineState, records: &RecordTable, offset: usize) -> u32 {
     match offset {
-        NODE => state.node.and_then(|node| records.address(node)).map_or(0, RecordAddress::get),
+        NODE => records.record_of(state.node).get(),
         _ => state_word(state, offset).unwrap_or(0),
     }
 }

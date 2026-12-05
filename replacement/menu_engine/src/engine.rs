@@ -17,8 +17,8 @@ use super::frame::{
     RowsPerPage, ScrollTop, VisibleCount, VisibleOrdinal,
 };
 use super::frame::{word, NodeId, NodeType};
-use super::state::{CursorFrame, EngineState, LastMove, MenuOpen, RowCount, RowState, StackDepth, ROW_STATES, STACK_FRAMES};
-use super::tree::{Availability, Child, Node, NodeIndex, NodeRef, NodeWord10, Remember, Tree, Values, Wrap};
+use super::state::{CursorFrame, EngineState, LastMove, MenuOpen, OpenNode, RowCount, RowState, StackDepth, ROW_STATES, STACK_FRAMES};
+use super::tree::{Availability, Child, Node, NodeIndex, NodeWord10, Remember, Tree, Values, Wrap};
 
 word!(
     /// The node word of a stage event, and the node argument the engine passes
@@ -161,20 +161,10 @@ impl EngineResult {
 #[repr(u32)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Refusal {
-    /// A read of the open node with the block's node word 0: stock reads the
-    /// record at address 0.
-    NoOpenNode = 0x10,
-    /// Kind 1 naming a slot past the registry or an empty slot.
-    RegistrySlot = 0x11,
     /// A row-state index past `ROW_STATES`.
     RowStateIndex = 0x12,
     /// A cursor-stack index whose entry is not inside the block.
     StackIndex = 0x13,
-    /// The token of row 0 of a node whose values pointer is null: stock reads
-    /// address 0.
-    NullValues = 0x14,
-    /// A child word that names no record of the composed tables.
-    UnknownChild = 0x15,
     /// A `NodeRef` past the tree's nodes.
     TreeRef = 0x16,
     /// A remembered-row store onto the node, push-classifier or menu-open
@@ -229,9 +219,41 @@ pub enum Effect {
 
 /// A word of a `{token, child}` row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RowWord {
+enum RowWord {
     Token = 0,
     Child = 1,
+}
+
+/// A node record as `0xbf95c8`'s callees read it.
+#[derive(Clone, Copy)]
+struct Record {
+    id: NodeId,
+    node_type: NodeType,
+    class: MenuClass,
+    rows_per_page: RowsPerPage,
+    wrap: Wrap,
+    availability: Availability,
+    remember: Remember,
+    parent: Option<OpenNode>,
+    word10: NodeWord10,
+    rows: Rows,
+}
+
+/// Word `+0x20` of a record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rows {
+    Tree(Values),
+    /// The pointer of a record read from memory.
+    Memory(u32),
+}
+
+impl Rows {
+    fn is_present(self) -> bool {
+        match self {
+            Self::Tree(values) => values.is_present(),
+            Self::Memory(pointer) => pointer != 0,
+        }
+    }
 }
 
 /// What the engine asks of stock, in stock's order. Before each call the
@@ -243,14 +265,13 @@ pub trait EngineServices {
     /// `FUN_00d588b8(kind, node, class)`; `None` for `0x7ffffffe`.
     fn initial_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode, class: MenuClass)
         -> Option<RowToken>;
-    /// A word of `values[row]` of `node` read from memory: a row past the
-    /// terminator, or any row of a null values pointer, which stock reads
-    /// from address `8 * row`.
-    fn row_word(&mut self, state: &EngineState, node: NodeRef, row: RowIndex, word: RowWord) -> u32;
-    /// The node at a record address the composed tables hold.
-    fn node_at(&mut self, record: RecordAddress) -> Option<NodeRef>;
-    /// `FUN_0061cd14` over the block, for a frame whose cursor or saved
-    /// cursor lies past the tree's rows.
+    /// The word at `address`, which stock reads for a record outside the
+    /// tables, a row past a terminator or a registry slot past the registry.
+    fn memory_word(&mut self, address: u32) -> u32;
+    /// The node a record address names.
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode;
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress;
+    /// `FUN_0061cd14` over the block, for a frame the tree's rows do not hold.
     fn live_snapshot(&mut self, state: &EngineState) -> MenuFrameSnapshot;
     /// `*0x00944580`.
     fn ui_state(&mut self) -> UiStateWord;
@@ -258,8 +279,8 @@ pub trait EngineServices {
 
 /// Stock decisions the negative controls replace.
 pub(crate) trait Rules {
-    fn wraps(node: &Node) -> bool {
-        node.wrap == Wrap::Wraps
+    fn wraps(wrap: Wrap) -> bool {
+        wrap == Wrap::Wraps
     }
 
     fn selectable(state: RowState) -> bool {
@@ -455,6 +476,23 @@ enum Pending {
     AfterNestedPop,
 }
 
+impl Pending {
+    /// One word per entry; a slot equal to `AFTER_NESTED_POP` cannot be a
+    /// store's, whose slots are node ids below 2^31 in the tables.
+    const AFTER_NESTED_POP: u32 = u32::MAX;
+
+    const fn word(self) -> u32 {
+        match self {
+            Self::Store(slot) => slot.get(),
+            Self::AfterNestedPop => Self::AFTER_NESTED_POP,
+        }
+    }
+
+    const fn from_word(word: u32) -> Self {
+        if word == Self::AFTER_NESTED_POP { Self::AfterNestedPop } else { Self::Store(SnapshotSlot::new(word)) }
+    }
+}
+
 /// `P` is the in-progress state: a borrow on the host, and in the guest a
 /// zero-sized handle on the adapter's static state.
 struct Machine<'a, R, S, P> {
@@ -464,64 +502,145 @@ struct Machine<'a, R, S, P> {
     rules: core::marker::PhantomData<R>,
 }
 
-fn framed(node: &Node) -> bool {
+fn framed(node: &Record) -> bool {
     FRAMED_TYPES.contains(&node.node_type)
 }
 
 impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine<'a, R, S, P> {
     // Reads of the tree and the block.
 
-    fn current_ref(&self) -> Result<NodeRef, Refusal> {
-        self.state.node.ok_or(Refusal::NoOpenNode)
-    }
+    // Reads of the tree, the block and memory.
 
-    fn current(&self) -> Result<&'a Node, Refusal> {
-        self.node(self.current_ref()?)
-    }
-
-    fn node(&self, node: NodeRef) -> Result<&'a Node, Refusal> {
-        self.tree.node(node).ok_or(Refusal::TreeRef)
-    }
-
-    /// `values[row]` of `node` from the tree, `None` past the terminator or
-    /// for a null values pointer.
-    fn tree_row(&self, node: NodeRef, row: RowIndex) -> Result<Option<(RowToken, Child)>, Refusal> {
-        let values = self.node(node)?.values;
-        let index = row.get() as usize;
-        if !values.is_present() || index > values.len() {
-            return Ok(None);
+    /// The record of `node`: from the tree, or read from memory as stock reads it.
+    #[inline(never)]
+    fn record(&mut self, node: OpenNode) -> Result<Record, Refusal> {
+        match node {
+            OpenNode::Tree(node) => {
+                let found = self.tree.node(node).ok_or(Refusal::TreeRef)?;
+                Ok(Record {
+                    id: found.id,
+                    node_type: found.node_type,
+                    class: found.class,
+                    rows_per_page: found.rows_per_page,
+                    wrap: found.wrap,
+                    availability: found.availability,
+                    remember: found.remember,
+                    parent: found.parent.map(OpenNode::Tree),
+                    word10: found.word10,
+                    rows: Rows::Tree(found.values),
+                })
+            }
+            OpenNode::Record(address) => {
+                let mut word = |index: u32| self.services.memory_word(address.get().wrapping_add(4 * index));
+                let words = [word(0), word(1), word(2), word(3), word(4), word(5), word(6), word(7), word(8), word(10)];
+                let parent = match words[7] {
+                    0 => None,
+                    parent => Some(self.services.open_node(RecordAddress::new(parent))),
+                };
+                Ok(Record {
+                    id: NodeId::new(words[0]),
+                    node_type: NodeType::new(words[1]),
+                    class: MenuClass::new(words[2]),
+                    rows_per_page: RowsPerPage::new(words[3]),
+                    wrap: if words[4] == 1 { Wrap::Stops } else { Wrap::Wraps },
+                    availability: match words[5] {
+                        0 => Availability::Queried,
+                        1 => Availability::Fixed,
+                        other => Availability::Other(other),
+                    },
+                    remember: if words[6] == 1 { Remember::On } else { Remember::Off },
+                    parent,
+                    word10: NodeWord10::new(words[9] as u16),
+                    rows: Rows::Memory(words[8]),
+                })
+            }
         }
-        Ok(Some(match (values.token(index), values.child(index)) {
-            (Some(token), Some(child)) => (token, child),
-            _ => (RowToken::TERMINATOR, Child::Leaf),
-        }))
     }
 
-    fn token(&mut self, node: NodeRef, row: RowIndex) -> Result<RowToken, Refusal> {
-        if let Some((token, _)) = self.tree_row(node, row)? {
-            return Ok(token);
+    fn current(&mut self) -> Result<Record, Refusal> {
+        self.record(self.state.node)
+    }
+
+
+
+
+
+    /// Rows of `node` before its terminator: 0 for no record or a null values
+    /// pointer (`0xbf9794`), else the tree's or a scan of memory.
+    #[inline(never)]
+    fn rows_len(&mut self, node: OpenNode) -> Result<u32, Refusal> {
+        if node == OpenNode::NONE {
+            return Ok(0);
         }
-        if !self.node(node)?.values.is_present() && row.get() == 0 {
-            return Err(Refusal::NullValues);
+        match self.record(node)?.rows {
+            Rows::Tree(values) => Ok(values.len() as u32),
+            Rows::Memory(0) => Ok(0),
+            Rows::Memory(pointer) => {
+                let mut row = 0u32;
+                while !(self.services.memory_word(pointer.wrapping_add(row.wrapping_mul(8))) == RowToken::TERMINATOR.get()
+                    && self.services.memory_word(pointer.wrapping_add(row.wrapping_mul(8)).wrapping_add(4)) == 0)
+                {
+                    row = row.wrapping_add(1);
+                }
+                Ok(row)
+            }
         }
-        Ok(RowToken::new(self.services.row_word(&self.state, node, row, RowWord::Token)))
+    }
+
+    /// Word `word` of `values[row]` of `node`, from the tree where it holds the
+    /// row and otherwise from memory, null values pointer included.
+    #[inline(never)]
+    fn row_word(&mut self, node: OpenNode, row: RowIndex, word: RowWord) -> Result<u32, Refusal> {
+        let pointer = match self.record(node)?.rows {
+            Rows::Tree(values) => {
+                let index = row.get() as usize;
+                if values.is_present() && index < values.len() {
+                    return Ok(match word {
+                        RowWord::Token => values.token(index).map_or(RowToken::TERMINATOR.get(), RowToken::get),
+                        RowWord::Child => match values.child(index) {
+                            Some(Child::Leaf) | None => 0,
+                            Some(Child::Node(child)) => self.services.record_address(OpenNode::Tree(child)).get(),
+                            Some(Child::Record(record)) => record.get(),
+                        },
+                    });
+                }
+                if values.is_present() && index == values.len() {
+                    return Ok(match word {
+                        RowWord::Token => RowToken::TERMINATOR.get(),
+                        RowWord::Child => 0,
+                    });
+                }
+                let record = self.services.record_address(node).get();
+                self.services.memory_word(record.wrapping_add(0x20))
+            }
+            Rows::Memory(pointer) => pointer,
+        };
+        let address = pointer.wrapping_add(row.get().wrapping_mul(8)).wrapping_add(4 * word as u32);
+        Ok(self.services.memory_word(address))
+    }
+
+    fn token(&mut self, node: OpenNode, row: RowIndex) -> Result<RowToken, Refusal> {
+        Ok(RowToken::new(self.row_word(node, row, RowWord::Token)?))
     }
 
     /// The node a child word names, `None` for a leaf.
-    fn child(&mut self, node: NodeRef, row: RowIndex) -> Result<Option<NodeRef>, Refusal> {
-        let child = match self.tree_row(node, row)? {
-            Some((_, child)) => child,
-            None => match self.services.row_word(&self.state, node, row, RowWord::Child) {
-                0 => Child::Leaf,
-                record => Child::Record(RecordAddress::new(record)),
-            },
-        };
-        match child {
-            Child::Leaf => Ok(None),
-            Child::Node(child) => Ok(Some(child)),
-            Child::Record(record) => self.services.node_at(record).map(Some).ok_or(Refusal::UnknownChild),
+    fn child(&mut self, node: OpenNode, row: RowIndex) -> Result<Option<OpenNode>, Refusal> {
+        if let Rows::Tree(values) = self.record(node)?.rows {
+            match values.child(row.get() as usize) {
+                Some(Child::Node(child)) => return Ok(Some(OpenNode::Tree(child))),
+                Some(Child::Leaf) => return Ok(None),
+                _ => {}
+            }
         }
+        Ok(match self.row_word(node, row, RowWord::Child)? {
+            0 => None,
+            record => Some(self.services.open_node(RecordAddress::new(record))),
+        })
     }
+
+
+
+
 
     fn row_state(&self, row: u32) -> Result<RowState, Refusal> {
         self.state.row_states.get(row as usize).copied().ok_or(Refusal::RowStateIndex)
@@ -547,16 +666,14 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     }
 
     /// `0xbf9794` and `0xbf9990` read row states only for this node.
-    fn queried(node: &Node) -> bool {
+    fn queried(node: &Record) -> bool {
         node.availability == Availability::Queried
     }
 
-    /// `0xbf9794(mode, node, states)`; 0 for no node or a null values pointer.
-    fn count_of(&self, node: Option<NodeRef>, mode: CountMode) -> Result<u32, Refusal> {
-        let Some(node) = node else { return Ok(0) };
-        let node = self.node(node)?;
-        let rows = node.values.len() as u32;
-        if mode == CountMode::All || !Self::queried(node) {
+    /// `0xbf9794(mode, node, states)`.
+    fn count_of(&mut self, node: OpenNode, mode: CountMode) -> Result<u32, Refusal> {
+        let rows = self.rows_len(node)?;
+        if rows == 0 || mode == CountMode::All || !Self::queried(&self.record(node)?) {
             return Ok(rows);
         }
         let mut hidden = 0u32;
@@ -569,21 +686,24 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     }
 
     /// `0xbf985c(mode)`.
-    fn count(&self, mode: CountMode) -> Result<u32, Refusal> {
+    fn count(&mut self, mode: CountMode) -> Result<u32, Refusal> {
         self.count_of(self.state.node, mode)
     }
 
     /// `0xbf9a2c(token, mode)`: 0 for a token in no row.
-    fn ordinal(&self, token: RowToken, mode: OrdinalMode) -> Result<u32, Refusal> {
-        let Some(node) = self.state.node else { return Ok(0) };
-        let node = self.node(node)?;
+    fn ordinal(&mut self, token: RowToken, mode: OrdinalMode) -> Result<u32, Refusal> {
+        let node = self.state.node;
+        let rows = self.rows_len(node)?;
+        if rows == 0 {
+            return Ok(0);
+        }
+        let queried = Self::queried(&self.record(node)?);
         let mut hidden = 0u32;
-        for index in 0..node.values.len() {
-            let Some(row_token) = node.values.token(index) else { break };
-            if row_token == token {
-                return Ok((index as u32).wrapping_sub(hidden));
+        for index in 0..rows {
+            if self.token(node, RowIndex::new(index))? == token {
+                return Ok(index.wrapping_sub(hidden));
             }
-            if mode == OrdinalMode::Visible && Self::queried(node) && self.row_state(index as u32)? == RowState::HIDDEN {
+            if mode == OrdinalMode::Visible && queried && self.row_state(index)? == RowState::HIDDEN {
                 hidden += 1;
             }
         }
@@ -591,7 +711,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     }
 
     fn visible_ordinal_at(&mut self, row: RowIndex) -> Result<VisibleOrdinal, Refusal> {
-        let token = self.token(self.current_ref()?, row)?;
+        let token = self.token(self.state.node, row)?;
         Ok(VisibleOrdinal::new(self.ordinal(token, OrdinalMode::Visible)?))
     }
 
@@ -611,9 +731,11 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
 
     /// The tree's rows hold every word `FUN_0061cd14` reads.
     fn view_in_rows(&self) -> bool {
-        let Some(node) = self.state.node.and_then(|node| self.tree.node(node)) else {
-            return true;
+        let node = match self.state.node {
+            OpenNode::Tree(node) => self.tree.node(node),
+            OpenNode::Record(address) => return address.get() == 0,
         };
+        let Some(node) = node else { return false };
         let rows = node.values.len() as u32;
         node.values.is_present() && self.state.live.cursor.get() <= rows && self.state.saved.cursor.get() <= rows
     }
@@ -650,13 +772,22 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         }
     }
 
+    /// The block word at `offset` modulo 2^32, as stock reads it; past the
+    /// block, memory.
+    fn block_word(&mut self, offset: u32) -> u32 {
+        match block::state_word(&self.state, offset as usize) {
+            Some(word) => word,
+            None if offset == 0 => self.services.record_address(self.state.node).get(),
+            None => self.services.memory_word(block::BLOCK_ADDRESS.wrapping_add(offset)),
+        }
+    }
+
     // The stock functions.
 
     /// `0xbf976c`.
-    fn set_node(&mut self, node: NodeRef) -> Result<(), Refusal> {
-        let word10 = self.node(node)?.word10;
-        self.state.node = Some(node);
-        self.state.word10 = word10;
+    fn set_node(&mut self, node: OpenNode) -> Result<(), Refusal> {
+        self.state.node = node;
+        self.state.word10 = self.record(node)?.word10;
         Ok(())
     }
 
@@ -672,10 +803,10 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         loop {
             match direction {
                 Direction::Up if row != 0 => row -= 1,
-                Direction::Up if !R::wraps(node) => return Ok(false),
+                Direction::Up if !R::wraps(node.wrap) => return Ok(false),
                 Direction::Up => row = last,
                 Direction::Down if row < last => row += 1,
-                Direction::Down if !R::wraps(node) => return Ok(false),
+                Direction::Down if !R::wraps(node.wrap) => return Ok(false),
                 Direction::Down => row = 0,
             }
             if node.availability == Availability::Fixed || R::selectable(self.row_state(row)?) {
@@ -698,7 +829,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     }
 
     /// `0xbf988c`.
-    fn scroll(&self, top: ScrollTop, ordinal: VisibleOrdinal, rule: ScrollRule) -> Result<ScrollTop, Refusal> {
+    fn scroll(&mut self, top: ScrollTop, ordinal: VisibleOrdinal, rule: ScrollRule) -> Result<ScrollTop, Refusal> {
         let page = self.current()?.rows_per_page.get();
         let top = top.get();
         let new = ordinal.get();
@@ -724,25 +855,30 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         Ok(ScrollTop::new(scrolled))
     }
 
-    fn remember_branch(&self, node: &Node) -> Result<RememberBranch, Refusal> {
+    #[inline(never)]
+    fn remember_branch(&mut self, node: &Record) -> Result<RememberBranch, Refusal> {
         Ok(match (node.remember, node.parent) {
             (Remember::Off, _) if R::REMEMBER_FLAG => RememberBranch::Off,
             (_, None) => RememberBranch::NoParent,
-            (_, Some(parent)) if self.node(parent)?.id != node.id => RememberBranch::OtherParentId,
+            (_, Some(parent)) if self.record(parent)?.id != node.id => RememberBranch::OtherParentId,
             (_, Some(_)) => RememberBranch::SameParentId,
         })
     }
 
-    /// `0xbf9a5c(index)`, run by kind 2 and each push and pop.
+    /// `0xbf9a5c(index)`, run by kind 2 and each push and pop; it returns at
+    /// once without a node.
     fn remember(&mut self, index: StageNode, switch: Option<Switch>) -> Result<(), Refusal> {
-        let Some(open) = self.state.node else { return Ok(()) };
-        let node = self.node(open)?;
-        let writes = match self.remember_branch(node)? {
+        let open = self.state.node;
+        if open == OpenNode::NONE {
+            return Ok(());
+        }
+        let node = self.record(open)?;
+        let writes = match self.remember_branch(&node)? {
             RememberBranch::Off => return Ok(()),
             RememberBranch::SameParentId => !R::REMEMBER_PARENT_ID,
             RememberBranch::NoParent | RememberBranch::OtherParentId => true,
         };
-        if writes && node.values.is_present() && (R::POP_REMEMBERS || switch != Some(Switch::Pop)) {
+        if writes && node.rows.is_present() && (R::POP_REMEMBERS || switch != Some(Switch::Pop)) {
             let token = self.token(open, self.state.live.cursor)?;
             self.set_remembered(index.get(), token)?;
         }
@@ -763,12 +899,12 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         if !fixed || !R::FIXED_UNQUERIED {
             let mut row = 0u32;
             while row < self.state.total.get() {
-                let open = self.current_ref()?;
-                let class = self.node(open)?.class;
+                let open = self.state.node;
+                let class = self.record(open)?.class;
                 let token = self.token(open, RowIndex::new(row))?;
                 let answer = self.availability(class, token);
-                let open = self.current_ref()?;
-                if self.node(open)?.class == class {
+                let open = self.state.node;
+                if self.record(open)?.class == class {
                     if self.state.total.get() == 0 {
                         break;
                     }
@@ -815,7 +951,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
             R::selectable(self.row_state(self.state.live.cursor.get())?) || stepped
         };
         if mode != OpenMode::Reopen {
-            if open.values.is_present() {
+            if open.rows.is_present() {
                 let ordinal = self.visible_ordinal_at(self.state.live.cursor)?;
                 self.state.live.scroll = self.scroll(ScrollTop::new(0), ordinal, ScrollRule::Open)?;
             }
@@ -836,6 +972,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
 
     /// `0xbf9f44(kind, node, id)`: kinds 4 and 5 step rows or a page, kinds
     /// `0x45`..`0x48` step by `0xbf9c1c`, any other kind returns 0.
+    #[inline(never)]
     fn move_rows(&mut self, kind: StageKind, node_word: StageNode, id: StepCount) -> Result<EngineResult, Refusal> {
         let old_cursor = self.state.live.cursor;
         let old_scroll = self.state.live.scroll;
@@ -901,11 +1038,11 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         Ok(EngineResult::Accepted)
     }
 
-    fn hidden(&self, row: u32) -> Result<bool, Refusal> {
+    fn hidden(&mut self, row: u32) -> Result<bool, Refusal> {
         Ok(self.row_state(row)? == RowState::HIDDEN)
     }
 
-    fn row_selectable(&self, row: u32) -> Result<bool, Refusal> {
+    fn row_selectable(&mut self, row: u32) -> Result<bool, Refusal> {
         Ok(R::selectable(self.row_state(row)?))
     }
 
@@ -1049,8 +1186,8 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     /// without a child or a pop from a node without a parent, else the
     /// landed node's id after the notification.
     fn switch_head(&mut self, call: SwitchCall) -> Result<Option<StageNode>, Refusal> {
-        let source = self.current_ref()?;
-        let old_class = self.node(source)?.class;
+        let source = self.state.node;
+        let old_class = self.record(source)?.class;
         let depth = self.state.depth.get();
         let (target, new_depth) = match call.switch {
             Switch::Push => {
@@ -1064,7 +1201,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
                 (child, depth.wrapping_add(1))
             }
             Switch::Pop => {
-                let Some(parent) = self.node(source)?.parent else {
+                let Some(parent) = self.record(source)?.parent else {
                     return Ok(None);
                 };
                 self.remember(call.node, Some(Switch::Pop))?;
@@ -1081,9 +1218,9 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     }
 
     /// `0xbfad04`'s step on a node of type 5 or 7 after a pop: another pop.
-    fn framed_follow_after_nested_pop(&self) -> Result<Option<SwitchCall>, Refusal> {
+    fn framed_follow_after_nested_pop(&mut self) -> Result<Option<SwitchCall>, Refusal> {
         let current = self.current()?;
-        if !framed(current) || !R::FRAMED_FOLLOW {
+        if !framed(&current) || !R::FRAMED_FOLLOW {
             return Ok(None);
         }
         let switch = if R::FRAMED_POP { Switch::Pop } else { Switch::Push };
@@ -1094,10 +1231,10 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     /// `0xbfab98(call)` with the nested pops its opens make; with
     /// `nested_pop`, `0xbfa234(0xf, node, 0x15, 0)` instead.
     fn chain(&mut self, start: SwitchCall, nested_pop: bool) -> Result<bool, Refusal> {
-        let mut pending = [Pending::AfterNestedPop; CHAIN];
+        let mut pending = [Pending::AFTER_NESTED_POP; CHAIN];
         let mut depth = 0usize;
-        let push = |pending: &mut [Pending; CHAIN], depth: &mut usize, entry: Pending| -> Result<(), Refusal> {
-            *pending.get_mut(*depth).ok_or(Refusal::ChainDepth)? = entry;
+        let push = |pending: &mut [u32; CHAIN], depth: &mut usize, entry: Pending| -> Result<(), Refusal> {
+            *pending.get_mut(*depth).ok_or(Refusal::ChainDepth)? = entry.word();
             *depth += 1;
             Ok(())
         };
@@ -1128,7 +1265,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
             }
             while depth > 0 {
                 depth -= 1;
-                match pending.get(depth).copied().ok_or(Refusal::ChainDepth)? {
+                match Pending::from_word(pending.get(depth).copied().ok_or(Refusal::ChainDepth)?) {
                     Pending::Store(slot) => self.store(slot),
                     Pending::AfterNestedPop if result => {
                         if let Some(follow) = self.framed_follow_after_nested_pop()? {
@@ -1209,7 +1346,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         Ok(result)
     }
 
-    fn current_id(&self) -> Result<StageNode, Refusal> {
+    fn current_id(&mut self) -> Result<StageNode, Refusal> {
         Ok(StageNode::from(self.current()?.id))
     }
 
@@ -1220,8 +1357,8 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
         let mut result = EngineResult::Accepted;
         let mut step = 0u32;
         while step < self.state.total.get() {
-            let open = self.current_ref()?;
-            if self.node(open)?.values.is_present() {
+            let open = self.state.node;
+            if self.record(open)?.rows.is_present() {
                 let found = self.token(open, self.state.live.cursor)?.get() == target.get();
                 if found && (R::SEEK_TESTS_FIRST || step != 0) {
                     if seek == StageId::SEEK_PUSH {
@@ -1354,14 +1491,20 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
     /// Kind 1.
     fn open(&mut self, node_word: StageNode, id: StageId, extra: StageExtra) -> Result<EngineResult, Refusal> {
         self.state.menu_open = MenuOpen::Open;
-        let index = NodeIndex::parse(node_word.get()).ok_or(Refusal::RegistrySlot)?;
-        let target = self.tree.registered(index).ok_or(Refusal::RegistrySlot)?;
+        let target = match NodeIndex::parse(node_word.get()) {
+            Some(index) => self.tree.registered(index).map_or(OpenNode::NONE, OpenNode::Tree),
+            None => {
+                let slot = block::REGISTRY_ADDRESS.wrapping_add(node_word.get().wrapping_mul(4));
+                let record = self.services.memory_word(slot);
+                self.services.open_node(RecordAddress::new(record))
+            }
+        };
         self.set_node(target)?;
         self.state.depth = StackDepth::new(1);
         self.state.stack = [CursorFrame::ZERO; STACK_FRAMES];
         self.state.live = CursorFrame::ZERO;
         self.state.total = RowCount::new(self.count(CountMode::All)?);
-        let remembered = self.state.remembered.get(index.index()).copied().ok_or(Refusal::RegistrySlot)?;
+        let remembered = RowToken::new(self.block_word(block::remembered_offset(node_word.get())));
         self.state.live.cursor = RowIndex::new(self.ordinal(remembered, OrdinalMode::Index)?);
         let opened = self.open_rows(OpenMode::Open(StageKind::Open), node_word, Direction::Down)?;
         if self.finish_open(opened)? {
@@ -1462,7 +1605,8 @@ impl<'a> FrameCells for View<'a> {
     type Node = NodeView<'a>;
 
     fn current(&self) -> Option<NodeView<'a>> {
-        let node = self.tree.node(self.state.node?)?;
+        let OpenNode::Tree(node) = self.state.node else { return None };
+        let node = self.tree.node(node)?;
         Some(NodeView { tree: self.tree, node })
     }
 

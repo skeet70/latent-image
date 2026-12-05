@@ -5,9 +5,9 @@
 //! handles every event on every registered node without one.
 
 use super::block::{decode, mirror, DecodeError, RecordTable};
-use super::engine::{apply, Effect, EngineServices, Refusal, RowWord, StageEvent, StageKind, StageNode, UiStateWord, CHAIN};
-use super::frame::{FrameDepth, MenuClass, MenuFrameSnapshot, RowIndex, RowToken};
-use super::state::{EngineState, MenuOpen, RowState, ROW_STATES, STACK_FRAMES};
+use super::engine::{apply, Effect, EngineServices, Refusal, StageEvent, StageKind, StageNode, UiStateWord, CHAIN};
+use super::frame::{FrameDepth, MenuClass, MenuFrameSnapshot, RowToken};
+use super::state::{EngineState, MenuOpen, OpenNode, RowState, ROW_STATES, STACK_FRAMES};
 use super::tree::{Child, NodeIndex, NodeRef, Tree, REGISTRY_SLOTS};
 
 #[allow(unused_imports)]
@@ -88,7 +88,7 @@ fn the_record_table_serves_the_tree_and_every_engine_state_decodes() {
     for at in refs() {
         for depth in [FrameDepth::Root, FrameDepth::First, FrameDepth::Second] {
             for open in [MenuOpen::Closed, MenuOpen::Open] {
-                let state = EngineState { node: Some(at), push_classifier: depth, menu_open: open, ..EngineState::EMPTY };
+                let state = EngineState { node: OpenNode::Tree(at), push_classifier: depth, menu_open: open, ..EngineState::EMPTY };
                 let (block, last_move) = mirror(&state, &RECORDS);
                 assert_eq!(decode(&block, &last_move, &TREE, &RECORDS), Ok(state), "{at:?}");
             }
@@ -109,23 +109,6 @@ fn every_linked_values_array_holds_only_leaf_rows() {
 fn no_node_has_more_rows_than_the_row_states() {
     let most = refs().map(|at| node(at).values.len()).max().unwrap_or(0);
     assert!(most < ROW_STATES, "{most} rows");
-}
-
-/// A node without values is current only after a push into it returns 0,
-/// which every caller of `0xd4dd2c` rolls back (`restore_menu_state`), and
-/// whose only later read is the child word of a second push, past address 0.
-#[test]
-fn every_node_without_values_is_queried_and_registered_only_under_a_parent() {
-    for at in refs() {
-        let of = node(at);
-        if of.values == Values::Null {
-            assert_eq!(of.availability, Availability::Queried, "{at:?}");
-            assert!(of.parent.is_some() || !registered().any(|(_, node)| node == at), "{at:?} opens and stays");
-        }
-        if let Some(parent) = of.parent {
-            assert!(node(parent).values.is_present(), "{at:?} has a parent without values");
-        }
-    }
 }
 
 #[test]
@@ -159,7 +142,7 @@ fn no_node_id_names_the_node_classifier_or_menu_open_word_as_a_remembered_slot()
     }
 }
 
-/// Every row offered, no initial row, the terminator pair past the rows.
+/// Every row offered, no initial row, and memory past the rows reads as the terminator token.
 struct Offering;
 
 impl EngineServices for Offering {
@@ -173,15 +156,16 @@ impl EngineServices for Offering {
         None
     }
 
-    fn row_word(&mut self, _: &EngineState, _: NodeRef, _: RowIndex, word: RowWord) -> u32 {
-        match word {
-            RowWord::Token => RowToken::TERMINATOR.get(),
-            RowWord::Child => 0,
-        }
+    fn memory_word(&mut self, _: u32) -> u32 {
+        RowToken::TERMINATOR.get()
     }
 
-    fn node_at(&mut self, record: RecordAddress) -> Option<NodeRef> {
-        RECORDS.node(record)
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode {
+        RECORDS.open_node(record)
+    }
+
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress {
+        RECORDS.record_of(node)
     }
 
     fn live_snapshot(&mut self, _: &EngineState) -> MenuFrameSnapshot {
@@ -202,7 +186,7 @@ fn every_kind_on_every_registered_node_runs_without_a_refusal() {
         let mut opened = EngineState::EMPTY;
         let open = StageEvent { kind: 1, node: slot.raw(), id: 0, extra: 0 };
         apply(&TREE, &mut opened, open, &mut Offering).unwrap_or_else(|refusal: Refusal| panic!("open {slot:?}: {refusal:?}"));
-        let current = opened.node.expect("an open leaves a node");
+        let OpenNode::Tree(current) = opened.node else { panic!("open {slot:?} leaves no tree node") };
         let word = node(current).id.get();
         for kind in kinds.clone() {
             for id in ids(node(current).rows_per_page.get()) {

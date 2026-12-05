@@ -449,7 +449,7 @@ checkRole tree role observations = do
         pure walk
           { walkLatest = M.insert (hitCore hit) class_ (walkLatest walk)
           , walkSummary = summary
-              { summaryClasses = M.insertWith (+) (Coverage residency (isOwned class_) (show class_)) 1 (summaryClasses summary)
+              { summaryClasses = M.insertWith (+) (Coverage residency True (show class_)) 1 (summaryClasses summary)
               , summaryEvents = summaryEvents summary + 1 } }
     | hitSite hit == KindSwitch = do
         let summary = walkSummary walk
@@ -662,7 +662,7 @@ checkRoleReader tree role readers = go (Walk M.empty (RoleSummary M.empty 0 0) [
         pure walk
           { walkLatest = M.insert (hitCore hit) class_ (walkLatest walk)
           , walkSummary = summary
-              { summaryClasses = M.insertWith (+) (Coverage residency (isOwned class_) (show class_)) 1 (summaryClasses summary)
+              { summaryClasses = M.insertWith (+) (Coverage residency True (show class_)) 1 (summaryClasses summary)
               , summaryEvents = summaryEvents summary + 1 } }
     | hitSite hit == KindSwitch = do
         let summary = walkSummary walk
