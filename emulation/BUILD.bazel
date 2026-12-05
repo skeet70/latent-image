@@ -4952,6 +4952,28 @@ haskell_binary(
 )
 
 haskell_binary(
+    name = "presenter-arm-cases",
+    srcs = ["PresenterArmCases.hs"],
+    main_file = "PresenterArmCases.hs",
+    main_function = "PresenterArmCases.main",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-threaded", "-O2"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":case-sha256",
+        ":native-adapter",
+        ":render-cases-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:json",
+    ],
+)
+
+haskell_binary(
     name = "render-adapter-class-cases",
     srcs = ["RenderAdapterClassCases.hs", "TreeListCases.hs"],
     main_file = "RenderAdapterClassCases.hs",
