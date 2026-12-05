@@ -251,6 +251,9 @@ runKeyPress key hold clock api directory = do
       writeIORef progress (Writing ReleaseMayBePublished)
       requireGenericCallbackReply =<< bootstrapQuery critical (inputCodeWord (releaseCode key))
       releaseReplied <- nowNS clock
+      unless (releaseReplied < deadline)
+        (P.reject ("release reply captured "++show ((releaseReplied - pressStart) `div` 1000)++" us after the press query started, at or past the "
+          ++show pressToReleaseBoundMs++" ms bound"))
       releaseStatus <- outcomeOf session retarget progress (releaseCode key) PressPublished
       writeIORef progress (Writing BothPublished)
       pure (pressStatus, releaseStatus, PressInterval (releaseReplied - pressStart))

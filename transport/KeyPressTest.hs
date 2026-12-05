@@ -4,7 +4,8 @@ module Main (main) where
 
 import Control.Exception (throwIO)
 import Control.Monad (forM_, unless, when)
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, isPrefixOf)
+import System.IO (readFile')
 import Data.IORef
 import qualified Data.Map.Strict as Map
 import Data.Word (Word8, Word32, Word64)
@@ -51,6 +52,37 @@ pressWith root cost disconnectInHold state key hold = do
         when vanished (throwIO (ProviderFailure (-4) 0 []))
         modifyIORef' tick (+cost)
         usbTransfer api transfer timeout }
+  outcome <- runKeyPress key hold clock timed directory
+  removeDirectoryRecursive directory
+  pure (Run outcome camera)
+
+-- | A run whose clock advances `jump` nanoseconds during the journal write
+-- that follows the release query's reply: the first clock read after that
+-- transfer whose journal already ends in its stage-complete record.
+pressWithSlowJournal :: FilePath -> Word64 -> Key -> HoldMs -> IO Run
+pressWithSlowJournal root jump key hold = do
+  tick <- newIORef (1000000000 :: Word64)
+  replied <- newIORef False
+  jumped <- newIORef False
+  let directory = root </> "session"
+      journal = directory </> "journal.v1"
+      now = do
+        armed <- (&&) <$> readIORef replied <*> (not <$> readIORef jumped)
+        when armed $ do
+          records <- lines <$> readFile' journal
+          when (not (null records) && "\"stage-complete\"" `isInfixOf` last records) $ do
+            writeIORef jumped True
+            modifyIORef' tick (+jump)
+        atomicModifyIORef' tick (\n -> (n+1000,n))
+      clock = TimedClock now (\ms -> modifyIORef' tick (+ fromIntegral ms*1000000))
+  ensurePrivateDirectory directory
+  camera <- newKeyEventCamera stockKeyCameraState (readIORef tick)
+  let api = keyCameraApi camera
+      timed = api { usbTransfer = \transfer timeout -> do
+        result <- usbTransfer api transfer timeout
+        count <- length <$> readIORef (keyCameraPublished camera)
+        when ("BulkIn" `isPrefixOf` show transfer && count == 2) (writeIORef replied True)
+        pure result }
   outcome <- runKeyPress key hold clock timed directory
   removeDirectoryRecursive directory
   pure (Run outcome camera)
@@ -141,6 +173,11 @@ main = do
   stalledPublished <- published stalled
   check "at 350 ms per transfer the run stops at the bound before the press is read, with no release sent"
     (uncertainAt (runOutcome stalled) == Just PressMayBePublished && stalledPublished == [0x01])
+
+  journaled <- pressWithSlowJournal root boundNs KeyMenuOk defaultHold
+  journaledPublished <- published journaled
+  check "a release reply whose journal write carries the interval past the bound is a stop with the release possibly published"
+    (uncertainAt (runOutcome journaled) == Just ReleaseMayBePublished && journaledPublished == [0x01,0x81])
 
   dropped <- pressWith root 0 True stockKeyCameraState KeyUp defaultHold
   droppedPublished <- published dropped
