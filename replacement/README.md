@@ -193,6 +193,14 @@ Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, F1 part B: read-ram of the s
 
 <!-- /evidence-record E-BODY-B-IRQ-SAVE-SLOTS-150 -->
 
+<!-- evidence-record E-BODY-B-FUJIMOD-SD-ENTRY-150 -->
+
+E-BODY-B-FUJIMOD-SD-ENTRY-150: On body B, the boot ROM's SD route entered on cold start 2 from a card holding only FujiMod's ffsys.bin (c393cd3cabdedb7680a92855539d4a9bc9b7ec18dcb09b9b73ec4e6ad5c6c19e) and ffboot.bin (0d501a1bba7869b30214df71974f698bcdff0e93940ba8362e10bc42ccfa3ab1). The owner held Fn and the sub-command dial at switch-on and DISP/BACK at the green lamp flash, which came about 15 to 19 s after switch-on; the firmware-update prompt lit about 21 to 25 s after switch-on. No update was confirmed: the supply was cut at the prompt, the card read back with the same two files and digests, and the next ordinary boot's gate read gave f7=01 80=22 81=ff a2=00 with window 0 c16c5e7ad8b1fadd7109c5f2e1190c68226fcd29472d0169a9d678247f558872, identical to the post-commit read (true), journal 3d4eaf14876887707e54e9ff104e058528f2eb22d5fed5d317b6cf1fc13f1217. [INFERENCE] Start 1, with no DISP/BACK call before the screen, probably also entered through the SD image and continued to normal shooting: it stayed dark for about 17.5 s after switch-on, and a faint green point shows only in the frame where the screen lit.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, F3 entry-only on Day 2 (2026-12-05 UTC) under the owner's H2 go, dummy battery, USB unplugged during the starts. The card's ffsys.bin has power-hold bit 0 of +0x10 = 1. Timings come from the webcam clip at 2 frames per second and a whisper transcription of the owner's calls, about ±1 s; the green flash and the button holds are owner-reported and webcam-observed.
+
+<!-- /evidence-record E-BODY-B-FUJIMOD-SD-ENTRY-150 -->
+
 ## Fixed owned image
 
 `replacement/fixed_image/layout.json` defines the layout constants. `//replacement/fixed_image:contract` exposes them through `Replacement.FixedImage.Layout`; `//replacement/fixed_image:layout` exposes the Rust rlib `xm1_fixed_image_layout`. The contiguous reserved RAM range is `[0x00a9b880, 0x00bf1a00)`, ending before stock image 5. Its 32-byte record header precedes the linked body at `0x00a9b8a0`; flash starts at `0x00900000` and holds at most eleven 128 KiB blocks. `imageBase` is also the general heap's ceiling; it moves only by a multiple of 32 bytes, so the body keeps its section alignments and the heap end stays on an allocator granule.

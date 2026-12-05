@@ -8742,5 +8742,42 @@
         ]
       }
     ]
+  },
+  {
+    "id": "E-BODY-B-FUJIMOD-SD-ENTRY-150",
+    "claim": "On body B, the boot ROM's SD route entered on cold start 2 from a card holding only FujiMod's ffsys.bin ({{card_ffsys_sha256}}) and ffboot.bin ({{card_ffboot_sha256}}). The owner held Fn and the sub-command dial at switch-on and DISP/BACK at the green lamp flash, which came about {{flash_after_switch_on}} s after switch-on; the firmware-update prompt lit about {{screen_after_switch_on}} s after switch-on. No update was confirmed: the supply was cut at the prompt, the card read back with the same two files and digests, and the next ordinary boot's gate read gave {{gate}} with window 0 {{gate_window0}}, identical to the post-commit read ({{window0_matches_post_commit}}), journal {{gate_journal}}. [INFERENCE] Start 1, with no DISP/BACK call before the screen, probably also entered through the SD image and continued to normal shooting: it stayed dark for about 17.5 s after switch-on, and a faint green point shows only in the frame where the screen lit.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, F3 entry-only on Day 2 (2026-12-05 UTC) under the owner's H2 go, dummy battery, USB unplugged during the starts. The card's ffsys.bin has power-hold bit 0 of +0x10 = {{ffsys_power_hold_bit}}. Timings come from the webcam clip at 2 frames per second and a whisper transcription of the owner's calls, about ±1 s; the green flash and the button holds are owner-reported and webcam-observed.",
+    "notes": "One SD entry in two cold starts on one body, with the power-hold bit set and no baseline-card run on body B, so it does not separate the hold-bit hypothesis of https://github.com/skeet70/latent-image/issues/60 from entry timing.",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-results.md",
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-transcript.txt",
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-audio.wav",
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-update-screen.jpg",
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-lamp-sheet.jpg",
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-start1-sheet.jpg",
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-start2-sheet.jpg",
+      "private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/f3-card-prep.sh",
+      "private-data/firmware/fujimod-recovery-x-m1-1.50-9d934523/SHA256SUMS",
+      "private-data/firmware/fujimod-recovery-x-m1-1.50-9d934523/ffsys.bin",
+      "private-data/firmware/fujimod-recovery-x-m1-1.50-9d934523/review/independent-review.md",
+      "private-data/firmware/fujimod-recovery-x-m1-1.50-9d934523/review/SHA256SUMS",
+      "private-data/sessions/20261205T022904Z-body-b-f3-gate/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-f3-gate/outgoing.v1",
+      "private-data/sessions/20261205T022904Z-body-b-f3-gate/windows/000000.bin",
+      "private-data/sessions/20261203T033436Z-body-b-f7-after/windows/000000.bin"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"card_ffsys_sha256","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["card_ffsys_sha256"]},
+      {"name":"card_ffboot_sha256","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["card_ffboot_sha256"]},
+      {"name":"flash_after_switch_on","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["flash_after_switch_on"]},
+      {"name":"screen_after_switch_on","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["screen_after_switch_on"]},
+      {"name":"gate","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["gate"],"expected":"f7=01 80=22 81=ff a2=00"},
+      {"name":"gate_window0","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["gate_window0"]},
+      {"name":"window0_matches_post_commit","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["window0_matches_post_commit"],"expected":true},
+      {"name":"gate_journal","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["gate_journal"]},
+      {"name":"ffsys_power_hold_bit","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["ffsys_power_hold_bit"],"expected":1}
+    ]
   }
 ]
