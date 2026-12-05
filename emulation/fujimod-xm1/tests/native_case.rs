@@ -513,6 +513,20 @@ struct KernelRegisters {
     reserved: Option<String>,
 }
 
+#[derive(Clone, Copy, Deserialize, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum VfpEnable {
+    Runner,
+    Case,
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Vfp {
+    enabled_by: VfpEnable,
+    touched: bool,
+}
+
 /// One declared region's complete access bitmaps, one bit per region byte.
 #[derive(Clone, Deserialize, Debug, PartialEq)]
 struct CoverageRow {
@@ -543,6 +557,8 @@ struct Observation {
     memory_provenance: Vec<Row>,
     #[serde(default)]
     kernel: Option<KernelRegisters>,
+    #[serde(default)]
+    vfp: Option<Vfp>,
 }
 
 struct Observed {
@@ -3741,4 +3757,290 @@ fn refused_accesses_set_no_coverage_bits() {
     assert_eq!(observed.coverage("region2").read, "00");
     assert_eq!(observed.coverage("region2").written, "00");
     assert_eq!(observed.coverage("region2").exposed, "00");
+}
+
+/// `vmov s1, r0`; `vmov r1, s1`.
+const VMOV_S1_R0: u32 = 0xee00_0a90;
+const VMOV_R1_S1: u32 = 0xee10_1a90;
+/// `vmov s2, s3, r2, r3`; `vmov r4, r5, s2, s3`.
+const VMOV_S2_S3_R2_R3: u32 = 0xec43_2a11;
+const VMOV_R4_R5_S2_S3: u32 = 0xec55_4a11;
+/// `vmov d1, r2, r3`; `vmov r4, r5, d1`.
+const VMOV_D1_R2_R3: u32 = 0xec43_2b11;
+const VMOV_R4_R5_D1: u32 = 0xec55_4b11;
+/// `vmov.32 d2[0], r6`; `vmov.32 d2[1], r7`; `vmov.32 r4, d2[1]`; `vmov.32 r5, d2[0]`.
+const VMOV_D2_0_R6: u32 = 0xee02_6b10;
+const VMOV_D2_1_R7: u32 = 0xee22_7b10;
+const VMOV_R4_D2_1: u32 = 0xee32_4b10;
+const VMOV_R5_D2_0: u32 = 0xee12_5b10;
+/// `vldr s4, [r2]`; `vstr s4, [r2, #4]`; `vmov r1, s4`.
+const VLDR_S4_R2: u32 = 0xed92_2a00;
+const VSTR_S4_R2_4: u32 = 0xed82_2a01;
+const VMOV_R1_S4: u32 = 0xee12_1a10;
+/// `vldr d3, [r2]`; `vstr d3, [r2, #8]`; `vmov r4, r5, d3`.
+const VLDR_D3_R2: u32 = 0xed92_3b00;
+const VSTR_D3_R2_8: u32 = 0xed82_3b02;
+const VMOV_R4_R5_D3: u32 = 0xec55_4b13;
+/// `vldmia r2, {d0-d1}`; `vstmia r3!, {s1-s2}`; `vstmia r3!, {d1}`.
+const VLDMIA_R2_D0_D1: u32 = 0xec92_0b04;
+const VSTMIA_R3_S1_S2: u32 = 0xece3_0a02;
+const VSTMIA_R3_D1: u32 = 0xeca3_1b02;
+/// `vmov d8, r0, r1`; `vpush {d8}`; `vpop {s0-s1}`; `vmov r2, r3, s0, s1`.
+const VMOV_D8_R0_R1: u32 = 0xec41_0b18;
+const VPUSH_D8: u32 = 0xed2d_8b02;
+const VPOP_S0_S1: u32 = 0xecbd_0a02;
+const VMOV_R2_R3_S0_S1: u32 = 0xec53_2a10;
+
+fn hex(words: &[u32]) -> String {
+    hex_bytes(&self::words(words))
+}
+
+impl Observed {
+    fn vfp(&self) -> &Vfp {
+        self.observation.vfp.as_ref().expect("a vfp row")
+    }
+}
+
+#[test]
+fn vfp_register_moves_round_trip_core_values() {
+    let single = Case::new(&[VMOV_S1_R0, VMOV_R1_S1, BX_LR]).register(0, 0x3f80_0000).run();
+    single.assert_returned();
+    assert_eq!(single.register("r1"), 0x3f80_0000);
+    for (to, from) in [(VMOV_S2_S3_R2_R3, VMOV_R4_R5_S2_S3), (VMOV_D1_R2_R3, VMOV_R4_R5_D1)] {
+        let observed = Case::new(&[to, from, BX_LR]).register(2, 0x4049_0fdb).register(3, 0xc000_0000).run();
+        observed.assert_returned();
+        assert_eq!((observed.register("r4"), observed.register("r5")), (0x4049_0fdb, 0xc000_0000), "{to:#010x}");
+    }
+    let scalar = Case::new(&[VMOV_D2_0_R6, VMOV_D2_1_R7, VMOV_R4_D2_1, VMOV_R5_D2_0, BX_LR])
+        .register(6, 0xaaaa_0006)
+        .register(7, 0xbbbb_0007)
+        .run();
+    scalar.assert_returned();
+    assert_eq!((scalar.register("r4"), scalar.register("r5")), (0xbbbb_0007, 0xaaaa_0006));
+    assert_eq!(scalar.vfp(), &Vfp { enabled_by: VfpEnable::Runner, touched: true });
+}
+
+#[test]
+fn vfp_loads_and_stores_move_single_and_double_words() {
+    let single = Case::new(&[VLDR_S4_R2, VSTR_S4_R2_4, VMOV_R1_S4, BX_LR])
+        .region(DATA, READ_WRITE, &words(&[0x1234_5678, 0]))
+        .register(2, DATA)
+        .run();
+    single.assert_returned();
+    assert_eq!(single.register("r1"), 0x1234_5678);
+    assert_eq!(single.bytes(DATA), hex(&[0x1234_5678, 0x1234_5678]));
+    // A double at a word-aligned, not doubleword-aligned, address.
+    let double = Case::new(&[VLDR_D3_R2, VSTR_D3_R2_8, VMOV_R4_R5_D3, BX_LR])
+        .region(DATA, READ_WRITE, &words(&[0, 0x1122_3344, 0x5566_7788, 0, 0, 0]))
+        .register(2, DATA + 4)
+        .run();
+    double.assert_returned();
+    assert_eq!((double.register("r4"), double.register("r5")), (0x1122_3344, 0x5566_7788));
+    assert_eq!(double.bytes(DATA), hex(&[0, 0x1122_3344, 0x5566_7788, 0x1122_3344, 0x5566_7788, 0]));
+}
+
+#[test]
+fn vfp_multiple_transfers_write_back_their_base() {
+    let (a, b, c, d) = (0x3f80_0000, 0x4000_0000, 0x4040_0000, 0x4080_0000);
+    let observed = Case::new(&[VLDMIA_R2_D0_D1, VSTMIA_R3_S1_S2, VSTMIA_R3_D1, BX_LR])
+        .region(DATA, READ_WRITE, &words(&[0, a, b, c, d, 0, 0, 0, 0]))
+        .register(2, DATA + 4)
+        .register(3, DATA + 20)
+        .run();
+    observed.assert_returned();
+    assert_eq!(observed.register("r2"), DATA + 4);
+    assert_eq!(observed.register("r3"), DATA + 36);
+    assert_eq!(observed.bytes(DATA), hex(&[0, a, b, c, d, b, c, c, d]));
+}
+
+#[test]
+fn vpush_and_vpop_round_trip_through_the_stack() {
+    let observed = Case::new(&[VMOV_D8_R0_R1, VPUSH_D8, VPOP_S0_S1, VMOV_R2_R3_S0_S1, BX_LR])
+        .register(0, 0x0123_4567)
+        .register(1, 0x89ab_cdef)
+        .run();
+    observed.assert_returned();
+    assert_eq!((observed.register("r2"), observed.register("r3")), (0x0123_4567, 0x89ab_cdef));
+    assert_eq!(observed.register("sp"), SP);
+    assert_eq!(&observed.bytes(STACK)[2 * (SP - STACK - 8) as usize..2 * (SP - STACK) as usize], hex(&[0x0123_4567, 0x89ab_cdef]));
+}
+
+#[test]
+fn a_vfp_transfer_past_its_region_is_refused_before_any_word_moves() {
+    let case = Case::new(&[VSTMIA_R3_D1, BX_LR]).region(DATA, READ_WRITE, &[0; 4]).register(3, DATA);
+    let observed = case.run();
+    observed.assert_stopped(Status::MemoryGuard, CODE);
+    assert_eq!(observed.bytes(DATA), "00000000");
+    assert_eq!(observed.register("r3"), DATA);
+}
+
+#[test]
+fn a_vfp_load_past_its_region_is_refused_without_writeback() {
+    /// `vldmia r2!, {d0-d1}`.
+    const VLDMIA_R2_WB_D0_D1: u32 = 0xecb2_0b04;
+    for word in [VLDR_D3_R2, VLDMIA_R2_WB_D0_D1] {
+        let observed = Case::new(&[word, BX_LR]).region(DATA, READ_WRITE, &[0; 12]).register(2, DATA + 8).run();
+        observed.assert_stopped(Status::MemoryGuard, CODE);
+        assert_eq!(observed.register("r2"), DATA + 8, "{word:#010x}");
+        assert_eq!(observed.observation.memory_provenance_total, "0", "{word:#010x}");
+    }
+}
+
+#[test]
+fn a_vfp_access_off_a_word_boundary_is_refused() {
+    let observed = Case::new(&[VLDR_D3_R2, BX_LR]).region(DATA, READ_WRITE, &[0; 16]).register(2, DATA + 2).run();
+    observed.assert_stopped(Status::MemoryGuard, CODE);
+}
+
+/// `vldr s0, [pc, #4]` and `vstr s0, [pc, #4]`, which address the word after the next.
+const VLDR_S0_LITERAL: u32 = 0xed9f_0a01;
+const VSTR_S0_LITERAL: u32 = 0xed8f_0a01;
+
+#[test]
+fn a_pc_relative_vldr_reads_its_literal() {
+    let observed = Case::new(&[VLDR_S0_LITERAL, 0xee10_1a10, BX_LR, 0x1234_5678]).run();
+    observed.assert_returned();
+    assert_eq!(observed.register("r1"), 0x1234_5678);
+}
+
+#[test]
+fn a_pc_relative_vstr_into_code_is_refused() {
+    let case = Case::new(&[VSTR_S0_LITERAL, BX_LR, BX_LR, 0x1234_5678]);
+    let observed = case.run();
+    observed.assert_stopped(Status::MemoryGuard, CODE);
+    assert_eq!(observed.bytes(CODE), hex_bytes(&case.regions[0].bytes));
+}
+
+/// Line count and SHA-256 of the sorted `WORD load|store|core WORDS` lines for every
+/// condition-E cp10/cp11 word LLVM 21 decodes as admitted VFP movement; the derivation is in
+/// emulation/fixtures/PROVENANCE.md.
+const VFP_GOLDEN_LINES: usize = 868_557;
+const VFP_GOLDEN_SHA256: &str = "2f7265413ec3857660bc36e81f5b803e065aeedb3b1b455cbf7cee11b3bab31a";
+
+/// Bits 27:24 in 1100-1110 and bits 11:9 101, in ascending order.
+fn vfp_space(condition: u32) -> impl Iterator<Item = u32> {
+    [0xc, 0xd, 0xe].into_iter().flat_map(move |top| {
+        (0..1 << 12).flat_map(move |middle| (0..1 << 9).map(move |low| condition << 28 | top << 24 | middle << 12 | 0xa00 | low))
+    })
+}
+
+#[test]
+fn vfp_movement_admits_exactly_the_llvm_golden_set_and_no_neighbour_outside_it() {
+    use native_case::{VfpMovement, vfp_movement};
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let in_space = |word: u32| word >> 28 == 0xe && (0xc..=0xe).contains(&(word >> 24 & 15)) && word >> 9 & 7 == 5;
+    let (mut digest, mut lines, mut line) = (Sha256::new(), 0, String::new());
+    for word in vfp_space(0xe) {
+        let Some(movement) = vfp_movement(word) else { continue };
+        let (kind, words) = match movement {
+            VfpMovement::Load(words) => ("load", words),
+            VfpMovement::Store(words) => ("store", words),
+            VfpMovement::Core => ("core", 0),
+        };
+        line.clear();
+        writeln!(line, "{word:08x} {kind} {words}").unwrap();
+        digest.update(line.as_bytes());
+        lines += 1;
+        for bit in 0..32 {
+            let neighbour = word ^ 1 << bit;
+            if !in_space(neighbour) {
+                let expected = (bit >= 28 && neighbour >> 28 != 15).then_some(movement);
+                assert_eq!(vfp_movement(neighbour), expected, "{neighbour:#010x}");
+            }
+        }
+    }
+    let hex: String = digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    assert_eq!((lines, hex.as_str()), (VFP_GOLDEN_LINES, VFP_GOLDEN_SHA256));
+    assert!(vfp_space(0xf).all(|word| vfp_movement(word).is_none()));
+}
+
+#[test]
+fn the_vfp_row_reports_only_condition_passing_vfp_words() {
+    let plain = Case::new(&[ADD_R0_1, BX_LR]).run();
+    plain.assert_returned();
+    assert_eq!(plain.vfp(), &Vfp { enabled_by: VfpEnable::Runner, touched: false });
+    // vmovne s1, r0 with Z set
+    let skipped = Case::new(&[0x1e00_0a90, BX_LR]).register(15, 0x4000_0010).run();
+    skipped.assert_returned();
+    assert_eq!(skipped.vfp(), &Vfp { enabled_by: VfpEnable::Runner, touched: false });
+    let privileged = Case::new(&[VMOV_S1_R0, VMOV_R1_S1, BX_LR]).privileged(SYS_ENTRY, None).register(0, 7).run();
+    privileged.assert_returned();
+    assert_eq!(privileged.register("r1"), 7);
+    assert_eq!(privileged.vfp(), &Vfp { enabled_by: VfpEnable::Runner, touched: true });
+}
+
+#[test]
+fn vfp_arithmetic_conversion_compare_status_and_malformed_moves_are_refused() {
+    for word in [
+        0xee30_0a20, // vadd.f32 s0, s0, s1
+        0xee20_0b01, // vmul.f64 d0, d0, d1
+        0xeeb4_0a60, // vcmp.f32 s0, s1
+        0xeeb5_0a40, // vcmp.f32 s0, #0
+        0xeebd_0ac0, // vcvt.s32.f32 s0, s0
+        0xeeb7_0ac0, // vcvt.f64.f32 d0, s0
+        0xeeb0_0a60, // vmov.f32 s0, s1
+        0xeeb7_0a00, // vmov.f32 s0, #1.0
+        0xeef1_0a10, // vmrs r0, fpscr
+        0xeef1_fa10, // vmrs APSR_nzcv, fpscr
+        0xeef8_0a10, // vmrs r0, fpexc
+        0xeef0_0a10, // vmrs r0, fpsid
+        0xeee1_0a10, // vmsr fpscr, r0
+        0xeee8_0a10, // vmsr fpexc, r0
+        0xee10_fa10, // vmov pc, s0
+        0xee00_0a30, // vmov s0, r0 with bit 5 set
+        0xee00_0a11, // vmov s0, r0 with bit 0 set
+        0xec55_5b11, // vmov r5, r5, d1
+        0xec4f_2b11, // vmov d1, r2, pc
+        0xec43_2b31, // vmov d17, r2, r3
+        0xec43_2a3f, // vmov s31, s32, r2, r3
+        0xee02_6b90, // vmov.32 d18[0], r6
+        0xee42_6b10, // vmov.8 d2[0], r6
+        0xee92_6b10, // vmov.32 r6, d2[0] with U set
+        0xee12_fb10, // vmov.32 pc, d2[0]
+        0xedd2_0b00, // vldr d16, [r2]
+        0xec92_0b05, // fldmiax r2, {d0-d1}
+        0xec92_0a00, // vldmia r2, {} (no registers)
+        0xec92_0b22, // vldmia r2, {d0-d16}
+        0xec92_fa03, // vldmia r2, {s30-s32}
+        0xec9f_0b02, // vldmia pc, {d0}
+        0xedb2_0b02, // P, U and W all set
+        0xec32_0b02, // P and U clear with W set
+        0xec02_0a00, // P, U and W clear, not a register move
+        0xfd92_0b00, // vldr d0, [r2] in the unconditional space
+        0xfe00_0a10, // vmov s0, r0 in the unconditional space
+        0xef13_3a90, // svc, a VMOV-with-S mask missing bit 24
+        0xee13_3e90, // mrc p14, a VMOV-with-S mask missing bit 10
+        0xec43_1f1f, // mcrr p15, a two-register VMOV mask missing bit 10
+        0xed09_dede, // stc p14, a load/store mask missing bit 10
+    ] {
+        for privileged in [false, true] {
+            let user = Case::new(&[word, BX_LR]).region(DATA, READ_WRITE, &[0; 0x100]).register(2, DATA);
+            let case = if privileged { user.privileged(SVC_ENTRY, None) } else { user };
+            let observed = case.run();
+            assert_eq!(observed.status(), Status::UnsupportedInstruction, "{word:#010x}");
+            assert_status_write_has_no_effect(&case, &observed);
+            assert_eq!(observed.vfp(), &Vfp { enabled_by: VfpEnable::Runner, touched: false });
+        }
+    }
+}
+
+#[test]
+fn kernel_vfp_movement_follows_the_case_cpacr_and_fpexc() {
+    for kernel in [Kernel::default(), Kernel { cpacr: Some(0x00f0_0000), fpexc: Some(0), ..Kernel::default() }, Kernel { cpacr: Some(0x0010_0000), fpexc: Some(FPEXC_EN), ..Kernel::default() }] {
+        let case = Case::new(&[VMOV_S1_R0, BX_LR]).kernel(kernel).register(0, 7);
+        let observed = case.run();
+        assert_status_write_has_no_effect(&case, &observed);
+        assert_eq!(observed.vfp(), &Vfp { enabled_by: VfpEnable::Case, touched: false });
+    }
+    let enabled = Kernel { cpacr: Some(0x0050_0000), fpexc: Some(FPEXC_EN), ..Kernel::default() };
+    let observed = Case::new(&[VMOV_S1_R0, VMOV_R1_S1, BX_LR]).kernel(enabled).register(0, 7).run();
+    observed.assert_returned();
+    assert_eq!(observed.register("r1"), 7);
+    assert_eq!(observed.vfp(), &Vfp { enabled_by: VfpEnable::Case, touched: true });
+    // vmsr fpexc, r6 clearing EN stops the next VFP word.
+    let observed = Case::new(&[VMOV_S1_R0, FPEXC_FROM_R6, VMOV_R1_S1, BX_LR]).kernel(enabled).register(0, 7).run();
+    observed.assert_stopped(Status::UnsupportedInstruction, CODE + 8);
+    assert_eq!(observed.register("r1"), 0);
+    assert_eq!(observed.kernel().fpexc, Some("0x00000000".into()));
 }

@@ -713,6 +713,11 @@ haskell_test(
     srcs = ["CompactReceiptTests.hs"],
     main_file = "CompactReceiptTests.hs",
     main_function = "CompactReceiptTests.main",
+    args = ["$(rootpath //emulation:native-runner)"],
+    data = [
+        "//emulation:native-cases",
+        "//emulation:native-runner",
+    ],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = _COMPACT_DEPS + [":property-compact-receipt"],
 )

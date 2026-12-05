@@ -113,10 +113,65 @@ The `privileged-*` fixtures instead enter in SVC (`0x13`) or SYS (`0x1f`) with t
 | user-ldrex-refused | User case. LDREX r1,[r2] (`e1921f9f`) fails as `unsupported_instruction` before execution. |
 | user-cps-refused | User case. CPSID I (`f10c0080`) fails as `unsupported_instruction` before execution. |
 | user-cp15-dmb-refused | User case. The CP15 barrier MCR p15,0,r0,c7,c10,5 (`ee070fba`) fails as `unsupported_instruction` before execution. |
+| vfp-vmov-single | User case, VFP enabled by the runner. VMOV s1,r0 (`ee000a90`, N set) then VMOV r1,s1 (`ee101a90`) carry r0 `0xfffffffe` through S1 into r1. |
+| vfp-vmov-single-pair / vfp-vmov-double | r2 `0x2004`, r3 `0x40490fdb`. VMOV s2,s3,r2,r3 (`ec432a11`) then VMOV r4,r5,s2,s3 (`ec554a11`), and VMOV d1,r2,r3 (`ec432b11`) then VMOV r4,r5,d1 (`ec554b11`), give r4 `0x2004` and r5 `0x40490fdb`. |
+| vfp-vmov-scalar | r6 `0xaaaa0006`, r7 `0xbbbb0007`. VMOV.32 d2[0],r6 (`ee026b10`), VMOV.32 d2[1],r7 (`ee227b10`), VMOV.32 r4,d2[1] (`ee324b10`), VMOV.32 r5,d2[0] (`ee125b10`): r4 takes the high half `0xbbbb0007` and r5 the low half `0xaaaa0006`. |
+| vfp-vldr-vstr-single | Data `0x2004` holds `78 56 34 12` then four zero bytes. VLDR s4,[r2] (`ed922a00`), VSTR s4,[r2,#4] (`ed822a01`), VMOV r1,s4 (`ee121a10`): r1 `0x12345678` and data ends `78 56 34 12 78 56 34 12`. |
+| vfp-vldr-vstr-double | Data `0x2004`, word-aligned but not doubleword-aligned, holds `0x11223344 0x55667788` then eight zero bytes. VLDR d3,[r2] (`ed923b00`), VSTR d3,[r2,#8] (`ed823b02`), VMOV r4,r5,d3 (`ec554b13`): the low word of D3 is the lower-addressed word, so r4 `0x11223344`, r5 `0x55667788`, and bytes 8-15 become `44 33 22 11 88 77 66 55`. |
+| vfp-vldm-vstm | Data `0x2004` holds A `0x3f800000`, B `0x40000000`, C `0x40400000`, D `0x40800000` then 16 zero bytes; r3 `0x2014`. VLDMIA r2,{d0-d1} (`ec920b04`) loads S0-S3 = A,B,C,D with r2 unmoved; VSTMIA r3!,{s1-s2} (`ece30a02`) stores B,C; VSTMIA r3!,{d1} (`eca31b02`) stores C,D. Bytes 16-31 become B C C D and r3 ends `0x2024`. |
+| vfp-vpush-vpop | VMOV d8,r0,r1 (`ec410b18`), VPUSH {d8} (`ed2d8b02`), VPOP {s0-s1} (`ecbd0a02`), VMOV r2,r3,s0,s1 (`ec532a10`): the pushed words land at `0x3018` as `fe ff ff ff 05 00 00 00`, SP returns to `0x3020`, and r2/r3 receive r0 `0xfffffffe` and r1 5. |
+| vfp-vadd-refused / vfp-vcmp-refused / vfp-vcvt-refused / vfp-vmrs-fpscr-refused / vfp-vmsr-fpexc-refused | User case. VADD.F32 s0,s0,s1 (`ee300a20`), VCMP.F32 s0,s1 (`eeb40a60`), VCVT.S32.F32 s0,s0 (`eebd0ac0`), VMRS r0,FPSCR (`eef10a10`) and VMSR FPEXC,r0 (`eee80a10`) each fail as `unsupported_instruction` before execution, pc `0x1004`. |
 | kernel-nop / kernel-wfi-refused | Kernel case. NOP (`e320f000`) is admitted and BX LR returns; WFI (`e320f003`) fails as `unsupported_instruction` before execution, pc `0x1004`. |
 | kernel-tpidrurw | Kernel case, `tpidrurw` `0xabc`. MRC p15,0,r4,c13,c0,2 (`ee1d4f50`) reads `0xabc`; MOV r6,#7 (`e3a06007`); MCR p15,0,r6,c13,c0,2 (`ee0d6f50`) writes 7, the final TPIDRURW. |
 | kernel-cpacr-fpexc | Kernel case, `cpacr` `0x00f00000` (cp10 and cp11 both `0b11`, full access), `fpexc` `0x40000000`. MRC p15,0,r5,c1,c0,2 (`ee115f50`) reads the CPACR value; VMRS r8,FPEXC (`eef88a10`) reads EN; MOV r6,#0 (`e3a06000`); VMSR FPEXC,r6 (`eee86a10`) clears it, the final FPEXC. |
 | kernel-stop-address | Kernel case, `stop` `0x1040` in its own executable region. BL `0x1040` (`eb00000d`) from `0x1004` sets LR `0x1008`, and the case ends `stop_address` with pc `0x1040` before that address executes. |
 | kernel-bank-store / kernel-device-load / kernel-device-byte-load-refused | Kernel case, the `data` region replaced by the zeroed device word `0xfffb30cc`, r2 `0xfffb30cc`. DSB SY then STR r1,[r2] stores 5 there and returns; LDR r0,[r2] (`e5920000`) with r0 `0x77` loads 0 and returns, logged as a `device_read` row; LDRB r0,[r2] (`e5d20000`) fails as `memory_guard` before the access because a device region takes word accesses only. |
+
+## VFP movement golden
+
+`vfp_movement_admits_exactly_the_llvm_golden_set_and_no_neighbour_outside_it` in `fujimod-xm1/tests/native_case.rs` holds the line count (868,557) and SHA-256 (`2f7265413ec3857660bc36e81f5b803e065aeedb3b1b455cbf7cee11b3bab31a`) of a list LLVM derived, not the runner. The list is one sorted `WORD load|store|core WORDS` line for each condition-E word with bits 27:24 in `1100`-`1110` and bits 11:9 `101` (6,291,456 words) that LLVM 21.1.8 (`nixpkgs#llvmPackages_21.llvm`) decodes for `armv7r-none-eabi` with `+vfp3d16,-neon` as VFP data movement the profile admits. The filter keeps:
+
+- `vldr`/`vstr` with any base, counting two words for a D register and one for an S register;
+- `vldm*`/`vstm*`/`vpush`/`vpop` whose base is not PC, counting the printed register list. Lists where that count disagrees with the encoded word count in bits 7:0 are dropped: LLVM prints lists past S31 or D15, and zero counts, clamped;
+- `vmov` and `vmov.32` with at least one core and one S or D operand, no PC operand, and different core registers when moving two to core.
+
+```bash
+nix shell nixpkgs#llvmPackages_21.llvm nixpkgs#xxd nixpkgs#gawk -c bash -c '
+gawk "BEGIN{for(t=12;t<=14;t++)for(m=0;m<4096;m++)for(b=0;b<2;b++)for(l=0;l<256;l++){w=0xe0000000+t*2^24+m*2^12+0xa00+b*256+l; printf \"%02x%02x%02x%02x\", w%256, int(w/256)%256, int(w/65536)%256, int(w/16777216)}}" | xxd -r -p > space.bin
+llvm-objcopy -I binary -O elf32-littlearm space.bin space.o
+llvm-objdump -D --triple=armv7r-none-eabi --mattr=+vfp3d16,-neon space.o 2>/dev/null | gawk -F"\t" -f admitted.awk | LC_ALL=C sort | sha256sum'
+```
+
+with `admitted.awk`:
+
+```awk
+function core(r) { return r ~ /^(r[0-9]+|sp|lr|pc)$/ }
+function vfp(r) { return r ~ /^[sd][0-9]+(\[[01]\])?$/ }
+NF >= 3 {
+  split($1, head, " "); w = head[2]; m = $2; o = $3
+  sub(/ *@.*/, "", o); sub(/ +$/, "", o)
+  imm8 = strtonum("0x" substr(w, 7, 2))
+  if (m == "vldr" || m == "vstr") {
+    words = substr(o, 1, 1) == "d" ? 2 : 1
+    print w, (m == "vldr" ? "load" : "store"), words
+  } else if (m ~ /^(vldm|vstm)(ia|db)$/ || m == "vpush" || m == "vpop") {
+    if (m ~ /^v(ldm|stm)/) { base = o; sub(/[!,].*/, "", base); if (base == "pc") next }
+    list = o; sub(/^[^{]*\{/, "", list); sub(/\}.*/, "", list)
+    n = split(list, regs, ", ")
+    words = substr(regs[1], 1, 1) == "d" ? 2 * n : n
+    if (words != imm8) next
+    print w, (m ~ /^(vldm|vpop)/ ? "load" : "store"), words
+  } else if (m == "vmov" || m == "vmov.32") {
+    n = split(o, ops, ", "); cores = 0; vfps = 0
+    for (i = 1; i <= n; i++) { if (ops[i] == "pc") next; if (core(ops[i])) cores++; else if (vfp(ops[i])) vfps++; else next }
+    if (cores == 0 || vfps == 0) next
+    if (n == 4 && core(ops[1]) && ops[1] == ops[2]) next
+    if (n == 3 && core(ops[1]) && core(ops[2]) && ops[1] == ops[2]) next
+    print w, "core", 0
+  }
+}
+```
+
+The test also requires every condition-F word in that space to be refused, and every one-bit neighbour of an admitted word outside the space to be refused unless only its condition changed to one other than `1111`.
 
 The test suite additionally mutates required state, addresses, hashes, permissions, budgets and expectations; sends malformed wire directly to the runner; verifies a wrong expected sum fails despite a normal native return; rejects a mismatched stub input; and kills an unresponsive substitute engine while preserving its partial output. These tests establish only bounded host execution and fail-closed contracts. They do not establish stock behavior, target ABI, recovery, AF improvement, or G3 acceptance.
