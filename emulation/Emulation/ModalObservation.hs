@@ -1378,13 +1378,22 @@ bindModalRuntimeSource writers manifest elfBytes = do
   let bindings = [PublicationBinding (watchAddress (Ram.unAddress (Ram.publicationAddress publication)))
         (Ram.publicationOld publication) (Ram.publicationNew publication) | publication <- publications]
   validatePropertyPublicationPlan runtimeExtent propertyPlan bindings
+  let published = sort [watchAddressValue address | PublicationBinding address _ _ <- bindings]
   retired <- if variant == Layout.modalRenderFrameBankVariant
-    then mapM (\(low, high) -> watchRange (watchAddress low) (watchAddress high)) Layout.renderFrameRetiredBodies
+    then mapM (\(low, high) -> watchRange (watchAddress low) (watchAddress high))
+      (concatMap (withoutPublished published) Layout.renderFrameRetiredBodies)
     else Right []
   pure (ModalRuntimeSource (ModalLifetimeSource variant Catalogue.StockContextCatalogue
     runtimeExtent residentExtent readonly install rollback bindings [] (Just (sha256 elfBytes)) (Just runtimeDigest)
     (Just manifestHash) retired writers [stockSettingsReload, stockSettingsRestore, stockSettingsHeaderReload]
     Nothing Nothing RuntimeContextUnbound propertyPlan))
+
+-- | A retired body less the published words inside it, which the lifetime watch write-watches: the bank's two
+-- label-gate patches `0x011640f0`/`0x01164308` lie in the retired picker body.
+withoutPublished :: [Word32] -> (Word32, Word32) -> [(Word32, Word32)]
+withoutPublished published (low, high) = filter (uncurry (<)) (zip (low : map (+ 4) cuts) (cuts ++ [high]))
+ where
+  cuts = [address | address <- published, low <= address, address < high]
 
 littleWord :: Word32 -> B.ByteString
 littleWord word = B.pack [fromIntegral (word `div` (256 ^ index)) | index <- [0 .. 3 :: Int]]
