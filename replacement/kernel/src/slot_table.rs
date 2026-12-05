@@ -211,6 +211,8 @@ impl Backend for SlotTable {
             Err(_) => messages::semaphore_signal_word(word),
         }
     }
+    // The Root census observer traces this function's entry in the fixed bank.
+    #[inline(never)]
     fn message_post(&self, id: crate::QueueId, form: Form, header: crate::Header, payload: &[u8]) -> Result<(), crate::PostError> { messages::post(id, form, header, payload) }
     fn message_receive(&self, id: crate::QueueId, timeout: Timeout) -> Result<Self::Message, Error> { messages::receive(id, timeout) }
     fn queue_create(&self, id: crate::QueueId, config: crate::QueueConfig) -> Result<(), Error> { messages::create(id, config) }
