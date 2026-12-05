@@ -8,9 +8,11 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT(..), runExceptT)
 import Data.Aeson (Value, eitherDecodeStrict', encode, object, (.=))
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
 import qualified Data.Map.Strict as M
 import Data.Maybe (fromMaybe)
+import Numeric (readHex)
 import Replacement.Saclac.OwnerCompare
 import Replacement.Saclac.OwnerLayout
 import System.Directory (createDirectoryIfMissing)
@@ -25,6 +27,7 @@ data Request
   = Compare Input Input String FilePath
   | CapturePlan FilePath String
   | InspectLayout Input String
+  | CallbackCells Input String FilePath
 
 type Check = ExceptT String IO
 
@@ -60,6 +63,10 @@ run tool request = case request of
       (Left "diagnostic DWARF disagrees with staged ELF symbol sizes")
     pure (object ["verdict" .= ("unbound_debug_layout" :: String), "layout" .= describeLayout projected owner ready,
       "address_words" .= describeWords staged owner snapshot projected, "fields" .= describeFields projected], True)
+  CallbackCells input name cellsPath -> do
+    (image, snapshot, receipt) <- loadImage tool input name
+    cells <- checked . parseCells =<< lift (B.readFile cellsPath)
+    checked (callbackCells image snapshot receipt cells)
   Compare old new name _ -> do
     (a, x, rx) <- loadImage tool old name
     (b, y, ry) <- loadImage tool new name
@@ -67,6 +74,21 @@ run tool request = case request of
       Left err -> pure (object ["verdict" .= ("refused" :: String), "error" .= err,
         "old_layout_binding" .= bindingSummary a, "new_layout_binding" .= bindingSummary b], False)
       Right result -> pure result
+
+-- | Rows of `owner_offset<TAB>field<TAB>staged_symbols<TAB>target_offset`: a hexadecimal OWNER offset, the
+-- dotted field path, comma-separated aliases and a zero target offset.
+parseCells :: B.ByteString -> Either String [CallbackCell]
+parseCells bytes = case lines (C.unpack bytes) of
+  "owner_offset\tfield\tstaged_symbols\ttarget_offset" : rows -> mapM cell (zip [2 :: Int ..] rows)
+  _ -> Left "unexpected callback field header"
+ where
+  cell (n, row) = case splitOn '\t' row of
+    ['0' : 'x' : digits, field, symbols, "0"] | [(offset, "")] <- readHex digits ->
+      Right (CallbackCell offset (splitOn '.' field) (splitOn ',' symbols))
+    _ -> Left ("malformed callback field row " ++ show n)
+  splitOn c text = case break (== c) text of
+    (token, []) -> [token]
+    (token, _ : rest) -> token : splitOn c rest
 
 onlySymbol :: Elf -> String -> Either String Symbol
 onlySymbol elf name = case [sym | sym <- elfSymbols elf, symbolName sym == name] of
@@ -111,6 +133,10 @@ arguments argv = case argv of
   "inspect-layout" : rest -> do
     opts <- options ["--elf", "--debug", "--snapshot", "--symbol"] [] rest
     pure (InspectLayout (Input (opts M.! "--elf") (opts M.! "--debug") (opts M.! "--snapshot") Nothing) (opts M.! "--symbol"))
+  "callback-cells" : rest -> do
+    opts <- options ["--elf", "--debug", "--snapshot", "--symbol", "--cells"] ["--release-layout"] rest
+    pure (CallbackCells (Input (opts M.! "--elf") (opts M.! "--debug") (opts M.! "--snapshot") (M.lookup "--release-layout" opts))
+      (opts M.! "--symbol") (opts M.! "--cells"))
   _ -> do
     opts <- options ["--old-elf", "--old-debug", "--old-snapshot", "--new-elf", "--new-debug", "--new-snapshot", "--symbol", "--output"]
       ["--old-release-layout", "--new-release-layout"] argv
@@ -133,4 +159,5 @@ arguments argv = case argv of
     , "  Primitive tuple layout uses OWNER_RUSTC, bound by the receipt's rustc_sha256."
     , "owner-compare capture-plan --elf E --symbol OWNER"
     , "owner-compare inspect-layout --elf E --debug D --snapshot S --symbol OWNER"
+    , "owner-compare callback-cells --elf E --debug D --snapshot S --symbol OWNER --cells TSV [--release-layout TRANSCRIPT]"
     ]

@@ -45,6 +45,19 @@ pub static mut OWNER: Payload = Payload {
 #[unsafe(link_section = ".readiness")]
 pub static mut READY: bool = false;
 
+#[repr(transparent)]
+pub struct StockCallbackWord(u32);
+
+#[repr(C)]
+pub struct Cells {
+    first: StockCallbackWord,
+    second: StockCallbackWord,
+}
+
+#[unsafe(no_mangle)]
+#[unsafe(link_section = ".cells")]
+pub static mut CELLS: Cells = Cells { first: StockCallbackWord(0), second: StockCallbackWord(0) };
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     loop { core::hint::spin_loop(); }
