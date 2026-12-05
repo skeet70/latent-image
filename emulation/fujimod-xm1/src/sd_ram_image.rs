@@ -221,9 +221,15 @@ impl Substitution {
         self.drain(machine, true);
     }
 
-    /// Ends the watch and writes the receipt to `path`, returning its verdict.
+    /// Ends the watch and writes the receipt to `path`, returning its verdict. With a swap, the
+    /// image's RAM extent at the end goes to `ram-at-finish.bin` beside the receipt.
     pub fn finish(mut self, machine: &Machine, path: &Path) -> Result<bool, String> {
         self.drain(machine, false);
+        if let Some(swap) = &self.swap {
+            let ram = machine.read(0, swap.image_bytes)?;
+            let dump = path.with_file_name("ram-at-finish.bin");
+            std::fs::write(&dump, ram).map_err(|error| format!("{}: {error}", dump.display()))?;
+        }
         let preloaded_flag = machine.word(PRELOADED_FLAG).map_err(|error| self.errors.push(error)).ok();
         let nand_medium_unchanged = match medium_fingerprint(machine) {
             Ok(after) => after == self.medium,

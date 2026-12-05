@@ -103,6 +103,37 @@ What this shows:
 
 Harness tests: the in-crate classification tests and `emulation/fujimod-xm1/tests/sd_ram_image.rs` (a synthetic ROM selects DRAM at 0; the swap at that handoff runs the image with the power hold set and an unchanged medium, and an image that issues a NAND program command is counted and fails the receipt).
 
+### 4.1 Preloaded bytes at the shooting menu
+
+At the end of each swap run the driver writes RAM `[0,len)` to `ram-at-finish.bin`, and the run script lists every differing run against `ffboot.bin` (`result/ram-diff-runs.txt`, runs merged across gaps of 16 bytes or less). Runs `20261205T064255Z-sd-3a-ramcheck-stock` and `20261205T064420Z-sd-3a-ramcheck-probe` (emulated, both at SHOOTING MENU with `0x61c008` = 1; closed `failed` on the first-start programs of section 4):
+
+| Region | Differing runs, bytes (stock / probe) | Where |
+| --- | --- | --- |
+| record `[0,0x40000)` | 7, 4,019 | exception target words `0x24-0x3f` (the seven rewrites of `reports/bootrom-window.md` section 2), handoff and record data `0x42e4-0x5280`, `0x14c60-0x14ca0`, `0x20000` |
+| loader A | 122, 18,508 | from `0x4dad4`: the last three data words of the 0xdae0-byte image, then its BSS/stack above `0x4dae0` |
+| loader B | 95, 16,887 | all at or above `0xddaa0`, the image's end |
+| section table | 4, 5 | `0x61c188-0x61c1f1`, the plain-image extent publication fields |
+| image 4 | 55, 519 | `0x820f24-0x89ebed`, data words (no A32 instruction word among them) |
+| image 5 | 6, 57 | single bytes at `0xd0cd9c`, `0xd3d53c`, `0xdca960` on data words between functions (`0xff`, `0x1`, `0x0`), and `0x1065a04-0x1065bb8`, `0x10e3850` in data |
+| plain image | 1, 2 | `0x11098e0` |
+| bank (probe) | 1 byte | `0xa9b908`, the first byte of the bank BSS; header and body unchanged |
+| BSS and gaps | rest | image-4 BSS 786,805, image-5 BSS 24,096, `[0x60024,0x61c000)` 1,850,813 |
+
+No instruction word in loader A or B, image 4, image 5 or the bank text differs (byte-read on the image side of every run), so nothing reloaded code from NAND over the preloaded image. The data runs are runtime writes; their writers were not instrumented, which a write watch over the listed ranges would add.
+
+`0x6a8f1c` (byte-read, `lz/id4.dis`): image 4's image-5 loader calls the preloaded-flag getter at `0x6a9750`. With the flag 0 it reads the compressed image-5 blocks into staging `0x43e40000` with the decode drain callback `0x6ae500` (`0x6a9798`); with the flag 1 (`0x6a97cc`) it calls the same reader `0x6a8f1c` with the same block range, the same staging destination `0x43e40000` and no callback (`r3 = 0`). The read is not gated off by `0x61c008`; the flag removes only the decode. Its destination, DRAM `0x03e40000` upward, is outside the image extent `[0,0x171be40)`, and the runs above show the image-5 window intact. On body B it stages stock compressed image 5, which nothing decodes. No owned byte of a candidate image is in its range, so the builder keeps `0x6a97e8` unpatched.
+
+### 4.2 Which image puts the most owned code on silicon without Root
+
+Staged fixed-image DATs under the current rules (`private-data/scratch/*/inputs`, `*.DAT.json`):
+
+| DAT | Owned bytes an (a0) image runs | Gate |
+| --- | --- | --- |
+| fixed probe `94808688…` | 136-byte bank at `0xa9b880` (test entry `xm1_fixed_test_entry`), 5 image-4 publication words (the `0x69ce18`/`0x69ce1c` clamp, the `0x72b12c`/`0x72b130` heap ceiling and one entry publication); stock loaders | `emulator_only: false`, no lens contract; #180 not engaged (no Root task) [INFERENCE] |
+| Root candidate `ee1c12ff…` and its controls (`stock.DAT`, `fs-stock.DAT`, `final-control-*`) | pooled-kernel loaders A and B, 4,519 image-4 words, 581 image-5 words, 1.34 MB Root bank | `emulator_only: true`, lens safety contract, #180 |
+
+The older non-Root banks (`DisplayRender`, `FileServiceRead`, `DisplayScanout` inputs, `emulator_only: false`) predate the fixed-image record: the builder refuses them (a section-table change at `0x1400d4`, or a bank window that is neither erased nor a fixed-image record). No staged DAT carries the pooled-kernel loaders without the Root bank: every DAT with loader entry words (38) is a Root staging, and those words bind the loaders to bank entries [INFERENCE from `loader_entry_words`; not traced]. So today the fixed probe is the most owned code that can go on silicon without Root lens activity. A pooled-loader image with a non-Root bank needs a new staging: the pooled loaders linked against a bank that provides their 38 entries without Root's lens path, then the lens-contract marker must come out of the linked bank. That is new mechanism, not a re-staging of existing artifacts.
+
 ## 5. Limits
 
 - The ROM's mode-1 path is not run: no SD controller grammar, FAT parse or 23 MiB card transfer, and the controller and SRAM state the ROM leaves are mode 4's (NAND controller initialized, `0xfff98000` mode bits for mode 4). The stock record re-initializes storage at `0x2034`.
