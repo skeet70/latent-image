@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The focus phase: keep the lens where it is and watch a filtered contrast for a reason to
 //! search again (0xf400fc with 0xf3fc04, 0xf3f230, 0xf3ee60, 0xf3efbc, 0xf3f7a8, 0xf3c64c and
 //! 0xf400ac).
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use super::direction::{level_strikes, model_scaled};
 use super::peak_search::percent_of;
 use super::settings::Setting;
@@ -49,6 +50,19 @@ impl Focus {
             watch_tens: 0,
             strike_limit: 0,
             pinned_setting: 0,
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { contrast: _, count: _, strikes: _, falls: _, rises: _, inputs: _, outputs: _, fall_percent: _, rise_percent: _, step_base: _, watch_tens: _, strike_limit: _, pinned_setting: _ } = value; };
+        unsafe {
+            place_fields!(slot;
+                contrast = 0, count = 0, strikes = 0, falls = 0, rises = 0, fall_percent = 0, rise_percent = 0,
+                step_base = 0, watch_tens = 0, strike_limit = 0, pinned_setting = 0,
+            );
+            fill(place_field!(slot, inputs), 0);
+            fill(place_field!(slot, outputs), 0);
         }
     }
 }

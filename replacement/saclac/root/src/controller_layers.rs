@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use core::cell::{Cell, RefCell};
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::{exposure::ports::Placement, scene_recognition::SceneRecognition};
 use xm1_saclac_controllers::{children::{ChildOutcome, ChildRequest, Children}, layers::*, live_profile::{self, ConfigurationSource, ConfigurationValues, LiveProfile}, live_statistics_profile, replies::{Replies, ReplyCommand, Values}, s1_statistics_profile};
 use xm1_saclac_imaging::driver::Isp;
@@ -15,12 +16,12 @@ type GeometryLayer<M, P, I, T> = ProfileGeometry<GeometryMemory<M>, GeometryBind
 
 /// A dispatch-scoped view; every stateful child and model stays with its persistent owner.
 pub struct Layers<'a, M, R, E, P, I, T, S, X, A, C, D> {
-    pub services: &'a RefCell<Services<M, R, E, P>>,
-    pub geometry: &'a RefCell<GeometryLayer<M, P, I, T>>,
+    pub services: &'a InPlaceCell<Services<M, R, E, P>>,
+    pub geometry: &'a InPlaceCell<GeometryLayer<M, P, I, T>>,
     pub recognition: &'a RefCell<SceneRecognition>,
-    pub placement: &'a RefCell<A>,
-    pub shot: &'a RefCell<ShotPorts<S, X>>,
-    pub live_profile: &'a RefCell<LiveProfile>,
+    pub placement: &'a InPlaceCell<A>,
+    pub shot: &'a InPlaceCell<ShotPorts<S, X>>,
+    pub live_profile: &'a InPlaceCell<LiveProfile>,
     pub live_record: &'a Cell<RecordHandle>,
     pub result_address: SharedAddress,
     pub extent: WindowExtent,

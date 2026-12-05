@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_controllers::root::{Input, Utility};
 use xm1_saclac_interface::{stock::{record_handle_from_a2, StockCallbackWord}, CommandKind, Completion, CompletionStatus, Message, RecordHandle};
 use xm1_saclac_profile_records::{stock::record, ChangeSet, Header, Memory, MeasurementSelection, SharedHeaderByte, StockEntries};
@@ -11,7 +11,7 @@ use crate::{controller_helpers::{bounds, current_bounds}, controller_replies::{a
 pub struct Callbacks { pub lens_status: StockCallbackWord }
 
 pub struct Utilities<'a, M, R, E, P> {
-    pub services: &'a RefCell<Services<M, R, E, P>>,
+    pub services: &'a InPlaceCell<Services<M, R, E, P>>,
     pub trigger: Input<'a>,
     pub callbacks: Callbacks,
 }

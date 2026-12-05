@@ -76,6 +76,9 @@ main=do
  forM_[("unsupported-psr-write",0xe129f000,"unsupported_instruction"),("unsupported-psr-immediate",0xe328f000,"unsupported_instruction"),("unsupported-arm-divide",0xe710f110,"unsupported_instruction"),("unsupported-register-offset-pc-index",0xe7d2000f,"unsupported_instruction"),("unsupported-register-offset-store-pc",0xe7c2f003,"unsupported_instruction"),("unsupported-register-offset-shift",0xe7920311,"unsupported_instruction"),("unsupported-multiply-long-same-destination",0xe0c11392,"unsupported_instruction"),("unsupported-jump-table-subtract",0x971ff101,"unsupported_instruction")]$ \(name,word,status)->make name[word]status >>= finish
  hwo<-make "halfword-odd-address" [0xe1d210b1,0xe12fff1e] "memory_guard"
  finish$expectedRegs[("pc",h 0x1004)]hwo
+ forM_[("user-ldrex-refused",0xe1921f9f,"unsupported_instruction"),("user-cps-refused",0xf10c0080,"unsupported_instruction"),("user-cp15-dmb-refused",0xee070fba,"unsupported_instruction")]$ \(name,word,status)->make name[word]status >>= finish
+ userBarriers<-make "user-barriers" [0xf57ff05b,0xf57ff04f,0xf57ff06f,0xe12fff1e] "returned"
+ finish$expectedRegs[("pc",h 0x1080)]userBarriers
  wide<-make "movw-movt" [0xe3050678,0xe3410234,0xe30b1eef,0xe34c2afe,0xe12fff1e] "returned"
  finish$expectedRegs[("r0",h 0x12345678),("r1",h 0xbeef),("r2",h 0xcafe2004),("pc",h 0x1080)]wide
  call<-make "native-call" [0xe1a0400e,0xeb00000c,0xe2800002,0xe1a0e004,0xe12fff1e] "returned"

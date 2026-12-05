@@ -32,7 +32,7 @@ impl<P: Platform + IntakePorts> FocusSearch for ContrastSearch<P> {
         let platform = &mut self.platform;
         SearchDecision::Next(match input {
             SearchInput::Initialize => {
-                context.initialize(platform);
+                context.reset(platform);
                 SearchStep::Measure
             }
             SearchInput::Begin => {
@@ -93,7 +93,7 @@ impl Context {
     fn begin(&mut self, platform: &mut impl Platform) {
         let start = self.choose_start(platform);
         self.stage = if start == Phase::Focus { Stage::Focus } else { Stage::Direction };
-        self.initialize(platform);
+        self.reset(platform);
     }
 
     /// What the intake took in with the frame (0xf40944's context and record stores).

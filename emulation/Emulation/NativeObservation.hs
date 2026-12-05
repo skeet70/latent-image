@@ -373,6 +373,7 @@ observeNative exit regions value = do
       }
   where
     kernelRow (OrderedWrite _ _) = False
+    kernelRow (OrderedBarrier _) = False
     kernelRow _ = True
 
 -- | Force every field of an observation, so a caller that keeps observations
@@ -459,7 +460,7 @@ renderObservationError errorValue = case errorValue of
   MalformedBarrier -> "malformed provenance barrier"
   MalformedSystemWrite -> "malformed provenance system register write"
   MalformedMaintenance -> "malformed provenance maintenance operation"
-  KernelRowOutsideKernel -> "provenance device read, barrier, system register write or maintenance operation outside a kernel case"
+  KernelRowOutsideKernel -> "provenance device read, system register write or maintenance operation outside a kernel case"
   MalformedKernelRegisters -> "malformed kernel registers"
   MalformedCoverage -> "malformed coverage"
   CoverageRegionCountMismatch expected actual ->

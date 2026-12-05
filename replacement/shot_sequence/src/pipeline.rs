@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::finish::Finish;
 use crate::outcome::{fault, Outcome};
@@ -36,6 +36,13 @@ impl Default for Pipeline { fn default() -> Self { Self::new() } }
 
 impl Pipeline {
     pub const fn new() -> Self { Self { stage: Stage::Idle, active: false, record: None } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { stage: _, active: _, record: _ } = value; };
+        use xm1_saclac_shared::place_fields;
+        unsafe { place_fields!(slot; stage = Stage::Idle, active = false, record = None); }
+    }
 
     pub fn start(&mut self, record: RecordHandle, finish: &mut Finish, ports: &mut impl Ports) -> Outcome {
         if self.active { return fault(ports); }

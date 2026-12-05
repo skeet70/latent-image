@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "Apk2AnyveQzv6QPhDb8Z6kV2LXKeFF9nszAR+lK1cL0=",
+        "bzlTransitiveDigest": "tHPZYOcKcXajjRW6eUcGOIOOPFTVcU+PGM1dnIFwrOU=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -663,6 +663,7 @@
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_cycle_route.rs": "//emulation:fujimod-xm1/src/saclac_cycle_route.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_interface.rs": "//emulation:fujimod-xm1/src/saclac_interface.rs",
+                "@@//emulation:fujimod-xm1/src/saclac_retained_stack.rs": "//emulation:fujimod-xm1/src/saclac_retained_stack.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair.rs": "//emulation:fujimod-xm1/src/scanout_pair.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs",
@@ -890,6 +891,7 @@
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_cycle_route.rs": "//emulation:fujimod-xm1/src/saclac_cycle_route.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_interface.rs": "//emulation:fujimod-xm1/src/saclac_interface.rs",
+                "@@//emulation:fujimod-xm1/src/saclac_retained_stack.rs": "//emulation:fujimod-xm1/src/saclac_retained_stack.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair.rs": "//emulation:fujimod-xm1/src/scanout_pair.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs",
@@ -1117,6 +1119,7 @@
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_cycle_route.rs": "//emulation:fujimod-xm1/src/saclac_cycle_route.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_interface.rs": "//emulation:fujimod-xm1/src/saclac_interface.rs",
+                "@@//emulation:fujimod-xm1/src/saclac_retained_stack.rs": "//emulation:fujimod-xm1/src/saclac_retained_stack.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair.rs": "//emulation:fujimod-xm1/src/scanout_pair.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs",
@@ -1347,6 +1350,7 @@
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_cycle_route.rs": "//emulation:fujimod-xm1/src/saclac_cycle_route.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_interface.rs": "//emulation:fujimod-xm1/src/saclac_interface.rs",
+                "@@//emulation:fujimod-xm1/src/saclac_retained_stack.rs": "//emulation:fujimod-xm1/src/saclac_retained_stack.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair.rs": "//emulation:fujimod-xm1/src/scanout_pair.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs",
@@ -1577,6 +1581,7 @@
                 "@@//emulation:fujimod-xm1/src/saclac_census.rs": "//emulation:fujimod-xm1/src/saclac_census.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_cycle_route.rs": "//emulation:fujimod-xm1/src/saclac_cycle_route.rs",
                 "@@//emulation:fujimod-xm1/src/saclac_interface.rs": "//emulation:fujimod-xm1/src/saclac_interface.rs",
+                "@@//emulation:fujimod-xm1/src/saclac_retained_stack.rs": "//emulation:fujimod-xm1/src/saclac_retained_stack.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair.rs": "//emulation:fujimod-xm1/src/scanout_pair.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws.rs",
                 "@@//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs": "//emulation:fujimod-xm1/src/scanout_pair_laws_tests.rs",

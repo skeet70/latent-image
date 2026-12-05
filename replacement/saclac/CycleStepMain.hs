@@ -487,6 +487,7 @@ data RunResult = RunResult
   , runRunnerSha :: String
   , runProvenance :: [Value]
   , runProvenanceTotal :: Integer
+  , runProvenanceRows :: [ProvenanceRow]
   , runTrace :: [Value]
   }
 
@@ -528,6 +529,7 @@ runPlanned options plan = do
               , runRunnerSha = str (get report "runner_sha256")
               , runProvenance = list (get runner "memory_provenance")
               , runProvenanceTotal = intOf (get runner "memory_provenance_total")
+              , runProvenanceRows = [if str (get row "kind") == "barrier" then BarrierRow else AccessRow | row <- list (get runner "memory_provenance")]
               , runTrace = list (get runner "trace")
               })
 
@@ -621,6 +623,7 @@ data QualRun = QualRun
   , qualReads :: [Integer]
   , qualInstructions :: Integer
   , qualCaseSha :: String
+  , qualBarriers :: Integer
   }
 
 -- | The 64 KiB granule of captured state around an address, clipped to its dumped range.
@@ -697,6 +700,7 @@ runQualification options qual ident state call = go (0 :: Int) (mapMaybe (granul
                 , qualReads = coverageRead' (coverageAddresses isStateRegion run)
                 , qualInstructions = runInstructions run
                 , qualCaseSha = runCaseSha run
+                , qualBarriers = fromIntegral (length (filter (== BarrierRow) (runProvenanceRows run)))
                 }
               _ -> Left "the runner did not report the map's scratch region"
             "memory_guard" -> case reverse (runAccesses run) of
@@ -753,6 +757,7 @@ mapCycle options qualification shared lane index wake input completion = case qu
                 , ("completion_changed", rangesValue (overlayChanges qual after (qualOut completionMap)))
                 , ("instructions", arr [n (qualInstructions wakeMap), n (qualInstructions completionMap)])
                 , ("case_sha256", arr [s (qualCaseSha wakeMap), s (qualCaseSha completionMap)])
+                , ("barrier_rows", arr [n (qualBarriers wakeMap), n (qualBarriers completionMap)])
                 ]
             }
       (Left problem, _) -> pure (Left problem)
@@ -795,6 +800,7 @@ mapCycle options qualification shared lane index wake input completion = case qu
                 , ("map_read", rangesValue (nub (sortOn id (qualReads wakeMap ++ qualReads completionMap))))
                 , ("instructions", arr [n (qualInstructions wakeMap), n (qualInstructions completionMap)])
                 , ("case_sha256", arr [s (qualCaseSha wakeMap), s (qualCaseSha completionMap)])
+                , ("barrier_rows", arr [n (qualBarriers wakeMap), n (qualBarriers completionMap)])
                 ]
             }
     machineStates state = obj [(show machine, maybe Null (n . fromIntegral) (halfword state (0x0169d4b4 + 2 * machine))) | machine <- [0, 1, 8, 11, 12, 13, 24, 29 :: Integer]]
@@ -948,6 +954,7 @@ data CycleReport = CycleReport
   , reportNativeDetail :: String
   , reportRunnerSha :: String
   , reportAccessTotal :: Integer
+  , reportBarriers :: Integer
   , reportTrace :: [Value]
   , reportStateRead :: [Integer]
   , reportStateWritten :: [Integer]
@@ -1039,12 +1046,6 @@ projectObserved role declaration = mapM $ \(queue, operation, payload) ->
 projectPost :: Payload.Role -> Payload.Declaration -> Int -> Int -> [Word8] -> Either String [Word8]
 projectPost role declaration queue operation =
   Payload.projectPayload role declaration Payload.Outgoing (Payload.QueueId (fromIntegral queue)) (Payload.Operation (fromIntegral operation))
-
-postsEqual :: [(Int, Int, [Word8], String)] -> [(Int, Int, [Word8])] -> Bool
-postsEqual native observed = length native == length observed && and (zipWith same native observed)
-  where
-    same (queue, operation, payload, problem) (queue', operation', payload') =
-      queue == queue' && operation == operation' && payload == payload' && null problem
 
 firstDifference :: [(Int, Int, [Word8], String)] -> [(Int, Int, [Word8])] -> Maybe String
 firstDifference native observed = go 0 native observed
@@ -1178,22 +1179,24 @@ runLane options images qualification shared spans arity declaration store lane =
                         then Left ("refused: the step read stock-private state no field maps: " ++ unwords [hexText low ++ ".." ++ hexText high | (low, high) <- take 16 (ranges unmapped)])
                         else Right ()
                       observed' <- projectObserved (laneRole lane) declaration (observedPosts (optionServices options) cycle)
-                      let report = CycleReport
+                      let judgement = judgeStep (runProvenanceRows run) posts observed' differences
+                          report = CycleReport
                             { reportIndex = index
                             , reportWake = cycleWake cycle
                             , reportFrame = cycleFrame cycle
                             , reportCompletion = cycleCompletion cycle
-                            , reportOutputsEqual = postsEqual posts observed'
+                            , reportOutputsEqual = judgedOutputsEqual judgement
                             , reportNativePosts = posts
                             , reportObservedPosts = observed'
                             , reportFirstDifference = firstDifference posts observed'
-                            , reportStateEqual = null differences
+                            , reportStateEqual = judgedStateEqual judgement
                             , reportDifferences = differences
                             , reportNativeStatus = runStatus run
                             , reportNativePc = runPc run
                             , reportNativeDetail = runDetail run
                             , reportRunnerSha = runRunnerSha run
-                            , reportAccessTotal = runProvenanceTotal run
+                            , reportAccessTotal = runProvenanceTotal run - fromIntegral (judgedBarrierRows judgement)
+                            , reportBarriers = fromIntegral (judgedBarrierRows judgement)
                             , reportTrace = if runStatus run == "stub_contract" then [] else runTrace run
                             , reportStateRead = coverageRead' (coverageAddresses isStateRegion run)
                             , reportStateWritten = coverageWritten' (coverageAddresses isStateRegion run)
@@ -1293,6 +1296,7 @@ cycleValue report = obj
   , ("native_detail", s (reportNativeDetail report))
   , ("runner_sha256", s (reportRunnerSha report))
   , ("access_total", n (reportAccessTotal report))
+  , ("barrier_rows", n (reportBarriers report))
   , ("native_trace", arr (reportTrace report))
   , ("coverage", obj
       [ ("state_read_bytes", n (fromIntegral (length (reportStateRead report))))
@@ -1562,6 +1566,7 @@ main = do
       overall = obj
         [ ("schema", n 1)
         , ("tool", s "saclac-cycle-step")
+        , ("comparison_excludes", arr [s "barrier"])
         , ("stock_qualified", b stockQualified)
         , ("lanes", arr (map laneValue outputs))
         , ("chained", chained)

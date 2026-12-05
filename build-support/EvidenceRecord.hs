@@ -169,6 +169,7 @@ runDirectory (ArtifactPath p) = go [] (splitDirectories p)
 regenerate :: FilePath -> Recipe -> Value -> IO Value
 regenerate root (Recipe _ claim scope notes artifacts facts cameraStateChange) old = do
   unless (length facts == length (nub [n | Fact n _ _ _ _ <- facts])) $ failure "duplicate fact name"
+  when ("{{" `T.isInfixOf` notes) $ failure "template reference in notes, which are not rendered"
   let paths = sort $ nub (artifacts <> [p | Fact _ p _ _ _ <- facts])
       runs = sort $ nub [p | Just p <- map runDirectory paths]
   runFacts <- forM runs $ \p -> do

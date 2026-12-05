@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The measurement history: one entry per measurement tick, in a ring of the
 //! last five. The round writes it; the search and shot modules read it through
 //! [`MeasurementHistory`].
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use crate::pipeline::{HistoryStatistics, PipelineSnapshot, PipelineWord};
 
 /// One measurement tick as the history keeps it.
@@ -58,6 +59,26 @@ impl MeasurementHistory {
     pub const CAPACITY: usize = 5;
 
     pub const fn new() -> Self { Self { started: false, newest: HistorySlot(0), entries: [HistoryEntry::EMPTY; Self::CAPACITY] } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { started: _, newest: _, entries: _ } = value; };
+        unsafe {
+            place_fields!(slot; started = false, newest = HistorySlot(0));
+            for item in elements(place_field!(slot, entries)) {
+                place_fields!(item; written = false, exposure = 0, reference_level = 0);
+                fill(place_field!(item, retained), PipelineWord(0));
+                {
+                    let slot = place_field!(item, statistics);
+                    place_fields!(slot; word = PipelineWord(0));
+                    fill(place_field!(slot, cell_levels), 0);
+                    for item in elements(place_field!(slot, banks)) {
+                        fill(item, 0);
+                    }
+                }
+            }
+        }
+    }
 
     /// False after a restart, until the next entry.
     pub const fn started(&self) -> bool { self.started }

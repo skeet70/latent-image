@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The DCF controller: its lifecycle, the operations stock starters run on the image pipeline,
 //! and the parameter refresh that keeps their pipeline configuration current.
@@ -127,6 +127,20 @@ pub struct ProfileGeometry<M, P, T> {
 
 impl<M: Memory, P, T: ProfileTables> ProfileGeometry<M, P, T> {
     pub const fn new(memory: M, ports: P, profiles: Profiles<T>) -> Self { Self { memory, ports, profiles } }
+
+    /// `ports` must initialize its slot on return.
+    #[allow(unsafe_code)]
+    pub unsafe fn initialize_storage(slot: &mut core::mem::MaybeUninit<Self>, memory: M,
+        ports: impl FnOnce(&mut core::mem::MaybeUninit<P>), tables: T,
+    ) {
+        let _ = |value: &Self| { let Self { memory: _, ports: _, profiles: _ } = value; };
+        use xm1_saclac_shared::place_field;
+        unsafe {
+            place_field!(slot, memory).write(memory);
+            ports(place_field!(slot, ports));
+            Profiles::initialize(place_field!(slot, profiles), tables);
+        }
+    }
 
     pub fn memory(&self) -> &M { &self.memory }
 

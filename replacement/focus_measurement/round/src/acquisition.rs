@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The acquisition machine shared by the live round and the S1 child, and the work each of its
 //! steps does.
@@ -10,6 +10,7 @@ pub mod s1;
 pub mod selection;
 pub mod statistics;
 
+use xm1_saclac_shared::place_fields;
 use crate::jobs::{InvalidTransition, Outcome};
 use xm1_saclac_interface::{Completed, RecordHandle};
 
@@ -58,6 +59,7 @@ pub trait Work {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Stage { Disabled, Ready, Primary(Pass), Secondary, StoppingPrimary, StoppingSecondary }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Acquisition {
     branch: Branch,
     stage: Stage,
@@ -66,6 +68,14 @@ pub struct Acquisition {
 
 impl Acquisition {
     pub const fn new(branch: Branch) -> Self { Self { branch, stage: Stage::Disabled, pass: Pass::First } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, branch: Branch) {
+        let _ = |value: &Self| { let Self { branch: _, stage: _, pass: _ } = value; };
+        unsafe {
+            place_fields!(slot; branch = branch, stage = Stage::Disabled, pass = Pass::First);
+        }
+    }
 
     pub fn control(&mut self, control: Control, work: &mut impl Work) -> Result<Outcome, InvalidTransition> {
         match (self.stage, control) {

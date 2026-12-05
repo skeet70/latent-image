@@ -1,7 +1,8 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Production dispatch from the sequence steps to their work and external services.
 
+use core::mem::MaybeUninit;
 use crate::absorb::{absorb, Origin};
 use crate::boundary::{Completions, Diagnostics, LensReference, Replies, Trace};
 use crate::calculation_work::CalculationWork;
@@ -19,6 +20,7 @@ use crate::secondary_job::SecondaryJob;
 use crate::state::{ShotState, StateMemory};
 use xm1_saclac_interface::statistics::SettingOverrides;
 use xm1_saclac_interface::{BlockingRequest, Completed, Completion, RecordHandle};
+use xm1_saclac_shared::{place_field, place_fields};
 
 /// The typed command blocks kept by the controller, not the completion being dispatched.
 pub trait ShotCommands {
@@ -73,12 +75,37 @@ pub struct ShotPorts<M, X> {
 }
 
 impl<M: StateMemory, X> ShotPorts<M, X> {
+    #[cfg(not(target_arch = "arm"))]
     pub fn new(memory: M, external: X) -> Self {
         Self {
             state: ShotState::new(memory), prepared: Prepared::default(), exposure: ExposureWork::default(),
             calculation: CalculationWork::new(), pipeline: PipelineWork::new(), finish: FinishWork::new(),
             control: CaptureControl::new(), lens_return: LensReturn::new(), secondary: SecondaryJob::new(),
             primary: PrimaryJob::new(), calculations: CalculationsWork::new(), external, branch: Branch::HalfPress,
+        }
+    }
+
+    /// `memory` and `external` must initialize their respective slots on return.
+    #[allow(unsafe_code)]
+    pub unsafe fn initialize(
+        slot: &mut MaybeUninit<Self>,
+        memory: impl FnOnce(&mut MaybeUninit<M>),
+        external: impl FnOnce(&mut MaybeUninit<X>),
+    ) {
+        let _ = |value: &Self| { let Self { state: _, prepared: _, exposure: _, calculation: _, pipeline: _, finish: _, control: _, lens_return: _, secondary: _, primary: _, calculations: _, external: _, branch: _ } = value; };
+        unsafe {
+            ShotState::initialize(place_field!(slot, state), memory);
+            Prepared::initialize(place_field!(slot, prepared));
+            ExposureWork::initialize(place_field!(slot, exposure));
+            PipelineWork::initialize(place_field!(slot, pipeline));
+            FinishWork::initialize(place_field!(slot, finish));
+            CaptureControl::initialize(place_field!(slot, control));
+            LensReturn::initialize(place_field!(slot, lens_return));
+            SecondaryJob::initialize(place_field!(slot, secondary));
+            PrimaryJob::initialize(place_field!(slot, primary));
+            CalculationsWork::initialize(place_field!(slot, calculations));
+            external(place_field!(slot, external));
+            place_fields!(slot; calculation = CalculationWork::new(), branch = Branch::HalfPress);
         }
     }
 

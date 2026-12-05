@@ -1691,6 +1691,38 @@ fn hints_status_writes_and_synchronization_primitives_are_refused_before_they_ex
 }
 
 #[test]
+fn user_barriers_are_ordered_markers_and_other_synchronization_words_stay_refused() {
+    // dmb ish; dsb sy; isb sy
+    let observed = Case::new(&[0xf57f_f05b, DSB_SY, ISB_SY, BX_LR]).register(0, 9).run();
+    observed.assert_returned();
+    assert_eq!(observed.register("r0"), 9);
+    assert_eq!(
+        observed.observation.memory_provenance,
+        [barrier(CODE, Barrier::Dmb), barrier(CODE + 4, Barrier::Dsb), barrier(CODE + 8, Barrier::Isb)]
+    );
+    // ldrex r0, [r2]; cpsid i; mcr p15, 0, r5, c7, c10, 5; dmb #0; isb #11; dsb #1
+    for word in [0xe192_0f9f, 0xf10c_0080, CP15_DMB_R5, 0xf57f_f050, 0xf57f_f06b, 0xf57f_f041] {
+        let observed = Case::new(&[word, BX_LR]).region(0x4000, READ_WRITE, &[0x44, 0x33, 0x22, 0x11]).register(0, 9).register(2, 0x4000).run();
+        observed.assert_stopped(Status::UnsupportedInstruction, CODE);
+        assert_eq!(observed.register("r0"), 9, "{word:#010x}");
+        assert!(observed.observation.memory_provenance.is_empty(), "{word:#010x}");
+    }
+}
+
+#[test]
+fn a_privileged_case_without_a_kernel_records_barriers() {
+    // dmb ish; dsb sy; isb sy
+    let observed = Case::new(&[0xf57f_f05b, DSB_SY, ISB_SY, BX_LR]).privileged(SVC_ENTRY, None).register(0, 9).run();
+    observed.assert_returned();
+    assert_eq!(observed.register("r0"), 9);
+    assert!(observed.observation.kernel.is_none());
+    assert_eq!(
+        observed.observation.memory_provenance,
+        [barrier(CODE, Barrier::Dmb), barrier(CODE + 4, Barrier::Dsb), barrier(CODE + 8, Barrier::Isb)]
+    );
+}
+
+#[test]
 fn mrs_reads_the_declared_user_status_and_refuses_a_pc_destination() {
     // mrs r0, cpsr
     let read = Case::new(&[0xe10f_0000, BX_LR]).register(15, 0x6000_0010).run();
@@ -2393,7 +2425,7 @@ fn nop_is_the_only_admitted_hint() {
 
 #[test]
 fn kernel_words_are_refused_in_a_privileged_case_without_a_kernel_row() {
-    for word in [NOP, LDREX_R1_R2, STREX_R3_R1_R2, CLREX, DMB_SY, DSB_SY, ISB_SY, CP15_DMB_R5, TPIDRURW_TO_R4, CPACR_TO_R5, FPEXC_TO_R8] {
+    for word in [NOP, LDREX_R1_R2, STREX_R3_R1_R2, CLREX, CP15_DMB_R5, TPIDRURW_TO_R4, CPACR_TO_R5, FPEXC_TO_R8] {
         let case = Case::new(&[word, BX_LR]).privileged(SVC_ENTRY, None).region(DATA, READ_WRITE, &[0; 4]).register(2, DATA);
         let observed = case.run();
         assert_status_write_has_no_effect(&case, &observed);

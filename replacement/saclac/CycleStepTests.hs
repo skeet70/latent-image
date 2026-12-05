@@ -114,5 +114,13 @@ main = do
         _ <- check "a v0 item resolves by its path" (fmap symbolAddress (parseSymbols rows >>= (`symbolPath` ["xm1_saclac_root", "stock", "composition", "OWNER"])) == Right 0x00bd72d8)
         _ <- check "an unsized absolute symbol parses" (fmap symbolAddress (parseSymbols rows >>= (`symbolNamed` "__xm1_qualification_start")) == Right 0x02000000)
         check "a path naming no item is refused" (either ("no item" `isInfixOf`) (const False) (parseSymbols rows >>= (`symbolPath` ["xm1_saclac_root", "stock", "composition", "RECOGNITION"])))
+    , do
+        let posts = [(44, 0x3b8d, [1, 2, 3], "")]
+            observed = [(44, 0x3b8d, [1, 2, 3])]
+            withBarriers = judgeStep [BarrierRow, AccessRow, BarrierRow] posts observed []
+            without = judgeStep [AccessRow] posts observed []
+        _ <- check "barrier rows on one side leave an equal step equal" (judgedOutputsEqual withBarriers && judgedStateEqual withBarriers && judgedOutputsEqual without && judgedStateEqual without && judgedBarrierRows withBarriers == 2 && judgedBarrierRows without == 0)
+        _ <- check "a post byte difference still fails beside barrier rows" (not (judgedOutputsEqual (judgeStep [BarrierRow] posts [(44, 0x3b8d, [1, 2, 4])] [])))
+        check "a state byte difference still fails beside barrier rows" (not (judgedStateEqual (judgeStep [BarrierRow] posts observed [Difference 0x0169cf30 1 2 True])))
     ]
   unless (and results) exitFailure
