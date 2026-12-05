@@ -159,14 +159,14 @@ fn check(ram: &Ram) -> Result<(), SceneError> {
     Scene::decode(&memory)?.check()
 }
 
-fn render_floor(ram: &Ram, floor: f32, device: &mut Recorder<'_>) -> RenderOutcome {
+fn render_floor(ram: &Ram, floor: ResultFloor, device: &mut Recorder<'_>) -> RenderOutcome {
     let regions = ram.regions();
     let memory = ResourceMemory::new(&regions).unwrap();
     render_stage(720, 480, floor, &memory, &mut [VglibObject(DataAddress(0)); 16], device)
 }
-fn render(ram: &Ram, device: &mut Recorder<'_>) -> RenderOutcome { render_floor(ram, 0.0, device) }
+fn render(ram: &Ram, device: &mut Recorder<'_>) -> RenderOutcome { render_floor(ram, ResultFloor(0), device) }
 fn render_live(live: &Live, device: &mut Recorder<'_>) -> RenderOutcome {
-    render_stage(720, 480, 0.0, live, &mut [VglibObject(DataAddress(0)); 16], device)
+    render_stage(720, 480, ResultFloor(0), live, &mut [VglibObject(DataAddress(0)); 16], device)
 }
 
 fn object_calls(ram: &Ram) -> Vec<VgCall> {
@@ -389,11 +389,18 @@ fn frame_errors_follow_the_stock_render() {
 
 #[test]
 fn a_positive_floor_makes_an_undrawn_frame_rendered() {
-    assert_eq!(render_floor(&Ram::new(), 0.0, &mut Recorder::new()), RenderOutcome::Rendered(0));
-    assert_eq!(render_floor(&Ram::new(), 0.25, &mut Recorder::new()), RenderOutcome::Rendered(1));
+    assert_eq!(render_floor(&Ram::new(), ResultFloor(0), &mut Recorder::new()), RenderOutcome::Rendered(0));
+    assert_eq!(render_floor(&Ram::new(), ResultFloor(0.25f32.to_bits()), &mut Recorder::new()), RenderOutcome::Rendered(1));
+    assert_eq!(render_floor(&Ram::new(), ResultFloor(480), &mut Recorder::new()), RenderOutcome::Rendered(1));
     let (mut ram, object) = single_image(place(0.0, 0.0, (8.0, 4.0)));
     ram.put32(object + 0xc4, 0);
     assert_eq!(render(&ram, &mut Recorder::new()), RenderOutcome::Rendered(0));
+}
+
+#[test]
+fn the_floor_compare_is_the_f32_greater_than_zero_with_denormals_over_every_word() {
+    let mismatch = (0..=u32::MAX).find(|&bits| ResultFloor(bits).positive() != (f32::from_bits(bits) > 0.0));
+    assert_eq!(mismatch, None);
 }
 
 #[test]

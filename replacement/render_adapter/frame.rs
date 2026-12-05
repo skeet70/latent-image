@@ -11,7 +11,7 @@ use crate::render_commands::resources::{DataAddress, DataRegion, ResourceMemory}
 use crate::render_commands::scanout_latch::{ScanoutAddress, ScanoutLatch};
 use crate::render_commands::stock_objects::VglibObject;
 use crate::render_commands::vg_submission::{Matrix, StageDevice, VgCall, VgWord, SURFACE_ATTRIBUTES};
-use crate::render_commands::vglib_scene::{render_stage, GroupIndex, RenderOutcome, Scene};
+use crate::render_commands::vglib_scene::{render_stage, GroupIndex, RenderOutcome, ResultFloor, Scene};
 use crate::render_commands::SurfaceId;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -27,7 +27,6 @@ const IMAGES: u32 = RENDER_STATE + 0xc0;
 /// Frame-completion slots `0x8e21b0..0x8e21c4`.
 const FRAME_CALLBACKS: u32 = RENDER_STATE + 0x118;
 const CALLBACK_VECTOR: u32 = RENDER_STATE + 0x130;
-/// Float `0x6d724c` compares with zero when no draw returned nonzero (`I4:6d72ec-6d730c`).
 const RESULT_FLOOR: u32 = RENDER_STATE + 0x154;
 /// EGL display and context words `vglib_select_surface` passes (`I4:6d78c8-6d78cc`).
 const EGL_DISPLAY: u32 = RENDER_STATE + 0x84;
@@ -514,7 +513,7 @@ fn commit(state: &mut FrameState, prepared: Prepared) -> i32 {
     let index = 4 * slot(back) as u32;
     let mut stage = StockStage { surface: word(SURFACES + index), object: word(IMAGES + index) };
     let snapshot: &'static mut [VglibObject; GROUP_SNAPSHOT] = unsafe { &mut *(&raw mut SNAPSHOT) };
-    let floor = f32::from_bits(word(RESULT_FLOOR));
+    let floor = ResultFloor(word(RESULT_FLOOR));
     let outcome = guest_memory().map(|memory| {
         render_stage(i32::from(half(GEOMETRY)), i32::from(half(GEOMETRY + 2)), floor, &memory, snapshot, &mut stage)
     });

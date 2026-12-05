@@ -14,6 +14,7 @@ import Data.Bits (shiftR, testBit, (.&.))
 import qualified Data.ByteString as B
 import Data.List (foldl', nub)
 import Data.Word (Word8, Word32)
+import GHC.Float (castWord32ToFloat)
 import Emulation.Coverage (ExtentObservation (..), Observation (..), parseObservation)
 import Emulation.NativeCase (runCase)
 import Emulation.RenderCases
@@ -35,7 +36,8 @@ data Quality = QualitySet | QualityUnset deriving (Eq, Show)
 data Scene = NoScene | EmptyScene Quality deriving (Eq, Show)
 data Scenario = Scenario
   { name :: String, requested :: Mode, current :: Mode, front :: Word8, ensureFailure :: Maybe Failing
-  , selectFailure :: Maybe Failing, callbacks :: [Word32], waitResult :: Word32, releaseResult :: Word32, scene :: Scene }
+  , selectFailure :: Maybe Failing, callbacks :: [Word32], waitResult :: Word32, releaseResult :: Word32, scene :: Scene
+  , floorWord :: Word32 }
 data Role = Stock | Owned Candidate
 data Candidate = Candidate { code :: B.ByteString, state :: B.ByteString, stateBase :: Word32, spans :: [(Word32, Word32)], bridge :: Word32 }
 data Step = Event ServiceCall | Store Word32 B.ByteString
@@ -115,7 +117,11 @@ size s 0 = case scene s of NoScene -> (640, 360); EmptyScene _ -> (720, 480)
 size _ st = (100 + 16 * st, 60 + 8 * st)
 
 renderResult :: Scenario -> Int -> Word32
-renderResult s n = case scene s of NoScene -> 0x1a0 + 0x37 * fromIntegral n; EmptyScene _ -> 1
+renderResult s n = case scene s of NoScene -> 0x1a0 + 0x37 * fromIntegral n; EmptyScene _ -> floorResult s
+
+-- | The render result `0x6d724c` leaves for a frame that draws nothing: 1 when the f32 at `R+0x154` exceeds zero.
+floorResult :: Scenario -> Word32
+floorResult s = if castWord32ToFloat (floorWord s) > 0 then 1 else 0
 
 ev :: Word32 -> [Word32] -> Word32 -> Step
 ev target args result = Event (call (ServiceAddress target) args result)
@@ -185,8 +191,8 @@ publisherBody s quality bridgeAddress =
   , ev getIntegerA [0x1103] (if quality == QualitySet then 0x1202 else 0x1200) ] ++
   [ev setIntegerA [0x1103, 0x1202] 0 | quality == QualityUnset] ++
   [ ev setVectorA [0x1121, 4, renderState + 0x148] 0, ev clearA [0, 0, 720, 480] 0, field 0x15c 0, field 0x158 0
-  , ev finishA [] 0, ev copyBuffersA [displayWord, surf, objectAt 0 b] 1, field 0x15c 1
-  , handOff geometry (display 0 b) 0 1
+  , ev finishA [] 0, ev copyBuffersA [displayWord, surf, objectAt 0 b] 1 ] ++ [field 0x15c 1 | floorResult s == 1] ++
+  [ handOff geometry (display 0 b) 0 (floorResult s)
   , Store (renderState + 0x160) (B.singleton (advanced (front s))), ev optionA [0x30d, 0x16, optionRestore] 0
   , field 0x130 bridgeAddress, ev enterA [] latchToken, ev queueA [renderState + 0x130] 0, ev exitA [latchToken] 0 ]
   where
@@ -221,7 +227,7 @@ initialState :: Scenario -> B.ByteString
 initialState s = foldl' (\bytes (offset, value) -> put (offset + 4) value bytes) (B.replicate stateBytes 0) $
   [ (-4, wordsLE [optionRestore]), (0x4c, wordsLE [0x4c4c4c4c]), (0x50, wordsLE [0x50505050]), (0x7c, wordsLE [r]), (0x80, wordsLE [c])
   , (0x84, wordsLE [displayWord, contextWord]), (0xf0, wordsLE [specialSurface, specialObject]), (0x130, wordsLE [0x13013013])
-  , (0x154, wordsLE [0x3f800000, 0x15815815, 0x15c15c15]), (0x160, B.singleton (front s)) ] ++
+  , (0x154, wordsLE [floorWord s, 0x15815815, 0x15c15c15]), (0x160, B.singleton (front s)) ] ++
   [(fromIntegral (0x90 + 8 * st + 4 * b), wordsLE [surface st b]) | st <- [0 .. 5], b <- [0, 1]] ++
   [(fromIntegral (0xc0 + 8 * st + 4 * b), wordsLE [objectAt st b]) | st <- [0 .. 5], b <- [0, 1]] ++
   [(fromIntegral (0x118 + 4 * slot), wordsLE [callbackStub slot]) | slot <- callbacks s]
@@ -325,7 +331,7 @@ emit output image role s = do
   pure path
 
 base :: Scenario
-base = Scenario "" (Mode 0) (Mode 0) 0 Nothing Nothing [] 0 0 NoScene
+base = Scenario "" (Mode 0) (Mode 0) 0 Nothing Nothing [] 0 0 NoScene 0x3f800000
 
 transition :: Word32 -> Word32 -> Scenario
 transition from to = base {name = "transition-" ++ show from ++ "-to-" ++ show to, requested = Mode to, current = Mode from}
@@ -355,7 +361,10 @@ scenarios =
   , (steady 8) {name = "steady-8-callbacks", callbacks = [0]}
   , (steady 6) {name = "steady-6-wait-failed", waitResult = 0xfffffff0}
   , (steady 0) {name = "publisher-front-0", scene = EmptyScene QualitySet}
-  , (steady 0) {name = "publisher-front-1", front = 1, scene = EmptyScene QualityUnset, callbacks = [0, 5], waitResult = 0xffffffff} ]
+  , (steady 0) {name = "publisher-front-1", front = 1, scene = EmptyScene QualityUnset, callbacks = [0, 5], waitResult = 0xffffffff} ] ++
+  [ (steady 0) {name = "publisher-floor-" ++ label, scene = EmptyScene QualitySet, floorWord = word}
+  | (label, word) <- [("zero", 0), ("negative-zero", 0x80000000), ("denormal-height", 480), ("negative", 0xbf800000)
+                     , ("nan", 0x7fc00000), ("infinity", 0x7f800000), ("negative-infinity", 0xff800000)] ]
 
 loadCandidate :: FilePath -> FilePath -> IO Candidate
 loadCandidate binary symbols = do
