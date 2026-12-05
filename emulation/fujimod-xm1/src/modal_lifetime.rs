@@ -246,7 +246,7 @@ impl PublicationGroup {
             PublicationGroup::Modal75 | PublicationGroup::MenuEngine | PublicationGroup::MenuValue => 1,
             PublicationGroup::Render => 3,
             // The frame hook and 16 presenter call sites, less the three bank publications the variant retires.
-            PublicationGroup::RenderFrame => 14,
+            PublicationGroup::RenderFrame => 12,
         }
     }
 }

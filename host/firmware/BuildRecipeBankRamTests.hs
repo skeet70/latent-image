@@ -288,7 +288,7 @@ main = do
     check "render entry refuses an unselected render group"
       (isLeft (renderHookWordFor modalEngineBankVariant base renderHook target 0xe92d4ff0))
   let frameVariant = modalRenderFrameBankVariant
-      frameLegacy = [address | (index, address) <- zip [0 ..] (take 222 testAddresses), index `notElem` presenterRetiredIndices] <> [captureHookAddress]
+      frameLegacy = [address | (index, address) <- zip [0 ..] (take 222 testAddresses), index `notElem` (renderFrameRetiredBankIndices <> map snd renderFrameRetiredClassicChrome)] <> [captureHookAddress]
       callSites = [site | (site, _, _) <- presenterCallSites]
       frameAddresses = frameLegacy <> [modalHookAddress, menuEngineHookAddress] <> renderHookAddresses <> callSites <> [renderFrameHookAddress]
       frameOrder = either error id (safePublicationOrderForVariant frameVariant frameAddresses)
@@ -296,22 +296,25 @@ main = do
       frameBase = 0x00a81be0
       frameTarget = menuEngineRegionStartFor frameVariant frameBase
       frameExpected = 0xea000000 + ((frameTarget - publicationAddress renderFrameHookAddress - 8) `div` 4 .&. 0x00ffffff)
-  check "render-frame identity binds 242 publications and leaves the render variant unchanged"
-    (bankVariantFromIdentity (Just "modal75,menu-engine,render,render-frame") 242 == Right frameVariant
-      && isLeft (bankVariantFromIdentity (Just "modal75,menu-engine,render,render-frame") 229)
-      && publicationCountFor render == 228 && runtimeAllocationSizeFor render == 0x3dd00)
-  check "render-frame drops three bank publications, adds sixteen call sites and moves the region past the installer"
-    (publicationCountFor frameVariant == 242 && publicationActivationCountFor frameVariant == 111
-      && legacyPublicationCountFor frameVariant == 220 && length presenterCallSites == 16
-      && runtimeAllocationSizeFor frameVariant == 0x6dde0
-      && menuEngineRegionStartFor frameVariant 0 == 0x1dde0 && menuEngineRegionExtentFor frameVariant == 0x50000
+  check "render-frame identity binds 240 publications and leaves the render variant unchanged"
+    (bankVariantFromIdentity (Just "modal75,menu-engine,render,render-frame") 240 == Right frameVariant
+      && isLeft (bankVariantFromIdentity (Just "modal75,menu-engine,render,render-frame") 242)
+      && publicationCountFor render == 228 && runtimeAllocationSizeFor render == 0x3dd00
+      && publicationSetupCountFor render == 131)
+  check "render-frame drops two setup and three activation publications, adds sixteen call sites and moves the region past the installer"
+    (publicationCountFor frameVariant == 240 && publicationSetupCountFor frameVariant == 129
+      && publicationActivationCountFor frameVariant == 111
+      && legacyPublicationCountFor frameVariant == 218 && length presenterCallSites == 16
+      && runtimeAllocationSizeFor frameVariant == 0x6ddc0
+      && menuEngineRegionStartFor frameVariant 0 == 0x1ddc0 && menuEngineRegionExtentFor frameVariant == 0x50000
       && all (\base -> runtimeInstallerBase base - base + runtimeInstallerExtentFor frameVariant <= menuEngineRegionStartFor frameVariant base - base) alignedBases)
   check "render-frame keeps the reviewed order of the remaining publications and installs the call sites before the frame hook"
-    (take 220 frameOrder == [PublicationIndex (position (addressAt index)) | index <- order, addressAt index `elem` frameLegacy]
-      && drop 220 frameOrder == map PublicationIndex [220 .. 241]
+    (take 218 frameOrder == [PublicationIndex (position (addressAt index)) | index <- order, addressAt index `elem` frameLegacy]
+      && drop 218 frameOrder == map PublicationIndex [218 .. 239]
       && maybe False ((== renderFrameHookAddress) . (frameAddresses !!) . publicationIndex . NE.last) (NE.nonEmpty frameOrder))
   check "render-frame order refuses retired publications, missing call sites and call sites without the group"
-    (isLeft (safePublicationOrderForVariant frameVariant (take 218 frameLegacy <> [PublicationAddress 0x00d3d894, captureHookAddress] <> drop 220 frameAddresses))
+    (all (\retired -> isLeft (safePublicationOrderForVariant frameVariant (take 216 frameLegacy <> [retired, captureHookAddress] <> drop 218 frameAddresses)))
+        (renderFrameRetiredBankAddresses <> map fst renderFrameRetiredClassicChrome)
       && isLeft (safePublicationOrderForVariant frameVariant (filter (/= PublicationAddress 0x00c32404) frameAddresses))
       && isLeft (safePublicationOrderForVariant frameVariant (renderAddresses <> [renderFrameHookAddress]))
       && isLeft (safePublicationOrderForVariant render (take 227 renderAddresses <> [PublicationAddress 0x00c32404])))

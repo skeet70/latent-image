@@ -605,7 +605,8 @@ main = do
            | (k, address, valuesAddress) <- zip3 [0 :: Int ..] subNodes subValuesBases
            ]
         ++ editorWrites
-        ++ labelWrites sources placement
+        ++ [ w | w <- labelWrites sources placement
+           , not (modeRenderFrame buildMode && PublicationAddress (writeAddress w) `elem` renderFrameRetiredBankAddresses) ]
       editorWrites = case H.get menu "editor_node" of
         String _ ->
           [ sourceWrite
@@ -1317,15 +1318,16 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
       lifecyclePairs = [p | p <- publicationPairs, ramAddress p `elem` lifecycleSites]
       legacyPairs = [p | p <- publicationPairs, ramAddress p `notElem` lifecycleSites]
       legacyOrdered = sortOn (reviewedKey . ramAddress) legacyPairs
-      retired = [address | hasPublicationGroup RenderFramePublication variant, PublicationAddress address <- presenterRetiredAddresses]
+      retired = [address | hasPublicationGroup RenderFramePublication variant, PublicationAddress address <- renderFrameRetiredBankAddresses]
+      retiredClassicChrome = [address | hasPublicationGroup RenderFramePublication variant, (PublicationAddress address, _) <- renderFrameRetiredClassicChrome]
       expectedSites = filter (`notElem` retired) bankSites
       reviewedPositions = sortOn reviewedKey bankSites
       publicationCore index
         | index >= length legacyOrdered = "unknown"
         | index <= 35 || index >= 54 && index <= 71 || index >= 75 = "cpu0"
         | otherwise = "unknown"
-  unless ([i | (i, address) <- zip [0 ..] reviewedPositions, PublicationAddress address `elem` presenterRetiredAddresses] == presenterRetiredIndices) $
-    H.failH "ram-push: retired presenter publications moved in the reviewed bank order"
+  unless ([i | (i, address) <- zip [0 ..] reviewedPositions, PublicationAddress address `elem` renderFrameRetiredBankAddresses] == renderFrameRetiredBankIndices) $
+    H.failH "ram-push: retired render-frame publications moved in the reviewed bank order"
   unless
     ( length legacyOrdered == length expectedSites
         && sortOn id (map ramAddress legacyOrdered) == sortOn id expectedSites
@@ -1436,7 +1438,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
         H.failH "ram-push: unselected render frame entry is linked"
       pure []
   let capturePublication = RamPublication 0x00e9e038 0xe92d4870 captureWord
-      reserved = map ramAddress (legacyOrdered ++ lifecycleOrdered ++ d3Activation)
+      reserved = map ramAddress (legacyOrdered ++ lifecycleOrdered ++ d3Activation) ++ retired ++ retiredClassicChrome
       ccKept = [p | p <- ccPublications, let CC.Address address = CC.publicationAddress p,
         address `notElem` reserved]
       convert p = let CC.Address address = CC.publicationAddress p
@@ -1451,7 +1453,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
     ( length logical == publicationCountFor variant
         && length safeOrder == publicationCountFor variant
         && sortOn publicationIndex safeOrder == map PublicationIndex [0 .. publicationCountFor variant - 1]
-        && length ccSetup == publicationSetupCount - 69
+        && length (filter ((`notElem` legacyActivationSites) . ramAddress) legacyOrdered) + length ccSetup == publicationSetupCountFor variant
         && length (nub (map ramAddress logical)) == publicationCountFor variant
         && all (\p -> toInteger (ramAddress p) + 4 <= toInteger base || toInteger (ramAddress p) >= allocationEnd) logical
     ) $
@@ -1464,7 +1466,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
           <> B.replicate (0x400 - 8 * length legacyOrdered) 0
       installerPublications = B.concat
         [ encodePublicationRecord (ramAddress p) (ramOld p) (ramNew p)
-            (if index < publicationSetupCount then 0 else 1)
+            (if index < publicationSetupCountFor variant then 0 else 1)
         | (index, p) <- zip [0 :: Int ..] ordered
         ]
   store <- B.readFile (linkedDir ++ "/store.bin")
@@ -1713,7 +1715,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
     , ("publications", H.arr
         [ H.obj
             [ ("index", H.n (fromIntegral (publicationIndex logicalIndex)))
-            , ("phase", H.s (if position < publicationSetupCount then "setup" else "activation"))
+            , ("phase", H.s (if position < publicationSetupCountFor variant then "setup" else "activation"))
             , ("address", H.s (hex32 (ramAddress publication)))
             , ("old", H.s (hex32 (ramOld publication)))
             , ("new", H.s (hex32 (ramNew publication)))

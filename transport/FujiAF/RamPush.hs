@@ -272,6 +272,7 @@ bankModalRenderPayload = bankModalEnginePayload
 bankModalRenderFramePayload :: Payload
 bankModalRenderFramePayload = bankModalEnginePayload
   { payloadAllocationSize = fromIntegral (Layout.runtimeAllocationSizeFor Layout.modalRenderFrameBankVariant)
+  , payloadSetupCount = Layout.publicationSetupCountFor Layout.modalRenderFrameBankVariant
   , payloadActivationCount = Layout.publicationActivationCountFor Layout.modalRenderFrameBankVariant
   , payloadRelinkScript = "build-recipe-bank-modal-render-frame-ram.sh"
   , payloadBankVariant = Just Layout.modalRenderFrameBankVariant
@@ -738,7 +739,7 @@ readRamPushPrepublication path = do
   identity <- parseSourceIdentity (field value "source_identity")
   entries <- parseEntries (field value "entry")
   let count = Layout.publicationCountFor variant
-      setups = Layout.publicationSetupCount
+      setups = Layout.publicationSetupCountFor variant
       entryAddresses = map unAddress [installEntry entries, rollbackEntry entries, statusEntry entries]
   publications <- array (field value "publications") count count >>= mapM (parsePublication count)
   let addresses = map (unAddress . publicationAddress) publications

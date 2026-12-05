@@ -42,8 +42,9 @@ module RamPushLayout
   , renderFrameHookWordFor
   , presenterCallSites
   , PresenterTarget (..)
-  , presenterRetiredAddresses
-  , presenterRetiredIndices
+  , renderFrameRetiredBankAddresses
+  , renderFrameRetiredBankIndices
+  , renderFrameRetiredClassicChrome
   , legacyPublicationCountFor
   , renderFrameRetiredBodies
   , menuEngineHookAddress
@@ -65,6 +66,7 @@ module RamPushLayout
   , PublicationAddress (..)
   , PublicationIndex (..)
   , publicationSetupCount
+  , publicationSetupCountFor
   , publicationActivationCount
   , publicationCount
   , staleFixedReferences
@@ -292,10 +294,18 @@ legacyPublicationCountFor :: BankVariant -> Int
 legacyPublicationCountFor variant = publicationCount - length (retiredLegacyIndicesFor variant)
 
 retiredLegacyIndicesFor :: BankVariant -> [Int]
-retiredLegacyIndicesFor variant = if hasPublicationGroup RenderFramePublication variant then presenterRetiredIndices else []
+retiredLegacyIndicesFor variant
+  | hasPublicationGroup RenderFramePublication variant =
+      renderFrameRetiredBankIndices <> [index | (_, index) <- renderFrameRetiredClassicChrome]
+  | otherwise = []
+
+-- | The setup records a variant keeps: the reviewed order's first `legacyPublicationSetupCount` less the retired ones.
+publicationSetupCountFor :: BankVariant -> Int
+publicationSetupCountFor variant = legacyPublicationSetupCount - length
+  [() | PublicationIndex index <- take legacyPublicationSetupCount legacySafePublicationOrder, index `elem` retiredLegacyIndicesFor variant]
 
 publicationActivationCountFor :: BankVariant -> Int
-publicationActivationCountFor variant = publicationCountFor variant - publicationSetupCount
+publicationActivationCountFor variant = publicationCountFor variant - publicationSetupCountFor variant
 
 runtimeInstallerExtentFor :: BankVariant -> Word32
 runtimeInstallerExtentFor variant
@@ -526,14 +536,19 @@ presenterCallSites =
       , (0x00c2f368, 0xeb044349, RenderPresentD40094), (0x00c2f39c, 0xeb04433c, RenderPresentD40094)
       , (0x00c32298, 0xeb04377d, RenderPresentD40094), (0x00c32360, 0xeb04374b, RenderPresentD40094) ] ]
 
--- | The bank publications the render-frame variant drops: the presenter entry branch and the two current-value
--- calls inside the pane body, which the owned pane replaces.
-presenterRetiredAddresses :: [PublicationAddress]
-presenterRetiredAddresses = map PublicationAddress [0x00d3d894, 0x0116657c, 0x011675c4]
+-- | The bank publications the render-frame variant drops: the label-id gate at `0x011640f0` inside the retired
+-- picker body, the presenter entry branch and the two current-value calls inside the retired pane body.
+renderFrameRetiredBankAddresses :: [PublicationAddress]
+renderFrameRetiredBankAddresses = map PublicationAddress [0x011640f0, 0x00d3d894, 0x0116657c, 0x011675c4]
 
--- | `presenterRetiredAddresses`' reviewed indices: the bank's 97 sorted by activation priority, then address.
-presenterRetiredIndices :: [Int]
-presenterRetiredIndices = [91, 95, 96]
+-- | `renderFrameRetiredBankAddresses`' reviewed indices: the bank's 97 sorted by activation priority, then address.
+renderFrameRetiredBankIndices :: [Int]
+renderFrameRetiredBankIndices = [7, 91, 95, 96]
+
+-- | The Classic Chrome publication the render-frame variant drops, with its legacy logical index: the label-id gate
+-- at `0x01164308` inside the retired picker body.
+renderFrameRetiredClassicChrome :: [(PublicationAddress, Int)]
+renderFrameRetiredClassicChrome = [(PublicationAddress 0x01164308, 146)]
 
 -- | The stock bodies the render-frame unit takes over, each without its published entry word: frame step, menu
 -- dispatch, draw root, picker, tree and pane. No core may fetch them while the package is installed. The modal
@@ -596,8 +611,8 @@ safePublicationOrderForVariant variant addresses = do
     Left "render frame hook present without its publication group"
   when (not frameSelected && any (\(site, _, _) -> site `elem` addresses) presenterCallSites) $
     Left "presenter call site present without the render-frame group"
-  when (any (`elem` addresses) [address | frameSelected, address <- presenterRetiredAddresses]) $
-    Left "render-frame variant keeps a retired presenter publication"
+  when (any (`elem` addresses) [address | frameSelected, address <- renderFrameRetiredBankAddresses <> map fst renderFrameRetiredClassicChrome]) $
+    Left "render-frame variant keeps a retired publication"
   let lifecycleAddresses = if hasPublicationGroup LifecyclePublications variant then lifecycleHookAddresses else []
       selectedAddresses = lifecycleAddresses <> finalHooks
       legacyCount = legacyPublicationCountFor variant

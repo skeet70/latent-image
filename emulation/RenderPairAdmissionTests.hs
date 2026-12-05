@@ -61,7 +61,7 @@ vectorTag RenderFrameVector = "modal75,menu-engine,render,render-frame"
 
 vectorPublications :: OwnedVector -> Int
 vectorPublications RenderSeamsVector = 228
-vectorPublications RenderFrameVector = 242
+vectorPublications RenderFrameVector = 240
 
 main :: IO ()
 main = do

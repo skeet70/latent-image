@@ -525,7 +525,7 @@ main = do
   frame <- acceptedOptions (stock ++ [scoped, engine, "--render-frame-owned"] ++ owned ++ ["--modal75-prelinked", "prelinked"])
   refuses "frame requires the prelinked package" (stock ++ [scoped,engine,"--render-frame-owned"] ++ owned)
   check "frame flag selects the render-frame role" (Viewer.renderOwnershipOption frame == Viewer.OwnedRenderFrameStep && Viewer.menuEngineOwnedOption frame)
-  check "render-frame role selects 242 publications" (payloadPublicationCount (Viewer.selectedPayload frame) == 242)
+  check "render-frame role selects 240 publications" (payloadPublicationCount (Viewer.selectedPayload frame) == 240)
   refuses "frame requires engine" (stock ++ [scoped,"--render-frame-owned"] ++ owned)
   refuses "frame requires archive" (stock ++ [scoped,engine,"--render-frame-owned"])
   refuses "frame excludes render" (stock ++ [scoped,engine,"--render-owned","--render-frame-owned"] ++ owned)

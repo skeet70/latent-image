@@ -92,8 +92,9 @@ case "${RB_PUBLICATION_GROUPS:-}" in
     ;;
   modal75,menu-engine,render,render-frame)
     builder_mode=(--ram-push-variant modal75,menu-engine,render,render-frame)
-    allocation_size=0x6dde0
-    publication_count=242
+    allocation_size=0x6ddc0
+    publication_count=240
+    setup_count=129
     activation_count=111
     modal_link=(-Wl,--undefined=rb_modal_entry -Wl,--undefined=rb_menu_engine_entry
       -Wl,--undefined=rb_render_tree_entry -Wl,--undefined=rb_render_picker_entry -Wl,--undefined=rb_render_pane_entry
@@ -168,7 +169,7 @@ if (( ${#engine_link[@]} )); then
     engine_start=$((base_value + 0x1dd00))
   fi
   if [[ ${RB_PUBLICATION_GROUPS:-} == modal75,menu-engine,render,render-frame ]]; then
-    engine_start=$((base_value + 0x1dde0))
+    engine_start=$((base_value + 0x1ddc0))
   fi
   if [[ ${RB_PROPERTY_PUBLICATION:-0} == 1 ]]; then
     engine_start=$((base_value + 0x2dcc0))
@@ -253,7 +254,7 @@ else
   objects+=("$RB_RUST_ARCHIVE")
 fi
 NIX_HARDENING_ENABLE= "$CLANG" "${ARM[@]}" "${FREE[@]}" -Oz -Wall -Wextra \
-  -DRAM_PUSH_PUBLICATION_COUNT="${publication_count}u" -DRAM_PUSH_SETUP_COUNT=131u \
+  -DRAM_PUSH_PUBLICATION_COUNT="${publication_count}u" -DRAM_PUSH_SETUP_COUNT="${setup_count:-131}u" \
   -DRAM_PUSH_ACTIVATION_COUNT="${activation_count}u" -DRAM_PUSH_ABI_VERSION=5u "${property_compile[@]}" \
   -ffunction-sections -fdata-sections -c menu/ram_push_installer.c \
   -o "$OUT/ram_push_installer.o"
