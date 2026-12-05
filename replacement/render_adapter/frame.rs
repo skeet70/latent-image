@@ -553,10 +553,10 @@ fn commit(state: &mut FrameState, prepared: Prepared) -> i32 {
 }
 
 /// Acknowledges the latest latched frame (`scanout_latch`). The publisher ignores a frame of another context and a
-/// frame at or below its last acknowledgment.
+/// frame at or below its last acknowledgment, so a latched frame stays in the latch while no publisher exists.
 fn apply_latch(state: &mut FrameState) {
-    let Some(frame) = with_latch(ScanoutLatch::take) else { return };
     let Some(publisher) = state.publisher.as_mut() else { return };
+    let Some(frame) = with_latch(ScanoutLatch::take) else { return };
     if let Ok(presented) = publisher.acknowledge(frame) {
         let record = unsafe { &mut *(&raw mut rb_render_frame_record) };
         record.acknowledged_sequence = presented.frame.sequence();

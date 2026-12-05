@@ -1,6 +1,6 @@
 load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 
-load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 exports_files(["class.rs", "build.sh"])
 
@@ -95,6 +95,27 @@ filegroup(
     name = "module",
     srcs = ["mod.rs", "class.rs", "calls.rs", "picker.rs", "tree.rs", "pane.rs", "frame.rs", "entry.S", "frame.S"],
     visibility = ["//visibility:public"],
+)
+
+# The frame step alone, for `//emulation:frame-step-cases`. The native runner refuses coprocessor words, so this
+# link's own code is built for cortex-r4 (no VFP); the package builds it for cortex-r4f.
+xm1_rust_staticlib(
+    name = "frame-step-case",
+    src = "native/frame_step.rs",
+    data = [":module"],
+    rlib_deps = {"render_commands": "//replacement/render_commands:runtime-arm", "libm": "//replacement/render_commands:libm-arm"},
+    rustc_flags = ["--cfg", "rb_render_frame_owned", "-C", "llvm-args=-min-jump-table-entries=4096", "-C", "target-cpu=cortex-r4"],
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "frame-step-case-image",
+    rust_staticlib = ":frame-step-case",
+    link_script = "native/frame_step.ld",
+    entry = "rb_render_frame_entry",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    testonly = True,
+    visibility = ["//emulation:__pkg__"],
 )
 
 rust_source_boundary_test(

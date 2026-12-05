@@ -4930,6 +4930,28 @@ haskell_binary(
 )
 
 haskell_binary(
+    name = "frame-step-cases",
+    srcs = ["FrameStepCases.hs"],
+    main_file = "FrameStepCases.hs",
+    main_function = "FrameStepCases.main",
+    ghcopts = ["-XGHC2021", "-threaded", "-O2"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":case-sha256",
+        ":coverage-lib",
+        ":native-adapter",
+        ":render-cases-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:json",
+    ],
+)
+
+haskell_binary(
     name = "render-adapter-class-cases",
     srcs = ["RenderAdapterClassCases.hs", "TreeListCases.hs"],
     main_file = "RenderAdapterClassCases.hs",
