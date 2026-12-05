@@ -90,21 +90,40 @@ fn pair_cpi_uses_only_valid_intervals_of_each_core_slot() {
 }
 
 #[test]
-fn verdict_stops_on_an_open_interval_a_restore_mismatch_or_a_peer_still_parked() {
-    assert_eq!(verdict(&complete()), Verdict::Pass);
-    assert!(matches!(verdict(&Record { state: STATE_RUNNING, ..complete() }), Verdict::Stop(_)));
-    let mut open = complete();
-    open.cpi[0].open.pair = 0;
-    assert!(matches!(verdict(&open), Verdict::Stop(_)));
+fn verdict_stops_on_an_incomplete_run_a_restore_mismatch_or_a_peer_still_parked() {
+    let pass = |record: &Record| verdict(record, record);
+    assert_eq!(pass(&complete()), Verdict::Pass);
+    assert!(matches!(pass(&Record { state: STATE_RUNNING, ..complete() }), Verdict::Stop(_)));
     let mut mismatch = complete();
     mismatch.cpi[1].pairs[1].restore_mismatches = 1;
-    assert!(matches!(verdict(&mismatch), Verdict::Stop(_)));
+    assert!(matches!(pass(&mismatch), Verdict::Stop(_)));
     let mut parked = complete();
     parked.park.nonce = PARK_NONCE;
     parked.park.parked = 1;
-    assert!(matches!(verdict(&parked), Verdict::Stop(_)));
+    assert!(matches!(pass(&parked), Verdict::Stop(_)));
     parked.park.exit_word = PARK_NONCE;
-    assert_eq!(verdict(&parked), Verdict::Pass);
+    assert_eq!(pass(&parked), Verdict::Pass);
+}
+
+#[test]
+fn an_open_slot_stops_only_when_the_same_interval_is_open_in_both_reads() {
+    let mut caught = complete();
+    caught.cpi[0].pairs[0].opened = 3;
+    caught.cpi[0].open = Open { pair: 0, a_lr: 0x00ff_7c58, timer_a: 1_234, start_cycles: 77, ..Open::default() };
+    let mut closed = caught;
+    closed.cpi[0].open.pair = NO_PAIR;
+    closed.cpi[0].pairs[0].valid = 1;
+    closed.cpi[0].pairs[0].intervals[0] = interval(30_000, 15_000);
+    assert_eq!(verdict(&caught, &closed), Verdict::Pass);
+    let mut reopened = caught;
+    reopened.cpi[0].pairs[0].opened = 4;
+    reopened.cpi[0].open.timer_a = 5_678;
+    assert_eq!(verdict(&caught, &reopened), Verdict::Pass);
+    assert_eq!(verdict(&closed, &caught), Verdict::Pass);
+    assert!(matches!(verdict(&caught, &caught), Verdict::Stop(_)));
+    let report = report(&caught, &closed);
+    assert!(report.starts_with("{\"verdict\":\"pass\""));
+    assert!(report.contains("\"open_first_read\":0,\"open_second_read\":null,\"held_open\":false"));
 }
 
 #[test]

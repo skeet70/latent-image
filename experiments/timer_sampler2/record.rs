@@ -2,7 +2,7 @@
 //! words in field order, no padding.
 
 pub const MAGIC: u32 = u32::from_le_bytes(*b"TSM2");
-pub const LAYOUT: u32 = 2;
+pub const LAYOUT: u32 = 3;
 
 pub const STATE_IDLE: u32 = 0;
 pub const STATE_RUNNING: u32 = 1;
@@ -49,9 +49,14 @@ pub const PEER_EXIT_BOUND: u32 = 2;
 pub const PEER_EXIT_UNPRIVILEGED: u32 = 3;
 /// The job ran after core 0 had already written the release.
 pub const PEER_EXIT_LATE: u32 = 4;
+/// The job ran on the dispatcher's own core.
+pub const PEER_EXIT_SAME_CORE: u32 = 5;
 
-/// Iterations of one uncached load each: core 1's park and core 0's waits.
-pub const PEER_SPIN_BOUND: u32 = 0x40000;
+/// Kernel timer counts core 1 may stay parked, inside one 30,000-count tick.
+pub const PEER_TIMER_BOUND: u32 = 20_000;
+/// Backstop iterations of one uncached load and one timer read each, should the timer stall.
+pub const PEER_SPIN_BOUND: u32 = 0x80000;
+/// Iterations of one uncached load each for core 0's waits.
 pub const WAIT_BOUND: u32 = 0x40000;
 pub const PARK_NONCE: u32 = 0x5453_0002;
 
@@ -109,6 +114,20 @@ pub struct Placement {
     pub stack: u32,
 }
 
+/// The PMU registers a masked window saves and puts back.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct SavedPmu {
+    pub pmnc: u32,
+    pub cntens: u32,
+    pub flag: u32,
+    pub pmselr: u32,
+    pub intens: u32,
+    pub ccnt: u32,
+    pub types: [u32; 3],
+    pub counts: [u32; 3],
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct Pmu {
@@ -120,7 +139,9 @@ pub struct Pmu {
     pub pmselr_saved: u32,
     pub pmselr_restored: u32,
     pub flag_saved: u32,
-    /// Spans whose PMNC, CNTENS or PMSELR read back differently after restore.
+    pub intens_saved: u32,
+    pub intens_restored: u32,
+    /// Spans whose PMNC, CNTENS, PMSELR or INTENS read back differently after restore.
     pub restore_mismatches: u32,
 }
 
@@ -143,6 +164,8 @@ pub struct Park {
     pub peer_masked_cpsr: u32,
     pub peer_spins: u32,
     pub peer_exit: u32,
+    /// Kernel timer counts the peer saw while parked.
+    pub peer_timer_counts: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -179,13 +202,7 @@ pub struct Open {
     pub a_cpsr: u32,
     pub a_lr: u32,
     pub timer_a: u32,
-    pub pmnc: u32,
-    pub cntens: u32,
-    pub flag: u32,
-    pub pmselr: u32,
-    pub ccnt: u32,
-    pub types: [u32; 3],
-    pub counts: [u32; 3],
+    pub saved: SavedPmu,
     pub start_cycles: u32,
     pub start_instructions: u32,
     pub start_exceptions: u32,
@@ -229,7 +246,8 @@ const ZERO_INTERVAL: Interval = Interval {
     a_cpsr: 0, a_lr: 0, timer_a: 0, timer_b: 0, cycles: 0, instructions: 0, exceptions: 0, dual_issued: 0, void: 0,
 };
 const CLOSED: Open = Open {
-    pair: NO_PAIR, a_cpsr: 0, a_lr: 0, timer_a: 0, pmnc: 0, cntens: 0, flag: 0, pmselr: 0, ccnt: 0, types: [0; 3], counts: [0; 3],
+    pair: NO_PAIR, a_cpsr: 0, a_lr: 0, timer_a: 0,
+    saved: SavedPmu { pmnc: 0, cntens: 0, flag: 0, pmselr: 0, intens: 0, ccnt: 0, types: [0; 3], counts: [0; 3] },
     start_cycles: 0, start_instructions: 0, start_exceptions: 0, start_dual_issued: 0,
 };
 
@@ -267,12 +285,12 @@ impl Record {
         placement: Placement { code: 0, record: 0, load_buffer: 0, stack: 0 },
         pmu: Pmu {
             state: PMU_SKIPPED, pmnc_saved: 0, pmnc_restored: 0, cntens_saved: 0, cntens_restored: 0,
-            pmselr_saved: 0, pmselr_restored: 0, flag_saved: 0, restore_mismatches: 0,
+            pmselr_saved: 0, pmselr_restored: 0, flag_saved: 0, intens_saved: 0, intens_restored: 0, restore_mismatches: 0,
         },
         park: Park {
             nonce: 0, post_status: 0, wait_spins: 0, parked: 0, release_wait_spins: 0, parked_word: 0, release_word: 0,
             exit_word: 0, completion_word: 0, completion_result: 0, peer_identity: 0, peer_entry_cpsr: 0,
-            peer_masked_cpsr: 0, peer_spins: 0, peer_exit: PEER_EXIT_NONE,
+            peer_masked_cpsr: 0, peer_spins: 0, peer_exit: PEER_EXIT_NONE, peer_timer_counts: 0,
         },
         passes: [pass(PEER_FREE), pass(PEER_PARK_REQUESTED)],
         cpi: [core_cpi(), core_cpi()],

@@ -52,7 +52,7 @@
         [
           "record",
           "runtime:TIMER_SAMPLER2_RECORD",
-          6924
+          6944
         ]
       ],
       "steps": [
@@ -78,7 +78,7 @@
         [
           "record",
           "runtime:TIMER_SAMPLER2_RECORD",
-          6924
+          6944
         ]
       ],
       "steps": [

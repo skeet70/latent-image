@@ -288,25 +288,35 @@ pub enum Verdict {
     Stop(String),
 }
 
-/// Stops on an incomplete run, a PMU register the payload did not put back, a peer that did not
-/// leave the park or a core that still holds an interval open.
-pub fn verdict(record: &Record) -> Verdict {
-    let state = State::of(record.state);
+/// An interval a core slot holds open in `later` that it already held, unchanged, in `earlier`,
+/// with no interval of that pair opened in between.
+pub fn held_open(earlier: &CoreCpi, later: &CoreCpi) -> bool {
+    let pair = later.open.pair;
+    pair != NO_PAIR
+        && later.open == earlier.open
+        && later.pairs.get(pair as usize).map(|log| log.opened) == earlier.pairs.get(pair as usize).map(|log| log.opened)
+}
+
+/// Judges the later of two reads of one record: stops on an incomplete run, a PMU register the
+/// payload did not put back, a peer that did not leave the park or an interval held open across
+/// both reads.
+pub fn verdict(first: &Record, second: &Record) -> Verdict {
+    let state = State::of(second.state);
     if state != State::Complete {
         return Verdict::Stop(format!("state {state:?}"));
     }
-    if record.pmu.state == PMU_USED && record.pmu.restore_mismatches != 0 {
-        return Verdict::Stop(format!("PMU restore read back differently in {} spans", record.pmu.restore_mismatches));
+    if second.pmu.state == PMU_USED && second.pmu.restore_mismatches != 0 {
+        return Verdict::Stop(format!("PMU restore read back differently in {} spans", second.pmu.restore_mismatches));
     }
-    if record.park.post_status == 0 && record.park.parked == 1 && record.park.exit_word != record.park.nonce {
+    if second.park.post_status == 0 && second.park.parked == 1 && second.park.exit_word != second.park.nonce {
         return Verdict::Stop("the peer parked and has not reported leaving".into());
     }
-    for (core, cpi) in record.cpi.iter().enumerate() {
-        if let Some(log) = cpi.pairs.iter().find(|log| log.restore_mismatches != 0) {
+    for (core, (earlier, later)) in first.cpi.iter().zip(&second.cpi).enumerate() {
+        if let Some(log) = later.pairs.iter().find(|log| log.restore_mismatches != 0) {
             return Verdict::Stop(format!("core slot {core} pair at {:#010x}: PMU restore mismatch", log.a_site));
         }
-        if cpi.open.pair != NO_PAIR {
-            return Verdict::Stop(format!("core slot {core} holds pair {} open: the PMU is still programmed", cpi.open.pair));
+        if held_open(earlier, later) {
+            return Verdict::Stop(format!("core slot {core} held pair {} open across both reads: the PMU is still programmed", later.open.pair));
         }
     }
     Verdict::Pass
@@ -346,11 +356,16 @@ fn pass_json(pass: &Pass, require_parked: bool) -> String {
     format!("{{\"variants\":[{}],\"instructions_per_counter_step\":[{}]}}", rows.join(","), rates.join(","))
 }
 
-/// The decoded record as one JSON document.
-pub fn report(record: &Record) -> String {
+fn open_pair(cpi: &CoreCpi) -> String {
+    if cpi.open.pair == NO_PAIR { "null".into() } else { cpi.open.pair.to_string() }
+}
+
+/// The later of two reads as one JSON document, with the verdict over both.
+pub fn report(first: &Record, second: &Record) -> String {
+    let record = second;
     let mut out = String::new();
     let state = State::of(record.state);
-    let _ = write!(out, "{{\"verdict\":{},", match verdict(record) {
+    let _ = write!(out, "{{\"verdict\":{},", match verdict(first, second) {
         Verdict::Pass => "\"pass\"".to_string(),
         Verdict::Stop(reason) => format!("{{\"stop\":\"{reason}\"}}"),
     });
@@ -359,14 +374,19 @@ pub fn report(record: &Record) -> String {
         record.handler_calls, hex(record.entry_cpsr), hex(record.core_identity), record.cpi_user_skips,
         hex(p.code), hex(p.record), hex(p.load_buffer), hex(p.stack));
     let m = &record.pmu;
-    let _ = write!(out, "\"pmu\":{{\"used\":{},\"pmnc_saved\":{},\"pmnc_23_16\":{},\"cntens_saved\":{},\"cntens_restored\":{},\"pmselr_saved\":{},\"restore_mismatches\":{}}},",
+    let _ = write!(out, "\"pmu\":{{\"used\":{},\"pmnc_saved\":{},\"pmnc_23_16\":{},\"cntens_saved\":{},\"cntens_restored\":{},\"pmselr_saved\":{},\"intens_saved\":{},\"intens_restored\":{},\"restore_mismatches\":{}}},",
         m.state == PMU_USED, hex(m.pmnc_saved), hex((m.pmnc_saved >> 16) & 0xff), hex(m.cntens_saved), hex(m.cntens_restored),
-        hex(m.pmselr_saved), m.restore_mismatches);
+        hex(m.pmselr_saved), hex(m.intens_saved), hex(m.intens_restored), m.restore_mismatches);
     let k = &record.park;
-    let _ = write!(out, "\"park\":{{\"post_status\":{},\"parked\":{},\"wait_spins\":{},\"release_wait_spins\":{},\"peer_identity\":{},\"peer_entry_cpsr\":{},\"peer_masked_cpsr\":{},\"peer_spins\":{},\"peer_exit\":{},\"exited\":{},\"completed\":{},\"completion_result\":{}}},",
+    let _ = write!(out, "\"park\":{{\"post_status\":{},\"parked\":{},\"wait_spins\":{},\"release_wait_spins\":{},\"peer_identity\":{},\"peer_entry_cpsr\":{},\"peer_masked_cpsr\":{},\"peer_spins\":{},\"peer_timer_counts\":{},\"peer_exit\":{},\"exited\":{},\"completed\":{},\"completion_result\":{}}},",
         k.post_status as i32, k.parked == 1, k.wait_spins, k.release_wait_spins, hex(k.peer_identity), hex(k.peer_entry_cpsr),
-        hex(k.peer_masked_cpsr), k.peer_spins, k.peer_exit, k.exit_word == k.nonce, k.completion_word == k.nonce, k.completion_result as i32);
+        hex(k.peer_masked_cpsr), k.peer_spins, k.peer_timer_counts, k.peer_exit, k.exit_word == k.nonce, k.completion_word == k.nonce,
+        k.completion_result as i32);
     let _ = write!(out, "\"peer_free\":{},\"peer_parked\":{},", pass_json(&record.passes[PEER_FREE], false), pass_json(&record.passes[PEER_PARK_REQUESTED], true));
+    let slots: Vec<String> = first.cpi.iter().zip(&second.cpi).enumerate().map(|(core, (earlier, later))| format!(
+        "{{\"core_slot\":{core},\"identity\":{},\"busy_skips\":{},\"open_first_read\":{},\"open_second_read\":{},\"held_open\":{}}}",
+        hex(later.identity), later.busy_skips, open_pair(earlier), open_pair(later), held_open(earlier, later))).collect();
+    let _ = write!(out, "\"core_slots\":[{}],", slots.join(","));
     let rows: Vec<String> = pair_figures(record).iter().map(|f| format!(
         "{{\"core_slot\":{},\"identity\":{},\"pair\":{},\"a\":{},\"b\":{},\"opened\":{},\"valid\":{},\"void\":{},\"median_cycles\":{},\"median_instructions\":{},\"median_dual_issued\":{},\"median_steps\":{},\"cpi\":{}}}",
         f.core, hex(f.identity), f.pair, hex(f.a_site), hex(f.b_site), f.opened, f.valid, f.void, option(f.median_cycles),

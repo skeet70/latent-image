@@ -172,17 +172,6 @@ unsafe fn core_identity() -> u32 {
     mrc!("p14", 0, "c2", "c0", 0)
 }
 
-#[derive(Clone, Copy)]
-struct PmuState {
-    pmnc: u32,
-    cntens: u32,
-    flag: u32,
-    pmselr: u32,
-    cycles: u32,
-    types: [u32; 3],
-    counts: [u32; 3],
-}
-
 #[derive(Clone, Copy, Default)]
 struct Counters {
     cycles: u32,
@@ -195,32 +184,29 @@ unsafe fn select(counter: u32) {
     mcr!(0, "c9", "c12", 5, counter);
 }
 
-unsafe fn pmu_save() -> PmuState {
-    let mut state = PmuState {
-        pmnc: mrc!("p15", 0, "c9", "c12", 0),
-        cntens: mrc!("p15", 0, "c9", "c12", 1),
-        flag: mrc!("p15", 0, "c9", "c12", 3),
-        pmselr: mrc!("p15", 0, "c9", "c12", 5),
-        cycles: mrc!("p15", 0, "c9", "c13", 0),
-        types: [0; 3],
-        counts: [0; 3],
-    };
+unsafe fn pmu_save(saved: *mut SavedPmu) {
+    put!((*saved).pmnc, mrc!("p15", 0, "c9", "c12", 0));
+    put!((*saved).cntens, mrc!("p15", 0, "c9", "c12", 1));
+    put!((*saved).flag, mrc!("p15", 0, "c9", "c12", 3));
+    put!((*saved).pmselr, mrc!("p15", 0, "c9", "c12", 5));
+    put!((*saved).intens, mrc!("p15", 0, "c9", "c14", 1));
+    put!((*saved).ccnt, mrc!("p15", 0, "c9", "c13", 0));
     for counter in 0..3 {
         select(counter);
-        state.types[counter as usize] = mrc!("p15", 0, "c9", "c13", 1);
-        state.counts[counter as usize] = mrc!("p15", 0, "c9", "c13", 2);
+        put!((*saved).types[counter as usize], mrc!("p15", 0, "c9", "c13", 1));
+        put!((*saved).counts[counter as usize], mrc!("p15", 0, "c9", "c13", 2));
     }
-    state
 }
 
-unsafe fn pmu_program(saved: &PmuState) {
+unsafe fn pmu_program(saved: *const SavedPmu) {
+    mcr!(0, "c9", "c14", 2, PMU_COUNTERS);
     for counter in 0..3 {
         select(counter);
         mcr!(0, "c9", "c13", 1, EVENTS[counter as usize]);
     }
-    mcr!(0, "c9", "c12", 2, saved.cntens & !PMU_COUNTERS);
+    mcr!(0, "c9", "c12", 2, get!((*saved).cntens) & !PMU_COUNTERS);
     mcr!(0, "c9", "c12", 1, PMU_COUNTERS);
-    mcr!(0, "c9", "c12", 0, (saved.pmnc | 1) & !(PMNC_DIVIDER | PMNC_RESETS));
+    mcr!(0, "c9", "c12", 0, (get!((*saved).pmnc) | 1) & !(PMNC_DIVIDER | PMNC_RESETS));
 }
 
 unsafe fn pmu_read() -> Counters {
@@ -234,25 +220,36 @@ unsafe fn pmu_read() -> Counters {
     Counters { cycles, instructions, exceptions, dual_issued }
 }
 
-/// Puts back what `pmu_program` and the counting changed; returns PMNC, CNTENS and PMSELR read back.
-unsafe fn pmu_restore(saved: &PmuState) -> [u32; 3] {
-    mcr!(0, "c9", "c12", 2, PMU_COUNTERS & !saved.cntens);
-    mcr!(0, "c9", "c12", 0, saved.pmnc & !PMNC_RESETS);
-    mcr!(0, "c9", "c12", 1, saved.cntens & !PMU_COUNTERS);
+/// Puts back what `pmu_program` and the counting changed; returns PMNC, CNTENS, PMSELR and
+/// INTENS read back.
+unsafe fn pmu_restore(saved: *const SavedPmu) -> [u32; 4] {
+    let cntens = get!((*saved).cntens);
+    mcr!(0, "c9", "c12", 2, PMU_COUNTERS & !cntens);
+    mcr!(0, "c9", "c12", 0, get!((*saved).pmnc) & !PMNC_RESETS);
+    mcr!(0, "c9", "c12", 1, cntens & !PMU_COUNTERS);
     for counter in 0..3 {
         select(counter);
-        mcr!(0, "c9", "c13", 1, saved.types[counter as usize]);
-        mcr!(0, "c9", "c13", 2, saved.counts[counter as usize]);
+        mcr!(0, "c9", "c13", 1, get!((*saved).types[counter as usize]));
+        mcr!(0, "c9", "c13", 2, get!((*saved).counts[counter as usize]));
     }
-    mcr!(0, "c9", "c13", 0, saved.cycles);
-    let raised = mrc!("p15", 0, "c9", "c12", 3) & !saved.flag & PMU_COUNTERS;
+    mcr!(0, "c9", "c13", 0, get!((*saved).ccnt));
+    let raised = mrc!("p15", 0, "c9", "c12", 3) & !get!((*saved).flag) & PMU_COUNTERS;
     mcr!(0, "c9", "c12", 3, raised);
-    select(saved.pmselr);
-    [mrc!("p15", 0, "c9", "c12", 0), mrc!("p15", 0, "c9", "c12", 1), mrc!("p15", 0, "c9", "c12", 5)]
+    mcr!(0, "c9", "c14", 1, get!((*saved).intens) & PMU_COUNTERS);
+    select(get!((*saved).pmselr));
+    [
+        mrc!("p15", 0, "c9", "c12", 0),
+        mrc!("p15", 0, "c9", "c12", 1),
+        mrc!("p15", 0, "c9", "c12", 5),
+        mrc!("p15", 0, "c9", "c14", 1),
+    ]
 }
 
-fn restored_as_saved(restored: [u32; 3], saved: &PmuState) -> bool {
-    restored[0] == saved.pmnc & !PMNC_RESETS && restored[1] == saved.cntens && restored[2] == saved.pmselr
+unsafe fn restored_as_saved(restored: [u32; 4], saved: *const SavedPmu) -> bool {
+    restored[0] == get!((*saved).pmnc) & !PMNC_RESETS
+        && restored[1] == get!((*saved).cntens)
+        && restored[2] == get!((*saved).pmselr)
+        && restored[3] == get!((*saved).intens)
 }
 
 unsafe fn peer_bits(record: *mut Record) -> u32 {
@@ -264,28 +261,32 @@ unsafe fn peer_bits(record: *mut Record) -> u32 {
 /// One masked span: counter reads around one body call, with the PMU programmed inside the mask.
 unsafe fn span(record: *mut Record, entry: u32, body: Body, count: u32) -> Span {
     let peer_before = peer_bits(record);
+    let mut storage = core::mem::MaybeUninit::<SavedPmu>::uninit();
+    let saved = storage.as_mut_ptr();
     let masked = mask();
-    let saved = pmu_save();
-    pmu_program(&saved);
+    pmu_save(saved);
+    pmu_program(saved);
     let before = pmu_read();
     let start = read_volatile(TIMER);
     body(count, LOAD_BUFFER.as_ptr());
     let end = read_volatile(TIMER);
     let after = pmu_read();
-    let restored = pmu_restore(&saved);
+    let restored = pmu_restore(saved);
     unmask(entry);
     let pmu = addr_of_mut!((*record).pmu);
     if get!((*pmu).state) == PMU_SKIPPED {
         put!((*pmu).state, PMU_USED);
-        put!((*pmu).pmnc_saved, saved.pmnc);
-        put!((*pmu).cntens_saved, saved.cntens);
-        put!((*pmu).pmselr_saved, saved.pmselr);
-        put!((*pmu).flag_saved, saved.flag);
+        put!((*pmu).pmnc_saved, get!((*saved).pmnc));
+        put!((*pmu).cntens_saved, get!((*saved).cntens));
+        put!((*pmu).pmselr_saved, get!((*saved).pmselr));
+        put!((*pmu).flag_saved, get!((*saved).flag));
+        put!((*pmu).intens_saved, get!((*saved).intens));
     }
     put!((*pmu).pmnc_restored, restored[0]);
     put!((*pmu).cntens_restored, restored[1]);
     put!((*pmu).pmselr_restored, restored[2]);
-    if !restored_as_saved(restored, &saved) {
+    put!((*pmu).intens_restored, restored[3]);
+    if !restored_as_saved(restored, saved) {
         put!((*pmu).restore_mismatches, get!((*pmu).restore_mismatches).wrapping_add(1));
     }
     Span {
@@ -326,8 +327,8 @@ unsafe fn run_pass(record: *mut Record, entry: u32, pass: usize) {
     }
 }
 
-/// Runs on the peer core in the channel-0x58 worker: parks IRQ-masked until core 0 releases it
-/// or `PEER_SPIN_BOUND` loads have passed.
+/// Runs on the peer core in the channel-0x58 worker: parks IRQ-masked until core 0 releases it,
+/// `PEER_TIMER_BOUND` kernel timer counts pass or `PEER_SPIN_BOUND` iterations pass.
 extern "C" fn park_action(_argument: u32, _length: u32) -> i32 {
     let record = record();
     unsafe {
@@ -338,24 +339,41 @@ extern "C" fn park_action(_argument: u32, _length: u32) -> i32 {
             return 0;
         }
         let nonce = get!((*record).park.nonce);
-        put!((*record).park.peer_identity, core_identity());
-        if get!((*record).park.release_word) == nonce {
-            put!((*record).park.peer_exit, PEER_EXIT_LATE);
+        let identity = core_identity();
+        put!((*record).park.peer_identity, identity);
+        let early = if identity == get!((*record).core_identity) {
+            PEER_EXIT_SAME_CORE
+        } else if get!((*record).park.release_word) == nonce {
+            PEER_EXIT_LATE
+        } else {
+            PEER_EXIT_NONE
+        };
+        if early != PEER_EXIT_NONE {
+            put!((*record).park.peer_exit, early);
             put!((*record).park.exit_word, nonce);
             return 0;
         }
         put!((*record).park.peer_masked_cpsr, mask());
         put!((*record).park.parked_word, nonce);
         let mut spins = 0;
+        let mut elapsed = 0;
+        let mut last = read_volatile(TIMER);
         let mut exit = PEER_EXIT_BOUND;
         while spins < PEER_SPIN_BOUND {
             if get!((*record).park.release_word) == nonce {
                 exit = PEER_EXIT_RELEASED;
                 break;
             }
+            let now = read_volatile(TIMER);
+            elapsed += if now >= last { now - last } else { now.wrapping_add(TIMER_PERIOD).wrapping_sub(last) };
+            last = now;
+            if elapsed >= PEER_TIMER_BOUND {
+                break;
+            }
             spins += 1;
         }
         put!((*record).park.peer_spins, spins);
+        put!((*record).park.peer_timer_counts, elapsed);
         put!((*record).park.peer_exit, exit);
         put!((*record).park.exit_word, nonce);
         unmask(entry);
@@ -371,7 +389,7 @@ extern "C" fn park_complete(_cookie: u32, _origin: u32, result: i32) {
     }
 }
 
-/// Posts the park job and waits for the peer's PARKED; returns whether it parked.
+/// Posts the park job and waits for the peer's PARKED; returns whether the job was posted.
 unsafe fn park(record: *mut Record) -> bool {
     put!((*record).park.release_word, 0);
     put!((*record).park.parked_word, 0);
@@ -388,13 +406,16 @@ unsafe fn park(record: *mut Record) -> bool {
         spins += 1;
     }
     put!((*record).park.wait_spins, spins);
-    let parked = get!((*record).park.parked_word) == PARK_NONCE;
-    put!((*record).park.parked, u32::from(parked));
-    parked
+    put!((*record).park.parked, u32::from(get!((*record).park.parked_word) == PARK_NONCE));
+    true
 }
 
-unsafe fn release(record: *mut Record) {
+/// Writes the release; with a posted job, waits for the peer's exit word.
+unsafe fn release(record: *mut Record, posted: bool) {
     put!((*record).park.release_word, PARK_NONCE);
+    if !posted {
+        return;
+    }
     let mut spins = 0;
     while spins < WAIT_BOUND && get!((*record).park.exit_word) != PARK_NONCE {
         spins += 1;
@@ -427,9 +448,9 @@ pub extern "C" fn timer_sampler2_on_dispatch(_registers: *mut u32) {
         });
         put!((*record).core_identity, core_identity());
         run_pass(record, entry, PEER_FREE);
-        park(record);
+        let posted = park(record);
         run_pass(record, entry, PEER_PARK_REQUESTED);
-        release(record);
+        release(record, posted);
         put!((*record).state, STATE_COMPLETE);
     }
 }
@@ -442,106 +463,89 @@ unsafe fn core_slot(record: *mut Record) -> *mut CoreCpi {
 }
 
 unsafe fn cpi_open<const PAIR: usize>(registers: *const u32) {
-    let pair = PAIR;
     let record = record();
     let entry = cpsr();
     if !privileged(entry) {
         put!((*record).cpi_user_skips, get!((*record).cpi_user_skips).wrapping_add(1));
         return;
     }
-    let slot = core_slot(record);
-    let log = addr_of_mut!((*slot).pairs[pair]);
-    if get!((*slot).open.pair) != NO_PAIR {
-        put!((*slot).busy_skips, get!((*slot).busy_skips).wrapping_add(1));
-        return;
-    }
-    if get!((*log).valid) as usize >= INTERVALS || get!((*log).opened) >= OPEN_LIMIT {
-        return;
-    }
-    put!((*log).opened, get!((*log).opened) + 1);
     let lr = read_volatile(registers.add(SAVED_LR));
     mask();
-    let saved = pmu_save();
-    pmu_program(&saved);
-    let timer_a = read_volatile(TIMER);
-    let start = pmu_read();
-    put!((*slot).open, Open {
-        pair: pair as u32,
-        a_cpsr: entry,
-        a_lr: lr,
-        timer_a,
-        pmnc: saved.pmnc,
-        cntens: saved.cntens,
-        flag: saved.flag,
-        pmselr: saved.pmselr,
-        ccnt: saved.cycles,
-        types: saved.types,
-        counts: saved.counts,
-        start_cycles: start.cycles,
-        start_instructions: start.instructions,
-        start_exceptions: start.exceptions,
-        start_dual_issued: start.dual_issued,
-    });
+    let slot = core_slot(record);
+    let log = addr_of_mut!((*slot).pairs[PAIR]);
+    if get!((*slot).open.pair) != NO_PAIR {
+        put!((*slot).busy_skips, get!((*slot).busy_skips).wrapping_add(1));
+    } else if (get!((*log).valid) as usize) < INTERVALS && get!((*log).opened) < OPEN_LIMIT {
+        put!((*log).opened, get!((*log).opened) + 1);
+        let open = addr_of_mut!((*slot).open);
+        pmu_save(addr_of_mut!((*open).saved));
+        pmu_program(addr_of!((*open).saved));
+        put!((*open).a_cpsr, entry);
+        put!((*open).a_lr, lr);
+        put!((*open).timer_a, read_volatile(TIMER));
+        let start = pmu_read();
+        put!((*open).start_cycles, start.cycles);
+        put!((*open).start_instructions, start.instructions);
+        put!((*open).start_exceptions, start.exceptions);
+        put!((*open).start_dual_issued, start.dual_issued);
+        put!((*open).pair, PAIR as u32);
+    }
     unmask(entry);
 }
 
 unsafe fn cpi_close<const PAIR: usize>() {
-    let pair = PAIR;
     let record = record();
     let entry = cpsr();
     if !privileged(entry) {
         put!((*record).cpi_user_skips, get!((*record).cpi_user_skips).wrapping_add(1));
         return;
     }
+    mask();
     let slot = core_slot(record);
-    if get!((*slot).open.pair) != pair as u32 {
+    if get!((*slot).open.pair) != PAIR as u32 {
+        unmask(entry);
         return;
     }
-    mask();
     let end = pmu_read();
     let timer_b = read_volatile(TIMER);
-    let open: Open = get!((*slot).open);
-    let saved = PmuState {
-        pmnc: open.pmnc, cntens: open.cntens, flag: open.flag, pmselr: open.pmselr, cycles: open.ccnt,
-        types: open.types, counts: open.counts,
-    };
-    let restored = pmu_restore(&saved);
-    put!((*slot).open.pair, NO_PAIR);
-    unmask(entry);
-    let log = addr_of_mut!((*slot).pairs[pair]);
-    if !restored_as_saved(restored, &saved) {
+    let open = addr_of_mut!((*slot).open);
+    let restored = pmu_restore(addr_of!((*open).saved));
+    let consistent = restored_as_saved(restored, addr_of!((*open).saved));
+    let timer_a = get!((*open).timer_a);
+    let exceptions = end.exceptions.wrapping_sub(get!((*open).start_exceptions));
+    let log = addr_of_mut!((*slot).pairs[PAIR]);
+    if !consistent {
         put!((*log).restore_mismatches, get!((*log).restore_mismatches).wrapping_add(1));
     }
-    let exceptions = end.exceptions.wrapping_sub(open.start_exceptions);
     let void = if exceptions != 0 {
         VOID_EXCEPTIONS
-    } else if open.timer_a >= TIMER_PERIOD || timer_b >= TIMER_PERIOD {
+    } else if timer_a >= TIMER_PERIOD || timer_b >= TIMER_PERIOD {
         VOID_COUNTER_RANGE
-    } else if timer_b < open.timer_a {
+    } else if timer_b < timer_a {
         VOID_TICK_CROSSED
     } else {
         VOID_NONE
     };
     let valid = get!((*log).valid);
-    if valid as usize >= INTERVALS {
-        return;
+    if (valid as usize) < INTERVALS {
+        let interval = addr_of_mut!((*log).intervals[valid as usize]);
+        put!((*interval).a_cpsr, get!((*open).a_cpsr));
+        put!((*interval).a_lr, get!((*open).a_lr));
+        put!((*interval).timer_a, timer_a);
+        put!((*interval).timer_b, timer_b);
+        put!((*interval).cycles, end.cycles.wrapping_sub(get!((*open).start_cycles)));
+        put!((*interval).instructions, end.instructions.wrapping_sub(get!((*open).start_instructions)));
+        put!((*interval).exceptions, exceptions);
+        put!((*interval).dual_issued, end.dual_issued.wrapping_sub(get!((*open).start_dual_issued)));
+        put!((*interval).void, void);
+        if void == VOID_NONE {
+            put!((*log).valid, valid + 1);
+        } else {
+            put!((*log).void, get!((*log).void).wrapping_add(1));
+        }
     }
-    put!((*log).intervals[valid as usize], Interval {
-        a_cpsr: open.a_cpsr,
-        a_lr: open.a_lr,
-        timer_a: open.timer_a,
-        timer_b,
-        cycles: end.cycles.wrapping_sub(open.start_cycles),
-        instructions: end.instructions.wrapping_sub(open.start_instructions),
-        exceptions,
-        dual_issued: end.dual_issued.wrapping_sub(open.start_dual_issued),
-        void,
-    });
-    if void == VOID_NONE {
-        put!((*log).valid, valid + 1);
-    } else {
-        put!((*log).void, get!((*log).void).wrapping_add(1));
-    }
+    put!((*open).pair, NO_PAIR);
+    unmask(entry);
 }
 
 #[no_mangle]
