@@ -24,3 +24,9 @@ status=0
 qualify control nominal.json null > /dev/null 2> control-refusal.log || status=$?
 [[ $status == 5 ]]
 awk 'index($0,"control did not omit the kind publication") {seen=1} END {exit !seen}' control-refusal.log
+for lane in nominal file-stock; do
+  status=0
+  qualify "$lane" nominal.json null > /dev/null 2> null-store-refusal.log || status=$?
+  [[ $status == 5 ]]
+  awk 'index($0,"a publishing lane needs its declared store address") {seen=1} END {exit !seen}' null-store-refusal.log
+done
