@@ -12,8 +12,9 @@ Four laws besides the timer are contradicted by hardware reads: the boot-ROM ext
 | --- | --- | --- |
 | Kernel timer `0xfff91000`, mode `0x63` | agreement on direction (static reading of hardware values) | 2.1 |
 | Kernel timer, mode `0x23` direction | agreement after the patch | 2.1 |
-| Kernel timer, mode `0x23` range `0..reload−1` | declared | 2.1 |
+| Kernel timer, mode `0x23` range `0..reload−1` | reload reads back 30,000 on body B; range declared, no wrap sampled | 2.1, 4.3 |
 | Kernel timer rate (30000 counts per 10 ms tick) | agreement within 0.12% | 2.1 |
+| Instructions per counter step (`instructions_per_tick`) | disagreement by class: body B core 0 runs 0.53-1.72 times the model's one-core 96; the two-core share is untested | 4.3 |
 | Elapsed time in early boot | disagreement: the model reaches the same log records 15-28 ticks earlier | 2.1 |
 | Timer channels 1-3, first-period phase | no hardware evidence | 2.1 |
 | Interrupt controller `+0x1c0` | disagreement: reads 0 at the acknowledge on body B | 2.2, 4.2 |
@@ -127,7 +128,7 @@ Host-only, from data already held: decode the Run-3 display record and shadow fi
 
 ### 4.1 Proposed combined camera session (fixes 3, 4 and 6 with U1, U6 and U14)
 
-One ordinary-boot session on XM1-body-01 (stored `0xf7 = 1`, E-STORED-F7-COMMIT-RUN-150), proposal only; it runs after the owner's go. Power the body from the dummy battery with no card and no USB cable, boot to the shooting screen, wait 10 s, then attach USB (`ff80`). Parts A and B use `read-ram` only: function-2 reads, no config, gate or RAM write. Part C is the U1 RAM-push and is a RAM write. Parts A and B ran on body B instead (§4.2); C and D have not run.
+One ordinary-boot session on XM1-body-01 (stored `0xf7 = 1`, E-STORED-F7-COMMIT-RUN-150), proposal only; it runs after the owner's go. Power the body from the dummy battery with no card and no USB cable, boot to the shooting screen, wait 10 s, then attach USB (`ff80`). Parts A and B use `read-ram` only: function-2 reads, no config, gate or RAM write. Part C is the U1 RAM-push and is a RAM write. Parts A and B ran on body B instead (§4.2), and C and D ran there as TS1 (§4.3).
 
 - A, one pass (`read-ram PLAN_JSON`): `0x400a0000` 64 bytes, the boot-time GPIO port mirror taken before USB attach (fix 4); `0x400a00c0` 16 bytes and `0x400a00d0` 16 bytes, boot status `0x60` and the companion header after an ordinary power-off (fix 3); `0x400a0834` 256 bytes, the first 16 console-store slots of this boot, a second camera datum for the boot elapsed time (fix 5); `0x400541cc` 24 bytes, line 94's handler packet (§2.2). `read-ram` admits only the DRAM ranges `[0,0x20000000)` and `[0x40000000,0x60000000)` (`transport/FujiAF/ReadRam.hs:90`), so the live port registers `0xfff89014 + n·0x40` stay with `probe-straps`, which needs a maintenance boot and its own go.
 - B, repeated (`read-ram PLAN_JSON --repeat 900 --interval-ms 100`): `0x40054500` 128 bytes and `0x400545a4` 4 bytes, the per-priority IRQ save slots and nesting counter (U6, fix 6). 900 passes of 2 requests stay under the 2032-request cap; any pass with the counter at 2 or more shows which slots nest, and repeated `{0, line}` slots decide between the model's `+0x1c0` law and a stale-slot reading.
@@ -153,6 +154,32 @@ Parts A and B ran on 2026-12-05 on body B (stock 1.50, stored `0xf7 = 1`, no car
   - Each `{0, line}` slot was written by an acknowledge whose `+0x1c0` read returned 0, because the acknowledge stores both words together and no other writer stores a line (§2.2; the copy routine `0x434a4` only reads the table). The model would store `{line, line}`, as its calibration dump does for `0x45` in the slot body B uses for that line. This decides against the model's `+0x1c0` law at the acknowledge read.
   - The stale-slot reading holds for occupancy: slots stay populated with the counter at 0, and slot 7 never returned to `0xffffffff`, so EOI does not clear the slot those lines were acknowledged into. It cannot account for word 0, which the acknowledge writes with the line.
   - Limits: slots and counter are separate requests in each pass. Line `0x5e` reached slot 7 while its packet, read 8 s before part B, held priority 15, so either the packet changes or the slot has another writer; neither is traced. What `+0x1c0` returns outside the acknowledge, after init stores `0xffff` to it, is unmeasured. No code in the two loaders reads slot word 0 except the copy routine, whose callers are not traced [INFERENCE: fix 6 changes these RAM bytes and nothing on the route].
+
+### 4.3 Body B results, parts C and D (TS1)
+
+TS1 ran the reviewed `timer_sampler` RAM push on body B core 0 in a battery-out boot, with the peer not parked and code, samples, load buffer and stack in cached DRAM (`E-BODY-B-CPU-IDENTITY-150`, `E-BODY-B-TIMER-CPU-RATE-150`). The comparator passed 12 of 12 before and after.
+
+- Core: MIDR `0x411fc144` is ARM Cortex-R4 r1p4 (part `0xc14`, variant 1, revision 4), the first silicon read of the part behind `E-CPU-PROFILE`; FPU presence was not read. MPUIR reports 8 unified regions, so the boot ROM's regions 0-4 and image 4's 5-7 (`E-XM1-MPU-BOOT-RECORD-150`) leave none free. SCTLR `0x00e5187d` has the MPU, both caches and branch prediction on, low vectors and FI set; both L1 caches are 16 KiB, 4-way, 32-byte lines. ATCM is 8 KiB at `0x70000000`, holding the loaders' IRQ stack below `0x70002000`; BTCM is off. Entry CPSR `0x60000053` (SVC, F set, A clear) differs from the emulated `0x60000153` in the A bit only.
+- U1: the reload reads back as 30,000. 4,096 IRQ-masked reads ran from 8,372 to 10,210 with no decrease and steps of at most 1, 0.449 counts per read. No read wrapped, so the `0..reload−1` range stays a declared assumption. [INFERENCE, at 3 counts per µs] a read takes about 150 ns and the span lasted about 613 µs.
+- U14: instructions per counter step on core 0, by minimum and median, with the PMU's cycles per instruction and cycles per step:
+
+| Class | Per step | CPI | Cycles per step |
+| --- | --- | --- | --- |
+| tight loop | 51.9 / 50.5 | 2.00 | 101.1 |
+| dependent add | 110 / 99 | 0.98 | 97.4 |
+| independent mix | 165 / 165 | 0.55 (480 dual-issued pairs in 990) | 90.0 |
+| warm loads | 110 / 110 | 0.99 | 108.4 |
+
+  The model gives one runnable core 96 instructions per step and each of two runnable cores 48. Core 0 ran 0.53 (tight loop) to 1.72 (independent mix) times the one-core figure, with dependent adds and warm loads at 1.03 to 1.15. Its peer was not parked, but whether core 1 was busy during the spans is not known, so TS1 neither confirms nor rejects a budget shared between cores. Cycles per step stay near 100 across classes while instructions per step follow CPI, so the core runs at a fixed clock and the instruction rate depends on the code. [INFERENCE, at 3 counts per µs] about 300 cycles per µs, a core clock near 270-325 MHz, and 152-495 million instructions per second by class.
+- UI-timer datum (emulator, `private-data/scratch/KeyPress/runs/20261205T043551Z-key-timer-calibration`): on the press-key route the 2,700 ms long-press timer expired 59,507,924 guest instructions after it was armed, 22,040 per emulated ms. A runnable core retires up to 288,000 per ms under the model (24 per board tick at 12,000 board ticks per ms), so that interval had a runnable core about 8% of the time [INFERENCE: the rest was idle]. It measures the route's load, not a CPU rate: holds specified as instruction counts are route-dependent, and the earlier 12,000-per-ms conversion ran emulated holds 1.84 times shorter than the guest's own timer. On body B the same timer expires 270-271 ticks after the press (`E-BODY-B-PRESS-KEY-MENU-OK-150`).
+
+Proposal for the owner, not applied. Options 1 and 2 move every qualified route that runs µs waits or device delays:
+
+1. Mean per-core rate. Give each runnable core its own budget at a silicon mean, about 100 instructions per step (25 per board tick), instead of 24 shared. With one runnable core this barely changes (96 to about 100); with two, busy-waits and device delays cost about twice the instructions they do now. The early-boot gap of §2.1 would widen where both cores run, since the same work would take fewer ticks.
+2. Per-class rate. Account cycles at about 100 per step (25 per board tick) and charge instructions by class: 2 cycles for the tight branch loop, 1 for dependent ALU and cached loads, 0.55 for independent pairs. This matches all four classes within the step quantisation, but Unicorn counts instructions, not cycles, so it needs per-instruction cost hooks and moves every route by its own mix. Tight polling loops would take half the instructions they take now, and dual-issue-heavy code 1.7 times as many.
+3. Load-dependent rate. Keep the shared budget, which already gives one runnable core 96 per step. It needs no engine change and keeps today's routes, but with both cores runnable each gets 48, and TS1 cannot test that case until core 1's activity during a span is controlled (a peer-parked and a peer-busy span).
+
+The core-1 rate and a peer-parked span are not measured.
 
 ## 5. Retained engine timer
 

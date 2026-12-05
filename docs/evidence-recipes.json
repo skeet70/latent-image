@@ -8338,9 +8338,9 @@
   },
   {
     "id": "E-BODY-B-PRESS-KEY-MENU-OK-150",
-    "claim": "On body B, one live press-key menu-ok at the idle shooting screen published press {{press_code}} and release {{release_code}} with statuses {{press_status}} and {{release_status}} and restored its callback slot and output descriptor, but the shooting menu did not open. The release request went out {{measured_hold_s}} s after the press request against a requested hold of {{requested_hold_ms}} ms. After a battery-out reboot the comparator passed {{post_reboot_pass}} of 12 checks.",
-    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one press under the owner's go on Day 2 (2026-12-05 UTC), binary 5d504bad925e6b7781c9abc8b345a896f9d625322ac6a4395893077d607d9860; the webcam frames show the screen.",
-    "notes": "Why the UI did not act is open: the physical MENU/OK opened the menu afterwards, and in the emulator the same operation opens it.",
+    "claim": "On body B, press-key menu-ok published press {{press_code}} and release {{release_code}} with statuses {{press_status}} and {{release_status}} and restored its callback slot and output descriptor in two runs at the idle shooting screen, and the shooting menu did not open either time. In the traced run the console holds the injected press from task 0x{{traced_sender}} at tick {{traced_press_tick}} and the release at tick {{traced_release_tick}} ({{traced_hold_ticks}} ticks; the journal's press-to-release query gap was {{traced_query_gap_s}} s), the UI long-press event 0x0a10 from timer task 0x09 {{traced_expiry_ticks}} ticks after the press, and no {03,01,0x020c} or 0x0837 at the release (menu opened: {{traced_menu}}). A physical long-hold bracket (L1) shows the same timer, as press tick, release tick, hold, 0x0a10 delay from the press, menu opened at release: {{l1_holds}}. Cause: each injected hold (the first run's was {{measured_hold_s}} s) outlasted the UI's 2,700 ms long-press timer, so the UI took the long-press path and the release did nothing. Source-inspected from NONMATCHING decomp: ui_m74_action_84 arms the one-shot through FUN_00d0bbec, FUN_00d0a978 clears its handle at 0x0094f970 and sends 0x0a10 on expiry, and ui_m74_action_97 returns at once on release when the handle is clear.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, Day 2 (2026-12-05 UTC): two press-key runs under the owner's gos with binary 5d504bad925e6b7781c9abc8b345a896f9d625322ac6a4395893077d607d9860, the second inside a console bracket in a battery-out boot, and one physical MENU/OK bracket in a later battery-out boot. Console ticks are about 10 ms.",
+    "notes": "Why the injected expiry did not toggle the control lock, as each physical expiry did, is open. [INFERENCE] The expiry action reads the button's physical held state in the key driver table, which injection does not set. Whether the long-press path changed a setting is not established; both runs ended with a supply cut.",
     "camera_state_change": "temporary",
     "artifacts": [
       "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/day2-results.md",
@@ -8348,16 +8348,42 @@
       "private-data/sessions/20261205T024728Z-press-key-menu-ok/journal.v1",
       "private-data/sessions/20261205T024728Z-press-key-menu-ok/outgoing.v1",
       "private-data/sessions/20261205T024728Z-press-key-menu-ok/key-press.json",
-      "private-data/scratch/CameraRecordsDay2/runs/20261205T035330Z-body-b-day2-frames/result/20261205T024704Z-c-ready.jpg",
       "private-data/scratch/CameraRecordsDay2/runs/20261205T035330Z-body-b-day2-frames/result/20261205T024756Z-c-after-press.jpg",
-      "private-data/scratch/CameraRecordsDay2/runs/20261205T035330Z-body-b-day2-frames/result/c-press-sheet.jpg",
-      "private-data/sessions/20261205T022904Z-body-b-after-press/journal.v1",
-      "private-data/sessions/20261205T022904Z-body-b-after-press-compare.log"
+      "private-data/sessions/20261205T022904Z-body-b-after-press-compare.log",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/ts1-results.md",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/live-1-analysis-7-9.md",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/k2-slots.jsonl",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/k2-holds.json",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/l1-slots.jsonl",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/l1-holds.json",
+      "private-data/sessions/20261205T042641Z-press-key-menu-ok/journal.v1",
+      "private-data/sessions/20261205T042641Z-press-key-menu-ok/outgoing.v1",
+      "private-data/sessions/20261205T042641Z-press-key-menu-ok/key-press.json",
+      "private-data/sessions/20261205T022904Z-body-b-k2-before/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k2-after/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k2-slots/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k2-end-compare.log",
+      "private-data/sessions/20261205T022904Z-body-b-l1-before/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-l1-after/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k2-slots/ram/000-000a0800.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k2-slots/ram/000-400a0800.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k2-slots/ram/000-400a2564.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k2-slots/ram/000-400a2654.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k2-slots/ram/000-400c07e4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-000a0800.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a0800.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a7614.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a7704.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a77f4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a78e4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a79d4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400c07e4.bin"
     ],
     "facts": [
       {
         "name": "firmware_sha256",
-        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
         "pointer": [
           "firmware_sha256"
         ]
@@ -8395,14 +8421,6 @@
         ]
       },
       {
-        "name": "requested_hold_ms",
-        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
-        "pointer": [
-          "press",
-          "requested_hold_ms"
-        ]
-      },
-      {
         "name": "measured_hold_s",
         "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
         "pointer": [
@@ -8411,13 +8429,78 @@
         ]
       },
       {
-        "name": "post_reboot_pass",
-        "path": "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/facts.json",
+        "name": "traced_sender",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
         "pointer": [
-          "press",
-          "post_reboot_pass"
+          "traced_press",
+          "sender"
+        ],
+        "expected": "24"
+      },
+      {
+        "name": "traced_press_tick",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "traced_press",
+          "press_tick"
+        ]
+      },
+      {
+        "name": "traced_release_tick",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "traced_press",
+          "release_tick"
+        ]
+      },
+      {
+        "name": "traced_hold_ticks",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "traced_press",
+          "hold_ticks"
+        ]
+      },
+      {
+        "name": "traced_query_gap_s",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "traced_press",
+          "query_gap_s"
+        ]
+      },
+      {
+        "name": "traced_expiry_ticks",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "traced_press",
+          "expiry_after_press_ticks"
+        ]
+      },
+      {
+        "name": "traced_menu",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "traced_press",
+          "menu_open_at_release"
+        ],
+        "expected": false
+      },
+      {
+        "name": "traced_end_pass",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "traced_press",
+          "end_pass"
         ],
         "expected": 12
+      },
+      {
+        "name": "l1_holds",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "l1_holds"
+        ]
       }
     ]
   },
@@ -8778,6 +8861,825 @@
       {"name":"window0_matches_post_commit","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["window0_matches_post_commit"],"expected":true},
       {"name":"gate_journal","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["gate_journal"]},
       {"name":"ffsys_power_hold_bit","path":"private-data/scratch/CameraRecordsF3/runs/20261205T042759Z-body-b-f3-facts/result/facts.json","pointer":["ffsys_power_hold_bit"],"expected":1}
+    ]
+  },
+  {
+    "id": "E-BODY-B-CPU-IDENTITY-150",
+    "claim": "The TS1 sampler on body B read CP15 on core {{core}}, entered at CPSR {{entry_cpsr}} (mode {{cpsr_mode}} SVC, T {{cpsr_t}}, F {{cpsr_f}}, I {{cpsr_i}}, A {{cpsr_a}}). MIDR {{midr}}: implementer {{implementer}} (ARM), variant {{variant}}, architecture {{architecture}}, part {{part}} (Cortex-R4), revision {{revision}}, so Cortex-R4 r1p4. MPIDR {{mpidr}}. MPUIR {{mpuir}}: {{mpu_regions}} regions, unified (S {{mpu_separate}}). SCTLR {{sctlr}}: M {{m}} (MPU on), A {{a}}, C {{c}} (data cache on), Z {{z}} (branch prediction on), I {{i}} (instruction cache on), V {{v}} (low vectors), RR {{rr}}, BR {{br}}, DZ {{dz}}, FI {{fi}}, VE {{ve}}, EE {{ee}}, NMFI {{nmfi}}, TE {{te}}, IE {{ie}}, with the should-be-one bits 6:3 at {{sbo_6_3}} and bits 16, 18, 22 and 23 at {{sbo_hi}}. ACTLR {{actlr}}. CLIDR {{clidr}}: level 1 type {{ctype1}} (separate instruction and data caches), LoC {{loc}}, LoUU {{louu}}. CCSIDR {{ccsidr}} for both caches (equal: {{ccsidr_same}}): {{line_bytes}}-byte lines, {{ways}} ways, {{sets}} sets, {{cache_bytes}} bytes each, write-through, write-back, read-allocate and write-allocate support {{wtwb}}. ATCM region register {{atcm}}: base {{atcm_base}}, size code {{atcm_size}} (8 KiB), enabled {{atcm_enabled}}; BTCM register {{btcm}} (disabled). PMNC {{pmnc}}: implementer {{pmu_imp}}, PMU id {{pmu_id}}, {{pmu_counters}} event counters, counters off at entry (E {{pmu_enabled}}); saved and restored equal ({{pmu_restored}}) with {{pmu_mismatches}} restore mismatches.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one RAM-pushed timer_sampler session (TimerSampler ef199ffb1, independently reviewed) under the owner's go in a battery-out boot on Day 2 (2026-12-05 UTC); core 0 only, peer not parked. Comparators before and after: {{g1_pass}} and {{post_pass}} of 12.",
+    "notes": "The size code follows the Cortex-R4 TCM region encoding. The loaders' IRQ stack top 0x70002000 is the end of this ATCM, so that stack lies in ATCM. With eight regions, the boot ROM's regions 0-4 and image 4's regions 5-7 (E-XM1-MPU-BOOT-RECORD-150) use every MPU region, so none is free for a guard (https://github.com/skeet70/latent-image/issues/180). FPU presence is not read, and core 1 is not sampled.",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/ts1-results.md",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/ts1-decode.json",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-decode.log",
+      "private-data/sessions/20261205T022904Z-body-b-ts1/alloc/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-ts1/push/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-ts1/push/ram-push-state.json",
+      "private-data/sessions/20261205T022904Z-body-b-ts1/link/ram-push-manifest.json",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-manifest.log",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-g1-compare.log",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-post-compare.log",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85b2c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85c24.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85d1c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85e14.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85f0c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86004.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a860fc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a861f4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a862ec.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a863e4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a864dc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a865d4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a866cc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a867c4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a868bc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a869b4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86aac.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86ba4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86c9c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86d94.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86e8c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86f84.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8707c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87174.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8726c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87364.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8745c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87554.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8764c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87744.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8783c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87934.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87a2c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87b24.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87c1c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87d14.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87e0c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87f04.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87ffc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a880f4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a881ec.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a882e4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a883dc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a884d4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a885cc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a886c4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a887bc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a888b4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a889ac.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88aa4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88b9c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88c94.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88d8c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88e84.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88f7c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89074.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8916c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89264.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8935c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89454.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8954c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89644.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8973c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89834.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8992c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89a24.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89b1c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89c14.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89d0c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89e04.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89efc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89ff4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8a0ec.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8a1e4.bin"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "core",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "core"
+        ]
+      },
+      {
+        "name": "entry_cpsr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "entry_cpsr"
+        ]
+      },
+      {
+        "name": "cpsr_mode",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "cpsr_mode"
+        ]
+      },
+      {
+        "name": "cpsr_t",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "cpsr_t"
+        ]
+      },
+      {
+        "name": "cpsr_f",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "cpsr_f"
+        ]
+      },
+      {
+        "name": "cpsr_i",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "cpsr_i"
+        ]
+      },
+      {
+        "name": "cpsr_a",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "cpsr_a"
+        ]
+      },
+      {
+        "name": "g1_pass",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "g1_pass"
+        ],
+        "expected": 12
+      },
+      {
+        "name": "post_pass",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "post_pass"
+        ],
+        "expected": 12
+      },
+      {
+        "name": "midr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "midr"
+        ]
+      },
+      {
+        "name": "implementer",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "implementer"
+        ]
+      },
+      {
+        "name": "variant",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "variant"
+        ]
+      },
+      {
+        "name": "architecture",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "architecture"
+        ]
+      },
+      {
+        "name": "part",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "part"
+        ]
+      },
+      {
+        "name": "revision",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "revision"
+        ]
+      },
+      {
+        "name": "mpidr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "mpidr"
+        ]
+      },
+      {
+        "name": "mpuir",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "mpuir"
+        ]
+      },
+      {
+        "name": "mpu_regions",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "mpu_regions"
+        ]
+      },
+      {
+        "name": "mpu_separate",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "identity",
+          "mpu_separate"
+        ]
+      },
+      {
+        "name": "sctlr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "sctlr"
+        ]
+      },
+      {
+        "name": "m",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "m"
+        ]
+      },
+      {
+        "name": "a",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "a"
+        ]
+      },
+      {
+        "name": "c",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "c"
+        ]
+      },
+      {
+        "name": "z",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "z"
+        ]
+      },
+      {
+        "name": "i",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "i"
+        ]
+      },
+      {
+        "name": "v",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "v"
+        ]
+      },
+      {
+        "name": "rr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "rr"
+        ]
+      },
+      {
+        "name": "br",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "br"
+        ]
+      },
+      {
+        "name": "dz",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "dz"
+        ]
+      },
+      {
+        "name": "fi",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "fi"
+        ]
+      },
+      {
+        "name": "ve",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "ve"
+        ]
+      },
+      {
+        "name": "ee",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "ee"
+        ]
+      },
+      {
+        "name": "nmfi",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "nmfi"
+        ]
+      },
+      {
+        "name": "te",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "te"
+        ]
+      },
+      {
+        "name": "ie",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "ie"
+        ]
+      },
+      {
+        "name": "sbo_6_3",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "sbo_6_3"
+        ]
+      },
+      {
+        "name": "actlr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "actlr"
+        ]
+      },
+      {
+        "name": "clidr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "clidr"
+        ]
+      },
+      {
+        "name": "ctype1",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "ctype1"
+        ]
+      },
+      {
+        "name": "loc",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "loc"
+        ]
+      },
+      {
+        "name": "louu",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "louu"
+        ]
+      },
+      {
+        "name": "ccsidr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "ccsidr"
+        ]
+      },
+      {
+        "name": "line_bytes",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "line_bytes"
+        ]
+      },
+      {
+        "name": "ways",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "ways"
+        ]
+      },
+      {
+        "name": "sets",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "sets"
+        ]
+      },
+      {
+        "name": "cache_bytes",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "cache_bytes"
+        ]
+      },
+      {
+        "name": "sbo_hi",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "sbo_16_18_22_23"
+        ]
+      },
+      {
+        "name": "ccsidr_same",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "ccsidr_same_for_instruction"
+        ]
+      },
+      {
+        "name": "wtwb",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "caches",
+          "wt_wb_ra_wa"
+        ]
+      },
+      {
+        "name": "atcm",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "tcm",
+          "atcm"
+        ]
+      },
+      {
+        "name": "atcm_base",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "tcm",
+          "atcm_base"
+        ]
+      },
+      {
+        "name": "atcm_size",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "tcm",
+          "atcm_size_code"
+        ],
+        "expected": 4
+      },
+      {
+        "name": "atcm_enabled",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "tcm",
+          "atcm_enabled"
+        ]
+      },
+      {
+        "name": "btcm",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "tcm",
+          "btcm"
+        ]
+      },
+      {
+        "name": "pmnc",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "pmu",
+          "pmnc"
+        ]
+      },
+      {
+        "name": "pmu_imp",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "pmu",
+          "implementer"
+        ]
+      },
+      {
+        "name": "pmu_id",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "pmu",
+          "id"
+        ]
+      },
+      {
+        "name": "pmu_counters",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "pmu",
+          "counters"
+        ]
+      },
+      {
+        "name": "pmu_enabled",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "pmu",
+          "enabled"
+        ]
+      },
+      {
+        "name": "pmu_restored",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "pmu",
+          "restored"
+        ],
+        "expected": true
+      },
+      {
+        "name": "pmu_mismatches",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "pmu",
+          "restore_mismatches"
+        ],
+        "expected": 0
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-TIMER-CPU-RATE-150",
+    "claim": "With IRQ and FIQ masked (CPSR {{masked_cpsr}}), the TS1 sampler on body B core 0 read the kernel timer reload as {{reload}} and took {{reads}} counter reads from {{min}} to {{max}} ({{span}} counts): {{decreases}} decreases, {{above}} values at or above the period, {{repeats}} repeats, largest step {{largest}}, {{rtr}} counts per read. Instructions per counter step by class, with the PMU's instructions-executed count, dual-issued pairs, cycles per instruction and cycles per step between the K = 64 and K = 1024 spans: {{rates}}. The executed-instruction event equals the body instruction count in every class, so it counts both halves of a dual-issued pair. The model declares 24 instructions per board tick and 4 board ticks per counter step, shared by runnable cores: {{model_one}} per step for one core, {{model_two}} each for two. [INFERENCE, assuming 3 counter steps per µs: 30,000 per 10 ms kernel tick] A read takes about {{rtr_ns}} ns, the masked span lasted about {{span_us}} µs, the per-class figures inference_minstr_per_s_by_median above are million instructions per second, and cycles per step times 3 is the core clock in MHz.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, the same TS1 session as E-BODY-B-CPU-IDENTITY-150: core 0, peer not parked, code, samples, load buffer and stack in cached DRAM, 8 valid spans per variant.",
+    "notes": "No read wrapped, so the counter's range (U1) stays open; the reload read back as written. Steps are whole counts, so short spans quantise the per-step figures. Whether core 1 was busy during the spans is not known, and the peer-parked rate is not measured, so the model's budget shared between cores is neither confirmed nor rejected.",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/ts1-results.md",
+      "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/ts1-decode.json",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-decode.log",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85b2c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85c24.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85d1c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85e14.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a85f0c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86004.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a860fc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a861f4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a862ec.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a863e4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a864dc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a865d4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a866cc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a867c4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a868bc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a869b4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86aac.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86ba4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86c9c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86d94.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86e8c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a86f84.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8707c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87174.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8726c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87364.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8745c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87554.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8764c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87744.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8783c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87934.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87a2c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87b24.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87c1c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87d14.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87e0c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87f04.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a87ffc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a880f4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a881ec.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a882e4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a883dc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a884d4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a885cc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a886c4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a887bc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a888b4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a889ac.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88aa4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88b9c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88c94.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88d8c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88e84.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a88f7c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89074.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8916c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89264.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8935c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89454.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8954c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89644.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8973c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89834.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8992c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89a24.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89b1c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89c14.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89d0c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89e04.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89efc.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a89ff4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8a0ec.bin",
+      "private-data/sessions/20261205T022904Z-body-b-ts1-record/ram/000-40a8a1e4.bin"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "masked_cpsr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "ts1",
+          "masked_cpsr"
+        ]
+      },
+      {
+        "name": "reload",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "reload"
+        ]
+      },
+      {
+        "name": "reads",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "reads"
+        ]
+      },
+      {
+        "name": "min",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "min"
+        ]
+      },
+      {
+        "name": "max",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "max"
+        ]
+      },
+      {
+        "name": "decreases",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "decreases"
+        ]
+      },
+      {
+        "name": "repeats",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "repeats"
+        ]
+      },
+      {
+        "name": "span",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "span_counts"
+        ]
+      },
+      {
+        "name": "above",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "at_or_above_period"
+        ]
+      },
+      {
+        "name": "largest",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "largest_increase"
+        ]
+      },
+      {
+        "name": "rtr",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "read_to_read_counts"
+        ]
+      },
+      {
+        "name": "rtr_ns",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "inference_read_to_read_ns"
+        ]
+      },
+      {
+        "name": "span_us",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "timer",
+          "inference_masked_span_us"
+        ]
+      },
+      {
+        "name": "rates",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "rates"
+        ]
+      },
+      {
+        "name": "model_one",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "model",
+          "per_step_one_core"
+        ]
+      },
+      {
+        "name": "model_two",
+        "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
+        "pointer": [
+          "model",
+          "per_step_each_of_two"
+        ]
+      }
     ]
   }
 ]
