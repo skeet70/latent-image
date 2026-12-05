@@ -12,6 +12,7 @@ This implements stages 1, 2 and 3a of the SD-boot feasibility study (`private-da
 devenv shell -- host-build build //recovery:build-sd-ram-image //lz:fflzd
 bazel-bin/recovery/build-sd-ram-image bazel-bin/lz/fflzd build OFFICIAL_DAT [--candidate DAT] PRIVATE_DATA_SUBDIRECTORY
 bazel-bin/recovery/build-sd-ram-image bazel-bin/lz/fflzd compare-fujimod OFFICIAL_DAT FUJIMOD_FFBOOT FUJIMOD_FFSYS PRIVATE_DATA_SUBDIRECTORY
+bazel-bin/recovery/build-sd-ram-image bazel-bin/lz/fflzd compare-ram FFBOOT RAM_DUMP FUNCTION_RANGES_TSV OUTPUT_JSON
 ```
 
 `build` writes `ffboot.bin` (RAM `[0,0x171be40)`, the end of image-5 BSS), `ffsys.bin` and `manifest.json` (input digests, changed components, every patch word with its before/after value, every placed region with address, length, source and SHA-256, and the bank record header). The official DAT is pinned (`43d67afa…1490`).
@@ -84,7 +85,7 @@ All three share `ffsys.bin` `c393cd3c…c19e`. The probe's bank record is 136 by
 
 Mechanism (`emulation/fujimod-xm1/src/sd_ram_image.rs`, driver `--sd-ram-image`, launcher `//emulation:fujimod-flash-boot-check --sd-ram-image FFBOOT`, documented in `emulation/README.md`): the captured ROM boots mode 4 on the official DAT's NAND to its handoff `mov pc, r0` at `0x800022c0`; the driver writes the image at DRAM 0, stores 1 to `0xfff88084` through the clock model, and the ordinary first-start route continues to SHOOTING MENU. A bus watch classifies every write to the NAND command register `0xfff52008` by the command the controller model starts (program `0x882062/0x882004/0x802064/0x802362/0x802342`, erase `0x800006/0x800046/0x802046`), and the NAND medium fingerprint is compared before the swap and at the end. `--nand-command-watch` runs the same watch on the plain NAND boot as a control.
 
-Results (emulated, FujiMod pin `3d90035d`, run document `xm1-150.json`, captured ROM; run ids under `private-data/scratch/SdBootBuilder/runs/`):
+Results (emulated, FujiMod pin `3d90035d`, run document `xm1-150.json`, captured ROM; run ids under `private-data/scratch/SdBootBuilder/runs/`). The ledger record E-SD-BOOT-RAM-IMAGE-150 cites the reruns at `3cf1c1e22` (`20261205T162749Z-sd-3a-stock`, `20261205T162755Z-sd-3a-probe`, `20261205T162806Z-sd-3a-control`, self-check `20261205T162741Z-sd-ram-image-self-check`), whose figures equal the earlier runs below; their run script records the launcher's failed verdict in `result/check.json` and closes `passed` once the receipts exist.
 
 | Run | Handoff | Route | `0x61c008` at end | NAND commands after swap | Program commands |
 | --- | --- | --- | --- | --- | --- |
@@ -105,7 +106,7 @@ Harness tests: the in-crate classification tests and `emulation/fujimod-xm1/test
 
 ### 4.1 Preloaded bytes at the shooting menu
 
-At the end of each swap run the driver writes RAM `[0,len)` to `ram-at-finish.bin`, and the run script lists every differing run against `ffboot.bin` (`result/ram-diff-runs.txt`, runs merged across gaps of 16 bytes or less). Runs `20261205T064255Z-sd-3a-ramcheck-stock` and `20261205T064420Z-sd-3a-ramcheck-probe` (emulated, both at SHOOTING MENU with `0x61c008` = 1; closed `failed` on the first-start programs of section 4):
+At the end of each swap run the driver writes RAM `[0,len)` to `ram-at-finish.bin`. `build-sd-ram-image compare-ram` compares it with `ffboot.bin` over every function-range row of the x70view decomp index at `55436fc85c` (41,910 rows, 8,672,100 bytes: loaders A and B, images 4 and 5, the plain-image overlays) and over the bank record when the image carries one, and writes `result/code-check.json`. The table below groups all differing bytes by region. Runs `20261205T064255Z-sd-3a-ramcheck-stock` and `20261205T064420Z-sd-3a-ramcheck-probe` (emulated, both at SHOOTING MENU with `0x61c008` = 1), repeated at `3cf1c1e22` with the code check in the run:
 
 | Region | Differing runs, bytes (stock / probe) | Where |
 | --- | --- | --- |
@@ -119,7 +120,7 @@ At the end of each swap run the driver writes RAM `[0,len)` to `ram-at-finish.bi
 | bank (probe) | 1 byte | `0xa9b908`, the first byte of the bank BSS; header and body unchanged |
 | BSS and gaps | rest | image-4 BSS 786,805, image-5 BSS 24,096, `[0x60024,0x61c000)` 1,850,813 |
 
-No instruction word in loader A or B, image 4, image 5 or the bank text differs (byte-read on the image side of every run), so nothing reloaded code from NAND over the preloaded image. The data runs are runtime writes; their writers were not instrumented, which a write watch over the listed ranges would add.
+No byte of any decomp function range differs, nor any byte of the probe's 136-byte bank record (`code_intact: true` in both runs' `code-check.json`), so nothing reloaded code from NAND over the preloaded image. All 2,701,711 (stock) and 2,701,437 (probe) differing bytes lie outside those ranges, in the data and BSS listed above. Their writers were not instrumented, which a write watch over the listed ranges would add.
 
 `0x6a8f1c` (byte-read, `lz/id4.dis`): image 4's image-5 loader calls the preloaded-flag getter at `0x6a9750`. With the flag 0 it reads the compressed image-5 blocks into staging `0x43e40000` with the decode drain callback `0x6ae500` (`0x6a9798`); with the flag 1 (`0x6a97cc`) it calls the same reader `0x6a8f1c` with the same block range, the same staging destination `0x43e40000` and no callback (`r3 = 0`). The read is not gated off by `0x61c008`; the flag removes only the decode. Its destination, DRAM `0x03e40000` upward, is outside the image extent `[0,0x171be40)`, and the runs above show the image-5 window intact. On body B it stages stock compressed image 5, which nothing decodes. No owned byte of a candidate image is in its range, so the builder keeps `0x6a97e8` unpatched.
 
