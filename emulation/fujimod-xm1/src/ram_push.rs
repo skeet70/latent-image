@@ -2370,6 +2370,10 @@ fn drive() -> Result<(), String> {
         Some(template) => template,
         None => CommittedImage::from_medium(&bridge.machine.session.nand_medium(&bridge.machine.document.nand.0)?)?,
     };
+    let mut checkpoint = checkpoint;
+    if let Some(substitution) = bridge.machine.guard.substitution() {
+        checkpoint["r4f_substitution"] = substitution;
+    }
     let mut server = Server {
         bridge,
         attachment,
