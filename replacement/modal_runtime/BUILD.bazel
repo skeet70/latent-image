@@ -736,6 +736,25 @@ haskell_test(
     ],
 )
 
+# Stock-versus-owned native pairs of the engine wrapper over a linked engine kernel.
+haskell_binary(
+    name = "menu-engine-pair-native",
+    srcs = ["MenuEnginePairNativeMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host/firmware:bank-allowlist",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
+    ],
+)
+
 haskell_binary(
     name = "frame-presentation-check",
     srcs = ["FramePresentationCheckMain.hs"],
