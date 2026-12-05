@@ -95,13 +95,15 @@ xm1_rust_rlib(
 )
 
 # The bank root archive inherits record_store's one guest panic handler. Fat LTO links every
-# crate of the bank as one module.
+# crate of the bank as one module. Merge-functions is off so domain A and B bodies stay
+# distinct; `-Z` needs RUSTC_BOOTSTRAP on the pinned stable rustc.
 [
     xm1_rust_staticlib(
         name = "saclac-rust" + suffix,
         src = "src/lib.rs",
         crate_name = "xm1_saclac",
-        rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat"] + [flag for cfg in variant.cfgs for flag in ["--cfg", cfg]],
+        rustc_flags = ["-C", "jump-tables=no", "-C", "lto=fat", "-Z", "merge-functions=disabled"] + [flag for cfg in variant.cfgs for flag in ["--cfg", cfg]],
+        env = {"RUSTC_BOOTSTRAP": "1"},
         data = _SOURCES,
         rlib_deps = dict(_ARM_DEPS.items() + variant.deps.items()),
         rlib_search_deps = _ARM_SEARCH_DEPS,

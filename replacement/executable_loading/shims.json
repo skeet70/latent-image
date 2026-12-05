@@ -17,7 +17,6 @@
           "kind": "export",
           "symbols": [
             "xm1_loading_cancel",
-            "xm1_loading_configuration",
             "xm1_loading_configure",
             "xm1_loading_initialize",
             "xm1_loading_legacy_cancel",
@@ -33,6 +32,7 @@
         {
           "kind": "reference-only",
           "symbols": [
+            "xm1_loading_configuration",
             "xm1_loading_deadline_after_ms",
             "xm1_loading_observe_completion",
             "xm1_loading_ready",

@@ -1,6 +1,6 @@
 # X-M1 Rust cross-toolchain
 
-`@lab_xm1_rust` is the locked nixpkgs rustc 1.98.1 with an `armv7r-none-eabi` sysroot. The pinned rustc ships no target `core`, so [`xm1-rust.nix`](xm1-rust.nix) builds `core` and `compiler_builtins` from the matching `rustLibSrc` with `-Z build-std` and installs them beside the host std. The `bin/rustc` wrapper adds `--sysroot`; Bazel actions need no registry, network or `RUSTC_BOOTSTRAP`.
+`@lab_xm1_rust` is the locked nixpkgs rustc 1.98.1 with an `armv7r-none-eabi` sysroot. The pinned rustc ships no target `core`, so [`xm1-rust.nix`](xm1-rust.nix) builds `core` and `compiler_builtins` from the matching `rustLibSrc` with `-Z build-std` and installs them beside the host std. The `bin/rustc` wrapper adds `--sysroot`; Bazel actions need no registry or network. Only the fixed-bank root `//replacement/saclac:saclac-rust` sets `RUSTC_BOOTSTRAP`, for `-Z merge-functions=disabled`.
 
 ## Targets
 
