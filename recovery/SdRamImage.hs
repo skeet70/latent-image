@@ -138,14 +138,14 @@ readMarkerStub path = do
   H.ensure (digest == fujimodImageSha256) "marker stub source is not FujiMod's ffboot.bin 0d501a1b..."
   pure (MarkerStub (B.take 0x1d8 (B.drop (fromIntegral markerStubAddress) bytes)))
 
--- | 'Production' applies the record skips and the preloaded flag only. 'FujiModComparison' adds
--- FujiMod's marker stub, reset literal, GPIO table word and image-4 staging-read patch, and
--- admits only the official DAT.
+-- | 'Production' applies the record skips, the green-lamp GPIO word, the image-5 staging-read
+-- skip and the preloaded flag. 'FujiModComparison' adds FujiMod's marker stub and reset literal,
+-- and admits only the official DAT.
 data Mechanism = Production | FujiModComparison MarkerStub
 
 data PatchPurpose
   = SkipLoaderACopy | SkipLoaderBCopy | SkipImage4Decode | SkipSectionTableRead | PreloadedFlag
-  | MarkerResetLiteral | MarkerGpioTable | SkipImage5StagingRead
+  | GreenLampLow | MarkerResetLiteral | SkipImage5StagingRead
   deriving (Eq, Show)
 
 data Patch = Patch
@@ -165,16 +165,17 @@ recordPatches =
   , Patch 0x1d58 0xeb00016f nop SkipLoaderBCopy
   , Patch 0x1d5c 0xeb00013b movR0Zero SkipImage4Decode
   , Patch 0x1f5c 0xebffff98 nop SkipSectionTableRead
+  -- Port 15 output-data row word of the GPIO init `0x25d4`, stored to `0xfff893c0`: pin 2, the
+  -- green lamp (active low), stays lit from record start.
+  , Patch 0x1cb8 0xffff000f 0xffff000b GreenLampLow
   ]
 
 markerRecordPatches :: [Patch]
-markerRecordPatches =
-  [ Patch 0x20 0x1800 markerStubAddress MarkerResetLiteral
-  , Patch 0x1cb8 0xffff000f 0xffff000b MarkerGpioTable
-  ]
+markerRecordPatches = [Patch 0x20 0x1800 markerStubAddress MarkerResetLiteral]
 
-image4ComparisonPatches :: [Patch]
-image4ComparisonPatches = [Patch 0x6a97e8 0xebfffdcb movR0Zero SkipImage5StagingRead]
+-- | The preloaded branch's NAND read of compressed image 5 at `0x6a97e8`, whose status gates image-5 entry.
+image4Patches :: [Patch]
+image4Patches = [Patch 0x6a97e8 0xebfffdcb movR0Zero SkipImage5StagingRead]
 
 tablePatches :: [Patch]
 tablePatches = [Patch 0x61c008 0 1 PreloadedFlag]
@@ -246,9 +247,9 @@ composeSdRamImage decoder work mechanism (OfficialDat official) (Admitted input 
     FujiModComparison _ -> H.ensure (null changed) "the FujiMod comparison composes the official DAT only"
     Production -> pure ()
   validateMediaLayout input
-  let (recordExtra,image4Extra,stub) = case mechanism of
-        Production -> ([],[],[])
-        FujiModComparison (MarkerStub bytes) -> (markerRecordPatches,image4ComparisonPatches,[Placement MarkerStubRegion markerStubAddress bytes FujiModSource])
+  let (recordExtra,stub) = case mechanism of
+        Production -> ([],[])
+        FujiModComparison (MarkerStub bytes) -> (markerRecordPatches,[Placement MarkerStubRegion markerStubAddress bytes FujiModSource])
   stockRecord <- mediaSlice official (FileOffset 0x40000) (ByteCount 0x40000)
   stockDigest <- H.sha256 stockRecord
   H.ensure (stockDigest == stockRecordSha256) "official first boot record differs from the reviewed stock record"
@@ -278,7 +279,7 @@ composeSdRamImage decoder work mechanism (OfficialDat official) (Admitted input 
   entry5 <- segmentEntry input Application5
   H.ensure (toInteger load4 + toInteger (B.length decoded4) == toInteger (U.segBss entry4) && U.segBss entry4 + U.segBssLen entry4 == load5) "image-4 decode and BSS disagree with the image-5 load"
   H.ensure (toInteger load5 + toInteger (B.length decoded5) <= toInteger plainAddress && plainAddress + fromIntegral plainCount == U.segBss entry5) "image-5 decode or plain window disagrees with the image-5 BSS"
-  image4 <- applyPatches load4 image4Extra decoded4
+  image4 <- applyPatches load4 image4Patches decoded4
   bankWindow <- mediaSlice input (FileOffset (fromIntegral L.recordFlash)) (ByteCount (fromIntegral (L.recordBlocks*L.blockBytes)))
   bank <- bankRecord bankWindow
   bankPlacement <- case bank of
@@ -300,7 +301,7 @@ composeSdRamImage decoder work mechanism (OfficialDat official) (Admitted input 
   H.ensure (and [end <= start | ((_,end),(start,_)) <- zip spans (drop 1 spans)] && all ((<= extent) . snd) spans) "RAM image placements overlap or leave the image extent"
   when (any (\p -> placementName p == BankRecordRegion) placements) $
     H.ensure (L.imageLimit <= load5) "fixed-image reservation reaches image 5"
-  pure (SdRamImage extent placements (recordPatches ++ recordExtra ++ tablePatches ++ image4Extra) bank)
+  pure (SdRamImage extent placements (recordPatches ++ recordExtra ++ tablePatches ++ image4Patches) bank)
 
 renderImage :: SdRamImage -> B.ByteString
 renderImage image = B.concat (go 0 (imagePlacements image))

@@ -1,6 +1,6 @@
 -- | The builder against FujiMod's recovery files: its comparison mode reproduces `ffboot.bin`
 -- and `ffsys.bin` from the official DAT, and its production image differs from FujiMod's only in
--- the marker stub, the reset literal, the GPIO table word and the image-4 staging-read word.
+-- the marker stub and the reset literal.
 -- Reads `$XM1_PRIVATE_DATA/firmware/{x-m1-1.50,fujimod-recovery-x-m1-1.50-9d934523}`.
 module Main where
 
@@ -35,6 +35,6 @@ main = do
   expect "comparison mode reproduces FujiMod's ffboot.bin" (comparison == ffboot)
   expect "the power-hold configuration reproduces FujiMod's ffsys.bin" (config == ffsys)
   let outsideStub = [offset | (offset,_,_) <- byteDifferences production ffboot, offset < 0x103000 || offset >= 0x1031d8]
-  expect "production differs from FujiMod only in the marker mechanism" (outsideStub == [0x21,0x22,0x1cb8,0x6a97e8,0x6a97e9,0x6a97ea,0x6a97eb])
+  expect "production differs from FujiMod only in the reset literal outside the stub" (outsideStub == [0x21,0x22])
   expect "production holds no marker stub byte" (B.all (== 0) (B.take 0x1d8 (B.drop 0x103000 production)))
   putStrLn "sd-ram-image FujiMod self-check passed"
