@@ -8117,9 +8117,9 @@
   },
   {
     "id": "E-BODY-B-DECODE-TEST-REFUSAL-150",
-    "claim": "On body B, the RAM-pushed first-stage decode test refused at its input check when MENU opened the shooting menu: state {{state}} (refused stream), stream CRC {{stream_digest}} over {{stream_length}} bytes at 0x42e40000 against the pinned record CRC {{pinned_crc}}, after {{handler_calls}} handler calls, with jobs {{jobs}}, produced {{produced}}, reset_polls {{reset_polls}}, clock_held {{clock_held}}, route_held {{route_held}} and clock_closed {{clock_closed}}. A record read before MENU found state {{before_menu_state}} and {{before_menu_handler_calls}} handler calls. After a battery-out reboot the comparator passed {{post_reboot_pass}} of {{post_reboot_checks}} checks, with the hook words at 0x00bfb028 and the slot at 0x015c22ac back at stock.",
-    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one decode-test session on Day 2 (2026-12-05 UTC) under the owner's go, at the shooting screen with no card change.",
-    "notes": "The handler returns at once once its state is non-idle, so the hook stayed inert until the battery pull. No decode, engine, clock or route action ran, so the session says nothing about the decoder on silicon. Why the input differed is open (E-BODY-B-DECODE-INPUT-PROBE-150).",
+    "claim": "On body B, the RAM-pushed first-stage decode test refused at its input check when MENU opened the shooting menu: state {{state}} (refused stream), stream CRC {{stream_digest}} over {{stream_length}} bytes at 0x42e40000 against the pinned record CRC {{pinned_crc}}, after {{handler_calls}} handler calls on core {{core_identity}}, with jobs {{jobs}}, produced {{produced}}, reset_polls {{reset_polls}}, clock_held {{clock_held}}, route_held {{route_held}} and clock_closed {{clock_closed}}. The payload's record shows all five header words at 0x42e40000 as {{header_fill}}, the stock display fill word. A record read before MENU found state {{before_menu_state}} and {{before_menu_handler_calls}} handler calls. After a battery-out reboot the comparator passed {{post_reboot_pass}} of {{post_reboot_checks}} checks, with the hook words at 0x00bfb028 and the slot at 0x015c22ac back at stock. Cause, static-inference from the 1.50 images and the pushed runtime: stock 0x00ec5f48 fills 0x42e40000 with 0x8080fefe for width*height*2 bytes and posts job 0x2f03, called from system-control module 10 (0x00ec3864) on a display reconfiguration, so after boot 0x42e40000 is a live stock display buffer, not a retained copy of image 4. The install path stores nothing in that range and sends every 0x450006 query with the callback slot retargeted, and the payload reads 0x42e40000 through an MPU region that is already non-cacheable, so neither the install nor a cached view caused the mismatch.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, one decode-test session on Day 2 (2026-12-05 UTC) under the owner's go, at the shooting screen with no card change. The cause rests on static reading of the pinned images and runtime.bin, frozen in the cited analysis.",
+    "notes": "Which UI step in the decode boot triggered the fill is open; the clean probe boot (E-BODY-B-DECODE-INPUT-PROBE-150) had a shot and playback but no SET-UP change. The handler returns at once once its state is non-idle, so the hook stayed inert until the battery pull. No decode, engine, clock or route action ran, so the session says nothing about the decoder on silicon.",
     "camera_state_change": "temporary",
     "artifacts": [
       "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/day2-results.md",
@@ -8134,7 +8134,10 @@
       "private-data/sessions/20261205T022904Z-body-b-decode-record-menu/journal.v1",
       "private-data/sessions/20261205T022904Z-body-b-decode-record-menu.log",
       "private-data/sessions/20261205T022904Z-body-b-after/journal.v1",
-      "private-data/sessions/20261205T022904Z-body-b-after-compare.log"
+      "private-data/sessions/20261205T022904Z-body-b-after-compare.log",
+      "private-data/sessions/20261205T022904Z-body-b-decode-record-menu/ram/000-40a8825c.bin",
+      "private-data/sessions/20261205T022904Z-body-b-decode/link/runtime.bin",
+      "private-data/scratch/CameraRecordsDay2/runs/20261205T035821Z-body-b-decode-input-analysis/result/decode-input-analysis.md"
     ],
     "facts": [
       {
@@ -8265,14 +8268,17 @@
           "post_reboot_checks"
         ],
         "expected": 12
-      }
+      },
+      {"name":"core_identity","path":"private-data/scratch/CameraRecordsDay2/runs/20261205T035821Z-body-b-decode-input-analysis/result/decode-record.json","pointer":["core_identity"],"expected":"0x00004003"},
+      {"name":"header_fill","path":"private-data/scratch/CameraRecordsDay2/runs/20261205T035821Z-body-b-decode-input-analysis/result/decode-record.json","pointer":["header_fill"],"expected":"0x8080fefe"},
+      {"name":"record_stream_digest","path":"private-data/scratch/CameraRecordsDay2/runs/20261205T035821Z-body-b-decode-input-analysis/result/decode-record.json","pointer":["stream_digest"],"expected":"0x85c169e8"}
     ]
   },
   {
     "id": "E-BODY-B-DECODE-INPUT-PROBE-150",
     "claim": "In an ordinary body B boot with no RAM push, five 248-byte windows of 0x42e40000 (head, +0x10000, +0x80000, +0x100000 and the record tail at 0x42f86470) matched the stock compressed image-4 record: {{idle_match}} of {{idle_windows}} at idle and {{menu_match}} of {{menu_windows}} with the shooting menu open.",
     "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, the battery-out boot after the press-key session, read-ram only, Day 2 (2026-12-05 UTC).",
-    "notes": "The windows cover 1,240 of 1,336,679 record bytes. The decode boot's buffer was not read, so its CRC mismatch (E-BODY-B-DECODE-TEST-REFUSAL-150) is unexplained: candidates are an overwrite by the RAM-push install path and a stale cached view in the payload.",
+    "notes": "The windows cover 1,240 of 1,336,679 record bytes. The fill that replaced the record in the decode boot is explained in E-BODY-B-DECODE-TEST-REFUSAL-150; these samples show it had not run in this boot.",
     "camera_state_change": "none",
     "artifacts": [
       "private-data/scratch/CameraRecordsDay2/runs/20261205T035139Z-body-b-day2-facts/result/day2-results.md",
