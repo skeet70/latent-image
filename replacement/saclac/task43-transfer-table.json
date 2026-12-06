@@ -2782,6 +2782,30 @@
     },
     {
       "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019123,
+      "occurrence": 0,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x70fbfc. stock 0xee9318 calls 0x70fbfc.",
+      "targets": [
+        {
+          "retained": 7404540
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019123,
+      "occurrence": 1,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x71c648. the staged word at 0x71c648 branches to the owned xm1_file_service_open_async.",
+      "targets": [
+        {
+          "retained": 7456328
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
       "word": 3778019126,
       "occurrence": 0,
       "loads_target": true,
@@ -2789,6 +2813,30 @@
       "targets": [
         {
           "retained": 7610960
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019125,
+      "occurrence": 0,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x71c75c. the staged word at 0x71c75c branches to the owned xm1_file_service_write_async.",
+      "targets": [
+        {
+          "retained": 7456604
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019125,
+      "occurrence": 1,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x71c7bc. the staged word at 0x71c7bc branches to the owned xm1_file_service_close_async.",
+      "targets": [
+        {
+          "retained": 7456700
         }
       ]
     },

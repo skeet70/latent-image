@@ -30,7 +30,7 @@ module EngineStack
 
 import qualified A32
 import qualified ArmElf as ELF
-import Control.Monad (foldM, unless, when)
+import Control.Monad (foldM, guard, unless, when)
 import Data.Aeson (Value, withObject, (.:), (.:?), (.!=))
 import Data.Aeson.Types (Parser)
 import qualified Data.Aeson.KeyMap as KM
@@ -247,8 +247,20 @@ analyzeStack images mode root = do
               A32.Branch (A32.Cond 14) False target | inRuntime target -> Just target
               _ -> Nothing
         where pc = address .&. 0xbfffffff
+      -- A retained address outside every owned function, or at the start of one, whose word branches into the
+      -- runtime is a published veneer, charged as owned code.
+      veneerEdge address = do
+        let pc = address .&. 0xbfffffff
+        guard (maybe True ((== pc) . functionStart) (owner pc))
+        word <- wordAt pc
+        target <- case A32.decode pc word of
+          A32.Branch (A32.Cond 14) False target | inRuntime target -> Just target
+          _ -> Nothing
+        pure (maybe (ownedEdge address target) (Right . OwnedEdge) (M.lookup pc byStart))
       declaredTarget (RetainedTarget address)
-        | address /= 0, address `mod` 4 == 0, fixedTarget address == Nothing = Right (RetainedEdge address)
+        | address == 0 || address `mod` 4 /= 0 = Left (InvalidRetainedTarget address)
+        | Just edge <- veneerEdge address = edge
+        | fixedTarget address == Nothing = Right (RetainedEdge address)
         | otherwise = Left (InvalidRetainedTarget address)
       declaredTarget (OwnedTarget name) = OwnedEdge <$> named name
       resolveRow byPc (name, offset, targets) = do

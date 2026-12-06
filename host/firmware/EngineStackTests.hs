@@ -94,6 +94,12 @@ main = do
         , StackImage (load remote [sub16, bl (remote + 4) 0x00d52684, add16, 0xe12fff1e] [("bank_target", remote, 16)])
             (\address -> remote <= address && address < remote + 16)
         ]
+      veneered =
+        [ StackImage (load base [push4lr, 0xe12fff30, pop4pc, bl (base + 12) remote - 0x01000000] [("root", base, 12)])
+            (\address -> base <= address && address < base + 12)
+        , StackImage (load remote [sub16, add16, 0xe12fff1e] [("bank_target", remote, 12)])
+            (\address -> remote <= address && address < remote + 12)
+        ]
       load at words_ symbols = either error id (ELF.parseElf (textElf at words_ symbols))
       pivot = load base
         [push4lr, bl (base + 4) (base + 12), pop4pc
@@ -144,6 +150,12 @@ main = do
             stackLinkedPaths linkedImages (declare []) [StackEntryAddress base] == [Right (StackPath 88
               [StackFrame "loader_root" base 8, StackFrame "bank_target" remote 16, StackFrame "<retained reserve>" 0x00d52684 64])]
               && stackLinkedInventory linkedImages Nothing [StackEntryAddress base] == [Right (StackInventory [] [DirectSite (remote + 4) 0x00d52684])])
+        , ("a retained target published as a veneer into a second ELF charges the owned frame",
+            stackLinkedPaths veneered (declare [("root", 4, "fixture veneer binding", [RetainedTarget (base + 12)])]) [StackEntryAddress base]
+              == [Right (StackPath 24 [StackFrame "root" base 8, StackFrame "bank_target" remote 16])])
+        , ("a retained target inside the runtime refuses",
+            stackLinkedPaths veneered (declare [("root", 4, "fixture runtime binding", [RetainedTarget remote])]) [StackEntryAddress base]
+              == [Left (InvalidRetainedTarget remote)])
         , ("a stack switch drops downstream transfers but keeps the branch still on the current stack",
             (pathBytes <$> stackPathWithTable pivot inRuntime (switchTable 0xe590d000) "root") == Right 24)
         , ("a changed stack-switch instruction refuses instead of silently removing its path",
