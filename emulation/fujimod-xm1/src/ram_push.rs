@@ -28,6 +28,8 @@ use fujimod_xm1::nand_read::{RowAddress, RowCount};
 use fujimod_xm1::trace::{CAPTURE_OBSERVATION_BOUNDS, CaptureCursor, CaptureScope, CaptureSnapshot, Hit, InstructionCount, PauseId, SiteRead, parse_site_reads, TaskCapture};
 use serde::{Deserialize, Serialize};
 use fujimod_emulator_devices::Device;
+use fujimod_emulator_devices::exr2::clock::Clocks;
+use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
 use serde_json::{Value, json};
@@ -41,7 +43,38 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--fresh-boot [--reset-observation SPEC.json] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] \
+[--fresh-boot [--reset-observation SPEC.json] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+
+/// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
+#[derive(Clone, Copy, Default, Serialize)]
+struct LzDiagnostics {
+    clock_gate: bool,
+    withheld_destination: Option<u64>,
+}
+
+/// Clock 0x29, the engine's: enable word 0xfff88030, mask 4 (table 0x007c86d4 + 0x29 * 8 = {1, 4}).
+const LZ_CLOCK_OFFSET: u64 = 0x30;
+const LZ_CLOCK_MASK: u32 = 4;
+
+fn apply_lz_diagnostics(machine: &mut Machine, diagnostics: LzDiagnostics) -> Result<(), String> {
+    if !diagnostics.clock_gate && diagnostics.withheld_destination.is_none() {
+        return Ok(());
+    }
+    let lz = machine.session.node("lz")?;
+    let gate = if diagnostics.clock_gate {
+        let clocks = machine.session.node("clocks")?;
+        let words = machine.session.board.inspect_device::<Clocks, _>(clocks, |clocks| Ok(clocks.words()))?;
+        Some(ClockGate { words, offset: LZ_CLOCK_OFFSET, mask: LZ_CLOCK_MASK })
+    } else {
+        None
+    };
+    machine.session.board.edit_device::<Decompressor, _>(lz, |engine| {
+        engine.set_clock_gate(gate)?;
+        engine.set_withheld_destination(diagnostics.withheld_destination);
+        Ok(())
+    })
+}
 
 /// Guest physical RAM `[0, CAPTURED_RAM_BYTES)`, which `--capture-ram` writes beside each capture's PNG.
 const CAPTURED_RAM_BYTES: usize = 0x0400_0000;
@@ -114,6 +147,7 @@ struct Arguments {
     af_reset: AfResetMode,
     ram_capture: RamCapture,
     presentation_sites: Option<OwnedSites>,
+    lz: LzDiagnostics,
 }
 
 fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
@@ -127,6 +161,7 @@ fn arguments() -> Result<Arguments, String> {
     let mut af_reset = AfResetMode::Disabled;
     let mut ram_capture = RamCapture::Disabled;
     let mut sites = None;
+    let mut lz = LzDiagnostics::default();
     let mut args = std::env::args_os().skip(1);
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or(USAGE)?.to_owned();
@@ -142,6 +177,18 @@ fn arguments() -> Result<Arguments, String> {
         if flag == "--capture-ram" {
             if ram_capture == RamCapture::Enabled { return Err(USAGE.into()); }
             ram_capture = RamCapture::Enabled;
+            continue;
+        }
+        if flag == "--lz-clock-gate" {
+            if lz.clock_gate { return Err(USAGE.into()); }
+            lz.clock_gate = true;
+            continue;
+        }
+        if flag == "--lz-withhold-destination" {
+            let text = args.next().ok_or(USAGE)?;
+            let digits = text.to_str().and_then(|text| text.strip_prefix("0x")).ok_or(USAGE)?;
+            let address = u32::from_str_radix(digits, 16).map_err(|_| "--lz-withhold-destination takes a 0x-hex 32-bit address")?;
+            if lz.withheld_destination.replace(address.into()).is_some() { return Err(USAGE.into()); }
             continue;
         }
         if flag == "--presentation-sites" {
@@ -208,6 +255,7 @@ fn arguments() -> Result<Arguments, String> {
         af_reset,
         ram_capture,
         presentation_sites: sites,
+        lz,
     })
 }
 
@@ -2268,7 +2316,8 @@ fn drive() -> Result<(), String> {
             if record.observation.is_some() && start.expected_snapshot_sha256.as_deref() != Some(digest.as_str()) {
                 return Err("observed install snapshot differs from the named digest".into());
             }
-            let machine = restore(&inputs, &directory)?;
+            let mut machine = restore(&inputs, &directory)?;
+            apply_lz_diagnostics(&mut machine, arguments.lz)?;
             installed_observation = record.observation;
             let attachment = Attachment {
                 pre_attach: record.pre_attach,
@@ -2287,7 +2336,8 @@ fn drive() -> Result<(), String> {
             if record.schema != CHECKPOINT_SCHEMA || record.key != key.key {
                 return Err(format!("{} differs from key {}", attach_directory.display(), key.key));
             }
-            let machine = restore(&inputs, &attach_directory)?;
+            let mut machine = restore(&inputs, &attach_directory)?;
+            apply_lz_diagnostics(&mut machine, arguments.lz)?;
             let attachment = Attachment {
                 pre_attach: record.pre_attach,
                 device: hex_field(&record.device)?,
@@ -2326,6 +2376,7 @@ fn drive() -> Result<(), String> {
                     write_af_reset_proof(&arguments.output.join("af-reset-prestate.json"), &record)?;
                 }
             }
+            apply_lz_diagnostics(&mut machine, arguments.lz)?;
             let mut observer = observation.as_ref().map(|spec| ResetObserver::begin(&mut machine, spec)).transpose()?;
             let mut pre_attach = Value::Null;
             let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, observer.as_mut(), &mut pre_attach) {
@@ -2375,6 +2426,7 @@ fn drive() -> Result<(), String> {
     if let Some(substitution) = bridge.machine.guard.substitution() {
         checkpoint["r4f_substitution"] = substitution;
     }
+    checkpoint["lz_diagnostics"] = json!(arguments.lz);
     let mut server = Server {
         bridge,
         attachment,
@@ -4335,6 +4387,7 @@ mod tests {
             af_reset: AfResetMode::Disabled,
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,
+            lz: LzDiagnostics::default(),
         };
         let without = boot_key(&arguments(None), &inputs, &adjustment, None, None).unwrap();
         let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();
