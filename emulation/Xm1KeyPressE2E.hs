@@ -5,11 +5,16 @@
 -- pass requires both to leave the same menu reading and UI input-consumer
 -- state, different from the snapshot's; a traced pass requires both to enter
 -- key_release_event (0x006a1c50) with the control's press and release codes.
+-- An installed pass runs ram-alloc, the experiment relink and ram-push of
+-- experiments/hello as `ram-session experiment hello` does, then compares
+-- stock OK with press-key menu-ok from the installed snapshot, reads the
+-- hook's HELLO counter after each, and runs ram-unload after press-key.
 module Main (main) where
 
 import Control.Exception (IOException, bracket, catch, displayException)
 import Control.Monad (forM, forM_, unless)
-import Data.Aeson (Value (..), encode, object, toJSON, (.=))
+import Data.Aeson (Value (..), eitherDecodeStrict', encode, object, toJSON, (.=))
+import qualified Data.Aeson.KeyMap as KM
 import Data.Bits (shiftL, (.|.))
 import qualified Data.Aeson.Key as K
 import qualified Data.ByteString as B
@@ -24,9 +29,11 @@ import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb hiding (CrawlKey (..))
 import FujiAF.KeyPress
 import FujiAF.RamPush (Address (..))
+import qualified FujiAF.RamPush as R
 import FujiAF.Transport (Clock (..), ensurePrivateDirectory, writePrivateBytes)
 import FujiModPaths (fujimodRamPushBridge, fujimodRun)
-import Numeric (showHex)
+import Numeric (readHex, showHex)
+import qualified Data.Text as T
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
@@ -272,6 +279,125 @@ runScenario emulator receipt pass (Scenario key stimulus setup) = do
   putStrLn (passName pass ++ " " ++ name ++ ": " ++ (if passed then "matches the stock stimulus" else "MISMATCH " ++ show [label | (label, False) <- checks]))
   pure (passed, record)
 
+-- | The developer experiment of the installed pass; it hooks the dispatcher
+-- 0x00bfb028 and counts its entries in the HELLO static.
+installedExperiment :: String
+installedExperiment = "hello"
+
+bytesHex :: B.ByteString -> String
+bytesHex = concatMap (\byte -> let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits) . B.unpack
+
+-- | Every RAM word press-key's preflight reads, as hex, by name.
+pressKeyWords :: Emulator -> IO [(String, String)]
+pressKeyWords emulator = forM regions $ \(label, address, count) -> (,) label . bytesHex <$> emulatorReadMemory emulator address count
+  where
+    regions =
+      [ ("callback_table_pointer", unAddress R.callbackTablePointerAddress, 4), ("callback_slot", unAddress R.callbackSlotAddress, 4)
+      , ("key_notification_sink", unAddress keyNotificationSink, 4), ("device_notification_callback", unAddress deviceNotificationCallback, 4)
+      , ("query_output_descriptor", unAddress R.queryOutputAddress, 8) ]
+      ++ [ (pathEntryName entry, unAddress (pathEntryAddress entry), 8) | entry <- keyPathEntries ]
+
+symbolIn :: String -> B.ByteString -> Either String Word32
+symbolIn name document = case eitherDecodeStrict' document of
+  Right (Object fields)
+    | Just (Object symbols) <- KM.lookup "symbols" fields
+    , Just (String text) <- KM.lookup (K.fromString name) symbols
+    , '0' : 'x' : digits <- T.unpack text
+    , [(value, "")] <- readHex digits -> Right value
+  _ -> Left ("experiment.json names no " ++ name)
+
+-- | HELLO's call count, the word after its magic.
+helloCalls :: B.ByteString -> Word32
+helloCalls bytes = B.foldr (\byte rest -> fromIntegral byte .|. rest `shiftL` 8) 0 (B.take 4 (B.drop 4 bytes))
+
+runInstalled :: Emulator -> FilePath -> IO (Bool, Value)
+runInstalled emulator receipt = do
+  let directory = receipt </> "installed"
+      allocDirectory = directory </> "alloc"
+      linkDirectory = directory </> "link"
+      pushDirectory = directory </> "push"
+      unloadDirectory = directory </> "unload"
+      pressDirectory = directory </> "press-key"
+      payload = R.experimentPayload installedExperiment
+      api = emulatorUsbApi emulator
+      installedSnapshot = SnapshotName "installed"
+      failWith phase outcome = ioError (userError ("installed pass " ++ phase ++ ": " ++ show outcome))
+  mapM_ ensurePrivateDirectory [directory, allocDirectory, linkDirectory, pushDirectory, unloadDirectory, pressDirectory]
+  _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
+  stockWords <- pressKeyWords emulator
+  allocated <- emulatedClock >>= \clock -> R.runRamAlloc (R.payloadAllocationSize payload) clock api allocDirectory
+  statePath <- case allocated of
+    R.RamAllocated path -> pure path
+    other -> failWith "ram-alloc" other
+  retained <- R.readRetainedAllocation statePath
+  relinker <- R.runfilesRelinker payload
+  R.withRelinkedBuildUsing relinker R.EnforceAllowlist (R.allocBase (R.retainedAllocation retained)) $ \built ->
+    forM_ ["runtime.bin", "ram-push-manifest.json", "experiment.json"] $ \name ->
+      B.readFile (R.pinnedDirectory built </> name) >>= writePrivateBytes (linkDirectory </> name)
+  manifest <- R.readRamPushManifest (linkDirectory </> "ram-push-manifest.json")
+  hello <- B.readFile (linkDirectory </> "experiment.json") >>= either (ioError . userError) pure . symbolIn "HELLO"
+  pushed <- emulatedClock >>= \clock -> R.runRamPushWith R.xm1PeerCacheAvailability R.NoRamPushObserver (R.retainedAllocation retained) manifest clock api pushDirectory
+  pushState <- case pushed of
+    R.RamPushInstalled path -> R.readRamPushState path
+    other -> failWith "ram-push" other
+  installedWords <- pressKeyWords emulator
+  emulatorSnapshotSave emulator installedSnapshot
+  helloInstalled <- emulatorReadMemory emulator hello 28
+  before <- observe emulator
+  stimulusReply <- emulatorKey emulator defaultKeyTiming "ok"
+  stimulusArm <- armFrom emulator UiPass [] "installed-menu-ok-stimulus" 0 stimulusReply
+  helloStimulus <- emulatorReadMemory emulator hello 28
+  _ <- emulatorSnapshotRestore emulator installedSnapshot
+  clock <- guestClock emulator
+  outcome <- runKeyPress KeyMenuOk defaultHold clock api pressDirectory
+  pressArm <- armFrom emulator UiPass [] "installed-menu-ok-press-key" 0 (toJSON (keyPressResultLine KeyMenuOk defaultHold outcome))
+  helloPress <- emulatorReadMemory emulator hello 28
+  pressWords <- pressKeyWords emulator
+  publications <- forM (R.statePublications pushState) $ \publication -> do
+    current <- readWord emulator (unAddress (R.publicationAddress publication)) 4
+    pure (publication, current)
+  unloaded <- emulatedClock >>= \unloadClock -> R.runRamUnloadWith R.xm1PeerCacheAvailability pushState unloadClock api unloadDirectory
+  unloadWords <- pressKeyWords emulator
+  emulatorSnapshotDrop emulator installedSnapshot
+  let completed = case outcome of
+        KeyPressed _ -> True
+        _ -> False
+      checks =
+        [ ("ram-push left every word press-key reads as before the install", installedWords == stockWords)
+        , ("stock OK after the install changed the UI", armObservation stimulusArm /= before)
+        , ("the installed hook counted the stock OK", helloCalls helloStimulus > helloCalls helloInstalled)
+        , ("press-key completed with the experiment installed", completed)
+        , ("press-key left the stock stimulus's UI state", armObservation pressArm == armObservation stimulusArm)
+        , ("the installed hook counted press-key's OK", helloCalls helloPress > helloCalls helloInstalled)
+        , ("press-key left every word it reads and every installed publication as it found them"
+          , pressWords == installedWords && and [ current == R.unWordValue (R.publicationNew publication) | (publication, current) <- publications ])
+        , ("ram-unload completed after press-key", unloaded == R.RamUnloaded)
+        , ("ram-unload restored every word press-key reads to its stock value", unloadWords == stockWords) ]
+      passed = all snd checks
+      wordsValue entries = object [ K.fromString label .= value | (label, value) <- entries ]
+      record = object
+        [ "pass" .= String "installed", "experiment" .= installedExperiment
+        , "allocation_base" .= hex (unAddress (R.allocBase (R.retainedAllocation retained)))
+        , "manifest_sha256" .= R.manifestDigest manifest, "runtime_sha256" .= R.runtimeDigest manifest
+        , "publications" .= [ object [ "address" .= hex (unAddress (R.publicationAddress publication))
+                                     , "old" .= hex (R.unWordValue (R.publicationOld publication))
+                                     , "new" .= hex (R.unWordValue (R.publicationNew publication))
+                                     , "after_press_key" .= hex current ] | (publication, current) <- publications ]
+        , "hello_symbol" .= hex hello
+        , "hello_installed" .= bytesHex helloInstalled, "hello_after_stock_ok" .= bytesHex helloStimulus, "hello_after_press_key" .= bytesHex helloPress
+        , "hook_calls" .= object [ "installed" .= helloCalls helloInstalled, "after_stock_ok" .= helloCalls helloStimulus, "after_press_key" .= helloCalls helloPress ]
+        , "dispatcher_arguments_match" .= (B.drop 8 helloStimulus == B.drop 8 helloPress)
+        , "press_key_words" .= object [ "stock" .= wordsValue stockWords, "installed" .= wordsValue installedWords
+                                      , "after_press_key" .= wordsValue pressWords, "after_unload" .= wordsValue unloadWords ]
+        , "before" .= observationValue before
+        , "stock_stimulus" .= armRecord stimulusArm, "press_key" .= armRecord pressArm
+        , "unload" .= show unloaded
+        , "checks" .= object [ K.fromString label .= value | (label, value) <- checks ]
+        , "passed" .= passed ]
+  writeJson (directory </> "scenario.json") record
+  putStrLn ("installed menu-ok: " ++ (if passed then "matches the stock stimulus with the experiment installed" else "MISMATCH " ++ show [label | (label, False) <- checks]))
+  pure (passed, record)
+
 run :: Options -> IO ()
 run options = do
   hSetBuffering stdout LineBuffering
@@ -296,16 +422,17 @@ run options = do
       ("the attached guest's key notification cells read " ++ hex sink ++ " and " ++ hex router)
     emulatorSnapshotSave emulator (SnapshotName "base")
     uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
+    installedOutcome <- runInstalled emulator receipt
     emulatorTraceSitesReading emulator
       [ (unAddress keyEventEntry, keyEventSite, [])
       , (routerTaskAddress, routerTaskSite, []), (routerCodeAddress, routerCodeSite, []) ]
     codeOutcomes <- forM scenarios (runScenario emulator receipt CodePass)
-    pure (start, sink, router, uiOutcomes ++ codeOutcomes)
+    pure (start, sink, router, uiOutcomes ++ [installedOutcome] ++ codeOutcomes)
   let (start, sink, router, outcomes) = results
       passed = all fst outcomes
   writeJson (receipt </> "result.json") (object
     [ "schema" .= (1 :: Int)
-    , "scope" .= String "emulated X-M1 1.50 cardless ordinary-boot ff80 attach on the FujiMod RAM-push bridge; stock input stimulus against press-key from one guest snapshot per control"
+    , "scope" .= String "emulated X-M1 1.50 cardless ordinary-boot ff80 attach on the FujiMod RAM-push bridge; stock input stimulus against press-key from one guest snapshot per control, and menu-ok with experiments/hello installed by ram-push"
     , "emulator_start" .= startRecord start
     , "key_notification_sink" .= hex sink, "device_notification_callback" .= hex router
     , "bootstrap" .= concatMap (\byte -> let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits) (B.unpack keyEventBootstrapBytes)

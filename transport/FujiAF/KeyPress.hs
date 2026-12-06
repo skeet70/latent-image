@@ -8,13 +8,13 @@ module FujiAF.KeyPress
   ( Key(..), keys, keyName, parseKey
   , InputCode(..), pressCode, releaseCode
   , HoldMs, holdMilliseconds, mkHold, defaultHold
-  , keyEventEntry, keyEventBootstrapBytes
+  , keyEventEntry, keyEventBootstrapBytes, KeyPathEntry(..), keyPathEntries
   , keyNotificationSink, keyNotificationDispatcher, deviceNotificationCallback, deviceNotificationRouter
   , KeyPressOutcome(..), PressInterval(..), intervalMicroseconds, pressToReleaseBoundMs, PublicationState(..), runKeyPress, keyPressArguments, keyPressJournalCapBytes, keyPressResultLine
   ) where
 
 import Control.Exception (SomeException, displayException, mask, try)
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.Aeson (Value, object, (.=))
 import Data.Bits ((.&.), (.|.), shiftR, testBit)
 import qualified Data.ByteString as B
@@ -105,6 +105,19 @@ deviceNotificationCallback = Address 0x00829a0c
 deviceNotificationRouter :: Word32
 deviceNotificationRouter = 0x0072b210
 
+-- | A function a published event runs through and its first two instruction
+-- words, byte-read from image 4 (base 0x0061c400, SHA-256
+-- f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16). A
+-- RAM-push hook replaces those two words.
+data KeyPathEntry = KeyPathEntry { pathEntryName :: String, pathEntryAddress :: Address, pathEntryWords :: (Word32, Word32) }
+
+keyPathEntries :: [KeyPathEntry]
+keyPathEntries =
+  [ KeyPathEntry "key_release_event" keyEventEntry (0xe92d4830, 0xe28db00c)
+  , KeyPathEntry "key_release_notification" (Address 0x006a1b40) (0xe92d4830, 0xe28db00c)
+  , KeyPathEntry "dispatch_device_notification" (Address keyNotificationDispatcher) (0xe92d4800, 0xe28db004)
+  , KeyPathEntry "device_notification_router" (Address deviceNotificationRouter) (0xe92d4830, 0xe28db00c) ]
+
 -- | The allocator bootstrap with its BLEQ retargeted: on CPU0 it calls
 -- key_release_event(tag) and stores {status, CP14 identity} at the output
 -- descriptor r1 names; elsewhere it stores {tag, identity} without the call.
@@ -175,13 +188,14 @@ keyPressArguments arguments = case arguments of
       [(ms, "")] | all (`elem` ['0'..'9']) value -> either (const Nothing) Just (mkHold ms)
       _ -> Nothing
 
--- | Reads of the table pointer, callback slot, both notification cells and
--- the output descriptor; the bootstrap sequence with the press query, the
--- press output read, the descriptor restore, the release query and the
--- release output read; the descriptor restore and the final slot read.
+-- | Reads of the table pointer, callback slot, both notification cells, the
+-- key-path entry words and the output descriptor; the bootstrap sequence with
+-- the press query, the press output read, the descriptor restore, the
+-- release query and the release output read; the descriptor restore and the
+-- final slot read.
 keyPressExchanges :: [Exchange]
 keyPressExchanges =
-  replicate 4 (ReadExchange 4) ++ [ReadExchange 8]
+  replicate 4 (ReadExchange 4) ++ map (const (ReadExchange 8)) keyPathEntries ++ [ReadExchange 8]
   ++ bootstrapExchanges ++ [PaddedReadExchange 8, PaddedWriteExchange, PaddedQueryExchange 32, PaddedReadExchange 8]
   ++ verifiedWriteExchanges 8 ++ [ReadExchange 4]
 
@@ -225,6 +239,10 @@ runKeyPress key hold clock api directory = do
       "key notification cell does not hold dispatch_device_notification; startup has not completed"
     requireWord live deviceNotificationCallback deviceNotificationRouter
       "device-notification cell does not hold the stock router"
+    forM_ keyPathEntries $ \(KeyPathEntry name address (first, second)) -> do
+      words' <- readMemory live address 8
+      unless (words' == B.pack (word32le first ++ word32le second))
+        (P.reject (name++" at "++hex32 (unAddress address)++" reads "++P.hexBytes (B.unpack words')++", not its stock entry words; a payload hooks the key path"))
     descriptor <- readMemory live queryOutputAddress 8
     note session "key-press-plan" ("key="++keyName key++";press="++hex32 (inputCodeWord (pressCode key))
       ++";release="++hex32 (inputCodeWord (releaseCode key))++";hold-ms="++show (holdMilliseconds hold)

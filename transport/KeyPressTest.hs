@@ -194,6 +194,25 @@ main = do
   routerWrites <- readIORef (keyCameraWrites (runCamera router))
   check "a replaced notification router is refused before any write" (refused (runOutcome router) && routerWrites == 0)
 
+  -- An installed RAM push: a 0x8000-byte allocation holding the runtime and a
+  -- hook's two words over the dispatcher entry 0x00bfb028.
+  let allocation = (0x00c40000, take 0x8000 (cycle [0x5a, 0xa5, 0x00, 0xff, 0x13]))
+      dispatcherHook = (0x00bfb028, concatMap (\value -> [fromIntegral (value `div` 256^shift) | shift <- [0..3::Int]]) [0xe51ff004, 0x00c45100 :: Word32])
+  installed <- pressOn root stockKeyCameraState { cameraRam = [allocation, dispatcherHook] } KeyMenuOk defaultHold
+  installedPublished <- published installed
+  installedAllocation <- ram installed (Address (fst allocation)) 0x8000
+  installedHook <- ram installed (Address (fst dispatcherHook)) 8
+  installedSlot <- ram installed callbackSlotAddress 4
+  check "with a RAM push installed outside the key path the press completes and leaves the allocation, the hook and the stock slot"
+    (completedWithin 100000 110000 (runOutcome installed) && installedPublished == [0x01,0x81]
+      && installedAllocation == snd allocation && installedHook == snd dispatcherHook
+      && installedSlot == bytes (unWordValue callbackStockWord))
+
+  forM_ keyPathEntries $ \(KeyPathEntry name (Address address) _) -> do
+    hooked <- pressOn root stockKeyCameraState { cameraRam = [allocation, (address, snd dispatcherHook)] } KeyMenuOk defaultHold
+    hookedWrites <- readIORef (keyCameraWrites (runCamera hooked))
+    check ("a hook on "++name++" is refused before any write") (refused (runOutcome hooked) && hookedWrites == 0)
+
   unretargeted <- pressOn root stockKeyCameraState { cameraRefusedSlotWord = (== unAddress bootstrapAddress) } KeyUp defaultHold
   unretargetedEntered <- entered unretargeted
   unretargetedSlot <- ram unretargeted callbackSlotAddress 4

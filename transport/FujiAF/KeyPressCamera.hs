@@ -8,7 +8,7 @@ module FujiAF.KeyPressCamera
   , outputDescriptorAtRest
   ) where
 
-import Control.Monad (unless, when)
+import Control.Monad (forM_, unless, when)
 import Data.Bits ((.&.), (.|.), shiftL, shiftR, testBit)
 import Data.IORef
 import qualified Data.Map.Strict as Map
@@ -30,11 +30,14 @@ data KeyCameraState = KeyCameraState
   -- | Callback-slot words whose write the camera answers with a zero count
   -- without storing them.
   , cameraRefusedSlotWord :: Word32 -> Bool
+  -- | RAM written over the stock contents before the run, as an installed
+  -- RAM push leaves it.
+  , cameraRam :: [(Word32, [Word8])]
   }
 
 -- | A body past syscont startup on CPU0 whose message pool accepts every event.
 stockKeyCameraState :: KeyCameraState
-stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter (const 0x4003) (const 0) (const False) (const False)
+stockKeyCameraState = KeyCameraState keyNotificationDispatcher deviceNotificationRouter (const 0x4003) (const 0) (const False) (const False) []
 
 -- | What key_release_event does besides notifying, for the codes that take
 -- those branches at 0x006a1c70..0x006a1d60.
@@ -78,6 +81,8 @@ newKeyEventCamera state now = do
   storeWord (unAddress keyNotificationSink) (cameraNotificationSink state)
   storeWord (unAddress deviceNotificationCallback) (cameraNotificationRouter state)
   store (unAddress queryOutputAddress) outputDescriptorAtRest
+  forM_ keyPathEntries $ \(KeyPathEntry _ (Address address) (first, second)) -> store address (word32le first ++ word32le second)
+  forM_ (cameraRam state) (uncurry store)
   pending <- newIORef Open
   published <- newIORef []
   entered <- newIORef []
