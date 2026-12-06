@@ -30,7 +30,7 @@ pub enum Palette { Primary(u32), Grid(u32), Components(u32, u32, u32, u32) }
 #[derive(Clone, Copy)]
 pub enum Format { Ia(bool), Brackets(bool), Text(bool) }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TabTable { Short, Long, Extra }
+pub enum TabTable { Short, Long, Group, Extra }
 
 pub trait DrawServices {
     fn prepare(&mut self, node: NodeId, mode: DrawMode) -> PaneState;
@@ -58,6 +58,8 @@ pub trait DrawServices {
     fn pixel_box(&mut self, x: i32, y: i32, right: i32, bottom: i32);
     fn title_suppressed(&mut self) -> bool;
     fn title_resource(&mut self) -> ResourceId;
+    /// The word at `0x0110ba7c` of the title box style `0x01130e68(0)` names.
+    fn title_box_colour(&mut self) -> u32;
     fn tab_getters(&mut self) -> [u32; 4];
     fn tab_resource(&self, table: TabTable, bank: u32, index: u32, word: u32) -> ResourceId;
     fn style_marker(&mut self, nested: bool) -> ResourceId;
@@ -207,6 +209,8 @@ pub fn pane_drawer<S: DrawServices>(services: &mut S, node: NodeId, mode: DrawMo
 fn chrome<S: DrawServices>(services: &mut S, state: &PaneState, mode: DrawMode) -> Result<(), ProducerError> {
     let d = &state.side;
     let r = &state.report;
+    let root = word(r, 4).ok_or(ProducerError::ReportRange)?;
+    let page = r.0[0x1f] as u32;
     if d[0] == 1 {
         if services.pixel_display() {
             let (x,y,right,bottom) = if services.wide_display() { (-160,-30,800,510) } else { (0,0,960,540) };
@@ -221,31 +225,63 @@ fn chrome<S: DrawServices>(services: &mut S, state: &PaneState, mode: DrawMode) 
             services.font(FontId(18));
             services.cell_box(1,1,32,20,18,0,255);
         }
-        services.font(FontId(15));
-        services.palette(Palette::Components(109,255,0,0));
-        services.grid(9,1,ResourceId(0x27a));
-        services.font(FontId(15));
-        services.palette(Palette::Grid(6));
-        let title = services.title_resource();
-        services.grid(5,1,title);
+        match root {
+            1 => {
+                services.font(FontId(15));
+                services.palette(Palette::Components(109,255,0,0));
+                services.grid(9,1,ResourceId(0x27a));
+                services.font(FontId(15));
+                services.palette(Palette::Grid(6));
+                let title = services.title_resource();
+                services.grid(5,1,title);
+            }
+            42 | 63 => {
+                services.font(FontId(17));
+                services.grid(5,1,ResourceId(if root == 42 { 0xff0000ca } else { 0xff0000cc }));
+                services.palette(Palette::Components(109,255,0,0));
+                services.grid(9,1,ResourceId(if root == 42 { 0x5c3 } else { 0x12 }));
+            }
+            43 | 96 => {
+                services.font(FontId(15));
+                let colour = services.title_box_colour();
+                services.cell_box(1,1,32,2,16,colour,204);
+                services.palette(Palette::Components(7,255,0,0));
+                services.grid(3,1,ResourceId(0x27b));
+            }
+            _ => (),
+        }
         services.font(saved);
     }
     let getters = services.tab_getters();
     if d[0] != 3 {
         services.font(FontId(15));
-        let bank = if d[0] == 0 { 1 } else if d[0] == 2 { 2 } else { 0 };
-        let (table,count) = if getters[1] == 0x2c { (TabTable::Short,1) } else { (TabTable::Long,5) };
-        let mut y = 3;
-        for index in 0..count {
-            let resource = services.tab_resource(table,bank,index,if index == r.0[0x1f] as u32 { 0 } else { 1 });
-            services.grid(1,y,resource);
-            y += 2;
-        }
-        for index in 0..3 {
-            let forced = getters[3] == 1 || (getters[2] != 0 && getters[1] == 0x1f);
-            let resource = services.tab_resource(TabTable::Extra,bank,index,if forced { 2 } else { 1 });
-            services.grid(1,y,resource);
-            y += 2;
+        let rail = if getters[1] == 0x2c { (TabTable::Short,1) } else { (TabTable::Long,5) };
+        let count = match root {
+            42 => Some(3),
+            63 if matches!(getters[0], 4 | 6) => Some(3),
+            1 | 63 => Some(rail.1),
+            _ => None,
+        };
+        if let Some(count) = count {
+            let bank = if d[0] == 0 { 1 } else if d[0] == 2 { 2 } else { 0 };
+            let mut y = 3;
+            for index in 0..count {
+                let resource = match root {
+                    1 => services.tab_resource(rail.0,bank,index,(index != page) as u32),
+                    42 => services.tab_resource(TabTable::Group,bank,index,(index != page) as u32),
+                    _ if matches!(getters[0], 3 | 5) => services.tab_resource(rail.0,bank,index,1),
+                    _ => services.tab_resource(TabTable::Group,bank,index,1),
+                };
+                services.grid(1,y,resource);
+                y += 2;
+            }
+            for index in 0..3 {
+                let forced = getters[3] == 1 || (getters[2] != 0 && getters[1] == 0x1f);
+                let word = if forced { 2 } else if root == 63 { (index != page) as u32 } else { 1 };
+                let resource = services.tab_resource(TabTable::Extra,bank,index,word);
+                services.grid(1,y,resource);
+                y += 2;
+            }
         }
     }
     if d[1] != 3 {
@@ -317,8 +353,89 @@ fn chrome<S: DrawServices>(services: &mut S, state: &PaneState, mode: DrawMode) 
 
 #[cfg(test)]
 mod tests {
-    use super::{hook_record, word, HookRecord};
-    use crate::render_commands::{DrawReport, NodeId, ResourceId};
+    use super::{chrome, hook_record, word, DrawMode, DrawServices, Format, Hook, HookRecord, NestedChild, Palette, PaneState, RootChild, TabTable};
+    use crate::render_commands::{DrawReport, FontId, NodeId, ResourceId};
+    extern crate std;
+    use std::vec::Vec;
+
+    /// Records the grid draws; a tab resource encodes its table, bank, index and word.
+    struct Screen { getters: [u32; 4], grids: Vec<(i32, i32, u32)> }
+    fn tab(table: TabTable, bank: u32, index: u32, word: u32) -> u32 { (table as u32) << 24 | bank << 16 | index << 8 | word }
+    impl DrawServices for Screen {
+        fn prepare(&mut self, _: NodeId, _: DrawMode) -> PaneState { unreachable!() }
+        fn panel_font(&self) -> FontId { FontId(9) }
+        fn font(&mut self, _: FontId) {}
+        fn describe_root(&mut self, _: NodeId, _: u32, _: &mut RootChild) {}
+        fn describe_nested(&mut self, _: NodeId, _: u32, _: u32, _: &mut NestedChild) {}
+        fn label(&mut self, _: NodeId, _: u32, _: bool) -> ResourceId { ResourceId(0) }
+        fn special_format(&mut self, _: NodeId, _: u32) -> bool { false }
+        fn label_style(&mut self, _: bool, _: u32) {}
+        fn nested_style(&mut self, _: bool, _: u32) {}
+        fn value(&mut self, _: NodeId, _: u32, _: u32, _: bool) -> ResourceId { ResourceId(0) }
+        fn hook(&mut self, _: Hook, _: &mut HookRecord) -> u32 { 0 }
+        fn format(&mut self, _: Format) {}
+        fn palette(&mut self, _: Palette) {}
+        fn cell_box(&mut self, _: i32, _: i32, _: i32, _: i32, _: u32, _: u32, _: u32) {}
+        fn aligned(&mut self, _: i32, _: i32, _: i32, _: u32, _: ResourceId) {}
+        fn label_grid(&mut self, _: i32, _: i32, _: ResourceId) {}
+        fn grid(&mut self, x: i32, y: i32, resource: ResourceId) { self.grids.push((x, y, resource.0)); }
+        fn detail(&mut self, _: NodeId, _: u32, _: u32) {}
+        fn footer(&mut self, _: NodeId, _: u32, _: u32) {}
+        fn pixel_display(&self) -> bool { false }
+        fn wide_display(&self) -> bool { false }
+        fn bounds(&mut self, _: i32, _: i32, _: i32, _: i32) {}
+        fn pixel_box(&mut self, _: i32, _: i32, _: i32, _: i32) {}
+        fn title_suppressed(&mut self) -> bool { false }
+        fn title_resource(&mut self) -> ResourceId { ResourceId(0x888) }
+        fn title_box_colour(&mut self) -> u32 { 0x77 }
+        fn tab_getters(&mut self) -> [u32; 4] { self.getters }
+        fn tab_resource(&self, table: TabTable, bank: u32, index: u32, word: u32) -> ResourceId { ResourceId(tab(table, bank, index, word)) }
+        fn style_marker(&mut self, _: bool) -> ResourceId { ResourceId(0) }
+        fn remembered_colour(&mut self) -> u32 { 0 }
+        fn final_text(&mut self) {}
+    }
+
+    /// The chrome's grid draws for a pane of ROOT on PAGE, bank 1, without a title box.
+    fn chrome_grids(root: u32, page: u8, getters: [u32; 4]) -> Vec<(i32, i32, u32)> {
+        let mut report = DrawReport::zeroed();
+        report.0[4..8].copy_from_slice(&root.to_le_bytes());
+        report.0[0x1f] = page;
+        let state = PaneState { side: [0, 3, 1, 2, 1, 0, 0], summary: [0; 3], report };
+        let mut screen = Screen { getters, grids: Vec::new() };
+        chrome(&mut screen, &state, DrawMode(0)).unwrap();
+        screen.grids
+    }
+
+    #[test]
+    fn the_set_up_root_draws_its_title_and_marks_its_page_on_the_set_up_tabs() {
+        let grids = chrome_grids(63, 0, [0; 4]);
+        assert!(grids.contains(&(5, 1, 0xff0000cc)) && grids.contains(&(9, 1, 0x12)));
+        assert!(!grids.contains(&(5, 1, 0x888)));
+        assert!(grids.contains(&(1, 3, tab(TabTable::Group, 1, 0, 1))));
+        assert!(grids.contains(&(1, 13, tab(TabTable::Extra, 1, 0, 0))));
+        assert!(grids.contains(&(1, 15, tab(TabTable::Extra, 1, 1, 1))));
+    }
+
+    #[test]
+    fn the_shooting_root_draws_the_title_resource_and_marks_its_page_on_the_rail() {
+        let grids = chrome_grids(1, 2, [0; 4]);
+        assert!(grids.contains(&(5, 1, 0x888)));
+        assert!(grids.contains(&(1, 7, tab(TabTable::Long, 1, 2, 0))));
+        assert!(grids.contains(&(1, 13, tab(TabTable::Extra, 1, 0, 1))));
+    }
+
+    #[test]
+    fn a_set_up_rail_of_three_follows_the_first_getter() {
+        let grids = chrome_grids(63, 1, [4, 0, 0, 0]);
+        assert!(grids.contains(&(1, 7, tab(TabTable::Group, 1, 2, 1))));
+        assert!(grids.contains(&(1, 9, tab(TabTable::Extra, 1, 0, 1))) && grids.contains(&(1, 11, tab(TabTable::Extra, 1, 1, 0))));
+    }
+
+    #[test]
+    fn another_root_draws_no_title_and_no_tabs() {
+        let grids = chrome_grids(7, 0, [0; 4]);
+        assert!(!grids.iter().any(|&(x, y, _)| (x, y) == (5, 1) || (x, y) == (9, 1) || x == 1));
+    }
 
     #[test]
     fn word_refuses_an_out_of_range_offset() {

@@ -1,5 +1,5 @@
-use crate::menu_widgets::pane_drawer::{DrawMode, DrawServices, Format, Hook, HookRecord, NestedChild, Palette, PaneState, RootChild, TabTable};
-use crate::render_commands::{DrawReport, FontId, NodeId, ResourceId};
+use crate::menu_widgets::pane_drawer::{pane_drawer, DrawMode, DrawServices, Format, Hook, HookRecord, NestedChild, Palette, PaneState, RootChild, TabTable};
+use crate::render_commands::{producer::ProducerError, DrawReport, FontId, NodeId, ResourceId};
 use core::ptr::read_volatile;
 use super::calls::*;
 
@@ -37,9 +37,21 @@ unsafe extern "C" {
     fn rb_render_call_1130e68(style: u32) -> u32;
     fn rb_render_call_1138a00(index: u32) -> u32;
     fn rb_render_call_112eb38(resource: u32, x: u32, y: u32);
+    /// `FUN_01166200(kind)`, through the bank's trampoline.
+    fn rb_call_draw_root_prepare(kind: u32);
 }
+
+/// The stock draw root's state block (`I44:1158168-115817c`).
+const DRAW_ROOT_BLOCK: u32 = 0x015e_46c4;
+
 macro_rules! stock {
     ($name:ident $(, $argument:expr)* $(,)?) => { unsafe { $name($($argument),*) } };
+}
+
+/// The stock draw root `0x0115815c`: the preparation of the block's kind, then the pane of ROOT in the block's mode.
+pub(crate) fn draw_root<S: DrawServices>(services: &mut S, root: u32) -> Result<(), ProducerError> {
+    unsafe { rb_call_draw_root_prepare(read_volatile((DRAW_ROOT_BLOCK + 0x1d0) as *const u32)); }
+    pane_drawer(services, NodeId(root), DrawMode(unsafe { read_volatile((DRAW_ROOT_BLOCK + 0x1d8) as *const u32) }))
 }
 impl DrawServices for StockServices {
     #[inline]
@@ -93,10 +105,14 @@ impl DrawServices for StockServices {
     fn pixel_box(&mut self, x: i32, y: i32, right: i32, bottom: i32) { stock!(rb_render_call_11130e0, x,y,right as u32,bottom,18,0,255); }
     fn title_suppressed(&mut self) -> bool { stock!(rb_render_call_1135db0) != 0 }
     fn title_resource(&mut self) -> ResourceId { ResourceId(stock!(rb_render_call_113f1e8)) }
+    fn title_box_colour(&mut self) -> u32 {
+        let style = stock!(rb_render_call_1130e68, 0);
+        unsafe { read_volatile((0x0110ba74 + style * 48 + 8) as *const u32) }
+    }
     #[inline]
     fn tab_getters(&mut self) -> [u32; 4] { [stock!(rb_render_call_bf9614), stock!(rb_render_call_bf963c), stock!(rb_render_call_bf9660), stock!(rb_render_call_bf9688)] }
     fn tab_resource(&self, table: TabTable, bank: u32, index: u32, word: u32) -> ResourceId {
-        let (base, stride) = match table { TabTable::Short => (0x0116cd34, 6), TabTable::Long => (0x0116ce9c, 15), TabTable::Extra => (0x0116cde8, 15) };
+        let (base, stride) = match table { TabTable::Short => (0x0116cd34, 6), TabTable::Long => (0x0116ce9c, 15), TabTable::Group => (0x0116cd7c, 9), TabTable::Extra => (0x0116cde8, 15) };
         ResourceId(unsafe { read_volatile((base + 4 * (bank * stride + index * 3 + word)) as *const u32) })
     }
     fn style_marker(&mut self, nested: bool) -> ResourceId {

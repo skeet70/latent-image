@@ -4994,6 +4994,28 @@ haskell_binary(
 )
 
 haskell_binary(
+    name = "draw-root-cases",
+    srcs = ["DrawRootCases.hs", "PaneDrawerCases.hs"],
+    main_file = "DrawRootCases.hs",
+    main_function = "DrawRootCases.main",
+    ghcopts = ["-XGHC2021", "-threaded", "-O2"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":case-sha256",
+        ":coverage-lib",
+        ":native-adapter",
+        ":render-cases-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:json",
+    ],
+)
+
+haskell_binary(
     name = "frame-step-cases",
     srcs = ["FrameStepCases.hs"],
     main_file = "FrameStepCases.hs",

@@ -57,7 +57,7 @@ xm1_rust_rlib(
 
 filegroup(
     name = "module",
-    srcs = ["src/lib.rs", "src/value_picker.rs", "src/tree_list.rs", "src/pane_drawer.rs", "src/engine_model.rs"],
+    srcs = ["src/lib.rs", "src/value_picker.rs", "src/tree_list.rs", "src/pane_drawer.rs"],
     visibility = ["//visibility:public"],
 )
 
@@ -100,9 +100,9 @@ xm1_rust_elf(
 
 genrule(
     name = "value-picker-tests-build",
-    srcs = [":module", "tests/picker.rs", "src/tree_list_tests.rs", "//replacement/render_commands:module", "//replacement/render_commands:libm-host", "//replacement/menu_engine:module"],
+    srcs = [":module", "tests/picker.rs", "src/tree_list_tests.rs", "//replacement/render_commands:module", "//replacement/render_commands:libm-host", "//replacement/menu_engine:host-library"],
     outs = ["value-picker-tests-bin"],
-    cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --test -C linker=$(location @lab_clang//:bin/clang) --extern libm=$(location //replacement/render_commands:libm-host) $(location tests/picker.rs) -o $@",
+    cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --test -C linker=$(location @lab_clang//:bin/clang) --extern libm=$(location //replacement/render_commands:libm-host) --extern menu_engine=$(location //replacement/menu_engine:host-library) $(location tests/picker.rs) -o $@",
     executable = True,
     tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
 )

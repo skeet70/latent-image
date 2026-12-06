@@ -12,7 +12,4 @@ pub mod value_picker;
 pub mod tree_list;
 pub mod pane_drawer;
 #[cfg(test)]
-#[path = "engine_model.rs"]
-pub mod menu_engine;
-#[cfg(test)]
 mod tree_list_tests;

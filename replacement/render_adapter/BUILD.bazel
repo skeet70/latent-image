@@ -187,6 +187,27 @@ xm1_rust_elf(
     visibility = ["//emulation:__pkg__"],
 )
 
+# The draw root alone at 0x01800000 for //emulation:draw-root-cases; `rb_call_draw_root_prepare` is stock 0x01166200.
+xm1_rust_staticlib(
+    name = "draw-root-case",
+    src = "native/draw_root.rs",
+    data = [":module", "//replacement/menu_widgets:module"],
+    rlib_deps = {"render_commands": "//replacement/render_commands:runtime-arm", "libm": "//replacement/render_commands:libm-arm"},
+    rustc_flags = ["--cfg=rb_pane_native"],
+    opt_level = "2",
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "draw-root-case-image",
+    rust_staticlib = ":draw-root-case",
+    link_script = "native/draw_root.ld",
+    entry = "owned_draw_root",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    testonly = True,
+    visibility = ["//emulation:__pkg__"],
+)
+
 rust_source_boundary_test(
     name = "unsafe-boundary-check",
     declaration = "unsafe-boundary.json",

@@ -23,21 +23,12 @@ use class::{BankText, ReturnAddress};
 use crate::menu_engine::halt::{Halt, HaltClass, UnitEntry};
 use crate::menu_widgets::value_picker::{value_picker, DrawArgs, DrawMode, LabelBound};
 use crate::render_commands::{DrawReport, NodeId};
-use core::ptr::read_volatile;
-
-unsafe extern "C" {
-    /// `FUN_01166200(kind)`, through the bank's trampoline.
-    fn rb_call_draw_root_prepare(kind: u32);
-}
 
 #[cfg(not(rb_fixed_bank))]
 unsafe extern "C" {
     static __rb_image_start: u8;
     static __rb_image_end: u8;
 }
-
-/// The stock draw root's state block (`I44:1158168-115817c`).
-const DRAW_ROOT_BLOCK: u32 = 0x015e_46c4;
 
 #[repr(C)]
 pub struct EntryRegisters { arguments: [u32; 4] }
@@ -103,6 +94,5 @@ fn draw_pane(node: u32, mode: u32) {
 /// The stock draw root `0x0115815c` for every page the bank does not draw itself.
 #[no_mangle]
 pub extern "C" fn rb_render_draw_root(root: u32) {
-    unsafe { rb_call_draw_root_prepare(read_volatile((DRAW_ROOT_BLOCK + 0x1d0) as *const u32)); }
-    draw_pane(root, unsafe { read_volatile((DRAW_ROOT_BLOCK + 0x1d8) as *const u32) });
+    if pane::draw_root(&mut pane::StockServices, root).is_err() { halt(UnitEntry::Pane, HaltClass::ReportRange, root); }
 }
