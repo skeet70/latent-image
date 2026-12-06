@@ -62,6 +62,8 @@ The compiled-layout/source-family reconstruction accounts for 1,092 external all
 
 **Stock hardware baseline (E-BODY-B-STOCK-HEAP-150).** On stock X-M1 1.50 body B, current general-heap backing and its boot-to-date maximum both read 132,608 bytes at every sample through boot, menu, live view, half-press AF, capture, save and playback. The run left 1,440,224 bytes of the 1,572,832-byte stock backing span above the measured maximum. An unchanged maximum does not mean no allocations occurred within the already-backed heap.
 
+**Menu demand on hardware (E-BODY-B-STOCK-HEAP-MENUS-150).** In a battery-out boot body B idles at 83,456 bytes. SHOOTING MENU with OK into the ISO row reaches a maximum of 144,896 bytes, as the emulator does; the Q menu after two DOWNs reaches 312,832 bytes, 12,288 above the emulator and 141,184 over the fixed bank's 171,648-byte span (#182). Closing the Q menu trims the backing to 99,840 bytes.
+
 `0x007235d8`, previously called an image-4 allocator in an observation report, is a selected-root synchronization/IRQ-state adapter paired with `0x007236b0`, not general heap allocation. Its entry selects service `+0x1618`, calls selected-root `+0x164` and may synchronize through `+0x161c`; the paired restore uses `+0x168`. Its callers must not be counted as malloc users.
 
 The file-handle helper `0x0071ef18` waits on semaphore `0x3c` and scans sixteen handle slots at `0x009101c0`; it is not this heap. [#143](https://github.com/skeet70/latent-image/issues/143)'s task-storage reservation uses cursor `0x4089ea98`, pool base `0x40a10200`, indexed records and lock `0x409c280c`, also outside this heap replacement. Their retained lifetimes remain separate obligations.

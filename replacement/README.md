@@ -109,9 +109,17 @@ Scope: Stock X-M1 1.50 body B, one enable operation and post-reboot read; ordina
 
 E-BODY-B-STOCK-HEAP-150: On body B, sampled current stock general-heap backing and the boot-to-date maximum both stayed at 132608 bytes through boot, menu, live view, half-press AF, capture, save and playback. The margin above the measured maximum was 1440224 of 1572832 bytes.
 
-Scope: One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF).
+Scope: One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported Viltrox AF 28 mm F4.5 (EXIF AF 28/4.5 XF). Q menu and SHOOTING MENU OK, OK demand: E-BODY-B-STOCK-HEAP-MENUS-150.
 
 <!-- /evidence-record E-BODY-B-STOCK-HEAP-150 -->
+
+<!-- evidence-record E-BODY-B-STOCK-HEAP-MENUS-150 -->
+
+E-BODY-B-STOCK-HEAP-MENUS-150: On body B, the stock libc heap backing (break minus 0xa71a00) and its boot-to-date maximum, read over ff80 in a battery-out boot, were 83456 B at the idle shooting screen. With SHOOTING MENU open and OK pressed into the highlighted ISO row the maximum was 144896 B, equal to the emulator's 144896 B and 26752 B under the fixed bank's 171648 B span; closing the menu left the backing at 144896 B. With the Q menu open and DOWN pressed twice the maximum was 312832 B, 12288 B above the emulator's 300544 B and 141184 B over the bank's span; closing the Q menu trimmed the backing to 99840 B with the maximum held at 312832 B. An earlier battery-out boot gave 83456 B idle and a maximum of 120320 B with SHOOTING MENU page 1 open and no OK.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, Day 3 (2026-12-06 UTC): two battery-out boots with a card, one ff80 attach each, single read-ram passes of observe-heap.json (10 reads, each with gate byte 01), decoded by camera-observe heap. Screens and keys are owner-reported; the emulator and bank figures are from https://github.com/skeet70/latent-image/issues/182.
+
+<!-- /evidence-record E-BODY-B-STOCK-HEAP-MENUS-150 -->
 
 <!-- evidence-record E-BODY-B-STOCK-STACKS-150 -->
 
