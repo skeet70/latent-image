@@ -7982,7 +7982,24 @@
       "private-data/sessions/20261205T022904Z-body-b-k3-before/journal.v1",
       "private-data/sessions/20261205T022904Z-body-b-k3-after/journal.v1",
       "private-data/sessions/20261205T022904Z-body-b-k3-slots/journal.v1",
-      "private-data/sessions/20261205T022904Z-body-b-k3-end/journal.v1"
+      "private-data/sessions/20261205T022904Z-body-b-k3-slots/ram/000-000a0800.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-slots/ram/000-400a0800.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-slots/ram/000-400a2564.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-slots/ram/000-400a2654.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-slots/ram/000-400c07e4.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/config-000000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-0061c400.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-0062c400.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-0077d1a0.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-00795e60.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-0081c400.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-00bf1a00.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-00bfb028.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-00c01a00.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-01100000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-011c0000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/ram/000-015c22ac.bin"
     ],
     "facts": [
       {
