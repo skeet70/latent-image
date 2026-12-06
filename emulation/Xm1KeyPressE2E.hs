@@ -34,7 +34,7 @@ import FujiAF.Transport (Clock (..), ensurePrivateDirectory, writePrivateBytes)
 import FujiModPaths (fujimodRamPushBridge, fujimodRun)
 import Numeric (readHex, showHex)
 import qualified Data.Text as T
-import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
+import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, withCurrentDirectory)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
 import System.FilePath (splitDirectories, takeDirectory, takeFileName, (</>))
@@ -310,8 +310,10 @@ symbolIn name document = case eitherDecodeStrict' document of
 helloCalls :: B.ByteString -> Word32
 helloCalls bytes = B.foldr (\byte rest -> fromIntegral byte .|. rest `shiftL` 8) 0 (B.take 4 (B.drop 4 bytes))
 
-runInstalled :: Emulator -> FilePath -> IO (Bool, Value)
-runInstalled emulator receipt = do
+-- | The relink runs from `workspace`, the root `ram-session` resolves
+-- experiments/NAME and the stock decodes against.
+runInstalled :: Emulator -> FilePath -> FilePath -> IO (Bool, Value)
+runInstalled emulator workspace receipt = do
   let directory = receipt </> "installed"
       allocDirectory = directory </> "alloc"
       linkDirectory = directory </> "link"
@@ -331,7 +333,7 @@ runInstalled emulator receipt = do
     other -> failWith "ram-alloc" other
   retained <- R.readRetainedAllocation statePath
   relinker <- R.runfilesRelinker payload
-  R.withRelinkedBuildUsing relinker R.EnforceAllowlist (R.allocBase (R.retainedAllocation retained)) $ \built ->
+  withCurrentDirectory workspace $ R.withRelinkedBuildUsing relinker R.EnforceAllowlist (R.allocBase (R.retainedAllocation retained)) $ \built ->
     forM_ ["runtime.bin", "ram-push-manifest.json", "experiment.json"] $ \name ->
       B.readFile (R.pinnedDirectory built </> name) >>= writePrivateBytes (linkDirectory </> name)
   manifest <- R.readRamPushManifest (linkDirectory </> "ram-push-manifest.json")
@@ -422,7 +424,7 @@ run options = do
       ("the attached guest's key notification cells read " ++ hex sink ++ " and " ++ hex router)
     emulatorSnapshotSave emulator (SnapshotName "base")
     uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
-    installedOutcome <- runInstalled emulator receipt
+    installedOutcome <- runInstalled emulator workspace receipt
     emulatorTraceSitesReading emulator
       [ (unAddress keyEventEntry, keyEventSite, [])
       , (routerTaskAddress, routerTaskSite, []), (routerCodeAddress, routerCodeSite, []) ]
