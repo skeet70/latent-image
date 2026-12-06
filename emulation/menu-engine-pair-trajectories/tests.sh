@@ -6,8 +6,16 @@ D=emulation/menu-engine-pair-trajectories
 fixture=$D/default-sha256.json
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+# The pinned digests predate the presented-frame completion and the heap reads and sites; every trajectory carries both
+# heap forms.
 legacy_output() {
-  "$jq" 'walk(if type == "array" and length == 5 and (.[4] | type) == "object" and .[4].completion? == "presented-frame" then if (.[4] | keys) == ["completion"] then .[0:4] else .[4] |= del(.completion) end else . end)' "$tmp/output" > "$tmp/legacy"
+  "$jq" -e '
+    ([.trace_sites[] | select(.[1] | startswith("heap-extend")) | .[0]] == ["0072b110", "0089d110", "0089d188"]) and
+    all(.before_unload[], .after_unload[]; [.reads[]? | select(type == "array" and .[0] == "heap-break")] == [["heap-break", "00829a08", 4]])
+  ' "$tmp/output" > /dev/null
+  "$jq" '.trace_sites |= map(select(.[1] | startswith("heap-extend") | not))
+    | (.before_unload, .after_unload) |= map(if .reads then .reads |= map(select(type != "array" or .[0] != "heap-break")) else . end)
+    | walk(if type == "array" and length == 5 and (.[4] | type) == "object" and .[4].completion? == "presented-frame" then if (.[4] | keys) == ["completion"] then .[0:4] else .[4] |= del(.completion) end else . end)' "$tmp/output" > "$tmp/legacy"
   "$jq" -e 'all(.before_unload[] | select(.phase == "close-menu"); .steps[-1][4].completion == "presented-frame")' "$tmp/output" > /dev/null
 }
 while IFS=$'\t' read -r role name expected; do
@@ -129,4 +137,15 @@ done
 "$jq" '.before_unload[1].steps += [["down",1,5,33]]' emulation/modal75-picker-trajectories/picker-36.json > "$tmp/bank-page.json"
 "$jq" -L "$D" --arg role owned -f "$D/picker.jq" "$tmp/bank-page.json" > /dev/null
 if "$jq" -L "$D" --arg role owned --argjson composed true -f "$D/picker.jq" "$tmp/bank-page.json" > /dev/null 2>&1; then exit 1; fi
+"$jq" -n '{contexts: [
+  {site: "heap-extend", registers: {r0: "0x0", r1: "0x2000"}, memory: ["0010a900"]},
+  {site: "heap-extend-return", registers: {r0: "0xa91000"}, memory: ["0030a900"]},
+  {site: "heap-extend", registers: {r0: "0x0", r1: "0x1000"}, memory: ["0030a900"]},
+  {site: "heap-extend-correction-return", registers: {r0: "0xffffffff"}, memory: ["0030a900"]},
+  {site: "heap-extend-return", registers: {r0: "0xffffffff"}, memory: ["0030a900"]}]}' > "$tmp/session.json"
+"$jq" -n '[{reads: [{label: "heap-break", address: "0x00829a08", bytes: "0020a900"}]}, {reads: [{label: "heap-break", address: "0x00829a08", bytes: "0000a900"}]}]' > "$tmp/observations.json"
+"$jq" -n --slurpfile session "$tmp/session.json" --slurpfile observations "$tmp/observations.json" -f "$D/heap.jq" > "$tmp/heap.json"
+"$jq" -e '. == {schema: 1, peak_break: "0x00a93000", peak_bytes_from_arena_base: 136704, extensions: 3, refused_sbrk: 2}' "$tmp/heap.json" > /dev/null
+"$jq" -n '{contexts: []}' > "$tmp/session.json"
+if "$jq" -n --slurpfile session "$tmp/session.json" --slurpfile observations <(printf '[]') -f "$D/heap.jq" > /dev/null 2>&1; then exit 1; fi
 printf 'default trajectory bytes and opt-in render captures pass\n'

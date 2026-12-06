@@ -333,6 +333,16 @@ run() {
   guest "$name" "$role" "${3:-}" "$runs/$dir-runtime" "$runs/$dir-viewer.log" "$runs/$dir-run.json"
 }
 
+# heap.jq over RECEIPT's session and observations into $O/heap/DIR.json; a route without one fails.
+heap_summary() {
+  local receipt="$1" output="$O/heap/$2.json"
+  mkdir -p "$O/heap"
+  jq -n --slurpfile session "$receipt/emulator-session.json" --slurpfile observations <(jq -s . "$receipt"/e2e-observation-*.json) \
+    -f emulation/menu-engine-pair-trajectories/heap.jq > "$output.partial" && mv "$output.partial" "$output" \
+    || { rm -f "$output.partial"; printf '%s: no heap facts\n' "$2" >&2; return 2; }
+  printf '%s heap %s\n' "$2" "$(jq -c '{peak_break, refused_sbrk}' "$output")"
+}
+
 # Runs ROLE's guest into the receipt $runs4/NAME-ROLE[-SUFFIX] and binds a passing receipt's admission.
 guest() {
   local name="$1" role="$2" s="${3:+-$3}" dir="$1-$2${3:+-$3}" runtime="$4" log="$5" record="$6" runs="$runs4"
@@ -356,6 +366,7 @@ guest() {
     '{name:$name,role:$role,guest_exit_code:$status,started_unix_ns:$started,finished_unix_ns:$finished,elapsed_ns:$elapsed}' \
     > "$record"
   printf '%s exit=%s\n' "$dir" "$run_status"
+  heap_summary "$runs/$dir" "$dir" || return 2
   if [ "$run_status" -eq 0 ]; then
     admission_run bind "$name" "$role" --receipt "$runs/$dir" || return 2
   fi
@@ -380,6 +391,7 @@ composed_guest() {
     printf 'composed-guest runs inside the run that run NAME owned opens\n' >&2; return 2; }
   guest "$name" owned "$2" "$XM1_RUN_WORK/runtime" "$XM1_RUN_RESULT/viewer.log" "$XM1_RUN_RESULT/guest-run.json"
   status=$?
+  cp "$O/heap/$dir.json" "$XM1_RUN_RESULT/heap.json" || return 2
   if [ "$status" -eq 0 ]; then
     cp "$runs4/$dir/admission.json" "$runs4/$dir/e2e-result.json" "$XM1_RUN_RESULT/" || return 2
   elif [ -e "$runs4/$dir" ]; then

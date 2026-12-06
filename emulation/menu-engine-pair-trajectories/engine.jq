@@ -11,6 +11,14 @@ def render_banks:
 def task_table_reads: [
   ["task-records", "4005ff0c", 6720], ["task-definitions", "4005beac", 4800], ["task-stacks", "00a4a000", 20480]
 ];
+# The general heap's break word (heap.jq): read at every segment end, and at each extension's entry and at newlib
+# malloc_extend_top's two returns from it (r0 the old break, or -1 when refused).
+def heap_reads: [["heap-break", "00829a08", 4]];
+def heap_sites: [
+  ["0072b110", "heap-extend", {"reads": [["00829a08", 4]]}],
+  ["0089d110", "heap-extend-return", {"reads": [["00829a08", 4]]}],
+  ["0089d188", "heap-extend-correction-return", {"reads": [["00829a08", 4]]}]
+];
 def render_capture_reads: [
   ["render-osd-front", "008e21f8", 1], ["render-stage0-images", "008e2158", 8]
 ];
@@ -139,7 +147,7 @@ def engine_reads: [
   ["snapshot-depth1-1", "0093f6f8", 2948],
   ["snapshot-depth2-0", "009412d4", 2948],
   ["snapshot-depth2-1", "00941e58", 2948]
-] + task_table_reads + render_reads;
+] + task_table_reads + heap_reads + render_reads;
 # The stage entry reads the block and the last-move pair and keeps sp at each event; the kind
 # switch's lr tells stock 0xbf95c8's call from the nested calls under it.
 def engine_sites($role; $name): [
@@ -147,7 +155,7 @@ def engine_sites($role; $name): [
   ["00bfa234", "menu-kind-switch", {"lr": true}],
   ["00bfad04", "menu-seek", {"lr": true}],
   ["0063270c", "menu-event-post"]
-] + (if $role == "owned" then [["runtime:rb_unit_halt_site", "unit-halt"]]
+] + heap_sites + (if $role == "owned" then [["runtime:rb_unit_halt_site", "unit-halt"]]
      elif $role == "stock" then [] else error("role must be stock or owned") end) + render_sites($role; $name) + frame_sites + submission_sites
   # The owned frame step's front store (r2 = the incremented byte), its counterpart of render-osd-increment.
   + (if render_enabled and frame_record != null then [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] else [] end)
