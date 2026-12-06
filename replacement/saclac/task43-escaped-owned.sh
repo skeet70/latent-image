@@ -32,14 +32,14 @@ table=$work/task43-partial-table.json
   else "owner_offset\tfield\tword\tstaged_symbols\ttarget_offset", ($cells[] | [.[0], .[1], word(.[2]), .[2], .[3]] | join("\t")) end' < "$fields" > "$work/callback-targets.tsv"
 "$check" --stack-inventory "$elf" xm1_saclac_driver "$work/root-inventory.json" > /dev/null
 "$transfers" bind "$elf" "$work/root-inventory.json" "$declaration" "$work/bound.json"
-"$jq" --indent 2 --slurpfile bound "$work/bound.json" \
+"$jq" -c --slurpfile bound "$work/bound.json" \
   'del(.counterexample) | .sites |= [to_entries[] | .value as $row | $bound[0][.key] as $site | {symbol: $row.symbol, offset: $site.offset, evidence: $site.evidence, targets: $row.targets}]' \
   "$declaration" > "$table"
 "$escaped_stack" "$elf" "$work/body.bin" "$work/callback-targets.tsv" "$table" "$work/escaped.json"
 "$check" --stack-inventory --stack-table "$table" "$elf" xm1_saclac_driver "$work/inventory.json" > /dev/null
 target=$("$jq" -r --slurpfile d "$declaration" '$d[0].counterexample.target as $pattern | [.entries[] | .symbols[0] | select(test($pattern))]
   | if length == 1 then .[0] else error("the counterexample target pattern " + $pattern + " matches \(length) escaped entries") end' "$work/escaped.json")
-"$jq" -n --arg symbol "$target" --slurpfile d "$declaration" --slurpfile p "$table" --slurpfile i "$work/inventory.json" '
+"$jq" -cn --arg symbol "$target" --slurpfile d "$declaration" --slurpfile p "$table" --slurpfile i "$work/inventory.json" '
   $d[0].counterexample.sites as $pattern | [$i[0].sites[] | select(.symbol | test($pattern))] as $enter
   | if ($enter | map(.symbol) | unique | length) != 1 then error("the counterexample site pattern " + $pattern + " matches sites in \($enter | map(.symbol) | unique | length) functions") else . end
   | $p[0] | reduce ($enter[] | {symbol, offset}) as $site (.;
