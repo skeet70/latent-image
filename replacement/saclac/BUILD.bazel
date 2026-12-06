@@ -1142,6 +1142,7 @@ filegroup(
     srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + [
         "BUILD.bazel",
         "Replacement/Saclac/Artifact.hs",
+        "Replacement/Saclac/RenderUnit.hs",
         "//replacement/saclac/config:src/stock.rs",
         "//replacement/saclac/imaging:src/stock.rs",
         "//replacement/saclac/lens_drive:src/stock.rs",
