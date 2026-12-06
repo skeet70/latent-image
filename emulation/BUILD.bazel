@@ -1403,6 +1403,7 @@ haskell_binary(
         ":modal-observation",
         ":composed-unit",
         ":presentation-sites",
+        ":bridge-boot",
         ":no-push-session",
         ":ui-trajectory-lib",
         ":live-settings-lib",
@@ -1460,6 +1461,7 @@ haskell_test(
         ":modal-observation",
         ":composed-unit",
         ":presentation-sites",
+        ":bridge-boot",
         ":no-push-session",
         ":ui-trajectory-lib",
         ":live-settings-lib",
@@ -3286,6 +3288,19 @@ haskell_library(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+    ],
+)
+
+haskell_library(
+    name = "bridge-boot",
+    srcs = ["Emulation/BridgeBoot.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":fujimod-paths",
+        ":presentation-sites",
+        "//host:base",
     ],
 )
 

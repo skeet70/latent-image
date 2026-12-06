@@ -38,7 +38,8 @@ import Emulation.Symbols (SymbolTable, parseSymbolTable, resolveSymbol)
 import qualified Emulation.Symbols as Symbols
 import Emulation.ComposedUnit
 import Emulation.NoPushSession (noPushFailed, noPushQualified, noPushSessionKind)
-import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..), presentationSitesArguments)
+import Emulation.BridgeBoot (BridgeBoot (..), bridgeBootArguments)
+import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
 import Emulation.PreservationObservation
 import Emulation.ModalObservation
 import Emulation.ModalWatchStream (compactFinalWatch, readFinalModalWatch)
@@ -356,14 +357,13 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
     require (null (fixedSceneFrame settings)) "the FujiMod RAM-push bridge takes no --fixed-scene-frame"
     require (null (stackObservation settings) || boot == FreshBoot) "a stack observation starts at a fresh boot"
     pure (fujimodBridge bridge,
-      [ "--run", fujimodRunDocument bridge
-      , "--boot-rom", fujimodBootRom bridge
-      , "--installed-dat", installedMedia
-      , "--adjustment-nand", adjustmentNand
-      , "--output", output
-      , "--ram-push-checkpoints", checkpointRoot settings
-      ] ++ freshArguments ++ ["--af-prestate-proof" | isJust (afOwnershipPlanFile settings)] ++ cardArguments card ++ attachHoldArguments (attachHold settings)
-        ++ maybe [] presentationSitesArguments (presentationSites settings) ++ ["--capture-ram" | ramCapture settings == CaptureRam]
+      bridgeBootArguments BridgeBoot
+        { bootRunDocument = fujimodRunDocument bridge, bootRom = fujimodBootRom bridge, bootDat = installedMedia
+        , bootNand = adjustmentNand, bootOutput = output, bootCheckpoints = checkpointRoot settings
+        , bootFresh = boot == FreshBoot, bootCard = case card of CardBacked image -> Just image; Cardless -> Nothing
+        , bootPresentation = presentationSites settings }
+        ++ ["--af-prestate-proof" | isJust (afOwnershipPlanFile settings)] ++ attachHoldArguments (attachHold settings)
+        ++ ["--capture-ram" | ramCapture settings == CaptureRam]
         ++ maybe [] stackObservationArguments (stackObservation settings)
         ++ lzDiagnosticArguments (lzDiagnostics settings))
   (RetainedRuntime, CardBacked cardImage) -> do
@@ -401,8 +401,6 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
       StrictUiConversion -> []
       DeclaredUiCpuFallback -> ["--ui-conversion-profile", "declared-ui-cpu-fallback"]
     frameArguments = fixedSceneFrameArguments (fixedSceneFrame settings)
-    cardArguments (CardBacked image) = ["--sd-card-image", image]
-    cardArguments Cardless = []
     retainedTracker = do
       require (not (isJust (presentationSites settings))) "owned presentation sites require the FujiMod bridge"
       require (null (stackObservation settings)) "a stack observation requires the FujiMod bridge"

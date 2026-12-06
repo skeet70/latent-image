@@ -1,21 +1,27 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | file-service-observe observe --role stock|owned --update DAT --image4 ID4 --run JSON
---     --boot-rom ROM --adjustment-nand NAND [--card IMG] [--route KEY,...] [--chunk-ticks N] --bridge BRIDGE --output NEW_DIR
---     [--body BIN] [--composed-elf ELF --composed-publications JSON]
+--     --boot-rom ROM --adjustment-nand NAND [--card IMG] [--route KEY,...] [--chunk-ticks N] --output NEW_DIR
+--     [--body BIN] (--bridge BRIDGE | --composed-elf ELF --composed-publications JSON)
+--     [--trace-sites JSON] [--read-range [LOW,HIGH]]
 --   file-service-observe compare STOCK_DIR OWNED_DIR OWNED_SYMBOLS OUTPUT_JSON
 --
--- observe: fresh-boots the RAM-push bridge with trace sites at the 29 file-service entries and
+-- observe: fresh-boots the DAT with trace sites at the 29 file-service entries and
 -- the media task's request workers, a write watch over the result slot, mediamsg session and
 -- open set, and a fetch watch over the retired extents minus the entry veneer words. After
 -- attach it presses the route keys (by default PLAY and the playback keys), idles a fixed budget
 -- after each, and captures the screen. The budget is in instructions, or in board ticks with
 -- --chunk-ticks.
 --
--- An owned role whose DAT is a composed fixed image (#176) names its bank ELF and staged publications: the
--- bridge tracks the image's owned frame step, the guest must hold the unit rows and modal code at attach, each
--- step's fetch watch also covers the unit's stock bodies, which no step may fetch, and at the route's end the
--- engine stack's guard band must hold its paint and the unit must not have halted.
+-- BRIDGE launches the RAM-push bridge, which boots the DAT alone. An owned role whose DAT is a composed fixed image
+-- (#176) names its bank ELF and staged publications in place of BRIDGE and runs in xm1-viewer's fresh-boot composed
+-- session: the guest must hold the unit rows and modal code at attach, each step's fetch watch also covers the unit's
+-- stock bodies, which no step may fetch, and at the route's end the engine stack's guard band must hold its paint and
+-- the unit must not have halted.
+--
+-- --trace-sites adds labelled sites (an object of hex address to label; a label replaces the observer's own at the
+-- same address). --read-range watches a range for reads and writes from reset and in every step, and keeps each
+-- step's whole watch reply in watches.jsonl.
 --
 -- compare: the calls whose return address lies outside the retired extents and the owned body
 -- (`__fixed_body_start` to `__fixed_body_end` in OWNED_SYMBOLS) are the component's interface.
@@ -42,7 +48,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import Data.IORef
-import Data.List (isPrefixOf, sort, sortOn)
+import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Maybe (fromMaybe, mapMaybe)
@@ -52,11 +58,12 @@ import Data.Word (Word32, Word8)
 import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
+import Emulation.BridgeBoot (BridgeBoot (..), composedSessionBridge)
 import Emulation.ComposedUnit (EngineStack (..), EngineStackReading (..), GuestMismatch (..), HaltSite (..), bindComposedImage, composedEngineStack, composedGuarded, composedGuestMismatch, composedHalt, composedImageJson, composedPresentationSites, engineStackReadingJson, haltRecordJson, readEngineStack, readHaltRecord)
 import Emulation.ModalObservation (modalStockBody)
-import Emulation.PresentationSites (presentationSitesArguments)
 import Emulation.WatchObservation (watchRangeBounds)
 import Numeric (readHex, showHex)
+import Replacement.FileService.ObserveSession (GuestRange (..), ObservedSite (..), Session (..), observationSpec, parseGuestRange, sessionCommand, watchBegin)
 import Replacement.FileService.Payload (payloadDefined)
 import qualified Replacement.FixedImage.Layout as Layout
 import System.Directory (createDirectory, doesPathExist, makeAbsolute)
@@ -80,6 +87,10 @@ data Worker = Worker {workerCode :: Word32, workerAddress :: Address}
 -- | A half-open guest address range.
 data Span = Span Address Address
 
+-- | Boots the DAT through a named bridge launcher, or in xm1-viewer's composed session for a bank ELF and its staged
+-- publications.
+data Launch = LaunchBridge FilePath | LaunchComposed FilePath FilePath
+
 data Inputs = Inputs
   { inputRole :: Role
   , inputUpdate :: FilePath
@@ -88,12 +99,13 @@ data Inputs = Inputs
   , inputRom :: FilePath
   , inputNand :: FilePath
   , inputCard :: Maybe FilePath
-  , inputBridge :: FilePath
+  , inputLaunch :: Launch
   , inputOutput :: FilePath
   , inputChunkTicks :: Maybe Tick
   , inputRoute :: [CrawlKey]
   , inputBody :: Maybe FilePath
-  , inputComposed :: Maybe (FilePath, FilePath)
+  , inputTraceSites :: Maybe FilePath
+  , inputReadRange :: Maybe GuestRange
   }
 
 entries :: [Entry]
@@ -242,9 +254,6 @@ fetchSpans = concatMap split retired
 hexWord :: Word32 -> String
 hexWord w = "0x" ++ showHex w ""
 
-siteKey :: Address -> K.Key
-siteKey (Address a) = K.fromString (hexWord a)
-
 spanValue :: Span -> Value
 spanValue (Span (Address s) (Address e)) = A.toJSON [s, e]
 
@@ -305,8 +314,9 @@ parseInputs :: [String] -> IO Inputs
 parseInputs arguments = do
   pairs <- collect arguments
   let values = M.fromList pairs
-      names = ["role", "update", "image4", "run", "boot-rom", "adjustment-nand", "bridge", "output"]
-  need (length pairs == M.size values && M.keys (foldr M.delete values ["card", "route", "chunk-ticks", "body", "composed-elf", "composed-publications"]) == sort names) "observe requires each of --role --update --image4 --run --boot-rom --adjustment-nand --bridge --output once, and at most one --card, --route, --chunk-ticks, --body, --composed-elf and --composed-publications"
+      names = ["role", "update", "image4", "run", "boot-rom", "adjustment-nand", "output"]
+      optional = ["card", "route", "chunk-ticks", "body", "bridge", "composed-elf", "composed-publications", "trace-sites", "read-range"]
+  need (length pairs == M.size values && M.keys (foldr M.delete values optional) == sort names) "observe requires each of --role --update --image4 --run --boot-rom --adjustment-nand --output once, and at most one --card, --route, --chunk-ticks, --body, --bridge, --composed-elf, --composed-publications, --trace-sites and --read-range"
   role <- case values M.! "role" of
     "stock" -> pure Stock
     "owned" -> pure Owned
@@ -318,17 +328,19 @@ parseInputs arguments = do
   keys <- case M.lookup "route" values of
     Nothing -> pure playbackRoute
     Just text -> mapM crawlKey (splitOn text)
-  composed <- case (M.lookup "composed-elf" values, M.lookup "composed-publications" values) of
-    (Nothing, Nothing) -> pure Nothing
-    (Just elf, Just publications) | role == Owned -> pure (Just (elf, publications))
-    _ -> ioError (userError "--composed-elf and --composed-publications name an owned role's composed image together")
+  launch <- case (M.lookup "bridge" values, M.lookup "composed-elf" values, M.lookup "composed-publications" values) of
+    (Just bridge, Nothing, Nothing) -> pure (LaunchBridge bridge)
+    (Nothing, Just elf, Just publications) | role == Owned -> pure (LaunchComposed elf publications)
+    _ -> ioError (userError "observe takes --bridge, or for an owned role's composed image --composed-elf and --composed-publications in its place")
+  readRange <- traverse (either (ioError . userError . ("--read-range: " ++)) pure . parseGuestRange) (M.lookup "read-range" values)
   pure
     Inputs
       { inputRole = role, inputUpdate = values M.! "update", inputImage4 = values M.! "image4"
       , inputRun = values M.! "run", inputRom = values M.! "boot-rom", inputNand = values M.! "adjustment-nand"
-      , inputCard = M.lookup "card" values, inputBridge = values M.! "bridge", inputOutput = values M.! "output"
+      , inputCard = M.lookup "card" values, inputLaunch = launch, inputOutput = values M.! "output"
       , inputChunkTicks = chunkTicks
-      , inputRoute = keys, inputBody = M.lookup "body" values, inputComposed = composed
+      , inputRoute = keys, inputBody = M.lookup "body" values
+      , inputTraceSites = M.lookup "trace-sites" values, inputReadRange = readRange
       }
   where
     collect [] = pure []
@@ -386,14 +398,6 @@ stateReads = A.toJSON [[s, e - s] | Span (Address s) (Address e) <- [resultSlot,
 writeSpans :: [Span]
 writeSpans = [resultSlot, sessionAndOpenSet, Span (Address 0x910140) (Address 0x910208)]
 
-mergedSpans :: [Span] -> [Span]
-mergedSpans = foldr merge [] . sortOn (\(Span s _) -> s)
-  where
-    merge range [] = [range]
-    merge (Span s e) (Span s' e' : rest)
-      | e >= s' = Span s (max e e') : rest
-      | otherwise = Span s e : Span s' e' : rest
-
 -- | Fetch records per retired extent and per PC; write records without the role-specific PC,
 -- instruction count and tick.
 watchSummary :: Value -> Value
@@ -444,10 +448,13 @@ observeMain inputs = do
 
 observe :: Inputs -> FilePath -> (K.Key -> Value -> IO ()) -> IO ()
 observe inputs directory record = do
-  let named = [("update", inputUpdate inputs), ("image4", inputImage4 inputs), ("run", inputRun inputs), ("boot-rom", inputRom inputs)
-              ,("adjustment-nand", inputNand inputs), ("bridge", inputBridge inputs)] ++ [("card", card) | Just card <- [inputCard inputs]]
+  let launch = case inputLaunch inputs of
+        LaunchBridge bridge -> [("bridge", bridge)]
+        LaunchComposed elf publications -> [("bridge", composedSessionBridge), ("composed-elf", elf), ("composed-publications", publications)]
+      named = [("update", inputUpdate inputs), ("image4", inputImage4 inputs), ("run", inputRun inputs), ("boot-rom", inputRom inputs)
+              ,("adjustment-nand", inputNand inputs)] ++ launch ++ [("card", card) | Just card <- [inputCard inputs]]
               ++ [("body", body) | Just body <- [inputBody inputs]]
-              ++ concat [[("composed-elf", elf), ("composed-publications", publications)] | Just (elf, publications) <- [inputComposed inputs]]
+              ++ [("trace-sites", sites) | Just sites <- [inputTraceSites inputs]]
   paths <- M.fromList <$> mapM (\(name, path) -> (,) name <$> makeAbsolute path) named
   bindings <- forM (M.toList paths) $ \(name, path) -> do
     digest <- sha256File path
@@ -471,6 +478,13 @@ observe inputs directory record = do
       image <- bindComposedImage <$> B.readFile elf <*> B.readFile publications
       either (ioError . userError . ("composed image: " ++)) (\bound -> Just bound <$ record "composed" (composedImageJson bound)) image
     _ -> pure Nothing
+  traced <- case M.lookup "trace-sites" paths of
+    Nothing -> pure []
+    Just path -> loadJson path >>= \value -> case value of
+      Object labels -> forM (KM.toList labels) $ \(address, label) -> case (hexValue (String (K.toText address)), label) of
+        (Just a, String text) -> pure (ObservedSite a (T.unpack text) Nothing)
+        _ -> ioError (userError "--trace-sites maps 0x addresses to labels")
+      _ -> ioError (userError "--trace-sites maps 0x addresses to labels")
   let unitBodies = [Span (Address (fromIntegral low)) (Address (fromIntegral high))
                    | image <- maybe [] pure composed, range <- composedGuarded image ++ [modalStockBody], let (low, high) = watchRangeBounds range]
   let sites =
@@ -478,33 +492,19 @@ observe inputs directory record = do
           ++ [(workerAddress w, "worker:" ++ hexWord (workerCode w), workerCapture) | w <- workers]
           ++ [(Address a, "backend:" ++ backendName b, backendCapture b) | (a, b) <- backends]
           ++ concat [[(Address a, "divide-call:" ++ hexWord a, noCapture), (Address (a + 4), "divide-return:" ++ hexWord a, noCapture)] | a <- calls]
-      writes = map spanValue writeSpans
-      fetches = map spanValue fetchSpans
-      spec =
-        object
-          [ "schema" .= (1 :: Int)
-          , "sites" .= object [siteKey a .= label | (a, label, _) <- sites]
-          , "reads" .= object [siteKey a .= stateReads | (a, _, _) <- sites]
-          , "captures" .= object [siteKey a .= capture | (a, _, capture) <- sites]
-          , "task" .= ("logical" :: T.Text)
-          , "hit_limit" .= hitLimit
-          , "write_ranges" .= writes
-          , "fetch_ranges" .= fetches
-          , "watch_limit" .= watchLimit
-          ]
+      guestRange (Span (Address s) (Address e)) = GuestRange s e
+      readRanges = maybe [] pure (inputReadRange inputs)
+      spec = observationSpec ([ObservedSite a label (Just (stateReads, capture)) | (Address a, label, capture) <- sites] ++ traced)
+        hitLimit (map guestRange writeSpans) (map guestRange fetchSpans) readRanges watchLimit
       specPath = directory </> "spec.json"
-      watch =
-        object
-          [ "command" .= ("watch-begin" :: T.Text), "views" .= ("fixed" :: T.Text), "limit" .= watchLimit
-          , "ranges" .= map spanValue (mergedSpans (writeSpans ++ fetchSpans ++ unitBodies))
-          , "write_ranges" .= writes, "fetch_ranges" .= (fetches ++ map spanValue unitBodies) ]
-      bridgeArguments =
-        [ "--run", paths M.! "run", "--boot-rom", paths M.! "boot-rom", "--installed-dat", paths M.! "update"
-        , "--adjustment-nand", paths M.! "adjustment-nand"
-        , "--output", directory, "--ram-push-checkpoints", directory </> "unused-checkpoints"
-        , "--fresh-boot", "--reset-observation", specPath ]
-        ++ maybe [] (\card -> ["--sd-card-image", card]) (M.lookup "card" paths)
-        ++ maybe [] (presentationSitesArguments . composedPresentationSites) composed
+      watch = watchBegin watchLimit (map guestRange writeSpans) (map guestRange (fetchSpans ++ unitBodies)) readRanges
+      boot = BridgeBoot
+        { bootRunDocument = paths M.! "run", bootRom = paths M.! "boot-rom", bootDat = paths M.! "update"
+        , bootNand = paths M.! "adjustment-nand", bootOutput = directory, bootCheckpoints = directory </> "unused-checkpoints"
+        , bootFresh = True, bootCard = M.lookup "card" paths, bootPresentation = Nothing }
+      session = maybe (NamedBridge (paths M.! "bridge")) (ComposedSession . composedPresentationSites) composed
+      (executable, bridgeArguments) = sessionCommand session boot specPath
+      keepWatch observed = unless (null readRanges) (BL.appendFile (directory </> "watches.jsonl") (A.encode observed <> "\n"))
   BL.writeFile specPath (A.encode spec <> "\n")
   record "workers" (A.toJSON [object ["code" .= workerCode w, "address" .= a] | w <- workers, let Address a = workerAddress w])
   record "route" (A.toJSON (map crawlKeyWire (inputRoute inputs)))
@@ -531,7 +531,7 @@ observe inputs directory record = do
           media <- emulatorBridgeCommand emulator (object ["command" .= ("media-state" :: T.Text)])
           pure (object ["idle" .= ran, "media" .= media])
         saveSteps = BL.writeFile (directory </> "steps.json") . A.encode . reverse =<< readIORef steps
-    bracket (startEmulator (paths M.! "bridge") directory bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, ()) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
+    bracket (startEmulator executable directory bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, ()) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
       need (bootStart start == FreshBootStart) "bridge did not fresh boot"
       record "emulator_start" (startRecord start)
       forM_ composed $ \image -> composedGuestMismatch (emulatorReadMemory emulator) image >>= \mismatch -> case mismatch of
@@ -551,6 +551,7 @@ observe inputs directory record = do
         settled <- idle emulator settleChunks
         observed <- emulatorWatchEnd emulator
         modifyIORef' unitFetches (+ unitFetchCount unitBodies observed)
+        keepWatch observed
         last' <- drain emulator
         screen <- emulatorCapture emulator ("step-" ++ show index)
         state <- emulatorBridgeCommand emulator (object ["command" .= ("ui-state" :: T.Text)])
@@ -564,6 +565,7 @@ observe inputs directory record = do
       settled <- idle emulator finalChunks
       observed <- emulatorWatchEnd emulator
       modifyIORef' unitFetches (+ unitFetchCount unitBodies observed)
+      keepWatch observed
       last' <- drain emulator
       screen <- emulatorCapture emulator "final"
       modifyIORef' steps (object ["step" .= (length (inputRoute inputs) + 1), "key" .= Null, "hits" .= [first, last'], "idle" .= settled, "watch" .= watchSummary observed, "screen" .= screen] :)
@@ -934,7 +936,7 @@ compareMain stockDir ownedDir symbols output = do
       ownedRole = field "role" ownedReceipt == String (roleName Owned)
       equal = behaviorEqual && (not ownedRole || ownedFetches == 0)
       sharedInputs receipt = case field "inputs" receipt of
-        Object fields -> Object (KM.delete "update" (KM.delete "body" fields))
+        Object fields -> Object (foldr KM.delete fields ["update", "body", "bridge", "composed-elf", "composed-publications", "trace-sites"])
         other -> other
   BL.writeFile output $ A.encode $ object
     [ "schema" .= (1 :: Int)

@@ -31,7 +31,7 @@ genrule(
 
 haskell_library(
     name = "native-lib",
-    srcs = glob(["Replacement/FileService/*.hs"], exclude = ["Replacement/FileService/Payload.hs"]),
+    srcs = glob(["Replacement/FileService/*.hs"], exclude = ["Replacement/FileService/Payload.hs", "Replacement/FileService/ObserveSession.hs"]),
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     src_strip_prefix = ".",
     deps = [
@@ -113,18 +113,35 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "observe-session",
+    srcs = ["Replacement/FileService/ObserveSession.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        "//emulation:bridge-boot",
+        "//emulation:presentation-sites",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:text",
+    ],
+)
+
 haskell_binary(
     name = "file-service-observe",
     srcs = ["ObserveMain.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-rtsopts"],
     main_file = "ObserveMain.hs",
     deps = [
+        ":observe-session",
         ":payload",
+        "//emulation:bridge-boot",
         "//emulation:case-sha256",
         "//emulation:composed-unit",
         "//emulation:emulator-usb",
         "//emulation:modal-observation",
-        "//emulation:presentation-sites",
         "//emulation:watch-observation",
         "//host:aeson",
         "//host:base",
@@ -154,6 +171,24 @@ haskell_test(
         "//host:filepath",
         "//host:process",
         "//host:text",
+    ],
+)
+
+haskell_test(
+    name = "observe-session-tests",
+    size = "small",
+    srcs = ["ObserveSessionTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    main_file = "ObserveSessionTests.hs",
+    deps = [
+        ":observe-session",
+        "//emulation:bridge-boot",
+        "//emulation:fujimod-paths",
+        "//emulation:presentation-sites",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
     ],
 )
 
