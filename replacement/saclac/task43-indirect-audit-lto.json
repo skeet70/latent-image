@@ -1,35 +1,23 @@
 {
-  "schema": 1,
-  "status": "refused",
-  "elf_sha256": "9be0bb2955423dde24c492313a434b9b262a0c870b0f5bbc6faad743110773e8",
-  "body_sha256": "3fe6707bb40b6e59ae6c8ff9045fdb8fb8eae363f4b666c75e3a97d1ff0bbba0",
-  "task43_stack_bytes": 32768,
-  "direct_owned_stack_bytes": 19824,
+  "body_sha256": "d9c23c992f67d22734c96bc5035f96fce2ff21e05cb2df9106c4dd7fb50350c1",
+  "declared_transfer_rows": 1112,
   "direct_callback_allowance_bytes": 2576,
-  "stock_reserve_bytes": 4096,
-  "guard_band_bytes": 4096,
+  "direct_owned_stack_bytes": 19824,
+  "elf_sha256": "e2d1fcec3abe388f7374b9ba261221e971230a6cfb684103c40f6300bd6e9ad0",
   "escaped_owned_receipt": "task43-escaped-owned.jsonl",
   "finite_producer_provenance": "task43-retained-provenance.jsonl",
-  "transfer_table": "task43-transfer-table.json",
-  "linked_register_transfer_count": 1115,
-  "declared_transfer_rows": 1105,
-  "owned_fallback_bytes": null,
-  "owned_fallback_refusal": {
-    "status": "No strict callback closure",
-    "cycle": "Recursion 11888680",
-    "strict_refusals": 105
-  },
+  "guard_band_bytes": 4096,
   "guard_limits": {
     "detection": "Only at receive-cycle checks; a frame can step over the band, and a same-paint write is invisible.",
     "halt": "The halt masks IRQ/FIQ on core 0 only. Core 1, DMA and already issued IRQ-completed operations continue.",
     "owned_frames_larger_than_band": [
       {
-        "symbol": "shot_sequence::pipeline_work::PipelineWork::effect",
-        "frame_bytes": 7112
+        "frame_bytes": 7112,
+        "symbol": "shot_sequence::pipeline_work::PipelineWork::effect"
       },
       {
-        "symbol": "saclac_calc::adjust::motion::prepare",
-        "frame_bytes": 6744
+        "frame_bytes": 6744,
+        "symbol": "saclac_calc::adjust::motion::prepare"
       }
     ]
   },
@@ -37,155 +25,155 @@
     "scope": "Static stock depth from StockDepthProbe on the LTO retained target set; each reader also has a stock witness in task43-retained-provenance.jsonl.",
     "targets": [
       {
-        "target": "0x74e648",
-        "stack_bytes": 52
+        "stack_bytes": 52,
+        "target": "0x74e648"
       },
       {
-        "target": "0x7503ec",
-        "stack_bytes": 52
+        "stack_bytes": 52,
+        "target": "0x7503ec"
       },
       {
-        "target": "0x74fc64",
-        "stack_bytes": 52
+        "stack_bytes": 52,
+        "target": "0x74fc64"
       },
       {
-        "target": "0x74f9a4",
-        "stack_bytes": 52
+        "stack_bytes": 52,
+        "target": "0x74f9a4"
       },
       {
-        "target": "0x74fa2c",
-        "stack_bytes": 52
+        "stack_bytes": 52,
+        "target": "0x74fa2c"
       }
     ]
   },
   "kernel_slot_edges": [
     {
       "call_symbol": "Backend::flags_clear",
+      "owned_bytes": 432,
       "site": "0xaa96c0",
       "slot": "0x90",
       "target": "0x485c0",
-      "target_symbol": "xm1_rtos_objects_family_flag_clear_a",
-      "owned_bytes": 432
+      "target_symbol": "xm1_rtos_objects_family_flag_clear_a"
     },
     {
       "call_symbol": "Backend::flags_wait_any",
+      "owned_bytes": 432,
       "site": "0xaa9a64",
       "slot": "0x9c",
       "target": "0x48b30",
-      "target_symbol": "xm1_rtos_objects_family_flag_timed_wait_a",
-      "owned_bytes": 432
+      "target_symbol": "xm1_rtos_objects_family_flag_timed_wait_a"
     },
     {
       "call_symbol": "Backend::message_receive",
+      "owned_bytes": 668,
       "site": "0xaa9bec",
       "slot": "0xc8",
       "target": "0x4a56c",
-      "target_symbol": "xm1_rtos_data_queue_receive_timeout",
-      "owned_bytes": 668
+      "target_symbol": "xm1_rtos_data_queue_receive_timeout"
     },
     {
       "call_symbol": "Backend::message_receive",
+      "owned_bytes": 284,
       "site": "0xaa9c4c",
       "slot": "0xf8",
       "target": "0x4bab8",
-      "target_symbol": "xm1_rtos_fixed_pool_release",
-      "owned_bytes": 284
+      "target_symbol": "xm1_rtos_fixed_pool_release"
     },
     {
       "call_symbol": "Backend::message_post",
+      "owned_bytes": 112,
       "site": "0xaa9888",
       "slot": "0x170",
       "target": "0x411cc",
-      "target_symbol": "xm1_rtos_fixed_pool_poll_unchecked",
-      "owned_bytes": 112
+      "target_symbol": "xm1_rtos_fixed_pool_poll_unchecked"
     },
     {
       "call_symbol": "Backend::message_post",
+      "owned_bytes": 668,
       "site": "0xaa992c",
       "slot": "0xac",
       "target": "0x49308",
-      "target_symbol": "xm1_rtos_data_queue_send_poll",
-      "owned_bytes": 668
+      "target_symbol": "xm1_rtos_data_queue_send_poll"
     },
     {
       "call_symbol": "Backend::message_post",
+      "owned_bytes": 668,
       "site": "0xaa992c",
       "slot": "0xb0",
       "target": "0x49528",
-      "target_symbol": "xm1_rtos_data_queue_send_poll_handler",
-      "owned_bytes": 668
+      "target_symbol": "xm1_rtos_data_queue_send_poll_handler"
     },
     {
       "call_symbol": "Backend::message_post",
+      "owned_bytes": 284,
       "site": "0xaa9968",
       "slot": "0xf8",
       "target": "0x4bab8",
-      "target_symbol": "xm1_rtos_fixed_pool_release",
-      "owned_bytes": 284
+      "target_symbol": "xm1_rtos_fixed_pool_release"
     },
     {
       "call_symbol": "shutdown_rtos::native::post_to",
+      "owned_bytes": 8,
       "site": "0xab0e4c",
       "slot": "0x148",
       "target": "0x4cbd8",
-      "target_symbol": "xm1_rtos_own_first_slot_148",
-      "owned_bytes": 8
+      "target_symbol": "xm1_rtos_own_first_slot_148"
     },
     {
       "call_symbol": "shutdown_rtos::native::post_to",
+      "owned_bytes": 112,
       "site": "0xab0e84",
       "slot": "0x170",
       "target": "0x411cc",
-      "target_symbol": "xm1_rtos_fixed_pool_poll_unchecked",
-      "owned_bytes": 112
+      "target_symbol": "xm1_rtos_fixed_pool_poll_unchecked"
     },
     {
       "call_symbol": "shutdown_rtos::native::post_to",
+      "owned_bytes": 668,
       "site": "0xab0eec",
       "slot": "0xac",
       "target": "0x49308",
-      "target_symbol": "xm1_rtos_data_queue_send_poll",
-      "owned_bytes": 668
+      "target_symbol": "xm1_rtos_data_queue_send_poll"
     },
     {
       "call_symbol": "shutdown_rtos::native::post_to",
+      "owned_bytes": 668,
       "site": "0xab0eec",
       "slot": "0xb0",
       "target": "0x49528",
-      "target_symbol": "xm1_rtos_data_queue_send_poll_handler",
-      "owned_bytes": 668
+      "target_symbol": "xm1_rtos_data_queue_send_poll_handler"
     },
     {
       "call_symbol": "shutdown_rtos::native::post_to",
+      "owned_bytes": 284,
       "site": "0xab0f18",
       "slot": "0xf8",
       "target": "0x4bab8",
-      "target_symbol": "xm1_rtos_fixed_pool_release",
-      "owned_bytes": 284
+      "target_symbol": "xm1_rtos_fixed_pool_release"
     },
     {
       "call_symbol": "shutdown_rtos::native::interface",
+      "owned_bytes": 8,
       "site": "0xab0f50",
       "slot": "0x1618",
       "target": "0x412bc",
-      "target_symbol": "xm1_rtos_own_first_slot_1618",
-      "owned_bytes": 8
+      "target_symbol": "xm1_rtos_own_first_slot_1618"
     },
     {
       "call_symbol": "xm1_power_current_task",
+      "owned_bytes": 24,
       "site": "0xab08dc",
       "slot": "0x16c",
       "target": "0x4118c",
-      "target_symbol": "xm1_rtos_own_first_slot_16c",
-      "owned_bytes": 24
+      "target_symbol": "xm1_rtos_own_first_slot_16c"
     },
     {
       "call_symbol": "NativeShutdownRtos::current_task",
+      "owned_bytes": 24,
       "site": "0xab18bc",
       "slot": "0x16c",
       "target": "0x4118c",
-      "target_symbol": "xm1_rtos_own_first_slot_16c",
-      "owned_bytes": 24
+      "target_symbol": "xm1_rtos_own_first_slot_16c"
     },
     {
       "call_symbol": "xm1_kernel_enter_slot",
@@ -205,304 +193,425 @@
       ]
     }
   ],
-  "stock_same_cell": [
-    {
-      "call_symbol": "Backend::message_post",
-      "site": "0xaa9860",
-      "cell": "0x4089ea94",
-      "targets": [
-        "0x723330",
-        "0x726478"
-      ],
-      "stock_call": [
-        "0x7250cc"
-      ],
-      "stock_load": [
-        "0x7250c4"
-      ]
-    },
-    {
-      "call_symbol": "Backend::message_post",
-      "site": "0xaa9984",
-      "cell": "0x4089ea8c",
-      "targets": [
-        "0x723330",
-        "0x72835c"
-      ],
-      "stock_call": [
-        "0x7233ac"
-      ],
-      "stock_load": [
-        "0x7233a8"
-      ]
-    },
-    {
-      "call_symbol": "slot_table::messages::report",
-      "site": "0xaa972c",
-      "cell": "0x4089ea8c",
-      "targets": [
-        "0x723330",
-        "0x72835c"
-      ],
-      "stock_call": [
-        "0x7233ac"
-      ],
-      "stock_load": [
-        "0x7233a8"
-      ]
-    },
-    {
-      "call_symbol": "xm1_power_service_post_trace",
-      "site": "0xab0ff0",
-      "cell": "0x4089ea94",
-      "targets": [
-        "0x723330",
-        "0x726478"
-      ],
-      "stock_call": [
-        "0x7250cc"
-      ],
-      "stock_load": [
-        "0x7250c4"
-      ]
-    },
-    {
-      "call_symbol": "diagnostics::native::dispatch_error",
-      "site": "0xab11b0",
-      "cell": "0x4089ea8c",
-      "targets": [
-        "0x723330",
-        "0x72835c"
-      ],
-      "stock_call": [
-        "0x7233ac"
-      ],
-      "stock_load": [
-        "0x7233a8"
-      ]
-    },
-    {
-      "call_symbol": "diagnostics::native::publish",
-      "site": "0xab07d4",
-      "cell": "0x4004f15c",
-      "targets": [
-        "0x6470fc"
-      ],
-      "stock_call": [
-        "0x41598"
-      ],
-      "stock_load": [
-        "0x41578"
-      ]
-    }
+  "limitations": [
+    "Only writer of each hook, slot and callback word: the scan finds stores through constant-formed addresses across the staged images, both loaders and the bank. Stores through pointers computed at run time are premised not to reach these words.",
+    "Slot targets are loader A's. Task 43 is class 1 and runs on kernel 0, core 0; loader B's slot addresses are not declared.",
+    "call_argument's targets assume no stock task re-sends a received 0x3b07 or 0x3b08 message.",
+    "The three power hook rows (publish, post_trace, dispatch_error) declare each word's whole value set. That set rests on each word having one writer whose every caller passes the declared value (0x69d184, 0x69d1f8, and 0x647390 and 0x6473cc), and on no owned installer for xm1_power_diagnostic_report_status or xm1_power_owned_service_trace being linked.",
+    "The geometry stop completions come from tracing every store the formed-base scan finds to the six controller-block completion words back to its callers arguments along the straight line before each store, branching into a label after a return; other paths into labels are not followed."
   ],
+  "linked_register_transfer_count": 1115,
+  "open_sites": [],
+  "outside_task43": {
+    "scope": "Register calls in the expanded inventory outside task 43 root inventory, declared in requal/indirect/hand-rows-file.json and bound only by the bank-bounds step. Their targets are other clients callbacks run on the media path, so no task-43 provenance record applies.",
+    "sites": [
+      {
+        "call_symbol": "xm1_file_service_open",
+        "owned_targets": [
+          "geometry_services::file_opened"
+        ],
+        "retained_targets": 16,
+        "site": "0xaa7400"
+      },
+      {
+        "call_symbol": "xm1_file_service_write",
+        "owned_targets": [
+          "geometry_services::file_done"
+        ],
+        "retained_targets": 13,
+        "site": "0xaa8a3c"
+      },
+      {
+        "call_symbol": "xm1_file_service_close",
+        "owned_targets": [
+          "geometry_services::file_done"
+        ],
+        "retained_targets": 14,
+        "site": "0xaa66d0"
+      }
+    ],
+    "static_stock_depth": "Every retained target has a static depth on the composed image, 4 to 544 B (0xec6360 544 B, 0x73c2d8 392 B, each through close_async supplied at its owned 248 B)."
+  },
+  "owned_fallback_bytes": null,
+  "owned_fallback_refusal": {
+    "cycle": "Recursion 11888880",
+    "status": "No strict callback closure",
+    "strict_refusals": 102
+  },
+  "platform": {
+    "a": {
+      "elf_sha256": "bf0062b58c8c7ce9582f181378a241e3bea015c6edf70c72b668f16dd5d84b18",
+      "entries": 15,
+      "interrupt_bytes": 64,
+      "max_bytes": 668
+    },
+    "b": {
+      "elf_sha256": "f20e6a114e9d3ed7b13187f42a7d4e031315bbb8be7c4f564965f5688d1b0f82",
+      "entries": 15,
+      "interrupt_bytes": 64,
+      "max_bytes": 668
+    },
+    "bank_elf_sha256": "e2d1fcec3abe388f7374b9ba261221e971230a6cfb684103c40f6300bd6e9ad0"
+  },
+  "receipts": [
+    "20261206T053235Z-requal-task43-static",
+    "20261206T053249Z-requal-task43-stock-witnesses",
+    "20261206T053250Z-requal-task43-final-inventory",
+    "20261206T053251Z-requal-task43-lto-site-targets",
+    "20261206T053917Z-requal-task43-lto-stock-witnesses",
+    "20261206T053918Z-requal-task43-lto-stock-static",
+    "20261206T053941Z-requal-task43-lto-transfer-table",
+    "20261206T053950Z-requal-task43-bank-bounds-direct",
+    "20261206T054020Z-requal-task43-bank-bounds",
+    "20261206T054021Z-requal-task43-escaped",
+    "20261206T054027Z-requal-task43-retained-direct"
+  ],
+  "schema": 1,
+  "status": "refused",
   "stock_register_calls": [
     {
       "call_symbol": "callback_slots::call_argument",
-      "site": "0xaaaf6c",
       "cell": "0x169d09c",
+      "site": "0xaaaf6c",
+      "stock_call": [
+        "0xefae7c"
+      ],
       "targets": [
         "0xe6efd4",
         "0xe7f9ec",
         "0xe6f100"
-      ],
-      "stock_call": [
-        "0xefae7c"
       ]
     },
     {
       "call_symbol": "callback_slots::call_argument",
-      "site": "0xaaaf6c",
       "cell": "0x169d0d8",
-      "targets": [
-        "0xe6c364"
-      ],
+      "site": "0xaaaf6c",
       "stock_call": [
         "0xefaf18"
+      ],
+      "targets": [
+        "0xe6c364"
       ]
     },
     {
       "call_symbol": "ImageJob::start",
-      "site": "0xb37cd4",
       "cell": "0x9191b0",
-      "targets": [
-        "0xdef700"
-      ],
+      "site": "0xb37d9c",
       "stock_call": [
         "0xf39bd4",
         "0xf39bec",
         "0xf39bfc",
         "0xf3a108"
+      ],
+      "targets": [
+        "0xdef700"
       ]
     },
     {
       "call_symbol": "controller_layers::Layers::deliver",
-      "site": "0xb5d628",
       "cell": "selected profile record + 0x2114",
-      "targets": [
-        "0xdebeb8"
-      ],
+      "site": "0xb5d750",
       "stock_call": [
         "0xf3c024"
+      ],
+      "targets": [
+        "0xdebeb8"
+      ]
+    },
+    {
+      "call_symbol": "profile_geometry lifecycle notify_stopped (primary)",
+      "cell": "0x1698a58",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xee3844"
+      ],
+      "targets": [
+        "0xfe9624",
+        "0xffa588",
+        "0xffb4f0"
+      ]
+    },
+    {
+      "call_symbol": "profile_geometry lifecycle notify_stopped (first)",
+      "cell": "0x1698b54",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xee392c"
+      ],
+      "targets": [
+        "0x1031b78",
+        "0x1032cb0",
+        "0x103357c",
+        "0x1034304"
+      ]
+    },
+    {
+      "call_symbol": "profile_geometry lifecycle notify_stopped (second)",
+      "cell": "0x1698d54",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xee39a4"
+      ],
+      "targets": [
+        "0x10289ec"
+      ]
+    },
+    {
+      "call_symbol": "profile_geometry lifecycle notify_stopped (third)",
+      "cell": "0x1698f54",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xee3d90"
+      ],
+      "targets": [
+        "0xfe95c8",
+        "0xfeed4c",
+        "0xffb4ac"
+      ]
+    },
+    {
+      "call_symbol": "profile_geometry lifecycle notify_stopped (indexed)",
+      "cell": "0x169910c",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xee40cc"
+      ],
+      "targets": [
+        "0x1031c38"
+      ]
+    },
+    {
+      "call_symbol": "profile_geometry lifecycle notify_stopped (auxiliary)",
+      "cell": "0x16991f8",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xee38b0"
+      ],
+      "targets": [
+        "0xffa64c"
+      ]
+    },
+    {
+      "call_symbol": "SceneRecognition::publish_live, LiveProfile::notice_owner and the rate hook (Guest::enter)",
+      "cell": "0x9191b8 (AT_016C)",
+      "site": [
+        "0xad9838",
+        "0xb7ff48"
+      ],
+      "stock_call": [
+        "0xf50cc8",
+        "0xf24734"
+      ],
+      "targets": [
+        "0xdef6c4"
+      ]
+    },
+    {
+      "call_symbol": "selection hook (Guest::enter)",
+      "cell": "0x9191a4 (AT_0158)",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xf19fa0"
+      ],
+      "targets": [
+        "0xdef72c"
+      ]
+    },
+    {
+      "call_symbol": "lens bounds notifier (Guest::enter)",
+      "cell": "0x954dd8",
+      "site": "0xb7ff48",
+      "stock_call": [
+        "0xefba3c"
+      ],
+      "targets": [
+        "0xdf6b6c"
       ]
     }
   ],
-  "open_sites": [
+  "stock_reserve_bytes": 4096,
+  "stock_same_cell": [
     {
-      "call_symbol": "SceneRecognition::publish_live",
-      "sites": [
-        "0xad9770"
+      "call_symbol": "Backend::message_post",
+      "cell": "0x4089ea94",
+      "site": "0xaa9860",
+      "stock_call": [
+        "0x7250cc"
       ],
-      "cell": "0x9191b8 (AT_016C)",
-      "values": [
-        "0xdef6c4",
-        "0xe59ff018"
+      "stock_load": [
+        "0x7250c4"
       ],
-      "refusal": "Command17 word 8 comes from the stock sender at 0xdc2f2c, which passes a null source pointer, so the word is the low-vector word at 0x14 (0xe59ff018, not code). Owned code calls any nonzero value. Undeclared pending an owner decision on AT_016C."
+      "targets": [
+        "0x723330",
+        "0x726478"
+      ]
     },
     {
-      "call_symbol": "Guest::enter",
-      "sites": [
-        "0xb7fd84",
-        "0xb7fda0",
-        "0xb7fdd0",
-        "0xb7fe28",
-        "0xb7fee8"
+      "call_symbol": "Backend::message_post",
+      "cell": "0x4089ea8c",
+      "site": "0xaa9984",
+      "stock_call": [
+        "0x7233ac"
       ],
-      "cell": "0x9191b8 (AT_016C) among the callback values Guest::enter's callers pass",
-      "refusal": "notice_owner (0xb735ec) and the rate hook (0xb66228) enter Guest::enter with the AT_016C value. Undeclared pending an owner decision on AT_016C."
+      "stock_load": [
+        "0x7233a8"
+      ],
+      "targets": [
+        "0x723330",
+        "0x72835c"
+      ]
     },
     {
-      "call_symbol": "Guest::enter",
-      "sites": [
-        "0xb7ff1c"
+      "call_symbol": "slot_table::messages::report",
+      "cell": "0x4089ea8c",
+      "site": "0xaa972c",
+      "stock_call": [
+        "0x7233ac"
       ],
-      "cell": "0x9191b8 (AT_016C) among the callback values Guest::enter's callers pass",
-      "refusal": "Same value set as the five sites above. Undeclared pending an owner decision on AT_016C."
+      "stock_load": [
+        "0x7233a8"
+      ],
+      "targets": [
+        "0x723330",
+        "0x72835c"
+      ]
     },
     {
-      "call_symbol": "xm1_file_service_open",
-      "sites": [
-        "0xaa7400"
+      "call_symbol": "xm1_power_service_post_trace",
+      "cell": "0x4089ea94",
+      "site": "0xab0ff0",
+      "stock_call": [
+        "0x7250cc"
       ],
-      "refusal": "Register call in the expanded inventory. No linked producer computes the value and no row declares it."
+      "stock_load": [
+        "0x7250c4"
+      ],
+      "targets": [
+        "0x723330",
+        "0x726478"
+      ]
     },
     {
-      "call_symbol": "xm1_file_service_write",
-      "sites": [
-        "0xaa8a3c"
+      "call_symbol": "diagnostics::native::dispatch_error",
+      "cell": "0x4089ea8c",
+      "site": "0xab11b0",
+      "stock_call": [
+        "0x7233ac"
       ],
-      "refusal": "Register call in the expanded inventory. No linked producer computes the value and no row declares it."
+      "stock_load": [
+        "0x7233a8"
+      ],
+      "targets": [
+        "0x723330",
+        "0x72835c"
+      ]
     },
     {
-      "call_symbol": "xm1_file_service_close",
-      "sites": [
-        "0xaa66d0"
+      "call_symbol": "diagnostics::native::publish",
+      "cell": "0x4004f15c",
+      "site": "0xab07d4",
+      "stock_call": [
+        "0x41598"
       ],
-      "refusal": "Register call in the expanded inventory. No linked producer computes the value and no row declares it."
+      "stock_load": [
+        "0x41578"
+      ],
+      "targets": [
+        "0x6470fc"
+      ]
     }
   ],
-  "limitations": [
-    "Only writer of each hook, slot and callback word: the scan finds stores through constant-formed addresses across the staged images, both loaders and the bank. Stores through pointers computed at run time are premised not to reach these words.",
-    "Slot targets are loader A's. Task 43 is class 1 and runs on kernel 0, core 0; loader B's slot addresses are not declared.",
-    "call_argument's targets assume no stock task re-sends a received 0x3b07 or 0x3b08 message.",
-    "The three power hook rows (publish, post_trace, dispatch_error) declare each word's whole value set. That set rests on each word having one writer whose every caller passes the declared value (0x69d184, 0x69d1f8, and 0x647390 and 0x6473cc), and on no owned installer for xm1_power_diagnostic_report_status or xm1_power_owned_service_trace being linked."
-  ],
-  "platform": {
-    "bank_elf_sha256": "9be0bb2955423dde24c492313a434b9b262a0c870b0f5bbc6faad743110773e8",
-    "a": {
-      "elf_sha256": "bf0062b58c8c7ce9582f181378a241e3bea015c6edf70c72b668f16dd5d84b18",
-      "entries": 15,
-      "max_bytes": 668,
-      "interrupt_bytes": 64
-    },
-    "b": {
-      "elf_sha256": "f20e6a114e9d3ed7b13187f42a7d4e031315bbb8be7c4f564965f5688d1b0f82",
-      "entries": 15,
-      "max_bytes": 668,
-      "interrupt_bytes": 64
-    }
-  },
   "stock_static_basis": {
-    "scope": "Retained targets with no task-43 stock direct-call witness; bounds are per target, under the listed StockDepthProbe conditions.",
+    "scope": "Retained targets with no task-43 stock direct-call witness, walked on the composed image (published words over the stock images; the bank entered only at supplied owned depths). Bounds are per target. A null depth is a target whose stock walk refuses; it rests on its stock register call record.",
     "targets": [
       {
-        "target": "0x6470fc",
+        "conditions": [],
+        "reserve_margin_bytes": 3976,
         "stack_bytes": 120,
-        "conditions": [],
-        "reserve_margin_bytes": 3976
+        "target": "0x6470fc"
       },
       {
-        "target": "0x6e3400",
+        "conditions": [],
+        "reserve_margin_bytes": 4092,
         "stack_bytes": 4,
-        "conditions": [],
-        "reserve_margin_bytes": 4092
+        "target": "0x6e3400"
       },
       {
-        "target": "0x6e3488",
+        "conditions": [
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 4068,
         "stack_bytes": 28,
+        "target": "0x6e3488"
+      },
+      {
         "conditions": [
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 4068
-      },
-      {
-        "target": "0x6e35f4",
+        "reserve_margin_bytes": 4052,
         "stack_bytes": 44,
+        "target": "0x6e35f4"
+      },
+      {
         "conditions": [
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 4052
-      },
-      {
-        "target": "0x6e3744",
+        "reserve_margin_bytes": 3988,
         "stack_bytes": 108,
+        "target": "0x6e3744"
+      },
+      {
         "conditions": [
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3988
-      },
-      {
-        "target": "0x6e384c",
+        "reserve_margin_bytes": 4028,
         "stack_bytes": 68,
+        "target": "0x6e384c"
+      },
+      {
+        "conditions": [],
+        "reserve_margin_bytes": 4092,
+        "stack_bytes": 4,
+        "target": "0x6e3b0c"
+      },
+      {
+        "conditions": [],
+        "reserve_margin_bytes": 4092,
+        "stack_bytes": 4,
+        "target": "0x723330"
+      },
+      {
         "conditions": [
-          "FatalReportExcluded"
+          "SlotWordsFixed",
+          "TraceCallbackClosed"
         ],
-        "reserve_margin_bytes": 4028
-      },
-      {
-        "target": "0x6e3b0c",
-        "stack_bytes": 4,
-        "conditions": [],
-        "reserve_margin_bytes": 4092
-      },
-      {
-        "target": "0x723330",
-        "stack_bytes": 4,
-        "conditions": [],
-        "reserve_margin_bytes": 4092
-      },
-      {
-        "target": "0x726478",
+        "reserve_margin_bytes": 3904,
         "stack_bytes": 192,
+        "target": "0x726478"
+      },
+      {
         "conditions": [
           "SlotWordsFixed",
           "TraceCallbackClosed"
         ],
-        "reserve_margin_bytes": 3904
-      },
-      {
-        "target": "0x72835c",
+        "reserve_margin_bytes": 3824,
         "stack_bytes": 272,
-        "conditions": [
-          "SlotWordsFixed",
-          "TraceCallbackClosed"
-        ],
-        "reserve_margin_bytes": 3824
+        "target": "0x72835c"
       },
       {
-        "target": "0x740384",
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3408,
         "stack_bytes": 688,
+        "target": "0x740384"
+      },
+      {
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -511,11 +620,11 @@
           "ContextLocksFixed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3408
-      },
-      {
-        "target": "0x740ad8",
+        "reserve_margin_bytes": 3464,
         "stack_bytes": 632,
+        "target": "0x740ad8"
+      },
+      {
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -524,24 +633,25 @@
           "ContextLocksFixed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3464
-      },
-      {
-        "target": "0x740c3c",
+        "reserve_margin_bytes": 3464,
         "stack_bytes": 632,
+        "target": "0x740c3c"
+      },
+      {
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
           "TraceCallbackClosed",
           "NoTaskException",
           "ContextLocksFixed",
+          "LoadedWordsClosed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3464
-      },
-      {
-        "target": "0xdebeb8",
+        "reserve_margin_bytes": 3712,
         "stack_bytes": 384,
+        "target": "0xdc2620"
+      },
+      {
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -551,11 +661,11 @@
           "LoadedWordsClosed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3712
+        "reserve_margin_bytes": 3712,
+        "stack_bytes": 384,
+        "target": "0xdc2644"
       },
       {
-        "target": "0xdef700",
-        "stack_bytes": 360,
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -565,11 +675,11 @@
           "LoadedWordsClosed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3736
+        "reserve_margin_bytes": 3712,
+        "stack_bytes": 384,
+        "target": "0xdc2670"
       },
       {
-        "target": "0xdefcb0",
-        "stack_bytes": 584,
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -579,11 +689,11 @@
           "LoadedWordsClosed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3512
+        "reserve_margin_bytes": 3704,
+        "stack_bytes": 392,
+        "target": "0xdc2694"
       },
       {
-        "target": "0xe6c364",
-        "stack_bytes": 336,
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -593,11 +703,53 @@
           "LoadedWordsClosed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3760
+        "reserve_margin_bytes": 3688,
+        "stack_bytes": 408,
+        "target": "0xdc26d4"
       },
       {
-        "target": "0xe6efd4",
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3712,
+        "stack_bytes": 384,
+        "target": "0xdebeb8"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdee95c"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3744,
         "stack_bytes": 352,
+        "target": "0xdef650"
+      },
+      {
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -607,11 +759,11 @@
           "LoadedWordsClosed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3744
-      },
-      {
-        "target": "0xe6f100",
+        "reserve_margin_bytes": 3736,
         "stack_bytes": 360,
+        "target": "0xdef674"
+      },
+      {
         "conditions": [
           "SlotWordsFixed",
           "ErrorCallbackClosed",
@@ -621,44 +773,685 @@
           "LoadedWordsClosed",
           "FatalReportExcluded"
         ],
-        "reserve_margin_bytes": 3736
+        "reserve_margin_bytes": 3744,
+        "stack_bytes": 352,
+        "target": "0xdef6a0"
       },
       {
-        "target": "0xe7f9ec",
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3728,
+        "stack_bytes": 368,
+        "target": "0xdef6c4"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3736,
+        "stack_bytes": 360,
+        "target": "0xdef700"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3696,
+        "stack_bytes": 400,
+        "target": "0xdef72c"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef850"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3536,
+        "stack_bytes": 560,
+        "target": "0xdef87c"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef8d0"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef8fc"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef928"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef954"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef980"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef9ac"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdef9d8"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdefa04"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3528,
+        "stack_bytes": 568,
+        "target": "0xdefa30"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdefa78"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3528,
+        "stack_bytes": 568,
+        "target": "0xdefaac"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3528,
+        "stack_bytes": 568,
+        "target": "0xdefaf4"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3536,
+        "stack_bytes": 560,
+        "target": "0xdefb50"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3520,
+        "stack_bytes": 576,
+        "target": "0xdefb88"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3520,
+        "stack_bytes": 576,
+        "target": "0xdefc10"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3520,
+        "stack_bytes": 576,
+        "target": "0xdefc60"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3512,
+        "stack_bytes": 584,
+        "target": "0xdefcb0"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3544,
+        "stack_bytes": 552,
+        "target": "0xdefd88"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed"
+        ],
+        "reserve_margin_bytes": 3920,
+        "stack_bytes": 176,
+        "target": "0xdefe00"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3720,
+        "stack_bytes": 376,
+        "target": "0xdefe24"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3712,
+        "stack_bytes": 384,
+        "target": "0xdefe70"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed"
+        ],
+        "reserve_margin_bytes": 3920,
+        "stack_bytes": 176,
+        "target": "0xdefec4"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed"
+        ],
+        "reserve_margin_bytes": 3920,
+        "stack_bytes": 176,
+        "target": "0xdefee8"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3712,
+        "stack_bytes": 384,
+        "target": "0xdeff0c"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3728,
+        "stack_bytes": 368,
+        "target": "0xdf6ad8"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3744,
+        "stack_bytes": 352,
+        "target": "0xdf6b48"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3728,
+        "stack_bytes": 368,
+        "target": "0xdf6b6c"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed"
+        ],
+        "reserve_margin_bytes": 3912,
+        "stack_bytes": 184,
+        "target": "0xe6c290"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3760,
+        "stack_bytes": 336,
+        "target": "0xe6c2bc"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3760,
+        "stack_bytes": 336,
+        "target": "0xe6c364"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3728,
+        "stack_bytes": 368,
+        "target": "0xe6c578"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3744,
+        "stack_bytes": 352,
+        "target": "0xe6efd4"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3736,
+        "stack_bytes": 360,
+        "target": "0xe6f100"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3540,
         "stack_bytes": 556,
-        "conditions": [
-          "SlotWordsFixed",
-          "ErrorCallbackClosed",
-          "TraceCallbackClosed",
-          "NoTaskException",
-          "ContextLocksFixed",
-          "LoadedWordsClosed",
-          "FatalReportExcluded"
-        ],
-        "reserve_margin_bytes": 3540
+        "target": "0xe7f9ec"
       },
       {
-        "target": "0xeecd94",
-        "stack_bytes": 344,
         "conditions": [
           "SlotWordsFixed",
           "TraceCallbackClosed"
         ],
-        "reserve_margin_bytes": 3752
+        "reserve_margin_bytes": 3752,
+        "stack_bytes": 344,
+        "target": "0xeecd94"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3512,
+        "stack_bytes": 584,
+        "target": "0xfe95c8"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3720,
+        "stack_bytes": 376,
+        "target": "0xfe9624"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3504,
+        "stack_bytes": 592,
+        "target": "0xfeed4c"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3688,
+        "stack_bytes": 408,
+        "target": "0xffa588"
+      },
+      {
+        "refusal": "UnresolvedBranch 16754232",
+        "stack_bytes": null,
+        "target": "0xffa64c"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed"
+        ],
+        "reserve_margin_bytes": 3776,
+        "stack_bytes": 320,
+        "target": "0xffb4ac"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed"
+        ],
+        "reserve_margin_bytes": 3776,
+        "stack_bytes": 320,
+        "target": "0xffb4f0"
+      },
+      {
+        "refusal": "UnresolvedBranch 16961184",
+        "stack_bytes": null,
+        "target": "0x10289ec"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3736,
+        "stack_bytes": 360,
+        "target": "0x1031b78"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3752,
+        "stack_bytes": 344,
+        "target": "0x1031c38"
+      },
+      {
+        "conditions": [
+          "SlotWordsFixed",
+          "ErrorCallbackClosed",
+          "TraceCallbackClosed",
+          "NoTaskException",
+          "ContextLocksFixed",
+          "LoadedWordsClosed",
+          "FatalReportExcluded"
+        ],
+        "reserve_margin_bytes": 3672,
+        "stack_bytes": 424,
+        "target": "0x1032cb0"
+      },
+      {
+        "refusal": "UnresolvedBranch 16973088",
+        "stack_bytes": null,
+        "target": "0x103357c"
+      },
+      {
+        "refusal": "UnresolvedBranch 16979124",
+        "stack_bytes": null,
+        "target": "0x1034304"
       }
     ]
   },
-  "receipts": [
-    "20261206T032730Z-requal-task43-static",
-    "20261206T032748Z-requal-task43-stock-witnesses",
-    "20261206T032748Z-requal-task43-final-inventory",
-    "20261206T032749Z-requal-task43-lto-site-targets",
-    "20261206T033417Z-requal-task43-lto-stock-witnesses",
-    "20261206T033418Z-requal-task43-lto-stock-static",
-    "20261206T033434Z-requal-task43-lto-transfer-table",
-    "20261206T033325Z-requal-task43-bank-bounds-direct",
-    "20261206T033332Z-requal-task43-bank-bounds",
-    "20261206T033333Z-requal-task43-escaped",
-    "20261206T033338Z-requal-task43-retained-direct"
-  ]
+  "task43_stack_bytes": 32768,
+  "transfer_table": "task43-transfer-table.json"
 }
