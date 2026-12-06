@@ -9,6 +9,7 @@ filegroup(
         "src/block.rs",
         "src/engine.rs",
         "src/frame.rs",
+        "src/halt.rs",
         "src/lib.rs",
         "src/state.rs",
         "src/tree.rs",
@@ -92,21 +93,6 @@ filegroup(
 )
 
 genrule(
-    name = "adapter-class-host-build",
-    srcs = ["adapter/mod.rs"],
-    outs = ["host/libmenu_engine_adapter.rlib", "host/menu_engine_adapter.rs"],
-    cmd = "$(location //emulation:render-adapter-class-cases) --adapter-interface $(location adapter/mod.rs) $(@D)/host/menu_engine_adapter.rs && $(location @lab_rustc//:bin/rustc) --crate-name=menu_engine_adapter --edition=2021 --crate-type=rlib $(@D)/host/menu_engine_adapter.rs -o $(@D)/host/libmenu_engine_adapter.rlib",
-    tools = ["@lab_rustc//:bin/rustc", "//emulation:render-adapter-class-cases"],
-    visibility = ["//emulation:__pkg__"],
-)
-
-filegroup(
-    name = "adapter-class-host",
-    srcs = ["host/libmenu_engine_adapter.rlib"],
-    visibility = ["//emulation:__pkg__"],
-)
-
-genrule(
     name = "menu-engine-tests-build",
     srcs = [
         ":module",
@@ -127,6 +113,31 @@ sh_test(
     data = [":menu-engine-tests-build"],
 )
 
+# The engine over the composed tables the guest links (src/tables.rs).
+genrule(
+    name = "menu-engine-table-tests-build",
+    srcs = [
+        ":module",
+        "src/lib.rs",
+        "src/tables.rs",
+        "src/tests.rs",
+        "//replacement/bank/tables:menu-records.rs",
+        "//replacement/bank/tables:menu-tree.rs",
+    ],
+    outs = ["menu-engine-table-tests-bin"],
+    cmd = "RB_MENU_ENGINE_TREE=$$PWD/$(location //replacement/bank/tables:menu-tree.rs) RB_MENU_ENGINE_RECORDS=$$PWD/$(location //replacement/bank/tables:menu-records.rs) $(location @lab_rustc//:bin/rustc) --edition=2021 --test --cfg rb_menu_engine_tables -C linker=$(location @lab_clang//:bin/clang) $(location src/lib.rs) -o $@",
+    executable = True,
+    tools = ["@lab_rustc//:bin/rustc", "@lab_clang//:bin/clang"],
+)
+
+sh_test(
+    name = "menu-engine-table-tests",
+    size = "small",
+    srcs = ["//emulation:recovery-task-state-tests.sh"],
+    args = ["$(location :menu-engine-table-tests-build)"],
+    data = [":menu-engine-table-tests-build"],
+)
+
 genrule(
     name = "host-library",
     srcs = [":module", "src/lib.rs"],
@@ -136,6 +147,7 @@ genrule(
     visibility = [
         "//replacement/modal_runtime:__pkg__",
         "//replacement/recipe_ui:__pkg__",
+        "//replacement/render_adapter:__pkg__",
     ],
 )
 

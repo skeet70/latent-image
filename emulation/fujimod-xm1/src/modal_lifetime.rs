@@ -242,7 +242,12 @@ enum PublicationGroup { Modal75, MenuEngine, MenuValue, Render, RenderFrame }
 const STOCK_PUBLICATIONS: usize = 223;
 impl PublicationGroup {
     fn publications(self) -> usize {
-        match self { PublicationGroup::Modal75 | PublicationGroup::MenuEngine | PublicationGroup::MenuValue | PublicationGroup::RenderFrame => 1, PublicationGroup::Render => 3 }
+        match self {
+            PublicationGroup::Modal75 | PublicationGroup::MenuEngine | PublicationGroup::MenuValue => 1,
+            PublicationGroup::Render => 3,
+            // The frame hook and 16 presenter call sites, less the three bank publications the variant retires.
+            PublicationGroup::RenderFrame => 12,
+        }
     }
 }
 impl GuardedVariant {

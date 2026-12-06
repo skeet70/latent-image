@@ -86,33 +86,54 @@ treeGeneration = do
   let wordsHex = concatMap (\value -> concat [pad (showHex ((value `div` (256 ^ i)) `mod` 256) "") | i <- [0 :: Int .. 3]])
       pad digits = replicate (2 - length digits) '0' ++ digits
       planWrite role at values = J.object ["address" .= show at, "new" .= wordsHex values, "role" .= (role :: String), "region" .= ("menu_parent" :: String)]
-      planJson values labels = J.object ["writes" .=
-        [ planWrite "parent node +0x20 values pointer" (0x78ea98 + 0x20 :: Word32) [0x00c4a800]
-        , planWrite "parent values array with the two items" (0x00c4a800 :: Word32) values
-        , planWrite "parent labels array with the two items" (0x00c4a920 :: Word32) labels ]]
+      planJson values labels extra = J.object ["writes" .=
+        ([ planWrite "parent node +0x20 values pointer" (0x78ea98 + 0x20 :: Word32) [0x00c4a800]
+         , planWrite "parent values array with the two items" (0x00c4a800 :: Word32) values
+         , planWrite "parent labels array with the two items" (0x00c4a920 :: Word32) labels ] ++ extra)]
+      header values = [0x61, 0, 0x281, 7, 0, 0, 1, 0x78ea98, values, 0, 1] :: [Word32]
+      slotHeader = planWrite "slot list node header" (0x00c4b000 :: Word32) (header 0x00c4b100)
+      slotValues = planWrite "slot list values" (0x00c4b100 :: Word32) [0x70, 0x789ea4, 0x7ffffffe, 0]
+      slotRegistry = planWrite "registry entry for the slot page" (0x0081babc + 4 * 0x61 :: Word32) [0x00c4b000]
       stockValues = [0, 0x789ea4, 1, 0] :: [Word32]
       stockLabels = [0, 0x780140, 0x12, 0x34] :: [Word32]
-      overlaid :: [Word32] -> [Word32] -> Either String T.Generated
-      overlaid values labels = do
-        document <- decode (tablesJson T.image4Pin [page, picker] registryOf)
-        overlay <- T.parsePackagePlan (planJson values labels)
-        composed <- T.composePackage overlay document
-        T.generate (const (replicate 64 'a')) "tables-sha" composed
+      overlaid :: [Word32] -> [Word32] -> [J.Value] -> Either String T.Generated
+      overlaid values labels extra = do
+        let tables = tablesJson T.image4Pin [page, picker] registryOf
+        document <- decode tables
+        arrays <- T.parseStockArrays tables
+        overlay <- T.parsePackagePlan (planJson values labels extra)
+        composed <- T.composePackage overlay arrays document
+        T.generateComposed (const (replicate 64 'a')) "tables-sha" composed
       ends = [0x7ffffffe, 0] :: [Word32]
       labelEnd = replicate 4 0xffffffff :: [Word32]
-  composed <- either fail pure (overlaid (stockValues ++ [0x7d, 0x00c4b000] ++ ends) (stockLabels ++ [0x846, 0, 0, 0] ++ labelEnd))
-  check "an appended row with a package child is a package row"
-    ("Row { token: RowToken::new(0x7d), child: RowChild::Package }" `isInfixOf` T.generatedTree composed)
+      packageRow = stockValues ++ [0x7d, 0x00c4b000] ++ ends
+      packageLabels = stockLabels ++ [0x846, 0, 0, 0] ++ labelEnd
+  composed <- either fail pure (overlaid packageRow packageLabels [slotHeader, slotValues, slotRegistry])
+  let composedTree = T.generatedTree composed
+  check "an appended row whose child is a package header names the package node"
+    ("Row { token: RowToken::new(0x7d), child: RowChild::Node(NodeRef::new(2)) }" `isInfixOf` composedTree)
+  check "the package node takes its rows from the plan, its children resolved"
+    ("[Row { token: RowToken::new(0x70), child: RowChild::Node(NodeRef::new(1)) }]" `isInfixOf` composedTree)
+  check "the package node's record follows the decoded ones" ("RecordAddress::new(0xc4b000), // 2" `isInfixOf` T.generatedRecords composed)
+  check "a registry write names the package node" ("        Some(NodeRef::new(2)), // 0x61" `isInfixOf` composedTree)
   check "the composed node keeps its decoded rows first"
-    ("[Row; 3] = [Row { token: RowToken::new(0x0), child: RowChild::Node(NodeRef::new(1)) }" `isInfixOf` T.generatedTree composed)
+    ("[Row; 3] = [Row { token: RowToken::new(0x0), child: RowChild::Node(NodeRef::new(1)) }" `isInfixOf` composedTree)
   check "the composed tree has another identity" (T.generatedIdentity composed == replicate 64 'a')
   check "an appended row whose child is a decoded node keeps it"
     (either (const False) (("Row { token: RowToken::new(0x7e), child: RowChild::Node(NodeRef::new(1)) }" `isInfixOf`) . T.generatedTree)
-      (overlaid (stockValues ++ [0x7e, 0x789ea4] ++ ends) (stockLabels ++ [0x847, 0, 0, 0] ++ labelEnd)))
+      (overlaid (stockValues ++ [0x7e, 0x789ea4] ++ ends) (stockLabels ++ [0x847, 0, 0, 0] ++ labelEnd) []))
+  check "a package row child that names no node refuses" (isLeft (overlaid packageRow packageLabels []))
+  check "a package header whose values neither the plan nor the stock tables hold refuses"
+    (isLeft (overlaid packageRow packageLabels [slotHeader]))
+  selectTree <- either fail (pure . T.generatedTree)
+    (overlaid (stockValues ++ [0x7e, 0x00c4b140] ++ ends) (stockLabels ++ [0x847, 0, 0, 0] ++ labelEnd)
+      [planWrite "select list node header" (0x00c4b140 :: Word32) (header 0x00c489b4)])
+  check "the select list's values are the linked rb_select_values"
+    ("Values::Linked(unsafe { &rb_select_values })" `isInfixOf` selectTree && "static rb_select_values: [u32; 18];" `isInfixOf` selectTree)
   check "a package whose rows do not begin with the decoded rows refuses"
-    (isLeft (overlaid ([5, 0x789ea4, 1, 0, 0x7d, 0x00c4b000] ++ ends) (stockLabels ++ [0x846, 0, 0, 0] ++ labelEnd)))
+    (isLeft (overlaid ([5, 0x789ea4, 1, 0, 0x7d, 0x00c4b000] ++ ends) packageLabels [slotHeader, slotValues]))
   check "a package values array without its terminator refuses"
-    (isLeft (overlaid (stockValues ++ [0x7d, 0x00c4b000]) (stockLabels ++ labelEnd)))
+    (isLeft (overlaid (stockValues ++ [0x7d, 0x00c4b000]) (stockLabels ++ labelEnd) [slotHeader, slotValues]))
 
 -- * Case extractor
 

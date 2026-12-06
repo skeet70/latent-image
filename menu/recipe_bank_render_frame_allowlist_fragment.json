@@ -1,11 +1,9 @@
 {
   "schema": 2,
   "stock_calls": [
-    {
-      "address": "0x006d7930",
-      "name": "__rb_render_frame_stock_resume",
-      "source": "replacement/render_adapter/frame.S; frame step after its prologue and lock call"
-    },
+    {"address": "0x006d70a8", "name": "rb_render_call_6d70a8", "source": "replacement/render_adapter/frame.rs; render_manage_surface, the mode transitions of I4:6d7984-6d7a84"},
+    {"address": "0x006d788c", "name": "rb_render_call_6d788c", "source": "replacement/render_adapter/frame.rs; vglib_select_surface of the stock-sequence renders"},
+    {"address": "0x006d724c", "name": "rb_render_call_6d724c", "source": "replacement/render_adapter/frame.rs; stock stage render of the stock-sequence frames"},
     {
       "address": "0x006d9478",
       "name": "rb_render_call_6d9478",

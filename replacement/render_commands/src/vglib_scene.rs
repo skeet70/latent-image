@@ -575,11 +575,22 @@ fn copy_group(memory: &ResourceMemory<'_>, group: GroupIndex, snapshot: &mut [Vg
 
 enum Step { Hidden, Drawn(u32), Stock }
 
+/// The word at `R+0x154`, the fourth viewport integer, which `0x6d724c` compares with zero as an f32
+/// (`I4:6d72f4-6d730c`). Tasks run with FPSCR.FZ = 0: FPSCR is written only by the loaders' lazy-VFP restores
+/// (`0x424f0`, `0xd24f0`) from per-task tables in startup-zeroed BSS, and FPEXC.EN is clear at boot and after each
+/// switch (`0x424f8`, `0x4252c`), so a task's first VFP use restores its zero entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ResultFloor(pub u32);
+impl ResultFloor {
+    /// `vcmpe.f32 s15, #0` taking `gt` with FZ = 0: sign clear, nonzero and not NaN.
+    pub const fn positive(self) -> bool { self.0 & 0x8000_0000 == 0 && self.0 != 0 && self.0 <= 0x7f80_0000 }
+}
+
 /// Surface selection `0x6d788c` and the render `0x6d724c(-1, width, height, surface, object)`. Like `0x6d909c` and
 /// `0x6d7324`, the walk copies each group's list when it reaches the group and decodes each object when it visits it.
 /// A group `copy_group` leaves to stock goes to `StageDevice::stock_walk`, and an object that does not decode to an
-/// owned visit to `StageDevice::stock_visit`. `floor` is the float at `R+0x154` (`I4:6d72ec-6d730c`).
-pub fn render_stage(width: i32, height: i32, floor: f32, memory: &impl SceneMemory, snapshot: &mut [VglibObject], device: &mut impl StageDevice) -> RenderOutcome {
+/// owned visit to `StageDevice::stock_visit`.
+pub fn render_stage(width: i32, height: i32, floor: ResultFloor, memory: &impl SceneMemory, snapshot: &mut [VglibObject], device: &mut impl StageDevice) -> RenderOutcome {
     if !device.make_current() { return RenderOutcome::SurfaceRefused; }
     if device.get_integer(RENDERING_QUALITY) != RENDERING_QUALITY_BETTER {
         device.call(VgCall::SetInteger { parameter: RENDERING_QUALITY, value: RENDERING_QUALITY_BETTER });
@@ -619,7 +630,7 @@ pub fn render_stage(width: i32, height: i32, floor: f32, memory: &impl SceneMemo
     }
     device.call(VgCall::Finish);
     if !device.copy_buffers() { device.record_error(); }
-    if result == 0 && floor > 0.0 {
+    if result == 0 && floor.positive() {
         result = 1;
         device.set_visits(visited, result);
     }

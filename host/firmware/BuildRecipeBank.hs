@@ -67,6 +67,12 @@ modeLifecycle FlashPackage {} = False
 modeLifecycle (RamPush variant _ _ _ _ _ _) =
   hasPublicationGroup LifecyclePublications variant
 
+-- | The render-frame unit leaves the presenter entry `0x00d3d894` stock and owns the pane body; its plan has no
+-- presenter entry branch and no in-body current-value calls.
+modeRenderFrame :: BuildMode -> Bool
+modeRenderFrame (RamPush variant _ _ _ _ _ _) = hasPublicationGroup RenderFramePublication variant
+modeRenderFrame _ = False
+
 -- | Refuses unless the relink script ran with exactly the compiled tool paths.
 requirePinnedToolchain :: IO ()
 requirePinnedToolchain = forM_ pinned $ \(variable, expected) -> do
@@ -599,7 +605,8 @@ main = do
            | (k, address, valuesAddress) <- zip3 [0 :: Int ..] subNodes subValuesBases
            ]
         ++ editorWrites
-        ++ labelWrites sources placement
+        ++ [ w | w <- labelWrites sources placement
+           , not (modeRenderFrame buildMode && PublicationAddress (writeAddress w) `elem` renderFrameRetiredBankAddresses) ]
       editorWrites = case H.get menu "editor_node" of
         String _ ->
           [ sourceWrite
@@ -657,9 +664,10 @@ main = do
       drawBranch <- either H.failH pure (armTailBranchWord 0x0115815c drawRoot)
       drawSelectedBranch <- either H.failH pure (armBranchWord 0x011089d8 drawSelected)
       redrawDispatchBranch <- either H.failH pure (armBranchWord 0x00bfb1f0 redrawDispatch)
-      previewWrites <- retargetSites (sourceBytes plain) (sourceBase plain) "plain_sites"
-        "bank current-value preview call" currentValueLabel armBranchWord
-        [0x0116657c, 0x011675c4] [0xebea4b97, 0xebea4785]
+      previewWrites <- if modeRenderFrame buildMode then pure [] else
+        retargetSites (sourceBytes plain) (sourceBase plain) "plain_sites"
+          "bank current-value preview call" currentValueLabel armBranchWord
+          [0x0116657c, 0x011675c4] [0xebea4b97, 0xebea4785]
       -- the stock mode-apply calls a dial move runs: bl FUN_00d1a7d8 in the UI
       -- event 0x52 handler, and bl FUN_006439ac in UI state 53's events 2 and 0x11
       dialApply <- linked symbols "rb_mode_dial_apply"
@@ -681,8 +689,8 @@ main = do
           pure (saveWrites ++ permitWrites)
         else pure []
       pure $ workerWrites ++ previewWrites ++ dialWrites ++ pairWrites ++ lifecycleWrites ++
-        [ wordWrite sources "image5" 0x00d3d894 presentBranch "bank presenter entry branch"
-        , wordWrite sources "plain_sites" 0x0115815c drawBranch "bank list graphics entry branch"
+        [wordWrite sources "image5" 0x00d3d894 presentBranch "bank presenter entry branch" | not (modeRenderFrame buildMode)] ++
+        [ wordWrite sources "plain_sites" 0x0115815c drawBranch "bank list graphics entry branch"
         , wordWrite sources "plain_sites" 0x011089d8 drawSelectedBranch "bank failure after selected drawer"
         , wordWrite sources "image5" 0x00bfb1f0 redrawDispatchBranch "bank redraw handoff after MainUI drain"
         , wordWrite sources "image5" 0x00d04188 keyRight "modal75 RIGHT action66 bank navigation"
@@ -1193,19 +1201,20 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
       engineEnd <- linked symbols "__rb_menu_engine_end"
       dataStart <- linked symbols "__rb_menu_engine_data_start"
       dataEnd <- linked symbols "__rb_menu_engine_data_end"
-      resume <- linked symbols "__rb_menu_engine_stock_resume"
       unless (engineStart == engineStartExpected && engineStart >= linkedEnd
           && engineEnd <= engineStartExpected + engineExtentExpected
           && dataStart >= engineEnd
-          && dataEnd <= engineStartExpected + engineExtentExpected
-          && resume == 0x00bf95cc) $
+          && dataEnd <= engineStartExpected + engineExtentExpected) $
         H.failH "ram-push: menu engine region differs from the layout contract"
       elf <- B.readFile (linkedDir ++ "/kernel.elf") >>= either H.failH pure . ELF.parseElf
       let inRuntime address = base <= address && address - base < size
       stack <- either (H.failH . ("ram-push: " ++)) pure (checkEngineStack taskOneBudget elf inRuntime)
       putStrLn
-        ( "menu engine stack: engine " ++ show (reportEngine stack) ++ " + modal dispatcher "
-            ++ show (reportModal stack) ++ " bytes, limit " ++ show (reportLimit stack) )
+        ( "menu engine stack: engine " ++ show (reportEngine stack) ++ " of the engine stack's "
+            ++ show (reportEngineStack stack) ++ " bytes, band " ++ show (reportBand stack)
+            ++ " for a largest frame of " ++ show (reportLargestFrame stack) ++ "; task 1: modal dispatcher "
+            ++ show (reportModal stack) ++ " + wrapper " ++ show (reportWrapper stack)
+            ++ " bytes, limit " ++ show (reportTaskOneLimit stack) )
       when (hasPublicationGroup RenderPublication variant) $ do
         render <- either (H.failH . ("ram-push: " ++)) pure (Render.checkRenderStack elf inRuntime)
         forM_ [("tree", Render.reportTree render), ("picker", Render.reportPicker render), ("pane", Render.reportPane render)] $ \(name, entry) ->
@@ -1217,6 +1226,8 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
         putStrLn ("render frame stack: " ++ show (Render.entryDepth frame)
           ++ " bytes + stock margin " ++ show (Render.entryStockMargin frame)
           ++ ", headroom " ++ show (Render.entryHeadroom frame))
+        presenter <- either (H.failH . ("ram-push: " ++)) pure (Render.renderPresentDepths elf inRuntime)
+        forM_ presenter $ \(name, depth) -> putStrLn ("render presenter stack: " ++ name ++ " " ++ show depth ++ " bytes")
         record <- case [s | s <- ELF.elfSymbols elf, ELF.symbolName s == "rb_render_frame_record"] of
           [s] -> pure s
           _ -> H.failH "ram-push: rb_render_frame_record is missing or repeated"
@@ -1284,7 +1295,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
       H.failH ("ram-push: RC0 old bytes differ at " ++ hex32 address)
     let newBytes = freshBytes <> B.drop (B.length freshBytes) oldBytes
     pure (RamPublication address old (readWord newBytes address address))
-  let expectedSites =
+  let bankSites =
         [0x0078eab8,0x0078eabc,0x0081bc40,0x0081bc64,0x0081bc84,0x0081bb60,0x0071fa9c,0x0071f7dc,
          0x0071c4d4,0x0071c108,0x0071c28c,0x007115a4,0x007116e4,0x00711768] <>
         [siteBase + 4 * host | siteBase <- [0x0061e128,0x006246c8,0x0081b09c], host <- [0x267 .. 0x26f]] <>
@@ -1301,20 +1312,27 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
          0x00d526fc,0x00bfa3f0,0x00bfa7ec,0x00bfacf0,
          0x00d04084,0x00cd20a4,0x00cd211c,0x00cd243c,0x00d3d894,0x0115815c,0x011089d8,0x0116657c,0x011675c4,
          0x00bfb1f0,0x00d04188,0x00d04114,0x00cd24b4,0x00c2dfbc,0x00c2cf88,0x00c2d278]
-      legacyPriority publication
-        | ramAddress publication `elem` legacyActivationSites = 2 :: Int
-        | ramAddress publication >= 0x01100000 = 0
+      sitePriority address
+        | address `elem` legacyActivationSites = 2 :: Int
+        | address >= 0x01100000 = 0
         | otherwise = 1
+      reviewedKey address = (sitePriority address, address)
       lifecycleSites = [0x00e99e8c, 0x00e6a754, 0x00e6bb90]
       lifecyclePairs = [p | p <- publicationPairs, ramAddress p `elem` lifecycleSites]
       legacyPairs = [p | p <- publicationPairs, ramAddress p `notElem` lifecycleSites]
-      legacyOrdered = sortOn (\publication -> (legacyPriority publication, ramAddress publication)) legacyPairs
+      legacyOrdered = sortOn (reviewedKey . ramAddress) legacyPairs
+      retired = [address | hasPublicationGroup RenderFramePublication variant, PublicationAddress address <- renderFrameRetiredBankAddresses]
+      retiredClassicChrome = [address | hasPublicationGroup RenderFramePublication variant, (PublicationAddress address, _) <- renderFrameRetiredClassicChrome]
+      expectedSites = filter (`notElem` retired) bankSites
+      reviewedPositions = sortOn reviewedKey bankSites
       publicationCore index
-        | index >= 97 = "unknown"
+        | index >= length legacyOrdered = "unknown"
         | index <= 35 || index >= 54 && index <= 71 || index >= 75 = "cpu0"
         | otherwise = "unknown"
+  unless ([i | (i, address) <- zip [0 ..] reviewedPositions, PublicationAddress address `elem` renderFrameRetiredBankAddresses] == renderFrameRetiredBankIndices) $
+    H.failH "ram-push: retired render-frame publications moved in the reviewed bank order"
   unless
-    ( length legacyOrdered == 97
+    ( length legacyOrdered == length expectedSites
         && sortOn id (map ramAddress legacyOrdered) == sortOn id expectedSites
     ) $
     H.failH "ram-push: publication destinations differ from the bank contract"
@@ -1399,13 +1417,9 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
         H.failH "ram-push: unselected menu value arm is linked"
       pure []
   renderPublications <- if hasPublicationGroup RenderPublication variant
-    then forM (zip3 renderHookAddresses ["rb_render_tree_entry", "rb_render_picker_entry", "rb_render_pane_entry"]
-      ["__rb_render_tree_stock_resume", "__rb_render_picker_stock_resume", "__rb_render_pane_stock_resume"]) $ \(hook, entry, resumeSymbol) -> do
+    then forM (zip renderHookAddresses ["rb_render_tree_entry", "rb_render_picker_entry", "rb_render_pane_entry"]) $ \(hook, entry) -> do
       target <- linked symbols entry
       let address = publicationAddress hook
-      resume <- linked symbols resumeSymbol
-      unless (resume == address + 4) $
-        H.failH "ram-push: render stock resume differs from the hook continuation"
       word <- either H.failH pure $ case extension of
         Nothing -> renderHookWordFor variant base hook target (readWord rc0Plain 0x01100000 address)
         Just layout -> propertyHookWordFor layout base hook target (readWord rc0Plain 0x01100000 address)
@@ -1413,19 +1427,21 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
     else pure []
   renderFramePublications <- if hasPublicationGroup RenderFramePublication variant
     then do
+      callSites <- forM presenterCallSites $ \(PublicationAddress site, stockWord, presenter) -> do
+        unless (readWord rc0Id5 0x00bf1a00 site == stockWord) $
+          H.failH ("ram-push: stock presenter call differs at " ++ hex32 site)
+        callee <- linked symbols (case presenter of BankPresent -> "rb_bank_present"; RenderPresentD40094 -> "rb_render_present_d40094")
+        RamPublication site stockWord <$> either H.failH pure (armBranchWord site callee)
       target <- linked symbols "rb_render_frame_entry"
-      resume <- linked symbols "__rb_render_frame_stock_resume"
-      unless (resume == renderFrameStockResume) $
-        H.failH "ram-push: render frame stock resume differs from the step after its lock call"
       let address = publicationAddress renderFrameHookAddress
       word <- either H.failH pure (renderFrameHookWordFor variant base target (readWord rc0Id4 0x0061c340 address))
-      pure [RamPublication address renderFrameStockWord word]
+      pure (callSites <> [RamPublication address renderFrameStockWord word])
     else do
       when (any ((== "rb_render_frame_entry") . symbolName) symbols) $
         H.failH "ram-push: unselected render frame entry is linked"
       pure []
   let capturePublication = RamPublication 0x00e9e038 0xe92d4870 captureWord
-      reserved = map ramAddress (legacyOrdered ++ lifecycleOrdered ++ d3Activation)
+      reserved = map ramAddress (legacyOrdered ++ lifecycleOrdered ++ d3Activation) ++ retired ++ retiredClassicChrome
       ccKept = [p | p <- ccPublications, let CC.Address address = CC.publicationAddress p,
         address `notElem` reserved]
       convert p = let CC.Address address = CC.publicationAddress p
@@ -1440,7 +1456,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
     ( length logical == publicationCountFor variant
         && length safeOrder == publicationCountFor variant
         && sortOn publicationIndex safeOrder == map PublicationIndex [0 .. publicationCountFor variant - 1]
-        && length ccSetup == publicationSetupCount - 69
+        && length (filter ((`notElem` legacyActivationSites) . ramAddress) legacyOrdered) + length ccSetup == publicationSetupCountFor variant
         && length (nub (map ramAddress logical)) == publicationCountFor variant
         && all (\p -> toInteger (ramAddress p) + 4 <= toInteger base || toInteger (ramAddress p) >= allocationEnd) logical
     ) $
@@ -1453,7 +1469,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
           <> B.replicate (0x400 - 8 * length legacyOrdered) 0
       installerPublications = B.concat
         [ encodePublicationRecord (ramAddress p) (ramOld p) (ramNew p)
-            (if index < publicationSetupCount then 0 else 1)
+            (if index < publicationSetupCountFor variant then 0 else 1)
         | (index, p) <- zip [0 :: Int ..] ordered
         ]
   store <- B.readFile (linkedDir ++ "/store.bin")
@@ -1462,8 +1478,9 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
   linkedBytes <- B.readFile (linkedDir ++ "/linked.bin")
   unless (B.length linkedBytes == fromIntegral (linkedImageEnd - linkedStart)) $
     H.failH "ram-push: linked binary extent differs from its symbols"
+  let modalGlobal = hasPublicationGroup MenuEnginePublication variant
   modalScope <- if hasPublicationGroup Modal75Publication variant
-    then Just <$> modalScopeMetadata base linkedDir symbols linkedStart linkedBytes
+    then Just <$> modalScopeMetadata modalGlobal base linkedDir symbols linkedStart linkedBytes
     else pure Nothing
   publicationsStart <- linked symbols "__ram_push_publications_start"
   publicationsEnd <- linked symbols "__ram_push_publications_end"
@@ -1511,6 +1528,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
         , "replacement/render_adapter/picker.rs"
         , "replacement/render_adapter/tree.rs"
         , "replacement/render_adapter/pane.rs"
+        , "replacement/render_adapter/present.rs"
         , "replacement/render_adapter/build.sh"
         , "replacement/render_commands/src/lib.rs"
         , "replacement/menu_widgets/src/lib.rs"
@@ -1700,7 +1718,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
     , ("publications", H.arr
         [ H.obj
             [ ("index", H.n (fromIntegral (publicationIndex logicalIndex)))
-            , ("phase", H.s (if position < publicationSetupCount then "setup" else "activation"))
+            , ("phase", H.s (if position < publicationSetupCountFor variant then "setup" else "activation"))
             , ("address", H.s (hex32 (ramAddress publication)))
             , ("old", H.s (hex32 (ramOld publication)))
             , ("new", H.s (hex32 (ramNew publication)))
@@ -1712,19 +1730,20 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
       <> extensionMetadata))
   setFileMode manifestPath 0o600
   forM_ modalScope $ \scope -> do
-    B.writeFile (out ++ "/modal-scope.json") (encodeCanonical (H.obj
+    B.writeFile (out ++ "/modal-scope.json") (encodeCanonical (H.obj (
       [ ("schema", H.n 1)
-      , ("global_admission", Bool False)
-      , ("controller", H.n 75)
+      , ("global_admission", Bool modalGlobal)
       , ("stock_entry", H.s "0x00bfb028")
-      , ("stock_resume", H.s "0x00bfb02c")
       , ("runtime_sha256", H.s runtimeHash)
       , ("bound_elf", scope)
-      ]))
+      ] <> if modalGlobal then [("machines", H.n 174)]
+           else [("controller", H.n 75), ("stock_resume", H.s "0x00bfb02c")])))
     setFileMode (out ++ "/modal-scope.json") 0o600
 
-modalScopeMetadata :: Word32 -> FilePath -> [LinkSymbol] -> Word32 -> B.ByteString -> IO Value
-modalScopeMetadata base linkedDir symbols linkedStart linkedBytes = do
+-- | The bound modal functions. A global entry is the 4-byte branch to `rb_modal_dispatch` for every machine id; a
+-- scoped entry is the 56-byte controller-75 seam that resumes stock at `0x00bfb02c`.
+modalScopeMetadata :: Bool -> Word32 -> FilePath -> [LinkSymbol] -> Word32 -> B.ByteString -> IO Value
+modalScopeMetadata global base linkedDir symbols linkedStart linkedBytes = do
   elfBytes <- B.readFile (linkedDir ++ "/kernel.elf")
   elf <- either H.failH pure (ELF.parseElf elfBytes)
   elfHash <- H.sha256 elfBytes
@@ -1746,17 +1765,18 @@ modalScopeMetadata base linkedDir symbols linkedStart linkedBytes = do
         && runtimeExecutableBase base <= address && end <= toInteger (runtimeDataBase base)
         && any textContains (ELF.elfSections elf)) $
       H.failH ("ram-push: invalid bound modal function extent: " ++ name)
-    when (name == "rb_modal_entry" && bytes /= 56) $
-      H.failH "ram-push: modal entry seam must be exactly 56 bytes"
+    when (name == "rb_modal_entry" && bytes /= (if global then 4 else 56)) $
+      H.failH "ram-push: modal entry differs from its 4-byte global or 56-byte scoped form"
     unless (and
         [ ELF.byteAt elf at == Just (B.index linkedBytes (fromIntegral (at - linkedStart)))
         | at <- [address .. address + bytes - 1]
         ]) $
       H.failH ("ram-push: bound ELF differs from linked modal bytes: " ++ name)
     pure (name, H.obj [("address", H.s (hex32 address)), ("size", H.n (fromIntegral bytes))])
-  resume <- linked symbols "__rb_modal_stock_resume"
-  unless (resume == 0x00bfb02c) $
-    H.failH "ram-push: modal stock resume moved"
+  unless global $ do
+    resume <- linked symbols "__rb_modal_stock_resume"
+    unless (resume == 0x00bfb02c) $
+      H.failH "ram-push: modal stock resume moved"
   pure (H.obj [("sha256", H.s elfHash), ("functions", H.obj ranges)])
 
 assemble :: Word32 -> [(Word32, B.ByteString)] -> IO B.ByteString

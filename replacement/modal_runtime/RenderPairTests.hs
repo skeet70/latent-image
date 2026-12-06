@@ -12,7 +12,6 @@ import qualified Data.Text as T
 import Data.Word (Word32)
 import qualified RenderStack as S
 import Replacement.ModalRuntime.MenuEnginePair
-import Replacement.ModalRuntime.MenuEngineTree
 import Replacement.ModalRuntime.RenderPair
 import Replacement.ModalRuntime.RenderObjectProvenance
 import System.Environment (getArgs)
@@ -30,10 +29,6 @@ config :: RenderConfig
 config = RenderConfig [1] Nothing 0xa4ce00 DrawsRequired
 config18 :: RenderConfig
 config18 = RenderConfig [0..18] Nothing 0xa4ce00 DrawsRequired
-node :: TableNode
-node = TableNode (Address 0x776000) 0x25 0 5 1 0 0 0 Nothing 0 (Just [TableRow 0 LeafChild]) Nothing
-document :: TablesDocument
-document = TablesDocument "" "" [] [node]
 record :: B.ByteString
 record = foldr (uncurry put) (B.replicate 40 0) [(8,0x1109130),(12,8),(16,4096),(20,0xa4ce00),(32,33)]
 entry :: DrawFunction -> Hit
@@ -58,7 +53,7 @@ readerFor (Observation phase residency memoryReads hits provenance) =
 owned :: [Hit]
 owned = [entry TreeDraw,hit "render-tree-adapter",returned]
 run :: [Hit] -> Either String [Draw]
-run hits = concat <$> renderDraws config document document OwnedRole [observation hits]
+run hits = concat <$> renderDraws config OwnedRole [observation hits]
 
 provenanceCases :: IO ()
 provenanceCases = do
@@ -82,7 +77,7 @@ provenanceCases = do
         pure ((observation [h {hitProvenanceSequence=Just (ProvenanceSequence provenanceSequence)} | h <- hits]) {observationProvenance=Just parsed})
       draw value provenanceSequence pointer = do
         segment <- withBatch value provenanceSequence pointer
-        concat <$> renderDraws config document document OwnedRole [segment]
+        concat <$> renderDraws config OwnedRole [segment]
       stockBatch = batch 0 2 0 10 [allocate 0 "0x00100000" 1 212,bind 1 "0x00100000"]
       ownedBatch = batch 0 2 0 10 [allocate 0 "0x00200000" 1 212,bind 1 "0x00200000"]
       compareRoles stockDraws ownedDraws = do a <- stockDraws; b <- ownedDraws; compareDraws config a b
@@ -118,7 +113,7 @@ provenanceCases = do
   check "event sequence gaps fail" (not (passes (draw wrongSequence 2 0x200000)))
   check "draw cannot exceed the captured sequence" (not (passes (draw ownedBatch 3 0x200000)))
   let uncovered hits = (observation hits) {observationProvenance=Nothing}
-      roleDraws = renderDraws config document document OwnedRole
+      roleDraws = renderDraws config OwnedRole
   check "all missing provenance refuses even raw-equal draws" (not (passes (roleDraws [uncovered owned])))
   check "leading missing provenance refuses later covered draws" (not (passes (roleDraws [uncovered [],observation owned])))
   check "missing empty interval refuses otherwise covered draws" (not (passes (roleDraws [observation [],uncovered [],observation owned])))
@@ -127,7 +122,7 @@ provenanceCases = do
   let across second = do
         first <- J.parseEither parseProvenanceBatch ownedBatch
         final <- withBatch second 2 0x200000
-        renderDraws config document document OwnedRole [(observation []) {observationProvenance=Just first},final]
+        renderDraws config OwnedRole [(observation []) {observationProvenance=Just first},final]
   check "live bindings survive continuously covered inter-segment gaps" (passes (across (batch 2 2 10 20 [])))
   check "unobserved inter-segment gap refuses logical equality" (not (passes (across (batch 2 2 11 20 []))))
   let between rebind = do
@@ -136,7 +131,7 @@ provenanceCases = do
               ++ [eventAt 13 (bind 4 "0x00200000") | rebind]
             boundary = if rebind then 5 else 4
         final <- withBatch (batch 2 boundary 10 20 events) (fromIntegral boundary) 0x200000
-        renderDraws config document document OwnedRole [(observation []) {observationProvenance=Just first},final]
+        renderDraws config OwnedRole [(observation []) {observationProvenance=Just first},final]
       eventAt n (J.Object fields) = J.Object (KM.insert "instructions" (J.toJSON (n :: Int)) (KM.insert "tick" (J.toJSON n) fields))
       eventAt _ _ = error "test provenance event must be an object"
   check "inter-segment free and same-address reuse invalidate the binding" (not (passes (between False)))
@@ -197,38 +192,19 @@ main = do
     (not (passes (J.parseEither parseFramePublication (J.object ["presentation" J..= J.object
       [ "hand_off_return" J..= J.object ["pc" J..= ("0x00a9ff54" :: String),"word" J..= ("0xe8bd8000" :: String)]
       , "front_store" J..= J.object ["pc" J..= ("0x00a9ff6c" :: String),"word" J..= ("0xe5c32160" :: String)] ]]))))
-  forM_ [TreeDraw,PickerDraw] $ \function -> do
-    check "live stock class owned" (deriveDrawClass document document function (entry function) == Right (OwnedDraw function))
-    let e = entry function
-        saved = e {hitMemory = put 20 7 (B.replicate 28 0):drop 1 (hitMemory e)}
-    check "saved report class refused" (deriveDrawClass document document function saved == Right (StockDraw function))
-    check "other caller refused" (deriveDrawClass document document function (e {hitLr = Just 0x1169308}) == Right (StockDraw function))
-    check "unknown record refused" (deriveDrawClass document document function (e {hitRegisters = (0x7d,0,0,0)}) == Right (StockDraw function))
-  let fn = (entry PickerDraw) {hitLr = Just 0x116c588}
-  check "Fn picker live stock class owned" (deriveDrawClass document document PickerDraw fn == Right (OwnedDraw PickerDraw))
-  forM_ [2,3,7,9,13] $ \mode -> do
-    let excluded = fn {hitMemory = put 20 mode (B.replicate 28 0):drop 1 (hitMemory fn)}
-    check "Fn picker saved and skipped modes refused" (deriveDrawClass document document PickerDraw excluded == Right (StockDraw PickerDraw))
-  let package = document {documentNodes = [node {nodeAddress = Address 0x123000}]}
-  check "package pointer collision refused" (deriveDrawClass document package TreeDraw ((entry TreeDraw) {hitMemory = B.replicate 28 0:put 0 0x123000 (B.replicate 0x430 0):drop 2 (hitMemory (entry TreeDraw))}) == Right (StockDraw TreeDraw))
-  let paneNode = node {nodeId=1}
-      paneDocument = document {documentNodes=[paneNode]}
-      pane = (entry TreeDraw) {hitSite=OtherSite "render-pane-entry",hitRegisters=(1,0,0,0),hitLr=Just 0x1158184}
-      paneClass = deriveDrawClass paneDocument paneDocument PaneDraw
+  let pane = (entry TreeDraw) {hitSite=OtherSite "render-pane-entry",hitRegisters=(1,0,0,0),hitLr=Just 0x1158184}
       paneReturned = returned {hitSite=OtherSite "render-pane-return",hitMemory=take 1 (hitMemory returned) ++ [B.replicate 40 0] ++ drop 2 (hitMemory returned)}
-      paneRun hits = renderDraws config paneDocument paneDocument OwnedRole [observation hits]
-  check "pane live root class owned" (paneClass pane == Right (OwnedDraw PaneDraw))
-  forM_ [0,1,3,4,6,8,9,10,12,14,255] $ \mode ->
-    check "pane covered live modes owned" (paneClass (pane {hitRegisters=(1,mode,0,0)}) == Right (OwnedDraw PaneDraw))
-  forM_ [2,5,7,11,13,15,256,0xffffffff] $ \mode ->
-    check "pane saved and uncovered modes refused" (paneClass (pane {hitRegisters=(1,mode,0,0)}) == Right (StockDraw PaneDraw))
-  forM_ [0,1,2,3,9] $ \kind -> do
-    let typed = paneDocument {documentNodes=[paneNode {nodeType=kind}]}
-    check "pane covered snapshot types owned" (deriveDrawClass typed typed PaneDraw pane == Right (OwnedDraw PaneDraw))
-  let uncovered = paneDocument {documentNodes=[paneNode {nodeType=4}]}
-  check "pane uncovered snapshot type refused" (deriveDrawClass uncovered uncovered PaneDraw pane == Right (StockDraw PaneDraw))
-  check "pane other caller refused" (paneClass (pane {hitLr=Just 0x11586e8}) == Right (StockDraw PaneDraw))
-  check "pane non-root refused" (paneClass (pane {hitRegisters=(0x25,0,0,0)}) == Right (StockDraw PaneDraw))
+      paneRun hits = renderDraws config OwnedRole [observation hits]
+      saved = (entry TreeDraw) {hitMemory = put 20 7 (B.replicate 28 0):drop 1 (hitMemory (entry TreeDraw))}
+  check "a saved-mode menu-list draw enters the adapter" (passes (run [saved,hit "render-tree-adapter",returned]))
+  check "a saved-mode menu-list draw reaching the stock body fails" (not (passes (run [saved,hit "render-tree-stock",returned])))
+  forM_ [ ((entry TreeDraw) {hitLr = Just 0x116c058},"render-tree-adapter","render-tree-stock")
+        , ((entry PickerDraw) {hitLr = Just 0x1169308},"render-picker-adapter","render-picker-stock")
+        , (pane {hitLr = Just 0x11586e8},"render-pane-adapter","render-pane-stock") ] $ \(other,adapter,body) -> do
+    check "an unreturned caller's draw enters the adapter" (passes (run [other,hit adapter]))
+    check "an unreturned caller's draw reaching the stock body fails" (not (passes (run [other,hit adapter,hit body])))
+    check "a stock-role draw from any caller runs the stock body" (passes (renderDraws config StockRole [observation [other,hit body]]))
+  check "an entry without its caller fails" (not (passes (run [(entry TreeDraw) {hitLr = Nothing},hit "render-tree-adapter",returned])))
   check "pane owned adapter completes at root wrapper return" (passes (paneRun [pane,hit "render-pane-adapter",paneReturned]))
   check "pane resident owned class cannot enter stock body" (not (passes (paneRun [pane,hit "render-pane-stock",paneReturned])))
   check "pane return requires adapter" (not (passes (paneRun [pane,paneReturned])))
@@ -239,7 +215,7 @@ main = do
   check "owned adapter draw accepted" (passes (run owned))
   check "stock body residency fails" (not (passes (run [entry TreeDraw,hit "render-tree-stock",returned])))
   check "missing adapter fails" (not (passes (run [entry TreeDraw,returned])))
-  check "unloaded stock body accepted" (passes (renderDraws config document document OwnedRole [((observation [entry TreeDraw,hit "render-tree-stock",returned]) {observationResidency = EngineUnloaded})]))
+  check "unloaded stock body accepted" (passes (renderDraws config OwnedRole [((observation [entry TreeDraw,hit "render-tree-stock",returned]) {observationResidency = EngineUnloaded})]))
   check "unterminated draw fails" (not (passes (run [entry TreeDraw,hit "render-tree-adapter"])))
   let altered = returned {hitMemory = take 3 (hitMemory returned) ++ [put 0 1 (hitMemory returned !! 3)] ++ drop 4 (hitMemory returned)}
   check "unread bank head change fails" (not (passes (run [entry TreeDraw,hit "render-tree-adapter",altered])))
@@ -248,7 +224,7 @@ main = do
   forM_ [0..5] $ \index -> do
     let change bytes = B.cons 1 (B.drop 1 bytes)
         memory = hitMemory returned
-        mutation = Draw (OwnedDraw TreeDraw) (take index memory ++ [change (memory !! index)] ++ drop (index+1) memory) M.empty
+        mutation = Draw TreeDraw (take index memory ++ [change (memory !! index)] ++ drop (index+1) memory) M.empty
     check ("prefix state byte difference fails " ++ show index) (not (passes (compareDraws config draws [mutation])))
   let bank15Base = 0x15e7538 + 15*27136
       heads18 = put 120 bank15Base (put 124 bank15Base (hitMemory returned !! 3))
@@ -263,11 +239,11 @@ main = do
               | bank <- [0 :: Int .. 18] ]
         in take 3 (hitMemory returned) ++ [heads18] ++ take 2 (drop 4 (hitMemory returned)) ++ bankChunks
       draw18 liveKey freeKey liveState freeState liveGeometry =
-        Draw (OwnedDraw TreeDraw) (memory18 liveKey freeKey liveState freeState liveGeometry) M.empty
+        Draw TreeDraw (memory18 liveKey freeKey liveState freeState liveGeometry) M.empty
       live18 = draw18 0x30 0x30 0 2 0
       reader18 liveKey freeKey liveState freeState liveGeometry =
         [entry TreeDraw,hit "render-tree-adapter",returned {hitMemory=memory18 liveKey freeKey liveState freeState liveGeometry}]
-      compareReader18 draw = compareDrawsReader config18 document document [draw]
+      compareReader18 draw = compareDrawsReader config18 [draw]
   check "live bank15 key difference fails" (not (passes (compareDraws config18 [live18] [draw18 0x31 0x30 0 2 0])))
   check "live bank15 geometry difference fails" (not (passes (compareDraws config18 [live18] [draw18 0x30 0x30 0 2 1])))
   check "live bank15 allocation state difference fails" (not (passes (compareDraws config18 [live18] [draw18 0x30 0x30 1 2 0])))
@@ -288,26 +264,27 @@ main = do
       clockConfig = config {renderClock = Just (ResourceId resource)}
       clockPrefix = take 3 (hitMemory returned) ++ [put 8 0x15edf38 (hitMemory returned !! 3)] ++ take 2 (drop 4 (hitMemory returned))
       clockBank = put 8 resource (B.replicate 27136 0)
-      clockA = Draw (OwnedDraw TreeDraw) (clockPrefix ++ [clockBank]) M.empty
-      clockB = Draw (OwnedDraw TreeDraw) (clockPrefix ++ [put 12 1 clockBank]) M.empty
+      clockA = Draw TreeDraw (clockPrefix ++ [clockBank]) M.empty
+      clockB = Draw TreeDraw (clockPrefix ++ [put 12 1 clockBank]) M.empty
   check "clock resource exempts object" (passes (compareDraws clockConfig [clockA] [clockB]))
   check "clock unset refuses object difference" (not (passes (compareDraws config [clockA] [clockB])))
   check "clock-only duplicate draw accepted" (passes (compareDraws clockConfig [clockA,clockB] [clockB]))
   let bounds = S.RenderStackReport (S.RenderEntryReport 128 3416 1024) (S.RenderEntryReport 128 3720 1024) (S.RenderEntryReport 128 3984 1024)
       baseline = (observation []) {observationPhase = "render-baseline"}
       end = observation owned
-  check "task stack admission passes" (passes (checkRenderStackObservations config bounds document document [baseline,end]))
-  check "missing stack baseline fails" (not (passes (checkRenderStackObservations config bounds document document [end])))
+  check "task stack admission passes" (passes (checkRenderStackObservations config bounds [baseline,end]))
+  check "missing stack baseline fails" (not (passes (checkRenderStackObservations config bounds [end])))
   let high = end {observationReads = [(name,if name == "render-task-stack" then put 0xef0 1 bytes else bytes) | (name,bytes) <- observationReads end]}
-  check "changed word above floor is reported" (checkRenderStackObservations config bounds document document [baseline,high] == Right (StackReport (Just 0xa4d780) (Just 0xa4dcf0)))
+  check "changed word above floor is reported" (checkRenderStackObservations config bounds [baseline,high] == Right (StackReport (Just 0xa4d780) (Just 0xa4dcf0)))
   let belowEstimate = end {observationReads = [(name,if name == "render-task-stack" then put 0x700 1 bytes else bytes) | (name,bytes) <- observationReads end]}
   check "whole-route changed-word mark below borrowed estimate remains a lower bound"
-    (checkRenderStackObservations config bounds document document [baseline,belowEstimate] == Right (StackReport (Just 0xa4d780) (Just 0xa4d500)))
-  check "low entry SP fails" (not (passes (checkRenderStackObservations config bounds document document [baseline,observation [(entry TreeDraw) {hitSp = Just 0xa4ce10}]])))
+    (checkRenderStackObservations config bounds [baseline,belowEstimate] == Right (StackReport (Just 0xa4d780) (Just 0xa4d500)))
+  check "low entry SP fails" (not (passes (checkRenderStackObservations config bounds [baseline,observation [(entry TreeDraw) {hitSp = Just 0xa4ce10}]])))
+  check "low entry SP fails for every caller" (not (passes (checkRenderStackObservations config bounds [baseline,observation [(entry PickerDraw) {hitLr = Just 0x1169308,hitSp = Just 0xa4ce10}]])))
   let changed = end {observationReads = [(name,if name == "render-task-stack" then B.cons 1 (B.replicate 4095 0) else bytes) | (name,bytes) <- observationReads end]}
-  check "snapshot change inside existing bottom guard fails" (not (passes (checkRenderStackObservations config bounds document document [baseline,changed])))
+  check "snapshot change inside existing bottom guard fails" (not (passes (checkRenderStackObservations config bounds [baseline,changed])))
   let moved = end {observationReads = [(name,if name == "render-task-node" then le 0x40050000 else bytes) | (name,bytes) <- observationReads end]}
-  check "moved descriptor fails" (not (passes (checkRenderStackObservations config bounds document document [baseline,moved])))
+  check "moved descriptor fails" (not (passes (checkRenderStackObservations config bounds [baseline,moved])))
   check "render coverage refuses two empty roles" (not (passes (checkRenderCoverage config [observation []] [observation []])))
   check "render coverage requires an entry in each role" (not (passes (checkRenderCoverage config [observation [entry TreeDraw]] [observation []])))
   check "render coverage accepts entries in later armed segments" (passes (checkRenderCoverage config [observation [],observation [entry TreeDraw]] [observation [entry PickerDraw]]))

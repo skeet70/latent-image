@@ -114,16 +114,28 @@ rb_bank_page_entry:
 
 .global rb_call_stock_present
 .type rb_call_stock_present,%function
+#if RB_RENDER_FRAME
+@ Only the published 0x816 call sites reach rb_bank_present; the presenter entry stays stock.
+rb_call_stock_present:
+    b       rb_render_present
+#else
 rb_call_stock_present:
     push    {r11, lr}
     b       rb_stock_present_continue
+#endif
 .size rb_call_stock_present, .-rb_call_stock_present
 
 .global rb_call_stock_draw_root
 .type rb_call_stock_draw_root,%function
+#if RB_RENDER_UNIT
+@ The renderer unit owns the draw root's body.
+rb_call_stock_draw_root:
+    b       rb_render_draw_root
+#else
 rb_call_stock_draw_root:
     push    {r4, r5, r11, lr}
     b       rb_stock_draw_root_continue
+#endif
 .size rb_call_stock_draw_root, .-rb_call_stock_draw_root
 
 @ Shooting navigation rows have no current-setting label.

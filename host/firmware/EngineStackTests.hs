@@ -64,6 +64,28 @@ pathOf code functions root = do
   elf <- either error pure (ELF.parseElf (textElf base code functions))
   stackPath elf inRuntime root
 
+-- | An image whose `rb_menu_engine_apply` and `rb_modal_entry` make the given reservations, whose
+-- `rb_menu_engine_entry` runs `wrapper` and then `mov sp, r12`, and whose engine stack is `stack`
+-- bytes above a `band`-byte guard band.
+engineImage :: [Word32] -> [Word32] -> [Word32] -> Word32 -> Word32 -> ELF.Elf
+engineImage engine modal wrapper stack band = either error id (ELF.parseElf (textElf base
+  (map reserve engine ++ [0xe12fff1e] ++ map reserve modal ++ [0xe12fff1e] ++ wrapper ++ [0xe1a0d00c, 0xe12fff1e])
+  [ ("rb_menu_engine_apply", base, 4 * engineWords)
+  , ("rb_modal_entry", base + 4 * engineWords, 4 * (fromIntegral (length modal) + 1))
+  , ("rb_menu_engine_entry", wrapperAt, 4 * (fromIntegral (length wrapper) + 2))
+  , ("__rb_menu_engine_stack_bottom", base + 0x100, 0), ("__rb_menu_engine_stack_limit", base + 0x100 + band, 0)
+  , ("__rb_menu_engine_stack_top", base + 0x100 + band + stack, 0) ]))
+ where
+  -- `sub sp, sp, #bytes` for a multiple of 4 below 1024.
+  reserve bytes = 0xe24ddf00 .|. (bytes `shiftR` 2)
+  engineWords = fromIntegral (length engine) + 1
+  wrapperAt = base + 4 * (engineWords + fromIntegral (length modal) + 1)
+
+engineBound :: [Word32] -> [Word32] -> [Word32] -> Word32 -> Word32 -> Either String (Word32, Word32, Word32)
+engineBound engine modal wrapper stack band =
+  (\report -> (reportEngine report, reportEngineStack report, reportWrapper report))
+    <$> checkEngineStack taskOneBudget (engineImage engine modal wrapper stack band) inRuntime
+
 main :: IO ()
 main = do
   let push4lr = 0xe92d4010; pop4pc = 0xe8bd8010; sub16 = 0xe24dd010; add16 = 0xe28dd010
@@ -167,6 +189,18 @@ main = do
             depthOf ([push4lr, sub16, bl (base + 8) (base + 24), add16, pop4pc] ++ callee) functions "root" == Right 44)
         , ("a missing root refuses", isLeft (depthOf (root ++ callee) functions "absent"))
         , ("a bounded mapped branch table accounts for every arm", depthOf table tableSymbols "table" == Right 24)
+        , ("the engine and the stock margin fit the engine stack", engineBound [512] [136] [] (512 + 1024) 512 == Right (512, 512 + 1024, 0))
+        , ("the engine and the stock margin one byte past the engine stack refuse", isLeft (engineBound [512] [136] [] (512 + 1023) 512))
+        , ("the engine is not charged to task 1's headroom", engineBound [1020, 1020] [136] [] 4096 2040 == Right (2040, 4096, 0))
+        , ("the modal dispatcher past task 1's headroom refuses", isLeft (engineBound [8] [1020, 1020] [] 4096 1024))
+        , ("a guard band smaller than an engine frame refuses", isLeft (engineBound [512] [136] [] 4096 508))
+        , ("the wrapper's frame before its switch is charged to task 1 with the modal dispatcher",
+            engineBound [8] [1020, 628] [push4lr] 4096 512 == Right (8, 4096, 8))
+        , ("the wrapper's frame past task 1's headroom refuses", isLeft (engineBound [8] [1020, 628] [push4lr, push4lr] 4096 512))
+        , ("a wrapper that calls before switching stacks refuses", isLeft (engineBound [8] [136] [bl base base] 4096 512))
+        , ("an image without the engine stack refuses",
+            isLeft (checkEngineStack taskOneBudget (either error id (ELF.parseElf (textElf base [0xe12fff1e, 0xe12fff1e]
+              [("rb_menu_engine_apply", base, 4), ("rb_modal_entry", base + 4, 4)]))) inRuntime))
         ]
       failures = [label | (label, passed) <- cases, not passed]
   mapM_ (putStrLn . ("FAIL: " ++)) failures

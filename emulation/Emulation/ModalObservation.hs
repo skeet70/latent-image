@@ -26,6 +26,7 @@ module Emulation.ModalObservation
   , ModalHelpers (..)
   , modalScope
   , ModalRequest
+  , modalRequestLifetime
   , modalRequest
   , modalRequestLimit
   , preservationShadowRequest
@@ -265,8 +266,9 @@ modalScope (ModalLinked start bytes) seam owned helpers prehook = do
   unless (contained seam && contained owned) (Left "modal seam and owned extents must be aligned linked source ranges")
   let (seamLow, seamHigh) = watchRangeBounds seam
       (ownedLow, ownedHigh) = watchRangeBounds owned
-  unless (seamHigh - seamLow == 56 && (seamHigh <= ownedLow || ownedHigh <= seamLow))
-    (Left "modal seam must contain 56 bytes and be disjoint from owned code")
+  unless (toInteger (seamHigh - seamLow) `elem` [modalEntryBytes ScopedController75, modalEntryBytes GlobalMachines]
+      && (seamHigh <= ownedLow || ownedHigh <= seamLow))
+    (Left "modal seam must be the 56-byte scoped or 4-byte global entry and be disjoint from owned code")
   unless ((seamHigh <= 0x00bfb028 || seamLow >= 0x00bfb124)
     && (ownedHigh <= 0x00bfb028 || ownedLow >= 0x00bfb124))
     (Left "modal seam and owned ranges overlap the resident stock dispatcher")
@@ -329,7 +331,13 @@ parseShadowPlan value = do
   pure (object ["core" .= core, "vector" .= vector, "bank_transfer" .= bankTransfer,
     "status" .= status, "returning" .= returning, "adapter" .= adapter])
 
-data ModalPolicy = StockBaseline | ScopedOwned75 deriving (Eq, Show)
+data ModalPolicy = StockBaseline | ScopedOwned75 | GlobalOwned deriving (Eq, Show)
+
+-- | The observer policy a bound entry configures: the 4-byte global entry routes every machine id to owned code.
+scopePolicy :: ModalScope -> ModalPolicy
+scopePolicy (ModalScope seam _ _ _) =
+  let (low, high) = watchRangeBounds seam
+  in if toInteger (high - low) == modalEntryBytes GlobalMachines then GlobalOwned else ScopedOwned75
 
 -- | Publication counts of the bank variants the lifetime guard binds.
 stockPublicationCount :: Int
@@ -434,6 +442,7 @@ modalReportFailure = fmap (\(ModalFailure text) -> text) . modalFailure
 policyText :: ModalPolicy -> T.Text
 policyText StockBaseline = "stock-baseline"
 policyText ScopedOwned75 = "scoped-owned75"
+policyText GlobalOwned = "global-owned"
 
 modalReportJson :: ModalReport -> Value
 modalReportJson report = object $
@@ -509,13 +518,14 @@ parseModalReport limit value = do
   policy <- modalField "policy" value >>= \entry -> case entry of
     String "stock-baseline" -> Right StockBaseline
     String "scoped-owned75" -> Right ScopedOwned75
+    String "global-owned" -> Right GlobalOwned
     _ -> Left "unknown modal policy"
   physicalCoverage <- modalField "physical_fetch_coverage" value >>= modalBool
   taskVerified <- modalField "task_identity_verified" value >>= modalBool
   contextSpans <- ModalCount <$> (modalField "context_source_spans" value >>= modalWord)
   unless (countValue contextSpans `elem` [0,16]) (Left "modal context source span count is neither zero nor complete16")
   guard <- modalField "physical_guard" value >>= parseNullable parsePhysicalGuard
-  tasks <- modalField "task_entries" value >>= modalList limit >>= mapM parseTaskEntry
+  tasks <- modalField "task_entries" value >>= modalList limit >>= mapM (parseTaskEntry policy)
   lifetime <- modalField "lifetime" value >>= parseNullable parseLifetimeReceipt
   watch <- modalField "watch" value >>= parseNullable parseModalWatchSummary
   shadow <- maybe (Right Nothing) (parseNullable (parseShadowReport lifetime)) (optionalField "preservation_shadow" value)
@@ -545,7 +555,7 @@ parseModalReport limit value = do
       entryCount = toInteger (countValue (modalEntries counts))
       shadowTaskClaim = maybe False ((== Right (Bool True)) . modalField "task_identity_verified") shadow
       shadowAdmission = maybe False ((== Right (Bool True)) . modalField "production_admission") shadow
-      ownedTaskClaim = policy == ScopedOwned75 && taskCount > 0 && ownedCount <= taskCount
+      ownedTaskClaim = policy /= StockBaseline && taskCount > 0 && ownedCount <= taskCount
         && taskCount <= entryCount && (enabled || taskCount == ownedCount)
   unless (not taskVerified || physicalCoverage && countValue contextSpans == 16
     && (ownedTaskClaim || shadowTaskClaim && shadowAdmission))
@@ -729,7 +739,7 @@ parseModalReport limit value = do
 checkModalBegin :: ModalRequest -> ModalReport -> Either String ()
 checkModalBegin (ModalRequest _ scoped _ lifetime shadow) report = do
   unless (modalReportEnabled report) (Left "modal observation did not enable")
-  unless (modalReportPolicy report == maybe StockBaseline (const ScopedOwned75) scoped) (Left "modal policy differs from the request")
+  unless (modalReportPolicy report == maybe StockBaseline (scopePolicy . snd) scoped) (Left "modal policy differs from the request")
   unless (countValue (modalContextSourceSpans report) == maybe 0 (fromIntegral . length . lifetimeContext) lifetime)
     (Left "modal report context source count differs from request")
   actualShadow <- traverse (modalField "source") (modalShadowReport report)
@@ -749,10 +759,13 @@ checkModalEnd report = do
   unless (countValue (modalActiveFrames (modalReportCounts report)) == 0) (Left "modal observation ended with active frames")
   forM_ (modalReportFailure report) (Left . T.unpack)
 
+-- | A finished owned route. The scoped entry hands other controllers to stock, so its route needs both handoff kinds
+-- and a controller-75 domain; the global entry hands every installed entry to owned code.
 checkScopedModalRoute :: ModalReport -> Either String ()
 checkScopedModalRoute report = do
   checkModalEnd report
-  unless (modalReportPolicy report == ScopedOwned75) (Left "modal route requires scoped-owned75 policy")
+  let policy = modalReportPolicy report
+  unless (policy `elem` [ScopedOwned75, GlobalOwned]) (Left "modal route requires an owned modal policy")
   unless (modalLifetimeCoverage report && modalTaskIdentityVerified report)
     (Left "scoped modal route requires completed physical and task lifetime coverage")
   unless (maybe False (\receipt -> isJust (receiptPropertyCounts receipt)
@@ -763,9 +776,9 @@ checkScopedModalRoute report = do
       fallback = toInteger (countValue (modalFallbackHandoffs counts))
       entries = toInteger (countValue (modalEntries counts))
       returns = toInteger (countValue (modalReturns counts))
-  unless (owned > 0 && fallback > 0) (Left "modal route requires owned and fallback handoffs")
+  unless (owned > 0 && (policy == GlobalOwned || fallback > 0)) (Left "modal route requires owned and fallback handoffs")
   unless (entries == owned + fallback && entries == returns) (Left "modal route entries, handoffs and returns are unbalanced")
-  unless (any controller75 (modalCapturedDomains report)) (Left "modal route lacks a captured controller75 domain")
+  unless (policy == GlobalOwned || any controller75 (modalCapturedDomains report)) (Left "modal route lacks a captured controller75 domain")
  where
   controller75 (ModalDomain _ (CapturedController controller) _ _) = controller == 75
 
@@ -875,17 +888,37 @@ parseRecordedModalBeginRequest observation = do
 modalRequestLimit :: ModalRequest -> ModalLimit
 modalRequestLimit (ModalRequest _ _ limit _ _) = limit
 
-data ScopedModalSource = ScopedModalSource ModalLinked ModalScope Sha256 Sha256
+modalRequestLifetime :: ModalRequest -> Maybe ModalLifetimeSource
+modalRequestLifetime (ModalRequest _ _ _ source _) = source
+
+-- | The published modal entry: the controller-75 seam that resumes stock at `0x00bfb02c`, or the branch to the owned
+-- dispatcher for every machine id.
+data ModalEntryForm = ScopedController75 | GlobalMachines deriving (Eq, Show)
+
+modalEntryBytes :: ModalEntryForm -> Integer
+modalEntryBytes ScopedController75 = 56
+modalEntryBytes GlobalMachines = 4
+
+data ScopedModalSource = ScopedModalSource ModalEntryForm ModalLinked ModalScope Sha256 Sha256
 
 parseScopedModalSource :: WatchAddress -> B.ByteString -> B.ByteString -> Value -> Either String ScopedModalSource
 parseScopedModalSource runtimeStart runtime elfBytes metadata = do
-  modalKeys ["schema", "global_admission", "controller", "stock_entry", "stock_resume", "runtime_sha256", "bound_elf"] metadata
+  form <- case modalField "global_admission" metadata of
+    Right (Bool False) -> do
+      modalKeys ["schema", "global_admission", "controller", "stock_entry", "stock_resume", "runtime_sha256", "bound_elf"] metadata
+      unless (modalField "controller" metadata == Right (Number 75)
+        && modalField "stock_resume" metadata == Right (String "0x00bfb02c"))
+        (Left "modal scope metadata differs from the scoped75 contract")
+      pure ScopedController75
+    Right (Bool True) -> do
+      modalKeys ["schema", "global_admission", "machines", "stock_entry", "runtime_sha256", "bound_elf"] metadata
+      unless (modalField "machines" metadata == Right (Number 174))
+        (Left "modal scope metadata differs from the global contract")
+      pure GlobalMachines
+    _ -> Left "modal scope metadata lacks its admission form"
   unless (modalField "schema" metadata == Right (Number 1)
-    && modalField "global_admission" metadata == Right (Bool False)
-    && modalField "controller" metadata == Right (Number 75)
-    && modalField "stock_entry" metadata == Right (String "0x00bfb028")
-    && modalField "stock_resume" metadata == Right (String "0x00bfb02c"))
-    (Left "modal scope metadata differs from the scoped75 contract")
+    && modalField "stock_entry" metadata == Right (String "0x00bfb028"))
+    (Left "modal scope metadata differs from its entry contract")
   let runtimeDigest = sha256 runtime
       elfDigest = sha256 elfBytes
   unless (modalField "runtime_sha256" metadata == Right (String (T.pack (sha256Hex runtimeDigest))))
@@ -929,12 +962,15 @@ parseScopedModalSource runtimeStart runtime elfBytes metadata = do
           _ -> Left "modal manifest function differs from its bound ELF symbol"
         watchRange (watchAddress address) (watchAddress (fromInteger end))
   seam <- extent "rb_modal_entry"
+  let (seamLow, seamHigh) = watchRangeBounds seam
+  unless (toInteger seamHigh - toInteger seamLow == modalEntryBytes form)
+    (Left "modal entry extent differs from its admission form")
   owned <- extent "rb_modal_dispatch"
   prehook <- extent "rb_modal_call_prehook"
   call <- extent "rb_modal_call"
   let (prehookLow, _) = watchRangeBounds prehook
   scope <- modalScope linked seam owned (ModalHelpers prehook call) (Just (watchAddress (fromIntegral prehookLow)))
-  pure (ScopedModalSource linked scope elfDigest runtimeDigest)
+  pure (ScopedModalSource form linked scope elfDigest runtimeDigest)
  where
   parseHexAddress (String text)
     | T.length text == 10 && T.take 2 text == "0x"
@@ -943,10 +979,10 @@ parseScopedModalSource runtimeStart runtime elfBytes metadata = do
   parseHexAddress _ = Left "modal metadata address must be eight-digit lowercase u32 hex"
 
 scopedModalRequest :: ModalStock -> ModalLimit -> ScopedModalSource -> Either String ModalRequest
-scopedModalRequest stock limit (ScopedModalSource linked scope _ _) = modalRequest stock (Just (linked, scope)) limit
+scopedModalRequest stock limit (ScopedModalSource _ linked scope _ _) = modalRequest stock (Just (linked, scope)) limit
 
 scopedModalSourceJson :: ScopedModalSource -> Value
-scopedModalSourceJson (ScopedModalSource (ModalLinked start bytes) (ModalScope seam owned helpers prehook) elfDigest runtimeDigest) = object
+scopedModalSourceJson (ScopedModalSource form (ModalLinked start bytes) (ModalScope seam owned helpers prehook) elfDigest runtimeDigest) = object
   [ "bound_elf_sha256" .= sha256Hex elfDigest
   , "runtime_sha256" .= sha256Hex runtimeDigest
   , "linked_text_start" .= watchAddressValue start
@@ -955,7 +991,7 @@ scopedModalSourceJson (ScopedModalSource (ModalLinked start bytes) (ModalScope s
   , "owned" .= bounds owned
   , "owned_prehook" .= fmap watchAddressValue prehook
   , "helpers" .= map bounds [modalPrehookCode helpers, modalCallCode helpers]
-  , "global_admission" .= False
+  , "global_admission" .= (form == GlobalMachines)
   ]
  where
   bounds range = let (low, high) = watchRangeBounds range in [low, high]
@@ -1167,10 +1203,10 @@ checkRetiredExtents retired = do
     && and (zipWith (\(_, high) (low, _) -> high <= low) bounds (drop 1 bounds)))
     (Left "modal retired extents must be at most 64 sorted aligned disjoint canonical extents")
 
--- | Adds retired extents to a bound lifetime source; they must lie outside its runtime.
+-- | Adds retired extents to a bound lifetime source's own; together they must lie outside its runtime.
 withRetiredExecution :: [WatchRange] -> ModalLifetimeSource -> Either String ModalLifetimeSource
 withRetiredExecution retired source = do
-  let sorted = sortOn watchRangeBounds retired
+  let sorted = sortOn watchRangeBounds (lifetimeRetired source ++ retired)
   checkRetiredExtents sorted
   unless (not (any (rangesOverlap (lifetimeRuntime source)) sorted))
     (Left "modal retired extents overlap the uploaded runtime")
@@ -1342,9 +1378,12 @@ bindModalRuntimeSource writers manifest elfBytes = do
   let bindings = [PublicationBinding (watchAddress (Ram.unAddress (Ram.publicationAddress publication)))
         (Ram.publicationOld publication) (Ram.publicationNew publication) | publication <- publications]
   validatePropertyPublicationPlan runtimeExtent propertyPlan bindings
+  retired <- if variant == Layout.modalRenderFrameBankVariant
+    then mapM (\(low, high) -> watchRange (watchAddress low) (watchAddress high)) Layout.renderFrameRetiredBodies
+    else Right []
   pure (ModalRuntimeSource (ModalLifetimeSource variant Catalogue.StockContextCatalogue
     runtimeExtent residentExtent readonly install rollback bindings [] (Just (sha256 elfBytes)) (Just runtimeDigest)
-    (Just manifestHash) [] writers [stockSettingsReload, stockSettingsRestore, stockSettingsHeaderReload]
+    (Just manifestHash) retired writers [stockSettingsReload, stockSettingsRestore, stockSettingsHeaderReload]
     Nothing Nothing RuntimeContextUnbound propertyPlan))
 
 littleWord :: Word32 -> B.ByteString
@@ -1611,8 +1650,9 @@ parseModalBytes upper (Array bytes) = do
     pure (fromIntegral byte)) (V.toList bytes)
 parseModalBytes _ _ = Left "modal source is not a byte array"
 
-parseTaskEntry :: Value -> Either String TaskEntry
-parseTaskEntry value = do
+-- | An owned entry's task: the scoped policy owns controller 75 alone, the global policy every controller.
+parseTaskEntry :: ModalPolicy -> Value -> Either String TaskEntry
+parseTaskEntry policy value = do
   modalKeys ["core", "pc", "instructions", "controller", "sp", "lr", "cpsr", "identity", "fetch"] value
   core <- modalField "core" value >>= parseCore
   pc <- modalField "pc" value >>= modalWord32
@@ -1636,7 +1676,7 @@ parseTaskEntry value = do
       (nodeBase, creationBase) = case kernel of
         PrimaryKernel -> (0x4005ff0c, 0x4005beac)
         SecondaryKernel -> (0x400efecc, 0x400ebe6c)
-  unless (pc == 0x00bfb028 && controller == CapturedController 75 && taskId >= 1 && taskId <= 120
+  unless (pc == 0x00bfb028 && (policy == GlobalOwned || controller == CapturedController 75) && taskId >= 1 && taskId <= 120
     && node == nodeBase + (taskId - 1) * 56 && creation == creationBase + (taskId - 1) * 40
     && sp `mod` 4 == 0 && stackHigh <= 0x20000000 && stackLow <= physicalSp && physicalSp <= stackHigh
     && cpsr .&. 0x010002bf == 0x13 && (kernel == PrimaryKernel) == (core == Core0))
@@ -1685,7 +1725,7 @@ modalLifetimeCoverage report = case modalLifetimeReceipt report of
 checkCompletedModalLifetime :: ModalRequest -> ArrayWriteReport -> FinalModalWatch -> ModalReport -> Either String ()
 checkCompletedModalLifetime (ModalRequest (ModalStock stock) scoped _ source _) audit final@(FinalModalWatch observation _) report = do
   checkModalEnd report
-  unless (modalReportPolicy report == maybe StockBaseline (const ScopedOwned75) scoped)
+  unless (modalReportPolicy report == maybe StockBaseline (scopePolicy . snd) scoped)
     (Left "completed modal policy differs from the source-bound request")
   binding <- maybe (Left "modal request has no installed lifetime binding") Right source
   receipt <- maybe (Left "modal report has no lifetime receipt") Right (modalLifetimeReceipt report)

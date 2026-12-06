@@ -263,6 +263,7 @@ renderSourceIdentityPaths =
   , "replacement/render_adapter/picker.rs"
   , "replacement/render_adapter/tree.rs"
   , "replacement/render_adapter/pane.rs"
+  , "replacement/render_adapter/present.rs"
   , "replacement/render_adapter/build.sh"
   , "replacement/render_commands/src/lib.rs"
   , "replacement/menu_widgets/src/lib.rs"
@@ -872,7 +873,7 @@ receiptHashes directory = do
 
 -- | The owned role's admitted lifetime vectors: the render seams, and the render seams with the frame step.
 ownedPublicationVectors :: [(T.Text, Int)]
-ownedPublicationVectors = [("modal75,menu-engine,render", 228), ("modal75,menu-engine,render,render-frame", 229)]
+ownedPublicationVectors = [("modal75,menu-engine,render", 228), ("modal75,menu-engine,render,render-frame", 240)]
 
 decodeReceipt :: Expected -> Maybe T.Text -> J.Value -> J.Value -> J.Value -> [Int] -> Either String ReceiptIdentity
 decodeReceipt expected relinkedVariant result session modal indices =

@@ -12,6 +12,7 @@ filegroup(
         "src/lib.rs",
         "src/modal75.rs",
         "src/picker.rs",
+        "src/takeover.S",
     ],
     visibility = [
         "//host/firmware:__pkg__",
@@ -61,6 +62,7 @@ filegroup(
         "src/dispatch.S",
         "src/entry.S",
         "src/lib.rs",
+        "src/takeover.S",
     ],
     visibility = [
         "//host/firmware:__pkg__",
@@ -731,6 +733,25 @@ haskell_test(
         "//host:bytestring",
         "//host:containers",
         "//host:text",
+    ],
+)
+
+# Stock-versus-owned native pairs of the engine wrapper over a linked engine kernel.
+haskell_binary(
+    name = "menu-engine-pair-native",
+    srcs = ["MenuEnginePairNativeMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//emulation:native-observation",
+        "//emulation:owned-case",
+        "//host/firmware:bank-allowlist",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:json",
     ],
 )
 

@@ -1,6 +1,6 @@
 load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 
-load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 exports_files(["class.rs", "build.sh"])
 
@@ -93,14 +93,71 @@ xm1_rust_rlib(
 )
 filegroup(
     name = "module",
-    srcs = ["mod.rs", "class.rs", "calls.rs", "picker.rs", "tree.rs", "pane.rs", "frame.rs", "entry.S", "frame.S"],
+    srcs = ["mod.rs", "class.rs", "calls.rs", "picker.rs", "tree.rs", "pane.rs", "present.rs", "frame.rs", "entry.S", "frame.S"],
     visibility = ["//visibility:public"],
+)
+
+# The frame step alone, for `//emulation:frame-step-cases`, built with the package's cortex-r4f flags.
+xm1_rust_staticlib(
+    name = "frame-step-case",
+    src = "native/frame_step.rs",
+    data = [":module"],
+    rlib_deps = {"render_commands": "//replacement/render_commands:runtime-arm", "libm": "//replacement/render_commands:libm-arm"},
+    rustc_flags = ["--cfg", "rb_render_frame_owned", "-C", "llvm-args=-min-jump-table-entries=4096"],
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "frame-step-case-image",
+    rust_staticlib = ":frame-step-case",
+    link_script = "native/frame_step.ld",
+    entry = "rb_render_frame_entry",
+    extra_ldflags = ["-Wl,--gc-sections"],
+    testonly = True,
+    visibility = ["//emulation:__pkg__"],
+)
+
+genrule(
+    name = "present-host-tests-build",
+    srcs = ["present_tests.rs", "present.rs", "//replacement/menu_engine:host-library"],
+    outs = ["present-host-tests-bin"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --test -C linker=$(location @lab_clang//:bin/clang) --extern menu_engine=$(location //replacement/menu_engine:host-library) $(location present_tests.rs) -o $@",
+    executable = True,
+    tools = ["@lab_clang//:bin/clang", "@lab_rustc//:bin/rustc"],
+)
+
+sh_test(
+    name = "present-host-tests",
+    size = "small",
+    srcs = ["host-test.sh"],
+    args = ["$(location :present-host-tests-build)"],
+    data = [":present-host-tests-build"],
+)
+
+# The presenter arm alone at 0x01800000 for //emulation:presenter-arm-cases.
+xm1_rust_staticlib(
+    name = "present-case",
+    src = "native/present.rs",
+    data = ["present.rs", "entry.S", "native/bank_calls.S"],
+    rlib_deps = {"menu_engine": "//replacement/menu_engine:arm"},
+    rustc_flags = ["-C", "llvm-args=-min-jump-table-entries=4096"],
+    testonly = True,
+)
+
+xm1_rust_elf(
+    name = "present-case-image",
+    rust_staticlib = ":present-case",
+    link_script = "native/present.ld",
+    entry = "rb_render_present",
+    extra_ldflags = ["-Wl,--gc-sections", "-Wl,--undefined=rb_render_present_d40094"],
+    testonly = True,
+    visibility = ["//emulation:__pkg__"],
 )
 
 rust_source_boundary_test(
     name = "unsafe-boundary-check",
     declaration = "unsafe-boundary.json",
-    srcs = glob(["*.rs"]),
+    srcs = glob(["*.rs", "native/*.rs"]),
 )
 
 filegroup(

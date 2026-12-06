@@ -16,7 +16,8 @@ use std::{fmt, num::NonZeroU64};
 pub const STOCK_ENTRY: Guest = Guest(0x00bf_b028);
 pub const STOCK_RESUME: Guest = Guest(0x00bf_b02c);
 pub const STOCK_END: Guest = Guest(0x00bf_b124);
-const SEAM_BYTES: u32 = 56;
+const SCOPED_SEAM_BYTES: u32 = 56;
+const GLOBAL_ENTRY_BYTES: u32 = 4;
 const STOCK_FRAME_BYTES: u32 = 36;
 const CORE_COUNT: usize = 2;
 
@@ -40,20 +41,23 @@ pub struct ObservationLimit(pub NonZeroU64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    Owned75,
+    Owned,
     StockFallback,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Policy {
     StockBaseline,
+    /// The 56-byte seam routes controller 75 to owned code and resumes stock for the rest.
     ScopedOwned75,
+    /// The 4-byte entry branches to owned code for every controller.
+    GlobalOwned,
 }
 
 impl Policy {
     pub const fn route(self, controller: ControllerId) -> Route {
         match (self, controller.0) {
-            (Self::ScopedOwned75, 75) => Route::Owned75,
+            (Self::ScopedOwned75, 75) | (Self::GlobalOwned, _) => Route::Owned,
             _ => Route::StockFallback,
         }
     }
@@ -90,6 +94,7 @@ impl CodeRange {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LinkedLayout {
+    policy: Policy,
     seam: CodeRange,
     owned: CodeRange,
     helpers: Option<[CodeRange; 2]>,
@@ -103,15 +108,18 @@ pub struct Layout {
 impl Layout {
     pub const fn stock_baseline() -> Self { Self { linked: None } }
 
+    /// The seam's width selects the policy: 56 bytes scoped, 4 bytes global.
     pub fn new(seam: CodeRange, owned: CodeRange) -> Result<Self, LayoutError> {
-        if seam.end.0 - seam.start.0 != SEAM_BYTES {
-            return Err(LayoutError::WrongSeamSize);
-        }
+        let policy = match seam.end.0 - seam.start.0 {
+            SCOPED_SEAM_BYTES => Policy::ScopedOwned75,
+            GLOBAL_ENTRY_BYTES => Policy::GlobalOwned,
+            _ => return Err(LayoutError::WrongSeamSize),
+        };
         let stock = CodeRange { start: STOCK_ENTRY, end: STOCK_END };
         if seam.overlaps(owned) || seam.overlaps(stock) || owned.overlaps(stock) {
             return Err(LayoutError::OverlappingCode);
         }
-        Ok(Self { linked: Some(LinkedLayout { seam, owned, helpers: None }) })
+        Ok(Self { linked: Some(LinkedLayout { policy, seam, owned, helpers: None }) })
     }
 
     pub fn with_helpers(self, helpers: [CodeRange; 2]) -> Result<Self, LayoutError> {
@@ -129,7 +137,7 @@ impl Layout {
     pub const fn policy(self) -> Policy {
         match self.linked {
             None => Policy::StockBaseline,
-            Some(_) => Policy::ScopedOwned75,
+            Some(linked) => linked.policy,
         }
     }
 
@@ -144,7 +152,7 @@ impl Layout {
     fn body_route(self, pc: Guest) -> Option<Route> {
         if self.owned().is_some_and(|owned| owned.contains(pc))
             || self.helpers().any(|helper| helper.contains(pc)) {
-            Some(Route::Owned75)
+            Some(Route::Owned)
         } else if STOCK_RESUME <= pc && pc < STOCK_END {
             Some(Route::StockFallback)
         } else {
@@ -154,7 +162,7 @@ impl Layout {
 
     fn handoff(self, route: Route) -> Option<Guest> {
         match route {
-            Route::Owned75 => self.owned().map(CodeRange::start),
+            Route::Owned => self.owned().map(CodeRange::start),
             Route::StockFallback => Some(STOCK_RESUME),
         }
     }
@@ -310,7 +318,7 @@ impl<const CAPACITY: usize> Monitor<CAPACITY> {
 
     pub fn has_owned_frame(&self, core: CoreId) -> bool {
         self.frames.get(core.0).is_some_and(|frames| {
-            frames.iter().take(self.depths[core.0]).flatten().any(|frame| frame.route == Route::Owned75)
+            frames.iter().take(self.depths[core.0]).flatten().any(|frame| frame.route == Route::Owned)
         })
     }
 
@@ -378,7 +386,7 @@ impl<const CAPACITY: usize> Monitor<CAPACITY> {
         if snapshot.sp.0 % 4 != 0 { return Err(Failure::MisalignedStack(snapshot.sp)); }
         let valid_entry = match (snapshot.pc == STOCK_ENTRY, snapshot.entry_instruction) {
             (false, EntryInstruction::NotEntry) | (true, EntryInstruction::OriginalPush) => true,
-            (true, EntryInstruction::ScopedBranch) => self.layout.policy() == Policy::ScopedOwned75,
+            (true, EntryInstruction::ScopedBranch) => self.layout.policy() != Policy::StockBaseline,
             _ => false,
         };
         if !valid_entry {
@@ -445,10 +453,10 @@ impl<const CAPACITY: usize> Monitor<CAPACITY> {
                 pc: snapshot.pc, instruction: snapshot.entry_instruction,
             }),
         };
-        let stack_bytes = match route { Route::Owned75 => 8, Route::StockFallback => STOCK_FRAME_BYTES };
+        let stack_bytes = match route { Route::Owned => 8, Route::StockFallback => STOCK_FRAME_BYTES };
         let lowest_sp = snapshot.sp.0.checked_sub(stack_bytes).ok_or(Failure::WrappingStack(snapshot.sp))?;
         let handoff_sp = match route {
-            Route::Owned75 => snapshot.sp,
+            Route::Owned => snapshot.sp,
             Route::StockFallback => Guest(lowest_sp),
         };
         if snapshot.lr.0 == 0 || snapshot.lr.0 % 4 != 0 || snapshot.lr == STOCK_ENTRY
@@ -474,7 +482,7 @@ impl<const CAPACITY: usize> Monitor<CAPACITY> {
         let entry = EntryState {
             registers: snapshot.registers, sp: snapshot.sp, lr: snapshot.lr, cpsr: snapshot.cpsr,
         };
-        let owner = if route == Route::Owned75 { Some(*self.task(snapshot)?) } else { None };
+        let owner = if route == Route::Owned { Some(*self.task(snapshot)?) } else { None };
         self.frames[core.0][depth] = Some(Frame { entry, route, handoff_sp, phase: Phase::AwaitingHandoff, owner });
         self.depths[core.0] += 1;
         self.receipt.entries = Count(entries);
@@ -501,7 +509,7 @@ impl<const CAPACITY: usize> Monitor<CAPACITY> {
                 let target = self.frames[core.0][depth - 1].as_mut()
                     .ok_or(Failure::MissingPermit { core, pc: snapshot.pc })?;
                 let counter = match route {
-                    Route::Owned75 => &mut self.receipt.owned_handoffs,
+                    Route::Owned => &mut self.receipt.owned_handoffs,
                     Route::StockFallback => &mut self.receipt.fallback_handoffs,
                 };
                 let count = counter.0.checked_add(1).ok_or(Failure::CounterOverflow)?;

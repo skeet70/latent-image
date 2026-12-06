@@ -12,20 +12,25 @@ module Replacement.ModalRuntime.MenuEngineTree
   , RowChild (..)
   , PackageOverlay (..)
   , parsePackagePlan
+  , StockArrays (..)
+  , parseStockArrays
+  , LinkedValues (..)
+  , Composed (..)
   , composePackage
   , TableLabel (..)
   , Generated (..)
   , image4Pin
   , stringsPin
   , generate
+  , generateComposed
   ) where
 
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Aeson ((.:), (.:?))
 import qualified Data.Aeson as J
 import qualified Data.Aeson.Types as J
 import Data.Char (toLower)
-import Data.List (intercalate)
+import Data.List (find, intercalate, isInfixOf, isPrefixOf)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import Numeric (readHex, showHex)
@@ -40,8 +45,8 @@ newtype Address = Address Word32 deriving (Eq, Ord, Show)
 
 data RegistryEntry = RegistryEntry {registrySlot :: Word32, registryAddress :: Maybe Address} deriving (Eq, Show)
 
--- | A row's child: none, a decoded node, or a node the installed package adds.
-data RowChild = LeafChild | NodeChild Address | PackageChild Address deriving (Eq, Show)
+-- | A row's child: none or a node of the tables.
+data RowChild = LeafChild | NodeChild Address deriving (Eq, Show)
 
 data TableRow = TableRow {rowToken :: Word32, rowChild :: RowChild} deriving (Eq, Show)
 
@@ -156,7 +161,14 @@ registrySlots = 0x86
 
 -- | The first argument hashes the tree body; the identity is its lowercase hex SHA-256.
 generate :: (String -> String) -> String -> TablesDocument -> Either String Generated
-generate digest tablesSha document = do
+generate digest tablesSha document = generateWith [] digest tablesSha document
+
+-- | The tables with the installed package, whose linked arrays the tree names by symbol.
+generateComposed :: (String -> String) -> String -> Composed -> Either String Generated
+generateComposed digest tablesSha composed = generateWith (composedLinked composed) digest tablesSha (composedDocument composed)
+
+generateWith :: [(Address, LinkedValues)] -> (String -> String) -> String -> TablesDocument -> Either String Generated
+generateWith linked digest tablesSha document = do
   unless (documentImage4 document == image4Pin) (Left "menu tables name another image 4")
   unless (documentStrings document == stringsPin) (Left "menu tables name another strings slot")
   unless (map registrySlot (documentRegistry document) == [0 .. registrySlots - 1]) (Left "registry is not slots 0..0x85 in order")
@@ -165,6 +177,7 @@ generate digest tablesSha document = do
       refOf what (Address at) = maybe (Left (what ++ " " ++ hex at ++ " is not a decoded node")) Right (M.lookup (Address at) refs)
   when (M.size refs /= length nodes) (Left "duplicate node address")
   when (length nodes > 0xffff) (Left "more nodes than NodeRef holds")
+  forM_ linked (\(at, _) -> refOf "linked values node" at)
   nodeLines <- forM (zip [0 :: Int ..] nodes) $ \(index, node) -> do
     let Address at = nodeAddress node
     when (nodeRowsPerPage node == 0) (Left ("node " ++ hex at ++ " has zero rows per page"))
@@ -176,17 +189,23 @@ generate digest tablesSha document = do
     let childText child = case child of
           LeafChild -> Right "RowChild::Leaf"
           NodeChild at' -> (\c -> "RowChild::Node(NodeRef::new(" ++ show c ++ "))") <$> refOf "row child" at'
-          PackageChild _ -> Right "RowChild::Package"
-    rows <- traverse (mapM (\row -> (,) (rowToken row) <$> childText (rowChild row))) (nodeRows node)
+        linkedValues = lookup (nodeAddress node) linked
+    rows <- case linkedValues of
+      Just _ -> Right Nothing
+      Nothing -> traverse (mapM (\row -> (,) (rowToken row) <$> childText (rowChild row))) (nodeRows node)
     let rowText (token, child) = "Row { token: RowToken::new(" ++ hex token ++ "), child: " ++ child ++ " }"
         rowsName = "MENU_ENGINE_ROWS_" ++ show index
         rowsItem = fmap (\items -> [engineSection, "static " ++ rowsName ++ ": [Row; " ++ show (length items) ++ "] = [" ++ intercalate ", " (map rowText items) ++ "];"]) rows
+        valuesText = case (linkedValues, rows) of
+          (Just values, _) -> "Values::Linked(unsafe { &" ++ linkedSymbol values ++ " })"
+          (Nothing, Just _) -> "Values::Rows(&" ++ rowsName ++ ")"
+          (Nothing, Nothing) -> "Values::Null"
         nodeText =
           "    Node { id: NodeId::new(" ++ hex (nodeId node) ++ "), node_type: NodeType::new(" ++ hex (nodeType node)
             ++ "), class: MenuClass::new(" ++ hex (nodeClass node) ++ "), rows_per_page: RowsPerPage::new(" ++ hex (nodeRowsPerPage node)
             ++ "), wrap: " ++ wrap ++ ", availability: " ++ availability ++ ", remember: " ++ remember
             ++ ", parent: " ++ maybe "None" (\p -> "Some(NodeRef::new(" ++ show p ++ "))") parent
-            ++ ", word10: NodeWord10::new(" ++ hex (nodeWord10 node) ++ "), rows: " ++ maybe "None" (const ("Some(&" ++ rowsName ++ ")")) rows
+            ++ ", word10: NodeWord10::new(" ++ hex (nodeWord10 node) ++ "), values: " ++ valuesText
             ++ " }, // " ++ hex at
     pure (maybe [] id rowsItem, nodeText)
   registryLines <- forM (documentRegistry document) $ \entry -> case registryAddress entry of
@@ -195,8 +214,12 @@ generate digest tablesSha document = do
   let header =
         [ "// Generated by //replacement/modal_runtime:menu-engine-tree from menu tables sha256 " ++ map toLower tablesSha
         , "// (image 4 sha256 " ++ image4Pin ++ "); not for redistribution." ]
+      externs =
+        [ "unsafe extern \"C\" { static " ++ linkedSymbol values ++ ": [u32; " ++ show (linkedWords values) ++ "]; }"
+        | values <- foldr (\(_, values) seen -> if values `elem` seen then seen else values : seen) [] linked ]
       body = unlines
         ( header
+            ++ externs
             ++ concatMap fst nodeLines
             ++ [engineSection, "static MENU_ENGINE_NODES: [Node; " ++ show (length nodes) ++ "] = ["] ++ map snd nodeLines ++ ["];"]
             ++ [engineSection, "static TREE: Tree = Tree {", "    nodes: &MENU_ENGINE_NODES,", "    registry: ["] ++ registryLines ++ ["    ],", "};"] )
@@ -221,13 +244,31 @@ generate digest tablesSha document = do
             ++ ["];"] )
   pure (Generated tree records labels identity)
 
--- | The installed package's republished values and labels of one node, from the recipe-bank
--- builder's `bank-plan.json`: the node whose `+0x20` values pointer it writes, and the arrays it
--- writes for it, through their terminators.
+-- | A values array the bank image links and the tree names by symbol.
+data LinkedValues = LinkedValues {linkedSymbol :: String, linkedWords :: Int} deriving (Eq, Show)
+
+-- | SELECT CUSTOM SETTING's values, `rb_select_values` in menu/recipe_bank_actions.c:
+-- `2 * (RB_UI_SELECT_ROWS + 1)` words, tokens 0x60..0x67 with child 0, then the terminator.
+selectValues :: LinkedValues
+selectValues = LinkedValues "rb_select_values" 18
+
+selectRows :: [TableRow]
+selectRows = [TableRow (0x60 + k) LeafChild | k <- [0 .. 7]]
+
+-- | The header whose values array is `selectValues` (BuildRecipeBank's `selectNode`).
+selectHeaderRole :: String
+selectHeaderRole = "select list node header"
+
+-- | The installed package from the recipe-bank builder's `bank-plan.json`: the overlay node whose
+-- `+0x20` values pointer it writes with the arrays it writes for it, the node headers it writes,
+-- its registry writes, and every word array it writes.
 data PackageOverlay = PackageOverlay
   { overlayNode :: Address
   , overlayRows :: [(Word32, Maybe Address)]
   , overlayLabels :: [TableLabel]
+  , overlayHeaders :: [(String, Address, [Word32])]
+  , overlayRegistry :: [(Word32, Address)]
+  , overlayWrites :: [(Word32, [Word32])]
   }
   deriving (Eq, Show)
 
@@ -243,10 +284,14 @@ hexWords text = case splitAt 8 text of
   pairsOf (high : low : more) = [high, low] : pairsOf more
   pairsOf _ = []
 
+registryBase :: Word32
+registryBase = 0x0081babc
+
 parsePackagePlan :: J.Value -> Either String PackageOverlay
 parsePackagePlan = J.parseEither $ J.withObject "bank plan" $ \plan -> do
   writes <- plan .: "writes"
-  let byRole role = [write | write <- writes, J.parseMaybe (.: "role") write == Just (role :: String)]
+  let roleOf write = J.parseMaybe (.: "role") write :: Maybe String
+      byRole role = [write | write <- writes, roleOf write == Just role]
       single role = case byRole role of
         [write] -> pure write
         _ -> fail ("bank plan needs exactly one write with role " ++ role)
@@ -255,13 +300,26 @@ parsePackagePlan = J.parseEither $ J.withObject "bank plan" $ \plan -> do
         bytes <- write .: "new" >>= either fail pure . hexWords
         pure (at, bytes)
       decimal text = case reads text of [(value, "")] | value <= toInteger (maxBound :: Word32) -> Just (fromInteger value :: Word32); _ -> Nothing
+      wordWrites = [write | write <- writes, Just text <- [J.parseMaybe (.: "new") write], length (text :: String) `mod` 8 == 0]
   (pointerAt, pointer) <- single "parent node +0x20 values pointer" >>= fields
   (valuesAt, values) <- single "parent values array with the two items" >>= fields
   (_, labelWords) <- single "parent labels array with the two items" >>= fields
   unless (pointer == [valuesAt]) (fail "the values pointer write does not name the values array write")
   rows <- either fail pure (valueRows values)
   labels <- either fail pure (labelRecords labelWords)
-  pure (PackageOverlay (Address (pointerAt - 0x20)) rows labels)
+  headers <- forM [(role, write) | write <- writes, Just role <- [roleOf write], "node header" `isInfixOf` role] $ \(role, write) -> do
+    (at, header) <- fields write
+    when (length header < 11) (fail ("node header at " ++ hex at ++ " is shorter than 11 words"))
+    pure (role, Address at, take 11 header)
+  registry <- forM [write | write <- writes, Just role <- [roleOf write], "registry entry" `isPrefixOf` role] $ \write -> do
+    (at, entry) <- fields write
+    let slot = (at - registryBase) `div` 4
+    unless (at >= registryBase && (at - registryBase) `mod` 4 == 0 && slot < registrySlots) (fail ("registry write at " ++ hex at ++ " is not a slot"))
+    case entry of
+      [node] -> pure (slot, Address node)
+      _ -> fail ("registry write at " ++ hex at ++ " is not one word")
+  arrays <- mapM fields wordWrites
+  pure (PackageOverlay (Address (pointerAt - 0x20)) rows labels headers registry arrays)
  where
   valueRows (0x7ffffffe : 0 : _) = Right []
   valueRows (token : child : more) = ((token, if child == 0 then Nothing else Just (Address child)) :) <$> valueRows more
@@ -270,30 +328,99 @@ parsePackagePlan = J.parseEither $ J.withObject "bank plan" $ \plan -> do
   labelRecords (preview : list : help : name : more) = (TableLabel preview list help name :) <$> labelRecords more
   labelRecords _ = Left "plan labels array has no terminator"
 
--- | The tables as stock sees them with the package installed: the overlay node's rows and labels
--- become the package's, whose prefix must be the node's own. An appended row whose child is a
--- decoded node keeps it; any other child is a 'PackageChild'.
-composePackage :: PackageOverlay -> TablesDocument -> Either String TablesDocument
-composePackage overlay document = do
+-- | The stock nodes' arrays by the addresses their headers name, from the menu tables JSON.
+data StockArrays = StockArrays {stockValues :: M.Map Address [TableRow], stockLabelArrays :: M.Map Address [TableLabel]}
+  deriving (Eq, Show)
+
+parseStockArrays :: J.Value -> Either String StockArrays
+parseStockArrays = J.parseEither $ J.withObject "menu tables" $ \fields -> do
+  nodes <- fields .: "nodes"
+  pairs <- forM nodes $ J.withObject "node" $ \node -> do
+    unresolved <- node .:? "unresolved"
+    case unresolved :: Maybe String of
+      Just _ -> pure (Nothing, Nothing)
+      Nothing -> do
+        valuesAt <- traverse address =<< node .:? "values_address"
+        labelsAt <- traverse address =<< node .:? "labels_address"
+        rows <- J.explicitParseField (walkOf tableRow) node "rows"
+        labels <- J.explicitParseField (walkOf tableLabel) node "labels"
+        pure ((,) <$> valuesAt <*> rows, (,) <$> labelsAt <*> labels)
+  pure (StockArrays (M.fromList [entry | (Just entry, _) <- pairs]) (M.fromList [entry | (_, Just entry) <- pairs]))
+ where
+  tableRow = J.withObject "row" $ \row -> TableRow <$> row .: "row" <*> (maybe LeafChild NodeChild <$> (traverse address =<< row .: "child"))
+  tableLabel = J.withObject "label" $ \label -> do
+    let string key = (hexWord =<<) . (.: "id") =<< label .: key
+    TableLabel <$> string "preview_icon" <*> string "list_icon" <*> string "help" <*> string "name"
+
+-- | The tables as stock sees them with the package installed, and the package arrays the tree names
+-- by symbol.
+data Composed = Composed {composedDocument :: TablesDocument, composedLinked :: [(Address, LinkedValues)]}
+  deriving (Eq, Show)
+
+-- | The overlay node's rows and labels become the package's, whose prefix must be the node's own;
+-- the package's node headers join the nodes and its registry writes the registry. Each header's
+-- arrays are the plan's writes at the addresses it names, else the stock arrays there; the select
+-- list's values are `selectValues`. Every row child must be a decoded node or a package header.
+composePackage :: PackageOverlay -> StockArrays -> TablesDocument -> Either String Composed
+composePackage overlay arrays document = do
   let nodes = documentNodes document
-      known = M.fromList [(nodeAddress node, ()) | node <- nodes]
+      packageAt = M.fromList [(at, ()) | (_, at, _) <- overlayHeaders overlay]
+      known = M.union (M.fromList [(nodeAddress node, ()) | node <- nodes]) packageAt
+      childOf Nothing = Right LeafChild
+      childOf (Just at@(Address raw))
+        | M.member at known = Right (NodeChild at)
+        | otherwise = Left ("package row child " ++ hex raw ++ " names no node")
+      wordsAt at = case [drop (fromIntegral ((at - start) `div` 4)) values | (start, values) <- overlayWrites overlay, at >= start, (at - start) `mod` 4 == 0, fromIntegral ((at - start) `div` 4) < length values] of
+        (values : _) -> Just values
+        [] -> Nothing
+      planRows values = case values of
+        0x7ffffffe : 0 : _ -> Right []
+        token : child : more -> (:) <$> (TableRow token <$> childOf (if child == 0 then Nothing else Just (Address child))) <*> planRows more
+        _ -> Left "a package values array has no terminator"
+      planLabels values = case values of
+        0xffffffff : 0xffffffff : 0xffffffff : 0xffffffff : _ -> Just []
+        preview : list : help : name : more -> (TableLabel preview list help name :) <$> planLabels more
+        _ -> Nothing
   target <- case [node | node <- nodes, nodeAddress node == overlayNode overlay] of
     [node] -> Right node
     _ -> Left "the package overlay names no decoded node"
   stockRows <- maybe (Left "the overlay node has no decoded rows") Right (nodeRows target)
   stockLabels <- maybe (Left "the overlay node has no decoded labels") Right (nodeLabels target)
   let (prefix, appended) = splitAt (length stockRows) (overlayRows overlay)
-      childOf = maybe LeafChild (\at -> if M.member at known then NodeChild at else PackageChild at)
   unless (map (\row -> (rowToken row, childAddress (rowChild row))) stockRows == prefix)
     (Left "the package's rows do not begin with the node's decoded rows")
   unless (take (length stockLabels) (overlayLabels overlay) == stockLabels)
     (Left "the package's labels do not begin with the node's decoded labels")
-  let composed = target
-        { nodeRows = Just (stockRows ++ [TableRow token (childOf child) | (token, child) <- appended])
-        , nodeLabels = Just (overlayLabels overlay) }
-  pure document {documentNodes = [if nodeAddress node == overlayNode overlay then composed else node | node <- nodes]}
+  appendedRows <- mapM (\(token, child) -> TableRow token <$> childOf child) appended
+  let composed = target {nodeRows = Just (stockRows ++ appendedRows), nodeLabels = Just (overlayLabels overlay)}
+  packaged <- forM (overlayHeaders overlay) $ \(role, at@(Address raw), header) -> case header of
+    [ident, type_, class_, rows, noWrap, noAvailability, remember, parent, valuesAt, labelsAt, word10] -> do
+      parentAt <- if parent == 0 then Right Nothing else (\child -> case child of NodeChild p -> Just p; LeafChild -> Nothing) <$> childOf (Just (Address parent))
+      (values, linkedHere) <-
+        if valuesAt == 0
+          then Right (Nothing, [])
+          else case wordsAt valuesAt of
+            Just values -> (\rows' -> (Just rows', [])) <$> planRows values
+            Nothing -> case M.lookup (Address valuesAt) (stockValues arrays) of
+              Just stockArrayRows -> Right (Just stockArrayRows, [])
+              Nothing
+                | role == selectHeaderRole -> Right (Just selectRows, [(at, selectValues)])
+                | otherwise -> Left ("package node " ++ hex raw ++ " names values " ++ hex valuesAt ++ " that neither the plan nor the stock tables hold")
+      let labels = if labelsAt == 0 then Nothing else maybe (M.lookup (Address labelsAt) (stockLabelArrays arrays)) Just (wordsAt labelsAt >>= planLabels)
+      pure (TableNode at ident type_ class_ rows noWrap noAvailability remember parentAt word10 values labels, linkedHere)
+    _ -> Left ("node header at " ++ hex raw ++ " is not 11 words")
+  when (any (\(_, at, _) -> any ((== at) . nodeAddress) nodes) (overlayHeaders overlay)) (Left "a package node header is at a decoded node's address")
+  let registry =
+        [ maybe entry (\(_, at) -> entry {registryAddress = Just at}) (find ((== registrySlot entry) . fst) (overlayRegistry overlay))
+        | entry <- documentRegistry document ]
+  forM_ (overlayRegistry overlay) $ \(slot, at@(Address raw)) ->
+    unless (M.member at known) (Left ("registry slot " ++ hex slot ++ " names " ++ hex raw ++ ", no node"))
+  pure Composed
+    { composedDocument = document
+        { documentRegistry = registry
+        , documentNodes = [if nodeAddress node == overlayNode overlay then composed else node | node <- nodes] ++ map fst packaged }
+    , composedLinked = concatMap snd packaged }
  where
   childAddress child = case child of
     LeafChild -> Nothing
     NodeChild at -> Just at
-    PackageChild at -> Just at

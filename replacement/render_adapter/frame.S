@@ -1,12 +1,12 @@
 .syntax unified
 .arm
 
-@ Published at 0x006d7920. Builds the stock frame (I4:6d7920-6d7928) and takes the lock 0x6d9478 (I4:6d792c);
-@ Fallback continues stock at 0x6d7930 in that state. Owned runs the stock-service sequence from this frame; a
-@ nonzero commit result unlocks and returns it like I4:6d7ddc-6d7dfc, otherwise it waits like I4:6d7d94-6d7da0
-@ and returns 0 like I4:6d7df4-6d7dfc. The FujiMod presented-frame tracker observes rb_render_frame_after_wait
-@ (r0 = wait result) and rb_render_frame_finish (r4 = result) with r11 as the frame identity, as at the stock
-@ 0x6d7da4 and 0x6d7df4; it checks both instruction words.
+@ Published at 0x006d7920. Builds the stock frame (I4:6d7920-6d7928), takes the lock 0x6d9478 (I4:6d792c) and zeroes
+@ the wait's output word at r11-0x20 (I4:6d7930-6d7934). rb_render_frame_commit runs the step up to the wait; a nonzero
+@ result unlocks and is the step's return, as at I4:6d7ddc-6d7dfc, otherwise it waits like I4:6d7d94-6d7da0 and returns 0
+@ like I4:6d7df4-6d7dfc. The FujiMod presented-frame tracker observes rb_render_frame_after_wait (r0 = wait result) and
+@ rb_render_frame_finish (r4 = result) with r11 as the frame identity, as at the stock 0x6d7da4 and 0x6d7df4; it
+@ checks both instruction words.
 .section .text.rb_render_frame_entry,"ax",%progbits
 .balign 4
 .global rb_render_frame_entry
@@ -16,11 +16,8 @@ rb_render_frame_entry:
     add r11, sp, #24
     sub sp, sp, #20
     bl rb_render_call_6d9478
-    bl rb_render_frame_apply
-    cmp r0, #0
-    bne 1f
-    b __rb_render_frame_stock_resume
-1:
+    mov r0, #0
+    str r0, [r11, #-0x20]
     bl rb_render_frame_commit
     movs r4, r0
     beq 2f
@@ -28,7 +25,7 @@ rb_render_frame_entry:
     b rb_render_frame_finish
 2:
     movw r0, #0xfefe
-    mov r1, sp
+    sub r1, r11, #32
     mov r2, #100
     bl rb_render_call_7243a8
 .global rb_render_frame_after_wait
@@ -98,6 +95,9 @@ RB_RENDER_CALL rb_render_call_6d9478, 0x6d9478, 0
 RB_RENDER_CALL rb_render_call_6d9494, 0x6d9494, 0
 RB_RENDER_CALL rb_render_call_6499d0, 0x6499d0, 0
 RB_RENDER_CALL rb_render_call_6cfc68, 0x6cfc68, 0
+RB_RENDER_CALL rb_render_call_6d70a8, 0x6d70a8, 0
+RB_RENDER_CALL rb_render_call_6d788c, 0x6d788c, 0
+RB_RENDER_CALL rb_render_call_6d724c, 0x6d724c, 1
 RB_RENDER_CALL rb_render_call_7243a8, 0x7243a8, 0
 RB_RENDER_CALL rb_render_call_723ce8, 0x723ce8, 0
 RB_RENDER_CALL rb_render_call_6d7324, 0x6d7324, 0

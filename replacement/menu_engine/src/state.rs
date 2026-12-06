@@ -2,34 +2,30 @@
 //! last-move pair `0x01467580`/`0x01467584`.
 
 use super::frame::{word, FrameDepth, MenuClass, RowIndex, RowToken, ScrollTop, VisibleCount, VisibleOrdinal};
+use super::block::RecordAddress;
 use super::tree::{NodeRef, NodeWord10, REGISTRY_SLOTS};
 
 pub const ROW_STATES: usize = 0x4f;
 pub const STACK_FRAMES: usize = 10;
 
-/// A row state from `FUN_00d52684`; the engine selects rows below `Disabled`.
-#[repr(u32)]
+/// A row-state word: the answer of `FUN_00d52684`, which the engine stores as
+/// it is. Rows below `DISABLED` are selectable.
+#[repr(transparent)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum RowState {
-    Offered = 0,
-    Variant = 1,
-    Disabled = 2,
-    Hidden = 3,
-}
+pub struct RowState(u32);
 
 impl RowState {
-    pub const fn parse(raw: u32) -> Option<Self> {
-        match raw {
-            0 => Some(Self::Offered),
-            1 => Some(Self::Variant),
-            2 => Some(Self::Disabled),
-            3 => Some(Self::Hidden),
-            _ => None,
-        }
+    pub const OFFERED: Self = Self(0);
+    pub const VARIANT: Self = Self(1);
+    pub const DISABLED: Self = Self(2);
+    pub const HIDDEN: Self = Self(3);
+
+    pub const fn new(raw: u32) -> Self {
+        Self(raw)
     }
 
     pub const fn raw(self) -> u32 {
-        self as u32
+        self.0
     }
 }
 
@@ -38,7 +34,8 @@ word!(
     RowCount
 );
 word!(
-    /// Index into `EngineState::stack`, `0x009575f4`.
+    /// Index into `EngineState::stack`, `0x009575f4`; pops below the first
+    /// frame wrap it.
     StackDepth
 );
 
@@ -89,9 +86,22 @@ pub struct LastMove {
     pub token: RowToken,
 }
 
+/// The block's node word: a node of the composed tables, or the record at
+/// any other address, 0 included, whose words stock reads from memory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum OpenNode {
+    Tree(NodeRef),
+    Record(RecordAddress),
+}
+
+impl OpenNode {
+    /// The word an all-zero block holds.
+    pub const NONE: Self = Self::Record(RecordAddress::new(0));
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct EngineState {
-    pub node: Option<NodeRef>,
+    pub node: OpenNode,
     pub word10: NodeWord10,
     /// Bytes `0x009571d6..0x009571d8`, which the engine never writes.
     pub word10_high: [u8; 2],
@@ -112,13 +122,13 @@ pub struct EngineState {
 impl EngineState {
     /// The state an all-zero block decodes to.
     pub const EMPTY: Self = Self {
-        node: None,
+        node: OpenNode::NONE,
         word10: NodeWord10::new(0),
         word10_high: [0; 2],
         live: CursorFrame::ZERO,
         total: RowCount::new(0),
         visible_at_open: VisibleCount::new(0),
-        row_states: [RowState::Offered; ROW_STATES],
+        row_states: [RowState::OFFERED; ROW_STATES],
         saved: CursorFrame::ZERO,
         remembered: [RowToken::new(0); REGISTRY_SLOTS],
         stack: [CursorFrame::ZERO; STACK_FRAMES],

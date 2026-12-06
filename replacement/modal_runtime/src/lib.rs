@@ -8,8 +8,11 @@
 #[cfg(target_arch = "arm")]
 core::arch::global_asm!(include_str!("dispatch.S"), options(raw));
 
-#[cfg(target_arch = "arm")]
+#[cfg(all(target_arch = "arm", not(rb_modal75_owned)))]
 core::arch::global_asm!(include_str!("entry.S"), options(raw));
+
+#[cfg(all(target_arch = "arm", rb_modal75_owned))]
+core::arch::global_asm!(include_str!("takeover.S"), options(raw));
 
 const CELL_POINTERS: u32 = 0x00cf_58b8;
 const ACTION_POINTERS: u32 = 0x00cf_e2a8;
@@ -17,6 +20,9 @@ const TRANSITION_POINTERS: u32 = 0x00d0_013c;
 const EVENT_CELLS: u32 = 0x0146_76e4;
 const WIDTH_CELLS: u32 = 0x00cd_5e78;
 const STATE_CELLS: u32 = 0x0146_7588;
+/// Machine ids `0..174`: the stock call sites pass 0..173 and the 174 state cells end where the event cells begin.
+#[cfg(all(target_arch = "arm", rb_modal75_owned))]
+const MACHINES: u32 = (EVENT_CELLS - STATE_CELLS) / 2;
 
 /// The full word indexes the pointer tables; both table and halfword offsets
 /// wrap at 32 bits.
@@ -365,6 +371,14 @@ fn owned_plan(controller: ControllerId, captured: &Captured, cell: CellAddress, 
 /// an admitted target of the `//replacement/modal_runtime:modal-closure` proof.
 #[no_mangle]
 pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
+    #[cfg(all(target_arch = "arm", rb_modal75_owned))]
+    if controller >= MACHINES {
+        menu_engine::halt::halt(menu_engine::halt::Halt {
+            entry: menu_engine::halt::UnitEntry::Modal,
+            class: menu_engine::halt::HaltClass::MachineId,
+            argument: controller,
+        });
+    }
     let controller = ControllerId::new(controller);
     let captured = unsafe { Captured::capture(controller) };
     let Some(cell_base) = captured.cell.present() else {

@@ -4,6 +4,7 @@ module RenderStack
   , checkRenderStack
   , checkRenderFrameStack
   , renderFrameHeadroom
+  , renderPresentDepths
   ) where
 
 import qualified ArmElf as ELF
@@ -46,9 +47,9 @@ renderFrameHeadroom = 4096 - 64
 renderFrameEntryBytes :: Word32
 renderFrameEntryBytes = 48
 
--- | The owned frame step on task 73. `rb_render_frame_apply` calls no stock code, so the whole entry is bounded by
--- the headroom alone; the stock services run from `rb_render_frame_commit` and `rb_render_frame_complete` above
--- the entry frame and keep the retained-stock margin. The scanout bridge and its one-shot run on interrupt stacks
+-- | The owned frame step on task 73. The stock services run from `rb_render_frame_commit` and
+-- `rb_render_frame_complete` above the entry frame and keep the retained-stock margin. The scanout bridge and its
+-- one-shot run on interrupt stacks
 -- in place of `0x6d80f0` and `0x6d7f30` and are bounded by `0x6d80f0`'s 32-byte frame (`I4:6d80f0-6d80f8`); the
 -- one-shot releases its frame before it branches to `0x6d7f30`.
 checkRenderFrameStack :: ELF.Elf -> (Word32 -> Bool) -> Either String RenderEntryReport
@@ -72,6 +73,12 @@ checkRenderFrameStack elf inRuntime = do
 
 renderInterruptBytes :: Word32
 renderInterruptBytes = 32
+
+-- | The owned presenter arm's depth below each published call site's return: `rb_bank_present` for the ten `0x816`
+-- sites and `rb_render_present_d40094` for the six that reach `0xd40094`.
+renderPresentDepths :: ELF.Elf -> (Word32 -> Bool) -> Either String [(String, Word32)]
+renderPresentDepths elf inRuntime = mapM (\name -> (,) name <$> either (Left . show) Right (stackDepth elf inRuntime name))
+  ["rb_bank_present", "rb_render_present_d40094"]
 
 checkEntry :: ELF.Elf -> (Word32 -> Bool) -> String -> Word32 -> Either String RenderEntryReport
 checkEntry elf inRuntime root headroom = do

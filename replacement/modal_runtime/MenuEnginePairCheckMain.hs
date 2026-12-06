@@ -25,7 +25,7 @@ import Numeric (readHex)
 import RamPushLayout (BankVariant, PublicationAddress (..), menuEngineHookAddress, menuValueHookAddress, modalEngineBankVariant, modalRenderBankVariant, modalRenderFrameBankVariant, modalValueBankVariant, parseBankVariantTag, renderHookAddresses, runtimeAllocationSizeFor, safePublicationOrderForVariant)
 import Replacement.ModalRuntime.MenuEngineClass (MenuTree, menuTree)
 import Replacement.ModalRuntime.MenuEnginePair
-import Replacement.ModalRuntime.MenuEngineTree (TablesDocument, composePackage, parsePackagePlan)
+import Replacement.ModalRuntime.MenuEngineTree (Composed (..), TablesDocument, composePackage, parsePackagePlan, parseStockArrays)
 import Replacement.ModalRuntime.RenderPair
 import qualified Replacement.ModalRuntime.RenderStackEvidence as E
 import System.Directory (doesFileExist)
@@ -54,8 +54,8 @@ checkLifetime directory = do
   lifetime <- either fail pure (J.eitherDecodeStrict' bytes)
   either fail pure (E.checkLifetimeCoverage lifetime)
 
-runRetained :: ArmRequirement -> RenderConfig -> Bool -> MenuTree -> TablesDocument -> TablesDocument -> FilePath -> FilePath -> IO Bool
-runRetained arm config write tree stockTables document stockPath ownedPath = do
+runRetained :: ArmRequirement -> RenderConfig -> Bool -> MenuTree -> FilePath -> FilePath -> IO Bool
+runRetained arm config write tree stockPath ownedPath = do
   stock <- receiptObservations stockPath
   owned <- receiptObservations ownedPath
   unless (not (null stock) && not (null owned)) (fail "a role has no e2e observations")
@@ -79,7 +79,7 @@ runRetained arm config write tree stockTables document stockPath ownedPath = do
   valueSeam <- checkValue arm variant (stockPath, stock) (ownedPath, owned)
   bound <- either fail pure (S.checkEngineStack S.taskOneBudget elf (\address -> base <= address && address - base < size))
   let margin = S.budgetStockMargin S.taskOneBudget
-      required = S.reportEngine bound + S.reportModal bound + margin
+      required = S.reportModal bound + S.reportWrapper bound + margin
   stacks <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
     checked <- checkStackReader required segments
     case checked of
@@ -111,17 +111,17 @@ runRetained arm config write tree stockTables document stockPath ownedPath = do
         (Left problem, _) -> renderFailure problem
         (_, Left problem) -> renderFailure problem
         (Right (), Right _) -> do
-          stockDrawsResult <- collectDrawsReader config stockTables document StockRole stock
+          stockDrawsResult <- collectDrawsReader config StockRole stock
           case stockDrawsResult of
             Left problem -> renderFailure problem
             Right stockDraws -> do
-              drawsChecked <- compareDrawsReaderRole StockRole config stockTables document stockDraws owned
+              drawsChecked <- compareDrawsReaderRole StockRole config stockDraws owned
               case drawsChecked of
                 Left problem -> renderFailure problem
                 Right () -> do
                   stockStackResult <- checkRetainedRenderStackObservationsReader config stock
                   ownedStackResult <- checkRetainedRenderStackObservationsReader config owned
-                  banksResult <- discoveredBanksReaderRole StockRole config stockTables document owned
+                  banksResult <- discoveredBanksReaderRole StockRole config owned
                   case (stockStackResult, ownedStackResult, banksResult) of
                     (Left problem, _, _) -> renderFailure problem
                     (_, Left problem, _) -> renderFailure problem
@@ -205,14 +205,16 @@ runCheck arguments = do
   (render, writeReceipt, frameRecord, tablesPath, planPath, stockPath, ownedPath) <- either fail pure (options rest)
   publication <- forM frameRecord $ \path ->
     B.readFile path >>= either fail pure . (\bytes -> J.eitherDecodeStrict' bytes >>= J.parseEither parseFramePublication)
-  stockTables <- B.readFile tablesPath >>= either fail pure . (J.eitherDecodeStrict' :: B.ByteString -> Either String TablesDocument)
+  tablesBytes <- B.readFile tablesPath
+  stockTables <- either fail pure (J.eitherDecodeStrict' tablesBytes :: Either String TablesDocument)
+  arrays <- either fail pure (J.eitherDecodeStrict' tablesBytes >>= parseStockArrays)
   plan <- B.readFile planPath >>= either fail pure . J.eitherDecodeStrict'
   overlay <- either (fail . ("package plan: " ++)) pure (parsePackagePlan plan)
-  document <- either (fail . ("package overlay: " ++)) pure (composePackage overlay stockTables)
+  document <- either (fail . ("package overlay: " ++)) pure (composedDocument <$> composePackage overlay arrays stockTables)
   let tree = menuTree document
   case render of
     Just (RetainedRender config) -> do
-      ok <- runRetained arm config writeReceipt tree stockTables document stockPath ownedPath
+      ok <- runRetained arm config writeReceipt tree stockPath ownedPath
       unless ok exitFailure
       exitSuccess
     _ -> pure ()
@@ -254,9 +256,10 @@ runCheck arguments = do
   valueSeam <- checkValue arm variant (stockPath, stock) (ownedPath, owned)
   bound <- either fail pure (S.checkEngineStack S.taskOneBudget elf (\address -> base <= address && address - base < size))
   let margin = S.budgetStockMargin S.taskOneBudget
-      required = S.reportEngine bound + S.reportModal bound + margin
-  putStrLn ("stack: engine " ++ show (S.reportEngine bound) ++ " + modal dispatcher " ++ show (S.reportModal bound)
-    ++ " + stock margin " ++ show margin ++ " = " ++ show required ++ " bytes")
+      required = S.reportModal bound + S.reportWrapper bound + margin
+  putStrLn ("task 1 stack: modal dispatcher " ++ show (S.reportModal bound) ++ " + wrapper " ++ show (S.reportWrapper bound)
+    ++ " + stock margin " ++ show margin ++ " = " ++ show required ++ " bytes; engine " ++ show (S.reportEngine bound)
+    ++ " of the engine stack's " ++ show (S.reportEngineStack bound) ++ " bytes")
   stacks <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
     checked <- checkStackReader required segments
     case checked of
@@ -286,17 +289,17 @@ runCheck arguments = do
           case coverage of
             Left failure -> pure (Left failure)
             Right () -> do
-              stockDrawsResult <- collectDrawsReader config stockTables document StockRole stock
+              stockDrawsResult <- collectDrawsReader config StockRole stock
               case stockDrawsResult of
                 Left failure -> pure (Left failure)
                 Right stockDraws -> do
-                  drawsChecked <- compareDrawsReader config stockTables document stockDraws owned
+                  drawsChecked <- compareDrawsReader config stockDraws owned
                   case drawsChecked of
                     Left failure -> pure (Left failure)
                     Right () -> do
-                      stockStackResult <- checkRenderStackObservationsReader config renderBounds stockTables document stock
-                      ownedStackResult <- checkRenderStackObservationsReader config renderBounds stockTables document owned
-                      banksResult <- discoveredBanksReader config stockTables document owned
+                      stockStackResult <- checkRenderStackObservationsReader config renderBounds stock
+                      ownedStackResult <- checkRenderStackObservationsReader config renderBounds owned
+                      banksResult <- discoveredBanksReader config owned
                       let stockBanksResult = discoveredBanks config stockDraws
                       case (stockStackResult, ownedStackResult, banksResult, stockBanksResult) of
                         (Left failure, _, _, _) -> pure (Left failure)
