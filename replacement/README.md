@@ -161,6 +161,14 @@ Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one B3R session on 2026-12-0
 
 <!-- /evidence-record E-BODY-B-DECODE-RERUN-HANG-150 -->
 
+<!-- evidence-record E-BODY-B-DECODE-INPUT-FILL-TRIGGER-150 -->
+
+E-BODY-B-DECODE-INPUT-FILL-TRIGGER-150: On body B, in one battery-out boot, read-only probes compared five 248-byte windows at 0x42e40000 (head, +0x10000, +0x80000, +0x100000 and the record tail at 0x42f86470) with the stock compressed image-4 record after each step; a fill is a window holding one repeated word, given as bytes (fefe8080 is the word 0x8080fefe). Idle: head MATCH, plus_0x10000 MATCH, plus_0x80000 MATCH, plus_0x100000 MATCH, tail MATCH. After a shot: head MATCH, plus_0x10000 DIFF, plus_0x80000 DIFF, plus_0x100000 MATCH, tail MATCH, the changed windows holding neither the record nor a repeated word. After a PLAY round trip: head DIFF, plus_0x10000 DIFF, plus_0x80000 DIFF, plus_0x100000 MATCH, tail MATCH. Leaving playback by half-press changed no window (identical: true). After a SET-UP visit with nothing changed: head DIFF fill fefe8080, plus_0x10000 DIFF fill fefe8080, plus_0x80000 DIFF fill fefe8080, plus_0x100000 MATCH, tail MATCH; the first pass whose head holds fefe8080 is t1b-setup. After the AUTO POWER OFF change: head DIFF fill fefe8080, plus_0x10000 DIFF fill fefe8080, plus_0x80000 DIFF fill fefe8080, plus_0x100000 MATCH, tail MATCH, every window as after SET-UP (identical: true). The +0x100000 and tail windows matched in every pass of this boot (true). Separately, the earlier boot after the B3R ending, with a shot and playback before its first probe, read head DIFF fill 32328080, plus_0x10000 DIFF fill 32328080, plus_0x80000 DIFF fill 32328080, plus_0x100000 MATCH, tail MATCH.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, 2026-12-06 UTC, read-only H1: one read-ram of body-b-decode-input-probe.json after each owner step (every pass with gate byte 01: true), compared by compare-input.sh with the stock record. The steps are owner-reported.
+
+<!-- /evidence-record E-BODY-B-DECODE-INPUT-FILL-TRIGGER-150 -->
+
 <!-- evidence-record E-BODY-B-DECODE-INPUT-PROBE-150 -->
 
 E-BODY-B-DECODE-INPUT-PROBE-150: In an ordinary body B boot with no RAM push, five 248-byte windows of 0x42e40000 (head, +0x10000, +0x80000, +0x100000 and the record tail at 0x42f86470) matched the stock compressed image-4 record: 5 of 5 at idle and 5 of 5 with the shooting menu open.
