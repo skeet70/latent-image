@@ -42,11 +42,29 @@ For the RAM push the mechanical payload check is the bank ELF allowlist check `/
 
 The owner may grant in chat a standing confirmation for a named H1 operation or a reviewed H2 operation. It is recorded here with its date, scope, conditions and lapse, and while it holds the model runs the covered operation without a per-run go. H3 always needs a per-run go.
 
-**Read grant.** Granted on 2026-10-16 (E-CAMERA-READ-GRANT-150). While the owner leaves the camera attached over USB, the model and its subagents may run the read-only H1 operations `read-ram` and `read-config`. Every other operation, including `commit-f7-*` and `ram-alloc`, `ram-push`, `ram-unload` and `ram-free`, needs a go under section 3.1.
+**Read grant.** Granted on 2026-10-16 (E-CAMERA-READ-GRANT-150). While the owner leaves the camera attached over USB, the model and its subagents may run the read-only H1 operations `read-ram` and `read-config`. Every other operation, including `commit-f7-*` and `ram-alloc`, `ram-push`, `ram-unload` and `ram-free`, needs a go under section 3.1 or a standing confirmation below that covers it.
 
 - `read-ram` refuses windows outside DRAM `[0x00000000,0x20000000)` and its alias `[0x40000000,0x60000000)`; peripheral, ROM and unmapped reads are not covered by the grant.
 - Each run keeps its journal under `private-data/sessions/`. A refused, uncertain or unexpected result, a disconnect or any reported change in camera behaviour stops further reads until the owner is told.
 - The grant lapses when the owner unplugs the camera or withdraws it in chat.
+
+**`press-key` on body B.** Granted on 2026-12-06. While body B is attached over USB, the model may run `press-key` without a per-press go with the binary `4d96ba119d1b80d32acff7324c211b782286c6685f214cfa58447a654d56ea22` (`agent/KeyPress` `470bc2fbc`): every key it offers (`menu-ok`, `up`, `down`, `left`, `right`, `disp-back`, `half-press`), any hold it accepts, on any screen, including confirming setting values.
+
+- Excluded: selecting or confirming the firmware update.
+- The owner chose to cover menu items the camera writes to area 3 or the card at once, which a battery removal does not undo: CUSTOM SET, CUSTOM RESET, FORMAT, image delete or protect, and reset items. This covers pressing keys only; the H3 operations in section 3.2 still need a per-run go.
+- Conditions: a webcam frame before and after each press, and no press while the current screen cannot be read from the frame.
+- A nonzero exit, any press or release status other than 0, a missing "callback slot and output descriptor restored", a disconnect or a freeze stops presses until the owner is told.
+- Ending: battery removal, then the 12-of-12 pre-read.
+- Lapse: when the owner unplugs the camera, when the binary changes, or on withdrawal in chat. A binary with more keys needs an independent review and an extension of this confirmation.
+
+**Reviewed H2 operations on body B.** Granted on 2026-12-06 as an extension of the `press-key` confirmation, with the same lapse. While body B is attached, the model may run any H2 operation, such as a RAM push or `ram-session experiment`, without a per-run go when all of these hold:
+
+- An independent review record approves the exact head, and in the same session a payload gate or equivalent binds the bytes to it, with every digest the go text names matching.
+- The operation's emulator e2e receipt passed. The model checks it; the owner waived his own receipt inspection.
+- The operation's go text is followed in full: its gates, including the G1 pre-read in that boot, its live-manifest comparison, its stop rules and its ending with battery removal and the closing pre-read. The owner accepts the residual risks it states.
+- The number of RAM-push sessions per boot follows the operation's test design; the owner removed the one-per-boot limit.
+
+Still per run: H3 operations (firmware, configuration or calibration writes, End Setting), any H2 operation without an approving independent review, and new mechanism bytes until that review approves them. The owner does the steps that need hands, such as the battery removal. The trigger in these tests is `press-key`; until `press-key` is reviewed to run with a RAM push installed, the owner presses the key physically.
 
 **Session ending.** The owner decided on 2026-10-25 that a session ends by removing the battery and confirming the original bytes with a read after reboot. Software unload and switch-off are optional and no run requires either. An orderly switch-off commits the ordinary settings in area 2 (E-AREA2-WRITERS-150) and a battery pull does not, so a setting a payload changed persists only after a switch-off. The owner reports that battery removal has always restored the pre-RAM-push state fully, and that manual unloads and warm switch-off power cycles work but cost extra work for no value.
 

@@ -24,7 +24,10 @@ let
     # The LZ patch latches a completion inside a transient enable clear
     # pending on its start route (E-FUJIMOD-LZ-ENABLE-WINDOW-150, source-inferred).
     # The output-clock patch lets a scenario change the output banks' shared
-    # transfer clock at run time (E-MENU-VALUE-CHANGED-SELECTION-150).
+    # transfer clock at run time (E-MENU-VALUE-CHANGED-SELECTION-150). The
+    # R-profile substitution patch adds an opt-in, off by default, that answers
+    # MIDR, MPUIR and MPIDR with 0x5a5a0000 | opc2 and keeps PMSELR,
+    # PMXEVTYPER and PMXEVCNTR as storage reading 0, for the timer sampler e2e.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -42,6 +45,7 @@ let
       ./fujimod-preservation-evidence.patch
       ./fujimod-lz-masked-completion.patch
       ./fujimod-output-clock.patch
+      ./fujimod-rprofile-substitution.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's

@@ -233,6 +233,14 @@ Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, the same TS1 session as E-BO
 
 <!-- /evidence-record E-BODY-B-TIMER-CPU-RATE-150 -->
 
+<!-- evidence-record E-BODY-B-FIRMWARE-CPI-150 -->
+
+E-BODY-B-FIRMWARE-CPI-150: The TS2 sampler, a reviewed RAM push on body B, decoded with verdict pass and state Complete, 72 handler calls and 0 PMU restore mismatches. Medians over stock firmware intervals, each between an entry of call site A and the next entry of call site B on the same core: pair 0 on core 0x00004003 (slot 0), 8 of 8 intervals valid: median 15257 instructions, 23876 cycles, 3792 dual-issued pairs, 266 counter steps, CPI 1.565; pair 1 on core 0x00008003 (slot 1), 8 of 8 intervals valid: median 9696 instructions, 23744 cycles, 773 dual-issued pairs, 583 counter steps, CPI 2.449; pair 2 on core 0x00008003 (slot 1), 8 of 8 intervals valid: median 12799 instructions, 21233 cycles, 803 dual-issued pairs, 522 counter steps, CPI 1.659. The core-1 pairs ran on silicon. The park-requested pass had 0 valid spans and 0 spans parked throughout across its 8 variants, so the rate with the peer parked is not measured: core 1 (0x00008003) parked after 26647 core-0 loads, spun 16079 times over 20001 timer counts and left by its timer bound (exit 2). The comparator passed 12 of 12 on the G1 pre-read before the push and 12 of 12 on the closing pre-read after the battery-out reboot.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, 2026-12-06 UTC: one battery-out boot, one ram-session experiment timer_sampler2 from agent/TimerSampler2 09985ae02, idle shooting screen, the record read twice (56 captures) and decoded by timer-sampler2-decode read. Live manifest against the e2e manifest: PASS manifest matches the e2e manifest in source identity, size, publication addresses and old words.
+
+<!-- /evidence-record E-BODY-B-FIRMWARE-CPI-150 -->
+
 ## Fixed owned image
 
 `replacement/fixed_image/layout.json` defines the layout constants. `//replacement/fixed_image:contract` exposes them through `Replacement.FixedImage.Layout`; `//replacement/fixed_image:layout` exposes the Rust rlib `xm1_fixed_image_layout`. The contiguous reserved RAM range is `[0x00a9b880, 0x00bf1a00)`, ending before stock image 5. Its 32-byte record header precedes the linked body at `0x00a9b8a0`; flash starts at `0x00900000` and holds at most eleven 128 KiB blocks. `imageBase` is also the general heap's ceiling; it moves only by a multiple of 32 bytes, so the body keeps its section alignments and the heap end stays on an allocator granule.
