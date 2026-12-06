@@ -79,7 +79,7 @@ runRetained arm config write tree stockPath ownedPath = do
   valueSeam <- checkValue arm variant (stockPath, stock) (ownedPath, owned)
   bound <- either fail pure (S.checkEngineStack S.taskOneBudget elf (\address -> base <= address && address - base < size))
   let margin = S.budgetStockMargin S.taskOneBudget
-      required = S.reportEngine bound + S.reportModal bound + margin
+      required = S.reportModal bound + S.reportWrapper bound + margin
   stacks <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
     checked <- checkStackReader required segments
     case checked of
@@ -256,9 +256,10 @@ runCheck arguments = do
   valueSeam <- checkValue arm variant (stockPath, stock) (ownedPath, owned)
   bound <- either fail pure (S.checkEngineStack S.taskOneBudget elf (\address -> base <= address && address - base < size))
   let margin = S.budgetStockMargin S.taskOneBudget
-      required = S.reportEngine bound + S.reportModal bound + margin
-  putStrLn ("stack: engine " ++ show (S.reportEngine bound) ++ " + modal dispatcher " ++ show (S.reportModal bound)
-    ++ " + stock margin " ++ show margin ++ " = " ++ show required ++ " bytes")
+      required = S.reportModal bound + S.reportWrapper bound + margin
+  putStrLn ("task 1 stack: modal dispatcher " ++ show (S.reportModal bound) ++ " + wrapper " ++ show (S.reportWrapper bound)
+    ++ " + stock margin " ++ show margin ++ " = " ++ show required ++ " bytes; engine " ++ show (S.reportEngine bound)
+    ++ " of the engine stack's " ++ show (S.reportEngineStack bound) ++ " bytes")
   stacks <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
     checked <- checkStackReader required segments
     case checked of

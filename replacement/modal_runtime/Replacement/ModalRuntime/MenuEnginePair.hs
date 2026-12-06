@@ -386,7 +386,7 @@ taskStackRead = "task1-stack"
 data StackReport = StackReport {stackFloor :: Maybe Integer, stackHighWater :: Maybe Word32}
   deriving (Eq, Show)
 
--- | Each stage entry's sp less `required` (the engine's and modal dispatcher's static depth plus
+-- | Each stage entry's sp less `required` (the modal dispatcher's and the engine wrapper's task-1 depth plus
 -- the stock margin) must stay at or above the stack's start; the lowest stack word that changed
 -- between any two segments' reads must not lie below the lowest such floor.
 checkStack :: Word32 -> [Observation] -> Either String StackReport

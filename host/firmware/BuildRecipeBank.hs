@@ -1211,8 +1211,10 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
       stack <- either (H.failH . ("ram-push: " ++)) pure (checkEngineStack taskOneBudget elf inRuntime)
       putStrLn
         ( "menu engine stack: engine " ++ show (reportEngine stack) ++ " of the engine stack's "
-            ++ show (reportEngineStack stack) ++ " bytes; modal dispatcher " ++ show (reportModal stack)
-            ++ " bytes, limit " ++ show (reportLimit stack) )
+            ++ show (reportEngineStack stack) ++ " bytes, band " ++ show (reportBand stack)
+            ++ " for a largest frame of " ++ show (reportLargestFrame stack) ++ "; task 1: modal dispatcher "
+            ++ show (reportModal stack) ++ " + wrapper " ++ show (reportWrapper stack)
+            ++ " bytes, limit " ++ show (reportTaskOneLimit stack) )
       when (hasPublicationGroup RenderPublication variant) $ do
         render <- either (H.failH . ("ram-push: " ++)) pure (Render.checkRenderStack elf inRuntime)
         forM_ [("tree", Render.reportTree render), ("picker", Render.reportPicker render), ("pane", Render.reportPane render)] $ \(name, entry) ->
