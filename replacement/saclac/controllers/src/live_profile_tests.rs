@@ -80,6 +80,7 @@ impl ProfileRecord for Fake {
     fn select_descriptor(&mut self, _: RecordHandle, descriptor: u32) { self.seen.push(Seen::Descriptor(descriptor)) }
     fn set_descriptor_pair(&mut self, _: RecordHandle, first: u32, second: u32) { self.seen.push(Seen::DescriptorPair(first, second)) }
     fn notify_selection_owner(&mut self, _: RecordHandle) { self.seen.push(Seen::OwnerNotified) }
+    fn halt_unknown_sender(&mut self, sender: UnknownSender) -> ! { std::panic::panic_any(sender) }
 }
 
 impl Geometry for Fake {
@@ -405,19 +406,64 @@ fn preparation_without_a_command_leaves_the_default_modes() {
 fn command17_is_refused_restarts_or_applies_and_reports_its_selection() {
     let mut live = LiveProfile::new();
     let mut refusing = Fake { refuse: true, ..Fake::default() };
-    let change = command(K::Command17, &[0, 2, 1, 0x10, 0, 0, 0, 0, 5, 6]);
+    let change = command(K::Command17, &[0xdefa04, 2, 1, 0x10, 0, 0, 0, 0, 5, 6]);
     assert_eq!(live.apply(entered(&change), record(), &mut refusing), Application::Refused);
 
     let mut fake = Fake { outgrown: vec![GeometryCheck::Command17], ..Fake::default() };
-    let selecting = command(K::Command17, &[0, 1, 1, 0x10, 0, 0, 0, 0, 5, 6]);
+    let selecting = command(K::Command17, &[0xdefa04, 1, 1, 0x10, 0, 0, 0, 0, 5, 6]);
     assert_eq!(live.apply(entered(&selecting), record(), &mut fake), Application::Applied);
     assert!(fake.seen.contains(&Seen::Write(Field::Command17First, 0x10)));
     assert!(live.condition(Condition::SelectionActive, None, record(), &mut fake));
 
-    let clearing = command(K::Command17, &[0, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
+    let clearing = command(K::Command17, &[0xdefa04, 2, 0, 0, 0, 0, 0, 0, 0, 0]);
     let mut fresh = Fake { outgrown: vec![GeometryCheck::Command17], ..Fake::default() };
     assert_eq!(live.apply(entered(&clearing), record(), &mut fresh), Application::Restart);
     assert!(!live.condition(Condition::SelectionActive, None, record(), &mut fresh));
+}
+
+/// Applies a Command17 that sets every selection bit, and returns the words it wrote to words
+/// 3, 6, 8 and 9's cells.
+fn selection_cells(words: [u32; 10]) -> [u32; 4] {
+    let mut fake = Fake::default();
+    LiveProfile::new().apply(entered(&command(K::Command17, &words)), record(), &mut fake);
+    [Field::Command17First, Field::Command17Fourth, Field::Command17Fifth, Field::Command17Sixth].map(|field| fake.field(field))
+}
+
+const VECTORS: [u32; 7] = [0xe59ff018; 7];
+
+#[test]
+fn the_reccont_sender_defines_every_callback_word() {
+    assert_eq!(selection_cells([0xdefa04, 0x2f, 0x2f, 0xdef72c, 4, 5, 0xdef700, 7, 0xdef6c4, 0xdefa30]), [0xdef72c, 0xdef700, 0xdef6c4, 0xdefa30]);
+}
+
+#[test]
+fn the_cleared_sender_leaves_word_9_undefined() {
+    assert_eq!(selection_cells([0xdc26d4, 0x2f, 0x2f, 0, 0, 0, 0, 0, 0, 0x01e0_4c20]), [0; 4]);
+}
+
+#[test]
+fn the_null_source_sender_defines_none_of_words_3_to_9() {
+    let mut words = [0xdc2694, 0x2f, 0x2f, 0, 0, 0, 0, 0, 0, 0];
+    words[3..].copy_from_slice(&VECTORS);
+    assert_eq!(selection_cells(words), [0; 4]);
+}
+
+#[test]
+fn an_undefined_word_is_none_where_the_same_word_from_a_defining_sender_is_kept() {
+    let mut words = [0xdefa04, 0x2f, 0x2f, 0, 0, 0, 0, 0, 0, 0];
+    words[3..].copy_from_slice(&VECTORS);
+    assert_eq!(selection_cells(words), [0xe59ff018; 4]);
+    words[0] = 0xdc2694;
+    assert_eq!(selection_cells(words), [0; 4]);
+}
+
+#[test]
+fn a_command17_from_an_unknown_sender_halts_with_its_word_0_before_writing() {
+    let mut fake = Fake::default();
+    let unknown = command(K::Command17, &[0xc17, 0x2f, 0x2f, 1, 2, 3, 4, 5, 6, 7]);
+    let halted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| LiveProfile::new().apply(entered(&unknown), record(), &mut fake)));
+    assert_eq!(halted.err().and_then(|payload| payload.downcast::<UnknownSender>().ok()).map(|sender| *sender), Some(UnknownSender(0xc17)));
+    assert_eq!(fake.take(), vec![]);
 }
 
 #[test]

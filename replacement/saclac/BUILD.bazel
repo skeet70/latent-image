@@ -508,12 +508,29 @@ haskell_test(
     deps = [":payload-projection", "//host:aeson", "//host:base", "//host:bytestring"],
 )
 
+haskell_library(
+    name = "command17-provenance",
+    srcs = ["Replacement/Saclac/Command17Provenance.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:containers"],
+)
+
+haskell_test(
+    name = "command17-provenance-tests",
+    size = "small",
+    srcs = ["Command17ProvenanceTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [":command17-provenance", "//host:base"],
+)
+
 haskell_binary(
     name = "saclac-interface-compare",
     srcs = ["InterfaceCompareMain.hs"],
     main_file = "InterfaceCompareMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":command17-provenance",
         ":saclac-artifact",
         ":payload-projection",
         "//host:aeson",

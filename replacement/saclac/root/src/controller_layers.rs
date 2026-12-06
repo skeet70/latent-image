@@ -79,6 +79,7 @@ services!(ProfileRecord {
     fn select_descriptor(&mut self, record: RecordHandle, descriptor: u32);
     fn set_descriptor_pair(&mut self, record: RecordHandle, first: u32, second: u32);
     fn notify_selection_owner(&mut self, record: RecordHandle);
+    fn halt_unknown_sender(&mut self, sender: live_profile::UnknownSender) -> !;
 });
 services!(Geometry {
     fn value(&mut self, record: RecordHandle, value: GeometryValue) -> u32;

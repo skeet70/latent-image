@@ -263,6 +263,8 @@ pub trait ProfileRecord {
     fn set_descriptor_pair(&mut self, record: RecordHandle, first: u32, second: u32);
     /// Enters the callback the selection owner left in the profile, if it left one.
     fn notify_selection_owner(&mut self, record: RecordHandle);
+    /// Halts task 43 and records the unknown sender's word 0.
+    fn halt_unknown_sender(&mut self, sender: crate::live_profile::UnknownSender) -> !;
 }
 
 /// Rewrites `block`'s `N` words with the words at `cleared` set to zero.

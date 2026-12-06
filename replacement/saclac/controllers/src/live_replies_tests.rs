@@ -37,6 +37,7 @@ impl ProfileRecord for Fake {
     fn select_descriptor(&mut self, _: RecordHandle, _: u32) { panic!("the router's replies select no descriptor") }
     fn set_descriptor_pair(&mut self, _: RecordHandle, _: u32, _: u32) { panic!("the router's replies set no pair") }
     fn notify_selection_owner(&mut self, _: RecordHandle) { panic!("the router's replies notify no owner") }
+    fn halt_unknown_sender(&mut self, _: crate::live_profile::UnknownSender) -> ! { panic!("the router's replies decode no Command17") }
 }
 
 impl LensControl for Fake {

@@ -215,6 +215,16 @@ main = do
             let site = noTargets {callbackSites = M.singleton (at 4) (CallbackSite [0, at 6] DeclaredTargetsClosed)}
              in bytesOf (depth [pushR4Lr, 0xe5903000, 0xe3530000, branch eq 3 5, 0xe12fff33, popR4Pc, push47Lr, pop47Pc] none site noSwitches) == Just 28
                   && depth [pushR4Lr, 0xe5903000, 0xe1a00000, 0xe1a00000, 0xe12fff33, popR4Pc, push47Lr, pop47Pc] none site noSwitches == Left (UnresolvedBranch (at 4)))
+        , ("a call into a published branch follows it into supplied owned code, not the stock bytes it replaced",
+            -- push {r4, lr}; bl 3; pop {r4, pc}; 3: push {r4-r7, lr} (published: b owned); pop {r4-r7, pc}
+            let stock = [pushR4Lr, bl 1 3, popR4Pc, push47Lr, pop47Pc]
+                ownedEntry = 0x20000
+                published = M.singleton (at 3) (0xea000000 .|. (((ownedEntry - (at 3 + 8)) `shiftR` 2) .&. 0x00ffffff))
+                composed = composedCode [(base, B.concat [B.pack [fromIntegral (w `shiftR` s) | s <- [0, 8, 16, 24]] | w <- stock])] published [(ownedEntry, ownedEntry + 0x100)]
+                supplied = Supplied (M.singleton ownedEntry (StackDepth 100))
+             in bytesOf (depth stock supplied noTargets noSwitches) == Just 28
+                  && bytesOf (stockDepth composed supplied noTargets noSwitches base) == Just 108
+                  && codeWord composed (at 4) == Just pop47Pc)
         ]
       -- push {r4, lr}; sub sp, #8; movw r3, #0xbd20; movt r3, #0x96; ldr r3, [r3]; ldr r3, [r3, #0x10];
       -- str r3, [sp, #4]; bl callee; ldr r3, [sp, #4]; blx r3; add sp, #8; pop {r4, pc}; callee; target

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 use xm1_saclac_controllers::layers::{Block, Change, Field, LensSlot, ProfileRecord, Restarting};
+use xm1_saclac_controllers::live_profile::UnknownSender;
 use xm1_saclac_interface::{stock::StockCallbackWord, RecordHandle};
 use xm1_saclac_profile_records::field::Index;
 use xm1_saclac_profile_records::stock::{record as r, shared as s};
@@ -270,4 +271,5 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileRecord for Servic
         let callback = self.shared(record, &s::group_20::AT_016C);
         if callback != 0 { let _ = self.machine.enter(callback, &[0, 0, 0, 0, 1]); }
     }
+    fn halt_unknown_sender(&mut self, sender: UnknownSender) -> ! { crate::selection_halt::halt(sender.0) }
 }

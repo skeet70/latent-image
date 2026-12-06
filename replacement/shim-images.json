@@ -2199,7 +2199,7 @@
         "xm1_rtos_timer_remove_a",
         "xm1_rtos_timer_remove_b"
       ],
-      "expected_sha256": "9be0bb2955423dde24c492313a434b9b262a0c870b0f5bbc6faad743110773e8"
+      "expected_sha256": "e2d1fcec3abe388f7374b9ba261221e971230a6cfb684103c40f6300bd6e9ad0"
     },
     {
       "id": "//replacement/save:save-owned",

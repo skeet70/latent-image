@@ -12,6 +12,7 @@
 module StockStack
   ( StockCode
   , stockCode
+  , composedCode
   , codeWord
   , StackDepth (..)
   , Supplied (..)
@@ -49,6 +50,19 @@ data StockCode = StockCode [(Word32, B.ByteString)] [(Word32, Word32)]
 
 stockCode :: [(Word32, B.ByteString)] -> [(Word32, Word32)] -> StockCode
 stockCode = StockCode
+
+-- | The code the composed image runs: stock segments with each published word written over its stock
+-- word, so a published branch leads into the owned ranges.
+composedCode :: [(Word32, B.ByteString)] -> M.Map Word32 Word32 -> [(Word32, Word32)] -> StockCode
+composedCode segments published = StockCode (map patch segments)
+  where
+    patch (base, bytes) = (base, B.concat (pieces base (M.toAscList inside)))
+      where
+        end = base + fromIntegral (B.length bytes)
+        inside = M.takeWhileAntitone (\address -> address + 4 <= end) (M.dropWhileAntitone (< base) published)
+        slice from to = B.take (fromIntegral (to - from)) (B.drop (fromIntegral (from - base)) bytes)
+        pieces at [] = [slice at end]
+        pieces at ((address, word) : more) = slice at address : B.pack [fromIntegral (word `shiftR` s) | s <- [0, 8, 16, 24]] : pieces (address + 4) more
 
 codeWord :: StockCode -> Word32 -> Maybe Word32
 codeWord (StockCode segments _) address = case [(base, bytes) | (base, bytes) <- segments, base <= address, address - base + 4 <= fromIntegral (B.length bytes)] of

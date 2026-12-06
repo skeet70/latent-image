@@ -19,12 +19,57 @@ pub(crate) fn word(parameters: Parameters<'_>, index: usize) -> u32 {
     parameters.bytes().get(start..start + 4).map_or(0, |bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
 }
 
-/// Command17's ten parameter words: word 1 masks the selection bits word 2 sets.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct SelectionWords(pub [u32; 10]);
+/// A stock Command17 sender, named by word 0, its reply callback. Every sender defines words 0 to 2.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SelectionSender {
+    /// 0xdefa04, posted from 0xdf4d78: the whole block.
+    Reccont,
+    /// 0xdc26d4, posted from 0xdc2f10: words 3 to 8 are zero and word 9 is its uninitialized stack.
+    Cleared,
+    /// 0xdc2694, posted from 0xdc2f2c with a null source: words 3 to 9 are the low vector words.
+    NullSource,
+}
+
+impl SelectionSender {
+    pub const fn of(word: u32) -> Option<Self> {
+        match word {
+            0x00de_fa04 => Some(Self::Reccont),
+            0x00dc_26d4 => Some(Self::Cleared),
+            0x00dc_2694 => Some(Self::NullSource),
+            _ => None,
+        }
+    }
+
+    pub const fn defines(self, index: usize) -> bool {
+        match self {
+            Self::Reccont => index < 10,
+            Self::Cleared => index < 9,
+            Self::NullSource => index < 3,
+        }
+    }
+}
+
+/// A Command17 whose word 0 names no known sender.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnknownSender(pub u32);
+
+/// Command17's ten parameter words as its sender defines them: word 1 masks the selection bits
+/// word 2 sets. A word the sender does not define is zero, so the cell it feeds holds no
+/// callback. That is a declared correction: stock stores the word and aborts if it calls it.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SelectionWords([u32; 10]);
 
 impl SelectionWords {
-    pub fn of(parameters: Parameters<'_>) -> Self { Self(core::array::from_fn(|index| word(parameters, index))) }
+    pub fn decode(words: [u32; 10]) -> Result<Self, UnknownSender> {
+        let sender = SelectionSender::of(words[0]).ok_or(UnknownSender(words[0]))?;
+        Ok(Self(core::array::from_fn(|index| if sender.defines(index) { words[index] } else { 0 })))
+    }
+
+    pub fn of(parameters: Parameters<'_>) -> Result<Self, UnknownSender> {
+        Self::decode(core::array::from_fn(|index| word(parameters, index)))
+    }
+
+    pub const fn word(&self, index: usize) -> u32 { self.0[index] }
 }
 
 /// Sets the profile's preparation enables and, for each enabled bit, the preparation flag
@@ -259,9 +304,10 @@ impl LiveProfile {
                 Application::Applied
             }
             K::Command17 => {
-                let (requested, offered) = (word(parameters, 1), word(parameters, 2));
+                let words = SelectionWords::of(parameters).unwrap_or_else(|unknown| layers.profile().halt_unknown_sender(unknown));
+                let (requested, offered) = (words.word(1), words.word(2));
                 if !layers.geometry().admits(requested, offered) { return Application::Refused; }
-                self.apply_selection(&SelectionWords::of(parameters), record, layers.profile());
+                self.apply_selection(&words, record, layers.profile());
                 let outgrown = requested == 2 && layers.geometry().outgrown(record, GeometryCheck::Command17);
                 restart_if(outgrown || !direct_start(record, layers))
             }

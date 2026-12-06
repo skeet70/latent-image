@@ -42,7 +42,10 @@ target=$("$jq" -r --slurpfile d "$declaration" '$d[0].counterexample.target as $
 "$jq" -n --arg symbol "$target" --slurpfile d "$declaration" --slurpfile p "$table" --slurpfile i "$work/inventory.json" '
   $d[0].counterexample.sites as $pattern | [$i[0].sites[] | select(.symbol | test($pattern))] as $enter
   | if ($enter | map(.symbol) | unique | length) != 1 then error("the counterexample site pattern " + $pattern + " matches sites in \($enter | map(.symbol) | unique | length) functions") else . end
-  | $p[0] | .sites += [$enter[] | {symbol, offset} + {evidence: "Conservative fallback counterexample", targets: [{owned: $symbol}]}]' \
+  | $p[0] | reduce ($enter[] | {symbol, offset}) as $site (.;
+      if any(.sites[]; .symbol == $site.symbol and .offset == $site.offset)
+      then .sites |= map(if .symbol == $site.symbol and .offset == $site.offset then .targets += [{owned: $symbol}] else . end)
+      else .sites += [$site + {evidence: "Conservative fallback counterexample", targets: [{owned: $symbol}]}] end)' \
   > "$work/counterexample-table.json"
 "$escaped_stack" "$elf" "$work/body.bin" "$work/callback-targets.tsv" "$work/counterexample-table.json" "$work/counterexample.json"
 "$jq" --arg s "$target" '[.entries[] | select(.symbols[0] == $s) | {address, symbols, evidence, strict_refusal}]

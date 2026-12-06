@@ -15,6 +15,7 @@ import qualified FujiAF.Host as H
 import System.Environment (getArgs)
 import Text.Read (readMaybe)
 import qualified Replacement.Saclac.Artifact as Artifact
+import qualified Replacement.Saclac.Command17Provenance as Command17
 import qualified Replacement.Saclac.PayloadProjection as Payload
 
 newtype Address = Address Word32 deriving (Eq, Show)
@@ -43,6 +44,8 @@ data Event
   | ClientReply Address Address [Argument]
   | ServiceRequest Address [Argument]
   | Store Address [Word8]
+  -- | A stored byte from a Command17 word its sender does not define.
+  | MaskedStore Address
   deriving (Eq, Show)
 instance FromJSON Event where
   parseJSON = withObject "interface event" $ \value -> do
@@ -65,6 +68,7 @@ instance ToJSON Event where
     ClientReply _ target arguments -> object ["kind" .= ("client-reply" :: String), "target" .= target, "arguments" .= arguments]
     ServiceRequest entry arguments -> object ["kind" .= ("service-request" :: String), "entry" .= entry, "arguments" .= arguments]
     Store address bytes -> object ["kind" .= ("store" :: String), "address" .= address, "bytes" .= bytes]
+    MaskedStore address -> object ["kind" .= ("store" :: String), "address" .= address, "masked" .= ("command17-undefined-word" :: String)]
 
 data Observed = Observed { observedInstructions :: Integer, observedEvent :: Event }
 instance FromJSON Observed where
@@ -138,6 +142,19 @@ instance FromJSON Receipt where
 normalize :: Event -> [Event]
 normalize (Store (Address address) bytes) = zipWith (\offset byte -> Store (Address (address + offset)) [byte]) [0..] bytes
 normalize event = [event]
+
+-- | Splits each store into its bytes and masks the ones Command17 provenance marks for this role.
+maskCommand17 :: Command17.Role -> Receipt -> Receipt
+maskCommand17 role receipt = receipt { events = concatMap (normalize . observedEvent) rows, timedEvents = rows }
+  where
+    split (Observed tick event) = map (Observed tick) (normalize event)
+    expanded = concatMap split (timedEvents receipt)
+    rows = zipWith mark (Command17.masked role (map (seen . observedEvent) expanded)) expanded
+    mark True (Observed tick (Store address _)) = Observed tick (MaskedStore address)
+    mark _ row = row
+    seen (QueueIn operation _ payload) = Command17.Received operation payload
+    seen (Store (Address address) [byte]) = Command17.Stored (toInteger address) byte
+    seen _ = Command17.Unrelated
 
 load :: FilePath -> IO Receipt
 load path = do
@@ -265,9 +282,9 @@ main = do
   candidateBinding <- required "--candidate-image"
   controlBinding <- required "--control-image"
   declaration <- H.readRegular (1024 * 1024) projectionPath >>= either H.failH pure . Payload.parseDeclaration
-  stockReceipt <- load stockPath
-  candidateReceipt <- load candidatePath
-  controlReceipt <- load controlPath
+  stockReceipt <- maskCommand17 Command17.StockRole <$> load stockPath
+  candidateReceipt <- maskCommand17 Command17.OwnedRole <$> load candidatePath
+  controlReceipt <- maskCommand17 Command17.OwnedRole <$> load controlPath
   (candidateRole, candidateBound) <- ownedRole candidateReceipt candidateBinding
   (controlRole, controlBound) <- ownedRole controlReceipt controlBinding
   stock <- applyProjection Payload.StockRole declaration stockReceipt
@@ -306,5 +323,5 @@ main = do
     , "same_observer_and_scenario_inputs" .= sameInputs
     , "owned_identity_bindings" .= object ["owned" .= candidateBound, "controls" .= [controlBound]]
     , "stock_executed_instructions_in_action_extents" .= stockFetches stock
-    , "normalization" .= ("instruction clocks and cores omitted; each store expanded into ascending-address bytes without reordering events; transient reply pointer addresses omitted and contents retained; a declared owned-identity word (owned code or storage, admitted only with cited retained-consumer use) projects to its stock value only when it equals that value (stock) or the declared replacement symbol's address in the lane's own bound symbol table (owned), and any other word refuses the comparison" :: String)
+    , "normalization" .= ("instruction clocks and cores omitted; each store expanded into ascending-address bytes without reordering events; a stored byte of a Command17 word its sender does not define is masked when it is the byte that role stores from that word (the message's byte for stock, zero for owned) and the latest Command17 carried it; transient reply pointer addresses omitted and contents retained; a declared owned-identity word (owned code or storage, admitted only with cited retained-consumer use) projects to its stock value only when it equals that value (stock) or the declared replacement symbol's address in the lane's own bound symbol table (owned), and any other word refuses the comparison" :: String)
     ]))

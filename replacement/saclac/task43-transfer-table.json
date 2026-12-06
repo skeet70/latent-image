@@ -499,7 +499,7 @@
       "word": 3778019121,
       "occurrence": 0,
       "loads_target": false,
-      "evidence": "Every path to {site} in this function and its direct callers loads 0xb45150, 0xb45160 (SiteTargets interprocedural closure). 0xb45150 is the owned _RNvYNCNvNtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_search9REFERENCE0INtNtNtCsjw6Ar5Xz5I4_4core3ops8function6FnOnceTRNtB6_6SeriesEE9call_onceCsdKWFKxhINoS_15xm1_saclac_root; 0xb45160 is the owned _RNvYNCNvNtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_search8COMBINED0INtNtNtCsjw6Ar5Xz5I4_4core3ops8function6FnOnceTRNtB6_6SeriesEE9call_onceCsdKWFKxhINoS_15xm1_saclac_root.",
+      "evidence": "Every path to {site} in this function and its direct callers loads 0xb45218, 0xb45228 (SiteTargets interprocedural closure). 0xb45218 is the owned _RNvYNCNvNtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_search9REFERENCE0INtNtNtCsjw6Ar5Xz5I4_4core3ops8function6FnOnceTRNtB6_6SeriesEE9call_onceCsdKWFKxhINoS_15xm1_saclac_root; 0xb45228 is the owned _RNvYNCNvNtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_search8COMBINED0INtNtNtCsjw6Ar5Xz5I4_4core3ops8function6FnOnceTRNtB6_6SeriesEE9call_onceCsdKWFKxhINoS_15xm1_saclac_root.",
       "targets": [
         {
           "owned": "_RNvYNCNvNtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_search9REFERENCE0INtNtNtCsjw6Ar5Xz5I4_4core3ops8function6FnOnceTRNtB6_6SeriesEE9call_onceCsdKWFKxhINoS_15xm1_saclac_root"
@@ -2450,6 +2450,18 @@
       "targets": [
         {
           "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition12publish_liveINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3r_5StockINtNtB1I_13peer_services5PeersB2C_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1I_6stages15KernelExclusionB5c_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1I_",
+      "word": 3778019127,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} calls shared field AT_016C (0x9191b8) when it is nonzero. Its only owned writer is Command17 word 8 (controller_records.rs Field::Command17Fifth). Root decodes Command17 by sender (controllers/src/live_profile.rs SelectionWords): only sender 0xdefa04, posted from 0xdf4d78 where reccont producer 0xdf4c98 supplies 0xdef6c4 through 0xef9510, defines word 8; sender 0xdc26d4 sends 0 and sender 0xdc2694 leaves it undefined, so the cell is set to 0, and any other sender halts Root before the store. Stock stores word 8 unconditionally (0xf30670) and calls any nonzero value (0xf50cc8, 0xf24734); the low-vector word 0xe59ff018 the null-source sender carries is a declared correction.",
+      "targets": [
+        {
+          "retained": 14612164
         }
       ]
     },
@@ -14033,6 +14045,2976 @@
       "targets": [
         {
           "retained": 16018464
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+      "word": 3778019100,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} calls r12, the address Guest::enter's caller passes. SiteTargets resolves 102 constants on every path through Guest::enter's direct callers (requal-task43-lto-site-targets); its 14 open producers are closed as follows. Command reply callbacks (scalar_reply, reply_lens_drive, reply_autofocus_lens, root_ports, controller_layers, measurement_runtime, record_load and primary_notice reply through word 0 of a received command block): every one of the 50 stock calls to the 40 stock command senders passes a constant or 0 as word 0, and nothing in the owned build writes these blocks except the copy of a received payload; the 44 nonzero values are declared (GroupsOwned, run 20261206T030531Z-groups-owned-decomp-lookup). Lens bounds notifier cell 0x954dd8: 0xdf6b6c. Selection hook AT_0158 (0x9191a4, Command17 word 3): 0xdef72c. AT_016C (0x9191b8, Command17 word 8), read by notice_owner and the rate hook: only 0xdef6c4, since Root decodes Command17 by sender (controllers/src/live_profile.rs SelectionWords) and only sender 0xdefa04 (posted from 0xdf4d78) defines word 8; the others leave the cell 0. Geometry stop completions, read by profile_geometry lifecycle notify_stopped from controller block 0x1698a50: every store the formed-base scan finds to the six completion words, traced back to its callers' arguments (run 20261206T043704Z-groups-at016c-cell-writers), gives 0 or primary 0xfe9624/0xffa588/0xffb4f0, first 0x1031b78/0x1032cb0/0x103357c/0x1034304, second 0x10289ec, third 0xfe95c8/0xfeed4c/0xffb4ac, indexed 0x1031c38, auxiliary 0xffa64c; that trace follows the straight line before each store and branches into a label after a return, not every path into other labels, and stores through computed pointers are premised not to reach the words.",
+      "targets": [
+        {
+          "retained": 6583372
+        },
+        {
+          "retained": 6676328
+        },
+        {
+          "retained": 6681560
+        },
+        {
+          "retained": 6681884
+        },
+        {
+          "retained": 6683080
+        },
+        {
+          "retained": 6683828
+        },
+        {
+          "retained": 6684016
+        },
+        {
+          "retained": 6684736
+        },
+        {
+          "retained": 6685484
+        },
+        {
+          "retained": 6945020
+        },
+        {
+          "retained": 7043120
+        },
+        {
+          "retained": 7043136
+        },
+        {
+          "retained": 7097324
+        },
+        {
+          "retained": 7223372
+        },
+        {
+          "retained": 7493544
+        },
+        {
+          "retained": 7505708
+        },
+        {
+          "retained": 7604144
+        },
+        {
+          "retained": 7604252
+        },
+        {
+          "retained": 7604360
+        },
+        {
+          "retained": 7605820
+        },
+        {
+          "retained": 7605876
+        },
+        {
+          "retained": 7606724
+        },
+        {
+          "retained": 7626836
+        },
+        {
+          "retained": 7627040
+        },
+        {
+          "retained": 7627176
+        },
+        {
+          "retained": 7627496
+        },
+        {
+          "retained": 7631880
+        },
+        {
+          "retained": 7633580
+        },
+        {
+          "retained": 7635864
+        },
+        {
+          "retained": 7637016
+        },
+        {
+          "retained": 7637132
+        },
+        {
+          "retained": 7639636
+        },
+        {
+          "retained": 7640188
+        },
+        {
+          "retained": 7641312
+        },
+        {
+          "retained": 7647324
+        },
+        {
+          "retained": 7650660
+        },
+        {
+          "retained": 7652712
+        },
+        {
+          "retained": 7768864
+        },
+        {
+          "retained": 7780532
+        },
+        {
+          "retained": 7788968
+        },
+        {
+          "retained": 7789000
+        },
+        {
+          "retained": 7789036
+        },
+        {
+          "retained": 7789112
+        },
+        {
+          "retained": 7789188
+        },
+        {
+          "retained": 7789492
+        },
+        {
+          "retained": 7795520
+        },
+        {
+          "retained": 7795552
+        },
+        {
+          "retained": 7797588
+        },
+        {
+          "retained": 7797676
+        },
+        {
+          "retained": 7810856
+        },
+        {
+          "retained": 14289584
+        },
+        {
+          "retained": 14334208
+        },
+        {
+          "retained": 14427680
+        },
+        {
+          "retained": 14427716
+        },
+        {
+          "retained": 14427760
+        },
+        {
+          "retained": 14427796
+        },
+        {
+          "retained": 14427860
+        },
+        {
+          "retained": 14608732
+        },
+        {
+          "retained": 14612048
+        },
+        {
+          "retained": 14612084
+        },
+        {
+          "retained": 14612128
+        },
+        {
+          "retained": 14612164
+        },
+        {
+          "retained": 14612268
+        },
+        {
+          "retained": 14612560
+        },
+        {
+          "retained": 14612604
+        },
+        {
+          "retained": 14612688
+        },
+        {
+          "retained": 14612732
+        },
+        {
+          "retained": 14612776
+        },
+        {
+          "retained": 14612820
+        },
+        {
+          "retained": 14612864
+        },
+        {
+          "retained": 14612908
+        },
+        {
+          "retained": 14612952
+        },
+        {
+          "retained": 14612996
+        },
+        {
+          "retained": 14613040
+        },
+        {
+          "retained": 14613112
+        },
+        {
+          "retained": 14613164
+        },
+        {
+          "retained": 14613236
+        },
+        {
+          "retained": 14613328
+        },
+        {
+          "retained": 14613384
+        },
+        {
+          "retained": 14613520
+        },
+        {
+          "retained": 14613600
+        },
+        {
+          "retained": 14613680
+        },
+        {
+          "retained": 14613896
+        },
+        {
+          "retained": 14614016
+        },
+        {
+          "retained": 14614052
+        },
+        {
+          "retained": 14614128
+        },
+        {
+          "retained": 14614212
+        },
+        {
+          "retained": 14614248
+        },
+        {
+          "retained": 14614284
+        },
+        {
+          "retained": 14641880
+        },
+        {
+          "retained": 14641992
+        },
+        {
+          "retained": 14642028
+        },
+        {
+          "retained": 15123088
+        },
+        {
+          "retained": 15123132
+        },
+        {
+          "retained": 15123300
+        },
+        {
+          "retained": 15123832
+        },
+        {
+          "retained": 15134676
+        },
+        {
+          "retained": 15134976
+        },
+        {
+          "retained": 15202796
+        },
+        {
+          "retained": 15576712
+        },
+        {
+          "retained": 15634032
+        },
+        {
+          "retained": 15636464
+        },
+        {
+          "retained": 15636776
+        },
+        {
+          "retained": 15637168
+        },
+        {
+          "retained": 15651800
+        },
+        {
+          "retained": 15654020
+        },
+        {
+          "retained": 15654728
+        },
+        {
+          "retained": 15655444
+        },
+        {
+          "retained": 15676468
+        },
+        {
+          "retained": 15679236
+        },
+        {
+          "retained": 15680116
+        },
+        {
+          "retained": 15682548
+        },
+        {
+          "retained": 15683528
+        },
+        {
+          "retained": 15683984
+        },
+        {
+          "retained": 15684860
+        },
+        {
+          "retained": 15685324
+        },
+        {
+          "retained": 15686980
+        },
+        {
+          "retained": 15693028
+        },
+        {
+          "retained": 16018464
+        },
+        {
+          "retained": 16064620
+        },
+        {
+          "retained": 16219276
+        },
+        {
+          "retained": 16219896
+        },
+        {
+          "retained": 16221432
+        },
+        {
+          "retained": 16223524
+        },
+        {
+          "retained": 16410932
+        },
+        {
+          "retained": 16415672
+        },
+        {
+          "retained": 16684488
+        },
+        {
+          "retained": 16684580
+        },
+        {
+          "retained": 16688152
+        },
+        {
+          "retained": 16689052
+        },
+        {
+          "retained": 16689068
+        },
+        {
+          "retained": 16689084
+        },
+        {
+          "retained": 16689100
+        },
+        {
+          "retained": 16689868
+        },
+        {
+          "retained": 16689884
+        },
+        {
+          "retained": 16696468
+        },
+        {
+          "retained": 16706892
+        },
+        {
+          "retained": 16754056
+        },
+        {
+          "retained": 16754252
+        },
+        {
+          "retained": 16757932
+        },
+        {
+          "retained": 16758000
+        },
+        {
+          "retained": 16764880
+        },
+        {
+          "retained": 16796896
+        },
+        {
+          "retained": 16796932
+        },
+        {
+          "retained": 16797032
+        },
+        {
+          "retained": 16801632
+        },
+        {
+          "retained": 16801792
+        },
+        {
+          "retained": 16802284
+        },
+        {
+          "retained": 16809540
+        },
+        {
+          "retained": 16943596
+        },
+        {
+          "retained": 16980856
+        },
+        {
+          "retained": 16981048
+        },
+        {
+          "retained": 16985264
+        },
+        {
+          "retained": 16987516
+        },
+        {
+          "retained": 16990980
+        },
+        {
+          "retained": 17012096
+        },
+        {
+          "retained": 17109224
+        },
+        {
+          "retained": 17109708
+        },
+        {
+          "retained": 17110944
+        },
+        {
+          "retained": 17119428
+        },
+        {
+          "retained": 17212144
+        },
+        {
+          "retained": 17893656
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+      "word": 3778019100,
+      "occurrence": 1,
+      "loads_target": false,
+      "evidence": "{site} calls r12, the address Guest::enter's caller passes. SiteTargets resolves 102 constants on every path through Guest::enter's direct callers (requal-task43-lto-site-targets); its 14 open producers are closed as follows. Command reply callbacks (scalar_reply, reply_lens_drive, reply_autofocus_lens, root_ports, controller_layers, measurement_runtime, record_load and primary_notice reply through word 0 of a received command block): every one of the 50 stock calls to the 40 stock command senders passes a constant or 0 as word 0, and nothing in the owned build writes these blocks except the copy of a received payload; the 44 nonzero values are declared (GroupsOwned, run 20261206T030531Z-groups-owned-decomp-lookup). Lens bounds notifier cell 0x954dd8: 0xdf6b6c. Selection hook AT_0158 (0x9191a4, Command17 word 3): 0xdef72c. AT_016C (0x9191b8, Command17 word 8), read by notice_owner and the rate hook: only 0xdef6c4, since Root decodes Command17 by sender (controllers/src/live_profile.rs SelectionWords) and only sender 0xdefa04 (posted from 0xdf4d78) defines word 8; the others leave the cell 0. Geometry stop completions, read by profile_geometry lifecycle notify_stopped from controller block 0x1698a50: every store the formed-base scan finds to the six completion words, traced back to its callers' arguments (run 20261206T043704Z-groups-at016c-cell-writers), gives 0 or primary 0xfe9624/0xffa588/0xffb4f0, first 0x1031b78/0x1032cb0/0x103357c/0x1034304, second 0x10289ec, third 0xfe95c8/0xfeed4c/0xffb4ac, indexed 0x1031c38, auxiliary 0xffa64c; that trace follows the straight line before each store and branches into a label after a return, not every path into other labels, and stores through computed pointers are premised not to reach the words.",
+      "targets": [
+        {
+          "retained": 6583372
+        },
+        {
+          "retained": 6676328
+        },
+        {
+          "retained": 6681560
+        },
+        {
+          "retained": 6681884
+        },
+        {
+          "retained": 6683080
+        },
+        {
+          "retained": 6683828
+        },
+        {
+          "retained": 6684016
+        },
+        {
+          "retained": 6684736
+        },
+        {
+          "retained": 6685484
+        },
+        {
+          "retained": 6945020
+        },
+        {
+          "retained": 7043120
+        },
+        {
+          "retained": 7043136
+        },
+        {
+          "retained": 7097324
+        },
+        {
+          "retained": 7223372
+        },
+        {
+          "retained": 7493544
+        },
+        {
+          "retained": 7505708
+        },
+        {
+          "retained": 7604144
+        },
+        {
+          "retained": 7604252
+        },
+        {
+          "retained": 7604360
+        },
+        {
+          "retained": 7605820
+        },
+        {
+          "retained": 7605876
+        },
+        {
+          "retained": 7606724
+        },
+        {
+          "retained": 7626836
+        },
+        {
+          "retained": 7627040
+        },
+        {
+          "retained": 7627176
+        },
+        {
+          "retained": 7627496
+        },
+        {
+          "retained": 7631880
+        },
+        {
+          "retained": 7633580
+        },
+        {
+          "retained": 7635864
+        },
+        {
+          "retained": 7637016
+        },
+        {
+          "retained": 7637132
+        },
+        {
+          "retained": 7639636
+        },
+        {
+          "retained": 7640188
+        },
+        {
+          "retained": 7641312
+        },
+        {
+          "retained": 7647324
+        },
+        {
+          "retained": 7650660
+        },
+        {
+          "retained": 7652712
+        },
+        {
+          "retained": 7768864
+        },
+        {
+          "retained": 7780532
+        },
+        {
+          "retained": 7788968
+        },
+        {
+          "retained": 7789000
+        },
+        {
+          "retained": 7789036
+        },
+        {
+          "retained": 7789112
+        },
+        {
+          "retained": 7789188
+        },
+        {
+          "retained": 7789492
+        },
+        {
+          "retained": 7795520
+        },
+        {
+          "retained": 7795552
+        },
+        {
+          "retained": 7797588
+        },
+        {
+          "retained": 7797676
+        },
+        {
+          "retained": 7810856
+        },
+        {
+          "retained": 14289584
+        },
+        {
+          "retained": 14334208
+        },
+        {
+          "retained": 14427680
+        },
+        {
+          "retained": 14427716
+        },
+        {
+          "retained": 14427760
+        },
+        {
+          "retained": 14427796
+        },
+        {
+          "retained": 14427860
+        },
+        {
+          "retained": 14608732
+        },
+        {
+          "retained": 14612048
+        },
+        {
+          "retained": 14612084
+        },
+        {
+          "retained": 14612128
+        },
+        {
+          "retained": 14612164
+        },
+        {
+          "retained": 14612268
+        },
+        {
+          "retained": 14612560
+        },
+        {
+          "retained": 14612604
+        },
+        {
+          "retained": 14612688
+        },
+        {
+          "retained": 14612732
+        },
+        {
+          "retained": 14612776
+        },
+        {
+          "retained": 14612820
+        },
+        {
+          "retained": 14612864
+        },
+        {
+          "retained": 14612908
+        },
+        {
+          "retained": 14612952
+        },
+        {
+          "retained": 14612996
+        },
+        {
+          "retained": 14613040
+        },
+        {
+          "retained": 14613112
+        },
+        {
+          "retained": 14613164
+        },
+        {
+          "retained": 14613236
+        },
+        {
+          "retained": 14613328
+        },
+        {
+          "retained": 14613384
+        },
+        {
+          "retained": 14613520
+        },
+        {
+          "retained": 14613600
+        },
+        {
+          "retained": 14613680
+        },
+        {
+          "retained": 14613896
+        },
+        {
+          "retained": 14614016
+        },
+        {
+          "retained": 14614052
+        },
+        {
+          "retained": 14614128
+        },
+        {
+          "retained": 14614212
+        },
+        {
+          "retained": 14614248
+        },
+        {
+          "retained": 14614284
+        },
+        {
+          "retained": 14641880
+        },
+        {
+          "retained": 14641992
+        },
+        {
+          "retained": 14642028
+        },
+        {
+          "retained": 15123088
+        },
+        {
+          "retained": 15123132
+        },
+        {
+          "retained": 15123300
+        },
+        {
+          "retained": 15123832
+        },
+        {
+          "retained": 15134676
+        },
+        {
+          "retained": 15134976
+        },
+        {
+          "retained": 15202796
+        },
+        {
+          "retained": 15576712
+        },
+        {
+          "retained": 15634032
+        },
+        {
+          "retained": 15636464
+        },
+        {
+          "retained": 15636776
+        },
+        {
+          "retained": 15637168
+        },
+        {
+          "retained": 15651800
+        },
+        {
+          "retained": 15654020
+        },
+        {
+          "retained": 15654728
+        },
+        {
+          "retained": 15655444
+        },
+        {
+          "retained": 15676468
+        },
+        {
+          "retained": 15679236
+        },
+        {
+          "retained": 15680116
+        },
+        {
+          "retained": 15682548
+        },
+        {
+          "retained": 15683528
+        },
+        {
+          "retained": 15683984
+        },
+        {
+          "retained": 15684860
+        },
+        {
+          "retained": 15685324
+        },
+        {
+          "retained": 15686980
+        },
+        {
+          "retained": 15693028
+        },
+        {
+          "retained": 16018464
+        },
+        {
+          "retained": 16064620
+        },
+        {
+          "retained": 16219276
+        },
+        {
+          "retained": 16219896
+        },
+        {
+          "retained": 16221432
+        },
+        {
+          "retained": 16223524
+        },
+        {
+          "retained": 16410932
+        },
+        {
+          "retained": 16415672
+        },
+        {
+          "retained": 16684488
+        },
+        {
+          "retained": 16684580
+        },
+        {
+          "retained": 16688152
+        },
+        {
+          "retained": 16689052
+        },
+        {
+          "retained": 16689068
+        },
+        {
+          "retained": 16689084
+        },
+        {
+          "retained": 16689100
+        },
+        {
+          "retained": 16689868
+        },
+        {
+          "retained": 16689884
+        },
+        {
+          "retained": 16696468
+        },
+        {
+          "retained": 16706892
+        },
+        {
+          "retained": 16754056
+        },
+        {
+          "retained": 16754252
+        },
+        {
+          "retained": 16757932
+        },
+        {
+          "retained": 16758000
+        },
+        {
+          "retained": 16764880
+        },
+        {
+          "retained": 16796896
+        },
+        {
+          "retained": 16796932
+        },
+        {
+          "retained": 16797032
+        },
+        {
+          "retained": 16801632
+        },
+        {
+          "retained": 16801792
+        },
+        {
+          "retained": 16802284
+        },
+        {
+          "retained": 16809540
+        },
+        {
+          "retained": 16943596
+        },
+        {
+          "retained": 16980856
+        },
+        {
+          "retained": 16981048
+        },
+        {
+          "retained": 16985264
+        },
+        {
+          "retained": 16987516
+        },
+        {
+          "retained": 16990980
+        },
+        {
+          "retained": 17012096
+        },
+        {
+          "retained": 17109224
+        },
+        {
+          "retained": 17109708
+        },
+        {
+          "retained": 17110944
+        },
+        {
+          "retained": 17119428
+        },
+        {
+          "retained": 17212144
+        },
+        {
+          "retained": 17893656
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+      "word": 3778019100,
+      "occurrence": 2,
+      "loads_target": false,
+      "evidence": "{site} calls r12, the address Guest::enter's caller passes. SiteTargets resolves 102 constants on every path through Guest::enter's direct callers (requal-task43-lto-site-targets); its 14 open producers are closed as follows. Command reply callbacks (scalar_reply, reply_lens_drive, reply_autofocus_lens, root_ports, controller_layers, measurement_runtime, record_load and primary_notice reply through word 0 of a received command block): every one of the 50 stock calls to the 40 stock command senders passes a constant or 0 as word 0, and nothing in the owned build writes these blocks except the copy of a received payload; the 44 nonzero values are declared (GroupsOwned, run 20261206T030531Z-groups-owned-decomp-lookup). Lens bounds notifier cell 0x954dd8: 0xdf6b6c. Selection hook AT_0158 (0x9191a4, Command17 word 3): 0xdef72c. AT_016C (0x9191b8, Command17 word 8), read by notice_owner and the rate hook: only 0xdef6c4, since Root decodes Command17 by sender (controllers/src/live_profile.rs SelectionWords) and only sender 0xdefa04 (posted from 0xdf4d78) defines word 8; the others leave the cell 0. Geometry stop completions, read by profile_geometry lifecycle notify_stopped from controller block 0x1698a50: every store the formed-base scan finds to the six completion words, traced back to its callers' arguments (run 20261206T043704Z-groups-at016c-cell-writers), gives 0 or primary 0xfe9624/0xffa588/0xffb4f0, first 0x1031b78/0x1032cb0/0x103357c/0x1034304, second 0x10289ec, third 0xfe95c8/0xfeed4c/0xffb4ac, indexed 0x1031c38, auxiliary 0xffa64c; that trace follows the straight line before each store and branches into a label after a return, not every path into other labels, and stores through computed pointers are premised not to reach the words.",
+      "targets": [
+        {
+          "retained": 6583372
+        },
+        {
+          "retained": 6676328
+        },
+        {
+          "retained": 6681560
+        },
+        {
+          "retained": 6681884
+        },
+        {
+          "retained": 6683080
+        },
+        {
+          "retained": 6683828
+        },
+        {
+          "retained": 6684016
+        },
+        {
+          "retained": 6684736
+        },
+        {
+          "retained": 6685484
+        },
+        {
+          "retained": 6945020
+        },
+        {
+          "retained": 7043120
+        },
+        {
+          "retained": 7043136
+        },
+        {
+          "retained": 7097324
+        },
+        {
+          "retained": 7223372
+        },
+        {
+          "retained": 7493544
+        },
+        {
+          "retained": 7505708
+        },
+        {
+          "retained": 7604144
+        },
+        {
+          "retained": 7604252
+        },
+        {
+          "retained": 7604360
+        },
+        {
+          "retained": 7605820
+        },
+        {
+          "retained": 7605876
+        },
+        {
+          "retained": 7606724
+        },
+        {
+          "retained": 7626836
+        },
+        {
+          "retained": 7627040
+        },
+        {
+          "retained": 7627176
+        },
+        {
+          "retained": 7627496
+        },
+        {
+          "retained": 7631880
+        },
+        {
+          "retained": 7633580
+        },
+        {
+          "retained": 7635864
+        },
+        {
+          "retained": 7637016
+        },
+        {
+          "retained": 7637132
+        },
+        {
+          "retained": 7639636
+        },
+        {
+          "retained": 7640188
+        },
+        {
+          "retained": 7641312
+        },
+        {
+          "retained": 7647324
+        },
+        {
+          "retained": 7650660
+        },
+        {
+          "retained": 7652712
+        },
+        {
+          "retained": 7768864
+        },
+        {
+          "retained": 7780532
+        },
+        {
+          "retained": 7788968
+        },
+        {
+          "retained": 7789000
+        },
+        {
+          "retained": 7789036
+        },
+        {
+          "retained": 7789112
+        },
+        {
+          "retained": 7789188
+        },
+        {
+          "retained": 7789492
+        },
+        {
+          "retained": 7795520
+        },
+        {
+          "retained": 7795552
+        },
+        {
+          "retained": 7797588
+        },
+        {
+          "retained": 7797676
+        },
+        {
+          "retained": 7810856
+        },
+        {
+          "retained": 14289584
+        },
+        {
+          "retained": 14334208
+        },
+        {
+          "retained": 14427680
+        },
+        {
+          "retained": 14427716
+        },
+        {
+          "retained": 14427760
+        },
+        {
+          "retained": 14427796
+        },
+        {
+          "retained": 14427860
+        },
+        {
+          "retained": 14608732
+        },
+        {
+          "retained": 14612048
+        },
+        {
+          "retained": 14612084
+        },
+        {
+          "retained": 14612128
+        },
+        {
+          "retained": 14612164
+        },
+        {
+          "retained": 14612268
+        },
+        {
+          "retained": 14612560
+        },
+        {
+          "retained": 14612604
+        },
+        {
+          "retained": 14612688
+        },
+        {
+          "retained": 14612732
+        },
+        {
+          "retained": 14612776
+        },
+        {
+          "retained": 14612820
+        },
+        {
+          "retained": 14612864
+        },
+        {
+          "retained": 14612908
+        },
+        {
+          "retained": 14612952
+        },
+        {
+          "retained": 14612996
+        },
+        {
+          "retained": 14613040
+        },
+        {
+          "retained": 14613112
+        },
+        {
+          "retained": 14613164
+        },
+        {
+          "retained": 14613236
+        },
+        {
+          "retained": 14613328
+        },
+        {
+          "retained": 14613384
+        },
+        {
+          "retained": 14613520
+        },
+        {
+          "retained": 14613600
+        },
+        {
+          "retained": 14613680
+        },
+        {
+          "retained": 14613896
+        },
+        {
+          "retained": 14614016
+        },
+        {
+          "retained": 14614052
+        },
+        {
+          "retained": 14614128
+        },
+        {
+          "retained": 14614212
+        },
+        {
+          "retained": 14614248
+        },
+        {
+          "retained": 14614284
+        },
+        {
+          "retained": 14641880
+        },
+        {
+          "retained": 14641992
+        },
+        {
+          "retained": 14642028
+        },
+        {
+          "retained": 15123088
+        },
+        {
+          "retained": 15123132
+        },
+        {
+          "retained": 15123300
+        },
+        {
+          "retained": 15123832
+        },
+        {
+          "retained": 15134676
+        },
+        {
+          "retained": 15134976
+        },
+        {
+          "retained": 15202796
+        },
+        {
+          "retained": 15576712
+        },
+        {
+          "retained": 15634032
+        },
+        {
+          "retained": 15636464
+        },
+        {
+          "retained": 15636776
+        },
+        {
+          "retained": 15637168
+        },
+        {
+          "retained": 15651800
+        },
+        {
+          "retained": 15654020
+        },
+        {
+          "retained": 15654728
+        },
+        {
+          "retained": 15655444
+        },
+        {
+          "retained": 15676468
+        },
+        {
+          "retained": 15679236
+        },
+        {
+          "retained": 15680116
+        },
+        {
+          "retained": 15682548
+        },
+        {
+          "retained": 15683528
+        },
+        {
+          "retained": 15683984
+        },
+        {
+          "retained": 15684860
+        },
+        {
+          "retained": 15685324
+        },
+        {
+          "retained": 15686980
+        },
+        {
+          "retained": 15693028
+        },
+        {
+          "retained": 16018464
+        },
+        {
+          "retained": 16064620
+        },
+        {
+          "retained": 16219276
+        },
+        {
+          "retained": 16219896
+        },
+        {
+          "retained": 16221432
+        },
+        {
+          "retained": 16223524
+        },
+        {
+          "retained": 16410932
+        },
+        {
+          "retained": 16415672
+        },
+        {
+          "retained": 16684488
+        },
+        {
+          "retained": 16684580
+        },
+        {
+          "retained": 16688152
+        },
+        {
+          "retained": 16689052
+        },
+        {
+          "retained": 16689068
+        },
+        {
+          "retained": 16689084
+        },
+        {
+          "retained": 16689100
+        },
+        {
+          "retained": 16689868
+        },
+        {
+          "retained": 16689884
+        },
+        {
+          "retained": 16696468
+        },
+        {
+          "retained": 16706892
+        },
+        {
+          "retained": 16754056
+        },
+        {
+          "retained": 16754252
+        },
+        {
+          "retained": 16757932
+        },
+        {
+          "retained": 16758000
+        },
+        {
+          "retained": 16764880
+        },
+        {
+          "retained": 16796896
+        },
+        {
+          "retained": 16796932
+        },
+        {
+          "retained": 16797032
+        },
+        {
+          "retained": 16801632
+        },
+        {
+          "retained": 16801792
+        },
+        {
+          "retained": 16802284
+        },
+        {
+          "retained": 16809540
+        },
+        {
+          "retained": 16943596
+        },
+        {
+          "retained": 16980856
+        },
+        {
+          "retained": 16981048
+        },
+        {
+          "retained": 16985264
+        },
+        {
+          "retained": 16987516
+        },
+        {
+          "retained": 16990980
+        },
+        {
+          "retained": 17012096
+        },
+        {
+          "retained": 17109224
+        },
+        {
+          "retained": 17109708
+        },
+        {
+          "retained": 17110944
+        },
+        {
+          "retained": 17119428
+        },
+        {
+          "retained": 17212144
+        },
+        {
+          "retained": 17893656
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+      "word": 3778019100,
+      "occurrence": 3,
+      "loads_target": false,
+      "evidence": "{site} calls r12, the address Guest::enter's caller passes. SiteTargets resolves 102 constants on every path through Guest::enter's direct callers (requal-task43-lto-site-targets); its 14 open producers are closed as follows. Command reply callbacks (scalar_reply, reply_lens_drive, reply_autofocus_lens, root_ports, controller_layers, measurement_runtime, record_load and primary_notice reply through word 0 of a received command block): every one of the 50 stock calls to the 40 stock command senders passes a constant or 0 as word 0, and nothing in the owned build writes these blocks except the copy of a received payload; the 44 nonzero values are declared (GroupsOwned, run 20261206T030531Z-groups-owned-decomp-lookup). Lens bounds notifier cell 0x954dd8: 0xdf6b6c. Selection hook AT_0158 (0x9191a4, Command17 word 3): 0xdef72c. AT_016C (0x9191b8, Command17 word 8), read by notice_owner and the rate hook: only 0xdef6c4, since Root decodes Command17 by sender (controllers/src/live_profile.rs SelectionWords) and only sender 0xdefa04 (posted from 0xdf4d78) defines word 8; the others leave the cell 0. Geometry stop completions, read by profile_geometry lifecycle notify_stopped from controller block 0x1698a50: every store the formed-base scan finds to the six completion words, traced back to its callers' arguments (run 20261206T043704Z-groups-at016c-cell-writers), gives 0 or primary 0xfe9624/0xffa588/0xffb4f0, first 0x1031b78/0x1032cb0/0x103357c/0x1034304, second 0x10289ec, third 0xfe95c8/0xfeed4c/0xffb4ac, indexed 0x1031c38, auxiliary 0xffa64c; that trace follows the straight line before each store and branches into a label after a return, not every path into other labels, and stores through computed pointers are premised not to reach the words.",
+      "targets": [
+        {
+          "retained": 6583372
+        },
+        {
+          "retained": 6676328
+        },
+        {
+          "retained": 6681560
+        },
+        {
+          "retained": 6681884
+        },
+        {
+          "retained": 6683080
+        },
+        {
+          "retained": 6683828
+        },
+        {
+          "retained": 6684016
+        },
+        {
+          "retained": 6684736
+        },
+        {
+          "retained": 6685484
+        },
+        {
+          "retained": 6945020
+        },
+        {
+          "retained": 7043120
+        },
+        {
+          "retained": 7043136
+        },
+        {
+          "retained": 7097324
+        },
+        {
+          "retained": 7223372
+        },
+        {
+          "retained": 7493544
+        },
+        {
+          "retained": 7505708
+        },
+        {
+          "retained": 7604144
+        },
+        {
+          "retained": 7604252
+        },
+        {
+          "retained": 7604360
+        },
+        {
+          "retained": 7605820
+        },
+        {
+          "retained": 7605876
+        },
+        {
+          "retained": 7606724
+        },
+        {
+          "retained": 7626836
+        },
+        {
+          "retained": 7627040
+        },
+        {
+          "retained": 7627176
+        },
+        {
+          "retained": 7627496
+        },
+        {
+          "retained": 7631880
+        },
+        {
+          "retained": 7633580
+        },
+        {
+          "retained": 7635864
+        },
+        {
+          "retained": 7637016
+        },
+        {
+          "retained": 7637132
+        },
+        {
+          "retained": 7639636
+        },
+        {
+          "retained": 7640188
+        },
+        {
+          "retained": 7641312
+        },
+        {
+          "retained": 7647324
+        },
+        {
+          "retained": 7650660
+        },
+        {
+          "retained": 7652712
+        },
+        {
+          "retained": 7768864
+        },
+        {
+          "retained": 7780532
+        },
+        {
+          "retained": 7788968
+        },
+        {
+          "retained": 7789000
+        },
+        {
+          "retained": 7789036
+        },
+        {
+          "retained": 7789112
+        },
+        {
+          "retained": 7789188
+        },
+        {
+          "retained": 7789492
+        },
+        {
+          "retained": 7795520
+        },
+        {
+          "retained": 7795552
+        },
+        {
+          "retained": 7797588
+        },
+        {
+          "retained": 7797676
+        },
+        {
+          "retained": 7810856
+        },
+        {
+          "retained": 14289584
+        },
+        {
+          "retained": 14334208
+        },
+        {
+          "retained": 14427680
+        },
+        {
+          "retained": 14427716
+        },
+        {
+          "retained": 14427760
+        },
+        {
+          "retained": 14427796
+        },
+        {
+          "retained": 14427860
+        },
+        {
+          "retained": 14608732
+        },
+        {
+          "retained": 14612048
+        },
+        {
+          "retained": 14612084
+        },
+        {
+          "retained": 14612128
+        },
+        {
+          "retained": 14612164
+        },
+        {
+          "retained": 14612268
+        },
+        {
+          "retained": 14612560
+        },
+        {
+          "retained": 14612604
+        },
+        {
+          "retained": 14612688
+        },
+        {
+          "retained": 14612732
+        },
+        {
+          "retained": 14612776
+        },
+        {
+          "retained": 14612820
+        },
+        {
+          "retained": 14612864
+        },
+        {
+          "retained": 14612908
+        },
+        {
+          "retained": 14612952
+        },
+        {
+          "retained": 14612996
+        },
+        {
+          "retained": 14613040
+        },
+        {
+          "retained": 14613112
+        },
+        {
+          "retained": 14613164
+        },
+        {
+          "retained": 14613236
+        },
+        {
+          "retained": 14613328
+        },
+        {
+          "retained": 14613384
+        },
+        {
+          "retained": 14613520
+        },
+        {
+          "retained": 14613600
+        },
+        {
+          "retained": 14613680
+        },
+        {
+          "retained": 14613896
+        },
+        {
+          "retained": 14614016
+        },
+        {
+          "retained": 14614052
+        },
+        {
+          "retained": 14614128
+        },
+        {
+          "retained": 14614212
+        },
+        {
+          "retained": 14614248
+        },
+        {
+          "retained": 14614284
+        },
+        {
+          "retained": 14641880
+        },
+        {
+          "retained": 14641992
+        },
+        {
+          "retained": 14642028
+        },
+        {
+          "retained": 15123088
+        },
+        {
+          "retained": 15123132
+        },
+        {
+          "retained": 15123300
+        },
+        {
+          "retained": 15123832
+        },
+        {
+          "retained": 15134676
+        },
+        {
+          "retained": 15134976
+        },
+        {
+          "retained": 15202796
+        },
+        {
+          "retained": 15576712
+        },
+        {
+          "retained": 15634032
+        },
+        {
+          "retained": 15636464
+        },
+        {
+          "retained": 15636776
+        },
+        {
+          "retained": 15637168
+        },
+        {
+          "retained": 15651800
+        },
+        {
+          "retained": 15654020
+        },
+        {
+          "retained": 15654728
+        },
+        {
+          "retained": 15655444
+        },
+        {
+          "retained": 15676468
+        },
+        {
+          "retained": 15679236
+        },
+        {
+          "retained": 15680116
+        },
+        {
+          "retained": 15682548
+        },
+        {
+          "retained": 15683528
+        },
+        {
+          "retained": 15683984
+        },
+        {
+          "retained": 15684860
+        },
+        {
+          "retained": 15685324
+        },
+        {
+          "retained": 15686980
+        },
+        {
+          "retained": 15693028
+        },
+        {
+          "retained": 16018464
+        },
+        {
+          "retained": 16064620
+        },
+        {
+          "retained": 16219276
+        },
+        {
+          "retained": 16219896
+        },
+        {
+          "retained": 16221432
+        },
+        {
+          "retained": 16223524
+        },
+        {
+          "retained": 16410932
+        },
+        {
+          "retained": 16415672
+        },
+        {
+          "retained": 16684488
+        },
+        {
+          "retained": 16684580
+        },
+        {
+          "retained": 16688152
+        },
+        {
+          "retained": 16689052
+        },
+        {
+          "retained": 16689068
+        },
+        {
+          "retained": 16689084
+        },
+        {
+          "retained": 16689100
+        },
+        {
+          "retained": 16689868
+        },
+        {
+          "retained": 16689884
+        },
+        {
+          "retained": 16696468
+        },
+        {
+          "retained": 16706892
+        },
+        {
+          "retained": 16754056
+        },
+        {
+          "retained": 16754252
+        },
+        {
+          "retained": 16757932
+        },
+        {
+          "retained": 16758000
+        },
+        {
+          "retained": 16764880
+        },
+        {
+          "retained": 16796896
+        },
+        {
+          "retained": 16796932
+        },
+        {
+          "retained": 16797032
+        },
+        {
+          "retained": 16801632
+        },
+        {
+          "retained": 16801792
+        },
+        {
+          "retained": 16802284
+        },
+        {
+          "retained": 16809540
+        },
+        {
+          "retained": 16943596
+        },
+        {
+          "retained": 16980856
+        },
+        {
+          "retained": 16981048
+        },
+        {
+          "retained": 16985264
+        },
+        {
+          "retained": 16987516
+        },
+        {
+          "retained": 16990980
+        },
+        {
+          "retained": 17012096
+        },
+        {
+          "retained": 17109224
+        },
+        {
+          "retained": 17109708
+        },
+        {
+          "retained": 17110944
+        },
+        {
+          "retained": 17119428
+        },
+        {
+          "retained": 17212144
+        },
+        {
+          "retained": 17893656
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+      "word": 3778019100,
+      "occurrence": 4,
+      "loads_target": false,
+      "evidence": "{site} calls r12, the address Guest::enter's caller passes. SiteTargets resolves 102 constants on every path through Guest::enter's direct callers (requal-task43-lto-site-targets); its 14 open producers are closed as follows. Command reply callbacks (scalar_reply, reply_lens_drive, reply_autofocus_lens, root_ports, controller_layers, measurement_runtime, record_load and primary_notice reply through word 0 of a received command block): every one of the 50 stock calls to the 40 stock command senders passes a constant or 0 as word 0, and nothing in the owned build writes these blocks except the copy of a received payload; the 44 nonzero values are declared (GroupsOwned, run 20261206T030531Z-groups-owned-decomp-lookup). Lens bounds notifier cell 0x954dd8: 0xdf6b6c. Selection hook AT_0158 (0x9191a4, Command17 word 3): 0xdef72c. AT_016C (0x9191b8, Command17 word 8), read by notice_owner and the rate hook: only 0xdef6c4, since Root decodes Command17 by sender (controllers/src/live_profile.rs SelectionWords) and only sender 0xdefa04 (posted from 0xdf4d78) defines word 8; the others leave the cell 0. Geometry stop completions, read by profile_geometry lifecycle notify_stopped from controller block 0x1698a50: every store the formed-base scan finds to the six completion words, traced back to its callers' arguments (run 20261206T043704Z-groups-at016c-cell-writers), gives 0 or primary 0xfe9624/0xffa588/0xffb4f0, first 0x1031b78/0x1032cb0/0x103357c/0x1034304, second 0x10289ec, third 0xfe95c8/0xfeed4c/0xffb4ac, indexed 0x1031c38, auxiliary 0xffa64c; that trace follows the straight line before each store and branches into a label after a return, not every path into other labels, and stores through computed pointers are premised not to reach the words.",
+      "targets": [
+        {
+          "retained": 6583372
+        },
+        {
+          "retained": 6676328
+        },
+        {
+          "retained": 6681560
+        },
+        {
+          "retained": 6681884
+        },
+        {
+          "retained": 6683080
+        },
+        {
+          "retained": 6683828
+        },
+        {
+          "retained": 6684016
+        },
+        {
+          "retained": 6684736
+        },
+        {
+          "retained": 6685484
+        },
+        {
+          "retained": 6945020
+        },
+        {
+          "retained": 7043120
+        },
+        {
+          "retained": 7043136
+        },
+        {
+          "retained": 7097324
+        },
+        {
+          "retained": 7223372
+        },
+        {
+          "retained": 7493544
+        },
+        {
+          "retained": 7505708
+        },
+        {
+          "retained": 7604144
+        },
+        {
+          "retained": 7604252
+        },
+        {
+          "retained": 7604360
+        },
+        {
+          "retained": 7605820
+        },
+        {
+          "retained": 7605876
+        },
+        {
+          "retained": 7606724
+        },
+        {
+          "retained": 7626836
+        },
+        {
+          "retained": 7627040
+        },
+        {
+          "retained": 7627176
+        },
+        {
+          "retained": 7627496
+        },
+        {
+          "retained": 7631880
+        },
+        {
+          "retained": 7633580
+        },
+        {
+          "retained": 7635864
+        },
+        {
+          "retained": 7637016
+        },
+        {
+          "retained": 7637132
+        },
+        {
+          "retained": 7639636
+        },
+        {
+          "retained": 7640188
+        },
+        {
+          "retained": 7641312
+        },
+        {
+          "retained": 7647324
+        },
+        {
+          "retained": 7650660
+        },
+        {
+          "retained": 7652712
+        },
+        {
+          "retained": 7768864
+        },
+        {
+          "retained": 7780532
+        },
+        {
+          "retained": 7788968
+        },
+        {
+          "retained": 7789000
+        },
+        {
+          "retained": 7789036
+        },
+        {
+          "retained": 7789112
+        },
+        {
+          "retained": 7789188
+        },
+        {
+          "retained": 7789492
+        },
+        {
+          "retained": 7795520
+        },
+        {
+          "retained": 7795552
+        },
+        {
+          "retained": 7797588
+        },
+        {
+          "retained": 7797676
+        },
+        {
+          "retained": 7810856
+        },
+        {
+          "retained": 14289584
+        },
+        {
+          "retained": 14334208
+        },
+        {
+          "retained": 14427680
+        },
+        {
+          "retained": 14427716
+        },
+        {
+          "retained": 14427760
+        },
+        {
+          "retained": 14427796
+        },
+        {
+          "retained": 14427860
+        },
+        {
+          "retained": 14608732
+        },
+        {
+          "retained": 14612048
+        },
+        {
+          "retained": 14612084
+        },
+        {
+          "retained": 14612128
+        },
+        {
+          "retained": 14612164
+        },
+        {
+          "retained": 14612268
+        },
+        {
+          "retained": 14612560
+        },
+        {
+          "retained": 14612604
+        },
+        {
+          "retained": 14612688
+        },
+        {
+          "retained": 14612732
+        },
+        {
+          "retained": 14612776
+        },
+        {
+          "retained": 14612820
+        },
+        {
+          "retained": 14612864
+        },
+        {
+          "retained": 14612908
+        },
+        {
+          "retained": 14612952
+        },
+        {
+          "retained": 14612996
+        },
+        {
+          "retained": 14613040
+        },
+        {
+          "retained": 14613112
+        },
+        {
+          "retained": 14613164
+        },
+        {
+          "retained": 14613236
+        },
+        {
+          "retained": 14613328
+        },
+        {
+          "retained": 14613384
+        },
+        {
+          "retained": 14613520
+        },
+        {
+          "retained": 14613600
+        },
+        {
+          "retained": 14613680
+        },
+        {
+          "retained": 14613896
+        },
+        {
+          "retained": 14614016
+        },
+        {
+          "retained": 14614052
+        },
+        {
+          "retained": 14614128
+        },
+        {
+          "retained": 14614212
+        },
+        {
+          "retained": 14614248
+        },
+        {
+          "retained": 14614284
+        },
+        {
+          "retained": 14641880
+        },
+        {
+          "retained": 14641992
+        },
+        {
+          "retained": 14642028
+        },
+        {
+          "retained": 15123088
+        },
+        {
+          "retained": 15123132
+        },
+        {
+          "retained": 15123300
+        },
+        {
+          "retained": 15123832
+        },
+        {
+          "retained": 15134676
+        },
+        {
+          "retained": 15134976
+        },
+        {
+          "retained": 15202796
+        },
+        {
+          "retained": 15576712
+        },
+        {
+          "retained": 15634032
+        },
+        {
+          "retained": 15636464
+        },
+        {
+          "retained": 15636776
+        },
+        {
+          "retained": 15637168
+        },
+        {
+          "retained": 15651800
+        },
+        {
+          "retained": 15654020
+        },
+        {
+          "retained": 15654728
+        },
+        {
+          "retained": 15655444
+        },
+        {
+          "retained": 15676468
+        },
+        {
+          "retained": 15679236
+        },
+        {
+          "retained": 15680116
+        },
+        {
+          "retained": 15682548
+        },
+        {
+          "retained": 15683528
+        },
+        {
+          "retained": 15683984
+        },
+        {
+          "retained": 15684860
+        },
+        {
+          "retained": 15685324
+        },
+        {
+          "retained": 15686980
+        },
+        {
+          "retained": 15693028
+        },
+        {
+          "retained": 16018464
+        },
+        {
+          "retained": 16064620
+        },
+        {
+          "retained": 16219276
+        },
+        {
+          "retained": 16219896
+        },
+        {
+          "retained": 16221432
+        },
+        {
+          "retained": 16223524
+        },
+        {
+          "retained": 16410932
+        },
+        {
+          "retained": 16415672
+        },
+        {
+          "retained": 16684488
+        },
+        {
+          "retained": 16684580
+        },
+        {
+          "retained": 16688152
+        },
+        {
+          "retained": 16689052
+        },
+        {
+          "retained": 16689068
+        },
+        {
+          "retained": 16689084
+        },
+        {
+          "retained": 16689100
+        },
+        {
+          "retained": 16689868
+        },
+        {
+          "retained": 16689884
+        },
+        {
+          "retained": 16696468
+        },
+        {
+          "retained": 16706892
+        },
+        {
+          "retained": 16754056
+        },
+        {
+          "retained": 16754252
+        },
+        {
+          "retained": 16757932
+        },
+        {
+          "retained": 16758000
+        },
+        {
+          "retained": 16764880
+        },
+        {
+          "retained": 16796896
+        },
+        {
+          "retained": 16796932
+        },
+        {
+          "retained": 16797032
+        },
+        {
+          "retained": 16801632
+        },
+        {
+          "retained": 16801792
+        },
+        {
+          "retained": 16802284
+        },
+        {
+          "retained": 16809540
+        },
+        {
+          "retained": 16943596
+        },
+        {
+          "retained": 16980856
+        },
+        {
+          "retained": 16981048
+        },
+        {
+          "retained": 16985264
+        },
+        {
+          "retained": 16987516
+        },
+        {
+          "retained": 16990980
+        },
+        {
+          "retained": 17012096
+        },
+        {
+          "retained": 17109224
+        },
+        {
+          "retained": 17109708
+        },
+        {
+          "retained": 17110944
+        },
+        {
+          "retained": 17119428
+        },
+        {
+          "retained": 17212144
+        },
+        {
+          "retained": 17893656
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXNtCs8VxUP7rHAIU_17xm1_saclac_shared5stockNtB2_5GuestNtB2_7Machine5enter",
+      "word": 3778019132,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} calls r12, the address Guest::enter's caller passes. SiteTargets resolves 102 constants on every path through Guest::enter's direct callers (requal-task43-lto-site-targets); its 14 open producers are closed as follows. Command reply callbacks (scalar_reply, reply_lens_drive, reply_autofocus_lens, root_ports, controller_layers, measurement_runtime, record_load and primary_notice reply through word 0 of a received command block): every one of the 50 stock calls to the 40 stock command senders passes a constant or 0 as word 0, and nothing in the owned build writes these blocks except the copy of a received payload; the 44 nonzero values are declared (GroupsOwned, run 20261206T030531Z-groups-owned-decomp-lookup). Lens bounds notifier cell 0x954dd8: 0xdf6b6c. Selection hook AT_0158 (0x9191a4, Command17 word 3): 0xdef72c. AT_016C (0x9191b8, Command17 word 8), read by notice_owner and the rate hook: only 0xdef6c4, since Root decodes Command17 by sender (controllers/src/live_profile.rs SelectionWords) and only sender 0xdefa04 (posted from 0xdf4d78) defines word 8; the others leave the cell 0. Geometry stop completions, read by profile_geometry lifecycle notify_stopped from controller block 0x1698a50: every store the formed-base scan finds to the six completion words, traced back to its callers' arguments (run 20261206T043704Z-groups-at016c-cell-writers), gives 0 or primary 0xfe9624/0xffa588/0xffb4f0, first 0x1031b78/0x1032cb0/0x103357c/0x1034304, second 0x10289ec, third 0xfe95c8/0xfeed4c/0xffb4ac, indexed 0x1031c38, auxiliary 0xffa64c; that trace follows the straight line before each store and branches into a label after a return, not every path into other labels, and stores through computed pointers are premised not to reach the words.",
+      "targets": [
+        {
+          "retained": 6583372
+        },
+        {
+          "retained": 6676328
+        },
+        {
+          "retained": 6681560
+        },
+        {
+          "retained": 6681884
+        },
+        {
+          "retained": 6683080
+        },
+        {
+          "retained": 6683828
+        },
+        {
+          "retained": 6684016
+        },
+        {
+          "retained": 6684736
+        },
+        {
+          "retained": 6685484
+        },
+        {
+          "retained": 6945020
+        },
+        {
+          "retained": 7043120
+        },
+        {
+          "retained": 7043136
+        },
+        {
+          "retained": 7097324
+        },
+        {
+          "retained": 7223372
+        },
+        {
+          "retained": 7493544
+        },
+        {
+          "retained": 7505708
+        },
+        {
+          "retained": 7604144
+        },
+        {
+          "retained": 7604252
+        },
+        {
+          "retained": 7604360
+        },
+        {
+          "retained": 7605820
+        },
+        {
+          "retained": 7605876
+        },
+        {
+          "retained": 7606724
+        },
+        {
+          "retained": 7626836
+        },
+        {
+          "retained": 7627040
+        },
+        {
+          "retained": 7627176
+        },
+        {
+          "retained": 7627496
+        },
+        {
+          "retained": 7631880
+        },
+        {
+          "retained": 7633580
+        },
+        {
+          "retained": 7635864
+        },
+        {
+          "retained": 7637016
+        },
+        {
+          "retained": 7637132
+        },
+        {
+          "retained": 7639636
+        },
+        {
+          "retained": 7640188
+        },
+        {
+          "retained": 7641312
+        },
+        {
+          "retained": 7647324
+        },
+        {
+          "retained": 7650660
+        },
+        {
+          "retained": 7652712
+        },
+        {
+          "retained": 7768864
+        },
+        {
+          "retained": 7780532
+        },
+        {
+          "retained": 7788968
+        },
+        {
+          "retained": 7789000
+        },
+        {
+          "retained": 7789036
+        },
+        {
+          "retained": 7789112
+        },
+        {
+          "retained": 7789188
+        },
+        {
+          "retained": 7789492
+        },
+        {
+          "retained": 7795520
+        },
+        {
+          "retained": 7795552
+        },
+        {
+          "retained": 7797588
+        },
+        {
+          "retained": 7797676
+        },
+        {
+          "retained": 7810856
+        },
+        {
+          "retained": 14289584
+        },
+        {
+          "retained": 14334208
+        },
+        {
+          "retained": 14427680
+        },
+        {
+          "retained": 14427716
+        },
+        {
+          "retained": 14427760
+        },
+        {
+          "retained": 14427796
+        },
+        {
+          "retained": 14427860
+        },
+        {
+          "retained": 14608732
+        },
+        {
+          "retained": 14612048
+        },
+        {
+          "retained": 14612084
+        },
+        {
+          "retained": 14612128
+        },
+        {
+          "retained": 14612164
+        },
+        {
+          "retained": 14612268
+        },
+        {
+          "retained": 14612560
+        },
+        {
+          "retained": 14612604
+        },
+        {
+          "retained": 14612688
+        },
+        {
+          "retained": 14612732
+        },
+        {
+          "retained": 14612776
+        },
+        {
+          "retained": 14612820
+        },
+        {
+          "retained": 14612864
+        },
+        {
+          "retained": 14612908
+        },
+        {
+          "retained": 14612952
+        },
+        {
+          "retained": 14612996
+        },
+        {
+          "retained": 14613040
+        },
+        {
+          "retained": 14613112
+        },
+        {
+          "retained": 14613164
+        },
+        {
+          "retained": 14613236
+        },
+        {
+          "retained": 14613328
+        },
+        {
+          "retained": 14613384
+        },
+        {
+          "retained": 14613520
+        },
+        {
+          "retained": 14613600
+        },
+        {
+          "retained": 14613680
+        },
+        {
+          "retained": 14613896
+        },
+        {
+          "retained": 14614016
+        },
+        {
+          "retained": 14614052
+        },
+        {
+          "retained": 14614128
+        },
+        {
+          "retained": 14614212
+        },
+        {
+          "retained": 14614248
+        },
+        {
+          "retained": 14614284
+        },
+        {
+          "retained": 14641880
+        },
+        {
+          "retained": 14641992
+        },
+        {
+          "retained": 14642028
+        },
+        {
+          "retained": 15123088
+        },
+        {
+          "retained": 15123132
+        },
+        {
+          "retained": 15123300
+        },
+        {
+          "retained": 15123832
+        },
+        {
+          "retained": 15134676
+        },
+        {
+          "retained": 15134976
+        },
+        {
+          "retained": 15202796
+        },
+        {
+          "retained": 15576712
+        },
+        {
+          "retained": 15634032
+        },
+        {
+          "retained": 15636464
+        },
+        {
+          "retained": 15636776
+        },
+        {
+          "retained": 15637168
+        },
+        {
+          "retained": 15651800
+        },
+        {
+          "retained": 15654020
+        },
+        {
+          "retained": 15654728
+        },
+        {
+          "retained": 15655444
+        },
+        {
+          "retained": 15676468
+        },
+        {
+          "retained": 15679236
+        },
+        {
+          "retained": 15680116
+        },
+        {
+          "retained": 15682548
+        },
+        {
+          "retained": 15683528
+        },
+        {
+          "retained": 15683984
+        },
+        {
+          "retained": 15684860
+        },
+        {
+          "retained": 15685324
+        },
+        {
+          "retained": 15686980
+        },
+        {
+          "retained": 15693028
+        },
+        {
+          "retained": 16018464
+        },
+        {
+          "retained": 16064620
+        },
+        {
+          "retained": 16219276
+        },
+        {
+          "retained": 16219896
+        },
+        {
+          "retained": 16221432
+        },
+        {
+          "retained": 16223524
+        },
+        {
+          "retained": 16410932
+        },
+        {
+          "retained": 16415672
+        },
+        {
+          "retained": 16684488
+        },
+        {
+          "retained": 16684580
+        },
+        {
+          "retained": 16688152
+        },
+        {
+          "retained": 16689052
+        },
+        {
+          "retained": 16689068
+        },
+        {
+          "retained": 16689084
+        },
+        {
+          "retained": 16689100
+        },
+        {
+          "retained": 16689868
+        },
+        {
+          "retained": 16689884
+        },
+        {
+          "retained": 16696468
+        },
+        {
+          "retained": 16706892
+        },
+        {
+          "retained": 16754056
+        },
+        {
+          "retained": 16754252
+        },
+        {
+          "retained": 16757932
+        },
+        {
+          "retained": 16758000
+        },
+        {
+          "retained": 16764880
+        },
+        {
+          "retained": 16796896
+        },
+        {
+          "retained": 16796932
+        },
+        {
+          "retained": 16797032
+        },
+        {
+          "retained": 16801632
+        },
+        {
+          "retained": 16801792
+        },
+        {
+          "retained": 16802284
+        },
+        {
+          "retained": 16809540
+        },
+        {
+          "retained": 16943596
+        },
+        {
+          "retained": 16980856
+        },
+        {
+          "retained": 16981048
+        },
+        {
+          "retained": 16985264
+        },
+        {
+          "retained": 16987516
+        },
+        {
+          "retained": 16990980
+        },
+        {
+          "retained": 17012096
+        },
+        {
+          "retained": 17109224
+        },
+        {
+          "retained": 17109708
+        },
+        {
+          "retained": 17110944
+        },
+        {
+          "retained": 17119428
+        },
+        {
+          "retained": 17212144
+        },
+        {
+          "retained": 17893656
         }
       ]
     }

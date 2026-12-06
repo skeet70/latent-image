@@ -85,6 +85,7 @@ impl ProfileRecord for Fake {
     fn select_descriptor(&mut self, _: RecordHandle, _: u32) {}
     fn set_descriptor_pair(&mut self, _: RecordHandle, _: u32, _: u32) {}
     fn notify_selection_owner(&mut self, _: RecordHandle) {}
+    fn halt_unknown_sender(&mut self, _: crate::live_profile::UnknownSender) -> ! { panic!("the statistics profile decodes no Command17") }
 }
 
 impl ProfileShared for Fake {
