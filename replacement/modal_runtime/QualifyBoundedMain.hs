@@ -1176,7 +1176,7 @@ runPairCheck q name = do
   check <- freshDirectory (qualRoot q </> "checks") (caseText name)
   started <- getMonotonicTimeNSec
   pairStatus <- spawn (binRoot q </> "menu-engine-pair-check")
-    ([ "--retained-render", "--write-render-receipt", "--tables", tablesPath, "--package-plan", planPath
+    ([ "--retained-render", "--write-render-receipt", "--tables", tablesPath
      , "--stock", stock, "--owned", owned ] ++ valueArmArguments name) (check </> "pair-check.log") []
   settingsStatus <- spawn (binRoot q </> "modal-settings-compare")
     [stock, owned, check </> "settings.json"] (check </> "settings.log") []
@@ -1266,7 +1266,7 @@ runPairCheckCurrent q name = do
   mirrorReceipt (roleDirectory q name Stock </> "receipt") stock
   mirrorReceipt (roleDirectory q name Owned </> "receipt") owned
   pairStatus <- spawn (checkerRoot </> "replacement/modal_runtime/menu-engine-pair-check")
-    ([ "--retained-render", "--tables", tablesPath, "--package-plan", planPath
+    ([ "--retained-render", "--tables", tablesPath
      , "--stock", stock, "--owned", owned ] ++ valueArmArguments name) (check </> "pair-check.log") []
   settingsStatus <- spawn (checkerRoot </> "emulation/modal-settings-compare")
     [stock, owned, check </> "settings.json"] (check </> "settings.log") []

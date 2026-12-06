@@ -24,18 +24,16 @@ node at ident type_ parent rows = TableNode
   , nodeWord10 = 0, nodeRows = rows, nodeLabels = Nothing }
 
 -- A grandparent (id 5), the registered node at slot 3 (id 1) whose row 0 leads to a child with
--- its parent's id and whose row 1 leads to a type-5 node, a node that does not wrap, and a
--- package node registered at slot 0x61.
+-- its parent's id and whose row 1 leads to a type-5 node, and a node that does not wrap.
 tree :: MenuTree
 tree = menuTree (TablesDocument "image4" "strings"
   [ RegistryEntry 3 (Just (Address 0x1000)), RegistryEntry 4 Nothing, RegistryEntry 6 (Just (Address 0x4000))
-  , RegistryEntry 8 (Just (Address 0x3000)), RegistryEntry 0x61 (Just (Address 0x00c4afd0)) ]
+  , RegistryEntry 8 (Just (Address 0x3000)) ]
   [ node 0x500 5 0 Nothing (Just [TableRow 0 (NodeChild (Address 0x1000))])
   , node 0x1000 1 0 (Just 0x500) (Just [TableRow 0 (NodeChild (Address 0x2000)), TableRow 1 (NodeChild (Address 0x3000))])
   , node 0x2000 1 0 (Just 0x1000) (Just [TableRow 0 LeafChild])
   , node 0x3000 7 5 (Just 0x1000) (Just [TableRow 0 LeafChild])
-  , (node 0x4000 8 0 (Just 0x500) (Just [TableRow 0 LeafChild])) {nodeNoWrap = 1}
-  , node 0x00c4afd0 0x61 0 (Just 0x500) (Just [TableRow 0x70 LeafChild]) ])
+  , (node 0x4000 8 0 (Just 0x500) (Just [TableRow 0 LeafChild])) {nodeNoWrap = 1} ])
 
 -- | The rows of each test node, the block total stock keeps for it.
 rowsIn :: Word32 -> Word32
@@ -149,7 +147,6 @@ main = do
         , ("a pop at stack depth 0 is owned", classOfAt 0 0x2000 0 (stage 0xf 3 0x1d) == Right (OwnedEvent Pop))
         , ("an open of a registered node is owned for every seek id",
             all (\ident -> classOf 0 0 (stage 1 3 ident) == Right (OwnedEvent Open)) [0, 0xe, 0x10, 0x11, 0x12, 0x17, 0x18, 0x1d])
-        , ("an open of a package node is owned", classOf 0 0 (stage 1 0x61 0) == Right (OwnedEvent Open))
         , ("an open of an empty or out-of-range registry slot is owned", all (\slot -> classOf 0 0 (stage 1 slot 0x1d) == Right (OwnedEvent Open)) [4, 0x86])
         , ("a close is owned", classOf 0x1000 0 (stage 2 3 0x1d) == Right (OwnedEvent Close))
         , ("a group move is owned", classOf 0x1000 3 (stage 0x45 3 1) == Right (OwnedEvent (GroupMove GroupBack)))

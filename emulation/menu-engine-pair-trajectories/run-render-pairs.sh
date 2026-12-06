@@ -347,7 +347,7 @@ check() {
   jq -n --arg mode "$mode" --arg reason "$reason" --argjson stock "$stock_draws" --argjson owned "$owned_draws" \
     '{mode:$mode,reason:$reason,stock_draw_entries:$stock,owned_draw_entries:$owned}' > "$results/$name$s-render-mode.json"
   if [ -n "${RENDER_CLOCK_RESOURCE:-}" ]; then clock=(--render-clock-resource "$RENDER_CLOCK_RESOURCE"); fi
-  bazel-bin/replacement/modal_runtime/menu-engine-pair-check "${render_mode[@]}" --render-banks "$render_banks" --render-stack-base "$(printf '0x%x' "$stack_base")" "${clock[@]}" --tables "$S/menu-tables.json" --package-plan "$M/bank-plan.json" \
+  bazel-bin/replacement/modal_runtime/menu-engine-pair-check "${render_mode[@]}" --render-banks "$render_banks" --render-stack-base "$(printf '0x%x' "$stack_base")" "${clock[@]}" --tables "$S/menu-tables.json" \
     --stock "$runs/$name-stock$s" --owned "$runs/$name-owned$s" > "$results/$name$s-pair-check.txt" 2>&1
   local engine_status=$?
   printf '%s pair-check exit=%s\n' "$name$s" "$engine_status"
