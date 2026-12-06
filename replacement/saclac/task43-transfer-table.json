@@ -60,6 +60,264 @@
       ]
     },
     {
+      "symbol": "xm1_kernel_enter_slot",
+      "word": 3778019091,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table.rs: xm1_kernel_enter_slot moves its first argument to r3 and tail-calls it with `bx r3` at {site}. Its only entry is Guest::enter's `b`, which passes r0 through, and Guest::enter's only entries are `bl` from core_index (slot 0x1618 of root word 0x96bd20), report<StockGuest> (word 0x4089ea8c), in_handler (block slot 0x148), irq_mask (0x164), irq_restore (0x168), current_task (0x16c), semaphore_wait (0x7c) and semaphore_signal (0x6c, or 0x70 by movwne); each loads r0 from that word immediately after block() or the literal and leaves it until the call. No other branch, literal, movw/movt pair or code-referenced data word names either entry; the only data word holding xm1_kernel_enter_slot is in XM1_KERNEL_BOUNDARY, admission metadata no code loads. Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. Slots: slot 0x1618: the initializer stores 0x412bc at root+0x1618, manifest-v7's domain A core-identity target, xm1_rtos_own_first_slot_1618, 8 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0x148: table word 0x4523c holds 0x4cbd8, manifest-v7's domain A non-task-context-sense target, xm1_rtos_own_first_slot_148, 8 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0x164: table word 0x45258 holds 0x41140, manifest-v7's domain A irq-save target, xm1_rtos_own_first_slot_164, 8 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0x168: table word 0x4525c holds 0x41164, manifest-v7's domain A irq-restore target, xm1_rtos_own_first_slot_168, 8 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0x16c: table word 0x45260 holds 0x4118c, manifest-v7's domain A current-task-id-or-zero target, xm1_rtos_own_first_slot_16c, 24 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0x7c: table word 0x45170 holds 0x47dd0, manifest-v7's domain A semaphore-timed-wait target, xm1_rtos_semaphore_timed_wait, 224 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0x6c: table word 0x45160 holds 0x47604, manifest-v7's domain A semaphore-signal target, xm1_rtos_semaphore_signal, 196 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0x70: table word 0x45164 holds 0x47844, manifest-v7's domain A semaphore-interrupt-signal target, xm1_rtos_semaphore_interrupt_signal, 196 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static). Error word: Word 0x4089ea8c is image 4 data whose image word (file address 0x89ea8c) is 0x723330, an empty stock body. Its only store is dispatch_set_error_callback 0x725b54 (`str r0, [r3]` at 0x725b64 on the base formed at 0x725b5c-0x725b60), and the setter's only caller in the staged images, loaders and bank is cpu_root_task's `bl` at 0x69d184 with r0 = 0x72835c (movw/movt at 0x69d17c-0x69d180; diagnostic_report_status, x70view 55436fc85c app/platform/cpu/cpu_startup_phases.c:356). No literal, movw/movt pair or data word forms the setter's address, the preceding word 0x725b50 is a literal pool word, no publication touches 0x69d160-0x69d400 or 0x722000-0x730000, and the formed-base store scan finds no other store reaching the word; stores through computed pointers are premised, as in error-callback-writers. Stock task 43 enters the same cell at 0x7233ac (its stock_dispatch record in task43-retained-provenance.jsonl). stock-provenance.js finds no stock direct call to 0x723330 or 0x72835c (run requal-kernel-hook-witnesses); static stock depths 0x723330 4 B, 0x72835c 272 B (run requal-kernel-hook-static).",
+      "targets": [
+        {
+          "retained": 266560
+        },
+        {
+          "retained": 266596
+        },
+        {
+          "retained": 266636
+        },
+        {
+          "retained": 266940
+        },
+        {
+          "retained": 292356
+        },
+        {
+          "retained": 292932
+        },
+        {
+          "retained": 294352
+        },
+        {
+          "retained": 314328
+        },
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend11flags_clear",
+      "word": 3778019123,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: flags_clear calls block slot 0x90 (`ldr r3, [r0, #0x90]` on block()'s result before {site}). Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. slot 0x90: table word 0x45184 holds 0x485c0, manifest-v7's domain A eventflag-clear target, xm1_rtos_objects_family_flag_clear_a, 432 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); its loader A word is `b 0xab3008` to the bank body of that name, which the 432 B worst path includes.",
+      "targets": [
+        {
+          "retained": 296384
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCsjPY53278zkB_10xm1_kernel10slot_table8messages6report",
+      "word": 3778019091,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: report tail-calls the error callback (`ldr r3, [r0]` on the literal 0x4089ea8c, then `bx r3` at {site}). Word 0x4089ea8c is image 4 data whose image word (file address 0x89ea8c) is 0x723330, an empty stock body. Its only store is dispatch_set_error_callback 0x725b54 (`str r0, [r3]` at 0x725b64 on the base formed at 0x725b5c-0x725b60), and the setter's only caller in the staged images, loaders and bank is cpu_root_task's `bl` at 0x69d184 with r0 = 0x72835c (movw/movt at 0x69d17c-0x69d180; diagnostic_report_status, x70view 55436fc85c app/platform/cpu/cpu_startup_phases.c:356). No literal, movw/movt pair or data word forms the setter's address, the preceding word 0x725b50 is a literal pool word, no publication touches 0x69d160-0x69d400 or 0x722000-0x730000, and the formed-base store scan finds no other store reaching the word; stores through computed pointers are premised, as in error-callback-writers. Stock task 43 enters the same cell at 0x7233ac (its stock_dispatch record in task43-retained-provenance.jsonl). stock-provenance.js finds no stock direct call to 0x723330 or 0x72835c (run requal-kernel-hook-witnesses); static stock depths 0x723330 4 B, 0x72835c 272 B (run requal-kernel-hook-static).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "word": 3778019123,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: post calls the post hook (`ldr r3, [r0, #0x8]` on the literal 0x4089ea8c before {site}, so r3 is word 0x4089ea94). Word 0x4089ea94 is image 4 data whose image word (file address 0x89ea94) is 0x723330, an empty stock body. Its only store is dispatch_set_message_trace 0x724cbc (`str r0, [r3, #0x8]` at 0x724ccc on base 0x4089ea8c formed at 0x724cc4-0x724cc8), and the setter's only caller in the staged images, loaders and bank is cpu_root_task's `bl` at 0x69d1f8 with r0 = 0x726478 (movw/movt at 0x69d1f0-0x69d1f4; x70view 55436fc85c app/platform/cpu/cpu_startup_phases.c:379). No literal, movw/movt pair or data word forms the setter's address, the word before it (0x724cb8) is `pop` with pc, no publication touches 0x69d160-0x69d400 or 0x722000-0x730000, and the formed-base store scan finds no other store reaching the word; stores through computed pointers are premised. Stock task 43 enters the same cell at 0x7250cc (its stock_dispatch record in task43-retained-provenance.jsonl). stock-provenance.js finds no stock direct call to 0x723330 or 0x726478 reached from task 43 (run requal-kernel-hook-witnesses); static stock depths 0x723330 4 B, 0x726478 192 B (run requal-kernel-hook-static).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7496824
+        },
+        {
+          "retained": 266700
+        },
+        {
+          "retained": 299784
+        },
+        {
+          "retained": 300328
+        },
+        {
+          "retained": 309944
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "word": 3778019123,
+      "occurrence": 1,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: post allocates through block slot 0x170 (`ldr r3, [r10, #0x170]`, r10 block()'s result, before {site}). Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. slot 0x170: table word 0x45264 holds 0x411cc, manifest-v7's domain A message-pool-get-polling-unchecked target, xm1_rtos_fixed_pool_poll_unchecked, 112 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7496824
+        },
+        {
+          "retained": 266700
+        },
+        {
+          "retained": 299784
+        },
+        {
+          "retained": 300328
+        },
+        {
+          "retained": 309944
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "word": 3778019123,
+      "occurrence": 2,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: post sends through block slot 0xac for Form::Task or 0xb0 for Form::Handler (`mov r0, #172`, `movwne r0, #0xb0`, `ldr r3, [r10, r0]` before {site}). Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. slot 0xac: table word 0x451a0 holds 0x49308, manifest-v7's domain A data-queue-send-poll target, xm1_rtos_data_queue_send_poll, 668 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); slot 0xb0: table word 0x451a4 holds 0x49528, manifest-v7's domain A data-queue-send-poll-from-handler target, xm1_rtos_data_queue_send_poll_handler, 668 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7496824
+        },
+        {
+          "retained": 266700
+        },
+        {
+          "retained": 299784
+        },
+        {
+          "retained": 300328
+        },
+        {
+          "retained": 309944
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "word": 3778019123,
+      "occurrence": 3,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: a failed send releases the block through block slot 0xf8 (`ldr r3, [r10, #0xf8]` before {site}). Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. slot 0xf8: table word 0x451ec holds 0x4bab8, manifest-v7's domain A message-pool-release target, xm1_rtos_fixed_pool_release, 284 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7496824
+        },
+        {
+          "retained": 266700
+        },
+        {
+          "retained": 299784
+        },
+        {
+          "retained": 300328
+        },
+        {
+          "retained": 309944
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend12message_post",
+      "word": 3778019123,
+      "occurrence": 4,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: a failed send calls the error callback (`ldr r3, [r5]` before {site}, r5 the literal 0x4089ea8c loaded on the only path into it). Word 0x4089ea8c is image 4 data whose image word (file address 0x89ea8c) is 0x723330, an empty stock body. Its only store is dispatch_set_error_callback 0x725b54 (`str r0, [r3]` at 0x725b64 on the base formed at 0x725b5c-0x725b60), and the setter's only caller in the staged images, loaders and bank is cpu_root_task's `bl` at 0x69d184 with r0 = 0x72835c (movw/movt at 0x69d17c-0x69d180; diagnostic_report_status, x70view 55436fc85c app/platform/cpu/cpu_startup_phases.c:356). No literal, movw/movt pair or data word forms the setter's address, the preceding word 0x725b50 is a literal pool word, no publication touches 0x69d160-0x69d400 or 0x722000-0x730000, and the formed-base store scan finds no other store reaching the word; stores through computed pointers are premised, as in error-callback-writers. Stock task 43 enters the same cell at 0x7233ac (its stock_dispatch record in task43-retained-provenance.jsonl). stock-provenance.js finds no stock direct call to 0x723330 or 0x72835c (run requal-kernel-hook-witnesses); static stock depths 0x723330 4 B, 0x72835c 272 B (run requal-kernel-hook-static).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7496824
+        },
+        {
+          "retained": 266700
+        },
+        {
+          "retained": 299784
+        },
+        {
+          "retained": 300328
+        },
+        {
+          "retained": 309944
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend14flags_wait_any",
+      "word": 3778019124,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: flags_wait calls block slot 0x9c (`ldr r4, [r0, #0x9c]` on block()'s result, `blx r4` at {site}). Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. slot 0x9c: table word 0x45190 holds 0x48b30, manifest-v7's domain A eventflag-timed-wait target, xm1_rtos_objects_family_flag_timed_wait_a, 432 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static); its loader A word is `b 0xab3af0` to the bank body of that name, which the 432 B worst path includes.",
+      "targets": [
+        {
+          "retained": 297776
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend15message_receive",
+      "word": 3778019123,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: receive calls block slot 0xc8 (`ldr r3, [r0, #0xc8]` on block()'s result before {site}). Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. slot 0xc8: table word 0x451bc holds 0x4a56c, manifest-v7's domain A data-queue-receive-timeout target, xm1_rtos_data_queue_receive_timeout, 668 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static).",
+      "targets": [
+        {
+          "retained": 304492
+        },
+        {
+          "retained": 309944
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs0_NtCsjPY53278zkB_10xm1_kernel10slot_tableNtB5_9SlotTableNtB7_7Backend15message_receive",
+      "word": 3778019123,
+      "occurrence": 1,
+      "loads_target": false,
+      "evidence": "kernel/src/slot_table/messages.rs: a received block longer than the queue capacity is dropped, releasing it through block slot 0xf8 (`ldr r3, [r0, #0xf8]` on block()'s result saved at [sp, #0x4], before {site}). Task 43 is class 1 (word 0x7cae44 of the class table 0x7cad9c, which stock dispatch_create_task loads at 0x725df8 to pick kernel interface class-1), so it runs on core 0 under loader A and block() reads root word 0x96bd20. Stock dispatch_initialize_interfaces stores loader A word 0x40010 there (0x725a1c-0x725a20), and the staged loader A holds 0x4004dae0 at 0x40010. Staged loader A's initializer at 0x4d1a8 copies the 0x174-byte table at 0x450f4 into that root block (0x4d1c0-0x4d1dc) and stores 0x412bc at root+0x1618 (0x4d200). A formed-base store scan of the staged images, loaders and bank finds no other store to 0x96bd20 or to these root words; stores through computed pointers are premised, as in error-callback-writers. slot 0xf8: table word 0x451ec holds 0x4bab8, manifest-v7's domain A message-pool-release target, xm1_rtos_fixed_pool_release, 284 B (task43-platform-stack.json, run 20261205T182240Z-requal-task43-static).",
+      "targets": [
+        {
+          "retained": 304492
+        },
+        {
+          "retained": 309944
+        }
+      ]
+    },
+    {
       "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series5taken",
       "word": 3778019121,
       "occurrence": 0,
