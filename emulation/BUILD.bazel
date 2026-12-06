@@ -1396,6 +1396,7 @@ haskell_binary(
         ":preservation-observation",
         ":watch-observation",
         ":modal-observation",
+        ":composed-unit",
         ":ui-trajectory-lib",
         ":live-settings-lib",
         ":machine-fingerprint-lib",
@@ -1448,6 +1449,7 @@ haskell_test(
         ":preservation-observation",
         ":watch-observation",
         ":modal-observation",
+        ":composed-unit",
         ":ui-trajectory-lib",
         ":live-settings-lib",
         ":machine-fingerprint-lib",
@@ -3213,6 +3215,40 @@ haskell_test(
         "//host:unix",
         "//host/firmware:ram-push-layout",
         "//transport:camera-core",
+    ],
+)
+
+haskell_library(
+    name = "composed-unit",
+    srcs = ["Emulation/ComposedUnit.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    visibility = ["//visibility:public"],
+    deps = [
+        ":case-sha256",
+        ":modal-observation",
+        ":watch-observation",
+        "//host/firmware:bank-allowlist",
+        "//replacement/saclac:saclac-render-unit",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_test(
+    name = "composed-unit-tests",
+    size = "small",
+    srcs = ["ComposedUnitTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":composed-unit",
+        ":watch-observation",
+        "//replacement/saclac:saclac-render-unit",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
     ],
 )
 

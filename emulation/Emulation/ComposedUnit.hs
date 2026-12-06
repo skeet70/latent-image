@@ -1,0 +1,219 @@
+{-# LANGUAGE GHC2021 #-}
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | The render unit a composed fixed image carries from boot (#176), bound from the image's bank ELF and
+-- its staged `publications.json`: each unit row's published branch, the stock bodies the unit takes over,
+-- the modal source, the engine stack and the halt record.
+module Emulation.ComposedUnit
+  ( ComposedImage
+  , composedElfDigest
+  , composedPublicationsDigest
+  , composedGuarded
+  , composedModal
+  , composedEngineStack
+  , composedHalt
+  , composedSymbols
+  , PublishedWord (..)
+  , composedPublishedWords
+  , bindComposedImage
+  , composedImageJson
+  , EngineStack (..)
+  , EngineStackReading (..)
+  , readEngineStack
+  , engineStackReadingJson
+  , HaltSite (..)
+  , HaltRecord (..)
+  , readHaltRecord
+  , haltRecordJson
+  ) where
+
+import Control.Monad (forM, unless, when)
+import qualified ArmElf as ELF
+import Data.Aeson (Value (..), eitherDecodeStrict', object, withObject, (.:), (.=))
+import Data.Aeson.Types (parseEither)
+import Data.Bits (shiftL, (.|.))
+import qualified Data.ByteString as B
+import qualified Data.Set as S
+import Data.Word (Word32)
+import Numeric (showHex)
+import Emulation.ModalObservation (ScopedModalSource, bindFixedModalSource, modalStockBody, scopedModalSourceJson)
+import Emulation.Sha256 (Sha256, sha256, sha256Hex)
+import Emulation.WatchObservation (WatchRange, watchAddress, watchRange, watchRangeBounds)
+import qualified Replacement.Saclac.RenderUnit as Unit
+
+data ComposedImage = ComposedImage
+  { composedElfDigest :: Sha256
+  , composedPublicationsDigest :: Sha256
+  , composedRows :: [BoundRow]
+  -- | The unit's stock bodies no core may fetch, less the modal dispatcher body, which the modal trace reports.
+  , composedGuarded :: [WatchRange]
+  , composedModal :: ScopedModalSource
+  , composedEngineStack :: EngineStack
+  , composedHalt :: HaltSite
+  , composedSymbols :: [(String, Word32)]
+  }
+
+-- | One image is another when it binds the same ELF and publications.
+instance Eq ComposedImage where
+  left == right = (composedElfDigest left, composedPublicationsDigest left) == (composedElfDigest right, composedPublicationsDigest right)
+
+instance Show ComposedImage where
+  show image = "ComposedImage " ++ sha256Hex (composedElfDigest image) ++ " " ++ sha256Hex (composedPublicationsDigest image)
+
+data BoundRow = BoundRow
+  { boundRow :: Unit.UnitRow
+  , boundTarget :: Word32
+  , boundWord :: Word32
+  }
+
+-- | A word the image publishes at boot and the guest must hold.
+data PublishedWord = PublishedWord
+  { publishedAddress :: Word32
+  , publishedValue :: Word32
+  } deriving (Eq, Show)
+
+composedPublishedWords :: ComposedImage -> [PublishedWord]
+composedPublishedWords image = [PublishedWord (Unit.rowAddress (boundRow row)) (boundWord row) | row <- composedRows image]
+
+-- | The engine stack's painted guard band `[bottom, limit)` below its stack `[limit, top)`.
+data EngineStack = EngineStack
+  { stackBottom :: Word32
+  , stackLimit :: Word32
+  , stackTop :: Word32
+  , stackPaint :: Word32
+  } deriving (Eq, Show)
+
+data HaltSite = HaltSite
+  { haltSite :: Word32
+  , haltRecord :: Word32
+  } deriving (Eq, Show)
+
+data StagedPublication = StagedPublication Word32 Word32 Word32
+
+bindComposedImage :: B.ByteString -> B.ByteString -> Either String ComposedImage
+bindComposedImage elfBytes publicationsBytes = do
+  elf <- ELF.parseElf elfBytes
+  staged <- parsePublications publicationsBytes
+  let symbols = S.toList (S.fromList [ (ELF.symbolName defined, ELF.symbolValue defined)
+                                     | defined <- ELF.elfSymbols elf, not (null (ELF.symbolName defined)), ELF.symbolSection defined /= ELF.Undefined ])
+      symbol name = case [value | (entry, value) <- symbols, entry == name] of
+        [value] -> Right value
+        [] -> Left ("the composed ELF lacks " ++ name)
+        _ -> Left ("the composed ELF defines " ++ name ++ " more than once")
+  rows <- forM Unit.unitRows $ \row -> do
+    target <- symbol (Unit.rowTarget row)
+    word <- Unit.rowBranch row target
+    case [(old, new) | StagedPublication address old new <- staged, address == Unit.rowAddress row] of
+      [(old, new)] | old == Unit.rowStock row && new == word -> pure (BoundRow row target word)
+      [_] -> Left ("the staged publication at " ++ hex (Unit.rowAddress row) ++ " is not the unit row's branch to " ++ Unit.rowTarget row)
+      _ -> Left ("the staged publications lack the unit row at " ++ hex (Unit.rowAddress row))
+  bodies <- forM rows $ \row -> traverse (\(low, high) -> watchRange (watchAddress low) (watchAddress high)) (Unit.rowBody (boundRow row))
+  modalWord <- case [boundWord row | (row, Just range) <- zip rows bodies, range == modalStockBody] of
+    [word] -> Right word
+    _ -> Left "not exactly one unit row takes over the modal dispatcher body"
+  modal <- bindFixedModalSource elfBytes modalWord
+  bottom <- symbol "__rb_menu_engine_stack_bottom"
+  limit <- symbol "__rb_menu_engine_stack_limit"
+  top <- symbol "__rb_menu_engine_stack_top"
+  unless (bottom `mod` 4 == 0 && limit - bottom == Unit.engineStackBand && top - limit == Unit.engineStackBytes
+      && bottom < limit && limit < top)
+    (Left "the composed engine stack differs from the unit's band and stack sizes")
+  site <- symbol "rb_unit_halt_site"
+  record <- symbol "rb_unit_halt_record"
+  pure ComposedImage
+    { composedElfDigest = sha256 elfBytes
+    , composedPublicationsDigest = sha256 publicationsBytes
+    , composedRows = rows
+    , composedGuarded = [range | Just range <- bodies, range /= modalStockBody]
+    , composedModal = modal
+    , composedEngineStack = EngineStack bottom limit top Unit.engineStackPaint
+    , composedHalt = HaltSite site record
+    , composedSymbols = symbols
+    }
+
+parsePublications :: B.ByteString -> Either String [StagedPublication]
+parsePublications bytes = do
+  values <- eitherDecodeStrict' bytes :: Either String [Value]
+  rows <- parseEither (mapM (withObject "publication" (\row ->
+    StagedPublication <$> row .: "address" <*> row .: "old" <*> row .: "new"))) values
+  let addresses = [address | StagedPublication address _ _ <- rows]
+  when (S.size (S.fromList addresses) /= length addresses) (Left "the staged publications name one word twice")
+  pure rows
+
+composedImageJson :: ComposedImage -> Value
+composedImageJson image = object
+  [ "elf_sha256" .= sha256Hex (composedElfDigest image)
+  , "publications_sha256" .= sha256Hex (composedPublicationsDigest image)
+  , "rows" .= [ object [ "address" .= hex (Unit.rowAddress (boundRow row)), "stock" .= hex (Unit.rowStock (boundRow row))
+                       , "target" .= Unit.rowTarget (boundRow row), "target_address" .= hex (boundTarget row)
+                       , "word" .= hex (boundWord row) ]
+              | row <- composedRows image ]
+  , "guarded_bodies" .= map bounds (composedGuarded image)
+  , "modal" .= scopedModalSourceJson (composedModal image)
+  , "engine_stack" .= let stack = composedEngineStack image in object
+      [ "bottom" .= hex (stackBottom stack), "limit" .= hex (stackLimit stack), "top" .= hex (stackTop stack)
+      , "paint" .= hex (stackPaint stack) ]
+  , "halt" .= let halt = composedHalt image in object
+      ["site" .= hex (haltSite halt), "record" .= hex (haltRecord halt)]
+  ]
+ where
+  bounds range = let (low, high) = watchRangeBounds range in [low, high]
+
+-- | The stack's paint at a route's end: whether the band below the limit holds only paint, and the lowest
+-- word in `[bottom, top)` that does not.
+data EngineStackReading = EngineStackReading
+  { stackBandIntact :: Bool
+  , stackLowestWritten :: Maybe Word32
+  } deriving (Eq, Show)
+
+-- | BYTES is guest memory `[bottom, top)`.
+readEngineStack :: EngineStack -> B.ByteString -> Either String EngineStackReading
+readEngineStack stack bytes = do
+  unless (B.length bytes == fromIntegral (stackTop stack - stackBottom stack)) (Left "engine stack read differs from its extent")
+  let written = [ stackBottom stack + fromIntegral offset
+                | offset <- [0, 4 .. B.length bytes - 4], littleWord (B.drop offset bytes) /= stackPaint stack ]
+      lowest = case written of
+        address : _ -> Just address
+        [] -> Nothing
+  pure (EngineStackReading (maybe True (>= stackLimit stack) lowest) lowest)
+
+engineStackReadingJson :: EngineStack -> EngineStackReading -> Value
+engineStackReadingJson stack reading = object
+  [ "bottom" .= hex (stackBottom stack), "limit" .= hex (stackLimit stack), "top" .= hex (stackTop stack)
+  , "band_intact" .= stackBandIntact reading
+  , "lowest_written" .= fmap hex (stackLowestWritten reading)
+  , "paint_above_limit_bytes" .= fmap (\address -> toInteger address - toInteger (stackLimit stack)) (stackLowestWritten reading)
+  , "deepest_use_bytes" .= fmap (\address -> stackTop stack - address) (stackLowestWritten reading) ]
+
+-- | `rb_unit_halt_record`: the magic `RBHL`, then the unit, halt class, argument and caller's lr that
+-- `rb_unit_halt` stores before it stops at `rb_unit_halt_site`.
+data HaltRecord = HaltRecord
+  { haltUnit :: Word32
+  , haltClass :: Word32
+  , haltArgument :: Word32
+  , haltCaller :: Word32
+  } deriving (Eq, Show)
+
+haltMagic :: Word32
+haltMagic = 0x4c484252
+
+-- | BYTES is the guest's 20-byte record; `Nothing` when no halt stored into it.
+readHaltRecord :: B.ByteString -> Either String (Maybe HaltRecord)
+readHaltRecord bytes = do
+  unless (B.length bytes == 20) (Left "the halt record read is not 20 bytes")
+  let word index = littleWord (B.drop (4 * index) bytes)
+  unless (word 0 == haltMagic) (Left "the guest halt record lacks its RBHL magic")
+  let record = HaltRecord (word 1) (word 2) (word 3) (word 4)
+  pure (if record == HaltRecord 0 0 0 0 then Nothing else Just record)
+
+haltRecordJson :: Maybe HaltRecord -> Value
+haltRecordJson Nothing = Null
+haltRecordJson (Just record) = object
+  [ "unit" .= haltUnit record, "class" .= haltClass record, "argument" .= hex (haltArgument record)
+  , "caller" .= hex (haltCaller record) ]
+
+littleWord :: B.ByteString -> Word32
+littleWord bytes = foldr (\byte acc -> acc `shiftL` 8 .|. fromIntegral byte) 0 (B.unpack (B.take 4 bytes))
+
+hex :: Word32 -> String
+hex value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = showHex value ""

@@ -909,6 +909,25 @@ scopedSourceTests = do
     , ("another machine count", globalElf, set "machines" (Number 173) globalMetadata)
     , ("a stock resume", globalElf, set "stock_resume" (String "0x00bfb02c") globalMetadata)
     , ("a controller", globalElf, set "controller" (Number 75) globalMetadata) ]
+  let fixedWord :: Word32 -> Word32
+      fixedWord entry = 0xea000000 + (fromInteger ((toInteger entry - 0x00bfb028 - 8) `div` 4) .&. 0x00ffffff)
+  fixed <- either (error . ("fixed global modal source: " ++)) pure (bindFixedModalSource globalElf (fixedWord 0x10000))
+  fixedRequest <- either error pure (scopedModalRequest stock permitLimit fixed)
+  check "a fixed image binds its global entry, dispatcher and helpers at their linked addresses" $
+    get "seam" (modalBeginRequestJson fixedRequest) == pair 0x10000 0x10004
+      && get "owned" (modalBeginRequestJson fixedRequest) == pair 0x10004 0x10024
+      && get "helpers" (modalBeginRequestJson fixedRequest) == array [pair 0x10024 0x10034, pair 0x10034 0x10048]
+      && get "start" (get "linked" (modalBeginRequestJson fixedRequest)) == Number 0x10000
+      && get "global_admission" (scopedModalSourceJson fixed) == Bool True
+  scopedFixed <- either (error . ("fixed scoped modal source: " ++)) pure (bindFixedModalSource elf (fixedWord 0x10000))
+  check "a fixed image's 56-byte entry binds the scoped form"
+    (get "global_admission" (scopedModalSourceJson scopedFixed) == Bool False)
+  mapM_ (\(label, elfBytes, word) -> check ("fixed source refuses " ++ label) (isLeft (bindFixedModalSource elfBytes word)))
+    [ ("an entry word branching to the dispatcher", globalElf, fixedWord 0x10004)
+    , ("the stock entry word", globalElf, 0xe92d4ff0)
+    , ("writable modal text", syntheticModalElfWith 4 7 [1,1,1,1], fixedWord 0x10000)
+    , ("a call helper outside the modal text section", syntheticModalElfWith 4 6 [1,1,1,2], fixedWord 0x10000)
+    , ("an undefined prehook", syntheticModalElfWith 4 6 [1,1,0,1], fixedWord 0x10000) ]
 
 observerConfigurationTests :: IO ()
 observerConfigurationTests = do

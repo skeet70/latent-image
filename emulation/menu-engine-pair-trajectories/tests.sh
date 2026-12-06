@@ -94,4 +94,19 @@ for role in stock owned; do
   if "$jq" --arg role "$role" --arg route close-pop --arg receipt_source synthetic -f "$D/value.jq" "$tmp/other" > /dev/null 2>&1; then exit 1; fi
   if "$jq" --arg role "$role" --arg route close-pop -f "$D/value.jq" "$tmp/picker" > /dev/null 2>&1; then exit 1; fi
 done
+"$jq" -L "$D" --arg role owned --argjson composed true -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-15.json > "$tmp/composed"
+"$jq" -e '
+  ([.before_unload[] | select(.phase == "picker-route") | .steps[0:2][]] == [["ok",1,5,2],["up",1,5,32]]) and
+  ([.before_unload[].steps[] | select(.[1:4] == [1,5,33] or .[1:4] == [1,5,34])] | length == 0) and
+  ([.before_unload[].reads[]? | select(.[1] == "runtime:rb_resident")] | length == 0) and
+  ([.before_unload[].read_preservations[]? | select(.read == "resident")] | length == 0) and
+  (.after_unload == []) and
+  ([.trace_sites[] | select(.[1] == "unit-halt") | .[0]] == ["runtime:rb_unit_halt_site"])
+' "$tmp/composed" > /dev/null
+"$jq" -L "$D" --arg role owned -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/package"
+"$jq" -L "$D" --arg role owned --argjson composed true -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/composed"
+"$jq" -e --slurpfile package "$tmp/package" '[.before_unload[].steps] == [$package[0].before_unload[].steps]' "$tmp/composed" > /dev/null
+"$jq" '.before_unload[1].steps += [["down",1,5,33]]' emulation/modal75-picker-trajectories/picker-36.json > "$tmp/bank-page.json"
+"$jq" -L "$D" --arg role owned -f "$D/picker.jq" "$tmp/bank-page.json" > /dev/null
+if "$jq" -L "$D" --arg role owned --argjson composed true -f "$D/picker.jq" "$tmp/bank-page.json" > /dev/null 2>&1; then exit 1; fi
 printf 'default trajectory bytes and opt-in render captures pass\n'

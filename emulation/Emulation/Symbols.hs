@@ -4,6 +4,7 @@
 module Emulation.Symbols
   ( SymbolTable
   , parseSymbolTable
+  , symbolTable
   , resolveSymbol
   ) where
 
@@ -19,6 +20,9 @@ parseSymbolTable = SymbolTable . foldr row [] . C.lines
     row line rest = case C.words line of
       fields@(address : _) | [(value, "")] <- readHex (C.unpack address) -> (C.unpack (last fields), value) : rest
       _ -> rest
+
+symbolTable :: [(String, Word32)] -> SymbolTable
+symbolTable = SymbolTable
 
 -- | The address a name resolves to; a name the table lacks or repeats refuses.
 resolveSymbol :: SymbolTable -> String -> Either String Word32

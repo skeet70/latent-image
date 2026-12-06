@@ -151,3 +151,26 @@ def render_trajectory:
     {phase:"render-baseline", steps:[], reads:engine_reads}
   ] + .before_unload else . end
   | .before_unload |= map(if .phase == "close-menu" then .steps |= presented_handoff else . end);
+
+# The owned role on a composed image (run-render-pairs.sh RENDER_COMPOSED_DAT, `--argjson composed true`) boots the
+# unit without the recipe-bank package and runs no unload: the shooting root lacks the package's rows 33 and 34
+# (menu/recipe_bank_ui.h), so UP from row 2 lands on crawl-5's row 32; no rb_resident exists to read or preserve; the
+# route ends before the unload. A route still reaching row 33 or 34 opens a bank page and has no composed form.
+def composed_enabled: $ARGS.named.composed == true;
+def bank_row: .[1:4] == [1, 5, 33] or .[1:4] == [1, 5, 34];
+def composed_steps:
+  . as $s | [range(0; length) as $i | $s[$i]
+    | if .[0:4] == ["up", 1, 5, 34] and ($s[$i + 1] // [])[0:4] == ["up", 1, 5, 33] then empty
+      elif .[0:4] == ["up", 1, 5, 33] and $i > 0 and $s[$i - 1][0:4] == ["up", 1, 5, 34] then empty
+      elif .[0:4] == ["up", 1, 5, 34] then .[3] = 32
+      else . end];
+def composed_segment:
+  .steps |= composed_steps
+  | if .reads == null then . else .reads |= map(select(type != "array" or .[1] != "runtime:rb_resident")) end
+  | if .read_preservations == null then . else .read_preservations |= map(select(.read != "resident")) end;
+def composed_trajectory:
+  if composed_enabled then
+    .before_unload |= map(composed_segment)
+    | .after_unload = []
+    | if any(.before_unload[].steps[]; bank_row) then error("the route opens a bank page") else . end
+  else . end;

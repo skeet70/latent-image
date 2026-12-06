@@ -48,6 +48,16 @@ case "$capture_ram" in ''|1) ;; *) printf 'RENDER_CAPTURE_RAM must be empty or 1
 # RENDER_SUBMISSION=1: both roles trace the stage-0 OpenVG calls and vector-engine jobs for frame-submission-check.
 submission=${RENDER_SUBMISSION:-}
 case "$submission" in ''|1) ;; *) printf 'RENDER_SUBMISSION must be empty or 1\n' >&2; exit 2 ;; esac
+# RENDER_COMPOSED_DAT=DAT: the owned role fresh-boots this composed image (#176), which carries the render unit from
+# boot, in place of pushing the render package. Its bank ELF and staged publications default to saclac-image.elf and
+# publications.json beside it (RENDER_COMPOSED_ELF, RENDER_COMPOSED_PUBLICATIONS); admission binds the DAT to
+# DAT.json's dat_sha256 and the ELF to saclac-contract.json's linked_elf_sha256 beside it. Owned trajectories take
+# engine.jq's composed form; a route that opens a bank page has none and is dropped (trajectories/composed-dropped.txt).
+composed_dat=${RENDER_COMPOSED_DAT:-}
+composed_elf=${RENDER_COMPOSED_ELF:-${composed_dat:+$(dirname "$composed_dat")/saclac-image.elf}}
+composed_publications=${RENDER_COMPOSED_PUBLICATIONS:-${composed_dat:+$(dirname "$composed_dat")/publications.json}}
+if [ -n "$composed_dat" ] && [ -n "$frame_step" ]; then printf 'RENDER_FRAME_STEP selects the pushed package, not RENDER_COMPOSED_DAT\n' >&2; exit 2; fi
+dropped=$trajectories/composed-dropped.txt
 
 reply() { jq -c '.key_reply.menu | [.menu_id, .setting_id, .cursor]' "$1/menu-observe.json"; }
 landing() {
@@ -77,13 +87,15 @@ build() {
 
 prepare() {
   mkdir -p "$runs4" "$trajectories"
-  [ -f "$archive" ] || { printf 'render archive is missing: %s\n' "$archive" >&2; exit 2; }
+  if [ -z "$composed_dat" ]; then
+    [ -f "$archive" ] || { printf 'render archive is missing: %s\n' "$archive" >&2; exit 2; }
+  fi
   if [ -z "${RENDER_RUN_DOCUMENT:-}" ]; then
     jq '(.devices.nodes[] | select(.name == "serial_spi1") | .model.routes[]
       | select(.endpoint.kind == "registers") | .endpoint.options.clock) = null' \
       emulation/fujimod-xm1/data/xm1-150.json > "$run_document" || exit 1
   fi
-  prepare_prelinked || exit 1
+  [ -n "$composed_dat" ] || prepare_prelinked || exit 1
   prepare_trajectories || exit 1
 }
 
@@ -146,25 +158,40 @@ frame_arguments() {
 write_trajectories() {
   mkdir -p "$trajectories"
   D=emulation/menu-engine-pair-trajectories
+  [ -z "$composed_dat" ] || : > "$dropped"
+  local role name output problem
   for role in stock owned; do
     frame_arguments "$role" || exit 2
-    for p in "${pickers[@]}"; do
-      jq -L "$D" --argjson render true --argjson render_banks "$render_banks" --argjson render_stack_base "$stack_base" --arg role "$role" "${FRAME[@]}" -f "$D/picker.jq" "emulation/modal75-picker-trajectories/picker-$p.json" \
-        > "$trajectories/picker-$p.$role.json" || exit 1
-      check_end "picker-$p" "$trajectories/picker-$p.$role.json"
-    done
-    for n in "${oracles[@]}"; do
-      local generator="$D/oracle.jq" receipt=()
-      case "$n" in fn*)
-        generator="$D/fn-oracle.jq"
-        receipt=(--arg receipt_source "$S/inc5/$n/menu-observe.json" --slurpfile receipt "$S/inc5/$n/menu-observe.json")
-        ;; esac
-      jq -n -L "$D" --argjson render true --argjson render_banks "$render_banks" --argjson render_stack_base "$stack_base" --arg role "$role" "${FRAME[@]}" --arg name "$n" --slurpfile config "emulation/menu-oracle-$n.json" \
-        --slurpfile graph "$S/crawl-5/crawl-graph.json" --argjson landing "$(landing "$n")" --argjson sample "$(sample "$n")" \
-        "${receipt[@]}" -f "$generator" > "$trajectories/oracle-$n.$role.json" || exit 1
-      check_end "oracle-$n" "$trajectories/oracle-$n.$role.json"
+    local composed=()
+    [ "$role" = owned ] && [ -n "$composed_dat" ] && composed=(--argjson composed true)
+    for name in $(all_names); do
+      output=$trajectories/$name.$role.json
+      case "$name" in
+        picker-*)
+          jq -L "$D" --argjson render true --argjson render_banks "$render_banks" --argjson render_stack_base "$stack_base" --arg role "$role" "${FRAME[@]}" "${composed[@]}" -f "$D/picker.jq" "emulation/modal75-picker-trajectories/$name.json" \
+            > "$output" 2> "$output.err" ;;
+        oracle-*)
+          local n=${name#oracle-} generator="$D/oracle.jq" receipt=()
+          case "$n" in fn*)
+            generator="$D/fn-oracle.jq"
+            receipt=(--arg receipt_source "$S/inc5/$n/menu-observe.json" --slurpfile receipt "$S/inc5/$n/menu-observe.json")
+            ;; esac
+          jq -n -L "$D" --argjson render true --argjson render_banks "$render_banks" --argjson render_stack_base "$stack_base" --arg role "$role" "${FRAME[@]}" "${composed[@]}" --arg name "$n" --slurpfile config "emulation/menu-oracle-$n.json" \
+            --slurpfile graph "$S/crawl-5/crawl-graph.json" --argjson landing "$(landing "$n")" --argjson sample "$(sample "$n")" \
+            "${receipt[@]}" -f "$generator" > "$output" 2> "$output.err" ;;
+      esac
+      problem=$?
+      if [ "$problem" -ne 0 ] && [ "${#composed[@]}" -gt 0 ] && grep -q 'the route opens a bank page' "$output.err"; then
+        printf '%s\n' "$name" >> "$dropped"
+        rm -f "$output" "$output.err"
+        continue
+      fi
+      [ "$problem" -eq 0 ] || { cat "$output.err" >&2; exit 1; }
+      rm -f "$output.err"
+      check_end "$name" "$output"
     done
   done
+  [ -z "$composed_dat" ] || printf 'composed routes dropped for opening a bank page: %s\n' "$(tr '\n' ' ' < "$dropped")"
 }
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -217,33 +244,53 @@ admission_run() {
   args=(--name "$name" --role "$role" --source-commit "$role_source" --head-commit "$head_commit"
     --sdk "$sdk" --fujimod-paths bazel-bin/emulation/FujiModPaths.hs
     --trajectory "$trajectory" --trajectory-sha256 "$trajectory_digest"
-    --firmware "$firmware" --nand "$nand" --boot-rom "$boot_rom" --run-document "$run_document")
-  if [ "$role" = owned ]; then
-    args+=(--archive "$archive" --archive-sha256 "$(archive_digest)")
+    --nand "$nand" --boot-rom "$boot_rom" --run-document "$run_document")
+  if [ "$role" = owned ] && [ -n "$composed_dat" ]; then
+    local contract digest
+    contract=$(dirname "$composed_dat")/saclac-contract.json
+    digest=$(jq -er '.dat_sha256' "$composed_dat.json") || { printf 'composed DAT has no stage record: %s.json\n' "$composed_dat" >&2; return 2; }
+    args+=(--firmware "$composed_dat" --composed-dat-sha256 "$digest" --composed-elf "$composed_elf"
+      --composed-elf-sha256 "$(jq -er '.linked_elf_sha256' "$contract")" --composed-publications "$composed_publications"
+      --composed-publications-sha256 "$(sha "$composed_publications")")
+  elif [ "$role" = owned ]; then
+    args+=(--firmware "$firmware" --archive "$archive" --archive-sha256 "$(archive_digest)")
     [ -f "$(dirname "$archive")/render-source-identity.json" ] && args+=(--source-identity "$(dirname "$archive")/render-source-identity.json")
     [ -f "$prelinked/ram-push-manifest.json" ] || { printf 'missing prelinked manifest: %s\n' "$prelinked/ram-push-manifest.json" >&2; return 2; }
     args+=(--prelinked "$prelinked" --prelinked-base "$prelinked_base" --prelinked-size "$(jq -r .size "$prelinked/ram-push-manifest.json")")
     args+=(--checker "$checker")
+  else
+    args+=(--firmware "$firmware")
   fi
   "$admission" "$verb" "${args[@]}" "$@"
 }
 
 guest_arguments() {
   local name="$1" role="$2" suffix="${3:+-$3}" dir="$1-$2${3:+-$3}"
-  GUEST=(--workspace "$PWD" --ram-push-e2e --cardless --fujimod --unreviewed-relink
-    --firmware "$firmware" --installed-nand "$nand"
+  GUEST=(--workspace "$PWD" --ram-push-e2e --cardless --fujimod --installed-nand "$nand"
     --fujimod-run-document "$run_document"
     --trajectories "$trajectories/$name.$role.json"
     --output "$runs4/$dir-runtime" --receipt-output "$PWD/$runs4/$dir")
   [ -n "$capture_ram" ] && GUEST+=(--capture-ram)
   case "$role" in
-    stock) GUEST+=(--modal-lifetime-guard) ;;
-    owned) GUEST+=(--ram-push-modal-scoped --modal75-owned-archive "$archive"
-             --modal75-retired "$fold/modal75-retired-picker.json" --menu-engine-owned
-             "$([ -n "$frame_step" ] && echo --render-frame-owned || echo --render-owned)"
-             --modal75-prelinked "$prelinked") ;;
+    stock) GUEST+=(--unreviewed-relink --firmware "$firmware" --modal-lifetime-guard) ;;
+    owned) if [ -n "$composed_dat" ]; then
+             GUEST+=(--fresh-boot --firmware "$composed_dat" --composed-elf "$composed_elf" --composed-publications "$composed_publications")
+           else
+             GUEST+=(--unreviewed-relink --firmware "$firmware" --ram-push-modal-scoped --modal75-owned-archive "$archive"
+               --modal75-retired "$fold/modal75-retired-picker.json" --menu-engine-owned
+               "$([ -n "$frame_step" ] && echo --render-frame-owned || echo --render-owned)"
+               --modal75-prelinked "$prelinked")
+           fi ;;
     *) printf 'role must be stock or owned\n' >&2; return 2 ;;
   esac
+}
+
+# The loader fetch guard the composed DAT's stage publishes beside it (platform/protected-fetch-words.json).
+composed_environment() {
+  [ "$1" = owned ] && [ -n "$composed_dat" ] || return 0
+  local words
+  words=$(realpath "$(dirname "$composed_dat")/platform/protected-fetch-words.json") || return 2
+  launch+=("XM1_PROTECTED_FETCH_WORDS=$words")
 }
 
 reuse_stock() {
@@ -279,6 +326,7 @@ run() {
   local launch=(env) started finished run_status
   [ -n "${RENDER_VIEWER_GHCRTS:-}" ] && launch+=("GHCRTS=$RENDER_VIEWER_GHCRTS")
   [ -n "${XM1_EMULATOR_SLOTS:-}" ] && launch+=("XM1_EMULATOR_SLOTS=$XM1_EMULATOR_SLOTS")
+  composed_environment "$role" || return 2
   started=$(date +%s%N)
   "${launch[@]}" devenv shell -- bazel-bin/emulation/xm1-viewer "${GUEST[@]}" \
     < /dev/null > "$runs/$dir-viewer.log" 2>&1
@@ -316,10 +364,11 @@ admit() {
   fi
   admission_run inputs "$name" "$role" "${bind_admission[@]}" || return 2
   printf 'admitted %s %s inputs; guest command:\n' "$name" "$role"
-  local preview=(env)
-  [ -n "${RENDER_VIEWER_GHCRTS:-}" ] && preview+=("GHCRTS=$RENDER_VIEWER_GHCRTS")
-  [ -n "${XM1_EMULATOR_SLOTS:-}" ] && preview+=("XM1_EMULATOR_SLOTS=$XM1_EMULATOR_SLOTS")
-  printf '%q ' "${preview[@]}" devenv shell -- bazel-bin/emulation/xm1-viewer "${GUEST[@]}"
+  local launch=(env)
+  [ -n "${RENDER_VIEWER_GHCRTS:-}" ] && launch+=("GHCRTS=$RENDER_VIEWER_GHCRTS")
+  [ -n "${XM1_EMULATOR_SLOTS:-}" ] && launch+=("XM1_EMULATOR_SLOTS=$XM1_EMULATOR_SLOTS")
+  composed_environment "$role" || return 2
+  printf '%q ' "${launch[@]}" devenv shell -- bazel-bin/emulation/xm1-viewer "${GUEST[@]}"
   printf '\n'
 }
 
@@ -399,7 +448,9 @@ summary() {
      ,case_results:.}' > "$results/suite$s.json"
 }
 
-names() { for p in "${pickers[@]}"; do echo "picker-$p"; done; for n in "${oracles[@]}"; do echo "oracle-$n"; done; }
+all_names() { for p in "${pickers[@]}"; do echo "picker-$p"; done; for n in "${oracles[@]}"; do echo "oracle-$n"; done; }
+# The cohort's routes, less those a composed owned role drops.
+names() { if [ -n "$composed_dat" ] && [ -f "$dropped" ]; then all_names | grep -vxFf "$dropped"; else all_names; fi; }
 
 case "${1:-}" in
   names) names ;;

@@ -72,9 +72,10 @@ main = do
   createDirectoryIfMissing True root
   results <- concat <$> mapM (runRoot root)
     [("stock", StockRole, RenderSeamsVector), ("owned", OwnedRole, RenderSeamsVector), ("owned-frame", OwnedRole, RenderFrameVector)]
+  composed <- composedTests (root </> "composed")
   removeDirectoryRecursive root
-  unless (and results) exitFailure
-  putStrLn ("render pair admission tests passed: " ++ show (length results))
+  unless (and (results ++ composed)) exitFailure
+  putStrLn ("render pair admission tests passed: " ++ show (length results + length composed))
 
 removeIfPresent :: FilePath -> IO ()
 removeIfPresent path = do
@@ -352,6 +353,7 @@ buildFixture directory receipt role vector = do
         , expectedPrelinkedBase = if role == OwnedRole then Just 0xc40000 else Nothing
         , expectedPrelinkedSize = if role == OwnedRole then Just 32 else Nothing
         , expectedPins = Nothing
+        , expectedComposed = Nothing
         }
   pure (Fixture directory receipt expected)
 
@@ -552,3 +554,102 @@ importSynthetic root label fixture = do
   after <- digestFile (source </> "e2e-result.json")
   untouched <- check (label ++ " refused imports leave the source untouched") (before == after)
   pure (ok && reusedOk && nestedOk && aliasedOk && escapedOk && untouched)
+
+-- | A composed owned role binds its DAT, bank ELF and publications, shares the stock cohort's other pins,
+-- and admits only a qualified composed route of that image.
+composedTests :: FilePath -> IO [Bool]
+composedTests directory = do
+  let receipt = directory </> "receipt"
+      write name bytes = B.writeFile (directory </> name) bytes
+      datBytes = B.pack [31, 32, 33]
+      elfBytes = B.pack [0x7f, 0x45, 0x4c, 0x46, 1, 1, 1, 9]
+      publicationsBytes = "[{\"address\":12562472,\"old\":3912060912,\"new\":3942286267}]\n" :: B.ByteString
+      nandBytes = B.pack [8, 9]
+      bootRomBytes = B.pack [10, 11]
+      runBytes = B.pack [12, 13]
+      sdk = "/nix/store/pfra9jndlp55cmxpjav11yskidbzg1pi-fujimod-xm1-0.1.0"
+      session dat = J.object
+        [ "checkpoint" J..= J.object ["directory" J..= (directory </> ("checkpoint-" ++ replicate 64 'b'))]
+        , "inputs" J..= J.object
+            [ "installed_dat" J..= digestBytes dat, "adjustment_nand" J..= digestBytes nandBytes
+            , "boot_rom" J..= digestBytes bootRomBytes, "run_document" J..= digestBytes runBytes
+            , "model" J..= ("model" :: T.Text), "procedure" J..= ("procedure" :: T.Text) ] ]
+      observationBytes = "{\"phase\":\"render-baseline\",\"trace_hits\":[]}\n" :: B.ByteString
+      observationRef = J.object
+        [ "phase" J..= ("render-baseline" :: T.Text), "path" J..= ("e2e-observation-0.json" :: FilePath)
+        , "sha256" J..= digestBytes observationBytes, "bytes" J..= (fromIntegral (B.length observationBytes) :: Integer)
+        , "trace_hits" J..= J.object
+            [ "schema" J..= (1 :: Int), "path" J..= ("e2e-observation-0.json" :: FilePath)
+            , "sha256" J..= digestBytes observationBytes, "count" J..= (0 :: Int) ] ]
+      result fetches reached intact = J.object
+        [ "outcome" J..= ("qualified-composed-route" :: T.Text)
+        , "trajectory_failure" J..= (Nothing :: Maybe T.Text)
+        , "observations" J..= [observationRef]
+        , "phases" J..= [J.object ["name" J..= ("segment render-baseline" :: T.Text)]]
+        , "fetch_guard" J..= J.object ["forbidden_fetch_count" J..= (fetches :: Int)]
+        , "halt" J..= J.object ["reached" J..= (reached :: Bool)]
+        , "engine_stack" J..= J.object ["band_intact" J..= (intact :: Bool)] ]
+      binding elf = J.object
+        [ "dat_sha256" J..= digestBytes datBytes
+        , "image" J..= J.object
+            [ "elf_sha256" J..= digestBytes elf, "publications_sha256" J..= digestBytes publicationsBytes
+            , "rows" J..= [J.object ["address" J..= ("0x00bfb028" :: T.Text)]] ] ]
+  createDirectoryIfMissing True receipt
+  write "candidate.DAT" datBytes
+  write "bank.elf" elfBytes
+  write "publications.json" publicationsBytes
+  write "nand.bin" nandBytes
+  write "bootrom.bin" bootRomBytes
+  write "run.json" runBytes
+  write "trajectory.json" (B.pack [14, 16])
+  writeFile (directory </> "FujiModPaths.hs") (unlines
+    [ "fujimodRamPushBridge = \"" ++ sdk ++ "/bin/fujimod-xm1-ram-push\""
+    , "fujimodRun = \"" ++ sdk ++ "/share/fujimod-xm1/xm1-150.json\"" ])
+  BL.writeFile (receipt </> "e2e-result.json") (J.encode (result 0 False True) <> "\n")
+  BL.writeFile (receipt </> "emulator-session.json") (J.encode (session datBytes) <> "\n")
+  BL.writeFile (receipt </> "e2e-modal-observation.json") "{}\n"
+  BL.writeFile (receipt </> "e2e-execution-watch.json") "{}\n"
+  BL.writeFile (receipt </> "e2e-composed-binding.json") (J.encode (binding elfBytes) <> "\n")
+  B.writeFile (receipt </> "e2e-observation-0.json") observationBytes
+  trajectorySha <- digestFile (directory </> "trajectory.json")
+  let composed = ComposedInputs (digestBytes datBytes) (directory </> "bank.elf") (digestBytes elfBytes)
+        (directory </> "publications.json") (digestBytes publicationsBytes)
+      expected = Expected
+        { expectedName = "composed", expectedRole = OwnedRole, expectedSourceCommit = "2ef924c6", expectedHeadCommit = "13d92acd"
+        , expectedSdk = sdk, expectedFujiModPaths = directory </> "FujiModPaths.hs"
+        , expectedTrajectory = directory </> "trajectory.json", expectedTrajectorySha = trajectorySha
+        , expectedFirmware = directory </> "candidate.DAT", expectedNand = directory </> "nand.bin"
+        , expectedBootRom = directory </> "bootrom.bin", expectedRunDocument = directory </> "run.json"
+        , expectedArchive = Nothing, expectedArchiveSha = Nothing, expectedSourceIdentity = Nothing
+        , expectedChecker = Nothing, expectedPrelinked = Nothing, expectedPrelinkedBase = Nothing
+        , expectedPrelinkedSize = Nothing, expectedPins = Nothing, expectedComposed = Just composed }
+      stockPins dat nand = InputPins (digestBytes dat) (digestBytes nand) (digestBytes bootRomBytes) (digestBytes runBytes)
+        (ModelId "model") (ProcedureId "procedure")
+      rebound name file value = do
+        let copy = directory </> name
+        copyTreeForTest receipt copy
+        removeIfPresent (copy </> "admission.json")
+        BL.writeFile (copy </> file) (J.encode value <> "\n")
+        bindReceipt expected copy GuestRun
+  bound <- bindReceipt expected receipt GuestRun >>= accepts "composed qualified route binds"
+  reused <- verifyReceipt expected receipt >>= accepts "composed admitted receipt reuses"
+  otherImage <- verifyReceipt expected { expectedComposed = Just composed { composedPublications = digestBytes "[]" } } receipt
+  otherImageOk <- expectLeft "composed admission refuses another image's publications" otherImage
+  cohort <- verifyInputs expected { expectedPins = Just (stockPins (B.pack [5, 6, 7]) nandBytes) }
+  cohortOk <- accepts "composed role shares the stock cohort's pins but its firmware" cohort
+  otherNand <- verifyInputs expected { expectedPins = Just (stockPins (B.pack [5, 6, 7]) (B.pack [1])) }
+  otherNandOk <- expectLeft "composed role refuses a cohort with another NAND" otherNand
+  write "altered.elf" (elfBytes <> B.singleton 0)
+  alteredElf <- verifyInputs expected { expectedComposed = Just composed { composedElfPath = directory </> "altered.elf" } }
+  alteredElfOk <- expectLeft "composed inputs refuse an altered ELF" alteredElf
+  stockDat <- verifyInputs expected { expectedFirmware = directory </> "nand.bin" }
+  stockDatOk <- expectLeft "composed inputs refuse a firmware other than the composed DAT" stockDat
+  archived <- verifyInputs expected { expectedArchive = Just (directory </> "bank.elf"), expectedArchiveSha = Just (digestBytes elfBytes) }
+  archivedOk <- expectLeft "composed role refuses an archive" archived
+  refused <- mapM (\(label, name, file, value) -> rebound name file value >>= expectLeft label)
+    [ ("composed route with a guarded fetch refuses", "fetched", "e2e-result.json", result 1 False True)
+    , ("composed route that reached the halt site refuses", "halted", "e2e-result.json", result 0 True True)
+    , ("composed route with a written stack band refuses", "band", "e2e-result.json", result 0 False False)
+    , ("composed receipt binding another ELF refuses", "other-elf", "e2e-composed-binding.json", binding (elfBytes <> B.singleton 1))
+    , ("composed receipt booting another DAT refuses", "other-dat", "emulator-session.json", session (B.pack [5, 6, 7])) ]
+  pure ([bound, reused, otherImageOk, cohortOk, otherNandOk, alteredElfOk, stockDatOk, archivedOk] ++ refused)

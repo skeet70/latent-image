@@ -9,6 +9,7 @@ module Replacement.Saclac.RenderUnit
   , RowKind (..)
   , UnitRow (..)
   , unitRows
+  , rowBranch
   , unitPublications
   ) where
 
@@ -57,29 +58,43 @@ data UnitRow = UnitRow
   , rowStock :: Word32
   , rowKind :: RowKind
   , rowTarget :: String
+  -- | The stock body the branch takes over, `[low, high)` after the entry word; a call site's callee stays stock.
+  , rowBody :: Maybe (Word32, Word32)
   } deriving (Eq, Show)
 
 -- | The 23 words: seven stock entries and the sixteen presenter call sites that pass event `0x816`
 -- (ten to `0x00d3d894` or its forwarder `0x00d40760`, six to `0x00d40094`).
 unitRows :: [UnitRow]
 unitRows =
-  [ UnitRow 0x00bfb028 0xe92d4ff0 EntryBranch "rb_modal_entry"
-  , UnitRow 0x00bf95c8 0xe92d4818 EntryBranch "rb_menu_engine_entry"
-  , UnitRow 0x01164e1c 0xe92d4ff0 EntryBranch "rb_render_tree_entry"
-  , UnitRow 0x01163f2c 0xe92d4ff0 EntryBranch "rb_render_picker_entry"
-  , UnitRow 0x011662a0 0xe92d4ff0 EntryBranch "rb_render_pane_entry"
-  , UnitRow 0x0115815c 0xe92d4830 EntryBranch "rb_render_draw_root"
-  , UnitRow 0x006d7920 0xe92d49f0 EntryBranch "rb_render_frame_entry"
+  [ UnitRow 0x00bfb028 0xe92d4ff0 EntryBranch "rb_modal_entry" (Just (0x00bfb02c, 0x00bfb124))
+  , UnitRow 0x00bf95c8 0xe92d4818 EntryBranch "rb_menu_engine_entry" (Just (0x00bf95cc, 0x00bf95f4))
+  , UnitRow 0x01164e1c 0xe92d4ff0 EntryBranch "rb_render_tree_entry" (Just (0x01164e20, 0x01165aa0))
+  , UnitRow 0x01163f2c 0xe92d4ff0 EntryBranch "rb_render_picker_entry" (Just (0x01163f30, 0x01164e1c))
+  , UnitRow 0x011662a0 0xe92d4ff0 EntryBranch "rb_render_pane_entry" (Just (0x011662a4, 0x011675ec))
+  , UnitRow 0x0115815c 0xe92d4830 EntryBranch "rb_render_draw_root" (Just (0x01158160, 0x01158188))
+  , UnitRow 0x006d7920 0xe92d49f0 EntryBranch "rb_render_frame_entry" (Just (0x006d7924, 0x006d7e00))
   ]
-  ++ [ UnitRow site word CallSite "rb_render_present"
+  ++ [ UnitRow site word CallSite "rb_render_present" Nothing
      | (site, word) <-
          [ (0x00c32404, 0xeb042d22), (0x00ca02c0, 0xeb027573), (0x00ca030c, 0xeb027560), (0x00ca4824, 0xeb02641a)
          , (0x00ca5070, 0xeb026207), (0x00cc464c, 0xeb01e490), (0x00d152a4, 0xeb00a17a), (0x00d449ac, 0xebffe3b8)
          , (0x00d44d24, 0xebffe2da), (0x00c2eba0, 0xeb0446ee) ] ]
-  ++ [ UnitRow site word CallSite "rb_render_present_d40094"
+  ++ [ UnitRow site word CallSite "rb_render_present_d40094" Nothing
      | (site, word) <-
          [ (0x00c2da10, 0xeb04499f), (0x00c2eb6c, 0xeb044548), (0x00c2f368, 0xeb044349), (0x00c2f39c, 0xeb04433c)
          , (0x00c32298, 0xeb04377d), (0x00c32360, 0xeb04374b) ] ]
+
+-- | A row's published word: the A32 branch (entry) or branch-with-link (call site) from the row to TARGET.
+rowBranch :: UnitRow -> Word32 -> Either String Word32
+rowBranch row target = do
+  let address = rowAddress row
+      delta = toInteger target - toInteger address - 8
+  unless (target .&. 3 == 0 && delta `mod` 4 == 0 && delta >= -0x2000000 && delta < 0x2000000)
+    (Left ("render unit row leaves A32 branch range: " ++ rowTarget row))
+  let link = case rowKind row of
+        EntryBranch -> 0xea000000
+        CallSite -> 0xeb000000
+  pure (link .|. (fromInteger (delta `div` 4) .&. 0xffffff))
 
 -- | Each row as a publication, its branch reaching the linked symbol. `stockWord` reads image 4 or 5
 -- where the row lies in one and is `Nothing` elsewhere; a row whose stock word differs is refused.
@@ -89,12 +104,5 @@ unitPublications stockWord symbol = forM unitRows $ \row -> do
   case stockWord address of
     Just word | word /= rowStock row -> Left ("render unit row's stock word differs at " ++ show address)
     _ -> pure ()
-  target <- symbol (rowTarget row)
-  let delta = toInteger target - toInteger address - 8
-  unless (target .&. 3 == 0 && delta `mod` 4 == 0 && delta >= -0x2000000 && delta < 0x2000000)
-    (Left ("render unit row leaves A32 branch range: " ++ rowTarget row))
-  let link = case rowKind row of
-        EntryBranch -> 0xea000000
-        CallSite -> 0xeb000000
-      new = link .|. (fromInteger (delta `div` 4) .&. 0xffffff) :: Word32
+  new <- symbol (rowTarget row) >>= rowBranch row
   Fixed.publication address (rowStock row) new

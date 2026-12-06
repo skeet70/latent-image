@@ -68,3 +68,4 @@ $graph[0].graph as $g
     "after_unload": []
   }
 | render_trajectory
+| composed_trajectory

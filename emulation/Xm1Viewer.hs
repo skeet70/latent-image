@@ -14,6 +14,8 @@ import Data.List (isPrefixOf, nub)
 import Data.Maybe (isJust, isNothing)
 import Data.Char (isAscii, isAlphaNum)
 import qualified Data.Text as T
+import qualified Data.ByteString as B
+import Emulation.ComposedUnit (ComposedImage, bindComposedImage)
 import Data.Word (Word16)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory, pathIsSymbolicLink)
 import System.Environment (getArgs, lookupEnv)
@@ -86,6 +88,8 @@ data Options = Options
   , afOwnershipPlanOption :: Maybe FilePath
   , afOwnershipControlOption :: Bool
   , ramCaptureOption :: RamCapture
+  , composedElfOption :: Maybe FilePath
+  , composedPublicationsOption :: Maybe FilePath
   }
 
 -- | A no-install observation that drives its own keys from held snapshots, with its config path.
@@ -133,6 +137,11 @@ usage = unlines
   , "  --receipt-output PATH  Fresh receipt directory beneath private-data/"
   , "  --flash-candidate      --ram-push-e2e: boot the supplied firmware and run segments without a RAM push"
   , "                         --cardless --fujimod also accepts stock firmware for no-install observations"
+  , "  --composed-elf PATH    --ram-push-e2e: fresh-boot --firmware as a composed fixed image whose render unit"
+  , "                         is this bank ELF's, guard its stock bodies, trace its modal dispatcher and read"
+  , "                         its engine stack and halt record over the whole --trajectories route"
+  , "                         Requires --composed-publications, --cardless --fujimod --fresh-boot"
+  , "  --composed-publications PATH  The composed image's staged publications.json"
   , "  --modal-observation    Opt-in stock FILMSIM canonical permit and physical writer audit"
   , "                         Requires --ram-push-e2e --cardless --fujimod --flash-candidate"
   , "  --menu-crawl PATH      Crawl the stock screens from held snapshots with a crawl config"
@@ -201,8 +210,14 @@ parseCommand args
   | "--help" `elem` args = pure Help
   | otherwise = Launch <$> go defaults args
   where
-    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture
-    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> pure options
+    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing
+    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateComposedOptions options >> pure options
+    go options ("--composed-elf" : value : rest) = do
+      require (not (null value) && composedElfOption options == Nothing) "--composed-elf takes one nonempty path and may appear only once"
+      go options { composedElfOption = Just value } rest
+    go options ("--composed-publications" : value : rest) = do
+      require (not (null value) && composedPublicationsOption options == Nothing) "--composed-publications takes one nonempty path and may appear only once"
+      go options { composedPublicationsOption = Just value } rest
     go options ("--port" : value : rest) = do
       port <- case readMaybe value :: Maybe Integer of
         Just number | number >= 0 && number <= 65535 -> pure (Port (fromInteger number))
@@ -352,6 +367,26 @@ parseCommand args
       go options { menuValueOwnedOption = True } rest
     go _ (argument : _) = ioError (userError ("Unknown option or missing value: " ++ argument ++ "\n" ++ usage))
 
+-- | A composed image carries its unit from boot, so it takes no push, payload, relink or other observer.
+validateComposedOptions :: Options -> IO ()
+validateComposedOptions options = when (isJust (composedElfOption options) || isJust (composedPublicationsOption options)) $ do
+  require (isJust (composedElfOption options) && isJust (composedPublicationsOption options))
+    "--composed-elf and --composed-publications are required together"
+  require (ramPushE2EOption options && runtimeOption options == FujiModChoice && cardModeOption options == WithoutCard
+    && virtualSDImageOption options == Nothing && bootModeOption options == FreshBoot)
+    "a composed image requires --ram-push-e2e --cardless --fujimod --fresh-boot"
+  require (pushModeOption options == RamPush && ramPayloadOption options == BankD3Choice
+    && relinkModeOption options == ReviewedRelink && allowlistOverrideOption options == Nothing)
+    "a composed image takes no --flash-candidate, RAM payload or relink option"
+  require (isJust (trajectoriesOption options) && segmentsOption options == Nothing && not (warmCheckpointOption options)
+    && screenProbeOption options == Nothing && modalDiagnosticOption options == NoModalDiagnostic
+    && modalLifetimeGuardOption options == NoModalLifetimeGuard && modal75ArchiveOption options == Nothing
+    && modal75RetiredOption options == Nothing && prelinkedModalOption options == Nothing
+    && not (menuEngineOwnedOption options) && renderOwnershipOption options == RetainedRender
+    && not (menuValueOwnedOption options) && afOwnershipPlanOption options == Nothing
+    && not (propertyAllocationKeeperOption options))
+    "a composed image runs one whole --trajectories route without other observers or packages"
+
 validateAllocationKeeperOptions :: Options -> IO ()
 validateAllocationKeeperOptions options = do
   require (propertyAllocationKeeperOption options || (allocationImage4Option options == Nothing && allocationContractOption options == Nothing))
@@ -440,6 +475,17 @@ privateDirectoryInput root flag supplied = do
   present <- doesDirectoryExist path
   require present (flag ++ " must be a directory")
   pure path
+
+-- | The composed image bound from its bank ELF and staged publications beneath private-data/.
+composedImageInput :: Workspace -> Maybe FilePath -> Maybe FilePath -> IO (Maybe ComposedImage)
+composedImageInput root (Just elf) (Just publications) = do
+  elfPath <- privateRegularInput root "--composed-elf" elf
+  publicationsPath <- privateRegularInput root "--composed-publications" publications
+  elfBytes <- B.readFile elfPath
+  publicationsBytes <- B.readFile publicationsPath
+  Just <$> either (ioError . userError . ("composed image: " ++)) pure (bindComposedImage elfBytes publicationsBytes)
+composedImageInput _ Nothing Nothing = pure Nothing
+composedImageInput _ _ _ = ioError (userError "--composed-elf and --composed-publications are required together")
 
 -- | The owned frame step's presentation sites from the prelinked render-frame package.
 renderFramePresentation :: RenderOwnership -> Maybe FilePath -> IO (Maybe PresentationSites)
@@ -618,6 +664,7 @@ launch options = do
             Just <$> loadModalOwnedPackage archivePath retiredPath
           _ -> pure Nothing
         prelinked <- traverse (privateDirectoryInput root "--modal75-prelinked") (prelinkedModalOption options)
+        composed <- composedImageInput root (composedElfOption options) (composedPublicationsOption options)
         presentation <- renderFramePresentation (renderOwnershipOption options) prelinked
         checkpointOverride <- lookupEnv "XM1_RAM_PUSH_CHECKPOINT_ROOT"
         let nandPath = case nand of Just (InstalledNand path) -> path; Nothing -> error "validated NAND missing"
@@ -632,6 +679,7 @@ launch options = do
               (RamPush, ClassicChromeIconChoice) -> "emulation/ram-push-cc-icon-e2e-trajectories.json"
               (RamPush, ExperimentChoice (ExperimentName name)) -> "experiments" </> name </> "trajectory.json"
               (FlashCandidate, _) -> "emulation/ui-trajectories.json"
+              (ComposedBoot _, _) -> "emulation/ui-trajectories.json"
             checkpointRootPath = resolve root $ maybe defaultCheckpointRoot id checkpointOverride
             defaultCheckpointRoot = case (runtimeOption options, selectedCard) of
               (FujiModChoice, WithCard) -> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"
@@ -649,7 +697,7 @@ launch options = do
                 (mode, _) -> mode
             e2eSettings = E2ESettings relinkMode (bootModeOption options)
               checkpointRootPath (segmentsOption options)
-              (pushModeOption options)
+              (maybe (pushModeOption options) ComposedBoot composed)
               (selectedPayload options)
               (attachHoldOption options)
               (uiConversionProfileOption options) cardInput (fixedSceneFrameOption options) Nothing runtime dat (readSymbolsOption options) (modalDiagnosticOption options)

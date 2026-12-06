@@ -12,6 +12,8 @@ module Emulation.ModalObservation
   , arrayWrites
   , arrayWriteReportJson
   , modalArrayRange
+  , modalStockBody
+  , modalStockFetchCount
   , summarizeArrayWrites
   , ModalDiagnostic (..)
   , ModalLimit
@@ -44,6 +46,7 @@ module Emulation.ModalObservation
   , checkScopedModalRoute
   , ScopedModalSource
   , parseScopedModalSource
+  , bindFixedModalSource
   , scopedModalRequest
   , scopedModalSourceJson
   , ModalLifetimeGuard (..)
@@ -138,6 +141,10 @@ arraysEnd = 0x01467840
 
 modalArrayRange :: WatchRange
 modalArrayRange = either error id (watchRange (watchAddress (fromInteger stateBegin)) (watchAddress (fromInteger arraysEnd)))
+
+-- | The stock dispatcher body after its entry word, whose fetches the modal trace reports as stock fetches.
+modalStockBody :: WatchRange
+modalStockBody = either error id (watchRange (watchAddress 0x00bfb02c) (watchAddress 0x00bfb124))
 
 summarizeArrayWrites :: WatchLimit -> [WatchRange] -> [WatchRange] -> FixedWatchAck -> FixedWatchObservation -> Either String ArrayWriteReport
 summarizeArrayWrites limit expectedWrites expectedFetches acknowledgement observation = do
@@ -438,6 +445,9 @@ data ModalReport = ModalReport
 
 modalReportFailure :: ModalReport -> Maybe T.Text
 modalReportFailure = fmap (\(ModalFailure text) -> text) . modalFailure
+
+modalStockFetchCount :: ModalReport -> Int
+modalStockFetchCount = length . modalStockFetches
 
 policyText :: ModalPolicy -> T.Text
 policyText StockBaseline = "stock-baseline"
@@ -899,7 +909,11 @@ modalEntryBytes :: ModalEntryForm -> Integer
 modalEntryBytes ScopedController75 = 56
 modalEntryBytes GlobalMachines = 4
 
-data ScopedModalSource = ScopedModalSource ModalEntryForm ModalLinked ModalScope Sha256 Sha256
+-- | Where the bound modal code was linked: a relinked runtime with its digest, or a fixed image whose
+-- published word at `0x00bfb028` branches to the entry.
+data ModalCodeOrigin = RelinkedRuntime Sha256 | FixedImageEntry Word32
+
+data ScopedModalSource = ScopedModalSource ModalEntryForm ModalLinked ModalScope Sha256 ModalCodeOrigin
 
 parseScopedModalSource :: WatchAddress -> B.ByteString -> B.ByteString -> Value -> Either String ScopedModalSource
 parseScopedModalSource runtimeStart runtime elfBytes metadata = do
@@ -970,7 +984,7 @@ parseScopedModalSource runtimeStart runtime elfBytes metadata = do
   call <- extent "rb_modal_call"
   let (prehookLow, _) = watchRangeBounds prehook
   scope <- modalScope linked seam owned (ModalHelpers prehook call) (Just (watchAddress (fromIntegral prehookLow)))
-  pure (ScopedModalSource form linked scope elfDigest runtimeDigest)
+  pure (ScopedModalSource form linked scope elfDigest (RelinkedRuntime runtimeDigest))
  where
   parseHexAddress (String text)
     | T.length text == 10 && T.take 2 text == "0x"
@@ -978,21 +992,67 @@ parseScopedModalSource runtimeStart runtime elfBytes metadata = do
       , [(address, "")] <- readHex (T.unpack (T.drop 2 text)) = Right address
   parseHexAddress _ = Left "modal metadata address must be eight-digit lowercase u32 hex"
 
+-- | The modal source of a fixed image: the ELF's four modal functions at their linked addresses, and
+-- PUBLISHED, the image's word at `0x00bfb028`, which must branch to `rb_modal_entry`. The entry's size
+-- selects its form; the linked source is the span from the lowest to the highest of the four functions.
+bindFixedModalSource :: B.ByteString -> Word32 -> Either String ScopedModalSource
+bindFixedModalSource elfBytes published = do
+  elf <- ELF.parseElf elfBytes
+  let function name = case filter ((== name) . ELF.symbolName) (ELF.elfSymbols elf) of
+        [symbol] | ELF.symbolKind symbol == ELF.FunctionSymbol, ELF.InSection index <- ELF.symbolSection symbol
+          , index >= 0, index < length (ELF.elfSections elf)
+          , let section = ELF.elfSections elf !! index
+          , ELF.sectionAllocated section, ELF.sectionExecutable section, not (ELF.sectionWritable section)
+          , ELF.sectionType section == 1
+          , let low = ELF.symbolValue symbol
+          , let size = ELF.symbolSize symbol
+          , size > 0, low `mod` 4 == 0, size `mod` 4 == 0
+          , ELF.sectionAddress section <= low
+          , toInteger low + toInteger size <= toInteger (ELF.sectionAddress section) + toInteger (ELF.sectionSize section)
+          -> Right (section, (low, low + size))
+        _ -> Left ("fixed modal source requires one complete read-only executable ELF function: " ++ name)
+  functions <- mapM function ["rb_modal_entry", "rb_modal_dispatch", "rb_modal_call_prehook", "rb_modal_call"]
+  (section, (entryLow, entryHigh), (ownedLow, ownedHigh), (prehookLow, prehookHigh), (callLow, callHigh)) <- case functions of
+    [(section, entry), (s2, owned), (s3, prehook), (s4, call)] | all (== section) [s2, s3, s4] -> Right (section, entry, owned, prehook, call)
+    [_, _, _, _] -> Left "fixed modal functions lie in different ELF sections"
+    _ -> Left "fixed modal source requires its four functions"
+  form <- case entryHigh - entryLow of
+    56 -> Right ScopedController75
+    4 -> Right GlobalMachines
+    _ -> Left "fixed modal entry is neither the 56-byte scoped nor the 4-byte global entry"
+  let delta = toInteger entryLow - 0x00bfb028 - 8
+  unless (delta >= -0x2000000 && delta < 0x2000000) (Left "fixed modal entry leaves the A32 branch range of 0x00bfb028")
+  unless (published == 0xea000000 + (fromInteger (delta `div` 4) .&. 0x00ffffff))
+    (Left "the published word at 0x00bfb028 does not branch to rb_modal_entry")
+  let ranges = [(entryLow, entryHigh), (ownedLow, ownedHigh), (prehookLow, prehookHigh), (callLow, callHigh)]
+      low = minimum (map fst ranges)
+      high = maximum (map snd ranges)
+      bytes = B.take (fromIntegral (high - low)) (B.drop (fromIntegral (ELF.sectionOffset section + low - ELF.sectionAddress section)) elfBytes)
+      extent (start, end) = watchRange (watchAddress start) (watchAddress end)
+  linked <- modalLinked (watchAddress low) bytes
+  seam <- extent (entryLow, entryHigh)
+  owned <- extent (ownedLow, ownedHigh)
+  prehook <- extent (prehookLow, prehookHigh)
+  call <- extent (callLow, callHigh)
+  scope <- modalScope linked seam owned (ModalHelpers prehook call) (Just (watchAddress prehookLow))
+  pure (ScopedModalSource form linked scope (sha256 elfBytes) (FixedImageEntry published))
+
 scopedModalRequest :: ModalStock -> ModalLimit -> ScopedModalSource -> Either String ModalRequest
 scopedModalRequest stock limit (ScopedModalSource _ linked scope _ _) = modalRequest stock (Just (linked, scope)) limit
 
 scopedModalSourceJson :: ScopedModalSource -> Value
-scopedModalSourceJson (ScopedModalSource form (ModalLinked start bytes) (ModalScope seam owned helpers prehook) elfDigest runtimeDigest) = object
-  [ "bound_elf_sha256" .= sha256Hex elfDigest
-  , "runtime_sha256" .= sha256Hex runtimeDigest
-  , "linked_text_start" .= watchAddressValue start
-  , "linked_text_bytes" .= B.length bytes
-  , "seam" .= bounds seam
-  , "owned" .= bounds owned
-  , "owned_prehook" .= fmap watchAddressValue prehook
-  , "helpers" .= map bounds [modalPrehookCode helpers, modalCallCode helpers]
-  , "global_admission" .= (form == GlobalMachines)
-  ]
+scopedModalSourceJson (ScopedModalSource form (ModalLinked start bytes) (ModalScope seam owned helpers prehook) elfDigest origin) = object
+  ([ "bound_elf_sha256" .= sha256Hex elfDigest
+   , "linked_text_start" .= watchAddressValue start
+   , "linked_text_bytes" .= B.length bytes
+   , "seam" .= bounds seam
+   , "owned" .= bounds owned
+   , "owned_prehook" .= fmap watchAddressValue prehook
+   , "helpers" .= map bounds [modalPrehookCode helpers, modalCallCode helpers]
+   , "global_admission" .= (form == GlobalMachines)
+   ] ++ case origin of
+     RelinkedRuntime runtimeDigest -> ["runtime_sha256" .= sha256Hex runtimeDigest]
+     FixedImageEntry word -> ["published_entry_word" .= word])
  where
   bounds range = let (low, high) = watchRangeBounds range in [low, high]
 

@@ -35,6 +35,8 @@ import Emulation.CheckpointKey (CheckpointRoute (..), Interpreter (..), RouteKey
 import Emulation.Sha256 (Sha256, parseSha256Hex, sha256, sha256File, sha256Hex)
 import Emulation.SegmentReceipt (SegmentReceipt (..), SegmentResult (..), elapsedSeconds, segmentName, segmentNameText)
 import Emulation.Symbols (SymbolTable, parseSymbolTable, resolveSymbol)
+import qualified Emulation.Symbols as Symbols
+import Emulation.ComposedUnit
 import Emulation.PreservationObservation
 import Emulation.ModalObservation
 import Emulation.ModalWatchStream (compactFinalWatch, readFinalModalWatch)
@@ -74,8 +76,9 @@ data RelinkMode = ReviewedRelink | UnreviewedRelink AllowlistPolicy deriving (Eq
 data BootMode = CheckpointedBoot | FreshBoot deriving (Eq, Show)
 
 -- | FlashCandidate boots a DAT whose own loader publishes the bank and runs the segments
--- without ram-alloc, ram-push or ram-unload.
-data PushMode = RamPush | FlashCandidate deriving (Eq, Show)
+-- without ram-alloc, ram-push or ram-unload. ComposedBoot fresh-boots a composed fixed image, which
+-- carries the render unit from boot, and observes the whole route in one process from menu readiness.
+data PushMode = RamPush | FlashCandidate | ComposedBoot ComposedImage deriving (Eq, Show)
 
 preservationReceipt :: PreservationRanges -> PreservationObservation -> WatchJudgement -> Value
 preservationReceipt ranges observation judgement = object
@@ -1004,6 +1007,14 @@ runRamPushE2EUsing given python workspace trajectoryFile installedMedia adjustme
       ioError (userError ("segment " ++ T.unpack phase ++ " pins an instruction hold, which only the retained engine takes;"
         ++ " FujiMod presses use the bridge's tick hold (run the NAME.fujimod.json variant without pins)"))
     _ -> pure ()
+  case pushMode given of
+    ComposedBoot _ -> require (emulationCardMode given == Cardless && bootMode given == FreshBoot
+      && segmentSelection given == Nothing && modalDiagnostic given == NoModalDiagnostic
+      && modalLifetimeGuard given == NoModalLifetimeGuard && payloadKind (e2ePayload given) == RecipeBankD3
+      && not lifecycleRequested && not (isJust (afOwnershipPlanFile given)) && null (afterUnload trajectories)
+      && case emulationRuntime given of FujiModRuntime _ -> True; _ -> False)
+      "a composed-image route requires a cardless FujiMod fresh boot of one whole before-unload trajectory without other payloads or observers"
+    _ -> pure ()
   exists <- doesDirectoryExist receipt
   when exists $ do
     entries <- listDirectory receipt
@@ -1016,10 +1027,12 @@ runRamPushE2EUsing given python workspace trajectoryFile installedMedia adjustme
   let session = case pushMode settings of
         RamPush -> runSession settings python runtime installedMedia adjustmentNand
         FlashCandidate -> runFlashSession settings python runtime installedMedia adjustmentNand
+        ComposedBoot image -> runComposedSession image settings python runtime installedMedia adjustmentNand
       selection = case (segmentSelection settings, pushMode settings) of
         (Just names, _) -> Just names
         (Nothing, FlashCandidate) -> Just (phaseNames trajectories)
         (Nothing, RamPush) -> Nothing
+        (Nothing, ComposedBoot _) -> Nothing
   case selection of
     Nothing -> session (Plan "all" (beforeUnload trajectories) (afterUnload trajectories) True False
       (trajectoryTraceSites trajectories) (trajectoryProtection trajectories) (trajectoryExpect trajectories)
@@ -2409,6 +2422,177 @@ runFlashSession settings python runtime installedMedia adjustmentNand plan e2e =
           (nub (map segmentPhase (filter (not . segmentObserve) (planBefore plan))))
       , "observations" .= (observed :: [ObservationRef])
       ])) <> "\n")
+
+-- | Fresh-boots the composed image and runs its whole before-unload route under the fetch guard over the
+-- unit's stock bodies and the modal trace bound to the image's ELF, both armed at menu readiness, then reads
+-- the engine stack and the halt record. The guest's unit-row words are read back before the route.
+runComposedSession :: ComposedImage -> E2ESettings -> FilePath -> FilePath -> FilePath -> FilePath -> Plan -> FilePath -> IO ()
+runComposedSession image settings python runtime installedMedia adjustmentNand plan e2e = do
+  require (planProtection plan == Unprotected && planExpect plan == ExpectClean && null (planForbiddenExecution plan))
+    "a composed-image route takes its fetch guard from the image, not the trajectory"
+  require (null (planAfter plan)) "a composed image has no unload"
+  datDigest <- sha256File (runtime </> installedMedia)
+  phases <- newIORef []
+  (stock, stockSource) <- loadModalStock
+  let timed :: T.Text -> IO a -> IO a
+      timed label action = do
+        started <- getMonotonicTime
+        result <- action
+        ended <- getMonotonicTime
+        modifyIORef' phases (++ [object ["name" .= label, "seconds" .= (ended - started)]])
+        putStrLn ("phase " ++ T.unpack label ++ ": " ++ seconds (ended - started))
+        pure result
+      noInstall _ = pure (Nothing, ())
+      limit = either error id (watchLimit 4096)
+      permitLimit = either error id (modalLimit 65536)
+      guarded = composedGuarded image
+      stack = composedEngineStack image
+      halt = composedHalt image
+      table = Symbols.symbolTable (composedSymbols image)
+      resolveName name = either (ioError . userError) pure (resolveSymbol table name)
+      resolveAddress (FixedAddress value) = pure value
+      resolveAddress (RuntimeSymbol name offset) = do
+        symbolBase <- resolveName name
+        let address = toInteger symbolBase + toInteger offset
+        require (address <= 0xffffffff) ("read address overflows 32 bits: " ++ name)
+        pure (fromIntegral address)
+      bounds range = let (low, high) = watchRangeBounds range in [low, high]
+      stop phase message = do
+        writePrivateBytes (e2e </> "e2e-failure.json") (BL.toStrict (encode (object
+          [ "phase" .= String phase, "message" .= message ])) <> "\n")
+        ioError (userError (show phase ++ " failed: " ++ message))
+  request <- either (ioError . userError) pure (scopedModalRequest stock permitLimit (composedModal image))
+  (executable, arguments) <- sessionBridge settings python installedMedia adjustmentNand (bootMode settings) e2e
+  bracket (timed "emulator-start" (startEmulator executable runtime arguments noInstall)) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
+    putStrLn ("emulator start: " ++ show (bootStart start) ++ "; composed image " ++ sha256Hex (composedElfDigest image))
+    setFileMode e2e 0o700
+    ensurePrivateDirectory e2e
+    let binding = object ["dat_sha256" .= sha256Hex datDigest, "image" .= composedImageJson image]
+    writePrivateBytes (e2e </> "e2e-composed-binding.json") (BL.toStrict (encode binding) <> "\n")
+    published <- forM (composedPublishedWords image) $ \(PublishedWord address value) -> do
+      bytes <- emulatorReadMemory emulator address 4
+      pure (address, value, leWord bytes 0)
+    let unpublished = [address | (address, value, actual) <- published, actual /= value]
+    unless (null unpublished) $
+      stop "published-rows" ("guest words differ from the image's unit rows at " ++ unwords (map hexAddress unpublished))
+    declaredTraceSites <- resolveTraceSites resolveName (planTraceSites plan)
+    emulatorTraceSitesReading emulator ((menuMessageDrawer, menuMessageSite, []) : declaredTraceSites)
+    watchAck <- rawWatch (emulatorExecutionWatchBegin emulator [] guarded limit)
+    before <- captureModalResponse (emulatorModalObservationReport emulator permitLimit)
+    let idle = do
+          report <- before >>= modalParsedResponse
+          unless (not (modalReportEnabled report)) (Left "another modal observer is active")
+    begun <- case (idle, watchAck) of
+      (Left problem, _) -> pure (Left problem)
+      (_, Left problem) -> pure (Left ("the fetch guard was not armed: " ++ problem))
+      _ -> captureModalResponse (emulatorModalObservationBegin emulator request)
+    runner <- newSegmentRunner emulator e2e (\label action -> timed label action) resolveAddress stop plan
+    route <- try $ do
+      either (ioError . userError) (const (pure ())) (begun >>= modalParsedResponse)
+      runSegments runner (planBefore plan)
+    finalWatch <- rawWatch (emulatorWatchStateRaw emulator)
+    beforeEnd <- captureModalResponse (emulatorModalObservationReport emulator permitLimit)
+    ended <- case begun of
+      Right _ -> captureModalResponse (emulatorModalObservationEnd emulator permitLimit)
+      Left problem -> pure (Left ("modal observation was not armed: " ++ problem))
+    afterEnd <- captureModalResponse (emulatorModalObservationReport emulator permitLimit)
+    stackBytes <- try (emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack)))
+    haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) 20)
+    let routeFailure = either (\(failure :: SomeException) -> Just (displayException failure)) (const Nothing) route
+        guard = do
+          acknowledgement <- watchAck >>= parseFixedWatchAck
+          observation <- finalWatch >>= parseFixedWatchObservation limit
+          checkExecution ForbidProtectedWrites limit [] guarded acknowledgement observation
+        fetches = case guard of
+          Right (ExecutionRejected values) -> values
+          _ -> []
+        modal = do
+          _ <- begun >>= modalParsedResponse
+          report <- ended >>= modalParsedResponse
+          afterReport <- afterEnd >>= modalParsedResponse
+          checkModalEnd afterReport
+          pure report
+        stackReading = either (\(failure :: SomeException) -> Left (displayException failure)) Right stackBytes >>= readEngineStack stack
+        haltReading = either (\(failure :: SomeException) -> Left (displayException failure)) Right haltBytes >>= readHaltRecord
+        problems = catMaybes
+          [ ("route: " ++) <$> routeFailure
+          , either (Just . ("fetch guard: " ++)) (\gate -> case gate of
+              ExecutionAccepted -> Nothing
+              ExecutionRejected values -> Just (show (length values) ++ " fetches into the unit's stock bodies")) guard
+          , either (Just . ("modal observation: " ++)) (const Nothing) modal
+          , either (Just . ("engine stack: " ++)) (\reading -> if stackBandIntact reading then Nothing
+              else Just "the engine stack's guard band was written") stackReading
+          , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading ]
+        raw = either (const Null) modalRawResponse
+        guardEvidence = object
+          [ "schema" .= (1 :: Int)
+          , "enforcement" .= String "composed-unit-stock-body-fetch-exclusion"
+          , "ranges" .= map bounds guarded
+          , "start" .= String "menu-readiness", "end" .= String "route-end"
+          , "cores" .= ([0, 1] :: [Int]), "views" .= String "fixed", "limit" .= watchLimitValue limit
+          , "acknowledgement" .= either (const Null) id watchAck
+          , "acknowledgement_error" .= either Just (const Nothing) watchAck
+          , "final_state" .= either (const Null) id finalWatch
+          , "state_error" .= either Just (const Nothing) finalWatch
+          , "forbidden_fetches" .= map forbiddenFetchJson fetches
+          , "forbidden_fetch_count" .= length fetches
+          , "problem" .= either Just (const Nothing) guard ]
+        modalEvidence = object
+          [ "schema" .= (1 :: Int)
+          , "scope" .= String "composed image modal trace from menu readiness to route end"
+          , "source" .= object ["stock" .= stockSource, "linked" .= scopedModalSourceJson (composedModal image)]
+          , "request" .= modalBeginRequestJson request
+          , "permit_before" .= raw before, "permit_before_error" .= modalResponseProblem before
+          , "permit_begin" .= raw begun, "permit_begin_error" .= modalResponseProblem begun
+          , "permit_before_end" .= raw beforeEnd, "permit_before_end_error" .= modalResponseProblem beforeEnd
+          , "permit_end" .= raw ended, "permit_end_error" .= modalResponseProblem ended
+          , "permit_after_end" .= raw afterEnd, "permit_after_end_error" .= modalResponseProblem afterEnd
+          , "stock_fetch_count" .= either (const Nothing) (Just . modalStockFetchCount) modal
+          , "trajectory_failure" .= routeFailure
+          , "observation_error" .= either Just (const Nothing) modal ]
+    writePrivateBytes (e2e </> "e2e-execution-watch.json") (BL.toStrict (encode guardEvidence) <> "\n")
+    writePrivateBytes (e2e </> "e2e-modal-observation.json") (BL.toStrict (encode modalEvidence) <> "\n")
+    observed <- readIORef (runnerObservations runner)
+    phaseTimes <- readIORef phases
+    let result = object
+          [ "schema" .= (1 :: Int)
+          , "scope" .= String "emulated X-M1 composed fixed-image route"
+          , "plan" .= planName plan
+          , "emulator_start" .= startRecord start
+          , "composed" .= binding
+          , "published_rows" .= length published
+          , "declared_trace_sites" .= traceSiteValues declaredTraceSites
+          , "phases" .= (phaseTimes :: [Value])
+          , "menu_receipts" .= either (const []) catMaybes route
+          , "trajectories" .= map (\name -> object ["name" .= name, "result" .= String "matched"])
+              (nub (map segmentPhase (filter (not . segmentObserve) (planBefore plan))))
+          , "observations" .= (observed :: [ObservationRef])
+          , "trajectory_failure" .= routeFailure
+          , "fetch_guard" .= object
+              [ "receipt" .= String "e2e-execution-watch.json", "forbidden_fetch_count" .= length fetches
+              , "problem" .= either Just (const Nothing) guard ]
+          , "modal" .= object
+              [ "receipt" .= String "e2e-modal-observation.json"
+              , "stock_fetch_count" .= either (const Nothing) (Just . modalStockFetchCount) modal
+              , "report" .= either (const Null) modalReportJson modal
+              , "problem" .= either Just (const Nothing) modal ]
+          , "halt" .= object
+              [ "site" .= hexAddress (haltSite halt)
+              , "reached" .= either (const Nothing) (Just . isJust) haltReading
+              , "record" .= either (const Null) haltRecordJson haltReading
+              , "problem" .= either Just (const Nothing) haltReading ]
+          , "engine_stack" .= either (\problem -> object ["problem" .= problem]) (engineStackReadingJson stack) stackReading
+          , "outcome" .= String (if null problems then "qualified-composed-route" else "failed-composed-route")
+          , "problems" .= problems ]
+    putStrLn ("composed route: guarded fetches " ++ show (length fetches)
+      ++ ", modal stock fetches " ++ either (const "unobserved") (show . modalStockFetchCount) modal
+      ++ ", halt " ++ either id (maybe "not reached" (const "reached")) haltReading
+      ++ ", engine stack lowest written " ++ either id (maybe "none" hexAddress . stackLowestWritten) stackReading)
+    if null problems
+      then writePrivateBytes (e2e </> "e2e-result.json") (BL.toStrict (encode result) <> "\n")
+      else do
+        writePrivateBytes (e2e </> "e2e-failure.json") (BL.toStrict (encode result) <> "\n")
+        ioError (userError (unlines problems))
 
 -- | X-M1 1.50 `firmware.current_menu` in `emulation/fujimod-xm1/data/xm1-150.json`: the open
 -- node pointer at +0 and the cursor at +8.

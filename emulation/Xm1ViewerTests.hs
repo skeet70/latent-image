@@ -204,6 +204,23 @@ main = do
   forM_ [(other,image4,contract), (dat,other,contract), (dat,image4,other)] $ \(d,i,c) ->
     check "keeper rejects a changed DAT, image4 or composition identity"
       (case E2E.checkPropertyAllocationSource d i c of Left _ -> True; _ -> False)
+  let composedRoute = ["--ram-push-e2e", "--cardless", "--fujimod", "--fresh-boot", "--trajectories", "route.json"]
+      composedImage = ["--composed-elf", "bank.elf", "--composed-publications", "publications.json"]
+  composedOptions <- acceptedOptions (composedRoute ++ composedImage)
+  check "a composed route forwards its ELF and publications without opening them during CLI parsing"
+    (Viewer.composedElfOption composedOptions == Just "bank.elf"
+      && Viewer.composedPublicationsOption composedOptions == Just "publications.json")
+  check "an ordinary invocation names no composed image" (Viewer.composedElfOption held == Nothing)
+  refuses "a composed ELF requires its publications" (composedRoute ++ take 2 composedImage)
+  refuses "composed publications require their ELF" (composedRoute ++ drop 2 composedImage)
+  forM_ ["--fresh-boot", "--cardless", "--fujimod", "--ram-push-e2e"] $ \required ->
+    refuses ("a composed route requires " ++ required) (filter (/= required) composedRoute ++ composedImage)
+  refuses "a composed route requires an explicit trajectory" (take 4 composedRoute ++ composedImage)
+  forM_
+    [ ["--flash-candidate"], ["--unreviewed-relink"], ["--modal-lifetime-guard"], ["--ram-push-modal-scoped"]
+    , ["--segments", "all"], ["--warm-checkpoint"], ["--modal-observation"], ["--classic-chrome"]
+    , ["--composed-elf", "other.elf"] ]
+    $ \extra -> refuses ("a composed route rejects " ++ unwords extra) (composedRoute ++ composedImage ++ extra)
   let stock = ["--ram-push-e2e", "--cardless", "--fujimod", "--unreviewed-relink"]
       guard = "--modal-lifetime-guard"
       scoped = "--ram-push-modal-scoped"

@@ -30,3 +30,4 @@ $config[0] as $c
     after_unload:[]
   }
 | render_trajectory
+| composed_trajectory

@@ -18,9 +18,11 @@ module Emulation.RenderPairAdmission
   , CheckpointId (..)
   , checkpointText
   , Expected (..)
+  , ComposedInputs (..)
   , InputPins (..)
   , Provenance (..)
   , ReceiptIdentity (..)
+  , ReceiptArtifacts (..)
   , verifyInputs
   , verifyReceipt
   , bindReceipt
@@ -29,6 +31,7 @@ module Emulation.RenderPairAdmission
   , renderFrameSourceIdentityPaths
   ) where
 
+import Control.Applicative ((<|>))
 import Control.Monad (forM, unless)
 import BankAllowlist (Report, allowlistAnalysisIdentity, violations)
 import qualified Data.Aeson as J
@@ -142,6 +145,8 @@ data Expected = Expected
   , expectedPrelinkedBase :: Maybe Word32
   , expectedPrelinkedSize :: Maybe Word32
   , expectedPins :: Maybe InputPins
+  -- | The image an owned role boots in place of an archive it pushes.
+  , expectedComposed :: Maybe ComposedInputs
   }
 
 data InputPins = InputPins
@@ -152,6 +157,21 @@ data InputPins = InputPins
   , pinsModel :: ModelId
   , pinsProcedure :: ProcedureId
   } deriving (Eq, Show)
+
+-- | A composed fixed image: the DAT the role boots, its bank ELF and its staged publications.
+data ComposedInputs = ComposedInputs
+  { composedDat :: Digest
+  , composedElfPath :: FilePath
+  , composedElf :: Digest
+  , composedPublicationsPath :: FilePath
+  , composedPublications :: Digest
+  } deriving (Eq, Show)
+
+-- | The receipt files a role's identity binds beside its result, session and modal observation.
+data ReceiptArtifacts
+  = RelinkedArtifacts { artifactWatchFinal :: Digest, artifactManifest :: Digest, artifactRuntime :: Digest }
+  | ComposedArtifacts { artifactFetchGuard :: Digest, artifactBinding :: Digest }
+  deriving (Eq, Show)
 
 data Provenance = GuestRun | FromReviewPacket FilePath Digest deriving (Eq, Show)
 
@@ -167,9 +187,7 @@ data ReceiptIdentity = ReceiptIdentity
   , identityResult :: Digest
   , identitySession :: Digest
   , identityModal :: Digest
-  , identityWatchFinal :: Digest
-  , identityManifest :: Digest
-  , identityRuntime :: Digest
+  , identityArtifacts :: ReceiptArtifacts
   , identityTaskIdentityVerified :: Bool
   , identityTaskEntries :: Int
   , identityBankVariant :: T.Text
@@ -286,8 +304,9 @@ renderFrameSourceIdentityPaths =
 
 checkSourceIdentity :: Expected -> IO (Either String ())
 checkSourceIdentity expected = case (expectedRole expected, expectedSourceIdentity expected) of
-  (OwnedRole, Nothing) -> pure (Left "owned frozen admission needs the archive's source identity")
+  (OwnedRole, Nothing) | expectedComposed expected == Nothing -> pure (Left "owned frozen admission needs the archive's source identity")
   (_, Nothing) -> pure (Right ())
+  (_, Just _) | expectedComposed expected /= Nothing -> pure (Left "a composed image binds no archive source identity")
   (_, Just path) -> do
     present <- doesFileExist path
     if not present then pure (Left ("source identity is missing: " ++ path)) else do
@@ -319,7 +338,17 @@ checkSourceIdentity expected = case (expectedRole expected, expectedSourceIdenti
 
 checkOwnedInputs :: Expected -> IO (Either String ())
 checkOwnedInputs expected = case expectedRole expected of
-  StockRole -> pure (Right ())
+  StockRole
+    | expectedComposed expected /= Nothing -> pure (Left "a stock role boots no composed image")
+    | otherwise -> pure (Right ())
+  OwnedRole | Just composed <- expectedComposed expected ->
+    if expectedArchive expected /= Nothing || expectedArchiveSha expected /= Nothing || expectedPrelinked expected /= Nothing
+        || expectedChecker expected /= Nothing
+      then pure (Left "a composed owned role takes no archive, prelinked build or allowlist checker")
+      else runChecks
+        [ checkDigest "composed DAT" (expectedFirmware expected) (composedDat composed)
+        , checkDigest "composed ELF" (composedElfPath composed) (composedElf composed)
+        , checkDigest "composed publications" (composedPublicationsPath composed) (composedPublications composed) ]
   OwnedRole -> case (expectedArchive expected, expectedArchiveSha expected) of
     (Nothing, _) -> pure (Left "owned role needs its archive")
     (_, Nothing) -> pure (Left "owned role needs the frozen archive SHA-256")
@@ -438,18 +467,25 @@ comparePrelinked prelinked receipt = runChecks
     actualBytes <- B.readFile actual
     pure (if expectedBytes == actualBytes then Right () else Left ("receipt " ++ label ++ " differs from the prelinked build"))
 
+-- | Which of a cohort's pins a role shares: a composed role boots its own DAT.
+data PinScope = AllPins | PinsButFirmware
+
+-- | The cohort's pins from the stock role's admission.
 checkPins :: Expected -> IO (Either String ())
 checkPins expected = case expectedPins expected of
   Nothing -> pure (Right ())
-  Just pins -> checkPinsValue expected pins
+  Just pins -> runChecks (pinChecks (maybe AllPins (const PinsButFirmware) (expectedComposed expected)) expected pins)
 
 checkPinsValue :: Expected -> InputPins -> IO (Either String ())
-checkPinsValue expected pins = runChecks
-  [ checkDigest "firmware" (expectedFirmware expected) (pinsInstalledDat pins)
-  , checkDigest "NAND" (expectedNand expected) (pinsAdjustmentNand pins)
-  , checkDigest "boot ROM" (expectedBootRom expected) (pinsBootRom pins)
-  , checkDigest "run document" (expectedRunDocument expected) (pinsRunDocument pins)
-  ]
+checkPinsValue expected pins = runChecks (pinChecks AllPins expected pins)
+
+pinChecks :: PinScope -> Expected -> InputPins -> [IO (Either String ())]
+pinChecks scope expected pins =
+  [ checkDigest "firmware" (expectedFirmware expected) (pinsInstalledDat pins) | AllPins <- [scope] ]
+  ++ [ checkDigest "NAND" (expectedNand expected) (pinsAdjustmentNand pins)
+     , checkDigest "boot ROM" (expectedBootRom expected) (pinsBootRom pins)
+     , checkDigest "run document" (expectedRunDocument expected) (pinsRunDocument pins)
+     ]
 
 -- Receipt verification -----------------------------------------------------------------------
 
@@ -630,9 +666,8 @@ data AdmissionRecord = AdmissionRecord
   , recordResult :: Digest
   , recordSession :: Digest
   , recordModal :: Digest
-  , recordWatchFinal :: Digest
-  , recordManifest :: Digest
-  , recordRuntime :: Digest
+  , recordArtifacts :: ReceiptArtifacts
+  , recordComposed :: Maybe ComposedInputs
   , recordPhases :: [T.Text]
   , recordObservationCount :: Int
   , recordProvenance :: Provenance
@@ -649,20 +684,18 @@ instance J.ToJSON AdmissionRecord where
     , "sdk_package" J..= recordSdk record
     , "trajectory" J..= J.object ["path" J..= recordTrajectory record, "sha256" J..= recordTrajectorySha record]
     , "archive" J..= fmap (\path -> J.object ["path" J..= path, "sha256" J..= recordArchiveSha record]) (recordArchive record)
+    , "composed" J..= fmap composedValue (recordComposed record)
     , "source_identity" J..= recordSourceIdentity record
     , "inputs" J..= pinsValue (recordPins record)
     , "checkpoint" J..= recordCheckpoint record
-    , "receipt" J..= J.object
+    , "receipt" J..= J.object (
         [ "kernel_elf_sha256" J..= recordKernelElf record
         , "e2e_result_sha256" J..= recordResult record
         , "emulator_session_sha256" J..= recordSession record
         , "e2e_modal_observation_sha256" J..= recordModal record
-        , "e2e_modal_watch_final_sha256" J..= recordWatchFinal record
-        , "ram_push_manifest_sha256" J..= recordManifest record
-        , "runtime_sha256" J..= recordRuntime record
         , "phases" J..= recordPhases record
         , "observation_count" J..= recordObservationCount record
-        ]
+        ] ++ artifactFields (recordArtifacts record))
     , "provenance" J..= provenanceValue (recordProvenance record)
     ]
 
@@ -675,6 +708,10 @@ instance J.FromJSON AdmissionRecord where
     receipt <- fields J..: "receipt"
     trajectory <- fields J..: "trajectory"
     archive <- fields J..:? "archive"
+    composed <- fields J..:? "composed" >>= traverse parseComposed
+    artifacts <- J.withObject "receipt" (\r ->
+      (RelinkedArtifacts <$> r J..: "e2e_modal_watch_final_sha256" <*> r J..: "ram_push_manifest_sha256" <*> r J..: "runtime_sha256")
+      <|> (ComposedArtifacts <$> r J..: "e2e_execution_watch_sha256" <*> r J..: "e2e_composed_binding_sha256")) receipt
     AdmissionRecord schema contract
       <$> fields J..: "name" <*> fields J..: "role" <*> fields J..: "source_commit" <*> fields J..: "head_commit"
       <*> fields J..: "sdk_package"
@@ -689,9 +726,8 @@ instance J.FromJSON AdmissionRecord where
       <*> J.withObject "receipt" (\r -> r J..: "e2e_result_sha256") receipt
       <*> J.withObject "receipt" (\r -> r J..: "emulator_session_sha256") receipt
       <*> J.withObject "receipt" (\r -> r J..: "e2e_modal_observation_sha256") receipt
-      <*> J.withObject "receipt" (\r -> r J..: "e2e_modal_watch_final_sha256") receipt
-      <*> J.withObject "receipt" (\r -> r J..: "ram_push_manifest_sha256") receipt
-      <*> J.withObject "receipt" (\r -> r J..: "runtime_sha256") receipt
+      <*> pure artifacts
+      <*> pure composed
       <*> J.withObject "receipt" (\r -> r J..: "phases") receipt
       <*> J.withObject "receipt" (\r -> r J..: "observation_count") receipt
       <*> fields J..: "provenance"
@@ -710,6 +746,28 @@ instance J.FromJSON InputPins where
   parseJSON = J.withObject "admission inputs" $ \fields ->
     InputPins <$> fields J..: "installed_dat" <*> fields J..: "adjustment_nand" <*> fields J..: "boot_rom"
       <*> fields J..: "run_document" <*> fields J..: "model" <*> fields J..: "procedure"
+
+composedValue :: ComposedInputs -> J.Value
+composedValue composed = J.object
+  [ "dat_sha256" J..= composedDat composed
+  , "elf" J..= J.object ["path" J..= composedElfPath composed, "sha256" J..= composedElf composed]
+  , "publications" J..= J.object ["path" J..= composedPublicationsPath composed, "sha256" J..= composedPublications composed] ]
+
+parseComposed :: J.Value -> J.Parser ComposedInputs
+parseComposed = J.withObject "composed image" $ \fields -> do
+  elf <- fields J..: "elf"
+  publications <- fields J..: "publications"
+  ComposedInputs <$> fields J..: "dat_sha256"
+    <*> J.withObject "composed ELF" (J..: "path") elf <*> J.withObject "composed ELF" (J..: "sha256") elf
+    <*> J.withObject "composed publications" (J..: "path") publications
+    <*> J.withObject "composed publications" (J..: "sha256") publications
+
+artifactFields :: ReceiptArtifacts -> [(K.Key, J.Value)]
+artifactFields artifacts = case artifacts of
+  RelinkedArtifacts watch manifest runtime ->
+    [ "e2e_modal_watch_final_sha256" J..= watch, "ram_push_manifest_sha256" J..= manifest, "runtime_sha256" J..= runtime ]
+  ComposedArtifacts guard binding ->
+    [ "e2e_execution_watch_sha256" J..= guard, "e2e_composed_binding_sha256" J..= binding ]
 
 provenanceValue :: Provenance -> J.Value
 provenanceValue GuestRun = J.object ["kind" J..= ("guest-run" :: T.Text)]
@@ -744,9 +802,8 @@ admissionRecord expected identity sourceIdentity provenance = AdmissionRecord
   , recordResult = identityResult identity
   , recordSession = identitySession identity
   , recordModal = identityModal identity
-  , recordWatchFinal = identityWatchFinal identity
-  , recordManifest = identityManifest identity
-  , recordRuntime = identityRuntime identity
+  , recordArtifacts = identityArtifacts identity
+  , recordComposed = expectedComposed expected
   , recordPhases = identityPhases identity
   , recordObservationCount = identityObservationCount identity
   , recordProvenance = provenance
@@ -760,6 +817,7 @@ admissionMismatch expected record
   | recordSdk record /= expectedSdk expected = Just "admission names a different SDK package"
   | recordTrajectorySha record /= expectedTrajectorySha expected = Just "admission names a different trajectory"
   | recordArchiveSha record /= expectedArchiveSha expected = Just "admission names a different owned archive"
+  | recordComposed record /= expectedComposed expected = Just "admission names a different composed image"
   | otherwise = Nothing
  where
   commitMatches (CommitId recorded) (CommitId wanted) = recorded == wanted
@@ -774,9 +832,7 @@ receiptMismatch record identity
   | recordResult record /= identityResult identity = Just "receipt result differs from the admission"
   | recordSession record /= identitySession identity = Just "receipt session differs from the admission"
   | recordModal record /= identityModal identity = Just "receipt modal observation differs from the admission"
-  | recordWatchFinal record /= identityWatchFinal identity = Just "receipt lifetime watch differs from the admission"
-  | recordManifest record /= identityManifest identity = Just "receipt manifest differs from the admission"
-  | recordRuntime record /= identityRuntime identity = Just "receipt runtime differs from the admission"
+  | recordArtifacts record /= identityArtifacts identity = Just "receipt lifetime watch, manifest, runtime or composed binding differs from the admission"
   | recordPhases record /= identityPhases identity = Just "receipt phases differ from the admission"
   | recordObservationCount record /= identityObservationCount identity = Just "receipt observation count differs from the admission"
   | otherwise = Nothing
@@ -795,17 +851,39 @@ jsonFile path = do
 -- Receipt contents ---------------------------------------------------------------------------
 
 verifyContents :: Expected -> FilePath -> IO (Either String ReceiptIdentity)
-verifyContents expected directory = do
-  let required =
-        [ "e2e-result.json", "emulator-session.json", "e2e-modal-observation.json"
-        , "e2e-modal-watch-final.json", "relinked/kernel.elf", "relinked/ram-push-manifest.json"
-        , "relinked/runtime.bin" ]
-  missing <- fmap concat $ forM required $ \name -> do
+verifyContents expected directory = case expectedComposed expected of
+  Just composed -> verifyComposedContents expected composed directory
+  Nothing -> verifyRelinkedContents expected directory
+
+requireFiles :: FilePath -> [FilePath] -> IO (Either String ())
+requireFiles directory names = do
+  missing <- fmap concat $ forM names $ \name -> do
     file <- doesFileExist (directory </> name)
     pure [name | not file]
-  case missing of
-    name : _ -> pure (Left ("receipt is partial; missing " ++ name))
-    [] -> do
+  pure (case missing of
+    name : _ -> Left ("receipt is partial; missing " ++ name)
+    [] -> Right ())
+
+-- | The result's observation references against the receipt's numbered documents.
+checkObservationDocuments :: FilePath -> J.Value -> [Int] -> IO (Either String ())
+checkObservationDocuments directory result indices = do
+  bound <- OS.loadReceiptObservationValues directory result
+  pure $ case bound of
+    Left problem -> Left problem
+    Right verified
+      | map (takeFileName . fst) verified /= ["e2e-observation-" ++ show index ++ ".json" | index <- indices] ->
+          Left "observation references do not match the receipt's numbered documents"
+      | otherwise -> Right ()
+
+verifyRelinkedContents :: Expected -> FilePath -> IO (Either String ReceiptIdentity)
+verifyRelinkedContents expected directory = do
+  present <- requireFiles directory
+    [ "e2e-result.json", "emulator-session.json", "e2e-modal-observation.json"
+    , "e2e-modal-watch-final.json", "relinked/kernel.elf", "relinked/ram-push-manifest.json"
+    , "relinked/runtime.bin" ]
+  case present of
+    Left problem -> pure (Left problem)
+    Right () -> do
       resultValue <- jsonFile (directory </> "e2e-result.json")
       sessionValue <- jsonFile (directory </> "emulator-session.json")
       modalValue <- jsonFile (directory </> "e2e-modal-observation.json")
@@ -822,29 +900,57 @@ verifyContents expected directory = do
           case decodeReceipt expected relinkedVariant result session modal indices of
             Left problem -> pure (Left problem)
             Right identity -> do
-              bound <- OS.loadReceiptObservationValues directory result
-              case bound of
+              documents <- checkObservationDocuments directory result indices
+              case documents of
                 Left problem -> pure (Left problem)
-                Right verified
-                  | map (takeFileName . fst) verified
-                      /= ["e2e-observation-" ++ show index ++ ".json" | index <- indices] ->
-                      pure (Left "observation references do not match the receipt's numbered documents")
-                  | otherwise -> do
-                      (kernel, resultSha, sessionSha, modalSha, watchSha, manifestSha, runtimeSha) <- receiptHashes directory
-                      prelinked <- case (expectedRole expected, expectedPrelinked expected) of
-                        (OwnedRole, Just prelinkedDirectory) -> comparePrelinked prelinkedDirectory directory
-                        _ -> pure (Right ())
-                      pure $ do
-                        prelinked
-                        pure identity
-                          { identityKernelElf = kernel
-                          , identityResult = resultSha
-                          , identitySession = sessionSha
-                          , identityModal = modalSha
-                          , identityWatchFinal = watchSha
-                          , identityManifest = manifestSha
-                          , identityRuntime = runtimeSha
-                          }
+                Right () -> do
+                  (kernel, resultSha, sessionSha, modalSha, watchSha, manifestSha, runtimeSha) <- receiptHashes directory
+                  prelinked <- case (expectedRole expected, expectedPrelinked expected) of
+                    (OwnedRole, Just prelinkedDirectory) -> comparePrelinked prelinkedDirectory directory
+                    _ -> pure (Right ())
+                  pure $ do
+                    prelinked
+                    pure identity
+                      { identityKernelElf = kernel
+                      , identityResult = resultSha
+                      , identitySession = sessionSha
+                      , identityModal = modalSha
+                      , identityArtifacts = RelinkedArtifacts watchSha manifestSha runtimeSha
+                      }
+
+verifyComposedContents :: Expected -> ComposedInputs -> FilePath -> IO (Either String ReceiptIdentity)
+verifyComposedContents expected composed directory = do
+  present <- requireFiles directory
+    [ "e2e-result.json", "emulator-session.json", "e2e-modal-observation.json"
+    , "e2e-execution-watch.json", "e2e-composed-binding.json" ]
+  case present of
+    Left problem -> pure (Left problem)
+    Right () -> do
+      resultValue <- jsonFile (directory </> "e2e-result.json")
+      sessionValue <- jsonFile (directory </> "emulator-session.json")
+      bindingValue <- jsonFile (directory </> "e2e-composed-binding.json")
+      observations <- observationFiles directory
+      case (resultValue, sessionValue, bindingValue, observations) of
+        (Left problem, _, _, _) -> pure (Left problem)
+        (_, Left problem, _, _) -> pure (Left problem)
+        (_, _, Left problem, _) -> pure (Left ("composed binding: " ++ problem))
+        (_, _, _, Left problem) -> pure (Left problem)
+        (Right result, Right session, Right binding, Right indices) ->
+          case decodeComposedReceipt expected composed result session binding indices of
+            Left problem -> pure (Left problem)
+            Right identity -> do
+              documents <- checkObservationDocuments directory result indices
+              [resultSha, sessionSha, modalSha, guardSha, bindingSha] <- mapM (digestFile . (directory </>))
+                ["e2e-result.json", "emulator-session.json", "e2e-modal-observation.json", "e2e-execution-watch.json", "e2e-composed-binding.json"]
+              pure $ do
+                documents
+                pure identity
+                  { identityKernelElf = composedElf composed
+                  , identityResult = resultSha
+                  , identitySession = sessionSha
+                  , identityModal = modalSha
+                  , identityArtifacts = ComposedArtifacts guardSha bindingSha
+                  }
 
 observationFiles :: FilePath -> IO (Either String [Int])
 observationFiles directory = do
@@ -932,13 +1038,64 @@ decodeReceipt expected relinkedVariant result session modal indices =
       , identityResult = digestBytes B.empty
       , identitySession = digestBytes B.empty
       , identityModal = digestBytes B.empty
-      , identityWatchFinal = digestBytes B.empty
-      , identityManifest = digestBytes B.empty
-      , identityRuntime = digestBytes B.empty
+      , identityArtifacts = RelinkedArtifacts (digestBytes B.empty) (digestBytes B.empty) (digestBytes B.empty)
       , identityTaskIdentityVerified = verified
       , identityTaskEntries = entries
       , identityBankVariant = variant
       , identityPublications = publications
+      })) J.Null
+
+-- | A composed route's receipt: the qualified outcome with no guarded fetch, no halt and an intact engine
+-- stack band, the session's boot of the composed DAT, and the binding of the admitted ELF and publications.
+decodeComposedReceipt :: Expected -> ComposedInputs -> J.Value -> J.Value -> J.Value -> [Int] -> Either String ReceiptIdentity
+decodeComposedReceipt expected composed result session binding indices =
+  J.parseEither (\_ -> do
+    unless (expectedRole expected == OwnedRole) (fail "a composed image is an owned role's")
+    (outcome, trajectoryFailure, fetches, halted, bandIntact) <- J.withObject "e2e result" (\fields -> (,,,,)
+      <$> (fields J..: "outcome" :: J.Parser T.Text)
+      <*> (fields J..:? "trajectory_failure" :: J.Parser (Maybe J.Value))
+      <*> (fields J..: "fetch_guard" >>= J.withObject "fetch guard" (J..: "forbidden_fetch_count") :: J.Parser Int)
+      <*> (fields J..: "halt" >>= J.withObject "halt" (J..: "reached") :: J.Parser Bool)
+      <*> (fields J..: "engine_stack" >>= J.withObject "engine stack" (J..: "band_intact") :: J.Parser Bool)) result
+    unless (outcome == "qualified-composed-route" && trajectoryFailure == Nothing && fetches == 0 && not halted && bandIntact)
+      (fail "receipt is not a qualified composed route")
+    phases <- J.withObject "e2e result" (\fields ->
+      fields J..: "phases" >>= mapM (J.withObject "phase" (J..: "name"))) result
+    let segments = [T.drop 8 name | name <- phases, "segment " `T.isPrefixOf` name]
+    unless (not (null segments) && length (nub segments) == length segments && length segments == length indices)
+      (fail "receipt segment phases do not match its observation files")
+    checkpoint <- J.withObject "emulator session" (\fields ->
+      fields J..: "checkpoint" >>= J.withObject "checkpoint" (\c -> c J..: "directory")) session
+    unless (not (null checkpoint)) (fail "receipt has no checkpoint identity")
+    pins <- J.withObject "emulator session" (\fields ->
+      fields J..: "inputs" >>= J.withObject "session inputs" (\inputs ->
+        InputPins <$> inputs J..: "installed_dat" <*> inputs J..: "adjustment_nand" <*> inputs J..: "boot_rom"
+          <*> inputs J..: "run_document" <*> inputs J..: "model" <*> inputs J..: "procedure")) session
+    unless (pinsInstalledDat pins == composedDat composed) (fail "receipt booted a DAT other than the composed image")
+    (dat, elf, publications, rows) <- J.withObject "composed binding" (\fields -> do
+      image <- fields J..: "image"
+      (,,,) <$> fields J..: "dat_sha256"
+        <*> J.withObject "composed image" (J..: "elf_sha256") image
+        <*> J.withObject "composed image" (J..: "publications_sha256") image
+        <*> (J.withObject "composed image" (J..: "rows") image :: J.Parser [J.Value])) binding
+    unless (dat == composedDat composed && elf == composedElf composed && publications == composedPublications composed)
+      (fail "receipt binds a composed image other than the admitted one")
+    pure (ReceiptIdentity
+      { identityName = expectedName expected
+      , identityRole = expectedRole expected
+      , identityPhases = segments
+      , identityObservationCount = length indices
+      , identityPins = pins
+      , identityCheckpoint = CheckpointId (T.pack (takeFileName checkpoint))
+      , identityKernelElf = composedElf composed
+      , identityResult = digestBytes B.empty
+      , identitySession = digestBytes B.empty
+      , identityModal = digestBytes B.empty
+      , identityArtifacts = ComposedArtifacts (digestBytes B.empty) (digestBytes B.empty)
+      , identityTaskIdentityVerified = False
+      , identityTaskEntries = 0
+      , identityBankVariant = "composed"
+      , identityPublications = length rows
       })) J.Null
 
 -- Review packet ------------------------------------------------------------------------------

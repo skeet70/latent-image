@@ -46,11 +46,17 @@ data Options = Options
   , optionReceipt :: Maybe FilePath
   , optionPacket :: Maybe FilePath
   , optionDestination :: Maybe FilePath
+  , optionComposedDatSha :: Maybe String
+  , optionComposedElf :: Maybe FilePath
+  , optionComposedElfSha :: Maybe String
+  , optionComposedPublications :: Maybe FilePath
+  , optionComposedPublicationsSha :: Maybe String
   }
 
 emptyOptions :: Options
 emptyOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
   Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
+  Nothing Nothing Nothing Nothing Nothing
 
 main :: IO ()
 main = do
@@ -131,6 +137,15 @@ expectedFrom options = do
     bootRom <- required "boot-rom" (optionBootRom options)
     runDocument <- required "run-document" (optionRunDocument options)
     archiveSha <- traverse (digestValue "archive-sha256") (optionArchiveSha options)
+    composed <- case (optionComposedDatSha options, optionComposedElf options, optionComposedElfSha options
+                     , optionComposedPublications options, optionComposedPublicationsSha options) of
+      (Nothing, Nothing, Nothing, Nothing, Nothing) -> Right Nothing
+      (Just dat, Just elf, Just elfSha, Just publications, Just publicationsSha) -> do
+        datDigest <- digestValue "composed-dat-sha256" dat
+        elfDigest <- digestValue "composed-elf-sha256" elfSha
+        publicationsDigest <- digestValue "composed-publications-sha256" publicationsSha
+        Right (Just (ComposedInputs datDigest elf elfDigest publications publicationsDigest))
+      _ -> Left "a composed image needs --composed-dat-sha256, --composed-elf, --composed-elf-sha256, --composed-publications and --composed-publications-sha256"
     pure Expected
       { expectedName = T.pack name
       , expectedRole = role
@@ -152,6 +167,7 @@ expectedFrom options = do
       , expectedPrelinkedBase = optionPrelinkedBase options
       , expectedPrelinkedSize = optionPrelinkedSize options
       , expectedPins = pins
+      , expectedComposed = composed
       }
  where
   required label = maybe (Left ("missing --" ++ label)) Right
@@ -200,6 +216,7 @@ usage = do
   hPutStrLn stderr "EXPECTED: --name --role --source-commit --head-commit --sdk --fujimod-paths --trajectory --trajectory-sha256"
   hPutStrLn stderr "          --firmware --nand --boot-rom --run-document"
   hPutStrLn stderr "          [--archive --archive-sha256] [--source-identity FILE] [--checker FILE] [--bind-admission DIR]"
+  hPutStrLn stderr "          [--composed-dat-sha256 --composed-elf --composed-elf-sha256 --composed-publications --composed-publications-sha256]"
   exitFailure
 
 parseOptions :: [String] -> Either String Options
@@ -233,6 +250,11 @@ parseOptions = go emptyOptions
   go options ("--receipt" : value : rest) = go options {optionReceipt = Just value} rest
   go options ("--packet" : value : rest) = go options {optionPacket = Just value} rest
   go options ("--destination" : value : rest) = go options {optionDestination = Just value} rest
+  go options ("--composed-dat-sha256" : value : rest) = go options {optionComposedDatSha = Just value} rest
+  go options ("--composed-elf" : value : rest) = go options {optionComposedElf = Just value} rest
+  go options ("--composed-elf-sha256" : value : rest) = go options {optionComposedElfSha = Just value} rest
+  go options ("--composed-publications" : value : rest) = go options {optionComposedPublications = Just value} rest
+  go options ("--composed-publications-sha256" : value : rest) = go options {optionComposedPublicationsSha = Just value} rest
   go _ (unexpected : _) = Left ("unexpected argument " ++ unexpected)
 
 readHexWord :: String -> Maybe Word32

@@ -183,6 +183,7 @@ haskell_library(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":saclac-artifact",
+        ":saclac-render-unit",
         "//replacement/display_scanout:display-scanout-artifact",
         "//replacement/fixed_image:contract",
         "//replacement/rtos_platform:aggregate",
@@ -392,11 +393,23 @@ haskell_binary(
 )
 
 haskell_library(
-    name = "saclac-artifact",
-    srcs = ["Replacement/Saclac/Artifact.hs", "Replacement/Saclac/RenderUnit.hs"],
+    name = "saclac-render-unit",
+    srcs = ["Replacement/Saclac/RenderUnit.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        "//host:base",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
+haskell_library(
+    name = "saclac-artifact",
+    srcs = ["Replacement/Saclac/Artifact.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":saclac-render-unit",
         "//emulation:case-sha256",
         "//emulation:image4-staging-lib",
         "//emulation:mutation",

@@ -7,3 +7,4 @@ include "engine";
 | .before_unload |= map(.reads += engine_reads)
 | .after_unload |= map(.reads += engine_reads)
 | render_trajectory
+| composed_trajectory
