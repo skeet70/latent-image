@@ -36,12 +36,16 @@ pub enum HaltClass {
     ReportRange = 3,
     /// A menu event state the composed tables cannot hold; `argument` is the refusal code.
     EngineState = 4,
-    /// An engine event entered while another runs; `argument` is the inner kind.
-    NestedEngine = 5,
     /// A presenter event other than `0x816`; `argument` is the event.
     PresenterEvent = 6,
     /// A presenter node id past the `0x816` switch; `argument` is the id.
     PresenterNode = 7,
+    /// `rb_menu_engine_entry` entered while the engine stack is in use;
+    /// `argument` is the entering call's return address.
+    EngineBusy = 8,
+    /// A guard band word changed when the engine returned; `argument` is its
+    /// address.
+    EngineStackGuard = 9,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

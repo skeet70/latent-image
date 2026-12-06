@@ -145,7 +145,7 @@ main = do
       refuses "engine data permissions" enginePolicy
         (changeSection ".menu_engine_data" (\s -> s {sectionFlags = sectionFlags s .|. 4}) engineImage)
         (engineDataStart extents) (LayoutProblem (SectionExtent ".menu_engine_data"))
-  let engineEntry = maybe (error "missing engine entry") symbolValue (find ((== "rb_menu_engine_entry") . symbolName) (elfSymbols engineImage))
+  let engineEntry = maybe (error "missing engine apply") symbolValue (find ((== "rb_menu_engine_apply") . symbolName) (elfSymbols engineImage))
       deep = either error id (parseElf (patch engineImage engineBytes engineEntry 0xe24dda01))
       recursive = either error id (parseElf (patch engineImage engineBytes engineEntry (0xebfffffe)))
   refuses "task stack budget" enginePolicy deep (textStart engineLayout) StackBudgetViolation

@@ -2,14 +2,77 @@
 .arm
 
 @ The published branch at 0x00bf95c8 lands here with the stage event in r0-r3;
-@ rb_menu_engine_apply returns FUN_00bf95c8's result.
+@ rb_menu_engine_apply returns FUN_00bf95c8's result. The engine runs on its
+@ own stack, [__rb_menu_engine_stack_limit, __rb_menu_engine_stack_top), above
+@ the painted guard band [__rb_menu_engine_stack_bottom,
+@ __rb_menu_engine_stack_limit) (menu/recipe_bank_ram_engine.ld). An entry
+@ while the stack is in use halts with HaltClass::EngineBusy and the entering
+@ call's return address; a band word other than RB_MENU_ENGINE_STACK_PAINT at
+@ return halts with HaltClass::EngineStackGuard and that word's address. A frame
+@ larger than the band can step over it, and the band is read only at return.
+.equ RB_UNIT_MENU_DISPATCH, 2
+.equ RB_HALT_ENGINE_BUSY, 8
+.equ RB_HALT_ENGINE_STACK_GUARD, 9
+@ The fill of .menu_engine_data in menu/recipe_bank_ram_engine.ld.
+.equ RB_MENU_ENGINE_STACK_PAINT, 0xa5c3c3a5
+
 .section .text.rb_menu_engine_entry,"ax",%progbits
 .balign 4
 .global rb_menu_engine_entry
 .type rb_menu_engine_entry,%function
 rb_menu_engine_entry:
-    b       rb_menu_engine_apply
+    movw    r12, #:lower16:rb_menu_engine_stack_state
+    movt    r12, #:upper16:rb_menu_engine_stack_state
+    str     lr, [r12, #8]
+    ldr     lr, [r12]
+    cmp     lr, #0
+    bne     .Lrb_menu_engine_busy
+    mov     lr, #1
+    str     lr, [r12]
+    str     sp, [r12, #4]
+    movw    r12, #:lower16:__rb_menu_engine_stack_top
+    movt    r12, #:upper16:__rb_menu_engine_stack_top
+    mov     sp, r12
+    bl      rb_menu_engine_apply
+    movw    r1, #:lower16:__rb_menu_engine_stack_bottom
+    movt    r1, #:upper16:__rb_menu_engine_stack_bottom
+    movw    r2, #:lower16:__rb_menu_engine_stack_limit
+    movt    r2, #:upper16:__rb_menu_engine_stack_limit
+    movw    r3, #(RB_MENU_ENGINE_STACK_PAINT & 0xffff)
+    movt    r3, #(RB_MENU_ENGINE_STACK_PAINT >> 16)
+1:
+    ldr     r12, [r1], #4
+    cmp     r12, r3
+    bne     .Lrb_menu_engine_guard
+    cmp     r1, r2
+    blo     1b
+    movw    r12, #:lower16:rb_menu_engine_stack_state
+    movt    r12, #:upper16:rb_menu_engine_stack_state
+    ldr     sp, [r12, #4]
+    ldr     lr, [r12, #8]
+    mov     r1, #0
+    str     r1, [r12]
+    bx      lr
+.Lrb_menu_engine_busy:
+    ldr     r2, [r12, #8]
+    mov     r1, #RB_HALT_ENGINE_BUSY
+    mov     r0, #RB_UNIT_MENU_DISPATCH
+    bl      rb_unit_halt
+.Lrb_menu_engine_guard:
+    sub     r2, r1, #4
+    mov     r1, #RB_HALT_ENGINE_STACK_GUARD
+    mov     r0, #RB_UNIT_MENU_DISPATCH
+    bl      rb_unit_halt
 .size rb_menu_engine_entry, .-rb_menu_engine_entry
+
+@ Busy word, the caller's sp and the caller's lr.
+.section .data.rb_menu_engine_stack_state,"aw",%progbits
+.balign 4
+.global rb_menu_engine_stack_state
+.type rb_menu_engine_stack_state,%object
+rb_menu_engine_stack_state:
+    .word   0, 0, 0
+.size rb_menu_engine_stack_state, .-rb_menu_engine_stack_state
 
 .macro RB_MENU_ENGINE_CALL name, addr
 .section .text.\name,"ax",%progbits

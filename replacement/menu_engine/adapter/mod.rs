@@ -187,10 +187,7 @@ impl EngineServices for Stock {
     }
 }
 
-/// The in-progress state, in bank data: task 1's stack is 0xc00 bytes. A
-/// nested entry, from a stock service the outer event called, decodes the
-/// block the outer event wrote before the call and leaves its own final
-/// state here and in the block, as stock leaves the block.
+/// The in-progress state, in bank data.
 static mut ENGINE_STATE: EngineState = EngineState::EMPTY;
 
 /// `ENGINE_STATE` by its link address, so the engine's frames carry no
@@ -201,8 +198,7 @@ impl core::ops::Deref for StaticState {
     type Target = EngineState;
 
     fn deref(&self) -> &EngineState {
-        // SAFETY: the engine runs on task 1 only; a nested entry runs inside
-        // an outer service call, which holds no reference across it.
+        // SAFETY: `rb_menu_engine_entry` admits one engine call at a time.
         unsafe { &*core::ptr::addr_of!(ENGINE_STATE) }
     }
 }

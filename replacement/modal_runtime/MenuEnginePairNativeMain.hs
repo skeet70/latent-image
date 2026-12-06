@@ -6,7 +6,9 @@
 -- linked engine kernel under the same regions, from the same block over real image-4 nodes, with
 -- the same service stubs at `0xd52684`, `0xd588b8` and `0xd5b350`. A pair passes when both return,
 -- return the same value, restore the callee-saved registers and leave the same block, snapshot
--- slots, last-move pair and service log. The owned run maps the stock bodies without execute
+-- slots, last-move pair and service log. A scenario whose notification enters the wrapper again
+-- passes when stock returns and the owned run stops at `rb_unit_halt_site` with `EngineBusy` and
+-- the stub's return address recorded. The owned run maps the stock bodies without execute
 -- permission, so a transfer into them stops it.
 --
 -- usage: menu-engine-pair-native --runner RUNNER --elf KERNEL_ELF --id4 ID4 --id5 ID5 --loader LOADER --out DIR
@@ -322,6 +324,8 @@ data Context = Context
   , contextSegments :: [(Word32, B.ByteString, Permission)]
   , contextOwnedFunctions :: [(Word32, Word32)]
   , contextOwnedEntry :: Word32
+  , contextHaltSite :: Word32
+  , contextHaltRecord :: Word32
   }
 
 id4Base, id5Base, loaderBase :: Word32
@@ -444,21 +448,51 @@ runSpec context spec = do
 logRecords :: NativeObservation -> Int
 logRecords observation = fromIntegral (readWordAt (regionBytesOf observation (RegionId "stub-data")) (fromIntegral logCount))
 
-problemsOf :: NativeObservation -> NativeObservation -> [String]
-problemsOf stock owned =
+-- | `UnitEntry::MenuDispatch` and `HaltClass::EngineBusy` (`menu_engine::halt`).
+menuDispatchEntry, engineBusyClass :: Word32
+menuDispatchEntry = 2
+engineBusyClass = 8
+
+-- | The return address of the notification stub's nested call.
+nestedReturn :: Word32
+nestedReturn = stubAddress Notify + 4 * fromIntegral (1 + length (takeWhile (/= blx r12) (stubCode Notify)))
+
+-- | `rb_unit_halt_record` after the owned run: magic, entry, class, argument and the halting
+-- call's return address.
+haltRecord :: Context -> NativeObservation -> [Word32]
+haltRecord context observation = case [base | (base, bytes, _) <- contextSegments context, base <= at, at + 20 <= base + fromIntegral (B.length bytes)] of
+  base : _ ->
+    let bytes = regionBytesOf observation (RegionId ("kernel-" ++ drop 2 (hexWord32 base)))
+     in [readWordAt bytes (fromIntegral (at - base) + offset) | offset <- [0, 4 .. 16]]
+  [] -> []
+ where
+  at = contextHaltRecord context
+
+problemsOf :: Context -> Scenario -> NativeObservation -> NativeObservation -> [String]
+problemsOf context scenario stock owned =
   [ "stock status " ++ runnerStatusLabel (nativeStatus stock) | nativeStatus stock /= Returned ]
-    ++ [ "owned status " ++ runnerStatusLabel (nativeStatus owned) | nativeStatus owned /= Returned ]
-    ++ concat
-      [ [ "r0 stock " ++ hexWord32 (registerValue stock R0) ++ ", owned " ++ hexWord32 (registerValue owned R0) | registerValue stock R0 /= registerValue owned R0 ]
-          ++ [ label ++ " register " ++ show register ++ " not restored"
-             | (label, observation) <- [("stock", stock), ("owned", owned)]
-             , (register, value) <- calleeSaved ++ [(Sp, stackPointer)]
-             , registerValue observation register /= value ]
-          ++ [ name ++ " differs at " ++ show (take 6 differing)
-             | name <- comparedRegions
-             , let differing = [change | change@(offset, _, _) <- changedWords (regionBytesOf stock (RegionId name)) (regionBytesOf owned (RegionId name)), (name, offset) /= ("stub-data", hexWord32 nestedEntry)]
-             , not (null differing) ]
-      | nativeStatus stock == Returned && nativeStatus owned == Returned ]
+    ++ case scenarioNested scenario of
+      Just _ ->
+        [ "owned run stopped " ++ runnerStatusLabel (nativeStatus owned) ++ " at " ++ hexWord32 (registerValue owned Pc) ++ ", not at rb_unit_halt_site"
+        | registerValue owned Pc /= contextHaltSite context ]
+          ++ [ "owned halt record " ++ unwords (map hexWord32 record)
+             | let record = haltRecord context owned
+             , case record of
+                 [_, entry, class_, argument, _] -> (entry, class_, argument) /= (menuDispatchEntry, engineBusyClass, nestedReturn)
+                 _ -> True ]
+      Nothing ->
+        [ "owned status " ++ runnerStatusLabel (nativeStatus owned) | nativeStatus owned /= Returned ]
+          ++ concat
+            [ [ "r0 stock " ++ hexWord32 (registerValue stock R0) ++ ", owned " ++ hexWord32 (registerValue owned R0) | registerValue stock R0 /= registerValue owned R0 ]
+                ++ [ label ++ " register " ++ show register ++ " not restored"
+                   | (label, observation) <- [("stock", stock), ("owned", owned)]
+                   , (register, value) <- calleeSaved ++ [(Sp, stackPointer)]
+                   , registerValue observation register /= value ]
+                ++ [ name ++ " differs at " ++ show (take 6 differing)
+                   | name <- comparedRegions
+                   , let differing = [change | change@(offset, _, _) <- changedWords (regionBytesOf stock (RegionId name)) (regionBytesOf owned (RegionId name)), (name, offset) /= ("stub-data", hexWord32 nestedEntry)]
+                   , not (null differing) ]
+            | nativeStatus stock == Returned && nativeStatus owned == Returned ]
 
 changedWords :: B.ByteString -> B.ByteString -> [(String, String, String)]
 changedWords left right =
@@ -471,7 +505,7 @@ runScenario context scenario = do
   stock <- runSpec context (caseSpec context Original scenario)
   owned <- runSpec context (caseSpec context Owned scenario)
   let calls = logRecords stock
-      problems = problemsOf stock owned ++ ["stock made no service call" | calls == 0 && scenarioId scenario `notElem` quiet]
+      problems = problemsOf context scenario stock owned ++ ["stock made no service call" | calls == 0 && scenarioId scenario `notElem` quiet]
   pure (Outcome (scenarioId scenario) stock owned problems)
  where
   quiet = ["page-down", "page-up", "page-node-word-zero", "zero-step", "default-arm", "no-parent", "no-child", "no-node-push", "empty-slot-open"]
@@ -483,7 +517,7 @@ runControl context = do
       altered = scenario {scenarioInitialRows = 0xa5 : drop 1 (scenarioInitialRows scenario)}
   stock <- runSpec context (caseSpec context Original scenario)
   owned <- runSpec context ((caseSpec context Owned altered) {caseId = "menu-engine-pair-control-initial-row-owned"})
-  pure ("control-initial-row", not (null (problemsOf stock owned)))
+  pure ("control-initial-row", not (null (problemsOf context scenario stock owned)))
 
 main :: IO ()
 main = do
@@ -523,14 +557,15 @@ main = do
         | s <- ELF.elfSymbols elf, ELF.symbolKind s == ELF.FunctionSymbol, ELF.symbolSize s > 0, inRuntime (ELF.symbolValue s) ]
       probe = symbol "rb_ui_probe_visit"
       patched = [(base, if base <= probe && probe < base + fromIntegral (B.length bytes) then overlay bytes (fromIntegral (probe - base)) (assemble [0xe12fff1e]) else bytes, permission) | (base, bytes, permission) <- segments]
-  path <- either (fail . show) pure (S.stackPath elf inRuntime "rb_menu_engine_entry")
+  path <- either (fail . show) pure (S.stackPath elf inRuntime "rb_menu_engine_apply")
   let stack = S.pathBytes path
   modal <- either (fail . show) pure (S.stackDepth elf inRuntime "rb_modal_entry")
   let bound = S.checkEngineStack S.taskOneBudget elf inRuntime
-  putStrLn ("EngineStack: engine " ++ show stack ++ ", modal " ++ show modal ++ ", " ++ either id (const "within the task-1 bound") bound)
+      boundText = either id (\report -> "within the engine stack's " ++ show (S.reportEngineStack report) ++ " bytes") bound
+  putStrLn ("EngineStack: engine " ++ show stack ++ " on the engine stack, modal " ++ show modal ++ ", " ++ boundText)
   putStrLn ("owned engine stack path: " ++ unwords [S.frameSymbol frame ++ "=" ++ show (S.frameBytes frame) | frame <- S.pathFrames path])
   createDirectoryIfMissing True output
-  let context = Context runner output id4 id5 loader patched (dedupe functions) (symbol "rb_menu_engine_entry")
+  let context = Context runner output id4 id5 loader patched (dedupe functions) (symbol "rb_menu_engine_entry") (symbol "rb_unit_halt_site") (symbol "rb_unit_halt_record")
   outcomes <- forM scenarios (runScenario context)
   control <- runControl context
   let failed = filter (not . null . outcomeProblems) outcomes
@@ -545,9 +580,9 @@ main = do
     , "control" .= object ["id" .= fst control, "differs" .= snd control]
     , "owned_engine_stack_bytes" .= stack
     , "owned_modal_stack_bytes" .= modal
-    , "engine_stack_bound" .= either id (const "within the task-1 bound") bound ]))
+    , "engine_stack_bound" .= boundText ]))
   mapM_ (\outcome -> putStrLn (outcomeId outcome ++ ": " ++ show (outcomeProblems outcome))) failed
-  putStrLn ("ran " ++ show (length outcomes) ++ " stock/owned pairs: " ++ show (length outcomes - length failed) ++ " equal; owned engine stack "
+  putStrLn ("ran " ++ show (length outcomes) ++ " stock/owned pairs: " ++ show (length outcomes - length failed) ++ " as expected; owned engine stack "
     ++ show stack ++ " bytes; control " ++ (if snd control then "differs as required" else "FAILED"))
   when (not (null failed) || not (snd control)) exitFailure
  where
