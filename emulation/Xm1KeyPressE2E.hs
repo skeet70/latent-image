@@ -287,7 +287,9 @@ installedExperiment = "hello"
 bytesHex :: B.ByteString -> String
 bytesHex = concatMap (\byte -> let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits) . B.unpack
 
--- | Every RAM word press-key's preflight reads, as hex, by name.
+-- | Every RAM word press-key's preflight reads, as hex, by name. Every one but
+-- the output descriptor must hold a fixed value; the stock query callback
+-- rewrites the descriptor on ff80 queries, and press-key restores what it read.
 pressKeyWords :: Emulator -> IO [(String, String)]
 pressKeyWords emulator = forM regions $ \(label, address, count) -> (,) label . bytesHex <$> emulatorReadMemory emulator address count
   where
@@ -296,6 +298,9 @@ pressKeyWords emulator = forM regions $ \(label, address, count) -> (,) label . 
       , ("key_notification_sink", unAddress keyNotificationSink, 4), ("device_notification_callback", unAddress deviceNotificationCallback, 4)
       , ("query_output_descriptor", unAddress R.queryOutputAddress, 8) ]
       ++ [ (pathEntryName entry, unAddress (pathEntryAddress entry), 8) | entry <- keyPathEntries ]
+
+requiredWords :: [(String, String)] -> [(String, String)]
+requiredWords = filter ((/= "query_output_descriptor") . fst)
 
 symbolIn :: String -> B.ByteString -> Either String Word32
 symbolIn name document = case eitherDecodeStrict' document of
@@ -365,7 +370,7 @@ runInstalled emulator workspace receipt = do
         KeyPressed _ -> True
         _ -> False
       checks =
-        [ ("ram-push left every word press-key reads as before the install", installedWords == stockWords)
+        [ ("ram-push left every word press-key requires at its value before the install", requiredWords installedWords == requiredWords stockWords)
         , ("stock OK after the install changed the UI", armObservation stimulusArm /= before)
         , ("the installed hook counted the stock OK", helloCalls helloStimulus > helloCalls helloInstalled)
         , ("press-key completed with the experiment installed", completed)
@@ -374,7 +379,7 @@ runInstalled emulator workspace receipt = do
         , ("press-key left every word it reads and every installed publication as it found them"
           , pressWords == installedWords && and [ current == R.unWordValue (R.publicationNew publication) | (publication, current) <- publications ])
         , ("ram-unload completed after press-key", unloaded == R.RamUnloaded)
-        , ("ram-unload restored every word press-key reads to its stock value", unloadWords == stockWords) ]
+        , ("ram-unload left every word press-key requires at its value before the install", requiredWords unloadWords == requiredWords stockWords) ]
       passed = all snd checks
       wordsValue entries = object [ K.fromString label .= value | (label, value) <- entries ]
       record = object
