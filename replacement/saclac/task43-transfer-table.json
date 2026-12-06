@@ -318,6 +318,165 @@
       ]
     },
     {
+      "symbol": "_RNvNtCs6ECFkKPbTyO_19xm1_power_lifecycle14callback_slots13call_argument",
+      "word": 3778019089,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} tail-calls the CallbackRegistry::resolve result for its word, which is always the word itself (insert stores address = word; an unregistered word is entered only inside ADMITTED). Its only callers are xm1_power_record_helper_efab18 (0xab02c8, word [0x169d09c], command 7 parameter block word 0) and xm1_power_record_helper_efae88 (0xab033c, word [0x169d0d8], command 8 word 0); the bank has no other branch to it and no literal of its address. Owned driver::run writes a block only by copying a received 0x3b00+k payload from offset 0 (0xa9bf0c..0xa9bfa0, PARAMETER_BLOCKS at 0xb96f3c); no owned store reaches either word, and CommandMemory::set_word is used only for LensDrive word 3. In images 4, 5, 6 and the bank, operations 0x3b07/0x3b08 are formed only by s53c_dispatch_record_packet 0xef9a94 (add r0, r0, #0x3b00); its only k=7 call is 0xef9130 in s53c_post_record_command_07 0xef9064 and its only k=8 call is 0xef9194 in s53c_post_record_command_08 0xef913c, and each stores its r0 as payload word 0. Their only callers load r0 by movw/movt: 0xe7a2b0 -> 0xe6efd4, 0xe7b298 -> 0xe7f9ec, 0xe833b0 -> 0xe6f100 (command 7); 0xe6f908 -> 0xe6c364 (command 8). The bank holds 0xef9064/0xef913c only as unread COMMANDS.producer data. The initial BSS word 0 resolves Invalid and is not called. Stock enters the same words at 0xefae7c and 0xefaf18; task43-final-callback-capture observed 0xe7f9ec written to 0x169d09c. Premise: no stock task re-posts a received 0x3b07/0x3b08 header.",
+      "targets": [
+        {
+          "retained": 15134676
+        },
+        {
+          "retained": 15202796
+        },
+        {
+          "retained": 15134976
+        },
+        {
+          "retained": 15123300
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services11diagnostics6native7publish",
+      "word": 3778019122,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} is reached only when word 0x4004f15c is neither 0 nor 0x6470fc (0x6470fc takes the direct bl at 0xab07ac). The word is loader-A BSS. Its only store is kernel0 setter 0x41548 (str at 0x41558, unchanged in the candidate loader A), called only from 0x647390 and 0x6473cc, each with r0 = 0x6470fc by movw/movt. Images 4, 5, 6, the candidate loaders and the bank hold no other branch, literal or movw/movt of 0x41548; the bank holds 0x4004f15c only in the load literal 0xab0850 and XM1_KERNEL_BOUNDARY. StackBounds traceCallbacks = [0x6470fc] (S3). The row declares the word's one nonzero value, 0x6470fc; stock enters the same cell at 0x41598 (its stock same-cell dispatch record in task43-retained-provenance.jsonl).",
+      "targets": [
+        {
+          "retained": 6582524
+        }
+      ]
+    },
+    {
+      "symbol": "xm1_power_current_task",
+      "word": 3778019088,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} tail-calls [[0x96bd20 + 4*core] + 0x16c], with core from xm1_rtos_own_first_slot_1618 (osal::native::core). Block word +0x16c is 0x4118c (platform A SERVICES[91]; stock loader A stores the same word), where platform A places the veneer to xm1_rtos_own_first_slot_16c, 24 B in task43-platform-stack.json. Task 43 runs on kernel A, core 0: its class word 0x7cad9c[42] (0x7cae44) is 1 and 0x725dd8 creates it through A's task-create slot (reports/af-observation-plan.md:412), so [0x96bd20 + 4*core] is 0x4004dae0, the candidate loader-A header word at 0x40010 (B's block 0x400ddaa0 would apply only on core 1). Platform A's xm1_primary_initializer_publish (0x4d1a8, reached from xm1_rtos_kernel_publish_interfaces_a at 0x40430) copies the 93 SERVICES words at 0x450f4 to 0x4004dae0+4n, the same words stock loader A stores at 0x40430..0x409ac; published slot words stay fixed (StackBounds S1). Agrees with GroupsKernel's slot-table finding, checked independently from the bytes.",
+      "targets": [
+        {
+          "retained": 266636
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "word": 3778019120,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "r5 is interface()'s block, [0x96bd20 + 4*core]; {site} calls [r5 + 0x148]. Block word +0x148 is 0x4cbd8 (platform A SERVICES[82]; stock loader A stores the same word), where platform A places the veneer to xm1_rtos_own_first_slot_148, 8 B in task43-platform-stack.json. Task 43 runs on kernel A, core 0: its class word 0x7cad9c[42] (0x7cae44) is 1 and 0x725dd8 creates it through A's task-create slot (reports/af-observation-plan.md:412), so [0x96bd20 + 4*core] is 0x4004dae0, the candidate loader-A header word at 0x40010 (B's block 0x400ddaa0 would apply only on core 1). Platform A's xm1_primary_initializer_publish (0x4d1a8, reached from xm1_rtos_kernel_publish_interfaces_a at 0x40430) copies the 93 SERVICES words at 0x450f4 to 0x4004dae0+4n, the same words stock loader A stores at 0x40430..0x409ac; published slot words stay fixed (StackBounds S1). Agrees with GroupsKernel's slot-table finding, checked independently from the bytes.",
+      "targets": [
+        {
+          "retained": 314328
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "word": 3778019125,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "r5 is loaded at 0xab0e70 from [block + 0x170], with block = interface() = [0x96bd20 + 4*core]; {site} calls r5. Block word +0x170 is 0x411cc (platform A SERVICES[92]; stock loader A stores the same word), where platform A places the veneer to xm1_rtos_fixed_pool_poll_unchecked, 112 B in task43-platform-stack.json. Task 43 runs on kernel A, core 0: its class word 0x7cad9c[42] (0x7cae44) is 1 and 0x725dd8 creates it through A's task-create slot (reports/af-observation-plan.md:412), so [0x96bd20 + 4*core] is 0x4004dae0, the candidate loader-A header word at 0x40010 (B's block 0x400ddaa0 would apply only on core 1). Platform A's xm1_primary_initializer_publish (0x4d1a8, reached from xm1_rtos_kernel_publish_interfaces_a at 0x40430) copies the 93 SERVICES words at 0x450f4 to 0x4004dae0+4n, the same words stock loader A stores at 0x40430..0x409ac; published slot words stay fixed (StackBounds S1). Agrees with GroupsKernel's slot-table finding, checked independently from the bytes.",
+      "targets": [
+        {
+          "retained": 266700
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "word": 3778019122,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} calls r2, which is [sp, #0x8] stored once at 0xab0e60 from [block + 0xac], or from [block + 0xb0] when the +0x148 call at 0xab0e4c returns 1 (block = interface()). Block words +0xac and +0xb0 are 0x49308 and 0x49528 (platform A SERVICES[43] and [44]; stock loader A stores the same words), the veneers to xm1_rtos_data_queue_send_poll and xm1_rtos_data_queue_send_poll_handler, 668 B each in task43-platform-stack.json. Calls between 0xab0e60 and {site} receive no pointer to sp+8. Task 43 runs on kernel A, core 0: its class word 0x7cad9c[42] (0x7cae44) is 1 and 0x725dd8 creates it through A's task-create slot (reports/af-observation-plan.md:412), so [0x96bd20 + 4*core] is 0x4004dae0, the candidate loader-A header word at 0x40010 (B's block 0x400ddaa0 would apply only on core 1). Platform A's xm1_primary_initializer_publish (0x4d1a8, reached from xm1_rtos_kernel_publish_interfaces_a at 0x40430) copies the 93 SERVICES words at 0x450f4 to 0x4004dae0+4n, the same words stock loader A stores at 0x40430..0x409ac; published slot words stay fixed (StackBounds S1). Agrees with GroupsKernel's slot-table finding, checked independently from the bytes.",
+      "targets": [
+        {
+          "retained": 299784
+        },
+        {
+          "retained": 300328
+        },
+        {
+          "retained": 309944
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native7post_to",
+      "word": 3778019122,
+      "occurrence": 1,
+      "loads_target": false,
+      "evidence": "{site} calls r2, which is [sp, #0x4] stored once at 0xab0e68 from [block + 0xf8] (block = interface()); calls between 0xab0e68 and {site} receive no pointer to sp+4. Block word +0xf8 is 0x4bab8 (platform A SERVICES[62]; stock loader A stores the same word), the veneer to xm1_rtos_fixed_pool_release, 284 B in task43-platform-stack.json. Task 43 runs on kernel A, core 0: its class word 0x7cad9c[42] (0x7cae44) is 1 and 0x725dd8 creates it through A's task-create slot (reports/af-observation-plan.md:412), so [0x96bd20 + 4*core] is 0x4004dae0, the candidate loader-A header word at 0x40010 (B's block 0x400ddaa0 would apply only on core 1). Platform A's xm1_primary_initializer_publish (0x4d1a8, reached from xm1_rtos_kernel_publish_interfaces_a at 0x40430) copies the 93 SERVICES words at 0x450f4 to 0x4004dae0+4n, the same words stock loader A stores at 0x40430..0x409ac; published slot words stay fixed (StackBounds S1). Agrees with GroupsKernel's slot-table finding, checked independently from the bytes.",
+      "targets": [
+        {
+          "retained": 299784
+        },
+        {
+          "retained": 300328
+        },
+        {
+          "retained": 309944
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6native9interface",
+      "word": 3778019120,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} calls [[0x96bd20] + 0x1618]. [0x96bd20] is loader A's block 0x4004dae0 on every core (published from the loader-A header word 0x40010), and platform A's xm1_primary_initializer_publish stores 0x412bc at 0x4004f0f8 (+0x1618) at 0x4d200, as stock loader A does at 0x408b4. Platform A places the veneer to xm1_rtos_own_first_slot_1618 there, 8 B in task43-platform-stack.json. Published slot words stay fixed (S1).",
+      "targets": [
+        {
+          "retained": 266940
+        }
+      ]
+    },
+    {
+      "symbol": "xm1_power_service_post_trace",
+      "word": 3778019089,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} is reached only when word 0x4089ea94 is neither 0x723330 (return at 0xab0fa4) nor 0x726478 (direct b to append_service_event at 0xab0fc0). The word starts as image-4 data 0x723330 (0x89ea94). Its only store is dispatch_set_message_trace 0x724cbc (str at 0x724ccc), called only at 0x69d1f8 with r0 = 0x726478 (owned root_task installs the same word). Images 4, 5, 6, the candidate loaders and the bank hold no other branch, literal or movw/movt of 0x724cbc; the bank only loads 0x4089ea94 (literal 0xab0ff4) and no installer for xm1_power_owned_service_trace is linked. Agrees with GroupsKernel's writer finding, checked independently from the bytes. The row declares the word's whole value set, 0x723330 and 0x726478; stock enters the same cell at 0x7250cc (its stock same-cell dispatch records in task43-retained-provenance.jsonl).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7496824
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvNtNtCscXXqLdmqdgi_18xm1_power_services11diagnostics6native14dispatch_error",
+      "word": 3778019089,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} is reached only when word 0x4089ea8c is neither 0x723330 (return at 0xab1164) nor 0x72835c (direct b to xm1_power_diagnostic_report_status at 0xab1180). The word starts as image-4 data 0x723330 (0x89ea8c). Its only store is dispatch_set_error_callback 0x725b54 (str at 0x725b64), called only at 0x69d184 with r0 = 0x72835c (J7 error-callback-writers; owned root_task installs the same word). The bank only loads 0x4089ea8c (literals 0xaa9530, 0xaa9734, 0xaa99a4, 0xab11b4) and links no installer for xm1_power_diagnostic_report_status. Agrees with GroupsKernel's writer finding, checked independently from the bytes. The row declares the word's whole value set, 0x723330 and 0x72835c; stock enters the same cell at 0x7233ac (its stock same-cell dispatch records in task43-retained-provenance.jsonl).",
+      "targets": [
+        {
+          "retained": 7484208
+        },
+        {
+          "retained": 7504732
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXs_NtNtCscXXqLdmqdgi_18xm1_power_services13shutdown_rtos6nativeNtB4_18NativeShutdownRtosNtNtB8_8shutdown12ShutdownRtos12current_task",
+      "word": 3778019088,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "{site} tail-calls [block + 0x16c] with block = interface() = [0x96bd20 + 4*core]. Block word +0x16c is 0x4118c (platform A SERVICES[91]; stock loader A stores the same word), where platform A places the veneer to xm1_rtos_own_first_slot_16c, 24 B in task43-platform-stack.json. Task 43 runs on kernel A, core 0: its class word 0x7cad9c[42] (0x7cae44) is 1 and 0x725dd8 creates it through A's task-create slot (reports/af-observation-plan.md:412), so [0x96bd20 + 4*core] is 0x4004dae0, the candidate loader-A header word at 0x40010 (B's block 0x400ddaa0 would apply only on core 1). Platform A's xm1_primary_initializer_publish (0x4d1a8, reached from xm1_rtos_kernel_publish_interfaces_a at 0x40430) copies the 93 SERVICES words at 0x450f4 to 0x4004dae0+4n, the same words stock loader A stores at 0x40430..0x409ac; published slot words stay fixed (StackBounds S1). Agrees with GroupsKernel's slot-table finding, checked independently from the bytes.",
+      "targets": [
+        {
+          "retained": 266636
+        }
+      ]
+    },
+    {
       "symbol": "_RNvMs0_NtNtCsbHM9ifSs3iD_23xm1_saclac_focus_search8contrast11peak_searchNtB5_6Series5taken",
       "word": 3778019121,
       "occurrence": 0,

@@ -63,10 +63,11 @@ refused "an untraceable site on a loads_target row" "loads no value computable f
 "$jq" -r '.sites[].symbol' "$declaration" > "$work/declared-symbols"
 read -r untraced word < <("$transfers" describe "$elf" "$work/inventory.json" | sort | awk -F '\t' '
   FNR == NR {declared[$0] = 1; next}
-  !($2 in declared) {key = $2 " " $3; total[key]++; if ($5 == "unresolved") unresolved[key]++}
-  END {for (key in total) if (total[key] == 2 && unresolved[key] == 2) {print key; exit}}' "$work/declared-symbols" -)
-declared --arg s "$untraced" --argjson w "$((word))" \
-  '.sites += [{symbol: $s, word: $w, occurrence: 0, evidence: "a", targets: [{retained: 16018464}]}, {symbol: $s, word: $w, occurrence: 1, evidence: "b", targets: [{retained: 16018468}]}]'
+  $2 in declared {key = $2 " " $3; total[key]++; if ($5 == "unresolved") unresolved[key]++}
+  END {for (key in total) if (total[key] >= 2 && unresolved[key] == total[key]) {print key; exit}}' "$work/declared-symbols" -)
+declared --arg s "$untraced" --argjson w "$((word))" '
+  [.sites | to_entries[] | select(.value.symbol == $s and .value.word == $w) | .key][0:2] as [$a, $b]
+  | .sites[$a] += {evidence: "a", targets: [{retained: 16018464}]} | .sites[$b] += {evidence: "b", targets: [{retained: 16018468}]}'
 refused "two untraceable sites with different targets" "has rows with different targets, and more than one binds a site whose loaded value cannot be computed" "$symbols" "$fields" "$work/declaration.json"
 
 declared '[.sites | to_entries | group_by([.value.symbol, .value.word])[] | select(length == 2 and .[0].value.targets == .[1].value.targets)][0] as [$a, $b] | .sites[$b.key].occurrence = $a.value.occurrence'
