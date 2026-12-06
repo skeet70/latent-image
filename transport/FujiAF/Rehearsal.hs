@@ -261,8 +261,9 @@ rehearseRamUnload state = do
 -- journaled and the codes the camera's channel 1 received.
 rehearseKeyPress :: Key.Key -> Key.HoldMs -> IO ()
 rehearseKeyPress key hold = do
-  putStrLn ("rehearsal: press-key "++Key.keyName key++"; no native provider, USB enumeration or camera execution;hold-ms="++show (Key.holdMilliseconds hold))
-  putStrLn ("bootstrap at 0x01469b20: "++P.hexBytes (B.unpack Key.keyEventBootstrapBytes))
+  putStrLn ("rehearsal: press-key "++Key.keyName key++"; no native provider, USB enumeration or camera execution"
+    ++(if Key.keyHolds key then ";hold-ms="++show (Key.holdMilliseconds hold) else ""))
+  putStrLn ("bootstrap at 0x01469b20: "++P.hexBytes (B.unpack (Key.bootstrapBytesFor key)))
   tick <- newIORef 1000000000
   let clock = TimedClock (atomicModifyIORef' tick (\n -> (n+1000,n))) (\ms -> modifyIORef' tick (+ fromIntegral ms*1000000))
   camera <- newKeyEventCamera stockKeyCameraState (readIORef tick)
@@ -277,7 +278,7 @@ rehearseKeyPress key hold = do
   let completed = case outcome of
         Key.KeyPressed _ -> True
         _ -> False
-  unless (completed && map fst published == [Key.pressCode key, Key.releaseCode key])
+  unless (completed && map fst published == Key.keyCodes key)
     (P.reject ("press-key rehearsal outcome changed: "++show outcome))
   putStrLn ("rehearsed "++Key.keyPressResultLine key hold outcome)
 
