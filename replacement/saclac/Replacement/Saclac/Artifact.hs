@@ -10,6 +10,7 @@ module Replacement.Saclac.Artifact
   , Entry (..)
   , entries
   , loadingEntries
+  , heapEntries
   , Retained (..)
   , retainedExternals
   , retainedData
@@ -18,7 +19,10 @@ module Replacement.Saclac.Artifact
   , taskStackRuntime
   , taskStackBytes
   , generalHeapArenaBase
-  , generalHeapAdmits
+  , HeapPeak (..)
+  , ownedPeakBreak
+  , generalHeapMargin
+  , generalHeapSlack
   , task43StackAllowances
   , taskCreateSite
   , taskCreateWord
@@ -119,6 +123,10 @@ loadingEntries =
   , (0x73ac94, "xm1_loading_legacy_request")
   , (0x73aca4, "xm1_loading_legacy_cancel")
   ]
+
+-- | `runtime_extend_heap_break`, whose stock ceiling is image 5 (`heap_break.rs`).
+heapEntries :: [(Word32, String)]
+heapEntries = [(0x72b110, "xm1_saclac_heap_extend")]
 
 -- | The receiver task's stock-created stack (`0x725dd8` descriptor word 3).
 loadingTaskStackBytes :: Int
@@ -334,10 +342,23 @@ taskCreateWord = 0xebe0b42d
 generalHeapArenaBase :: Word32
 generalHeapArenaBase = 0xa71a00
 
--- | Whether a stock heap-break peak fits under the fixed image once task 43's stack, the arena's one owned charge,
--- is added. `runtime_extend_heap_break` (`I4:72b110`) refuses a break within 0x20 bytes of its ceiling.
-generalHeapAdmits :: Word32 -> Bool
-generalHeapAdmits peak = toInteger peak + toInteger taskStackBytes + 0x20 <= toInteger Fixed.imageBase
+-- | A route's measured heap-break peak: the owned role's, or stock's, to which the owned role adds task 43's stack,
+-- the arena's one owned charge.
+data HeapPeak = OwnedPeak Word32 | StockPeak Word32 deriving (Eq, Show)
+
+ownedPeakBreak :: HeapPeak -> Word32
+ownedPeakBreak (OwnedPeak peak) = peak
+ownedPeakBreak (StockPeak peak) = peak + taskStackBytes
+
+-- | Bytes the fixed image keeps above every route's owned peak: four 4 KiB break pages. Body B's Q menu peaked three
+-- pages (12,288 B) above the emulator's.
+generalHeapMargin :: Word32
+generalHeapMargin = 16384
+
+-- | Bytes between the owned peak, with `runtime_extend_heap_break`'s 0x20-byte guard (`I4:72b124`) and the margin, and
+-- the fixed image; negative when the layout does not admit the peak.
+generalHeapSlack :: HeapPeak -> Integer
+generalHeapSlack peak = toInteger Fixed.imageBase - (toInteger (ownedPeakBreak peak) + 0x20 + toInteger generalHeapMargin)
 
 constructorStackBytes, constructorOwnedStackBudget :: Int
 constructorStackBytes = 0xc00
@@ -671,6 +692,7 @@ bankStackEntries union admitted = do
        | entry <- Agg.carrierEntriesA union ++ Agg.carrierEntriesB union, Agg.carrierEntryBody entry == Agg.BankBody ]
     ++ [("xm1_saclac_create_task", fromIntegral constructorOwnedStackBudget), ("xm1_loading_task", fromIntegral loadingTaskStackBytes)]
     ++ [(name, unitStackBudget) | Scanout.Entry name _ <- Scanout.entries]
+    ++ [(name, unitStackBudget) | (_, name) <- heapEntries]
     ++ fileService
   where
     symbols = admittedSymbols admitted
@@ -919,7 +941,7 @@ decoderPublications image4 admitted = do
   H.ensure (B.length image4 == 0x282800
     && digest image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
     "canonical image4 differs"
-  forM (decoderEntries ++ loadingEntries) $ \(address, name) -> do
+  forM (decoderEntries ++ loadingEntries ++ heapEntries) $ \(address, name) -> do
     target <- either H.failH pure (F.symbolAddress <$> F.lookupSymbol (admittedSymbols admitted) name)
     H.ensure (target `mod` 4 == 0 && extentContains fixedExtent target) ("image4 entry leaves fixed body: " ++ name)
     let delta = toInteger target - toInteger address - 8

@@ -1,10 +1,297 @@
 {
-  "schema": 1,
-  "firmware_dat_sha256": "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490",
-  "session": "fresh-boot-no-push, FujiMod cardless, R1 render-pair stock trajectories",
-  "measure": "highest heap break granted by runtime_extend_heap_break (I4:72b110): break word 0x829a08 at entry plus the increment r1, over the whole route",
-  "routes": [
-    {"route": "oracle-group-down", "peak_break": "0x00abb000"},
-    {"route": "oracle-push-classifier", "peak_break": "0x00a95000"}
+  "schema": 2,
+  "sources": [
+    {
+      "source": "emulator",
+      "firmware_dat_sha256": "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490",
+      "session": "FujiMod fresh boot, no push, cardless; the R1 render-pair stock trajectories at 117bba53e",
+      "measure": "highest heap break word 0x829a08 the machine heap log (XM1_HEAP_LOG) records over the route",
+      "routes": [
+        {
+          "route": "oracle-close",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-close-property",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-fixed-wrap",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-fn",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-fn-auto-open",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-fn-down",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-frame-fixed-open",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-frame-pop-down",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-frame-pop-up",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-frame-push-probe",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-frame-push-up-probe",
+          "stock_peak_break": "0x00abe000"
+        },
+        {
+          "route": "oracle-frame-seek-down",
+          "stock_peak_break": "0x00a92000"
+        },
+        {
+          "route": "oracle-frame-seek-step",
+          "stock_peak_break": "0x00a87000"
+        },
+        {
+          "route": "oracle-frame-seek-up",
+          "stock_peak_break": "0x00a92000"
+        },
+        {
+          "route": "oracle-framed-open",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-framed-open-restored",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-framed-pop",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-framed-pop-back",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-framed-pop-group41",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-framed-push",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-group-down",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-group-down-wrap",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-group-left",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-group-left-wrap",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-group-right",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-group-right-wrap",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-group-up",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-group-up-wrap",
+          "stock_peak_break": "0x00abb000"
+        },
+        {
+          "route": "oracle-nowrap",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-nowrap-edge",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-open",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-open-seek",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-pop",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "oracle-pop-deep",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-pop-remember",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "oracle-pop-remember-off",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "oracle-push",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "oracle-push-classifier",
+          "stock_peak_break": "0x00a95000"
+        },
+        {
+          "route": "oracle-push-remember-off",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "oracle-push-restored",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "oracle-push-same-parent",
+          "stock_peak_break": "0x00a95000"
+        },
+        {
+          "route": "oracle-reopen",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-scroll",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-scroll-down",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "oracle-step-rows",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-step-rows-wrap",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "oracle-wrap",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-15",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "picker-163",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "picker-211",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-214",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-239",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-250",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-26",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-260",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-270",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-271",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-272",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-273",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-297",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-312",
+          "stock_peak_break": "0x00a90000"
+        },
+        {
+          "route": "picker-314",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-320",
+          "stock_peak_break": "0x00a8f000"
+        },
+        {
+          "route": "picker-36",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-450",
+          "stock_peak_break": "0x00a91000"
+        },
+        {
+          "route": "picker-488",
+          "stock_peak_break": "0x00a91000"
+        }
+      ]
+    },
+    {
+      "source": "body-b",
+      "firmware": "stock X-M1 1.50",
+      "session": "HQ1 reads of body B, one boot per route",
+      "measure": "highest heap break read above the arena base 0x00a71a00",
+      "routes": [
+        {
+          "route": "q-menu-down-down",
+          "stock_peak_break": "0x00abe000"
+        },
+        {
+          "route": "shooting-menu-ok-iso",
+          "stock_peak_break": "0x00a95000"
+        },
+        {
+          "route": "idle-after-battery-out-boot",
+          "stock_peak_break": "0x00a86000"
+        }
+      ]
+    }
   ]
 }

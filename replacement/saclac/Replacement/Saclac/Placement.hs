@@ -24,7 +24,7 @@ import qualified FujiAF.FirstStage as F
 import Numeric (readHex, showHex)
 import qualified Data.Text as T
 import qualified Replacement.RtosPlatform.Aggregate as Agg
-import Replacement.Saclac.Artifact (Admitted (..), Entry (..), Extent (..), Retained (..), entries, extentBytes, extents, loadingEntries, retainedData, retainedExternals, retainedRegions, unitImports, wordAt)
+import Replacement.Saclac.Artifact (Admitted (..), Entry (..), Extent (..), Retained (..), entries, extentBytes, extents, heapEntries, loadingEntries, retainedData, retainedExternals, retainedRegions, unitImports, wordAt)
 import qualified Replacement.Saclac.RenderUnit as Unit
 import qualified Data.Map.Strict as M
 import qualified Replacement.DisplayScanout.Artifact as Scanout
@@ -60,7 +60,7 @@ renderLinkerScriptFor debug union = case (entries, extents) of
     , ""
     , "/* Generated from Replacement.Saclac.Artifact.extents. */"
     , "EXTERN(XM1_KERNEL_BOUNDARY XM1_SACLAC_TASK_STACK XM1_SACLAC_CONSTRUCTOR_STACK xm1_saclac_create_task XM1_DECODER_STATE xm1_decoder_init xm1_decoder_feed xm1_decoder_progress xm1_decoder_complete xm1_decoder_finish)"
-    , "EXTERN(" ++ unwords (map snd loadingEntries) ++ ")"
+    , "EXTERN(" ++ unwords (map snd (loadingEntries ++ heapEntries)) ++ ")"
     ]
       ++ ("EXTERN(" ++ unwords [name | Scanout.Entry name _ <- Scanout.entries] ++ ")")
          : ("EXTERN(" ++ unwords Unit.unitRoots ++ ")")

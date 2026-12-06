@@ -22,6 +22,8 @@ pub enum UnitEntry {
     DrawRoot = 7,
     /// The rewritten `0x816` presenter call sites.
     Presenter = 8,
+    /// `0x0072b110`, the general heap's break extension.
+    HeapBreak = 9,
 }
 
 /// Why the entry halted; the meaning of `argument` is per class.
@@ -46,6 +48,8 @@ pub enum HaltClass {
     /// A guard band word changed when the engine returned; `argument` is its
     /// address.
     EngineStackGuard = 9,
+    /// A heap extension stock's ceiling admits and the fixed image's does not; `argument` is the increment.
+    HeapCeiling = 10,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

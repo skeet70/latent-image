@@ -30,6 +30,8 @@ pub mod engine;
 pub mod driver;
 pub mod machine0;
 #[allow(unsafe_code)]
+pub mod heap_break;
+#[allow(unsafe_code)]
 pub mod stock;
 #[cfg(target_arch = "arm")]
 #[allow(unsafe_code)]

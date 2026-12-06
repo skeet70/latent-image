@@ -5,7 +5,7 @@ load(":bank.bzl", "BANK_VARIANTS")
 
 package(default_visibility = ["//visibility:public"])
 
-_SOURCES = ["src/driver.rs", "src/engine.rs", "src/machine0.rs", "src/stock.rs", "src/task_stack.rs"]
+_SOURCES = ["src/driver.rs", "src/engine.rs", "src/heap_break.rs", "src/machine0.rs", "src/stock.rs", "src/task_stack.rs"]
 
 _ARM_DEPS = {
     "xm1_saclac_root": "//replacement/saclac/root:root",

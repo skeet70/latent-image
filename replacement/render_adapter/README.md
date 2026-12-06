@@ -118,6 +118,7 @@ Each taken-over entry branches to owned code for every class; nothing resumes a 
 | draw root `0x0115815c` | every page (`rb_render_draw_root`) | none |
 | frame step `0x006d7920` | every frame: owned stage-0 publisher, and an owned translation of the stock sequence for transitions, dual outputs 8/10, other stages and select failure | none |
 | presenter call sites (16) | event `0x816` over the 134 screen nodes (`present.rs`) | event other than `0x816` (`Presenter`/`PresenterEvent`), node above 133 (`PresenterNode`) |
+| heap break `0x0072b110` (`xm1_saclac_heap_extend`, saclac `heap_break.rs`) | extensions ending at least 0x20 below `imageBase`; trims; requests past image 5, refused with `errno` 12 as stock | an extension stock's ceiling `0x00bf1a00` admits and `imageBase` does not (`HeapBreak`/`HeapCeiling`, argument the increment; `rb_heap_halt_record` = `RBHP`, break, increment) |
 
 The menu engine at `0x00bf95c8` is the menu engine unit's; its halting classes are listed in its own documentation.
 
