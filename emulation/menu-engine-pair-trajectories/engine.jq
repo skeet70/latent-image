@@ -22,6 +22,12 @@ def render_return_reads($offset):
   + [render_banks[] | chunks(22967608 + . * 27136;27136)[]];
 def render_pane_entry_reads: render_entry_reads | .[2] = ["015e64d8",40];
 def render_pane_return_reads: render_return_reads(0) | .[0] = ["015e650c",68] | .[1] = ["015e64d8",40];
+# The sixteen call sites that pass event 0x816 to a presenter (replacement/saclac RenderUnit.unitRows): ten call
+# 0x00d3d894 or its forwarder 0x00d40760, six call 0x00d40094. A composed image publishes its own call at each word.
+def presenter_sites:
+  [ "00c32404", "00ca02c0", "00ca030c", "00ca4824", "00ca5070", "00cc464c", "00d152a4", "00d449ac", "00d44d24", "00c2eba0" ]
+    | map([., "render-presenter-call"])
+  + ([ "00c2da10", "00c2eb6c", "00c2f368", "00c2f39c", "00c32298", "00c32360" ] | map([., "render-presenter-d40094-call"]));
 def render_sites($role; $name):
   if render_enabled then [
     ["01164e1c","render-tree-entry",{"lr":true,"sp":true,"reads":render_entry_reads}],
@@ -36,7 +42,7 @@ def render_sites($role; $name):
     ["006d7d44","render-osd-increment"],
     ["006d76ec","render-osd-buffer",{"lr":true}],
     ["0115815c","render-draw-root-entry",{"lr":true}]
-  ] + (if $name == "framed-pop-group41" then [
+  ] + presenter_sites + (if $name == "framed-pop-group41" then [
     ["011130e0","render-fill-entry"],
     ["01113514","render-pane-cell-box",{"sp":true,"reads":[{"sp":0,"bytes":12}]}],
     ["0111278c","render-pane-aligned"],
@@ -144,7 +150,9 @@ def engine_sites($role; $name): [
 ] + (if $role == "owned" then [["runtime:rb_unit_halt_site", "unit-halt"]]
      elif $role == "stock" then [] else error("role must be stock or owned") end) + render_sites($role; $name) + frame_sites + submission_sites
   # The owned frame step's front store (r2 = the incremented byte), its counterpart of render-osd-increment.
-  + (if render_enabled and frame_record != null then [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] else [] end);
+  + (if render_enabled and frame_record != null then [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] else [] end)
+  # The frame step's entry, its lr the caller; frame_sites traces the same word with reads.
+  + (if render_enabled and (frame_enabled | not) then [["006d7920", "render-frame-step", {"lr": true}]] else [] end);
 def presented_handoff:
   if length == 0 then . else .[-1] |= (if length == 4 then . + [{completion:"presented-frame"}] else .[4].completion = "presented-frame" end) end;
 def render_trajectory:

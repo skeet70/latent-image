@@ -46,11 +46,16 @@ for role in stock owned; do
     ([.trace_sites[] | select(.[1] | endswith("-adapter"))] | length == (if $role == "owned" then 3 else 0 end)) and
     ([.trace_sites[] | select(.[1] == "render-draw-root-entry") | .[0]] == ["0115815c"]) and
     ([.trace_sites[] | select(.[1] == "render-osd-increment") | .[0]] == ["006d7d44"]) and
+    ([.trace_sites[] | select(.[1] | startswith("render-presenter-")) | .[0]] | length == 16 and (unique | length) == 16) and
+    ([.trace_sites[] | select(.[1] == "render-frame-step") | .[0]] == ["006d7920"]) and
+    ([.trace_sites[] | .[0]] | length == (unique | length)) and
     all(.before_unload[]; [.reads[]? | select(.[0] | startswith("task-"))] ==
       [["task-records","4005ff0c",6720],["task-definitions","4005beac",4800],["task-stacks","00a4a000",20480]]) and
     all(.trace_sites[] | .[2].reads[]?; (if type == "object" then .bytes else .[1] end) <= 4096)
   ' "$tmp/render" > /dev/null
   if "$jq" -L "$D" --arg role "$role" --argjson render true --argjson render_banks '[19]' -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-15.json > /dev/null 2>&1; then exit 1; fi
+  "$jq" -L "$D" --arg role "$role" --argjson render true --argjson frame_objects '[9445720,9445724]' -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-15.json > "$tmp/frame"
+  "$jq" -e '[.trace_sites[] | select(.[0] == "006d7920") | .[1]] == ["frame-step-entry"]' "$tmp/frame" > /dev/null
 done
 for role in stock owned; do
   for name in fn fn-down fn-auto-open; do
