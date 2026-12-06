@@ -17,6 +17,8 @@ module Replacement.Saclac.Artifact
   , retainedRegions
   , taskStackRuntime
   , taskStackBytes
+  , generalHeapArenaBase
+  , generalHeapAdmits
   , task43StackAllowances
   , taskCreateSite
   , taskCreateWord
@@ -327,6 +329,15 @@ taskStackBytes, taskCreateSite, taskCreateWord :: Word32
 taskStackBytes = 32768
 taskCreateSite = 0xef8d1c
 taskCreateWord = 0xebe0b42d
+
+-- | Where the general heap's break starts.
+generalHeapArenaBase :: Word32
+generalHeapArenaBase = 0xa71a00
+
+-- | Whether a stock heap-break peak fits under the fixed image once task 43's stack, the arena's one owned charge,
+-- is added. `runtime_extend_heap_break` (`I4:72b110`) refuses a break within 0x20 bytes of its ceiling.
+generalHeapAdmits :: Word32 -> Bool
+generalHeapAdmits peak = toInteger peak + toInteger taskStackBytes + 0x20 <= toInteger Fixed.imageBase
 
 constructorStackBytes, constructorOwnedStackBudget :: Int
 constructorStackBytes = 0xc00
@@ -765,7 +776,7 @@ checkTaskStackContract admitted = do
   require (F.symbolSize metadata == 28 && begin `mod` 4 == 0
     && allocatedReadOnly begin 28
     && map (wordAt admitted . (begin +)) [0, 4 .. 24]
-       == [0x31545354, 43, taskStackBytes, retainedAddress taskStackRuntime, 0xa71a00, Fixed.imageBase, guardBand]
+       == [0x31545354, 43, taskStackBytes, retainedAddress taskStackRuntime, generalHeapArenaBase, Fixed.imageBase, guardBand]
     && F.symbolSize constructor == 56 && constructorBegin `mod` 4 == 0
     && allocatedReadOnly constructorBegin 56
     && map (wordAt admitted . (constructorBegin +)) [0, 4 .. 52]

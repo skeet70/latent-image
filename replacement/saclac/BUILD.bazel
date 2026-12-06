@@ -298,6 +298,23 @@ sh_test(
     data = _TASK43_BUDGET_INPUTS,
 )
 
+# Every measured stock heap-break peak (stock-heap-demand.json) plus task 43's stack fits under the fixed image.
+haskell_test(
+    name = "general-heap-capacity-tests",
+    size = "small",
+    srcs = ["GeneralHeapCapacityTests.hs"],
+    args = ["$(rootpath stock-heap-demand.json)"],
+    data = ["stock-heap-demand.json"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        ":saclac-artifact",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:text",
+    ],
+)
+
 _TASK43_ESCAPED_OWNED_TOOLS = [
     "@lab_jq//:bin/jq",
     ":task43-escaped-stack",

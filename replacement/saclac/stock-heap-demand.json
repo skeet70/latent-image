@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "firmware_dat_sha256": "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490",
+  "session": "fresh-boot-no-push, FujiMod cardless, R1 render-pair stock trajectories",
+  "measure": "highest heap break granted by runtime_extend_heap_break (I4:72b110): break word 0x829a08 at entry plus the increment r1, over the whole route",
+  "routes": [
+    {"route": "oracle-group-down", "peak_break": "0x00abb000"},
+    {"route": "oracle-push-classifier", "peak_break": "0x00a95000"}
+  ]
+}
