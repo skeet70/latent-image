@@ -153,6 +153,14 @@ Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one decode-test session on D
 
 <!-- /evidence-record E-BODY-B-DECODE-TEST-REFUSAL-150 -->
 
+<!-- evidence-record E-BODY-B-DECODE-RERUN-HANG-150 -->
+
+E-BODY-B-DECODE-RERUN-HANG-150: On body B, in a battery-out boot with no shot, playback or menu before the run, five 248-byte windows of the decode input at 0x42e40000 matched the stock compressed image-4 record before the RAM push (5 of 5) and after it (5 of 5): the install path did not write them. The first-stage decode test (experiment object cc35aad816af5606c2c9bcf8f97c07a7eb4bfb07f9b306ebcf05663239c1af23) installed at base 0x00a85280, 32768 bytes, and its live manifest matched the e2e manifest in source identity (true), size (true) and publication addresses and old words (true). At the physical MENU/OK trigger nothing appeared on screen and the camera froze; the owner cut the supply. The G1 pre-read before the run passed the comparator 12 of 12, and the closing pre-read after a battery-out boot passed 12 of 12, with the hook words and callback slot at stock.
+
+Scope: Stock X-M1 1.50 body B with stored 0xf7 = 1, one B3R session on 2026-12-06 UTC under the owner's standing confirmation for reviewed H2 operations, the payload of E-BODY-B-DECODE-TEST-REFUSAL-150. The trigger, the screen, the freeze and the supply cut are owner-reported.
+
+<!-- /evidence-record E-BODY-B-DECODE-RERUN-HANG-150 -->
+
 <!-- evidence-record E-BODY-B-DECODE-INPUT-PROBE-150 -->
 
 E-BODY-B-DECODE-INPUT-PROBE-150: In an ordinary body B boot with no RAM push, five 248-byte windows of 0x42e40000 (head, +0x10000, +0x80000, +0x100000 and the record tail at 0x42f86470) matched the stock compressed image-4 record: 5 of 5 at idle and 5 of 5 with the shooting menu open.
