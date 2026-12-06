@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use xm1_saclac_profile_records::{Memory, StockEntries};
 use xm1_saclac_shared::stock::{Argument::{Buffer, Word}, Machine};
@@ -17,7 +17,12 @@ const BYTES: usize = LIST + shot::SUBJECT_LIST_BYTES;
 /// The borrow serializes native calls; the workspace stays allocated between entries.
 pub struct Workspace { bytes: [u8; BYTES] }
 impl Workspace {
-    pub const fn new() -> Self { Self { bytes: [0; BYTES] } }
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { bytes: _ } = value; };
+        use xm1_saclac_shared::{in_place::fill, place_field};
+        unsafe { fill(place_field!(slot, bytes), 0) };
+    }
     fn word(&self, at: usize) -> u32 { u32::from_le_bytes(self.bytes[at..at + 4].try_into().expect("subject word")) }
     fn set_word(&mut self, at: usize, value: u32) { self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes()); }
     fn query(&mut self, query: &SubjectQuery) {
@@ -33,7 +38,15 @@ impl Workspace {
     fn summary(&self) -> Summary { Summary(core::array::from_fn(|index| self.word(SUMMARY + index * 4))) }
     fn stage_summary(&mut self, summary: &Summary) { for (index, &value) in summary.0.iter().enumerate() { self.set_word(SUMMARY + index * 4, value); } }
 }
-impl Default for Workspace { fn default() -> Self { Self::new() } }
+#[cfg(test)]
+impl Default for Workspace {
+    #[allow(unsafe_code)]
+    fn default() -> Self {
+        let mut slot = core::mem::MaybeUninit::uninit();
+        Self::initialize(&mut slot);
+        unsafe { slot.assume_init() }
+    }
+}
 
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P, I, T, A, Q: SubjectSelection> SubjectServices for Libraries<'_, M, R, E, P, I, T, A, Q> {
     fn lens_distance(&mut self, _lens_reference: LensReference) -> u32 {

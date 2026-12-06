@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The router root enters while live processing runs. Every child call carries
 //! the record the root supplied with the event.
@@ -180,6 +180,12 @@ impl Default for Router { fn default() -> Self { Self::new() } }
 
 impl Router {
     pub const fn new() -> Self { Self { state: State::Idle } }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _ } = value; };
+        unsafe { xm1_saclac_shared::place_field!(slot, state).write(State::Idle); }
+    }
 
     pub fn handle(&mut self, input: Input<'_>, record: RecordHandle, port: &mut impl Port) -> Outcome {
         let event = Event::of(input);

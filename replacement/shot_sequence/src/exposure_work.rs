@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the exposure step: binding the exposure to the record, the statistics and
 //! calculation requests, the results their completions deliver, and the conclusion that writes the
 //! corrected exposure into the record.
 
+use core::mem::MaybeUninit;
 use crate::boundary::{
     Client, Completions, CorrectionRequest, Diagnostics, ExportKind, ExposureCalculation, ExposureOffset, ExposureRecord, ExposureServices,
     ExposureSlot, Frame, METERING_SOURCE_BYTES,
@@ -17,6 +18,7 @@ use crate::subjects::SubjectList;
 use xm1_saclac_interface::exposure::{Correction, Evaluation, MeasuredEntry, ReleaseStatus, StatisticsRequest};
 use xm1_saclac_interface::stock::exposure as wire;
 use xm1_saclac_interface::{CommandKind, Completed, Completion, CompletionStatus, RecordHandle};
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 
 pub const SUMMARY_WORDS: usize = 10;
 
@@ -35,6 +37,19 @@ pub struct ExposureSetup {
     pub subjects: SubjectList,
     pub summary: [u32; SUMMARY_WORDS],
     pub frame: Option<Frame>,
+}
+
+impl ExposureSetup {
+    #[allow(unsafe_code)]
+    fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, live: _, mask: _, mode: _, selection: _, lens_reference: _, source: _, option: _, refinement_pass: _, subjects: _, summary: _, frame: _ } = value; };
+        unsafe {
+            place_fields!(slot; record = None, live = false, mask = HalfPressMask(0), mode = HalfPressMode(0),
+                selection = SelectionKind(0), lens_reference = LensReference(0), source = 0, option = 0, refinement_pass = false, frame = None);
+            SubjectList::initialize(place_field!(slot, subjects));
+            fill(place_field!(slot, summary), 0);
+        }
+    }
 }
 
 pub trait Boundary:
@@ -58,6 +73,24 @@ pub struct ExposureWork {
     last_correction: Correction,
     area_values: [i16; 10],
     return_mode: u32,
+}
+
+impl ExposureWork {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { setup: _, measured: _, checked: _, release: _, evaluation: _, correction: _, last_correction: _, area_values: _, return_mode: _ } = value; };
+        unsafe {
+            ExposureSetup::initialize(place_field!(slot, setup));
+            place_fields!(slot; measured = MeasuredEntry(0), checked = MeasuredEntry(0), release = ReleaseStatus(0), return_mode = 0);
+            let evaluation = place_field!(slot, evaluation);
+            place_field!(evaluation, entry).write(0);
+            fill(place_field!(evaluation, levels), 0);
+            fill(place_field!(evaluation, bytes), 0);
+            fill(place_field!(place_field!(slot, correction), 0), 0);
+            fill(place_field!(place_field!(slot, last_correction), 0), 0);
+            fill(place_field!(slot, area_values), 0);
+        }
+    }
 }
 
 impl ExposureWork {

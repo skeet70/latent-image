@@ -1,11 +1,14 @@
+{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 module Main where
 
+import qualified A32
 import qualified ArmElf as E
 import qualified BankAllowlist as A
 import Control.Monad (forM, forM_, unless)
-import Data.Aeson (encode, object, (.=))
+import Data.Aeson (eitherDecodeStrict', encode, object, (.=))
 import qualified Data.Aeson.Key as K
+import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 import Data.Bits (shiftL, shiftR, (.&.))
@@ -22,22 +25,57 @@ import Text.Read (readMaybe)
 newtype EntryName = EntryName String
 newtype OwnedStackBudget = OwnedStackBudget Word32
 
+readTable :: FilePath -> IO S.StackTable
+readTable file = do
+  bytes <- H.readRegularWith (pure ()) False 0x100000 file
+  either H.failH pure (eitherDecodeStrict' bytes >>= parseEither S.parseStackTable)
+
+fixedSections :: E.Elf -> ([E.Section], [E.Section])
+fixedSections elf = partition (\section -> sectionEnd section <= toInteger imageBase || E.sectionAddress section >= imageLimit)
+  (sortOn E.sectionAddress (filter E.sectionAllocated (E.elfSections elf)))
+
+sectionEnd :: E.Section -> Integer
+sectionEnd section = toInteger (E.sectionAddress section) + toInteger (E.sectionSize section)
+
+inCode :: [E.Section] -> Word32 -> Bool
+inCode code address = any (\section -> E.sectionAddress section <= address && toInteger address < sectionEnd section) code
+
+inventory :: Maybe S.StackTable -> FilePath -> String -> FilePath -> IO ()
+inventory table elfPath root output = do
+  bytes <- H.readRegularWith (pure ()) False 0x2000000 elfPath
+  elf <- either H.failH pure (E.parseElf bytes)
+  digest <- H.sha256 bytes
+  let inside = inCode (filter E.sectionExecutable (snd (fixedSections elf)))
+  sites <- either (H.failH . show) pure (S.stackEdges elf inside table root)
+  B.writeFile output (L.toStrict (encode (object
+    ["elf_sha256" .= digest, "root" .= root, "sites" .=
+      [object ["symbol" .= S.transferSymbol site, "offset" .= S.transferOffset site
+              , "address" .= S.transferAddress site, "word" .= S.transferWord site
+              , "register" .= A32.regName (S.transferRegister site), "links" .= S.transferLinks site]
+      | site <- S.inventoryRegisters sites]
+    ,"direct_retained_sites" .= [object ["address" .= S.directAddress site, "target" .= S.directTarget site]
+                                | site <- S.inventoryDirect sites]])))
+
 main :: IO ()
 main = do
-  arguments <- getArgs
-  case arguments of
-    allowlistPath : elfPath : bodyPath : rest@(_ : _ : _ : _) | odd (length rest) -> do
+  getArgs >>= \case
+    ["--stack-inventory", elf, root, output] -> inventory Nothing elf root output
+    ["--stack-inventory", "--stack-table", file, elf, root, output] ->
+      readTable file >>= \table -> inventory (Just table) elf root output
+    "--stack-table" : file : arguments -> readTable file >>= \table -> admit (Just table) arguments
+    arguments -> admit Nothing arguments
+  where
+    admit table (allowlistPath : elfPath : bodyPath : rest@(_ : _ : _ : _)) | odd (length rest) = do
       entries <- forM (pairs (init rest)) $ \(entryName, budgetText) -> case readMaybe budgetText :: Maybe Integer of
         Just value | value >= 0 && value <= toInteger (maxBound :: Word32) -> pure (EntryName entryName, OwnedStackBudget (fromInteger value))
-        _ -> H.failH ("invalid owned stack budget for " ++ entryName)
-      check allowlistPath elfPath bodyPath entries (last rest)
-    _ -> H.failH "usage: check-fixed-image ALLOWLIST ELF BODY ENTRY OWNED_STACK_BYTES [ENTRY OWNED_STACK_BYTES ...] OUTPUT_JSON"
-  where
+        _ -> H.failH ("invalid stack budget for " ++ entryName)
+      check table allowlistPath elfPath bodyPath entries (last rest)
+    admit _ _ = H.failH "usage: check-fixed-image [--stack-table TABLE] ALLOWLIST ELF BODY ENTRY STACK_BYTES [ENTRY STACK_BYTES ...] OUTPUT_JSON | check-fixed-image --stack-inventory [--stack-table TABLE] ELF ROOT OUTPUT_JSON"
     pairs (name : budget : more) = (name, budget) : pairs more
     pairs _ = []
 
-check :: FilePath -> FilePath -> FilePath -> [(EntryName, OwnedStackBudget)] -> FilePath -> IO ()
-check allowlistPath elfPath bodyPath entries output = do
+check :: Maybe S.StackTable -> FilePath -> FilePath -> FilePath -> [(EntryName, OwnedStackBudget)] -> FilePath -> IO ()
+check table allowlistPath elfPath bodyPath entries output = do
   allowlist <- H.readRegularWith (pure ()) False 0x100000 allowlistPath >>= either H.failH pure . A.parseAllowlist
   elfBytes <- H.readRegularWith (pure ()) False 0x2000000 elfPath
   elf <- either H.failH pure (E.parseElf elfBytes)
@@ -45,13 +83,13 @@ check allowlistPath elfPath bodyPath entries output = do
   let symbol name = case [E.symbolValue value | value <- E.elfSymbols elf, E.symbolName value == name, E.symbolSection value /= E.Undefined] of
         [value] -> pure value
         _ -> H.failH ("missing or duplicate fixed symbol " ++ name)
-      sections = sortOn E.sectionAddress (filter E.sectionAllocated (E.elfSections elf))
-      end section = toInteger (E.sectionAddress section) + toInteger (E.sectionSize section)
-      -- Sections wholly outside the fixed image are publications over stock code, not body.
-      (published, allocated) = partition (\section -> end section <= toInteger imageBase || E.sectionAddress section >= imageLimit) sections
+      pathFor = maybe (S.stackPath elf inside) (S.stackPathWithTable elf inside) table
+      end = sectionEnd
+      (published, allocated) = fixedSections elf
+      sections = sortOn E.sectionAddress (published ++ allocated)
       backed = filter ((== 1) . E.sectionType) allocated
       code = filter E.sectionExecutable allocated
-      inside address = any (\section -> E.sectionAddress section <= address && toInteger address < end section) code
+      inside = inCode code
   first <- symbol "__fixed_body_start"
   lastByte <- symbol "__fixed_body_end"
   bssFirst <- symbol "__fixed_bss_start"
@@ -86,15 +124,16 @@ check allowlistPath elfPath bodyPath entries output = do
     (map E.sectionName allocated) []))
   depths <- forM entries $ \(EntryName entryName, OwnedStackBudget budget) ->
     either (\refusal -> H.failH (entryName ++ ": " ++ show refusal)) (\path -> pure (entryName, path, budget))
-      (S.stackPath elf inside entryName)
+      (pathFor entryName)
   bodyDigest <- H.sha256 body
   elfDigest <- H.sha256 elfBytes
   B.writeFile output (L.toStrict (encode (object
     ["interface" .= A.reportValue report
     ,"entries" .= object [K.fromString name .= object
-      [ "owned_stack_bytes" .= S.pathBytes path, "owned_stack_budget" .= budget
+      ([ K.fromString (fieldName "owned_stack_bytes" "stack_bytes") .= S.pathBytes path
+      , K.fromString (fieldName "owned_stack_budget" "stack_budget") .= budget
       , "worst_path" .= [object ["symbol" .= S.frameSymbol frame, "entry" .= S.frameEntry frame, "bytes" .= S.frameBytes frame]
-                        | frame <- S.pathFrames path]]
+                        | frame <- S.pathFrames path]])
       | (name, path, budget) <- depths]
     ,"body_sha256" .= bodyDigest, "elf_sha256" .= elfDigest])))
   mapM_ (putStrLn . A.renderFinding) (A.violations report)
@@ -104,6 +143,8 @@ check allowlistPath elfPath bodyPath entries output = do
   unless (null exceeded) (H.failH ("fixed image owned stack budget exceeded: " ++ unwords exceeded))
   putStrLn ("fixed image admitted: " ++ show (A.reportInstructions report) ++ " instructions, "
     ++ show (A.reportProvenBranches report) ++ " direct transfers, " ++ show (length depths) ++ " entries")
+ where
+  fieldName direct declared = maybe direct (const declared) table
 
 -- | A published word is the linker trap fill (UDF, 0xe7f000f0) or an unconditional A32 B whose
 -- target is fixed code.

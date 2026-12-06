@@ -1,4 +1,6 @@
--- | Bounds owned frames and the direct call graph. Indirect owned callees are not covered.
+{-# LANGUAGE LambdaCase #-}
+{-# LANGUAGE OverloadedStrings #-}
+-- | Bounds owned frames and direct or declared indirect calls.
 module EngineStack
   ( StackBudget (..)
   , taskOneBudget
@@ -8,13 +10,32 @@ module EngineStack
   , StackPath (..)
   , StackFrame (..)
   , stackPath
+  , stackDirectPaths
+  , RegisterSite (..)
+  , StackTarget (..)
+  , StackTable
+  , stackTable
+  , parseStackTable
+  , stackPathWithTable
+  , stackInventory
+  , StackInventory (..)
+  , DirectSite (..)
+  , stackEdges
+  , StackImage (..)
+  , StackEntry (..)
+  , stackLinkedPaths
+  , stackLinkedInventory
   , checkEngineStack
   ) where
 
 import qualified A32
 import qualified ArmElf as ELF
 import Control.Monad (foldM, unless, when)
-import Data.Bits ((.&.))
+import Data.Aeson (Value, withObject, (.:), (.:?), (.!=))
+import Data.Aeson.Types (Parser)
+import qualified Data.Aeson.KeyMap as KM
+import Data.Bits (shiftL, (.&.))
+import qualified Data.ByteString as B
 import Data.List (find)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -52,6 +73,11 @@ data StackRefusal
   | MissingExtent Word32 Word32
   | DepthOverflow Word32
   | MissingRoot String
+  | UndeclaredTransfer RegisterSite
+  | InvalidTransferRow String Word32
+  | AmbiguousTransferRow Word32
+  | InvalidStackSwitch String Word32
+  | InvalidRetainedTarget Word32
   deriving (Eq, Show)
 
 data Function = Function {functionName :: String, functionStart :: Word32, functionEnd :: Word32}
@@ -69,25 +95,170 @@ data StackPath = StackPath
   }
   deriving (Eq, Show)
 
+data RegisterSite = RegisterSite
+  { transferSymbol :: String
+  , transferOffset :: Word32
+  , transferAddress :: Word32
+  , transferWord :: Word32
+  , transferRegister :: A32.Reg
+  , transferLinks :: Bool
+  }
+  deriving (Eq, Show)
+
+data StackTarget = OwnedTarget String | RetainedTarget Word32 deriving (Eq, Ord, Show)
+data StackSwitch = StackSwitch String Word32 Word32 deriving Show
+data StackTable = StackTable Word32 [(String, Word32, [StackTarget])] [StackSwitch] deriving Show
+
+stackTable :: Word32 -> [(String, Word32, String, [StackTarget])] -> Either String StackTable
+stackTable reserve rows = do
+  let keys = [(symbol, offset) | (symbol, offset, _, _) <- rows]
+  unless (length keys == S.size (S.fromList keys)) (Left "duplicate indirect stack site")
+  entries <- mapM (\(symbol, offset, evidence, targets) -> do
+    unless (not (null symbol) && offset `mod` 4 == 0 && any (`notElem` (" \t\r\n" :: String)) evidence
+      && length targets == S.size (S.fromList targets)) (Left "invalid indirect stack row")
+    unless (reserve > 0 || all (\case OwnedTarget _ -> True; RetainedTarget _ -> False) targets)
+      (Left "retained indirect target needs a positive reserve")
+    pure (symbol, offset, targets)) rows
+  pure (StackTable reserve entries [])
+
+parseStackTable :: Value -> Parser StackTable
+parseStackTable = withObject "stack table" $ \o -> do
+  schema <- o .: "schema"
+  unless (schema == (1 :: Int)) (fail "unsupported stack table schema")
+  reserve <- o .: "retained_reserve"
+  rows <- mapM (withObject "stack site" $ \row ->
+    (,,,) <$> row .: "symbol" <*> row .: "offset" <*> row .: "evidence"
+      <*> (row .: "targets" >>= mapM parseTarget)) =<< o .: "sites"
+  switches <- mapM (withObject "stack switch" $ \row -> do
+    evidence <- row .: "evidence" :: Parser String
+    unless (any (`notElem` (" \t\r\n" :: String)) evidence) (fail "stack switch needs evidence")
+    StackSwitch <$> row .: "symbol" <*> row .: "offset" <*> row .: "word") =<< (o .:? "switches" .!= [])
+  StackTable bytes transfers_ _ <- either fail pure (stackTable reserve rows)
+  pure (StackTable bytes transfers_ switches)
+  where
+    parseTarget = withObject "stack target" $ \o -> case KM.keys o of
+      ["owned"] -> OwnedTarget <$> o .: "owned"
+      ["retained"] -> RetainedTarget <$> o .: "retained"
+      _ -> fail "stack target needs exactly one owned symbol or retained address"
+
+data Analysis = Bound (Maybe StackTable) | Inventory (Maybe StackTable)
+data Edge = OwnedEdge Function | RetainedEdge Word32
+
+data DirectSite = DirectSite
+  { directAddress :: Word32
+  , directTarget :: Word32
+  }
+  deriving (Eq, Ord, Show)
+
+data StackInventory = StackInventory
+  { inventoryRegisters :: [RegisterSite]
+  , inventoryDirect :: [DirectSite]
+  }
+  deriving (Eq, Show)
+
+data StackImage = StackImage ELF.Elf (Word32 -> Bool)
+
+data StackEntry = StackEntrySymbol String | StackEntryAddress Word32
+
 stackDepth :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal Word32
 stackDepth elf inRuntime root = pathBytes <$> stackPath elf inRuntime root
 
 stackPath :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal StackPath
-stackPath elf inRuntime root = do
+stackPath elf inRuntime root = fst <$> analyzeStack [StackImage elf inRuntime] (Bound Nothing) (StackEntrySymbol root)
+
+stackDirectPaths :: [StackImage] -> [StackEntry] -> [Either StackRefusal StackPath]
+stackDirectPaths images = map (fmap fst . analyzeStack images (Bound Nothing))
+
+stackPathWithTable :: ELF.Elf -> (Word32 -> Bool) -> StackTable -> String -> Either StackRefusal StackPath
+stackPathWithTable elf inRuntime table root =
+  fst <$> analyzeStack [StackImage elf inRuntime] (Bound (Just table)) (StackEntrySymbol root)
+
+stackInventory :: ELF.Elf -> (Word32 -> Bool) -> Maybe StackTable -> String -> Either StackRefusal [RegisterSite]
+stackInventory elf inRuntime table root =
+  inventoryRegisters <$> stackEdges elf inRuntime table root
+
+stackEdges :: ELF.Elf -> (Word32 -> Bool) -> Maybe StackTable -> String -> Either StackRefusal StackInventory
+stackEdges elf inRuntime table root =
+  snd <$> analyzeStack [StackImage elf inRuntime] (Inventory table) (StackEntrySymbol root)
+
+stackLinkedPaths :: [StackImage] -> StackTable -> [StackEntry] -> [Either StackRefusal StackPath]
+stackLinkedPaths images table = map (fmap fst . analyzeStack images (Bound (Just table)))
+
+stackLinkedInventory :: [StackImage] -> Maybe StackTable -> [StackEntry] -> [Either StackRefusal StackInventory]
+stackLinkedInventory images table = map (fmap snd . analyzeStack images (Inventory table))
+
+analyzeStack :: [StackImage] -> Analysis -> StackEntry -> Either StackRefusal (StackPath, StackInventory)
+analyzeStack images mode root = do
   let functions =
         [ Function (ELF.symbolName symbol) (ELF.symbolValue symbol) (ELF.symbolValue symbol + ELF.symbolSize symbol)
-        | symbol <- ELF.elfSymbols elf, ELF.symbolKind symbol == ELF.FunctionSymbol, ELF.symbolSize symbol > 0
-        , inRuntime (ELF.symbolValue symbol) ]
+        | StackImage elf inside <- images, symbol <- ELF.elfSymbols elf
+        , ELF.symbolKind symbol == ELF.FunctionSymbol, ELF.symbolSize symbol > 0, inside (ELF.symbolValue symbol) ]
       byStart = M.fromList [(functionStart function, function) | function <- functions]
-      mapping = M.fromList [(ELF.symbolValue symbol, take 2 (ELF.symbolName symbol) == "$d")
-        | symbol <- ELF.elfSymbols elf, take 2 (ELF.symbolName symbol) `elem` ["$a", "$d"]]
-      isData address = maybe False snd (M.lookupLE address mapping)
+      mappings = [(indexedWords elf, inside, M.fromList
+        [(ELF.symbolValue symbol, take 2 (ELF.symbolName symbol) == "$d")
+        | symbol <- ELF.elfSymbols elf, take 2 (ELF.symbolName symbol) `elem` ["$a", "$d"]])
+        | StackImage elf inside <- images]
+      inRuntime address = any (\(_, inside, _) -> inside address) mappings
+      wordAt address = case [word | (readWord, _, _) <- mappings, Just word <- [readWord address]] of
+        [word] -> Just word
+        _ -> Nothing
       owner target = case M.lookup target byStart of
         Just function -> Just function
         Nothing -> find (\function -> functionStart function <= target && target < functionEnd function) functions
-      code function = [(address, word) | address <- [functionStart function, functionStart function + 4 .. functionEnd function - 4]
-        , not (isData address), Just word <- [ELF.wordAt elf address]]
-      frame function = foldM (\depth (address, word) -> case effect function address word of
+      rawCode function =
+        [ (address, word)
+        | (readWord, inside, mapping) <- mappings, inside (functionStart function)
+        , address <- [functionStart function, functionStart function + 4 .. functionEnd function - 4]
+        , not (maybe False snd (M.lookupLE address mapping)), Just word <- [readWord address] ]
+      reachableCode switchSites function
+        | S.null switchSites = rawCode function
+        | otherwise = M.toAscList (visit M.empty [functionStart function])
+        where
+          wordsByPc = M.fromList (rawCode function)
+          visit seen [] = seen
+          visit seen (pc:rest)
+            | S.member pc switchSites || M.member pc seen = visit seen rest
+            | otherwise = case M.lookup pc wordsByPc of
+                Nothing -> visit seen rest
+                Just word ->
+                  let after = pc + 4 : rest
+                      fallThrough cond = if cond == A32.Cond 14 then rest else after
+                      successors = case A32.decode pc word of
+                        A32.Branch cond False target -> target : fallThrough cond
+                        A32.BranchExchange cond False _ -> fallThrough cond
+                        _ -> case W.classify W.Permissive pc word of
+                          W.Return cond _ -> fallThrough cond
+                          W.Stop -> rest
+                          _ -> after
+                  in visit (M.insert pc word seen) successors
+      transfers code function =
+        [ RegisterSite (functionName function) (address - functionStart function) address word register links
+        | (address, word) <- code function, Just (register, links) <- [registerTransfer address word] ]
+      named name = case [function | function <- functions, functionName function == name] of
+        [function] -> Right function
+        _ -> Left (MissingRoot name)
+      ownedEdge address target = OwnedEdge <$> maybe (Left (MissingExtent address target)) Right (owner target)
+      directEdge (address, target) = ownedEdge address target
+      fixedTarget address
+        | inRuntime pc = Just pc
+        | otherwise = do
+            word <- wordAt pc
+            case A32.decode pc word of
+              A32.Branch (A32.Cond 14) False target | inRuntime target -> Just target
+              _ -> Nothing
+        where pc = address .&. 0xbfffffff
+      declaredTarget (RetainedTarget address)
+        | address /= 0, address `mod` 4 == 0, fixedTarget address == Nothing = Right (RetainedEdge address)
+        | otherwise = Left (InvalidRetainedTarget address)
+      declaredTarget (OwnedTarget name) = OwnedEdge <$> named name
+      resolveRow byPc (name, offset, targets) = do
+        function <- named name
+        site <- maybe (Left (InvalidTransferRow name offset)) Right (find ((== offset) . transferOffset) (transfers rawCode function))
+        let address = transferAddress site
+        when (M.member address byPc) (Left (AmbiguousTransferRow address))
+        edges <- mapM declaredTarget targets
+        pure (M.insert address edges byPc)
+      frame code function = foldM (\depth (address, word) -> case effect code function address word of
           W.Reserve amount -> pure (depth + toInteger amount)
           W.Refuse reason | reason `elem` [W.VariableReservation, W.UnaccountedSpWrite, W.FloatingPoint] ->
             Left (InstructionRefused address reason)
@@ -95,13 +266,13 @@ stackPath elf inRuntime root = do
       -- An SP realignment `bic sp, sp, #(2^k - 1)` drops SP by at most 2^k - 4 bytes from a
       -- word-aligned SP. `mov sp, rN` restores SP when every write of rN in the function is
       -- `mov rN, sp` or a load multiple that also loads PC.
-      effect function address word = case A32.decode address word of
+      effect code function address word = case A32.decode address word of
         A32.DataProcessing (A32.Cond 14) A32.BIC False rd rn (A32.Immediate mask)
           | rd == A32.sp && rn == A32.sp && mask >= 3 && mask .&. (mask + 1) == 0 -> W.Reserve (mask - 3)
         A32.DataProcessing (A32.Cond 14) A32.MOV False rd _ (A32.ShiftedImmediate source A32.LSL 0)
-          | rd == A32.sp && savedSp function source -> W.Neutral
+          | rd == A32.sp && savedSp code function source -> W.Neutral
         _ -> W.classify W.Permissive address word
-      savedSp function register = register `notElem` [A32.sp, A32.pc] && any snapshot writers && all (\w -> snapshot w || returns w) writers
+      savedSp code function register = register `notElem` [A32.sp, A32.pc] && any snapshot writers && all (\w -> snapshot w || returns w) writers
         where
           writers = [(address, word) | (address, word) <- code function, register `elem` W.writes address word]
           snapshot (address, word) = case A32.decode address word of
@@ -111,31 +282,105 @@ stackPath elf inRuntime root = do
           returns (address, word) = case A32.decode address word of
             A32.LoadMultiple _ _ _ _ registers -> A32.pc `elem` registers
             _ -> False
-      callees function =
+      callees code function =
         [ (address, target)
         | (address, word) <- code function
         , Just target <- [A32.directTarget address word]
-        , inRuntime target
+        , extended || inRuntime target
         , let call = case A32.decode address word of A32.Branch _ linked _ -> linked; _ -> True
         , call || target < functionStart function || target >= functionEnd function ]
+      table = case mode of Bound t -> t; Inventory t -> t
+      strict = case mode of Bound (Just _) -> True; _ -> False
+      extended = case mode of Bound Nothing -> False; _ -> True
+      extendedEdge (address, target) = case fixedTarget target of
+        Just owned -> ownedEdge address owned
+        Nothing -> Right (RetainedEdge target)
+      reserve = case table of Just (StackTable bytes _ _) -> bytes; Nothing -> 0
+      empty = StackPath 0 []
+      validateSwitches seen (StackSwitch name offset expected) = do
+        function <- named name
+        let address = functionStart function + offset
+            invalid = Left (InvalidStackSwitch name offset)
+        case lookup address (rawCode function) of
+          Just word | word == expected && not (S.member address seen) -> case A32.decode address word of
+            A32.Load (A32.Cond 14) A32.Word _ rt _ _ _ | rt == A32.sp -> Right (S.insert address seen)
+            A32.DataProcessing (A32.Cond 14) A32.MOV False rd _ (A32.Immediate _) | rd == A32.sp -> Right (S.insert address seen)
+            _ -> invalid
+          _ -> invalid
+  byPc <- case table of
+    Nothing -> Right M.empty
+    Just (StackTable _ rows _) -> foldM resolveRow M.empty rows
+  switches <- case table of
+    Nothing -> Right S.empty
+    Just (StackTable _ _ cuts) -> foldM validateSwitches S.empty cuts
+  entry <- case root of
+    StackEntrySymbol name -> named name
+    StackEntryAddress address -> maybe (Left (MissingExtent address address)) Right (fixedTarget address >>= owner)
+  let active function = reachableCode (S.filter (\pc -> functionStart function <= pc && pc < functionEnd function) switches) function
+  let edges function = do
+        direct <- mapM extendedEdge (callees active function)
+        indirect <- mapM (\site -> case M.lookup (transferAddress site) byPc of
+          Just targets -> Right targets
+          Nothing | strict -> Left (UndeclaredTransfer site)
+          Nothing -> Right []) (transfers active function)
+        pure (direct ++ concat indirect)
+      inventory seen [] = Right (M.elems seen)
+      inventory seen (function:rest)
+        | M.member (functionStart function) seen = inventory seen rest
+        | otherwise = do
+            next <- edges function
+            inventory (M.insert (functionStart function) (StackInventory (transfers active function) directSites) seen) ([callee | OwnedEdge callee <- next] ++ rest)
+        where
+          directSites = [DirectSite address target | (address, target) <- callees active function, fixedTarget target == Nothing]
       depthOf memo visiting function
         | Just depth <- M.lookup (functionStart function) memo = Right (depth, memo)
         | S.member (functionStart function) visiting = Left (Recursion (functionStart function))
         | otherwise = do
-            local <- frame function
-            (deepest, memo') <- foldM (\(best, current) (address, target) -> do
-                callee <- maybe (Left (MissingExtent address target)) Right (owner target)
-                (path, after) <- depthOf current (S.insert (functionStart function) visiting) callee
-                pure (if pathBytes path > pathBytes best then path else best, after)) (StackPath 0 [], memo) (callees function)
+            local <- frame active function
+            next <- if strict then edges function else mapM directEdge (callees active function)
+            (deepest, memo') <- foldM (\(best, current) edge -> do
+                (path, after) <- case edge of
+                  OwnedEdge callee -> depthOf current (S.insert (functionStart function) visiting) callee
+                  RetainedEdge address -> Right (StackPath reserve [StackFrame "<retained reserve>" address reserve], current)
+                pure (if pathBytes path > pathBytes best then path else best, after)) (empty, memo) next
             let depth = local + toInteger (pathBytes deepest)
             unless (depth <= toInteger (maxBound :: Word32)) (Left (DepthOverflow (functionStart function)))
             let path = StackPath (fromInteger depth)
                   (StackFrame (functionName function) (functionStart function) (fromInteger local) : pathFrames deepest)
             pure (path, M.insert (functionStart function) path memo')
-  entry <- case [function | function <- functions, functionName function == root] of
-    [function] -> Right function
-    _ -> Left (MissingRoot root)
-  fst <$> depthOf M.empty S.empty entry
+  case mode of
+    Inventory _ -> do
+      found <- inventory M.empty [entry]
+      pure (empty, StackInventory (concatMap inventoryRegisters found) (concatMap inventoryDirect found))
+    Bound _ -> (,StackInventory [] []) . fst <$> depthOf M.empty S.empty entry
+
+indexedWords :: ELF.Elf -> Word32 -> Maybe Word32
+indexedWords elf
+  | disjoint = readWord
+  | otherwise = ELF.wordAt elf
+  where
+    sections = M.fromListWith (++) [(ELF.sectionAddress s, [s]) | s <- ELF.elfSections elf
+      , ELF.sectionAllocated s, ELF.sectionType s == 1, ELF.sectionSize s /= 0]
+    end section = toInteger (ELF.sectionAddress section) + toInteger (ELF.sectionSize section)
+    disjoint = and [length group == 1 && all ((<= toInteger next) . end) group
+      | ((_, group), (next, _)) <- zip (M.toAscList sections) (drop 1 (M.toAscList sections))]
+    readWord address = do
+      (start, group) <- M.lookupLE address sections
+      case group of
+        [section]
+          | toInteger address >= end section -> Nothing
+          | toInteger address + 4 <= end section ->
+              let at = fromIntegral (ELF.sectionOffset section + address - start)
+                  byte i = fromIntegral (B.index (ELF.elfBytes elf) (at + i))
+              in Just (byte 0 + (byte 1 `shiftL` 8) + (byte 2 `shiftL` 16) + (byte 3 `shiftL` 24))
+        _ -> ELF.wordAt elf address
+
+registerTransfer :: Word32 -> Word32 -> Maybe (A32.Reg, Bool)
+registerTransfer address word = case A32.decode address word of
+  A32.BranchExchange _ links register | links || register /= A32.lr -> Just (register, links)
+  A32.DataProcessing _ A32.MOV False rd _ (A32.ShiftedImmediate register A32.LSL 0)
+    | rd == A32.pc && register /= A32.lr -> Just (register, False)
+  _ -> Nothing
 
 -- | The engine's depth from `rb_menu_engine_entry` plus the owned modal dispatcher's depth from
 -- `rb_modal_entry`, which can be above it, plus the stock margin, within the headroom.

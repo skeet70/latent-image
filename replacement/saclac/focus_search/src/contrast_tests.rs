@@ -8,7 +8,7 @@ const INACTIVE: FocusStatus = FocusStatus { active: 0, mode: 4, position: LensPo
 #[test]
 fn initialization_clears_the_stage_and_publishes_an_inactive_status() {
     let mut fake = Fake::new();
-    Context::new().initialize(&mut fake);
+    Context::new().reset(&mut fake);
     assert_eq!(fake.effects, [Effect::Stage(StageRecord::default()), Effect::Status(INACTIVE), Effect::ClaimStatistics]);
 }
 
@@ -16,7 +16,7 @@ fn initialization_clears_the_stage_and_publishes_an_inactive_status() {
 fn initialization_resets_the_focus_log_unless_the_record_selects_measurement() {
     let mut fake = Fake::new();
     fake.selection = 0;
-    Context::new().initialize(&mut fake);
+    Context::new().reset(&mut fake);
     assert_eq!(fake.effects.last(), Some(&Effect::ResetLog));
 }
 
@@ -24,7 +24,7 @@ fn initialization_resets_the_focus_log_unless_the_record_selects_measurement() {
 fn a_retained_focus_on_the_same_lens_and_profile_starts_in_focus() {
     let mut fake = Fake::new();
     let mut context = Context::new();
-    context.initialize(&mut fake);
+    context.reset(&mut fake);
     assert_eq!(context.choose_start(&mut fake), Phase::Focus);
     fake.lens = LensIdentity(4);
     assert_eq!(context.choose_start(&mut fake), Phase::Direction);
@@ -34,7 +34,7 @@ fn a_retained_focus_on_the_same_lens_and_profile_starts_in_focus() {
 fn a_retained_focus_from_another_profile_starts_in_direction_search_for_a_selected_record() {
     let mut fake = Fake::new();
     let mut context = Context::new();
-    context.initialize(&mut fake);
+    context.reset(&mut fake);
     fake.selection = 0;
     fake.selected = 1;
     fake.profile = 8;
@@ -47,7 +47,7 @@ fn a_retained_focus_from_another_profile_starts_in_direction_search_for_a_select
 fn an_offer_already_taken_or_an_invalid_retained_focus_starts_in_direction_search() {
     let mut fake = Fake::new();
     let mut context = Context::new();
-    context.initialize(&mut fake);
+    context.reset(&mut fake);
     fake.effects.clear();
     fake.offer = FocusOffer(2);
     assert_eq!(context.choose_start(&mut fake), Phase::Direction);
@@ -63,9 +63,9 @@ fn a_search_started_in_focus_keeps_the_lens_position_it_started_from() {
     let mut fake = Fake::new();
     fake.tracing = true;
     let mut context = Context::new();
-    context.initialize(&mut fake);
+    context.reset(&mut fake);
     context.choose_start(&mut fake);
-    context.initialize(&mut fake);
+    context.reset(&mut fake);
     fake.effects.clear();
     context.choose_start(&mut fake);
     assert_eq!(fake.effects.last(), Some(&Effect::Trace(LensPosition(100), LensPosition(-30))));

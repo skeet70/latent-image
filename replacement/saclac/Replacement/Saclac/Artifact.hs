@@ -17,6 +17,7 @@ module Replacement.Saclac.Artifact
   , retainedRegions
   , taskStackRuntime
   , taskStackBytes
+  , task43StackAllowances
   , taskCreateSite
   , taskCreateWord
   , trapWord
@@ -321,7 +322,7 @@ taskStackRuntime :: Retained
 taskStackRuntime = Retained "__saclac_runtime_stack_words" 0x40a5b354
 
 taskStackBytes, taskCreateSite, taskCreateWord :: Word32
-taskStackBytes = 0xb000
+taskStackBytes = 32768
 taskCreateSite = 0xef8d1c
 taskCreateWord = 0xebe0b42d
 
@@ -602,9 +603,17 @@ symbolKinds bytes =
   ]
 
 -- | Task43 receives the linked stack contract before its retained creation call.
--- The retained reserve is separate from owned demand, not a callee-depth proof.
+-- The linked gate counts direct owned frames. The other allowances are charged outside it.
 ownedStackBudget :: Word32
-ownedStackBudget = taskStackBytes - 4096
+ownedStackBudget = taskStackBytes - guardBand - 4096 - callbackAllowance - kernelFrames - interruptFrames
+  where
+    (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances
+
+task43StackAllowances :: (Word32, Word32, Word32)
+task43StackAllowances = (2440, 668, 64)
+
+guardBand :: Word32
+guardBand = 4096
 
 -- | Owned stack bytes a scanout or file-service entry may use.
 unitStackBudget :: Word32
@@ -731,10 +740,10 @@ checkTaskStackContract admitted = do
         && sectionLow section <= low
         && toInteger low + toInteger bytes <= toInteger (sectionLow section) + toInteger (sectionBytes section))
         (admittedSections admitted)
-  require (F.symbolSize metadata == 24 && begin `mod` 4 == 0
-    && allocatedReadOnly begin 24
-    && map (wordAt admitted . (begin +)) [0, 4 .. 20]
-       == [0x31545354, 43, taskStackBytes, retainedAddress taskStackRuntime, 0xa71a00, Fixed.imageBase]
+  require (F.symbolSize metadata == 28 && begin `mod` 4 == 0
+    && allocatedReadOnly begin 28
+    && map (wordAt admitted . (begin +)) [0, 4 .. 24]
+       == [0x31545354, 43, taskStackBytes, retainedAddress taskStackRuntime, 0xa71a00, Fixed.imageBase, guardBand]
     && F.symbolSize constructor == 56 && constructorBegin `mod` 4 == 0
     && allocatedReadOnly constructorBegin 56
     && map (wordAt admitted . (constructorBegin +)) [0, 4 .. 52]

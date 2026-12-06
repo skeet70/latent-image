@@ -1,5 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+use xm1_saclac_shared::{place_field, place_fields};
 use crate::lanes::{Lane, Lanes, Selection, ORDER};
 use crate::planner::{Cadence, Mode, Planner, Policy, Slot, Work};
 use xm1_saclac_controllers::children::{ChildEvent, ChildOutcome, MeasurementControl, MeasurementOutcome, MeasurementUpdate, Restart, RetainedRoundStatus};
@@ -65,6 +66,7 @@ enum Phase { Dormant, Idle, Armed, Running, Stopping }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Fan { Ready, Draining, Stopping }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Round {
     phase: Phase,
     fan: Fan,
@@ -85,6 +87,16 @@ impl<E: Environment> Policy for Cadences<'_, E> {
 }
 
 impl Round {
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { phase: _, fan: _, selected: _, enabling: _, draining: _, search_allowed: _, pending_clear: _, planner: _ } = value; };
+        unsafe {
+            place_fields!(slot; phase = Phase::Dormant, fan = Fan::Ready, selected = Lanes::empty(), enabling = Lanes::empty(),
+            draining = Lanes::empty(), search_allowed = false, pending_clear = None);
+            Planner::initialize(place_field!(slot, planner));
+        }
+    }
     pub const fn new() -> Self {
         Self {
             phase: Phase::Dormant,

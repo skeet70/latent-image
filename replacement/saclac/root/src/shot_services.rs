@@ -6,7 +6,7 @@ use xm1_saclac_imaging::driver::Isp;
 use xm1_saclac_interface::{Blocking, BlockingRequest, Calc, Calc1, Command, CommandKind, Completion, ImageProcessor, RecordHandle, exposure::{Correction, Evaluation, MeasuredEntry, STATISTICS_AREAS_BYTES}, statistics::SettingOverrides, stock::StockCallbackWord};
 use xm1_saclac_profile_geometry::controller::{ProfileGeometry, Tables};
 use xm1_saclac_profile_records::{Memory, StockEntries};
-use xm1_saclac_shared::stock::Machine;
+use xm1_saclac_shared::{in_place::InPlaceCell, stock::Machine};
 use xm1_shot_sequence::{boundary::{Client, ClientRef, CorrectionRequest, ExportKind, ExposureCalculation, ExposureLevels, Frame, LensPoint, LensReference}, capture_boundary::CaptureParameters, exposure_work::ExposureSetup, ports::{AbortStatus, EvaluationIndex, HalfPressMode}, preparation::{FrameHeader, HalfPressParameters}, shot_ports::{ShotCommands, ShotServices}};
 use crate::{calculation_services::Calculation, command_source::CommandSource, exposure_services::{ExposureServices, ExposureState}, geometry::GeometryBindings, services::Services, stock::geometry::Memory as GeometryMemory};
 
@@ -92,18 +92,18 @@ pub struct PipelineCallbacks<'a> {
 /// `peers` is another handle to the same queues; it holds no model state and permits posting
 /// without borrowing the Services owner a second time.
 pub struct Libraries<'a, M, R, E, P, I, T, A, Q> {
-    pub services: &'a RefCell<Services<M, R, E, P>>,
-    pub geometry: &'a RefCell<ProfileGeometry<GeometryMemory<M>, GeometryBindings<M, P, I>, T>>,
+    pub services: &'a InPlaceCell<Services<M, R, E, P>>,
+    pub geometry: &'a InPlaceCell<ProfileGeometry<GeometryMemory<M>, GeometryBindings<M, P, I>, T>>,
     pub recognition: &'a RefCell<xm1_saclac_calc::scene_recognition::SceneRecognition>,
-    pub placement: &'a RefCell<A>,
+    pub placement: &'a InPlaceCell<A>,
     pub exposure: &'a ExposureState,
     pub peers: Q,
     pub record: RecordHandle,
     /// LiveSearch's current record (native16c21fc), not the current Shot argument.
     pub live_search_record: &'a xm1_saclac_search_bindings::RecordBinding,
-    pub subjects: &'a RefCell<crate::shot_subjects::Workspace>,
-    pub capture: &'a RefCell<crate::shot_capture_workspace::Workspace>,
-    pub motion: &'a RefCell<Option<xm1_saclac_calc::adjust::motion::state::MotionState>>,
+    pub subjects: &'a InPlaceCell<crate::shot_subjects::Workspace>,
+    pub capture: &'a InPlaceCell<crate::shot_capture_workspace::Workspace>,
+    pub motion: &'a InPlaceCell<Option<xm1_saclac_calc::adjust::motion::state::MotionState>>,
     pub callbacks: Callbacks<'a>,
 }
 impl<M, R, E, P, I, T, A, Q> BindRecord for Libraries<'_, M, R, E, P, I, T, A, Q> {

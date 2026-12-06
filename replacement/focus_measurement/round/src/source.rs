@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The source measurement: a processing summary of 63 values in four segments, kept for
 //! each segment over a ring of recent summaries, smoothed towards the ring's weighted mean
 //! after each calc reading and published with that mean in the shared record.
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use core::ops::Range;
 use crate::jobs;
 use crate::pipeline::{PipelineSnapshot, Statistics, TimingWord};
@@ -141,6 +142,7 @@ pub trait Ports: RecordPorts {
     fn publish_source(&mut self, record: RecordHandle, publication: SourcePublication<'_>);
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Source {
     tick: u8,
     summary: Summary,
@@ -157,6 +159,27 @@ pub struct Source {
 impl Default for Source { fn default() -> Self { Self::new() } }
 
 impl Source {
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { tick: _, summary: _, means: _, rows: _, lengths: _, positions: _, strength: _, submitted_timing: _, submitted_level: _, changed: _ } = value; };
+        unsafe {
+            place_fields!(slot; tick = 0, strength = SourceStrength(0), submitted_timing = TimingWord(0), submitted_level = 0, changed = false);
+            {
+                let slot = place_field!(slot, summary);
+                fill(place_field!(slot, 0), 0);
+            }
+            {
+                let slot = place_field!(slot, means);
+                fill(place_field!(slot, 0), 0);
+            }
+            for item in elements(place_field!(slot, rows)) {
+                fill(place_field!(item, 0), 0);
+            }
+            fill(place_field!(slot, lengths), 0);
+            fill(place_field!(slot, positions), 0);
+        }
+    }
     pub const fn new() -> Self {
         Self {
             tick: 0,

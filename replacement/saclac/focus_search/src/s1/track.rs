@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The S1 track (0xf27fcc): follows the peak, turning back when the contrast drops, and
 //! concludes once it has turned often enough after a fall.
 
+use xm1_saclac_shared::place_fields;
 use super::search::{S1Phase, Search};
 use crate::contrast::settings::{Setting, StepKind};
 use crate::contrast::{percent_of, Platform};
@@ -19,6 +20,14 @@ pub(super) struct Track {
 
 impl Track {
     pub(super) const START: Self = Self { rises: 0, turns: 0, unsteady: 0, rising: false };
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { rises: _, turns: _, unsteady: _, rising: _ } = value; };
+        unsafe {
+            place_fields!(slot; rises = 0, turns = 0, unsteady = 0, rising = false);
+        }
+    }
 }
 
 impl Search {

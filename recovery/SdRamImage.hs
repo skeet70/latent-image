@@ -1,0 +1,372 @@
+-- | The SD-boot RAM image `[0,end of image-5 BSS)` that ROM mode 1 stages from `ffboot.bin` at
+-- DRAM 0, route (a0) of `reports/sd-boot-ram-image.md`: the official DAT's first boot record
+-- with its NAND loads of loaders A and B, image 4 and the section table skipped, the section
+-- table with the preloaded flag `0x61c008` set, and an admitted DAT's components where a NAND
+-- boot would load them.
+module SdRamImage
+  ( OfficialDat, officialFirmware, readOfficialDat, officialDatSha256
+  , Component (..), Refusal (..), refusalText, Admitted (..), admitInput
+  , MarkerStub, readMarkerStub, Mechanism (..)
+  , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), SdRamImage (..)
+  , composeSdRamImage, renderImage, powerHoldSystemConfig, byteDifferences
+  , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, codeDifferences
+  ) where
+
+import Control.Exception (bracket_)
+import Control.Monad (forM, forM_, unless, when)
+import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
+import Data.List (sortOn)
+import Data.Word (Word8, Word32)
+import Numeric (readHex)
+import BootCard (Config, powerHoldConfig, stockConfig)
+import FirmwareComponents
+import qualified FujiAF.Host as H
+import qualified FujiAF.UpdateContainer as U
+import RecoveryFirmware
+import qualified Replacement.FixedImage.Layout as L
+import qualified Replacement.FixedImage.Record as R
+import System.Directory (createDirectory, removeDirectoryRecursive)
+import System.FilePath ((</>))
+
+officialDatSha256 :: String
+officialDatSha256 = "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490"
+
+-- | SHA-256 of FujiMod's `ffboot.bin` (build 9d934523), the only source of 'MarkerStub' bytes.
+fujimodImageSha256 :: String
+fujimodImageSha256 = "0d501a1bba7869b30214df71974f698bcdff0e93940ba8362e10bc42ccfa3ab1"
+
+stockRecordSha256 :: String
+stockRecordSha256 = "c1c0255e6ac971a26151a083cf38f45061a8c621904fcfdf5aef61a5f0567b6f"
+
+newtype OfficialDat = OfficialDat Firmware
+
+officialFirmware :: OfficialDat -> Firmware
+officialFirmware (OfficialDat firmware) = firmware
+
+readOfficialDat :: FilePath -> IO OfficialDat
+readOfficialDat path = do
+  firmware <- readFirmware path
+  let FirmwareDigest digest = firmwareDigest firmware
+  H.ensure (digest == officialDatSha256) "official DAT is not the pinned X-M1 1.50 FWUP0002.DAT"
+  pure (OfficialDat firmware)
+
+-- | The media windows an input may change.
+data Component = BootRecords | LoaderA | LoaderB | Image4 | Image5 | BankRecordWindow
+  deriving (Eq, Ord, Show, Enum, Bounded)
+
+data Refusal
+  = ContainerHeaderDiffers Int
+  | RestoreListsDiffer
+  | MainLengthDiffers
+  | MissingWindow Component
+  | MediaOutsideComponents Int
+  deriving (Eq, Show)
+
+refusalText :: Refusal -> String
+refusalText refusal = case refusal of
+  ContainerHeaderDiffers offset -> "input DAT header differs from the official DAT at byte " ++ hex offset
+  RestoreListsDiffer -> "input DAT restore lists differ from the official DAT"
+  MainLengthDiffers -> "input DAT main range length differs from the official DAT"
+  MissingWindow component -> "official section table lacks the " ++ show component ++ " window"
+  MediaOutsideComponents offset -> "input DAT differs from the official DAT at media " ++ hex offset ++ ", outside the boot records, loaders A and B, images 4 and 5 and the bank record"
+  where hex = U.showHexWord . fromIntegral
+
+data Admitted = Admitted
+  { admittedFirmware :: Firmware
+  , admittedChanged :: [Component]
+  }
+
+segmentWindow :: Firmware -> SegmentKind -> Maybe (Int,Int)
+segmentWindow firmware kind = case [entry | Segment candidate entry <- firmwareSegments firmware, candidate == kind] of
+  [entry] -> Just (fromIntegral (U.segFlash entry), fromIntegral (U.segFlash entry + U.segFlashLen entry))
+  _ -> Nothing
+
+componentWindow :: Firmware -> Component -> Maybe (Int,Int)
+componentWindow firmware component = case component of
+  BootRecords -> Just (0x40000,0x80000)
+  LoaderA -> segmentWindow firmware PrimaryKernel
+  LoaderB -> segmentWindow firmware CompanionKernel
+  Image4 -> segmentWindow firmware Application4
+  Image5 -> segmentWindow firmware Application5
+  BankRecordWindow -> Just (fromIntegral L.recordFlash, fromIntegral (L.recordFlash + L.recordBlocks*L.blockBytes))
+
+firstDifference :: B.ByteString -> B.ByteString -> Maybe Int
+firstDifference a b
+  | a == b = Nothing
+  | B.take common a == B.take common b = Just common
+  | otherwise = Just (narrow 0 common)
+  where
+    common = min (B.length a) (B.length b)
+    narrow low count
+      | count <= 1 = low
+      | B.take half (B.drop low a) == B.take half (B.drop low b) = narrow (low+half) (count-half)
+      | otherwise = narrow low half
+      where half = count `div` 2
+
+-- | Admits `input` when it differs from `reference` only in the main checksum word and inside
+-- the 'Component' windows of the reference's section table.
+admitInput :: Firmware -> Firmware -> Either Refusal Admitted
+admitInput reference input = do
+  let header firmware = B.take U.stagingLength (firmwareBytes firmware)
+      checksumless bytes = B.take U.mainChecksumOffset bytes <> B.drop (U.mainChecksumOffset+4) bytes
+  forM_ (firstDifference (checksumless (header reference)) (checksumless (header input))) $ \offset ->
+    Left (ContainerHeaderDiffers (if offset < U.mainChecksumOffset then offset else offset+4))
+  unless (firmwareAux1 reference == firmwareAux1 input && firmwareAux2 reference == firmwareAux2 input) (Left RestoreListsDiffer)
+  let main = firmwareMain reference
+      other = firmwareMain input
+  unless (B.length main == B.length other) (Left MainLengthDiffers)
+  windows <- forM [minBound .. maxBound] $ \component ->
+    maybe (Left (MissingWindow component)) (\window -> Right (component,window)) (componentWindow reference component)
+  let ordered = sortOn (fst . snd) windows
+      gaps = [(start,end) | (start,end) <- zip (0 : map (snd . snd) ordered) (map (fst . snd) ordered ++ [B.length main]), start < end]
+      piece bytes (start,end) = B.take (end-start) (B.drop start bytes)
+  forM_ gaps $ \gap ->
+    forM_ (firstDifference (piece main gap) (piece other gap)) $ \offset -> Left (MediaOutsideComponents (fst gap+offset))
+  pure (Admitted input [component | (component,window) <- windows, piece main window /= piece other window])
+
+-- | The 472 bytes FujiMod's `ffboot.bin` holds at `[0x103000,0x1031d8)`, read from that file.
+newtype MarkerStub = MarkerStub B.ByteString
+
+markerStubAddress :: Word32
+markerStubAddress = 0x103000
+
+readMarkerStub :: FilePath -> IO MarkerStub
+readMarkerStub path = do
+  bytes <- H.readRegular (32*1024*1024) =<< resolve path
+  digest <- H.sha256 bytes
+  H.ensure (digest == fujimodImageSha256) "marker stub source is not FujiMod's ffboot.bin 0d501a1b..."
+  pure (MarkerStub (B.take 0x1d8 (B.drop (fromIntegral markerStubAddress) bytes)))
+
+-- | 'Production' applies the record skips, the green-lamp GPIO word, the image-5 staging-read
+-- skip and the preloaded flag. 'FujiModComparison' adds FujiMod's marker stub and reset literal,
+-- and admits only the official DAT.
+data Mechanism = Production | FujiModComparison MarkerStub
+
+data PatchPurpose
+  = SkipLoaderACopy | SkipLoaderBCopy | SkipImage4Decode | SkipSectionTableRead | PreloadedFlag
+  | GreenLampLow | MarkerResetLiteral | SkipImage5StagingRead
+  deriving (Eq, Show)
+
+data Patch = Patch
+  { patchAddress :: Word32
+  , patchBefore :: Word32
+  , patchAfter :: Word32
+  , patchPurpose :: PatchPurpose
+  } deriving (Eq, Show)
+
+nop, movR0Zero :: Word32
+nop = 0xe320f000
+movR0Zero = 0xe3a00000
+
+recordPatches :: [Patch]
+recordPatches =
+  [ Patch 0x1d4c 0xeb000172 nop SkipLoaderACopy
+  , Patch 0x1d58 0xeb00016f nop SkipLoaderBCopy
+  , Patch 0x1d5c 0xeb00013b movR0Zero SkipImage4Decode
+  , Patch 0x1f5c 0xebffff98 nop SkipSectionTableRead
+  -- Port 15 output-data row word of the GPIO init `0x25d4`, stored to `0xfff893c0`: pin 2, the
+  -- green lamp (active low), stays lit from record start.
+  , Patch 0x1cb8 0xffff000f 0xffff000b GreenLampLow
+  ]
+
+markerRecordPatches :: [Patch]
+markerRecordPatches = [Patch 0x20 0x1800 markerStubAddress MarkerResetLiteral]
+
+-- | The preloaded branch's NAND read of compressed image 5 at `0x6a97e8`, whose status gates image-5 entry.
+image4Patches :: [Patch]
+image4Patches = [Patch 0x6a97e8 0xebfffdcb movR0Zero SkipImage5StagingRead]
+
+tablePatches :: [Patch]
+tablePatches = [Patch 0x61c008 0 1 PreloadedFlag]
+
+data Source = OfficialSource | InputSource | FujiModSource deriving (Eq, Show)
+
+data PlacementName
+  = BootRecordRegion | LoaderARegion | LoaderBRegion | Resource2Region | Resource3Region | TableRegion
+  | Image4Region | Image5Region | PlainRegion | BankRecordRegion | MarkerStubRegion
+  deriving (Eq, Show)
+
+data Placement = Placement
+  { placementName :: PlacementName
+  , placementAddress :: Word32
+  , placementBytes :: B.ByteString
+  , placementSource :: Source
+  }
+
+data BankRecord = BankRecord
+  { bankLoad :: Word32
+  , bankLength :: Word32
+  , bankCrc :: Word32
+  , bankBuildId :: Word32
+  , bankBssBegin :: Word32
+  , bankBssEnd :: Word32
+  , bankBytes :: B.ByteString
+  }
+
+data SdRamImage = SdRamImage
+  { imageExtent :: Int
+  , imagePlacements :: [Placement]
+  , imagePatches :: [Patch]
+  , imageBank :: Maybe BankRecord
+  }
+
+applyPatches :: Word32 -> [Patch] -> B.ByteString -> IO B.ByteString
+applyPatches base patches bytes = do
+  forM_ patches $ \patch -> do
+    let offset = fromIntegral (patchAddress patch - base)
+    H.ensure (patchAddress patch >= base && offset+4 <= B.length bytes) ("patch " ++ U.showHexWord (patchAddress patch) ++ " is outside its placement")
+    H.ensure (U.word32At bytes offset == patchBefore patch) ("patch preimage differs at " ++ U.showHexWord (patchAddress patch))
+  pure (replaceWords [WordPatch (FileOffset (fromIntegral (patchAddress patch - base))) (patchAfter patch) | patch <- patches] bytes)
+
+-- | Fixed-image record checks of `replacement/first_stage/fixed_image.rs`, applied to the
+-- window an input carries at `recordFlash`; an erased window holds no record.
+bankRecord :: B.ByteString -> IO (Maybe BankRecord)
+bankRecord window
+  | B.all (== 0xff) window = pure Nothing
+  | otherwise = do
+      H.ensure (B.length window >= fromIntegral L.headerBytes) "bank record window is truncated"
+      let word index = U.word32At window (4*index)
+          (magic,load,size,crc) = (word 0,word 1,word 2,word 3)
+          (build,begin,end,reserved) = (word 4,word 5,word 6,word 7)
+          body = B.take (fromIntegral size - fromIntegral L.headerBytes) (B.drop (fromIntegral L.headerBytes) window)
+      H.ensure (magic == L.recordMagic && load == L.imageBase) "bank record window holds neither erased fill nor a fixed-image record"
+      H.ensure (size > L.headerBytes && size <= L.imageLimit - L.imageBase && fromIntegral size <= B.length window) "bank record length is outside its reservation"
+      H.ensure (begin >= L.imageBase + size && begin <= end && end <= L.imageLimit && begin `mod` 4 == 0 && end `mod` 4 == 0 && reserved == 0) "bank record BSS bounds overlap the record or leave the reservation"
+      H.ensure (R.crc32 body == crc) "bank record body CRC differs from its header"
+      H.ensure (B.all (== 0xff) (B.drop (fromIntegral size) window)) "bank record window holds bytes after the record"
+      pure (Just (BankRecord load size crc build begin end (B.take (fromIntegral size) window)))
+
+wordAt :: Word32 -> B.ByteString -> Word32 -> Word32
+wordAt base bytes address = U.word32At bytes (fromIntegral (address - base))
+
+-- | `work` must exist; the decoder's frames and outputs live in `work/decode` for the call.
+composeSdRamImage :: DecoderExecutable -> FilePath -> Mechanism -> OfficialDat -> Admitted -> IO SdRamImage
+composeSdRamImage decoder work mechanism (OfficialDat official) (Admitted input changed) = do
+  case mechanism of
+    FujiModComparison _ -> H.ensure (null changed) "the FujiMod comparison composes the official DAT only"
+    Production -> pure ()
+  validateMediaLayout input
+  let (recordExtra,stub) = case mechanism of
+        Production -> ([],[])
+        FujiModComparison (MarkerStub bytes) -> (markerRecordPatches,[Placement MarkerStubRegion markerStubAddress bytes FujiModSource])
+  stockRecord <- mediaSlice official (FileOffset 0x40000) (ByteCount 0x40000)
+  stockDigest <- H.sha256 stockRecord
+  H.ensure (stockDigest == stockRecordSha256) "official first boot record differs from the reviewed stock record"
+  record <- applyPatches 0 (recordPatches ++ recordExtra) stockRecord
+  LiveTable _ (RamAddress plainAddress) (RegionBytes plainCount) <- liveTable input
+  table <- applyPatches 0x61c000 tablePatches =<< mediaSlice input (FileOffset 0x140000) (ByteCount 0x400)
+  let window kind = do
+        entry <- segmentEntry input kind
+        H.ensure (U.segFlag entry == 0 && U.segBss entry == 0 && U.segBssLen entry == 0 && U.segSize entry > 0 && U.segSize entry <= U.segFlashLen entry) ("unrecognized raw component " ++ show kind)
+        pure entry
+      raw name kind whole = do
+        entry <- window kind
+        let count = if whole then U.segFlashLen entry else U.segSize entry
+        bytes <- mediaSlice input (FileOffset (fromIntegral (U.segFlash entry))) (ByteCount (fromIntegral count))
+        pure (Placement name (U.segLoad entry) bytes InputSource)
+  loaderA <- raw LoaderARegion PrimaryKernel True
+  loaderB <- raw LoaderBRegion CompanionKernel True
+  resource2 <- raw Resource2Region Resource2 False
+  resource3 <- raw Resource3Region Resource3 False
+  plainEntry <- segmentEntry input PlainImage
+  H.ensure (U.segFlag plainEntry == 0 && U.segFlashLen plainEntry == fromIntegral plainCount) "plain-image extent descriptor disagrees with segment 6"
+  plain <- mediaSlice input (FileOffset (fromIntegral (U.segFlash plainEntry))) (ByteCount plainCount)
+  let decode = work </> "decode"
+  ((RamAddress load4,decoded4),(RamAddress load5,decoded5)) <- bracket_ (createDirectory decode) (removeDirectoryRecursive decode) $
+    (,) <$> decodeComponent decoder decode input Application4 <*> decodeComponent decoder decode input Application5
+  entry4 <- segmentEntry input Application4
+  entry5 <- segmentEntry input Application5
+  H.ensure (toInteger load4 + toInteger (B.length decoded4) == toInteger (U.segBss entry4) && U.segBss entry4 + U.segBssLen entry4 == load5) "image-4 decode and BSS disagree with the image-5 load"
+  H.ensure (toInteger load5 + toInteger (B.length decoded5) <= toInteger plainAddress && plainAddress + fromIntegral plainCount == U.segBss entry5) "image-5 decode or plain window disagrees with the image-5 BSS"
+  image4 <- applyPatches load4 image4Patches decoded4
+  bankWindow <- mediaSlice input (FileOffset (fromIntegral L.recordFlash)) (ByteCount (fromIntegral (L.recordBlocks*L.blockBytes)))
+  bank <- bankRecord bankWindow
+  bankPlacement <- case bank of
+    Nothing -> pure []
+    Just found -> do
+      H.ensure (bankLoad found >= U.segBss entry4 && bankBssEnd found <= U.segBss entry4 + U.segBssLen entry4) "bank record leaves the image-4 BSS window"
+      forM_ R.reservationPublications $ \(R.Publication _ address _ new) ->
+        H.ensure (wordAt load4 decoded4 address == new) ("image 4 lacks the fixed-image reservation word at " ++ U.showHexWord address)
+      pure [Placement BankRecordRegion (bankLoad found) (bankBytes found) InputSource]
+  let extent = fromIntegral (U.segBss entry5 + U.segBssLen entry5)
+      placements = sortOn placementAddress $
+        [ Placement BootRecordRegion 0 record OfficialSource, loaderA, loaderB, resource2, resource3
+        , Placement TableRegion 0x61c000 table InputSource
+        , Placement Image4Region load4 image4 InputSource
+        , Placement Image5Region load5 decoded5 InputSource
+        , Placement PlainRegion plainAddress plain InputSource
+        ] ++ bankPlacement ++ stub
+      spans = [(fromIntegral (placementAddress p) :: Int, fromIntegral (placementAddress p) + B.length (placementBytes p)) | p <- placements]
+  H.ensure (and [end <= start | ((_,end),(start,_)) <- zip spans (drop 1 spans)] && all ((<= extent) . snd) spans) "RAM image placements overlap or leave the image extent"
+  when (any (\p -> placementName p == BankRecordRegion) placements) $
+    H.ensure (L.imageLimit <= load5) "fixed-image reservation reaches image 5"
+  pure (SdRamImage extent placements (recordPatches ++ recordExtra ++ tablePatches ++ image4Patches) bank)
+
+renderImage :: SdRamImage -> B.ByteString
+renderImage image = B.concat (go 0 (imagePlacements image))
+  where
+    go cursor [] = [B.replicate (imageExtent image - cursor) 0]
+    go cursor (placement:rest) =
+      let start = fromIntegral (placementAddress placement)
+      in B.replicate (start - cursor) 0 : placementBytes placement : go (start + B.length (placementBytes placement)) rest
+
+-- | The official 1024-byte configuration with `+0x10` bit 0 set, so `0xfff88084` stays 1 through the
+-- ROM's `ffboot.bin` read.
+powerHoldSystemConfig :: OfficialDat -> IO Config
+powerHoldSystemConfig (OfficialDat official) = do
+  source <- mediaSlice official (FileOffset 0) (ByteCount 0x1000)
+  either H.failH pure (stockConfig (B.replicate 0x48 0 <> source) >>= powerHoldConfig)
+
+-- | Offsets where `a` and `b` differ, with both bytes; the lengths must be equal.
+byteDifferences :: B.ByteString -> B.ByteString -> [(Int,Word8,Word8)]
+byteDifferences a b = go 0 a b
+  where
+    go base x y = case firstDifference x y of
+      Nothing -> []
+      Just offset -> (base+offset, B.index x offset, B.index y offset)
+        : go (base+offset+1) (B.drop (offset+1) x) (B.drop (offset+1) y)
+
+-- | A code extent in RAM: a function row of the x70view decomp index, or the bank record.
+data CodeRange = CodeRange
+  { rangeAddress :: Word32
+  , rangeBytes :: Int
+  , rangeName :: String
+  } deriving (Eq, Show)
+
+data RangeDifference = RangeDifference
+  { differingRange :: CodeRange
+  , differingBytes :: Int
+  } deriving (Eq, Show)
+
+-- | The `range` rows of an `xm1-decomp-index` TSV: kind, unit, section, address, offset, size,
+-- SHA-256, name.
+parseFunctionRanges :: B.ByteString -> Either String [CodeRange]
+parseFunctionRanges text = mapM row [fields | line <- BC.lines text, let fields = BC.split '\t' line, take 1 fields == [BC.pack "range"]]
+  where
+    row fields = case map BC.unpack fields of
+      [_, _, _, '0':'x':address, _, size, _, name] | [(a,"")] <- readHex address, [(n,"")] <- reads size, n > 0 ->
+        Right (CodeRange a n name)
+      other -> Left ("malformed function-range row: " ++ unwords other)
+
+-- | The fixed-image record a RAM image carries at `imageBase`, header and body.
+bankCodeRange :: B.ByteString -> Maybe CodeRange
+bankCodeRange image
+  | B.length image >= base + 12 && U.word32At image base == L.recordMagic && U.word32At image (base+4) == L.imageBase =
+      Just (CodeRange L.imageBase (fromIntegral (U.word32At image (base+8))) "bank record")
+  | otherwise = Nothing
+  where base = fromIntegral L.imageBase
+
+-- | The ranges whose bytes differ between `image` and `ram`, with the count of differing bytes.
+-- Both must be the same length and contain every range.
+codeDifferences :: [CodeRange] -> B.ByteString -> B.ByteString -> Either String [RangeDifference]
+codeDifferences ranges image ram = do
+  unless (B.length image == B.length ram) (Left "image and RAM lengths differ")
+  fmap concat $ forM ranges $ \range -> do
+    let start = fromIntegral (rangeAddress range)
+        end = start + rangeBytes range
+        piece = B.take (rangeBytes range) . B.drop start
+    unless (end <= B.length image) (Left ("code range " ++ rangeName range ++ " leaves the image"))
+    let ours = piece image
+        theirs = piece ram
+    pure [RangeDifference range count | ours /= theirs, let count = length (filter id (B.zipWith (/=) ours theirs))]

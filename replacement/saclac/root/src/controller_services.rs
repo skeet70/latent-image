@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::adjust::{configuration::{self, ControllerFlag, LibraryDiagnostics, MotionRecord, ProfileStore}, result_dispatch};
 use xm1_saclac_calc::exposure::{levels, ports::{ProfileAccess, Properties, Property}};
 use xm1_saclac_calc::profile::Profile;
@@ -216,7 +216,7 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> LensCurve for Services<M
 pub enum WindowExtent { Live, S1 }
 
 pub struct SharedRecords<'a, M, R, E, P> {
-    pub services: &'a RefCell<Services<M, R, E, P>>,
+    pub services: &'a InPlaceCell<Services<M, R, E, P>>,
     pub extent: WindowExtent,
 }
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P> ProfileShared for SharedRecords<'_, M, R, E, P> {

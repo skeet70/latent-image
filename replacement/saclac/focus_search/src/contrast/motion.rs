@@ -1,8 +1,9 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Camera motion from the lens's angular-rate samples (0xf3fa34 and its ring 0xf3f938,
 //! 0xf3f968, 0xf3f998).
 
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use super::settings::Setting;
 use super::{Context, Platform};
 
@@ -23,6 +24,16 @@ pub(crate) struct Motion {
 
 impl Motion {
     pub(crate) const fn new() -> Self { Self { samples: [0; 256], level: 0, interval: 0, movement: [0; 2] } }
+
+    #[allow(unsafe_code)]
+    pub(super) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { samples: _, level: _, interval: _, movement: _ } = value; };
+        unsafe {
+            place_fields!(slot; level = 0, interval = 0);
+            fill(place_field!(slot, samples), 0);
+            fill(place_field!(slot, movement), 0);
+        }
+    }
 
     /// 0xf3f938.
     pub(crate) fn forget(&mut self) { self.samples = [AT_REST; 256]; }

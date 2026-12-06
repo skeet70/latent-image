@@ -62,6 +62,126 @@ haskell_library(
     visibility = ["//extensions:__pkg__"],
 )
 
+haskell_library(
+    name = "firmware-components",
+    srcs = ["FirmwareComponents.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    src_strip_prefix = ".",
+    deps = [
+        ":firmware-reader",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
+haskell_library(
+    name = "sd-ram-image",
+    srcs = ["SdRamImage.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+    ],
+    src_strip_prefix = ".",
+    deps = [
+        ":firmware-components",
+        ":firmware-reader",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+        "//host/firmware:boot-card",
+        "//replacement/fixed_image:contract",
+    ],
+)
+
+haskell_binary(
+    name = "build-sd-ram-image",
+    srcs = ["BuildSdRamImage.hs"],
+    args = ["$(location //lz:fflzd)"],
+    data = ["//lz:fflzd"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+        "-threaded",
+    ],
+    deps = [
+        ":firmware-components",
+        ":firmware-reader",
+        ":sd-ram-image",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host/firmware:boot-card",
+    ],
+)
+
+haskell_test(
+    name = "sd-ram-image-tests",
+    size = "small",
+    srcs = ["SdRamImageTests.hs"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+        "-threaded",
+    ],
+    deps = [
+        ":firmware-reader",
+        ":sd-ram-image",
+        "//host:base",
+        "//host:bytestring",
+        "//host:filepath",
+        "//host:update-container",
+    ],
+)
+
+# Reads the official DAT and FujiMod's recovery files below the directory named by
+# --test_env=XM1_PRIVATE_DATA, the absolute path of the workspace private-data.
+haskell_test(
+    name = "sd-ram-image-self-check",
+    srcs = ["SdRamImageSelfCheck.hs"],
+    args = ["$(rootpath //lz:fflzd)"],
+    data = ["//lz:fflzd"],
+    ghcopts = [
+        "-Wall",
+        "-Werror",
+        "-O2",
+        "-XGHC2021",
+        "-threaded",
+    ],
+    tags = [
+        "local",
+        "manual",
+    ],
+    deps = [
+        ":firmware-components",
+        ":sd-ram-image",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host/firmware:boot-card",
+    ],
+)
+
 haskell_binary(
     name = "build-image",
     srcs = [
@@ -101,6 +221,7 @@ haskell_binary(
     ],
     main_file = "BuildImage.hs",
     deps = [
+        ":firmware-components",
         ":firmware-reader",
         "//host:base",
         "//host:bytestring",

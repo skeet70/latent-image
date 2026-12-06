@@ -14,6 +14,7 @@ xm1_rust_rlib(
         "xm1_saclac_controllers": "//replacement/saclac/controllers:controllers",
         "xm1_saclac_interface": "//replacement/saclac_interface:saclac-interface",
         "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry:profile_geometry",
+        "xm1_saclac_shared": "//replacement/saclac/shared:shared",
     },
     qualification = True,
     qualification_deps = ["//replacement/saclac/controllers:controllers"],
@@ -28,6 +29,7 @@ xm1_rust_host_rlib(
         "xm1_saclac_controllers": "//replacement/saclac/controllers:host",
         "xm1_saclac_interface": "//replacement/saclac_interface:host",
         "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry:host",
+        "xm1_saclac_shared": "//replacement/saclac/shared:host",
     },
     qualification = True,
     qualification_deps = ["//replacement/saclac/controllers:host"],
@@ -42,5 +44,6 @@ xm1_rust_host_test(
         "xm1_saclac_controllers": "//replacement/saclac/controllers:host",
         "xm1_saclac_interface": "//replacement/saclac_interface:host",
         "xm1_saclac_profile_geometry": "//replacement/saclac/profile_geometry:host",
+        "xm1_saclac_shared": "//replacement/saclac/shared:host",
     },
 )

@@ -1,9 +1,8 @@
-use core::cell::RefCell;
 use xm1_power_lifecycle::{record_address_space::{GuestAddressSpace, MemoryError, RecordContext}, record_profile_accessors as profile, record_scan_messages};
 use xm1_saclac_imaging::capture::{detection::{self, Crop, CropRequest, Detection, DetectionPorts, Extent, Point, Rect}, ports::Adjustments, AdjustmentKey};
 use xm1_saclac_interface::{calc::SharedAddress, stock::record_handle_word, RecordHandle};
 use xm1_saclac_profile_geometry::{controller::{queries::centred_rectangle, windows::CropInput, ProfileGeometry, Tables}, geometry::AreaSource, memory::Memory, ports::Ports, profile::{ProfileHandle, Rectangle}};
-use xm1_saclac_shared::{settings::{self, AdjustmentKey as SharedKey}, stock::{Machine, Stock}};
+use xm1_saclac_shared::{in_place::InPlaceCell, settings::{self, AdjustmentKey as SharedKey}, stock::{Machine, Stock}};
 use xm1_shot_sequence::boundary::ClientRef;
 
 const LISTS: u32 = 0x0169_e580;
@@ -25,7 +24,7 @@ pub fn source_offset<M: GuestAddressSpace, E>(context: &mut RecordContext<M, E>,
 
 struct DetectionView<'a, M, G, P, T> {
     stock: &'a Stock<M>,
-    geometry: &'a RefCell<ProfileGeometry<G, P, T>>,
+    geometry: &'a InPlaceCell<ProfileGeometry<G, P, T>>,
     detection: Detection,
 }
 
@@ -57,7 +56,7 @@ impl<M: Machine, G: Memory, P: Ports, T: Tables> DetectionPorts for DetectionVie
 /// The full update publishes its report before querying/copying the list. Detection only writes
 /// its sparse forty-byte result; the copied list's remaining bytes retain their shared-buffer values.
 pub fn render_areas<M: Machine, G: Memory, P: Ports, T: Tables>(
-    machine: &mut M, stock: &Stock<M>, geometry: &RefCell<ProfileGeometry<G, P, T>>,
+    machine: &mut M, stock: &Stock<M>, geometry: &InPlaceCell<ProfileGeometry<G, P, T>>,
     source: &AreaSource, scale: [u32; 2], paired: bool, destination: Option<SharedAddress>,
     detector: impl FnOnce() -> Detection,
 ) {

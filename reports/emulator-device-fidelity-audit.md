@@ -14,7 +14,7 @@ Four laws besides the timer are contradicted by hardware reads: the boot-ROM ext
 | Kernel timer, mode `0x23` direction | agreement after the patch | 2.1 |
 | Kernel timer, mode `0x23` range `0..reload−1` | reload reads back 30,000 on body B; range declared, no wrap sampled | 2.1, 4.3 |
 | Kernel timer rate (30000 counts per 10 ms tick) | agreement within 0.12% | 2.1 |
-| Instructions per counter step (`instructions_per_tick`) | disagreement by class: body B core 0 runs 0.53-1.72 times the model's one-core 96; the two-core share is untested | 4.3 |
+| Instructions per counter step (`instructions_per_tick`) | disagreement by class: body B core 0 runs 0.53-1.72 times the model's one-core 96; the two-core share is untested; shared budget kept by the owner (§4.3) | 4.3 |
 | Elapsed time in early boot | disagreement: the model reaches the same log records 15-28 ticks earlier | 2.1 |
 | Timer channels 1-3, first-period phase | no hardware evidence | 2.1 |
 | Interrupt controller `+0x1c0` | disagreement: reads 0 at the acknowledge on body B | 2.2, 4.2 |
@@ -173,11 +173,20 @@ TS1 ran the reviewed `timer_sampler` RAM push on body B core 0 in a battery-out 
   The model gives one runnable core 96 instructions per step and each of two runnable cores 48. Core 0 ran 0.53 (tight loop) to 1.72 (independent mix) times the one-core figure, with dependent adds and warm loads at 1.03 to 1.15. Its peer was not parked, but whether core 1 was busy during the spans is not known, so TS1 neither confirms nor rejects a budget shared between cores. Cycles per step stay near 100 across classes while instructions per step follow CPI, so the core runs at a fixed clock and the instruction rate depends on the code. [INFERENCE, at 3 counts per µs] about 300 cycles per µs, a core clock near 270-325 MHz, and 152-495 million instructions per second by class.
 - UI-timer datum (emulator, `private-data/scratch/KeyPress/runs/20261205T043551Z-key-timer-calibration`): on the press-key route the 2,700 ms long-press timer expired 59,507,924 guest instructions after it was armed, 22,040 per emulated ms. A runnable core retires up to 288,000 per ms under the model (24 per board tick at 12,000 board ticks per ms), so that interval had a runnable core about 8% of the time [INFERENCE: the rest was idle]. It measures the route's load, not a CPU rate: holds specified as instruction counts are route-dependent, and the earlier 12,000-per-ms conversion ran emulated holds 1.84 times shorter than the guest's own timer. On body B the same timer expires 270-271 ticks after the press (`E-BODY-B-PRESS-KEY-MENU-OK-150`).
 
-Proposal for the owner, not applied. Options 1 and 2 move every qualified route that runs µs waits or device delays:
+Options considered, all decided, none adopted. Options 1 and 2 would move every qualified route that runs µs waits or device delays:
 
-1. Mean per-core rate. Give each runnable core its own budget at a silicon mean, about 100 instructions per step (25 per board tick), instead of 24 shared. With one runnable core this barely changes (96 to about 100); with two, busy-waits and device delays cost about twice the instructions they do now. The early-boot gap of §2.1 would widen where both cores run, since the same work would take fewer ticks.
-2. Per-class rate. Account cycles at about 100 per step (25 per board tick) and charge instructions by class: 2 cycles for the tight branch loop, 1 for dependent ALU and cached loads, 0.55 for independent pairs. This matches all four classes within the step quantisation, but Unicorn counts instructions, not cycles, so it needs per-instruction cost hooks and moves every route by its own mix. Tight polling loops would take half the instructions they take now, and dual-issue-heavy code 1.7 times as many.
-3. Load-dependent rate. Keep the shared budget, which already gives one runnable core 96 per step. It needs no engine change and keeps today's routes, but with both cores runnable each gets 48, and TS1 cannot test that case until core 1's activity during a span is controlled (a peer-parked and a peer-busy span).
+1. Mean per-core rate (decided, not adopted). Give each runnable core its own budget at a silicon mean, about 100 instructions per step (25 per board tick), instead of 24 shared. With one runnable core this barely changes (96 to about 100); with two, busy-waits and device delays cost about twice the instructions they do now. The early-boot gap of §2.1 would widen where both cores run, since the same work would take fewer ticks.
+2. Per-class rate (decided, not adopted). Account cycles at about 100 per step (25 per board tick) and charge instructions by class: 2 cycles for the tight branch loop, 1 for dependent ALU and cached loads, 0.55 for independent pairs. This matches all four classes within the step quantisation, but Unicorn counts instructions, not cycles, so it needs per-instruction cost hooks and moves every route by its own mix. Tight polling loops would take half the instructions they take now, and dual-issue-heavy code 1.7 times as many.
+3. Load-dependent rate (decided, not adopted as a change). Keep the shared budget, which already gives one runnable core 96 per step. It needs no engine change and keeps today's routes, but with both cores runnable each gets 48, and TS1 cannot test that case until core 1's activity during a span is controlled (a peer-parked and a peer-busy span).
+
+**Owner's decision (2026-12-05).** Keep the shared budget; the model is unchanged.
+
+- TS1's four loops bound the rate; they don't give a mean. They ran warm in cache, and firmware code on 16 KiB caches will run slower. The current one-core 96 per step sits inside the measured 50 to 165.
+- A mean per-core rate would change only the case TS1 didn't measure: it doubles the rate where both cores run, and widens the §2.1 boot gap (model 32 ticks against the camera's 39). Per-class costs fit four synthetic loops, need engine hooks and move every route, with no evidence that firmware follows those classes.
+- Next evidence, to take if a session happens:
+  - Firmware CPI: PMU cycles and instructions over a CPU-bound stock interval on each core. About 100 cycles per step divided by that CPI gives the per-core rate.
+  - A parked-peer run. It tests the sharing, not the number. The owner expects it to show the cores are independent, since cycles per step is a clock ratio (his inference).
+- Reporting rule from now on: compare CPU cost between roles in instructions, which no rate choice changes. Where a result needs time, state it at both measured ends, 50 and 165 instructions per step.
 
 The core-1 rate and a peer-parked span are not measured.
 

@@ -504,7 +504,7 @@ hostIndependent report=case get report "runner" of
 
 -- The runner fields a wall-budget stop fills from how far it ran before the deadline.
 wallDependent :: [String]
-wallDependent=["elapsed_ns","instructions","trace_total","trace","access_total","accesses","memory_provenance_total","memory_provenance","events","registers","memory","kernel","executed","executed_unobserved"]
+wallDependent=["elapsed_ns","instructions","trace_total","trace","access_total","accesses","memory_provenance_total","memory_provenance","events","registers","memory","kernel","executed","executed_unobserved","vfp"]
 
 -- A wall-budget report compares by its stop reason alone; an instruction-budget report compares
 -- its result, bitmaps included.
@@ -1312,7 +1312,10 @@ main=do
   when(name=="instruction-budget.json")$ensure(get result "instructions"==s "3" && get result "trace"==arr(replicate 3(obj[("pc",s "0x00001004"),("instruction",s "0xeafffffe")])) )"exact budget trace"
   when(name=="wall-budget.json")$ensure(num(get result "elapsed_ns")<1000000000)"wall bound"
   when(name=="kernel-barriers.json")$ensure(map(\p->(get p "kind",get p "barrier"))provenance==[(s "write",Null),(s "barrier",s "dmb"),(s "barrier",s "dsb"),(s "barrier",s "isb")])"barrier markers in execution order"
+  when(name=="user-barriers.json")$ensure(map(\p->(get p "kind",get p "barrier"))provenance==[(s "barrier",s "dmb"),(s "barrier",s "dsb"),(s "barrier",s "isb")])"user barrier markers in execution order"
   when(name=="kernel-device-load.json")$ensure(map(\p->(get p "kind",get p "address",get p "value"))provenance==[(s "device_read",s "0xfffb30cc",s "0x0000000000000000")])"device load provenance"
+  let vfpWords="vfp-" `isPrefixOf` name && get result "status"==s "returned"
+  ensure(get result "vfp"==obj[("enabled_by",s(if "kernel-" `isPrefixOf` name then "case" else "runner")),("touched",b vfpWords)])(name++": vfp provenance")
  dispatchRegressions runner
  functionLimitRegressions runner
  instructionLimitRegressions runner checker

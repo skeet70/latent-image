@@ -1,5 +1,4 @@
-use core::cell::RefCell;
-use xm1_saclac_calc::exposure::context::ExposureContext;
+use crate::exposure_services::ExposureState;
 use xm1_saclac_interface::exposure::CalculationInput;
 use xm1_saclac_shared::stock::Machine;
 use xm1_shot_sequence::calculation_work::{CalculationContext, ExposureWord};
@@ -23,7 +22,7 @@ fn calculation_reads_and_clears_the_same_exposure_as_the_engine() {
     let machine = Fake::default();
     machine.set_word(calculation::EXPOSURE_CONTEXT + 0x30, 99);
     machine.set_word(calculation::EXPOSURE_CONTEXT + 0x1268, 99);
-    let context = RefCell::new(ExposureContext::default());
+    let context = ExposureState::default().context;
     let mut state = ShotState::new(ShotMemory(machine.clone(), &context));
     assert_eq!(state.exposure(ExposureWord::Evaluation), 0);
     assert_eq!(state.exposure(ExposureWord::Repeat), 0);
@@ -45,7 +44,7 @@ fn calculation_reads_and_clears_the_same_exposure_as_the_engine() {
 
 #[test]
 fn resumed_input_rebases_history_into_the_same_buffer_the_calc_actor_reads() {
-    let context = RefCell::new(ExposureContext::default());
+    let context = ExposureState::default().context;
     let mut machine = Fake::default();
     crate::shot_input::store(&mut machine, &CalculationInput {
         lens_reference: 30, record_lens_reference: 30, metering_level: 32760,
@@ -95,7 +94,7 @@ fn ascending_copy(machine: &Fake, to: u32, from: u32, count: u32) -> Vec<u8> {
 #[test]
 fn copy_between_plain_words_moves_every_byte() {
     let machine = Fake::default();
-    let context = RefCell::new(ExposureContext::default());
+    let context = ExposureState::default().context;
     let mut memory = ShotMemory(machine.clone(), &context);
     pattern(&machine, layout::INPUT.get(), calculation::INPUT_BYTES as u32);
     let expected = bytes(&machine, layout::INPUT.get(), calculation::INPUT_BYTES as u32);
@@ -110,7 +109,7 @@ fn copy_between_plain_words_moves_every_byte() {
 #[test]
 fn copy_reads_and_writes_mapped_context_words() {
     let machine = Fake::default();
-    let context = RefCell::new(ExposureContext::default());
+    let context = ExposureState::default().context;
     context.borrow_mut().levels.curve = 0x1234_5678;
     context.borrow_mut().levels.unmeasured = true;
     let mut memory = ShotMemory(machine.clone(), &context);
@@ -126,7 +125,7 @@ fn copy_reads_and_writes_mapped_context_words() {
 #[test]
 fn overlapping_and_unaligned_copies_keep_ascending_byte_order() {
     let machine = Fake::default();
-    let context = RefCell::new(ExposureContext::default());
+    let context = ExposureState::default().context;
     let mut memory = ShotMemory(machine.clone(), &context);
     let input = layout::INPUT.get();
     for (to, from, count) in [(layout::EXPOSURE_COLUMNS, layout::INPUT, 0x40), (layout::INPUT, layout::EXPOSURE_COLUMNS, 0x40), (layout::SAVED_INPUT, layout::EXPOSURE_ROWS, 5)] {

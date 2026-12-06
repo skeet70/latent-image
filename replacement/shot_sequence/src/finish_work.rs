@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the finish step: the lens point the finish drives to and its corrections, the
 //! parameters of the two lens moves, and what a completed relative move leaves in the lens layer
 //! and the client's lens bounds.
 
+use core::mem::MaybeUninit;
 use crate::boundary::{Client, Frame, LensPoint, LensReference, Records};
 use crate::capture_boundary::{LensMoves, MoveProfile};
 use crate::ports::{FinishEffect, FinishQuery, LensMove};
@@ -11,6 +12,7 @@ use crate::preparation::{HalfPressParameters, Prepared};
 use crate::shared::active_slot;
 use crate::stock::finish::with_capture_status;
 use xm1_saclac_interface::RecordHandle;
+use xm1_saclac_shared::{place_field, place_fields};
 
 /// Point state meaning none is recorded; also the target before one is chosen.
 const NO_STATE: u32 = 128;
@@ -193,6 +195,15 @@ const fn unset_point(position: i16) -> LensPoint { LensPoint { position, detail:
 
 impl FinishWork {
     pub const fn new() -> Self { Self { record: None, point: unset_point(0), target: NO_STATE, correction: 0, remembered: 0 } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, point: LensPoint { position: _, detail: _, reference: _, state: _, kind: _ }, target: _, correction: _, remembered: _ } = value; };
+        unsafe {
+            place_fields!(slot; record = None, target = NO_STATE, correction = 0, remembered = 0);
+            place_fields!(place_field!(slot, point); position = 0, detail = 0, reference = LensReference(0), state = NO_STATE, kind = UNDIRECTED);
+        }
+    }
 
     pub fn point(&self) -> LensPoint { self.point }
 
