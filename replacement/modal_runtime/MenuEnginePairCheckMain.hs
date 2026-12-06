@@ -120,8 +120,8 @@ runRetained arm config write tree stockPath ownedPath = do
               case drawsChecked of
                 Left problem -> renderFailure problem
                 Right () -> do
-                  stockStackResult <- checkRetainedRenderStackObservationsReader config stock
-                  ownedStackResult <- checkRetainedRenderStackObservationsReader config owned
+                  stockStackResult <- checkRetainedRenderStackObservationsReader stock
+                  ownedStackResult <- checkRetainedRenderStackObservationsReader owned
                   banksResult <- discoveredBanksReaderRole StockRole config owned
                   case (stockStackResult, ownedStackResult, banksResult) of
                     (Left problem, _, _) -> renderFailure problem
@@ -269,7 +269,8 @@ runCheck arguments = do
 
 -- | The composed owned role against the stock role's segments before its unload. The stock role's tree carries its
 -- package's rows; the composed image's is the stock tables'. Task 1 is bound by the image's modal dispatcher and
--- engine wrapper, the engine stack by its own gate and the receipt's band.
+-- engine wrapper, the engine stack by its own gate and the receipt's band; the render stage by the draws at the
+-- stock entries and the image's adapter sites.
 runComposed :: ArmRequirement -> RenderConfig -> ComposedFiles -> MenuTree -> MenuTree -> FilePath -> FilePath -> IO Bool
 runComposed arm config files packageTree stockTree stockPath ownedPath = do
   image <- loadComposedReceipt files ownedPath >>= either (fail . ("composed receipt: " ++)) pure
@@ -293,11 +294,32 @@ runComposed arm config files packageTree stockTree stockPath ownedPath = do
   paired <- reportPair stock owned
   forM_ [(StockRole,stockPath,every,Nothing),(OwnedRole,ownedPath,owned,frame)] $ \(role,path,segments,publication) ->
     writeRoleRenderReceipt config role publication path segments
-  renderBounds <- either fail pure (R.checkRenderStack R.UnitDrawRoot elf inCode)
   checkLifetime stockPath
   checkComposedModal ownedPath
-  rendered <- renderPair config renderBounds stock owned >>= reportRender config ownedPath
+  rendered <- composedRenderStage config stock owned
   pure (and (rendered : paired : results ++ stacks))
+
+-- | The render stage: both roles' draws at the stock entries and the image's adapter sites, and each role's task 33
+-- stack from its task records.
+composedRenderStage :: RenderConfig -> [ObservationReader] -> [ObservationReader] -> IO Bool
+composedRenderStage config stock owned = do
+  stockDraws <- stageDrawsReader StockEntrySites stock
+  ownedDraws <- stageDrawsReader ComposedAdapterSites owned
+  stockStack <- checkRetainedRenderStackObservationsReader stock
+  ownedStack <- checkRetainedRenderStackObservationsReader owned
+  let compared = do
+        left <- stockDraws
+        right <- ownedDraws
+        case renderCoverage config of
+          DeclaredDrawFree | any (not . null . snd) (left ++ right) -> Left "a draw contradicts the draw-free declaration"
+                           | otherwise -> Right 0
+          _ -> compareStageDraws left right
+  case (,,) <$> compared <*> stockStack <*> ownedStack of
+    Left problem -> hPutStrLn stderr ("render: " ++ problem) >> pure False
+    Right (count, left, right) -> do
+      putStrLn ("render: " ++ show count ++ " draws equal at the stock entries and the composed adapter sites; task 33 stack "
+        ++ show (left, right))
+      pure True
 
 -- | `--composed DAT ELF PUBLICATIONS`: the composed image the owned receipt ran.
 composedOption :: [String] -> Either String (Maybe ComposedFiles, [String])
@@ -372,8 +394,8 @@ renderPair config renderBounds stock owned
               case drawsChecked of
                 Left failure -> pure (Left failure)
                 Right () -> do
-                  stockStackResult <- checkRenderStackObservationsReader config renderBounds stock
-                  ownedStackResult <- checkRenderStackObservationsReader config renderBounds owned
+                  stockStackResult <- checkRenderStackObservationsReader renderBounds stock
+                  ownedStackResult <- checkRenderStackObservationsReader renderBounds owned
                   banksResult <- discoveredBanksReader config owned
                   let stockBanksResult = discoveredBanks config stockDraws
                   pure $ do
@@ -395,7 +417,7 @@ reportRender config ownedPath checked = case checked of
 options :: [String] -> Either String (Maybe RenderSelection,Bool,Maybe FilePath,FilePath,FilePath,FilePath,FilePath)
 options = go Nothing False Nothing
  where
-  defaults = RenderConfig [0..18] Nothing 0xa4ce00 DrawsRequired
+  defaults = RenderConfig [0..18] Nothing DrawsRequired
   go selection _write frame ("--write-render-receipt":rest) = go selection True frame rest
   go Nothing write frame ("--render":rest) = go (Just (OwnedRender defaults)) write frame rest
   go Nothing write frame ("--retained-render":rest) = go (Just (RetainedRender (defaults {renderCoverage = RetainedObservation}))) write frame rest
@@ -407,11 +429,8 @@ options = go Nothing False Nothing
   go (Just selection) write frame ("--render-clock-resource":resource:rest) = case stripPrefix "0x" resource of
     Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderClock = Just (ResourceId value)}) selection)) write frame rest
     _ -> Left "render clock resource requires a hex word"
-  go (Just selection) write frame ("--render-stack-base":address:rest) = case stripPrefix "0x" address of
-    Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderStackBase = value}) selection)) write frame rest
-    _ -> Left "render stack base requires a hex word"
   go selection write frame ["--tables",tables,"--package-plan",plan,"--stock",stock,"--owned",owned] = Right (selection,write,frame,tables,plan,stock,owned)
-  go _ _ _ _ = Left "usage: menu-engine-pair-check [--render [--render-frame-record RECORD]|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID] [--render-stack-base 0xBASE]] [--value-arm-required] [--composed DAT ELF PUBLICATIONS] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
+  go _ _ _ _ = Left "usage: menu-engine-pair-check [--render [--render-frame-record RECORD]|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID]] [--value-arm-required] [--composed DAT ELF PUBLICATIONS] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
 
 -- | `publication` is the role's render-frame package, if it installed one.
 writeRenderReceipt :: Maybe FramePublication -> FilePath -> [ObservationReader] -> IO ()

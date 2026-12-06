@@ -24,6 +24,7 @@ import EmulatorUsb (BridgeExchange, EmulatorStart (..), TraceHit (..), TraceHitC
 import Emulation.Sha256 (sha256, sha256Hex)
 import Emulation.UiTrajectory (checkModalObserverConfiguration, decodeTrajectories)
 import Emulation.RenderStackDiagnostic
+import Replacement.ModalRuntime.RenderStackEvidence (StackAddress (..))
 import qualified FujiAF.RamPush as Ram
 import qualified RamPushLayout as Layout
 import Numeric (showHex)
@@ -631,7 +632,7 @@ runTests ownedInputs arguments = do
     check "malformed diagnostic configuration refuses" (isLeft (decodeDiagnostic invalid))
   let diagnosticBegin = object ["version" .= (2 :: Word32), "diagnostic_only" .= True, "active" .= True]
   check "native diagnostic begin acknowledgement is distinct from its terminal report"
-    (checkRenderStackDiagnosticBegin diagnosticBegin == Right () && isLeft (checkRenderStackDiagnosticReport parsedDiagnostic diagnosticBegin))
+    (checkRenderStackDiagnosticBegin diagnosticBegin == Right () && isLeft (checkRenderStackDiagnosticReport parsedDiagnostic (StackAddress 0xa4be00) diagnosticBegin))
   forM_ [set "active" (Bool False) diagnosticBegin, set "version" (Number 1) diagnosticBegin
         , set "diagnostic_only" (Bool False) diagnosticBegin, set "ok" (Bool False) diagnosticBegin] $ \invalid ->
     check "refused diagnostic activation fails" (isLeft (checkRenderStackDiagnosticBegin invalid))
@@ -651,7 +652,7 @@ runTests ownedInputs arguments = do
         , "performance" .= object ["active_instructions" .= (0 :: Word32)
             , "invocation_count" .= (0 :: Word32), "hook_transitions" .= (0 :: Word32)] ]
   check "finished invocation measurement remains explicitly diagnostic"
-    (checkRenderStackDiagnosticReport parsedDiagnostic diagnosticReport == Right ())
+    (checkRenderStackDiagnosticReport parsedDiagnostic (StackAddress 0xa4be00) diagnosticReport == Right ())
   forM_ [ set "coverage" (String "refused") diagnosticReport, set "failure" (String "overflow") diagnosticReport
         , set "active_invocations" (Number 1) diagnosticReport, set "scope" (String "whole-route") diagnosticReport
         , set "whole_route_stack_minimum_proven" (Bool True) diagnosticReport
@@ -663,7 +664,7 @@ runTests ownedInputs arguments = do
         , set "invocations" Null diagnosticReport, set "sources" (array []) diagnosticReport
         , set "performance" (object ["active_instructions" .= (0 :: Word32)
             , "invocation_count" .= (1 :: Word32), "hook_transitions" .= (0 :: Word32)]) diagnosticReport ] $ \invalid ->
-    check "refused unfinished or overclaimed diagnostic report fails" (isLeft (checkRenderStackDiagnosticReport parsedDiagnostic invalid))
+    check "refused unfinished or overclaimed diagnostic report fails" (isLeft (checkRenderStackDiagnosticReport parsedDiagnostic (StackAddress 0xa4be00) invalid))
   let actual = observe [modalArrayRange]
         [ cpu 0 0x4146777a 0x0146777a 2 1
         , cpu 1 0x0146761e 0x0146761e 2 2
@@ -1313,9 +1314,10 @@ runtimeBindingTests ownedInputs = do
   check "recorded stock requests refuse property publication extensions"
     (isLeft (parseRecordedModalBeginRequest (recordedWith (set "property_delta_words" (Number 1) untaggedLifetime) fixtureStores)))
   expectedWrites <- either error pure (modalLifetimeWatchRanges request)
+  -- Task 33's stack where the composed image's task records put it.
   let stackGuard = object
         [ "node" .= (0x4006060c :: Word32), "creation" .= (0x4005c3ac :: Word32)
-        , "entry" .= (0x01109130 :: Word32), "base" .= (0x00a4ce00 :: Word32)
+        , "entry" .= (0x01109130 :: Word32), "base" .= (0x00a4be00 :: Word32)
         , "size" .= (4096 :: Word32), "guard_bytes" .= (64 :: Word32)
         , "baseline" .= ([0 .. 63] :: [Word32]) ]
       guardedDeclaration value = changeLifetime "task33_stack_guard" value
@@ -1324,8 +1326,8 @@ runtimeBindingTests ownedInputs = do
     (modalBeginRequestJson guardedRequest == guardedDeclaration stackGuard)
   guardedWrites <- either error pure (modalLifetimeWatchRanges guardedRequest)
   check "task33 guard adds exactly its bottom 64 bytes to continuous write coverage"
-    (guardedWrites == unionWatchRanges (range 0x00a4ce00 0x00a4ce40 : expectedWrites))
-  forM_ ["node", "creation", "entry", "base", "size", "guard_bytes"] $ \key ->
+    (guardedWrites == unionWatchRanges (range 0x00a4be00 0x00a4be40 : expectedWrites))
+  forM_ ["node", "creation", "entry", "size", "guard_bytes"] $ \key ->
     check ("task33 guard refuses a different " ++ show key)
       (isLeft (parseModalBeginRequest (guardedDeclaration (set key (Number 0) stackGuard))))
   forM_ [Null, array [], array (replicate 63 (Number 0)), array (replicate 65 (Number 0))
@@ -1407,7 +1409,7 @@ runtimeBindingTests ownedInputs = do
   check "completed guarded lifetime keeps the exact source and raw write coverage"
     (checkCompletedModalLifetime guardedRequest guardedAudit guardedFinal guardedReport == Right ())
   let guardWrite = set "before" (array (map Number [0,1,2,3])) (set "value" (Number 0x03020100)
-        (cpu 0 0x00a4ce00 0x00a4ce00 4 550))
+        (cpu 0 0x00a4be00 0x00a4be00 4 550))
       attemptedGuardWatch = watch guardedWrites (writes ++ [guardWrite])
       balancedGuardReceipt = set "checked_context_writes"
         (case get "checked_context_writes" exactReceipt of Number count -> Number (count + 1); _ -> error "context counter fixture")

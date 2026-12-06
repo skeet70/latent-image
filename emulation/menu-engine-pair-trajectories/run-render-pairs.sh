@@ -6,7 +6,6 @@ M=$S/menu-engine
 O=${RENDER_OUTPUT:-$S/render-pairs}
 render_build=${RENDER_BUILD:-private-data/analysis/x-m1-1.50/ram-push/CutoverTooling-source-bound}
 render_banks=${RENDER_BANKS:-[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18]}
-stack_base=${RENDER_STACK_BASE:-10800640}
 fold=$S/picker-fold
 runs4=$O/runs
 trajectories=$O/trajectories
@@ -169,7 +168,7 @@ write_trajectories() {
       output=$trajectories/$name.$role.json
       case "$name" in
         picker-*)
-          jq -L "$D" --argjson render true --argjson render_banks "$render_banks" --argjson render_stack_base "$stack_base" --arg role "$role" "${FRAME[@]}" "${composed[@]}" -f "$D/picker.jq" "emulation/modal75-picker-trajectories/$name.json" \
+          jq -L "$D" --argjson render true --argjson render_banks "$render_banks" --arg role "$role" "${FRAME[@]}" "${composed[@]}" -f "$D/picker.jq" "emulation/modal75-picker-trajectories/$name.json" \
             > "$output" 2> "$output.err" ;;
         oracle-*)
           local n=${name#oracle-} generator="$D/oracle.jq" receipt=()
@@ -177,7 +176,7 @@ write_trajectories() {
             generator="$D/fn-oracle.jq"
             receipt=(--arg receipt_source "$S/inc5/$n/menu-observe.json" --slurpfile receipt "$S/inc5/$n/menu-observe.json")
             ;; esac
-          jq -n -L "$D" --argjson render true --argjson render_banks "$render_banks" --argjson render_stack_base "$stack_base" --arg role "$role" "${FRAME[@]}" "${composed[@]}" --arg name "$n" --slurpfile config "emulation/menu-oracle-$n.json" \
+          jq -n -L "$D" --argjson render true --argjson render_banks "$render_banks" --arg role "$role" "${FRAME[@]}" "${composed[@]}" --arg name "$n" --slurpfile config "emulation/menu-oracle-$n.json" \
             --slurpfile graph "$S/crawl-5/crawl-graph.json" --argjson landing "$(landing "$n")" --argjson sample "$(sample "$n")" \
             "${receipt[@]}" -f "$generator" > "$output" 2> "$output.err" ;;
       esac
@@ -444,7 +443,7 @@ check() {
   jq -n --arg mode "$mode" --arg reason "$reason" --argjson stock "$stock_draws" --argjson owned "$owned_draws" \
     '{mode:$mode,reason:$reason,stock_draw_entries:$stock,owned_draw_entries:$owned}' > "$results/$name$s-render-mode.json"
   if [ -n "${RENDER_CLOCK_RESOURCE:-}" ]; then clock=(--render-clock-resource "$RENDER_CLOCK_RESOURCE"); fi
-  bazel-bin/replacement/modal_runtime/menu-engine-pair-check "${render_mode[@]}" --render-banks "$render_banks" --render-stack-base "$(printf '0x%x' "$stack_base")" "${clock[@]}" "${composed[@]}" --tables "$S/menu-tables.json" --package-plan "$M/bank-plan.json" \
+  bazel-bin/replacement/modal_runtime/menu-engine-pair-check "${render_mode[@]}" --render-banks "$render_banks" "${clock[@]}" "${composed[@]}" --tables "$S/menu-tables.json" --package-plan "$M/bank-plan.json" \
     --stock "$runs/$name-stock$s" --owned "$runs/$name-owned$s" > "$results/$name$s-pair-check.txt" 2>&1
   local engine_status=$?
   printf '%s pair-check exit=%s\n' "$name$s" "$engine_status"

@@ -290,6 +290,10 @@
       "address": "006d76ec"
     },
     {
+      "label": "render-draw-root-entry",
+      "address": "0115815c"
+    },
+    {
       "label": "render-tree-adapter",
       "address": "02000020"
     },

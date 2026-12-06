@@ -6,11 +6,13 @@ def render_banks:
   ($ARGS.named.render_banks // [range(0;19)])
   | if type != "array" or any(.[]; type != "number" or . != floor or . < 0 or . >= 19) or (unique | length) != length
     then error("render_banks must be distinct bank indices 0..18") else . end;
-def render_stack_base: $ARGS.named.render_stack_base // 10800640;
+# The task records, their creation records and the stack window (Replacement/ModalRuntime/TaskRecords.hs
+# taskTableReads): the checks take task 1's and task 33's stacks from them.
+def task_table_reads: [
+  ["task-records", "4005ff0c", 6720], ["task-definitions", "4005beac", 4800], ["task-stacks", "00a4a000", 20480]
+];
 def render_capture_reads: [
-  ["render-osd-front", "008e21f8", 1], ["render-stage0-images", "008e2158", 8],
-  ["render-task-node", "40060614", 4], ["render-task-record", "4005c3ac", 40],
-  ["render-task-stack", (render_stack_base | hex8), 4096]
+  ["render-osd-front", "008e21f8", 1], ["render-stage0-images", "008e2158", 8]
 ];
 def render_entry_reads: [{"sp":0,"bytes":28}, ["009571d0",1072], ["015e64d8",24], ["015e46c0",4], ["015e748c",152], ["40054760",4], ["40060614",4], ["4005c3ac",40]];
 def chunks($base; $bytes): [range(0;$bytes;4096) as $offset | [($base + $offset | hex8), ([4096, $bytes - $offset] | min)]];
@@ -31,8 +33,8 @@ def render_sites($role; $name):
     ["01164e20","render-tree-stock"], ["01163f30","render-picker-stock"],
     ["011662a4","render-pane-stock"],
     ["01158184","render-pane-return",{"sp":true,"reads":render_pane_return_reads}],
-    ["006d7d44","render-osd-increment"],
-    ["006d76ec","render-osd-buffer",{"lr":true}]
+    ["006d76ec","render-osd-buffer",{"lr":true}],
+    ["0115815c","render-draw-root-entry",{"lr":true}]
   ] + (if $name == "framed-pop-group41" then [
     ["011130e0","render-fill-entry"],
     ["01113514","render-pane-cell-box",{"sp":true,"reads":[{"sp":0,"bytes":12}]}],
@@ -42,9 +44,9 @@ def render_sites($role; $name):
     ["01112d64","render-pane-bounds"]
   ] else [] end)
     + (if $role == "owned" then [
-    ["runtime:rb_render_tree_entry","render-tree-adapter",{"sp":true}],
-    ["runtime:rb_render_picker_entry","render-picker-adapter",{"sp":true}],
-    ["runtime:rb_render_pane_entry","render-pane-adapter",{"sp":true}]
+    ["runtime:rb_render_tree_entry","render-tree-adapter",{"lr":true,"sp":true}],
+    ["runtime:rb_render_picker_entry","render-picker-adapter",{"lr":true,"sp":true}],
+    ["runtime:rb_render_pane_entry","render-pane-adapter",{"lr":true,"sp":true}]
   ] else [] end) else [] end;
 
 # Frame publication observation (FramePresentation.hs), enabled by `--argjson frame_objects [O(0,0), O(0,1)]`:
@@ -129,10 +131,8 @@ def engine_reads: [
   ["snapshot-depth1-0", "0093eb74", 2948],
   ["snapshot-depth1-1", "0093f6f8", 2948],
   ["snapshot-depth2-0", "009412d4", 2948],
-  ["snapshot-depth2-1", "00941e58", 2948],
-  # Task 1's whole stack, for the checker's measured high-water mark; not compared between roles.
-  ["task1-stack", "00a4c200", 3072]
-] + render_reads;
+  ["snapshot-depth2-1", "00941e58", 2948]
+] + task_table_reads + render_reads;
 # The stage entry reads the block and the last-move pair and keeps sp at each event; the kind
 # switch's lr tells stock 0xbf95c8's call from the nested calls under it.
 def engine_sites($role; $name): [
@@ -168,12 +168,14 @@ def composed_segment:
   .steps |= composed_steps
   | if .reads == null then . else .reads |= map(select(type != "array" or .[1] != "runtime:rb_resident")) end
   | if .read_preservations == null then . else .read_preservations |= map(select(.read != "resident")) end;
-# The composed unit's frame step presents every frame, so its presented-frame completion needs the owned front store.
+# The composed unit's frame step presents every frame, so its presented-frame completion needs the owned front store;
+# its draw root draws a page's pane without the stock pane entry.
 def composed_trajectory:
   if composed_enabled then
     .before_unload |= map(composed_segment)
     | .after_unload = []
     | .trace_sites += (if any(.trace_sites[]; .[1] == "frame-owned-osd-increment") then []
         else [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] end)
+        + [["runtime:rb_render_draw_root", "render-draw-root-adapter", {"lr": true, "sp": true}]]
     | if any(.before_unload[].steps[]; bank_row) then error("the route opens a bank page") else . end
   else . end;

@@ -327,7 +327,7 @@ impl State {
         if let Some(entry) = config.request.entries.iter().find(|entry| entry.address == code_address(sample.pc)) {
             if sample.core != 0 || sample.identity.kernel != modal_task::KernelId::Primary || sample.identity.id.get() != 33
                 || sample.identity.node.address().0 != 0x4006060c || sample.identity.creation.address().0 != 0x4005c3ac
-                || sample.descriptor[2] != 0x1109130 || sample.descriptor[4] != 4096 || physical(sample.descriptor[5]) != 0xa4ce00 {
+                || sample.descriptor[2] != 0x1109130 || sample.descriptor[4] != 4096 {
                 return Err("stack diagnostic entry is not the admitted primary task33".into());
             }
             if sample.cpsr & 0x0100023f != 0x13 || config.request.returns.binary_search(&code_address(sample.lr)).is_err() {

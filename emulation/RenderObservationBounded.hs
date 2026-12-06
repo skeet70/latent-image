@@ -23,6 +23,7 @@ import Numeric (readHex, showHex)
 import Replacement.ModalRuntime.MenuEnginePair
 import Replacement.ModalRuntime.RenderObjectProvenance (ProvenanceSequence (..))
 import Replacement.ModalRuntime.RenderStackEvidence (InstructionCounter (..))
+import Replacement.ModalRuntime.TaskRecords (CapturedRead (..), taskDefinitionsBase, taskTableReads)
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
@@ -52,8 +53,9 @@ runProduce source count directory = do
       lrSites = nubStrings [traceSite hit | hit <- base, traceLr hit /= Nothing]
       spSites = nubStrings [traceSite hit | hit <- base, traceSp hit /= Nothing]
       sourcePage_ cursor limit = pure (pageAt base count cursor limit)
-      readRows = [object ["label" .= label, "bytes" .= hexText bytes]
-              | (label, bytes) <- ("task1-stack", B.replicate 3072 0) : [(label, B.replicate 8 0) | label <- engineReads]]
+      readRows = [object ["label" .= label, "address" .= ("0x" ++ pad8 (showHex address "")), "bytes" .= hexText bytes]
+                 | (label, address, bytes) <- stockTaskTables]
+        ++ [object ["label" .= label, "bytes" .= hexText (B.replicate 8 0)] | label <- engineReads]
       spec = ObservationSpec directory "e2e-observation-replay" "replay"
         (object ["phase" .= ("replay" :: T.Text), "reads" .= readRows])
         [TraceHitSource (TraceHitCursor 0) (TraceHitCursor count) (TraceHitSnapshot count) sourcePage_]
@@ -79,9 +81,26 @@ runConsume source observation count = do
   _ <- either (refuse . ("stack: " ++)) pure stack
   pair <- comparePairReader [reader] [reader]
   _ <- either (refuse . ("pair: " ++)) pure pair
-  coverage <- checkRenderCoverageReader (RenderConfig [0..18] Nothing 0xa4ce00 DrawsRequired) [reader] [reader]
+  coverage <- checkRenderCoverageReader (RenderConfig [0..18] Nothing DrawsRequired) [reader] [reader]
   _ <- either (refuse . ("render coverage: " ++)) pure coverage
   putStrLn (jsonLine [("rows", J.toJSON rowsCount), ("phase", J.String (readerPhase reader)), ("checks", J.String "row/stack/pair/render-coverage")])
+
+-- | The source's task tables as the stock image captures them: task 1's record names creation record 0, whose stack
+-- is `[0xa4c200, 0xa4ce00)`.
+stockTaskTables :: [(T.Text, Word32, B.ByteString)]
+stockTaskTables =
+  [ (label, address, B.take count (prefix label <> B.replicate count 0))
+  | CapturedRead label address count <- taskTableReads ]
+ where
+  prefix label = case label of
+    "task-records" -> B.replicate 8 0 <> le taskDefinitionsBase
+    "task-definitions" -> B.replicate 16 0 <> le 0xc00 <> le 0xa4c200
+    _ -> B.empty
+  le :: Word32 -> B.ByteString
+  le value = B.pack [fromIntegral (value `div` (256 ^ i)) | i <- [0 .. 3 :: Int]]
+
+pad8 :: String -> String
+pad8 digits = replicate (8 - length digits) '0' ++ digits
 
 
 pageAt :: [TraceHit] -> Int -> TraceHitCursor -> TraceHitLimit -> TraceHitPage

@@ -137,8 +137,9 @@ checkRenderStackDiagnosticBegin = parseEither $ withObject "render stack diagnos
   active <- fields .: "active"
   unless (version == 2 && diagnosticOnly && active) (fail "render stack diagnostic did not activate")
 
-checkRenderStackDiagnosticReport :: RenderStackDiagnosticConfig -> Value -> Either String ()
-checkRenderStackDiagnosticReport config@(RenderStackDiagnosticConfig expectedRole _ _ _ _) value =
-  () <$ E.parseRenderStackEvidence role (renderStackDiagnosticBeginJson config) value
+-- | `base` is task 33's stack base from its task records when the diagnostic began.
+checkRenderStackDiagnosticReport :: RenderStackDiagnosticConfig -> E.StackAddress -> Value -> Either String ()
+checkRenderStackDiagnosticReport config@(RenderStackDiagnosticConfig expectedRole _ _ _ _) base value =
+  () <$ E.parseRenderStackEvidence base role (renderStackDiagnosticBeginJson config) value
  where
   role = case expectedRole of Stock -> E.StockStack; Owned -> E.OwnedStack

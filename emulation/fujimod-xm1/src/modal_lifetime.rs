@@ -113,8 +113,7 @@ struct Task33StackGuard {
 impl Task33StackGuardRequest {
     fn into_guard(self) -> Result<Task33StackGuard> {
         if self.node != 0x4006_060c || self.creation != 0x4005_c3ac
-            || self.entry != 0x0110_9130 || self.base != 0x00a4_ce00
-            || self.size != 4096 || self.guard_bytes != 64 {
+            || self.entry != 0x0110_9130 || self.size != 4096 || self.guard_bytes != 64 {
             return Err(LifetimeFailure::InvalidRequest);
         }
         let baseline = self.baseline.try_into().map_err(|_| LifetimeFailure::InvalidRequest)?;
@@ -1182,7 +1181,7 @@ mod tests {
             settings_reloads: vec![],
             task33_stack_guard: Some(Task33StackGuardRequest {
                 node: 0x4006_060c, creation: 0x4005_c3ac, entry: 0x0110_9130,
-                base: 0x00a4_ce00, size: 4096, guard_bytes: 64, baseline: vec![0; 64],
+                base: 0x00a4_be00, size: 4096, guard_bytes: 64, baseline: vec![0; 64],
             }),
         };
         let sources = vec![extent(0x00c4_1000, 0x00c4_1010).unwrap()];

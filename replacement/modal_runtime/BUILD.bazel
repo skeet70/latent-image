@@ -699,6 +699,19 @@ haskell_test(
 )
 
 haskell_library(
+    name = "task-records-lib",
+    srcs = ["Replacement/ModalRuntime/TaskRecords.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:text",
+    ],
+)
+
+haskell_library(
     name = "menu-engine-pair-lib",
     srcs = [
         "Replacement/ModalRuntime/FramePresentation.hs",
@@ -714,6 +727,7 @@ haskell_library(
         ":menu-engine-tree-lib",
         ":render-object-provenance-lib",
         ":render-stack-evidence-lib",
+        ":task-records-lib",
         "//emulation:observation-stream-lib",
         "//host/firmware:bank-allowlist",
         "//host:aeson",
@@ -756,6 +770,7 @@ haskell_test(
     deps = [
         ":menu-engine-pair-lib",
         ":menu-engine-tree-lib",
+        ":task-records-lib",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
@@ -1002,6 +1017,7 @@ haskell_test(
         ":menu-engine-tree-lib",
         ":render-object-provenance-lib",
         ":render-stack-evidence-lib",
+        ":task-records-lib",
         "//host/firmware:bank-allowlist",
         "//host:aeson",
         "//host:base",

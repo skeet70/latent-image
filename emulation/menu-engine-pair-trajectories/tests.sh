@@ -44,6 +44,9 @@ for role in stock owned; do
     ([.trace_sites[] | select(.[1] == "render-pane-return") | [.[0],.[2].reads[0]]] == [["01158184",["015e650c",68]]]) and
     ([.trace_sites[] | select(.[1] == "render-pane-stock") | .[0]] == ["011662a4"]) and
     ([.trace_sites[] | select(.[1] | endswith("-adapter"))] | length == (if $role == "owned" then 3 else 0 end)) and
+    ([.trace_sites[] | select(.[1] == "render-draw-root-entry") | .[0]] == ["0115815c"]) and
+    all(.before_unload[]; [.reads[]? | select(.[0] | startswith("task-"))] ==
+      [["task-records","4005ff0c",6720],["task-definitions","4005beac",4800],["task-stacks","00a4a000",20480]]) and
     all(.trace_sites[] | .[2].reads[]?; (if type == "object" then .bytes else .[1] end) <= 4096)
   ' "$tmp/render" > /dev/null
   if "$jq" -L "$D" --arg role "$role" --argjson render true --argjson render_banks '[19]' -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-15.json > /dev/null 2>&1; then exit 1; fi
@@ -102,7 +105,8 @@ done
   ([.before_unload[].read_preservations[]? | select(.read == "resident")] | length == 0) and
   (.after_unload == []) and
   ([.trace_sites[] | select(.[1] == "unit-halt") | .[0]] == ["runtime:rb_unit_halt_site"]) and
-  ([.trace_sites[] | select(.[1] == "frame-owned-osd-increment") | .[0]] == ["runtime:rb_render_frame_front_store"])
+  ([.trace_sites[] | select(.[1] == "frame-owned-osd-increment") | .[0]] == ["runtime:rb_render_frame_front_store"]) and
+  ([.trace_sites[] | select(.[1] == "render-draw-root-adapter") | .[0]] == ["runtime:rb_render_draw_root"])
 ' "$tmp/composed" > /dev/null
 "$jq" -L "$D" --arg role owned -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/package"
 "$jq" -L "$D" --arg role owned --argjson composed true -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/composed"

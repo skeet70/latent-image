@@ -54,12 +54,13 @@ data StackBudget = StackBudget
   }
   deriving (Eq, Show)
 
--- | Task 1's stack is `[0x00a4c200, 0x00a4ce00)` (`0xc00` bytes, task identity `stack` of
+-- | Task 1's stack is `0xc00` bytes (task identity `stack` of
 -- `private-data/scratch/ControllerStrategy/picker-runs-2/picker-15-owned-2/e2e-modal-observation.json`,
--- E-RECOVERY-MAINUI-CREATE-150). The ten menu-oracle receipts enter `0xbfa234` from `0xbf95d4`
--- with sp `0x00a4cc68`, so `0xbf95c8` is entered at `0x00a4cc78`: 2680 bytes above the stack's
--- low end. The deepest traced stock site under `0xbf95c8` in those receipts is 248 bytes below
--- its entry (`0xd52684`); the margin keeps four times that for stock callees.
+-- E-RECOVERY-MAINUI-CREATE-150): `[0x00a4c200, 0x00a4ce00)` in the stock image, 0x1000 lower in a bank that takes
+-- task 43's stack from the heap; the pair checks read it from the task records. In the stock image the ten
+-- menu-oracle receipts enter `0xbfa234` from `0xbf95d4` with sp `0x00a4cc68`, so `0xbf95c8` is entered at
+-- `0x00a4cc78`: 2680 bytes above the stack's low end. The deepest traced stock site under `0xbf95c8` in those
+-- receipts is 248 bytes below its entry (`0xd52684`); the margin keeps four times that for stock callees.
 taskOneBudget :: StackBudget
 taskOneBudget = StackBudget 2680 1024
 

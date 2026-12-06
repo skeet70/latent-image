@@ -14,6 +14,7 @@ import qualified RenderStack as S
 import Replacement.ModalRuntime.MenuEnginePair
 import Replacement.ModalRuntime.RenderPair
 import Replacement.ModalRuntime.RenderObjectProvenance
+import Replacement.ModalRuntime.TaskRecords (CapturedRead (..), taskStackWindow)
 import System.Environment (getArgs)
 
 check :: String -> Bool -> IO ()
@@ -26,11 +27,25 @@ le n = B.pack [fromIntegral (n `shiftR` (i*8)) | i <- [0..3]]
 put :: Int -> Word32 -> B.ByteString -> B.ByteString
 put offset n bytes = B.take offset bytes <> le n <> B.drop (offset+4) bytes
 config :: RenderConfig
-config = RenderConfig [1] Nothing 0xa4ce00 DrawsRequired
+config = RenderConfig [1] Nothing DrawsRequired
 config18 :: RenderConfig
-config18 = RenderConfig [0..18] Nothing 0xa4ce00 DrawsRequired
+config18 = RenderConfig [0..18] Nothing DrawsRequired
+-- | Task 33's creation record with its stack at `base`.
+recordAt :: Word32 -> B.ByteString
+recordAt base = foldr (uncurry put) (B.replicate 40 0) [(8,0x1109130),(12,8),(16,4096),(20,base),(32,33)]
 record :: B.ByteString
-record = foldr (uncurry put) (B.replicate 40 0) [(8,0x1109130),(12,8),(16,4096),(20,0xa4ce00),(32,33)]
+record = recordAt 0xa4ce00
+-- | The captured task records with task 33's stack at `base`, and the stack window.
+tablesAt :: Word32 -> [(T.Text,B.ByteString)]
+tablesAt base =
+  [ ("task-records", put (32*56+8) 0x4005c3ac (B.replicate 6720 0))
+  , ("task-definitions", B.replicate (32*40) 0 <> recordAt base <> B.replicate (4800 - 33*40) 0)
+  , ("task-stacks", B.replicate windowCount 0) ]
+ where CapturedRead _ _ windowCount = taskStackWindow
+-- | Sets the task-33 stack word at `offset` from `base` in the captured window.
+stackWord :: Word32 -> Int -> Observation -> Observation
+stackWord base offset value = value {observationReads = [(name,if name == "task-stacks" then put (fromIntegral (base - low) + offset) 1 bytes else bytes) | (name,bytes) <- observationReads value]}
+ where CapturedRead _ low _ = taskStackWindow
 entry :: DrawFunction -> Hit
 entry function = Hit (OtherSite (if function == TreeDraw then "render-tree-entry" else "render-picker-entry")) 0 (0x25,0,0,0)
   (Just (if function == TreeDraw then 0x1167a60 else 0x1168ce4)) (Just 0xa4dc00)
@@ -45,8 +60,10 @@ emptyBatch = either error id (J.parseEither parseProvenanceBatch (J.object
   ,"sequence_start" J..= (0 :: Int),"sequence_end" J..= (0 :: Int)
   ,"overflow" J..= False,"coverage" J..= ("continuous" :: String),"events" J..= ([] :: [J.Value])]))
  where boundary = J.object ["instructions" J..= (0 :: Int),"tick" J..= (0 :: Int)]
+observationAt :: Word32 -> [Hit] -> Observation
+observationAt base hits = Observation "segment" EngineResident (tablesAt base ++ [("render-osd-front",B.singleton 0)]) hits (Just emptyBatch)
 observation :: [Hit] -> Observation
-observation hits = Observation "segment" EngineResident [("render-task-node",le 0x4005c3ac),("render-task-record",record),("render-task-stack",B.replicate 4096 0),("render-osd-front",B.singleton 0)] hits (Just emptyBatch)
+observation = observationAt 0xa4ce00
 readerFor :: Observation -> ObservationReader
 readerFor (Observation phase residency memoryReads hits provenance) =
   ObservationReader phase residency memoryReads provenance (\step initial -> pure (foldM step initial hits))
@@ -272,19 +289,42 @@ main = do
   let bounds = S.RenderStackReport (S.RenderEntryReport 128 3416 1024) (S.RenderEntryReport 128 3720 1024) (S.RenderEntryReport 128 3984 1024)
       baseline = (observation []) {observationPhase = "render-baseline"}
       end = observation owned
-  check "task stack admission passes" (passes (checkRenderStackObservations config bounds [baseline,end]))
-  check "missing stack baseline fails" (not (passes (checkRenderStackObservations config bounds [end])))
-  let high = end {observationReads = [(name,if name == "render-task-stack" then put 0xef0 1 bytes else bytes) | (name,bytes) <- observationReads end]}
-  check "changed word above floor is reported" (checkRenderStackObservations config bounds [baseline,high] == Right (StackReport (Just 0xa4d780) (Just 0xa4dcf0)))
-  let belowEstimate = end {observationReads = [(name,if name == "render-task-stack" then put 0x700 1 bytes else bytes) | (name,bytes) <- observationReads end]}
+  check "task stack admission passes" (passes (checkRenderStackObservations bounds [baseline,end]))
+  check "missing stack baseline fails" (not (passes (checkRenderStackObservations bounds [end])))
+  check "changed word above floor is reported" (checkRenderStackObservations bounds [baseline,stackWord 0xa4ce00 0xef0 end] == Right (StackReport (Just 0xa4d780) (Just 0xa4dcf0)))
   check "whole-route changed-word mark below borrowed estimate remains a lower bound"
-    (checkRenderStackObservations config bounds [baseline,belowEstimate] == Right (StackReport (Just 0xa4d780) (Just 0xa4d500)))
-  check "low entry SP fails" (not (passes (checkRenderStackObservations config bounds [baseline,observation [(entry TreeDraw) {hitSp = Just 0xa4ce10}]])))
-  check "low entry SP fails for every caller" (not (passes (checkRenderStackObservations config bounds [baseline,observation [(entry PickerDraw) {hitLr = Just 0x1169308,hitSp = Just 0xa4ce10}]])))
-  let changed = end {observationReads = [(name,if name == "render-task-stack" then B.cons 1 (B.replicate 4095 0) else bytes) | (name,bytes) <- observationReads end]}
-  check "snapshot change inside existing bottom guard fails" (not (passes (checkRenderStackObservations config bounds [baseline,changed])))
-  let moved = end {observationReads = [(name,if name == "render-task-node" then le 0x40050000 else bytes) | (name,bytes) <- observationReads end]}
-  check "moved descriptor fails" (not (passes (checkRenderStackObservations config bounds [baseline,moved])))
+    (checkRenderStackObservations bounds [baseline,stackWord 0xa4ce00 0x700 end] == Right (StackReport (Just 0xa4d780) (Just 0xa4d500)))
+  check "low entry SP fails" (not (passes (checkRenderStackObservations bounds [baseline,observation [(entry TreeDraw) {hitSp = Just 0xa4ce10}]])))
+  check "low entry SP fails for every caller" (not (passes (checkRenderStackObservations bounds [baseline,observation [(entry PickerDraw) {hitLr = Just 0x1169308,hitSp = Just 0xa4ce10}]])))
+  check "snapshot change inside existing bottom guard fails" (not (passes (checkRenderStackObservations bounds [baseline,stackWord 0xa4ce00 0 end])))
+  let moved = end {observationReads = [(name,if name == "task-records" then put (32*56+8) (0x4005c3ac - 40) bytes else bytes) | (name,bytes) <- observationReads end]}
+  check "moved descriptor fails" (not (passes (checkRenderStackObservations bounds [baseline,moved])))
+  let shifted hits = observationAt 0xa4be00 hits
+      shiftedEntry = (entry TreeDraw) {hitSp = Just 0xa4cc00, hitMemory = take 7 (hitMemory (entry TreeDraw)) ++ [recordAt 0xa4be00]}
+      shiftedOwned = [shiftedEntry,(hit "render-tree-adapter") {hitSp = Just 0xa4cc00},returned]
+      shiftedBaseline = (shifted []) {observationPhase = "render-baseline"}
+  check "task records that move task 33's stack 0x1000 lower move the check with it"
+    (checkRenderStackObservations bounds [shiftedBaseline,stackWord 0xa4be00 0xef0 (shifted shiftedOwned)] == Right (StackReport (Just 0xa4c780) (Just 0xa4ccf0)))
+  check "an entry sp in the stock extent but above the captured stack fails"
+    (not (passes (checkRenderStackObservations bounds [shiftedBaseline,shifted [shiftedEntry {hitSp = Just 0xa4dc00}]])))
+  check "a seam's creation record differing from the captured one fails"
+    (not (passes (checkRenderStackObservations bounds [shiftedBaseline,shifted [(entry TreeDraw) {hitSp = Just 0xa4cc00}]])))
+  let stage name lr registers = (hit name) {hitLr = Just lr, hitRegisters = registers}
+      stockStage = [observation [stage "render-draw-root-entry" 0x1159000 (5,9,9,9), stage "render-pane-entry" 0x1158184 (5,2,0,0), stage "render-pane-entry" 0x11586e8 (6,1,0,0)]]
+      composedStage hits = [observation hits]
+      rootAdapter = stage "render-draw-root-adapter" 0x1159000 (5,7,7,7)
+      paneAdapter = stage "render-pane-adapter" 0x11586e8 (6,1,3,3)
+      compared stockHits composedHits = do
+        left <- stageDraws StockEntrySites stockHits
+        right <- stageDraws ComposedAdapterSites composedHits
+        compareStageDraws left right
+  check "the composed draw root and pane adapter match the stock draw root and direct pane draw"
+    (compared stockStage (composedStage [rootAdapter,paneAdapter]) == Right 2)
+  check "a composed role missing a stock draw fails" (not (passes (compared stockStage (composedStage [rootAdapter]))))
+  check "a composed role with an extra draw fails" (not (passes (compared stockStage (composedStage [rootAdapter,paneAdapter,paneAdapter]))))
+  check "a draw from another caller fails" (not (passes (compared stockStage (composedStage [rootAdapter,paneAdapter {hitLr = Just 0x11586ec}]))))
+  check "a pane draw with other arguments fails" (not (passes (compared stockStage (composedStage [rootAdapter,paneAdapter {hitRegisters = (6,2,3,3)}]))))
+  check "a stock role that draws nothing fails" (not (passes (compared [observation []] (composedStage []))))
   check "render coverage refuses two empty roles" (not (passes (checkRenderCoverage config [observation []] [observation []])))
   check "render coverage requires an entry in each role" (not (passes (checkRenderCoverage config [observation [entry TreeDraw]] [observation []])))
   check "render coverage accepts entries in later armed segments" (passes (checkRenderCoverage config [observation [],observation [entry TreeDraw]] [observation [entry PickerDraw]]))

@@ -23,11 +23,14 @@ number = J.toJSON
 boundary :: Word32 -> J.Value
 boundary at = J.object ["instructions" J..= at,"tick" J..= at]
 
-identity :: J.Value
-identity = J.object
+identityAt :: Word32 -> J.Value
+identityAt base = J.object
   [ "kernel" J..= ("primary" :: T.Text),"task" J..= (33 :: Word32)
   , "node" J..= (0x4006060c :: Word32),"creation" J..= (0x4005c3ac :: Word32)
-  , "descriptor" J..= ([2,0,0x1109130,8,4096,0xa4ce00,0,0,33,1] :: [Word32]) ]
+  , "descriptor" J..= ([2,0,0x1109130,8,4096,base,0,0,33,1] :: [Word32]) ]
+
+identity :: J.Value
+identity = identityAt 0xa4ce00
 
 source :: J.Value
 source = J.object ["kind" J..= ("retained" :: T.Text),"start" J..= (0x1100000 :: Word32)
@@ -93,7 +96,7 @@ report invocations = J.object
 
 main :: IO ()
 main = do
-  let parse = parseRenderStackEvidence OwnedStack request
+  let parse = parseRenderStackEvidence (StackAddress 0xa4ce00) OwnedStack request
       accepts = not . isLeft . parse
       singleton = report . pure
   check "complete owned invocation with a failed historical estimate is accepted" (accepts (singleton invocation))
@@ -116,6 +119,14 @@ main = do
         , set "frame_depth" (number 500) invocation ] $ \invalid ->
     check "invalid allocation, owner, context, return or estimate evidence refuses" (not (accepts (singleton invalid)))
   check "minimum exactly at existing guard end is accepted" (accepts (singleton (set "min_sp" (number 0xa4ce40) invocation)))
+  let shifted = foldr (uncurry set) invocation
+        [ ("task_identity",identityAt 0xa4be00),("entry_sp",number 0xa4cd80),("exit_sp",number 0xa4cd80),("min_sp",number 0xa4c66c)
+        , ("minimum_context",set "current" (identityAt 0xa4be00) (set "owner" (identityAt 0xa4be00) minimumContext)) ]
+      parseShifted = parseRenderStackEvidence (StackAddress 0xa4be00) OwnedStack request
+  check "an invocation on task 33's stack where the task records put it 0x1000 lower is accepted"
+    (not (isLeft (parseShifted (singleton shifted))))
+  check "an invocation on the stock stack refuses when the task records put task 33 lower"
+    (isLeft (parseShifted (singleton invocation)))
   let fallback = set "terminal" (J.String "fallback-handoff") (set "exit_sp" (number 0xa4dd5c) invocation)
   check "fallback prefix has a separate restored 36-byte handoff" (accepts (singleton fallback))
   check "fallback cannot use owned-return restoration" (not (accepts (singleton (set "exit_sp" (number 0xa4dd80) fallback))))

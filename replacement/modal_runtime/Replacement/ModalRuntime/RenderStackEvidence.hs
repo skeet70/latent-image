@@ -2,7 +2,7 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.ModalRuntime.RenderStackEvidence
-  ( StackRole(..), InstructionCounter(..)
+  ( StackRole(..), InstructionCounter(..), StackAddress(..)
   , RenderStackEvidence
   , parseRenderStackEvidence, checkLifetimeCoverage
   ) where
@@ -239,9 +239,10 @@ instance J.FromJSON Invocation where
       <*> fields J..: "transition_span" <*> fields J..: "transition_count"
       <*> (fields J..: "transitions" >>= boundedArray 4096)
 
-canonicalIdentity :: Identity
-canonicalIdentity = Identity Primary (TaskId 33) (NodeAddress 0x4006060c) (CreationAddress 0x4005c3ac)
-  (Descriptor 2 0 (CodeAddress 0x1109130) (KernelPriority 8) (StackExtent 4096) (StackAddress 0xa4ce00) 0 0 (TaskId 33) (CreationState 1))
+-- | Task 33 with its stack at `base`, the creation record's +0x14 word.
+taskIdentity :: StackAddress -> Identity
+taskIdentity base = Identity Primary (TaskId 33) (NodeAddress 0x4006060c) (CreationAddress 0x4005c3ac)
+  (Descriptor 2 0 (CodeAddress 0x1109130) (KernelPriority 8) (StackExtent 4096) base 0 0 (TaskId 33) (CreationState 1))
 
 ownerAllocation :: Identity -> (StackAddress, StackExtent)
 ownerAllocation (Identity _ _ _ _ (Descriptor _ _ _ _ size base _ _ _ _)) = (base,size)
@@ -250,8 +251,9 @@ boundaryBetween :: StackBoundary -> StackBoundary -> StackBoundary -> Bool
 boundaryBetween (StackBoundary first firstTick) (StackBoundary last_ lastTick) (StackBoundary at tick) =
   first <= at && at <= last_ && firstTick <= tick && tick <= lastTick
 
-parseRenderStackEvidence :: StackRole -> J.Value -> J.Value -> Either String RenderStackEvidence
-parseRenderStackEvidence expectedRole request value = J.parseEither parse value
+-- | `base` is task 33's stack base from its creation record when the diagnostic began.
+parseRenderStackEvidence :: StackAddress -> StackRole -> J.Value -> J.Value -> Either String RenderStackEvidence
+parseRenderStackEvidence base expectedRole request value = J.parseEither parse value
  where
   parse = J.withObject "render stack evidence" $ \fields -> do
     version <- fields J..: "version" :: J.Parser Word32
@@ -324,7 +326,7 @@ parseRenderStackEvidence expectedRole request value = J.parseEither parse value
         (fail "render invocation frame differs from admitted request")
       unless (invocationTerminal invocation == FallbackHandoff || invocationEntryLr invocation `elem` returns)
         (fail "render invocation return leaves admitted return sites")
-    either fail pure (validateAllocationEvidence role start end observations invocations)
+    either fail pure (validateAllocationEvidence (taskIdentity base) role start end observations invocations)
     pure (RenderStackEvidence role start end observations sources invocations)
 
 physical :: StackAddress -> Word32
@@ -335,8 +337,8 @@ entryAddress TreeStack = CodeAddress 0x1164e1c
 entryAddress PickerStack = CodeAddress 0x1163f2c
 entryAddress PaneStack = CodeAddress 0x11662a0
 
-validateAllocationEvidence :: StackRole -> StackBoundary -> StackBoundary -> ActiveObservations -> [Invocation] -> Either String ()
-validateAllocationEvidence role start end (ActiveObservations observations) invocations = do
+validateAllocationEvidence :: Identity -> StackRole -> StackBoundary -> StackBoundary -> ActiveObservations -> [Invocation] -> Either String ()
+validateAllocationEvidence owner role start end (ActiveObservations observations) invocations = do
   unless (map invocationId invocations == map InvocationId [1 .. fromIntegral (length invocations)])
     (Left "render invocation identifiers are missing or repeated")
   _ <- foldM (\open invocation -> do
@@ -353,7 +355,7 @@ validateAllocationEvidence role start end (ActiveObservations observations) invo
           (OwnedStack,OwnedReturn) -> physical (invocationExitSp invocation) == entry
           (OwnedStack,FallbackHandoff) -> toInteger (physical (invocationExitSp invocation)) == toInteger entry - 36
           _ -> False
-    unless (invocationIdentity invocation == canonicalIdentity && invocationCore invocation == Core0
+    unless (invocationIdentity invocation == owner && invocationCore invocation == Core0
       && invocationEntryPc invocation == entryAddress (invocationKind invocation))
       (Left "render invocation owner or entry identity differs")
     unless (all ((==0) . (`mod` 4)) [entry,minimum_,physical (invocationExitSp invocation)]
@@ -375,14 +377,14 @@ validateAllocationEvidence role start end (ActiveObservations observations) invo
         , boundaryBetween (invocationStart enclosing) (invocationEnd enclosing) (invocationEnd invocation)
         , physical (invocationMinimum enclosing) <= minimum_ -> pure ()
       _ -> Left "render nested invocation has missing or ambiguous enclosing minimum coverage"
-    let MinimumContext coordinate core (RawCpsr cpsr) _ current owner scheduler _ = invocationMinimumContext invocation
+    let MinimumContext coordinate core (RawCpsr cpsr) _ current owner' scheduler _ = invocationMinimumContext invocation
     unless (core == Core0 && cpsr .&. 31 == 0x13) (Left "render minimum lacks attributed primary SVC context")
     case coordinate of
       EntryBoundary boundary -> unless (boundary == invocationStart invocation && minimum_ == entry
-        && invocationDeepestPc invocation == invocationEntryPc invocation && current == canonicalIdentity
-        && owner == Nothing && scheduler == Nothing) (Left "render initial minimum context differs from entry boundary")
+        && invocationDeepestPc invocation == invocationEntryPc invocation && current == owner
+        && owner' == Nothing && scheduler == Nothing) (Left "render initial minimum context differs from entry boundary")
       ObservationCoordinate (ObservationOrdinal ordinal) -> unless (ordinal > 0 && ordinal <= observations
-        && owner == Just canonicalIdentity && scheduler /= Nothing)
+        && owner' == Just owner && scheduler /= Nothing)
         (Left "render minimum lacks its validated owner or observation coordinate")
     pure (invocation:active)) [] invocations
   pure ()

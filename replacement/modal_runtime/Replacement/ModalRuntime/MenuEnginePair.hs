@@ -15,7 +15,6 @@ module Replacement.ModalRuntime.MenuEnginePair
   , readObservationReader
   , receiptObservations
   , checkRoleReader
-  , checkStackReader
   , comparePairReader
   , ValueSite (..)
   , Notification (..)
@@ -46,11 +45,11 @@ module Replacement.ModalRuntime.MenuEnginePair
   , engineReads
   , StackReport (..)
   , checkStack
-  , taskStackStart
+  , checkStackReader
   ) where
 
 import Control.Exception (evaluate)
-import Control.Monad (foldM, forM, unless, when)
+import Control.Monad (foldM, forM, forM_, unless, when)
 import qualified Data.Attoparsec.ByteString.Char8 as A
 import Data.Aeson ((.:), (.:?))
 import qualified Data.Aeson as J
@@ -66,10 +65,11 @@ import Data.List (sortOn, stripPrefix)
 import qualified Data.Text.Encoding as TE
 import Data.Word (Word32, Word64)
 import Emulation.ObservationStream (foldTraceHitLines, loadReceiptObservationValues)
-import Numeric (readHex)
+import Numeric (readHex, showHex)
 import Replacement.ModalRuntime.MenuEngineClass
 import Replacement.ModalRuntime.RenderObjectProvenance
 import Replacement.ModalRuntime.RenderStackEvidence (InstructionCounter (..))
+import Replacement.ModalRuntime.TaskRecords
 import System.Directory (listDirectory)
 import System.FilePath ((</>), takeDirectory, takeFileName)
 
@@ -299,10 +299,17 @@ parseSessionClockHits bytes = do
     _ -> False
   relevant _ = False
 
+-- | A read the task records declare must sit at its declared address.
 parseObservationHeader :: Residency -> J.Value -> J.Parser (T.Text, [(T.Text, B.ByteString)], Maybe ProvenanceBatch)
 parseObservationHeader _ value = J.withObject "e2e observation" (\fields -> do
   phase <- fields .: "phase"
-  segmentReads <- fields .: "reads" >>= mapM (J.withObject "read" $ \read_ -> (,) <$> read_ .: "label" <*> (hexBytes =<< read_ .: "bytes"))
+  segmentReads <- fields .: "reads" >>= mapM (J.withObject "read" $ \read_ -> do
+    label <- read_ .: "label"
+    bytes <- hexBytes =<< read_ .: "bytes"
+    forM_ [capturedAddress declared | declared <- taskTableReads, capturedLabel declared == label] $ \address -> do
+      actual <- hexWord =<< read_ .: "address"
+      unless (actual == address) (fail ("read " ++ T.unpack label ++ " is not at its declared address"))
+    pure (label, bytes))
   provenance <- traverse parseProvenanceBatch =<< fields .:? "render_object_provenance"
   pure (phase, segmentReads, provenance)) value
 
@@ -372,46 +379,54 @@ receiptObservations directory = do
     residency <- either (fail . ((path ++ ": ") ++)) pure (residencyAt segments index phase)
     either (fail . ((path ++ ": ") ++)) pure =<< readObservationReader residency path
 
--- | Task 1's stack, `[0x00a4c200, 0x00a4ce00)` (E-RECOVERY-MAINUI-CREATE-150).
-taskStackStart, taskStackBytes :: Word32
-taskStackStart = 0x00a4c200
-taskStackBytes = 0xc00
-
--- | The read of task 1's whole stack in each segment.
-taskStackRead :: T.Text
-taskStackRead = "task1-stack"
-
 -- | The lowest address the static bound lets any stage event reach, and the lowest stack word the
 -- run changed.
 data StackReport = StackReport {stackFloor :: Maybe Integer, stackHighWater :: Maybe Word32}
   deriving (Eq, Show)
 
--- | Each stage entry's sp less `required` (the modal dispatcher's and the engine wrapper's task-1 depth plus
--- the stock margin) must stay at or above the stack's start; the lowest stack word that changed
--- between any two segments' reads must not lie below the lowest such floor.
-checkStack :: Word32 -> [Observation] -> Either String StackReport
-checkStack required observations = do
-  floors <- forM [(observationPhase observation, hit) | observation <- observations, hit <- observationHits observation, hitSite hit == StageEntry] $
-    \(phase, hit) -> case hitSp hit of
-      Nothing -> Left ("stage entry without sp in " ++ T.unpack phase)
-      Just sp -> Right (toInteger sp - toInteger required)
-  case [floor_ | floor_ <- floors, floor_ < toInteger taskStackStart] of
-    floor_ : _ -> Left ("a stage entry leaves the bound " ++ show (toInteger taskStackStart - floor_) ++ " bytes below task 1's stack")
+-- | Task 1's stack from one segment's captured task records, and its bytes.
+taskOneStack :: T.Text -> [(T.Text, B.ByteString)] -> Either String (TaskStack, B.ByteString)
+taskOneStack phase segmentReads = either (Left . ((T.unpack phase ++ ": ") ++)) Right $ do
+  tables <- capturedTables segmentReads
+  stack <- taskStack (TaskNumber 1) tables
+  bytes <- stackBytes stack tables
+  pure (stack, bytes)
+
+-- | Every segment's task records give task 1 the same stack. Each stage entry's sp lies in it, and
+-- its sp less `required` (the modal dispatcher's and the engine wrapper's task-1 depth plus the
+-- stock margin) stays at or above the stack's base; the lowest stack word that changed between any
+-- two segments' reads must not lie below the lowest such floor.
+stackReport :: Word32 -> [Word32] -> [(T.Text, [(T.Text, B.ByteString)])] -> Either String StackReport
+stackReport required sps segments = do
+  stacks <- mapM (uncurry taskOneStack) segments
+  stack <- case map fst stacks of
+    first : rest | all (== first) rest -> Right first
+    _ : _ -> Left "task 1's stack differs between segments' task records"
+    [] -> Left "no segment captured task 1's stack"
+  case [sp | sp <- sps, sp < stackBase stack || sp > stackTop stack] of
+    sp : _ -> Left ("a stage entry's sp 0x" ++ showHex sp " lies outside task 1's stack [0x" ++ showHex (stackBase stack) ", 0x" ++ showHex (stackTop stack) ")")
     [] -> Right ()
-  stacks <- forM observations $ \observation -> case [bytes | (name, bytes) <- observationReads observation, name == taskStackRead] of
-    [bytes] | B.length bytes == fromIntegral taskStackBytes -> Right bytes
-    _ -> Left ("task 1's stack read is missing or short in " ++ T.unpack (observationPhase observation))
-  let changed = case stacks of
-        first : rest -> [offset | offset <- [0, 4 .. fromIntegral taskStackBytes - 4], any (\later -> B.take 4 (B.drop offset later) /= B.take 4 (B.drop offset first)) rest]
+  let floors = [toInteger sp - toInteger required | sp <- sps]
+  case [floor_ | floor_ <- floors, floor_ < toInteger (stackBase stack)] of
+    floor_ : _ -> Left ("a stage entry leaves the bound " ++ show (toInteger (stackBase stack) - floor_) ++ " bytes below task 1's stack")
+    [] -> Right ()
+  let changed = case map snd stacks of
+        first : rest -> [offset | offset <- [0, 4 .. B.length first - 4], any (\later -> B.take 4 (B.drop offset later) /= B.take 4 (B.drop offset first)) rest]
         [] -> []
       highWater = case changed of
-        offset : _ -> Just (taskStackStart + fromIntegral offset)
+        offset : _ -> Just (stackBase stack + fromIntegral offset)
         [] -> Nothing
       lowest = if null floors then Nothing else Just (minimum floors)
   case (highWater, lowest) of
     (Just mark, Just floor_) | toInteger mark < floor_ ->
       Left ("task 1's stack changed at " ++ show mark ++ ", below the bound's floor " ++ show floor_)
     _ -> Right (StackReport lowest highWater)
+
+checkStack :: Word32 -> [Observation] -> Either String StackReport
+checkStack required observations = do
+  sps <- forM [(observationPhase observation, hit) | observation <- observations, hit <- observationHits observation, hitSite hit == StageEntry] $
+    \(phase, hit) -> maybe (Left ("stage entry without sp in " ++ T.unpack phase)) Right (hitSp hit)
+  stackReport required sps [(observationPhase observation, observationReads observation) | observation <- observations]
 
 -- | A class as one role ran it: the segment's residency and whether the engine owns the class.
 data Coverage = Coverage {coverageResidency :: Residency, coverageOwned :: Bool, coverageClass :: String}
@@ -675,42 +690,20 @@ checkRoleReader tree role readers = go (Walk M.empty (RoleSummary M.empty 0 0) [
 
 checkStackReader :: Word32 -> [ObservationReader] -> IO (Either String StackReport)
 checkStackReader required readers = do
-  floorsResult <- goFloors [] readers
-  case floorsResult of
-    Left problem -> pure (Left problem)
-    Right floors -> case [floor_ | floor_ <- floors, floor_ < toInteger taskStackStart] of
-      floor_ : _ -> pure (Left ("a stage entry leaves the bound " ++ show (toInteger taskStackStart - floor_) ++ " bytes below task 1's stack"))
-      [] -> do
-        let stacks = [bytes | reader <- readers, (name, bytes) <- readerReads reader, name == taskStackRead]
-            valid = and [B.length bytes == fromIntegral taskStackBytes | bytes <- stacks]
-            phases = [readerPhase reader | reader <- readers]
-            missingPhase = case drop (length stacks) phases of phase : _ -> phase; [] -> "unknown"
-        if length stacks /= length readers || not valid
-          then pure (Left ("task 1's stack read is missing or short in " ++ T.unpack missingPhase))
-          else do
-            let changed = case stacks of
-                  first : rest -> [offset | offset <- [0, 4 .. fromIntegral taskStackBytes - 4], any (\later -> B.take 4 (B.drop offset later) /= B.take 4 (B.drop offset first)) rest]
-                  [] -> []
-                highWater = case changed of
-                  offset : _ -> Just (taskStackStart + fromIntegral offset)
-                  [] -> Nothing
-                lowest = if null floors then Nothing else Just (minimum floors)
-            pure $ case (highWater, lowest) of
-              (Just mark, Just floor_) | toInteger mark < floor_ ->
-                Left ("task 1's stack changed at " ++ show mark ++ ", below the bound's floor " ++ show floor_)
-              _ -> Right (StackReport lowest highWater)
+  spsResult <- goSps [] readers
+  pure (spsResult >>= \sps -> stackReport required sps [(readerPhase reader, readerReads reader) | reader <- readers])
  where
-  goFloors floors [] = pure (Right floors)
-  goFloors floors (reader : rest) = do
-    result <- readerFoldHits reader step floors
+  goSps sps [] = pure (Right sps)
+  goSps sps (reader : rest) = do
+    result <- readerFoldHits reader step sps
     case result of
       Left problem -> pure (Left problem)
-      Right next -> goFloors next rest
-  step floors hit
+      Right next -> goSps next rest
+  step sps hit
     | hitSite hit == StageEntry = case hitSp hit of
         Nothing -> Left "stage entry without sp"
-        Just sp -> Right (toInteger sp - toInteger required : floors)
-    | otherwise = Right floors
+        Just sp -> Right (sp : sps)
+    | otherwise = Right sps
 
 comparePairReader :: [ObservationReader] -> [ObservationReader] -> IO (Either String ())
 comparePairReader stock owned = case readsCheck of

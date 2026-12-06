@@ -1386,6 +1386,8 @@ haskell_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/modal_runtime:render-stack-evidence-lib",
+        "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
         ":checkpoint-key-lib",
         ":fujimod-paths",
@@ -1439,6 +1441,8 @@ haskell_test(
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":emulator-slot-lib",
+        "//replacement/modal_runtime:render-stack-evidence-lib",
+        "//replacement/modal_runtime:task-records-lib",
         ":case-sha256",
         ":checkpoint-key-lib",
         ":fujimod-paths",
@@ -3216,6 +3220,7 @@ haskell_test(
         "//host:text",
         "//host:unix",
         "//host/firmware:ram-push-layout",
+        "//replacement/modal_runtime:render-stack-evidence-lib",
         "//transport:camera-core",
     ],
 )
@@ -5086,6 +5091,7 @@ haskell_binary(
         "//replacement/modal_runtime:menu-engine-pair-lib",
         "//replacement/modal_runtime:render-object-provenance-lib",
         "//replacement/modal_runtime:render-stack-evidence-lib",
+        "//replacement/modal_runtime:task-records-lib",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

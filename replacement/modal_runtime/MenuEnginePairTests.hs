@@ -14,6 +14,7 @@ import qualified Data.Text as T
 import Data.Word (Word8, Word32)
 import Replacement.ModalRuntime.MenuEngineClass
 import Replacement.ModalRuntime.MenuEnginePair
+import Replacement.ModalRuntime.TaskRecords (CapturedRead (..), taskDefinitionsBase, taskStackWindow)
 import Replacement.ModalRuntime.MenuEngineTree
 import System.Exit (exitFailure)
 
@@ -105,11 +106,23 @@ unloaded observation = observation {observationResidency = EngineUnloaded}
 entryAt :: Word32 -> Hit
 entryAt sp = (entry 0 0x1000 0 (stage 4 3 1)) {hitSp = Just sp}
 
--- | A segment whose task-1 stack read has one word changed at `offset` (none for 0).
-stacked :: Int -> [Hit] -> Observation
-stacked offset hits = Observation "picker-keys" EngineResident [("task1-stack", stack)] hits Nothing
+-- | A segment whose captured task records give task 1 the 0xc00-byte stack at `base`, through creation record 5,
+-- with one stack word changed at `offset` (none for 0).
+stackedAt :: Word32 -> Int -> [Hit] -> Observation
+stackedAt base offset hits = Observation "picker-keys" EngineResident
+  [ ("task-records", word 0 <> word 0 <> word (taskDefinitionsBase + 5 * 40) <> B.replicate (6720 - 12) 0)
+  , ("task-definitions", B.replicate (5 * 40 + 16) 0 <> word 0xc00 <> word base <> B.replicate (4800 - 5 * 40 - 24) 0)
+  , ("task-stacks", window) ] hits Nothing
  where
-  stack = if offset == 0 then B.replicate 0xc00 0 else B.replicate offset 0 <> B.pack [1, 0, 0, 0] <> B.replicate (0xc00 - offset - 4) 0
+  CapturedRead _ low count = taskStackWindow
+  changed = fromIntegral (base - low) + offset
+  window = if offset == 0 then B.replicate count 0 else B.replicate changed 0 <> B.pack [1, 0, 0, 0] <> B.replicate (count - changed - 4) 0
+  word :: Word32 -> B.ByteString
+  word value = B.pack [fromIntegral (value `shiftR` shift) | shift <- [0, 8, 16, 24 :: Int]]
+
+-- | The stock image's task 1 stack `[0x00a4c200, 0x00a4ce00)`.
+stacked :: Int -> [Hit] -> Observation
+stacked = stackedAt 0x00a4c200
 
 main :: IO ()
 main = do
@@ -200,6 +213,24 @@ main = do
             isLeft (checkStack 2000 [stacked 0 [entryAt 0x00a4c900]]))
         , ("the lowest changed stack word is the high-water mark",
             fmap stackHighWater (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78], stacked 0x800 []]) == Right (Just (0x00a4c200 + 0x800)))
+        , ("task records that move task 1's stack 0x1000 lower move the check with it",
+            checkStack 2000 [stackedAt 0x00a4b200 0 [entryAt 0x00a4bc78], stackedAt 0x00a4b200 0x800 []]
+              == Right (StackReport (Just (0x00a4bc78 - 2000)) (Just (0x00a4b200 + 0x800))))
+        , ("an entry sp above the captured stack's top fails though it lies in the stock extent",
+            isLeft (checkStack 2000 [stackedAt 0x00a4b200 0 [entryAt 0x00a4cc78]]))
+        , ("an entry sp below the captured stack's base fails",
+            isLeft (checkStack 0 [stacked 0 [entryAt 0x00a4c100]]))
+        , ("segments whose task records disagree on task 1's stack fail",
+            isLeft (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78], stackedAt 0x00a4b200 0 []]))
+        , ("a stack outside the captured window fails",
+            isLeft (checkStack 0 [stackedAt 0x00a49000 0 []]))
+        , ("a task record that points outside the creation records fails",
+            isLeft (checkStack 0 [(stacked 0 []) {observationReads = [(name, if name == "task-records" then B.replicate 6720 0xff else bytes) | (name, bytes) <- observationReads (stacked 0 [])]}]))
+        , ("a task table read away from its declared address refuses",
+            let read_ address = object ["phase" .= String "p", "trace_hits" .= ([] :: [Value]),
+                  "reads" .= [object ["label" .= String "task-records", "address" .= String address, "bytes" .= String "00"]]]
+             in isLeft (parseEither (parseObservation EngineResident) (read_ "0x4005ff10"))
+                  && isRight (parseEither (parseObservation EngineResident) (read_ "0x4005ff0c")))
         , ("a high-water mark below the bound's floor fails",
             isLeft (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78], stacked 0x100 []]))
         , ("a stage entry without sp refuses the stack check",

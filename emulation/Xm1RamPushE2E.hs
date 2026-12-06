@@ -51,6 +51,8 @@ import qualified Emulation.RamDiff as RamDiff
 import Emulation.RenderStackDiagnostic
 import Emulation.ObservationStream
 import Replacement.ModalRuntime.RenderObjectProvenance (ProvenanceBatch)
+import Replacement.ModalRuntime.RenderStackEvidence (StackAddress (..))
+import qualified Replacement.ModalRuntime.TaskRecords as TR
 import Emulation.UiTrajectory
 import Emulation.WatchObservation
 import Emulation.ViewerRuntime (FixedSceneFrame (..), fixedSceneFrameArguments)
@@ -1329,8 +1331,9 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
       lifetimeSource <- case stackDiagnostic of
         Nothing -> pure retiredSource
         Just _ -> do
-          baseline <- emulatorReadMemory emulator 0x00a4ce00 64
-          either (ioError . userError) pure (withTask33StackGuard baseline retiredSource)
+          guardBase <- TR.stackBase <$> task33Stack emulator
+          baseline <- emulatorReadMemory emulator guardBase 64
+          either (ioError . userError) pure (withTask33StackGuard guardBase baseline retiredSource)
       forM_ (modalOwnedPackage settings) $ \owned ->
         writePrivateBytes (e2e </> "e2e-modal-owned-package.json") (BL.toStrict (encode (object
           [ "archive" .= ownedArchivePath owned, "archive_sha256" .= ownedArchiveDigest owned
@@ -1568,6 +1571,7 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
         let withStackDiagnostic action = case stackDiagnostic of
               Nothing -> action
               Just config -> mask $ \restore -> do
+                renderStack <- task33Stack emulator
                 writePrivateBytes (e2e </> "e2e-render-stack-diagnostic-request.json")
                   (BL.toStrict (encode (renderStackDiagnosticBeginJson config)) <> "\n")
                 actionOutcome <- try $ restore $ do
@@ -1585,7 +1589,7 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
                   report <- emulatorRenderStackDiagnosticEnd emulator
                   writePrivateBytes (e2e </> "e2e-render-stack-diagnostic.json")
                     (BL.toStrict (encode report) <> "\n")
-                  either (ioError . userError) pure (checkRenderStackDiagnosticReport config report)
+                  either (ioError . userError) pure (checkRenderStackDiagnosticReport config (StackAddress (TR.stackBase renderStack)) report)
                 let cleanupFailure = outcomeFailure cleanupOutcome
                     actionPersistenceFailure = outcomeFailure actionPersistence
                 cleanupPersistence <- try $ writePrivateBytes (e2e </> "e2e-render-stack-diagnostic-cleanup.json")
@@ -2594,6 +2598,12 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
       ++ ", live-settings writes " ++ either id (show . length) liveWrites)
     writePrivateBytes (e2e </> "e2e-result.json") (BL.toStrict (encode result) <> "\n")
     unless (null problems) (ioError (userError (unlines problems)))
+
+-- | Task 33's stack as the task records give it now.
+task33Stack :: Emulator -> IO TR.TaskStack
+task33Stack emulator = do
+  captured <- forM TR.taskTableReads $ \(TR.CapturedRead label address count) -> (,) label <$> emulatorReadMemory emulator address count
+  either (ioError . userError) (pure . TR.definitionStack) (TR.capturedTables captured >>= TR.taskDefinition (TR.TaskNumber 33))
 
 -- | X-M1 1.50 `firmware.current_menu` in `emulation/fujimod-xm1/data/xm1-150.json`: the open
 -- node pointer at +0 and the cursor at +8.

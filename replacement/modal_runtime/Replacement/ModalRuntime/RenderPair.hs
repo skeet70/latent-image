@@ -13,6 +13,7 @@ module Replacement.ModalRuntime.RenderPair
   , checkRenderCoverageReader, checkRenderStackObservationsReader
   , checkRetainedRenderStackObservationsReader
   , osdInputsReader, mainProducerInputsReader
+  , StageEntry (..), StageDraw (..), StageSites (..), stageDraws, stageDrawsReader, compareStageDraws
   ) where
 
 import Control.Monad (foldM, forM, forM_, unless, when)
@@ -22,7 +23,7 @@ import Data.Bits ((.&.), shiftL, shiftR)
 import qualified Data.ByteString as B
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (isJust, listToMaybe)
+import Data.Maybe (catMaybes, isJust, listToMaybe)
 import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.Word (Word8, Word32)
@@ -30,10 +31,11 @@ import Numeric (readHex, showHex)
 import qualified RenderStack as S
 import Replacement.ModalRuntime.MenuEnginePair
 import Replacement.ModalRuntime.RenderObjectProvenance
+import Replacement.ModalRuntime.TaskRecords
 
 newtype ResourceId = ResourceId Word32 deriving (Eq, Show)
 data DrawCoverage = DrawsRequired | RetainedObservation | DeclaredDrawFree deriving (Eq, Show)
-data RenderConfig = RenderConfig { renderBanks :: [Int], renderClock :: Maybe ResourceId, renderStackBase :: Word32, renderCoverage :: DrawCoverage } deriving (Eq, Show)
+data RenderConfig = RenderConfig { renderBanks :: [Int], renderClock :: Maybe ResourceId, renderCoverage :: DrawCoverage } deriving (Eq, Show)
 data DrawFunction = TreeDraw | PickerDraw | PaneDraw deriving (Eq, Show)
 data Draw = Draw { drawFunction :: DrawFunction, drawMemory :: [B.ByteString], drawHandles :: M.Map ObjectAddress HandleIdentity } deriving (Eq, Show)
 
@@ -461,96 +463,140 @@ checkRenderCoverageReader config stock owned = go [(StockRole,stock),(OwnedRole,
       Right True -> pure (Right True)
       Right False -> anyDraw rest
 
-checkRenderStackObservationsReader :: RenderConfig -> S.RenderStackReport -> [ObservationReader] -> IO (Either String StackReport)
-checkRenderStackObservationsReader config bounds readers
-  | case readers of first:_ -> readerPhase first /= "render-baseline"; [] -> True = pure (Left "missing pre-segment render stack baseline")
-  | otherwise = do
-      snapshots <- forM readers $ \reader -> do
-        record <- pure (readNamedReader "render-task-record" 40 reader)
-        stack <- pure (readNamedReader "render-task-stack" 4096 reader)
-        pure ((,,) (readerPhase reader) <$> record <*> stack)
-      case sequence snapshots of
-        Left problem -> pure (Left problem)
-        Right entries -> do
-          let firstRecord = case entries of (_,record,_):_ -> Just record; [] -> Nothing
-          if not (all (\(_,record,_) -> Just record == firstRecord) entries)
-            then pure (Left "task 33 descriptor changed")
-            else do
-              result <- foldFloors [] readers
-              case result of
-                Left problem -> pure (Left problem)
-                Right floors -> do
-                  let lowest = if null floors then Nothing else Just (minimum floors)
-                      changed = case entries of
-                        (_,_,first):rest -> [renderStackBase config + fromIntegral offset | offset <- [0,4..4092], any (\(_,_,later) -> B.take 4 (B.drop offset first) /= B.take 4 (B.drop offset later)) rest]
-                        [] -> []
-                      highWater = case changed of a:_ -> Just a; [] -> Nothing
-                  case highWater of
-                    Just mark | mark < renderStackBase config + 64 -> pure (Left "task 33 changed inside existing bottom guard")
-                    _ -> pure (Right (StackReport lowest highWater))
+-- | A drawing entry of the render stage. The stock draw root `0x0115815c` draws one pane through
+-- `0x011662a0` from `0x01158180`; the composed unit's `rb_render_draw_root` draws it without the pane entry.
+data StageEntry = TreeStage | PickerStage | PaneStage | DrawRootStage deriving (Eq, Show)
+
+-- | One draw: its entry, its caller's return address and its register arguments.
+data StageDraw = StageDraw {stageEntry :: StageEntry, stageCaller :: Word32, stageArguments :: [Word32]} deriving (Eq, Show)
+
+-- | Which sites a role's draws enter: the stock entries, or the composed image's adapter sites.
+data StageSites = StockEntrySites | ComposedAdapterSites deriving (Eq, Show)
+
+stageDraw :: StageSites -> Hit -> Either String (Maybe StageDraw)
+stageDraw sites hit = case (sites, site hit) of
+  (StockEntrySites, "render-draw-root-entry") -> drawn DrawRootStage
+  (StockEntrySites, "render-tree-entry") -> drawn TreeStage
+  (StockEntrySites, "render-picker-entry") -> drawn PickerStage
+  (StockEntrySites, "render-pane-entry") | hitLr hit /= Just 0x01158184 -> drawn PaneStage
+  (ComposedAdapterSites, "render-draw-root-adapter") -> drawn DrawRootStage
+  (ComposedAdapterSites, "render-tree-adapter") -> drawn TreeStage
+  (ComposedAdapterSites, "render-picker-adapter") -> drawn PickerStage
+  (ComposedAdapterSites, "render-pane-adapter") -> drawn PaneStage
+  _ -> Right Nothing
  where
-  foldFloors floors [] = pure (Right floors)
-  foldFloors floors (reader:rest) = do
-    result <- readerFoldHits reader step floors
-    case result of
-      Left problem -> pure (Left problem)
-      Right next -> foldFloors next rest
-  step floors hit
-    | site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"] = do
-        let function = case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw
-        case drop 5 (hitMemory hit) of
-          current:node:record:_ -> do
-            unless (word current 0 == Right 0x4006060c) (Left "render seam is not task 33 on primary")
-            checkDescriptor config node record
-          _ -> Left "render seam lacks task descriptor"
-        floor_ <- entryFloor config bounds function hit
-        Right (floor_ : floors)
-    | otherwise = Right floors
+  drawn entry = case hitLr hit of
+    Nothing -> Left ("render stage site " ++ T.unpack (site hit) ++ " lacks lr")
+    Just caller -> Right (Just (StageDraw entry caller (take (arguments entry) [r0, r1, r2, r3])))
+  (r0, r1, r2, r3) = hitRegisters hit
+  arguments entry = case entry of DrawRootStage -> 1; PaneStage -> 2; TreeStage -> 4; PickerStage -> 4
+
+-- | Both roles draw the same entries, from the same callers with the same arguments, in the same order
+-- in every segment; the stock role draws at least once. Returns the draw count.
+compareStageDraws :: [(T.Text, [StageDraw])] -> [(T.Text, [StageDraw])] -> Either String Int
+compareStageDraws stock composed = do
+  unless (map fst stock == map fst composed) (Left "the roles' render segments differ")
+  forM_ (zip stock composed) $ \((phase, left), (_, right)) ->
+    case [(index, a, b) | (index, a, b) <- zip3 [0 :: Int ..] left right, a /= b] of
+      (index, a, b) : _ -> Left (T.unpack phase ++ ": draw " ++ show index ++ " is " ++ show a ++ " in the stock role, " ++ show b ++ " in the composed")
+      [] | length left > length right -> Left (T.unpack phase ++ ": the composed role misses stock draw " ++ show (left !! length right))
+         | length right > length left -> Left (T.unpack phase ++ ": the composed role adds draw " ++ show (right !! length left))
+         | otherwise -> Right ()
+  let count = sum (map (length . snd) stock)
+  when (count == 0) (Left "the stock role drew nothing")
+  pure count
+
+stageDrawsReader :: StageSites -> [ObservationReader] -> IO (Either String [(T.Text, [StageDraw])])
+stageDrawsReader sites readers = sequence <$> forM readers (\reader -> do
+  folded <- readerFoldHits reader (\draws hit -> maybe draws (: draws) <$> stageDraw sites hit) []
+  pure ((\draws -> (readerPhase reader, reverse draws)) <$> folded))
+
+stageDraws :: StageSites -> [Observation] -> Either String [(T.Text, [StageDraw])]
+stageDraws sites = mapM (\observation -> (,) (observationPhase observation) . catMaybes <$> mapM (stageDraw sites) (observationHits observation))
 
 readNamedReader :: T.Text -> Int -> ObservationReader -> Either String B.ByteString
 readNamedReader name size reader = case [b | (n,b) <- readerReads reader, n == name] of
   [bytes] | B.length bytes == size -> Right bytes
   _ -> Left ("missing/short " ++ T.unpack name)
 
-checkRetainedRenderStackObservationsReader :: RenderConfig -> [ObservationReader] -> IO (Either String StackReport)
-checkRetainedRenderStackObservationsReader config readers
+-- | Task 33's creation record from one segment's captured task records, and its stack's bytes.
+renderTaskSnapshot :: T.Text -> [(T.Text, B.ByteString)] -> Either String (TaskDefinition, B.ByteString)
+renderTaskSnapshot phase segmentReads = either (Left . ((T.unpack phase ++ ": ") ++)) Right $ do
+  tables <- capturedTables segmentReads
+  definition <- taskDefinition (TaskNumber 33) tables
+  unless (definitionAddress definition == 0x4005c3ac && definitionEntry definition == 0x1109130 && definitionPriority definition == 8
+    && stackSize (definitionStack definition) == 4096 && definitionTaskId definition == 33)
+    (Left "task 33 descriptor identity/extent differs")
+  bytes <- stackBytes (definitionStack definition) tables
+  pure (definition, bytes)
+
+-- | Every segment's task records give task 33 the same creation record; the first stack word that
+-- changed between segments.
+stackChange :: [(TaskDefinition, B.ByteString)] -> Either String (TaskDefinition, Maybe Word32)
+stackChange snapshots = case snapshots of
+  [] -> Left "missing pre-segment render stack baseline"
+  (definition, first) : rest -> do
+    unless (all ((== definition) . fst) rest) (Left "task 33 descriptor changed")
+    let base = stackBase (definitionStack definition)
+    pure (definition, listToMaybe [base + fromIntegral offset | offset <- [0,4 .. B.length first - 4]
+      , any (\(_,later) -> B.take 4 (B.drop offset first) /= B.take 4 (B.drop offset later)) rest])
+
+-- | 'stackChange', whose change must lie above the stack's 64-byte bottom guard.
+renderStackChange :: [(TaskDefinition, B.ByteString)] -> Either String (TaskDefinition, Maybe Word32)
+renderStackChange snapshots = do
+  (definition, highWater) <- stackChange snapshots
+  case highWater of
+    Just mark | mark < stackBase (definitionStack definition) + 64 -> Left "task 33 changed inside existing bottom guard"
+    _ -> Right (definition, highWater)
+
+-- | A render seam runs on task 33 on the primary core, whose node and creation record are the captured ones.
+checkSeamTask :: TaskDefinition -> Hit -> Either String ()
+checkSeamTask definition hit = case drop 5 (hitMemory hit) of
+  current:node:record:_ -> do
+    unless (word current 0 == Right 0x4006060c) (Left "render seam is not task 33 on primary")
+    checkDescriptor definition node record
+  _ -> Left "render seam lacks task descriptor"
+
+checkRenderStackObservationsReader :: S.RenderStackReport -> [ObservationReader] -> IO (Either String StackReport)
+checkRenderStackObservationsReader bounds readers
   | case readers of first:_ -> readerPhase first /= "render-baseline"; [] -> True = pure (Left "missing pre-segment render stack baseline")
-  | otherwise = do
-      snapshots <- forM readers $ \reader -> do
-        record <- pure (readNamedReader "render-task-record" 40 reader)
-        stack <- pure (readNamedReader "render-task-stack" 4096 reader)
-        pure ((,,) (readerPhase reader) <$> record <*> stack)
-      case sequence snapshots of
-        Left problem -> pure (Left problem)
-        Right entries -> do
-          let firstRecord = case entries of (_,record,_):_ -> Just record; [] -> Nothing
-          if not (all (\(_,record,_) -> Just record == firstRecord) entries)
-            then pure (Left "task 33 descriptor changed")
-            else do
-              result <- foldSeams readers
-              case result of
-                Left problem -> pure (Left problem)
-                Right () -> do
-                  let changed = case entries of
-                        (_,_,first):rest -> [renderStackBase config + fromIntegral offset | offset <- [0,4..4092], any (\(_,_,later) -> B.take 4 (B.drop offset first) /= B.take 4 (B.drop offset later)) rest]
-                        [] -> []
-                      highWater = case changed of a:_ -> Just a; [] -> Nothing
-                  pure (Right (StackReport Nothing highWater))
+  | otherwise = case mapM (\reader -> renderTaskSnapshot (readerPhase reader) (readerReads reader)) readers >>= renderStackChange of
+      Left problem -> pure (Left problem)
+      Right (definition, highWater) -> do
+        result <- foldFloors definition [] readers
+        pure (fmap (\floors -> StackReport (if null floors then Nothing else Just (minimum floors)) highWater) result)
  where
-  foldSeams [] = pure (Right ())
-  foldSeams (reader:rest) = do
-    result <- readerFoldHits reader step ()
+  foldFloors _ floors [] = pure (Right floors)
+  foldFloors definition floors (reader:rest) = do
+    result <- readerFoldHits reader (step definition) floors
     case result of
       Left problem -> pure (Left problem)
-      Right () -> foldSeams rest
-  step () hit
+      Right next -> foldFloors definition next rest
+  step definition floors hit
     | site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"] = do
-        case drop 5 (hitMemory hit) of
-          current:node:record:_ -> do
-            unless (word current 0 == Right 0x4006060c) (Left "render seam is not task 33 on primary")
-            checkDescriptor config node record
-          _ -> Left "render seam lacks task descriptor"
-        Right ()
+        let function = case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw
+        checkSeamTask definition hit
+        floor_ <- entryFloor (definitionStack definition) bounds function hit
+        Right (floor_ : floors)
+    | otherwise = Right floors
+
+checkRetainedRenderStackObservationsReader :: [ObservationReader] -> IO (Either String StackReport)
+checkRetainedRenderStackObservationsReader readers
+  | case readers of first:_ -> readerPhase first /= "render-baseline"; [] -> True = pure (Left "missing pre-segment render stack baseline")
+  | otherwise = case mapM (\reader -> renderTaskSnapshot (readerPhase reader) (readerReads reader)) readers >>= stackChange of
+      Left problem -> pure (Left problem)
+      Right (definition, highWater) -> do
+        result <- foldSeams definition readers
+        pure (StackReport Nothing highWater <$ result)
+ where
+  foldSeams _ [] = pure (Right ())
+  foldSeams definition (reader:rest) = do
+    result <- readerFoldHits reader (step definition) ()
+    case result of
+      Left problem -> pure (Left problem)
+      Right () -> foldSeams definition rest
+  step definition () hit
+    | site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"] = checkSeamTask definition hit
     | otherwise = Right ()
 
 -- | The render-frame package's owned stage-0 publication pair (`render-frame-record.json` `presentation`): the
@@ -716,57 +762,42 @@ readNamed name size observation = case [b | (n,b) <- observationReads observatio
   [bytes] | B.length bytes == size -> Right bytes
   _ -> Left ("missing/short " ++ T.unpack name)
 
-checkDescriptor :: RenderConfig -> B.ByteString -> B.ByteString -> Either String ()
-checkDescriptor config node record = do
-  unless (word node 0 == Right 0x4005c3ac) (Left "task 33 creation record moved")
-  unless (and [word record offset == Right value | (offset,value) <- [(8,0x1109130),(12,8),(16,4096),(20,renderStackBase config),(32,33)]]) (Left "task 33 descriptor identity/extent differs")
+-- | A seam's node word and creation-record read name task 33's captured creation record.
+checkDescriptor :: TaskDefinition -> B.ByteString -> B.ByteString -> Either String ()
+checkDescriptor definition node record = do
+  unless (word node 0 == Right (definitionAddress definition)) (Left "task 33 creation record moved")
+  seen <- parseDefinition (definitionAddress definition) record
+  unless (seen == definition) (Left "task 33 descriptor differs from the captured task records")
 
 -- | The static floor of a draw entered at `hit`: its sp less the adapter's bound depth and stock margin.
-entryFloor :: RenderConfig -> S.RenderStackReport -> DrawFunction -> Hit -> Either String Integer
-entryFloor config bounds function hit = do
+-- The sp lies in task 33's stack and the floor at or above its base.
+entryFloor :: TaskStack -> S.RenderStackReport -> DrawFunction -> Hit -> Either String Integer
+entryFloor stack bounds function hit = do
   sp <- maybe (Left "render entry lacks sp") Right (hitSp hit)
+  unless (sp >= stackBase stack && sp <= stackTop stack) (Left "render entry sp lies outside task 33's stack")
   let bound = case function of TreeDraw -> S.reportTree bounds; PickerDraw -> S.reportPicker bounds; PaneDraw -> S.reportPane bounds
       floor_ = toInteger sp - toInteger (S.entryDepth bound) - toInteger (S.entryStockMargin bound)
-  unless (floor_ >= toInteger (renderStackBase config)) (Left "render static floor below task 33 stack")
+  unless (floor_ >= toInteger (stackBase stack)) (Left "render static floor below task 33 stack")
   pure floor_
 
-checkRenderStackObservations :: RenderConfig -> S.RenderStackReport -> [Observation] -> Either String StackReport
-checkRenderStackObservations config bounds = renderStackObservations config (Just bounds)
+checkRenderStackObservations :: S.RenderStackReport -> [Observation] -> Either String StackReport
+checkRenderStackObservations bounds = renderStackObservations (Just bounds)
 
-checkRetainedRenderStackObservations :: RenderConfig -> [Observation] -> Either String StackReport
-checkRetainedRenderStackObservations config = renderStackObservations config Nothing
+checkRetainedRenderStackObservations :: [Observation] -> Either String StackReport
+checkRetainedRenderStackObservations = renderStackObservations Nothing
 
-renderStackObservations :: RenderConfig -> Maybe S.RenderStackReport -> [Observation] -> Either String StackReport
-renderStackObservations config admission observations = do
+renderStackObservations :: Maybe S.RenderStackReport -> [Observation] -> Either String StackReport
+renderStackObservations admission observations = do
   unless (case observations of first:_ -> observationPhase first == "render-baseline"; [] -> False) (Left "missing pre-segment render stack baseline")
-  snapshots <- forM observations $ \observation -> do
-    node <- readNamed "render-task-node" 4 observation
-    record <- readNamed "render-task-record" 40 observation
-    checkDescriptor config node record
-    stack <- readNamed "render-task-stack" 4096 observation
-    pure (record,stack)
-  unless (all (\(record,_) -> Just record == fmap fst (safeFirst snapshots)) snapshots) (Left "task 33 descriptor changed")
+  (definition, highWater) <- mapM (\observation -> renderTaskSnapshot (observationPhase observation) (observationReads observation)) observations
+    >>= renderStackChange
+  let seams = [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]]
+  mapM_ (checkSeamTask definition) seams
   floors <- case admission of
     Nothing -> pure []
-    Just bounds -> forM [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]] $ \hit ->
-      entryFloor config bounds (case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw) hit
-  forM_ [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]] $ \hit -> case drop 5 (hitMemory hit) of
-    current:node:record:_ -> do
-      unless (word current 0 == Right 0x4006060c) (Left "render seam is not task 33 on primary")
-      checkDescriptor config node record
-    _ -> Left "render seam lacks task descriptor"
-  let lowest = if null floors then Nothing else Just (minimum floors)
-      changed = case snapshots of
-        (_,first):rest -> [renderStackBase config + fromIntegral offset | offset <- [0,4..4092], any (\(_,later) -> B.take 4 (B.drop offset first) /= B.take 4 (B.drop offset later)) rest]
-        [] -> []
-      highWater = safeFirst changed
-  case highWater of
-    Just mark | mark < renderStackBase config + 64 -> Left "task 33 changed inside existing bottom guard"
-    _ -> Right ()
-  pure (StackReport lowest highWater)
- where
-  safeFirst (a:_) = Just a
-  safeFirst [] = Nothing
+    Just bounds -> forM seams $ \hit ->
+      entryFloor (definitionStack definition) bounds (case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw) hit
+  pure (StackReport (if null floors then Nothing else Just (minimum floors)) highWater)
 
 osdInputs :: Maybe FramePublication -> [Observation] -> Either String [(T.Text,J.Value)]
 osdInputs publication observations = do
@@ -824,7 +855,8 @@ validateDeclarations scope config role publication = J.withObject "render receip
         , ("render-tree-return",(0x1167a60,returns 196)),("render-picker-return",(0x1168ce4,returns 156))
         , ("render-picker-fn-return",(0x116c588,returns 76))
         , ("render-tree-stock",(0x1164e20,[])),("render-picker-stock",(0x1163f30,[]))
-        , ("render-osd-buffer",(0x6d76ec,[])),("render-osd-increment",(0x6d7d44,[])) ]
+        , ("render-osd-buffer",(0x6d76ec,[])),("render-osd-increment",(0x6d7d44,[]))
+        , ("render-draw-root-entry",(0x115815c,[])) ]
   let selected = case scope of
         AllDrawers -> expected
         RetainedTreePicker -> filter (\(label,_) -> label `notElem` ["render-pane-entry","render-pane-stock","render-pane-return"]) expected

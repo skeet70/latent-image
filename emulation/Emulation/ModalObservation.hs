@@ -1109,37 +1109,40 @@ data ModalLifetimeSource = ModalLifetimeSource
   , lifetimePropertyCounts :: Maybe PropertyPublicationCounts
   } deriving (Eq)
 
-newtype Task33StackGuard = Task33StackGuard B.ByteString deriving (Eq, Show)
+-- | Task 33's stack base from its task records when the guard was armed, and the guard's 64 bytes then.
+data Task33StackGuard = Task33StackGuard {guardStackBase :: Word32, guardBaseline :: B.ByteString} deriving (Eq, Show)
 
-withTask33StackGuard :: B.ByteString -> ModalLifetimeSource -> Either String ModalLifetimeSource
-withTask33StackGuard baseline source = do
+withTask33StackGuard :: Word32 -> B.ByteString -> ModalLifetimeSource -> Either String ModalLifetimeSource
+withTask33StackGuard base baseline source = do
   unless (B.length baseline == 64) (Left "task33 stack guard requires exactly 64 baseline bytes")
-  pure source { lifetimeTask33StackGuard = Just (Task33StackGuard baseline) }
+  pure source { lifetimeTask33StackGuard = Just (Task33StackGuard base baseline) }
 
-task33StackGuardRange :: WatchRange
-task33StackGuardRange = either error id (watchRange (watchAddress 0x00a4ce00) (watchAddress 0x00a4ce40))
+task33StackGuardRange :: Task33StackGuard -> WatchRange
+task33StackGuardRange stackGuard =
+  either error id (watchRange (watchAddress (guardStackBase stackGuard)) (watchAddress (guardStackBase stackGuard + 64)))
 
 task33StackGuardProfile :: [(K.Key, Word32)]
 task33StackGuardProfile =
   [ ("node", 0x4006060c), ("creation", 0x4005c3ac), ("entry", 0x01109130)
-  , ("base", 0x00a4ce00), ("size", 4096), ("guard_bytes", 64) ]
+  , ("size", 4096), ("guard_bytes", 64) ]
 
 task33StackGuardFields :: Task33StackGuard -> [(K.Key, Value)]
-task33StackGuardFields (Task33StackGuard baseline) =
-  [key .= value | (key, value) <- task33StackGuardProfile] ++ ["baseline" .= B.unpack baseline]
+task33StackGuardFields (Task33StackGuard base baseline) =
+  [key .= value | (key, value) <- task33StackGuardProfile] ++ ["base" .= base, "baseline" .= B.unpack baseline]
 
 task33StackGuardJson :: Task33StackGuard -> Value
 task33StackGuardJson = object . task33StackGuardFields
 
 parseTask33StackGuard :: Value -> Either String Task33StackGuard
 parseTask33StackGuard value = do
-  modalKeys ("baseline" : map fst task33StackGuardProfile) value
+  modalKeys ("base" : "baseline" : map fst task33StackGuardProfile) value
   forM_ task33StackGuardProfile $ \(key, expected) -> do
     actual <- modalField key value >>= modalWord32
     unless (actual == expected) (Left "task33 stack guard differs from the pinned task profile")
+  base <- modalField "base" value >>= modalWord32
   baseline <- modalField "baseline" value >>= parseModalBytes 64
   unless (B.length baseline == 64) (Left "task33 stack guard requires exactly 64 baseline bytes")
-  pure (Task33StackGuard baseline)
+  pure (Task33StackGuard base baseline)
 
 newtype Task33StackGuardReceipt = Task33StackGuardReceipt Task33StackGuard deriving (Eq, Show)
 
@@ -1152,7 +1155,7 @@ task33StackGuardReceiptJson (Task33StackGuardReceipt guard) = object
 parseTask33StackGuardReceipt :: Value -> Either String Task33StackGuardReceipt
 parseTask33StackGuardReceipt value = do
   let extra = ["scope", "priority", "task_id", "created"]
-  modalKeys (extra ++ ("baseline" : map fst task33StackGuardProfile)) value
+  modalKeys (extra ++ ("base" : "baseline" : map fst task33StackGuardProfile)) value
   scope <- modalField "scope" value
   unless (scope == String "diagnostic_only_bottom_guard_write_attempts") (Left "unknown task33 guard receipt scope")
   forM_ [("priority", 8), ("task_id", 33), ("created", 1)] $ \(key, expected) -> do
@@ -1826,8 +1829,8 @@ checkCompletedModalLifetime (ModalRequest (ModalStock stock) scoped _ source _) 
         [receiptForwardWrites receipt, receiptReverseWrites receipt, receiptResourceWrites receipt
         , receiptSchedulerWrites receipt, receiptContextWrites receipt, receiptVfpOwnerWrites receipt, receiptAuditedWrites receipt])
       writes = [row | row@CpuRecord { cpuAccess = CpuWrite } <- rows]
-  forM_ (lifetimeTask33StackGuard binding) $ \_ -> do
-    let (low, high) = watchRangeBounds task33StackGuardRange
+  forM_ (lifetimeTask33StackGuard binding) $ \stackGuard -> do
+    let (low, high) = watchRangeBounds (task33StackGuardRange stackGuard)
         touches row = case writeAttribution row of
           Just (_, address, bytes) -> address < toInteger high && toInteger low < address + bytes
           Nothing -> False
@@ -2100,7 +2103,7 @@ modalLifetimeWatchRanges (ModalRequest _ scoped _ source _) = do
     , (0x54760,0x54764), (0x54768,0x5476c), (0x545a4,0x545a8), (0x5ff0c,0x6194c), (0x5beac,0x5d16c)
     , (0xe4720,0xe4724), (0xe4728,0xe472c), (0xe4564,0xe4568), (0xefecc,0xf190c), (0xebe6c,0xed12c) ]
   publications <- mapM (\(PublicationBinding address _ _) -> range (watchAddressValue address) (watchAddressValue address + 4)) (lifetimePublications binding)
-  let guards = [task33StackGuardRange | isJust (lifetimeTask33StackGuard binding)]
+  let guards = [task33StackGuardRange stackGuard | Just stackGuard <- [lifetimeTask33StackGuard binding]]
       watched = unionWatchRanges (lifetimeResident binding : fixed ++ imageRanges ++ publications ++ guards)
   unless (not (or [rangesOverlap retired span_ | retired <- lifetimeRetired binding, span_ <- watched]))
     (Left "modal retired extents overlap a write-watched extent")
