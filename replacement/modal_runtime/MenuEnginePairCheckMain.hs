@@ -262,7 +262,7 @@ runCheck arguments = do
     Just (OwnedRender config) -> do
       forM_ [(StockRole,stockPath,stock,Nothing),(OwnedRole,ownedPath,owned,publication)] $ \(role,path,segments,frame) ->
         writeRoleRenderReceipt config role frame path segments
-      renderBounds <- either fail pure (R.checkRenderStack elf inRuntime)
+      renderBounds <- either fail pure (R.checkRenderStack R.BankDrawRoot elf inRuntime)
       forM_ [stockPath, ownedPath] checkLifetime
       renderPair config renderBounds stock owned >>= reportRender config ownedPath
   unless (and (valueSeam : rendered : paired : results ++ stacks)) exitFailure
@@ -293,7 +293,7 @@ runComposed arm config files packageTree stockTree stockPath ownedPath = do
   paired <- reportPair stock owned
   forM_ [(StockRole,stockPath,every,Nothing),(OwnedRole,ownedPath,owned,frame)] $ \(role,path,segments,publication) ->
     writeRoleRenderReceipt config role publication path segments
-  renderBounds <- either fail pure (R.checkRenderStack elf inCode)
+  renderBounds <- either fail pure (R.checkRenderStack R.UnitDrawRoot elf inCode)
   checkLifetime stockPath
   checkComposedModal ownedPath
   rendered <- renderPair config renderBounds stock owned >>= reportRender config ownedPath

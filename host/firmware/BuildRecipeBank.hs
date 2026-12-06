@@ -1216,7 +1216,7 @@ emitRamPush extension variant base plan specPath linkedDir rc0Id4Path rc0Id5Path
             ++ show (reportModal stack) ++ " + wrapper " ++ show (reportWrapper stack)
             ++ " bytes, limit " ++ show (reportTaskOneLimit stack) )
       when (hasPublicationGroup RenderPublication variant) $ do
-        render <- either (H.failH . ("ram-push: " ++)) pure (Render.checkRenderStack elf inRuntime)
+        render <- either (H.failH . ("ram-push: " ++)) pure (Render.checkRenderStack Render.BankDrawRoot elf inRuntime)
         forM_ [("tree", Render.reportTree render), ("picker", Render.reportPicker render), ("pane", Render.reportPane render)] $ \(name, entry) ->
           putStrLn ("render " ++ name ++ " stack: " ++ show (Render.entryDepth entry)
             ++ " bytes + stock margin " ++ show (Render.entryStockMargin entry)

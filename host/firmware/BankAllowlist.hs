@@ -388,7 +388,7 @@ checkBank allowlist elf = do
         Just _ -> let result = do
                         _ <- EngineStack.checkEngineStack EngineStack.taskOneBudget elf inside
                         when (hasPublicationGroup RenderPublication (layoutBankVariant layout)) $ do
-                          _ <- RenderStack.checkRenderStack elf inside
+                          _ <- RenderStack.checkRenderStack RenderStack.BankDrawRoot elf inside
                           pure ()
                         when (hasPublicationGroup RenderFramePublication (layoutBankVariant layout)) $ do
                           _ <- RenderStack.checkRenderFrameStack elf inside

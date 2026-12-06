@@ -55,7 +55,7 @@ check :: Word32 -> Word32 -> Either String RenderStackReport
 check tree picker = checkWith tree picker 16 16
 
 checkWith :: Word32 -> Word32 -> Word32 -> Word32 -> Either String RenderStackReport
-checkWith tree picker pane bank = fixture [tree, picker, pane, bank, 16, 16, 16, 16, 16] >>= \elf -> checkRenderStack elf inRuntime
+checkWith tree picker pane bank = fixture [tree, picker, pane, bank, 16, 16, 16, 16, 16] >>= \elf -> checkRenderStack BankDrawRoot elf inRuntime
 
 checkFrame :: Word32 -> Word32 -> Either String RenderEntryReport
 checkFrame frame commit = frameWith frame commit 16 16 16

@@ -1,6 +1,7 @@
 module RenderStack
   ( RenderStackReport (..)
   , RenderEntryReport (..)
+  , DrawRoot (..)
   , checkRenderStack
   , checkRenderFrameStack
   , renderFrameHeadroom
@@ -26,15 +27,23 @@ data RenderStackReport = RenderStackReport
   }
   deriving (Eq, Show)
 
+-- | The root that calls the pane entry on task 33: the recipe bank's page root, or the render unit's root that a
+-- composed image publishes at `0x115815c`.
+data DrawRoot = BankDrawRoot | UnitDrawRoot deriving (Eq, Show)
+
+drawRootSymbol :: DrawRoot -> String
+drawRootSymbol BankDrawRoot = "rb_bank_draw_root"
+drawRootSymbol UnitDrawRoot = "rb_render_draw_root"
+
 -- Stock caller frames are byte-cited in display-render-increment-r1.md, prerequisite 2.
-checkRenderStack :: ELF.Elf -> (Word32 -> Bool) -> Either String RenderStackReport
-checkRenderStack elf inRuntime = do
-  bankPrefix <- either (Left . show) Right (stackDepth elf inRuntime "rb_bank_draw_root")
-  unless (bankPrefix < 4096 - 96) (Left "render stack bound: bank root prefix exhausts task 33")
+checkRenderStack :: DrawRoot -> ELF.Elf -> (Word32 -> Bool) -> Either String RenderStackReport
+checkRenderStack root elf inRuntime = do
+  rootPrefix <- either (Left . show) Right (stackDepth elf inRuntime (drawRootSymbol root))
+  unless (rootPrefix < 4096 - 96) (Left ("render stack bound: " ++ drawRootSymbol root ++ " prefix exhausts task 33"))
   RenderStackReport
     <$> check "rb_render_tree_entry" 3416
     <*> check "rb_render_picker_entry" 3720
-    <*> check "rb_render_pane_entry" (4096 - 96 - bankPrefix)
+    <*> check "rb_render_pane_entry" (4096 - 96 - rootPrefix)
  where
   check = checkEntry elf inRuntime
 
