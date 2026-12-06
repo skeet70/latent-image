@@ -1037,16 +1037,16 @@ runRamPushE2EUsing given python workspace trajectoryFile installedMedia adjustme
       ioError (userError ("segment " ++ T.unpack phase ++ " pins an instruction hold, which only the retained engine takes;"
         ++ " FujiMod presses use the bridge's tick hold (run the NAME.fujimod.json variant without pins)"))
     _ -> pure ()
-  let fixedBoot = require (emulationCardMode given == Cardless && bootMode given == FreshBoot
+  let fixedBoot = require (bootMode given == FreshBoot
         && segmentSelection given == Nothing && modalDiagnostic given == NoModalDiagnostic
         && modalLifetimeGuard given == NoModalLifetimeGuard && payloadKind (e2ePayload given) == RecipeBankD3
         && not lifecycleRequested && not (isJust (afOwnershipPlanFile given)) && null (afterUnload trajectories)
         && case emulationRuntime given of FujiModRuntime _ -> True; _ -> False)
   case pushMode given of
     ComposedBoot _ -> fixedBoot
-      "a composed-image route requires a cardless FujiMod fresh boot of one whole before-unload trajectory without other payloads or observers"
+      "a composed-image route requires a FujiMod fresh boot of one whole before-unload trajectory without other payloads or observers"
     NoPushBoot -> fixedBoot
-      "a no-push route requires a cardless FujiMod fresh boot of one whole before-unload trajectory without payloads or observers"
+      "a no-push route requires a FujiMod fresh boot of one whole before-unload trajectory without payloads or observers"
     _ -> pure ()
   exists <- doesDirectoryExist receipt
   when exists $ do
