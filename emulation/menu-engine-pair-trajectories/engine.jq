@@ -33,6 +33,7 @@ def render_sites($role; $name):
     ["01164e20","render-tree-stock"], ["01163f30","render-picker-stock"],
     ["011662a4","render-pane-stock"],
     ["01158184","render-pane-return",{"sp":true,"reads":render_pane_return_reads}],
+    ["006d7d44","render-osd-increment"],
     ["006d76ec","render-osd-buffer",{"lr":true}],
     ["0115815c","render-draw-root-entry",{"lr":true}]
   ] + (if $name == "framed-pop-group41" then [

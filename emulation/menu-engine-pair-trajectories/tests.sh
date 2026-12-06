@@ -45,6 +45,7 @@ for role in stock owned; do
     ([.trace_sites[] | select(.[1] == "render-pane-stock") | .[0]] == ["011662a4"]) and
     ([.trace_sites[] | select(.[1] | endswith("-adapter"))] | length == (if $role == "owned" then 3 else 0 end)) and
     ([.trace_sites[] | select(.[1] == "render-draw-root-entry") | .[0]] == ["0115815c"]) and
+    ([.trace_sites[] | select(.[1] == "render-osd-increment") | .[0]] == ["006d7d44"]) and
     all(.before_unload[]; [.reads[]? | select(.[0] | startswith("task-"))] ==
       [["task-records","4005ff0c",6720],["task-definitions","4005beac",4800],["task-stacks","00a4a000",20480]]) and
     all(.trace_sites[] | .[2].reads[]?; (if type == "object" then .bytes else .[1] end) <= 4096)
