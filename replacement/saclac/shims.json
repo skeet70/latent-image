@@ -2681,6 +2681,41 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
+    },
+    {
+      "id": "saclac-05",
+      "shim": "`xm1_saclac_heap_extend` published as a branch at `runtime_extend_heap_break` `0x72b110`: grants a break up to `imageBase`, refuses past stock's ceiling `0xbf1a00` with errno 12, and halts the unit with `rb_heap_halt_record` in between",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "newlib malloc's heap extension and trim calls in image 4",
+      "owned": "no",
+      "removal": "the general heap is owned with its ceiling at `imageBase`",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "publication",
+          "symbols": [
+            "xm1_saclac_heap_extend"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "the image-4 branch at `0x72b110` to `xm1_saclac_heap_extend`. newlib malloc's heap extension and trim calls. the general heap is owned with its ceiling at `imageBase`. Caller closure, direct owned API use and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "rb_heap_halt_record"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
+          "retained_targets": []
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }

@@ -755,7 +755,7 @@
         "xm1_vector_table_end",
         "xm1_vector_table_start"
       ],
-      "expected_sha256": "ccfb03837c8f66d4db72559f3d8b03494f3f2a816e975b2c9af905bb87f8b3ae"
+      "expected_sha256": "88894ab519788663270eda89a4b4ccd7b21afb4dcc13682ab2f748cb1efff879"
     },
     {
       "id": "//replacement/first_stage:first-stage-image",
@@ -796,7 +796,7 @@
       "allowed_imports": [
         "xm1_fixed_test_resume"
       ],
-      "expected_sha256": "7122a1668fde7008cbb3ad42a2b8e938b7228772e729808f85361c88e3edf0a3"
+      "expected_sha256": "01b6ed3a90f66729d3d93f9b5e7d56935073518ab57ab3e979c9e47f47e9ab60"
     },
     {
       "id": "//replacement/general_heap:general-heap-fixed-image",
@@ -813,7 +813,7 @@
         "__heap_retained_lock",
         "__heap_retained_unlock"
       ],
-      "expected_sha256": "6c05eba9ce9dfaae6d1d520a7caadb6bd8cfb9a561166ade155015c51f5c0f96"
+      "expected_sha256": "bcfd256233780c856c1dbc6162608abbae190a34226d3613a7ba04378f2500a6"
     },
     {
       "id": "//replacement/general_heap:general-heap-image",
@@ -928,7 +928,7 @@
         "xm1_decoder_route",
         "xm1_decoder_take"
       ],
-      "expected_sha256": "d92d7b9f10a25e4348182eceb6d3643095e4ae28a97ecbd92cc702cfdbb603d5"
+      "expected_sha256": "9a3be3280c65ba6b3abf8c57095d4c29145df9aff8234b7f5349500f062011fd"
     },
     {
       "id": "//replacement/image5_load:image5-load-image",
@@ -1948,11 +1948,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "cb0d0bd5f4891060f9d8d958bbf8ef1d18565c110ea385a0d11c49cc8f6db981",
+      "expected_sha256": "88dde965b525d4750d5546655700f5090ca883f4564a9f52e2f9b0d13b6c45f5",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-a.bin",
-          "sha256": "f8e77087eddee71a39a7dce2a338d6e126d5f7fa5501597592c67631fd3e8d7b"
+          "sha256": "c0293ad635771540896c8944a3c8092adcd9855d51b304bb6480427521f27a61"
         }
       ]
     },
@@ -2010,11 +2010,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "22fa22e64b6c3d163c83d93feb76b1076e48e5b61607f46c8acd56087c69a9c6",
+      "expected_sha256": "0907ce2d348aa168b45709a72aad22b7883a8ceb6f0177964f7948267451b01f",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-b.bin",
-          "sha256": "0acf1107549e4c36f7700f0cbaf11e6c35a8a08fc157855d631dd20e5b55602a"
+          "sha256": "c2f193dcf0ca95befbb05aa6d7802ff08164b66791da7ed2b3fd41cbc04e279b"
         }
       ]
     },
@@ -2233,7 +2233,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "3df387c20ef7a56876e1dbdad3173fb02b72806b61b818696e051a7e0beb6289"
+      "expected_sha256": "b86069ad95d6b56703d8c8841b50056aa55733c88fb58aebf2f1fe543d92a72c"
     },
     {
       "id": "//replacement/save:save-owned",
@@ -2672,7 +2672,7 @@
         "xm1_kernel_critical_enter",
         "xm1_kernel_critical_exit"
       ],
-      "expected_sha256": "dfd13ab7f06810181dec56d16459be1251144d1c6e5cb5bb6cc75db9596260e2"
+      "expected_sha256": "a7750307428be2f4e0265a6dc1f522a152d5f2102d9dde1301d118b656b8a0ef"
     },
     {
       "id": "//replacement/validator:area3-arm",

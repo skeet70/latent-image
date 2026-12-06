@@ -150,6 +150,7 @@ haskell_test(
         "//host:bytestring",
         "//host:filepath",
         "//host:update-container",
+        "//replacement/fixed_image:contract",
     ],
 )
 

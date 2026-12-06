@@ -8,6 +8,7 @@ import Data.Bits (complement)
 import qualified Data.ByteString as B
 import Data.Word (Word32)
 import qualified FujiAF.UpdateContainer as U
+import qualified Replacement.FixedImage.Layout as L
 import RecoveryFirmware (Firmware, readFirmware)
 import SdRamImage
 import System.Environment (getEnv)
@@ -79,19 +80,20 @@ main = do
   codeComparison
   putStrLn "sd-ram-image tests passed"
 
--- | An image with a bank record of 0x40 bytes at 0xa9b880 and two decomp function rows.
+-- | An image with a bank record of 0x40 bytes at `imageBase` and two decomp function rows.
 codeComparison :: IO ()
 codeComparison = do
-  let bank = B.concat (map U.putWord32 [0x584d314f, 0xa9b880, 0x40, 0, 0, 0xa9b8c0, 0xa9b8c0, 0])
-      image = put 0xa9b880 bank (B.replicate 0xb00000 0)
+  let at offset = fromIntegral (L.imageBase + offset) :: Int
+      bank = B.concat (map U.putWord32 [0x584d314f, L.imageBase, 0x40, 0, 0, L.imageBase + 0x40, L.imageBase + 0x40, 0])
+      image = put (at 0) bank (B.replicate 0xb00000 0)
       rows = "sym\tx\ny\nrange\tmain\tstream-0016025c\t0x00001000\t0\t16\t00\tFUN_00001000\nrange\tkernel0\tkernel0\t0x00002000\t0\t8\t00\tFUN_00002000\n"
   functions <- either (ioError . userError) pure (parseFunctionRanges rows)
   expect "function rows parse with address, size and name" (functions == [CodeRange 0x1000 16 "FUN_00001000", CodeRange 0x2000 8 "FUN_00002000"])
-  expect "the image's bank record is a code range" (bankCodeRange image == Just (CodeRange 0xa9b880 0x40 "bank record"))
+  expect "the image's bank record is a code range" (bankCodeRange image == Just (CodeRange L.imageBase 0x40 "bank record"))
   let ranges = functions ++ maybe [] pure (bankCodeRange image)
       compared ram = map (\d -> (rangeName (differingRange d), differingBytes d)) <$> codeDifferences ranges image ram
-  expect "data and BSS writes outside code ranges leave code intact" (compared (flip' 0x1010 (flip' 0xa9b8c0 image)) == Right [])
+  expect "data and BSS writes outside code ranges leave code intact" (compared (flip' 0x1010 (flip' (at 0x40) image)) == Right [])
   expect "a rewritten function byte is reported" (compared (flip' 0x2007 (flip' 0x1003 image)) == Right [("FUN_00001000",1),("FUN_00002000",1)])
-  expect "a rewritten bank byte is reported" (compared (flip' 0xa9b8a0 image) == Right [("bank record",1)])
+  expect "a rewritten bank byte is reported" (compared (flip' (at 0x20) image) == Right [("bank record",1)])
   expect "a dump of another length is refused" (either (const True) (const False) (codeDifferences ranges image (B.take 0x1000 image)))
   expect "a range past the image is refused" (either (const True) (const False) (codeDifferences [CodeRange 0xaffff8 16 "past"] image image))
