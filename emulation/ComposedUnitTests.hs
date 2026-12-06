@@ -3,7 +3,7 @@
 
 -- | A composed image binds only when its staged publications branch every unit row to the ELF's
 -- unit functions; the guard covers the takeover bodies the modal trace does not; the stack and halt
--- readings classify guest bytes.
+-- readings classify guest bytes; a receipt binds only the DAT and image it ran.
 module Main (main) where
 
 import Control.Monad (unless)
@@ -12,13 +12,17 @@ import Data.Bits (shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BL
-import Data.Either (isLeft)
+import Data.Either (isLeft, isRight)
 import Data.List (elemIndex)
 import Data.Word (Word16, Word32, Word8)
 import Emulation.ComposedUnit
+import Emulation.Sha256 (sha256, sha256Hex)
 import Emulation.WatchObservation (watchRangeBounds)
 import qualified Replacement.Saclac.RenderUnit as Unit
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removeDirectoryRecursive)
 import System.Exit (exitFailure)
+import System.FilePath ((</>))
+import System.Posix.Process (getProcessID)
 
 data Symbol = Symbol String Word32 Word32 Word8 Word16
 
@@ -69,7 +73,8 @@ unitFunctions =
   [ ("rb_modal_entry", 0x00a9b000, 4), ("rb_modal_dispatch", 0x00a9b010, 0x20), ("rb_modal_call_prehook", 0x00a9b030, 0x10)
   , ("rb_modal_call", 0x00a9b040, 0x10), ("rb_menu_engine_entry", 0x00a9b050, 8), ("rb_render_tree_entry", 0x00a9b060, 8)
   , ("rb_render_picker_entry", 0x00a9b070, 8), ("rb_render_pane_entry", 0x00a9b080, 8), ("rb_render_draw_root", 0x00a9b090, 8)
-  , ("rb_render_frame_entry", 0x00a9b0a0, 8), ("rb_render_present", 0x00a9b0b0, 8), ("rb_render_present_d40094", 0x00a9b0c0, 8) ]
+  , ("rb_render_frame_entry", 0x00a9b0a0, 8), ("rb_render_present", 0x00a9b0b0, 8), ("rb_render_present_d40094", 0x00a9b0c0, 8)
+  , ("xm1_storage_store8", 0x00a9b0d8, 8) ]
 
 stackBottom', stackLimit', stackTop', haltRecordAddress :: Word32
 stackBottom' = dataBase
@@ -118,6 +123,33 @@ check :: String -> Bool -> IO Bool
 check label good = do
   putStrLn ((if good then "ok   " else "FAIL ") ++ label)
   pure good
+
+-- | A receipt in ROOT whose binding and result name DAT bytes "composed DAT" and the image of `goodElf`.
+receiptTests :: FilePath -> IO [Bool]
+receiptTests root = do
+  let staged = publications (const Nothing)
+      image = either error id (bindComposedImage goodElf staged)
+      otherElf = imageElf (unitFunctions ++ [("rb_other", 0x00a9b0e8, 4)]) Unit.engineStackBand
+      binding = object ["dat_sha256" .= sha256Hex (sha256 "composed DAT"), "image" .= composedImageJson image]
+      receipt = root </> "receipt"
+      files = ComposedFiles (root </> "candidate.DAT") (root </> "saclac-image.elf") (root </> "publications.json")
+  createDirectoryIfMissing True receipt
+  B.writeFile (filesDat files) "composed DAT"
+  B.writeFile (root </> "other.DAT") "another DAT"
+  B.writeFile (filesElf files) goodElf
+  B.writeFile (root </> "other.elf") otherElf
+  B.writeFile (filesPublications files) staged
+  BL.writeFile (receipt </> "e2e-composed-binding.json") (encode binding)
+  BL.writeFile (receipt </> "e2e-result.json") (encode (object ["composed" .= binding]))
+  accepted <- loadComposedReceipt files receipt
+  otherDat <- loadComposedReceipt files {filesDat = root </> "other.DAT"} receipt
+  otherImage <- loadComposedReceipt files {filesElf = root </> "other.elf"} receipt
+  sequence
+    [ check "a composed receipt binds the DAT, ELF and publications it ran" (accepted == Right image)
+    , check "a composed receipt from another DAT refuses" (isLeft otherDat)
+    , check "another ELF binds on its own" (isRight (bindComposedImage otherElf staged))
+    , check "a composed receipt from another ELF refuses" (isLeft otherImage)
+    ]
 
 main :: IO ()
 main = do
@@ -173,5 +205,10 @@ main = do
         (readHaltRecord (record [0x4c484252, 2, 8, 0, 0x00bfa000]) == Right (Just (HaltRecord 2 8 0 0x00bfa000)))
     , check "a halt record without its magic refuses" (isLeft (readHaltRecord (record [0, 0, 0, 0, 0])))
     ]
-  unless (and results) exitFailure
-  putStrLn ("composed unit tests passed: " ++ show (length results))
+  temporary <- getTemporaryDirectory
+  pid <- getProcessID
+  let root = temporary </> ("composed-unit-tests-" ++ show pid)
+  receipts <- receiptTests root
+  removeDirectoryRecursive root
+  unless (and (results ++ receipts)) exitFailure
+  putStrLn ("composed unit tests passed: " ++ show (length results + length receipts))

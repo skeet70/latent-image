@@ -1,7 +1,7 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | menu-engine-pair-check [--render [--render-frame-record RECORD] ...] --tables MENU-TABLES.json --package-plan BANK-PLAN.json --stock RECEIPT --owned RECEIPT
+-- | menu-engine-pair-check [--render [--render-frame-record RECORD] ...] [--composed DAT ELF PUBLICATIONS] --tables MENU-TABLES.json --package-plan BANK-PLAN.json --stock RECEIPT --owned RECEIPT
 --
 -- Checks one owned menu engine guest pair against the menu tables composed with the installed
 -- package's rows: each role's e2e observations by "Replacement.ModalRuntime.MenuEnginePair", then
@@ -19,6 +19,7 @@ import Data.List (nub, partition, sort, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import qualified EngineStack as S
+import Emulation.ComposedUnit (ComposedFiles (..), FrameSites (..), composedFrame, loadComposedReceipt)
 import Emulation.ObservationStream (countObservationDrawersValue, loadReceiptObservationValues)
 import qualified RenderStack as R
 import Numeric (readHex)
@@ -202,7 +203,8 @@ runCheck arguments = do
     ([], rest) -> pure (ArmOptional, rest)
     ([_], rest) -> pure (ArmRequired, rest)
     _ -> fail "--value-arm-required is repeated"
-  (render, writeReceipt, frameRecord, tablesPath, planPath, stockPath, ownedPath) <- either fail pure (options rest)
+  (composed, remaining) <- either fail pure (composedOption rest)
+  (render, writeReceipt, frameRecord, tablesPath, planPath, stockPath, ownedPath) <- either fail pure (options remaining)
   publication <- forM frameRecord $ \path ->
     B.readFile path >>= either fail pure . (\bytes -> J.eitherDecodeStrict' bytes >>= J.parseEither parseFramePublication)
   tablesBytes <- B.readFile tablesPath
@@ -212,30 +214,21 @@ runCheck arguments = do
   overlay <- either (fail . ("package plan: " ++)) pure (parsePackagePlan plan)
   document <- either (fail . ("package overlay: " ++)) pure (composedDocument <$> composePackage overlay arrays stockTables)
   let tree = menuTree document
-  case render of
-    Just (RetainedRender config) -> do
+  case (render, composed) of
+    (Just (RetainedRender config), Nothing) -> do
       ok <- runRetained arm config writeReceipt tree stockPath ownedPath
       unless ok exitFailure
       exitSuccess
+    (Just (OwnedRender config), Just files) | frameRecord == Nothing -> do
+      ok <- runComposed arm config files tree (menuTree stockTables) stockPath ownedPath
+      unless ok exitFailure
+      exitSuccess
+    (_, Just _) -> fail "--composed takes --render without --render-frame-record"
     _ -> pure ()
   stock <- receiptObservations stockPath
   owned <- receiptObservations ownedPath
   unless (not (null stock) && not (null owned)) (fail "a role has no e2e observations")
-  results <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
-    checked <- checkRoleReader tree role segments
-    case checked of
-     Left failure -> hPutStrLn stderr (show role ++ ": " ++ failure) >> pure False
-     Right summary -> do
-      putStrLn (show role ++ ": " ++ show (summaryEvents summary) ++ " stage events, "
-        ++ show (summaryFallbackEntries summary) ++ " fallback-site entries")
-      let classes = M.toList (summaryClasses summary)
-          label coverage = (if coverageResidency coverage == EngineResident then "resident" else "unloaded")
-            ++ (if coverageOwned coverage then " owned " else " fallback ") ++ coverageClass coverage
-          resident isEngine = [count | (coverage, count) <- classes, coverageResidency coverage == EngineResident, coverageOwned coverage == isEngine]
-      mapM_ (\(coverage, count) -> putStrLn ("  " ++ label coverage ++ ": " ++ show count)) classes
-      putStrLn ("  while resident: " ++ show (sum (resident True)) ++ " owned events in " ++ show (length (resident True))
-        ++ " classes, " ++ show (sum (resident False)) ++ " fallback events in " ++ show (length (resident False)) ++ " classes")
-      pure True
+  results <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> reportRole tree role segments
   -- The bound is the owned build's: its relinked ELF and manifest sit in the owned receipt.
   manifestBytes <- B.readFile (ownedPath </> "relinked" </> "ram-push-manifest.json")
   base <- either fail pure (J.eitherDecodeStrict' manifestBytes >>= J.parseEither (J.withObject "manifest" $ \fields -> do
@@ -253,69 +246,151 @@ runCheck arguments = do
       unless ((selected == modalRenderFrameBankVariant) == (publication /= Nothing)) (fail "--render-frame-record names the render-frame variant's record, and only that variant's")
       pure selected
   let size = runtimeAllocationSizeFor variant
+      inRuntime address = base <= address && address - base < size
   valueSeam <- checkValue arm variant (stockPath, stock) (ownedPath, owned)
-  bound <- either fail pure (S.checkEngineStack S.taskOneBudget elf (\address -> base <= address && address - base < size))
+  bound <- either fail pure (S.checkEngineStack S.taskOneBudget elf inRuntime)
   let margin = S.budgetStockMargin S.taskOneBudget
       required = S.reportModal bound + S.reportWrapper bound + margin
   putStrLn ("task 1 stack: modal dispatcher " ++ show (S.reportModal bound) ++ " + wrapper " ++ show (S.reportWrapper bound)
     ++ " + stock margin " ++ show margin ++ " = " ++ show required ++ " bytes; engine " ++ show (S.reportEngine bound)
     ++ " of the engine stack's " ++ show (S.reportEngineStack bound) ++ " bytes")
-  stacks <- forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
-    checked <- checkStackReader required segments
-    case checked of
-     Left failure -> hPutStrLn stderr (show role ++ " stack: " ++ failure) >> pure False
-     Right report -> do
-      putStrLn (show role ++ " stack: lowest bound floor " ++ maybe "none" show (stackFloor report)
-        ++ ", measured high-water mark " ++ maybe "none" show (stackHighWater report))
-      pure True
-  pairChecked <- comparePairReader stock owned
-  paired <- case pairChecked of
-    Left failure -> hPutStrLn stderr ("pair: " ++ failure) >> pure False
-    Right () -> putStrLn "pair: engine reads and 0x1d posts equal" >> pure True
+  stacks <- reportStacks required stock owned
+  paired <- reportPair stock owned
   rendered <- case render of
     Nothing -> pure True
     Just (RetainedRender _) -> pure True
     Just (OwnedRender config) -> do
-      forM_ [(StockRole,stockPath,stock,Nothing),(OwnedRole,ownedPath,owned,publication)] $ \(role,path,segments,frame) -> do
-        value <- B.readFile (path </> "e2e-result.json") >>= either fail pure . J.eitherDecodeStrict'
-        either fail pure (J.parseEither (validateRenderDeclarations config role frame) value)
-        writeRenderReceipt frame path segments
-      renderBounds <- either fail pure (R.checkRenderStack elf (\address -> base <= address && address - base < size))
+      forM_ [(StockRole,stockPath,stock,Nothing),(OwnedRole,ownedPath,owned,publication)] $ \(role,path,segments,frame) ->
+        writeRoleRenderReceipt config role frame path segments
+      renderBounds <- either fail pure (R.checkRenderStack elf inRuntime)
       forM_ [stockPath, ownedPath] checkLifetime
-      checked <- (if map readerPhase stock /= map readerPhase owned
-        then pure (Left "render segment phases differ")
-        else do
-          coverage <- checkRenderCoverageReader config stock owned
-          case coverage of
-            Left failure -> pure (Left failure)
-            Right () -> do
-              stockDrawsResult <- collectDrawsReader config StockRole stock
-              case stockDrawsResult of
-                Left failure -> pure (Left failure)
-                Right stockDraws -> do
-                  drawsChecked <- compareDrawsReader config stockDraws owned
-                  case drawsChecked of
-                    Left failure -> pure (Left failure)
-                    Right () -> do
-                      stockStackResult <- checkRenderStackObservationsReader config renderBounds stock
-                      ownedStackResult <- checkRenderStackObservationsReader config renderBounds owned
-                      banksResult <- discoveredBanksReader config owned
-                      let stockBanksResult = discoveredBanks config stockDraws
-                      case (stockStackResult, ownedStackResult, banksResult, stockBanksResult) of
-                        (Left failure, _, _, _) -> pure (Left failure)
-                        (_, Left failure, _, _) -> pure (Left failure)
-                        (_, _, Left failure, _) -> pure (Left failure)
-                        (_, _, _, Left failure) -> pure (Left failure)
-                        (Right stockStack, Right ownedStack, Right ownedBanks, Right stockBanks) ->
-                          pure (Right (stockStack, ownedStack, sort (nub (stockBanks ++ ownedBanks)))))
-      case checked of
-        Left failure -> hPutStrLn stderr ("render: " ++ failure) >> pure False
-        Right (stockStack,ownedStack,banks) -> do
-          putStrLn ("render: " ++ show (renderCoverage config) ++ " changed-word lower-bound reports "
-            ++ show (stockStack,ownedStack))
-          BL.writeFile (ownedPath </> "render-banks.json") (J.encode banks <> "\n")
-          pure True
+      renderPair config renderBounds stock owned >>= reportRender config ownedPath
   unless (and (valueSeam : rendered : paired : results ++ stacks)) exitFailure
+
+-- | The composed owned role against the stock role's segments before its unload. The stock role's tree carries its
+-- package's rows; the composed image's is the stock tables'. Task 1 is bound by the image's modal dispatcher and
+-- engine wrapper, the engine stack by its own gate and the receipt's band.
+runComposed :: ArmRequirement -> RenderConfig -> ComposedFiles -> MenuTree -> MenuTree -> FilePath -> FilePath -> IO Bool
+runComposed arm config files packageTree stockTree stockPath ownedPath = do
+  image <- loadComposedReceipt files ownedPath >>= either (fail . ("composed receipt: " ++)) pure
+  when (arm == ArmRequired) (fail "value seam: --value-arm-required needs the value package")
+  elf <- B.readFile (filesElf files) >>= either fail pure . ELF.parseElf
+  every <- receiptObservations stockPath
+  owned <- receiptObservations ownedPath
+  let stock = filter ((== EngineResident) . readerResidency) every
+      code = [(ELF.sectionAddress section, ELF.sectionSize section) | section <- ELF.elfSections elf, ELF.sectionExecutable section, ELF.sectionAllocated section]
+      inCode address = any (\(start, count) -> start <= address && address - start < count) code
+      sites = composedFrame image
+      frame = Just (FramePublication (fst (frameHandOffReturn sites)) (fst (frameFrontStore sites)))
+  unless (not (null stock) && not (null owned)) (fail "a role has no e2e observations")
+  results <- sequence [reportRole packageTree StockRole stock, reportRole stockTree OwnedRole owned]
+  (modal, wrapper) <- either fail pure (S.checkTaskOneStack S.taskOneBudget elf inCode)
+  let margin = S.budgetStockMargin S.taskOneBudget
+      required = modal + wrapper + margin
+  putStrLn ("task 1 stack: modal dispatcher " ++ show modal ++ " + wrapper " ++ show wrapper
+    ++ " + stock margin " ++ show margin ++ " = " ++ show required ++ " bytes")
+  stacks <- reportStacks required stock owned
+  paired <- reportPair stock owned
+  forM_ [(StockRole,stockPath,every,Nothing),(OwnedRole,ownedPath,owned,frame)] $ \(role,path,segments,publication) ->
+    writeRoleRenderReceipt config role publication path segments
+  renderBounds <- either fail pure (R.checkRenderStack elf inCode)
+  checkLifetime stockPath
+  checkComposedModal ownedPath
+  rendered <- renderPair config renderBounds stock owned >>= reportRender config ownedPath
+  pure (and (rendered : paired : results ++ stacks))
+
+-- | `--composed DAT ELF PUBLICATIONS`: the composed image the owned receipt ran.
+composedOption :: [String] -> Either String (Maybe ComposedFiles, [String])
+composedOption arguments = case break (== "--composed") arguments of
+  (before, []) -> Right (Nothing, before)
+  (before, _ : dat : elf : publications : after) | "--composed" `notElem` after -> Right (Just (ComposedFiles dat elf publications), before ++ after)
+  _ -> Left "--composed takes DAT ELF PUBLICATIONS once"
+
+-- | The composed route's modal dispatcher fetched no stock body word, and the guest's modal code was the ELF's.
+checkComposedModal :: FilePath -> IO ()
+checkComposedModal directory = do
+  value <- B.readFile (directory </> "e2e-modal-observation.json") >>= either fail pure . J.eitherDecodeStrict'
+  (count, problem, matches) <- either fail pure (J.parseEither (J.withObject "composed modal observation" $ \fields ->
+    (,,) <$> fields J..: "stock_fetch_count" <*> fields J..: "observation_error" <*> fields J..: "linked_source_matches_guest") value)
+  unless (count == Just (0 :: Int) && problem == (Nothing :: Maybe String) && matches)
+    (fail "the composed route's modal dispatcher fetched its stock body, or went unobserved")
+
+reportRole :: MenuTree -> Role -> [ObservationReader] -> IO Bool
+reportRole tree role segments = do
+  checked <- checkRoleReader tree role segments
+  case checked of
+   Left failure -> hPutStrLn stderr (show role ++ ": " ++ failure) >> pure False
+   Right summary -> do
+    putStrLn (show role ++ ": " ++ show (summaryEvents summary) ++ " stage events, "
+      ++ show (summaryFallbackEntries summary) ++ " fallback-site entries")
+    let classes = M.toList (summaryClasses summary)
+        label coverage = (if coverageResidency coverage == EngineResident then "resident" else "unloaded")
+          ++ (if coverageOwned coverage then " owned " else " fallback ") ++ coverageClass coverage
+        resident isEngine = [count | (coverage, count) <- classes, coverageResidency coverage == EngineResident, coverageOwned coverage == isEngine]
+    mapM_ (\(coverage, count) -> putStrLn ("  " ++ label coverage ++ ": " ++ show count)) classes
+    putStrLn ("  while resident: " ++ show (sum (resident True)) ++ " owned events in " ++ show (length (resident True))
+      ++ " classes, " ++ show (sum (resident False)) ++ " fallback events in " ++ show (length (resident False)) ++ " classes")
+    pure True
+
+reportStacks :: Word32 -> [ObservationReader] -> [ObservationReader] -> IO [Bool]
+reportStacks required stock owned = forM [(StockRole, stock), (OwnedRole, owned)] $ \(role, segments) -> do
+  checked <- checkStackReader required segments
+  case checked of
+   Left failure -> hPutStrLn stderr (show role ++ " stack: " ++ failure) >> pure False
+   Right report -> do
+    putStrLn (show role ++ " stack: lowest bound floor " ++ maybe "none" show (stackFloor report)
+      ++ ", measured high-water mark " ++ maybe "none" show (stackHighWater report))
+    pure True
+
+reportPair :: [ObservationReader] -> [ObservationReader] -> IO Bool
+reportPair stock owned = do
+  checked <- comparePairReader stock owned
+  case checked of
+    Left failure -> hPutStrLn stderr ("pair: " ++ failure) >> pure False
+    Right () -> putStrLn "pair: engine reads and 0x1d posts equal" >> pure True
+
+writeRoleRenderReceipt :: RenderConfig -> Role -> Maybe FramePublication -> FilePath -> [ObservationReader] -> IO ()
+writeRoleRenderReceipt config role publication path segments = do
+  value <- B.readFile (path </> "e2e-result.json") >>= either fail pure . J.eitherDecodeStrict'
+  either fail pure (J.parseEither (validateRenderDeclarations config role publication) value)
+  writeRenderReceipt publication path segments
+
+-- | The roles' render coverage, draws, task 33 stack observations and discovered banks.
+renderPair :: RenderConfig -> R.RenderStackReport -> [ObservationReader] -> [ObservationReader] -> IO (Either String (StackReport, StackReport, [Int]))
+renderPair config renderBounds stock owned
+  | map readerPhase stock /= map readerPhase owned = pure (Left "render segment phases differ")
+  | otherwise = do
+      coverage <- checkRenderCoverageReader config stock owned
+      case coverage of
+        Left failure -> pure (Left failure)
+        Right () -> do
+          stockDrawsResult <- collectDrawsReader config StockRole stock
+          case stockDrawsResult of
+            Left failure -> pure (Left failure)
+            Right stockDraws -> do
+              drawsChecked <- compareDrawsReader config stockDraws owned
+              case drawsChecked of
+                Left failure -> pure (Left failure)
+                Right () -> do
+                  stockStackResult <- checkRenderStackObservationsReader config renderBounds stock
+                  ownedStackResult <- checkRenderStackObservationsReader config renderBounds owned
+                  banksResult <- discoveredBanksReader config owned
+                  let stockBanksResult = discoveredBanks config stockDraws
+                  pure $ do
+                    stockStack <- stockStackResult
+                    ownedStack <- ownedStackResult
+                    ownedBanks <- banksResult
+                    stockBanks <- stockBanksResult
+                    pure (stockStack, ownedStack, sort (nub (stockBanks ++ ownedBanks)))
+
+reportRender :: RenderConfig -> FilePath -> Either String (StackReport, StackReport, [Int]) -> IO Bool
+reportRender config ownedPath checked = case checked of
+  Left failure -> hPutStrLn stderr ("render: " ++ failure) >> pure False
+  Right (stockStack,ownedStack,banks) -> do
+    putStrLn ("render: " ++ show (renderCoverage config) ++ " changed-word lower-bound reports "
+      ++ show (stockStack,ownedStack))
+    BL.writeFile (ownedPath </> "render-banks.json") (J.encode banks <> "\n")
+    pure True
 
 options :: [String] -> Either String (Maybe RenderSelection,Bool,Maybe FilePath,FilePath,FilePath,FilePath,FilePath)
 options = go Nothing False Nothing
@@ -336,7 +411,7 @@ options = go Nothing False Nothing
     Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderStackBase = value}) selection)) write frame rest
     _ -> Left "render stack base requires a hex word"
   go selection write frame ["--tables",tables,"--package-plan",plan,"--stock",stock,"--owned",owned] = Right (selection,write,frame,tables,plan,stock,owned)
-  go _ _ _ _ = Left "usage: menu-engine-pair-check [--render [--render-frame-record RECORD]|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID] [--render-stack-base 0xBASE]] [--value-arm-required] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
+  go _ _ _ _ = Left "usage: menu-engine-pair-check [--render [--render-frame-record RECORD]|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID] [--render-stack-base 0xBASE]] [--value-arm-required] [--composed DAT ELF PUBLICATIONS] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
 
 -- | `publication` is the role's render-frame package, if it installed one.
 writeRenderReceipt :: Maybe FramePublication -> FilePath -> [ObservationReader] -> IO ()

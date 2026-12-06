@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Emulation.RenderComparison (compareRenderReceipts, compareRenderReceiptsWithExclusions) where
+module Emulation.RenderComparison (compareRenderReceipts, compareRenderReceiptsWithExclusions, compareRenderReceiptCaptures, CaptureLabel (..)) where
 
 import Control.Exception (bracket, onException)
 import Control.Monad (unless)
@@ -208,14 +208,24 @@ compareRenderReceipts referencePath candidatePath outputPath =
   compareRenderReceiptsWithExclusions referencePath candidatePath outputPath Nothing
 
 compareRenderReceiptsWithExclusions :: FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO Bool
-compareRenderReceiptsWithExclusions referencePath candidatePath outputPath exclusionPath = do
+compareRenderReceiptsWithExclusions = compareSelected Nothing
+
+-- | The comparison over LABELS alone: the candidate's captures are exactly LABELS, and the reference holds each.
+compareRenderReceiptCaptures :: [CaptureLabel] -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO Bool
+compareRenderReceiptCaptures labels = compareSelected (Just labels)
+
+compareSelected :: Maybe [CaptureLabel] -> FilePath -> FilePath -> FilePath -> Maybe FilePath -> IO Bool
+compareSelected selection referencePath candidatePath outputPath exclusionPath = do
   exclusions <- case exclusionPath of
     Nothing -> pure M.empty
     Just path -> readArtifact (ArtifactPath path) >>= parseDocument decodeStrictIntegers parseRectangles
-  Receipt referenceArtifact referenceCaptures <- loadReceipt referencePath
+  Receipt referenceArtifact everyReference <- loadReceipt referencePath
   Receipt candidateArtifact candidateCaptures <- loadReceipt candidatePath
   let label (Capture name _ _ _ _ _) = name
       candidates = M.fromList [(label capture, capture) | capture <- candidateCaptures]
+      referenceCaptures = maybe everyReference (\labels -> filter ((`elem` labels) . label) everyReference) selection
+  unless (maybe True (\labels -> M.keysSet candidates == M.keysSet (M.fromList [(name, ()) | name <- labels])) selection)
+    (failComparison "candidate capture labels differ from the selected labels")
   unless (M.keysSet candidates == M.keysSet (M.fromList [(label capture, ()) | capture <- referenceCaptures]))
     (failComparison "capture label sets differ")
   unless (all (`M.member` candidates) (M.keys exclusions))

@@ -1269,6 +1269,7 @@ haskell_binary(
         ":render-comparison-lib",
         "//host:base",
         "//host:filepath",
+        "//host:text",
     ],
 )
 
@@ -1279,6 +1280,7 @@ haskell_binary(
     visibility = ["//visibility:public"],
     deps = [
         ":case-sha256",
+        ":composed-unit",
         ":emulator-usb",
         ":modal-observation",
         ":modal-watch-stream",
@@ -3234,6 +3236,7 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//host:containers",
+        "//host:filepath",
     ],
 )
 
@@ -3243,12 +3246,16 @@ haskell_test(
     srcs = ["ComposedUnitTests.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
+        ":case-sha256",
         ":composed-unit",
         ":watch-observation",
         "//replacement/saclac:saclac-render-unit",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:unix",
     ],
 )
 

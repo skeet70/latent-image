@@ -59,6 +59,7 @@ module Emulation.WatchObservation
   , executionIntervalLabel
   , checkExecutionReceipt
   , checkExecution
+  , forbiddenFetches
   , judgeExecution
   , checkExecutionWrites
   , checkExecutionWritesWithRangeLimit
@@ -626,14 +627,18 @@ executionWriteViolationJson (ExecutionWriteViolation fault record) = A.object
         , "address" .= watchAddressValue address, "physical" .= watchAddressValue physical, "size" .= watchBytesValue bytes ] ]
 
 checkExecution :: WritePolicy -> WatchLimit -> [WatchRange] -> [WatchRange] -> FixedWatchAck -> FixedWatchObservation -> Either String ExecutionGate
-checkExecution policy limit protected forbidden ack fixed@(FixedWatchObservation observation _) = do
+checkExecution policy limit protected forbidden ack fixed = do
   unless (not (null forbidden)) (Left "execution watch has no forbidden ranges")
   _ <- judgeExecutionWrites (checkExecutionWrites policy limit protected forbidden ack fixed)
-  let fetches =
-        [ ForbiddenFetch core pc address physical bytes instructions tick
-        | CpuRecord CpuFetch address physical bytes _ _ _ core pc instructions tick <- watchRecords observation
-        , any (\range -> overlapsWatchRange range physical bytes) forbidden ]
-  pure (if null fetches then ExecutionAccepted else ExecutionRejected fetches)
+  pure (case forbiddenFetches forbidden fixed of
+    [] -> ExecutionAccepted
+    fetches -> ExecutionRejected fetches)
+
+forbiddenFetches :: [WatchRange] -> FixedWatchObservation -> [ForbiddenFetch]
+forbiddenFetches forbidden (FixedWatchObservation observation _) =
+  [ ForbiddenFetch core pc address physical bytes instructions tick
+  | CpuRecord CpuFetch address physical bytes _ _ _ core pc instructions tick <- watchRecords observation
+  , any (\range -> overlapsWatchRange range physical bytes) forbidden ]
 
 checkExecutionReceipt :: WritePolicy -> WatchLimit -> [WatchRange] -> [WatchRange] -> ExecutionInterval -> RunPurpose -> Maybe WatchAddress -> Value -> Either String ExecutionGate
 checkExecutionReceipt policy limit protected forbidden interval purpose controlPc value = do

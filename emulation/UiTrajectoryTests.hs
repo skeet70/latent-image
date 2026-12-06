@@ -68,8 +68,8 @@ sidesMismatches :: ([String], [String]) -> ([String], [String]) -> Maybe [String
 sidesMismatches old new = variantMismatches <$> sidesTrajectory old <*> sidesTrajectory new
 
 -- | A linked build's @llvm-nm --print-size@ rows, one symbol each.
-symbolTable :: SymbolTable
-symbolTable = parseSymbolTable (C.pack (unlines
+linkedSymbols :: SymbolTable
+linkedSymbols = parseSymbolTable (C.pack (unlines
   [ "00be8cc8 00000400 d rb_resident"
   , "00be9994 00000004 d rb_current_gen"
   , "00be99b0 00000008 d rb_activation" ]))
@@ -287,9 +287,9 @@ main = do
     , expect "a read address with a non-hex offset is refused" $
         refused (segmentDocument ",\"reads\":[[\"base\",\"runtime:rb_resident+zz\",40]]")
     , expect "a symbol table resolves a name to its address" $
-        resolveSymbol symbolTable "rb_resident" == Right 0x00be8cc8
+        resolveSymbol linkedSymbols "rb_resident" == Right 0x00be8cc8
     , expect "a read naming a symbol the loaded build lacks fails with that name" $
-        (case resolveSymbol symbolTable "rb_base" of
+        (case resolveSymbol linkedSymbols "rb_base" of
            Left problem -> "rb_base" `isInfixOf` problem
            Right _ -> False)
     , expect "a symbol the loaded build repeats fails" $

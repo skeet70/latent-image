@@ -28,6 +28,7 @@ module EngineStack
   , StackClosure (..)
   , stackClosure
   , checkEngineStack
+  , checkTaskOneStack
   ) where
 
 import qualified A32
@@ -451,13 +452,11 @@ registerTransfer address word = case A32.decode address word of
 checkEngineStack :: StackBudget -> ELF.Elf -> (Word32 -> Bool) -> Either String StackReport
 checkEngineStack budget elf inRuntime = do
   enginePath <- either (Left . show) Right (stackPath elf inRuntime "rb_menu_engine_apply")
-  modal <- either (Left . show) Right (stackDepth elf inRuntime "rb_modal_entry")
-  let symbolNamed name = maybe (Left ("stack bound: no " ++ name)) Right (find ((== name) . ELF.symbolName) (ELF.elfSymbols elf))
-      symbol name = ELF.symbolValue <$> symbolNamed name
+  (modal, wrapper) <- checkTaskOneStack budget elf inRuntime
+  let symbol name = maybe (Left ("stack bound: no " ++ name)) (Right . ELF.symbolValue) (find ((== name) . ELF.symbolName) (ELF.elfSymbols elf))
   bottom <- symbol "__rb_menu_engine_stack_bottom"
   limit <- symbol "__rb_menu_engine_stack_limit"
   top <- symbol "__rb_menu_engine_stack_top"
-  wrapper <- symbolNamed "rb_menu_engine_entry" >>= wrapperFrame elf
   let margin = budgetStockMargin budget
       engine = pathBytes enginePath
       report = StackReport
@@ -469,15 +468,25 @@ checkEngineStack budget elf inRuntime = do
         , reportWrapper = wrapper
         , reportTaskOneLimit = budgetHeadroom budget - margin
         }
-  when (margin >= budgetHeadroom budget) (Left "stack bound: the margin exceeds the headroom")
   when (top < limit || limit < bottom) (Left "stack bound: the engine stack's symbols are out of order")
   unless (toInteger engine + toInteger margin <= toInteger (reportEngineStack report))
     (Left ("stack bound: engine " ++ show engine ++ " + stock margin " ++ show margin ++ " bytes exceed the engine stack's " ++ show (reportEngineStack report)))
   unless (reportLargestFrame report <= reportBand report)
     (Left ("stack bound: a " ++ show (reportLargestFrame report) ++ "-byte engine frame exceeds the " ++ show (reportBand report) ++ "-byte guard band"))
-  unless (toInteger modal + toInteger wrapper <= toInteger (reportTaskOneLimit report))
-    (Left ("stack bound: modal dispatcher " ++ show modal ++ " + wrapper " ++ show wrapper ++ " bytes exceed task 1's " ++ show (reportTaskOneLimit report)))
   pure report
+
+-- | Task 1's figure: the owned modal dispatcher's depth and the bytes `rb_menu_engine_entry` reserves before its
+-- stack switch, which together fit the headroom less the stock margin.
+checkTaskOneStack :: StackBudget -> ELF.Elf -> (Word32 -> Bool) -> Either String (Word32, Word32)
+checkTaskOneStack budget elf inRuntime = do
+  modal <- either (Left . show) Right (stackDepth elf inRuntime "rb_modal_entry")
+  wrapper <- maybe (Left "stack bound: no rb_menu_engine_entry") Right (find ((== "rb_menu_engine_entry") . ELF.symbolName) (ELF.elfSymbols elf))
+    >>= wrapperFrame elf
+  let margin = budgetStockMargin budget
+  when (margin >= budgetHeadroom budget) (Left "stack bound: the margin exceeds the headroom")
+  unless (toInteger modal + toInteger wrapper <= toInteger (budgetHeadroom budget - margin))
+    (Left ("stack bound: modal dispatcher " ++ show modal ++ " + wrapper " ++ show wrapper ++ " bytes exceed task 1's " ++ show (budgetHeadroom budget - margin)))
+  pure (modal, wrapper)
 
 -- | The bytes a stack-switching wrapper reserves on its fall-through path before its first SP write
 -- that is not an adjustment. Conditional branches are not followed; the wrapper's are its halts.

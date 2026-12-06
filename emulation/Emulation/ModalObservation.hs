@@ -55,6 +55,12 @@ module Emulation.ModalObservation
   , bindModalLifetimeSource
   , stockSettingsWriters
   , ownedSettingsWriters
+  , SettingsReload
+  , stockSettingsReloads
+  , settingsReloadJson
+  , reloadSiteRanges
+  , liveSettingsBlock
+  , settingsWritesFrom
   , modalLifetimeSourceJson
   , lifetimeModalRequest
   , withRetiredExecution
@@ -1218,6 +1224,9 @@ stockSettingsReload :: SettingsReload
 stockSettingsReload = SettingsReload (watchAddress 0x006309ec) (watchAddress 0x006309f0) (watchAddress 0x00722134)
   (either error id (watchRange (watchAddress 0x0096cc74) (watchAddress 0x0096cd8c)))
 
+stockSettingsReloads :: [SettingsReload]
+stockSettingsReloads = [stockSettingsReload, stockSettingsRestore, stockSettingsHeaderReload]
+
 -- | The stock BACK settings restore of `0x637ed0`: `bl 0x61c90c` at `0x637ee4`
 -- (`0xebff9288` in id4) returns to `0x637ee8` (`0xe1a00004`). With r0=1, `0x61c90c`
 -- reaches `0x61daa8`, whose `strh r5,[r12],#2` at `0x722134` copies the 450-byte
@@ -1448,7 +1457,7 @@ bindModalRuntimeSource writers manifest elfBytes = do
     else Right []
   pure (ModalRuntimeSource (ModalLifetimeSource variant Catalogue.StockContextCatalogue
     runtimeExtent residentExtent readonly install rollback bindings [] (Just (sha256 elfBytes)) (Just runtimeDigest)
-    (Just manifestHash) retired writers [stockSettingsReload, stockSettingsRestore, stockSettingsHeaderReload]
+    (Just manifestHash) retired writers stockSettingsReloads
     Nothing Nothing RuntimeContextUnbound propertyPlan))
 
 littleWord :: Word32 -> B.ByteString
@@ -1881,15 +1890,17 @@ data SettingsWrite = SettingsWrite
 liveSettingsBlock :: WatchRange
 liveSettingsBlock = either error id (watchRange (watchAddress 0x0096cc64) (watchAddress 0x0096ce26))
 
+lifetimeSettingsWrites :: ModalLifetimeSource -> [WatchRecord] -> Either String [SettingsWrite]
+lifetimeSettingsWrites binding = settingsWritesFrom (lifetimeSettingsWriters binding) (lifetimeSettingsReloads binding)
+
 -- | The value-changing live-settings stores in row order. Each lies wholly in the
--- block and comes from a declared settings writer, or from a reload's copy store at
+-- block and comes from one of `writers`, or from a reload's copy store at
 -- the core's halfword cursor while that reload's call fetch is the core's latest
 -- reload-site fetch. A call fetch sets the cursor to the target's start; a copy store
 -- into the target anywhere else, or of another width, closes the bracket.
-lifetimeSettingsWrites :: ModalLifetimeSource -> [WatchRecord] -> Either String [SettingsWrite]
-lifetimeSettingsWrites binding rows = reverse . snd <$> foldM step ([], []) rows
+settingsWritesFrom :: [WatchRange] -> [SettingsReload] -> [WatchRecord] -> Either String [SettingsWrite]
+settingsWritesFrom writers reloads rows = reverse . snd <$> foldM step ([], []) rows
  where
-  reloads = lifetimeSettingsReloads binding
   closed core = filter ((/= core) . fst)
   step (open, writes) row = case row of
     CpuRecord { cpuAccess = CpuFetch, cpuPhysical = physical, cpuCore = core }
@@ -1913,10 +1924,10 @@ lifetimeSettingsWrites binding rows = reverse . snd <$> foldM step ([], []) rows
                   within range = let (from, to) = watchRangeBounds range in toInteger from <= at && at < toInteger to
                   writer
                     | not (inside liveSettingsBlock) = Nothing
-                    | any within (lifetimeSettingsWriters binding) = Just SetterWrite
+                    | any within writers = Just SetterWrite
                     | reloadStore = Just ReloadWrite
                     | otherwise = Nothing
-              kind <- maybe (Left "modal lifetime changed a live setting outside a declared settings writer or open settings reload") Right writer
+              kind <- maybe (Left "a live setting changed outside a declared settings writer or open settings reload") Right writer
               pure (open', SettingsWrite kind instructions pc physical before value : writes)
         _ -> pure (open', writes)
     _ -> pure (open, writes)

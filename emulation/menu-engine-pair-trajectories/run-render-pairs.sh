@@ -425,7 +425,11 @@ check() {
   done
   admission_run verify "$name" stock --receipt "$runs/$name-stock$s" > /dev/null || { printf '%s stock receipt is not admitted\n' "$name$s" >&2; return 2; }
   admission_run verify "$name" owned --receipt "$runs/$name-owned$s" > /dev/null || { printf '%s owned receipt is not admitted\n' "$name$s" >&2; return 2; }
-  local clock=()
+  local clock=() composed=() captures=()
+  if [ -n "$composed_dat" ]; then
+    composed=(--composed "$composed_dat" "$composed_elf" "$composed_publications")
+    captures=(--captures "$(jq -r '[.menu_receipts[].label] | join(",")' "$runs/$name-owned$s/e2e-result.json")") || return 2
+  fi
   local stock_draws owned_draws mode=required reason='At least one role reached a render drawer entry.'
   local pair_check=bazel-bin/replacement/modal_runtime/menu-engine-pair-check
   stock_draws=$("$pair_check" --count-drawers "$runs/$name-stock$s") || { printf '%s stock observation count refused\n' "$name$s" >&2; return 2; }
@@ -440,11 +444,11 @@ check() {
   jq -n --arg mode "$mode" --arg reason "$reason" --argjson stock "$stock_draws" --argjson owned "$owned_draws" \
     '{mode:$mode,reason:$reason,stock_draw_entries:$stock,owned_draw_entries:$owned}' > "$results/$name$s-render-mode.json"
   if [ -n "${RENDER_CLOCK_RESOURCE:-}" ]; then clock=(--render-clock-resource "$RENDER_CLOCK_RESOURCE"); fi
-  bazel-bin/replacement/modal_runtime/menu-engine-pair-check "${render_mode[@]}" --render-banks "$render_banks" --render-stack-base "$(printf '0x%x' "$stack_base")" "${clock[@]}" --tables "$S/menu-tables.json" --package-plan "$M/bank-plan.json" \
+  bazel-bin/replacement/modal_runtime/menu-engine-pair-check "${render_mode[@]}" --render-banks "$render_banks" --render-stack-base "$(printf '0x%x' "$stack_base")" "${clock[@]}" "${composed[@]}" --tables "$S/menu-tables.json" --package-plan "$M/bank-plan.json" \
     --stock "$runs/$name-stock$s" --owned "$runs/$name-owned$s" > "$results/$name$s-pair-check.txt" 2>&1
   local engine_status=$?
   printf '%s pair-check exit=%s\n' "$name$s" "$engine_status"
-  bazel-bin/emulation/modal-settings-compare "$runs/$name-stock$s" "$runs/$name-owned$s" "$results/$name$s-settings.json" > "$results/$name$s-settings-check.txt" 2>&1
+  bazel-bin/emulation/modal-settings-compare "$runs/$name-stock$s" "$runs/$name-owned$s" "$results/$name$s-settings.json" "${composed[@]}" > "$results/$name$s-settings-check.txt" 2>&1
   local settings_status=$?
   [ -f "$results/$name$s-settings.json" ] || settings_status=1
   printf '%s settings exit=%s %s\n' "$name$s" "$settings_status" "$(jq -c '{equal, problem}' "$results/$name$s-settings.json" 2>/dev/null)"
@@ -453,7 +457,7 @@ check() {
     oracle-frame-fixed-open|oracle-fixed-wrap|oracle-framed-pop-back) exclusions=(--clock-exclusions emulation/menu-engine-pair-trajectories/clock-exclusions.json) ;;
     oracle-framed-push) exclusions=(--clock-exclusions emulation/menu-engine-pair-trajectories/clock-exclusions-framed-push.json) ;;
   esac
-  bazel-bin/emulation/render-compare "$runs/$name-stock$s/e2e-result-render.json" "$runs/$name-owned$s/e2e-result-render.json" "$results/$name$s-render.json" "${exclusions[@]}" > "$results/$name$s-render-check.txt" 2>&1
+  bazel-bin/emulation/render-compare "$runs/$name-stock$s/e2e-result-render.json" "$runs/$name-owned$s/e2e-result-render.json" "$results/$name$s-render.json" "${exclusions[@]}" "${captures[@]}" > "$results/$name$s-render-check.txt" 2>&1
   local render_status=$?
   [ -f "$results/$name$s-render.json" ] || render_status=1
   printf '%s render exit=%s equal=%s\n' "$name$s" "$render_status" "$(jq -r .equal "$results/$name$s-render.json" 2>/dev/null)"

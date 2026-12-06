@@ -2423,9 +2423,10 @@ runFlashSession settings python runtime installedMedia adjustmentNand plan e2e =
       , "observations" .= (observed :: [ObservationRef])
       ])) <> "\n")
 
--- | Fresh-boots the composed image and runs its whole before-unload route under one fixed fetch watch, armed at
--- menu readiness, over the unit's stock bodies (guarded) and the modal dispatcher's stock body (counted), then reads
--- the engine stack and the halt record. The guest's unit-row words and the ELF's modal code are read back first.
+-- | Fresh-boots the composed image and runs its whole before-unload route under one fixed watch, armed at menu
+-- readiness, over the unit's stock bodies (guarded), the modal dispatcher's stock body (counted), the stock settings
+-- reloads' call and return sites and the live-settings block's stores, which yield the route's settings writes; then
+-- reads the engine stack and the halt record. The guest's unit-row words and the ELF's modal code are read back first.
 runComposedSession :: ComposedImage -> E2ESettings -> FilePath -> FilePath -> FilePath -> FilePath -> Plan -> FilePath -> IO ()
 runComposedSession image settings python runtime installedMedia adjustmentNand plan e2e = do
   require (planProtection plan == Unprotected && planExpect plan == ExpectClean && null (planForbiddenExecution plan))
@@ -2443,9 +2444,10 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
         putStrLn ("phase " ++ T.unpack label ++ ": " ++ seconds (ended - started))
         pure result
       noInstall _ = pure (Nothing, ())
-      limit = either error id (watchLimit 4096)
+      limit = either error id (watchLimit 65536)
       guarded = composedGuarded image
       watchedBodies = guarded ++ [modalStockBody]
+      watchedFetches = watchedBodies ++ concatMap reloadSiteRanges stockSettingsReloads
       stack = composedEngineStack image
       halt = composedHalt image
       table = Symbols.symbolTable (composedSymbols image)
@@ -2480,7 +2482,7 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
       stop "modal-source" ("guest modal code at " ++ hexAddress (watchAddressValue linkedStart) ++ " differs from the bank ELF")
     declaredTraceSites <- resolveTraceSites resolveName (planTraceSites plan)
     emulatorTraceSitesReading emulator ((menuMessageDrawer, menuMessageSite, []) : declaredTraceSites)
-    watchAck <- rawWatch (emulatorExecutionWatchBegin emulator [] watchedBodies limit)
+    watchAck <- rawWatch (emulatorExecutionWatchBegin emulator [liveSettingsBlock] watchedFetches limit)
     runner <- newSegmentRunner emulator e2e (\label action -> timed label action) resolveAddress stop plan
     route <- try $ do
       either (ioError . userError . ("the fetch guard was not armed: " ++)) (const (pure ())) watchAck
@@ -2489,13 +2491,18 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
     stackBytes <- try (emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack)))
     haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) 20)
     let routeFailure = either (\(failure :: SomeException) -> Just (displayException failure)) (const Nothing) route
-        watched = do
+        watchObservation = do
           acknowledgement <- watchAck >>= parseFixedWatchAck
-          observation <- finalWatch >>= parseFixedWatchObservation limit
-          gate <- checkExecution ForbidProtectedWrites limit [] watchedBodies acknowledgement observation
-          pure (case gate of
-            ExecutionAccepted -> []
-            ExecutionRejected values -> values)
+          watchFinal <- finalWatch >>= parseFixedWatchObservation limit
+          rangeLimit <- watchRangeLimit (1 + length watchedFetches)
+          _ <- checkExecutionWritesWithRangeLimit rangeLimit PreserveProtectedBytes limit [liveSettingsBlock] watchedFetches acknowledgement watchFinal
+          pure watchFinal
+        watched = forbiddenFetches watchedBodies <$> watchObservation
+        liveWrites = do
+          rows <- fixedWatchRecords <$> watchObservation
+          unless (and [isJust stored && isJust prior | CpuRecord { cpuAccess = CpuWrite, cpuValue = stored, cpuBefore = prior } <- rows])
+            (Left "a live-settings store lacks its value or prior bytes")
+          settingsWritesFrom (composedSettingsWriters image) stockSettingsReloads rows
         inModalBody fetch = let (low, high) = watchRangeBounds modalStockBody
                                 physical = fromIntegral (watchAddressValue (forbiddenFetchPhysical fetch))
                             in low <= physical && physical < high
@@ -2511,7 +2518,8 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
               else Just (show (length values) ++ " fetches into the unit's stock bodies")) guard
           , either (Just . ("engine stack: " ++)) (\reading -> if stackBandIntact reading then Nothing
               else Just "the engine stack's guard band was written") stackReading
-          , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading ]
+          , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading
+          , either (Just . ("settings: " ++)) (const Nothing) liveWrites ]
         guardEvidence = object
           [ "schema" .= (1 :: Int)
           , "enforcement" .= String "composed-unit-stock-body-fetch-exclusion"
@@ -2526,6 +2534,11 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
           , "forbidden_fetches" .= map forbiddenFetchJson fetches
           , "forbidden_fetch_count" .= length fetches
           , "modal_stock_fetches" .= map forbiddenFetchJson modalFetches
+          , "protected_write_ranges" .= [bounds liveSettingsBlock]
+          , "settings_writers" .= map bounds (composedSettingsWriters image)
+          , "settings_reloads" .= map settingsReloadJson stockSettingsReloads
+          , "settings_writes" .= either (const Null) settingsWritesJson liveWrites
+          , "settings_error" .= either Just (const Nothing) liveWrites
           , "problem" .= either Just (const Nothing) watched ]
         modalEvidence = object
           [ "schema" .= (1 :: Int)
@@ -2562,6 +2575,10 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
               [ "receipt" .= String "e2e-modal-observation.json"
               , "stock_fetch_count" .= either (const Nothing) (Just . length) modal
               , "problem" .= either Just (const Nothing) modal ]
+          , "settings" .= object
+              [ "receipt" .= String "e2e-execution-watch.json"
+              , "write_count" .= either (const Nothing) (Just . length) liveWrites
+              , "problem" .= either Just (const Nothing) liveWrites ]
           , "halt" .= object
               [ "site" .= hexAddress (haltSite halt)
               , "reached" .= either (const Nothing) (Just . isJust) haltReading
@@ -2573,7 +2590,8 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
     putStrLn ("composed route: guarded fetches " ++ show (length fetches)
       ++ ", modal stock fetches " ++ either (const "unobserved") (show . length) modal
       ++ ", halt " ++ either id (maybe "not reached" (const "reached")) haltReading
-      ++ ", engine stack lowest written " ++ either id (maybe "none" hexAddress . stackLowestWritten) stackReading)
+      ++ ", engine stack lowest written " ++ either id (maybe "none" hexAddress . stackLowestWritten) stackReading
+      ++ ", live-settings writes " ++ either id (show . length) liveWrites)
     writePrivateBytes (e2e </> "e2e-result.json") (BL.toStrict (encode result) <> "\n")
     unless (null problems) (ioError (userError (unlines problems)))
 

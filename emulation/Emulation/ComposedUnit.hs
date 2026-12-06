@@ -13,12 +13,15 @@ module Emulation.ComposedUnit
   , composedEngineStack
   , composedHalt
   , composedSymbols
+  , composedSettingsWriters
   , FrameSites (..)
   , composedFrame
   , PublishedWord (..)
   , composedPublishedWords
   , bindComposedImage
   , composedImageJson
+  , ComposedFiles (..)
+  , loadComposedReceipt
   , EngineStack (..)
   , EngineStackReading (..)
   , readEngineStack
@@ -38,10 +41,11 @@ import qualified Data.ByteString as B
 import qualified Data.Set as S
 import Data.Word (Word32)
 import Numeric (showHex)
-import Emulation.ModalObservation (ScopedModalSource, bindFixedModalSource, modalStockBody, scopedModalSourceJson)
-import Emulation.Sha256 (Sha256, sha256, sha256Hex)
+import Emulation.ModalObservation (ScopedModalSource, bindFixedModalSource, modalStockBody, ownedSettingsWriters, scopedModalSourceJson, stockSettingsWriters)
+import Emulation.Sha256 (Sha256, sha256, sha256File, sha256Hex)
 import Emulation.WatchObservation (WatchRange, watchAddress, watchRange, watchRangeBounds)
 import qualified Replacement.Saclac.RenderUnit as Unit
+import System.FilePath ((</>))
 
 data ComposedImage = ComposedImage
   { composedElfDigest :: Sha256
@@ -53,6 +57,8 @@ data ComposedImage = ComposedImage
   , composedEngineStack :: EngineStack
   , composedHalt :: HaltSite
   , composedSymbols :: [(String, Word32)]
+  -- | The stock property setter, then the image's storage store functions.
+  , composedSettingsWriters :: [WatchRange]
   , composedFrame :: FrameSites
   }
 
@@ -142,6 +148,7 @@ bindComposedImage elfBytes publicationsBytes = do
         pure (address, expected)
   frame <- FrameSites frameEnter <$> tracked "rb_render_frame_after_wait" 0xe1a04000 <*> tracked "rb_render_frame_finish" 0xe1a00004
     <*> tracked "rb_render_frame_hand_off_return" 0xe8bd8010 <*> tracked "rb_render_frame_front_store" 0xe5c32160
+  owned <- ownedSettingsWriters elfBytes
   pure ComposedImage
     { composedElfDigest = sha256 elfBytes
     , composedPublicationsDigest = sha256 publicationsBytes
@@ -152,6 +159,7 @@ bindComposedImage elfBytes publicationsBytes = do
     , composedHalt = HaltSite site record
     , composedSymbols = symbols
     , composedFrame = frame
+    , composedSettingsWriters = stockSettingsWriters ++ owned
     }
 
 parsePublications :: B.ByteString -> Either String [StagedPublication]
@@ -178,9 +186,35 @@ composedImageJson image = object
       , "paint" .= hex (stackPaint stack) ]
   , "halt" .= let halt = composedHalt image in object
       ["site" .= hex (haltSite halt), "record" .= hex (haltRecord halt)]
+  , "settings_writers" .= map bounds (composedSettingsWriters image)
   ]
  where
   bounds range = let (low, high) = watchRangeBounds range in [low, high]
+
+data ComposedFiles = ComposedFiles
+  { filesDat :: FilePath
+  , filesElf :: FilePath
+  , filesPublications :: FilePath
+  } deriving (Eq, Show)
+
+-- | The image FILES bind, when RECEIPT's `e2e-composed-binding.json` and its result's `composed` both name the
+-- DAT's digest and that image.
+loadComposedReceipt :: ComposedFiles -> FilePath -> IO (Either String ComposedImage)
+loadComposedReceipt files receipt = do
+  dat <- sha256File (filesDat files)
+  elfBytes <- B.readFile (filesElf files)
+  publicationsBytes <- B.readFile (filesPublications files)
+  bindingBytes <- B.readFile (receipt </> "e2e-composed-binding.json")
+  resultBytes <- B.readFile (receipt </> "e2e-result.json")
+  pure $ do
+    image <- bindComposedImage elfBytes publicationsBytes
+    binding <- eitherDecodeStrict' bindingBytes
+    recorded <- eitherDecodeStrict' resultBytes >>= parseEither (withObject "e2e result" (.: "composed"))
+    unless (recorded == binding) (Left "the receipt's result and binding name different images")
+    (bootedDat, boundImage) <- parseEither (withObject "composed binding" (\fields -> (,) <$> fields .: "dat_sha256" <*> fields .: "image")) binding
+    unless (bootedDat == sha256Hex dat) (Left ("the receipt booted DAT " ++ bootedDat ++ ", not " ++ sha256Hex dat))
+    unless (boundImage == composedImageJson image) (Left "the receipt bound an image other than this ELF and publications")
+    pure image
 
 -- | The stack's paint at a route's end: whether the band below the limit holds only paint, and the lowest
 -- word in `[bottom, top)` that does not.

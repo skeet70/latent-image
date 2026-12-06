@@ -3,31 +3,36 @@
 module Main (main) where
 
 import Control.Monad (unless, when)
-import Data.Aeson (Value (..), eitherDecodeStrict', encode, object, (.=))
+import Data.Aeson (Value (..), eitherDecodeStrict', encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.Text as T
-import Emulation.ModalObservation (SettingsWrite, compareSettingsWrites, completedSettingsWrites, parseRecordedModalBeginRequest, settingsWritesJson, stockSettingsWriters)
+import Emulation.ComposedUnit (ComposedFiles (..), composedSettingsWriters, loadComposedReceipt)
+import Emulation.ModalObservation (SettingsWrite, compareSettingsWrites, completedSettingsWrites, parseRecordedModalBeginRequest, settingsReloadJson, settingsWritesFrom, settingsWritesJson, stockSettingsReloads, stockSettingsWriters)
 import Emulation.ModalWatchStream (readFinalModalWatch)
 import Emulation.Sha256 (sha256File, sha256Hex)
-import Emulation.WatchObservation (watchRangeBounds)
+import Emulation.WatchObservation (fixedWatchRecords, parseFixedWatchObservation, watchLimit, watchRangeBounds)
 import Data.Scientific (Scientific, floatingOrInteger)
 import System.Directory (doesPathExist)
 import System.Environment (getArgs, lookupEnv)
 import System.Exit (die, exitFailure)
 import System.FilePath (isAbsolute, takeFileName, (</>))
 
+-- | The code a role admits to change a live setting: the stock setter alone, the setter and extents inside the
+-- owned package's runtime, or the setter and the composed image's store functions.
+data WriterScope = StockSetter | PackageRuntime (Integer, Integer) | ComposedImageStores
+
 data Role = Role
-  { roleScoped :: Bool
+  { roleScope :: WriterScope
   , roleDirectory :: FilePath
   , roleWrites :: [SettingsWrite]
   , roleSettingsWriters :: Value
   , roleWriterBounds :: [(Integer, Integer)]
-  , roleRuntime :: (Integer, Integer)
   , roleSettingsReloads :: Value
-  , roleSegments :: Value
+  , roleCaptures :: [Value]
+  , roleKeys :: [Value]
   , roleFinalDigest :: String
   , rolePackage :: Value
   }
@@ -35,31 +40,46 @@ data Role = Role
 main :: IO ()
 main = do
   arguments <- getArgs
-  (stockPath, ownedPath, outputPath) <- case arguments of
-    [stock, owned, output] -> pure (stock, owned, output)
-    _ -> die "usage: modal-settings-compare STOCK_RECEIPT_DIRECTORY OWNED_RECEIPT_DIRECTORY NEW_OUTPUT_JSON"
+  (stockPath, ownedPath, outputPath, composed) <- case arguments of
+    [stock, owned, output] -> pure (stock, owned, output, Nothing)
+    [stock, owned, output, "--composed", dat, elf, publications] -> pure (stock, owned, output, Just (ComposedFiles dat elf publications))
+    _ -> die "usage: modal-settings-compare STOCK_RECEIPT_DIRECTORY OWNED_RECEIPT_DIRECTORY NEW_OUTPUT_JSON [--composed DAT ELF PUBLICATIONS]"
   workspace <- lookupEnv "BUILD_WORKSPACE_DIRECTORY"
   let resolve path = if isAbsolute path then path else maybe path (</> path) workspace
   exists <- doesPathExist (resolve outputPath)
   when exists (die "modal-settings-compare: the output path already exists")
   stock <- loadRole False (resolve stockPath) >>= either (die . ("modal-settings-compare: stock: " ++)) pure
-  owned <- loadRole True (resolve ownedPath) >>= either (die . ("modal-settings-compare: owned: " ++)) pure
+  owned <- maybe (loadRole True (resolve ownedPath))
+    (\files -> loadComposedRole (files {filesDat = resolve (filesDat files), filesElf = resolve (filesElf files), filesPublications = resolve (filesPublications files)}) (resolve ownedPath))
+    composed >>= either (die . ("modal-settings-compare: owned: " ++)) pure
   let outcome = do
         unless (roleSettingsReloads stock == roleSettingsReloads owned) (Left "the roles declare different settings reloads")
-        unless (roleSegments stock == roleSegments owned) (Left "the roles pressed different keys or observed different menu states")
+        sameRoute stock owned
         checkWriterIdentity stock
         checkWriterIdentity owned
         compareSettingsWrites (roleWrites stock) (roleWrites owned)
       side role = object
         [ "receipt" .= roleDirectory role, "watch_final_sha256" .= roleFinalDigest role
         , "settings_writers" .= roleSettingsWriters role, "settings_reloads" .= roleSettingsReloads role
-        , "segments" .= roleSegments role, "owned_package" .= rolePackage role
+        , "segments" .= object ["captures" .= roleCaptures role, "keys" .= roleKeys role], "owned_package" .= rolePackage role
         , "writes" .= settingsWritesJson (roleWrites role) ]
   B.writeFile (resolve outputPath) (BL.toStrict (encode (object
     [ "schema" .= (1 :: Int), "stock" .= side stock, "owned" .= side owned
     , "equal" .= either (const False) (const True) outcome
     , "problem" .= either Just (const Nothing) outcome ])) <> "\n")
   either (const exitFailure) pure outcome
+
+-- | Both roles pressed the same keys and observed the same menu states. A composed image has no package rows, so its
+-- route's keys differ from the stock role's; its captures must equal the stock role's of the same labels.
+sameRoute :: Role -> Role -> Either String ()
+sameRoute stock owned = case roleScope owned of
+  ComposedImageStores ->
+    unless (roleCaptures owned == filter ((`elem` map captureLabel (roleCaptures owned)) . captureLabel) (roleCaptures stock))
+      (Left "the roles observed different menu states at their shared captures")
+  _ -> unless (roleCaptures stock == roleCaptures owned && roleKeys stock == roleKeys owned)
+      (Left "the roles pressed different keys or observed different menu states")
+ where
+  captureLabel = either (const Null) id . field "label"
 
 field :: K.Key -> Value -> Either String Value
 field key (Object fields) = maybe (Left ("missing " ++ K.toString key)) Right (KM.lookup key fields)
@@ -69,6 +89,25 @@ text :: K.Key -> Value -> Either String T.Text
 text key value = field key value >>= \entry -> case entry of
   String content -> Right content
   _ -> Left (K.toString key ++ " is not text")
+
+list :: K.Key -> Value -> Either String [Value]
+list key value = field key value >>= \entries -> case entries of
+  Array items -> Right (foldr (:) [] items)
+  _ -> Left (K.toString key ++ " is not a list")
+
+-- | The route a receipt ran: its matched trajectory segments' captures and its session's keys.
+route :: Value -> Value -> Either String ([Value], [Value])
+route result session = do
+  segments <- field "trajectories" result
+  case segments of
+    Array entries | not (null entries), all (\entry -> field "result" entry == Right (String "matched")) entries -> pure ()
+    _ -> Left "the receipt's trajectory segments are absent or unmatched"
+  captures <- list "menu_receipts" result >>= traverse (\entry -> do
+    label <- field "label" entry
+    menu <- field "menu" entry
+    pure (object ["label" .= label, "menu" .= menu]))
+  keys <- list "key_log" session >>= traverse (field "key")
+  pure (captures, keys)
 
 -- | Re-derives one role's settings writes from its request and the final watch its
 -- observation receipt binds; the completed lifetime check and every segment must
@@ -100,24 +139,12 @@ loadRole scoped directory = do
         finalFile <- field "watch_final_file" observation
         finalName <- text "path" finalFile
         finalDigest <- text "sha256" finalFile
-        segments <- field "trajectories" result
-        case segments of
-          Array entries | not (null entries), all (\entry -> field "result" entry == Right (String "matched")) entries -> pure ()
-          _ -> Left "the receipt's trajectory segments are absent or unmatched"
         session <- eitherDecodeStrict' sessionBytes
-        let list key value = field key value >>= \entries -> case entries of
-              Array items -> Right (foldr (:) [] items)
-              _ -> Left (K.toString key ++ " is not a list")
-        captures <- list "menu_receipts" result >>= traverse (\entry -> do
-          label <- field "label" entry
-          menu <- field "menu" entry
-          pure (object ["label" .= label, "menu" .= menu]))
-        keys <- list "key_log" session >>= traverse (field "key")
-        let steps = object ["captures" .= captures, "keys" .= keys]
-        pure (request, writers, writerBounds, runtime, reloads, finalName, finalDigest, steps, package)
+        (captures, keys) <- route result session
+        pure (request, writers, writerBounds, runtime, reloads, finalName, finalDigest, captures, keys, package)
   case binding of
     Left problem -> pure (Left problem)
-    Right (request, writers, writerBounds, runtime, reloads, finalName, finalDigest, steps, package) -> do
+    Right (request, writers, writerBounds, runtime, reloads, finalName, finalDigest, captures, keys, package) -> do
       let finalPath = directory </> takeFileName (T.unpack finalName)
       digest <- sha256Hex <$> sha256File finalPath
       parsed <- readFinalModalWatch finalPath
@@ -125,7 +152,39 @@ loadRole scoped directory = do
         unless (T.unpack finalDigest == digest) (Left "the final watch file differs from its observation binding")
         final <- parsed
         writes <- completedSettingsWrites request final
-        pure (Role scoped directory writes writers writerBounds runtime reloads steps digest package)
+        pure (Role (if scoped then PackageRuntime runtime else StockSetter) directory writes writers writerBounds reloads captures keys digest package)
+
+-- | Re-derives a composed route's settings writes from the live-settings stores and reload-site fetches its execution
+-- watch recorded, with the composed image's writers and the stock reloads; the receipt must bind FILES.
+loadComposedRole :: ComposedFiles -> FilePath -> IO (Either String Role)
+loadComposedRole files directory = do
+  bound <- loadComposedReceipt files directory
+  let watchPath = directory </> "e2e-execution-watch.json"
+  watchBytes <- B.readFile watchPath
+  resultBytes <- B.readFile (directory </> "e2e-result.json")
+  sessionBytes <- B.readFile (directory </> "emulator-session.json")
+  digest <- sha256Hex <$> sha256File watchPath
+  pure $ do
+    image <- bound
+    watch <- eitherDecodeStrict' watchBytes
+    result <- eitherDecodeStrict' resultBytes
+    session <- eitherDecodeStrict' sessionBytes
+    problems <- mapM (`field` watch) ["acknowledgement_error", "state_error", "problem", "settings_error"]
+    unless (all (== Null) problems) (Left "the composed route's execution watch did not complete")
+    writers <- field "settings_writers" watch
+    writerBounds <- parseExtents writers
+    unless (writerBounds == [(toInteger low, toInteger high) | (low, high) <- map watchRangeBounds (composedSettingsWriters image)])
+      (Left "the receipt's settings writers are not the composed image's")
+    reloads <- field "settings_reloads" watch
+    unless (reloads == toJSON (map settingsReloadJson stockSettingsReloads)) (Left "the receipt's settings reloads are not the stock reloads")
+    limit <- field "limit" watch >>= integer >>= watchLimit . fromInteger
+    final <- field "final_state" watch >>= parseFixedWatchObservation limit
+    writes <- settingsWritesFrom (composedSettingsWriters image) stockSettingsReloads (fixedWatchRecords final)
+    (captures, keys) <- route result session
+    pure (Role ComposedImageStores directory writes writers writerBounds reloads captures keys digest Null)
+ where
+  integer (Number value) | Just count <- whole value = Right count
+  integer _ = Left "the execution watch limit is not an integer"
 
 parseExtent :: Value -> Either String (Integer, Integer)
 parseExtent (Array entries) = case foldr (:) [] entries of
@@ -143,18 +202,18 @@ parseExtents :: Value -> Either String [(Integer, Integer)]
 parseExtents (Array entries) = traverse parseExtent (foldr (:) [] entries)
 parseExtents _ = Left "settings writers are not a list"
 
--- | Each role declares the stock setter it executes; the owned role also declares
--- the storage store extents its image exports.
+-- | Each role declares the stock setter it executes; an owned role also declares
+-- the storage store extents its package or image exports.
 checkWriterIdentity :: Role -> Either String ()
-checkWriterIdentity role
-  | roleScoped role = unless (take (length stockBounds) bounds == stockBounds
-      && not (null ownedBounds) && all inside ownedBounds)
-      (Left "the owned role's settings writers are not the stock setter plus extents inside its image")
-  | otherwise = unless (bounds == stockBounds)
-      (Left "the stock role's settings writer is not the stock setter")
+checkWriterIdentity role = case roleScope role of
+  StockSetter -> unless (bounds == stockBounds)
+    (Left "the stock role's settings writer is not the stock setter")
+  PackageRuntime (runtimeLow, runtimeHigh) -> unless (owned && all (\(low, high) -> runtimeLow <= low && low < high && high <= runtimeHigh) ownedBounds)
+    (Left "the owned role's settings writers are not the stock setter plus extents inside its image")
+  ComposedImageStores -> unless owned
+    (Left "the composed role's settings writers are not the stock setter plus its image's store functions")
  where
   bounds = roleWriterBounds role
   stockBounds = [(toInteger low, toInteger high) | (low, high) <- map watchRangeBounds stockSettingsWriters]
   ownedBounds = drop (length stockBounds) bounds
-  (runtimeLow, runtimeHigh) = roleRuntime role
-  inside (low, high) = runtimeLow <= low && low < high && high <= runtimeHigh
+  owned = take (length stockBounds) bounds == stockBounds && not (null ownedBounds)
