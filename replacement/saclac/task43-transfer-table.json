@@ -2131,6 +2131,138 @@
     },
     {
       "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 0,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 1,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 2,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 3,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 4,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 5,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 6,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 7,
+      "loads_target": false,
+      "evidence": "root/src/round_scene.rs: snapshot_adjustments enters 0xfb2438, 0xfb259c, 0xfb26a4, 0xfb27dc and 0xfb35d8 with 0x16c9164 plus 0, 300, 0x192c, 0x1c2c and 0x1d58; {site} calls the function word of each of those five (entry, offset) pairs, stored once on the frame before its loop. Stock 0xf50a6c, 0xf50a74, 0xf50a80, 0xf50a8c and 0xf50a98 call the same entries with the same arguments.",
+      "targets": [
+        {
+          "retained": 16458808
+        },
+        {
+          "retained": 16459164
+        },
+        {
+          "retained": 16459428
+        },
+        {
+          "retained": 16459740
+        },
+        {
+          "retained": 16463320
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 8,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x724c00. stock 0x6a7e5c calls 0x724c00.",
+      "targets": [
+        {
+          "retained": 7490560
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
+      "word": 3778019121,
+      "occurrence": 9,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x69f8fc. stock 0xf03108 calls 0x69f8fc.",
+      "targets": [
+        {
+          "retained": 6945020
+        }
+      ]
+    },
+    {
+      "symbol": "_RINvMs_NtNtCs2rKfsDZP3qS_15xm1_saclac_calc17scene_recognition4voteNtB7_16SceneRecognition4voteINtNtCsdKWFKxhINoS_15xm1_saclac_root11round_ports10RoundPortsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3i_5StockINtNtB1z_13peer_services5PeersB2t_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1z_6stages15KernelExclusionB53_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesEEB1z_",
       "word": 3778019124,
       "occurrence": 0,
       "loads_target": true,
@@ -3170,6 +3302,54 @@
       "targets": [
         {
           "retained": 17119396
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019122,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "root/src/stock/geometry_services.rs: Handlers::detach enters 0x74140c; {site} loads it from the frame word stored once before the detach loop (0x7411c4 + 0x248). Stock 0xedbb38 calls 0x74140c.",
+      "targets": [
+        {
+          "retained": 7607308
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019122,
+      "occurrence": 1,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0xda1d48. stock 0xd5d28c calls 0xda1d48.",
+      "targets": [
+        {
+          "retained": 14294344
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019122,
+      "occurrence": 2,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x742260. stock 0xee93f4 calls 0x742260.",
+      "targets": [
+        {
+          "retained": 7610976
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMs0_NtCsayn3iKVQa2U_17xm1_shot_sequence10shot_portsINtB5_9ShotPortsINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock4shot10ShotMemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1d_13shot_services9LibrariesB25_NtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3x_5StockINtNtB1d_13peer_services5PeersB25_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1d_6stages15KernelExclusionB5i_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB1d_15exposure_memory17ExposurePlacementB4K_EE7captureB1d_",
+      "word": 3778019122,
+      "occurrence": 3,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0x71c938. stock 0xee94a8 calls 0x71c938.",
+      "targets": [
+        {
+          "retained": 7457080
         }
       ]
     },
@@ -4961,6 +5141,93 @@
       "targets": [
         {
           "retained": 16795160
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry10controller4scanINtB4_15ProfileGeometryINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry6MemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1y_8geometry16GeometryBindingsB2p_INtNtB1y_13peer_services5PeersB2p_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1y_6stages15KernelExclusionB4p_EEENtNtNtB6_5stock6tables11StockTablesE26rebuild_scan_configurationB1y_",
+      "word": 3778019122,
+      "occurrence": 0,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0xd5e0f8. stock 0xeef478 calls 0xd5e0f8.",
+      "targets": [
+        {
+          "retained": 14016760
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry10controller4scanINtB4_15ProfileGeometryINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry6MemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1y_8geometry16GeometryBindingsB2p_INtNtB1y_13peer_services5PeersB2p_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1y_6stages15KernelExclusionB4p_EEENtNtNtB6_5stock6tables11StockTablesE26rebuild_scan_configurationB1y_",
+      "word": 3778019122,
+      "occurrence": 1,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0xd64950. stock 0xd649dc calls 0xd64950.",
+      "targets": [
+        {
+          "retained": 14043472
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry10controller4scanINtB4_15ProfileGeometryINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry6MemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1y_8geometry16GeometryBindingsB2p_INtNtB1y_13peer_services5PeersB2p_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1y_6stages15KernelExclusionB4p_EEENtNtNtB6_5stock6tables11StockTablesE26rebuild_scan_configurationB1y_",
+      "word": 3778019122,
+      "occurrence": 2,
+      "loads_target": true,
+      "evidence": "Linked A32 producers on every path to {site} load 0xd6537c. stock 0xd65410 calls 0xd6537c.",
+      "targets": [
+        {
+          "retained": 14046076
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvMNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry10controller4scanINtB4_15ProfileGeometryINtNtNtCsdKWFKxhINoS_15xm1_saclac_root5stock8geometry6MemoryNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestEINtNtB1y_8geometry16GeometryBindingsB2p_INtNtB1y_13peer_services5PeersB2p_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1y_6stages15KernelExclusionB4p_EEENtNtNtB6_5stock6tables11StockTablesE26rebuild_scan_configurationB1y_",
+      "word": 3778019122,
+      "occurrence": 3,
+      "loads_target": false,
+      "evidence": "shared/src/stock.rs: RegisterSnapshot::pack enters PACKERS[group] for each group config/src/registers.rs groups yields from RegisterGroup::ALL (0..=14); {site} calls the function word of each (1, packer) row of the linked 15-row PACKERS table. Group 2's row is None (tag 0), so its fourteen Some rows are every target. Stock 0x69408c..0x6942bc call the same packers (0x6940a8 calls 0x6913a8, 0x6942d8 calls 0x693aec).",
+      "targets": [
+        {
+          "retained": 6886312
+        },
+        {
+          "retained": 6887708
+        },
+        {
+          "retained": 6889332
+        },
+        {
+          "retained": 6889872
+        },
+        {
+          "retained": 6890448
+        },
+        {
+          "retained": 6891232
+        },
+        {
+          "retained": 6892168
+        },
+        {
+          "retained": 6892428
+        },
+        {
+          "retained": 6892776
+        },
+        {
+          "retained": 6893076
+        },
+        {
+          "retained": 6894124
+        },
+        {
+          "retained": 6894480
+        },
+        {
+          "retained": 6894812
+        },
+        {
+          "retained": 6896364
         }
       ]
     },
@@ -11112,6 +11379,18 @@
       ]
     },
     {
+      "symbol": "_RINvMs0_NtCs6TidUgwB3GL_27xm1_focus_measurement_round5imageNtB6_8ImageJob5startINtNtCsdKWFKxhINoS_15xm1_saclac_root19measurement_runtime18MeasurementEffectsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB3j_5StockINtNtB1k_13peer_services5PeersB2u_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB1k_6stages15KernelExclusionB54_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesINtNtNtB1k_5stock4shot10ShotMemoryB2u_EINtNtB1k_13shot_services9LibrariesB2u_B3h_B4k_B4w_B6H_B8c_NtNtB1k_15exposure_memory17ExposurePlacementB4w_EEEB1k_",
+      "word": 3778019125,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "root/src/round_image.rs: image_client_callback reads shared group_20::IMAGE_CALLBACK (0x9191b0), whose only owned writer is Command17 word 6 under mask bit 8 (controllers/src/live_profile.rs apply_selection). The three stock Command17 producer calls give 0 (0xdc2f10, mask 5: no write; 0xdc2f2c, values 0) or 0xdef700 (0xdf4d78, word 6 stored at 0xdf4d38). Stock's other writer, accessor 0x756c94, is called only from retired task-43 code 0xf3065c, and 0x75e1d4 zeroes the block. Stock 0xf39bd4, 0xf39bec, 0xf39bfc and 0xf3a108 dispatch the same cell.",
+      "targets": [
+        {
+          "retained": 14612224
+        }
+      ]
+    },
+    {
       "symbol": "_RINvNtCs6TidUgwB3GL_27xm1_focus_measurement_round5image7deliverINtNtCsdKWFKxhINoS_15xm1_saclac_root19measurement_runtime18MeasurementEffectsNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB33_5StockINtNtB14_13peer_services5PeersB2e_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB14_6stages15KernelExclusionB4O_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesINtNtNtB14_5stock4shot10ShotMemoryB2e_EINtNtB14_13shot_services9LibrariesB2e_B31_B44_B4g_B6r_B7W_NtNtB14_15exposure_memory17ExposurePlacementB4g_EEEB14_",
       "word": 3778019127,
       "occurrence": 0,
@@ -12212,6 +12491,18 @@
       "targets": [
         {
           "retained": 7617992
+        }
+      ]
+    },
+    {
+      "symbol": "_RNvXsi_NtCsdKWFKxhINoS_15xm1_saclac_root17controller_layersINtB5_6LayersNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB1X_5StockINtNtB7_13peer_services5PeersB18_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB7_6stages15KernelExclusionB3H_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesINtNtNtB7_5stock4shot10ShotMemoryB18_EINtNtB7_13shot_services9LibrariesB18_B1V_B2Y_B3a_B5k_B6O_NtNtB7_15exposure_memory17ExposurePlacementB3a_EB9y_RINtNtB7_13child_runtime12ChildRuntimeB18_B1V_B2Y_B3a_B5k_B6O_B81_B8D_ENtNtB86_10statistics14NativeDeliveryENtNtCsdzCypa939IH_22xm1_saclac_controllers6layers7Results7deliverB7_",
+      "word": 3778019127,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "root/src/stock/statistics.rs: NativeDelivery::enter calls the ResultsCallback word both callers of {site} read from record group_31::AT_2114 (field 79), whose only owned writer is Command23 word 2 (controllers/src/live_profile.rs). The only stock Command23 producer call, 0xdf4e0c, passes 0xdebeb8; stock's other writer, accessor 0x75578c, is called only from retired task-43 code 0xf302a4, and the record copy 0x75e6a8 and zeroing 0x75e1c0 add no value. Stock 0xf3c024 dispatches the same cell.",
+      "targets": [
+        {
+          "retained": 14597816
         }
       ]
     },
