@@ -101,7 +101,8 @@ done
   ([.before_unload[].reads[]? | select(.[1] == "runtime:rb_resident")] | length == 0) and
   ([.before_unload[].read_preservations[]? | select(.read == "resident")] | length == 0) and
   (.after_unload == []) and
-  ([.trace_sites[] | select(.[1] == "unit-halt") | .[0]] == ["runtime:rb_unit_halt_site"])
+  ([.trace_sites[] | select(.[1] == "unit-halt") | .[0]] == ["runtime:rb_unit_halt_site"]) and
+  ([.trace_sites[] | select(.[1] == "frame-owned-osd-increment") | .[0]] == ["runtime:rb_render_frame_front_store"])
 ' "$tmp/composed" > /dev/null
 "$jq" -L "$D" --arg role owned -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/package"
 "$jq" -L "$D" --arg role owned --argjson composed true -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/composed"

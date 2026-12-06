@@ -15,7 +15,7 @@ import Data.Maybe (isJust, isNothing)
 import Data.Char (isAscii, isAlphaNum)
 import qualified Data.Text as T
 import qualified Data.ByteString as B
-import Emulation.ComposedUnit (ComposedImage, bindComposedImage)
+import Emulation.ComposedUnit (ComposedImage, FrameSites (..), bindComposedImage, composedFrame)
 import Data.Word (Word16)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory, pathIsSymbolicLink)
 import System.Environment (getArgs, lookupEnv)
@@ -487,6 +487,13 @@ composedImageInput root (Just elf) (Just publications) = do
 composedImageInput _ Nothing Nothing = pure Nothing
 composedImageInput _ _ _ = ioError (userError "--composed-elf and --composed-publications are required together")
 
+-- | The FujiMod presented-frame tracker's sites for the composed image's owned frame step.
+composedPresentation :: ComposedImage -> PresentationSites
+composedPresentation image = RamE2E.PresentationSites enter (site wait) (site finish) (site handOff) (site front)
+ where
+  FrameSites enter wait finish handOff front = composedFrame image
+  site (pc, word) = RamE2E.PresentationInstruction pc word
+
 -- | The owned frame step's presentation sites from the prelinked render-frame package.
 renderFramePresentation :: RenderOwnership -> Maybe FilePath -> IO (Maybe PresentationSites)
 renderFramePresentation OwnedRenderFrameStep (Just package) = Just <$> RamE2E.readPresentationSites package
@@ -665,7 +672,7 @@ launch options = do
           _ -> pure Nothing
         prelinked <- traverse (privateDirectoryInput root "--modal75-prelinked") (prelinkedModalOption options)
         composed <- composedImageInput root (composedElfOption options) (composedPublicationsOption options)
-        presentation <- renderFramePresentation (renderOwnershipOption options) prelinked
+        presentation <- maybe (renderFramePresentation (renderOwnershipOption options) prelinked) (pure . Just . composedPresentation) composed
         checkpointOverride <- lookupEnv "XM1_RAM_PUSH_CHECKPOINT_ROOT"
         let nandPath = case nand of Just (InstalledNand path) -> path; Nothing -> error "validated NAND missing"
             receiptPath = case receipt of Just (ReceiptDirectory path) -> path; Nothing -> error "validated receipt directory missing"

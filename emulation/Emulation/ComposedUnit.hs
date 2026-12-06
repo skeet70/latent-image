@@ -13,6 +13,8 @@ module Emulation.ComposedUnit
   , composedEngineStack
   , composedHalt
   , composedSymbols
+  , FrameSites (..)
+  , composedFrame
   , PublishedWord (..)
   , composedPublishedWords
   , bindComposedImage
@@ -51,7 +53,18 @@ data ComposedImage = ComposedImage
   , composedEngineStack :: EngineStack
   , composedHalt :: HaltSite
   , composedSymbols :: [(String, Word32)]
+  , composedFrame :: FrameSites
   }
+
+-- | The owned frame step's branch at `0x006d7920` and its instructions the FujiMod presented-frame tracker
+-- observes, each with the word it must hold: `mov r4, r0`, `mov r0, r4`, `pop {r4, pc}`, `strb r2, [r3, #0x160]`.
+data FrameSites = FrameSites
+  { framePublishedEnter :: Word32
+  , frameAfterWait :: (Word32, Word32)
+  , frameFinish :: (Word32, Word32)
+  , frameHandOffReturn :: (Word32, Word32)
+  , frameFrontStore :: (Word32, Word32)
+  } deriving (Eq, Show)
 
 -- | One image is another when it binds the same ELF and publications.
 instance Eq ComposedImage where
@@ -120,6 +133,15 @@ bindComposedImage elfBytes publicationsBytes = do
     (Left "the composed engine stack differs from the unit's band and stack sizes")
   site <- symbol "rb_unit_halt_site"
   record <- symbol "rb_unit_halt_record"
+  frameEnter <- case [boundWord row | row <- rows, Unit.rowAddress (boundRow row) == 0x006d7920] of
+    [word] -> Right word
+    _ -> Left "no unit row publishes the frame step"
+  let tracked name expected = do
+        address <- symbol name
+        unless (ELF.wordAt elf address == Just expected) (Left ("the composed " ++ name ++ " differs from its tracked instruction"))
+        pure (address, expected)
+  frame <- FrameSites frameEnter <$> tracked "rb_render_frame_after_wait" 0xe1a04000 <*> tracked "rb_render_frame_finish" 0xe1a00004
+    <*> tracked "rb_render_frame_hand_off_return" 0xe8bd8010 <*> tracked "rb_render_frame_front_store" 0xe5c32160
   pure ComposedImage
     { composedElfDigest = sha256 elfBytes
     , composedPublicationsDigest = sha256 publicationsBytes
@@ -129,6 +151,7 @@ bindComposedImage elfBytes publicationsBytes = do
     , composedEngineStack = EngineStack bottom limit top Unit.engineStackPaint
     , composedHalt = HaltSite site record
     , composedSymbols = symbols
+    , composedFrame = frame
     }
 
 parsePublications :: B.ByteString -> Either String [StagedPublication]

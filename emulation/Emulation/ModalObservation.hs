@@ -47,6 +47,7 @@ module Emulation.ModalObservation
   , ScopedModalSource
   , parseScopedModalSource
   , bindFixedModalSource
+  , scopedModalLinkedSource
   , scopedModalRequest
   , scopedModalSourceJson
   , ModalLifetimeGuard (..)
@@ -1036,6 +1037,10 @@ bindFixedModalSource elfBytes published = do
   call <- extent (callLow, callHigh)
   scope <- modalScope linked seam owned (ModalHelpers prehook call) (Just (watchAddress prehookLow))
   pure (ScopedModalSource form linked scope (sha256 elfBytes) (FixedImageEntry published))
+
+-- | The bound instruction bytes and their linked start address.
+scopedModalLinkedSource :: ScopedModalSource -> (WatchAddress, B.ByteString)
+scopedModalLinkedSource (ScopedModalSource _ (ModalLinked start bytes) _ _ _) = (start, bytes)
 
 scopedModalRequest :: ModalStock -> ModalLimit -> ScopedModalSource -> Either String ModalRequest
 scopedModalRequest stock limit (ScopedModalSource _ linked scope _ _) = modalRequest stock (Just (linked, scope)) limit

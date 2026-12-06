@@ -168,9 +168,12 @@ def composed_segment:
   .steps |= composed_steps
   | if .reads == null then . else .reads |= map(select(type != "array" or .[1] != "runtime:rb_resident")) end
   | if .read_preservations == null then . else .read_preservations |= map(select(.read != "resident")) end;
+# The composed unit's frame step presents every frame, so its presented-frame completion needs the owned front store.
 def composed_trajectory:
   if composed_enabled then
     .before_unload |= map(composed_segment)
     | .after_unload = []
+    | .trace_sites += (if any(.trace_sites[]; .[1] == "frame-owned-osd-increment") then []
+        else [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] end)
     | if any(.before_unload[].steps[]; bank_row) then error("the route opens a bank page") else . end
   else . end;
