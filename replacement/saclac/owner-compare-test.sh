@@ -6,7 +6,7 @@ work=$TEST_TMPDIR
 old=$work/old.elf new=$work/new.elf
 before=$work/before.bin after=$work/after.bin
 "$objcopy" --strip-debug --dump-section .owner="$before" "$old_debug" "$old"
-"$objcopy" --strip-debug --dump-section .owner="$after" "$new_debug" "$new"
+"$objcopy" --strip-debug --dump-section .owner="$after" --dump-section .cells="$work/cells.bin" "$new_debug" "$new"
 bridge=$(printf '%s' 'synthetic snapshot source: linked Rust .owner bytes' | sha256sum | cut -d' ' -f1)
 receipt() {
   "$jq" -n --arg elf "$(sha256sum "$1" | cut -d' ' -f1)" --arg snapshot "$(sha256sum "$2" | cut -d' ' -f1)" \
@@ -115,3 +115,42 @@ proof_receipt
 refuses "$old_debug" "$after" '.verdict == "refused" and (.error | contains("DWARF"))' --new-release-layout "$proof"
 receipt "$new" "$after" "$(sha256sum "$new" | cut -d' ' -f1)"
 refuses "$new_debug" "$after" '.verdict == "refused" and .error == "capture bridge digests differ"'
+cells=$work/cells.bin
+write_address() {
+  local file=$1 at=$2 name=$3 address escaped='' byte
+  address=$("$nm" "$new" | awk -v name="$name" '$3 == name {print $1}')
+  address=$((16#$address))
+  for ((i=0;i<4;i++)); do
+    printf -v byte '\\x%02x' "$((address >> (8*i) & 255))"
+    escaped+=$byte
+  done
+  printf '%b' "$escaped" | dd of="$file" bs=1 seek="$at" conv=notrunc status=none
+  receipt "$new" "$file"
+}
+cells_verdict=$work/cells.json
+callback_cells() {
+  "$compare" callback-cells --elf "$new" --debug "$new_debug" --snapshot "$cells" --symbol CELLS --cells "$1" > "$cells_verdict"
+}
+printf 'owner_offset\tfield\tstaged_symbols\ttarget_offset\n0x0\tfirst\tinitialize\t0\n0x4\tsecond\tdispatch\t0\n' > "$work/cells.tsv"
+head -2 "$work/cells.tsv" > "$work/cells-without-second.tsv"
+write_address "$cells" 0 initialize
+write_address "$cells" 4 dispatch
+callback_cells "$work/cells.tsv"
+"$jq" -e '.verdict == "equal" and .cells == 2' "$cells_verdict"
+if callback_cells "$work/cells-without-second.tsv"; then
+  printf 'unexpected acceptance of an undeclared callback cell\n' >&2
+  exit 1
+fi
+"$jq" -e '.undeclared_cells == [{offset:4,field:"second"}] and .wiring_mismatches == []' "$cells_verdict"
+printf '0x8\tthird\tdispatch\t0\n' | cat "$work/cells.tsv" - > "$work/cells-with-third.tsv"
+if callback_cells "$work/cells-with-third.tsv"; then
+  printf 'unexpected acceptance of a callback cell the layout lacks\n' >&2
+  exit 1
+fi
+"$jq" -e '.absent_cells == [{offset:8,field:"third"}] and .undeclared_cells == [] and .wiring_mismatches == []' "$cells_verdict"
+write_address "$cells" 4 initialize
+if callback_cells "$work/cells.tsv"; then
+  printf 'unexpected acceptance of a miswired callback cell\n' >&2
+  exit 1
+fi
+"$jq" -e '.undeclared_cells == [] and (.wiring_mismatches | map(.field)) == ["second"]' "$cells_verdict"

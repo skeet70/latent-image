@@ -262,6 +262,52 @@ sh_test(
     data = _TASK43_BUDGET_INPUTS,
 )
 
+_TASK43_ESCAPED_OWNED_TOOLS = [
+    "@lab_jq//:bin/jq",
+    ":task43-escaped-stack",
+    ":task43-transfers",
+    "//replacement/fixed_image:check-fixed-image",
+    "//replacement/file_service:file-service-stage",
+]
+
+_TASK43_ESCAPED_OWNED_DATA = [
+    ":saclac-image.elf",
+    ":saclac-image.symbols",
+    "task43-callback-fields.tsv",
+    "task43-transfer-table.json",
+]
+
+# task43-escaped-owned.jsonl regenerated from this bank link. Copy the output over the checked-in file after a relink.
+genrule(
+    name = "task43-escaped-owned",
+    srcs = _TASK43_ESCAPED_OWNED_DATA,
+    outs = ["task43-escaped-owned.generated.jsonl"],
+    cmd = "bash $(location task43-escaped-owned.sh) " + " ".join(["$(location %s)" % label for label in _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA]) + " $@",
+    tools = ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS,
+)
+
+sh_test(
+    name = "task43-escaped-owned-tests",
+    size = "small",
+    srcs = ["task43-escaped-owned-test.sh"],
+    args = [
+        "$(rootpath :task43-escaped-owned)",
+        "$(rootpath task43-escaped-owned.jsonl)",
+    ],
+    data = [
+        ":task43-escaped-owned",
+        "task43-escaped-owned.jsonl",
+    ],
+)
+
+sh_test(
+    name = "task43-escaped-owned-refusal-tests",
+    size = "medium",
+    srcs = ["task43-escaped-owned-refusal-test.sh"],
+    args = ["$(rootpath %s)" % label for label in ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA],
+    data = ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA,
+)
+
 # One owned post, owned callback and client call entry per compared Root image variant, bound from
 # each link, so a single sites file observes the candidate and its wrong-driver-store control
 # through every relink. Owned callbacks come from the payload contract's declared identities.
@@ -865,6 +911,44 @@ haskell_binary(
         "//host:bytestring",
         "//host:containers",
         "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_library(
+    name = "task43-transfer-analysis",
+    srcs = ["Replacement/Saclac/Task43Transfers.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:base",
+        "//host:containers",
+        "//host:transformers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_binary(
+    name = "task43-transfers",
+    srcs = ["Task43TransfersMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":task43-transfer-analysis",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_test(
+    name = "task43-transfer-analysis-tests",
+    size = "small",
+    srcs = ["Task43TransfersTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":task43-transfer-analysis",
+        "//host:base",
     ],
 )
 

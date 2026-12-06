@@ -1,6 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.Saclac.OwnerCompare
   ( Image, Receipt, bindImage, bindReleaseImage, verifySections, compareOwner, capturePlan
+  , CallbackCell(..), callbackCells
   , describeLayout, describeWords, describeFields, bindingSummary
   ) where
 
@@ -13,7 +14,7 @@ import Data.Aeson (FromJSON(..), Value, object, withObject, (.:), (.:?), (.=))
 import Data.Bits (shiftL, testBit)
 import qualified Data.ByteString as B
 import qualified Data.IntSet as I
-import Data.List (group, isSuffixOf, nub, sort, sortOn)
+import Data.List (group, intercalate, isSuffixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Maybe (mapMaybe)
@@ -125,6 +126,42 @@ inside base width address = address >= base && address - base < width
 named :: Elf -> String -> Either String Symbol
 named elf name = one name [s | s <- elfSymbols elf, symbolName s == name, symbolSection s /= Undefined]
 
+verifyCapture :: Image -> B.ByteString -> Receipt -> Either String ()
+verifyCapture image captured receipt = do
+  unless (receiptElf receipt == sha256 (elfBytes (imageElf image))) (Left "capture ELF digest differs")
+  unless (receiptSnapshot receipt == sha256 captured) (Left "capture snapshot digest differs")
+  unless (length (receiptBridge receipt) == 64 && all (`elem` ("0123456789abcdef" :: String)) (receiptBridge receipt)) (Left "capture bridge digest is malformed")
+
+-- | A declared OWNER callback cell: its offset, field path and the staged symbols whose address it holds.
+data CallbackCell = CallbackCell {cellOffset :: Int, cellField :: [String], cellSymbols :: [String]}
+
+-- | Refuses unless the declared cells are exactly the layout's StockCallbackWord fields and each captured word
+-- is the address of every symbol its cell declares.
+callbackCells :: Image -> B.ByteString -> Receipt -> [CallbackCell] -> Either String (Value, Bool)
+callbackCells image captured receipt cells = do
+  verifyCapture image captured receipt
+  layout <- snapshotLayout (imageLayout image) captured
+  let found = M.fromList [(start (fieldSpan field), field) | field <- addresses layout, fieldType field == StockCallback]
+      declared = M.fromList [(cellOffset cell, cell) | cell <- cells]
+  unless (M.size declared == length cells) (Left "declared callback cells repeat an offset")
+  let path = intercalate "."
+      cellJson offset fieldPath' = object ["offset" .= offset, "field" .= path fieldPath']
+      undeclared = [cellJson offset (fieldPath field) | (offset, field) <- M.toList found, fmap cellField (M.lookup offset declared) /= Just (fieldPath field)]
+      absent = [cellJson offset (cellField cell) | (offset, cell) <- M.toList declared, fmap fieldPath (M.lookup offset found) /= Just (cellField cell)]
+      address name = either (const Nothing) (Just . symbolValue) (named (imageElf image) name)
+      miswired =
+        [ object ["offset" .= offset, "field" .= path (cellField cell), "word" .= value
+                 , "symbols" .= [object ["symbol" .= name, "address" .= address name] | name <- cellSymbols cell]]
+        | (offset, cell) <- M.toList declared, Just field <- [M.lookup offset found]
+        , let value = fromInteger (word captured (fieldSpan field)) :: Word32
+        , null (cellSymbols cell) || any ((/= Just value) . address) (cellSymbols cell) ]
+      equal = null undeclared && null absent && null miswired
+  pure (object
+    [ "verdict" .= (if equal then "equal" else "refused" :: String)
+    , "elf_sha256" .= receiptElf receipt, "snapshot_sha256" .= receiptSnapshot receipt, "cells" .= M.size found
+    , "undeclared_cells" .= undeclared, "absent_cells" .= absent, "wiring_mismatches" .= miswired
+    ], equal)
+
 capturePlan :: Elf -> String -> Either String Value
 capturePlan elf name = do
   owner <- pick name ObjectSymbol
@@ -146,8 +183,8 @@ capturePlan elf name = do
 
 compareOwner :: Image -> B.ByteString -> Receipt -> Image -> B.ByteString -> Receipt -> Either String (Value, Bool)
 compareOwner old oldBytes oldReceipt new newBytes newReceipt = do
-  verify old oldBytes oldReceipt
-  verify new newBytes newReceipt
+  verifyCapture old oldBytes oldReceipt
+  verifyCapture new newBytes newReceipt
   unless (receiptBridge oldReceipt == receiptBridge newReceipt) (Left "capture bridge digests differ")
   a <- snapshotLayout (imageLayout old) oldBytes
   b <- snapshotLayout (imageLayout new) newBytes
@@ -202,10 +239,6 @@ compareOwner old oldBytes oldReceipt new newBytes newReceipt = do
       , "new_layout" .= describeLayout b (imageOwner new) (imageReady new)
       , "plain_integer_owned_targets" .= (findIntegers "old" old oldBytes a ++ findIntegers "new" new newBytes b)
       ], status == "equal")
-  verify image captured receipt = do
-    unless (receiptElf receipt == sha256 (elfBytes (imageElf image))) (Left "capture ELF digest differs")
-    unless (receiptSnapshot receipt == sha256 captured) (Left "capture snapshot digest differs")
-    unless (length (receiptBridge receipt) == 64 && all (`elem` ("0123456789abcdef" :: String)) (receiptBridge receipt)) (Left "capture bridge digest is malformed")
   compareWord oldLayout newLayout field =
     let area = fieldSpan field
         a = fromInteger (word oldBytes area)
