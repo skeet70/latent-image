@@ -1574,6 +1574,7 @@ haskell_library(
         "BankAllowlist.hs",
         "EngineStack.hs",
         "RenderStack.hs",
+        "RegisterWalk.hs",
         "StackWalk.hs",
     ],
     ghcopts = [
@@ -1605,6 +1606,7 @@ haskell_test(
     ],
     deps = [
         ":bank-allowlist",
+        "//host:aeson",
         "//host:base",
         "//host:bytestring",
     ],

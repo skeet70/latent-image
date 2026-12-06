@@ -3,7 +3,8 @@
 -- | Qualify timer ABI cases and controls over pinned stock loaders.
 -- Aggregate mode takes --aggregate-{a,b}-{bin,symbols,placements} and
 -- --aggregate-carriers. Standalone mode also takes --owned-{a,b}-{bin,symbols}
--- and --s3d-{a,b}-{bin,symbols}.
+-- and --s3d-{a,b}-{bin,symbols}; --bank-{a,b}-{bin,symbols} map a fixed-bank body
+-- that the owned entries branch to.
 -- Both modes require --runner, --layout, --loader-a, --loader-b and --results;
 -- --cache-root defaults to the shared private-data/cache/native. The last
 -- occurrence of an option overrides Bazel defaults.
@@ -20,7 +21,8 @@ import FujiAF.StorageBudget (checkStorageBudget)
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import Replacement.RtosTimer.Layout (parseFacts)
 import Replacement.RtosTimer.Suite
-import Replacement.RtosTimer.Aggregate (Aggregate, loadAggregate)
+import Replacement.RtosTimer.Aggregate (Aggregate, CarrierInput (..), loadAggregate)
+import qualified Replacement.RtosPlatform.Aggregate as Platform
 import qualified Replacement.RtosPlatform.Union as Union
 import System.Directory (createDirectoryIfMissing, makeAbsolute)
 import System.Environment (getArgs)
@@ -43,13 +45,35 @@ main = do
     , "--aggregate-b-bin", "--aggregate-b-symbols", "--aggregate-b-placements"
     , "--aggregate-carriers"
     ]
+  aggregateFormat <- optional "--aggregate-format" >>= \value -> case value of
+    Nothing -> pure EffectiveSlice
+    Just "staged-loader" -> pure StagedLoader
+    Just other -> failH ("unknown timer aggregate format: " ++ other)
   cacheRoot <- maybe defaultNativeCacheRoot id <$> optional "--cache-root"
   resultsPath <- required "--results"
   facts <- either failH pure . parseFacts =<< B.readFile layoutPath
   loaderABytes <- B.readFile loaderA
   loaderBBytes <- B.readFile loaderB
   (ownedAImage, ownedBImage, ownedASymbols, ownedBSymbols, aggregates, ownedAPath, ownedBPath) <-
-    loadInputs loaderABytes loaderBBytes aggregatePaths
+    loadInputs aggregateFormat loaderABytes loaderBBytes aggregatePaths
+  bankPaths <- mapM optional ["--bank-a-bin", "--bank-a-symbols", "--bank-b-bin", "--bank-b-symbols"]
+  fixedBankPaths <- mapM optional ["--aggregate-bank-body", "--aggregate-bank-symbols"]
+  (bankA, bankASymbols, bankB, bankBSymbols) <- case (bankPaths, fixedBankPaths) of
+    ([Nothing, Nothing, Nothing, Nothing], [Just bodyPath, Just symbolsPath]) | not (null aggregates) -> do
+      bankSymbols <- B.readFile symbolsPath
+      body <- B.readFile bodyPath
+      fixed <- either failH pure (Platform.parseBankImage bankSymbols body)
+      let image = Image (Platform.bankBase fixed) (Platform.bankBytes fixed)
+      pure (Just image, [], Just image, [])
+    ([Nothing, Nothing, Nothing, Nothing], [Nothing, Nothing]) -> pure (Nothing, [], Nothing, [])
+    ([Just a, Just sa, Just b, Just sb], [Nothing, Nothing]) | null aggregates -> do
+      symbolsA <- parseBankSymbols sa
+      symbolsB <- parseBankSymbols sb
+      unless (not (null symbolsA) && not (null symbolsB)) (failH "bank timer symbols are empty")
+      bytesA <- B.readFile a
+      bytesB <- B.readFile b
+      pure (Just (Image (minimum (map ownedAddress symbolsA)) bytesA), symbolsA, Just (Image (minimum (map ownedAddress symbolsB)) bytesB), symbolsB)
+    _ -> failH "bank inputs must match standalone or aggregate mode"
   (s3dAImage, s3dASymbols, s3dBImage, s3dBSymbols) <-
     if null aggregates then do
       a <- required "--s3d-a-bin" >>= B.readFile
@@ -70,8 +94,8 @@ main = do
   createDirectoryIfMissing True (takeDirectory resultsPath)
   let stockA = Image 0x40000 loaderABytes
       stockB = Image 0xd0000 loaderBBytes
-  (runA, controlsA) <- runDomain scope runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA stockB ownedAImage ownedASymbols s3dAImage s3dASymbols aggregates
-  (runB, controlsB) <- runDomain scope runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB stockA ownedBImage ownedBSymbols s3dBImage s3dBSymbols aggregates
+  (runA, controlsA) <- runDomain scope runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA stockB ownedAImage (ownedASymbols ++ bankASymbols) bankA s3dAImage s3dASymbols aggregates
+  (runB, controlsB) <- runDomain scope runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB stockA ownedBImage (ownedBSymbols ++ bankBSymbols) bankB s3dBImage s3dBSymbols aggregates
   let runs = runA ++ runB
       controls = controlsA ++ controlsB
       failures =
@@ -119,6 +143,8 @@ main = do
                 , "owned_b_bin_sha256" .= sha256Hex ownedBDigest
                 , "s3d_a_bin_sha256" .= sha256Hex (sha256 (imageBytes s3dAImage))
                 , "s3d_b_bin_sha256" .= sha256Hex (sha256 (imageBytes s3dBImage))
+                , "bank_a_bin_sha256" .= fmap (sha256Hex . sha256 . imageBytes) bankA
+                , "bank_b_bin_sha256" .= fmap (sha256Hex . sha256 . imageBytes) bankB
                 ]
           , "cases" .= map caseValue runs
           , "controls" .= map controlValue controls
@@ -156,19 +182,20 @@ argumentValues flag (name : value : rest)
   | name == flag = value : argumentValues flag rest
   | otherwise = argumentValues flag (value : rest)
 
-loadInputs :: B.ByteString -> B.ByteString -> [Maybe FilePath] -> IO (Image, Image, [OwnedSymbol], [OwnedSymbol], [Aggregate], FilePath, FilePath)
-loadInputs loaderABytes loaderBBytes [Just a, Just sa, Just pa, Just b, Just sb, Just pb, Just carriers] = do
+loadInputs :: CarrierInput -> B.ByteString -> B.ByteString -> [Maybe FilePath] -> IO (Image, Image, [OwnedSymbol], [OwnedSymbol], [Aggregate], FilePath, FilePath)
+loadInputs format loaderABytes loaderBBytes [Just a, Just sa, Just pa, Just b, Just sb, Just pb, Just carriers] = do
   union <- either (failH . show) pure . Union.parseUnion =<< B.readFile carriers
-  aggregateA <- loadAggregate fixtureCodeExtents 0x40000 loaderABytes (Union.unionA union) a sa pa
-  aggregateB <- loadAggregate fixtureCodeExtents 0xd0000 loaderBBytes (Union.unionB union) b sb pb
+  aggregateA <- loadAggregate format fixtureCodeExtents 0x40000 loaderABytes (Union.unionA union) a sa pa
+  aggregateB <- loadAggregate format fixtureCodeExtents 0xd0000 loaderBBytes (Union.unionB union) b sb pb
   symbolsA <- parseAggregateSymbols sa
   symbolsB <- parseAggregateSymbols sb
   bytesA <- B.readFile a
   bytesB <- B.readFile b
-  pure (Image (minimum (map ownedAddress symbolsA)) bytesA,
-    Image (minimum (map ownedAddress symbolsB)) bytesB,
-    symbolsA, symbolsB, [aggregateA, aggregateB], a, b)
-loadInputs _ _ paths | all (== Nothing) paths = do
+  let (baseA, baseB) = case format of
+        EffectiveSlice -> (minimum (map ownedAddress symbolsA), minimum (map ownedAddress symbolsB))
+        StagedLoader -> (0x40000, 0xd0000)
+  pure (Image baseA bytesA, Image baseB bytesB, symbolsA, symbolsB, [aggregateA, aggregateB], a, b)
+loadInputs _ _ _ paths | all (== Nothing) paths = do
   a <- required "--owned-a-bin"
   b <- required "--owned-b-bin"
   sa <- required "--owned-a-symbols" >>= parseOwnedSymbols
@@ -177,4 +204,4 @@ loadInputs _ _ paths | all (== Nothing) paths = do
   ba <- B.readFile a
   bb <- B.readFile b
   pure (Image (minimum (map ownedAddress sa)) ba, Image (minimum (map ownedAddress sb)) bb, sa, sb, [], a, b)
-loadInputs _ _ _ = failH "aggregate mode requires binaries, symbols, placements for both domains and --aggregate-carriers"
+loadInputs _ _ _ _ = failH "aggregate mode requires binaries, symbols, placements for both domains and --aggregate-carriers"

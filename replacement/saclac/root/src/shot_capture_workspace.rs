@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use xm1_saclac_imaging::capture::configuration::CaptureConfiguration;
 use xm1_saclac_interface::{area_measurement::{AreaEntry, MeasuredAreas}, calc::SharedAddress, calculation::ReferenceRequest};
@@ -11,12 +11,27 @@ pub struct Workspace {
     reference: Aligned<{ ReferenceRequest::BYTES }>,
     areas: Aligned<{ 3 * AreaEntry::BYTES }>,
 }
+#[cfg(test)]
 impl Default for Workspace {
+    #[allow(unsafe_code)]
     fn default() -> Self {
-        Self { configuration: CaptureConfiguration::default(), reference: Aligned([0; ReferenceRequest::BYTES]), areas: Aligned([0; 3 * AreaEntry::BYTES]) }
+        let mut slot = core::mem::MaybeUninit::uninit();
+        Self::initialize(&mut slot);
+        unsafe { slot.assume_init() }
     }
 }
 impl Workspace {
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { configuration: _, reference: _, areas: _ } = value; };
+        use xm1_saclac_shared::{in_place::fill, place_field};
+        unsafe {
+            CaptureConfiguration::initialize(place_field!(slot, configuration));
+            fill(place_field!(place_field!(slot, reference), 0), 0);
+            fill(place_field!(place_field!(slot, areas), 0), 0);
+        }
+    }
+
     pub(crate) fn stage_reference(&mut self, request: &ReferenceRequest) -> Result<SharedAddress, AddressWidth> {
         let at = address(&self.reference.0)?;
         self.reference.0.copy_from_slice(request.bytes());

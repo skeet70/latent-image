@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::{adjust::{metering::{self, DiagnosticTrace, MeteringTables}, rate_policy, timing::LevelScale}, capture_requests, exposure::ports::{CaptureProfiles, Lens, Placement, Properties, Property}, lens_checks};
 use xm1_saclac_imaging::{capture::gains::{GainClass, GainSources}, driver::Isp};
 use xm1_saclac_interface::{area_measurement::CaptureSelection, calc::AreaGeometry, Calc, Calc1, Completion, ImageProcessor, RecordHandle};
@@ -12,8 +12,8 @@ use crate::{calculation_services::Calculation, capture_gains::Sources, geometry:
 
 // Borrow each owner only for one query: metering alternates its profile and table ports.
 struct MeteringView<'a, M, R, E, P, I, T> {
-    services: &'a RefCell<Services<M, R, E, P>>,
-    geometry: &'a RefCell<ProfileGeometry<GeometryMemory<M>, GeometryBindings<M, P, I>, T>>,
+    services: &'a InPlaceCell<Services<M, R, E, P>>,
+    geometry: &'a InPlaceCell<ProfileGeometry<GeometryMemory<M>, GeometryBindings<M, P, I>, T>>,
 }
 macro_rules! metering_port {
     ($contract:path { $($methods:tt)* }) => {

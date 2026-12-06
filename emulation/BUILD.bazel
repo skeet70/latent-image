@@ -2341,6 +2341,7 @@ haskell_binary(
     srcs = ["JudgeMain.hs"],
     main_file = "JudgeMain.hs",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    visibility = ["//replacement/rtos_platform:__pkg__"],
     deps = [
         ":case-sha256",
         ":judge-lib",
@@ -3203,9 +3204,6 @@ haskell_library(
         "//host:update-container",
         "//host:first-stage",
         "//replacement/rtos_own_first/stage:own-first-artifact",
-        "//replacement/rtos_platform:platform-artifact",
-        "//replacement/rtos_timer:root-package",
-        "//replacement/startup_artifact:startup-artifact",
         "//replacement/general_heap:general-heap-artifact",
         "//host:aeson",
         "//host:base",

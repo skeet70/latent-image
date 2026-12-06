@@ -30,7 +30,6 @@ module Emulation.ModalObservation
   , modalRequestLimit
   , preservationShadowRequest
   , parseModalBeginRequest
-  , parseModalBeginRequestForPackage
   , parseRecordedModalBeginRequest
   , modalBeginRequestJson
   , ModalPolicy (..)
@@ -49,7 +48,6 @@ module Emulation.ModalObservation
   , ModalLifetimeGuard (..)
   , ModalLifetimeSource
   , bindModalLifetimeSource
-  , bindModalLifetimeSourceForPackage
   , stockSettingsWriters
   , ownedSettingsWriters
   , modalLifetimeSourceJson
@@ -105,10 +103,6 @@ import qualified FujiAF.RamPush as Ram
 import Emulation.LoaderCode (loaderSpans)
 import qualified Emulation.ContextCatalogue as Catalogue
 import qualified RamPushLayout as Layout
-import qualified FujiAF.UpdateContainer as Update
-import qualified Replacement.RtosTimer.RootPackage as Root
-import qualified Replacement.StartupArtifact.Targets as Targets
-import qualified Replacement.StartupArtifact.Types as Startup
 import Numeric (readHex)
 
 
@@ -780,10 +774,6 @@ data BeginRequestFormat = CurrentBeginRequest | RecordedStockBeginRequest derivi
 parseModalBeginRequest :: Value -> Either String ModalRequest
 parseModalBeginRequest = parseModalBeginRequestUsing CurrentBeginRequest Catalogue.parseContextCatalogue
 
-parseModalBeginRequestForPackage :: Root.RootPackage -> Value -> Either String ModalRequest
-parseModalBeginRequestForPackage package =
-  parseModalBeginRequestUsing CurrentBeginRequest (Catalogue.parseContextCatalogueForPackage package)
-
 type CatalogueParser = Value -> [Catalogue.ContextSourceSlice] -> Either String Catalogue.ContextCatalogue
 
 parseModalBeginRequestUsing :: BeginRequestFormat -> CatalogueParser -> Value -> Either String ModalRequest
@@ -1243,18 +1233,6 @@ bindModalLifetimeSource writers manifest elfBytes loaderA loaderB = do
   catalogue <- Catalogue.bindStockContextCatalogue loaderA loaderB
   bound <- bindModalRuntimeSource writers manifest elfBytes
   bindLifetimeContext catalogue bound loaderA loaderB
-
-bindModalLifetimeSourceForPackage :: Root.RootPackage -> B.ByteString -> Ram.RamPushManifest -> B.ByteString -> Either String ModalLifetimeSource
-bindModalLifetimeSourceForPackage package finalDat manifest elfBytes = do
-  parsed <- Update.parseContainer finalDat
-  actual <- either (Left . show) Right (Targets.extractPreTable (Update.parsedParts parsed))
-  let expected target = Targets.targetOf (Root.packageTargets package) target
-  forM_ [Startup.LoaderA, Startup.LoaderB] $ \target ->
-    unless (M.lookup target actual == Just (expected target))
-      (Left "modal lifetime final DAT loaders differ from the admitted root platform package")
-  bound <- bindModalRuntimeSource stockSettingsWriters manifest elfBytes
-  catalogue <- Catalogue.bindOwnedUnionContextCatalogueForPackage package
-  bindLifetimeContext catalogue bound (expected Startup.LoaderA) (expected Startup.LoaderB)
 
 bindLifetimeContext :: Catalogue.ContextCatalogue -> ModalRuntimeSource -> B.ByteString -> B.ByteString -> Either String ModalLifetimeSource
 bindLifetimeContext catalogue (ModalRuntimeSource source) loaderA loaderB = do

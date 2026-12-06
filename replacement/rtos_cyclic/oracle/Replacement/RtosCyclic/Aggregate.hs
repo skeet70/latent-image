@@ -103,7 +103,18 @@ admissionControls :: [ControlRun]
 admissionControls = [ControlRun "aggregate-admission" name "binding" holds | (name, holds) <- checks]
   where
     entry = U.Entry U.Cyclic "configure" (R.GuestAddress 0x1000) "body" ".text.body" "veneer" False A.LoaderBody
-    domain = U.DomainMap R.DomainA (R.GuestAddress 0x1000) 0x20 [entry] [U.Carrier U.Cyclic (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1020))] [] []
+    domain = U.DomainMap
+      { U.mapDomain = R.DomainA
+      , U.mapBase = R.GuestAddress 0x1000
+      , U.mapSize = 0x20
+      , U.mapEntries = [entry]
+      , U.mapCarriers = [U.Carrier U.Cyclic (R.Extent (R.GuestAddress 0x1000) (R.GuestAddress 0x1020))]
+      , U.mapExternals = []
+      , U.mapDemand = []
+      , U.mapStockWords = []
+      , U.mapPrunedEntries = []
+      , U.mapRootStock = []
+      }
     veneer = A.AggregateSymbol "veneer" 0x1000 4
     body = A.AggregateSymbol "body" 0x1004 8
     placements = [A.SectionPlacement 0x1004 8 ".text.body", A.SectionPlacement 0x100c 4 ".rodata.table"]

@@ -34,7 +34,7 @@ import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:))
 import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
-import Data.List (isPrefixOf, sortOn)
+import Data.List (sortOn)
 import Data.Maybe (isJust)
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
@@ -1212,7 +1212,7 @@ caseSpec contract facts executing role loader owned one
       , caseExpectedMemory = [(RegionId "caller-frame", callerBytes)]
       , caseIgnoredMemory = []
       , caseCp14Identity = Just (if executing == DomainA then 0x4003 else 0x4004)
-      , caseKernel = Just (KernelCase (maybe plainLimit id budget) (if arrival then Just (wire stopAddress) else Nothing) (Just 0x80001234) (Just 0) (Just 0) ignored stacks)
+      , caseKernel = Just (KernelCase (maybe plainLimit id budget) (if arrival then Just (wire stopAddress) else Nothing) (Just 0x80001234) (Just 0) (Just 0) ignored stacks Nothing Nothing)
       }
   where
     expectation = expectationOf role one
@@ -1223,7 +1223,7 @@ caseSpec contract facts executing role loader owned one
       | arrival = [(Pc, stopAddress), (Sp, targetStack)]
       | otherwise = [(R0, expectationResult expectation)]
     extra = wakerCodeExtents executing one ++ [(timerRemoval executing, 0x6c) | contract == OwnedTimer]
-    placementFunctions = [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- imagePlacements owned, ".text." `isPrefixOf` Agg.placementSection placement]
+    placementFunctions = [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- imagePlacements owned, Agg.placementExecutable placement]
     allocated = symbolSpans owned ++ [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- imagePlacements owned]
     overlaps (left, size) (right, bytes) = left < right + bytes && right < left + size
     preserved = [extent | extent <- retained executing ++ extra, role /= OwnedRole || not (any (overlaps extent) allocated)]

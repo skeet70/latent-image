@@ -20,6 +20,7 @@ import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress 
 import Replacement.RtosPlatform.Artifact
 import Replacement.RtosPlatform.Bank
 import Replacement.RtosPlatform.Place
+import Replacement.RtosPlatform.Retained
 import Replacement.RtosPlatform.Union
 import qualified Replacement.RtosPlatform.Aggregate as Aggregate
 import System.Environment (getArgs)
@@ -27,12 +28,27 @@ import System.Environment (getArgs)
 synthetic :: Union
 synthetic = Union 0xe7f000f0 domainA domainB []
   where
-    domainA = DomainMap DomainA (GuestAddress 0x40000) 0xdae0 [entry 0x40430 "body_a" "veneer_a"] [Carrier FixedPool (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] [] [Demand FixedPool "body_a" 0x20]
-    domainB = DomainMap DomainB (GuestAddress 0xd0000) 0xdaa0 [entry 0xd0430 "body_b" "veneer_b"] [Carrier FixedPool (Extent (GuestAddress 0xd0430) (GuestAddress 0xd0530))] [] [Demand FixedPool "body_b" 0x20]
+    domain role base body veneer = DomainMap
+      { mapDomain = role
+      , mapBase = GuestAddress base
+      , mapSize = if role == DomainA then 0xdae0 else 0xdaa0
+      , mapEntries = [entry (base + 0x430) body veneer]
+      , mapCarriers = [Carrier FixedPool (Extent (GuestAddress (base + 0x430)) (GuestAddress (base + 0x530)))]
+      , mapExternals = []
+      , mapDemand = [Demand FixedPool body 0x20]
+      , mapStockWords = []
+      , mapPrunedEntries = []
+      , mapRootStock = []
+      }
+    domainA = domain DomainA 0x40000 "body_a" "veneer_a"
+    domainB = domain DomainB 0xd0000 "body_b" "veneer_b"
     entry at symbol veneer = Entry FixedPool "test" (GuestAddress at) symbol (".text." ++ symbol) veneer False Aggregate.LoaderBody
 
 linkedFor :: Union -> Linked
-linkedFor _ = Linked (bin (GuestAddress 0x40430)) (symbols (GuestAddress 0x40430) "veneer_a" "body_a") "" [(0x40460, 8)] (bin (GuestAddress 0xd0430)) (symbols (GuestAddress 0xd0430) "veneer_b" "body_b") "" [(0xd0460, 8)] bankSymbolsText
+linkedFor _ = Linked (bin (GuestAddress 0x40430)) (symbols (GuestAddress 0x40430) "veneer_a" "body_a") "" [(0x40460, 8)] noOwned (bin (GuestAddress 0xd0430)) (symbols (GuestAddress 0xd0430) "veneer_b" "body_b") "" [(0xd0460, 8)] noOwned bankSymbolsText
+
+noOwned :: OwnedLink
+noOwned = OwnedLink [] []
 
 -- | The record's first body byte.
 bodyStart, familyA, familyB, bodyEnd :: Word32
@@ -68,7 +84,7 @@ bankUnion = synthetic
 -- | Platform links whose only owned bytes are the bank-entry veneers.
 bankLinked :: Word32 -> Word32 -> Linked
 bankLinked targetA targetB =
-  Linked (veneerBin 0x40430 targetA) (veneerSymbol 0x40430 "veneer_a") "" [] (veneerBin 0xd0430 targetB) (veneerSymbol 0xd0430 "veneer_b") "" [] bankSymbolsText
+  Linked (veneerBin 0x40430 targetA) (veneerSymbol 0x40430 "veneer_a") "" [] noOwned (veneerBin 0xd0430 targetB) (veneerSymbol 0xd0430 "veneer_b") "" [] noOwned bankSymbolsText
   where
     veneerBin at target = U.putWord32 (branchWord at target) <> B.replicate 0xfc 0
     veneerSymbol at veneer = C.pack (hex at ++ " 00000004 T " ++ veneer ++ "\n")
@@ -105,7 +121,8 @@ fixtureLoader domain =
 withLink :: Union -> Linked -> Either StageError (CanonicalSource, Admitted, Staged)
 withLink union linked = do
   source <- sourceFor
-  admitted <- admit union source linked
+  bank <- either (Left . BankRejected) Right (parseBank (linkedBankSymbols linked))
+  admitted <- admit union source linked (RetainedImages [] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0))
   staged <- stage admitted
   pure (source, admitted, staged)
 
@@ -136,6 +153,87 @@ main = do
       expectLeft name predicate result = case result of
         Left err -> check name (predicate err)
         Right _ -> check name False
+  let literalUser = GuestAddress 0x40420
+      startupUnion = synthetic
+        { unionA = (unionA synthetic)
+            { mapCarriers = [Carrier KernelStartup (Extent (GuestAddress 0x40430) (GuestAddress 0x40530))] }
+        }
+      retainedRead = U.putWord32 0xe59f001c
+      unscoped union = retainedScope union M.empty M.empty
+  expectLeft "retained literal read into a replacement carrier refuses admission"
+    (\err -> case err of RetainedReference DomainA _ -> True; _ -> False)
+    (admitRetained (unscoped startupUnion) startupUnion literalUser retainedRead)
+  check "retained literal read outside the replacement carrier passes"
+    (admitRetained (unscoped startupUnion) startupUnion literalUser (U.putWord32 0xe51f001c) == Right ())
+  let rootUnion = synthetic { unionA = (unionA synthetic) { mapRootStock = [Extent (GuestAddress 0x40000) (GuestAddress 0x40440)] } }
+      stockLoader = B.replicate 0x600 0
+      pooledLoader = B.concat [B.replicate 0x434 0, U.putWord32 0xe7f000f0, B.replicate 0xc 0, U.putWord32 0xe7f000f0, B.replicate 0x1b8 0]
+      rootScope = retainedScope rootUnion (M.fromList [(DomainA, stockLoader), (DomainB, B.empty)]) (M.fromList [(DomainA, pooledLoader), (DomainB, B.empty)])
+      retainedWord value = admitRetained rootScope rootUnion (GuestAddress 0x61c400) (U.putWord32 value)
+  expectLeft "a retained word reaching a word Root left stock and pooling overwrites refuses admission"
+    (\err -> case err of RetainedReference DomainA (Reference _ AddressWord (Extent (GuestAddress 0x40434) _)) -> True; _ -> False)
+    (retainedWord 0x40434)
+  check "a retained word reaching a word Root wrote passes admission"
+    (retainedWord 0x40444 == Right ())
+  let protectedUnion = startupUnion { unionA = (unionA startupUnion) { mapStockWords = [GuestAddress 0x40444] } }
+  expectLeft "retained word cannot be part of a link region"
+    (\err -> case err of StockWordInCarrier DomainA (GuestAddress 0x40444) _ -> True; _ -> False)
+    (parseUnion (encodeUnion protectedUnion))
+  let adapter = GuestAddress 0x412bc
+      publisher = OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30102bc, 0xe3400004, 0xe5810018]))] []
+      prunedUse kind site err = case err of
+        OwnedPrunedReference DomainA (Reference (GuestAddress at) found (Extent start _)) -> at == site && found == kind && start == adapter
+        _ -> False
+  expectLeft "owned code publishing a pruned adapter address refuses admission"
+    (prunedUse WideAddress 0x40504) (admitOwnedReferences DomainA [adapter] publisher)
+  expectLeft "an adapter derived by ADD from a split MOVW/MOVT refuses admission"
+    (\err -> case err of OwnedPrunedReference DomainA (Reference (GuestAddress 0x4050c) WideAddress (Extent (GuestAddress 0x412cc) _)) -> True; _ -> False)
+    (admitOwnedReferences DomainA [GuestAddress 0x412cc]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xe59f00a0, 0xe3402004, 0xe2823010]))] []))
+  expectLeft "an adapter derived by ADD from a callee-saved literal after a call and a barrier refuses admission"
+    (prunedUse WideAddress 0x4050c)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe59f6008, 0xebfffffd, 0xf57ff04f, 0xe2863010, 0x000412ac]))] []))
+  expectLeft "a MOVW/MOVT pair split by CPSID I refuses admission"
+    (prunedUse WideAddress 0x40508)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xf10c0080, 0xe3402004, 0xe12fff1e]))] []))
+  expectLeft "a literal reaching an ADD only through a taken conditional branch refuses admission"
+    (prunedUse WideAddress 0x40514)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32
+        [0xe59f6018, 0xe3500000, 0x0a000001, 0xe3a03000, 0xea000000, 0xe2863010, 0xe12fff33, 0xe12fff1e, 0x000412ac]))] []))
+  expectLeft "a MOVW/MOVT pair split by MSR refuses admission"
+    (prunedUse WideAddress 0x40508)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xe121f000, 0xe3402004, 0xe12fff1e]))] []))
+  expectLeft "a MOVW/MOVT pair split by LDREX of another register refuses admission"
+    (prunedUse WideAddress 0x40508)
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe30122bc, 0xe1901f9f, 0xe3402004, 0xe12fff1e]))] []))
+  check "a call drops an argument register's value"
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe59f3008, 0xebfffffd, 0xe2833010, 0xe12fff1e, 0x000412ac]))] []) == Right ())
+  check "a relocated owned address placed over a pruned entry passes"
+    (admitOwnedReferences DomainA [adapter] publisher
+      { ownedRelocations = [Relocated (GuestAddress site) adapter AddressWord SectionSymbol | site <- [0x40500, 0x40504]] } == Right ())
+  expectLeft "an owned literal-pool word holding a pruned entry refuses admission"
+    (prunedUse AddressWord 0x40508)
+    (admitOwnedReferences DomainA [adapter] (OwnedLink [(GuestAddress 0x40500, B.concat (map U.putWord32 [0xe59f3000, 0xe12fff33, 0x000412bc]))] []))
+  expectLeft "a relocation to an absolute symbol at a pruned entry refuses admission"
+    (prunedUse DirectBranch 0x40500)
+    (admitOwnedReferences DomainA [adapter] (OwnedLink [(GuestAddress 0x40500, U.putWord32 0xeb00036d)] [Relocated (GuestAddress 0x40500) adapter DirectBranch AbsoluteSymbol]))
+  let outsideAt = OwnedLink . pure . (,) (GuestAddress 0x411b4) . B.concat . map U.putWord32
+  expectLeft "an unrelocated ADD from the PC that leaves its section for a pruned entry refuses admission"
+    (prunedUse PcAddress 0x411b4) (admitOwnedReferences DomainA [adapter] (outsideAt [0xe28f0c01, 0xe12fff1e] []))
+  expectLeft "an unrelocated PC-relative load of a pruned entry outside its section refuses admission"
+    (prunedUse LiteralRead 0x411b4) (admitOwnedReferences DomainA [adapter] (outsideAt [0xe59f0100, 0xe12fff1e] []))
+  check "an ADD from the PC to owned code placed over a pruned entry passes"
+    (admitOwnedReferences DomainA [adapter]
+      (OwnedLink [(GuestAddress 0x412b0, B.concat (map U.putWord32 [0xe28f0004, 0xe12fff1e, 0xe1a00000, 0xe12fff1e]))] []) == Right ())
+  let carrierImports = "{\"fill_word\":\"0xe7f000f0\",\"domains\":{\"a\":{\"carriers\":[],\"entries\":[{\"address\":\"0x40430\",\"symbol\":\"kept\"},{\"address\":\"0x40440\",\"symbol\":\"pruned\"}],\"pruned_entries\":[\"0x40440\"]},\"b\":{\"carriers\":[],\"entries\":[]}}}"
+  check "fixed-bank imports exclude pruned loader entries"
+    (fmap (map Aggregate.carrierEntrySymbol . Aggregate.carrierEntriesA) (Aggregate.parseCarrierUnion carrierImports) == Right ["kept"])
   case arguments of
     [carriersPath, symbolsAPath, symbolsBPath] -> do
       carriersBytes <- B.readFile carriersPath
@@ -213,6 +311,15 @@ main = do
       check "candidate DAT differs" (stagedDat staged /= fixtureDat)
       check "restore yields the fixture" (restore admitted (stagedDat staged) == Right fixtureDat)
       check "confined candidate changes only the carrier" (confineChanges admitted (stagedDat staged) == Right ())
+      let rootStockUnion = synthetic { unionA = (unionA synthetic) { mapRootStock = [Extent (GuestAddress 0x40000) (GuestAddress 0x40600)] } }
+          imagesWith word = case parseBank bankSymbolsText of
+            Right bank -> RetainedImages [(GuestAddress 0x61c400, U.putWord32 word)] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0)
+            Left _ -> RetainedImages [] B.empty
+      expectLeft "a stock image word reaching a word Root left stock and pooling overwrites refuses admission"
+        (\err -> case err of RetainedReference DomainA (Reference (GuestAddress 0x61c400) AddressWord _) -> True; _ -> False)
+        (admit rootStockUnion source (linkedFor synthetic) (imagesWith 0x40460))
+      check "a stock image word outside the retained scope passes admission"
+        (either (const False) (const True) (admit rootStockUnion source (linkedFor synthetic) (imagesWith 0x40600)))
       check "staged loader differs from stock" (stagedLoader staged DomainA /= sourceLoaders source M.! DomainA)
       check "staged loader B differs from stock" (stagedLoader staged DomainB /= sourceLoaders source M.! DomainB)
       case canonicalSource (stagedDat staged) (stagedLoader staged DomainA) (stagedLoader staged DomainB) of
@@ -381,7 +488,7 @@ encodeUnion union = C.pack ("{\"schema\":1,\"fill_word\":\"0xe7f000f0\"" ++ rese
     reservedJson = case unionReserved union of
       [] -> ""
       groups -> ",\"reserved_prefixes\":{" ++ comma ["\"" ++ groupLabel g ++ "\":" ++ list (map (\name -> "\"" ++ name ++ "\"") names) | (g, names) <- groups] ++ "}"
-    domainJson dm = "{\"loader_base\":\"" ++ addressText (mapBase dm) ++ "\",\"loader_size\":" ++ show (mapSize dm) ++ ",\"entries\":" ++ list (map entryJson (mapEntries dm)) ++ ",\"carriers\":" ++ list (map carrierJson (mapCarriers dm)) ++ ",\"externals\":" ++ list (map externalJson (mapExternals dm)) ++ ",\"demand\":" ++ list (map demandJson (mapDemand dm)) ++ "}"
+    domainJson dm = "{\"loader_base\":\"" ++ addressText (mapBase dm) ++ "\",\"loader_size\":" ++ show (mapSize dm) ++ ",\"entries\":" ++ list (map entryJson (mapEntries dm)) ++ ",\"carriers\":" ++ list (map carrierJson (mapCarriers dm)) ++ ",\"externals\":" ++ list (map externalJson (mapExternals dm)) ++ ",\"demand\":" ++ list (map demandJson (mapDemand dm)) ++ ",\"stock_words\":" ++ list [show (addressText word) | word <- mapStockWords dm] ++ "}"
     list xs = "[" ++ comma xs ++ "]"
     comma [] = ""
     comma [x] = x

@@ -4,7 +4,6 @@ module Emulation.ContextCatalogue
   , bindStockContextCatalogue, bindOwnedUnionContextCatalogue
   , parseContextCatalogue, contextCatalogueTag, contextCatalogueProvenance
   , ContextCatalogueKind (..), contextCatalogueKind
-  , bindOwnedUnionContextCatalogueForPackage, parseContextCatalogueForPackage
   , validateRecordedStockLoaderDigests
   , CatalogueInstruction, contextCatalogueInstructions, stockContextInstructions
   , catalogueInstructionAddress, catalogueInstructionBytes
@@ -23,13 +22,9 @@ import Emulation.WatchObservation (WatchAddress, watchAddress, watchAddressValue
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.RtosOwnFirst.Regions as R
-import qualified Replacement.RtosPlatform.Artifact as Platform
-import qualified Replacement.RtosTimer.RootPackage as Root
-import qualified Replacement.StartupArtifact.Targets as Targets
-import qualified Replacement.StartupArtifact.Types as Startup
 
 data ContextCatalogue = StockCatalogue | OwnedUnionCatalogue CatalogueAuthority [DomainCatalogue] deriving (Eq)
-data CatalogueAuthority = ReviewedCompleteInputs | AdmittedRootInputs | ReviewedImmutableFragments deriving (Eq)
+data CatalogueAuthority = ReviewedCompleteInputs | ReviewedImmutableFragments deriving (Eq)
 data DomainCatalogue = DomainCatalogue R.Domain SHA.Sha256 SHA.Sha256 deriving (Eq)
 data ContextCatalogueKind = StockContextCatalogue | OwnedUnionContextCatalogue deriving (Eq)
 data OwnedUnionCatalogueInputs = OwnedUnionCatalogueInputs
@@ -79,21 +74,6 @@ bindOwnedUnionContextCatalogue inputs = do
     pin artifact bytes = do
       expected <- artifactDigest artifact
       unless (SHA.sha256 bytes == expected) (Left "owned-union context catalogue source identity differs")
-
-bindOwnedUnionContextCatalogueForPackage :: Root.RootPackage -> Either String ContextCatalogue
-bindOwnedUnionContextCatalogueForPackage package = do
-  let staged = Root.packagePlatform package
-      linked = Platform.admittedLinked (Platform.stagedAdmitted staged)
-      loader domain target = do
-        let actual = Targets.targetOf (Root.packageTargets package) target
-        expected <- maybe (Left "admitted root package lacks its platform loader") Right
-          (M.lookup domain (Platform.stagedLoaders staged))
-        unless (actual == expected) (Left "root package context loader differs from its admitted platform")
-        pure actual
-  loaderA <- loader R.DomainA Startup.LoaderA
-  loaderB <- loader R.DomainB Startup.LoaderB
-  admitOwnedCatalogue AdmittedRootInputs (OwnedUnionCatalogueInputs loaderA loaderB
-    (Platform.linkedSymbolsA linked) (Platform.linkedSymbolsB linked))
 
 domainInputs :: OwnedUnionCatalogueInputs -> R.Domain -> (B.ByteString, B.ByteString)
 domainInputs inputs domain = case domain of
@@ -179,7 +159,6 @@ contextCatalogueProvenance catalogue = object
   , "source_authority" .= case catalogue of
       StockCatalogue -> ("pinned-stock-loader-pair" :: T.Text)
       OwnedUnionCatalogue ReviewedCompleteInputs _ -> "reviewed-complete-inputs"
-      OwnedUnionCatalogue AdmittedRootInputs _ -> "admitted-root-package"
       OwnedUnionCatalogue ReviewedImmutableFragments _ -> "reviewed-immutable-fragments"
   ]
 
@@ -236,19 +215,3 @@ ownedInstructions =
   , instruction 0xd3848 0xe5832000, instruction 0xd2440 0xe5835000
   ]
   where instruction address word = CatalogueInstruction (R.GuestAddress address) (EncodedInstruction word)
-
-parseContextCatalogueForPackage :: Root.RootPackage -> Value -> [ContextSourceSlice] -> Either String ContextCatalogue
-parseContextCatalogueForPackage package value slices = do
-  unless (value == String "owned_union") (Left "admitted-root lifetime requires the owned_union catalogue")
-  catalogue <- bindOwnedUnionContextCatalogueForPackage package
-  let expected =
-        [ ContextSourceSlice (watchAddress (fromIntegral low))
-            (B.take (fromIntegral (high - low)) (B.drop (fromIntegral (low - fromIntegral base)) loader))
-        | (target, base, size) <- [(Startup.LoaderA, 0x40000 :: Word32, 0xdae0), (Startup.LoaderB, 0xd0000, 0xdaa0)]
-        , let loader = Targets.targetOf (Root.packageTargets package) target
-        , (low, high) <- loaderSpans (fromIntegral base) size ]
-      same (ContextSourceSlice first firstBytes) (ContextSourceSlice second secondBytes) =
-        first == second && firstBytes == secondBytes
-  unless (length slices == length expected && and (zipWith same slices expected))
-    (Left "owned-union lifetime fragments differ from their admitted root package")
-  pure catalogue

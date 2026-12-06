@@ -36,8 +36,10 @@
           "image": "//replacement/first_stage:first-stage-fixed-image",
           "kind": "export",
           "symbols": [
+            "xm1_first_stage_fixed_image_crc",
             "xm1_first_stage_fixed_image_halt",
             "xm1_first_stage_fixed_image_load",
+            "xm1_first_stage_fixed_image_pio_copy",
             "xm1_first_stage_log_timestamp",
             "xm1_first_stage_main",
             "xm1_first_stage_storage_init",
@@ -326,6 +328,7 @@
           "symbols": [
             "__first_stage_end",
             "__first_stage_start",
+            "xm1_first_stage_fixed_image_crc_end",
             "xm1_first_stage_log_read",
             "xm1_first_stage_log_store"
           ],

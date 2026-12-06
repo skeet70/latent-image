@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RtosTimer.BankPackage
   ( RecipeEditPackage, RecipeEditSources (..), GetterBinding, BankAddress (..), BankExtent
-  , bindRecipeEditPackage, getterBinding, getterEntry, getterExtent, getterCodeDigest
+  , bindRecipeEditPackage, getterBinding, getterEntry, getterExtent
   , extentStart, extentEnd, recipeEditLinkerInclude, packageIdentityValue
   , packageElfBytes, packageRuntimeBytes, packageAllocation
   , loadRecipeEditPrepublication, packagePublications, packageBankVariant, packageEditArms

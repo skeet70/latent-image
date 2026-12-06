@@ -10,6 +10,8 @@ mod engine;
 mod fixed_crc;
 #[cfg(fixed_image)]
 mod fixed_image;
+#[cfg(fixed_image)]
+mod fixed_read;
 
 use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};

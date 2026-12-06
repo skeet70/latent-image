@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use xm1_kernel::{Backend, Context, FlagBits, TaskFlags, TaskId, Timeout};
 use xm1_saclac_interface::{lens_effect, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor, ImageProcessorRequest, ImgDc, ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcOperation, LensDcRequest, PeerOperation, Statistics, StatisticsRequest, stock::{parameters, StockCallbackWord}};
@@ -32,8 +32,16 @@ pub struct Peers<'a, M, B: Backend, L> {
     callbacks: Callbacks,
 }
 impl<'a, M, B: Backend, L> Peers<'a, M, B, L> {
-    pub const fn new(poster: &'a Poster<B>, machine: M, lens: L, callbacks: Callbacks) -> Self {
-        Self { poster, machine, lens, callbacks }
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, poster: &'a Poster<B>, machine: M, lens: L,
+        adjustment: StockCallbackWord, lens_callback: StockCallbackWord, subject: StockCallbackWord,
+    ) {
+        let _ = |value: &Self| { let Self { poster: _, machine: _, lens: _, callbacks: Callbacks { adjustment: _, lens: _, subject: _ } } = value; };
+        use xm1_saclac_shared::{place_field, place_fields};
+        unsafe {
+            place_fields!(slot; poster = poster, machine = machine, lens = lens);
+            place_fields!(place_field!(slot, callbacks); adjustment = adjustment, lens = lens_callback, subject = subject);
+        }
     }
 }
 

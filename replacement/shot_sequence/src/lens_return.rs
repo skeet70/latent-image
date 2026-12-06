@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the lens return after a capture: it publishes the capture into its record,
 //! restores the saved calculation or the saved slot positions, asks for a reference calculation
 //! when neither will do, and moves the lens back to the first slot's reference.
 
+use core::mem::MaybeUninit;
 use crate::boundary::{Lens, LensReading};
 use crate::capture_boundary::{
     CalcLibrary, CalculationResult, CaptureClient, CaptureDiagnostics, CaptureParameters, CaptureRecords, CaptureTrace, LensGeometry, LensMoves,
@@ -12,6 +13,7 @@ use crate::capture_boundary::{
 use crate::ports::{LensMove, ReturnEffect, ReturnQuery};
 use xm1_saclac_interface::calculation::{ReferenceLimits, ReferenceRequest};
 use xm1_saclac_interface::RecordHandle;
+use xm1_saclac_shared::{place_field, place_fields};
 
 /// Slots whose positions a capture saves for the lens return.
 pub const SAVED_SLOTS: usize = 3;
@@ -73,6 +75,15 @@ impl Default for LensReturn {
 impl LensReturn {
     pub const fn new() -> Self {
         Self { record: None, request: ReferenceRequest::from_bytes([0; ReferenceRequest::BYTES]), lens_state: 0, target: 0, delta: 0, speed: 0 }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, request: _, lens_state: _, target: _, delta: _, speed: _ } = value; };
+        unsafe {
+            place_fields!(slot; record = None, lens_state = 0, target = 0, delta = 0, speed = 0);
+            ReferenceRequest::initialize_zero(place_field!(slot, request));
+        }
     }
 
     pub fn effect<P: ReturnBoundary>(&mut self, effect: ReturnEffect, parameters: &CaptureParameters, point: &ReturnPoint, shot: &mut impl ReturnShot<P>, boundary: &mut P) {

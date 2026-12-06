@@ -11,6 +11,29 @@ This report answers whether projects listed at [arewertosyet.com](https://arewer
 - Cross-core facts that are established: shared locks built from LDREX/STREX, a startup completion store with DSB, activation notifying the peer through `0x433e4/0xd33e4`, and private TCM with banked state [Draft:59-61; Map A.4]. Physical coherence, notification registers and lost-wake races are open [Draft:59-61].
 - Rust toolchain: the pinned rustc 1.98.1 targets `armv7r-none-eabi` with `-C target-cpu=cortex-r4f`. It builds `core` and `compiler_builtins` itself and compiles one crate root per Bazel macro, with no registry or network [`replacement/toolchain/README.md:3,20-28`]. **[INFERENCE]** Any third-party crate or C kernel has to be vendored into the Bazel graph. `docs/principles.md:29` forbids parallel CMake/Cargo-style builds, which rules out west/CMake and cargo build scripts as the build of record.
 
+#### Stock task-stack touched depths
+
+On stock X-M1 1.50 body B, all 16 sampled stock task stacks decoded after card-backed AF, capture, save and playback in the same boot (E-BODY-B-STOCK-STACKS-150). Each stack retained at least 16 bytes of its painted prefix. These are changed-memory depth lower bounds, not minimum stack-pointer readings or a guarantee of headroom.
+
+| Task | Touched / arena bytes |
+| --- | ---: |
+| 1 | 1,196 / 3,072 |
+| 2 | 1,628 / 4,096 |
+| 3 | 1,600 / 4,096 |
+| 4 | 1,388 / 4,096 |
+| 7 | 1,068 / 3,072 |
+| 33 | 2,328 / 4,096 |
+| 35 | 196 / 3,072 |
+| 36 | 420 / 3,072 |
+| 43 | 2,440 / 4,096 |
+| 55 | 1,860 / 3,072 |
+| 56 | 236 / 5,120 |
+| 62 (domain B) | 188 / 4,096 |
+| 64 | 188 / 3,072 |
+| 72 | 544 / 3,072 |
+| 73 | 1,592 / 4,096 |
+| 80 | 216 / 3,072 |
+
 ### 1.2 Service ABI that retained callers keep using
 
 - Each root has **97 callable slots**: 93 at `0..0x170` plus four extensions at `+0x1618..+0x1624`. It also holds a tick pointer at `+0x174`, 120 eleven-word descriptors from `+0x178` and a stack-top word at `+0x1628`, for a total of 1,419 words [Draft:11; Map A.1].
@@ -995,7 +1018,7 @@ The current timer host suite passes 17 cases and the combined cyclic/app suite p
 
 The current aggregate stages and restores the canonical DAT with changes confined to the declared carrier union and checksum. `private-data/scratch/TimerAppSystemJoin/root-closure-stage-01/` retains the staged DAT, loaders, frame contract and `join-admission.json`; `root-closure-packet.json` separates current source/build/file-only results from earlier native receipts. The actual staged A loader passes the packaged join's `--admission-only` smoke with `runtime_executed: false`. The frame contract closes timer initialize/insert/remove and cyclic configure/create in both domains; tick and the remaining cyclic entries retain their exact indirect-call premises. No guest or system boot was executed for this package.
 
-**Composed root source and host closure.** `//replacement/rtos_timer:stage-root-platform` binds the actual nine J5 pieces, including reduced-bound task storage, owned root and app image4 spans, before staging both aggregate loaders. It preserves the source-bound J5 guard and appends only the admitted app residency spans. It rejects intersecting carriers, preserves non-loader targets and requires inverse platform restoration to recover the admitted startup DAT. The nested startup runtime witnesses remain explicitly pre-platform. Host closure passed eight targets in `626c3892-04c2-4dac-abea-1e3394bd8900`; guard repair passed in `368ac920-b6a4-4d07-b0bb-0415ce254fdd`; the app workspace repair built and passed admission tests in `61a193b2-e057-49a3-8fd1-0df9ce9a1b6b`. All builds used jobs4/testjobs2 under the unchanged 6 GiB cap. No SDK rebuild was required.
+**Composed root source and host closure (historical: `stage-root-platform` has been removed; the pooled loaders are staged by `//replacement/rtos_platform:stage-platform`, see [replacement/rtos.md](../replacement/rtos.md#kernel-groups-in-the-pooled-loaders)).** `//replacement/rtos_timer:stage-root-platform` bound the actual nine J5 pieces, including reduced-bound task storage, owned root and app image4 spans, before staging both aggregate loaders. It preserved the source-bound J5 guard and appended only the admitted app residency spans. It rejected intersecting carriers, preserved non-loader targets and required inverse platform restoration to recover the admitted startup DAT. The nested startup runtime witnesses remained explicitly pre-platform. Host closure passed eight targets in `626c3892-04c2-4dac-abea-1e3394bd8900`; guard repair passed in `368ac920-b6a4-4d07-b0bb-0415ce254fdd`; the app workspace repair built and passed admission tests in `61a193b2-e057-49a3-8fd1-0df9ce9a1b6b`. All builds used jobs4/testjobs2 under the unchanged 6 GiB cap. No SDK rebuild was required.
 
 **Actual composed artifact.** `TimerAppSystemJoin/root-closure-composed-01/composed.DAT` is `ae134290bf12804cf55a8d496573dd2b8e0702b434c3e824a9ad07b9dad51aea`; final image4 is `362b6f3f527c82b2cea41bd38cb4b7c9e7074d76fd9c32718482e4a1ca8b0b3d`. Mandatory in-memory inverse restoration and exact packaged loader/final-app admission passed. The guarded file stage retained 47,034,368 bytes before admission/packet metadata and observed 84,770,816 bytes of transient codec allocation, below the 64 MiB retained and 512 MiB transient allowances. The original closed 38,604,800-byte loader-only stage remains unchanged.
 
@@ -1317,7 +1340,7 @@ The current event-flag union exposes a separate native admission boundary. The s
 
 At the first attempt, the native contract allowed 64 regions, each with one permission and observation identity. The invocation refused before owned execution; it is not a scheduler-behavior verdict. Its exact case and address/permission reduction are retained under `private-data/scratch/PlatformComposition/runs/20261115T211022Z-aggregate-dispatcher-smoke/`. Keeping all 67 intervals requires more representational entries, not broader permissions or additional mapped bytes.
 
-Changed-path host qualification passes `platform-tests`, `startup-artifact-tests`, `root-package-tests` and `candidate-composition-tests`. Actual staging reproduces DAT `a78209f93a96ad9e436e00369c31ac3729df04820eab3ecf928d54b4e857f797` and loaders `fe28e845a4a2376e81e7b6d9e68bf065f599569539072fdab10bef3f9e9cc22f` / `43cf5c574095362253009cda1f5a444ace9c5e41e695d2fbc0e658cc2f6bdf7e` through the repaired admission path. The owned full-system scheduler observer completes its reset/menu smoke with exit 0 on that staged DAT (`20261115T211158Z-staged-platform-boot`). The run receipt retains the observation digest `0b94982c4f75fabb1223997998a524d4719c2be70c4cce194107babd47bac33b`; the raw observation was expired on successful close. This is execution and route smoke, not fresh per-call semantic judgment or a new stock/owned comparison. Whole-kernel retirement, contiguous placement, object/arena lifetime, physical laws and natural initialization/context closure remain open.
+Historical (`root-package-tests` and `candidate-composition-tests` have been removed with their packagers): changed-path host qualification passed `platform-tests`, `startup-artifact-tests`, `root-package-tests` and `candidate-composition-tests`. Actual staging reproduced DAT `a78209f93a96ad9e436e00369c31ac3729df04820eab3ecf928d54b4e857f797` and loaders `fe28e845a4a2376e81e7b6d9e68bf065f599569539072fdab10bef3f9e9cc22f` / `43cf5c574095362253009cda1f5a444ace9c5e41e695d2fbc0e658cc2f6bdf7e` through the repaired admission path. The owned full-system scheduler observer completed its reset/menu smoke with exit 0 on that staged DAT (`20261115T211158Z-staged-platform-boot`). The run receipt retains the observation digest `0b94982c4f75fabb1223997998a524d4719c2be70c4cce194107babd47bac33b`; the raw observation was expired on successful close. This is execution and route smoke, not fresh per-call semantic judgment or a new stock/owned comparison. Whole-kernel retirement, contiguous placement, object/arena lifetime, physical laws and natural initialization/context closure remain open.
 
 The host adapter, SDK wire reader and public schema now admit 128 regions and refuse 129. Mapped-byte, per-region-byte, function, stub, instruction, wall, wire and host-resource bounds are unchanged, as are overlap checks and logical permissions. Public host/schema, independent raw-wire and SDK tests execute a last-region read/write at 128, refuse 129, preserve the mapped-byte refusal and stop a read-only store without changing its word. The runner and SDK suites pass. The initial SDK suite failure pinned its old 65-region refusal; updating that existing boundary fixture, rather than changing execution semantics, closes it.
 

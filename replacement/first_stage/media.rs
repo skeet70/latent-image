@@ -1,6 +1,7 @@
 use core::ptr::{addr_of, addr_of_mut, read_volatile, write_volatile};
 
 pub const UNIT_BYTES: u32 = 0x20000;
+const SECTOR_BYTES: u32 = 512;
 const BLOCKS: u32 = 1024;
 const SCAN_BLOCKS: usize = 314;
 const NAND: u32 = 0xfff5_2000;
@@ -171,13 +172,15 @@ unsafe fn physical_block(logical: u32) -> Result<PhysicalBlock, MediaError> {
 }
 
 // Completion is status bit 2 clearing; the device writes the DMA destination.
-unsafe fn read_block(block: PhysicalBlock, destination: Destination) -> Result<(), MediaError> {
-    let dma = destination.0 & 31 == 0;
-    let mut sectors_left = 256;
+unsafe fn read_block(block: PhysicalBlock, destination: Destination, bytes: u32) -> Result<(), MediaError> {
+    let aligned = destination.0 & 31 == 0;
+    let mut bytes_left = bytes;
     let mut sector = Sector(block.0 * 64);
     let mut destination = destination;
-    while sectors_left != 0 {
-        let sectors = if dma { sectors_left.min(256) } else { 1 };
+    while bytes_left != 0 {
+        let dma = aligned && bytes_left >= SECTOR_BYTES;
+        let sectors = if dma { bytes_left / SECTOR_BYTES } else { 1 };
+        let copied = bytes_left.min(sectors * SECTOR_BYTES);
         if dma {
             write(NAND + 0x8a0, 0x0030_1000);
             write(NAND + 0x884, 0x0001_0000);
@@ -200,17 +203,21 @@ unsafe fn read_block(block: PhysicalBlock, destination: Destination) -> Result<(
             return Err(error);
         }
         if !dma {
-            for byte in 0..512 {
-                let value = read_volatile((NAND + 0x400 + byte) as *const u8);
-                write_volatile((destination.0 + byte) as *mut u8, value);
+            #[cfg(fixed_image)]
+            if bytes < UNIT_BYTES {
+                xm1_first_stage_fixed_image_pio_copy(destination, copied);
+            } else {
+                copy_pio(destination.0, copied);
             }
+            #[cfg(not(fixed_image))]
+            copy_pio(destination.0, copied);
         }
         if read(NAND + 4) & 0x10000 != 0 {
             return Err(MediaError::ReadFault);
         }
         sector.0 += sectors;
-        destination.0 += sectors * 512;
-        sectors_left -= sectors;
+        destination.0 += copied;
+        bytes_left -= copied;
     }
     if read(NAND + 0x44) >> 24 != 0xff {
         return Err(MediaError::ReadFault);
@@ -218,15 +225,44 @@ unsafe fn read_block(block: PhysicalBlock, destination: Destination) -> Result<(
     Ok(())
 }
 
+#[inline(always)]
+unsafe fn copy_pio(destination: u32, bytes: u32) {
+    for byte in 0..bytes {
+        let value = read_volatile((NAND + 0x400 + byte) as *const u8);
+        write_volatile((destination + byte) as *mut u8, value);
+    }
+}
+
+#[cfg(fixed_image)]
+#[inline(never)]
+#[no_mangle]
+unsafe fn xm1_first_stage_fixed_image_pio_copy(destination: Destination, bytes: u32) {
+    copy_pio(destination.0 | 0x4000_0000, bytes);
+}
+
+#[cfg(fixed_image)]
+pub(super) unsafe fn read_bounded_units(
+    source: u32, destination: u32, bytes: super::fixed_read::RecordRead,
+) -> Result<(), MediaError> {
+    let (count, last_bytes) = bytes.units();
+    read_units_with_tail(source, destination, count, last_bytes)
+}
+
 /// `destination` must name writable device-accessible memory for `count` units.
 pub unsafe fn read_units(source: u32, destination: u32, count: u32) -> Result<(), MediaError> {
+    read_units_with_tail(source, destination, count, UNIT_BYTES)
+}
+
+unsafe fn read_units_with_tail(source: u32, destination: u32, count: u32, last_bytes: u32) -> Result<(), MediaError> {
     if read(INITIALIZED) != 1 {
         return Err(MediaError::NotInitialized);
     }
     if source & (UNIT_BYTES - 1) != 0 {
         return Err(MediaError::UnalignedSource);
     }
-    let bytes = count.checked_mul(UNIT_BYTES).ok_or(MediaError::AddressRange)?;
+    let bytes = if count == 0 { 0 } else {
+        (count - 1).checked_mul(UNIT_BYTES).and_then(|bytes| bytes.checked_add(last_bytes)).ok_or(MediaError::AddressRange)?
+    };
     destination.checked_add(bytes).ok_or(MediaError::AddressRange)?;
     let mut block = physical_block(source / UNIT_BYTES)?;
     if block.0.checked_add(count).ok_or(MediaError::AddressRange)? > BLOCKS {
@@ -249,7 +285,8 @@ pub unsafe fn read_units(source: u32, destination: u32, count: u32) -> Result<()
                 budget -= 1;
             }
         } else {
-            match read_block(block, destination) {
+            let bytes = if remaining == 1 { last_bytes } else { UNIT_BYTES };
+            match read_block(block, destination, bytes) {
                 Err(MediaError::Timeout) => return Err(MediaError::Timeout),
                 Err(error) => fault = Some(error),
                 Ok(()) => (),

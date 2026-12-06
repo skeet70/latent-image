@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use crate::outcome::{fault, Outcome};
 use crate::ports::{Branch, CalculationEffect as E, CalculationPlan, Effect, Ports};
@@ -14,6 +14,12 @@ impl Default for Calculation { fn default() -> Self { Self::new() } }
 
 impl Calculation {
     pub const fn new() -> Self { Self { pending: Pending::None } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { pending: _ } = value; };
+        unsafe { xm1_saclac_shared::place_field!(slot, pending).write(Pending::None); }
+    }
 
     pub fn start(&mut self, branch: Branch, record: RecordHandle, ports: &mut impl Ports) -> Outcome {
         if self.pending != Pending::None { return fault(ports); }

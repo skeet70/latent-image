@@ -3,12 +3,11 @@
 # Root bank (saclac-image and its retention control) staged with the platform
 # loaders it calls and observed from reset.
 # Run from the worktree root under run-output exec:
-#   loading-runtime-runs.sh CANONICAL_DAT CANONICAL_IMAGE4 CANONICAL_IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B
+#   loading-runtime-runs.sh CANONICAL_DAT CANONICAL_IMAGE4 CANONICAL_IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6
 set -euo pipefail
 : "${XM1_RUN_WORK:?}" "${XM1_RUN_RESULT:?}"
-[ "$#" -eq 6 ] || { echo "usage: loading-runtime-runs.sh DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B" >&2; exit 2; }
-export XM1_EMULATOR_SLOTS=2
-DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6
+[ "$#" -eq 7 ] || { echo "usage: loading-runtime-runs.sh DAT IMAGE4 IMAGE5 BOOT_ROM STOCK_LOADER_A STOCK_LOADER_B STOCK_IMAGE6" >&2; exit 2; }
+DAT=$1 ID4=$2 ID5=$3 ROM=$(realpath "$4") STOCK_LOADER_A=$5 STOCK_LOADER_B=$6 ID6=$7
 RUN=emulation/fujimod-xm1/data/xm1-150.json
 B=bazel-bin
 L=$B/replacement/executable_loading
@@ -33,9 +32,9 @@ stage() {
     "$out/image5.bin" "$out/entry.DAT" "$out/saclac-contract.json" "$out/artifact/runtime.bin" "$out/publications.json"
   cp "$image.symbols" "$out/artifact/runtime.symbols"
   "$P/stage-platform" stage "$CARRIERS" \
-    "$P/platform-a$suffix.bin" "$P/platform-a$suffix.symbols" "$P/platform-a$suffix.disasm" "$P/placement-a$suffix.json" \
-    "$P/platform-b$suffix.bin" "$P/platform-b$suffix.symbols" "$P/platform-b$suffix.disasm" "$P/placement-b$suffix.json" \
-    "$image.symbols" "$XM1_RUN_WORK/first-stage.DAT" "$STOCK_LOADER_A" "$STOCK_LOADER_B" "$out/platform"
+    "$P/platform-a$suffix.bin" "$P/platform-a$suffix.elf" "$P/platform-a$suffix.symbols" "$P/platform-a$suffix.disasm" "$P/placement-a$suffix.json" \
+    "$P/platform-b$suffix.bin" "$P/platform-b$suffix.elf" "$P/platform-b$suffix.symbols" "$P/platform-b$suffix.disasm" "$P/placement-b$suffix.json" \
+    "$image.symbols" "$XM1_RUN_WORK/first-stage.DAT" "$STOCK_LOADER_A" "$STOCK_LOADER_B" "$ID4" "$ID5" "$ID6" "$out/artifact/runtime.bin" "$out/platform"
   "$B/replacement/fixed_image/stage-fixed-image" "$B/lz/lz-encode" "$B/host/firmware/rebuild-update" "$B/lz/fflzd" \
     "$out/platform/candidate.DAT" "$out/artifact/runtime.bin" "$image.symbols" "$out/publications.json" \
     "$out/platform/bank-entries.json" "$CARRIERS" \
@@ -44,13 +43,15 @@ stage() {
     "$out/artifact/runtime.bin" "$image.symbols" "$out/publications.json" "$out/candidate.DAT" \
     "$scope" "$timeout_ms" "$out/artifact/runtime-contract.json"
   cp "$out/platform/bank-entries.json" "$XM1_RUN_RESULT/$policy-bank-entries.json"
+  cp "$out/platform/protected-fetch-words.json" "$XM1_RUN_RESULT/$policy-protected-fetch-words.json"
   for name in saclac-contract.json publications.json candidate.DAT.json; do cp "$out/$name" "$XM1_RUN_RESULT/$policy-$name"; done
   cp "$out/artifact/runtime-contract.json" "$XM1_RUN_RESULT/$policy-runtime-contract.json"
 }
 
 observe() {
   local policy=$1 out=$XM1_RUN_WORK/$1 status=0
-  "$B/emulation/emulator-slot" "$PWD/$B/emulation/loading-runtime-observer" --run "$PWD/$RUN" \
+  XM1_PROTECTED_FETCH_WORDS="$out/platform/protected-fetch-words.json" \
+    "$B/emulation/emulator-slot" "$PWD/$B/emulation/loading-runtime-observer" --run "$PWD/$RUN" \
     --update "$out/candidate.DAT" --boot-rom "$ROM" --artifact "$out/artifact" \
     --output "$out/observed" > "$XM1_RUN_RESULT/$policy-observer.log" 2>&1 || status=$?
   echo "$status" > "$XM1_RUN_RESULT/$policy-observer.status"
@@ -62,7 +63,5 @@ observe() {
 # Success links the Root startup caller policy (30000 ms); retention links its explicit 22 ms test input.
 stage fujimod "" fujimod-3d90035d 30000
 stage retention -retention-control synthetic-retention-control 22
-fail=0
-observe fujimod || fail=1
-observe retention || fail=1
-exit "$fail"
+observe fujimod
+observe retention

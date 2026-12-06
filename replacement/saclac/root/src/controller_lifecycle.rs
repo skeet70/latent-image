@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_controllers::{lifecycle::{self, Effects, Request, Service, Startup}, root::Input};
 use xm1_saclac_imaging::driver::Isp;
 use xm1_saclac_interface::{CommandKind, ImageProcessor, RecordHandle};
@@ -14,8 +14,8 @@ type Geometry<M, P, I, T> = ProfileGeometry<GeometryMemory<M>, GeometryBindings<
 /// The incoming command remains borrowed until all of its service publications finish.
 /// The peer actors retain their own state; calculation and geometry use the owned models.
 pub struct Lifecycle<'a, M, R, E, P, I, T> {
-    pub services: &'a RefCell<Services<M, R, E, P>>,
-    pub geometry: &'a RefCell<Geometry<M, P, I, T>>,
+    pub services: &'a InPlaceCell<Services<M, R, E, P>>,
+    pub geometry: &'a InPlaceCell<Geometry<M, P, I, T>>,
     pub trigger: Input<'a>,
     pub record: RecordHandle,
 }

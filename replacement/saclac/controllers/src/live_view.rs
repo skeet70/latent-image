@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The live view: brings the image pipeline's live view up and down around the live
 //! statistics configuration and the live measurement, and carries profile commands into
@@ -516,6 +516,18 @@ impl Controller {
             ready: Ready { statistics: false, measurement: false, view: false },
             preparation: Preparation { stop: StopReason::Plain, sequence: false },
             motion: MotionSetting(0),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { state: _, current: _, measured: _, restore: RestoreOptions { first: _, second: _, negative: _ }, ready: Ready { statistics: _, measurement: _, view: _ }, preparation: Preparation { stop: _, sequence: _ }, motion: _ } = value; };
+        use xm1_saclac_shared::{place_field, place_fields};
+        unsafe {
+            place_fields!(slot; state = State::Idle, current = None, measured = false, motion = MotionSetting(0));
+            place_fields!(place_field!(slot, restore); first = false, second = false, negative = false);
+            place_fields!(place_field!(slot, ready); statistics = false, measurement = false, view = false);
+            place_fields!(place_field!(slot, preparation); stop = StopReason::Plain, sequence = false);
         }
     }
 

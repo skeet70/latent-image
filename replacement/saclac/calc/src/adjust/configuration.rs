@@ -265,6 +265,23 @@ impl Default for Configuration {
     }
 }
 
+impl Configuration {
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { acquisition_timing: _, refresh: _, controller_flags: _, classes: _, offsets: _, measurement: MotionMeasurement { cells: _, found: _, centroid: _, previous: _, rate: _, speed: _ }, class: _, dominant: _, offset: _, average: _ } = value; };
+        use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
+        unsafe {
+            place_fields!(slot; acquisition_timing = 0, refresh = false, class = MotionClass::Zero,
+                dominant = MotionClass::Zero, offset = 0, average = 0);
+            fill(place_field!(slot, controller_flags), false);
+            fill(place_field!(place_field!(slot, classes), entries), Some(MotionClass::Zero));
+            fill(place_field!(place_field!(slot, offsets), entries), Some(0));
+            place_fields!(place_field!(slot, measurement); cells = 0, found = false, centroid = Some(Centroid { x: 0, y: 0 }),
+                previous = Some(Centroid { x: 0, y: 0 }), rate = 0, speed = 0);
+        }
+    }
+}
+
 /// The row scale as a fraction, numerator in the low half (record word +0x0, 0x74ec30).
 fn row_scale(ports: &mut impl ProfileAccess, record: RecordHandle) -> (u32, u32) {
     let word: u32 = ports.profile().read(record, &group_00::AT_0000);

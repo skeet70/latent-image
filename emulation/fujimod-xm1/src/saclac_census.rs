@@ -23,6 +23,7 @@ use std::process::ExitCode;
 mod saclac_cycle_route;
 use saclac_cycle_route::{AcquisitionPost, CycleRoute, DeliveryProbe, Edge, PlannerProbe, CONTEXT_DEPTH, CURRENT_TASK, task_cell_physical};
 mod saclac_interface;
+mod saclac_retained_stack;
 mod time_interface;
 
 const CONTEXT_HIT_LIMIT: usize = 500_000;
@@ -607,6 +608,9 @@ struct DiagnosticDocument {
     writes: Vec<DiagnosticRangeDecl>,
     #[serde(default)]
     dumps: Vec<DiagnosticDumpDecl>,
+    lowest_after: Option<String>,
+    #[serde(default)]
+    retained_calls: Vec<saclac_retained_stack::Declaration>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -633,12 +637,15 @@ struct DiagnosticPlan {
     reads: Vec<DiagnosticRead>,
     writes: Vec<DiagnosticRange>,
     dumps: Vec<DiagnosticDump>,
+    lowest_after: Option<Address>,
+    retained_calls: Option<saclac_retained_stack::Calls>,
 }
 
 fn load_diagnostic(bytes: &[u8]) -> Result<DiagnosticPlan, String> {
     let document: DiagnosticDocument = serde_json::from_slice(bytes).map_err(|error| format!("diagnostic: {error}"))?;
     require(document.schema == 1, "diagnostic: unsupported schema")?;
-    require(!document.sites.is_empty() && document.sites.len() <= DIAGNOSTIC_SITE_LIMIT, "diagnostic: site count is outside bounds")?;
+    require((!document.sites.is_empty() || !document.retained_calls.is_empty()) && document.sites.len() <= DIAGNOSTIC_SITE_LIMIT,
+        "diagnostic: site count is outside bounds")?;
     require(!document.writes.is_empty() && document.writes.len() <= DIAGNOSTIC_RANGE_LIMIT, "diagnostic: write range count is outside bounds")?;
     let mut labels = BTreeSet::new();
     let mut addresses = BTreeSet::new();
@@ -693,7 +700,16 @@ fn load_diagnostic(bytes: &[u8]) -> Result<DiagnosticPlan, String> {
         require(bytes <= DIAGNOSTIC_DUMP_BYTES, "diagnostic: a dump exceeds its byte bound")?;
         dumps.push(DiagnosticDump { label: declared.label, site, when, ranges });
     }
-    Ok(DiagnosticPlan { sites, reads, writes, dumps })
+    let lowest_after = document.lowest_after.map(|label| {
+        require(writes.len() == 1, "diagnostic: lowest-after needs one write range")?;
+        sites.iter().find(|site| site.label == label).map(|site| site.address)
+            .ok_or_else(|| "diagnostic: lowest-after names an undeclared site".to_owned())
+    }).transpose()?;
+    let retained_calls = if document.retained_calls.is_empty() { None } else {
+        require(writes.len() == 1, "diagnostic: retained calls need one physical task stack range")?;
+        Some(saclac_retained_stack::Calls::parse(document.retained_calls, writes[0].clone())?)
+    };
+    Ok(DiagnosticPlan { sites, reads, writes, dumps, lowest_after, retained_calls })
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -733,6 +749,41 @@ struct DiagnosticReport {
     hit_overflow: u64,
     write_overflow: u64,
     dump_overflow: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lowest: Option<LowestWrites>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retained_calls: Option<saclac_retained_stack::Calls>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct LowestWrite {
+    physical: u64,
+    instructions: u64,
+    row: serde_json::Value,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+struct LowestWrites {
+    after: Option<u64>,
+    route_after: Option<u64>,
+    post_site: Option<LowestWrite>,
+    route: Option<LowestWrite>,
+}
+
+impl LowestWrites {
+    fn observe(&mut self, physical: u64, instructions: u64, row: &serde_json::Value) {
+        let Some(after) = self.after else { return };
+        if instructions <= after { return }
+        let update = |slot: &mut Option<LowestWrite>| {
+            if slot.as_ref().is_none_or(|old| (physical, instructions) < (old.physical, old.instructions)) {
+                *slot = Some(LowestWrite { physical, instructions, row: row.clone() });
+            }
+        };
+        update(&mut self.post_site);
+        if self.route_after.is_some_and(|after| instructions > after) {
+            update(&mut self.route);
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -747,14 +798,17 @@ struct DiagnosticState {
     hit_overflow: u64,
     write_overflow: u64,
     dump_overflow: u64,
+    lowest: Option<LowestWrites>,
 }
 
 impl DiagnosticState {
     fn new(plan: DiagnosticPlan, output: &Path) -> Self {
+        let lowest = plan.lowest_after.map(|_| LowestWrites::default());
         Self {
             plan, output: output.join("dumps"), hits: Vec::new(), writes: Vec::new(), dumps: Vec::new(), cursor: 0,
             capture_dumps: true,
             hit_overflow: 0, write_overflow: 0, dump_overflow: 0,
+            lowest,
         }
     }
 
@@ -768,7 +822,21 @@ impl DiagnosticState {
         self.plan.reads.iter().map(|read| SiteRead::Absolute([u64::from(read.address.0), u64::from(read.bytes)])).collect()
     }
 
+    fn mark_site(&mut self, address: Address, instructions: u64) {
+        if self.plan.lowest_after == Some(address) {
+            if let Some(lowest) = &mut self.lowest { lowest.after.get_or_insert(instructions); }
+        }
+    }
+
+    fn begin_route(&mut self, instructions: u64) {
+        if let Some(lowest) = &mut self.lowest {
+            lowest.route_after = Some(instructions);
+        }
+    }
+
     fn hit(&mut self, machine: &Machine, stop: &Stop) -> Result<(), String> {
+        if let Some(calls) = &mut self.plan.retained_calls { calls.hit(machine, stop)?; }
+        self.mark_site(Address(stop.address), stop.instructions);
         let Some(site) = self.plan.sites.iter().find(|site| site.address.0 == stop.address) else { return Ok(()) };
         if self.hits.len() >= DIAGNOSTIC_HIT_LIMIT {
             self.hit_overflow += 1;
@@ -831,6 +899,19 @@ impl DiagnosticState {
             let Some(start) = row.get("physical").and_then(serde_json::Value::as_u64) else { continue };
             let end = start.saturating_add(row.get("size").and_then(serde_json::Value::as_u64).unwrap_or(0));
             if !self.plan.writes.iter().any(|range| start < u64::from(range.end.0) && u64::from(range.start.0) < end) { continue }
+            if let Some(calls) = &mut self.plan.retained_calls {
+                if source == "cpu-write" { calls.store(start, row)?; }
+            }
+            if let Some(lowest) = &mut self.lowest {
+                if source == "cpu-write" {
+                    let instructions = row.get("instructions").and_then(serde_json::Value::as_u64)
+                        .ok_or("diagnostic lowest write lacks its instruction coordinate")?;
+                    let physical = start.max(u64::from(self.plan.writes[0].start.0));
+                    lowest.observe(physical, instructions, row);
+                }
+                continue;
+            }
+            if self.plan.retained_calls.is_some() { continue; }
             if self.writes.len() < DIAGNOSTIC_WRITE_LIMIT {
                 self.writes.push(row.clone());
             } else {
@@ -855,6 +936,8 @@ impl DiagnosticState {
             hit_overflow: self.hit_overflow,
             write_overflow: self.write_overflow,
             dump_overflow: self.dump_overflow,
+            lowest: self.lowest.clone(),
+            retained_calls: self.plan.retained_calls.clone(),
         }
     }
 }
@@ -2061,6 +2144,9 @@ fn drive() -> Result<(), String> {
         for site in &diagnostic.plan.sites {
             require(sites.insert(site.address.0, SITE_LABEL.to_owned()).is_none(), "diagnostic: a site overlaps another trace site")?;
         }
+        if let Some(calls) = &diagnostic.plan.retained_calls {
+            for address in calls.sites() { sites.entry(address.0).or_insert_with(|| SITE_LABEL.to_owned()); }
+        }
     }
     if let Some(anchor) = &anchor {
         for address in [anchor.publish_pc, anchor.rotation_pc] {
@@ -2195,6 +2281,9 @@ fn drive() -> Result<(), String> {
             }
         }
         route_origin = Origin { board_tick: machine.session.board.now(), instructions: machine.instructions() };
+        if let Some(diagnostic) = &mut census.diagnostic {
+            diagnostic.begin_route(route_origin.instructions);
+        }
         match cycle_deadline {
             Some(deadline) => census.cycle_half_press(&mut machine, deadline),
             None => census.scenario(&mut machine, scenario, phases),
@@ -2354,6 +2443,30 @@ mod tests {
         assert!(anchor.start_tick().is_err());
         assert!(anchor.publish(at(138), Address(0x3000), [333, 900]).is_err());
         assert!(anchor.start_tick().is_err());
+    }
+
+    #[test]
+    fn lowest_write_preserves_the_first_deepest_store_after_each_boundary() {
+        let plan = load_diagnostic(br#"{
+            "schema":1,"sites":[{"label":"return","address":"0x1000"}],"reads":[],
+            "writes":[{"label":"stack","start":"0x2000","end":"0x2200"}],"lowest_after":"return"
+        }"#).unwrap();
+        let write = |physical, instructions, source|
+            serde_json::json!({"source": source, "physical": physical, "instructions": instructions, "size": 4});
+        let mut state = DiagnosticState::new(plan, Path::new("."));
+        state.stores(&[write(0x2000, 8, "cpu-write")]).unwrap();
+        state.mark_site(Address(0x1000), 10);
+        state.mark_site(Address(0x1000), 20);
+        state.restart();
+        state.stores(&[write(0x2040, 11, "cpu-write")]).unwrap();
+        state.begin_route(30);
+        state.restart();
+        state.stores(&[write(0x20a0, 31, "cpu-write"), write(0x2000, 32, "host-write"),
+            write(0x2040, 33, "cpu-write"), write(0x2040, 34, "cpu-write")]).unwrap();
+        let report = serde_json::to_value(state.report()).unwrap();
+        assert_eq!(report["lowest"]["post_site"]["row"], write(0x2040, 11, "cpu-write"));
+        assert_eq!(report["lowest"]["route"]["row"], write(0x2040, 33, "cpu-write"));
+        assert_eq!(report["write_overflow"], 0);
     }
 
     fn sites(state_base: Option<&str>, schema: u32) -> Vec<u8> {

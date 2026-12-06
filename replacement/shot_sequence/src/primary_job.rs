@@ -1,10 +1,11 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! Leaf work of the capture's primary job: the capture request (imgdc 0x3f49) and what its
 //! completions leave in the record and the client's memory, the statistics request and the
 //! template it leaves for capture settings, the display request, the lens moves after the frame,
 //! the client's command-0xc and command-0x28 requests, and the client's replies.
 
+use core::mem::MaybeUninit;
 use crate::calculations_work::{CaptureCommand, CaptureProcessing, Processing, ProcessingSelection};
 use crate::capture_boundary::{
     CaptureAdjustment, CaptureClient, CaptureDiagnostics, CaptureParameters, CapturePeers, CapturePlatform, CaptureRecords, CaptureTrace,
@@ -24,6 +25,7 @@ use xm1_saclac_interface::capture_job::{
     AreaDelivery, CaptureEnd, CaptureOutput, CaptureRequest, CaptureStart, CaptureStatistics, CaptureWindow, DisplayRequest, SecondaryValues,
     StatisticsFrame, StatisticsProfile, TransferPoint,
 };
+use xm1_saclac_shared::{in_place::fill, place_field, place_fields};
 use xm1_saclac_interface::capture_results::ReadoutPayload;
 use xm1_saclac_interface::statistics::StatisticsSetting;
 use xm1_saclac_interface::stock::{capture_job as payloads, capture_results};
@@ -157,6 +159,25 @@ impl PrimaryJob {
             transfer: TransferPoint::default(),
             setting_template: StatisticsSetting::from_bytes([0; StatisticsSetting::BYTES]),
             received: Received::default(),
+        }
+    }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { record: _, command_c: _, command_28: _, start: CaptureStart { profile: _, curve_pair: _, curve_words: _ }, calibration: Calibration(_), calibration_word: _, output: CaptureOutput(_), delivered: _, progress_published: _, statistics_seen: _, accounted: _, relative: (_, _), transfer: TransferPoint { reference: _, second_limit: _, trim: _, offset: _, residual: _, step: _ }, setting_template: _, received: Received { start: _, end: _, output: _, readout: _, setting: _, delivery: _ } } = value; };
+        unsafe {
+            place_fields!(slot; record = None, command_c = false, command_28 = false, calibration_word = 0, delivered = false,
+                progress_published = false, statistics_seen = false, accounted = false);
+            let start = place_field!(slot, start);
+            place_field!(start, profile).write(0);
+            fill(place_field!(start, curve_pair), 0);
+            fill(place_field!(start, curve_words), 0);
+            fill(place_field!(place_field!(slot, calibration), 0), 0);
+            fill(place_field!(place_field!(slot, output), 0), 0);
+            place_fields!(place_field!(slot, relative); 0 = 0, 1 = 0);
+            place_fields!(place_field!(slot, transfer); reference = 0, second_limit = 0, trim = 0, offset = 0, residual = 0, step = 0);
+            StatisticsSetting::initialize_zero(place_field!(slot, setting_template));
+            place_fields!(place_field!(slot, received); start = None, end = None, output = None, readout = None, setting = None, delivery = None);
         }
     }
 

@@ -251,6 +251,8 @@ nativeJSON native = object
       N.OrderedWrite write (N.WriteValue value) -> object ["kind" .= ("write" :: String), "write" .= nativeWriteJSON write, "value" .= value]
       N.OrderedBarrier barrier -> object ["kind" .= ("barrier" :: String), "barrier" .= show barrier]
       N.OrderedSystemWrite register value -> object ["kind" .= ("system_write" :: String), "register" .= show register, "value" .= value]
+      N.OrderedDeviceRead loaded (N.WriteValue value) -> object ["kind" .= ("device_read" :: String), "read" .= nativeWriteJSON loaded, "value" .= value]
+      N.OrderedMaintenance operation value -> object ["kind" .= ("maintenance" :: String), "operation" .= show operation, "value" .= value]
 
 sdkJSON :: SDKReport -> Value
 sdkJSON sdk = object
@@ -333,7 +335,7 @@ word value = do
 
 parseMetadata :: Value -> Either String RunnerMetadata
 parseMetadata runner = do
-  knownFields ["wire_version","status","detail","unicorn_error","instructions","elapsed_ns","registers","memory","events","trace_total","trace","access_total","accesses","memory_provenance_total","memory_provenance","kernel"] runner
+  knownFields ["wire_version","status","detail","unicorn_error","instructions","elapsed_ns","registers","memory","events","trace_total","trace","access_total","accesses","memory_provenance_total","memory_provenance_limit","memory_provenance","executed","executed_unobserved","coverage","kernel","vfp"] runner
   version <- field "wire_version" runner >>= unsigned
   unless (version == 1) (Left "unsupported native wire version")
   case runner of

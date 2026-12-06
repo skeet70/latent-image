@@ -179,7 +179,7 @@ pub fn instructions(session: &Session) -> u64 {
 impl Machine {
     /// A machine with the R4F guard armed.
     pub fn new(document: RunDocument, session: Session) -> Result<Self, String> {
-        let mut guard = Guard::default();
+        let mut guard = Guard::for_staged_run()?;
         guard.arm(&session.board)?;
         Ok(Self {
             document, session, failure: None, traces: TraceSites::default(), guard,

@@ -8,7 +8,7 @@
 //! `XM1_SACLAC_QUALIFICATION_FIELDS` lists `(stock address, byte length)` in overlay order;
 //! `XM1_SACLAC_QUALIFICATION_FIELD_COUNT` is its length. `XM1_SACLAC_QUALIFICATION_OWNER_SIZE`
 //! and `XM1_SACLAC_QUALIFICATION_READY_SIZE` are the qualified build's `size_of::<Owner>()`
-//! and `size_of::<bool>()`; the harness refuses a lane whose symbol sizes differ.
+//! and `size_of::<Readiness>()`; the harness refuses a lane whose symbol sizes differ.
 //! `encode` writes the overlay from Root's state at `owner` and returns 1 without writing
 //! when `READY` is false; `roundtrip` decodes a stock overlay and encodes it back. Refusal
 //! codes: `1` Root not ready, `2` no typed counterpart, `3` encoder refused, `4` a `RefCell`
@@ -37,7 +37,7 @@ pub static XM1_SACLAC_QUALIFICATION_OWNER_SIZE: u32 = core::mem::size_of::<super
 /// symbol size differs.
 #[used]
 #[no_mangle]
-pub static XM1_SACLAC_QUALIFICATION_READY_SIZE: u32 = core::mem::size_of::<bool>() as u32;
+pub static XM1_SACLAC_QUALIFICATION_READY_SIZE: u32 = core::mem::size_of::<super::Readiness>() as u32;
 
 unsafe fn write_gap(gap: *mut u32, field: usize, detail: u32) {
     if !gap.is_null() { unsafe { ptr::write_unaligned(gap, (field as u32) << 16 | detail) }; }
@@ -55,11 +55,10 @@ unsafe fn write_gap(gap: *mut u32, field: usize, detail: u32) {
 #[no_mangle]
 pub unsafe extern "C" fn xm1_saclac_qualification_encode(owner: u32, ready: u32, out: *mut u8, gap: *mut u32) -> u32 {
     if ready == 0 || out.is_null() { return 3; }
-    if unsafe { ptr::read_volatile(ready as *const u8) } == 0 { return 1; }
     if owner == 0 { return 1; }
-    let owner = owner as *const super::Owner;
-    // SAFETY: the caller passes the qualified build's OWNER address.
-    let view = match unsafe { crate::runtime::qualification::view(&(*owner).root) } {
+    let ready = unsafe { &*(ready as *const super::Readiness) };
+    let Some(owner) = (unsafe { ready.get(owner as *const core::mem::MaybeUninit<super::Owner>) }) else { return 1; };
+    let view = match crate::runtime::qualification::view(&owner.root) {
         Some(view) => view,
         None => { unsafe { write_gap(gap, 0, 4) }; return 4; }
     };

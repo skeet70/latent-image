@@ -4,24 +4,18 @@
   "classification": "linked",
   "rows": [
     {
-      "id": "rtos_timer-01",
-      "shim": "`xm1_rtos_timer_initialize`, `_insert`, `_remove`, `_tick` exports placed by `timer-a.ld`/`timer-b.ld` at `0x44a50`-family addresses",
-      "kind": "stock-ABI export",
-      "other_side": "stock timer callers",
+      "id": "rtos_timer-loader-entry",
+      "shim": "Stock-address veneers and owned timer entry bodies in the pooled loaders",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers in both loader domains",
       "owned": "no",
-      "removal": "every timer caller is owned or migrated",
+      "removal": "every stock caller is owned or migrated",
       "state": "required",
       "evidence": [
-        {
-          "kind": "reference-only",
-          "contract": "replacement/rtos_timer/BUILD.bazel",
-          "requirement": "Standalone family qualification images are frozen reference artifacts; the current linked boundary is the platform aggregate, not a rebuilt standalone family image."
-        },
         {
           "image": "//replacement/rtos_platform:platform-a",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_timer_initialize",
             "xm1_platform_veneer_timer_insert",
             "xm1_platform_veneer_timer_remove",
             "xm1_platform_veneer_timer_tick",
@@ -35,14 +29,12 @@
             "xm1_rtos_timer_tick_body"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_timer_initialize`, `_insert`, `_remove`, `_tick` exports placed by `timer-a.ld`/`timer-b.ld` at `0x44a50`-family addresses. stock timer callers. every timer caller is owned or migrated",
-          "retained_targets": []
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
         },
         {
           "image": "//replacement/rtos_platform:platform-b",
           "kind": "export",
           "symbols": [
-            "xm1_platform_veneer_timer_initialize",
             "xm1_platform_veneer_timer_insert",
             "xm1_platform_veneer_timer_remove",
             "xm1_platform_veneer_timer_tick",
@@ -56,8 +48,7 @@
             "xm1_rtos_timer_tick_body"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_timer_initialize`, `_insert`, `_remove`, `_tick` exports placed by `timer-a.ld`/`timer-b.ld` at `0x44a50`-family addresses. stock timer callers. every timer caller is owned or migrated",
-          "retained_targets": []
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
         }
       ],
       "predicates": {

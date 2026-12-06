@@ -1,5 +1,6 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+use xm1_saclac_shared::place_field;
 use crate::acquisition::s1::S1Work;
 use crate::acquisition::{self, Acquisition, Branch, Completion, Control, S1Steps};
 use crate::jobs::Outcome;
@@ -11,6 +12,7 @@ pub trait Ports: acquisition::ports::Ports {
     fn fault(&mut self);
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct S1Acquisition {
     acquisition: Acquisition,
     work: S1Work,
@@ -22,6 +24,15 @@ impl Default for S1Acquisition {
 
 impl S1Acquisition {
     pub const fn new() -> Self { Self { acquisition: Acquisition::new(Branch::S1), work: S1Work::new() } }
+
+    #[allow(unsafe_code)]
+    pub fn initialize(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { acquisition: _, work: _ } = value; };
+        unsafe {
+            Acquisition::initialize(place_field!(slot, acquisition), Branch::S1);
+            S1Work::initialize_in_place(place_field!(slot, work));
+        }
+    }
 
     pub fn handle(&mut self, event: ChildEvent<'_, AcquisitionControl>, ports: &mut impl Ports) -> ChildOutcome {
         let (record, control, completed) = match event {
@@ -66,3 +77,13 @@ impl S1Acquisition {
 
 #[cfg(saclac_qualification)]
 pub mod qualification;
+
+#[cfg(test)]
+#[test]
+#[allow(unsafe_code)]
+fn initialize_s1_acquisition_over_nonzero_storage() {
+    let mut slot = core::mem::MaybeUninit::<S1Acquisition>::uninit();
+    unsafe { slot.as_mut_ptr().write_bytes(0xa5, 1) };
+    S1Acquisition::initialize(&mut slot);
+    assert_eq!(unsafe { slot.assume_init_ref() }, &S1Acquisition::new());
+}

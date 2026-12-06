@@ -37,7 +37,7 @@ import Data.Aeson (FromJSON (..), eitherDecodeStrict', withObject, (.:))
 import Data.Bits ((.&.), (.|.), complement, shiftL, shiftR)
 import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
-import Data.List (isPrefixOf, sort, nub)
+import Data.List (sort, nub)
 import Data.Word (Word32, Word8, Word64)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.Judge (StockEvidence (..), evidenceAt)
@@ -1262,12 +1262,12 @@ caseSpec facts executing role loader owned one
       , caseExpectedMemory = [(RegionId "caller-frame", callerBytes)]
       , caseIgnoredMemory = []
       , caseCp14Identity = Just (if executing == DomainA then 0x4003 else 0x4004)
-      , caseKernel = Just (KernelCase plainLimit (if arrival then Just (wire stopAddress) else Nothing) (Just 0x80001234) (Just 0) (Just 0) ignored contexts)
+      , caseKernel = Just (KernelCase plainLimit (if arrival then Just (wire stopAddress) else Nothing) (Just 0x80001234) (Just 0) (Just 0) ignored contexts Nothing Nothing)
       }
   where
     expectation = expectationOf role one
     arrival = expectationArrival expectation
-    placementFunctions = [(Agg.placementAddress placement, Agg.placementBytes placement) | role == OwnedRole, placement <- imagePlacements owned, Agg.placementBytes placement > 0, Agg.placementSection placement == ".text" || ".text." `isPrefixOf` Agg.placementSection placement]
+    placementFunctions = [(Agg.placementAddress placement, Agg.placementBytes placement) | role == OwnedRole, placement <- imagePlacements owned, Agg.placementBytes placement > 0, Agg.placementExecutable placement]
     allocated = symbolSpans owned ++ [(Agg.placementAddress placement, Agg.placementBytes placement) | placement <- imagePlacements owned]
     allocatedSections = [(Agg.placementAddress p, Agg.placementBytes p) | p <- imagePlacements owned, Agg.placementBytes p > 0]
     overlaps (left, size) (right, width) = left < right + width && right < left + size
@@ -1284,7 +1284,7 @@ caseSpec facts executing role loader owned one
     (codeBase, codeTop) = codeBounds executing role owned
     readonly = [(Agg.placementAddress p, Agg.placementAddress p + Agg.placementBytes p)
       | role == OwnedRole, p <- imagePlacements owned, Agg.placementBytes p > 0
-      , not (Agg.placementSection p == ".text" || ".text." `isPrefixOf` Agg.placementSection p)]
+      , not (Agg.placementExecutable p)]
     cuts = sort (nub (codeBase : codeTop : concat [[lo, hi] | (lo, hi) <- readonly]))
     installed = codeBytes executing role loader owned
     codeRegions =
@@ -1565,8 +1565,7 @@ readonlyCases image template =
       })
   | placement <- imagePlacements image
   , Agg.placementBytes placement >= 4
-  , let section = Agg.placementSection placement
-  , not (section == ".text" || ".text." `isPrefixOf` section)
+  , not (Agg.placementExecutable placement)
   , let address = Agg.placementAddress placement
   , (label, status, instruction) <-
       [("readonly-write", MemoryGuard, 0xe5801000), ("readonly-fetch", FetchGuard, 0xe12fff10)]

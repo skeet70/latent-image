@@ -80,6 +80,169 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
+    },
+    {
+      "id": "rtos_irq_control-loader-entry",
+      "shim": "Stock-address veneers and owned IRQ/cache entry bodies in the pooled loaders",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "stock callers in both loader domains",
+      "owned": "no",
+      "removal": "every stock caller is owned or migrated",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/rtos_platform:platform-a",
+          "kind": "export",
+          "symbols": [
+            "xm1_platform_veneer_cache_clean_data_range",
+            "xm1_platform_veneer_cache_clean_invalidate_data_range",
+            "xm1_platform_veneer_cache_disable_data",
+            "xm1_platform_veneer_cache_disable_instruction",
+            "xm1_platform_veneer_cache_enable_data",
+            "xm1_platform_veneer_cache_enable_instruction",
+            "xm1_platform_veneer_cache_invalidate_data_range",
+            "xm1_platform_veneer_irq_configure",
+            "xm1_platform_veneer_irq_copy_active",
+            "xm1_platform_veneer_irq_define",
+            "xm1_platform_veneer_irq_enable",
+            "xm1_platform_veneer_irq_enter",
+            "xm1_platform_veneer_irq_identity",
+            "xm1_platform_veneer_irq_initialize",
+            "xm1_platform_veneer_irq_leave",
+            "xm1_platform_veneer_irq_raise",
+            "xm1_platform_veneer_irq_slot_disable",
+            "xm1_platform_veneer_irq_slot_enable",
+            "xm1_platform_veneer_mask_restore_irq",
+            "xm1_platform_veneer_mask_restore_irq_fiq",
+            "xm1_platform_veneer_mask_save_irq",
+            "xm1_platform_veneer_mask_save_irq_fiq",
+            "xm1_rtos_cache_clean_data_range_a",
+            "xm1_rtos_cache_clean_invalidate_data_range_a",
+            "xm1_rtos_cache_disable_data_a",
+            "xm1_rtos_cache_disable_instruction_a",
+            "xm1_rtos_cache_enable_data_a",
+            "xm1_rtos_cache_enable_instruction_a",
+            "xm1_rtos_cache_invalidate_data_range_a",
+            "xm1_rtos_cache_invalidate_instruction_range_a",
+            "xm1_rtos_irq_clear_a",
+            "xm1_rtos_irq_clear_pending_a",
+            "xm1_rtos_irq_configure_a",
+            "xm1_rtos_irq_copy_active_a",
+            "xm1_rtos_irq_core_index_a",
+            "xm1_rtos_irq_define_a",
+            "xm1_rtos_irq_disable_a",
+            "xm1_rtos_irq_enable_a",
+            "xm1_rtos_irq_enter_a",
+            "xm1_rtos_irq_handler_a",
+            "xm1_rtos_irq_identity_a",
+            "xm1_rtos_irq_initialize_a",
+            "xm1_rtos_irq_leave_a",
+            "xm1_rtos_irq_raise_a",
+            "xm1_rtos_irq_reset_a",
+            "xm1_rtos_irq_set_enable_a",
+            "xm1_rtos_irq_slot_disable_a",
+            "xm1_rtos_irq_slot_enable_a",
+            "xm1_rtos_mask_restore_fiq_a",
+            "xm1_rtos_mask_restore_irq_a",
+            "xm1_rtos_mask_restore_irq_fiq_a",
+            "xm1_rtos_mask_save_fiq_a",
+            "xm1_rtos_mask_save_irq_a",
+            "xm1_rtos_mask_save_irq_fiq_a"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
+        },
+        {
+          "image": "//replacement/rtos_platform:platform-b",
+          "kind": "export",
+          "symbols": [
+            "xm1_platform_veneer_irq_configure",
+            "xm1_platform_veneer_irq_define",
+            "xm1_platform_veneer_irq_enable",
+            "xm1_platform_veneer_irq_enter",
+            "xm1_platform_veneer_irq_identity",
+            "xm1_platform_veneer_irq_initialize",
+            "xm1_platform_veneer_irq_leave",
+            "xm1_platform_veneer_irq_slot_disable",
+            "xm1_platform_veneer_irq_slot_enable",
+            "xm1_platform_veneer_mask_restore_irq",
+            "xm1_platform_veneer_mask_save_irq",
+            "xm1_rtos_cache_clean_data_range_b",
+            "xm1_rtos_cache_clean_invalidate_data_range_b",
+            "xm1_rtos_cache_disable_data_b",
+            "xm1_rtos_cache_disable_instruction_b",
+            "xm1_rtos_cache_enable_data_b",
+            "xm1_rtos_cache_enable_instruction_b",
+            "xm1_rtos_cache_invalidate_data_range_b",
+            "xm1_rtos_cache_invalidate_instruction_range_b",
+            "xm1_rtos_irq_clear_b",
+            "xm1_rtos_irq_clear_pending_b",
+            "xm1_rtos_irq_configure_b",
+            "xm1_rtos_irq_copy_active_b",
+            "xm1_rtos_irq_core_index_b",
+            "xm1_rtos_irq_define_b",
+            "xm1_rtos_irq_disable_b",
+            "xm1_rtos_irq_enable_b",
+            "xm1_rtos_irq_enter_b",
+            "xm1_rtos_irq_handler_b",
+            "xm1_rtos_irq_identity_b",
+            "xm1_rtos_irq_initialize_b",
+            "xm1_rtos_irq_leave_b",
+            "xm1_rtos_irq_raise_b",
+            "xm1_rtos_irq_reset_b",
+            "xm1_rtos_irq_set_enable_b",
+            "xm1_rtos_irq_slot_disable_b",
+            "xm1_rtos_irq_slot_enable_b",
+            "xm1_rtos_mask_restore_fiq_b",
+            "xm1_rtos_mask_restore_irq_b",
+            "xm1_rtos_mask_restore_irq_fiq_b",
+            "xm1_rtos_mask_save_fiq_b",
+            "xm1_rtos_mask_save_irq_b",
+            "xm1_rtos_mask_save_irq_fiq_b"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "The loader exports the retained veneers and the linked entry bodies. Callers of pruned entries link by symbol."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "rtos_irq_control-retained-log",
+      "shim": "Retained stock kernel log called by the pooled IRQ enter body",
+      "kind": "trampoline into retained stock",
+      "other_side": "retained kernel log in both domains",
+      "owned": "no",
+      "removal": "the IRQ group owns or migrates the kernel log",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/rtos_platform:platform-a",
+          "kind": "retained-entry",
+          "retained_targets": [
+            267880
+          ],
+          "contract": "replacement/rtos_irq_control/stage/abi.rs",
+          "requirement": "The pooled IRQ enter body calls the stock kernel log at 0x41668."
+        },
+        {
+          "image": "//replacement/rtos_platform:platform-b",
+          "kind": "retained-entry",
+          "retained_targets": [
+            857704
+          ],
+          "contract": "replacement/rtos_irq_control/stage/abi.rs",
+          "requirement": "The pooled IRQ enter body calls the stock kernel log at 0xd1668."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }

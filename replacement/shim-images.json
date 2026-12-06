@@ -484,8 +484,7 @@
       "classification": "production",
       "contracts": [
         "replacement/loader_prefix/loader-prefix.ld",
-        "replacement/secondary_stage/secondary-stage.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/secondary_stage/secondary-stage.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -757,7 +756,7 @@
         "xm1_vector_table_end",
         "xm1_vector_table_start"
       ],
-      "expected_sha256": "0529990243124a9a3cec4a511f587a76ebda3123a4c59b2c53f83c9a90160265"
+      "expected_sha256": "ccfb03837c8f66d4db72559f3d8b03494f3f2a816e975b2c9af905bb87f8b3ae"
     },
     {
       "id": "//replacement/first_stage:first-stage-image",
@@ -767,8 +766,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/first_stage/first-stage.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/first_stage/first-stage.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -783,7 +781,7 @@
         "xm1_vector_table_end",
         "xm1_vector_table_start"
       ],
-      "expected_sha256": "0f1ea73c310bbb8844f713eaa7e355b28efbd0310702b6a8014633e10594de83"
+      "expected_sha256": "c9ff16a2c10de593e401dcf836833e5ec7a857d677bdb39a156b210cafa24635"
     },
     {
       "id": "//replacement/fixed_image:probe-image",
@@ -860,8 +858,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/idle_task/idle-task.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/idle_task/idle-task.ld"
       ],
       "required_exports": [],
       "allowed_imports": [],
@@ -1039,8 +1036,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/kernel_install/kernel-install.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/kernel_install/kernel-install.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1071,8 +1067,7 @@
       "classification": "production",
       "contracts": [
         "replacement/loader_orchestration/loader-a.ld",
-        "replacement/loader_orchestration/loader-orchestration.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/loader_orchestration/loader-orchestration.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1111,8 +1106,7 @@
       "classification": "production",
       "contracts": [
         "replacement/loader_orchestration/loader-b.ld",
-        "replacement/loader_orchestration/loader-orchestration.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/loader_orchestration/loader-orchestration.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1622,8 +1616,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/primary_initializer/primary-initializer.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/primary_initializer/primary-initializer.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1772,8 +1765,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/root_task/root-task.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/root_task/root-task.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -1823,8 +1815,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/rtos_cyclic/app-callback.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/rtos_cyclic/app-callback.ld"
       ],
       "required_exports": [],
       "allowed_imports": [],
@@ -1912,6 +1903,8 @@
         "rtos_data_queue",
         "rtos_fixed_pool",
         "rtos_global_lock",
+        "rtos_irq_control",
+        "rtos_kernel_init",
         "rtos_objects",
         "rtos_own_first",
         "rtos_platform",
@@ -1922,51 +1915,16 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/rtos_platform/carriers.json",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/rtos_platform/carriers.json"
       ],
       "required_exports": [],
       "allowed_imports": [
-        "s3a_stock_discard",
-        "s3a_stock_notify",
-        "s3a_stock_prepare",
-        "s3a_stock_remove",
-        "s3a_stock_reset",
-        "s3a_stock_rotate",
-        "s3a_stock_save",
-        "s3b_notify",
-        "s3b_prepare",
         "s3b_release_wait",
-        "s3b_switch",
-        "s3c_insert",
-        "s3c_notify",
-        "s3c_remove",
-        "s3c_switch",
-        "s3d_insert_ready",
-        "s3d_notify_dispatch",
-        "s3d_remove_ready",
-        "s3d_reset_task",
-        "s3d_restart_task",
-        "s3d_switch",
-        "s3d_timer_insert",
-        "s3d_timer_remove",
-        "xm1_fixed_pool_stock_acquire",
-        "xm1_fixed_pool_stock_dispatch",
-        "xm1_fixed_pool_stock_mask",
-        "xm1_fixed_pool_stock_notify",
-        "xm1_fixed_pool_stock_release",
-        "xm1_fixed_pool_stock_restore",
-        "xm1_fixed_pool_stock_restore_irq",
-        "xm1_fixed_pool_stock_save_irq",
         "xm1_fixed_pool_stock_uidivmod",
         "xm1_fixed_pool_stock_wait_cancel",
         "xm1_fixed_pool_stock_wait_enqueue",
         "xm1_fixed_pool_stock_wait_enqueue_timed",
         "xm1_fixed_pool_stock_wait_release",
-        "xm1_rtos_cyclic_timer_insert",
-        "xm1_rtos_cyclic_timer_remove",
-        "xm1_rtos_data_queue_stock_insert_timer",
-        "xm1_rtos_data_queue_stock_remove_timer",
         "xm1_rtos_objects_check_a",
         "xm1_rtos_objects_family_flag_clear_a",
         "xm1_rtos_objects_family_flag_create_a",
@@ -1986,29 +1944,16 @@
         "xm1_rtos_objects_wait_block_a",
         "xm1_rtos_objects_wait_block_timed_a",
         "xm1_rtos_objects_wait_release_a",
-        "xm1_rtos_scheduler_s2_clear_irq",
-        "xm1_rtos_scheduler_s2_deliver_exception",
-        "xm1_rtos_scheduler_s2_exit_task",
-        "xm1_rtos_scheduler_s2_global_unlock",
-        "xm1_rtos_scheduler_stock_raise_irq",
-        "xm1_semaphore_stock_acquire",
-        "xm1_semaphore_stock_dispatch",
-        "xm1_semaphore_stock_mask",
-        "xm1_semaphore_stock_notify",
-        "xm1_semaphore_stock_release",
-        "xm1_semaphore_stock_restore",
         "xm1_semaphore_stock_wait_cancel",
         "xm1_semaphore_stock_wait_enqueue",
         "xm1_semaphore_stock_wait_enqueue_timed",
-        "xm1_semaphore_stock_wait_release",
-        "xm1_task_mask_restore",
-        "xm1_task_mask_save"
+        "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "aca5e32786bb1b976dd48726e28b777c55f034db7d9aa1ff842306ab657a6060",
+      "expected_sha256": "03497d81dc92c43a0c19e4b149747345458215e0ba067acf028677545e944b23",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-a.bin",
-          "sha256": "425c79861c25d851e388a671b344e9561052f6d50506ba5fc6809fd28c2a4172"
+          "sha256": "a2e2723ec5e743f5c457bbc0c216ba3822c6cb6adb94443b15469e085981bd8d"
         }
       ]
     },
@@ -2020,6 +1965,8 @@
         "rtos_data_queue",
         "rtos_fixed_pool",
         "rtos_global_lock",
+        "rtos_irq_control",
+        "rtos_kernel_init",
         "rtos_objects",
         "rtos_own_first",
         "rtos_platform",
@@ -2030,51 +1977,16 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/rtos_platform/carriers.json",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/rtos_platform/carriers.json"
       ],
       "required_exports": [],
       "allowed_imports": [
-        "s3a_stock_discard",
-        "s3a_stock_notify",
-        "s3a_stock_prepare",
-        "s3a_stock_remove",
-        "s3a_stock_reset",
-        "s3a_stock_rotate",
-        "s3a_stock_save",
-        "s3b_notify",
-        "s3b_prepare",
         "s3b_release_wait",
-        "s3b_switch",
-        "s3c_insert",
-        "s3c_notify",
-        "s3c_remove",
-        "s3c_switch",
-        "s3d_insert_ready",
-        "s3d_notify_dispatch",
-        "s3d_remove_ready",
-        "s3d_reset_task",
-        "s3d_restart_task",
-        "s3d_switch",
-        "s3d_timer_insert",
-        "s3d_timer_remove",
-        "xm1_fixed_pool_stock_acquire",
-        "xm1_fixed_pool_stock_dispatch",
-        "xm1_fixed_pool_stock_mask",
-        "xm1_fixed_pool_stock_notify",
-        "xm1_fixed_pool_stock_release",
-        "xm1_fixed_pool_stock_restore",
-        "xm1_fixed_pool_stock_restore_irq",
-        "xm1_fixed_pool_stock_save_irq",
         "xm1_fixed_pool_stock_uidivmod",
         "xm1_fixed_pool_stock_wait_cancel",
         "xm1_fixed_pool_stock_wait_enqueue",
         "xm1_fixed_pool_stock_wait_enqueue_timed",
         "xm1_fixed_pool_stock_wait_release",
-        "xm1_rtos_cyclic_timer_insert",
-        "xm1_rtos_cyclic_timer_remove",
-        "xm1_rtos_data_queue_stock_insert_timer",
-        "xm1_rtos_data_queue_stock_remove_timer",
         "xm1_rtos_objects_check_b",
         "xm1_rtos_objects_family_flag_clear_b",
         "xm1_rtos_objects_family_flag_create_b",
@@ -2094,29 +2006,16 @@
         "xm1_rtos_objects_wait_block_b",
         "xm1_rtos_objects_wait_block_timed_b",
         "xm1_rtos_objects_wait_release_b",
-        "xm1_rtos_scheduler_s2_clear_irq",
-        "xm1_rtos_scheduler_s2_deliver_exception",
-        "xm1_rtos_scheduler_s2_exit_task",
-        "xm1_rtos_scheduler_s2_global_unlock",
-        "xm1_rtos_scheduler_stock_raise_irq",
-        "xm1_semaphore_stock_acquire",
-        "xm1_semaphore_stock_dispatch",
-        "xm1_semaphore_stock_mask",
-        "xm1_semaphore_stock_notify",
-        "xm1_semaphore_stock_release",
-        "xm1_semaphore_stock_restore",
         "xm1_semaphore_stock_wait_cancel",
         "xm1_semaphore_stock_wait_enqueue",
         "xm1_semaphore_stock_wait_enqueue_timed",
-        "xm1_semaphore_stock_wait_release",
-        "xm1_task_mask_restore",
-        "xm1_task_mask_save"
+        "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "6aa1580402c3dff5895c98178bbdf41b964e28f606921d5bd133387c0d42b37e",
+      "expected_sha256": "60f93f1c0a0693ba2f4f9899a8d119b0e3f66d0032a5e804fc120f5018105130",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-b.bin",
-          "sha256": "b4d51fafdf987f65e9b45cd57658556b8e3a2aa269a173524c0685ab57265d58"
+          "sha256": "68098add76235cfd25ee49bda74b7bd36184573d452355d61b8ff7bb3135355d"
         }
       ]
     },
@@ -2305,7 +2204,7 @@
         "xm1_rtos_timer_remove_a",
         "xm1_rtos_timer_remove_b"
       ],
-      "expected_sha256": "2e48a0a1f3a2e8eeb3d31893a363afb0b9881e82e149a510f22b0d25d0c98c68"
+      "expected_sha256": "02ec6fecbe32f2d1b8d8c509b2ed4274fc39d2740f8b52e88947564acab732d9"
     },
     {
       "id": "//replacement/save:save-owned",
@@ -2575,8 +2474,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/startup_dispatch/startup-dispatch.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/startup_dispatch/startup-dispatch.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -2688,8 +2586,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/task_storage/task-storage.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/task_storage/task-storage.ld"
       ],
       "required_exports": [],
       "allowed_imports": [
@@ -2706,8 +2603,7 @@
       ],
       "classification": "production",
       "contracts": [
-        "replacement/task_submission/task-submission.ld",
-        "replacement/rtos_timer/package/Replacement/RtosTimer/RootPackage.hs"
+        "replacement/task_submission/task-submission.ld"
       ],
       "required_exports": [],
       "allowed_imports": [

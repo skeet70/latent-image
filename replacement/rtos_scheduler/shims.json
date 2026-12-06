@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "rtos_scheduler-01",
-      "shim": "S1/S2/S3 stock-ABI exports placed at the stock entry addresses by the `s3*-a.ld`/`s3*-b.ld` and `scheduler-*.ld` scripts",
+      "shim": "Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders",
       "kind": "stock-ABI export",
       "other_side": "stock scheduler, task and exception callers",
       "owned": "no",
@@ -39,23 +39,16 @@
             "s3d_terminate",
             "s3d_timed_sleep",
             "xm1_platform_veneer_s1_acquire",
-            "xm1_platform_veneer_s1_find",
             "xm1_platform_veneer_s1_insert",
             "xm1_platform_veneer_s1_notify",
             "xm1_platform_veneer_s1_prepare",
             "xm1_platform_veneer_s1_release",
             "xm1_platform_veneer_s1_remove",
-            "xm1_platform_veneer_s1_requeue",
             "xm1_platform_veneer_s1_reset",
             "xm1_platform_veneer_s1_rotate",
             "xm1_platform_veneer_s2_dispatch_first_entry",
-            "xm1_platform_veneer_s2_dispatch_irq_resume",
             "xm1_platform_veneer_s2_dispatch_irq_return",
-            "xm1_platform_veneer_s2_dispatch_irq_tail",
-            "xm1_platform_veneer_s2_dispatch_no_save",
-            "xm1_platform_veneer_s2_dispatch_resume",
             "xm1_platform_veneer_s2_dispatch_save",
-            "xm1_platform_veneer_s2_dispatch_select",
             "xm1_platform_veneer_s2_irq_doorbell",
             "xm1_platform_veneer_s3a_xm1_s3a_core_rotate_ready",
             "xm1_platform_veneer_s3a_xm1_s3a_disable_dispatch",
@@ -72,8 +65,6 @@
             "xm1_platform_veneer_s3b_xm1_s3b_wake",
             "xm1_platform_veneer_s3c_s3c_disable_exception",
             "xm1_platform_veneer_s3c_s3c_enable_exception",
-            "xm1_platform_veneer_s3c_s3c_exception_delivery",
-            "xm1_platform_veneer_s3c_s3c_exception_loop",
             "xm1_platform_veneer_s3c_s3c_force_resume",
             "xm1_platform_veneer_s3c_s3c_get_priority",
             "xm1_platform_veneer_s3c_s3c_interrupt_raise",
@@ -128,7 +119,7 @@
             "xm1_s3b_wake"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "S1/S2/S3 stock-ABI exports placed at the stock entry addresses by the `s3*-a.ld`/`s3*-b.ld` and `scheduler-*.ld` scripts. stock scheduler, task and exception callers. every scheduler caller is owned or migrated",
+          "requirement": "Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders. every scheduler caller is owned or migrated",
           "retained_targets": []
         },
         {
@@ -153,23 +144,15 @@
             "s3d_terminate",
             "s3d_timed_sleep",
             "xm1_platform_veneer_s1_acquire",
-            "xm1_platform_veneer_s1_find",
             "xm1_platform_veneer_s1_insert",
             "xm1_platform_veneer_s1_notify",
             "xm1_platform_veneer_s1_prepare",
             "xm1_platform_veneer_s1_release",
             "xm1_platform_veneer_s1_remove",
-            "xm1_platform_veneer_s1_requeue",
             "xm1_platform_veneer_s1_reset",
-            "xm1_platform_veneer_s1_rotate",
             "xm1_platform_veneer_s2_dispatch_first_entry",
-            "xm1_platform_veneer_s2_dispatch_irq_resume",
             "xm1_platform_veneer_s2_dispatch_irq_return",
-            "xm1_platform_veneer_s2_dispatch_irq_tail",
-            "xm1_platform_veneer_s2_dispatch_no_save",
-            "xm1_platform_veneer_s2_dispatch_resume",
             "xm1_platform_veneer_s2_dispatch_save",
-            "xm1_platform_veneer_s2_dispatch_select",
             "xm1_platform_veneer_s2_irq_doorbell",
             "xm1_platform_veneer_s3a_xm1_s3a_core_rotate_ready",
             "xm1_platform_veneer_s3a_xm1_s3a_disable_dispatch",
@@ -186,8 +169,6 @@
             "xm1_platform_veneer_s3b_xm1_s3b_wake",
             "xm1_platform_veneer_s3c_s3c_disable_exception",
             "xm1_platform_veneer_s3c_s3c_enable_exception",
-            "xm1_platform_veneer_s3c_s3c_exception_delivery",
-            "xm1_platform_veneer_s3c_s3c_exception_loop",
             "xm1_platform_veneer_s3c_s3c_force_resume",
             "xm1_platform_veneer_s3c_s3c_get_priority",
             "xm1_platform_veneer_s3c_s3c_interrupt_raise",
@@ -242,7 +223,7 @@
             "xm1_s3b_wake"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "S1/S2/S3 stock-ABI exports placed at the stock entry addresses by the `s3*-a.ld`/`s3*-b.ld` and `scheduler-*.ld` scripts. stock scheduler, task and exception callers. every scheduler caller is owned or migrated",
+          "requirement": "Retained stock veneers and relocated S1/S2/S3 bodies in the pooled loaders. every scheduler caller is owned or migrated",
           "retained_targets": []
         }
       ],
@@ -270,36 +251,14 @@
           "image": "//replacement/rtos_platform:platform-a",
           "kind": "retained-import",
           "symbols": [
-            "s3a_stock_discard",
-            "s3a_stock_notify",
-            "s3a_stock_prepare",
-            "s3a_stock_remove",
-            "s3a_stock_reset",
-            "s3a_stock_rotate",
-            "s3a_stock_save",
-            "s3b_notify",
-            "s3b_prepare",
-            "s3b_release_wait",
-            "s3b_switch",
-            "s3c_insert",
-            "s3c_notify",
-            "s3c_remove",
-            "s3c_switch",
-            "s3d_insert_ready",
-            "s3d_notify_dispatch",
-            "s3d_remove_ready",
-            "s3d_reset_task",
-            "s3d_restart_task",
-            "s3d_switch",
-            "s3d_timer_insert",
-            "s3d_timer_remove"
+            "s3b_release_wait"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
           "requirement": "`s3a_stock_*`, `s3b_*`, `s3c_*`, `s3d_*` externs marked `kind: owned` in `carriers.json` (insert, remove, notify, switch, timer insert/remove, and `s3b_release_wait` at `0x44568`/`0xd4528` bound to the event-flag family release carrier). the scheduler's own S1/timer groups, rtos_objects and the RTOS family units. the groups link as Rust items and both sides compare with stock in one image"
         },
         {
-          "image": "//replacement/rtos_platform:platform-b",
-          "kind": "retained-import",
+          "image": "//replacement/rtos_platform:platform-a",
+          "kind": "publication",
           "symbols": [
             "s3a_stock_discard",
             "s3a_stock_notify",
@@ -310,7 +269,6 @@
             "s3a_stock_save",
             "s3b_notify",
             "s3b_prepare",
-            "s3b_release_wait",
             "s3b_switch",
             "s3c_insert",
             "s3c_notify",
@@ -326,7 +284,46 @@
             "s3d_timer_remove"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
+        },
+        {
+          "image": "//replacement/rtos_platform:platform-b",
+          "kind": "retained-import",
+          "symbols": [
+            "s3b_release_wait"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
           "requirement": "`s3a_stock_*`, `s3b_*`, `s3c_*`, `s3d_*` externs marked `kind: owned` in `carriers.json` (insert, remove, notify, switch, timer insert/remove, and `s3b_release_wait` at `0x44568`/`0xd4528` bound to the event-flag family release carrier). the scheduler's own S1/timer groups, rtos_objects and the RTOS family units. the groups link as Rust items and both sides compare with stock in one image"
+        },
+        {
+          "image": "//replacement/rtos_platform:platform-b",
+          "kind": "publication",
+          "symbols": [
+            "s3a_stock_discard",
+            "s3a_stock_notify",
+            "s3a_stock_prepare",
+            "s3a_stock_remove",
+            "s3a_stock_reset",
+            "s3a_stock_rotate",
+            "s3a_stock_save",
+            "s3b_notify",
+            "s3b_prepare",
+            "s3b_switch",
+            "s3c_insert",
+            "s3c_notify",
+            "s3c_remove",
+            "s3c_switch",
+            "s3d_insert_ready",
+            "s3d_notify_dispatch",
+            "s3d_remove_ready",
+            "s3d_reset_task",
+            "s3d_restart_task",
+            "s3d_switch",
+            "s3d_timer_insert",
+            "s3d_timer_remove"
+          ],
+          "contract": "replacement/rtos_platform/carriers.json",
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         },
         {
           "image": "//replacement/rtos_platform:platform-a",
@@ -385,21 +382,21 @@
         },
         {
           "image": "//replacement/rtos_platform:platform-a",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_rtos_scheduler_stock_raise_irq"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_scheduler_stock_raise_irq` and `xm1_rtos_scheduler_stock_raise_irq`-family retained externs. the stock IRQ raise helper. the RTOS platform owns IRQ raising"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         },
         {
           "image": "//replacement/rtos_platform:platform-b",
-          "kind": "retained-import",
+          "kind": "publication",
           "symbols": [
             "xm1_rtos_scheduler_stock_raise_irq"
           ],
           "contract": "replacement/rtos_platform/carriers.json",
-          "requirement": "`xm1_rtos_scheduler_stock_raise_irq` and `xm1_rtos_scheduler_stock_raise_irq`-family retained externs. the stock IRQ raise helper. the RTOS platform owns IRQ raising"
+          "requirement": "These aliases name linked code in the pooled loader for this domain."
         }
       ],
       "predicates": {

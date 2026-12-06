@@ -41,6 +41,10 @@ privilegedExclusions :: [String]
 privilegedExclusions=["Synthetic Cortex-R5F privileged SVC/SYS ARM/little-endian only; no X-M1 behavior or ABI claim","No exceptions, SPSR access, mode changes, coprocessors other than the case's CP14 c2 identity read, PC-loading returns, MMIO, interrupts, DMA, caches, scheduling or hardware timing"]
 privileged :: Integer -> Maybe Integer -> Value -> Value
 privileged cpsr identity c=maybe id(\value->set "cp14_identity"(h value))identity$set "exclusions"(arr(map s privilegedExclusions))$nest "registers"(set "cpsr"(h cpsr))c
+vfpExclusions :: [String]
+vfpExclusions=["Synthetic Cortex-R5F user-mode ARM/little-endian only; no X-M1 behavior or ABI claim","VFP data movement only, with VFP enabled by the runner; no VFP arithmetic, FPSCR or FPEXC access, exceptions, other coprocessors, mode switching, PC-loading returns, MMIO, interrupts, DMA, caches, scheduling or hardware timing"]
+vfp :: Value -> Value
+vfp=set "exclusions"(arr(map s vfpExclusions))
 kernelExclusions :: [String]
 kernelExclusions=["Synthetic Cortex-R5F privileged SVC kernel case, ARM/little-endian only; no X-M1 behavior or ABI claim","Single-core local monitor only; barriers are ordered markers with no cache, buffer or reordering model; no exceptions, interrupts, DMA or hardware timing"]
 kernel :: [(String,Value)] -> Value -> Value
@@ -76,6 +80,30 @@ main=do
  forM_[("unsupported-psr-write",0xe129f000,"unsupported_instruction"),("unsupported-psr-immediate",0xe328f000,"unsupported_instruction"),("unsupported-arm-divide",0xe710f110,"unsupported_instruction"),("unsupported-register-offset-pc-index",0xe7d2000f,"unsupported_instruction"),("unsupported-register-offset-store-pc",0xe7c2f003,"unsupported_instruction"),("unsupported-register-offset-shift",0xe7920311,"unsupported_instruction"),("unsupported-multiply-long-same-destination",0xe0c11392,"unsupported_instruction"),("unsupported-jump-table-subtract",0x971ff101,"unsupported_instruction")]$ \(name,word,status)->make name[word]status >>= finish
  hwo<-make "halfword-odd-address" [0xe1d210b1,0xe12fff1e] "memory_guard"
  finish$expectedRegs[("pc",h 0x1004)]hwo
+ forM_[("user-ldrex-refused",0xe1921f9f,"unsupported_instruction"),("user-cps-refused",0xf10c0080,"unsupported_instruction"),("user-cp15-dmb-refused",0xee070fba,"unsupported_instruction")]$ \(name,word,status)->make name[word]status >>= finish
+ userBarriers<-make "user-barriers" [0xf57ff05b,0xf57ff04f,0xf57ff06f,0xe12fff1e] "returned"
+ finish$expectedRegs[("pc",h 0x1080)]userBarriers
+ let seeded name words' size c=do
+      dat<-artifact root(name++"-data")words'
+      pure$set "artifacts"(arr(list(get c "artifacts")++[dat]))$at "regions" 2(set "size"(n size) . set "initial"(obj[("artifact",get dat "id"),("offset",n 0),("length",get dat "size")]))c
+ vmovSingle<-make "vfp-vmov-single" [0xee000a90,0xee101a90,0xe12fff1e] "returned"
+ finish$vfp$expectedRegs[("r1",h 0xfffffffe),("pc",h 0x1080)]vmovSingle
+ forM_[("vfp-vmov-single-pair",0xec432a11,0xec554a11),("vfp-vmov-double",0xec432b11,0xec554b11)]$ \(name,to,from)->do
+  item<-make name[to,from,0xe12fff1e]"returned"
+  finish$vfp$expectedRegs[("r4",h 0x2004),("r5",h 0x40490fdb),("pc",h 0x1080)]$nest "registers"(set "r3"(h 0x40490fdb))item
+ vmovScalar<-make "vfp-vmov-scalar" [0xee026b10,0xee227b10,0xee324b10,0xee125b10,0xe12fff1e] "returned"
+ finish$vfp$expectedRegs[("r4",h 0xbbbb0007),("r5",h 0xaaaa0006),("pc",h 0x1080)]$nest "registers"(\v->merge v[("r6",h 0xaaaa0006),("r7",h 0xbbbb0007)])vmovScalar
+ vldrSingle<-make "vfp-vldr-vstr-single" [0xed922a00,0xed822a01,0xee121a10,0xe12fff1e] "returned" >>= seeded "vfp-vldr-vstr-single" [0x12345678] 8
+ finish$vfp$nest "expected"(set "memory"(arr[memory "data" 4 "78563412"]))$expectedRegs[("r1",h 0x12345678),("pc",h 0x1080)]vldrSingle
+ vldrDouble<-make "vfp-vldr-vstr-double" [0xed923b00,0xed823b02,0xec554b13,0xe12fff1e] "returned" >>= seeded "vfp-vldr-vstr-double" [0x11223344,0x55667788] 16
+ finish$vfp$nest "expected"(set "memory"(arr[memory "data" 8 "4433221188776655"]))$expectedRegs[("r4",h 0x11223344),("r5",h 0x55667788),("pc",h 0x1080)]vldrDouble
+ vldm<-make "vfp-vldm-vstm" [0xec920b04,0xece30a02,0xeca31b02,0xe12fff1e] "returned" >>= seeded "vfp-vldm-vstm" [0x3f800000,0x40000000,0x40400000,0x40800000] 32
+ finish$vfp$nest "expected"(set "memory"(arr[memory "data" 16 "00000040000040400000404000008040"]))$expectedRegs[("r3",h 0x2024),("pc",h 0x1080)]$nest "registers"(set "r3"(h 0x2014))vldm
+ vpushVpop<-make "vfp-vpush-vpop" [0xec410b18,0xed2d8b02,0xecbd0a02,0xec532a10,0xe12fff1e] "returned"
+ finish$vfp$nest "expected"(set "memory"(arr[memory "stack" 24 "feffffff05000000"]))$expectedRegs[("r2",h 0xfffffffe),("r3",h 5),("sp",h 0x3020),("pc",h 0x1080)]vpushVpop
+ forM_[("vfp-vadd-refused",0xee300a20),("vfp-vcmp-refused",0xeeb40a60),("vfp-vcvt-refused",0xeebd0ac0),("vfp-vmrs-fpscr-refused",0xeef10a10),("vfp-vmsr-fpexc-refused",0xeee80a10)]$ \(name,word)->do
+  item<-make name[word,0xe12fff1e]"unsupported_instruction"
+  finish$vfp$expectedRegs[("pc",h 0x1004)]item
  wide<-make "movw-movt" [0xe3050678,0xe3410234,0xe30b1eef,0xe34c2afe,0xe12fff1e] "returned"
  finish$expectedRegs[("r0",h 0x12345678),("r1",h 0xbeef),("r2",h 0xcafe2004),("pc",h 0x1080)]wide
  call<-make "native-call" [0xe1a0400e,0xeb00000c,0xe2800002,0xe1a0e004,0xe12fff1e] "returned"
@@ -292,7 +320,9 @@ main=do
  let bank=at "regions" 2(\v->merge v[("id",s "bank"),("address",h 0xfffb30cc),("permissions",s "device")]) . nest "registers"(set "r2"(h 0xfffb30cc))
  store<-make "kernel-bank-store" [0xf57ff04f,0xe5821000,0xe12fff1e] "returned"
  finish$nest "expected"(set "memory"(arr[memory "bank" 0 "05000000"]))$expectedRegs[("pc",h 0x1080)]$bank$kernel[]store
- load<-make "kernel-bank-load-refused" [0xe5920000,0xe12fff1e] "memory_guard"
- finish$expectedRegs[("pc",h 0x1004)]$bank$kernel[]load
+ load<-make "kernel-device-load" [0xe5920000,0xe12fff1e] "returned"
+ finish$expectedRegs[("r0",h 0),("pc",h 0x1080)]$nest "registers"(set "r0"(h 0x77))$bank$kernel[]load
+ narrow<-make "kernel-device-byte-load-refused" [0xe5d20000,0xe12fff1e] "memory_guard"
+ finish$expectedRegs[("pc",h 0x1004)]$bank$kernel[]narrow
  generated<-length.filter((==".json").takeExtension)<$>listDirectory root
  putStrLn("Generated "++show generated++" structurally identical independent cases and exact instruction binaries; JSON uses canonical Haskell serialization. Historical JSON bytes were preserved.")

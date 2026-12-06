@@ -72,8 +72,14 @@ main = do
     when (maybe False (const True) selected && maybe True (const False) carriers)
       (failH "--carriers is required with --symbols-a or --symbols-b")
   bank <- if any isJust [symbolsAPath, symbolsBPath, wrongSymbolsAPath, wrongSymbolsBPath]
-    then Just <$> readBank
+    then Just <$> readBank "--bank-body" "--bank-symbols"
     else pure Nothing
+  wrongBankPath <- optional "--wrong-bank-body"
+  wrongBankSymbols <- optional "--wrong-bank-symbols"
+  wrongBank <- case (wrongBankPath, wrongBankSymbols) of
+    (Just _, Just _) -> Just <$> readBank "--wrong-bank-body" "--wrong-bank-symbols"
+    (Nothing, Nothing) -> pure bank
+    _ -> failH "the wrong bank requires both --wrong-bank-body and --wrong-bank-symbols"
   executableDigest <- sha256Hex <$> (sha256File =<< getExecutablePath)
   runnerDigest <- sha256Hex <$> sha256File runner
   loaderDigestA <- sha256Hex <$> sha256File loaderA
@@ -85,8 +91,8 @@ main = do
   symbolsDigestB <- traverse (fmap sha256Hex . sha256File) symbolsBPath
   placementsDigestA <- traverse (fmap sha256Hex . sha256File) placementsAPath
   placementsDigestB <- traverse (fmap sha256Hex . sha256File) placementsBPath
-  wrongDigestA <- traverse (fmap sha256Hex . sha256File) wrongAPath
-  wrongDigestB <- traverse (fmap sha256Hex . sha256File) wrongBPath
+  wrongDigestA <- traverse (fmap sha256Hex . sha256File) (if isJust wrongBankPath then wrongBankPath else wrongAPath)
+  wrongDigestB <- traverse (fmap sha256Hex . sha256File) (if isJust wrongBankPath then wrongBankPath else wrongBPath)
   checkStorageBudget (takeDirectory resultsPath)
   createDirectoryIfMissing True cacheRoot
   let stockA = Image 0x40000 loaderABytes [] [] [] 0 Nothing
@@ -94,10 +100,10 @@ main = do
       ownedAImage = ownedImage DomainA ownedABytes symbolsA placementsA carriers bank
       ownedBImage = ownedImage DomainB ownedBBytes symbolsB placementsB carriers bank
       wrongAImage = case (wrongABytes, wrongSymbolsA, wrongPlacementsA) of
-        (Just bytes, Just symbols, Just placements) -> Just (ownedImage DomainA bytes (Just symbols) (Just placements) carriers bank)
+        (Just bytes, Just symbols, Just placements) -> Just (ownedImage DomainA bytes (Just symbols) (Just placements) carriers wrongBank)
         _ -> Nothing
       wrongBImage = case (wrongBBytes, wrongSymbolsB, wrongPlacementsB) of
-        (Just bytes, Just symbols, Just placements) -> Just (ownedImage DomainB bytes (Just symbols) (Just placements) carriers bank)
+        (Just bytes, Just symbols, Just placements) -> Just (ownedImage DomainB bytes (Just symbols) (Just placements) carriers wrongBank)
         _ -> Nothing
   runA <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-a") facts DomainA stockA ownedAImage
   runB <- runFamily runner cacheRoot (takeDirectory resultsPath </> "domain-b") facts DomainB stockB ownedBImage
@@ -207,6 +213,11 @@ main = do
       reportDirectory = takeDirectory resultsPath
   BL.writeFile (reportDirectory </> "judge-report-a.json") (encode (judgeReport "a" DomainA runA loaderDigestA ownedDigestA))
   BL.writeFile (reportDirectory </> "judge-report-b.json") (encode (judgeReport "b" DomainB runB loaderDigestB ownedDigestB))
+  forM_ (zip wrongRuns [wrongDigestA, wrongDigestB]) $ \((domain, run), digest) -> do
+    let (label, loaderDigest) = if domain == DomainA then ("a", loaderDigestA) else ("b", loaderDigestB)
+    forM_ digest $ \imageDigest ->
+      BL.writeFile (reportDirectory </> ("wrong-judge-report-" ++ label ++ ".json"))
+        (encode (judgeReport label domain run loaderDigest imageDigest))
   BL.writeFile resultsPath (encode document)
   forM_ runs $ \run -> forM_ (runCases run) $ \(name, result) ->
     putStrLn (show (runDomain run) ++ " " ++ name ++ ": " ++ outcomeText result)
@@ -233,10 +244,10 @@ ownedImage domain bytes (Just symbols) placements carriers bank =
    in Image (Agg.imageBase image) (Agg.imageBytes image) symbols (maybe [] id placements) selected (Agg.carrierFill union) (Just fixed)
 
 -- | The fixed bank that bank-bodied entry veneers branch into.
-readBank :: IO Agg.BankImage
-readBank = do
-  body <- B.readFile =<< required "--bank-body"
-  symbols <- B.readFile =<< required "--bank-symbols"
+readBank :: String -> String -> IO Agg.BankImage
+readBank bodyFlag symbolsFlag = do
+  body <- B.readFile =<< required bodyFlag
+  symbols <- B.readFile =<< required symbolsFlag
   either failH pure (Agg.parseBankImage symbols body)
 
 readSymbols :: FilePath -> IO [Agg.AggregateSymbol]

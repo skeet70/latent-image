@@ -355,12 +355,15 @@ impl Stream {
         let pending = records.get(self.cursor..).ok_or("interface watch cursor invalid")?;
         #[derive(Deserialize)]
         #[serde(rename_all = "kebab-case")]
-        enum Source { CpuFetch, CpuRead, CpuWrite }
+        enum Source { CpuFetch, CpuRead, CpuWrite, HostRead, HostWrite, ModelBusRead, ModelBusWrite }
         #[derive(Deserialize)]
-        struct Write { source: Source, address: u64, size: usize, value: Option<u64>, instructions: Option<u64>, core: Option<usize> }
+        struct Write { address: u64, size: usize, value: Option<u64>, instructions: Option<u64>, core: Option<usize> }
         for record in pending {
+            let source = record.get("source").ok_or("interface watch source missing")?;
+            let source = Source::deserialize(source).map_err(|error| error.to_string())?;
+            if !matches!(source, Source::CpuWrite) { continue; }
             let row = Write::deserialize(record).map_err(|error| error.to_string())?;
-            if !matches!(row.source, Source::CpuWrite) || !plan.shared.iter().any(|&(start, end)| u64::from(start) <= row.address && row.address < u64::from(end)) { continue; }
+            if !plan.shared.iter().any(|&(start, end)| u64::from(start) <= row.address && row.address < u64::from(end)) { continue; }
             require(row.size <= 8, "interface write is wider than its recorded value")?;
             let value = row.value.ok_or("interface write value missing")?;
             let address = u32::try_from(row.address).map_err(|_| "interface write exceeds guest address")?;
@@ -412,6 +415,19 @@ mod tests {
             &Event::Callback { entry: Address(0x1004) },
             &Event::Store { address: Address(0x2002), bytes: vec![0x56] },
         ]);
+    }
+
+    #[test]
+    fn mixed_watch_rows_preserve_cpu_store_events() {
+        let cpu = serde_json::json!({"source":"cpu-write","address":8192,"size":2,"value":4660,"instructions":10,"core":0});
+        let model = serde_json::json!({"source":"model-bus-write","address":8192,"size":16,"value":[0,0,0,0]});
+        let mut cpu_only = Stream::default();
+        cpu_only.stores(&plan(), std::slice::from_ref(&cpu), None).unwrap();
+        let mut mixed = Stream::default();
+        mixed.stores(&plan(), &[model, cpu], None).unwrap();
+        assert_eq!(mixed.events.iter().map(|row| &row.event).collect::<Vec<_>>(),
+                   cpu_only.events.iter().map(|row| &row.event).collect::<Vec<_>>());
+        assert!(matches!(mixed.events.as_slice(), [Observed { event: Event::Store { .. }, .. }]));
     }
 
     #[test]

@@ -6,6 +6,7 @@ module Replacement.RtosPlatform.Artifact
   ( CanonicalSource (..)
   , Linked (..)
   , Admitted (..)
+  , RetainedScope (..)
   , DomainAdmitted (..)
   , Staged (..)
   , BankEntryRow (..)
@@ -13,9 +14,19 @@ module Replacement.RtosPlatform.Artifact
   , canonicalSource
   , requirePinned
   , admit
+  , admitLinked
+  , retainedScope
+  , rootStockRuns
   , stage
   , restore
   , installCarrier
+  , admitRetained
+  , admitOwnedReferences
+  , admitOwnedLinks
+  , prunedOwnedReferences
+  , RetainedImages (..)
+  , pinRetainedImages
+  , retainedUses
   , confineChanges
   , stagedLoader
   , containedLoader
@@ -40,6 +51,7 @@ import Replacement.RtosOwnFirst.Frame (Frame, FrameError, framesWith, OwnedCode 
 import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress (..), domains, domainLabel, domainLoaderBase, domainLoaderId, domainLoaderSize, extentBytes, extentContains, hexText)
 import qualified Replacement.RtosPlatform.Aggregate as A
 import Replacement.RtosPlatform.Bank
+import Replacement.RtosPlatform.Retained
 import Replacement.RtosPlatform.Union
 
 data CanonicalSource = CanonicalSource
@@ -53,10 +65,12 @@ data Linked = Linked
   , linkedSymbolsA :: B.ByteString
   , linkedDisasmA :: B.ByteString
   , linkedPlacementsA :: [(Word32, Int)]
+  , linkedOwnedA :: OwnedLink
   , linkedBinB :: B.ByteString
   , linkedSymbolsB :: B.ByteString
   , linkedDisasmB :: B.ByteString
   , linkedPlacementsB :: [(Word32, Int)]
+  , linkedOwnedB :: OwnedLink
   , linkedBankSymbols :: B.ByteString
   }
 
@@ -73,6 +87,7 @@ data Admitted = Admitted
   , admittedLinked :: Linked
   , admittedDomains :: M.Map Domain DomainAdmitted
   , admittedBankVeneers :: [AdmittedVeneer]
+  , admittedScope :: RetainedScope
   }
 
 -- | A bank-entry word the platform stage leaves at its source value; the fixed-image stager
@@ -114,6 +129,13 @@ data StageError
   | RestoreMismatch
   | ScratchExternal Domain External
   | BankRejected BankError
+  | RetainedReference Domain Reference
+  | LoaderVeneerTarget Domain Entry
+  | StockImageUnpinned GuestAddress
+  | PlacementOutsideCarrier Domain GuestAddress Int
+  | OwnedPrunedReference Domain Reference
+  | LinkedImageMismatch Domain GuestAddress
+  | BankBodySize Int
   deriving (Eq, Show)
 
 require :: Bool -> StageError -> Either StageError ()
@@ -222,8 +244,109 @@ branchTargets text = concatMap line (C.lines text)
         _ -> []
       _ -> []
 
-admit :: Union -> CanonicalSource -> Linked -> Either StageError Admitted
-admit union source linked = do
+kernelCarrier :: Group -> Bool
+kernelCarrier group = group `elem` [Timer, IrqCache, KernelStartup, KernelEarly]
+
+-- | Per domain, the loader bytes a retained reference must not reach.
+newtype RetainedScope = RetainedScope (M.Map Domain [Extent])
+  deriving (Eq, Show)
+
+-- | Kernel carriers, pruned entry words without stock protection, and every word Root left
+-- stock that the pooled loader changes. Root left a word stock when all four of its bytes equal
+-- stock in the pinned Root staged image. A retained reference covers every word its bytes overlap.
+retainedScope :: Union -> M.Map Domain B.ByteString -> M.Map Domain B.ByteString -> RetainedScope
+retainedScope union stock pooled = RetainedScope (M.fromList [(domain, scope domain) | domain <- domains])
+  where
+    scope domain =
+      let dm = domainMap union domain
+          GuestAddress base = mapBase dm
+          wordAt bytes at = B.take 4 (B.drop (fromIntegral (at - base)) bytes)
+          changed at = wordAt (stock M.! domain) at /= wordAt (pooled M.! domain) at
+       in map carrierExtent (filter (kernelCarrier . carrierGroup) (mapCarriers dm))
+            ++ [Extent at (GuestAddress (word + 4)) | at@(GuestAddress word) <- mapPrunedEntries dm, at `notElem` mapStockWords dm]
+            ++ coalesceWords [at | Extent (GuestAddress lo) (GuestAddress hi) <- mapRootStock dm, at <- [lo, lo + 4 .. hi - 4], changed at]
+
+-- | Word runs of each loader that hold all four stock bytes in the pinned Root staged image.
+rootStockRuns :: CanonicalSource -> CanonicalSource -> Either StageError (M.Map Domain [Extent])
+rootStockRuns stock root = do
+  requirePinned stock
+  let RootStockSource dat loaderA loaderB = rootStockSource
+  require (sha (sourceDat root) == dat) (SourceUnpinned "root dat")
+  require (sha (sourceLoaders root M.! DomainA) == loaderA) (SourceUnpinned "root loader-a")
+  require (sha (sourceLoaders root M.! DomainB) == loaderB) (SourceUnpinned "root loader-b")
+  pure $ M.fromList
+    [ (domain, coalesceWords [base + fromIntegral off | off <- [0, 4 .. B.length s - 4], B.take 4 (B.drop off s) == B.take 4 (B.drop off r)])
+    | domain <- domains
+    , let s = sourceLoaders stock M.! domain
+          r = sourceLoaders root M.! domain
+          GuestAddress base = domainLoaderBase domain
+    ]
+
+coalesceWords :: [Word32] -> [Extent]
+coalesceWords = foldr join []
+  where
+    join at (Extent (GuestAddress lo) hi : rest) | at + 4 == lo = Extent (GuestAddress at) hi : rest
+    join at extents = Extent (GuestAddress at) (GuestAddress (at + 4)) : extents
+
+admitRetained :: RetainedScope -> Union -> GuestAddress -> B.ByteString -> Either StageError ()
+admitRetained scope union base bytes = case retainedUses scope union base bytes of
+  [] -> Right ()
+  (domain, use) : _ -> Left (RetainedReference domain use)
+
+-- | The stock images 4, 5 and 6 at their load addresses, and the fixed bank body.
+data RetainedImages = RetainedImages
+  { retainedStockImages :: [(GuestAddress, B.ByteString)]
+  , retainedBankBody :: B.ByteString
+  }
+
+-- | Requires the pinned X-M1 1.50 images 4, 5 and 6.
+pinRetainedImages :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> Either StageError RetainedImages
+pinRetainedImages image4 image5 image6 bankBody = do
+  let images = [(0x61c400, "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16", image4),
+                (0xbf1a00, "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a", image5),
+                (0x1100000, "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d", image6)]
+  forM_ images $ \(address, digest, bytes) -> require (sha bytes == digest) (StockImageUnpinned (GuestAddress address))
+  pure (RetainedImages [(GuestAddress address, bytes) | (address, _, bytes) <- images] bankBody)
+
+-- | Owned references whose bytes overlap a pruned entry's word.
+prunedOwnedReferences :: [GuestAddress] -> OwnedLink -> [Reference]
+prunedOwnedReferences pruned link =
+  [use | use <- ownedReferences link, any (overlaps (referenceBytes use)) spans]
+  where
+    spans = [Extent at (GuestAddress (word + 4)) | at@(GuestAddress word) <- pruned]
+    overlaps (Extent start end) (Extent low high) = start < high && low < end
+
+admitOwnedReferences :: Domain -> [GuestAddress] -> OwnedLink -> Either StageError ()
+admitOwnedReferences domain pruned link = case prunedOwnedReferences pruned link of
+  [] -> Right ()
+  use : _ -> Left (OwnedPrunedReference domain use)
+
+-- | Callers run this before the rest of their staging; `admit` repeats it on the linked images.
+admitOwnedLinks :: Union -> OwnedLink -> OwnedLink -> Either StageError ()
+admitOwnedLinks union linkA linkB = forM_ [(DomainA, linkA), (DomainB, linkB)] $ \(domain, owned) ->
+  admitOwnedReferences domain (mapPrunedEntries (domainMap union domain)) owned
+
+retainedUses :: RetainedScope -> Union -> GuestAddress -> B.ByteString -> [(Domain, Reference)]
+retainedUses (RetainedScope scope) union base bytes =
+  [(domain, use) | domain <- domains, use <- retainedReferences (scope M.! domain) entries replaced base bytes]
+  where
+    maps = map (domainMap union) domains
+    entries = concatMap (map entryAddress . activeEntries) maps
+    replaced = concatMap (map carrierExtent . mapCarriers) maps
+
+-- | Refuses a retained reference into the scope from either stock loader, the stock images or the bank body.
+admit :: Union -> CanonicalSource -> Linked -> RetainedImages -> Either StageError Admitted
+admit union source linked images = do
+  admitted <- admitLinked union source linked
+  bank <- either (Left . BankRejected) Right (parseBank (linkedBankSymbols linked))
+  require (B.length (retainedBankBody images) == fromIntegral (bankEnd bank - bankStart bank)) (BankBodySize (B.length (retainedBankBody images)))
+  forM_ ([(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains]
+      ++ retainedStockImages images ++ [(GuestAddress (bankStart bank), retainedBankBody images)]) $ \(base, bytes) ->
+    admitRetained (admittedScope admitted) union base bytes
+  pure admitted
+
+admitLinked :: Union -> CanonicalSource -> Linked -> Either StageError Admitted
+admitLinked union source linked = do
   forM_ domains $ \domain ->
     forM_ (mapExternals (domainMap union domain)) $ \external ->
       case externalKind external of
@@ -249,13 +372,32 @@ admit union source linked = do
         runExtents = runs dm
     symbols <- symbolRows domain linkedSymbols
     forM_ (dataSymbols linkedSymbols) $ \name -> Left (DataSymbol domain name)
-    forM_ (mapEntries dm) $ \entry -> do
+    forM_ (activeEntries dm) $ \entry -> do
       at <- addressOf domain symbols (entryVeneer entry)
       require (at == entryAddress entry) (EntryMoved domain entry at)
       let veneer = [s | s <- symbols, F.symbolName s == entryVeneer entry]
       forM_ veneer $ \s -> require (F.symbolSize s == 4) (VeneerSize domain entry (fromIntegral (F.symbolSize s)))
-    let veneers = [entryVeneer e | e <- mapEntries dm]
+      when (entryBody entry == A.LoaderBody && entryGroup entry `elem` [IrqCache, KernelStartup]) $ do
+        let GuestAddress address = at
+            GuestAddress first = binBase
+            matching = [F.symbolAddress s | s <- symbols, F.symbolName s == entrySymbol entry, F.symbolSize s > 0]
+            word = U.word32At bin (fromIntegral (address - first))
+        require (case matching of [target] -> branchTarget address word == Just target; _ -> False)
+          (LoaderVeneerTarget domain entry)
+    let veneers = [entryVeneer e | e <- activeEntries dm]
     forM_ (filter (\s -> F.symbolSize s > 0 && F.symbolName s `notElem` veneers) symbols) $ \s -> withinRun domain runExtents s
+    forM_ placements $ \(at, count) -> do
+      let lastExclusive = toInteger at + toInteger count
+          GuestAddress origin = binBase
+          inside (Extent (GuestAddress start) (GuestAddress end)) = start <= at && lastExclusive <= toInteger end
+      require (count > 0 && any inside runExtents && lastExclusive - toInteger origin <= toInteger (B.length bin))
+        (PlacementOutsideCarrier domain (GuestAddress at) count)
+    let owned = if domain == DomainA then linkedOwnedA linked else linkedOwnedB linked
+        GuestAddress origin = binBase
+    forM_ (ownedSections owned) $ \(at@(GuestAddress address), bytes) ->
+      require (address >= origin && B.take (B.length bytes) (B.drop (fromIntegral (address - origin)) bin) == bytes)
+        (LinkedImageMismatch domain at)
+    admitOwnedReferences domain (mapPrunedEntries dm) owned
     forM_ (mapDemand dm) $ \d -> case [s | s <- symbols, F.symbolName s == demandSymbol d] of
       [] -> Left (DemandMissing domain d)
       (s : _) -> require (fromIntegral (F.symbolSize s) == demandBytes d) (DemandSize domain d (fromIntegral (F.symbolSize s)))
@@ -281,7 +423,15 @@ admit union source linked = do
       Left err -> pure (M.empty, [show err])
       Right (walkedFrames, externalEdges) -> pure (walkedFrames, map show externalEdges)
     pure (domain, DomainAdmitted symbols installed walked premises)
-  pure (Admitted union source linked (M.fromList admitted) bankVeneers)
+  let domainsAdmitted = M.fromList admitted
+      installedLoader domain =
+        pooledLoader (domainMap union domain) (sourceLoaders source M.! domain) (domainInstalled (domainsAdmitted M.! domain))
+  pure (Admitted union source linked domainsAdmitted bankVeneers
+    (retainedScope union (sourceLoaders source) (M.fromList [(domain, installedLoader domain) | domain <- domains])))
+
+-- | The stock loader with each carrier replaced by its installed bytes.
+pooledLoader :: DomainMap -> B.ByteString -> [(Extent, B.ByteString)] -> B.ByteString
+pooledLoader dm = foldl (\bytes (extent, ownedBytes) -> put (mapBase dm) extent ownedBytes bytes)
 
 stage :: Admitted -> Either StageError Staged
 stage admitted = do
@@ -291,8 +441,7 @@ stage admitted = do
     let dm = domainMap union domain
         base = mapBase dm
         stock = sourceLoaders source M.! domain
-        installed = domainInstalled (admittedDomains admitted M.! domain)
-        loader = foldl (\bytes (extent, ownedBytes) -> put base extent ownedBytes bytes) stock installed
+        loader = pooledLoader dm stock (domainInstalled (admittedDomains admitted M.! domain))
         GuestAddress loaderBase = base
         sourceWord (GuestAddress at) = B.take 4 (B.drop (fromIntegral (at - loaderBase)) stock)
         held = foldl (\bytes v -> let at = veneerAddress (admittedVeneer v) in put base (Extent at (offsetBy 4 at)) (sourceWord at) bytes)

@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "rtos_own_first-01",
-      "shim": "`xm1_rtos_own_first_slot_*` exports placed by `own-first-a.ld`/`own-first-b.ld` at the stock root-slot addresses",
+      "shim": "Retained stock veneers and relocated `xm1_rtos_own_first_slot_*` bodies in the pooled loaders",
       "kind": "stock-ABI export",
       "other_side": "stock root callers that enter the 17 slots",
       "owned": "no",

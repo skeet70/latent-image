@@ -1,5 +1,6 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternSynonyms #-}
 -- | Checked parsing of the native runner's output.
 --
 -- The parser owns the wire-independent checks shared by every consumer:
@@ -24,11 +25,12 @@ module Emulation.NativeObservation
   , Provenance (..)
   , provenanceWrites
   , provenanceCount
-  , provenanceRetained
   , Barrier (..)
   , SystemRegister (..)
+  , Maintenance (..)
   , WriteValue (..)
-  , Ordered (..)
+  , Ordered (OrderedWrite, OrderedDeviceRead, OrderedBarrier, OrderedSystemWrite, OrderedMaintenance)
+  , barrierPc
   , KernelObservation (..)
   , Coverage (..)
   , NativeObservation (..)
@@ -183,27 +185,63 @@ provenanceCount :: Provenance -> ProvenanceTotal
 provenanceCount (Complete total _) = total
 provenanceCount (Truncated total) = total
 
-provenanceRetained :: Provenance -> Int
-provenanceRetained (Complete _ writes) = length writes
-provenanceRetained (Truncated _) = 4096
-
 data Barrier = Dmb | Dsb | Isb
   deriving (Eq, Show)
 
 -- | A system register a kernel case writes.
-data SystemRegister = Tpidrurw | Fpexc
+data SystemRegister = Tpidrurw | Fpexc | Sctlr | Csselr
   deriving (Eq, Ord, Show)
+
+-- | A CP15 cache maintenance operation a kernel case with cache registers records.
+data Maintenance
+  = Iciallu
+  | Icimvau
+  | Dcimvac
+  | Dcisw
+  | Dccmvac
+  | Dccsw
+  | Dccimvac
+  | Dccisw
+  | -- | The Cortex-R4 @mcr p15, 0, Rt, c15, c5, 0@.
+    InvalidateAllData
+  deriving (Bounded, Enum, Eq, Ord, Show)
 
 -- | The value a write stored, zero-extended.
 newtype WriteValue = WriteValue Word64
   deriving (Eq, Ord, Show)
 
-data Ordered = OrderedWrite Write WriteValue | OrderedBarrier Barrier | OrderedSystemWrite SystemRegister Word32
-  deriving (Eq, Show)
+data Ordered
+  = OrderedWrite Write WriteValue
+  | -- | A read of a device region, with the value it loaded.
+    OrderedDeviceRead Write WriteValue
+  | ObservedBarrier Barrier (Maybe GuestAddress)
+  | OrderedSystemWrite SystemRegister Word32
+  | -- | A maintenance operation and its Rt operand.
+    OrderedMaintenance Maintenance Word32
+  deriving (Show)
+
+pattern OrderedBarrier :: Barrier -> Ordered
+pattern OrderedBarrier barrier <- ObservedBarrier barrier _
+  where OrderedBarrier barrier = ObservedBarrier barrier Nothing
+
+{-# COMPLETE OrderedWrite, OrderedDeviceRead, OrderedBarrier, OrderedSystemWrite, OrderedMaintenance #-}
+
+barrierPc :: Ordered -> Maybe GuestAddress
+barrierPc (ObservedBarrier _ pc) = pc
+barrierPc _ = Nothing
+
+instance Eq Ordered where
+  OrderedWrite lhs lv == OrderedWrite rhs rv = lhs == rhs && lv == rv
+  OrderedDeviceRead lhs lv == OrderedDeviceRead rhs rv = lhs == rhs && lv == rv
+  OrderedBarrier lhs == OrderedBarrier rhs = lhs == rhs
+  OrderedSystemWrite lhs lv == OrderedSystemWrite rhs rv = lhs == rhs && lv == rv
+  OrderedMaintenance lhs lv == OrderedMaintenance rhs rv = lhs == rhs && lv == rv
+  _ == _ = False
 
 -- | What a kernel case reports beyond a privileged case.
 data KernelObservation = KernelObservation
-  { -- | The provenance log's writes, barriers and system register writes in execution order; Nothing when truncated.
+  { -- | The provenance log's writes, device reads, barriers, system register writes and maintenance
+    -- operations in execution order; Nothing when truncated.
     observedOrder :: Maybe [Ordered]
   , -- | Final TPIDRURW and FPEXC, each when the case declares it.
     observedTpidrurw :: Maybe Word32
@@ -266,10 +304,12 @@ data ObservationError
   | MalformedProvenanceAddress
   | MalformedProvenanceSize
   | MalformedProvenanceValue
-  | ProvenanceRetentionMismatch Int
+  | MalformedProvenanceLimit
+  | ProvenanceRetentionMismatch Word64 Int
   | ProvenanceCountMismatch ProvenanceTotal Int
   | MalformedBarrier
   | MalformedSystemWrite
+  | MalformedMaintenance
   | KernelRowOutsideKernel
   | MalformedKernelRegisters
   | MalformedCoverage
@@ -303,9 +343,12 @@ observeNative exit regions value = do
   when (status == Returned && errorWord /= 0) (Left (ReturnedWithEngineError errorWord))
   instructions <- requireCount "instructions" MissingInstructions MalformedInstructionCount value
   total <- requireCount "memory_provenance_total" MissingProvenanceTotal MalformedProvenanceTotal value
+  limit <- case get value "memory_provenance_limit" of
+    Null -> Right defaultProvenanceLimit
+    _ -> requireCount "memory_provenance_limit" MalformedProvenanceLimit MalformedProvenanceLimit value
   registers <- parseRegisters (get value "registers")
   memory <- parseMemory regions (get value "memory")
-  (provenance, ordered) <- parseProvenance total (get value "memory_provenance")
+  (provenance, ordered) <- parseProvenance limit total (get value "memory_provenance")
   coverage <- parseCoverage regions (get value "coverage")
   kernel <- case get value "kernel" of
     Null -> do
@@ -330,6 +373,7 @@ observeNative exit regions value = do
       }
   where
     kernelRow (OrderedWrite _ _) = False
+    kernelRow (OrderedBarrier _) = False
     kernelRow _ = True
 
 -- | Force every field of an observation, so a caller that keeps observations
@@ -340,7 +384,6 @@ evaluateObservation observation = do
   _ <- evaluate (sum (M.elems (nativeRegisters observation)))
   _ <- evaluate (sum [B.length bytes | (_, bytes) <- nativeMemory observation])
   _ <- evaluate (provenanceCount (nativeProvenance observation))
-  _ <- evaluate (provenanceRetained (nativeProvenance observation))
   case provenanceWrites (nativeProvenance observation) of
     Nothing -> pure ()
     Just writes -> do
@@ -372,8 +415,10 @@ writeWeight write = fromIntegral (guestAddress (writeAddress write)) + fromInteg
 orderedWeight :: Ordered -> Int
 orderedWeight ordered = case ordered of
   OrderedWrite write (WriteValue value) -> writeWeight write + fromIntegral value
+  OrderedDeviceRead loaded (WriteValue value) -> writeWeight loaded + fromIntegral value
   OrderedBarrier _ -> 1
   OrderedSystemWrite _ word -> fromIntegral word
+  OrderedMaintenance operation word -> fromEnum operation + fromIntegral word
 
 renderObservationError :: ObservationError -> String
 renderObservationError errorValue = case errorValue of
@@ -407,13 +452,15 @@ renderObservationError errorValue = case errorValue of
   MalformedProvenanceAddress -> "malformed provenance address"
   MalformedProvenanceSize -> "provenance size out of range"
   MalformedProvenanceValue -> "malformed provenance write value"
-  ProvenanceRetentionMismatch retained ->
-    "provenance retention count " ++ show retained ++ " differs from 4096"
+  MalformedProvenanceLimit -> "malformed memory_provenance_limit"
+  ProvenanceRetentionMismatch limit retained ->
+    "provenance retention count " ++ show retained ++ " differs from " ++ show limit
   ProvenanceCountMismatch total retained ->
     "provenance count " ++ show retained ++ " differs from " ++ show (provenanceTotal total)
   MalformedBarrier -> "malformed provenance barrier"
   MalformedSystemWrite -> "malformed provenance system register write"
-  KernelRowOutsideKernel -> "provenance barrier or system register write outside a kernel case"
+  MalformedMaintenance -> "malformed provenance maintenance operation"
+  KernelRowOutsideKernel -> "provenance device read, system register write or maintenance operation outside a kernel case"
   MalformedKernelRegisters -> "malformed kernel registers"
   MalformedCoverage -> "malformed coverage"
   CoverageRegionCountMismatch expected actual ->
@@ -501,22 +548,33 @@ parseCoverage regions value = case value of
     pure (Just pairs)
   _ -> Left MalformedCoverage
 
-parseProvenance :: Word64 -> Value -> Either ObservationError (Provenance, [Ordered])
-parseProvenance total value = case value of
+-- | Rows the runner retains unless a kernel case declares its retention.
+defaultProvenanceLimit :: Word64
+defaultProvenanceLimit = 4096
+
+parseProvenance :: Word64 -> Word64 -> Value -> Either ObservationError (Provenance, [Ordered])
+parseProvenance limit total value = case value of
   Array _ -> do
     let entries = list value
     parsed <- forM entries $ \entry -> case str (get entry "kind") of
       "write" -> (\row stored -> Just (OrderedWrite row stored)) <$> access entry <*> writeValue entry
       "read" -> Nothing <$ access entry
-      "barrier" -> Just . OrderedBarrier <$> barrier (str (get entry "barrier"))
+      "device_read" -> (\row loaded -> Just (OrderedDeviceRead row loaded)) <$> access entry <*> writeValue entry
+      "barrier" -> do
+        kind <- barrier (str (get entry "barrier"))
+        pc <- case get entry "pc" of
+          Null -> pure Nothing
+          raw -> maybe (Left MalformedProvenanceAddress) (Right . Just . GuestAddress . fromIntegral) (parseWord32 (str raw))
+        pure (Just (ObservedBarrier kind pc))
       "system" -> Just <$> systemWrite entry
+      "maintenance" -> Just <$> maintenance entry
       _ -> Left MalformedProvenanceKind
     let ordered = [row | Just row <- parsed]
         writes = [write | OrderedWrite write _ <- ordered]
     provenance <-
-      if total > 4096
+      if total > limit
         then do
-          when (length entries /= 4096) (Left (ProvenanceRetentionMismatch (length entries)))
+          when (fromIntegral (length entries) /= limit) (Left (ProvenanceRetentionMismatch limit (length entries)))
           pure (Truncated (ProvenanceTotal total))
         else do
           when (fromIntegral (length entries) /= total) (Left (ProvenanceCountMismatch (ProvenanceTotal total) (length entries)))
@@ -546,9 +604,25 @@ parseProvenance total value = case value of
       register <- case str (get entry "register") of
         "tpidrurw" -> Right Tpidrurw
         "fpexc" -> Right Fpexc
+        "sctlr" -> Right Sctlr
+        "csselr" -> Right Csselr
         _ -> Left MalformedSystemWrite
       written <- maybe (Left MalformedSystemWrite) Right (parseWord32 (str (get entry "value")))
       pure (OrderedSystemWrite register written)
+    maintenance entry = do
+      operation <- case str (get entry "operation") of
+        "iciallu" -> Right Iciallu
+        "icimvau" -> Right Icimvau
+        "dcimvac" -> Right Dcimvac
+        "dcisw" -> Right Dcisw
+        "dccmvac" -> Right Dccmvac
+        "dccsw" -> Right Dccsw
+        "dccimvac" -> Right Dccimvac
+        "dccisw" -> Right Dccisw
+        "invalidate_all_data" -> Right InvalidateAllData
+        _ -> Left MalformedMaintenance
+      operand <- maybe (Left MalformedMaintenance) Right (parseWord32 (str (get entry "value")))
+      pure (OrderedMaintenance operation operand)
 
 parseKernelRegisters :: Value -> Either ObservationError (Maybe Word32, Maybe Word32, Maybe GuestAddress)
 parseKernelRegisters value = case value of

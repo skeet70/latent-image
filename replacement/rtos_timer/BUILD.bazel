@@ -1,6 +1,6 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -40,6 +40,92 @@ xm1_rust_staticlib(
     for domain in ["a", "b"]
 ]
 
+# The fixed-bank bodies under domain-qualified symbols, with the aggregate's codegen.
+[
+    xm1_rust_rlib(
+        name = "timer-bank-%s" % domain,
+        src = "stage/abi.rs",
+        crate_name = "xm1_rtos_timer_bank_%s" % domain,
+        out = "arm/libxm1_rtos_timer_bank_%s.rlib" % domain,
+        data = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rustc_flags = [
+            "--cfg",
+            "'feature=\"domain-%s\"'" % domain,
+            "--cfg",
+            "'feature=\"stage\"'",
+            "--cfg",
+            "'feature=\"component\"'",
+            "--cfg",
+            "'feature=\"bank\"'",
+        ],
+    )
+    for domain in ["a", "b"]
+]
+
+# The same bodies linked at the fixed body origin behind stock-address veneers, with the
+# rest of the timer carrier filled, for the bank-free native cohort.
+[
+    xm1_rust_staticlib(
+        name = "timer-bank-probe-%s-rust" % domain,
+        src = "stage/abi.rs",
+        crate_name = "xm1_rtos_timer_bank_%s" % domain,
+        data = [
+            "src/lib.rs",
+            "src/tests.rs",
+            "//replacement/rtos_layout:src/lib.rs",
+            "//replacement/rtos_reservation:src/lib.rs",
+        ],
+        rustc_flags = [
+            "--cfg",
+            "'feature=\"domain-%s\"'" % domain,
+            "--cfg",
+            "'feature=\"stage\"'",
+            "--cfg",
+            "'feature=\"component\"'",
+            "--cfg",
+            "'feature=\"bank\"'",
+            "--cfg",
+            "'feature=\"probe\"'",
+        ],
+    )
+    for domain in ["a", "b"]
+]
+
+[
+    xm1_rust_elf(
+        name = "timer-bank-probe-%s" % domain,
+        rust_staticlib = ":timer-bank-probe-%s-rust" % domain,
+        entry = "xm1_rtos_timer_insert",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--orphan-handling=error"],
+        link_includes = ["//replacement/fixed_image:memory-region"],
+        link_script = "timer-bank-probe-%s.ld" % domain,
+    )
+    for domain in ["a", "b"]
+]
+
+[
+    genrule(
+        name = "timer-bank-probe-%s-split" % domain,
+        srcs = [":timer-bank-probe-%s.elf" % domain],
+        outs = [
+            "timer-bank-probe-%s-carrier.bin" % domain,
+            "timer-bank-probe-%s-bank.bin" % domain,
+        ],
+        cmd = ("$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .timer_initialize -j .initialize_fill " +
+               "-j .timer_insert -j .insert_fill -j .timer_remove -j .remove_fill -j .timer_tick -j .tick_fill " +
+               "$(location :timer-bank-probe-%s.elf) $(location timer-bank-probe-%s-carrier.bin) && " % (domain, domain) +
+               "$(location @lab_llvm//:bin/llvm-objcopy) -O binary -j .bank " +
+               "$(location :timer-bank-probe-%s.elf) $(location timer-bank-probe-%s-bank.bin)" % (domain, domain)),
+        tools = ["@lab_llvm//:bin/llvm-objcopy"],
+    )
+    for domain in ["a", "b"]
+]
+
 genrule(
     name = "timer-host-tests-build",
     srcs = [
@@ -62,195 +148,6 @@ sh_test(
     srcs = ["//emulation:recovery-task-state-tests.sh"],
     args = ["$(location :timer-host-tests-build)"],
     data = [":timer-host-tests-build"],
-)
-
-haskell_library(
-    name = "root-package",
-    srcs = ["package/Replacement/RtosTimer/RootPackage.hs"],
-    src_strip_prefix = "package",
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        "//emulation:case-sha256",
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//host:containers",
-        "//replacement/rtos_own_first/stage:own-first-artifact",
-        "//replacement/rtos_platform:aggregate",
-        "//replacement/rtos_platform:platform-artifact",
-        "//replacement/startup_artifact:startup-artifact",
-    ],
-)
-
-haskell_test(
-    name = "root-package-tests",
-    srcs = [
-        "package/RootPackageTests.hs",
-        "//replacement/startup_artifact:Fixtures.hs",
-    ],
-    main_file = "package/RootPackageTests.hs",
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        ":root-package",
-        "//host:base",
-        "//host:bytestring",
-        "//host:containers",
-        "//host:update-container",
-        "//replacement/fixed_image:contract",
-        "//replacement/rtos_own_first/stage:own-first-artifact",
-        "//replacement/rtos_platform:aggregate",
-        "//replacement/rtos_platform:platform-artifact",
-        "//replacement/startup_artifact:startup-artifact",
-    ],
-)
-
-_ROOT_LINKED_INPUTS = [
-    "//replacement/first_stage:first-stage-image.bin",
-    "//replacement/first_stage:first-stage-image.symbols",
-    "//replacement/critical_pair:critical-pair-image.bin",
-    "//replacement/critical_pair:critical-pair-image.symbols",
-    "//replacement/primary_initializer:primary-initializer-image.bin",
-    "//replacement/primary_initializer:primary-initializer-image.symbols",
-    "//replacement/loader_orchestration:loader-a-orchestration-image.bin",
-    "//replacement/loader_orchestration:loader-a-orchestration-image.symbols",
-    "//replacement/loader_orchestration:loader-b-orchestration-image.bin",
-    "//replacement/loader_orchestration:loader-b-orchestration-image.symbols",
-    "//replacement/startup_dispatch:startup-dispatch-image.bin",
-    "//replacement/startup_dispatch:startup-dispatch-image.symbols",
-    "//replacement/kernel_install:kernel-install-image.bin",
-    "//replacement/kernel_install:kernel-install-image.symbols",
-    "//replacement/task_submission:task-submission-image.bin",
-    "//replacement/task_submission:task-submission-image.symbols",
-    "//replacement/task_storage:task-storage-image.bin",
-    "//replacement/task_storage:task-storage-image.symbols",
-    "//replacement/idle_task:idle-task-image.bin",
-    "//replacement/idle_task:idle-task-image.symbols",
-    "//replacement/root_task:root-task-image.bin",
-    "//replacement/root_task:root-task-image.symbols",
-    "//replacement/rtos_cyclic:app-callback.bin",
-    "//replacement/rtos_cyclic:app-callback.symbols",
-    "//replacement/rtos_platform:carriers.json",
-    "//replacement/rtos_platform:platform-a.bin",
-    "//replacement/rtos_platform:platform-a.symbols",
-    "//replacement/rtos_platform:platform-a.disasm",
-    "//replacement/rtos_platform:placement-a.json",
-    "//replacement/rtos_platform:platform-b.bin",
-    "//replacement/rtos_platform:platform-b.symbols",
-    "//replacement/rtos_platform:platform-b.disasm",
-    "//replacement/rtos_platform:placement-b.json",
-    "//replacement/saclac:saclac-image.symbols",
-]
-
-haskell_binary(
-    name = "stage-root-platform",
-    srcs = ["package/RootPackageMain.hs"],
-    main_file = "package/RootPackageMain.hs",
-    args = [
-        "$(rootpath //lz:lz-encode)",
-        "$(rootpath //host/firmware:rebuild-update)",
-        "$(rootpath //lz:fflzd)",
-    ] + ["$(rootpath %s)" % path for path in _ROOT_LINKED_INPUTS],
-    data = [
-        "//host/firmware:rebuild-update",
-        "//lz:fflzd",
-        "//lz:lz-encode",
-    ] + _ROOT_LINKED_INPUTS,
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        ":root-package",
-        "//emulation:image4-staging-lib",
-        "//host:base",
-        "//host:bytestring",
-        "//host:directory",
-        "//host:filepath",
-        "//host:host-support",
-        "//replacement/rtos_own_first/stage:own-first-artifact",
-        "//replacement/rtos_platform:aggregate",
-        "//replacement/rtos_platform:platform-artifact",
-        "//replacement/startup_artifact:startup-artifact",
-    ],
-)
-
-haskell_library(
-    name = "candidate-composition",
-    srcs = ["package/Replacement/RtosTimer/Candidate.hs"],
-    src_strip_prefix = "package",
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        ":root-package",
-        "//emulation:case-sha256",
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//replacement/property_service:property-service-artifact",
-        "//replacement/startup_artifact:startup-artifact",
-    ],
-)
-
-_CANDIDATE_LINKED_INPUTS = _ROOT_LINKED_INPUTS[24:] + [
-    "//replacement/property_service:property-service-image.bin",
-    "//replacement/property_service:property-service-image.symbols",
-    "//replacement/property_service:property-service-image.elf",
-    "//replacement/record_store_carrier:record-store-image.bin",
-    "//replacement/record_store_carrier:record-store-image.symbols",
-]
-
-haskell_binary(
-    name = "stage-owned-candidate",
-    srcs = ["package/CandidateMain.hs"],
-    main_file = "package/CandidateMain.hs",
-    args = [
-        "$(rootpath //lz:lz-encode)",
-        "$(rootpath //host/firmware:rebuild-update)",
-        "$(rootpath //lz:fflzd)",
-    ] + ["$(rootpath %s)" % path for path in _CANDIDATE_LINKED_INPUTS],
-    data = [
-        "//host/firmware:rebuild-update",
-        "//lz:fflzd",
-        "//lz:lz-encode",
-    ] + _CANDIDATE_LINKED_INPUTS,
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        ":bank-package",
-        ":combined-publication",
-        ":candidate-composition",
-        ":root-package",
-        "//emulation:case-sha256",
-        "//emulation:image4-staging-lib",
-        "//emulation:scheduler-pair-lib",
-        "//emulation:modal-observation",
-        "//emulation:sdk-context-admission",
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//host:containers",
-        "//host:directory",
-        "//host:filepath",
-        "//host:host-support",
-        "//replacement/media_permit:service-inventory",
-        "//replacement/property_service:property-service-artifact",
-        "//replacement/property_service:property-service-recipe-artifact",
-        "//replacement/record_store_carrier:record-store-artifact",
-        "//replacement/rtos_own_first/stage:own-first-artifact",
-        "//replacement/rtos_platform:aggregate",
-        "//replacement/rtos_platform:platform-artifact",
-        "//replacement/rtos_task_records/oracle:task-records-system-lib",
-        "//replacement/startup_artifact:startup-artifact",
-        "//transport:camera-core",
-    ],
-)
-
-haskell_test(
-    name = "candidate-composition-tests",
-    srcs = ["package/CandidateTests.hs"],
-    main_file = "package/CandidateTests.hs",
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        ":candidate-composition",
-        "//host:base",
-        "//host:bytestring",
-        "//replacement/startup_artifact:startup-artifact",
-    ],
 )
 
 haskell_library(
@@ -298,7 +195,6 @@ haskell_library(
     visibility = ["//visibility:public"],
     deps = [
         ":bank-package",
-        ":candidate-composition",
         "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
@@ -363,6 +259,6 @@ alias(
 
 filegroup(
     name = "shim-catalog-data",
-    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel", "package/Replacement/RtosTimer/RootPackage.hs"],
+    srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
     visibility = ["//replacement/shim_check:__pkg__"],
 )

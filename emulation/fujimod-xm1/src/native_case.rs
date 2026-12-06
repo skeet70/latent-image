@@ -24,10 +24,22 @@
 //! The case's call contract is tracked from the decoded control-flow words
 //! (B, BL, BX, BLX, single-register POP with PC, LDM with PC and the two LDR-to-PC
 //! dispatch forms). All other instruction semantics belong to the backend, which executes the
-//! Cortex-R5F instruction set. The user-ARM case profile refuses coprocessor,
-//! supervisor-call, unconditional-space, non-APSR status writes, hint and
+//! Cortex-R5F instruction set. The user-ARM case profile admits DMB/DSB with a
+//! defined option and ISB SY, each recorded as a barrier row, admits the VFP
+//! data movement of `VfpMove`, and refuses every other
+//! coprocessor word (including the CP15 barriers and all VFP arithmetic, conversions,
+//! compares and `vmrs`/`vmsr`), supervisor-call, other
+//! unconditional-space, non-APSR status writes, hint and other
 //! synchronization-primitive words, and ARMv7 UNPREDICTABLE transfer and
 //! multiply forms.
+//!
+//! Setup sets CPACR cp10/cp11 to full access and FPEXC.EN in the engine for every case,
+//! as the lazy-VFP trap does before a task's first VFP word on silicon; no user or
+//! privileged case can read either. A kernel case's VFP movement runs only while its
+//! current CPACR grants cp10 and cp11 and its FPEXC has EN, and otherwise stops as
+//! `unsupported_instruction`. A VFP access needs word alignment only.
+//! The observation's `vfp` row names what enabled VFP and whether a VFP movement word
+//! passed its condition.
 //!
 //! A privileged case enters in SVC or SYS with its own I and F bits and must
 //! stay in that mode with T clear. Beyond the user profile it admits
@@ -41,20 +53,35 @@
 //!
 //! A privileged case may also be a kernel case. Beyond the privileged profile it
 //! admits `nop` (the only hint), word `ldrex`/`strex`/`clrex` against a single-core
-//! local monitor, DMB/DSB with a defined option, ISB SY and CP15 c7 c10 5/4,
+//! local monitor, CP15 c7 c10 5/4,
 //! TPIDRURW, CPACR and FPEXC accesses when the case declares that register (FPEXC
 //! also needs CPACR cp10 and cp11 granting equal access), `mov pc, lr` as a tracked
-//! return, a stop address, and device regions that are single interrupt-controller
-//! bank words taking word writes only. Barriers and TPIDRURW/FPEXC writes are rows
-//! of the provenance log in execution order. The code hook performs the exclusives,
-//! barriers and register accesses and advances the PC itself.
+//! return, a stop address, and device regions: word-aligned, word-multiple spans
+//! of the two interrupt-controller banks `[0xfffb3000,0xfffb5000)` taking aligned
+//! word reads and writes, backed by memory with no register model. Barriers,
+//! device reads (`device_read`), TPIDRURW/FPEXC/SCTLR/CSSELR writes and cache
+//! maintenance operations are rows of the provenance log in execution order. The
+//! code hook performs the exclusives, barriers and register accesses and advances
+//! the PC itself.
 //!
 //! A kernel case may declare up to sixteen private stacks; its `ldr pc, [Rn, #imm]`
 //! then also resumes the context holding SP, which may be the active one.
 //!
 //! # Cache admission prerequisite
 //!
-//! Cache identification and maintenance remain unsupported in both role cases.
+//! A kernel case that declares cache registers is served, by conditional CP15 words
+//! with Rt not PC: SCTLR read/write `p15,0,c1,c0,0`, CLIDR read `p15,1,c0,c0,1`,
+//! CSSELR read/write `p15,2,c0,c0,0`, and CCSIDR read `p15,1,c0,c0,0` from the case's
+//! table at the current CSSELR, where an undeclared selector stops the case as
+//! `unsupported_instruction`. It records, with its Rt operand, each of ICIALLU `c7,c5,0`,
+//! ICIMVAU `c7,c5,1`, DCIMVAC `c7,c6,1`, DCISW `c7,c6,2`, DCCMVAC `c7,c10,1`,
+//! DCCSW `c7,c10,2`, DCCIMVAC `c7,c14,1`, DCCISW `c7,c14,2` and the R4 invalidate-all-data
+//! `p15,0,c15,c5,0`. Identification values are case declarations, not X-M1 evidence.
+//! Without a declaration every one of these words is refused.
+//!
+//! There is no cache model: maintenance changes no memory, SCTLR enable bits change no
+//! access, and the uncached alias views above stay coherent. Equal maintenance rows
+//! therefore establish the same requested operations, not their effect on data.
 //! `build-support/fujimod.nix` pins FujiMod `3d90035d7d8d651e126f89f94f30765506e6f53f`,
 //! whose Unicorn gitlink is `ba96845e5c8dcb650a66b07d6d6f0e48ca03440a`.
 //! At that pin, FULL `rprofile/core/backend.rs:90-120` substitutes TCM and PMU only;
@@ -64,24 +91,20 @@
 //! Its explicit set/way entries at `helper.c:4607-4618` are also ARM_CP_NOP.
 //! FujiMod's XP4 CCSIDR override is Cortex-A7-specific, not an R4 cache model.
 //!
-//! Source proposal, not admitted behavior: a shared R-profile cache owner must
-//! mediate CPU loads/stores, instruction fetch, uncached aliases and DMA backing,
-//! replacing the coherent alias views above.
+//! Source proposal for cache effects, not admitted behavior: a shared R-profile cache
+//! owner must mediate CPU loads/stores, instruction fetch, uncached aliases and DMA
+//! backing, replacing the coherent alias views above.
 //! Each core needs selector state and tagged lines with valid/dirty data.
 //! Cleaning publishes a selected dirty line to backing and clears dirty;
 //! invalidation discards the selected line; clean-and-invalidate publishes then
 //! discards. DMA uses backing, not another core's private cache.
 //! The closed configuration must bind geometry, reset state, allocation/replacement
-//! and memory attributes to X-M1 evidence and the reviewed model revision.
-//! CLIDR is `p15,1,c0,c0,1`; CSSELR read/write is `p15,2,c0,c0,0`;
-//! CCSIDR is `p15,1,c0,c0,0`. Set/way writes are `p15,0,c7,c6,2`
-//! (invalidate), `p15,0,c7,c10,2` (clean), and `p15,0,c7,c14,2`
-//! (clean-and-invalidate). Operand level/set/way bounds must follow that geometry.
-//! Admission must retain condition handling, privilege checks, PC-register refusal,
-//! ordered maintenance provenance and refusal of every undeclared selector.
+//! and memory attributes to X-M1 evidence and the reviewed model revision, and bound
+//! set/way operands by that geometry.
 //! Missing prerequisites are evidence-bound R4 geometry and this stateful CPU/DMA
-//! memory integration in the pinned FULL model. Shared-backing coherence and zero
-//! cache identifiers do not establish those laws or qualify a whole-CPU claim.
+//! memory integration in the pinned FULL model. Recorded maintenance, shared-backing
+//! coherence and declared identifiers do not establish those laws or qualify a
+//! whole-CPU claim.
 
 use crate::r4f;
 use fujimod_emulator_cpu::{
@@ -173,6 +196,8 @@ const LOG_SIZE: usize = 64;
 /// rather than silently recorded.
 const EXECUTED_BITMAP_BUDGET: usize = 256 * 1024;
 const PROVENANCE_SIZE: usize = 4096;
+/// Largest provenance retention a kernel case may declare.
+const MAX_PROVENANCE_ROWS: u32 = 131_072;
 const PAGE: u64 = 4096;
 const TRANSLATION_CACHE_BYTES: u32 = 4 * 1024 * 1024;
 /// The PMSAv7 default map is execute-never from 0x80000000.
@@ -218,11 +243,23 @@ const CPACR_READ: u32 = 0x0e11_0f50;
 const FPEXC_READ: u32 = 0x0ef8_0a10;
 const FPEXC_WRITE: u32 = 0x0ee8_0a10;
 const FPEXC_EN: u32 = 1 << 30;
+/// CPACR cp10 and cp11 full access.
+const CPACR_VFP: u32 = 0x00f0_0000;
 /// `ldrex Rt, [Rn]` and `strex Rd, Rt, [Rn]` without cond and registers.
 const LDREX: u32 = 0x0190_0f9f;
 const STREX: u32 = 0x0180_0f90;
-/// Set-pending and clear-pending words of the two interrupt-controller banks.
-const BANK_WORDS: [u32; 4] = [0xfffb_30cc, 0xfffb_40cc, 0xfffb_30ec, 0xfffb_40ec];
+/// The two interrupt-controller banks, primary at 0xfffb3000 and secondary at 0xfffb4000.
+const DEVICE_BANKS: Span = Span { base: 0xfffb_3000, bytes: 0x2000 };
+/// `mrc`/`mcr p15, 0, Rt, c1, c0, 0` (SCTLR), `mrc p15, 1, Rt, c0, c0, 1` (CLIDR),
+/// `mrc`/`mcr p15, 2, Rt, c0, c0, 0` (CSSELR) and `mrc p15, 1, Rt, c0, c0, 0` (CCSIDR)
+/// without cond and Rt.
+const SCTLR_READ: u32 = 0x0e11_0f10;
+const SCTLR_WRITE: u32 = 0x0e01_0f10;
+const CLIDR_READ: u32 = 0x0e30_0f30;
+const CSSELR_READ: u32 = 0x0e50_0f10;
+const CSSELR_WRITE: u32 = 0x0e40_0f10;
+const CCSIDR_READ: u32 = 0x0e30_0f10;
+const MAX_CACHE_SELECTORS: u32 = 16;
 
 /// Page permission bits as taken by `Cpu::map_zeroed`.
 const PAGE_READ: u32 = 1;
@@ -412,7 +449,7 @@ enum Permission {
     Read,
     ReadWrite,
     ReadExecute,
-    /// One bank word of a kernel case: aligned word writes only.
+    /// A word-aligned span of `DEVICE_BANKS` in a kernel case: aligned word reads and writes only.
     Device,
 }
 
@@ -426,7 +463,7 @@ enum Need {
 impl Permission {
     fn grants(self, need: Need) -> bool {
         match need {
-            Need::Read => self != Self::Device,
+            Need::Read => true,
             Need::Write => matches!(self, Self::ReadWrite | Self::Device),
             Need::Execute => self == Self::ReadExecute,
         }
@@ -596,7 +633,7 @@ impl PrivilegedMode {
 #[derive(Clone, Copy, Debug)]
 struct Cp14Identity(u32);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 enum Profile {
     User,
     Privileged { mode: PrivilegedMode, identity: Option<Cp14Identity>, kernel: Option<Kernel> },
@@ -626,14 +663,43 @@ impl Fpexc {
     }
 }
 
-/// A kernel case's stop address and the system register values it serves.
+/// One CCSIDR a kernel case serves and the CSSELR value that selects it.
 #[derive(Clone, Copy, Debug)]
+struct CacheSize {
+    selector: u32,
+    ccsidr: u32,
+}
+
+/// A kernel case's initial SCTLR and CSSELR, its CLIDR and its CCSIDR table, with distinct selectors.
+#[derive(Debug)]
+struct CacheRegisters {
+    sctlr: u32,
+    clidr: u32,
+    csselr: u32,
+    sizes: Box<[CacheSize]>,
+}
+
+impl CacheRegisters {
+    fn ccsidr(&self, selector: u32) -> Option<u32> {
+        self.sizes.iter().find(|size| size.selector == selector).map(|size| size.ccsidr)
+    }
+}
+
+/// A kernel case's stop address, the system register values it serves and its declared
+/// provenance retention.
+#[derive(Debug)]
 struct Kernel {
     stop: Option<Address>,
     tpidrurw: Option<Tpidrurw>,
     cpacr: Option<Cpacr>,
     fpexc: Option<Fpexc>,
+    cache: Option<CacheRegisters>,
+    provenance: Option<ProvenanceRows>,
 }
+
+/// Provenance rows retained in place of `PROVENANCE_SIZE`, above it and at most `MAX_PROVENANCE_ROWS`.
+#[derive(Clone, Copy, Debug)]
+struct ProvenanceRows(u32);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -643,12 +709,67 @@ enum Barrier {
     Isb,
 }
 
+impl Barrier {
+    /// DMB or DSB with a defined option, or ISB SY.
+    fn of(word: u32) -> Option<Self> {
+        if word == ISB_SY {
+            return Some(Self::Isb);
+        }
+        if !BARRIER_OPTIONS.contains(&(word & 15)) {
+            return None;
+        }
+        match word & !15 {
+            DMB => Some(Self::Dmb),
+            DSB => Some(Self::Dsb),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum SystemRegister {
     Tpidrurw,
     Cpacr,
     Fpexc,
+    Sctlr,
+    Clidr,
+    Csselr,
+    Ccsidr,
+}
+
+/// A CP15 cache maintenance write a kernel case with cache registers records.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Maintenance {
+    Iciallu,
+    Icimvau,
+    Dcimvac,
+    Dcisw,
+    Dccmvac,
+    Dccsw,
+    Dccimvac,
+    Dccisw,
+    /// The Cortex-R4 `mcr p15, 0, Rt, c15, c5, 0`.
+    InvalidateAllData,
+}
+
+impl Maintenance {
+    /// The operation of an `mcr p15` word without cond and Rt.
+    fn of(word: u32) -> Option<Self> {
+        Some(match word {
+            0x0e07_0f15 => Self::Iciallu,
+            0x0e07_0f35 => Self::Icimvau,
+            0x0e07_0f36 => Self::Dcimvac,
+            0x0e07_0f56 => Self::Dcisw,
+            0x0e07_0f3a => Self::Dccmvac,
+            0x0e07_0f5a => Self::Dccsw,
+            0x0e07_0f3e => Self::Dccimvac,
+            0x0e07_0f5e => Self::Dccisw,
+            0x0e0f_0f15 => Self::InvalidateAllData,
+            _ => return None,
+        })
+    }
 }
 
 /// A kernel-case word the code hook performs; register fields are core indices.
@@ -660,23 +781,16 @@ enum KernelWord {
     ClearExclusive,
     Read { target: usize, register: SystemRegister },
     Write { source: usize, register: SystemRegister },
+    Maintenance { source: usize, operation: Maintenance },
 }
 
 impl Kernel {
-    fn classify(self, word: u32) -> Option<ProfileWord> {
+    fn classify(&self, word: u32) -> Option<ProfileWord> {
         let kernel = |op| Some(ProfileWord::Kernel(op));
         match word {
             NOP => return Some(ProfileWord::Ordinary),
             CLREX => return kernel(KernelWord::ClearExclusive),
-            ISB_SY => return kernel(KernelWord::Barrier(Barrier::Isb)),
             _ => {}
-        }
-        if BARRIER_OPTIONS.contains(&(word & 15)) {
-            match word & !15 {
-                DMB => return kernel(KernelWord::Barrier(Barrier::Dmb)),
-                DSB => return kernel(KernelWord::Barrier(Barrier::Dsb)),
-                _ => {}
-            }
         }
         let (rn, rt, rm) = ((word >> 16 & 15) as usize, (word >> 12 & 15) as usize, (word & 15) as usize);
         if word >> 28 == 15 || rt == 15 {
@@ -684,7 +798,9 @@ impl Kernel {
         }
         let read = |register| kernel(KernelWord::Read { target: rt, register });
         let write = |register| kernel(KernelWord::Write { source: rt, register });
-        match word & 0x0fff_0fff {
+        let cached = self.cache.is_some();
+        let masked = word & 0x0fff_0fff;
+        match masked {
             CP15_DMB => return kernel(KernelWord::Barrier(Barrier::Dmb)),
             CP15_DSB => return kernel(KernelWord::Barrier(Barrier::Dsb)),
             TPIDRURW_READ if self.tpidrurw.is_some() => return read(SystemRegister::Tpidrurw),
@@ -692,7 +808,16 @@ impl Kernel {
             CPACR_READ if self.cpacr.is_some() => return read(SystemRegister::Cpacr),
             FPEXC_READ if self.vfp() => return read(SystemRegister::Fpexc),
             FPEXC_WRITE if self.vfp() => return write(SystemRegister::Fpexc),
+            SCTLR_READ if cached => return read(SystemRegister::Sctlr),
+            SCTLR_WRITE if cached => return write(SystemRegister::Sctlr),
+            CLIDR_READ if cached => return read(SystemRegister::Clidr),
+            CSSELR_READ if cached => return read(SystemRegister::Csselr),
+            CSSELR_WRITE if cached => return write(SystemRegister::Csselr),
+            CCSIDR_READ if cached => return read(SystemRegister::Ccsidr),
             _ => {}
+        }
+        if cached && let Some(operation) = Maintenance::of(masked) {
+            return kernel(KernelWord::Maintenance { source: rt, operation });
         }
         if rn == 15 {
             return None;
@@ -717,6 +842,7 @@ enum ProfileWord {
     /// The CP14 identity read into this core register.
     IdentityRead(usize, Cp14Identity),
     Kernel(KernelWord),
+    Vfp(VfpMove),
 }
 
 /// A `cpsie`/`cpsid` word that changes only the I and F mask bits.
@@ -746,21 +872,27 @@ impl CpsMask {
 }
 
 impl Profile {
-    fn mode(self) -> u32 {
+    fn mode(&self) -> u32 {
         match self {
             Self::User => USER_MODE,
             Self::Privileged { mode, .. } => mode.bits(),
         }
     }
 
-    fn kernel(self) -> Option<Kernel> {
+    fn kernel(&self) -> Option<&Kernel> {
         match self {
             Self::User => None,
-            Self::Privileged { kernel, .. } => kernel,
+            Self::Privileged { kernel, .. } => kernel.as_ref(),
         }
     }
 
-    fn classify(self, word: u32) -> ProfileWord {
+    fn classify(&self, word: u32) -> ProfileWord {
+        if let Some(barrier) = Barrier::of(word) {
+            return ProfileWord::Kernel(KernelWord::Barrier(barrier));
+        }
+        if let Some(movement) = VfpMove::of(word) {
+            return ProfileWord::Vfp(movement);
+        }
         let Self::Privileged { identity, kernel, .. } = self else {
             return if excluded(word) { ProfileWord::Excluded } else { ProfileWord::Ordinary };
         };
@@ -772,14 +904,14 @@ impl Profile {
             return ProfileWord::ControlWrite(word & 15);
         }
         let target = (word >> 12 & 15) as usize;
-        if let Some(identity) = identity
+        if let Some(identity) = *identity
             && conditional
             && word & 0x0fff_0fff == MRC_P14_IDENTITY
             && target != 15
         {
             return ProfileWord::IdentityRead(target, identity);
         }
-        if let Some(class) = kernel.and_then(|kernel| kernel.classify(word)) {
+        if let Some(class) = kernel.as_ref().and_then(|kernel| kernel.classify(word)) {
             return class;
         }
         if privileged_refused(word) || excluded(word) { ProfileWord::Excluded } else { ProfileWord::Ordinary }
@@ -858,6 +990,14 @@ impl Case {
 
     fn stops_at(&self, address: u32) -> bool {
         self.profile.kernel().and_then(|kernel| kernel.stop).is_some_and(|stop| stop.0 == address)
+    }
+
+    fn device(&self, address: u64) -> bool {
+        self.regions.iter().any(|region| region.permission == Permission::Device && region.holds(address, 1))
+    }
+
+    fn cache(&self) -> Option<&CacheRegisters> {
+        self.profile.kernel().and_then(|kernel| kernel.cache.as_ref())
     }
 
     fn function_at(&self, address: u32) -> Option<usize> {
@@ -1011,11 +1151,35 @@ impl Kernel {
         if fpexc.is_some() && cpacr.is_none() {
             return Err(WireError("a kernel case's FPEXC needs a CPACR"));
         }
-        Ok(Self { stop, tpidrurw, cpacr, fpexc })
+        Ok(Self { stop, tpidrurw, cpacr, fpexc, cache: None, provenance: None })
     }
 
-    fn vfp(self) -> bool {
+    fn provenance_limit(kernel: Option<&Self>) -> usize {
+        kernel.and_then(|kernel| kernel.provenance).map_or(PROVENANCE_SIZE, |rows| rows.0 as usize)
+    }
+
+    fn vfp(&self) -> bool {
         self.fpexc.is_some() && self.cpacr.is_some_and(Cpacr::grants_vfp)
+    }
+}
+
+impl CacheRegisters {
+    /// `SCTLR CLIDR CSSELR COUNT SELECTOR CCSIDR ...`, one to sixteen distinct selectors.
+    fn parse(tokens: &mut Tokens<'_>) -> Result<Self, WireError> {
+        let (sctlr, clidr, csselr) = (tokens.word()?, tokens.word()?, tokens.word()?);
+        let count = tokens.count(MAX_CACHE_SELECTORS)?;
+        if count == 0 {
+            return Err(WireError("a cache-register row needs at least one CCSIDR"));
+        }
+        let mut sizes: Vec<CacheSize> = Vec::with_capacity(count as usize);
+        for _ in 0..count {
+            let size = CacheSize { selector: tokens.word()?, ccsidr: tokens.word()? };
+            if sizes.iter().any(|prior| prior.selector == size.selector) {
+                return Err(WireError("a cache-register row repeats a CSSELR selector"));
+            }
+            sizes.push(size);
+        }
+        Ok(Self { sctlr, clidr, csselr, sizes: sizes.into() })
     }
 }
 
@@ -1080,7 +1244,7 @@ fn parse_case(
             b"i" => Some(Cp14Identity(tokens.word()?)),
             _ => return Err(WireError("a privileged case's CP14 identity must be n or i <word>")),
         };
-        let kernel = if tokens.peek() == Some(b"k") {
+        let mut kernel = if tokens.peek() == Some(b"k") {
             tokens.next()?;
             Some(Kernel::parse(&mut tokens)?)
         } else {
@@ -1092,6 +1256,22 @@ fn parse_case(
         } else {
             None
         };
+        if let Some(kernel) = kernel.as_mut()
+            && tokens.peek() == Some(b"p")
+        {
+            tokens.next()?;
+            kernel.cache = Some(CacheRegisters::parse(&mut tokens)?);
+        }
+        if let Some(kernel) = kernel.as_mut()
+            && tokens.peek() == Some(b"l")
+        {
+            tokens.next()?;
+            let rows = tokens.count(MAX_PROVENANCE_ROWS)?;
+            if rows as usize <= PROVENANCE_SIZE {
+                return Err(WireError("a kernel case's provenance retention must exceed 4096 rows"));
+            }
+            kernel.provenance = Some(ProvenanceRows(rows));
+        }
         (Profile::Privileged { mode, identity, kernel }, stack_contexts)
     };
     if core[13] % 8 != 0 || core[14] != exit.0 {
@@ -1120,8 +1300,10 @@ fn parse_case(
             10 if profile.kernel().is_some() => Permission::Device,
             _ => return Err(WireError("region permission must be 1, 3 or 5, or 10 in a kernel case")),
         };
-        if permission == Permission::Device && (bytes != 4 || !BANK_WORDS.contains(&base)) {
-            return Err(WireError("a device region is one interrupt-controller bank word"));
+        if permission == Permission::Device
+            && (base % 4 != 0 || bytes % 4 != 0 || !DEVICE_BANKS.contains(u64::from(base), u64::from(bytes)))
+        {
+            return Err(WireError("a device region is a word-aligned span of the interrupt-controller banks"));
         }
         let id = if access_coverage {
             let id = region_id(tokens.next()?).ok_or(WireError(
@@ -1701,6 +1883,7 @@ struct AccessEntry {
 enum ProvenanceKind {
     Read,
     Write,
+    DeviceRead,
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -1743,11 +1926,27 @@ struct SystemEntry {
 }
 
 #[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum MaintenanceKind {
+    Maintenance,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct MaintenanceEntry {
+    pc: Word,
+    instruction: Word,
+    kind: MaintenanceKind,
+    operation: Maintenance,
+    value: Word,
+}
+
+#[derive(Clone, Copy, Serialize)]
 #[serde(untagged)]
 enum LogEntry {
     Access(ProvenanceEntry),
     Barrier(BarrierEntry),
     System(SystemEntry),
+    Maintenance(MaintenanceEntry),
 }
 
 /// A kernel case's final TPIDRURW and FPEXC, each when the case declares it, and
@@ -1760,6 +1959,21 @@ struct KernelRegisters {
     fpexc: Option<Word>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reserved: Option<Word>,
+}
+
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum VfpEnable {
+    /// Setup's CPACR and FPEXC.EN, which the case cannot read.
+    Runner,
+    /// The kernel case's declared and written CPACR and FPEXC.
+    Case,
+}
+
+#[derive(Serialize)]
+struct VfpReport {
+    enabled_by: VfpEnable,
+    touched: bool,
 }
 
 #[derive(Serialize)]
@@ -1779,6 +1993,9 @@ struct Observation<'a> {
     access_total: Count,
     accesses: Vec<AccessEntry>,
     memory_provenance_total: Count,
+    /// Present exactly when a kernel case declared its retention.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_provenance_limit: Option<Count>,
     memory_provenance: Vec<LogEntry>,
     /// One row per declared function extent: every word the case entered, and each word's
     /// condition outcome.
@@ -1792,6 +2009,9 @@ struct Observation<'a> {
     /// Present exactly for an executed kernel case.
     #[serde(skip_serializing_if = "Option::is_none")]
     kernel: Option<KernelRegisters>,
+    /// Present exactly for an executed case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vfp: Option<VfpReport>,
 }
 
 impl<'a> Observation<'a> {
@@ -1837,11 +2057,13 @@ impl<'a> Observation<'a> {
             access_total: Count(0),
             accesses: Vec::new(),
             memory_provenance_total: Count(0),
+            memory_provenance_limit: None,
             memory_provenance: Vec::new(),
             executed: Vec::new(),
             executed_unobserved: Vec::new(),
             coverage: None,
             kernel: None,
+            vfp: None,
         }
     }
 }
@@ -1969,6 +2191,9 @@ fn prepare(cpu: &dyn Cpu, case: &Case, backings: &[Backing]) -> Result<(), Strin
     for region in case.regions.iter() {
         cpu.write_memory(u64::from(region.span.base), &region.initial)?;
     }
+    // The CPSR write after these rebuilds the engine's cached VFP-enable state.
+    write(cpu, Register::Arm32(arm::Register::Cpacr), CPACR_VFP)?;
+    write(cpu, Register::Arm32(arm::Register::Fpexc), FPEXC_EN)?;
     write(cpu, arm::CPSR, case.registers.cpsr.0)?;
     for (index, &value) in case.registers.core.iter().enumerate() {
         write(cpu, arm::CORE[index], value)?;
@@ -2139,9 +2364,9 @@ impl ShadowContexts {
     }
 }
 
-/// The words of an LDM/STM or LDRD/STRD, admitted
+/// The words of an LDM/STM, LDRD/STRD or VFP load/store, admitted
 /// together at the first address, which the engine accesses first.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct Transfer {
     words: u32,
     need: Need,
@@ -2161,11 +2386,77 @@ impl Transfer {
     }
 }
 
+/// A conditional cp10/cp11 data-movement word on the VFPv3-D16 register file, S0-S31 and D0-D15.
+#[derive(Clone, Copy, Debug)]
+enum VfpMove {
+    /// VLDR or VSTR, or VLDM/VSTM (VPUSH and VPOP included) with a base other than PC.
+    Memory(Transfer),
+    /// VMOV between core registers other than PC and an S register, two consecutive S registers,
+    /// a D register or one 32-bit half of a D register.
+    Core,
+}
+
+impl VfpMove {
+    fn of(word: u32) -> Option<Self> {
+        if word >> 28 == 15 {
+            return None;
+        }
+        let double = word & 1 << 8 != 0;
+        let (rn, rt, d, low) = (word >> 16 & 15, word >> 12 & 15, word >> 22 & 1, word & 15);
+        // VMOV Rt, Rt2 <-> Sm, Sm+1 or Dm: cond 1100 010o Rt2 Rt 101x 00M1 Vm.
+        if word & 0x0fe0_0ed0 == 0x0c40_0a10 {
+            let m_bit = word >> 5 & 1;
+            let fits = if double { m_bit == 0 } else { (low << 1 | m_bit) < 31 };
+            let to_core = word & 1 << 20 != 0;
+            return (rt != 15 && rn != 15 && !(to_core && rt == rn) && fits).then_some(Self::Core);
+        }
+        // VLDR/VSTR/VLDM/VSTM: cond 110P UDWL Rn Vd 101x imm8.
+        if word & 0x0e00_0e00 == 0x0c00_0a00 {
+            let (pre, up, writeback) = (word & 1 << 24 != 0, word & 1 << 23 != 0, word & 1 << 21 != 0);
+            let imm8 = word & 0xff;
+            let registers = match (pre, up, writeback) {
+                (true, _, false) => 1,
+                (false, true, _) | (true, false, true) if rn != 15 && !(double && imm8 & 1 == 1) => {
+                    if double { imm8 / 2 } else { imm8 }
+                }
+                _ => return None,
+            };
+            let (first, bank) = if double { (d << 4 | rt, 16) } else { (rt << 1 | d, 32) };
+            let need = if word & 1 << 20 != 0 { Need::Read } else { Need::Write };
+            let words = if double { 2 * registers } else { registers };
+            return (registers != 0 && first + registers <= bank).then_some(Self::Memory(Transfer { words, need }));
+        }
+        // VMOV Rt <-> Sn: cond 1110 000o Vn Rt 1010 N001 0000.
+        // VMOV.32 Rt <-> Dn[x] with D/N clear: cond 1110 00xo Vn Rt 1011 0001 0000.
+        let core = word & 0x0fe0_0f7f == 0x0e00_0a10 || word & 0x0fc0_0fff == 0x0e00_0b10;
+        (core && rt != 15).then_some(Self::Core)
+    }
+}
+
+/// A VFP data-movement word every case profile admits; `Load` and `Store` carry the words moved.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VfpMovement {
+    Load(u32),
+    Store(u32),
+    Core,
+}
+
+/// The VFP data movement the runner admits for an A32 word, whatever its condition outcome.
+pub fn vfp_movement(word: u32) -> Option<VfpMovement> {
+    VfpMove::of(word).map(|movement| match movement {
+        VfpMove::Memory(Transfer { words, need: Need::Read }) => VfpMovement::Load(words),
+        VfpMove::Memory(Transfer { words, .. }) => VfpMovement::Store(words),
+        VfpMove::Core => VfpMovement::Core,
+    })
+}
+
 #[derive(Clone, Copy)]
 struct Instruction {
     pc: u32,
     word: u32,
     transfer: Option<Transfer>,
+    /// A `VfpMove`, whose accesses need word alignment only.
+    vfp: bool,
 }
 
 /// The local exclusive monitor.
@@ -2191,21 +2482,33 @@ impl Monitor {
     }
 }
 
-/// A kernel case's current TPIDRURW, CPACR and FPEXC.
+/// A kernel case's current TPIDRURW, CPACR, FPEXC, SCTLR, CLIDR and CSSELR.
 #[derive(Clone, Copy)]
 struct SystemState {
     tpidrurw: Option<Tpidrurw>,
     cpacr: Option<Cpacr>,
     fpexc: Option<Fpexc>,
+    sctlr: Option<u32>,
+    clidr: Option<u32>,
+    csselr: Option<u32>,
 }
 
 impl SystemState {
+    /// `None` for CCSIDR, which the case's table serves at the current CSSELR.
     fn read(self, register: SystemRegister) -> Option<u32> {
         match register {
             SystemRegister::Tpidrurw => self.tpidrurw.map(|value| value.0),
             SystemRegister::Cpacr => self.cpacr.map(|value| value.0),
             SystemRegister::Fpexc => self.fpexc.map(|value| value.0),
+            SystemRegister::Sctlr => self.sctlr,
+            SystemRegister::Clidr => self.clidr,
+            SystemRegister::Csselr => self.csselr,
+            SystemRegister::Ccsidr => None,
         }
+    }
+
+    fn vfp(self) -> bool {
+        self.cpacr.is_some_and(Cpacr::grants_vfp) && self.fpexc.is_some_and(|fpexc| fpexc.0 & FPEXC_EN != 0)
     }
 }
 
@@ -2271,12 +2574,15 @@ struct State {
     accesses: [AccessEntry; LOG_SIZE],
     access_total: u64,
     provenance: Vec<LogEntry>,
+    provenance_limit: usize,
     provenance_total: u64,
     coverage: Vec<CoverageRegion>,
     instruction: Instruction,
     monitor: Monitor,
     reserved: Option<u32>,
     system: SystemState,
+    /// A `VfpMove` word passed its condition.
+    vfp_touched: bool,
     captures: Vec<Capture>,
     snapshots: Vec<StubSnapshot>,
 }
@@ -2302,20 +2608,25 @@ impl State {
             accesses: [AccessEntry::default(); LOG_SIZE],
             access_total: 0,
             provenance: Vec::with_capacity(PROVENANCE_SIZE),
+            provenance_limit: Kernel::provenance_limit(kernel),
             provenance_total: 0,
             coverage: if case.access_coverage {
                 case.regions.iter().map(|region| CoverageRegion::new(region.span.bytes)).collect()
             } else {
                 Vec::new()
             },
-            instruction: Instruction { pc: 0, word: 0, transfer: None },
+            instruction: Instruction { pc: 0, word: 0, transfer: None, vfp: false },
             monitor: Monitor::Open,
             reserved: None,
             system: SystemState {
                 tpidrurw: kernel.and_then(|kernel| kernel.tpidrurw),
                 cpacr: kernel.and_then(|kernel| kernel.cpacr),
                 fpexc: kernel.and_then(|kernel| kernel.fpexc),
+                sctlr: case.cache().map(|cache| cache.sctlr),
+                clidr: case.cache().map(|cache| cache.clidr),
+                csselr: case.cache().map(|cache| cache.csselr),
             },
+            vfp_touched: false,
         }
     }
 
@@ -2348,7 +2659,7 @@ impl State {
     }
 
     fn record(&mut self, entry: LogEntry) {
-        if self.provenance.len() < PROVENANCE_SIZE {
+        if self.provenance.len() < self.provenance_limit {
             self.provenance.push(entry);
         }
         self.provenance_total += 1;
@@ -2422,7 +2733,7 @@ impl State {
         if let Some(extent) = self.executed.get_mut(function) {
             extent.mark_executed(pc);
         }
-        self.instruction = Instruction { pc, word, transfer: None };
+        self.instruction = Instruction { pc, word, transfer: None, vfp: false };
         let class = case.profile.classify(word);
         let passes = arm::condition_passes(word >> 28, cpsr);
         if let Some(extent) = self.executed.get_mut(function) {
@@ -2442,6 +2753,20 @@ impl State {
                     self.perform(cpu, case, op)?;
                 }
                 write(cpu, arm::PC, pc.wrapping_add(4))?;
+                return Ok(());
+            }
+            ProfileWord::Vfp(movement) => {
+                if !passes {
+                    return Ok(());
+                }
+                if case.profile.kernel().is_some() && !self.system.vfp() {
+                    return Err(Step::Stop(Status::UnsupportedInstruction));
+                }
+                self.vfp_touched = true;
+                self.instruction.vfp = true;
+                if let VfpMove::Memory(transfer) = movement {
+                    self.instruction.transfer = Some(transfer);
+                }
                 return Ok(());
             }
             ProfileWord::ControlWrite(_) | ProfileWord::Ordinary => {}
@@ -2501,6 +2826,11 @@ impl State {
                 write(cpu, arm::CORE[status], u32::from(!stored))?;
                 self.monitor = Monitor::Open;
             }
+            KernelWord::Read { target, register: SystemRegister::Ccsidr } => {
+                let selector = self.system.csselr.ok_or_else(|| Step::Host("CSSELR is not declared".to_owned()))?;
+                let value = case.cache().and_then(|cache| cache.ccsidr(selector)).ok_or(Step::Stop(Status::UnsupportedInstruction))?;
+                write(cpu, arm::CORE[target], value)?;
+            }
             KernelWord::Read { target, register } => {
                 let value = self.system.read(register).ok_or_else(|| Step::Host(format!("{register:?} is not declared")))?;
                 write(cpu, arm::CORE[target], value)?;
@@ -2512,10 +2842,19 @@ impl State {
                     SystemRegister::Fpexc => {
                         self.system.fpexc = Some(Fpexc::new(value).ok_or(Step::Stop(Status::UnsupportedInstruction))?);
                     }
-                    SystemRegister::Cpacr => return Err(Step::Host("CPACR is read-only".to_owned())),
+                    SystemRegister::Sctlr => self.system.sctlr = Some(value),
+                    SystemRegister::Csselr => self.system.csselr = Some(value),
+                    SystemRegister::Cpacr | SystemRegister::Clidr | SystemRegister::Ccsidr => {
+                        return Err(Step::Host(format!("{register:?} is read-only")));
+                    }
                 }
                 let (pc, instruction) = (Word(self.instruction.pc), Word(self.instruction.word));
                 self.record(LogEntry::System(SystemEntry { pc, instruction, kind: SystemKind::System, register, value: Word(value) }));
+            }
+            KernelWord::Maintenance { source, operation } => {
+                let value = read(cpu, arm::CORE[source])?;
+                let (pc, instruction) = (Word(self.instruction.pc), Word(self.instruction.word));
+                self.record(LogEntry::Maintenance(MaintenanceEntry { pc, instruction, kind: MaintenanceKind::Maintenance, operation, value: Word(value) }));
             }
         }
         Ok(())
@@ -2845,7 +3184,8 @@ impl State {
         } else {
             let mut bytes = [0u8; 8];
             cpu.read_memory(address, &mut bytes[..size as usize])?;
-            (ProvenanceKind::Read, u64::from_le_bytes(bytes))
+            let kind = if case.device(address) { ProvenanceKind::DeviceRead } else { ProvenanceKind::Read };
+            (kind, u64::from_le_bytes(bytes))
         };
         self.record_access(kind, address as u32, size, observed);
         Ok(())
@@ -2864,7 +3204,8 @@ impl State {
             Some(transfer) => transfer.admitted(case, address),
             None => true,
         };
-        Ok(self.status.is_none() && transfer && case.admits(address, size, need))
+        let alignment = if self.instruction.vfp { 4 } else { size };
+        Ok(self.status.is_none() && transfer && address % alignment == 0 && case.covers(address, size, need))
     }
 
     fn on_fault(&mut self, fault: Fault, address: u64, size: i32, value: i64) {
@@ -3009,6 +3350,11 @@ impl State {
                 .map(|index| self.accesses[(index % LOG_SIZE as u64) as usize])
                 .collect(),
             memory_provenance_total: Count(self.provenance_total),
+            memory_provenance_limit: case
+                .profile
+                .kernel()
+                .and_then(|kernel| kernel.provenance)
+                .map(|rows| Count(u64::from(rows.0))),
             memory_provenance: std::mem::take(&mut self.provenance),
             executed,
             executed_unobserved,
@@ -3017,6 +3363,10 @@ impl State {
                 tpidrurw: self.system.tpidrurw.map(|value| Word(value.0)),
                 fpexc: self.system.fpexc.map(|value| Word(value.0)),
                 reserved: self.reserved.map(Word),
+            }),
+            vfp: Some(VfpReport {
+                enabled_by: if case.profile.kernel().is_some() { VfpEnable::Case } else { VfpEnable::Runner },
+                touched: self.vfp_touched,
             }),
         }
     }
@@ -3113,7 +3463,7 @@ fn control(word: u32) -> Control {
 /// UNPREDICTABLE transfer and multiply forms, and the user-ARM case profile.
 fn excluded(word: u32) -> bool {
     let unconditional = word >> 28 == 15;
-    let coprocessor_or_supervisor = word >> 25 & 7 >= 6;
+    let coprocessor_or_supervisor = word >> 25 & 7 >= 6 && VfpMove::of(word).is_none();
     // MSR immediate with an empty mask is the hint space (NOP, YIELD, WFE, WFI, SEV, DBG).
     let register_status_write = word & 0x0fb0_fff0 == 0x0120_f000;
     let user_flags = matches!(word & 0x0fff_fff0, 0x0128_f000 | 0x012c_f000) && word & 15 != 15;

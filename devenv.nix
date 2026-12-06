@@ -42,6 +42,8 @@ in {
     exiftool
   ];
 
+  profiles.task43-miri.module.packages = [ (import ./build-support/task43-miri.nix { inherit pkgs; }) ];
+
   languages.haskell = {
     enable = true;
     package = import ./build-support/ghc.nix;

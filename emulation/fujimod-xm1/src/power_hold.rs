@@ -92,7 +92,7 @@ pub struct HoldState {
 struct ClockState { registers: Vec<u32>, power_off_due: Option<u64> }
 
 impl HoldState {
-    fn read(machine: &Machine) -> Result<Self, String> {
+    pub(crate) fn read(machine: &Machine) -> Result<Self, String> {
         let node = machine.session.node(CLOCKS)?;
         let state: ClockState = serde_json::from_value(machine.session.board.device_save(node)?)
             .map_err(|error| format!("clock-control state: {error}"))?;

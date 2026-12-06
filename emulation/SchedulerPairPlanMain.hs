@@ -7,6 +7,7 @@ import qualified Data.Aeson.Types as JT
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Emulation.SchedulerPairPlan
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
@@ -41,7 +42,7 @@ parseHexText text = case text of
   '0':'x':digits | [(word,"")] <- readHex digits, word <= toInteger (maxBound :: Word32) -> Just (fromInteger word)
   _ -> Nothing
 
-parseCarriers :: B.ByteString -> Either String (M.Map Domain ([CarrierRow],[DemandRow]))
+parseCarriers :: B.ByteString -> Either String (M.Map Domain ([CarrierRow],[DemandRow],[Word32]))
 parseCarriers bytes = do
   value <- J.eitherDecodeStrict' bytes
   JT.parseEither (J.withObject "carriers" $ \o -> do
@@ -59,11 +60,12 @@ parseCarriers bytes = do
       address <- maybe (fail ("carrier address " ++ text)) pure (parseHexText text)
       pure (CarrierRow address symbol)) entries
     demands <- mapM (J.withObject "carrier demand" $ \row -> DemandRow <$> row J..: "symbol" <*> row J..: "bytes") demand
-    pure (rows,demands)
+    pruned <- o J..:? "pruned_entries" J..!= [] >>= mapM (\text -> maybe (fail ("pruned carrier address " ++ text)) pure (parseHexText text))
+    pure (rows,demands,pruned)
 
 -- | One domain's symbol extents, admitted against the manifest's entry addresses and demand sizes.
-buildDomain :: [F.Symbol] -> ([CarrierRow],[DemandRow]) -> Either String (M.Map String Body, M.Map Word32 String)
-buildDomain symbols (rows,demands) = foldM admit (bodies, M.empty) rows
+buildDomain :: [F.Symbol] -> ([CarrierRow],[DemandRow],[Word32]) -> Either String (M.Map String Body, M.Map Word32 String)
+buildDomain symbols (rows,demands,_) = foldM admit (bodies, M.empty) rows
  where
   bodies = M.fromList [(F.symbolName symbol, Body (F.symbolAddress symbol) (F.symbolSize symbol))
                       | symbol <- symbols, F.symbolSize symbol > 0]
@@ -86,7 +88,8 @@ aggregateOf carriersPath symbolsAPath symbolsBPath = do
     (bodiesB, entriesB) <- buildDomain parsedB (rows M.! DomainB)
     pure (Aggregate (M.fromList [(DomainA,bodiesA),(DomainB,bodiesB)])
       (M.fromList ([((DomainA,address),symbol) | (address,symbol) <- M.toList entriesA]
-                ++ [((DomainB,address),symbol) | (address,symbol) <- M.toList entriesB])))
+                ++ [((DomainB,address),symbol) | (address,symbol) <- M.toList entriesB]))
+      (S.fromList [(domain,address) | (domain,(_,_,pruned)) <- M.toList rows, address <- pruned]))
 
 aggregateOption :: Options -> IO (Maybe Aggregate)
 aggregateOption options=case (optionSymbolsA options,optionSymbolsB options,optionCarriers options) of

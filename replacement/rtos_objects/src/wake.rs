@@ -127,6 +127,7 @@ pub fn release_with<M: Release>(
     if entry != 0 {
         m.remove_timer(owner, GuestAddress(entry));
     }
+    #[cfg(not(rtos_objects_no_unlink))]
     if completion == WaitCompletion::Released
         && m.load_byte(task.state()) & TaskState::OBJECT_QUEUED.bits() != 0
     {

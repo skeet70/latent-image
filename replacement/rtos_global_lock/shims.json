@@ -5,7 +5,7 @@
   "rows": [
     {
       "id": "rtos_global_lock-01",
-      "shim": "`xm1_rtos_global_lock_try`, `_release`, `_observe` and `helper_try`, `helper_release`, `helper_observe` exports placed at `0x412cc`, `0x412e8`, `0x41304`, `0x427d4`, `0x427fc`, `0x42828`",
+      "shim": "Relocated global-lock bodies and the retained helper veneers in the pooled loaders",
       "kind": "stock-ABI export",
       "other_side": "stock lock callers",
       "owned": "no",

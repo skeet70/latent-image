@@ -1,6 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Replacement.RtosTimer.CombinedPublication
-  ( CombinedPublicationPlan, combinePublicationPlan, combinedPublications
+  ( CombinedPublicationPlan, combinedPublications
   , combinedTableBytes, combinedCarrierBeforeDigest, combinedCarrierAfterDigest
   , verifyCombinedReadback, combinedRollbackPublications
   , combinedRuntimeBytes, combinedCounts
@@ -24,7 +24,6 @@ import qualified Replacement.PropertyService.Artifact as Property
 import qualified Replacement.PropertyService.Placement as P
 import qualified Replacement.PropertyService.RecipeArtifact as Recipe
 import Replacement.RtosTimer.BankPackage
-import Replacement.RtosTimer.Candidate (CandidatePackage, candidateImage4, candidateBaseImage4, candidatePropertyArtifact)
 import qualified RamPushLayout as Layout
 
 -- The vector is consumed in order by the parked installer.
@@ -41,10 +40,6 @@ data CombinedPublicationPlan = CombinedPublicationPlan
   , planEngineStart :: BankAddress
   , planPropertyVariant :: Recipe.PropertyVariantPublication
   }
-
-combinePublicationPlan :: CandidatePackage -> RecipeEditPackage -> Recipe.PropertyVariantPublication -> Either String CombinedPublicationPlan
-combinePublicationPlan candidate = combineImages (candidateBaseImage4 candidate)
-  (candidateImage4 candidate) (candidatePropertyArtifact candidate)
 
 combineSyntheticPublicationPlan :: B.ByteString -> Property.LinkedArtifact -> RecipeEditPackage -> Recipe.PropertyVariantPublication -> Either String (CombinedPublicationPlan, B.ByteString)
 combineSyntheticPublicationPlan source canonical package variant = do

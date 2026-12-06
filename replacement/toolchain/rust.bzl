@@ -24,6 +24,7 @@ _TARGET_FLAGS_HEAD = [
 _FIXED_BODY_CODEGEN = "//replacement/toolchain:fixed_body_codegen"
 _FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:fixed_body_without_jump_tables"
 _DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:debug_fixed_body_without_jump_tables"
+_LAYOUT_FIXED_BODY_WITHOUT_JUMP_TABLES = "//replacement/toolchain:layout_fixed_body_without_jump_tables"
 
 def _fixed_body_codegen_setting_impl(ctx):
     return []
@@ -60,26 +61,30 @@ def _jump_table_flags(fixed_body):
 def _strict_align_flags(strict_align):
     return ["-C", "target-feature=" + ("+strict-align" if strict_align else "-strict-align")]
 
-# Production actions keep `-C debuginfo=0`. A build with
-# `--define=xm1_rust_debuginfo=2` selects `-C debuginfo=2` instead, so the
-# production graph can be inspected with DWARF without changing its loadable bytes.
 _DEBUGINFO_SETTING = "//replacement/toolchain:xm1_rust_debuginfo_2"
+_LAYOUT_SETTING = "//replacement/toolchain:xm1_rust_debuginfo_layout"
 
 def _debuginfo_flags(debuginfo):
     return ["-C", "debuginfo=" + debuginfo]
 
-def _rust_cmd(make_cmd, debuginfo_override):
+def _rust_cmd(make_cmd, debuginfo_override, layout_receipt = False):
     if debuginfo_override != None:
         return select({
             _FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd(debuginfo_override, True),
             "//conditions:default": make_cmd(debuginfo_override, False),
         })
-    return select({
+    settings = {
         _DEBUG_FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd("2", True),
         _DEBUGINFO_SETTING: make_cmd("2", False),
         _FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd("0", True),
         "//conditions:default": make_cmd("0", False),
-    })
+    }
+    if layout_receipt:
+        settings.update({
+            _LAYOUT_FIXED_BODY_WITHOUT_JUMP_TABLES: make_cmd("layout", True),
+            _LAYOUT_SETTING: make_cmd("layout", False),
+        })
+    return select(settings)
 
 def xm1_rust_debuginfo_cmd(cmd):
     """Adds DWARF only when `--define=xm1_rust_debuginfo=2` is set.
@@ -410,6 +415,7 @@ def _xm1_rust_rlib(
         debuginfo_override):
     def make_cmd(debuginfo, fixed_body):
         return _rlib_archive_setup(dependency_archives) + " ".join(
+            (["RUSTC_BOOTSTRAP=1"] if debuginfo == "layout" else []) +
             ["%s=%s" % (variable, value) for variable, value in env.items()] + [
                 "$(location %s)" % _RUSTC,
                 "--crate-name=%s" % crate_name,
@@ -417,7 +423,9 @@ def _xm1_rust_rlib(
                 "--crate-type=rlib",
                 "-C",
                 "opt-level=%s" % opt_level,
-            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags(debuginfo) + _jump_table_flags(fixed_body) + _strict_align_flags(strict_align) + rustc_flags + [
+            ] + _TARGET_FLAGS_HEAD + _debuginfo_flags("0" if debuginfo == "layout" else debuginfo) +
+                (["-Zprint-type-sizes=yes"] if debuginfo == "layout" else []) +
+                _jump_table_flags(fixed_body) + _strict_align_flags(strict_align) + rustc_flags + [
                 "--extern=%s=$(location %s)" % (crate, label)
                 for crate, label in rlib_deps.items()
             ] + [
@@ -434,7 +442,7 @@ def _xm1_rust_rlib(
         name = name,
         srcs = [src] + data + rlib_deps.values() + rlib_search_deps + dependency_archives,
         outs = [out],
-        cmd = _rust_cmd(make_cmd, debuginfo_override),
+        cmd = _rust_cmd(make_cmd, debuginfo_override, layout_receipt = crate_name == "xm1_saclac_root"),
         message = "Cross-compiling %s as an rlib" % crate_name,
         testonly = testonly,
         tags = tags,

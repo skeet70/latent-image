@@ -166,7 +166,7 @@ prepareFixture role bodyPath symbolsPath = do
       , caseFunctions = functions
       , caseInitial = [(R0,3),(R1,callbackAddress),(R2,0x12345678),(R3,resultAddress),(Sp,0x320000),(Lr,0x100000),(Cpsr,0x13)] ++ [(reg,0) | reg <- [R4 .. R12]]
       , caseExpectedStatus = Returned, caseExpectedRegisters = [(R0,0)], caseExpectedMemory = [], caseIgnoredMemory = []
-      , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 16000000) Nothing Nothing Nothing Nothing [] [])
+      , caseCp14Identity = Nothing, caseKernel = Just (KernelCase (InstructionLimit 16000000) Nothing Nothing Nothing Nothing [] [] Nothing Nothing)
       }
 
 main :: IO ()

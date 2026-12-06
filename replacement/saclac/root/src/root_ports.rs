@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_controllers::{lifecycle::{Effects, Request, Startup}, root::{Allocation, Branch, Context, Generation, Input, Outcome, Port, Utility}};
 use xm1_saclac_imaging::driver::Isp;
 use xm1_saclac_interface::{stock::record_handle_from_a2, ImageProcessor, Parameters, RecordHandle};
@@ -13,8 +13,8 @@ type Geometry<M, P, I, T> = ProfileGeometry<GeometryMemory<M>, GeometryBindings<
 
 /// A root entry borrows the current input, its context cache and the persistent child dispatcher.
 pub struct RootPorts<'a, 'entry, M, R, E, P, I, T, B> {
-    services: &'a RefCell<Services<M, R, E, P>>,
-    geometry: &'a RefCell<Geometry<M, P, I, T>>,
+    services: &'a InPlaceCell<Services<M, R, E, P>>,
+    geometry: &'a InPlaceCell<Geometry<M, P, I, T>>,
     contexts: &'entry mut Contexts,
     trigger: Input<'a>,
     callbacks: Callbacks,
@@ -22,7 +22,7 @@ pub struct RootPorts<'a, 'entry, M, R, E, P, I, T, B> {
     record: RecordHandle,
 }
 impl<'a, 'entry, M, R, E, P, I, T, B> RootPorts<'a, 'entry, M, R, E, P, I, T, B> {
-    pub fn new(services: &'a RefCell<Services<M, R, E, P>>, geometry: &'a RefCell<Geometry<M, P, I, T>>, contexts: &'entry mut Contexts, trigger: Input<'a>, callbacks: Callbacks, branches: B) -> Self
+    pub fn new(services: &'a InPlaceCell<Services<M, R, E, P>>, geometry: &'a InPlaceCell<Geometry<M, P, I, T>>, contexts: &'entry mut Contexts, trigger: Input<'a>, callbacks: Callbacks, branches: B) -> Self
     where B: for<'input> FnMut(Branch, Input<'input>, RecordHandle) -> Outcome {
         Self { services, geometry, contexts, trigger, callbacks, branches, record: record_handle_from_a2(u32::MAX) }
     }

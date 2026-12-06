@@ -1,9 +1,10 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The auxiliary measurement: three channel levels averaged over a ring of
 //! calc1 readings, followed while they leave a settled band, and published
 //! through a curve into the shared record.
 
+use xm1_saclac_shared::{in_place::{elements, fill}, place_field, place_fields};
 use crate::jobs;
 use crate::pipeline::{PipelineSnapshot, PipelineWord, Statistics, TimingWord};
 use crate::profile::{ProfileSelection, RetainedHalfword, RetainedWord, StatisticsInUse, WindowRecord};
@@ -161,6 +162,7 @@ impl Ring {
 }
 
 /// The auxiliary lane's state between rounds.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub struct Auxiliary {
     pass: u8,
     readings: u8,
@@ -177,6 +179,23 @@ pub struct Auxiliary {
 impl Default for Auxiliary { fn default() -> Self { Self::new() } }
 
 impl Auxiliary {
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize_in_place(slot: &mut core::mem::MaybeUninit<Self>) {
+        let _ = |value: &Self| { let Self { pass: _, readings: _, unsettled: _, following: _, averages: _, ring: _, means: _, request: _, changed: _ } = value; };
+        unsafe {
+            place_fields!(slot; pass = 0, readings = 0, unsettled = 0, following = false, request = None, changed = false);
+            fill(place_field!(slot, averages), 0);
+            fill(place_field!(slot, means), 0);
+            {
+                let slot = place_field!(slot, ring);
+                place_fields!(slot; newest = 0, length = 0);
+                for item in elements(place_field!(slot, levels)) {
+                    fill(item, 0);
+                }
+            }
+        }
+    }
     pub const fn new() -> Self {
         Self {
             pass: 0,

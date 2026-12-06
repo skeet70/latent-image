@@ -7,9 +7,10 @@ import qualified Data.Aeson as J
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
-import Data.List (isPrefixOf, partition)
+import Data.List (isPrefixOf, partition, sortOn)
 import Data.Word (Word32)
 import qualified FujiAF.FirstStage as F
+import Numeric (readHex)
 import Replacement.RtosOwnFirst.Regions (Domain (..), GuestAddress (..), extentStart, hexText)
 import Replacement.RtosPlatform.Bank (Bank (..), bankEntries, parseBank)
 import Replacement.RtosPlatform.Place
@@ -31,6 +32,7 @@ main = do
         _ -> die "domain must be a or b"
       let dm = domainMap union domain
           tagged = groupedRuns dm
+          pooled = not (null (mapPrunedEntries dm))
           runExtents = map snd tagged
           reservedGroups = map fst (unionReserved union)
           declared = concatMap snd (unionReserved union)
@@ -39,7 +41,7 @@ main = do
       forM_ [e | e <- mapEntries dm, entryPinned e] $ \e ->
         unless (entryGroup e `elem` reservedGroups)
           (die ("pinned entry " ++ entryName e ++ " belongs to a group without reserved prefixes"))
-      case mapEntries dm of
+      case activeEntries dm of
         [] -> die "carrier union has no entries"
         (firstEntry : _) -> do
           text <- C.readFile readelfPath
@@ -59,7 +61,8 @@ main = do
             either (die . show) pure (placeReserved runExtents pins (groupRuns group) bound)
           let reservedRuns = concatMap groupRuns reservedGroups
               openRuns = [i | i <- [0 .. length runExtents - 1], i `notElem` reservedRuns]
-          freePlacements <- either (die . show) pure (solveOpenSections 50000 runExtents openRuns free)
+          freePlacements <- either (die . show) pure $
+            if pooled then solvePooledSections 50000 runExtents free else solveOpenSections 50000 runExtents openRuns free
           let placements = reservedPlacements ++ freePlacements
           either (die . show) (const (pure ())) (admitPlacement runExtents sections placements)
           bankLines <- forM (bankEntries union domain) $ \e ->
@@ -68,16 +71,25 @@ main = do
               _ -> die ("the bank link lacks exactly one body for " ++ entrySymbol e)
           let entryLines =
                 [ "  .veneer_" ++ slug (entryVeneer e) ++ " " ++ addressText (entryAddress e) ++ " : { KEEP(*(.veneer." ++ slug (entryVeneer e) ++ ")) }"
-                | e <- mapEntries dm
+                | e <- activeEntries dm
                 ]
-              externalLines =
-                [ externalName e ++ " = " ++ addressText (externalAddress e) ++ ";" | e <- mapExternals dm ]
-              scriptLines = lines (renderScript runExtents placements)
+              installedExternals =
+                [ (externalName e, target e) | e <- mapExternals dm, externalName e /= target e ]
+              target e
+                | pooled && externalKind e == OwnedEntry
+                , [owned] <- [entrySymbol entry | entry <- mapEntries dm, entryAddress entry == externalAddress e] = owned
+                | otherwise = addressText (externalAddress e)
+              externalLines = [name ++ " = " ++ address ++ ";" | (name, address) <- installedExternals]
+              (header, placed, footer) =
+                let (prefix, rest) = splitAt 2 (lines (renderScript runExtents placements))
+                 in (prefix, takeWhile (not . isPrefixOf "  /DISCARD/") rest, dropWhile (not . isPrefixOf "  /DISCARD/") rest)
+              discardedVeneers = "  /DISCARD/ : { *(.veneer.*) }"
               body = unlines $
                 [ "ENTRY(" ++ entryVeneer firstEntry ++ ")" ]
-                  ++ take 2 scriptLines
-                  ++ entryLines
-                  ++ drop 2 scriptLines
+                  ++ header
+                  ++ sortOn (readAddress . words) (entryLines ++ placed)
+                  ++ [discardedVeneers | pooled]
+                  ++ footer
                   ++ externalLines
                   ++ bankLines
           writeFile output body
@@ -88,3 +100,8 @@ main = do
     offsetBy n (GuestAddress value) = GuestAddress (value + n)
     slug value = drop (length ("xm1_platform_veneer_" :: String)) value
     addressText (GuestAddress value) = hexText value
+    readAddress :: [String] -> Word32
+    readAddress (_ : address : _) = case readHex (drop 2 address) of
+      [(value, "")] -> value
+      _ -> 0
+    readAddress _ = 0

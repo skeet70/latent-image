@@ -10,7 +10,9 @@ module ArmElf
   , SymbolSection (..)
   , AddressRelocation (..)
   , AddressReferenceKind (..)
+  , Relocation (..)
   , addressRelocations
+  , relocationRecords
   , directBranchTarget
   , parseElf
   , globalSymbols
@@ -197,9 +199,20 @@ data AddressRelocation = AddressRelocation
   , addressSymbol :: Symbol
   } deriving (Eq, Show)
 
--- | Resolved references retained by --emit-relocs, including relocated MOVW/MOVT pairs.
-addressRelocations :: Elf -> Either String [AddressRelocation]
-addressRelocations elf = concat <$> mapM readTable tables
+data Relocation = Relocation
+  { relocationSite :: Word32
+  , relocationType :: Word32
+  , relocationSymbolIndex :: Word32
+  , relocationContent :: Word32
+  , relocationSymbol :: Symbol
+  } deriving (Eq, Show)
+
+-- | Every typed relocation --emit-relocs retained into allocated bytes.
+relocationRecords :: Elf -> Either String [Relocation]
+relocationRecords elf = concat <$> relocationTables elf
+
+relocationTables :: Elf -> Either String [[Relocation]]
+relocationTables elf = mapM readTable tables
  where
   bytes = elfBytes elf
   tables = [(index, section) | (index, section) <- zip [0 :: Int ..] (elfSections elf), sectionType section `elem` [4, 9]]
@@ -229,8 +242,15 @@ addressRelocations elf = concat <$> mapM readTable tables
         symbol <- indexed "relocation symbol" (elfSymbols elf) (encoding `shiftR` 8)
         unless (symbolSection symbol /= Undefined) (Left "ARM relocation references undefined symbol")
         content <- maybe (Left "ARM relocation word outside allocated bytes") pure (wordAt elf site)
-        pure (site, encoding .&. 0xff, encoding `shiftR` 8, content, symbol)
-      forM [(site, kind, symbol, content, resolved) | (site, kind, symbol, content, resolved) <- records, kind /= 0] $ \(site, kind, symbol, content, relocationSymbol) -> do
+        pure (Relocation site (encoding .&. 0xff) (encoding `shiftR` 8) content symbol)
+      pure (filter ((/= 0) . relocationType) records)
+
+-- | Resolved references retained by --emit-relocs, including relocated MOVW/MOVT pairs.
+-- PC-relative LDR_PC_G0 and ALU_PC_G0 relocations yield no reference.
+addressRelocations :: Elf -> Either String [AddressRelocation]
+addressRelocations elf = concat <$> (mapM resolveTable =<< relocationTables elf)
+ where
+  resolveTable records = forM (filter ((`notElem` [4, 58]) . relocationType) records) $ \(Relocation site kind symbol content relocated) -> do
         direct <- case kind of
           1 -> branchTarget site content
           28 -> branchTarget site content
@@ -238,12 +258,12 @@ addressRelocations elf = concat <$> mapM readTable tables
           _ -> pure 0
         let immediate word = ((word `shiftR` 4) .&. 0xf000) .|. (word .&. 0xfff)
             register word = (word `shiftR` 12) .&. 15
-            pair other = sortOn fst [(at, instruction) | (at, code, identity, instruction, _) <- records
+            pair other = sortOn fst [(at, instruction) | Relocation at code identity instruction _ <- records
               , code == other, identity == symbol, register instruction == register content]
             paired other = case if other == 44 then filter ((> site) . fst) (pair other) else reverse (filter ((< site) . fst) (pair other)) of
               (_, instruction) : _ -> Right instruction
               [] -> Left "unpaired ARM address relocation"
-            reference resolvedTarget referenceKind = AddressRelocation site resolvedTarget referenceKind relocationSymbol
+            reference resolvedTarget referenceKind = AddressRelocation site resolvedTarget referenceKind relocated
         case kind of
           2 -> pure (reference content DataReference)
           3 -> pure (reference (site + content) DataReference)

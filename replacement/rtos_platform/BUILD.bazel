@@ -1,4 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 load("//replacement/saclac:bank.bzl", "BANK_VARIANTS")
 
@@ -6,8 +7,7 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files([
     "carriers.json",
-    "platform-a.ld",
-    "platform-b.ld",
+    "owned-refusal-test.sh",
     "veneer-a.S",
     "veneer-b.S",
 ])
@@ -21,6 +21,7 @@ haskell_library(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:text",
     ],
 )
@@ -338,7 +339,6 @@ _ARCHIVES = {
         ":task-records-a-rlib",
         ":global-lock-rlib",
         ":cyclic-a-rlib",
-        ":timer-a-rlib",
     ],
     "b": [
         ":platform-root",
@@ -353,14 +353,49 @@ _ARCHIVES = {
         ":task-records-b-rlib",
         ":global-lock-rlib",
         ":cyclic-b-rlib",
-        ":timer-b-rlib",
     ],
 }
+
+_KERNEL_ARCHIVES = {
+    domain: [
+        ":timer-%s-rlib" % domain,
+        "//replacement/rtos_irq_control:irq-bank-%s" % domain,
+        "//replacement/rtos_kernel_init:kernel-bank-%s" % domain,
+    ]
+    for domain in ["a", "b"]
+}
+
+[
+    genrule(
+        name = "kernel-bodies-%s" % domain,
+        srcs = _KERNEL_ARCHIVES[domain] + ["carriers.json"],
+        outs = ["kernel-bodies-%s.o" % domain],
+        cmd = """
+set -e
+tmp=$$(mktemp -d)
+trap 'rm -rf "$$tmp"' EXIT
+$(location @lab_jq//:bin/jq) -r '.domains.%s.entries[] | select(.group == "timer" or .group == "irq-cache" or .group == "kernel-startup") | .symbol' $(location carriers.json) > $$tmp/roots
+$(location @lab_lld//:bin/ld.lld) -m armelf -r --gc-sections $$(awk '{printf " -u %%s", $$1}' $$tmp/roots) --start-group %s --end-group -o $$tmp/linked.o
+$(location @lab_llvm//:bin/llvm-readelf) -SW $$tmp/linked.o |
+  awk '{for (i=1; i<=NF; i++) if ($$i ~ /^\\.(text|rodata)(\\.|$$)/) print $$i}' |
+  sort -u > $$tmp/sections
+$(location @lab_llvm//:bin/llvm-objcopy) $$(awk '{printf " --rename-section=%%s=.kernel_owned%%s", $$1, $$1}' $$tmp/sections) $$tmp/linked.o "$(location :kernel-bodies-%s.o)"
+""" % (domain, " ".join(["$(location %s)" % archive for archive in _KERNEL_ARCHIVES[domain]]), domain),
+        tools = [
+            "@lab_jq//:bin/jq",
+            "@lab_lld//:bin/ld.lld",
+            "@lab_llvm//:bin/llvm-objcopy",
+            "@lab_llvm//:bin/llvm-readelf",
+        ],
+    )
+    for domain in ["a", "b"]
+]
 
 [
     genrule(
         name = "bodies-%s" % domain,
         srcs = _ARCHIVES[domain] + [
+            ":kernel-bodies-%s.o" % domain,
             "veneer-%s.S" % domain,
             "//replacement/rtos_fixed_pool:stage/entries.S",
             "carriers.json",
@@ -373,9 +408,9 @@ trap 'rm -rf "$$tmp"' EXIT
 $(location @lab_clang//:bin/clang) --target=armv7r-none-eabi -march=armv7-r -marm -c $(location veneer-%s.S) -o $$tmp/veneer.o
 $(location @lab_clang//:bin/clang) --target=armv7r-none-eabi -march=armv7-r -marm -c $(location //replacement/rtos_fixed_pool:stage/entries.S) -o $$tmp/entries.o
 $(location @lab_jq//:bin/jq) -r '.domains.%s | ((.entries[] | select(.body != "bank") | .symbol), .entries[].veneer)' $(location carriers.json) | sort -u > $$tmp/seeds
-$(location @lab_lld//:bin/ld.lld) -m armelf -r --gc-sections $$(awk '{printf " -u %%s", $$1}' $$tmp/seeds) --start-group %s --end-group $$tmp/veneer.o $$tmp/entries.o -o $(location :bodies-%s.o)
+$(location @lab_lld//:bin/ld.lld) -m armelf -r --gc-sections $$(awk '{printf " -u %%s", $$1}' $$tmp/seeds) --start-group %s --end-group $$tmp/veneer.o $$tmp/entries.o $(location :kernel-bodies-%s.o) -o $(location :bodies-%s.o)
 $(location @lab_llvm//:bin/llvm-readelf) -S $(location :bodies-%s.o) > $(location :sections-%s.txt)
-""" % (domain, domain, " ".join(["$(location %s)" % archive for archive in _ARCHIVES[domain]]), domain, domain, domain),
+""" % (domain, domain, " ".join(["$(location %s)" % archive for archive in _ARCHIVES[domain]]), domain, domain, domain, domain),
         tools = [
             "@lab_clang//:bin/clang",
             "@lab_jq//:bin/jq",
@@ -420,7 +455,7 @@ _BANK_IMAGES = {
         ],
         cmd = """
 set -e
-$(location @lab_lld//:bin/ld.lld) -m armelf -T $(location :platform-{name}.gen.ld) $(location :bodies-{domain}.o) -o $(location :platform-{name}.elf)
+$(location @lab_lld//:bin/ld.lld) -m armelf --emit-relocs -T $(location :platform-{name}.gen.ld) $(location :bodies-{domain}.o) -o $(location :platform-{name}.elf)
 $(location @lab_llvm//:bin/llvm-objcopy) -O binary $(location :platform-{name}.elf) $(location :platform-{name}.bin)
 $(location @lab_llvm//:bin/llvm-nm) -S --defined-only --numeric-sort $(location :platform-{name}.elf) > $(location :platform-{name}.symbols)
 $(location @lab_llvm//:bin/llvm-objdump) -d --no-show-raw-insn --triple=armv7r-none-eabi --mcpu=cortex-r4f $(location :platform-{name}.elf) > $(location :platform-{name}.disasm)
@@ -438,11 +473,47 @@ $(location @lab_llvm//:bin/llvm-objdump) -d --no-show-raw-insn --triple=armv7r-n
     for suffix, (bank, testonly) in _BANK_IMAGES.items()
 ]
 
+haskell_binary(
+    name = "platform-stack",
+    srcs = ["StackMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":aggregate",
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:host-support",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+genrule(
+    name = "task43-platform-stack",
+    srcs = [
+        "carriers.json",
+        "task43-stack-a.json",
+        "task43-stack-b.json",
+        ":platform-a.elf",
+        ":platform-b.elf",
+        "//replacement/saclac:saclac-image.elf",
+    ],
+    outs = ["task43-platform-stack.json"],
+    tools = [":platform-stack"],
+    cmd = """
+$(location :platform-stack) $(location carriers.json) $(location //replacement/saclac:saclac-image.elf) \
+    $(location :platform-a.elf) $(location task43-stack-a.json) \
+    $(location :platform-b.elf) $(location task43-stack-b.json) $@
+""",
+)
+
 haskell_library(
     name = "platform-artifact",
     srcs = [
         "stage/Replacement/RtosPlatform/Artifact.hs",
         "stage/Replacement/RtosPlatform/Bank.hs",
+        "stage/Replacement/RtosPlatform/Retained.hs",
         "stage/Replacement/RtosPlatform/Place.hs",
         "stage/Replacement/RtosPlatform/Union.hs",
     ],
@@ -452,6 +523,7 @@ haskell_library(
         ":aggregate",
         "//emulation:case-sha256",
         "//host:aeson",
+        "//host/firmware:bank-allowlist",
         "//host:base",
         "//host:bytestring",
         "//host:containers",
@@ -463,21 +535,103 @@ haskell_library(
     ],
 )
 
+_STAGE_LINKED_INPUTS = [
+    "//replacement/rtos_platform:platform-a.bin",
+    "//replacement/rtos_platform:platform-a.elf",
+    "//replacement/rtos_platform:platform-a.symbols",
+    "//replacement/rtos_platform:platform-a.disasm",
+    "//replacement/rtos_platform:placement-a.json",
+    "//replacement/rtos_platform:platform-b.bin",
+    "//replacement/rtos_platform:platform-b.elf",
+    "//replacement/rtos_platform:platform-b.symbols",
+    "//replacement/rtos_platform:platform-b.disasm",
+    "//replacement/rtos_platform:placement-b.json",
+    "//replacement/saclac:saclac-image.symbols",
+]
+
 haskell_binary(
     name = "stage-platform",
     srcs = ["stage/StageMain.hs"],
     main_file = "stage/StageMain.hs",
-    data = ["carriers.json"],
+    data = ["carriers.json"] + _STAGE_LINKED_INPUTS,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":platform-artifact",
+        "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+        "//host:containers",
         "//host:directory",
         "//host:filepath",
         "//host:host-support",
         "//replacement/rtos_own_first/stage:own-first-artifact",
+    ],
+)
+
+# Owned ELFs that reach domain A's first pruned entry P: a data word, ADR to an absolute symbol, LDR
+# of an absolute symbol, and LDR of a literal word P in another input section. Each fixture must
+# carry the listed relocation.
+_OWNED_FIXTURES = {
+    "pruned": ("owned:\\n.word P\\n", "0x40000", ""),
+    "adr": ("owned:\\nadr r0, pruned\\nbx lr\\n", "P-0x108", "R_ARM_ALU_PC_G0"),
+    "ldr": ("owned:\\nldr r0, pruned\\nbx lr\\n", "P-0x108", "R_ARM_LDR_PC_G0"),
+    "pool": ('owned:\\nldr r0, lit\\nbx lr\\n.section .text.pool,"ax"\\nlit:\\n.word P\\n', "0x40000", "R_ARM_LDR_PC_G0"),
+}
+
+[genrule(
+    name = "owned-%s-fixture" % form,
+    srcs = ["carriers.json"],
+    outs = ["owned-%s-fixture.elf" % form],
+    cmd = """
+set -e
+tmp=$$(mktemp -d)
+trap 'rm -rf "$$tmp"' EXIT
+P=$$($(location @lab_jq//:bin/jq) -r '.domains.a.pruned_entries[0]' $(location carriers.json))
+printf '.section .text.owned,"ax"\\n.global owned\\n%s' | sed "s/P/$$P/g" > $$tmp/owned.S
+$(location @lab_clang//:bin/clang) --target=armv7r-none-eabi -march=armv7-r -marm -c $$tmp/owned.S -o $$tmp/owned.o
+$(location @lab_lld//:bin/ld.lld) -m armelf --emit-relocs --defsym=pruned=$$P -Ttext=$$(printf 0x%%x $$(( %s ))) -e owned $$tmp/owned.o -o $@
+$(location @lab_llvm//:bin/llvm-readelf) -rW $@ | grep -q '%s'
+""" % (source, base.replace("P", "$$P"), reloc),
+    tools = [
+        "@lab_clang//:bin/clang",
+        "@lab_jq//:bin/jq",
+        "@lab_lld//:bin/ld.lld",
+        "@lab_llvm//:bin/llvm-readelf",
+    ],
+) for form, (source, base, reloc) in _OWNED_FIXTURES.items()]
+
+[sh_test(
+    name = "stage-platform-owned-refusal" + ("" if form == "pruned" else "-" + form),
+    size = "small",
+    srcs = ["owned-refusal-test.sh"],
+    args = [
+        "$(rootpath :stage-platform)",
+        "$(rootpath carriers.json)",
+        "$(rootpath :owned-%s-fixture.elf)" % form,
+        "stage",
+        "CARRIERS",
+    ] + ["DUMMY", "ELF", "DUMMY", "DUMMY", "DUMMY"] * 2 + ["DUMMY"] * 8 + ["OUT"],
+    data = [
+        "carriers.json",
+        ":owned-%s-fixture.elf" % form,
+        ":stage-platform",
+    ],
+) for form in _OWNED_FIXTURES]
+
+sh_test(
+    name = "judge-family-tests",
+    size = "small",
+    srcs = ["judge-family-test.sh"],
+    args = [
+        "$(rootpath judge-family.sh)",
+        "$(rootpath //emulation:judge)",
+        "$(rootpath @lab_jq//:bin/jq)",
+    ],
+    data = [
+        "judge-family.sh",
+        "//emulation:judge",
+        "@lab_jq//:bin/jq",
     ],
 )
 

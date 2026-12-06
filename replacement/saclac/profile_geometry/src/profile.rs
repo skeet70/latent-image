@@ -1,4 +1,4 @@
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 //! The image's DCF profile table: each profile names a geometry class, a kind, flags and
 //! indices into the frame-rate threshold and aspect tables.
@@ -150,6 +150,12 @@ pub struct Profiles<T> {
 
 impl<T: ProfileTables> Profiles<T> {
     pub const fn new(tables: T) -> Self { Self { tables } }
+
+    #[allow(unsafe_code)]
+    pub(crate) fn initialize(slot: &mut core::mem::MaybeUninit<Self>, tables: T) {
+        let _ = |value: &Self| { let Self { tables: _ } = value; };
+        unsafe { xm1_saclac_shared::place_field!(slot, tables).write(tables); }
+    }
 
     pub fn tables(&self) -> &T { &self.tables }
 

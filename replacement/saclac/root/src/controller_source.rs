@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 
-use core::cell::RefCell;
+use xm1_saclac_shared::in_place::InPlaceCell;
 use xm1_saclac_calc::{adjust::{configuration::ProfileStore, result_dispatch::{self, ServiceState}}, exposure::ports::ProfileAccess, profile::Profile};
 use xm1_saclac_controllers::live_profile::{ConfigurationSource, ConfigurationValues, ValueGroup};
 use xm1_saclac_interface::{LensDc, RecordHandle};
@@ -60,8 +60,8 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P> Services<M, R, E, P> {
 }
 
 pub struct LiveSource<'a, M, R, E, P, S, X> {
-    pub services: &'a RefCell<Services<M, R, E, P>>,
-    pub shot: &'a RefCell<ShotPorts<S, X>>,
+    pub services: &'a InPlaceCell<Services<M, R, E, P>>,
+    pub shot: &'a InPlaceCell<ShotPorts<S, X>>,
 }
 impl<M: Machine + Clone, R: Memory, E: StockEntries, P: LensDc, S: StateMemory, X> ConfigurationSource for LiveSource<'_, M, R, E, P, S, X> {
     fn values(&mut self, record: RecordHandle) -> ConfigurationValues { self.services.borrow_mut().configuration_values(record) }

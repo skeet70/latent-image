@@ -12,6 +12,7 @@ module Replacement.RtosTimer.Suite
   , fixtureCodeExtents
   , parseS3dSymbols
   , parseAggregateSymbols
+  , parseBankSymbols
   ) where
 
 import Control.Monad (forM, forM_, unless)
@@ -24,12 +25,31 @@ import Data.Word (Word32, Word8)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
 import Emulation.OwnedCase
+import qualified Replacement.FixedImage.Layout as Fixed
 import Replacement.RtosOwnFirst.Regions (Domain (..), domainLabel)
 import Replacement.RtosTimer.Layout
-import Replacement.RtosTimer.Aggregate (Aggregate, aggregateFunctions, aggregateRegions, aggregateControlRegions, admissionControls)
+import Replacement.RtosTimer.Aggregate (Aggregate, aggregateEntry, aggregateFunctions, aggregateRegions, aggregateControlRegions, admissionControls)
 import System.FilePath ((</>))
 
 data Image = Image { imageBase :: Word32, imageBytes :: B.ByteString }
+
+-- | A fixed-bank body image of the owned role; its symbols join the owned symbols.
+bankRegions :: Role -> Maybe Image -> [CaseRegion]
+bankRegions Owned (Just bank) = [mkRegion (RegionId "bank") (GuestAddress (fromIntegral (imageBase bank))) (B.length (imageBytes bank)) ReadExecute (imageBytes bank)]
+bankRegions _ _ = []
+
+bankFunctions :: Maybe Image -> [(Word32, Word32)]
+bankFunctions bank = [(imageBase image, fromIntegral (B.length (imageBytes image))) | image <- maybe [] pure bank]
+
+contains :: Image -> Word32 -> Bool
+contains image address = address >= imageBase image && toInteger address + 4 <= toInteger (imageBase image) + toInteger (B.length (imageBytes image))
+
+-- | Applies patches that fall inside the image and leaves the rest to other images.
+patchImage :: [(Word32, Word32)] -> Image -> Image
+patchImage patches image = image
+  { imageBytes = foldl (\bytes (address, word) -> poke bytes (address - imageBase image) (word32le word)) (imageBytes image)
+      [patch | patch@(address, _) <- patches, contains image address]
+  }
 
 data Scope = FullScope | PublicationSmoke deriving (Eq, Show)
 
@@ -766,8 +786,8 @@ maskRange offset size bytes
   | offset < 0 || size < 0 || offset + size > B.length bytes = bytes
   | otherwise = B.take offset bytes <> B.replicate size 0 <> B.drop (offset + size) bytes
 
-caseFor :: Facts -> Domain -> Role -> Image -> Image -> [OwnedSymbol] -> [Aggregate] -> Case -> CaseSpec
-caseFor facts domain role stockImage ownedImage ownedSymbols aggregates one =
+caseFor :: Facts -> Domain -> Role -> Image -> Image -> [OwnedSymbol] -> Maybe Image -> [Aggregate] -> Case -> CaseSpec
+caseFor facts domain role stockImage ownedImage ownedSymbols bank aggregates one =
   CaseSpec
     { caseId = caseName one ++ "-" ++ domainLabel domain
     , caseProvenance = "X-M1 1.50 timer stock ABI, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; synthetic heap, entry and callback state"
@@ -805,14 +825,17 @@ caseFor facts domain role stockImage ownedImage ownedSymbols aggregates one =
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
     , caseCp14Identity = Just (if domain == DomainA then 0x4003 else 0x4004)
-    , caseKernel = Just (KernelCase plainLimit Nothing (Just 0x80001234) (Just 0) (Just 0) [R1, R2, R3, R12, Lr] [])
+    , caseKernel = Just (KernelCase plainLimit Nothing (Just 0x80001234) (Just 0) (Just 0) [R1, R2, R3, R12, Lr] [] Nothing Nothing)
     }
   where
     codeRegions
       | role == Owned && not (null aggregates) =
-          concat [aggregateRegions ("aggregate-" ++ show index) aggregate | (index, aggregate) <- zip [0 :: Int ..] aggregates]
-      | otherwise = [mkRegion (RegionId "code") (GuestAddress (fromIntegral codeBase)) (B.length codeBytes) ReadExecute codeBytes]
-    entry = case caseCall one of
+          concat [aggregateRegions ("aggregate-" ++ show index) aggregate | (index, aggregate) <- zip [0 :: Int ..] aggregates] ++ bankRegions role bank
+      | otherwise = [mkRegion (RegionId "code") (GuestAddress (fromIntegral codeBase)) (B.length codeBytes) ReadExecute codeBytes] ++ bankRegions role bank
+    entry = case (role, aggregates) of
+      (Owned, a : b : _) -> aggregateEntry stockEntry (if domain == DomainA then a else b)
+      _ -> stockEntry
+    stockEntry = case caseCall one of
       Initialize -> wordAddress (initializeAddress domain)
       Insert -> insertEntry domain
       Remove -> removeEntry domain
@@ -828,7 +851,7 @@ caseFor facts domain role stockImage ownedImage ownedSymbols aggregates one =
         let (base, _) = stockBase domain
          in [(base, 0xc4), (base + 0xc4, 0xdc), (insertEntry domain, 0x48), (removeEntry domain, 0xe4), (tickEntry domain, 0x1a0), (stubBase, stubSize), (waitReleaseAddress domain, waitReleaseSize)]
               ++ [(wordAddress (initializeAddress domain), 0x70) | caseCall one == Initialize]
-      Owned -> (if null aggregates then [(ownedAddress symbol, ownedSize symbol) | symbol <- ownedSymbols] ++ [(waitReleaseAddress domain, waitReleaseSize)] else concatMap aggregateFunctions aggregates) ++ [(stubBase, stubSize)]
+      Owned -> (if null aggregates then [(ownedAddress symbol, ownedSize symbol) | symbol <- ownedSymbols] ++ [(waitReleaseAddress domain, waitReleaseSize)] else concatMap aggregateFunctions aggregates ++ bankFunctions bank) ++ [(stubBase, stubSize)]
     initialRegisters =
       [ (register, case lookup register arguments of
           Just value -> value
@@ -884,6 +907,10 @@ parseS3dSymbols = parseSymbolsIn s3dSpans
 
 parseAggregateSymbols :: FilePath -> IO [OwnedSymbol]
 parseAggregateSymbols = parseSymbolsIn [(0, maxBound)]
+
+-- | Bodies inside the fixed image's reserved RAM range.
+parseBankSymbols :: FilePath -> IO [OwnedSymbol]
+parseBankSymbols = parseSymbolsIn [(Fixed.imageBase + Fixed.headerBytes, Fixed.imageLimit)]
 
 cohortOf :: Case -> String
 cohortOf one = case caseName one of
@@ -1313,10 +1340,10 @@ s3dDelayBody :: Domain -> Word32
 s3dDelayBody DomainA = 0x46e4c
 s3dDelayBody DomainB = 0xd6e0c
 
-composeOwnedCode :: Domain -> B.ByteString -> Image -> [OwnedSymbol] -> Image -> [(Word32, Word32)] -> B.ByteString
-composeOwnedCode d loader timerImage timerSymbols s3dImage extra =
+composeOwnedCode :: Domain -> B.ByteString -> Image -> Image -> [(Word32, Word32)] -> B.ByteString
+composeOwnedCode d loader timerImage s3dImage extra =
   let base = composeLoaderBase d
-      timerBase = minimum (map ownedAddress timerSymbols)
+      timerBase = imageBase timerImage
       s3dBase = imageBase s3dImage
       s3dBytes = imageBytes s3dImage
       withTimer = pokeSlice (padTo 0x10000 loader) (timerBase - base) (imageBytes timerImage)
@@ -1325,33 +1352,38 @@ composeOwnedCode d loader timerImage timerSymbols s3dImage extra =
         withTimer
         ([(entry, 4, entry) | entry <- s3dEntries d]
           ++ [(s3dDelayBody d, 0x180, s3dDelayBody d)])
-   in foldl (\bytes (address, word) -> poke bytes (address - base) (word32le word)) withS3d extra
+   in foldl (\bytes (address, word) -> poke bytes (address - base) (word32le word)) withS3d
+        [patch | patch@(address, _) <- extra, address >= base, address - base + 4 <= 0x10000]
 
-composeControlPatches :: Domain -> Image -> [OwnedSymbol] -> ComposeControl -> Either String [(Word32, Word32)]
-composeControlPatches _d timerImage timerSymbols control = do
-  body <- case [symbol | symbol <- timerSymbols, ownedName symbol == "xm1_rtos_timer_tick_body"] of
+-- | The bank build exports the tick body as @xm1_rtos_timer_tick_<domain>@.
+composeControlPatches :: Domain -> Image -> [OwnedSymbol] -> Maybe Image -> ComposeControl -> Either String [(Word32, Word32)]
+composeControlPatches d timerImage timerSymbols bank control = do
+  body <- case [symbol | symbol <- timerSymbols, ownedName symbol `elem` ["xm1_rtos_timer_tick_body", "xm1_rtos_timer_tick_" ++ suffix]] of
     [symbol] -> Right symbol
     [] -> Left "the timer tick body symbol is missing"
     _ -> Left "the timer tick body symbol is duplicated"
   let candidates = case control of
-        ControlRemoveCallback -> [(0x118, 0xe12fff38, 0xe1a00000), (0xd0, 0xe12fff35, 0xe1a00000), (0x124, 0xe12fff33, 0xe1a00000)]
-        ControlWrongLock -> [(0x124, 0xe1a00006, 0xe286000c), (0xd4, 0xe1a00006, 0xe286000c), (0x130, 0xe1a00006, 0xe286000c)]
-        ControlWrongDetach -> [(0xd4, 0xe5812000, 0xe1a00000), (0xb4, 0xe5801000, 0xe1a00000)]
+        ControlRemoveCallback -> [(0x118, 0xe12fff38, 0xe1a00000), (0xd0, 0xe12fff35, 0xe1a00000), (0x124, 0xe12fff33, 0xe1a00000), (0xd8, 0xe12fff35, 0xe1a00000)]
+        ControlWrongLock -> [(0x124, 0xe1a00006, 0xe286000c), (0xd4, 0xe1a00006, 0xe286000c), (0x130, 0xe1a00006, 0xe286000c), (0xdc, 0xe1a00006, 0xe286000c)]
+        ControlWrongDetach -> [(0xd4, 0xe5812000, 0xe1a00000), (0xb4, 0xe5801000, 0xe1a00000), (0xbc, 0xe5801000, 0xe1a00000)]
+      images = timerImage : maybe [] pure bank
       matches =
         [(address, replacement)
         | (offset, expected, replacement) <- candidates
         , offset + 4 <= ownedSize body
         , let address = ownedAddress body + offset
-        , address >= imageBase timerImage
-        , toInteger address + 4 <= toInteger (imageBase timerImage) + toInteger (B.length (imageBytes timerImage))
-        , readWordAt (imageBytes timerImage) (fromIntegral (address - imageBase timerImage)) == expected
+        , image <- images
+        , contains image address
+        , readWordAt (imageBytes image) (fromIntegral (address - imageBase image)) == expected
         ]
   case matches of
     [patch] -> Right [patch]
     _ -> Left ("the emitted timer tick has no unique " ++ composeControlName control ++ " instruction site")
+  where
+    suffix = if d == DomainA then "a" else "b"
 
-composeCaseFor :: Facts -> Domain -> Role -> Image -> Image -> Image -> [OwnedSymbol] -> Image -> [OwnedSymbol] -> [Aggregate] -> [(Word32, Word32)] -> String -> ComposeCase -> CaseSpec
-composeCaseFor facts d role stockImage otherImage timerImage timerSymbols s3dImage s3dSymbols aggregates extra suffix one =
+composeCaseFor :: Facts -> Domain -> Role -> Image -> Image -> Image -> [OwnedSymbol] -> Maybe Image -> Image -> [OwnedSymbol] -> [Aggregate] -> [(Word32, Word32)] -> String -> ComposeCase -> CaseSpec
+composeCaseFor facts d role stockImage otherImage timerImage timerSymbols bank s3dImage s3dSymbols aggregates extra suffix one =
   CaseSpec
     { caseId = composeName one ++ suffix ++ "-" ++ domainLabel d
     , caseProvenance = "X-M1 1.50 timer tick plus S3d timeout/delay completion, x70view 55436fc85c0560dd252b0410af6f2427fe198cd3; synthetic scheduler state"
@@ -1384,23 +1416,27 @@ composeCaseFor facts d role stockImage otherImage timerImage timerSymbols s3dIma
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
     , caseCp14Identity = Just (if d == DomainA then 0x4003 else 0x4004)
-    , caseKernel = Just (KernelCase (InstructionLimit 40000) Nothing (Just 0x80001234) (Just 0) (Just 0) [R1, R2, R3, R12, Lr, Pc, Cpsr] [])
+    , caseKernel = Just (KernelCase (InstructionLimit 40000) Nothing (Just 0x80001234) (Just 0) (Just 0) [R1, R2, R3, R12, Lr, Pc, Cpsr] [] Nothing Nothing)
     }
   where
-    fixture = composeSetup one d (baseFixture facts d)
+    fixture = case role of
+      Stock -> unrelocated
+      Owned -> setW (fixtureTimer (sfDomain (factsScheduler facts) d) + 4) (linkedCallback d aggregates one) unrelocated
+    unrelocated = composeSetup one d (baseFixture facts d)
     codeRegions
       | role == Owned, not (null aggregates) =
           concat [if index == selected then aggregateControlRegions label extra aggregate else aggregateRegions label aggregate
             | (index, aggregate) <- zip [0 :: Int ..] aggregates
             , let selected = if d == DomainA then 0 else 1
                   label = "aggregate-" ++ show index]
+            ++ bankRegions role bank
       | otherwise =
           [ mkRegion (RegionId "code") (GuestAddress (fromIntegral (composeLoaderBase d))) 0x10000 ReadExecute codeBytes
           , mkRegion (RegionId "bodies") (GuestAddress (fromIntegral (composeBodyBase d))) 0x4000 ReadExecute bodies
-          ]
+          ] ++ bankRegions role (fmap (patchImage extra) bank)
     codeBytes = case role of
       Stock -> padTo 0x10000 (imageBytes stockImage)
-      Owned -> composeOwnedCode d (imageBytes stockImage) timerImage timerSymbols s3dImage extra
+      Owned -> composeOwnedCode d (imageBytes stockImage) timerImage s3dImage extra
     bodies = case role of
       Stock -> B.replicate 0x4000 0
       Owned -> slice (imageBase s3dImage) (imageBytes s3dImage) (composeBodyBase d) 0x4000
@@ -1412,8 +1448,7 @@ composeCaseFor facts d role stockImage otherImage timerImage timerSymbols s3dIma
         Stock -> stockComposeFunctions d (composeKind one)
         Owned
           | null aggregates -> ownedComposeFunctions d timerSymbols s3dSymbols (composeKind one)
-          | otherwise -> concatMap aggregateFunctions aggregates ++
-              [(0x42560, 8), (0x42568, 12), (0xd2560, 8), (0xd2568, 12)])
+          | otherwise -> concatMap aggregateFunctions aggregates ++ bankFunctions bank)
         ++ (if crossOwner && (role == Stock || null aggregates) then [(helpAcquire otherHelpers, 0x3c), (helpRelease otherHelpers, 0x40)] else [])
 
 composeControlName :: ComposeControl -> String
@@ -1425,18 +1460,27 @@ composeControls :: ComposeKind -> [ComposeControl]
 composeControls TimeoutObject = [ControlRemoveCallback, ControlWrongLock, ControlWrongDetach]
 composeControls _ = []
 
-composeRegionDifferences :: Facts -> Domain -> NativeObservation -> NativeObservation -> [String]
-composeRegionDifferences facts domain stock owned =
+linkedCallback :: Domain -> [Aggregate] -> ComposeCase -> Word32
+linkedCallback domain aggregates one = case aggregates of
+  a : b : _ -> aggregateEntry stock (if domain == DomainA then a else b)
+  _ -> stock
+  where stock = callbackOf domain (composeKind one)
+
+composeRegionDifferences :: Facts -> Domain -> (Word32, Word32) -> NativeObservation -> NativeObservation -> [String]
+composeRegionDifferences facts domain (stockCallback, ownedCallback) stock owned =
   [ "region " ++ name ++ " differs"
   | name <- ["data-a", "data-b"]
-  , masked name (lookup (RegionId name) (nativeMemory stock)) /= masked name (lookup (RegionId name) (nativeMemory owned))
+  , masked False name (lookup (RegionId name) (nativeMemory stock)) /= masked True name (lookup (RegionId name) (nativeMemory owned))
   ]
   where
     timerAddress = fixtureTimer (sfDomain (factsScheduler facts) domain)
-    masked name = fmap (maskEntry name)
-    maskEntry name bytes
-      | timerAddress >= base && timerAddress + 4 <= base + fromIntegral (B.length bytes) =
-          B.take offset bytes <> B.replicate 4 0 <> B.drop (offset + 4) bytes
+    masked ownedRole name = fmap (maskEntry ownedRole name)
+    maskEntry ownedRole name bytes
+      | timerAddress >= base && timerAddress + 8 <= base + fromIntegral (B.length bytes) =
+          let blankIndex = B.take offset bytes <> B.replicate 4 0 <> B.drop (offset + 4) bytes
+           in if ownedRole && readWordAt bytes (offset + 4) == ownedCallback && ownedCallback /= stockCallback
+                then B.take (offset + 4) blankIndex <> word32le stockCallback <> B.drop (offset + 8) blankIndex
+                else blankIndex
       | otherwise = bytes
       where
         base = if name == "data-a" then globalsBase DomainA else globalsBase DomainB
@@ -1453,8 +1497,8 @@ composeFrameEffects observation = case nativeKernel observation >>= observedOrde
         [composeStackTop, composeStackBase, composeStackBase + composeStackSize - 0x40]
     ]
 
-runDomain :: Scope -> FilePath -> FilePath -> FilePath -> Facts -> Domain -> Image -> Image -> Image -> [OwnedSymbol] -> Image -> [OwnedSymbol] -> [Aggregate] -> IO ([CaseRun], [ControlRun])
-runDomain scope runner cacheRoot directory facts domain stockImage otherImage ownedImage ownedSymbols s3dImage s3dSymbols aggregates = do
+runDomain :: Scope -> FilePath -> FilePath -> FilePath -> Facts -> Domain -> Image -> Image -> Image -> [OwnedSymbol] -> Maybe Image -> Image -> [OwnedSymbol] -> [Aggregate] -> IO ([CaseRun], [ControlRun])
+runDomain scope runner cacheRoot directory facts domain stockImage otherImage ownedImage ownedSymbols bank s3dImage s3dSymbols aggregates = do
   let selected = case scope of
         FullScope -> cases facts domain
         PublicationSmoke -> initializeCases facts domain
@@ -1470,8 +1514,8 @@ runDomain scope runner cacheRoot directory facts domain stockImage otherImage ow
   where
     runCohort _ [] _ = pure ([], [])
     runCohort cohort chosen base = do
-      let stockSpecs = map (caseFor facts domain Stock stockImage ownedImage ownedSymbols aggregates) chosen
-          ownedSpecs = map (caseFor facts domain Owned stockImage ownedImage ownedSymbols aggregates) chosen
+      let stockSpecs = map (caseFor facts domain Stock stockImage ownedImage ownedSymbols bank aggregates) chosen
+          ownedSpecs = map (caseFor facts domain Owned stockImage ownedImage ownedSymbols bank aggregates) chosen
       stockBatch <- writeBatch (base </> "stock") stockSpecs
       ownedBatch <- writeBatch (base </> "owned") ownedSpecs
       (stockReuse, stockRaw) <- cachedObservedBatch cacheRoot runner stockBatch
@@ -1518,10 +1562,10 @@ runDomain scope runner cacheRoot directory facts domain stockImage otherImage ow
       pure (map fst results, concatMap snd results)
     runComposeCohort [] _ = pure ([], [])
     runComposeCohort chosen base = do
-      let stockSpecs = [composeCaseFor facts domain Stock stockImage otherImage ownedImage ownedSymbols s3dImage s3dSymbols aggregates [] "" one | one <- chosen]
-          ownedSpecs = [composeCaseFor facts domain Owned stockImage otherImage ownedImage ownedSymbols s3dImage s3dSymbols aggregates [] "" one | one <- chosen]
+      let stockSpecs = [composeCaseFor facts domain Stock stockImage otherImage ownedImage ownedSymbols bank s3dImage s3dSymbols aggregates [] "" one | one <- chosen]
+          ownedSpecs = [composeCaseFor facts domain Owned stockImage otherImage ownedImage ownedSymbols bank s3dImage s3dSymbols aggregates [] "" one | one <- chosen]
           controls =
-            [ (composeName one, control, composeCaseFor facts domain Owned stockImage otherImage ownedImage ownedSymbols s3dImage s3dSymbols aggregates (either error id (composeControlPatches domain ownedImage ownedSymbols control)) ("-control-" ++ composeControlName control) one)
+            [ (composeName one, control, composeCaseFor facts domain Owned stockImage otherImage ownedImage ownedSymbols bank s3dImage s3dSymbols aggregates (either error id (composeControlPatches domain ownedImage ownedSymbols bank control)) ("-control-" ++ composeControlName control) one)
             | one <- chosen
             , control <- composeControls (composeKind one)
             ]
@@ -1563,7 +1607,7 @@ runDomain scope runner cacheRoot directory facts domain stockImage otherImage ow
                   (Just stock', Just owned') ->
                     [ "stock: " ++ message | message <- errorsFor Stock checks stock' ]
                       ++ [ "owned: " ++ message | message <- errorsFor Owned checks owned' ]
-                      ++ composeRegionDifferences facts domain stock' owned'
+                      ++ composeRegionDifferences facts domain (callbackOf domain (composeKind one), linkedCallback domain aggregates one) stock' owned'
                   (Nothing, _) -> ["stock case did not run"]
                   (_, Nothing) -> ["owned case did not run"]
               , runReuse = (stockReuse, ownedReuse)
