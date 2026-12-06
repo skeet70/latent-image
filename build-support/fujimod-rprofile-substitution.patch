@@ -1,0 +1,263 @@
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core.rs b/crates/emulator-cpu-unicorn/src/rprofile/core.rs
+index 22ac837..c25bfb9 100644
+--- a/crates/emulator-cpu-unicorn/src/rprofile/core.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/core.rs
+@@ -26,6 +26,8 @@ mod pmu;
+ mod preservation;
+ mod run;
+ mod snapshot;
++mod substitution;
++use substitution::Substitution;
+ mod tcm;
+ use mapping::Mapping;
+ 
+@@ -67,6 +69,7 @@ pub(super) struct Execution {
+     policy: Cell<ExecutionPolicy>,
+     parallel_tcg: bool,
+     pmu: Cell<pmu::Counter>,
++    substitution: Cell<Option<Substitution>>,
+     tcm: [super::tcm::Bank; 2],
+     tcm_pending: Cell<Option<(usize, u32)>>,
+     observed_backings: RefCell<Vec<BackingObserver>>,
+@@ -174,6 +177,7 @@ impl Core {
+             policy: Cell::new(ExecutionPolicy::Exact),
+             parallel_tcg,
+             pmu: Cell::new(pmu::Counter::default()),
++            substitution: Cell::new(None),
+             tcm,
+             tcm_pending: Cell::new(None),
+             observed_backings: RefCell::new(Vec::new()),
+@@ -493,7 +497,7 @@ impl Execution {
+                 .instructions
+                 .at(address)
+                 .is_empty()
+-                || !thumb && (special(word) || self.loop_candidate(address, word))
++                || !thumb && (special(word) || self.substituted_read(word) || self.loop_candidate(address, word))
+             {
+                 InstructionDisposition::ObserveAndEndBlock
+             } else {
+@@ -774,6 +778,20 @@ impl Execution {
+             }
+             return self.tcm_instruction(opc2 as usize, word, address, size, cpsr);
+         }
++        if let Some(mut state) = self.substitution.get() {
++            let target = ((word >> 12) & 15) as usize;
++            let read = word & (1 << 20) != 0;
++            if cp == 15 && opc1 == 0 && target != 15 && cpsr & 0x1f != 0x10 {
++                let value = if read { None } else { Some(self.scalar(arm::CORE[target])?) };
++                if let Some(result) = state.access(crn, crm, opc2, value) {
++                    self.substitution.set(Some(state));
++                    if read {
++                        self.set(arm::CORE[target], result)?;
++                    }
++                    return self.advance(address, size, cpsr);
++                }
++            }
++        }
+         if pmu::selected(arm::Coprocessor {
+             cp,
+             opc1,
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core/backend.rs b/crates/emulator-cpu-unicorn/src/rprofile/core/backend.rs
+index 25bf722..f8cf608 100644
+--- a/crates/emulator-cpu-unicorn/src/rprofile/core/backend.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/core/backend.rs
+@@ -618,6 +618,19 @@ impl Cpu for Core {
+         }
+         Ok(e.identity_input.get())
+     }
++    fn rprofile_substitution(&self, enabled: Option<bool>) -> Result<bool, String> {
++        let e = &self.execution;
++        if let Some(enabled) = enabled {
++            if e.active.get() {
++                return Err("substitution changes require a paused processor".into());
++            }
++            if enabled != e.substitution.get().is_some() {
++                e.substitution.set(enabled.then(Substitution::default));
++                e.invalidate_code(None)?;
++            }
++        }
++        Ok(e.substitution.get().is_some())
++    }
+     fn set_interrupt(&self, line: Interrupt, asserted: bool) -> Result<(), String> {
+         let e = &self.execution;
+         if line != Interrupt::Irq {
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core/substitution.rs b/crates/emulator-cpu-unicorn/src/rprofile/core/substitution.rs
+new file mode 100644
+index 0000000..3a2b392
+--- /dev/null
++++ b/crates/emulator-cpu-unicorn/src/rprofile/core/substitution.rs
+@@ -0,0 +1,72 @@
++//! Opt-in register substitution for privileged A32 MRC/MCR with opc1 = 0:
++//! MIDR, MPUIR and MPIDR read synthetic values, and PMSELR, PMXEVTYPER and
++//! PMXEVCNTR act as storage whose counter reads 0.
++use super::*;
++
++/// MIDR, MPUIR and MPIDR read this base with their opc2 in the low bits.
++pub const SYNTHETIC_ID_BASE: u32 = 0x5a5a_0000;
++
++#[derive(Clone, Copy, Default)]
++pub(in crate::rprofile) struct Substitution {
++    event_select: u32,
++    event_types: [u32; 32],
++}
++
++impl Substitution {
++    /// The read result, or 0 for a write; `None` leaves the access to the
++    /// ordinary path.
++    pub(super) fn access(&mut self, crn: u32, crm: u32, opc2: u32, value: Option<u32>) -> Option<u32> {
++        match (crn, crm, opc2, value) {
++            (0, 0, 0 | 4 | 5, None) => Some(SYNTHETIC_ID_BASE | opc2),
++            (9, 12, 5, None) => Some(self.event_select),
++            (9, 12, 5, Some(value)) => {
++                self.event_select = value & 31;
++                Some(0)
++            }
++            (9, 13, 1, None) => Some(self.event_types[self.event_select as usize]),
++            (9, 13, 1, Some(value)) => {
++                self.event_types[self.event_select as usize] = value;
++                Some(0)
++            }
++            (9, 13, 2, _) => Some(0),
++            _ => None,
++        }
++    }
++}
++
++impl Execution {
++    /// An A32 `MRC p15, 0, Rt, c0, c0, {0,4,5}` while substitution is on.
++    pub(super) fn substituted_read(&self, word: u32) -> bool {
++        self.substitution.get().is_some()
++            && word >> 28 != 15
++            && word & 0x0fff_0f1f == 0x0e10_0f10
++            && matches!((word >> 5) & 7, 0 | 4 | 5)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn identity_reads_are_synthetic_and_event_registers_are_storage() {
++        let mut state = Substitution::default();
++        assert_eq!(state.access(0, 0, 0, None), Some(0x5a5a_0000));
++        assert_eq!(state.access(0, 0, 4, None), Some(0x5a5a_0004));
++        assert_eq!(state.access(0, 0, 5, None), Some(0x5a5a_0005));
++        assert_eq!(state.access(0, 0, 1, None), None);
++        assert_eq!(state.access(0, 0, 0, Some(1)), None);
++        assert_eq!(state.access(9, 12, 5, Some(33)), Some(0));
++        assert_eq!(state.access(9, 12, 5, None), Some(1));
++        assert_eq!(state.access(9, 13, 1, Some(0x5e)), Some(0));
++        assert_eq!(state.access(9, 12, 5, Some(0)), Some(0));
++        assert_eq!(state.access(9, 13, 1, Some(0x08)), Some(0));
++        assert_eq!(state.access(9, 13, 1, None), Some(0x08));
++        assert_eq!(state.access(9, 12, 5, Some(1)), Some(0));
++        assert_eq!(state.access(9, 13, 1, None), Some(0x5e));
++        assert_eq!(state.access(9, 13, 2, Some(7)), Some(0));
++        assert_eq!(state.access(9, 13, 2, None), Some(0));
++        assert_eq!(state.access(9, 12, 0, None), None);
++        assert_eq!(state.access(9, 13, 0, None), None);
++    }
++}
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs b/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
+index 4b6d17f..935f895 100644
+--- a/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
+@@ -1780,3 +1780,38 @@ fn fingerprint_reads_detached_banks_without_changing_live_context() {
+     set(&cpu, arm::CORE[0], 43);
+     assert_ne!(cpu.fingerprint().unwrap(), before);
+ }
++
++#[test]
++fn substitution_answers_privileged_identity_and_event_registers_only_while_enabled() {
++    let code = [
++        0xee100f10, // mrc p15,0,r0,c0,c0,0 (MIDR)
++        0xee101f90, // mrc p15,0,r1,c0,c0,4 (MPUIR)
++        0xee102fb0, // mrc p15,0,r2,c0,c0,5 (MPIDR)
++        0xee093fbc, // mcr p15,0,r3,c9,c12,5 (PMSELR)
++        0xee094f3d, // mcr p15,0,r4,c9,c13,1 (PMXEVTYPER)
++        0xee195f3d, // mrc p15,0,r5,c9,c13,1
++        0xee196f5d, // mrc p15,0,r6,c9,c13,2 (PMXEVCNTR)
++        0xe320f003, // wfi
++    ];
++    let cpu = processor(&Memory::default());
++    cpu.map_zeroed(0, 0x4000, 7).unwrap();
++    words(&cpu, 0x1000, &code);
++    assert!(!cpu.rprofile_substitution(None).unwrap());
++    assert!(cpu.rprofile_substitution(Some(true)).unwrap());
++    set(&cpu, arm::CPSR, 0xd3);
++    set(&cpu, arm::CORE[3], 1);
++    set(&cpu, arm::CORE[4], 0x5e);
++    set(&cpu, arm::CORE[6], 0xffff_ffff);
++    set(&cpu, arm::PC, 0x1000);
++    resume(&cpu, 100).unwrap();
++    let registers: Vec<u32> = (0..7).map(|r| get(&cpu, arm::CORE[r])).collect();
++    assert_eq!(registers, [0x5a5a_0000, 0x5a5a_0004, 0x5a5a_0005, 1, 0x5e, 0x5e, 0]);
++
++    assert!(!cpu.rprofile_substitution(Some(false)).unwrap());
++    set(&cpu, arm::CPSR, 0xd3);
++    set(&cpu, arm::PC, 0x1000);
++    resume(&cpu, 1).unwrap();
++    assert_ne!(get(&cpu, arm::CORE[0]) & 0xffff_0000, 0x5a5a_0000);
++    set(&cpu, arm::PC, 0x100c);
++    assert!(resume(&cpu, 1).is_err());
++}
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/worker.rs b/crates/emulator-cpu-unicorn/src/rprofile/worker.rs
+index 7ebe05a..0eac42b 100644
+--- a/crates/emulator-cpu-unicorn/src/rprofile/worker.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/worker.rs
+@@ -347,6 +347,7 @@ enum Operation {
+     Stop,
+     StopBeforeInstruction,
+     RprofileIdentity(Option<u32>),
++    RprofileSubstitution(Option<bool>),
+     SetInterrupt(Interrupt, bool),
+     Snapshot(Option<u64>),
+     Restore(u64),
+@@ -529,7 +530,7 @@ impl Operation {
+             Self::SetInterrupt(_, _) => WorkerRpcCounter::SetInterrupt,
+             Self::Snapshot(_) => WorkerRpcCounter::Snapshot,
+             Self::Restore(_) => WorkerRpcCounter::Restore,
+-            Self::ExportSnapshot(_) | Self::ImportSnapshot(_) => return None,
++            Self::ExportSnapshot(_) | Self::ImportSnapshot(_) | Self::RprofileSubstitution(_) => return None,
+             Self::InstallHooks(_) => WorkerRpcCounter::InstallHooks,
+             Self::RemoveHooks(_) => WorkerRpcCounter::RemoveHooks,
+             Self::ObserveBackings(_) => WorkerRpcCounter::ObserveBackings,
+@@ -1160,6 +1161,7 @@ fn dispatch(context: &WorkerLoop, cpu: &core::Core, operation: Operation) -> Res
+             Value::Unit
+         }
+         Operation::RprofileIdentity(value) => Value::Identity(cpu.rprofile_identity(value)?),
++        Operation::RprofileSubstitution(enabled) => Value::U64(u64::from(cpu.rprofile_substitution(enabled)?)),
+         Operation::SetInterrupt(line, asserted) => {
+             cpu.set_interrupt(line, asserted)?;
+             Value::Unit
+@@ -1979,6 +1981,12 @@ impl Cpu for CpuWorker {
+             _ => Err("R-profile CPU worker returned unexpected identity".into()),
+         }
+     }
++    fn rprofile_substitution(&self, enabled: Option<bool>) -> Result<bool, String> {
++        match self.rpc(Operation::RprofileSubstitution(enabled))? {
++            Value::U64(value) => Ok(value != 0),
++            _ => Err("R-profile CPU worker returned unexpected substitution state".into()),
++        }
++    }
+     fn set_interrupt(&self, line: Interrupt, asserted: bool) -> Result<(), String> {
+         self.unit(Operation::SetInterrupt(line, asserted))
+     }
+diff --git a/crates/emulator-cpu/src/lib.rs b/crates/emulator-cpu/src/lib.rs
+index 0ff96a5..396fa0b 100644
+--- a/crates/emulator-cpu/src/lib.rs
++++ b/crates/emulator-cpu/src/lib.rs
+@@ -910,6 +910,12 @@ pub trait Cpu {
+     fn rprofile_identity(&self, _value: Option<u32>) -> Result<u32, String> {
+         Err("backend has no R-profile identity input".into())
+     }
++    /// Opt-in synthetic CP15 MIDR/MPUIR/MPIDR reads and PMU event-register
++    /// storage, changed only while paused. Off at construction and not
++    /// carried by snapshots.
++    fn rprofile_substitution(&self, _enabled: Option<bool>) -> Result<bool, String> {
++        Err("backend has no R-profile register substitution".into())
++    }
+     fn set_interrupt(&self, _line: Interrupt, _asserted: bool) -> Result<(), String> {
+         Err("this backend does not expose architectural interrupt inputs".into())
+     }
