@@ -16,6 +16,9 @@ module Emulation.ComposedUnit
   , composedSettingsWriters
   , FrameSites (..)
   , composedFrame
+  , composedPresentationSites
+  , GuestMismatch (..)
+  , composedGuestMismatch
   , PublishedWord (..)
   , composedPublishedWords
   , bindComposedImage
@@ -41,9 +44,10 @@ import qualified Data.ByteString as B
 import qualified Data.Set as S
 import Data.Word (Word32)
 import Numeric (showHex)
-import Emulation.ModalObservation (ScopedModalSource, bindFixedModalSource, modalStockBody, ownedSettingsWriters, scopedModalSourceJson, stockSettingsWriters)
+import Emulation.ModalObservation (ScopedModalSource, bindFixedModalSource, modalStockBody, ownedSettingsWriters, scopedModalLinkedSource, scopedModalSourceJson, stockSettingsWriters)
+import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
 import Emulation.Sha256 (Sha256, sha256, sha256File, sha256Hex)
-import Emulation.WatchObservation (WatchRange, watchAddress, watchRange, watchRangeBounds)
+import Emulation.WatchObservation (WatchRange, watchAddress, watchAddressValue, watchRange, watchRangeBounds)
 import qualified Replacement.Saclac.RenderUnit as Unit
 import System.FilePath ((</>))
 
@@ -93,6 +97,31 @@ data PublishedWord = PublishedWord
 
 composedPublishedWords :: ComposedImage -> [PublishedWord]
 composedPublishedWords image = [PublishedWord (Unit.rowAddress (boundRow row)) (boundWord row) | row <- composedRows image]
+
+-- | The FujiMod presented-frame tracker's sites for the image's owned frame step.
+composedPresentationSites :: ComposedImage -> PresentationSites
+composedPresentationSites image = PresentationSites enter (site wait) (site finish) (site handOff) (site front)
+ where
+  FrameSites enter wait finish handOff front = composedFrame image
+  site (pc, word) = PresentationInstruction pc word
+
+-- | How a booted guest differs from the image it should carry.
+data GuestMismatch
+  = UnpublishedRows [Word32]
+  | ModalSourceDiffers Word32
+  deriving (Eq, Show)
+
+-- | Reads the guest's unit-row words, then its modal code, through READ (address, byte count).
+composedGuestMismatch :: (Word32 -> Int -> IO B.ByteString) -> ComposedImage -> IO (Maybe GuestMismatch)
+composedGuestMismatch readGuest image = do
+  unpublished <- fmap concat $ forM (composedPublishedWords image) $ \(PublishedWord address value) -> do
+    bytes <- readGuest address 4
+    pure [address | littleWord bytes /= value]
+  if not (null unpublished) then pure (Just (UnpublishedRows unpublished)) else do
+    let (start, bytes) = scopedModalLinkedSource (composedModal image)
+        address = watchAddressValue start
+    guest <- readGuest address (B.length bytes)
+    pure (if guest == bytes then Nothing else Just (ModalSourceDiffers address))
 
 -- | The engine stack's painted guard band `[bottom, limit)` below its stack `[limit, top)`.
 data EngineStack = EngineStack

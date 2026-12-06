@@ -9,6 +9,7 @@ module Emulation.UiTrajectory
   , Step (..)
   , StepCompletion (..)
   , presentedFrameMenu
+  , maxStepIdle
   , Segment (..)
   , LifecycleAction (..)
   , AfOwnershipAction (..)
@@ -680,7 +681,8 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- each key's actual state instead of requiring the expected one; `reads` are guest RAM windows
 -- recorded after the last key, and `film_row` is the row whose stored film code the segment
 -- requires after its last key. `key_pulse` gives every key of the segment an explicit hold and
--- release cap instead of the bridge's per-class default.
+-- release cap instead of the bridge's per-class default. After the last key, `shutter` runs the bridge's
+-- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input.
 data Segment = Segment
   { segmentPhase :: T.Text
   , segmentModeDial :: Maybe ModeDial
@@ -697,6 +699,8 @@ data Segment = Segment
   , segmentReadPreservations :: [ReadPreservation]
   , segmentSaveLifecycle :: Maybe LifecycleAction
   , segmentAfOwnership :: Maybe AfOwnershipAction
+  , segmentShutter :: Bool
+  , segmentIdleAfter :: Maybe Integer
   }
 
 instance FromJSON Segment where
@@ -717,6 +721,9 @@ instance FromJSON Segment where
       <*> segment .:? "read_preservations" .!= []
       <*> segment .:? "save_lifecycle"
       <*> segment .:? "af_ownership"
+      <*> segment .:? "shutter" .!= False
+      <*> segment .:? "idle_after"
+    unless (all (> 0) (segmentIdleAfter result)) (fail "idle_after must be positive")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
       (fail "presented-frame cannot combine with a segment key pulse")
     let expectations = segmentReadExpectations result

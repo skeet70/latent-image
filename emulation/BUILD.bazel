@@ -1402,6 +1402,7 @@ haskell_binary(
         ":watch-observation",
         ":modal-observation",
         ":composed-unit",
+        ":presentation-sites",
         ":no-push-session",
         ":ui-trajectory-lib",
         ":live-settings-lib",
@@ -1458,6 +1459,7 @@ haskell_test(
         ":watch-observation",
         ":modal-observation",
         ":composed-unit",
+        ":presentation-sites",
         ":no-push-session",
         ":ui-trajectory-lib",
         ":live-settings-lib",
@@ -3237,6 +3239,7 @@ haskell_library(
     deps = [
         ":case-sha256",
         ":modal-observation",
+        ":presentation-sites",
         ":watch-observation",
         "//host/firmware:bank-allowlist",
         "//replacement/saclac:saclac-render-unit",
@@ -3245,6 +3248,19 @@ haskell_library(
         "//host:bytestring",
         "//host:containers",
         "//host:filepath",
+    ],
+)
+
+haskell_library(
+    name = "presentation-sites",
+    srcs = ["Emulation/PresentationSites.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
     ],
 )
 

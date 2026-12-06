@@ -41,7 +41,7 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--fresh-boot [--reset-observation SPEC.json] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--fresh-boot [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Guest physical RAM `[0, CAPTURED_RAM_BYTES)`, which `--capture-ram` writes beside each capture's PNG.
 const CAPTURED_RAM_BYTES: usize = 0x0400_0000;
@@ -114,6 +114,7 @@ struct Arguments {
     af_reset: AfResetMode,
     ram_capture: RamCapture,
     presentation_sites: Option<OwnedSites>,
+    stack_observation: Option<fujimod_xm1::stack_observation::Request>,
 }
 
 fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
@@ -127,6 +128,7 @@ fn arguments() -> Result<Arguments, String> {
     let mut af_reset = AfResetMode::Disabled;
     let mut ram_capture = RamCapture::Disabled;
     let mut sites = None;
+    let mut stack_observation = None;
     let mut args = std::env::args_os().skip(1);
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or(USAGE)?.to_owned();
@@ -148,6 +150,14 @@ fn arguments() -> Result<Arguments, String> {
             let text = args.next().ok_or(USAGE)?;
             if sites.replace(presentation_sites(text.to_str().ok_or(USAGE)?)?).is_some() {
                 return Err("--presentation-sites may appear only once".into());
+            }
+            continue;
+        }
+        if flag == "--stack-observation" {
+            let text = args.next().ok_or(USAGE)?;
+            let request = fujimod_xm1::stack_observation::Request::parse(text.to_str().ok_or(USAGE)?)?;
+            if stack_observation.replace(request).is_some() {
+                return Err("--stack-observation may appear only once".into());
             }
             continue;
         }
@@ -185,7 +195,7 @@ fn arguments() -> Result<Arguments, String> {
     let committed_nand = values.remove("--committed-nand");
     validate_sources(adjustment_nand.is_some(), record_nand.is_some(), committed_nand.is_some(), fresh_boot)?;
     let reset_observation = values.remove("--reset-observation");
-    if (reset_observation.is_some() || af_reset.active()) && !fresh_boot {
+    if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some()) && !fresh_boot {
         return Err(USAGE.into());
     }
     if af_reset.active() && (reset_observation.is_some() || attach_hold.is_some()) {
@@ -208,6 +218,7 @@ fn arguments() -> Result<Arguments, String> {
         af_reset,
         ram_capture,
         presentation_sites: sites,
+        stack_observation,
     })
 }
 
@@ -360,6 +371,8 @@ enum Request {
     RenderStackDiagnosticBegin(fujimod_xm1::render_stack::BeginRequest),
     RenderStackDiagnosticReport,
     RenderStackDiagnosticEnd,
+    /// The stack observation's report; `restart` begins a new low-water after it.
+    StackObservation { #[serde(default)] restart: bool },
     ModalObservationBegin(ModalBeginRequest),
     ModalObservationResume,
     ModalObservationReport,
@@ -433,6 +446,7 @@ enum RequestKind {
     RenderStackDiagnosticBegin,
     RenderStackDiagnosticReport,
     RenderStackDiagnosticEnd,
+    StackObservation,
     ModalObservationBegin,
     ModalObservationResume,
     ModalObservationReport,
@@ -493,6 +507,7 @@ impl Request {
             Request::RenderStackDiagnosticBegin(_) => RequestKind::RenderStackDiagnosticBegin,
             Request::RenderStackDiagnosticReport => RequestKind::RenderStackDiagnosticReport,
             Request::RenderStackDiagnosticEnd => RequestKind::RenderStackDiagnosticEnd,
+            Request::StackObservation { .. } => RequestKind::StackObservation,
             Request::ModalObservationBegin(_) => RequestKind::ModalObservationBegin,
             Request::ModalObservationResume => RequestKind::ModalObservationResume,
             Request::ModalObservationReport => RequestKind::ModalObservationReport,
@@ -1376,7 +1391,7 @@ impl Server {
         let tail_request = matches!(&request, Request::CaptureObservationHits { .. } | Request::CaptureObservationAck { .. }
             | Request::CaptureObservationState | Request::WatchState | Request::Finish
             | Request::ModalObservationReport | Request::ModalObservationEnd | Request::AfOwnershipEnd | Request::MachineFingerprint
-            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd);
+            | Request::RenderStackDiagnosticReport | Request::RenderStackDiagnosticEnd | Request::StackObservation { .. });
         let tail_request = tail_request || matches!(request, Request::JpegObservationEnd(_));
         let recovers = matches!(&request, Request::TraceHits { .. } | Request::SnapshotRestore { .. }
             | Request::SnapshotKey { .. } | Request::SnapshotDrop { .. });
@@ -1425,6 +1440,10 @@ impl Server {
         if matches!(&request, Request::SaveInstallCheckpoint { .. } | Request::SnapshotSave { .. } | Request::SnapshotRestore { .. } | Request::SnapshotKey { .. })
             && self.bridge.machine.render_stack_diagnostic.as_ref().is_some_and(|collector| !collector.finished()) {
             return Err("unfinished render stack diagnostic refuses checkpoint replacement".into());
+        }
+        if matches!(&request, Request::SnapshotSave { .. } | Request::SnapshotRestore { .. } | Request::SnapshotKey { .. })
+            && self.bridge.machine.stack_observation.is_some() {
+            return Err("a stack observation refuses snapshot save and restore".into());
         }
         if matches!(&request, Request::SnapshotSave { .. } | Request::SnapshotRestore { .. } | Request::SnapshotKey { .. }) {
             let traces = &self.bridge.machine.traces;
@@ -1551,6 +1570,7 @@ impl Server {
                 if let Some(error) = &machine.failure { collector.refuse(error); }
                 collector.finish(&machine.session)?
             }
+            Request::StackObservation { restart } => self.bridge.machine.stack_observation_report(restart)?,
             Request::ModalObservationBegin(request) => {
                 self.modal_request = Some(serde_json::to_vec(&request).map_err(|error| error.to_string())?);
                 let machine = &mut self.bridge.machine;
@@ -2325,6 +2345,9 @@ fn drive() -> Result<(), String> {
                     write_af_reset_proof(&arguments.output.join("af-reset-prestate.json"), &record)?;
                 }
             }
+            if let Some(request) = arguments.stack_observation {
+                machine.begin_stack_observation(request)?;
+            }
             let mut observer = observation.as_ref().map(|spec| ResetObserver::begin(&mut machine, spec)).transpose()?;
             let mut pre_attach = Value::Null;
             let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, observer.as_mut(), &mut pre_attach) {
@@ -2465,6 +2488,18 @@ mod tests {
                 assert!(serde_json::from_value::<Request>(value).is_err());
             }
         }
+    }
+
+    #[test]
+    fn stack_observation_reports_only_an_observation_armed_at_boot_and_refuses_snapshots() {
+        let mut server = server(&[0xeaff_fffe]);
+        assert!(server.handle(request(json!({"command": "stack-observation"}))).is_err());
+        let observation = fujimod_xm1::stack_observation::Request::parse(
+            r#"{"stack":[10485760,10489856],"band":[10485760,10487808],"paint":43}"#).unwrap();
+        server.bridge.machine.begin_stack_observation(observation).unwrap();
+        let report = server.handle(request(json!({"command": "stack-observation", "restart": true}))).unwrap().unwrap();
+        assert_eq!(report["request"]["stack"], json!([10485760, 10489856]));
+        assert!(server.handle(request(json!({"command": "snapshot-save", "name": "before"}))).is_err());
     }
 
     #[test]
@@ -4330,6 +4365,7 @@ mod tests {
             af_reset: AfResetMode::Disabled,
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,
+            stack_observation: None,
         };
         let without = boot_key(&arguments(None), &inputs, &adjustment, None, None).unwrap();
         let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();

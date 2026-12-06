@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), PresentationSites (..), PresentationInstruction (..), readPresentationSites, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
+module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), StackObservation, parseStackObservation, readPresentationSites, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
 
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, SomeException, bracket, catch, displayException, finally, mask, onException, throwIO, try)
@@ -19,7 +19,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Bits (shiftL, shiftR, (.|.))
 import Data.Int (Int32)
-import Data.Word (Word32)
+import Data.Word (Word8, Word32)
 import Numeric (readHex, showFFloat, showHex)
 import System.Directory (canonicalizePath, createDirectory, doesDirectoryExist, doesFileExist, getCurrentDirectory, getFileSize, getTemporaryDirectory, listDirectory, removeDirectory, removeDirectoryRecursive, removeFile, setCurrentDirectory)
 import System.Environment (getExecutablePath, lookupEnv)
@@ -38,6 +38,7 @@ import Emulation.Symbols (SymbolTable, parseSymbolTable, resolveSymbol)
 import qualified Emulation.Symbols as Symbols
 import Emulation.ComposedUnit
 import Emulation.NoPushSession (noPushFailed, noPushQualified, noPushSessionKind)
+import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..), presentationSitesArguments)
 import Emulation.PreservationObservation
 import Emulation.ModalObservation
 import Emulation.ModalWatchStream (compactFinalWatch, readFinalModalWatch)
@@ -184,23 +185,37 @@ data E2ESettings = E2ESettings
   -- | The render-frame package's owned sites the FujiMod presentation tracker accepts.
   , presentationSites :: Maybe PresentationSites
   , ramCapture :: RamCapture
+  , stackObservation :: Maybe StackObservation
   }
 
--- | An instruction the FujiMod presentation tracker observes and the A32 word it must hold.
-data PresentationInstruction = PresentationInstruction
-  { presentationPc :: Word32
-  , presentationWord :: Word32
+-- | A task stack `[low, high)` the bridge observes from reset, a paint band inside it and the band's paint byte.
+data StackObservation = StackObservation
+  { observedStack :: (Word32, Word32)
+  , observedBand :: (Word32, Word32)
+  , observedPaint :: Word8
   } deriving (Eq, Show)
 
--- | The branch a render-frame package publishes over stock 0x006d7920, its owned AfterWait and
--- Finish instructions, and its owned stage-0 hand-off return and front-byte store.
-data PresentationSites = PresentationSites
-  { publishedEnter :: Word32
-  , ownedAfterWait :: PresentationInstruction
-  , ownedFinish :: PresentationInstruction
-  , ownedHandOffReturn :: PresentationInstruction
-  , ownedFrontStore :: PresentationInstruction
-  } deriving (Eq, Show)
+-- | `{"stack":[LOW,HIGH],"band":[LOW,HIGH],"paint":BYTE}`.
+parseStackObservation :: String -> Either String StackObservation
+parseStackObservation text = do
+  observation <- eitherDecodeStrict' (C.pack text) >>= parseEither (withObject "stack observation" $ \fields -> do
+    unless (sort (KM.keys fields) == ["band", "paint", "stack"]) (fail "a stack observation takes exactly stack, band and paint")
+    StackObservation <$> (fields .: "stack" >>= extent) <*> (fields .: "band" >>= extent) <*> fields .: "paint")
+  let (stackLow, stackHigh) = observedStack observation
+      (bandLow, bandHigh) = observedBand observation
+  unless (stackLow <= bandLow && bandHigh <= stackHigh) (Left "the stack observation's band lies outside its stack")
+  pure observation
+  where
+    extent :: [Word32] -> Parser (Word32, Word32)
+    extent [low, high] | low < high = pure (low, high)
+    extent _ = fail "a stack observation extent is [low, high) with low below high"
+
+stackObservationArguments :: StackObservation -> [String]
+stackObservationArguments observation =
+  [ "--stack-observation", C.unpack (BL.toStrict (encode (object
+    [ "stack" .= pair (observedStack observation), "band" .= pair (observedBand observation)
+    , "paint" .= observedPaint observation ]))) ]
+  where pair (low, high) = [low, high]
 
 -- | The sites from a render-frame package directory's `render-frame-record.json` `presentation`
 -- object and its `ram-push-manifest.json` publication at 0x006d7920.
@@ -238,17 +253,6 @@ parsePresentationSites recordDocument manifestDocument = do
     packageWord text = case text of
       '0' : 'x' : digits | not (null digits), length digits <= 8, [(word, "")] <- readHex digits -> pure word
       _ -> fail ("not a 0x-prefixed 32-bit hex word: " ++ text)
-
--- | The FujiMod bridge's `--presentation-sites` argument.
-presentationSitesArguments :: PresentationSites -> [String]
-presentationSitesArguments configured =
-  [ "--presentation-sites", C.unpack (BL.toStrict (encode (object
-    [ "published_enter" .= hexAddress (publishedEnter configured)
-    , "after_wait" .= siteJson (ownedAfterWait configured)
-    , "finish" .= siteJson (ownedFinish configured)
-    , "hand_off_return" .= siteJson (ownedHandOffReturn configured)
-    , "front_store" .= siteJson (ownedFrontStore configured) ]))) ]
-  where siteJson owned = object ["pc" .= hexAddress (presentationPc owned), "word" .= hexAddress (presentationWord owned)]
 
 -- | A bank Rust archive built with the owned controller-75 table, and the
 -- stock extents its generic actions retire.
@@ -333,6 +337,7 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
       require (boot == FreshBoot) "AF prestate proof requires fresh boot"
     require (card /= Cardless || attachHold settings == NoAttachHold) "the cardless RAM-push bridge holds no key across the attach edge"
     require (null (fixedSceneFrame settings)) "the FujiMod RAM-push bridge takes no --fixed-scene-frame"
+    require (null (stackObservation settings) || boot == FreshBoot) "a stack observation starts at a fresh boot"
     pure (fujimodBridge bridge,
       [ "--run", fujimodRunDocument bridge
       , "--boot-rom", fujimodBootRom bridge
@@ -341,7 +346,8 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
       , "--output", output
       , "--ram-push-checkpoints", checkpointRoot settings
       ] ++ freshArguments ++ ["--af-prestate-proof" | isJust (afOwnershipPlanFile settings)] ++ cardArguments card ++ attachHoldArguments (attachHold settings)
-        ++ maybe [] presentationSitesArguments (presentationSites settings) ++ ["--capture-ram" | ramCapture settings == CaptureRam])
+        ++ maybe [] presentationSitesArguments (presentationSites settings) ++ ["--capture-ram" | ramCapture settings == CaptureRam]
+        ++ maybe [] stackObservationArguments (stackObservation settings))
   (RetainedRuntime, CardBacked cardImage) -> do
     retainedTracker
     retainedRamCapture
@@ -379,7 +385,9 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
     frameArguments = fixedSceneFrameArguments (fixedSceneFrame settings)
     cardArguments (CardBacked image) = ["--sd-card-image", image]
     cardArguments Cardless = []
-    retainedTracker = require (not (isJust (presentationSites settings))) "owned presentation sites require the FujiMod bridge"
+    retainedTracker = do
+      require (not (isJust (presentationSites settings))) "owned presentation sites require the FujiMod bridge"
+      require (null (stackObservation settings)) "a stack observation requires the FujiMod bridge"
     retainedRamCapture = require (ramCapture settings == NoRamCapture) "--capture-ram requires the FujiMod bridge"
 
 payloadText :: Payload -> T.Text
@@ -2238,6 +2246,11 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
       throwIO failure
   when (segmentAfOwnership segment == Just EndAfOwnership) $
     runAfOwnershipBoundary runner EndAfOwnership
+  when (segmentShutter segment) $
+    forM_ ["shutter-sequence", "capture-observation-window"] $ \command ->
+      emulatorBridgeCommand emulator (object ["command" .= String command])
+  forM_ (segmentIdleAfter segment) $ \total ->
+    forM_ (chunks total) $ \count -> emulatorIdle emulator (Instructions (fromInteger count))
   captured <- traverse (emulatorCapture emulator) (segmentCapture segment)
   capturedWindows <- mapM (\(label, location, count) -> do
       address <- runnerReadAddress runner location
@@ -2326,6 +2339,24 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
 
 cursorInt :: TraceHitCursor -> Int
 cursorInt (TraceHitCursor value) = value
+
+-- | TOTAL instructions in idle requests of at most 'maxStepIdle'.
+chunks :: Integer -> [Integer]
+chunks total = replicate (fromInteger (total `div` maxStepIdle)) maxStepIdle ++ [rest | let rest = total `mod` maxStepIdle, rest > 0]
+
+-- | The bridge's stack observation report; RESTART starts a new low-water after it.
+stackReport :: Emulator -> Bool -> IO (Either String Value)
+stackReport emulator restart = either (\(failure :: SomeException) -> Left (displayException failure)) Right
+  <$> try (emulatorBridgeCommand emulator (object ["command" .= String "stack-observation", "restart" .= restart]))
+
+stackProblem :: String -> Either String Value -> Maybe String
+stackProblem phase report = case report of
+  Left problem -> Just (phase ++ ": " ++ problem)
+  Right (Object fields) | Just (String failure) <- KM.lookup "failure" fields -> Just (phase ++ ": " ++ T.unpack failure)
+  Right _ -> Nothing
+
+stackValue :: Either String Value -> Value
+stackValue = either (\problem -> object ["problem" .= problem]) id
 
 writeRendezvousExit :: SegmentRunner -> Segment -> Step -> [Value] -> Int -> Int -> IO Value
 writeRendezvousExit runner segment step observed atExit afterExit = do
@@ -2483,17 +2514,14 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
     ensurePrivateDirectory e2e
     let binding = (\image -> object ["dat_sha256" .= sha256Hex datDigest, "image" .= composedImageJson image]) <$> composed
     forM_ binding $ \value -> writePrivateBytes (e2e </> "e2e-composed-binding.json") (BL.toStrict (encode value) <> "\n")
-    published <- forM (maybe [] composedPublishedWords composed) $ \(PublishedWord address value) -> do
-      bytes <- emulatorReadMemory emulator address 4
-      pure (address, value, leWord bytes 0)
-    let unpublished = [address | (address, value, actual) <- published, actual /= value]
-    unless (null unpublished) $
-      stop "published-rows" ("guest words differ from the image's unit rows at " ++ unwords (map hexAddress unpublished))
-    forM_ composed $ \image -> do
-      let (linkedStart, linkedBytes) = scopedModalLinkedSource (composedModal image)
-      guestModal <- emulatorReadMemory emulator (watchAddressValue linkedStart) (B.length linkedBytes)
-      unless (guestModal == linkedBytes) $
-        stop "modal-source" ("guest modal code at " ++ hexAddress (watchAddressValue linkedStart) ++ " differs from the bank ELF")
+    unitStart <- forM composed (composedGuestMismatch (emulatorReadMemory emulator))
+    case unitStart of
+      Just (Just (UnpublishedRows unpublished)) ->
+        stop "published-rows" ("guest words differ from the image's unit rows at " ++ unwords (map hexAddress unpublished))
+      Just (Just (ModalSourceDiffers address)) ->
+        stop "modal-source" ("guest modal code at " ++ hexAddress address ++ " differs from the bank ELF")
+      _ -> pure ()
+    bootStack <- forM (stackObservation settings) (const (stackReport emulator True))
     declaredTraceSites <- resolveTraceSites resolveName (planTraceSites plan)
     emulatorTraceSitesReading emulator ((menuMessageDrawer, menuMessageSite, []) : declaredTraceSites)
     watchAck <- rawWatch (emulatorExecutionWatchBegin emulator [liveSettingsBlock] watchedFetches limit)
@@ -2508,6 +2536,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
       stackBytes <- try (emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack)))
       haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) 20)
       pure (image, exceptionText stackBytes >>= readEngineStack stack, exceptionText haltBytes >>= readHaltRecord)
+    routeStack <- forM (stackObservation settings) (const (stackReport emulator False))
     let routeFailure = either (\(failure :: SomeException) -> Just (displayException failure)) (const Nothing) route
         watchObservation = do
           acknowledgement <- watchAck >>= parseFixedWatchAck
@@ -2536,7 +2565,10 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
             , either (Just . ("engine stack: " ++)) (\reading -> if stackBandIntact reading then Nothing
                 else Just "the engine stack's guard band was written") stackReading
             , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading ]
-        problems = catMaybes ([("route: " ++) <$> routeFailure] ++ unitProblems
+        stackProblems = case (bootStack, routeStack) of
+          (Just boot, Just routeReport) -> [("stack observation: " ++) <$> stackProblem phase report | (phase, report) <- [("boot", boot), ("route", routeReport)]]
+          _ -> []
+        problems = catMaybes ([("route: " ++) <$> routeFailure] ++ unitProblems ++ stackProblems
           ++ [either (Just . ("settings: " ++)) (const Nothing) liveWrites])
         guardEvidence = object
           [ "schema" .= (1 :: Int)
@@ -2571,13 +2603,16 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
           , "observation_error" .= either Just (const Nothing) modal ]
     writePrivateBytes (e2e </> "e2e-execution-watch.json") (BL.toStrict (encode guardEvidence) <> "\n")
     writePrivateBytes (e2e </> "e2e-modal-observation.json") (BL.toStrict (encode modalEvidence) <> "\n")
+    forM_ ((,) <$> bootStack <*> routeStack) $ \(boot, routeReport) ->
+      writePrivateBytes (e2e </> "e2e-stack-observation.json") (BL.toStrict (encode (object
+        ["schema" .= (1 :: Int), "boot" .= stackValue boot, "route" .= stackValue routeReport])) <> "\n")
     observed <- readIORef (runnerObservations runner)
     phaseTimes <- readIORef phases
     let kindFields = case unitEnd of
           Just (image, stackReading, haltReading) ->
             [ "scope" .= String "emulated X-M1 composed fixed-image route"
             , "composed" .= binding
-            , "published_rows" .= length published
+            , "published_rows" .= length (composedPublishedWords image)
             , "fetch_guard" .= object
                 [ "receipt" .= String "e2e-execution-watch.json", "forbidden_fetch_count" .= length fetches
                 , "problem" .= either Just (const Nothing) guard ]
@@ -2608,6 +2643,10 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
               [ "receipt" .= String "e2e-modal-observation.json"
               , "stock_fetch_count" .= either (const Nothing) (Just . length) modal
               , "problem" .= either Just (const Nothing) modal ]
+          , "stack_observation" .= ((\boot routeReport -> object
+              [ "receipt" .= String "e2e-stack-observation.json"
+              , "problems" .= catMaybes [stackProblem phase report | (phase, report) <- [("boot", boot), ("route", routeReport)]] ])
+              <$> bootStack <*> routeStack)
           , "settings" .= object
               [ "receipt" .= String "e2e-execution-watch.json"
               , "write_count" .= either (const Nothing) (Just . length) liveWrites

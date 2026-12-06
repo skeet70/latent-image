@@ -2,6 +2,7 @@
 
 -- | file-service-observe observe --role stock|owned --update DAT --image4 ID4 --run JSON
 --     --boot-rom ROM --adjustment-nand NAND [--card IMG] [--route KEY,...] [--chunk-ticks N] --bridge BRIDGE --output NEW_DIR
+--     [--body BIN] [--composed-elf ELF --composed-publications JSON]
 --   file-service-observe compare STOCK_DIR OWNED_DIR OWNED_SYMBOLS OUTPUT_JSON
 --
 -- observe: fresh-boots the RAM-push bridge with trace sites at the 29 file-service entries and
@@ -10,6 +11,11 @@
 -- attach it presses the route keys (by default PLAY and the playback keys), idles a fixed budget
 -- after each, and captures the screen. The budget is in instructions, or in board ticks with
 -- --chunk-ticks.
+--
+-- An owned role whose DAT is a composed fixed image (#176) names its bank ELF and staged publications: the
+-- bridge tracks the image's owned frame step, the guest must hold the unit rows and modal code at attach, each
+-- step's fetch watch also covers the unit's stock bodies, which no step may fetch, and at the route's end the
+-- engine stack's guard band must hold its paint and the unit must not have halted.
 --
 -- compare: the calls whose return address lies outside the retired extents and the owned body
 -- (`__fixed_body_start` to `__fixed_body_end` in OWNED_SYMBOLS) are the component's interface.
@@ -46,6 +52,10 @@ import Data.Word (Word32, Word8)
 import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
+import Emulation.ComposedUnit (EngineStack (..), EngineStackReading (..), GuestMismatch (..), HaltSite (..), bindComposedImage, composedEngineStack, composedGuarded, composedGuestMismatch, composedHalt, composedImageJson, composedPresentationSites, engineStackReadingJson, haltRecordJson, readEngineStack, readHaltRecord)
+import Emulation.ModalObservation (modalStockBody)
+import Emulation.PresentationSites (presentationSitesArguments)
+import Emulation.WatchObservation (watchRangeBounds)
 import Numeric (readHex, showHex)
 import Replacement.FileService.Payload (payloadDefined)
 import qualified Replacement.FixedImage.Layout as Layout
@@ -83,6 +93,7 @@ data Inputs = Inputs
   , inputChunkTicks :: Maybe Tick
   , inputRoute :: [CrawlKey]
   , inputBody :: Maybe FilePath
+  , inputComposed :: Maybe (FilePath, FilePath)
   }
 
 entries :: [Entry]
@@ -295,7 +306,7 @@ parseInputs arguments = do
   pairs <- collect arguments
   let values = M.fromList pairs
       names = ["role", "update", "image4", "run", "boot-rom", "adjustment-nand", "bridge", "output"]
-  need (length pairs == M.size values && M.keys (foldr M.delete values ["card", "route", "chunk-ticks", "body"]) == sort names) "observe requires each of --role --update --image4 --run --boot-rom --adjustment-nand --bridge --output once, and at most one --card, --route, --chunk-ticks and --body"
+  need (length pairs == M.size values && M.keys (foldr M.delete values ["card", "route", "chunk-ticks", "body", "composed-elf", "composed-publications"]) == sort names) "observe requires each of --role --update --image4 --run --boot-rom --adjustment-nand --bridge --output once, and at most one --card, --route, --chunk-ticks, --body, --composed-elf and --composed-publications"
   role <- case values M.! "role" of
     "stock" -> pure Stock
     "owned" -> pure Owned
@@ -307,13 +318,17 @@ parseInputs arguments = do
   keys <- case M.lookup "route" values of
     Nothing -> pure playbackRoute
     Just text -> mapM crawlKey (splitOn text)
+  composed <- case (M.lookup "composed-elf" values, M.lookup "composed-publications" values) of
+    (Nothing, Nothing) -> pure Nothing
+    (Just elf, Just publications) | role == Owned -> pure (Just (elf, publications))
+    _ -> ioError (userError "--composed-elf and --composed-publications name an owned role's composed image together")
   pure
     Inputs
       { inputRole = role, inputUpdate = values M.! "update", inputImage4 = values M.! "image4"
       , inputRun = values M.! "run", inputRom = values M.! "boot-rom", inputNand = values M.! "adjustment-nand"
       , inputCard = M.lookup "card" values, inputBridge = values M.! "bridge", inputOutput = values M.! "output"
       , inputChunkTicks = chunkTicks
-      , inputRoute = keys, inputBody = M.lookup "body" values
+      , inputRoute = keys, inputBody = M.lookup "body" values, inputComposed = composed
       }
   where
     collect [] = pure []
@@ -432,6 +447,7 @@ observe inputs directory record = do
   let named = [("update", inputUpdate inputs), ("image4", inputImage4 inputs), ("run", inputRun inputs), ("boot-rom", inputRom inputs)
               ,("adjustment-nand", inputNand inputs), ("bridge", inputBridge inputs)] ++ [("card", card) | Just card <- [inputCard inputs]]
               ++ [("body", body) | Just body <- [inputBody inputs]]
+              ++ concat [[("composed-elf", elf), ("composed-publications", publications)] | Just (elf, publications) <- [inputComposed inputs]]
   paths <- M.fromList <$> mapM (\(name, path) -> (,) name <$> makeAbsolute path) named
   bindings <- forM (M.toList paths) $ \(name, path) -> do
     digest <- sha256File path
@@ -450,6 +466,13 @@ observe inputs directory record = do
       pure (divideCalls ownedBodyBase owned (Span (Address ownedBodyBase) (Address (ownedBodyBase + fromIntegral (B.length owned)))))
     _ -> ioError (userError "--body is required for the owned role and refused for stock")
   record "divide_calls" (A.toJSON (map hexWord calls))
+  composed <- case (M.lookup "composed-elf" paths, M.lookup "composed-publications" paths) of
+    (Just elf, Just publications) -> do
+      image <- bindComposedImage <$> B.readFile elf <*> B.readFile publications
+      either (ioError . userError . ("composed image: " ++)) (\bound -> Just bound <$ record "composed" (composedImageJson bound)) image
+    _ -> pure Nothing
+  let unitBodies = [Span (Address (fromIntegral low)) (Address (fromIntegral high))
+                   | image <- maybe [] pure composed, range <- composedGuarded image ++ [modalStockBody], let (low, high) = watchRangeBounds range]
   let sites =
         [(entryAddress e, "fs:" ++ entryName e, entryCapture (entryName e)) | e <- entries]
           ++ [(workerAddress w, "worker:" ++ hexWord (workerCode w), workerCapture) | w <- workers]
@@ -473,19 +496,21 @@ observe inputs directory record = do
       watch =
         object
           [ "command" .= ("watch-begin" :: T.Text), "views" .= ("fixed" :: T.Text), "limit" .= watchLimit
-          , "ranges" .= map spanValue (mergedSpans (writeSpans ++ fetchSpans))
-          , "write_ranges" .= writes, "fetch_ranges" .= fetches ]
+          , "ranges" .= map spanValue (mergedSpans (writeSpans ++ fetchSpans ++ unitBodies))
+          , "write_ranges" .= writes, "fetch_ranges" .= (fetches ++ map spanValue unitBodies) ]
       bridgeArguments =
         [ "--run", paths M.! "run", "--boot-rom", paths M.! "boot-rom", "--installed-dat", paths M.! "update"
         , "--adjustment-nand", paths M.! "adjustment-nand"
         , "--output", directory, "--ram-push-checkpoints", directory </> "unused-checkpoints"
         , "--fresh-boot", "--reset-observation", specPath ]
         ++ maybe [] (\card -> ["--sd-card-image", card]) (M.lookup "card" paths)
+        ++ maybe [] (presentationSitesArguments . composedPresentationSites) composed
   BL.writeFile specPath (A.encode spec <> "\n")
   record "workers" (A.toJSON [object ["code" .= workerCode w, "address" .= a] | w <- workers, let Address a = workerAddress w])
   record "route" (A.toJSON (map crawlKeyWire (inputRoute inputs)))
   record "budget" (object (["settle_chunks" .= settleChunks, "final_chunks" .= finalChunks] ++ maybe ["chunk_instructions" .= chunkInstructions] (\t -> ["chunk_ticks" .= tickValue t]) (inputChunkTicks inputs)))
   steps <- newIORef []
+  unitFetches <- newIORef (0 :: Int)
   cursor <- newIORef (0 :: Int)
   withBinaryFile (directory </> "hits.jsonl") WriteMode $ \hits -> do
     let drain emulator = do
@@ -509,6 +534,10 @@ observe inputs directory record = do
     bracket (startEmulator (paths M.! "bridge") directory bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, ()) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
       need (bootStart start == FreshBootStart) "bridge did not fresh boot"
       record "emulator_start" (startRecord start)
+      forM_ composed $ \image -> composedGuestMismatch (emulatorReadMemory emulator) image >>= \mismatch -> case mismatch of
+        Just (UnpublishedRows rows) -> ioError (userError ("composed guest lacks the unit rows at " ++ unwords (map hexWord rows)))
+        Just (ModalSourceDiffers address) -> ioError (userError ("composed guest modal code at " ++ hexWord address ++ " differs from the bank ELF"))
+        Nothing -> pure ()
       attached <- drain emulator
       reset <- B.readFile (directory </> "reset-observation.json") >>= either (ioError . userError) pure . A.eitherDecodeStrict'
       record "reset_segments" (A.toJSON [object ["phase" .= field "phase" s, "instructions" .= field "instructions" s, "hits_end" .= field "hits_end" s, "watch" .= watchSummary (field "watch" s)] | s <- arrayOf (field "segments" reset)])
@@ -521,6 +550,7 @@ observe inputs directory record = do
         press <- emulatorBridgeCommand emulator (object ["command" .= ("key" :: T.Text), "key" .= crawlKeyWire key])
         settled <- idle emulator settleChunks
         observed <- emulatorWatchEnd emulator
+        modifyIORef' unitFetches (+ unitFetchCount unitBodies observed)
         last' <- drain emulator
         screen <- emulatorCapture emulator ("step-" ++ show index)
         state <- emulatorBridgeCommand emulator (object ["command" .= ("ui-state" :: T.Text)])
@@ -533,11 +563,30 @@ observe inputs directory record = do
       _ <- emulatorBridgeCommand emulator watch
       settled <- idle emulator finalChunks
       observed <- emulatorWatchEnd emulator
+      modifyIORef' unitFetches (+ unitFetchCount unitBodies observed)
       last' <- drain emulator
       screen <- emulatorCapture emulator "final"
       modifyIORef' steps (object ["step" .= (length (inputRoute inputs) + 1), "key" .= Null, "hits" .= [first, last'], "idle" .= settled, "watch" .= watchSummary observed, "screen" .= screen] :)
       saveSteps
       record "hit_count" (A.toJSON last')
+      forM_ composed $ \image -> do
+        let stack = composedEngineStack image
+            halt = composedHalt image
+        reading <- readEngineStack stack <$> emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack))
+        halted <- readHaltRecord <$> emulatorReadMemory emulator (haltRecord halt) 20
+        fetched <- readIORef unitFetches
+        record "unit_stock_fetch_count" (A.toJSON fetched)
+        record "engine_stack" (either (\problem -> object ["problem" .= problem]) (engineStackReadingJson stack) reading)
+        record "halt" (either (\problem -> object ["problem" .= problem]) haltRecordJson halted)
+        need (fetched == 0) (show fetched ++ " fetches into the composed unit's stock bodies")
+        need (either (const False) stackBandIntact reading) "the composed engine stack's guard band was written or unread"
+        need (either (const False) (== Nothing) halted) "the composed unit halted or its halt record is unread"
+
+-- | A watch's fetch records inside the composed unit's stock bodies.
+unitFetchCount :: [Span] -> Value -> Int
+unitFetchCount bodies watch = length
+  [ () | r <- arrayOf (field "records" watch), field "source" r == String "cpu-fetch"
+  , Just physical <- [hexValue (field "physical" r)], any (`inside` physical) bodies ]
 
 -- * Comparison
 

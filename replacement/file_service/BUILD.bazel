@@ -121,7 +121,10 @@ haskell_binary(
     deps = [
         ":payload",
         "//emulation:case-sha256",
+        "//emulation:composed-unit",
         "//emulation:emulator-usb",
+        "//emulation:modal-observation",
+        "//emulation:presentation-sites",
         "//emulation:watch-observation",
         "//host:aeson",
         "//host:base",

@@ -8,14 +8,15 @@ import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), FixedSceneFr
 import qualified Emulation.ViewerRuntime as ViewerRuntime
 import FujiModPaths (fujimodRamPushBridge, fujimodRun)
 import FujiAF.RamPush (Payload, bankModalRenderFramePayload, emulatorExperimentPayload)
-import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PresentationSites, PushMode (..), RamCapture (..), RelinkMode (..), SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
+import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PushMode (..), RamCapture (..), RelinkMode (..), StackObservation, SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, parseStackObservation, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
 import qualified Xm1RamPushE2E as RamE2E
 import Data.List (isPrefixOf, nub)
 import Data.Maybe (isJust, isNothing)
 import Data.Char (isAscii, isAlphaNum)
 import qualified Data.Text as T
 import qualified Data.ByteString as B
-import Emulation.ComposedUnit (ComposedImage, FrameSites (..), bindComposedImage, composedFrame)
+import Emulation.ComposedUnit (ComposedImage, bindComposedImage, composedPresentationSites)
+import Emulation.PresentationSites (PresentationSites)
 import Data.Word (Word16)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory, pathIsSymbolicLink)
 import System.Environment (getArgs, lookupEnv)
@@ -90,6 +91,7 @@ data Options = Options
   , ramCaptureOption :: RamCapture
   , composedElfOption :: Maybe FilePath
   , composedPublicationsOption :: Maybe FilePath
+  , stackObservationOption :: Maybe StackObservation
   }
 
 -- | A no-install observation that drives its own keys from held snapshots, with its config path.
@@ -140,11 +142,16 @@ usage = unlines
   , "  --composed-elf PATH    --ram-push-e2e: fresh-boot --firmware as a composed fixed image whose render unit"
   , "                         is this bank ELF's, guard its stock bodies, trace its modal dispatcher and read"
   , "                         its engine stack and halt record over the whole --trajectories route"
-  , "                         Requires --composed-publications, --cardless --fujimod --fresh-boot"
+  , "                         Requires --composed-publications, --fujimod --fresh-boot, and --cardless or"
+  , "                         --sd-card-image"
   , "  --composed-publications PATH  The composed image's staged publications.json"
   , "  --no-push              --ram-push-e2e: fresh-boot --firmware alone, with no package or push, and observe the"
   , "                         whole --trajectories route under the composed route's fixed watch with the stock"
-  , "                         settings writers; requires --cardless --fujimod --fresh-boot"
+  , "                         settings writers; requires --fujimod --fresh-boot, and --cardless or --sd-card-image"
+  , "  --stack-observation JSON  With --composed-elf or --no-push: observe the task stack"
+  , "                         {\"stack\":[LOW,HIGH],\"band\":[LOW,HIGH],\"paint\":BYTE} from reset: the lowest sp inside"
+  , "                         the stack and the stores into the paint band, reported at menu readiness and at the"
+  , "                         route's end in e2e-stack-observation.json"
   , "  --modal-observation    Opt-in stock FILMSIM canonical permit and physical writer audit"
   , "                         Requires --ram-push-e2e --cardless --fujimod --flash-candidate"
   , "  --menu-crawl PATH      Crawl the stock screens from held snapshots with a crawl config"
@@ -213,8 +220,12 @@ parseCommand args
   | "--help" `elem` args = pure Help
   | otherwise = Launch <$> go defaults args
   where
-    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing
-    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> pure options
+    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing
+    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> validateStackObservationOptions options >> pure options
+    go options ("--stack-observation" : value : rest) = do
+      require (stackObservationOption options == Nothing) "--stack-observation may appear only once"
+      observation <- either (ioError . userError . ("--stack-observation: " ++)) pure (parseStackObservation value)
+      go options { stackObservationOption = Just observation } rest
     go options ("--composed-elf" : value : rest) = do
       require (not (null value) && composedElfOption options == Nothing) "--composed-elf takes one nonempty path and may appear only once"
       go options { composedElfOption = Just value } rest
@@ -378,20 +389,31 @@ validateComposedOptions :: Options -> IO ()
 validateComposedOptions options = when (isJust (composedElfOption options) || isJust (composedPublicationsOption options)) $ do
   require (isJust (composedElfOption options) && isJust (composedPublicationsOption options))
     "--composed-elf and --composed-publications are required together"
-  require (ramPushE2EOption options && runtimeOption options == FujiModChoice && cardModeOption options == WithoutCard
-    && virtualSDImageOption options == Nothing && bootModeOption options == FreshBoot)
-    "a composed image requires --ram-push-e2e --cardless --fujimod --fresh-boot"
+  require (ramPushE2EOption options && runtimeOption options == FujiModChoice && fixedCard options && bootModeOption options == FreshBoot)
+    "a composed image requires --ram-push-e2e --fujimod --fresh-boot and --cardless or --sd-card-image"
   require (pushModeOption options == RamPush && ramPayloadOption options == BankD3Choice
     && relinkModeOption options == ReviewedRelink && allowlistOverrideOption options == Nothing)
     "a composed image takes no --flash-candidate, RAM payload or relink option"
   require (wholeFixedRoute options) "a composed image runs one whole --trajectories route without other observers or packages"
 
+-- | Exactly one of --cardless and --sd-card-image.
+fixedCard :: Options -> Bool
+fixedCard options = case (cardModeOption options, virtualSDImageOption options) of
+  (WithoutCard, Nothing) -> True
+  (WithCard, Just _) -> True
+  _ -> False
+
+-- | A stack observation belongs to a fixed session, which fresh-boots one whole route from reset.
+validateStackObservationOptions :: Options -> IO ()
+validateStackObservationOptions options = when (isJust (stackObservationOption options)) $
+  require (isJust (composedElfOption options) || pushModeOption options == NoPushBoot)
+    "--stack-observation requires a composed image or --no-push"
+
 -- | A no-push route boots the DAT alone, so it takes no composed image, payload, relink or other observer.
 validateNoPushOptions :: Options -> IO ()
 validateNoPushOptions options = when (pushModeOption options == NoPushBoot) $ do
-  require (ramPushE2EOption options && runtimeOption options == FujiModChoice && cardModeOption options == WithoutCard
-    && virtualSDImageOption options == Nothing && bootModeOption options == FreshBoot)
-    "--no-push requires --ram-push-e2e --cardless --fujimod --fresh-boot"
+  require (ramPushE2EOption options && runtimeOption options == FujiModChoice && fixedCard options && bootModeOption options == FreshBoot)
+    "--no-push requires --ram-push-e2e --fujimod --fresh-boot and --cardless or --sd-card-image"
   require (composedElfOption options == Nothing && composedPublicationsOption options == Nothing) "--no-push boots no composed image"
   require (ramPayloadOption options == BankD3Choice && relinkModeOption options == ReviewedRelink && allowlistOverrideOption options == Nothing)
     "--no-push takes no RAM payload or relink option"
@@ -507,13 +529,6 @@ composedImageInput root (Just elf) (Just publications) = do
 composedImageInput _ Nothing Nothing = pure Nothing
 composedImageInput _ _ _ = ioError (userError "--composed-elf and --composed-publications are required together")
 
--- | The FujiMod presented-frame tracker's sites for the composed image's owned frame step.
-composedPresentation :: ComposedImage -> PresentationSites
-composedPresentation image = RamE2E.PresentationSites enter (site wait) (site finish) (site handOff) (site front)
- where
-  FrameSites enter wait finish handOff front = composedFrame image
-  site (pc, word) = RamE2E.PresentationInstruction pc word
-
 -- | The owned frame step's presentation sites from the prelinked render-frame package.
 renderFramePresentation :: RenderOwnership -> Maybe FilePath -> IO (Maybe PresentationSites)
 renderFramePresentation OwnedRenderFrameStep (Just package) = Just <$> RamE2E.readPresentationSites package
@@ -588,7 +603,7 @@ launch options = do
       selectedCard = if cardless then WithoutCard else WithCard
   require (not (ff80 && e2e)) "--ff80-rehearsal and --ram-push-e2e are exclusive"
   require (e2e || not cardless) "--cardless belongs to --ram-push-e2e"
-  require (runtimeOption options == RetainedChoice || ff80 || (e2e && (pushModeOption options == RamPush || cardless)))
+  require (runtimeOption options == RetainedChoice || ff80 || (e2e && (pushModeOption options `elem` [RamPush, NoPushBoot] || cardless)))
     "--fujimod belongs to --ram-push-e2e or --ff80-rehearsal"
   require (runDocumentOption options == Nothing || (e2e && runtimeOption options == FujiModChoice))
     "--fujimod-run-document requires --ram-push-e2e --fujimod"
@@ -692,7 +707,7 @@ launch options = do
           _ -> pure Nothing
         prelinked <- traverse (privateDirectoryInput root "--modal75-prelinked") (prelinkedModalOption options)
         composed <- composedImageInput root (composedElfOption options) (composedPublicationsOption options)
-        presentation <- maybe (renderFramePresentation (renderOwnershipOption options) prelinked) (pure . Just . composedPresentation) composed
+        presentation <- maybe (renderFramePresentation (renderOwnershipOption options) prelinked) (pure . Just . composedPresentationSites) composed
         checkpointOverride <- lookupEnv "XM1_RAM_PUSH_CHECKPOINT_ROOT"
         let nandPath = case nand of Just (InstalledNand path) -> path; Nothing -> error "validated NAND missing"
             receiptPath = case receipt of Just (ReceiptDirectory path) -> path; Nothing -> error "validated receipt directory missing"
@@ -734,6 +749,7 @@ launch options = do
               (afOwnershipControlOption options)
               presentation
               (ramCaptureOption options)
+              (stackObservationOption options)
         trajectory <- case trajectoriesOption options of
           Just (TrajectoryFile path) -> pure (Just (resolve root path))
           Nothing -> do

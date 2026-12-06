@@ -166,6 +166,7 @@ pub struct Machine {
     pub render_provenance: Option<crate::render_provenance::Collector>,
     pub render_stack_diagnostic: Option<crate::render_stack::Collector>,
     heap_log: Option<crate::heap_log::Collector>,
+    pub stack_observation: Option<crate::stack_observation::Collector>,
     pub guard: Guard,
     pub key_release_observations: Vec<KeyReleaseObservation>,
     release_context: ReleaseContext,
@@ -188,6 +189,7 @@ impl Machine {
             render_provenance: None,
             render_stack_diagnostic: None,
             heap_log,
+            stack_observation: None,
             key_release_observations: Vec::new(),
             release_context: ReleaseContext {
                 route: std::env::var("XM1_KEY_RELEASE_ROUTE").ok().map(ReleaseRoute),
@@ -212,6 +214,20 @@ impl Machine {
         let (_, graph) = crate::run::graph(&self.document)?;
         self.render_stack_diagnostic = Some(crate::render_stack::Collector::begin(&self.session, &graph, request)?);
         Ok(())
+    }
+
+    pub fn begin_stack_observation(&mut self, request: crate::stack_observation::Request) -> Result<(), String> {
+        if self.stack_observation.is_some() { return Err("stack observation already active".into()); }
+        self.stack_observation = Some(crate::stack_observation::Collector::begin(&self.session, request)?);
+        Ok(())
+    }
+
+    /// The stack observation's report; RESTART begins a new low-water after it.
+    pub fn stack_observation_report(&self, restart: bool) -> Result<serde_json::Value, String> {
+        let collector = self.stack_observation.as_ref().ok_or("stack observation is not active")?;
+        let report = collector.report()?;
+        if restart { collector.restart(); }
+        Ok(report)
     }
 
     fn collect_render_provenance(&mut self) -> Result<(), String> {
@@ -264,6 +280,7 @@ impl Machine {
         if let Some(collector) = &mut self.render_stack_diagnostic { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.render_provenance { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.heap_log { collector.disarm(&self.session)?; }
+        if let Some(collector) = &mut self.stack_observation { collector.disarm(&self.session)?; }
         self.traces.teardown(&self.session)?;
         self.guard.disarm(&self.session.board)
     }
@@ -272,6 +289,7 @@ impl Machine {
         self.guard.arm(&self.session.board)?;
         if let Some(collector) = &mut self.render_provenance { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.heap_log { collector.rearm(&self.session)?; }
+        if let Some(collector) = &mut self.stack_observation { collector.rearm(&self.session)?; }
         self.traces.reinstall(&self.session)
     }
 

@@ -11,6 +11,7 @@ import Emulation.EmulatorSlot (pinExecutable)
 import Emulation.LiveSettings (LiveSettingChange (..), liveSettingChange, liveSettings)
 import Emulation.Sha256 (parseSha256Hex, sha256, sha256Hex)
 import EmulatorUsb (InstalledObservationIdentity (..))
+import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
 import Data.Aeson (Value (..), decodeStrict, encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
@@ -89,10 +90,10 @@ renderFramePresentation = do
         BL.writeFile (directory </> "ram-push-manifest.json") (encode manifestValue)
         pure directory
       derive ownership directory =
-        try (Viewer.renderFramePresentation ownership directory) :: IO (Either IOException (Maybe E2E.PresentationSites))
-      expected = E2E.PresentationSites 0xea4cd0c6
-        (E2E.PresentationInstruction 0x04010a40 0xe1a04000) (E2E.PresentationInstruction 0x04010b04 0xe1a00004)
-        (E2E.PresentationInstruction 0x04010c10 0xe8bd8010) (E2E.PresentationInstruction 0x04010c40 0xe5c32160)
+        try (Viewer.renderFramePresentation ownership directory) :: IO (Either IOException (Maybe PresentationSites))
+      expected = PresentationSites 0xea4cd0c6
+        (PresentationInstruction 0x04010a40 0xe1a04000) (PresentationInstruction 0x04010b04 0xe1a00004)
+        (PresentationInstruction 0x04010c10 0xe8bd8010) (PresentationInstruction 0x04010c40 0xe5c32160)
       bridgeSettings configured = E2E.E2ESettings
         { E2E.relinkMode = E2E.UnreviewedRelink E2E.EnforceAllowlist
         , E2E.bootMode = E2E.FreshBoot
@@ -116,6 +117,7 @@ renderFramePresentation = do
         , E2E.afOwnershipControl = False
         , E2E.presentationSites = configured
         , E2E.ramCapture = E2E.NoRamCapture
+        , E2E.stackObservation = Nothing
         }
       bridge configured = E2E.sessionBridge configured "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
       refused = either (const True) (const False)
@@ -141,6 +143,22 @@ renderFramePresentation = do
   retainedCapture <- try (bridge ((bridgeSettings Nothing) { E2E.ramCapture = E2E.CaptureRam, E2E.emulationRuntime = E2E.RetainedRuntime }))
     :: IO (Either IOException (FilePath, [String]))
   check "retained bridges refuse RAM capture" (refused retainedCapture)
+  let observation = "{\"stack\":[10969384,11002152],\"band\":[10969384,10995752],\"paint\":43}"
+  stackRequest <- either (ioError . userError) pure (E2E.parseStackObservation observation)
+  (_, observing) <- bridge ((bridgeSettings Nothing) { E2E.stackObservation = Just stackRequest })
+  let forwarded = case dropWhile (/= "--stack-observation") observing of
+        _ : value : _ -> decodeStrict (BC.pack value) :: Maybe Value
+        _ -> Nothing
+  check "an observing session passes its stack, band and paint to the FujiMod bridge"
+    (forwarded == decodeStrict (BC.pack observation))
+  check "an ordinary session observes no stack" ("--stack-observation" `notElem` unconfigured)
+  checkpointObservation <- try (E2E.sessionBridge ((bridgeSettings Nothing) { E2E.stackObservation = Just stackRequest })
+    "python" "installed.dat" "adjustment.bin" E2E.CheckpointedBoot "receipt") :: IO (Either IOException (FilePath, [String]))
+  check "a stack observation refuses a checkpointed boot" (refused checkpointObservation)
+  check "a stack observation refuses a band outside its stack"
+    (refused (E2E.parseStackObservation "{\"stack\":[10969384,11002152],\"band\":[10969380,10995752],\"paint\":43}"))
+  check "a stack observation refuses an empty extent"
+    (refused (E2E.parseStackObservation "{\"stack\":[11002152,10969384],\"band\":[10969384,10995752],\"paint\":43}"))
   absent <- derive Viewer.OwnedRenderFrameStep Nothing
   check "the owned frame step refuses a missing prelinked package" (refused absent)
   let malformed =
@@ -216,6 +234,10 @@ main = do
   forM_ ["--fresh-boot", "--cardless", "--fujimod", "--ram-push-e2e"] $ \required ->
     refuses ("a composed route requires " ++ required) (filter (/= required) composedRoute ++ composedImage)
   refuses "a composed route requires an explicit trajectory" (take 4 composedRoute ++ composedImage)
+  let card = ["--sd-card-image", "card.img"]
+  carded <- acceptedOptions (filter (/= "--cardless") composedRoute ++ composedImage ++ card)
+  check "a composed route boots with a card in place of --cardless" (Viewer.virtualSDImageOption carded /= Nothing)
+  refuses "a composed route refuses --cardless with a card" (composedRoute ++ composedImage ++ card)
   forM_
     [ ["--flash-candidate"], ["--unreviewed-relink"], ["--modal-lifetime-guard"], ["--ram-push-modal-scoped"]
     , ["--segments", "all"], ["--warm-checkpoint"], ["--modal-observation"], ["--classic-chrome"]
@@ -227,6 +249,14 @@ main = do
   forM_ ["--fresh-boot", "--cardless", "--fujimod", "--ram-push-e2e"] $ \required ->
     refuses ("a no-push route requires " ++ required) (filter (/= required) noPush)
   refuses "a no-push route requires an explicit trajectory" (take 5 noPush)
+  _ <- acceptedOptions (filter (/= "--cardless") noPush ++ card)
+  refuses "a no-push route refuses --cardless with a card" (noPush ++ card)
+  let stackFlag = ["--stack-observation", "{\"stack\":[10969384,11002152],\"band\":[10969384,10995752],\"paint\":43}"]
+  observingOptions <- acceptedOptions (noPush ++ stackFlag)
+  check "a no-push route takes a stack observation" (Viewer.stackObservationOption observingOptions /= Nothing)
+  _ <- acceptedOptions (composedRoute ++ composedImage ++ stackFlag)
+  refuses "a stack observation requires a fixed session" (["--ram-push-e2e", "--cardless", "--fujimod", "--fresh-boot", "--trajectories", "route.json"] ++ stackFlag)
+  refuses "a stack observation appears once" (noPush ++ stackFlag ++ stackFlag)
   forM_
     [ ["--flash-candidate"], ["--no-push"], ["--unreviewed-relink"], ["--modal-lifetime-guard"], ["--ram-push-modal-scoped"]
     , ["--segments", "all"], ["--warm-checkpoint"], ["--modal-observation"], ["--classic-chrome"], composedImage ]
@@ -290,6 +320,7 @@ main = do
           , E2E.afOwnershipControl = disabled
           , E2E.presentationSites = Nothing
           , E2E.ramCapture = E2E.NoRamCapture
+          , E2E.stackObservation = Nothing
           }
     (executable, arguments) <- E2E.sessionBridge settings "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
     check "both AF arms select the actual bridge" (executable == "bridge")

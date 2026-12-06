@@ -53,6 +53,7 @@ pub mod reset_observation;
 pub mod sd_host;
 pub mod sd_ram_image;
 pub mod second_filter;
+pub mod stack_observation;
 pub mod startup_sites;
 pub mod stimulus;
 pub mod trace;
