@@ -1389,6 +1389,18 @@
       ]
     },
     {
+      "symbol": "_RNvXs_NtCsdKWFKxhINoS_15xm1_saclac_root12shot_repliesINtNtB6_13shot_services9LibrariesNtNtCs8VxUP7rHAIU_17xm1_saclac_shared5stock5GuestNtNtCs5kAHsEiqitj_26xm1_saclac_profile_records5stock11StockMemoryNtB2b_5StockINtNtB6_13peer_services5PeersB1m_NtNtCsjPY53278zkB_10xm1_kernel10slot_table9SlotTableNtCs1U3PIwajLf0_16xm1_saclac_peers12EmulatorOnlyEINtNtCsbw7cinrRrPX_18xm1_saclac_imaging5stock8StockIspINtNtB6_6stages15KernelExclusionB3V_EENtNtNtCsceMoEyBeG7B_27xm1_saclac_profile_geometry5stock6tables11StockTablesNtNtB6_15exposure_memory17ExposurePlacementB3o_ENtNtCsayn3iKVQa2U_17xm1_shot_sequence8boundary7Replies5replyB6_",
+      "word": 3778019126,
+      "occurrence": 0,
+      "loads_target": false,
+      "evidence": "Record callback word 0x169d05c: stock helper literal 0xef9bd8, stock load 0xefa868 and dispatch 0xefa8b0. Runtime word watchers in task43-final-callback-* observed 0xdefcb0.",
+      "targets": [
+        {
+          "retained": 14613680
+        }
+      ]
+    },
+    {
       "symbol": "_RINvMs1_NtCs8VxUP7rHAIU_17xm1_saclac_shared8commandsINtB6_8CommandsINtNtB8_5stock5StockNtB16_5GuestEE20reply_autofocus_lensB13_B13_B13_ECsdKWFKxhINoS_15xm1_saclac_root",
       "word": 3778019126,
       "occurrence": 0,
