@@ -64,6 +64,21 @@ pathOf code functions root = do
   elf <- either error pure (ELF.parseElf (textElf base code functions))
   stackPath elf inRuntime root
 
+-- | An image whose `rb_menu_engine_apply` and `rb_modal_entry` make the given reservations, with
+-- the engine stack `stack` bytes long.
+engineImage :: [Word32] -> [Word32] -> Word32 -> ELF.Elf
+engineImage engine modal stack = either error id (ELF.parseElf (textElf base
+  (map reserve engine ++ [0xe12fff1e] ++ map reserve modal ++ [0xe12fff1e])
+  [ ("rb_menu_engine_apply", base, 4 * (fromIntegral (length engine) + 1))
+  , ("rb_modal_entry", base + 4 * (fromIntegral (length engine) + 1), 4 * (fromIntegral (length modal) + 1))
+  , ("__rb_menu_engine_stack_limit", base + 0x100, 0), ("__rb_menu_engine_stack_top", base + 0x100 + stack, 0) ]))
+ where
+  -- `sub sp, sp, #bytes` for a multiple of 4 below 1024.
+  reserve bytes = 0xe24ddf00 .|. (bytes `shiftR` 2)
+
+engineBound :: [Word32] -> [Word32] -> Word32 -> Either String (Word32, Word32)
+engineBound engine modal stack = (\report -> (reportEngine report, reportEngineStack report)) <$> checkEngineStack taskOneBudget (engineImage engine modal stack) inRuntime
+
 main :: IO ()
 main = do
   let push4lr = 0xe92d4010; pop4pc = 0xe8bd8010; sub16 = 0xe24dd010; add16 = 0xe28dd010
@@ -155,6 +170,13 @@ main = do
             depthOf ([push4lr, sub16, bl (base + 8) (base + 24), add16, pop4pc] ++ callee) functions "root" == Right 44)
         , ("a missing root refuses", isLeft (depthOf (root ++ callee) functions "absent"))
         , ("a bounded mapped branch table accounts for every arm", depthOf table tableSymbols "table" == Right 24)
+        , ("the engine and the stock margin fit the engine stack", engineBound [512] [136] (512 + 1024) == Right (512, 512 + 1024))
+        , ("the engine and the stock margin one byte past the engine stack refuse", isLeft (engineBound [512] [136] (512 + 1023)))
+        , ("the engine is not charged to task 1's headroom", engineBound [1020, 1020] [136] 4096 == Right (2040, 4096))
+        , ("the modal dispatcher past task 1's headroom refuses", isLeft (engineBound [8] [1020, 1020] 4096))
+        , ("an image without the engine stack refuses",
+            isLeft (checkEngineStack taskOneBudget (either error id (ELF.parseElf (textElf base [0xe12fff1e, 0xe12fff1e]
+              [("rb_menu_engine_apply", base, 4), ("rb_modal_entry", base + 4, 4)]))) inRuntime))
         ]
       failures = [label | (label, passed) <- cases, not passed]
   mapM_ (putStrLn . ("FAIL: " ++)) failures

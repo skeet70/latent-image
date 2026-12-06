@@ -8,8 +8,11 @@
 -- return the same value, restore the callee-saved registers and leave the same block, snapshot
 -- slots, last-move pair and service log. A scenario whose notification enters the wrapper again
 -- passes when stock returns and the owned run stops at `rb_unit_halt_site` with `EngineBusy` and
--- the stub's return address recorded. The owned run maps the stock bodies without execute
--- permission, so a transfer into them stops it.
+-- the stub's return address recorded. Each stock service call must come from the task stack and
+-- each owned one from the engine stack. The owned run maps the stock bodies without execute
+-- permission, so a transfer into them stops it. Owned-only native cases check that a push's
+-- service calls run on the engine stack, that an entry with the busy word set halts with
+-- `EngineBusy`, and that a changed lowest or highest guard band word halts with `EngineStackGuard`.
 --
 -- usage: menu-engine-pair-native --runner RUNNER --elf KERNEL_ELF --id4 ID4 --id5 ID5 --loader LOADER --out DIR
 module Main (main) where
@@ -77,7 +80,7 @@ anchors = [(0x00bf95c8, 0xe92d4818), (0x00bfa234, 0xe92d49f0), (0x0061ceac, 0xe9
 -- Data at `stubData`: +0 log records, +4 availability answer index, +8 initial-row answer index,
 -- +0xc nested entries left, +0x10 the nested event's four words, +0x20 the entry the nested event
 -- calls, +0x24 the nested result, +0x40 availability answers, +0x240 initial-row answers, +0x400
--- log records of eight words: tag, r0, r1, r2, r3.
+-- log records of eight words: tag, r0, r1, r2, r3 and the caller's sp at `logSp`.
 
 logCount, availabilityIndex, initialIndex, nestedLeft, nestedEvent, nestedEntry, nestedResult, availabilityAnswers, initialAnswers, logStart :: Word32
 logCount = 0
@@ -90,6 +93,10 @@ nestedResult = 0x24
 availabilityAnswers = 0x40
 initialAnswers = 0x240
 logStart = 0x400
+
+logRecordBytes, logSp :: Word32
+logRecordBytes = 0x20
+logSp = 20
 
 data Stub = Availability | InitialRow | Notify deriving (Eq, Show, Enum, Bounded)
 
@@ -154,9 +161,10 @@ pop registers = 0xe8bd0000 .|. foldr (\register mask -> mask .|. (1 `shiftL` fro
 blx :: Word32 -> Word32
 blx rm = 0xe12fff30 .|. rm
 
-lrRegister, pcRegister :: Word32
+lrRegister, pcRegister, spRegister :: Word32
 lrRegister = 14
 pcRegister = 15
+spRegister = 13
 
 -- | `beq` forward by `words` instructions past the next.
 beqForward :: Word32 -> Word32
@@ -178,6 +186,7 @@ stubCode stub =
   , str r1 r6 8 ]
     ++ [str r2 r6 12 | stub /= Availability]
     ++ [str r3 r6 16 | stub == Notify]
+    ++ [addImmediate r12 spRegister 16, str r12 r6 logSp]
     ++
   [ addImmediate r5 r5 1
   , str r5 r4 logCount ]
@@ -326,7 +335,12 @@ data Context = Context
   , contextOwnedEntry :: Word32
   , contextHaltSite :: Word32
   , contextHaltRecord :: Word32
+  , contextEngineStack :: EngineStackLayout
   }
+
+-- | `rb_menu_engine_stack_state` and the band `[stackBottom, stackLimit)` below the engine stack
+-- `[stackLimit, stackTop)`.
+data EngineStackLayout = EngineStackLayout {stackState :: Word32, stackBottom :: Word32, stackLimit :: Word32, stackTop :: Word32}
 
 id4Base, id5Base, loaderBase :: Word32
 id4Base = 0x0061c400
@@ -448,38 +462,68 @@ runSpec context spec = do
 logRecords :: NativeObservation -> Int
 logRecords observation = fromIntegral (readWordAt (regionBytesOf observation (RegionId "stub-data")) (fromIntegral logCount))
 
--- | `UnitEntry::MenuDispatch` and `HaltClass::EngineBusy` (`menu_engine::halt`).
-menuDispatchEntry, engineBusyClass :: Word32
+logSpOffsets :: Int -> [Int]
+logSpOffsets count = [fromIntegral (logStart + logRecordBytes * fromIntegral k + logSp) | k <- [0 .. min count maxRecords - 1]]
+ where
+  maxRecords = fromIntegral ((layoutEnd stubData - layoutBase stubData - logStart) `div` logRecordBytes)
+
+-- | The caller's sp at each logged service call.
+loggedSps :: NativeObservation -> [Word32]
+loggedSps observation = [readWordAt bytes offset | offset <- logSpOffsets (logRecords observation)]
+ where
+  bytes = regionBytesOf observation (RegionId "stub-data")
+
+-- | The stub data with each logged sp cleared: the roles call from different stacks.
+withoutLoggedSps :: B.ByteString -> B.ByteString
+withoutLoggedSps bytes = foldl (\cleared offset -> overlay cleared offset (B.replicate 4 0)) bytes (logSpOffsets (fromIntegral (readWordAt bytes (fromIntegral logCount))))
+
+-- | `UnitEntry::MenuDispatch`, `HaltClass::EngineBusy` and `HaltClass::EngineStackGuard`
+-- (`menu_engine::halt`).
+menuDispatchEntry, engineBusyClass, engineStackGuardClass :: Word32
 menuDispatchEntry = 2
 engineBusyClass = 8
+engineStackGuardClass = 9
 
 -- | The return address of the notification stub's nested call.
 nestedReturn :: Word32
 nestedReturn = stubAddress Notify + 4 * fromIntegral (1 + length (takeWhile (/= blx r12) (stubCode Notify)))
 
--- | `rb_unit_halt_record` after the owned run: magic, entry, class, argument and the halting
--- call's return address.
-haltRecord :: Context -> NativeObservation -> [Word32]
-haltRecord context observation = case [base | (base, bytes, _) <- contextSegments context, base <= at, at + 20 <= base + fromIntegral (B.length bytes)] of
-  base : _ ->
-    let bytes = regionBytesOf observation (RegionId ("kernel-" ++ drop 2 (hexWord32 base)))
-     in [readWordAt bytes (fromIntegral (at - base) + offset) | offset <- [0, 4 .. 16]]
-  [] -> []
- where
-  at = contextHaltRecord context
+-- | `count` words at `at` in the owned run's kernel regions after the run.
+kernelWords :: Context -> NativeObservation -> Word32 -> Int -> [Word32]
+kernelWords context observation at count =
+  case [base | (base, bytes, _) <- contextSegments context, base <= at, at + 4 * fromIntegral count <= base + fromIntegral (B.length bytes)] of
+    base : _ ->
+      let bytes = regionBytesOf observation (RegionId ("kernel-" ++ drop 2 (hexWord32 base)))
+       in [readWordAt bytes (fromIntegral (at - base) + 4 * offset) | offset <- [0 .. count - 1]]
+    [] -> []
+
+-- | Problems unless the owned run stopped at `rb_unit_halt_site` with `rb_unit_halt_record`
+-- naming the menu dispatch entry, `class` and `argument`.
+haltProblems :: Context -> NativeObservation -> Word32 -> Word32 -> [String]
+haltProblems context owned class_ argument =
+  [ "owned run stopped " ++ runnerStatusLabel (nativeStatus owned) ++ " at " ++ hexWord32 (registerValue owned Pc) ++ ", not at rb_unit_halt_site"
+  | registerValue owned Pc /= contextHaltSite context ]
+    ++ [ "owned halt record " ++ unwords (map hexWord32 record)
+       | let record = kernelWords context owned (contextHaltRecord context) 5
+       , case record of
+           [_, entry, recorded, value, _] -> (entry, recorded, value) /= (menuDispatchEntry, class_, argument)
+           _ -> True ]
+
+-- | Every stock service call is made from the task stack and every owned one from the engine stack.
+callStackProblems :: Context -> NativeObservation -> NativeObservation -> [String]
+callStackProblems context stock owned =
+  [ "stock service call " ++ show index ++ " from sp " ++ hexWord32 sp ++ ", outside the task stack"
+  | (index, sp) <- zip [0 :: Int ..] (loggedSps stock), not (layoutBase stackArea <= sp && sp < layoutEnd stackArea) ]
+    ++ [ "owned service call " ++ show index ++ " from sp " ++ hexWord32 sp ++ ", outside the engine stack"
+       | let layout = contextEngineStack context
+       , (index, sp) <- zip [0 :: Int ..] (loggedSps owned), not (stackLimit layout <= sp && sp < stackTop layout) ]
 
 problemsOf :: Context -> Scenario -> NativeObservation -> NativeObservation -> [String]
 problemsOf context scenario stock owned =
   [ "stock status " ++ runnerStatusLabel (nativeStatus stock) | nativeStatus stock /= Returned ]
+    ++ callStackProblems context stock owned
     ++ case scenarioNested scenario of
-      Just _ ->
-        [ "owned run stopped " ++ runnerStatusLabel (nativeStatus owned) ++ " at " ++ hexWord32 (registerValue owned Pc) ++ ", not at rb_unit_halt_site"
-        | registerValue owned Pc /= contextHaltSite context ]
-          ++ [ "owned halt record " ++ unwords (map hexWord32 record)
-             | let record = haltRecord context owned
-             , case record of
-                 [_, entry, class_, argument, _] -> (entry, class_, argument) /= (menuDispatchEntry, engineBusyClass, nestedReturn)
-                 _ -> True ]
+      Just _ -> haltProblems context owned engineBusyClass nestedReturn
       Nothing ->
         [ "owned status " ++ runnerStatusLabel (nativeStatus owned) | nativeStatus owned /= Returned ]
           ++ concat
@@ -488,9 +532,11 @@ problemsOf context scenario stock owned =
                    | (label, observation) <- [("stock", stock), ("owned", owned)]
                    , (register, value) <- calleeSaved ++ [(Sp, stackPointer)]
                    , registerValue observation register /= value ]
+                ++ [ "owned return left the engine stack busy" | kernelWords context owned (stackState (contextEngineStack context)) 1 /= [0] ]
                 ++ [ name ++ " differs at " ++ show (take 6 differing)
                    | name <- comparedRegions
-                   , let differing = [change | change@(offset, _, _) <- changedWords (regionBytesOf stock (RegionId name)) (regionBytesOf owned (RegionId name)), (name, offset) /= ("stub-data", hexWord32 nestedEntry)]
+                   , let compared role = (if name == "stub-data" then withoutLoggedSps else id) (regionBytesOf role (RegionId name))
+                         differing = [change | change@(offset, _, _) <- changedWords (compared stock) (compared owned), (name, offset) /= ("stub-data", hexWord32 nestedEntry)]
                    , not (null differing) ]
             | nativeStatus stock == Returned && nativeStatus owned == Returned ]
 
@@ -518,6 +564,38 @@ runControl context = do
   stock <- runSpec context (caseSpec context Original scenario)
   owned <- runSpec context ((caseSpec context Owned altered) {caseId = "menu-engine-pair-control-initial-row-owned"})
   pure ("control-initial-row", not (null (problemsOf context scenario stock owned)))
+
+-- | An owned-only case: `patches` words written into the kernel image before the run.
+data NativeCase = NativeCase
+  { nativeId :: String
+  , nativeScenario :: String
+  , nativePatches :: [(Word32, Word32)]
+  , nativeExpect :: Context -> NativeObservation -> [String]
+  }
+
+nativeCases :: EngineStackLayout -> [NativeCase]
+nativeCases layout =
+  [ NativeCase "stub-sp" "push-twice" [] $ \context owned ->
+      [ "owned status " ++ runnerStatusLabel (nativeStatus owned) | nativeStatus owned /= Returned ]
+        ++ [ "no service call" | null (loggedSps owned) ]
+        ++ [ "service call " ++ show index ++ " from sp " ++ hexWord32 sp ++ ", outside the engine stack"
+           | (index, sp) <- zip [0 :: Int ..] (loggedSps owned), not (stackLimit (contextEngineStack context) <= sp && sp < stackTop (contextEngineStack context)) ]
+  , NativeCase "busy-entry" "push-twice" [(stackState layout, 1)] $ \context owned ->
+      haltProblems context owned engineBusyClass (layoutBase exitArea)
+        ++ [ "the engine ran" | logRecords owned /= 0 ]
+  , NativeCase "guard-band-low" "page-down" [(stackBottom layout, 0)] $ \context owned ->
+      haltProblems context owned engineStackGuardClass (stackBottom layout)
+  , NativeCase "guard-band-high" "page-down" [(stackLimit layout - 4, 0)] $ \context owned ->
+      haltProblems context owned engineStackGuardClass (stackLimit layout - 4)
+  ]
+
+runNative :: Context -> NativeCase -> IO (NativeCase, NativeObservation, [String])
+runNative context native = do
+  let scenario = maybe (error (nativeScenario native ++ " scenario missing")) id (find ((== nativeScenario native) . scenarioId) scenarios)
+      patch (base, bytes, permission) = (base, foldl (\patched (at, value) -> if base <= at && at + 4 <= base + fromIntegral (B.length patched) then overlay patched (fromIntegral (at - base)) (assemble [value]) else patched) bytes (nativePatches native), permission)
+      patchedContext = context {contextSegments = map patch (contextSegments context)}
+  owned <- runSpec patchedContext ((caseSpec patchedContext Owned scenario) {caseId = "menu-engine-native-" ++ nativeId native})
+  pure (native, owned, nativeExpect native patchedContext owned)
 
 main :: IO ()
 main = do
@@ -565,10 +643,13 @@ main = do
   putStrLn ("EngineStack: engine " ++ show stack ++ " on the engine stack, modal " ++ show modal ++ ", " ++ boundText)
   putStrLn ("owned engine stack path: " ++ unwords [S.frameSymbol frame ++ "=" ++ show (S.frameBytes frame) | frame <- S.pathFrames path])
   createDirectoryIfMissing True output
-  let context = Context runner output id4 id5 loader patched (dedupe functions) (symbol "rb_menu_engine_entry") (symbol "rb_unit_halt_site") (symbol "rb_unit_halt_record")
+  let layout = EngineStackLayout (symbol "rb_menu_engine_stack_state") (symbol "__rb_menu_engine_stack_bottom") (symbol "__rb_menu_engine_stack_limit") (symbol "__rb_menu_engine_stack_top")
+      context = Context runner output id4 id5 loader patched (dedupe functions) (symbol "rb_menu_engine_entry") (symbol "rb_unit_halt_site") (symbol "rb_unit_halt_record") layout
   outcomes <- forM scenarios (runScenario context)
   control <- runControl context
+  natives <- forM (nativeCases layout) (runNative context)
   let failed = filter (not . null . outcomeProblems) outcomes
+      nativeFailed = [(native, problems) | (native, _, problems) <- natives, not (null problems)]
   B.writeFile (output </> "menu-engine-pair-native.json") (encodeCanonical (object
     [ "cases" .= [ object
         [ "id" .= outcomeId outcome
@@ -576,15 +657,28 @@ main = do
         , "owned_status" .= runnerStatusLabel (nativeStatus (outcomeOwned outcome))
         , "result" .= hexWord32 (registerValue (outcomeStock outcome) R0)
         , "service_calls" .= logRecords (outcomeStock outcome)
+        , "owned_call_sps" .= map hexWord32 (loggedSps (outcomeOwned outcome))
         , "problems" .= outcomeProblems outcome ] | outcome <- outcomes ]
     , "control" .= object ["id" .= fst control, "differs" .= snd control]
+    , "native_cases" .= [ object
+        [ "id" .= nativeId native
+        , "status" .= runnerStatusLabel (nativeStatus owned)
+        , "pc" .= hexWord32 (registerValue owned Pc)
+        , "halt_record" .= map hexWord32 (kernelWords context owned (contextHaltRecord context) 5)
+        , "call_sps" .= map hexWord32 (loggedSps owned)
+        , "problems" .= problems ] | (native, owned, problems) <- natives ]
+    , "engine_stack" .= object
+        [ "band" .= [hexWord32 (stackBottom layout), hexWord32 (stackLimit layout)]
+        , "stack" .= [hexWord32 (stackLimit layout), hexWord32 (stackTop layout)] ]
     , "owned_engine_stack_bytes" .= stack
     , "owned_modal_stack_bytes" .= modal
     , "engine_stack_bound" .= boundText ]))
   mapM_ (\outcome -> putStrLn (outcomeId outcome ++ ": " ++ show (outcomeProblems outcome))) failed
-  putStrLn ("ran " ++ show (length outcomes) ++ " stock/owned pairs: " ++ show (length outcomes - length failed) ++ " as expected; owned engine stack "
+  mapM_ (\(native, problems) -> putStrLn (nativeId native ++ ": " ++ show problems)) nativeFailed
+  putStrLn ("ran " ++ show (length outcomes) ++ " stock/owned pairs: " ++ show (length outcomes - length failed) ++ " as expected; "
+    ++ show (length natives - length nativeFailed) ++ " of " ++ show (length natives) ++ " native cases as expected; owned engine stack "
     ++ show stack ++ " bytes; control " ++ (if snd control then "differs as required" else "FAILED"))
-  when (not (null failed) || not (snd control)) exitFailure
+  when (not (null failed) || not (null nativeFailed) || not (snd control)) exitFailure
  where
   forM_' items action = mapM_ action items
   dedupe = foldr (\item seen -> if any (overlaps item) seen then seen else item : seen) []
