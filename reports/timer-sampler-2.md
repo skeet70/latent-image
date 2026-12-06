@@ -1,6 +1,6 @@
 # Timer sampler 2: per-core firmware CPI and the parked-peer rate
 
-Second revision of [the timer sampler](timer-sampler.md) for body B (stock X-M1 1.50, stored `0xf7 = 1`), following TS1 (E-BODY-B-CPU-IDENTITY-150, E-BODY-B-TIMER-CPU-RATE-150). Source: [`experiments/timer_sampler2`](../experiments/timer_sampler2/). Class H2 with new mechanism bytes: one independent review, the owner's per-run go and the owner's check of the emulator receipt. Nothing here has run on a camera.
+Second revision of [the timer sampler](timer-sampler.md) for body B (stock X-M1 1.50, stored `0xf7 = 1`), following TS1 (E-BODY-B-CPU-IDENTITY-150, E-BODY-B-TIMER-CPU-RATE-150). Source: [`experiments/timer_sampler2`](../experiments/timer_sampler2/). Class H2 with new mechanism bytes: one independent review, the owner's per-run go and the owner's check of the emulator receipt. It ran on body B on 2026-12-06 at `09985ae02` (E-BODY-B-FIRMWARE-CPI-150): verdict pass, state Complete, all three pairs valid on silicon, and no valid span in the park-requested pass.
 
 Time figures below are given at both 50 and 165 instructions per counter step, with 3 counter steps per µs (30,000 counts per 10 ms tick).
 

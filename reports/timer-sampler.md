@@ -1,6 +1,6 @@
 # Timer sampler: kernel-timer range (U1) and CPU-to-timer rate (U14)
 
-RAM-push experiment for [the fidelity audit's section 4.1](emulator-device-fidelity-audit.md#41-proposed-combined-camera-session-fixes-3-4-and-6-with-u1-u6-and-u14), parts C and D, plus CP14/CP15 identity reads, for body B (stock X-M1 1.50, stored `0xf7 = 1`). Source: [`experiments/timer_sampler`](../experiments/timer_sampler/). Class H2 (RAM payload, new mechanism bytes): it needs one independent review, the owner's per-run go and the owner's check of the emulator receipt. Nothing here has run on a camera.
+RAM-push experiment for [the fidelity audit's section 4.1](emulator-device-fidelity-audit.md#41-proposed-combined-camera-session-fixes-3-4-and-6-with-u1-u6-and-u14), parts C and D, plus CP14/CP15 identity reads, for body B (stock X-M1 1.50, stored `0xf7 = 1`). Source: [`experiments/timer_sampler`](../experiments/timer_sampler/). Class H2 (RAM payload, new mechanism bytes): it needs one independent review, the owner's per-run go and the owner's check of the emulator receipt. It ran on body B on 2026-12-05 (E-BODY-B-CPU-IDENTITY-150, E-BODY-B-TIMER-CPU-RATE-150).
 
 ## 1. What the bytes do
 
