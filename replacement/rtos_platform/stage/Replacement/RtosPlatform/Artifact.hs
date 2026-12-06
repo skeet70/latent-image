@@ -326,6 +326,8 @@ encodingTables :: [EncodingTable]
 encodingTables =
   [ EncodingTable ["xm1_property_service", "property_table", "PROPERTIES"] "table::Entry"
       "Entry.0 packs a property's kind, bit field, bank offset and default (property_service/src/table.rs Entry::kind)"
+  , EncodingTable ["xm1_property_service", "property_table", "SPECIALS"] "table::Special"
+      "Special.0 packs a field's layout, bank offset and constant, Special.1 its default source and hook (property_service/src/table.rs Special::field)"
   ]
 
 encodingName :: EncodingTable -> String
