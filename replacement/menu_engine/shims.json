@@ -34,7 +34,10 @@
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
           "kind": "export",
           "symbols": [
-            "rb_menu_engine_apply"
+            "rb_menu_engine_apply",
+            "rb_unit_halt",
+            "rb_unit_halt_record",
+            "rb_unit_halt_site"
           ],
           "contract": "menu/recipe_bank_ram.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
@@ -43,7 +46,10 @@
           "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "export",
           "symbols": [
-            "rb_menu_engine_apply"
+            "rb_menu_engine_apply",
+            "rb_unit_halt",
+            "rb_unit_halt_record",
+            "rb_unit_halt_site"
           ],
           "contract": "menu/recipe_bank_ram.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
@@ -186,7 +192,13 @@
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
           "kind": "layout",
           "symbols": [
-            "rb_menu_engine_entry"
+            "__rb_menu_engine_stack_band",
+            "__rb_menu_engine_stack_bottom",
+            "__rb_menu_engine_stack_limit",
+            "__rb_menu_engine_stack_size",
+            "__rb_menu_engine_stack_top",
+            "rb_menu_engine_entry",
+            "rb_menu_engine_stack_state"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "block mirror at `0x430` bytes and `0x01467580/84` (`src/state.rs`). stock readers and writers of the menu block. no stock code reads or writes the block"
@@ -195,7 +207,13 @@
           "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "layout",
           "symbols": [
-            "rb_menu_engine_entry"
+            "__rb_menu_engine_stack_band",
+            "__rb_menu_engine_stack_bottom",
+            "__rb_menu_engine_stack_limit",
+            "__rb_menu_engine_stack_size",
+            "__rb_menu_engine_stack_top",
+            "rb_menu_engine_entry",
+            "rb_menu_engine_stack_state"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "block mirror at `0x430` bytes and `0x01467580/84` (`src/state.rs`). stock readers and writers of the menu block. no stock code reads or writes the block"

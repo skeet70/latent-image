@@ -16,10 +16,9 @@
           "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "export",
           "symbols": [
+            "rb_render_draw_root",
             "rb_render_pane_apply",
             "rb_render_picker_apply",
-            "rb_render_present",
-            "rb_render_present_d40094",
             "rb_render_tree_apply"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
@@ -114,9 +113,6 @@
             "rb_render_call_4d978",
             "rb_render_call_61cd14",
             "rb_render_call_61ce1c",
-            "rb_render_call_61d018",
-            "rb_render_call_61d1a4",
-            "rb_render_call_63c28c",
             "rb_render_call_7221c8",
             "rb_render_call_bf8d20",
             "rb_render_call_bf8e64",
@@ -128,15 +124,7 @@
             "rb_render_call_bf963c",
             "rb_render_call_bf9660",
             "rb_render_call_bf9688",
-            "rb_render_call_bf96b0",
-            "rb_render_call_d15904",
-            "rb_render_call_d18640",
-            "rb_render_call_d18bc4",
-            "rb_render_call_d1f0e0",
-            "rb_render_call_d297ac",
-            "rb_render_call_d38d28",
-            "rb_render_call_d3b198",
-            "rb_render_call_d3cdfc"
+            "rb_render_call_bf96b0"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "`rb_render_call_*` retained services (draw leaves, hooks, menu-table accessors). the stock draw layer. the owned renderer owns the draw layer"

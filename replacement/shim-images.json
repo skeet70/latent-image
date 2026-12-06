@@ -259,6 +259,8 @@
         "RAM_PUSH_MENU_ENGINE_START",
         "RAM_PUSH_PUBLICATION_COUNT",
         "__ram_push_start",
+        "__rb_menu_engine_stack_band",
+        "__rb_menu_engine_stack_size",
         "__rb_menu_value_shared_tail",
         "__rb_menu_value_stock_arm",
         "__rb_modal_stock_resume",
@@ -296,7 +298,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "6aba4849d29de7308d316178b4025b0fba526fd7d9e3c47c0bdcf9777351dcf4"
+      "expected_sha256": "1bd07ff502a5c9517f21ac12c4c28047ef21ebed392669002030a3abb013bc6a"
     },
     {
       "id": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -336,6 +338,8 @@
         "RAM_PUSH_MENU_ENGINE_START",
         "RAM_PUSH_PUBLICATION_COUNT",
         "__ram_push_start",
+        "__rb_menu_engine_stack_band",
+        "__rb_menu_engine_stack_size",
         "__rb_menu_value_shared_tail",
         "__rb_menu_value_stock_arm",
         "__rb_modal_stock_resume",
@@ -373,7 +377,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "fa0622cb7acc5de33b16c1f8138fb2056f1c32ed1f0092a280632c414d3626c2"
+      "expected_sha256": "b67c039e4944b2ca77edff4b86c0aab2bfc1de6890773e32606c621fc71bd81c"
     },
     {
       "id": "//replacement/abi:pilot-image",
@@ -1944,11 +1948,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "bf0062b58c8c7ce9582f181378a241e3bea015c6edf70c72b668f16dd5d84b18",
+      "expected_sha256": "9042eac9cde9472e58dd5b52f1da4c5b8cc1681d73986070c63f411103ea508c",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-a.bin",
-          "sha256": "53fef933ddadfd24bdf61ff708cecf387d74c2626a74a1f62f3293743155d7ce"
+          "sha256": "f8fa5ed9c9fa314c68d64fd60dcdeea63b21d12930527aafdff6851e60368539"
         }
       ]
     },
@@ -2006,11 +2010,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "f20e6a114e9d3ed7b13187f42a7d4e031315bbb8be7c4f564965f5688d1b0f82",
+      "expected_sha256": "7fd76671405b803e0d21e381b27de30ee08606560529046dd73cada5987d4199",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-b.bin",
-          "sha256": "1d38eca2df46d11364d0369e8a0308dab7f1bf953cfe316b2c95746a30c43043"
+          "sha256": "be24171fedc4196cf633feae1f1858f22fb4aea28cc1f0daf25da77abf17353b"
         }
       ]
     },
