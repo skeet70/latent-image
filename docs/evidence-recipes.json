@@ -7929,8 +7929,8 @@
   },
   {
     "id": "E-BODY-B-PRESS-KEY-MENU-OK-150",
-    "claim": "On body B, press-key menu-ok published press {{press_code}} and release {{release_code}} with statuses {{press_status}} and {{release_status}} and restored its callback slot and output descriptor in two runs at the idle shooting screen, and the shooting menu did not open either time. In the traced run the console holds the injected press from task 0x{{traced_sender}} at tick {{traced_press_tick}} and the release at tick {{traced_release_tick}} ({{traced_hold_ticks}} ticks; the journal's press-to-release query gap was {{traced_query_gap_s}} s), the UI long-press event 0x0a10 from timer task 0x09 {{traced_expiry_ticks}} ticks after the press, and no {03,01,0x020c} or 0x0837 at the release (menu opened: {{traced_menu}}). A physical long-hold bracket (L1) shows the same timer, as press tick, release tick, hold, 0x0a10 delay from the press, menu opened at release: {{l1_holds}}. Cause: each injected hold (the first run's was {{measured_hold_s}} s) outlasted the UI's 2,700 ms long-press timer, so the UI took the long-press path and the release did nothing. Source-inspected from NONMATCHING decomp: ui_m74_action_84 arms the one-shot through FUN_00d0bbec, FUN_00d0a978 clears its handle at 0x0094f970 and sends 0x0a10 on expiry, and ui_m74_action_97 returns at once on release when the handle is clear.",
-    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, Day 2 (2026-12-05 UTC): two press-key runs under the owner's gos with binary 5d504bad925e6b7781c9abc8b345a896f9d625322ac6a4395893077d607d9860, the second inside a console bracket in a battery-out boot, and one physical MENU/OK bracket in a later battery-out boot. Console ticks are about 10 ms.",
+    "claim": "On body B, the fixed press-key menu-ok (one callback retarget for both events, 2,000 ms press-to-release bound) opened the shooting menu from the idle shooting screen: press {{k3_press_code}} and release {{k3_release_code}} with statuses {{k3_press_status}} and {{k3_release_status}}, press_to_release_us {{k3_press_to_release_us}} against the {{k3_bound_ms}} ms bound, callback slot and output descriptor restored, and the 164-byte padded function-2 read accepted. Its console bracket holds the press from task 0x{{k3_sender}} at tick {{k3_press_tick}} and the release at tick {{k3_release_tick}} ({{k3_hold_ticks}} ticks), no 0x0a10 (expiry seen: {{k3_expiry}}), and the UI's {03,01,0x020c} send ({{k3_menu}}) and 0x0837 ({{k3_0837}}) after the release, the order of a physical MENU/OK menu open; the closing pre-read matched {{k3_end_pass}} of {{k3_end_windows}} windows. Before the fix, press-key menu-ok published press {{press_code}} and release {{release_code}} with statuses {{press_status}} and {{release_status}} and restored its callback slot and output descriptor in two runs at the idle shooting screen, and the shooting menu did not open either time. In the traced run the console holds the injected press from task 0x{{traced_sender}} at tick {{traced_press_tick}} and the release at tick {{traced_release_tick}} ({{traced_hold_ticks}} ticks; the journal's press-to-release query gap was {{traced_query_gap_s}} s), the UI long-press event 0x0a10 from timer task 0x09 {{traced_expiry_ticks}} ticks after the press, and no {03,01,0x020c} or 0x0837 at the release (menu opened: {{traced_menu}}). A physical long-hold bracket (L1) shows the same timer, as press tick, release tick, hold, 0x0a10 delay from the press, menu opened at release: {{l1_holds}}. Cause: each injected hold (the first run's was {{measured_hold_s}} s) outlasted the UI's 2,700 ms long-press timer, so the UI took the long-press path and the release did nothing. Source-inspected from NONMATCHING decomp: ui_m74_action_84 arms the one-shot through FUN_00d0bbec, FUN_00d0a978 clears its handle at 0x0094f970 and sends 0x0a10 on expiry, and ui_m74_action_97 returns at once on release when the handle is clear.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, Day 2 (2026-12-05 UTC): two press-key runs under the owner's gos with binary 5d504bad925e6b7781c9abc8b345a896f9d625322ac6a4395893077d607d9860, the second inside a console bracket in a battery-out boot, and one physical MENU/OK bracket in a later battery-out boot. Console ticks are about 10 ms. Day 3 (2026-12-06 UTC): one fixed run, C-K3, under the owner's go with binary 4d96ba119d1b80d32acff7324c211b782286c6685f214cfa58447a654d56ea22 (agent/KeyPress 470bc2fbc) inside a console bracket in a battery-out boot, closed by a battery-out pre-read.",
     "notes": "Why the injected expiry did not toggle the control lock, as each physical expiry did, is open. [INFERENCE] The expiry action reads the button's physical held state in the key driver table, which injection does not set. Whether the long-press path changed a setting is not established; both runs ended with a supply cut.",
     "camera_state_change": "temporary",
     "artifacts": [
@@ -7969,7 +7969,20 @@
       "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a77f4.bin",
       "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a78e4.bin",
       "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400a79d4.bin",
-      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400c07e4.bin"
+      "private-data/sessions/20261205T022904Z-body-b-l1-slots/ram/000-400c07e4.bin",
+      "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/derive-k3.sh",
+      "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+      "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/k3-results.md",
+      "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/live-1-analysis-10.md",
+      "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/k3-slots.jsonl",
+      "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/k3-holds.json",
+      "private-data/sessions/20261206T154432Z-press-key-menu-ok-k3/journal.v1",
+      "private-data/sessions/20261206T154432Z-press-key-menu-ok-k3/outgoing.v1",
+      "private-data/sessions/20261206T154432Z-press-key-menu-ok-k3/key-press.json",
+      "private-data/sessions/20261205T022904Z-body-b-k3-before/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k3-after/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k3-slots/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-k3-end/journal.v1"
     ],
     "facts": [
       {
@@ -8091,6 +8104,140 @@
         "path": "private-data/scratch/CameraRecordsTs1/runs/20261205T050223Z-body-b-ts1-facts/result/facts.json",
         "pointer": [
           "l1_holds"
+        ]
+      },
+      {
+        "name": "k3_press_code",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "press_code"
+        ]
+      },
+      {
+        "name": "k3_release_code",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "release_code"
+        ]
+      },
+      {
+        "name": "k3_press_status",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "press_status"
+        ],
+        "expected": "0x00000000"
+      },
+      {
+        "name": "k3_release_status",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "release_status"
+        ],
+        "expected": "0x00000000"
+      },
+      {
+        "name": "k3_press_to_release_us",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "press_to_release_us"
+        ]
+      },
+      {
+        "name": "k3_bound_ms",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "press_to_release_bound_ms"
+        ]
+      },
+      {
+        "name": "k3_sender",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "traced",
+          "sender"
+        ],
+        "expected": "24"
+      },
+      {
+        "name": "k3_press_tick",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "traced",
+          "press_tick"
+        ]
+      },
+      {
+        "name": "k3_release_tick",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "traced",
+          "release_tick"
+        ]
+      },
+      {
+        "name": "k3_hold_ticks",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "traced",
+          "hold_ticks"
+        ]
+      },
+      {
+        "name": "k3_expiry",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "traced",
+          "expiry_anywhere"
+        ],
+        "expected": false
+      },
+      {
+        "name": "k3_menu",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "traced",
+          "menu_open_at_release"
+        ],
+        "expected": true
+      },
+      {
+        "name": "k3_0837",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "traced",
+          "reply_0837_after_release"
+        ],
+        "expected": true
+      },
+      {
+        "name": "k3_end_pass",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "end_pass"
+        ],
+        "expected": 12
+      },
+      {
+        "name": "k3_end_windows",
+        "path": "private-data/scratch/KeyPressFix/runs/20261206T162724Z-body-b-k3-facts/result/facts.json",
+        "pointer": [
+          "k3",
+          "end_windows"
         ]
       }
     ]
