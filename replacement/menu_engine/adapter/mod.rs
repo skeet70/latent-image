@@ -1,7 +1,8 @@
 //! The owned engine at the stock wrapper `0xbf95c8` (`entry.S`). The block and
 //! the last-move pair stay the source of truth: every event decodes them, every
 //! service call writes the in-progress state's changed words to them first, and
-//! the transition's final state is written back before the result returns.
+//! the transition's final state is written back before the result returns. A
+//! state the composed tables cannot hold halts the unit.
 
 #![no_std]
 
@@ -22,16 +23,17 @@ use crate::menu_engine::block::{
     FIRST_DEPTH_SNAPSHOTS, LAST_MOVE_ADDRESS, ROOT_SNAPSHOT, SECOND_DEPTH_SNAPSHOTS, SNAPSHOT_LEN,
 };
 use crate::menu_engine::engine::{
-    apply, Effect, EngineResult, EngineServices, KindSwitchCall, MenuEvent, SeekCall, StageEvent, StageKind, StageNode,
+    apply, Effect, EngineResult, EngineServices, StageEvent, StageKind, StageNode, UiStateWord,
 };
-use crate::menu_engine::frame::{FrameDepth, MenuClass, MenuFrameSnapshot, NodeId, RowIndex, RowToken};
-use crate::menu_engine::state::{EngineState, RowState};
-use crate::menu_engine::tree::Tree;
+use crate::menu_engine::frame::{FrameDepth, MenuClass, MenuFrameSnapshot, NodeId, RowToken};
+use crate::menu_engine::halt::{halt, Halt, HaltClass, UnitEntry};
+use crate::menu_engine::state::{EngineState, OpenNode, RowState};
+use crate::menu_engine::tree::{NodeRef, Tree};
 #[allow(unused_imports)]
 use crate::menu_engine::{
     block::RecordAddress,
     frame::{NodeType, RowsPerPage},
-    tree::{Availability, Label, Node, NodeRef, NodeWord10, Remember, Row, RowChild, StringId, TreeIdentity, Wrap},
+    tree::{Availability, Label, Node, NodeWord10, Remember, Row, RowChild, StringId, TreeIdentity, Values, Wrap},
 };
 
 // `//replacement/modal_runtime:menu-engine-tree`: `TREE` and `RECORDS`.
@@ -40,6 +42,8 @@ include!(env!("RB_MENU_ENGINE_RECORDS"));
 
 /// The token returned by `FUN_00d588b8` for no selection.
 const NO_SELECTION: u32 = 0x7fff_fffe;
+/// The word `0xbfad04` reads before its seek-class mark.
+const UI_STATE_WORD: u32 = 0x0094_4580;
 
 unsafe extern "C" {
     /// `FUN_00d52684(class, token)`.
@@ -48,14 +52,12 @@ unsafe extern "C" {
     fn rb_menu_engine_call_initial_row(kind: u32, node: u32, class: u32) -> u32;
     /// `FUN_00d5b350(kind, node, id, class)`.
     fn rb_menu_engine_call_notify(kind: u32, node: u32, id: u32, class: u32);
-    /// `FUN_00bfa234(kind, node, id, extra)`.
-    fn rb_menu_engine_call_kind_switch(kind: u32, node: u32, id: u32, extra: u32) -> u32;
-    /// `FUN_00bfad04(kind, node, type, id, seek, target)`.
-    fn rb_menu_engine_call_seek(kind: u32, node: u32, node_type: u32, id: u32, seek: u32, target: u32) -> u32;
-    /// The guard trap, a traced site.
-    fn rb_menu_engine_guard_failure() -> !;
     /// The bank's page-entry visit at each `FUN_00bfa800` call site.
     fn rb_ui_probe_visit();
+}
+
+fn engine_halt(argument: u32) -> ! {
+    halt(Halt { entry: UnitEntry::MenuDispatch, class: HaltClass::EngineState, argument })
 }
 
 struct Live;
@@ -72,6 +74,10 @@ impl BlockWords for Live {
 
 fn store_word(address: u32, value: u32) {
     unsafe { write_volatile(address as usize as *mut u32, value) }
+}
+
+fn load_word(address: u32) -> u32 {
+    unsafe { read_volatile(address as usize as *const u32) }
 }
 
 /// Writes the words of `state` that differ from the block and the last-move
@@ -92,21 +98,6 @@ fn write_state(state: &EngineState) {
     }
 }
 
-#[inline]
-fn read_state(state: &mut EngineState) {
-    if decode_into(&Live, &TREE, &RECORDS, state).is_err() {
-        unsafe { rb_menu_engine_guard_failure() }
-    }
-}
-
-fn result_of(raw: u32) -> EngineResult {
-    match raw {
-        0 => EngineResult::Rejected,
-        1 => EngineResult::Accepted,
-        _ => unsafe { rb_menu_engine_guard_failure() },
-    }
-}
-
 /// The owned frame writer's stores: the detached defaults, then the record.
 /// Inlined so each store keeps its depth's constant base.
 #[inline(always)]
@@ -118,10 +109,29 @@ fn write_record(address: u32, record: &MenuFrameSnapshot) {
     }
 }
 
+/// `FUN_0061ceac`'s stores of `record` at `slot` of `depth`'s area.
+#[inline(never)]
+fn store_snapshot(depth: FrameDepth, slot: u32, record: &MenuFrameSnapshot) {
+    let offset = slot.wrapping_mul(SNAPSHOT_LEN);
+    match depth {
+        FrameDepth::Root => write_record(ROOT_SNAPSHOT, record),
+        FrameDepth::First => write_record(FIRST_DEPTH_SNAPSHOTS.wrapping_add(offset), record),
+        FrameDepth::Second => write_record(SECOND_DEPTH_SNAPSHOTS.wrapping_add(offset), record),
+    }
+}
+
+/// `FUN_0061c91c(property, value, 0)`.
+#[inline(never)]
+fn write_property(property: u32, value: u32) {
+    if let Some(id) = ServicePropertyId::decode(property) {
+        let mut properties = unsafe { Properties::stock() };
+        properties.write(id, WriteValue::Value(ValueBits::new(value)), SettingsBank::Active);
+    }
+}
+
 struct Stock;
 
 impl EngineServices for Stock {
-    #[inline]
     fn perform(&mut self, state: &EngineState, effect: Effect) {
         write_state(state);
         match effect {
@@ -130,31 +140,19 @@ impl EngineServices for Stock {
                     rb_menu_engine_call_notify(notify.kind.raw(), notify.node.get(), notify.id.get(), notify.class.get())
                 }
             }
-            Effect::StoreSnapshot { depth, slot, record } => {
-                let offset = slot.get().wrapping_mul(SNAPSHOT_LEN);
-                match depth {
-                    FrameDepth::Root => write_record(ROOT_SNAPSHOT, &record),
-                    FrameDepth::First => write_record(FIRST_DEPTH_SNAPSHOTS.wrapping_add(offset), &record),
-                    FrameDepth::Second => write_record(SECOND_DEPTH_SNAPSHOTS.wrapping_add(offset), &record),
-                }
-            }
+            Effect::StoreSnapshot { depth, slot, record } => store_snapshot(depth, slot.get(), &record),
             Effect::StoreFromBlock { slot } => {
                 crate::owned_menu::frame::rb_menu_frame_store(NodeId::new(slot.get()));
             }
             Effect::PageEntry => unsafe { rb_ui_probe_visit() },
-            Effect::PropertyWrite { property, value } => {
-                if let Some(id) = ServicePropertyId::decode(property.get()) {
-                    let mut properties = unsafe { Properties::stock() };
-                    properties.write(id, WriteValue::Value(ValueBits::new(value.get())), SettingsBank::Active);
-                }
-            }
+            Effect::PropertyWrite { property, value } => write_property(property.get(), value.get()),
+            Effect::StoreBeyondBlock { offset, value } => store_word(BLOCK_ADDRESS.wrapping_add(offset), value.get()),
         }
     }
 
     fn availability(&mut self, state: &EngineState, class: MenuClass, token: RowToken) -> RowState {
         write_state(state);
-        let raw = unsafe { rb_menu_engine_call_availability(class.get(), token.get()) };
-        RowState::parse(raw).unwrap_or_else(|| unsafe { rb_menu_engine_guard_failure() })
+        RowState::new(unsafe { rb_menu_engine_call_availability(class.get(), token.get()) })
     }
 
     fn initial_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode, class: MenuClass) -> Option<RowToken> {
@@ -165,49 +163,32 @@ impl EngineServices for Stock {
         }
     }
 
-    fn token_past_rows(&mut self, state: &EngineState, row: RowIndex) -> RowToken {
-        let values = match state.node.and_then(|node| block::values_pointer_address(&RECORDS, node)) {
-            Some(field) => unsafe { read_volatile(field as usize as *const u32) },
-            None => unsafe { rb_menu_engine_guard_failure() },
-        };
-        let address = values.wrapping_add(row.get().wrapping_mul(8));
-        RowToken::new(unsafe { read_volatile(address as usize as *const u32) })
+    fn memory_word(&mut self, address: u32) -> u32 {
+        load_word(address)
     }
 
-    fn kind_switch(&mut self, state: &mut EngineState, call: KindSwitchCall) -> EngineResult {
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode {
+        RECORDS.open_node(record)
+    }
+
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress {
+        RECORDS.record_of(node)
+    }
+
+    fn live_snapshot(&mut self, state: &EngineState) -> MenuFrameSnapshot {
         write_state(state);
-        let raw = unsafe { rb_menu_engine_call_kind_switch(call.kind.raw(), call.node.get(), call.id.get(), call.extra.get()) };
-        read_state(state);
-        result_of(raw)
+        let mut record = MenuFrameSnapshot::DETACHED;
+        unsafe { crate::owned_menu::frame::rb_menu_frame_snapshot(&mut record) };
+        record
     }
 
-    #[inline]
-    fn seek(&mut self, state: &mut EngineState, call: SeekCall) -> EngineResult {
-        write_state(state);
-        let raw = unsafe {
-            rb_menu_engine_call_seek(
-                call.kind.raw(),
-                call.node.get(),
-                call.node_type.get(),
-                call.id.get(),
-                call.seek.get(),
-                call.target.get(),
-            )
-        };
-        read_state(state);
-        result_of(raw)
-    }
-
-    fn invariant_failure(&mut self) -> ! {
-        unsafe { rb_menu_engine_guard_failure() }
+    fn ui_state(&mut self) -> UiStateWord {
+        UiStateWord::new(load_word(UI_STATE_WORD))
     }
 }
 
-/// The one in-progress state, in bank data: task 1's stack is 0xc00 bytes.
+/// The in-progress state, in bank data.
 static mut ENGINE_STATE: EngineState = EngineState::EMPTY;
-/// Set while an event runs; a nested entry through a stock service falls
-/// back to stock and leaves `ENGINE_STATE` to the outer event.
-static mut ENGINE_BUSY: bool = false;
 
 /// `ENGINE_STATE` by its link address, so the engine's frames carry no
 /// pointer to it.
@@ -217,46 +198,35 @@ impl core::ops::Deref for StaticState {
     type Target = EngineState;
 
     fn deref(&self) -> &EngineState {
-        // SAFETY: `ENGINE_BUSY` admits one event at a time.
+        // SAFETY: `rb_menu_engine_entry` admits one engine call at a time.
         unsafe { &*core::ptr::addr_of!(ENGINE_STATE) }
     }
 }
 
 impl core::ops::DerefMut for StaticState {
     fn deref_mut(&mut self) -> &mut EngineState {
-        // SAFETY: `ENGINE_BUSY` admits one event at a time.
+        // SAFETY: as for `deref`.
         unsafe { &mut *core::ptr::addr_of_mut!(ENGINE_STATE) }
     }
 }
 
-/// Returns 0 when the event falls back to stock, otherwise 1 + the result
-/// `FUN_00bf95c8` returns.
+/// `FUN_00bf95c8(kind, node, id, extra)`.
 #[no_mangle]
 pub extern "C" fn rb_menu_engine_apply(kind: u32, node: u32, id: u32, extra: u32) -> u32 {
-    let busy = core::ptr::addr_of_mut!(ENGINE_BUSY);
-    if unsafe { read_volatile(busy) } {
-        return 0;
-    }
-    unsafe { write_volatile(busy, true) };
     let mut state = StaticState;
-    let answer = match decode_into(&Live, &TREE, &RECORDS, &mut state) {
-        Err(_) => 0,
-        Ok(()) => {
-            let event = MenuEvent::decode(StageEvent { kind, node, id, extra }, &TREE, &state);
-            match apply(&TREE, StaticState, event, &mut Stock) {
-                Err(_) => 0,
-                Ok(result) => {
-                    write_state(&state);
-                    match result {
-                        EngineResult::Rejected => 1,
-                        EngineResult::Accepted => 2,
-                    }
-                }
+    if let Err(error) = decode_into(&Live, &TREE, &RECORDS, &mut state) {
+        engine_halt(error.code())
+    }
+    match apply(&TREE, StaticState, StageEvent { kind, node, id, extra }, &mut Stock) {
+        Err(refusal) => engine_halt(refusal.code()),
+        Ok(result) => {
+            write_state(&state);
+            match result {
+                EngineResult::Rejected => 0,
+                EngineResult::Accepted => 1,
             }
         }
-    };
-    unsafe { write_volatile(busy, false) };
-    answer
+    }
 }
 
 const _: () = assert!(block::BLOCK_LEN % 4 == 0);

@@ -5,9 +5,9 @@
   "rows": [
     {
       "id": "menu_engine-01",
-      "shim": "`rb_menu_engine_entry` and the fallback push in `adapter/entry.S`, published at `0xbf95c8`",
+      "shim": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`",
       "kind": "veneer or carrier at a stock address",
-      "other_side": "the stock stage consumer and `0xbfa234` fallback",
+      "other_side": "the stock stage consumer",
       "owned": "no",
       "removal": "the owned key layer and stage consumers call the engine directly",
       "state": "required",
@@ -19,7 +19,7 @@
             "rb_menu_engine_entry"
           ],
           "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "`rb_menu_engine_entry` and the fallback push in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer and `0xbfa234` fallback. the owned key layer and stage consumers call the engine directly"
+          "requirement": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer. the owned key layer and stage consumers call the engine directly"
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -28,7 +28,7 @@
             "rb_menu_engine_entry"
           ],
           "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "`rb_menu_engine_entry` and the fallback push in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer and `0xbfa234` fallback. the owned key layer and stage consumers call the engine directly"
+          "requirement": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer. the owned key layer and stage consumers call the engine directly"
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
@@ -57,7 +57,7 @@
     },
     {
       "id": "menu_engine-02",
-      "shim": "`rb_menu_engine_call_*` retained services (availability, initial row, kind switch, notify, seek)",
+      "shim": "`rb_menu_engine_call_*` retained services (availability, initial row, notify)",
       "kind": "trampoline into retained stock",
       "other_side": "stock menu services",
       "owned": "no",
@@ -70,12 +70,10 @@
           "symbols": [
             "rb_menu_engine_call_availability",
             "rb_menu_engine_call_initial_row",
-            "rb_menu_engine_call_kind_switch",
-            "rb_menu_engine_call_notify",
-            "rb_menu_engine_call_seek"
+            "rb_menu_engine_call_notify"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_menu_engine_call_*` retained services (availability, initial row, kind switch, notify, seek). stock menu services. the tree and typed settings service answer them"
+          "requirement": "`rb_menu_engine_call_*` retained services (availability, initial row, notify). stock menu services. the tree and typed settings service answer them"
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -83,12 +81,10 @@
           "symbols": [
             "rb_menu_engine_call_availability",
             "rb_menu_engine_call_initial_row",
-            "rb_menu_engine_call_kind_switch",
-            "rb_menu_engine_call_notify",
-            "rb_menu_engine_call_seek"
+            "rb_menu_engine_call_notify"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_menu_engine_call_*` retained services (availability, initial row, kind switch, notify, seek). stock menu services. the tree and typed settings service answer them"
+          "requirement": "`rb_menu_engine_call_*` retained services (availability, initial row, notify). stock menu services. the tree and typed settings service answer them"
         }
       ],
       "predicates": {
@@ -99,9 +95,9 @@
     },
     {
       "id": "menu_engine-03",
-      "shim": "`rb_menu_engine_guard_failure` and `__aeabi_*` in `adapter/entry.S`",
+      "shim": "`__aeabi_*` in `adapter/entry.S`",
       "kind": "retained stock seam in assembly",
-      "other_side": "stock ABI helper routines and the guard path",
+      "other_side": "stock ABI helper routines",
       "owned": "no",
       "removal": "the engine no longer needs the stock ABI helpers",
       "state": "required",
@@ -114,11 +110,10 @@
             "__aeabi_memclr8",
             "__aeabi_memcpy",
             "__aeabi_memcpy4",
-            "__aeabi_memcpy8",
-            "rb_menu_engine_guard_failure"
+            "__aeabi_memcpy8"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_menu_engine_guard_failure` and `__aeabi_*` in `adapter/entry.S`. stock ABI helper routines and the guard path. the engine no longer needs the stock ABI helpers"
+          "requirement": "`__aeabi_*` in `adapter/entry.S`. stock ABI helper routines. the engine no longer needs the stock ABI helpers"
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -128,11 +123,10 @@
             "__aeabi_memclr8",
             "__aeabi_memcpy",
             "__aeabi_memcpy4",
-            "__aeabi_memcpy8",
-            "rb_menu_engine_guard_failure"
+            "__aeabi_memcpy8"
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_menu_engine_guard_failure` and `__aeabi_*` in `adapter/entry.S`. stock ABI helper routines and the guard path. the engine no longer needs the stock ABI helpers"
+          "requirement": "`__aeabi_*` in `adapter/entry.S`. stock ABI helper routines. the engine no longer needs the stock ABI helpers"
         }
       ],
       "predicates": {

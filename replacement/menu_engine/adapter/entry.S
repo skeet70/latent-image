@@ -1,27 +1,78 @@
 .syntax unified
 .arm
 
-@ The published branch at 0x00bf95c8 lands here with the stage event in r0-r3.
-@ rb_menu_engine_apply returns 0 for a fallback, else 1 + the result. The
-@ fallback recreates the wrapper's push and resumes at 0x00bf95cc, so stock's
-@ own call 0x00bf95d0 (lr 0x00bf95d4) is the fallback's entry to 0x00bfa234.
+@ The published branch at 0x00bf95c8 lands here with the stage event in r0-r3;
+@ rb_menu_engine_apply returns FUN_00bf95c8's result. The engine runs on its
+@ own stack, [__rb_menu_engine_stack_limit, __rb_menu_engine_stack_top), above
+@ the painted guard band [__rb_menu_engine_stack_bottom,
+@ __rb_menu_engine_stack_limit) (menu/recipe_bank_ram_engine.ld). An entry
+@ while the stack is in use halts with HaltClass::EngineBusy and the entering
+@ call's return address; a band word other than RB_MENU_ENGINE_STACK_PAINT at
+@ return halts with HaltClass::EngineStackGuard and that word's address. A frame
+@ larger than the band can step over it, and the band is read only at return.
+.equ RB_UNIT_MENU_DISPATCH, 2
+.equ RB_HALT_ENGINE_BUSY, 8
+.equ RB_HALT_ENGINE_STACK_GUARD, 9
+@ The fill of .menu_engine_data in menu/recipe_bank_ram_engine.ld.
+.equ RB_MENU_ENGINE_STACK_PAINT, 0xa5c3c3a5
+
 .section .text.rb_menu_engine_entry,"ax",%progbits
 .balign 4
 .global rb_menu_engine_entry
 .type rb_menu_engine_entry,%function
 rb_menu_engine_entry:
-    push    {r0, r1, r2, r3, r4, lr}
+    movw    r12, #:lower16:rb_menu_engine_stack_state
+    movt    r12, #:upper16:rb_menu_engine_stack_state
+    str     lr, [r12, #8]
+    ldr     lr, [r12]
+    cmp     lr, #0
+    bne     .Lrb_menu_engine_busy
+    mov     lr, #1
+    str     lr, [r12]
+    str     sp, [r12, #4]
+    movw    r12, #:lower16:__rb_menu_engine_stack_top
+    movt    r12, #:upper16:__rb_menu_engine_stack_top
+    mov     sp, r12
     bl      rb_menu_engine_apply
-    cmp     r0, #0
-    beq     .Lstock
-    sub     r0, r0, #1
-    add     sp, sp, #16
-    pop     {r4, pc}
-.Lstock:
-    pop     {r0, r1, r2, r3, r4, lr}
-    push    {r3, r4, r11, lr}
-    b       __rb_menu_engine_stock_resume
+    movw    r1, #:lower16:__rb_menu_engine_stack_bottom
+    movt    r1, #:upper16:__rb_menu_engine_stack_bottom
+    movw    r2, #:lower16:__rb_menu_engine_stack_limit
+    movt    r2, #:upper16:__rb_menu_engine_stack_limit
+    movw    r3, #(RB_MENU_ENGINE_STACK_PAINT & 0xffff)
+    movt    r3, #(RB_MENU_ENGINE_STACK_PAINT >> 16)
+1:
+    ldr     r12, [r1], #4
+    cmp     r12, r3
+    bne     .Lrb_menu_engine_guard
+    cmp     r1, r2
+    blo     1b
+    movw    r12, #:lower16:rb_menu_engine_stack_state
+    movt    r12, #:upper16:rb_menu_engine_stack_state
+    ldr     sp, [r12, #4]
+    ldr     lr, [r12, #8]
+    mov     r1, #0
+    str     r1, [r12]
+    bx      lr
+.Lrb_menu_engine_busy:
+    ldr     r2, [r12, #8]
+    mov     r1, #RB_HALT_ENGINE_BUSY
+    mov     r0, #RB_UNIT_MENU_DISPATCH
+    bl      rb_unit_halt
+.Lrb_menu_engine_guard:
+    sub     r2, r1, #4
+    mov     r1, #RB_HALT_ENGINE_STACK_GUARD
+    mov     r0, #RB_UNIT_MENU_DISPATCH
+    bl      rb_unit_halt
 .size rb_menu_engine_entry, .-rb_menu_engine_entry
+
+@ Busy word, the caller's sp and the caller's lr.
+.section .data.rb_menu_engine_stack_state,"aw",%progbits
+.balign 4
+.global rb_menu_engine_stack_state
+.type rb_menu_engine_stack_state,%object
+rb_menu_engine_stack_state:
+    .word   0, 0, 0
+.size rb_menu_engine_stack_state, .-rb_menu_engine_stack_state
 
 .macro RB_MENU_ENGINE_CALL name, addr
 .section .text.\name,"ax",%progbits
@@ -40,27 +91,6 @@ rb_menu_engine_entry:
 RB_MENU_ENGINE_CALL rb_menu_engine_call_availability, 0x00d52684
 RB_MENU_ENGINE_CALL rb_menu_engine_call_initial_row, 0x00d588b8
 RB_MENU_ENGINE_CALL rb_menu_engine_call_notify, 0x00d5b350
-RB_MENU_ENGINE_CALL rb_menu_engine_call_kind_switch, 0x00bfa234
-
-@ Six arguments: r0-r3 and the two stack words the caller passed, copied to
-@ this frame's outgoing area.
-.section .text.rb_menu_engine_call_seek,"ax",%progbits
-.balign 4
-.global rb_menu_engine_call_seek
-.type rb_menu_engine_call_seek,%function
-rb_menu_engine_call_seek:
-    push    {r4, r5, r6, lr}
-    ldr     r4, [sp, #16]
-    ldr     r5, [sp, #20]
-    sub     sp, sp, #8
-    str     r4, [sp]
-    str     r5, [sp, #4]
-    movw    r12, #:lower16:0x00bfad04
-    movt    r12, #:upper16:0x00bfad04
-    blx     r12
-    add     sp, sp, #8
-    pop     {r4, r5, r6, pc}
-.size rb_menu_engine_call_seek, .-rb_menu_engine_call_seek
 
 @ The AEABI copy and clear helpers the engine's struct moves call, kept in the
 @ engine region so the link takes nothing from compiler_builtins.
@@ -100,17 +130,6 @@ __aeabi_memclr8:
     bne     1b
     bx      lr
 .size __aeabi_memclr4, .-__aeabi_memclr4
-
-@ The run's checker fails on any entry here; the trace site is the entry nop.
-.section .text.rb_menu_engine_guard_failure,"ax",%progbits
-.balign 4
-.global rb_menu_engine_guard_failure
-.type rb_menu_engine_guard_failure,%function
-rb_menu_engine_guard_failure:
-    nop
-1:
-    b       1b
-.size rb_menu_engine_guard_failure, .-rb_menu_engine_guard_failure
 
 @ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Stores them and the caller's lr after the
 @ magic `RBHL`, then stops at the traced rb_unit_halt_site.

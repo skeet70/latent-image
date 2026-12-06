@@ -1,7 +1,8 @@
-//! The declarative menu tree generated from the decoded image-4 menu tables by
-//! `//replacement/modal_runtime:menu-engine-tree`. Stock record addresses are
-//! in `block::RecordTable`, not here.
+//! The declarative menu tree generated from the decoded image-4 menu tables and
+//! the installed package's nodes by `//replacement/modal_runtime:menu-engine-tree`.
+//! Stock record addresses are in `block::RecordTable`, not here.
 
+use super::block::RecordAddress;
 use super::frame::{word, MenuClass, NodeId, NodeType, RowToken, RowsPerPage};
 
 /// Slots of the registry `0x0081babc`.
@@ -51,6 +52,8 @@ pub enum Wrap {
 pub enum Availability {
     Queried,
     Fixed,
+    /// A word other than 0 and 1, in a record read from memory.
+    Other(u32),
 }
 
 /// Node word `+0x18`.
@@ -84,14 +87,81 @@ word!(
 pub enum RowChild {
     Leaf,
     Node(NodeRef),
-    /// A node the installed package adds, outside the decoded tables.
-    Package,
+}
+
+/// A child word as the engine reads it: from the tree, or by its record
+/// address from linked package data or memory.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Child {
+    Leaf,
+    Node(NodeRef),
+    Record(RecordAddress),
+}
+
+impl From<RowChild> for Child {
+    fn from(child: RowChild) -> Self {
+        match child {
+            RowChild::Leaf => Self::Leaf,
+            RowChild::Node(node) => Self::Node(node),
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Row {
     pub token: RowToken,
     pub child: RowChild,
+}
+
+/// Node word `+0x20`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Values {
+    Null,
+    Rows(&'static [Row]),
+    /// `{token, child}` word pairs in package data the image links, through
+    /// their `{0x7ffffffe, 0}` terminator.
+    Linked(&'static [u32]),
+}
+
+impl Values {
+    pub fn is_present(self) -> bool {
+        self != Self::Null
+    }
+
+    /// Rows before the terminator.
+    pub fn len(self) -> usize {
+        match self {
+            Self::Null => 0,
+            Self::Rows(rows) => rows.len(),
+            Self::Linked(words) => words
+                .chunks_exact(2)
+                .position(|pair| matches!(pair, [token, 0] if *token == RowToken::TERMINATOR.get()))
+                .unwrap_or(words.len() / 2),
+        }
+    }
+
+    /// The token of row `index` when it is before the terminator.
+    pub fn token(self, index: usize) -> Option<RowToken> {
+        match self {
+            Self::Null => None,
+            Self::Rows(rows) => rows.get(index).map(|row| row.token),
+            Self::Linked(words) if index < self.len() => words.get(2 * index).map(|&token| RowToken::new(token)),
+            Self::Linked(_) => None,
+        }
+    }
+
+    /// The child of row `index` when it is before the terminator.
+    pub fn child(self, index: usize) -> Option<Child> {
+        match self {
+            Self::Null => None,
+            Self::Rows(rows) => rows.get(index).map(|row| row.child.into()),
+            Self::Linked(words) if index < self.len() => words.get(2 * index + 1).map(|&word| match word {
+                0 => Child::Leaf,
+                record => Child::Record(RecordAddress::new(record)),
+            }),
+            Self::Linked(_) => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -114,8 +184,7 @@ pub struct Node {
     pub remember: Remember,
     pub parent: Option<NodeRef>,
     pub word10: NodeWord10,
-    /// `None` for a null values pointer.
-    pub rows: Option<&'static [Row]>,
+    pub values: Values,
 }
 
 /// SHA-256 of the generated tree text without its identity line.

@@ -360,11 +360,7 @@ extract configSha config expected receipt = do
     pure (B.take offset bytes <> B.pack value <> B.drop (offset + size) bytes)
 
 rowState :: Word32 -> String
-rowState value = case value of
-  0 -> "RowState::Offered"
-  1 -> "RowState::Variant"
-  2 -> "RowState::Disabled"
-  _ -> "RowState::Hidden"
+rowState value = "RowState::new(" ++ hex value ++ ")"
 
 bytesText :: B.ByteString -> String
 bytesText bytes = "[" ++ concatMap (\byte -> hex (fromIntegral byte) ++ ", ") (B.unpack bytes) ++ "]"

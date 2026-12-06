@@ -64,6 +64,8 @@ data StackReport = StackReport
   { reportEngine :: Word32
   , reportModal :: Word32
   , reportLimit :: Word32
+  , -- | `__rb_menu_engine_stack_top - __rb_menu_engine_stack_limit`.
+    reportEngineStack :: Word32
   }
   deriving (Eq, Show)
 
@@ -382,16 +384,24 @@ registerTransfer address word = case A32.decode address word of
     | rd == A32.pc && register /= A32.lr -> Just (register, False)
   _ -> Nothing
 
--- | The engine's depth from `rb_menu_engine_entry` plus the owned modal dispatcher's depth from
--- `rb_modal_entry`, which can be above it, plus the stock margin, within the headroom.
+-- | The engine's depth from `rb_menu_engine_apply`, on the stack `rb_menu_engine_entry` switches
+-- to, and the owned modal dispatcher's depth from `rb_modal_entry` on task 1. Each with the stock
+-- margin fits its stack: the engine the engine stack, the modal dispatcher the headroom.
 checkEngineStack :: StackBudget -> ELF.Elf -> (Word32 -> Bool) -> Either String StackReport
 checkEngineStack budget elf inRuntime = do
-  engine <- either (Left . show) Right (stackDepth elf inRuntime "rb_menu_engine_entry")
+  engine <- either (Left . show) Right (stackDepth elf inRuntime "rb_menu_engine_apply")
   modal <- either (Left . show) Right (stackDepth elf inRuntime "rb_modal_entry")
-  let limit = budgetHeadroom budget - budgetStockMargin budget
-      report = StackReport engine modal limit
-  when (budgetStockMargin budget >= budgetHeadroom budget) (Left "stack bound: the margin exceeds the headroom")
-  unless (engine + modal <= limit)
-    (Left ("stack bound: engine " ++ show engine ++ " + modal dispatcher " ++ show modal ++ " bytes exceed " ++ show limit))
+  let symbol name = maybe (Left ("stack bound: no " ++ name)) (Right . ELF.symbolValue) (find ((== name) . ELF.symbolName) (ELF.elfSymbols elf))
+  bottom <- symbol "__rb_menu_engine_stack_limit"
+  top <- symbol "__rb_menu_engine_stack_top"
+  let margin = budgetStockMargin budget
+      limit = budgetHeadroom budget - margin
+      report = StackReport engine modal limit (top - bottom)
+  when (margin >= budgetHeadroom budget) (Left "stack bound: the margin exceeds the headroom")
+  when (top < bottom) (Left "stack bound: the engine stack ends below its limit")
+  unless (modal <= limit)
+    (Left ("stack bound: modal dispatcher " ++ show modal ++ " bytes exceed " ++ show limit))
+  unless (toInteger engine + toInteger margin <= toInteger (reportEngineStack report))
+    (Left ("stack bound: engine " ++ show engine ++ " + stock margin " ++ show margin ++ " bytes exceed the engine stack's " ++ show (reportEngineStack report)))
   pure report
 

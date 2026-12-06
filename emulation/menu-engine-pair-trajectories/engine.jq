@@ -134,14 +134,13 @@ def engine_reads: [
   ["task1-stack", "00a4c200", 3072]
 ] + render_reads;
 # The stage entry reads the block and the last-move pair and keeps sp at each event; the kind
-# switch's and the seek's lr tell 0xbf95c8's call (and the owned fallback, which resumes there)
-# from the adapter's service calls.
+# switch's lr tells stock 0xbf95c8's call from the nested calls under it.
 def engine_sites($role; $name): [
   ["00d4dd2c", "menu-stage-entry", {"reads": [["009571d0", 1072], ["01467580", 8]], "sp": true}],
   ["00bfa234", "menu-kind-switch", {"lr": true}],
   ["00bfad04", "menu-seek", {"lr": true}],
   ["0063270c", "menu-event-post"]
-] + (if $role == "owned" then [["runtime:rb_menu_engine_guard_failure", "menu-engine-guard-failure"]]
+] + (if $role == "owned" then [["runtime:rb_unit_halt_site", "unit-halt"]]
      elif $role == "stock" then [] else error("role must be stock or owned") end) + render_sites($role; $name) + frame_sites + submission_sites
   # The owned frame step's front store (r2 = the incremented byte), its counterpart of render-osd-increment.
   + (if render_enabled and frame_record != null then [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] else [] end);
