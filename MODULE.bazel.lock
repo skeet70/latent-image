@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "VglBkMwMIW3mCqbsGSplHGcepqai8vKEcrf1FfH1kCs=",
+        "bzlTransitiveDigest": "QIOerIsUDcY4JKHbQLKR7zTx5AUmSOaMEiRhPb1JG90=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -492,6 +492,7 @@
                 "@@//build-support:fujimod-output-clock.patch": "//build-support:fujimod-output-clock.patch",
                 "@@//build-support:fujimod-owned-nand-pages.patch": "//build-support:fujimod-owned-nand-pages.patch",
                 "@@//build-support:fujimod-rprofile-byte-exclusives.patch": "//build-support:fujimod-rprofile-byte-exclusives.patch",
+                "@@//build-support:fujimod-rprofile-substitution.patch": "//build-support:fujimod-rprofile-substitution.patch",
                 "@@//build-support:fujimod-timer-upcount.patch": "//build-support:fujimod-timer-upcount.patch",
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
@@ -535,6 +536,7 @@
                 "@@//build-support:fujimod-output-clock.patch": "//build-support:fujimod-output-clock.patch",
                 "@@//build-support:fujimod-owned-nand-pages.patch": "//build-support:fujimod-owned-nand-pages.patch",
                 "@@//build-support:fujimod-rprofile-byte-exclusives.patch": "//build-support:fujimod-rprofile-byte-exclusives.patch",
+                "@@//build-support:fujimod-rprofile-substitution.patch": "//build-support:fujimod-rprofile-substitution.patch",
                 "@@//build-support:fujimod-timer-upcount.patch": "//build-support:fujimod-timer-upcount.patch",
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
@@ -763,6 +765,7 @@
                 "@@//build-support:fujimod-output-clock.patch": "//build-support:fujimod-output-clock.patch",
                 "@@//build-support:fujimod-owned-nand-pages.patch": "//build-support:fujimod-owned-nand-pages.patch",
                 "@@//build-support:fujimod-rprofile-byte-exclusives.patch": "//build-support:fujimod-rprofile-byte-exclusives.patch",
+                "@@//build-support:fujimod-rprofile-substitution.patch": "//build-support:fujimod-rprofile-substitution.patch",
                 "@@//build-support:fujimod-timer-upcount.patch": "//build-support:fujimod-timer-upcount.patch",
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
@@ -991,6 +994,7 @@
                 "@@//build-support:fujimod-output-clock.patch": "//build-support:fujimod-output-clock.patch",
                 "@@//build-support:fujimod-owned-nand-pages.patch": "//build-support:fujimod-owned-nand-pages.patch",
                 "@@//build-support:fujimod-rprofile-byte-exclusives.patch": "//build-support:fujimod-rprofile-byte-exclusives.patch",
+                "@@//build-support:fujimod-rprofile-substitution.patch": "//build-support:fujimod-rprofile-substitution.patch",
                 "@@//build-support:fujimod-timer-upcount.patch": "//build-support:fujimod-timer-upcount.patch",
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
@@ -1222,6 +1226,7 @@
                 "@@//build-support:fujimod-output-clock.patch": "//build-support:fujimod-output-clock.patch",
                 "@@//build-support:fujimod-owned-nand-pages.patch": "//build-support:fujimod-owned-nand-pages.patch",
                 "@@//build-support:fujimod-rprofile-byte-exclusives.patch": "//build-support:fujimod-rprofile-byte-exclusives.patch",
+                "@@//build-support:fujimod-rprofile-substitution.patch": "//build-support:fujimod-rprofile-substitution.patch",
                 "@@//build-support:fujimod-timer-upcount.patch": "//build-support:fujimod-timer-upcount.patch",
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
@@ -1453,6 +1458,7 @@
                 "@@//build-support:fujimod-output-clock.patch": "//build-support:fujimod-output-clock.patch",
                 "@@//build-support:fujimod-owned-nand-pages.patch": "//build-support:fujimod-owned-nand-pages.patch",
                 "@@//build-support:fujimod-rprofile-byte-exclusives.patch": "//build-support:fujimod-rprofile-byte-exclusives.patch",
+                "@@//build-support:fujimod-rprofile-substitution.patch": "//build-support:fujimod-rprofile-substitution.patch",
                 "@@//build-support:fujimod-timer-upcount.patch": "//build-support:fujimod-timer-upcount.patch",
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
@@ -1917,7 +1923,7 @@
     },
     "//replacement/rtos_timer:synthetic.bzl%synthetic_source_inputs": {
       "general": {
-        "bzlTransitiveDigest": "JyUrJcMJfpbaI5eTUORQeX2Iis7ox95cQEqaK5xUhoo=",
+        "bzlTransitiveDigest": "UydCzOCnuMT1W0mrsD961o8dQBVzNNBi8dL26I1dK4E=",
         "usagesDigest": "zrtiqr84oE8gQiOIVM79HfpfH5LurbKVi9Xi/MZcq9k=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -1929,7 +1935,13 @@
             "attributes": {}
           }
         },
-        "recordedRepoMappingEntries": []
+        "recordedRepoMappingEntries": [
+          [
+            "",
+            "rules_shell",
+            "rules_shell~"
+          ]
+        ]
       }
     },
     "@@apple_support~//crosstool:setup.bzl%apple_cc_configure_extension": {

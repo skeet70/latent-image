@@ -1,0 +1,9 @@
+{ "hooks": [
+  { "address": "0x00bfb028", "handler": "timer_sampler2_on_dispatch" },
+  { "address": "0x00ff7c54", "handler": "timer_sampler2_a0" },
+  { "address": "0x00746834", "handler": "timer_sampler2_b0" },
+  { "address": "0x00f53a50", "handler": "timer_sampler2_a1" },
+  { "address": "0x00f53850", "handler": "timer_sampler2_b1" },
+  { "address": "0x00f53498", "handler": "timer_sampler2_a2" },
+  { "address": "0x00ee99f0", "handler": "timer_sampler2_b2" }
+] }
