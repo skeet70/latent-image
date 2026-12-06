@@ -25,8 +25,11 @@ module Replacement.RtosPlatform.Artifact
   , admitOwnedLinks
   , prunedOwnedReferences
   , RetainedImages (..)
+  , EncodingTable (..)
+  , encodingTables
   , pinRetainedImages
   , retainedUses
+  , bankBodyUses
   , confineChanges
   , stagedLoader
   , containedLoader
@@ -39,7 +42,7 @@ import Data.Bits (complement)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Char (isDigit)
-import Data.List (find)
+import Data.List (find, isPrefixOf, isSuffixOf)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -136,6 +139,8 @@ data StageError
   | OwnedPrunedReference Domain Reference
   | LinkedImageMismatch Domain GuestAddress
   | BankBodySize Int
+  | EncodingTableUnchecked String
+  | EncodingTableRelocation String GuestAddress
   deriving (Eq, Show)
 
 require :: Bool -> StageError -> Either StageError ()
@@ -293,20 +298,64 @@ admitRetained scope union base bytes = case retainedUses scope union base bytes 
   [] -> Right ()
   (domain, use) : _ -> Left (RetainedReference domain use)
 
--- | The stock images 4, 5 and 6 at their load addresses, and the fixed bank body.
+-- | The stock images 4, 5 and 6 at their load addresses, the fixed bank body, and the bank link's relocation
+-- sites when its ELF is given.
 data RetainedImages = RetainedImages
   { retainedStockImages :: [(GuestAddress, B.ByteString)]
   , retainedBankBody :: B.ByteString
+  , retainedBankRelocations :: Maybe (S.Set GuestAddress)
   }
 
 -- | Requires the pinned X-M1 1.50 images 4, 5 and 6.
-pinRetainedImages :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> Either StageError RetainedImages
-pinRetainedImages image4 image5 image6 bankBody = do
+pinRetainedImages :: B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> Maybe (S.Set GuestAddress) -> Either StageError RetainedImages
+pinRetainedImages image4 image5 image6 bankBody relocations = do
   let images = [(0x61c400, "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16", image4),
                 (0xbf1a00, "3cd501c07533938ae4d9347616986fd1649005a588c36b5abf05e36ef4fd892a", image5),
                 (0x1100000, "ee211bdaad39005b4f72e3443a76ca194905381a967cab787d6a4ef14e2d889d", image6)]
   forM_ images $ \(address, digest, bytes) -> require (sha bytes == digest) (StockImageUnpinned (GuestAddress address))
-  pure (RetainedImages [(GuestAddress address, bytes) | (address, _, bytes) <- images] bankBody)
+  pure (RetainedImages [(GuestAddress address, bytes) | (address, _, bytes) <- images] bankBody relocations)
+
+-- | An owned bank static whose words are encodings, not addresses, named by its Rust path.
+data EncodingTable = EncodingTable
+  { encodingPath :: [String]
+  , encodingElement :: String
+  , encodingReason :: String
+  }
+
+encodingTables :: [EncodingTable]
+encodingTables =
+  [ EncodingTable ["xm1_property_service", "property_table", "PROPERTIES"] "table::Entry"
+      "Entry.0 packs a property's kind, bit field, bank offset and default (property_service/src/table.rs Entry::kind)"
+  ]
+
+encodingName :: EncodingTable -> String
+encodingName = foldr1 (\left right -> left ++ "::" ++ right) . encodingPath
+
+-- | The extent of each declared table the bank links, matched on the v0 mangling of its path.
+encodingExtents :: Bank -> [(EncodingTable, Extent)]
+encodingExtents bank =
+  [ (table, Extent (GuestAddress (F.symbolAddress symbol)) (GuestAddress (F.symbolAddress symbol + fromIntegral (F.symbolSize symbol))))
+  | table <- encodingTables
+  , symbol <- bankSymbols bank
+  , F.symbolSize symbol > 0
+  , "_R" `isPrefixOf` F.symbolName symbol
+  , concatMap (\identifier -> show (length identifier) ++ identifier) (encodingPath table) `isSuffixOf` F.symbolName symbol
+  ]
+
+-- | Retained references from the bank body. A declared encoding table's words are not read as addresses;
+-- a relocation inside one refuses, and so does a declared table when the bank's relocations are not given.
+bankBodyUses :: RetainedScope -> Union -> Bank -> RetainedImages -> Either StageError [(Domain, Reference)]
+bankBodyUses scope union bank images = do
+  let tables = encodingExtents bank
+  forM_ tables $ \(table, extent) -> case retainedBankRelocations images of
+    Nothing -> Left (EncodingTableUnchecked (encodingName table))
+    Just sites -> case S.lookupGE (extentStart extent) sites of
+      Just site | extentContains extent site -> Left (EncodingTableRelocation (encodingName table) site)
+      _ -> Right ()
+  pure [ hit
+       | hit@(_, use) <- retainedUses scope union (GuestAddress (bankStart bank)) (retainedBankBody images)
+       , not (any ((`extentContains` referenceSource use) . snd) tables)
+       ]
 
 -- | Owned references whose bytes overlap a pruned entry's word.
 prunedOwnedReferences :: [GuestAddress] -> OwnedLink -> [Reference]
@@ -340,9 +389,12 @@ admit union source linked images = do
   admitted <- admitLinked union source linked
   bank <- either (Left . BankRejected) Right (parseBank (linkedBankSymbols linked))
   require (B.length (retainedBankBody images) == fromIntegral (bankEnd bank - bankStart bank)) (BankBodySize (B.length (retainedBankBody images)))
-  forM_ ([(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains]
-      ++ retainedStockImages images ++ [(GuestAddress (bankStart bank), retainedBankBody images)]) $ \(base, bytes) ->
+  forM_ ([(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains] ++ retainedStockImages images) $ \(base, bytes) ->
     admitRetained (admittedScope admitted) union base bytes
+  bankUses <- bankBodyUses (admittedScope admitted) union bank images
+  case bankUses of
+    [] -> pure ()
+    (domain, use) : _ -> Left (RetainedReference domain use)
   pure admitted
 
 admitLinked :: Union -> CanonicalSource -> Linked -> Either StageError Admitted

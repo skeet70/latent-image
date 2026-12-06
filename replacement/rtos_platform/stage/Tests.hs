@@ -10,6 +10,7 @@ import Data.Bits (complement, xor)
 import Data.IORef (modifyIORef', newIORef, readIORef)
 import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
+import qualified Data.Set as S
 import Data.Word (Word8, Word32)
 import Numeric (showHex)
 import Fixtures (fixtureDat, patternBytes)
@@ -122,7 +123,7 @@ withLink :: Union -> Linked -> Either StageError (CanonicalSource, Admitted, Sta
 withLink union linked = do
   source <- sourceFor
   bank <- either (Left . BankRejected) Right (parseBank (linkedBankSymbols linked))
-  admitted <- admit union source linked (RetainedImages [] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0))
+  admitted <- admit union source linked (RetainedImages [] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0) Nothing)
   staged <- stage admitted
   pure (source, admitted, staged)
 
@@ -313,13 +314,29 @@ main = do
       check "confined candidate changes only the carrier" (confineChanges admitted (stagedDat staged) == Right ())
       let rootStockUnion = synthetic { unionA = (unionA synthetic) { mapRootStock = [Extent (GuestAddress 0x40000) (GuestAddress 0x40600)] } }
           imagesWith word = case parseBank bankSymbolsText of
-            Right bank -> RetainedImages [(GuestAddress 0x61c400, U.putWord32 word)] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0)
-            Left _ -> RetainedImages [] B.empty
+            Right bank -> RetainedImages [(GuestAddress 0x61c400, U.putWord32 word)] (B.replicate (fromIntegral (bankEnd bank - bankStart bank)) 0) Nothing
+            Left _ -> RetainedImages [] B.empty Nothing
       expectLeft "a stock image word reaching a word Root left stock and pooling overwrites refuses admission"
         (\err -> case err of RetainedReference DomainA (Reference (GuestAddress 0x61c400) AddressWord _) -> True; _ -> False)
         (admit rootStockUnion source (linkedFor synthetic) (imagesWith 0x40460))
       check "a stock image word outside the retained scope passes admission"
         (either (const False) (const True) (admit rootStockUnion source (linkedFor synthetic) (imagesWith 0x40600)))
+      let tableAt = bodyStart + 0x20
+          tableSymbols = bankSymbolsText <> symbolRow tableAt 8 "_RNvNtCs1a2b3c_20xm1_property_service14property_table10PROPERTIES" <> C.pack "\n"
+          tableLinked = (linkedFor synthetic) { linkedBankSymbols = tableSymbols }
+          bodyWith offset = B.replicate offset 0 <> U.putWord32 0x40460 <> B.replicate (0x40 - offset - 4) 0
+          bankImages offset relocations = RetainedImages [] (bodyWith offset) relocations
+      check "a carrier-valued word inside a declared encoding table passes admission"
+        (either (const False) (const True) (admit rootStockUnion source tableLinked (bankImages 0x24 (Just S.empty))))
+      expectLeft "the same word in owned bank bytes outside a declared table refuses admission"
+        (\err -> case err of RetainedReference DomainA (Reference (GuestAddress at) AddressWord _) -> at == bodyStart + 0x30; _ -> False)
+        (admit rootStockUnion source tableLinked (bankImages 0x30 (Just S.empty)))
+      expectLeft "a relocated word inside a declared encoding table refuses admission"
+        (\err -> case err of EncodingTableRelocation _ (GuestAddress at) -> at == tableAt + 4; _ -> False)
+        (admit rootStockUnion source tableLinked (bankImages 0x24 (Just (S.singleton (GuestAddress (tableAt + 4))))))
+      expectLeft "a declared encoding table without the bank's relocations refuses admission"
+        (\err -> case err of EncodingTableUnchecked _ -> True; _ -> False)
+        (admit rootStockUnion source tableLinked (bankImages 0x24 Nothing))
       check "staged loader differs from stock" (stagedLoader staged DomainA /= sourceLoaders source M.! DomainA)
       check "staged loader B differs from stock" (stagedLoader staged DomainB /= sourceLoaders source M.! DomainB)
       case canonicalSource (stagedDat staged) (stagedLoader staged DomainA) (stagedLoader staged DomainB) of

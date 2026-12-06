@@ -16,7 +16,7 @@ import qualified FujiAF.Host as H
 import Numeric (readHex)
 import Replacement.RtosOwnFirst.Regions (Domain (..), Extent (..), GuestAddress (..), domains, domainLabel, domainLoaderBase, extentBytes, extentEnd, extentStart, hexText)
 import Replacement.RtosPlatform.Artifact
-import Replacement.RtosPlatform.Bank (Bank (..), parseBank)
+import Replacement.RtosPlatform.Bank (parseBank)
 import Replacement.RtosPlatform.Retained
 import Replacement.RtosPlatform.Union
 import System.Directory (createDirectory, doesPathExist)
@@ -72,7 +72,10 @@ fitValue union = object
 
 main :: IO ()
 main = do
-  args <- getArgs
+  arguments <- getArgs
+  let (bankElf, args) = case arguments of
+        command : "--bank-elf" : path : rest -> (Just path, command : rest)
+        _ -> (Nothing, arguments)
   case args of
     ["fit", carriersPath] -> do
       union <- either (H.failH . show) pure . parseUnion =<< readInput carriersPath
@@ -91,13 +94,13 @@ main = do
         , "b" .= map runValue (runsByDomain M.! DomainB)
         ]) <> L.singleton 10)
     "retained-references" : inputs@[_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _] -> do
-      (union, linked, source, images) <- readStage inputs
+      (union, linked, source, images) <- readStage bankElf inputs
       admitted <- either (H.failH . show) pure (admitLinked union source linked)
       bank <- either (H.failH . show) pure (parseBank (linkedBankSymbols linked))
       let scope = admittedScope admitted
-          scanned = [(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains]
-            ++ retainedStockImages images ++ [(GuestAddress (bankStart bank), retainedBankBody images)]
-      L.putStr (J.encode [referenceValue hit | (base, bytes) <- scanned, hit <- retainedUses scope union base bytes] <> L.singleton 10)
+          scanned = [(domainLoaderBase domain, sourceLoaders source M.! domain) | domain <- domains] ++ retainedStockImages images
+      bankHits <- either (H.failH . show) pure (bankBodyUses scope union bank images)
+      L.putStr (J.encode (map referenceValue ([hit | (base, bytes) <- scanned, hit <- retainedUses scope union base bytes] ++ bankHits)) <> L.singleton 10)
     ["owned-references", carriersPath, elfA, elfB] -> do
       union <- either (H.failH . show) pure . parseUnion =<< readInput carriersPath
       hits <- forM (zip domains [elfA, elfB]) $ \(domain, path) -> do
@@ -122,7 +125,7 @@ main = do
           related reference = any (overlaps (referenceBytes reference)) ranges
       L.putStr (J.encode (object ["sha256" .= digest, "references" .= map addressReferenceValue (nub (filter related references))]) <> L.singleton 10)
     "stage" : inputs@[_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, output] -> do
-      (union, linked, source, images) <- readStage (init inputs)
+      (union, linked, source, images) <- readStage bankElf (init inputs)
       admitted <- either (H.failH . show) pure (admit union source linked images)
       staged <- either (H.failH . show) pure (stage admitted)
       exists <- doesPathExist output
@@ -134,12 +137,12 @@ main = do
       L.writeFile (output </> "bank-entries.json") (J.encode (map bankEntryValue (stagedBankEntries staged)) <> L.singleton 10)
       L.writeFile (output </> "protected-fetch-words.json") (J.encode
         [address | domain <- domains, GuestAddress address <- mapStockWords (domainMap union domain)] <> L.singleton 10)
-    _ -> H.failH "usage: stage-platform fit CARRIERS | root-stock STOCK_DAT STOCK_LOADER_A STOCK_LOADER_B ROOT_DAT ROOT_LOADER_A ROOT_LOADER_B | owned-references CARRIERS ELF_A ELF_B | formed-references ELF_A ELF_B | scan-addresses FILE (elf|RAW_BASE) (START END)... | retained-references STAGE_INPUTS | stage STAGE_INPUTS NEW_OUTPUT_DIRECTORY, where STAGE_INPUTS = CARRIERS BIN_A ELF_A SYMBOLS_A DISASM_A PLACEMENT_A BIN_B ELF_B SYMBOLS_B DISASM_B PLACEMENT_B BANK_SYMBOLS SOURCE_DAT LOADER_A LOADER_B STOCK_IMAGE4 STOCK_IMAGE5 STOCK_IMAGE6 BANK_BODY"
+    _ -> H.failH "usage: stage-platform fit CARRIERS | root-stock STOCK_DAT STOCK_LOADER_A STOCK_LOADER_B ROOT_DAT ROOT_LOADER_A ROOT_LOADER_B | owned-references CARRIERS ELF_A ELF_B | formed-references ELF_A ELF_B | scan-addresses FILE (elf|RAW_BASE) (START END)... | retained-references [--bank-elf BANK_ELF] STAGE_INPUTS | stage [--bank-elf BANK_ELF] STAGE_INPUTS NEW_OUTPUT_DIRECTORY, where STAGE_INPUTS = CARRIERS BIN_A ELF_A SYMBOLS_A DISASM_A PLACEMENT_A BIN_B ELF_B SYMBOLS_B DISASM_B PLACEMENT_B BANK_SYMBOLS SOURCE_DAT LOADER_A LOADER_B STOCK_IMAGE4 STOCK_IMAGE5 STOCK_IMAGE6 BANK_BODY"
   where
     isLeft (Left _) = True
     isLeft _ = False
     readOwned path = either H.failH pure . parseOwnedLink =<< readInput path
-    readStage inputs = case inputs of
+    readStage bankElfPath inputs = case inputs of
       [carriersPath, binA, elfA, symA, disA, placeA, binB, elfB, symB, disB, placeB, bankSymbols, datPath, loaderAPath, loaderBPath, image4Path, image5Path, image6Path, bankBodyPath] -> do
         union <- either (H.failH . show) pure . parseUnion =<< readInput carriersPath
         ownedA <- readOwned elfA
@@ -149,7 +152,8 @@ main = do
         image5 <- readInput image5Path
         image6 <- readInput image6Path
         bankBody <- readInput bankBodyPath
-        images <- either (H.failH . show) pure (pinRetainedImages image4 image5 image6 bankBody)
+        relocations <- traverse (\path -> either H.failH pure . relocationSites =<< readInput path) bankElfPath
+        images <- either (H.failH . show) pure (pinRetainedImages image4 image5 image6 bankBody relocations)
         bankSymbolsBytes <- readInput bankSymbols
         source <- either (H.failH . show) pure =<< (canonicalSource <$> readInput datPath <*> readInput loaderAPath <*> readInput loaderBPath)
         spansA <- either H.failH pure . placementSpans =<< readInput placeA

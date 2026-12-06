@@ -8,6 +8,7 @@ module Replacement.RtosPlatform.Retained
   , ownedLink
   , parseOwnedLink
   , ownedReferences
+  , relocationSites
   ) where
 
 import qualified A32 as A
@@ -99,6 +100,13 @@ ownedLink elf = do
 
 parseOwnedLink :: B.ByteString -> Either String OwnedLink
 parseOwnedLink bytes = ownedLink =<< E.parseElf bytes
+
+-- | The site of every relocation record of a linked image.
+relocationSites :: B.ByteString -> Either String (S.Set GuestAddress)
+relocationSites bytes = do
+  elf <- E.parseElf bytes
+  records <- E.relocationRecords elf
+  pure (S.fromList [GuestAddress (E.relocationSite r) | r <- records])
 
 -- | Absolute addresses owned code holds: relocations to absolute symbols, unrelocated words,
 -- out-of-section branches and PC-relative loads, and every value a register receives from
