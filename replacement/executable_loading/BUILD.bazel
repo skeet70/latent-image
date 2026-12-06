@@ -141,8 +141,10 @@ haskell_library(
         "//emulation:composed-unit",
         "//host:base",
         "//host:bytestring",
+        "//host/firmware:bank-allowlist",
         "//replacement/file_service:native-lib",
         "//replacement/fixed_image:contract",
+        "//replacement/saclac:saclac-artifact",
         "//replacement/saclac:saclac-render-unit",
     ],
 )

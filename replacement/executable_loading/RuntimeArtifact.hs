@@ -1,9 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Independent contract over a staged Root bank that links the task60 loading
 -- owner: canonical image4 plus exactly the published loading and decoder veneers,
--- the scanout entry branches, the composed render unit's rows, file-service words
--- inside its retired extents, the fixed record carrying the admitted body/BSS, and
--- the explicit qualification policy.
+-- the scanout entry branches, the composed render unit's rows, the heap-extend
+-- branches, file-service words inside its retired extents, the fixed record
+-- carrying the admitted body/BSS, and the explicit qualification policy.
 module Main (main) where
 
 import Control.Monad (forM, forM_)
@@ -127,7 +127,8 @@ main = do
       scanoutSymbols <- H.readRegular (64 * 1024 * 1024) symbolsPath
       scanout <- either (H.failH . show) pure (Scanout.canonicalPublications image scanoutSymbols)
       renderUnit <- either H.failH pure (renderUnitRows elf rowsBytes image4Rows)
-      classes <- either H.failH pure (classifyImage4 veneers [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit image4Rows)
+      heapBreak <- either H.failH pure (heapBreakRows elf image4Rows)
+      classes <- either H.failH pure (classifyImage4 (Expected veneers [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit heapBreak) image4Rows)
       expected <- either (H.failH . show) pure (applyPublications Image4 (LoadAddress 0x61c400) (reservationPublications ++ rows) image)
       candidate <- H.readRegular (64 * 1024 * 1024) candidatePath
       parsed <- either H.failH pure (U.parseContainer candidate)
@@ -172,6 +173,7 @@ main = do
         , "entries" .= exports
         , "publications" .= rowsValue (reservationPublications ++ rows)
         , "render_unit_publications" .= rowsValue (classRenderUnit classes)
+        , "heap_break_publications" .= rowsValue (classHeapBreak classes)
         , "deadline_policy" .= object ["scope" .= scope, "timeout_ms" .= timeout, "counts_per_millisecond" .= (3000 :: Int), "timer_contract" .= ("reports/xm1-timer-interrupt-laws.md#1" :: String), "formed_once_per_request" .= True, "cleanup_budget" .= (0 :: Int)]
         , "drain_scope" .= if scope == "fujimod-3d90035d" then ("FujiMod-3d90035d-synchronous-copy-only" :: String) else "synthetic-external-quiescence-control"
         ]))
