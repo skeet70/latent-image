@@ -1,7 +1,7 @@
 //! The general heap's break extensions, logged by every machine when `XM1_HEAP_LOG` names a directory: one
-//! `heap-PID-N.jsonl` per machine, a line per entry to `runtime_extend_heap_break` (`0x72b110`, r1 the increment) and
-//! per return to newlib's `malloc_extend_top` (`0x89d110`, `0x89d188`: r0 the old break or -1, r11 the request),
-//! each with the break word `0x829a08` at that point.
+//! `heap-PID-N.jsonl` per machine, a line with the break word `0x829a08` when the machine starts, then a line per entry
+//! to `runtime_extend_heap_break` (`0x72b110`, r1 the increment) and per return to newlib's `malloc_extend_top`
+//! (`0x89d110`, `0x89d188`: r0 the old break or -1, r11 the request), each with the break word at that point.
 use fujimod_emulator::board::observation::InstructionPoints;
 use fujimod_emulator::session::Session;
 use fujimod_emulator_cpu::{Register, arm};
@@ -23,6 +23,7 @@ static MACHINES: AtomicU32 = AtomicU32::new(0);
 #[derive(Serialize, Debug, PartialEq, Eq)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum Event {
+    Start { instructions: u64, break_word: u32 },
     Entry { instructions: u64, core: usize, increment: u32, break_word: u32 },
     Return { instructions: u64, core: usize, site: u32, result: u32, request: u32, break_word: u32 },
 }
@@ -51,6 +52,9 @@ impl Collector {
         std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", Path::new(&directory).display()))?;
         std::fs::File::create(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         let mut collector = Self { points: Vec::new(), suspended_resume: vec![None; session.board.instruction_counts().len()], path };
+        let mut bytes = [0; 4];
+        session.board.read_physical(BREAK, &mut bytes)?;
+        collector.append(&Event::Start { instructions: session.board.instruction_counts().iter().sum(), break_word: u32::from_le_bytes(bytes) })?;
         collector.rearm(session)?;
         Ok(Some(collector))
     }

@@ -333,14 +333,12 @@ run() {
   guest "$name" "$role" "${3:-}" "$runs/$dir-runtime" "$runs/$dir-viewer.log" "$runs/$dir-run.json"
 }
 
-# heap.jq over RECEIPT's session and observations into $O/heap/DIR.json; a route without one fails.
+# heap.jq over the guest's XM1_HEAP_LOG directory $O/heap/DIR.log into $O/heap/DIR.json; a guest without a log fails.
 heap_summary() {
-  local receipt="$1" output="$O/heap/$2.json"
-  mkdir -p "$O/heap"
-  jq -n --slurpfile session "$receipt/emulator-session.json" --slurpfile observations <(jq -s . "$receipt"/e2e-observation-*.json) \
-    -f emulation/menu-engine-pair-trajectories/heap.jq > "$output.partial" && mv "$output.partial" "$output" \
-    || { rm -f "$output.partial"; printf '%s: no heap facts\n' "$2" >&2; return 2; }
-  printf '%s heap %s\n' "$2" "$(jq -c '{peak_break, refused_sbrk}' "$output")"
+  local output="$O/heap/$1.json"
+  jq -n '[inputs | .file = input_filename]' "$O/heap/$1.log"/heap-*.jsonl | jq -f emulation/menu-engine-pair-trajectories/heap.jq > "$output.partial" \
+    && mv "$output.partial" "$output" || { rm -f "$output.partial"; printf '%s: no heap facts\n' "$1" >&2; return 2; }
+  printf '%s heap %s\n' "$1" "$(jq -c '{peak_break, refused_sbrk, unreturned}' "$output")"
 }
 
 # Runs ROLE's guest into the receipt $runs4/NAME-ROLE[-SUFFIX] and binds a passing receipt's admission.
@@ -356,6 +354,8 @@ guest() {
   [ -n "${RENDER_VIEWER_GHCRTS:-}" ] && launch+=("GHCRTS=$RENDER_VIEWER_GHCRTS")
   [ -n "${XM1_EMULATOR_SLOTS:-}" ] && launch+=("XM1_EMULATOR_SLOTS=$XM1_EMULATOR_SLOTS")
   composed_environment "$role" || return 2
+  rm -rf "$O/heap/$dir.log" "$O/heap/$dir.json"
+  launch+=("XM1_HEAP_LOG=$(realpath -m "$O/heap/$dir.log")")
   started=$(date +%s%N)
   "${launch[@]}" devenv shell -- bazel-bin/emulation/xm1-viewer "${GUEST[@]}" \
     < /dev/null > "$log" 2>&1
@@ -366,7 +366,7 @@ guest() {
     '{name:$name,role:$role,guest_exit_code:$status,started_unix_ns:$started,finished_unix_ns:$finished,elapsed_ns:$elapsed}' \
     > "$record"
   printf '%s exit=%s\n' "$dir" "$run_status"
-  heap_summary "$runs/$dir" "$dir" || return 2
+  heap_summary "$dir" || return 2
   if [ "$run_status" -eq 0 ]; then
     admission_run bind "$name" "$role" --receipt "$runs/$dir" || return 2
   fi
