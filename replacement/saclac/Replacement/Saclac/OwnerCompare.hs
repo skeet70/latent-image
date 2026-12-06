@@ -62,18 +62,18 @@ bindingJson (ReleaseProved receipt count) = object
 bindImage :: VerifiedSections -> LayoutRoot -> Either String Image
 bindImage (VerifiedSections elf sidecar) = bindLayout ByteIdentical elf sidecar
 
-bindReleaseImage :: Maybe FilePath -> Elf -> Elf -> ReleaseReceipt -> B.ByteString -> LayoutRoot -> ExceptT String IO Image
-bindReleaseImage compiler elf sidecar receipt transcript layout = do
+bindReleaseImage :: Elf -> Elf -> ReleaseReceipt -> B.ByteString -> LayoutRoot -> ExceptT String IO Image
+bindReleaseImage elf sidecar receipt transcript layout = do
   unless (sha256 (elfBytes elf) == releaseElfHash receipt) (throwE "layout receipt staged ELF digest differs")
   unless (sha256 (elfBytes sidecar) == debugElfHash receipt) (throwE "layout receipt debug ELF digest differs")
   unless (sha256 transcript == releaseLayoutHash receipt) (throwE "layout receipt compiler transcript digest differs")
   (count, tuples) <- ExceptT (pure (verifyReleaseLayout transcript layout))
-  unless (null tuples) $ case (compiler, releaseRustcHash receipt) of
-    (Just path, Just expected) -> do
+  unless (null tuples) $ case releaseRustc receipt of
+    Just (path, expected) -> do
       digest <- lift (sha256 <$> B.readFile path)
       unless (digest == expected) (throwE "release tuple compiler digest differs")
       ExceptT (proveTuples path tuples)
-    _ -> throwE "release tuple layout requires OWNER_RUSTC and rustc_sha256 in the receipt"
+    Nothing -> throwE "release tuple layout requires rustc_path and rustc_sha256 in the receipt"
   ExceptT (pure (bindLayout (ReleaseProved receipt count) elf sidecar layout))
 
 bindLayout :: LayoutBinding -> Elf -> Elf -> LayoutRoot -> Either String Image

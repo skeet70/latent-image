@@ -20,13 +20,16 @@ data ReleaseReceipt = ReleaseReceipt
   { releaseElfHash :: String
   , debugElfHash :: String
   , releaseLayoutHash :: String
-  , releaseRustcHash :: Maybe String
+  -- | The compiler that wrote the transcript: its path and SHA-256.
+  , releaseRustc :: Maybe (FilePath, String)
   }
 
 instance FromJSON ReleaseReceipt where
-  parseJSON = withObject "rustc layout receipt" $ \row -> ReleaseReceipt
-    <$> row .: "release_elf_sha256" <*> row .: "debug_elf_sha256" <*> row .: "release_layout_sha256"
-    <*> row .:? "rustc_sha256"
+  parseJSON = withObject "rustc layout receipt" $ \row -> do
+    path <- row .:? "rustc_path"
+    hash <- row .:? "rustc_sha256"
+    ReleaseReceipt <$> row .: "release_elf_sha256" <*> row .: "debug_elf_sha256" <*> row .: "release_layout_sha256"
+      <*> pure ((,) <$> path <*> hash)
 
 data Row = Member String Int | Variant String Int | Pad Int | EndPad Int | Discriminant Int
   deriving (Eq, Show)
