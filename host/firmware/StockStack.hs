@@ -269,7 +269,7 @@ data Returning = Returns | NeverReturns deriving (Eq, Show)
 eitherReturns :: Returning -> Returning -> Returning
 eitherReturns a b = if a == Returns || b == Returns then Returns else NeverReturns
 
-data Result = Result StackDepth [Word32] [Word32] (S.Set Condition) (S.Set Word32) Reach Returning
+data Result = Result StackDepth (S.Set Word32) [Word32] (S.Set Condition) (S.Set Word32) Reach Returning
 
 type Memo = M.Map Word32 (Either StackRefusal Result)
 
@@ -287,13 +287,13 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
     go memo (entry : rest) =
       let (result, memo') = depthOf memo [] entry
        in (entry, report <$> result) : go memo' rest
-    report (Result depth reached chain conditions entered _ _) = StackReport depth (S.toList (S.fromList reached)) chain conditions (S.toList entered)
+    report (Result depth reached chain conditions entered _ _) = StackReport depth (S.toList reached) chain conditions (S.toList entered)
 
     resumes = S.fromList (map supervisorResume (supervisorEntries indirect))
 
     depthOf :: Memo -> [Word32] -> Word32 -> (Either StackRefusal Result, Memo)
     depthOf memo stack entry
-      | Just depth <- M.lookup entry supplied = (Right (Result depth [entry] [entry] S.empty S.empty Anywhere Returns), memo)
+      | Just depth <- M.lookup entry supplied = (Right (Result depth (S.singleton entry) [entry] S.empty S.empty Anywhere Returns), memo)
       | Just known <- M.lookup entry memo = (known, memo)
       | entry `elem` stack = (Left (Recursion (reverse (entry : stack))), memo)
       | owned code entry = (Left (OwnedCode entry), memo)
@@ -305,7 +305,7 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
     -- tracked registers with the condition outcomes the path has assumed since flags were last set.
     walk :: Memo -> [Word32] -> Word32 -> (Either StackRefusal Result, Memo)
     walk memo0 stack entry = loop memo0 [(entry, 0, Nothing, Machine entryRegisters M.empty (Slots M.empty) Nothing)] M.empty S.empty
-      (Result (StackDepth 0) [] [entry] S.empty (S.singleton entry) (Above 0) NeverReturns)
+      (Result (StackDepth 0) S.empty [entry] S.empty (S.singleton entry) (Above 0) NeverReturns)
       where
         entryRegisters = M.fromList [(A32.lr, EntryLink), (framePointer, CallerFrame)]
         loop :: Memo -> [(Word32, Int, Maybe Int, Machine)] -> M.Map Word32 (Int, Maybe Int) -> S.Set (Word32, Machine) -> Result
@@ -318,7 +318,7 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
           | S.member address (switchEnds switches) || S.member address resumes = loop memo rest offsets' seen' (returned best')
           | Just (StackDepth depth) <- M.lookup address supplied =
               loop memo rest offsets' seen'
-                (deeper best (Result (StackDepth (fromIntegral offset + depth)) [address] [entry, address] S.empty S.empty Anywhere Returns))
+                (deeper best (Result (StackDepth (fromIntegral offset + depth)) (S.singleton address) [entry, address] S.empty S.empty Anywhere Returns))
           | owned code address = (Left (OwnedCode address), memo)
           | otherwise = case codeWord code address of
               Nothing -> (Left (NoCode address), memo)
@@ -355,9 +355,9 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
                        in case result of
                             Left refusal -> (Left refusal, m')
                             Right (Result (StackDepth depth) more chain extra entered calleeReach calleeReturns) ->
-                              let candidate = Result (StackDepth (fromIntegral at + depth)) [] (entry : chain) S.empty entered (shifted at calleeReach) NeverReturns
-                               in (Right (deeper deepest candidate, reached ++ more, S.union conditions extra, widest reach (shifted (at - offset) calleeReach), eitherReturns returns calleeReturns), m')
-                  (outcome, memo'') = foldl visit (Right (best', [], S.empty, Above 0, NeverReturns), memo') targets
+                              let candidate = Result (StackDepth (fromIntegral at + depth)) S.empty (entry : chain) S.empty entered (shifted at calleeReach) NeverReturns
+                               in (Right (deeper deepest candidate, S.union reached more, S.union conditions extra, widest reach (shifted (at - offset) calleeReach), eitherReturns returns calleeReturns), m')
+                  (outcome, memo'') = foldl visit (Right (best', S.empty, S.empty, Above 0, NeverReturns), memo') targets
                in case outcome of
                     Left refusal -> (Left refusal, memo'')
                     Right (deepest, reached, conditions, reach, returns) -> k memo'' (addReached reached (addConditions conditions deepest)) reach returns
@@ -503,7 +503,7 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
                         candidate
                           | register `elem` writes (address - 4 * back) w || isBranch candidate -> Nothing
                           | otherwise -> constantAt register (back + 1) limit
-            atOffset value = Result (StackDepth (fromIntegral value)) [] [entry] S.empty S.empty (Above 0) NeverReturns
+            atOffset value = Result (StackDepth (fromIntegral value)) S.empty [entry] S.empty S.empty (Above 0) NeverReturns
 
     clobber registers = foldr M.delete registers [A32.Reg n | n <- [0 .. 3] ++ [12, 14]]
 
@@ -706,9 +706,9 @@ stockDepths code (Supplied supplied) indirect switches entries = go M.empty entr
     deeper a@(Result (StackDepth x) reachedA _ condA enteredA reachA returnsA) b@(Result (StackDepth y) reachedB _ condB enteredB reachB returnsB) =
       let pick = if y > x then b else a
           Result depth _ chain _ _ _ _ = pick
-       in Result depth (reachedA ++ reachedB) chain (S.union condA condB) (S.union enteredA enteredB) (widest reachA reachB) (eitherReturns returnsA returnsB)
+       in Result depth (S.union reachedA reachedB) chain (S.union condA condB) (S.union enteredA enteredB) (widest reachA reachB) (eitherReturns returnsA returnsB)
     addConditions extra (Result depth reached chain conditions entered reach returns) = Result depth reached chain (S.union conditions extra) entered reach returns
-    addReached more (Result depth reached chain conditions entered reach returns) = Result depth (reached ++ more) chain conditions entered reach returns
+    addReached more (Result depth reached chain conditions entered reach returns) = Result depth (S.union reached more) chain conditions entered reach returns
     addReach extra (Result depth reached chain conditions entered reach returns) = Result depth reached chain conditions entered (widest reach extra) returns
     returned (Result depth reached chain conditions entered reach _) = Result depth reached chain conditions entered reach Returns
 
