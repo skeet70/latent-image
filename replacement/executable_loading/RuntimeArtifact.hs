@@ -1,8 +1,9 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Independent contract over a staged Root bank that links the task60 loading
 -- owner: canonical image4 plus exactly the published loading and decoder veneers,
--- the scanout entry branches and file-service words inside its retired extents, the
--- fixed record carrying the admitted body/BSS, and the explicit qualification policy.
+-- the scanout entry branches, the composed render unit's rows, file-service words
+-- inside its retired extents, the fixed record carrying the admitted body/BSS, and
+-- the explicit qualification policy.
 module Main (main) where
 
 import Control.Monad (forM, forM_)
@@ -11,18 +12,16 @@ import Data.Aeson.Types (parseEither)
 import Data.Bits ((.&.), (.|.), complement)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (partition, sort)
 import Data.Word (Word32)
 import Emulation.Sha256 (sha256, sha256Hex)
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import FujiAF.JSON (encodeCanonical)
 import qualified FujiAF.UpdateContainer as U
+import Replacement.ExecutableLoading.Image4Classes
 import Replacement.FixedImage.Layout
 import Replacement.FixedImage.Record
 import qualified Replacement.DisplayScanout.Artifact as Scanout
-import qualified Replacement.FileService.Native as FileService
-import qualified Replacement.FileService.StockRole as StockRole
 import System.Environment (getArgs, getEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath ((</>))
@@ -85,9 +84,8 @@ branch site target = do
   H.ensure (offset `mod` 4 == 0 && offset >= -0x2000000 && offset < 0x2000000) "entry veneer leaves A32 branch range"
   pure (0xea000000 .|. (fromInteger (offset `div` 4) .&. 0xffffff))
 
-readRows :: FilePath -> IO [Publication]
-readRows path = do
-  bytes <- H.readRegular (16 * 1024 * 1024) path
+readRows :: B.ByteString -> IO [Publication]
+readRows bytes = do
   values <- either H.failH pure (eitherDecodeStrict' bytes :: Either String [Value])
   forM values $ \value -> do
     (address, old, new) <- either H.failH pure $ parseEither (withObject "publication" $ \row ->
@@ -101,7 +99,7 @@ main :: IO ()
 main = do
   args <- getArgs
   case args of
-    ["contract", decoder, sourcePath, stagingPath, imagePath, bodyPath, symbolsPath, rowsPath, candidatePath, scope, timeoutText, output] -> do
+    ["contract", "--bank-elf", elfPath, decoder, sourcePath, stagingPath, imagePath, bodyPath, symbolsPath, rowsPath, candidatePath, scope, timeoutText, output] -> do
       timeout <- maybe (H.failH "stock-wrapper timeout is not a Word32 millisecond count") pure (readMaybe timeoutText :: Maybe Word32)
       H.ensure (timeout /= 0) "stock-wrapper timeout must be nonzero"
       H.ensure (scope `elem` ["fujimod-3d90035d", "synthetic-retention-control"]) "unknown qualification policy scope"
@@ -117,22 +115,19 @@ main = do
       let timeoutOffset = toInteger (F.symbolAddress timeoutSymbol) - toInteger (imageBase + headerBytes)
       H.ensure (F.symbolSize timeoutSymbol == 4 && timeoutOffset >= 0 && timeoutOffset + 4 <= toInteger (B.length body)
         && U.word32At body (fromInteger timeoutOffset) == timeout) "declared stock-wrapper timeout is not the linked configuration"
-      rows <- readRows rowsPath
+      rowsBytes <- H.readRegular (16 * 1024 * 1024) rowsPath
+      rows <- readRows rowsBytes
+      elf <- H.readRegular (64 * 1024 * 1024) elfPath
       let word address = U.word32At image (fromIntegral (address - 0x61c400))
-          image4Rows = [(address, old, new) | Publication Image4 address old new <- rows]
+          image4Rows = [row | row@(Publication Image4 _ _ _) <- rows]
       veneers <- forM [minBound .. maxBound :: Entry] $ \entry -> do
         target <- F.symbolAddress <$> symbol symbols (entryName entry)
         new <- branch (entryAddress entry) target
-        pure (entryAddress entry, word (entryAddress entry), new)
+        pure (Publication Image4 (entryAddress entry) (word (entryAddress entry)) new)
       scanoutSymbols <- H.readRegular (64 * 1024 * 1024) symbolsPath
       scanout <- either (H.failH . show) pure (Scanout.canonicalPublications image scanoutSymbols)
-      let scanoutRows = [(address, old, new) | Scanout.Publication address old new <- scanout]
-          (loadingRows, unitRows) = partition (\(address, _, _) -> address `elem` map entryAddress [minBound .. maxBound]) image4Rows
-          (scanoutPublished, fileServiceRows) = partition (\(address, _, _) -> address `elem` [address' | (address', _, _) <- scanoutRows]) unitRows
-          retired address = any (`FileService.extentContains` address) StockRole.retiredRegions
-      H.ensure (sort loadingRows == sort veneers) "image4 publications are not exactly the loading and decoder veneers"
-      H.ensure (sort scanoutPublished == sort scanoutRows) "image4 publications are not exactly the scanout entry branches"
-      H.ensure (all (\(address, _, _) -> retired address) fileServiceRows) "an image4 publication lies outside the loading, decoder, scanout and file-service sites"
+      renderUnit <- either H.failH pure (renderUnitRows elf rowsBytes image4Rows)
+      classes <- either H.failH pure (classifyImage4 veneers [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit image4Rows)
       expected <- either (H.failH . show) pure (applyPublications Image4 (LoadAddress 0x61c400) (reservationPublications ++ rows) image)
       candidate <- H.readRegular (64 * 1024 * 1024) candidatePath
       parsed <- either H.failH pure (U.parseContainer candidate)
@@ -176,7 +171,8 @@ main = do
         , "bss" .= [bssStart, bssEnd]
         , "entries" .= exports
         , "publications" .= rowsValue (reservationPublications ++ rows)
+        , "render_unit_publications" .= rowsValue (classRenderUnit classes)
         , "deadline_policy" .= object ["scope" .= scope, "timeout_ms" .= timeout, "counts_per_millisecond" .= (3000 :: Int), "timer_contract" .= ("reports/xm1-timer-interrupt-laws.md#1" :: String), "formed_once_per_request" .= True, "cleanup_budget" .= (0 :: Int)]
         , "drain_scope" .= if scope == "fujimod-3d90035d" then ("FujiMod-3d90035d-synchronous-copy-only" :: String) else "synthetic-external-quiescence-control"
         ]))
-    _ -> H.failH "usage: runtime-artifact contract FFLZD CANONICAL_DAT STAGING_DAT CANONICAL_IMAGE4 FIXED_BODY SYMBOLS PUBLICATIONS_JSON CANDIDATE SCOPE TIMEOUT_MS OUTPUT"
+    _ -> H.failH "usage: runtime-artifact contract --bank-elf BANK_ELF FFLZD CANONICAL_DAT STAGING_DAT CANONICAL_IMAGE4 FIXED_BODY SYMBOLS PUBLICATIONS_JSON CANDIDATE SCOPE TIMEOUT_MS OUTPUT"

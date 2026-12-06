@@ -1,4 +1,4 @@
-load("@rules_haskell//haskell:defs.bzl", "haskell_binary")
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -132,11 +132,52 @@ genrule(
     for variant in ["native", "retention"]
 ]
 
+haskell_library(
+    name = "image4-classes",
+    srcs = ["Replacement/ExecutableLoading/Image4Classes.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:composed-unit",
+        "//host:base",
+        "//host:bytestring",
+        "//replacement/file_service:native-lib",
+        "//replacement/fixed_image:contract",
+        "//replacement/saclac:saclac-render-unit",
+    ],
+)
+
+haskell_test(
+    name = "image4-classes-tests",
+    size = "small",
+    srcs = ["Image4ClassesTests.hs"],
+    args = [
+        "$(rootpath //replacement/saclac:saclac-image.elf)",
+        "$(rootpath //replacement/saclac:saclac-image.symbols)",
+    ],
+    data = [
+        "//replacement/saclac:saclac-image.elf",
+        "//replacement/saclac:saclac-image.symbols",
+    ],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":image4-classes",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:first-stage",
+        "//replacement/file_service:native-lib",
+        "//replacement/fixed_image:contract",
+        "//replacement/saclac:saclac-render-unit",
+    ],
+)
+
 haskell_binary(
     name = "runtime-artifact",
     srcs = ["RuntimeArtifact.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
     deps = [
+        ":image4-classes",
         "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
@@ -147,7 +188,6 @@ haskell_binary(
         "//host:json",
         "//host:update-container",
         "//replacement/display_scanout:display-scanout-artifact",
-        "//replacement/file_service:native-lib",
         "//replacement/fixed_image:contract",
     ],
 )

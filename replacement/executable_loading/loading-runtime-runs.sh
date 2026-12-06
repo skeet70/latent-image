@@ -39,7 +39,7 @@ stage() {
     "$out/platform/candidate.DAT" "$out/artifact/runtime.bin" "$image.symbols" "$out/publications.json" \
     "$out/platform/bank-entries.json" "$CARRIERS" \
     "$B/replacement/first_stage/first-stage-fixed-image.symbols" "$out/candidate.DAT"
-  "$L/runtime-artifact" contract "$B/lz/fflzd" "$DAT" "$out/platform/candidate.DAT" "$ID4" \
+  "$L/runtime-artifact" contract --bank-elf "$image.elf" "$B/lz/fflzd" "$DAT" "$out/platform/candidate.DAT" "$ID4" \
     "$out/artifact/runtime.bin" "$image.symbols" "$out/publications.json" "$out/candidate.DAT" \
     "$scope" "$timeout_ms" "$out/artifact/runtime-contract.json"
   cp "$out/platform/bank-entries.json" "$XM1_RUN_RESULT/$policy-bank-entries.json"
