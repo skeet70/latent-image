@@ -7073,7 +7073,7 @@
   {
     "id": "E-BODY-B-STOCK-HEAP-150",
     "claim": "On body B, sampled current stock general-heap backing and the boot-to-date maximum both stayed at {{backing}} bytes through {{workload}}. The margin above the measured maximum was {{margin}} of {{ceiling}} bytes.",
-    "scope": "One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported {{lens}} (EXIF {{exif}}).",
+    "scope": "One ordinary boot of stock X-M1 1.50 body B, with a card and the owner-reported {{lens}} (EXIF {{exif}}). Q menu and SHOOTING MENU OK, OK demand: E-BODY-B-STOCK-HEAP-MENUS-150.",
     "notes": "An unchanged maximum does not show that nothing allocated in the already-backed heap.",
     "artifacts": [
       "private-data/scratch/CameraRecordsFix/runs/20261203T052012Z-body-b-evidence-snapshot/result/results.md",
@@ -9330,6 +9330,191 @@
         "pointer": [
           "model",
           "per_step_each_of_two"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-STOCK-HEAP-MENUS-150",
+    "claim": "On body B, the stock libc heap backing (break minus 0xa71a00) and its boot-to-date maximum, read over ff80 in a battery-out boot, were {{idle}} B at the idle shooting screen. With SHOOTING MENU open and OK pressed into the highlighted ISO row the maximum was {{sm}} B, equal to the emulator's {{emu_sm}} B and {{sm_under}} B under the fixed bank's {{span}} B span; closing the menu left the backing at {{sm_closed}} B. With the Q menu open and DOWN pressed twice the maximum was {{q}} B, {{q_over_emu}} B above the emulator's {{emu_q}} B and {{q_over_span}} B over the bank's span; closing the Q menu trimmed the backing to {{q_closed}} B with the maximum held at {{q_closed_max}} B. An earlier battery-out boot gave {{idle1}} B idle and a maximum of {{page1}} B with SHOOTING MENU page 1 open and no OK.",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, Day 3 (2026-12-06 UTC): two battery-out boots with a card, one ff80 attach each, single read-ram passes of observe-heap.json ({{reads}} reads, each with gate byte 01), decoded by camera-observe heap. Screens and keys are owner-reported; the emulator and bank figures are from https://github.com/skeet70/latent-image/issues/182.",
+    "notes": "One boot per route on one body. The camera's OK, OK stops in the ISO submenu, the row it remembered, where the emulated route enters a fresh-boot row and continues down, down, ok, back. No webcam frames were taken. Single passes show the break at settled screens; the maximum keeps the peak between them.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/decoder.sha256",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153330Z-q-before.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153330Z-sm-after.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153330Z-sm-before.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153330Z-sm-during.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153829Z-q-after.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153829Z-q-before.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153829Z-q-during.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153829Z-sm-after.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153829Z-sm-before.txt",
+      "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/20261206T153829Z-sm-during.txt",
+      "private-data/sessions/20261206T153330Z-body-b-heap-q-before/journal.v1",
+      "private-data/sessions/20261206T153330Z-body-b-heap-q-before/config-000000.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-q-before/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-q-before/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-q-before/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-after/journal.v1",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-after/config-000000.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-after/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-after/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-after/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-before/journal.v1",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-before/config-000000.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-before/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-before/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-before/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-during/journal.v1",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-during/config-000000.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-during/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-during/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153330Z-body-b-heap-sm-during/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-after/journal.v1",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-after/config-000000.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-after/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-after/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-after/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-before/journal.v1",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-before/config-000000.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-before/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-before/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-before/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-during/journal.v1",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-during/config-000000.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-during/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-during/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-q-during/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-after/journal.v1",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-after/config-000000.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-after/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-after/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-after/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-before/journal.v1",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-before/config-000000.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-before/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-before/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-before/ram/000-009addd0.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-during/journal.v1",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-during/config-000000.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-during/ram/000-00829a08.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-during/ram/000-009adda8.bin",
+      "private-data/sessions/20261206T153829Z-body-b-heap-sm-during/ram/000-009addd0.bin"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "reads",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "read_count"
+        ],
+        "expected": 10
+      },
+      {
+        "name": "idle",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "idle"
+        ]
+      },
+      {
+        "name": "sm",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "shooting_menu_ok_ok"
+        ]
+      },
+      {
+        "name": "emu_sm",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "emulator_ok_ok"
+        ]
+      },
+      {
+        "name": "sm_under",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "ok_ok_under_bank"
+        ]
+      },
+      {
+        "name": "span",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "bank_span"
+        ]
+      },
+      {
+        "name": "sm_closed",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "shooting_menu_closed"
+        ]
+      },
+      {
+        "name": "q",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "q_menu"
+        ]
+      },
+      {
+        "name": "q_over_emu",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "q_over_emulator"
+        ]
+      },
+      {
+        "name": "emu_q",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "emulator_q"
+        ]
+      },
+      {
+        "name": "q_over_span",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "q_over_bank"
+        ]
+      },
+      {
+        "name": "q_closed",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "q_closed_backing"
+        ]
+      },
+      {
+        "name": "q_closed_max",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "q_closed_maximum"
+        ]
+      },
+      {
+        "name": "idle1",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "idle_attempt1"
+        ]
+      },
+      {
+        "name": "page1",
+        "path": "private-data/scratch/CameraRecordsHq1/runs/20261206T154313Z-body-b-hq1-facts/result/facts.json",
+        "pointer": [
+          "menu_open_attempt1"
         ]
       }
     ]
