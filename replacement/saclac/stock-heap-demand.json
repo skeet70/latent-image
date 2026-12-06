@@ -4,272 +4,338 @@
     {
       "source": "emulator",
       "firmware_dat_sha256": "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490",
-      "session": "FujiMod fresh boot, no push, cardless; the R1 render-pair stock trajectories at 117bba53e",
+      "session": "FujiMod fresh boot, no push, cardless; the R1 render-pair stock trajectories at 117bba53e; owned peaks from the composed stage at f7c87d7c0 (imageBase 0x00aca400)",
       "measure": "highest heap break word 0x829a08 the machine heap log (XM1_HEAP_LOG) records over the route",
       "routes": [
         {
           "route": "oracle-close",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-close-property",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-fixed-wrap",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-fn",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-fn-auto-open",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-fn-down",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-frame-fixed-open",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-frame-pop-down",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-frame-pop-up",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-frame-push-probe",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-frame-push-up-probe",
-          "stock_peak_break": "0x00abe000"
+          "stock_peak_break": "0x00abe000",
+          "owned_peak_break": "0x00ac6000"
         },
         {
           "route": "oracle-frame-seek-down",
-          "stock_peak_break": "0x00a92000"
+          "stock_peak_break": "0x00a92000",
+          "owned_peak_break": "0x00a9a000"
         },
         {
           "route": "oracle-frame-seek-step",
-          "stock_peak_break": "0x00a87000"
+          "stock_peak_break": "0x00a87000",
+          "owned_peak_break": "0x00a8f000"
         },
         {
           "route": "oracle-frame-seek-up",
-          "stock_peak_break": "0x00a92000"
+          "stock_peak_break": "0x00a92000",
+          "owned_peak_break": "0x00a9a000"
         },
         {
           "route": "oracle-framed-open",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-framed-open-restored",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-framed-pop",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-framed-pop-back",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-framed-pop-group41",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-framed-push",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-group-down",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-group-down-wrap",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-group-left",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-group-left-wrap",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-group-right",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-group-right-wrap",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-group-up",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-group-up-wrap",
-          "stock_peak_break": "0x00abb000"
+          "stock_peak_break": "0x00abb000",
+          "owned_peak_break": "0x00ac3000"
         },
         {
           "route": "oracle-nowrap",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-nowrap-edge",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-open",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-open-seek",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-pop",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "oracle-pop-deep",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-pop-remember",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "oracle-pop-remember-off",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "oracle-push",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "oracle-push-classifier",
-          "stock_peak_break": "0x00a95000"
+          "stock_peak_break": "0x00a95000",
+          "owned_peak_break": "0x00a9d000"
         },
         {
           "route": "oracle-push-remember-off",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "oracle-push-restored",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "oracle-push-same-parent",
-          "stock_peak_break": "0x00a95000"
+          "stock_peak_break": "0x00a95000",
+          "owned_peak_break": "0x00a9d000"
         },
         {
           "route": "oracle-reopen",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-scroll",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-scroll-down",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "oracle-step-rows",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-step-rows-wrap",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "oracle-wrap",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-15",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "picker-163",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "picker-211",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-214",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-239",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-250",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-26",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-260",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-270",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-271",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-272",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-273",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-297",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-312",
-          "stock_peak_break": "0x00a90000"
+          "stock_peak_break": "0x00a90000",
+          "owned_peak_break": "0x00a98000"
         },
         {
           "route": "picker-314",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-320",
-          "stock_peak_break": "0x00a8f000"
+          "stock_peak_break": "0x00a8f000",
+          "owned_peak_break": "0x00a97000"
         },
         {
           "route": "picker-36",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-450",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         },
         {
           "route": "picker-488",
-          "stock_peak_break": "0x00a91000"
+          "stock_peak_break": "0x00a91000",
+          "owned_peak_break": "0x00a99000"
         }
       ]
     },
