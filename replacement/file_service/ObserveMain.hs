@@ -13,11 +13,11 @@
 -- after each, and captures the screen. The budget is in instructions, or in board ticks with
 -- --chunk-ticks.
 --
--- BRIDGE launches the RAM-push bridge, which boots the DAT alone. An owned role whose DAT is a composed fixed image
--- (#176) names its bank ELF and staged publications in place of BRIDGE and runs in xm1-viewer's fresh-boot composed
--- session: the guest must hold the unit rows and modal code at attach, each step's fetch watch also covers the unit's
--- stock bodies, which no step may fetch, and at the route's end the engine stack's guard band must hold its paint and
--- the unit must not have halted.
+-- BRIDGE launches the RAM-push bridge, which boots the DAT alone. A DAT that is a composed fixed image (#176), with
+-- the file service owned or left stock, names its bank ELF and staged publications in place of BRIDGE and runs in
+-- xm1-viewer's fresh-boot composed session: the guest must hold the unit rows and modal code at attach, each step's
+-- fetch watch also covers the unit's stock bodies, which no step may fetch, and at the route's end the engine stack's
+-- guard band must hold its paint and the unit must not have halted.
 --
 -- --trace-sites adds labelled sites (an object of hex address to label; a label replaces the observer's own at the
 -- same address). --read-range watches a range for reads and writes from reset and in every step, and keeps each
@@ -330,8 +330,8 @@ parseInputs arguments = do
     Just text -> mapM crawlKey (splitOn text)
   launch <- case (M.lookup "bridge" values, M.lookup "composed-elf" values, M.lookup "composed-publications" values) of
     (Just bridge, Nothing, Nothing) -> pure (LaunchBridge bridge)
-    (Nothing, Just elf, Just publications) | role == Owned -> pure (LaunchComposed elf publications)
-    _ -> ioError (userError "observe takes --bridge, or for an owned role's composed image --composed-elf and --composed-publications in its place")
+    (Nothing, Just elf, Just publications) -> pure (LaunchComposed elf publications)
+    _ -> ioError (userError "observe takes --bridge, or for a composed image --composed-elf and --composed-publications in its place")
   readRange <- traverse (either (ioError . userError . ("--read-range: " ++)) pure . parseGuestRange) (M.lookup "read-range" values)
   pure
     Inputs
