@@ -53,6 +53,7 @@ case "$submission" in ''|1) ;; *) printf 'RENDER_SUBMISSION must be empty or 1\n
 # publications.json beside it (RENDER_COMPOSED_ELF, RENDER_COMPOSED_PUBLICATIONS); admission binds the DAT to
 # DAT.json's dat_sha256 and the ELF to saclac-contract.json's linked_elf_sha256 beside it. Owned trajectories take
 # engine.jq's composed form; a route that opens a bank page has none and is dropped (trajectories/composed-dropped.txt).
+# Each composed owned guest runs in a run-output run of its own, labelled render-pair-composed-NAME[-SUFFIX].
 composed_dat=${RENDER_COMPOSED_DAT:-}
 composed_elf=${RENDER_COMPOSED_ELF:-${composed_dat:+$(dirname "$composed_dat")/saclac-image.elf}}
 composed_publications=${RENDER_COMPOSED_PUBLICATIONS:-${composed_dat:+$(dirname "$composed_dat")/publications.json}}
@@ -265,11 +266,11 @@ admission_run() {
 }
 
 guest_arguments() {
-  local name="$1" role="$2" suffix="${3:+-$3}" dir="$1-$2${3:+-$3}"
+  local name="$1" role="$2" suffix="${3:+-$3}" dir="$1-$2${3:+-$3}" runtime="$4"
   GUEST=(--workspace "$PWD" --ram-push-e2e --cardless --fujimod --installed-nand "$nand"
     --fujimod-run-document "$run_document"
     --trajectories "$trajectories/$name.$role.json"
-    --output "$runs4/$dir-runtime" --receipt-output "$PWD/$runs4/$dir")
+    --output "$runtime" --receipt-output "$PWD/$runs4/$dir")
   [ -n "$capture_ram" ] && GUEST+=(--capture-ram)
   case "$role" in
     stock) GUEST+=(--unreviewed-relink --firmware "$firmware" --modal-lifetime-guard) ;;
@@ -317,7 +318,17 @@ run() {
     reuse_stock "$name" "$role" "$s" || return 2
     return 0
   fi
-  guest_arguments "$name" "$role" "${s#-}" || return 2
+  if [ "$role" = owned ] && [ -n "$composed_dat" ]; then
+    composed_run "$name" "${3:-}"
+    return
+  fi
+  guest "$name" "$role" "${3:-}" "$runs/$dir-runtime" "$runs/$dir-viewer.log" "$runs/$dir-run.json"
+}
+
+# Runs ROLE's guest into the receipt $runs4/NAME-ROLE[-SUFFIX] and binds a passing receipt's admission.
+guest() {
+  local name="$1" role="$2" s="${3:+-$3}" dir="$1-$2${3:+-$3}" runtime="$4" log="$5" record="$6" runs="$runs4"
+  guest_arguments "$name" "$role" "${3:-}" "$runtime" || return 2
   local bind_admission=()
   if [ "$role" = owned ] && [ -f "$runs/$name-stock$s/admission.json" ]; then
     bind_admission=(--bind-admission "$runs/$name-stock$s")
@@ -329,18 +340,44 @@ run() {
   composed_environment "$role" || return 2
   started=$(date +%s%N)
   "${launch[@]}" devenv shell -- bazel-bin/emulation/xm1-viewer "${GUEST[@]}" \
-    < /dev/null > "$runs/$dir-viewer.log" 2>&1
+    < /dev/null > "$log" 2>&1
   run_status=$?
   finished=$(date +%s%N)
   jq -n --arg role "$role" --arg name "$name" --arg started "$started" --arg finished "$finished" \
     --argjson status "$run_status" --argjson elapsed "$((finished - started))" \
     '{name:$name,role:$role,guest_exit_code:$status,started_unix_ns:$started,finished_unix_ns:$finished,elapsed_ns:$elapsed}' \
-    > "$runs/$dir-run.json"
+    > "$record"
   printf '%s exit=%s\n' "$dir" "$run_status"
   if [ "$run_status" -eq 0 ]; then
     admission_run bind "$name" "$role" --receipt "$runs/$dir" || return 2
   fi
   return "$run_status"
+}
+
+# A run-output run of the composed owned role's own, labelled render-pair-composed-NAME[-SUFFIX], also under a caller's run.
+composed_command() {
+  COMPOSED=(env -u XM1_RUN_DIR -u XM1_RUN_WORK -u XM1_RUN_RESULT devenv shell -- run-output exec
+    --label "render-pair-composed-$1${2:+-$2}" -- bash emulation/menu-engine-pair-trajectories/run-render-pairs.sh composed-guest "$1" "$2")
+}
+
+composed_run() {
+  composed_command "$1" "$2"
+  "${COMPOSED[@]}"
+}
+
+# Runs inside the run composed_command opens.
+composed_guest() {
+  local name="$1" dir="$1-owned${2:+-$2}" status
+  [ -n "$composed_dat" ] && [ -n "${XM1_RUN_RESULT:-}" ] && [ -n "${XM1_RUN_WORK:-}" ] || {
+    printf 'composed-guest runs inside the run that run NAME owned opens\n' >&2; return 2; }
+  guest "$name" owned "$2" "$XM1_RUN_WORK/runtime" "$XM1_RUN_RESULT/viewer.log" "$XM1_RUN_RESULT/guest-run.json"
+  status=$?
+  if [ "$status" -eq 0 ]; then
+    cp "$runs4/$dir/admission.json" "$runs4/$dir/e2e-result.json" "$XM1_RUN_RESULT/" || return 2
+  elif [ -e "$runs4/$dir" ]; then
+    mv "$runs4/$dir" "$XM1_RUN_WORK/receipt" || return 2
+  fi
+  return "$status"
 }
 
 admit() {
@@ -357,7 +394,14 @@ admit() {
     reuse_stock "$name" "$role" "$s" || return 2
     return
   fi
-  guest_arguments "$name" "$role" "${s#-}" || return 2
+  if [ "$role" = owned ] && [ -n "$composed_dat" ]; then
+    composed_command "$name" "${3:-}"
+    printf 'the composed owned role runs in its own run:\n'
+    printf '%q ' "${COMPOSED[@]}"
+    printf '\n'
+    return 0
+  fi
+  guest_arguments "$name" "$role" "${s#-}" "$runs4/$dir-runtime" || return 2
   local bind_admission=()
   if [ "$role" = owned ] && [ -f "$runs4/$name-stock$s/admission.json" ]; then
     bind_admission=(--bind-admission "$runs4/$name-stock$s")
@@ -459,6 +503,7 @@ case "${1:-}" in
   trajectories) write_trajectories ;;
   run) run "$2" "$3" "${4:-}" ;;
   admit) admit "$2" "$3" "${4:-}" ;;
+  composed-guest) composed_guest "$2" "${3:-}" ;;
   all) for name in $(names); do run "$name" stock "${2:-}" || exit "$?"; run "$name" owned "${2:-}" || exit "$?"; done ;;
   rerun) echo "Use run NAME ROLE SUFFIX for a separately named receipt" >&2; exit 2 ;;
   check) if [ -n "${2:-}" ]; then check "$2" "${3:-}"; else status=0; for name in $(names); do check "$name" "${3:-}" || status=1; done; summary "${3:-}" $(names) || status=1; exit "$status"; fi ;;
