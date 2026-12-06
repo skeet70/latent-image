@@ -25,6 +25,8 @@ module EngineStack
   , StackEntry (..)
   , stackLinkedPaths
   , stackLinkedInventory
+  , StackClosure (..)
+  , stackClosure
   , checkEngineStack
   ) where
 
@@ -118,7 +120,9 @@ data RegisterSite = RegisterSite
 
 data StackTarget = OwnedTarget String | RetainedTarget Word32 deriving (Eq, Ord, Show)
 data StackSwitch = StackSwitch String Word32 Word32 deriving Show
-data StackTable = StackTable Word32 [(String, Word32, [StackTarget])] [StackSwitch] deriving Show
+-- | The reserve for a retained call, the declared register-transfer rows, the declared stack switches and
+-- per-target retained bounds that replace the reserve for their target.
+data StackTable = StackTable Word32 [(String, Word32, [StackTarget])] [StackSwitch] (M.Map Word32 Word32) deriving Show
 
 stackTable :: Word32 -> [(String, Word32, String, [StackTarget])] -> Either String StackTable
 stackTable reserve rows = do
@@ -130,7 +134,7 @@ stackTable reserve rows = do
     unless (reserve > 0 || all (\case OwnedTarget _ -> True; RetainedTarget _ -> False) targets)
       (Left "retained indirect target needs a positive reserve")
     pure (symbol, offset, targets)) rows
-  pure (StackTable reserve entries [])
+  pure (StackTable reserve entries [] M.empty)
 
 parseStackTable :: Value -> Parser StackTable
 parseStackTable = withObject "stack table" $ \o -> do
@@ -144,8 +148,13 @@ parseStackTable = withObject "stack table" $ \o -> do
     evidence <- row .: "evidence" :: Parser String
     unless (any (`notElem` (" \t\r\n" :: String)) evidence) (fail "stack switch needs evidence")
     StackSwitch <$> row .: "symbol" <*> row .: "offset" <*> row .: "word") =<< (o .:? "switches" .!= [])
-  StackTable bytes transfers_ _ <- either fail pure (stackTable reserve rows)
-  pure (StackTable bytes transfers_ switches)
+  bounds <- mapM (withObject "retained bound" $ \row -> do
+    evidence <- row .: "evidence" :: Parser String
+    unless (any (`notElem` (" \t\r\n" :: String)) evidence) (fail "retained bound needs evidence")
+    (,) <$> row .: "target" <*> row .: "bytes") =<< (o .:? "retained_bounds" .!= [])
+  unless (length bounds == M.size (M.fromList bounds)) (fail "duplicate retained bound")
+  StackTable bytes transfers_ _ _ <- either fail pure (stackTable reserve rows)
+  pure (StackTable bytes transfers_ switches (M.fromList bounds))
   where
     parseTarget = withObject "stack target" $ \o -> case KM.keys o of
       ["owned"] -> OwnedTarget <$> o .: "owned"
@@ -175,14 +184,21 @@ stackDepth :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal Word3
 stackDepth elf inRuntime root = pathBytes <$> stackPath elf inRuntime root
 
 stackPath :: ELF.Elf -> (Word32 -> Bool) -> String -> Either StackRefusal StackPath
-stackPath elf inRuntime root = fst <$> analyzeStack [StackImage elf inRuntime] (Bound Nothing) (StackEntrySymbol root)
+stackPath elf inRuntime root = analyzedPath <$> analyzeStack [StackImage elf inRuntime] (Bound Nothing) (StackEntrySymbol root)
 
 stackDirectPaths :: [StackImage] -> [StackEntry] -> [Either StackRefusal StackPath]
-stackDirectPaths images = map (fmap fst . analyzeStack images (Bound Nothing))
+stackDirectPaths images = map (fmap analyzedPath . analyzeStack images (Bound Nothing))
 
 stackPathWithTable :: ELF.Elf -> (Word32 -> Bool) -> StackTable -> String -> Either StackRefusal StackPath
 stackPathWithTable elf inRuntime table root =
-  fst <$> analyzeStack [StackImage elf inRuntime] (Bound (Just table)) (StackEntrySymbol root)
+  analyzedPath <$> analyzeStack [StackImage elf inRuntime] (Bound (Just table)) (StackEntrySymbol root)
+
+-- | The deepest path from `root`, the own frame of every owned function it reaches and every retained target it
+-- calls.
+stackClosure :: ELF.Elf -> (Word32 -> Bool) -> StackTable -> String -> Either StackRefusal StackClosure
+stackClosure elf inRuntime table root = do
+  analyzed <- analyzeStack [StackImage elf inRuntime] (Bound (Just table)) (StackEntrySymbol root)
+  pure (StackClosure (analyzedPath analyzed) (analyzedFrames analyzed) (analyzedRetained analyzed))
 
 stackInventory :: ELF.Elf -> (Word32 -> Bool) -> Maybe StackTable -> String -> Either StackRefusal [RegisterSite]
 stackInventory elf inRuntime table root =
@@ -190,15 +206,29 @@ stackInventory elf inRuntime table root =
 
 stackEdges :: ELF.Elf -> (Word32 -> Bool) -> Maybe StackTable -> String -> Either StackRefusal StackInventory
 stackEdges elf inRuntime table root =
-  snd <$> analyzeStack [StackImage elf inRuntime] (Inventory table) (StackEntrySymbol root)
+  analyzedInventory <$> analyzeStack [StackImage elf inRuntime] (Inventory table) (StackEntrySymbol root)
 
 stackLinkedPaths :: [StackImage] -> StackTable -> [StackEntry] -> [Either StackRefusal StackPath]
-stackLinkedPaths images table = map (fmap fst . analyzeStack images (Bound (Just table)))
+stackLinkedPaths images table = map (fmap analyzedPath . analyzeStack images (Bound (Just table)))
 
 stackLinkedInventory :: [StackImage] -> Maybe StackTable -> [StackEntry] -> [Either StackRefusal StackInventory]
-stackLinkedInventory images table = map (fmap snd . analyzeStack images (Inventory table))
+stackLinkedInventory images table = map (fmap analyzedInventory . analyzeStack images (Inventory table))
 
-analyzeStack :: [StackImage] -> Analysis -> StackEntry -> Either StackRefusal (StackPath, StackInventory)
+data StackClosure = StackClosure
+  { closurePath :: StackPath
+  , closureFrames :: [StackFrame]
+  , closureRetained :: [Word32]
+  }
+  deriving (Eq, Show)
+
+data Analyzed = Analyzed
+  { analyzedPath :: StackPath
+  , analyzedInventory :: StackInventory
+  , analyzedFrames :: [StackFrame]
+  , analyzedRetained :: [Word32]
+  }
+
+analyzeStack :: [StackImage] -> Analysis -> StackEntry -> Either StackRefusal Analyzed
 analyzeStack images mode root = do
   let functions =
         [ Function (ELF.symbolName symbol) (ELF.symbolValue symbol) (ELF.symbolValue symbol + ELF.symbolSize symbol)
@@ -318,7 +348,9 @@ analyzeStack images mode root = do
       extendedEdge (address, target) = case fixedTarget target of
         Just owned -> ownedEdge address owned
         Nothing -> Right (RetainedEdge target)
-      reserve = case table of Just (StackTable bytes _ _) -> bytes; Nothing -> 0
+      retainedBound address = case table of
+        Just (StackTable bytes _ _ bounds) -> M.findWithDefault bytes address bounds
+        Nothing -> 0
       empty = StackPath 0 []
       validateSwitches seen (StackSwitch name offset expected) = do
         function <- named name
@@ -332,10 +364,10 @@ analyzeStack images mode root = do
           _ -> invalid
   byPc <- case table of
     Nothing -> Right M.empty
-    Just (StackTable _ rows _) -> foldM resolveRow M.empty rows
+    Just (StackTable _ rows _ _) -> foldM resolveRow M.empty rows
   switches <- case table of
     Nothing -> Right S.empty
-    Just (StackTable _ _ cuts) -> foldM validateSwitches S.empty cuts
+    Just (StackTable _ _ cuts _) -> foldM validateSwitches S.empty cuts
   entry <- case root of
     StackEntrySymbol name -> named name
     StackEntryAddress address -> maybe (Left (MissingExtent address address)) Right (fixedTarget address >>= owner)
@@ -364,7 +396,8 @@ analyzeStack images mode root = do
             (deepest, memo') <- foldM (\(best, current) edge -> do
                 (path, after) <- case edge of
                   OwnedEdge callee -> depthOf current (S.insert (functionStart function) visiting) callee
-                  RetainedEdge address -> Right (StackPath reserve [StackFrame "<retained reserve>" address reserve], current)
+                  RetainedEdge address -> let bound = retainedBound address in
+                    Right (StackPath bound [StackFrame "<retained reserve>" address bound], current)
                 pure (if pathBytes path > pathBytes best then path else best, after)) (empty, memo) next
             let depth = local + toInteger (pathBytes deepest)
             unless (depth <= toInteger (maxBound :: Word32)) (Left (DepthOverflow (functionStart function)))
@@ -374,8 +407,14 @@ analyzeStack images mode root = do
   case mode of
     Inventory _ -> do
       found <- inventory M.empty [entry]
-      pure (empty, StackInventory (concatMap inventoryRegisters found) (concatMap inventoryDirect found))
-    Bound _ -> (,StackInventory [] []) . fst <$> depthOf M.empty S.empty entry
+      pure (Analyzed empty (StackInventory (concatMap inventoryRegisters found) (concatMap inventoryDirect found)) [] [])
+    Bound _ -> do
+      (path, memo) <- depthOf M.empty S.empty entry
+      let reached = [function | start <- M.keys memo, Just function <- [M.lookup start byStart]]
+      retained <- fmap concat $ mapM (\function -> do
+        next <- if strict then edges function else mapM directEdge (callees active function)
+        pure [address | RetainedEdge address <- next]) reached
+      pure (Analyzed path (StackInventory [] []) (concatMap (take 1 . pathFrames) (M.elems memo)) (S.toList (S.fromList retained)))
 
 indexedWords :: ELF.Elf -> Word32 -> Maybe Word32
 indexedWords elf
