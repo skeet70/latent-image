@@ -1,4 +1,5 @@
 {
+  "historical": "Audit of the non-LTO bank 02ec6fec. The fat-LTO bank's audit is task43-indirect-audit-lto.json.",
   "body_sha256": "bb065fad424f646e0c085cadc127180e16aad41f3a31ed4654c6de4d87ea517e",
   "direct_callback_allowance_bytes": 2440,
   "direct_owned_stack_bytes": 20080,

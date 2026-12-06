@@ -994,6 +994,42 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "task43-provenance",
+    srcs = ["Replacement/Saclac/Task43Provenance.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:text",
+    ],
+)
+
+haskell_test(
+    name = "task43-provenance-tests",
+    size = "small",
+    srcs = ["Task43ProvenanceTests.hs"],
+    args = [
+        "$(rootpath task43-retained-provenance.jsonl)",
+        "$(rootpath //replacement/rtos_platform:task43-platform-stack)",
+    ],
+    data = [
+        "task43-retained-provenance.jsonl",
+        "//replacement/rtos_platform:task43-platform-stack",
+    ],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        ":task43-provenance",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
 xm1_rust_staticlib(
     name = "owner-compare-fixture",
     src = "owner-compare-fixture.rs",
