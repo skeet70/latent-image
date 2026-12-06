@@ -21,6 +21,8 @@ module FujiAF.RamPush
   , pinnedReviewedManifest, withPinnedReviewedBuild, withPinnedReviewedBuildUsing, withRelinkedBuildUsing
   , runRamAlloc, runRamAllocWith, runPropertyAllocationWith, runRamPush, runRamPushWith, runRamRelink
   , runRamFree, runRamFreeWith, runRamUnload, runRamUnloadWith
+  , Live, openLive, identityAndGate, preflightSlot, bootstrapCall, BootstrapRetarget(..), withBootstrapRetarget, requireGenericCallbackReply, readMemory, writeVerified, cleanupHost
+  , Exchange(..), exchangeTransfers, sessionExchanges, bootstrapExchanges, verifiedWriteExchanges, ramJournalCapFor
   ) where
 
 import Control.Exception
@@ -38,7 +40,7 @@ import Data.Maybe (isNothing)
 import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
 import qualified Data.Vector as V
-import Data.Word (Word8, Word32)
+import Data.Word (Word8, Word32, Word64)
 import Numeric (readHex, showHex)
 import Text.Read (readMaybe)
 import System.Directory (createDirectory, createDirectoryIfMissing, doesFileExist, getCurrentDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
@@ -1071,7 +1073,7 @@ flag _ = False
 data Exchange
   = OpenExchange | IdentityExchange | CloseExchange
   | ReadExchange Int | WriteExchange Int
-  | PaddedWriteExchange | PaddedQueryExchange Int | QueryExchange Int
+  | PaddedWriteExchange | PaddedReadExchange Int | PaddedQueryExchange Int | QueryExchange Int
 
 exchangeTransfers :: Exchange -> [P.Transfer]
 exchangeTransfers exchange = case exchange of
@@ -1081,6 +1083,7 @@ exchangeTransfers exchange = case exchange of
   ReadExchange count -> request 36 (36+count)
   WriteExchange count -> request (36+count) 36
   PaddedWriteExchange -> request 0xa4 36
+  PaddedReadExchange count -> request 0xa4 (36+count)
   PaddedQueryExchange replyBytes -> request 0xa4 replyBytes
   QueryExchange replyBytes -> request 32 replyBytes
   where
@@ -1236,22 +1239,63 @@ withCallbackRetarget target restoreSlot action = mask $ \restore -> do
                 ++displayException failure++"; restore failed: "++displayException restoreFailure)
 
 bootstrapCall :: Live -> B.ByteString -> Word32 -> IO B.ByteString
-bootstrapCall live window tag = do
+bootstrapCall live window tag = withBootstrapRetarget live window (\retarget -> bootstrapQuery retarget tag)
+
+-- | The callback slot retargeted to the request-buffer bootstrap for the
+-- frames `action` sends. Every frame from the bounded-descriptor write to
+-- the verified slot restore is a 164-byte frame carrying `window`.
+data BootstrapRetarget = BootstrapRetarget
+  { bootstrapQuery :: Word32 -> IO B.ByteString
+  -- | The 8-byte output descriptor, read by a 164-byte function 2 frame.
+  , bootstrapOutputRead :: IO B.ByteString
+  -- | Writes back the output descriptor read before the retarget.
+  , bootstrapOutputRestore :: IO ()
+  -- | The same calls with every transfer ending by the given session-clock
+  -- time; one that would end later is refused or fails as a deadline stop.
+  , bootstrapBy :: Word64 -> BootstrapRetarget
+  }
+
+withBootstrapRetarget :: Live -> B.ByteString -> (BootstrapRetarget -> IO a) -> IO a
+withBootstrapRetarget live window action = do
   savedOutput <- readMemory live queryOutputAddress 8
   let boundedOutput = B.pack (word32le (unAddress bootstrapAddress) ++ word32le 32)
+      restoreOutput = writeMemoryPadded live queryOutputAddress savedOutput window
       restoreSlot = do
         writeMemoryPadded live callbackSlotAddress (B.pack (word32le (unWordValue callbackStockWord))) window
         restored <- wordAt <$> readMemory live callbackSlotAddress 4
         require (restored == unWordValue callbackStockWord) "callback slot restore after bootstrap mismatch"
+      calls through = BootstrapRetarget
+        { bootstrapQuery = \tag -> queryPadded through tag 32 window
+        , bootstrapOutputRead = readMemoryPadded through queryOutputAddress 8 window
+        , bootstrapOutputRestore = writeMemoryPadded through queryOutputAddress savedOutput window
+        , bootstrapBy = \deadline -> calls (liveBy deadline through) }
   writeMemoryPadded live queryOutputAddress boundedOutput window
   withCallbackRetarget "request-buffer bootstrap bytes" restoreSlot $ do
     writeMemoryPadded live callbackSlotAddress (B.pack (word32le (unAddress cacheCleanInvalidate))) window
     _ <- queryPadded live 0 32 window
     writeMemoryPadded live callbackSlotAddress (B.pack (word32le (unAddress cacheControl))) window
     _ <- queryPadded live 0 32 window
-    writeMemoryPadded live queryOutputAddress savedOutput window
+    restoreOutput
     writeMemoryPadded live callbackSlotAddress (B.pack (word32le (unAddress bootstrapAddress))) window
-    queryPadded live tag 32 window
+    action (calls live)
+
+liveBy :: Word64 -> Live -> Live
+liveBy deadline (Live session device sid) = Live session { sessionDeadline = min deadline (sessionDeadline session) } device sid
+
+-- | readMemory as a 164-byte frame: the function 2 request, zeros to 0x84 and
+-- `window`, for reads inside a bootstrap retarget.
+readMemoryPadded :: Live -> Address -> Int -> B.ByteString -> IO B.ByteString
+readMemoryPadded (Live session device sid) address count window = do
+  let prefix = readFrame address count
+      frame = prefix ++ replicate (0x84 - length prefix) 0 ++ B.unpack window
+      input = inputEndpoint (descriptors device); output = outputEndpoint (descriptors device); replyBytes = 36+count
+  require (count >= 1 && count <= 248 && B.length window == 32 && length frame == 0xa4) "padded RAM read shape mismatch"
+  _ <- tx session (P.controlTransfer (P.control 0xd0 0xa4 sid)) 12
+  _ <- tx session (P.BulkOut output frame) 0xa4
+  _ <- tx session (P.controlTransfer (P.control 0xd1 replyBytes sid)) 12
+  reply <- tx session (P.BulkIn input replyBytes) replyBytes
+  require (take 4 reply == word32le 0x200001 && fromWord32le (drop 4 reply) == 0 && fromWord32le (drop 8 reply) == 0 && fromWord32le (drop 16 reply) == 2 && fromWord32le (drop 28 reply) == unAddress address && fromWord32le (drop 32 reply) == fromIntegral count) "padded RAM read reply mismatch"
+  pure (B.pack (drop 36 reply))
 
 requireGenericCallbackReply :: B.ByteString -> IO ()
 requireGenericCallbackReply reply =

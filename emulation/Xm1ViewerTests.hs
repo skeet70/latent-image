@@ -18,7 +18,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as BL
-import Data.List (partition)
+import Data.List (isInfixOf, partition)
 import Numeric (showHex)
 import qualified Data.Text as T
 import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory)
@@ -118,6 +118,7 @@ renderFramePresentation = do
         , E2E.presentationSites = configured
         , E2E.ramCapture = E2E.NoRamCapture
         , E2E.stackObservation = Nothing
+        , E2E.lzDiagnostics = E2E.noLzDiagnostics
         }
       bridge configured = E2E.sessionBridge configured "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
       refused = either (const True) (const False)
@@ -159,6 +160,14 @@ renderFramePresentation = do
     (refused (E2E.parseStackObservation "{\"stack\":[10969384,11002152],\"band\":[10969380,10995752],\"paint\":43}"))
   check "a stack observation refuses an empty extent"
     (refused (E2E.parseStackObservation "{\"stack\":[11002152,10969384],\"band\":[10969384,10995752],\"paint\":43}"))
+  (_, diagnosed) <- bridge ((bridgeSettings Nothing) { E2E.lzDiagnostics = E2E.LzDiagnostics True (Just 0x43e40000) })
+  check "LZ diagnostics reach the FujiMod bridge"
+    ("--lz-clock-gate" `elem` diagnosed && ["--lz-withhold-destination", "0x43e40000"] `isInfixOf` diagnosed)
+  check "an ordinary session sends no LZ diagnostics"
+    (not (any (`elem` unconfigured) ["--lz-clock-gate", "--lz-withhold-destination"]))
+  retainedDiagnosed <- try (bridge ((bridgeSettings Nothing) { E2E.lzDiagnostics = E2E.LzDiagnostics True Nothing, E2E.emulationRuntime = E2E.RetainedRuntime }))
+    :: IO (Either IOException (FilePath, [String]))
+  check "retained bridges refuse LZ diagnostics" (refused retainedDiagnosed)
   absent <- derive Viewer.OwnedRenderFrameStep Nothing
   check "the owned frame step refuses a missing prelinked package" (refused absent)
   let malformed =
@@ -321,6 +330,7 @@ main = do
           , E2E.presentationSites = Nothing
           , E2E.ramCapture = E2E.NoRamCapture
           , E2E.stackObservation = Nothing
+          , E2E.lzDiagnostics = E2E.noLzDiagnostics
           }
     (executable, arguments) <- E2E.sessionBridge settings "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
     check "both AF arms select the actual bridge" (executable == "bridge")

@@ -79,6 +79,19 @@ pub enum EngineError {
     Page,
 }
 
+/// A bounded poll that expired: its poll count and the polled register's last value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Timeout {
+    pub polls: u32,
+    pub last: u32,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BoundedError {
+    Engine(EngineError),
+    Timeout(Timeout),
+}
+
 #[derive(Clone, Copy)]
 pub struct JobLength(u32);
 
@@ -105,6 +118,30 @@ pub fn reset<B: Bus>(bus: &mut B) {
     bus.write(Register::Engine(EngineRegister::Reset), 0);
     while bus.read(Register::Engine(EngineRegister::Reset)) & 1 == 0 {}
     bus.write(Register::Engine(EngineRegister::Status), STATUS_CLEAR);
+}
+
+/// Polls reset bit 0 at most `limit` times and returns the polls taken.
+pub fn await_reset<B: Bus>(bus: &mut B, limit: u32) -> Result<u32, Timeout> {
+    let mut polls = 0;
+    loop {
+        let word = bus.read(Register::Engine(EngineRegister::Reset));
+        polls += 1;
+        if word & 1 != 0 {
+            return Ok(polls);
+        }
+        if polls >= limit {
+            return Err(Timeout { polls, last: word });
+        }
+    }
+}
+
+/// `reset` with the poll bounded by `limit`; the status clear follows only a completed reset.
+pub fn reset_bounded<B: Bus>(bus: &mut B, limit: u32) -> Result<u32, Timeout> {
+    bus.write(Register::Engine(EngineRegister::Enable), 0);
+    bus.write(Register::Engine(EngineRegister::Reset), 0);
+    let polls = await_reset(bus, limit)?;
+    bus.write(Register::Engine(EngineRegister::Status), STATUS_CLEAR);
+    Ok(polls)
 }
 
 pub fn program<B: Bus>(bus: &mut B, source: Source, destination: Destination, length: JobLength, framing: Framing) {
@@ -214,6 +251,50 @@ impl<B: Bus, C: ClockControl> Session<B, C> {
         close(&mut self.bus);
         C::close(&mut self.bus);
         self.bus
+    }
+}
+
+impl<B: Bus, C: ClockControl> Session<B, C> {
+    /// `open_with_clock` with the reset poll bounded; on expiry the bus comes back unclosed.
+    pub fn open_bounded(mut bus: B, limit: u32) -> Result<Self, (B, Timeout)> {
+        C::open(&mut bus);
+        match reset_bounded(&mut bus, limit) {
+            Ok(_) => Ok(Self { bus, clock: core::marker::PhantomData }),
+            Err(timeout) => Err((bus, timeout)),
+        }
+    }
+
+    /// `submit` with at most `limit` status polls.
+    pub fn submit_bounded(&mut self, source: Source, destination: Destination, length: u32, limit: u32) -> Result<u32, BoundedError> {
+        if length == 0 || length > 0x7ffff {
+            return Err(BoundedError::Engine(EngineError::Length));
+        }
+        program(&mut self.bus, source, destination, JobLength(length), Framing::Method4);
+        trigger(&mut self.bus);
+        let mut polls = 0;
+        loop {
+            let status = self.bus.read(Register::Engine(EngineRegister::Status));
+            polls += 1;
+            if status & STATUS_FAULT_MASK != 0 {
+                return Err(BoundedError::Engine(EngineError::Fault(status)));
+            }
+            if status & 1 != 0 {
+                return Ok(take_output(&mut self.bus));
+            }
+            if polls >= limit {
+                return Err(BoundedError::Timeout(Timeout { polls, last: status }));
+            }
+        }
+    }
+
+    /// Ends a session whose job never completed: reset alone, as stock 0x00683958 writes it,
+    /// with the poll bounded, then `close`.
+    pub fn abort(mut self, limit: u32) -> (B, Result<u32, Timeout>) {
+        self.bus.write(Register::Engine(EngineRegister::Reset), 0);
+        let reset = await_reset(&mut self.bus, limit);
+        close(&mut self.bus);
+        C::close(&mut self.bus);
+        (self.bus, reset)
     }
 }
 
@@ -446,5 +527,61 @@ mod tests {
             session.submit(Source(SOURCE_BASE), Destination(DEST_BASE), 16),
             Err(EngineError::Fault(0x101))
         );
+    }
+
+    #[test]
+    fn bounded_submit_matches_submit_when_the_device_completes() {
+        let record = record();
+        let mut device = Device::new(&record);
+        device.completions_after = 3;
+        let mut session = Session::<_, ReservedClock>::open_bounded(device, 8).ok().unwrap();
+        let count = session.submit_bounded(Source(SOURCE_BASE + 20), Destination(DEST_BASE), 9, 3).unwrap();
+        assert_eq!(count, 20);
+        let device = session.close();
+        assert_eq!(&device.output[..20], b"abcabcabcabcabcabcde");
+        assert_eq!(device.status_reads, 3);
+    }
+
+    #[test]
+    fn bounded_submit_times_out_and_abort_resets_before_closing() {
+        let record = record();
+        let mut device = Device::new(&record);
+        device.completions_after = 100;
+        let mut session = Session::<_, ReservedClock>::open_bounded(device, 8).ok().unwrap();
+        assert_eq!(
+            session.submit_bounded(Source(SOURCE_BASE + 20), Destination(DEST_BASE), 9, 5),
+            Err(BoundedError::Timeout(Timeout { polls: 5, last: 0 }))
+        );
+        let (device, reset) = session.abort(4);
+        assert_eq!(reset, Ok(1));
+        assert_eq!(device.status_reads, 5);
+        let engine = |register| ENGINE_BASE + register as u32;
+        assert_eq!(
+            device.writes[device.writes.len() - 3..],
+            [
+                (engine(EngineRegister::Reset), 0),
+                (engine(EngineRegister::Enable), 0),
+                (engine(EngineRegister::Status), STATUS_CLEAR),
+            ]
+        );
+    }
+
+    #[test]
+    fn bounded_open_returns_the_bus_when_reset_never_completes() {
+        struct StuckReset(u32);
+        impl Bus for StuckReset {
+            fn read(&mut self, _: Register) -> u32 {
+                self.0 += 1;
+                0
+            }
+            fn write(&mut self, _: Register, _: u32) {}
+        }
+        match Session::<_, ReservedClock>::open_bounded(StuckReset(0), 7) {
+            Err((bus, timeout)) => {
+                assert_eq!(timeout, Timeout { polls: 7, last: 0 });
+                assert_eq!(bus.0, 7);
+            }
+            Ok(_) => panic!("a stuck reset opened a session"),
+        }
     }
 }

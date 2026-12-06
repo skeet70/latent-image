@@ -1584,6 +1584,31 @@ haskell_binary(
     ],
 )
 
+# press-key against the bridge's stock input stimulus on the FujiMod RAM-push
+# bridge (reports/key-press-injection.md).
+haskell_binary(
+    name = "xm1-key-press-e2e",
+    srcs = ["Xm1KeyPressE2E.hs"],
+    data = ["//host/firmware:experiment-ram-relinker"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    tags = ["manual"],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":emulator-slot-lib",
+        ":emulator-usb",
+        ":fujimod-paths",
+        ":viewer-runtime-lib",
+        ":watch-observation",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:text",
+        "//transport:camera-core",
+    ],
+)
+
 haskell_binary(
     name = "xm1-viewer-inputs-e2e",
     srcs = ["Xm1ViewerInputsE2E.hs"],

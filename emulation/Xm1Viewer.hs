@@ -8,7 +8,7 @@ import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), FixedSceneFr
 import qualified Emulation.ViewerRuntime as ViewerRuntime
 import FujiModPaths (fujimodRamPushBridge, fujimodRun)
 import FujiAF.RamPush (Payload, bankModalRenderFramePayload, emulatorExperimentPayload)
-import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PushMode (..), RamCapture (..), RelinkMode (..), StackObservation, SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, parseStackObservation, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
+import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), LzDiagnostics (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PushMode (..), RamCapture (..), RelinkMode (..), StackObservation, SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, noLzDiagnostics, parseStackObservation, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
 import qualified Xm1RamPushE2E as RamE2E
 import Data.List (isPrefixOf, nub)
 import Data.Maybe (isJust, isNothing)
@@ -26,6 +26,7 @@ import System.IO (hFlush, hPutStrLn, stderr, stdout)
 import System.Posix.Files (getFileStatus, isRegularFile)
 import System.Posix.Process (executeFile)
 import System.Process (callProcess)
+import Numeric (readHex)
 import Text.Read (readMaybe)
 
 newtype VirtualSDImage = VirtualSDImage FilePath deriving (Eq)
@@ -92,6 +93,7 @@ data Options = Options
   , composedElfOption :: Maybe FilePath
   , composedPublicationsOption :: Maybe FilePath
   , stackObservationOption :: Maybe StackObservation
+  , lzDiagnosticsOption :: LzDiagnostics
   }
 
 -- | A no-install observation that drives its own keys from held snapshots, with its config path.
@@ -207,6 +209,10 @@ usage = unlines
   , "                         instead of the advancing synthetic source; unselected by default"
   , "  --capture-ram          --ram-push-e2e --fujimod: each capture also writes guest physical RAM"
   , "                         [0, 0x4000000) to screenshots/LABEL.ram.bin and its SHA-256 to the shot"
+  , "  --lz-clock-gate        --ram-push-e2e --fujimod: stop on any 0xfff43000 engine register access while"
+  , "                         engine clock enable 0xfff88030 bit 2 is clear"
+  , "  --lz-withhold-destination 0xADDR"
+  , "                         --ram-push-e2e --fujimod: never complete an LZ job programmed with destination ADDR"
   , ""
   , "Default DAT: private-data/firmware/x-m1-1.50/FWUP0002.DAT"
   , "Source: emulation/xm1-upstream; native engine and Python come from devenv."
@@ -220,7 +226,7 @@ parseCommand args
   | "--help" `elem` args = pure Help
   | otherwise = Launch <$> go defaults args
   where
-    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing
+    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing noLzDiagnostics
     go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> validateStackObservationOptions options >> pure options
     go options ("--stack-observation" : value : rest) = do
       require (stackObservationOption options == Nothing) "--stack-observation may appear only once"
@@ -312,6 +318,15 @@ parseCommand args
     go options ("--capture-ram" : rest) = do
       require (ramCaptureOption options == NoRamCapture) "--capture-ram may appear only once"
       go options { ramCaptureOption = CaptureRam } rest
+    go options ("--lz-clock-gate" : rest) = do
+      require (not (lzClockGate (lzDiagnosticsOption options))) "--lz-clock-gate may appear only once"
+      go options { lzDiagnosticsOption = (lzDiagnosticsOption options) { lzClockGate = True } } rest
+    go options ("--lz-withhold-destination" : value : rest) = do
+      address <- case value of
+        '0' : 'x' : digits | not (null digits), length digits <= 8, [(word, "")] <- readHex digits -> pure word
+        _ -> ioError (userError "--lz-withhold-destination takes a 0x-hex 32-bit address")
+      require (lzWithheldDestination (lzDiagnosticsOption options) == Nothing) "--lz-withhold-destination may appear only once"
+      go options { lzDiagnosticsOption = (lzDiagnosticsOption options) { lzWithheldDestination = Just address } } rest
     go options ("--modal-lifetime-guard" : rest) = do
       require (modalLifetimeGuardOption options == NoModalLifetimeGuard) "--modal-lifetime-guard may appear only once"
       go options { modalLifetimeGuardOption = ContinuousModalLifetimeGuard } rest
@@ -660,8 +675,11 @@ launch options = do
     require (ramPayloadOption options == BankD3Choice) "RAM payload selections belong to --ram-push-e2e"
     require (attachHoldOption options == NoAttachHold) "--attach-hold-q belongs to --ram-push-e2e"
     require (ramCaptureOption options == NoRamCapture) "--capture-ram belongs to --ram-push-e2e"
+    require (lzDiagnosticsOption options == noLzDiagnostics) "LZ diagnostics belong to --ram-push-e2e"
   require (ramCaptureOption options == NoRamCapture || runtimeOption options == FujiModChoice)
     "--capture-ram requires --fujimod"
+  require (lzDiagnosticsOption options == noLzDiagnostics || runtimeOption options == FujiModChoice)
+    "LZ diagnostics require --fujimod"
   require (ramPayloadOption options == BankD3Choice || pushModeOption options /= FlashCandidate)
     "RAM payload selections cannot be combined with --flash-candidate"
   require (allowlistOverrideOption options == Nothing || relinkModeOption options /= ReviewedRelink)
@@ -750,6 +768,7 @@ launch options = do
               presentation
               (ramCaptureOption options)
               (stackObservationOption options)
+              (lzDiagnosticsOption options)
         trajectory <- case trajectoriesOption options of
           Just (TrajectoryFile path) -> pure (Just (resolve root path))
           Nothing -> do

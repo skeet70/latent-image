@@ -36,17 +36,49 @@ For the RAM push the mechanical payload check is the bank ELF allowlist check `/
 - Do not write guessed values into configuration offsets, GPIOs, regulator registers, lens command mailboxes or boot controls.
 - Never restore another camera's dump onto this body. Keep this body's calibration backup in two verified locations; it exists for the 1.00 adjustment area (E-S03-DURABLE-PRESERVATION) and the 1.50 adjustment area (E-ADJ-BACKUP-GAP-READ-150).
 - Do not deliberately corrupt the owner's only camera to prove recovery.
-- After unexpected camera behavior, stop camera runs and describe it to the owner. Host work continues.
+- After unexpected camera behavior, stop camera runs and describe it to the owner. Host work continues. A freeze first gets the freeze read below.
+
+**Freeze read.** The owner set this rule on 2026-12-06, after B3R, where a freeze left no state to read.
+
+- It applies when the camera stops responding during or after a camera operation (frozen screen, keys with no effect) while USB is attached and the run's read grant is open.
+- Before the supply is cut, the camera agent makes one read-only attempt: `read-ram` over the run's declared freeze plan. That is the operation's own record plan if it has one, otherwise its state or pre-read plan, rehearsed offline beforehand like every plan. One attempt with the transport's normal timeout, no retry and no other command.
+- If USB is detached at the freeze, the read is skipped. The rule does not attach to a frozen camera.
+- Either outcome is recorded: a successful read captures the state at the freeze, and a failed or timed-out read is evidence that the CPU or the USB path stopped responding.
+- Every camera-run block names its freeze plan in its stop rules. This standing rule covers the read, so it needs no per-run acceptance; it is an H1 read inside the run's grant and changes nothing on the body.
 
 ### 3.4 Standing confirmations
 
 The owner may grant in chat a standing confirmation for a named H1 operation or a reviewed H2 operation. It is recorded here with its date, scope, conditions and lapse, and while it holds the model runs the covered operation without a per-run go. H3 always needs a per-run go.
 
-**Read grant.** Granted on 2026-10-16 (E-CAMERA-READ-GRANT-150). While the owner leaves the camera attached over USB, the model and its subagents may run the read-only H1 operations `read-ram` and `read-config`. Every other operation, including `commit-f7-*` and `ram-alloc`, `ram-push`, `ram-unload` and `ram-free`, needs a go under section 3.1.
+**Read grant.** Granted on 2026-10-16 (E-CAMERA-READ-GRANT-150). While the owner leaves the camera attached over USB, the model and its subagents may run the read-only H1 operations `read-ram` and `read-config`. Every other operation, including `commit-f7-*` and `ram-alloc`, `ram-push`, `ram-unload` and `ram-free`, needs a go under section 3.1 or a standing confirmation below that covers it.
 
 - `read-ram` refuses windows outside DRAM `[0x00000000,0x20000000)` and its alias `[0x40000000,0x60000000)`; peripheral, ROM and unmapped reads are not covered by the grant.
-- Each run keeps its journal under `private-data/sessions/`. A refused, uncertain or unexpected result, a disconnect or any reported change in camera behaviour stops further reads until the owner is told.
+- Each run keeps its journal under `private-data/sessions/`. A refused, uncertain or unexpected result, a disconnect or any reported change in camera behaviour stops further reads until the owner is told, apart from the freeze read of section 3.3.
 - The grant lapses when the owner unplugs the camera or withdraws it in chat.
+
+**`press-key` on body B.** Granted on 2026-12-06 and widened by the owner the same day to any reviewed binary. While body B is attached over USB, the model may run, without a per-press go, any `press-key` binary that an independent review approves, with every key that binary offers and any hold it accepts, on any screen, including confirming setting values. The review chain so far:
+
+| Reviewed head | Binary | Keys offered |
+| --- | --- | --- |
+| `470bc2fbc` (`agent/KeyPress`) | `4d96ba119d1b80d32acff7324c211b782286c6685f214cfa58447a654d56ea22` | `menu-ok`, `up`, `down`, `left`, `right`, `disp-back`, `half-press` |
+| `887a4a61d` (`agent/KeyPressInstalled`) | `584b38ce032757de37efd7e500ad150956a9179c354dddd3f27f37d203f0a4bb` | the same seven, also with a RAM push installed |
+| `c8f043bf9` (`agent/KeyPressKeys`) | `0ce407609326fa0a275c77c8f2f746f2e61ea10e85def643c1f91aeed96a12f6` | the seven, `shutter`, `play`, `q`, `fn`, `movie`, `subdial-push`, `dial-up`, `dial-down`, `subdial-left`, `subdial-right` |
+
+- Excluded: selecting or confirming the firmware update.
+- The owner chose to cover menu items the camera writes to area 3 or the card at once, which a battery removal does not undo: CUSTOM SET, CUSTOM RESET, FORMAT, image delete or protect, and reset items. This covers pressing keys only; the H3 operations in section 3.2 still need a per-run go.
+- Conditions: a webcam frame before and after each press, and no press while the current screen cannot be read from the frame.
+- A nonzero exit, any press or release status other than 0, a missing "callback slot and output descriptor restored", a disconnect or a freeze stops presses until the owner is told.
+- Ending: battery removal, then the 12-of-12 pre-read.
+- Lapse: when the owner unplugs the camera or withdraws it in chat. A binary without an approving independent review is not covered.
+
+**Reviewed H2 operations on body B.** Granted on 2026-12-06 as an extension of the `press-key` confirmation, with the same lapse. While body B is attached, the model may run any H2 operation, such as a RAM push or `ram-session experiment`, without a per-run go when all of these hold:
+
+- An independent review record approves the exact head, and in the same session a payload gate or equivalent binds the bytes to it, with every digest the go text names matching.
+- The operation's emulator e2e receipt passed. The model checks it; the owner waived his own receipt inspection.
+- The operation's go text is followed in full: its gates, including the G1 pre-read in that boot, its live-manifest comparison, its stop rules and its ending with battery removal and the closing pre-read. The owner accepts the residual risks it states.
+- The number of RAM-push sessions per boot follows the operation's test design; the owner removed the one-per-boot limit.
+
+Still per run: H3 operations (firmware, configuration or calibration writes, End Setting), any H2 operation without an approving independent review, and new mechanism bytes until that review approves them. The owner does the steps that need hands, such as the battery removal. The trigger is `press-key`, with a reviewed binary that runs with a RAM push installed (`887a4a61d` and later in the chain above), for the experiments review `887a4a61d` admits: those that hook the dispatcher `0x00bfb028` and whose publications and runtime leave the publication and transport paths intact. For any other experiment the owner presses the key physically.
 
 **Session ending.** The owner decided on 2026-10-25 that a session ends by removing the battery and confirming the original bytes with a read after reboot. Software unload and switch-off are optional and no run requires either. An orderly switch-off commits the ordinary settings in area 2 (E-AREA2-WRITERS-150) and a battery pull does not, so a setting a payload changed persists only after a switch-off. The owner reports that battery removal has always restored the pre-RAM-push state fully, and that manual unloads and warm switch-off power cycles work but cost extra work for no value.
 

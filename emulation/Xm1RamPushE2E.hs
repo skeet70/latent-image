@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), StackObservation, parseStackObservation, readPresentationSites, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
+module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), StackObservation, parseStackObservation, LzDiagnostics (..), noLzDiagnostics, readPresentationSites, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
 
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, SomeException, bracket, catch, displayException, finally, mask, onException, throwIO, try)
@@ -123,6 +123,22 @@ data CardMode = CardBacked FilePath | Cardless deriving (Eq, Show)
 -- | CaptureRam makes every FujiMod `capture` also write guest physical RAM `[0, 0x4000000)` beside its PNG.
 data RamCapture = NoRamCapture | CaptureRam deriving (Eq, Show)
 
+-- | The FujiMod LZ engine's session diagnostics (`build-support/fujimod-lz-diagnostics.patch`):
+-- refuse engine register accesses while its clock is gated, and leave jobs to one destination
+-- without a completion.
+data LzDiagnostics = LzDiagnostics
+  { lzClockGate :: Bool
+  , lzWithheldDestination :: Maybe Word32
+  } deriving (Eq, Show)
+
+noLzDiagnostics :: LzDiagnostics
+noLzDiagnostics = LzDiagnostics False Nothing
+
+lzDiagnosticArguments :: LzDiagnostics -> [String]
+lzDiagnosticArguments diagnostics =
+  ["--lz-clock-gate" | lzClockGate diagnostics]
+    ++ concat [["--lz-withhold-destination", hexAddress destination] | Just destination <- [lzWithheldDestination diagnostics]]
+
 -- | The FujiMod RAM-push bridge (`emulation/fujimod-xm1`), its run document and the boot ROM.
 data FujiModBridge = FujiModBridge
   { fujimodBridge :: FilePath
@@ -186,6 +202,7 @@ data E2ESettings = E2ESettings
   , presentationSites :: Maybe PresentationSites
   , ramCapture :: RamCapture
   , stackObservation :: Maybe StackObservation
+  , lzDiagnostics :: LzDiagnostics
   }
 
 -- | A task stack `[low, high)` the bridge observes from reset, a paint band inside it and the band's paint byte.
@@ -347,7 +364,8 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
       , "--ram-push-checkpoints", checkpointRoot settings
       ] ++ freshArguments ++ ["--af-prestate-proof" | isJust (afOwnershipPlanFile settings)] ++ cardArguments card ++ attachHoldArguments (attachHold settings)
         ++ maybe [] presentationSitesArguments (presentationSites settings) ++ ["--capture-ram" | ramCapture settings == CaptureRam]
-        ++ maybe [] stackObservationArguments (stackObservation settings))
+        ++ maybe [] stackObservationArguments (stackObservation settings)
+        ++ lzDiagnosticArguments (lzDiagnostics settings))
   (RetainedRuntime, CardBacked cardImage) -> do
     retainedTracker
     retainedRamCapture
@@ -388,7 +406,9 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
     retainedTracker = do
       require (not (isJust (presentationSites settings))) "owned presentation sites require the FujiMod bridge"
       require (null (stackObservation settings)) "a stack observation requires the FujiMod bridge"
-    retainedRamCapture = require (ramCapture settings == NoRamCapture) "--capture-ram requires the FujiMod bridge"
+    retainedRamCapture = do
+      require (ramCapture settings == NoRamCapture) "--capture-ram requires the FujiMod bridge"
+      require (lzDiagnostics settings == noLzDiagnostics) "LZ diagnostics require the FujiMod bridge"
 
 payloadText :: Payload -> T.Text
 payloadText p = case payloadKind p of
@@ -1762,6 +1782,8 @@ runSession settings python runtime installedMedia adjustmentNand plan e2e = do
                                     "allowlist" .= allowlist]
               , "emulator_start" .= startRecord start
               , "attach_hold" .= attachHoldText (attachHold settings)
+              , "lz_diagnostics" .= object [ "clock_gate" .= lzClockGate (lzDiagnostics settings)
+                                           , "withheld_destination" .= fmap hexAddress (lzWithheldDestination (lzDiagnostics settings)) ]
               , "phases" .= (phaseTimes :: [Value])
               , "allocation" .= object ["base" .= hexAddress base, "bytes" .= allocationBytes,
                                          "cpu0" .= hexAddress (allocCpu0 allocation),

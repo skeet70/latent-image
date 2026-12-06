@@ -7,8 +7,8 @@ use core::ptr::{addr_of_mut, read_volatile};
 use crate::decode_test_crc::{finish, start, update};
 use crate::decode_test_stock::{self, Reservation};
 use crate::engine::{
-    self, Bus, ClockRegister, Destination, EngineError, EngineRegister, Register, Session, Source,
-    VolatileBus,
+    self, BoundedError, Bus, ClockRegister, Destination, EngineError, EngineRegister, Register, Session,
+    Source, VolatileBus,
 };
 use crate::format::UNIT_BYTES;
 use crate::images::CompressedHeader;
@@ -42,6 +42,8 @@ const HEADER_WORDS: usize = 5;
 const ENGINE_WORDS: usize = 8;
 /// Polls of 0xfff43000 before the reset is refused; the stock wait at 0x00683958 has none.
 const RESET_POLL_LIMIT: u32 = 1_000_000;
+/// Status polls per job before state 14; the e2e's slowest job took 471.
+const COMPLETION_POLL_LIMIT: u32 = 1 << 20;
 
 const STATE_IDLE: u32 = 0;
 const STATE_RUNNING: u32 = 1;
@@ -59,6 +61,9 @@ const STATE_REFUSED_RESERVATION: u32 = 11;
 /// The reservation was released before the refusal.
 const STATE_REFUSED_RESET: u32 = 12;
 const STATE_REFUSED_CLOCK_ROUTE: u32 = 13;
+/// A bounded engine wait expired: the second reset, or job `jobs - 1`'s completion.
+/// `engine_after` holds the engine's words at the expiry, read with the clock held.
+const STATE_ENGINE_TIMEOUT: u32 = 14;
 
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -290,6 +295,15 @@ fn release_bookkeeping(reservation: Reservation) {
     decode_test_stock::signal_resource();
 }
 
+/// Every engine read precedes this: `release_clock` gates the engine's clock.
+unsafe fn release_and_record(record: *mut Record, reservation: Reservation) {
+    release_bookkeeping(reservation);
+    (*record).reservation_released = handle_word();
+    (*record).resource_state_after = decode_test_stock::resource_state();
+    (*record).clock_after = clock_words();
+    (*record).route_after = decode_test_stock::route_request();
+}
+
 fn reset_engine() -> Option<u32> {
     let mut bus = VolatileBus;
     bus.write(Register::Engine(EngineRegister::Reset), 0);
@@ -454,12 +468,8 @@ pub extern "C" fn xm1_decode_test_on_dispatch(_registers: *mut u32) {
             }
             None => {
                 (*record).reset_ticks = tick(record, 5).wrapping_sub(reset_start);
-                release_bookkeeping(reservation);
-                (*record).reservation_released = handle_word();
-                (*record).resource_state_after = decode_test_stock::resource_state();
                 (*record).engine_after = engine_words();
-                (*record).clock_after = clock_words();
-                (*record).route_after = decode_test_stock::route_request();
+                release_and_record(record, reservation);
                 (*record).refusals = (*record).refusals.wrapping_add(1);
                 (*record).state = STATE_REFUSED_RESET;
                 (*record).tick_end = tick(record, 1);
@@ -467,7 +477,18 @@ pub extern "C" fn xm1_decode_test_on_dispatch(_registers: *mut u32) {
             }
         }
 
-        let mut session = Session::<_, engine::ReservedClock>::open_with_clock(Probe { inner: VolatileBus, record, job: 0, triggered: false, started: false });
+        let probe = Probe { inner: VolatileBus, record, job: 0, triggered: false, started: false };
+        let mut session = match Session::<_, engine::ReservedClock>::open_bounded(probe, RESET_POLL_LIMIT) {
+            Ok(session) => session,
+            Err(_) => {
+                (*record).engine_after = engine_words();
+                release_and_record(record, reservation);
+                (*record).refusals = (*record).refusals.wrapping_add(1);
+                (*record).state = STATE_ENGINE_TIMEOUT;
+                (*record).tick_end = tick(record, 1);
+                return;
+            }
+        };
         let units = header.record_length.div_ceil(UNIT_BYTES);
         let mut produced = 0u32;
         let mut consumed = 0u32;
@@ -496,7 +517,7 @@ pub extern "C" fn xm1_decode_test_on_dispatch(_registers: *mut u32) {
                 let source = STREAM + 0x14 + consumed;
                 let destination = DESTINATION + produced;
                 let length = end - consumed;
-                let outcome = session.submit(Source(source), Destination(destination), length);
+                let outcome = session.submit_bounded(Source(source), Destination(destination), length, COMPLETION_POLL_LIMIT);
                 slot.tick_end = tick(record, 9 + 2 * jobs as usize);
                 slot.destination_readback = engine_word(EngineRegister::Destination);
                 match outcome {
@@ -516,12 +537,18 @@ pub extern "C" fn xm1_decode_test_on_dispatch(_registers: *mut u32) {
                             }
                         }
                     }
-                    Err(EngineError::Fault(_)) => {
+                    Err(BoundedError::Timeout(_)) => {
+                        slot.output_count = engine_word(EngineRegister::OutputCount);
+                        jobs += 1;
+                        failure = STATE_ENGINE_TIMEOUT;
+                        break;
+                    }
+                    Err(BoundedError::Engine(EngineError::Fault(_))) => {
                         jobs += 1;
                         failure = STATE_ENGINE_FAULT;
                         break;
                     }
-                    Err(_) => {
+                    Err(BoundedError::Engine(_)) => {
                         jobs += 1;
                         failure = STATE_FEED_ERROR;
                         break;
@@ -532,14 +559,20 @@ pub extern "C" fn xm1_decode_test_on_dispatch(_registers: *mut u32) {
         }
         (*record).jobs = jobs;
         (*record).produced = produced;
+        if failure == STATE_ENGINE_TIMEOUT {
+            (*record).engine_after = engine_words();
+            let (_, reset) = session.abort(RESET_POLL_LIMIT);
+            (*record).refusals = (*record).refusals.wrapping_add(if reset.is_ok() { 1 } else { 2 });
+            (*record).clock_closed = clock_word(ClockRegister::Enable);
+            release_and_record(record, reservation);
+            (*record).state = STATE_ENGINE_TIMEOUT;
+            (*record).tick_end = tick(record, 1);
+            return;
+        }
         session.close();
         (*record).clock_closed = clock_word(ClockRegister::Enable);
-        release_bookkeeping(reservation);
-        (*record).reservation_released = handle_word();
-        (*record).resource_state_after = decode_test_stock::resource_state();
         (*record).engine_after = engine_words();
-        (*record).clock_after = clock_words();
-        (*record).route_after = decode_test_stock::route_request();
+        release_and_record(record, reservation);
 
         if failure == STATE_COMPLETED && produced != header.decoded_length {
             failure = STATE_OUTPUT_LENGTH;

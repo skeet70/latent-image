@@ -1,0 +1,261 @@
+diff --git a/crates/emulator-devices/src/exr2/clock.rs b/crates/emulator-devices/src/exr2/clock.rs
+index 1137819..ff46048 100644
+--- a/crates/emulator-devices/src/exr2/clock.rs
++++ b/crates/emulator-devices/src/exr2/clock.rs
+@@ -36,6 +36,16 @@ impl Output {
+         self.0.load(Ordering::Relaxed) & (REQUEST | READY) == REQUEST | READY
+     }
+ }
++const WORDS: usize = 34;
++/// The register words as last written. Observing them never advances the clock.
++#[derive(Clone)]
++pub struct Words(Arc<[AtomicU32; WORDS]>);
++impl Words {
++    /// The word at `offset` from `BASE`, or `None` outside the register file.
++    pub fn word(&self, offset: u64) -> Option<u32> {
++        Clocks::index(BASE.checked_add(offset)?, 4).map(|index| self.0[index].load(Ordering::Relaxed))
++    }
++}
+ #[derive(Clone, Copy, Deserialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct Options {
+@@ -54,17 +64,20 @@ pub struct Clocks {
+     options: Options,
+     state: State,
+     output: Output,
++    words: Words,
+ }
+ impl Clocks {
+     pub fn new(options: Options, _: ()) -> Result<Self, String> {
+         if options.output_settle_ticks == 0 {
+             return Err("clock control requires positive settling time".into());
+         }
+-        let mut registers = vec![0; 34];
++        let mut registers = vec![0; WORDS];
+         registers[0x80 / 4] = u32::from(options.reset_ready) << 16;
++        let words = Words(Arc::new(std::array::from_fn(|index| AtomicU32::new(registers[index]))));
+         Ok(Self {
+             options,
+             output: Output::default(),
++            words,
+             state: State {
+                 registers,
+                 output_due: None,
+@@ -76,10 +89,16 @@ impl Clocks {
+     pub fn output(&self) -> Output {
+         self.output.clone()
+     }
++    pub fn words(&self) -> Words {
++        self.words.clone()
++    }
+     fn publish(&self) {
+         self.output
+             .0
+             .store(self.state.registers[OUTPUT], Ordering::Relaxed);
++        for (word, value) in self.words.0.iter().zip(&self.state.registers) {
++            word.store(*value, Ordering::Relaxed);
++        }
+     }
+     fn index(address: u64, size: u8) -> Option<usize> {
+         let offset = address.checked_sub(BASE)?;
+@@ -208,6 +227,7 @@ impl Device for Clocks {
+             }
+         }
+         self.state.registers[index] = value;
++        self.words.0[index].store(value, Ordering::Relaxed);
+     }
+     fn advance(&mut self, cx: &mut Cx<'_>) {
+         if self.state.output_due.is_some_and(|at| at <= cx.now()) {
+diff --git a/crates/emulator-exr2-codecs/src/lz.rs b/crates/emulator-exr2-codecs/src/lz.rs
+index 12ed29b..dc2c360 100644
+--- a/crates/emulator-exr2-codecs/src/lz.rs
++++ b/crates/emulator-exr2-codecs/src/lz.rs
+@@ -9,7 +9,7 @@
+ //! A completion pulses the core routed at start even while that core's
+ //! enable is clear; the controller latches it pending (source-inferred from
+ //! the stock kernel's pending clears, unmeasured).
+-use fujimod_emulator_devices::exr2::irq;
++use fujimod_emulator_devices::exr2::{clock, irq};
+ use fujimod_emulator_imaging::exr2_isp::Irq;
+ use fujimod_emulator_devices::{Cx, Device, compression::method4::Stream};
+ use serde::{Deserialize, Serialize};
+@@ -86,6 +86,13 @@ pub struct Wiring {
+     pub base: u64,
+     pub controllers: Vec<(usize, irq::Inputs)>,
+ }
++/// A clock-control enable bit the register window requires.
++pub struct ClockGate {
++    pub words: clock::Words,
++    /// Byte offset of the enable word from `clock::BASE`.
++    pub offset: u64,
++    pub mask: u32,
++}
+ #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+ enum Phase {
+     Configuring,
+@@ -159,6 +166,9 @@ pub struct Decompressor {
+     output: Box<[u8]>,
+     a: Box<[u16]>,
+     b: Box<[u16]>,
++    /// Session diagnostics; neither is saved with the device state.
++    gate: Option<ClockGate>,
++    withheld_destination: Option<u64>,
+ }
+ impl Decompressor {
+     pub fn new(options: Options, w: Wiring) -> Result<Self, String> {
+@@ -181,8 +191,44 @@ impl Decompressor {
+             output: vec![0; OUTPUT_BYTES].into_boxed_slice(),
+             a: vec![0; SOURCE_SAMPLES].into_boxed_slice(),
+             b: vec![0; SOURCE_SAMPLES].into_boxed_slice(),
++            gate: None,
++            withheld_destination: None,
+         })
+     }
++    /// Refuses every register access while the gate's enable bits read clear.
++    pub fn set_clock_gate(&mut self, gate: Option<ClockGate>) -> Result<(), String> {
++        if let Some(g) = &gate {
++            if g.mask == 0 || g.words.word(g.offset).is_none() {
++                return Err("LZ clock gate names no clock-control enable bits".into());
++            }
++        }
++        self.gate = gate;
++        Ok(())
++    }
++    /// Leaves every method-4 job programmed with `destination` pending without a completion.
++    pub fn set_withheld_destination(&mut self, destination: Option<u64>) {
++        self.withheld_destination = destination;
++    }
++    fn withheld(&self, p: &Pending) -> bool {
++        matches!(p.job, Job::Lz) && self.withheld_destination == Some(p.destination)
++    }
++    fn gated(&self, cx: &mut Cx<'_>, o: usize, access: &str) -> bool {
++        let Some(g) = &self.gate else {
++            return false;
++        };
++        let word = g.words.word(g.offset).unwrap_or(0);
++        if word & g.mask == g.mask {
++            return false;
++        }
++        cx.fail(format!(
++            "LZ register {:#x} {access} at pc {:#x} while clock word {:#x} is {word:#x} (enable mask {:#x})",
++            self.base + o as u64,
++            cx.pc,
++            clock::BASE + g.offset,
++            g.mask
++        ));
++        true
++    }
+     fn offset(&self, address: u64, size: u8) -> Option<usize> {
+         let o = usize::try_from(address.checked_sub(self.base)?).ok()?;
+         (size == 4
+@@ -660,7 +706,7 @@ impl Decompressor {
+         let Some(p) = self.state.pending.as_ref() else {
+             return Ok(());
+         };
+-        if cx.now() < p.due {
++        if cx.now() < p.due || self.withheld(p) {
+             return Ok(());
+         }
+         let route = self.route()?;
+@@ -861,6 +907,9 @@ impl Device for Decompressor {
+             cx.unmodeled();
+             return 0;
+         };
++        if self.gated(cx, o, "read") {
++            return 0;
++        }
+         if ORDER.contains(&o) && o != 0x80 {
+             cx.fail("MOVRSZ configuration getter is unsupported");
+             return 0;
+@@ -876,6 +925,9 @@ impl Device for Decompressor {
+             cx.unmodeled();
+             return;
+         };
++        if self.gated(cx, o, "write") {
++            return;
++        }
+         if let Err(e) = self.write_word(cx, o, value as u32) {
+             cx.fail(e);
+         }
+@@ -884,7 +936,7 @@ impl Device for Decompressor {
+         self.state
+             .reset_due
+             .into_iter()
+-            .chain(self.state.pending.as_ref().map(|p| p.due))
++            .chain(self.state.pending.as_ref().filter(|p| !self.withheld(p)).map(|p| p.due))
+             .min()
+     }
+     fn advance(&mut self, cx: &mut Cx<'_>) {
+diff --git a/crates/emulator-exr2-codecs/src/lz/tests.rs b/crates/emulator-exr2-codecs/src/lz/tests.rs
+index 8e4caa1..a079a62 100644
+--- a/crates/emulator-exr2-codecs/src/lz/tests.rs
++++ b/crates/emulator-exr2-codecs/src/lz/tests.rs
+@@ -674,3 +674,68 @@ fn luma_conversion_rejects_unknown_packing_geometry_and_flags_without_dma() {
+         assert!(h.bytes.iter().all(|&byte| byte == 0xcc));
+     }
+ }
++
++fn get(d: &mut Decompressor, h: &mut Ram, o: usize) -> Result<u32, String> {
++    let mut cx = Cx::new(h, 0, 0x12345678, 2);
++    let value = d.read(&mut cx, BASE + o as u64, 4) as u32;
++    cx.take_refusal().map_or(Ok(value), Err)
++}
++fn clock_enable(clocks: &mut clock::Clocks, h: &mut Ram, value: u32) {
++    let mut cx = Cx::new(h, 0, 0, 1);
++    clocks.write(&mut cx, clock::BASE + 0x30, 4, value.into());
++    assert!(cx.take_refusal().is_none());
++}
++#[test]
++fn clock_gate_refuses_every_register_access_while_its_enable_bit_is_clear() {
++    let (mut d, mut h, _) = setup();
++    let mut clocks = clock::Clocks::new(
++        clock::Options {
++            output_settle_ticks: 1,
++            reset_ready: true,
++        },
++        (),
++    )
++    .unwrap();
++    let gate = |offset, mask| ClockGate {
++        words: clocks.words(),
++        offset,
++        mask,
++    };
++    assert!(d.set_clock_gate(Some(gate(0x30, 0))).is_err());
++    assert!(d.set_clock_gate(Some(gate(0x200, 4))).is_err());
++    d.set_clock_gate(Some(gate(0x30, 4))).unwrap();
++    let refused = put(&mut d, &mut h, 0, 0).unwrap_err();
++    assert!(refused.contains("0xfff43000 write at pc 0x12345678"), "{refused}");
++    assert!(refused.contains("0xfff88030 is 0x0"), "{refused}");
++    assert!(get(&mut d, &mut h, 0x88).is_err());
++    clock_enable(&mut clocks, &mut h, 0x8814);
++    reset(&mut d, &mut h);
++    assert_eq!(get(&mut d, &mut h, 0x88), Ok(0));
++    clock_enable(&mut clocks, &mut h, 0x8810);
++    assert!(get(&mut d, &mut h, 0).unwrap_err().contains("0xfff43000 read"));
++    assert!(put(&mut d, &mut h, 0x8c, 0).is_err());
++    d.set_clock_gate(None).unwrap();
++    assert_eq!(get(&mut d, &mut h, 0), Ok(1));
++}
++#[test]
++fn withheld_destination_stays_pending_until_reset_and_other_jobs_complete() {
++    let (mut d, mut h, mut c) = setup();
++    reset(&mut d, &mut h);
++    enabled(&mut c, &mut h, 0, true);
++    h.bytes[0x4000..0x4004].copy_from_slice(&[3, 11, 22, 33]);
++    d.set_withheld_destination(Some(0x8000));
++    lz(&mut d, &mut h, 0x4000, 0x8000, 4);
++    assert_eq!(d.next_deadline(h.now), None);
++    let later = h.now + 1_000_000;
++    tick(&mut d, &mut h, later).unwrap();
++    assert_eq!((d.r(0x88), d.r(0x4c), h.writes), (0, 0, 0));
++    assert!(h.irqs.is_empty());
++    assert!(put(&mut d, &mut h, 0x8c, 0).is_err());
++    reset(&mut d, &mut h);
++    lz(&mut d, &mut h, 0x4000, 0x9000, 4);
++    let due = d.next_deadline(h.now).unwrap();
++    tick(&mut d, &mut h, due).unwrap();
++    assert_eq!(&h.bytes[0x9000..0x9003], &[11, 22, 33]);
++    assert_eq!((d.r(0x4c), d.r(0x88)), (3, 1));
++    assert_eq!(h.irqs, [(0, IRQ)]);
++}
