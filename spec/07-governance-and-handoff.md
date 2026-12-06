@@ -36,7 +36,15 @@ For the RAM push the mechanical payload check is the bank ELF allowlist check `/
 - Do not write guessed values into configuration offsets, GPIOs, regulator registers, lens command mailboxes or boot controls.
 - Never restore another camera's dump onto this body. Keep this body's calibration backup in two verified locations; it exists for the 1.00 adjustment area (E-S03-DURABLE-PRESERVATION) and the 1.50 adjustment area (E-ADJ-BACKUP-GAP-READ-150).
 - Do not deliberately corrupt the owner's only camera to prove recovery.
-- After unexpected camera behavior, stop camera runs and describe it to the owner. Host work continues.
+- After unexpected camera behavior, stop camera runs and describe it to the owner. Host work continues. A freeze first gets the freeze read below.
+
+**Freeze read.** The owner set this rule on 2026-12-06, after B3R, where a freeze left no state to read.
+
+- It applies when the camera stops responding during or after a camera operation (frozen screen, keys with no effect) while USB is attached and the run's read grant is open.
+- Before the supply is cut, the camera agent makes one read-only attempt: `read-ram` over the run's declared freeze plan. That is the operation's own record plan if it has one, otherwise its state or pre-read plan, rehearsed offline beforehand like every plan. One attempt with the transport's normal timeout, no retry and no other command.
+- If USB is detached at the freeze, the read is skipped. The rule does not attach to a frozen camera.
+- Either outcome is recorded: a successful read captures the state at the freeze, and a failed or timed-out read is evidence that the CPU or the USB path stopped responding.
+- Every camera-run block names its freeze plan in its stop rules. This standing rule covers the read, so it needs no per-run acceptance; it is an H1 read inside the run's grant and changes nothing on the body.
 
 ### 3.4 Standing confirmations
 
@@ -45,7 +53,7 @@ The owner may grant in chat a standing confirmation for a named H1 operation or 
 **Read grant.** Granted on 2026-10-16 (E-CAMERA-READ-GRANT-150). While the owner leaves the camera attached over USB, the model and its subagents may run the read-only H1 operations `read-ram` and `read-config`. Every other operation, including `commit-f7-*` and `ram-alloc`, `ram-push`, `ram-unload` and `ram-free`, needs a go under section 3.1 or a standing confirmation below that covers it.
 
 - `read-ram` refuses windows outside DRAM `[0x00000000,0x20000000)` and its alias `[0x40000000,0x60000000)`; peripheral, ROM and unmapped reads are not covered by the grant.
-- Each run keeps its journal under `private-data/sessions/`. A refused, uncertain or unexpected result, a disconnect or any reported change in camera behaviour stops further reads until the owner is told.
+- Each run keeps its journal under `private-data/sessions/`. A refused, uncertain or unexpected result, a disconnect or any reported change in camera behaviour stops further reads until the owner is told, apart from the freeze read of section 3.3.
 - The grant lapses when the owner unplugs the camera or withdraws it in chat.
 
 **`press-key` on body B.** Granted on 2026-12-06. While body B is attached over USB, the model may run `press-key` without a per-press go with the binary `4d96ba119d1b80d32acff7324c211b782286c6685f214cfa58447a654d56ea22` (`agent/KeyPress` `470bc2fbc`): every key it offers (`menu-ok`, `up`, `down`, `left`, `right`, `disp-back`, `half-press`), any hold it accepts, on any screen, including confirming setting values.
