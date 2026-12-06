@@ -324,6 +324,16 @@
           "contract": "replacement/settings_storage/settings-storage.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
           "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "layout",
+          "symbols": [
+            "SLOT_BYTES",
+            "TAIL_BYTES"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "staging buffers at the stock addresses, handles at `0x89f8b4 + 12i` and the client words. stock clients that read buffers, handles and client words. no stock client reads them"
         }
       ],
       "predicates": {

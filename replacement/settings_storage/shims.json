@@ -152,6 +152,17 @@
           "contract": "replacement/settings_storage/settings-storage.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
           "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_storage_output16",
+            "xm1_storage_output8",
+            "xm1_storage_status32"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`xm1_storage_output8`/`_output16`/`_status32` externs. property_service. settings links the property service directly and both sides compare with stock in one image"
         }
       ],
       "predicates": {
@@ -348,6 +359,20 @@
           "contract": "replacement/settings_storage/custom-settings.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
           "retained_targets": []
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "xm1_settings_contract_violation",
+            "xm1_storage_diagnostic",
+            "xm1_storage_report",
+            "xm1_storage_store16",
+            "xm1_storage_store8",
+            "xm1_storage_write"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`xm1_getter_owned`, `xm1_setter_owned`, `xm1_storage_initialize` exports. power_lifecycle. power links the settings crate directly and both sides compare with stock in one image"
         }
       ],
       "predicates": {
@@ -614,6 +639,24 @@
           ],
           "contract": "replacement/settings_storage/settings-storage.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_backup_diagnostic726c74",
+            "xm1_backup_report633594",
+            "xm1_backup_write6a59b8",
+            "xm1_bank_current_selection",
+            "xm1_stock_61d59c",
+            "xm1_stock_61d5f0",
+            "xm1_stock_61d618",
+            "xm1_stock_61d65c",
+            "xm1_stock_61d8a4",
+            "xm1_stock_61df44"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "25 retained `xm1_stock_*`, `xm1_bank_*`, `xm1_storage_*` and `settings_custom_*` externs. stock bank, header, storage and custom-record services. owned storage replaces those services"
         }
       ],
       "predicates": {

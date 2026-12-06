@@ -151,6 +151,20 @@
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "`rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "export",
+          "symbols": [
+            "rb_menu_frame_classify",
+            "rb_menu_frame_snapshot",
+            "rb_menu_frame_store",
+            "rb_menu_frame_store_first_depth",
+            "rb_menu_frame_store_root_depth",
+            "rb_menu_frame_store_second_depth"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
+          "requirement": "`rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned"
         }
       ],
       "predicates": {
@@ -532,6 +546,21 @@
             "rb_lifecycle_words_clear"
           ],
           "contract": "menu/recipe_bank_allowlist.json",
+          "requirement": "`rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned"
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "retained-entry",
+          "symbols": [
+            "rb_call_draw_root_prepare",
+            "rb_call_loader_uidiv",
+            "rb_lifecycle_class",
+            "rb_lifecycle_current",
+            "rb_lifecycle_mode_d0",
+            "rb_lifecycle_node",
+            "rb_lifecycle_token"
+          ],
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
           "requirement": "`rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned"
         }
       ],
