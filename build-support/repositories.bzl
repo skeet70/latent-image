@@ -74,6 +74,7 @@ _FUJIMOD_NIX_DEPS = [
     "//build-support:fujimod-output-clock.patch",
     "//build-support:fujimod-owned-nand-pages.patch",
     "//build-support:fujimod-rprofile-byte-exclusives.patch",
+    "//build-support:fujimod-rprofile-substitution.patch",
     "//build-support:fujimod-timer-upcount.patch",
     "//build-support:fujimod-translation-admission.patch",
     "//build-support:fujimod-unicorn-context-align.patch",

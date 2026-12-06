@@ -188,7 +188,7 @@ Options considered, all decided, none adopted. Options 1 and 2 would move every 
   - A parked-peer run. It tests the sharing, not the number. The owner expects it to show the cores are independent, since cycles per step is a clock ratio (his inference).
 - Reporting rule from now on: compare CPU cost between roles in instructions, which no rate choice changes. Where a result needs time, state it at both measured ends, 50 and 165 instructions per step.
 
-The core-1 rate and a peer-parked span are not measured.
+TS2 measured firmware CPI on each core (E-BODY-B-FIRMWARE-CPI-150): median CPI 1.565 for core 0's copy interval, 2.449 and 1.659 for core 1's array walk and mixed intervals. Its park-requested pass had no valid span, so a peer-parked span is still not measured.
 
 ## 5. Retained engine timer
 

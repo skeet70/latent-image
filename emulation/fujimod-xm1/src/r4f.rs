@@ -17,6 +17,40 @@ use std::path::Path;
 const R4_MPU_REGIONS: u32 = 12;
 const R5_MPU_REGIONS: u32 = 16;
 
+/// `1` opts a staged run into [`Substitution`]; unset leaves the guard refusing. A process that
+/// has not called [`admit_substitution_flag`] refuses to stage a run while it is set.
+pub const SUBSTITUTION_FLAG: &str = "XM1_R4F_SUBSTITUTION";
+
+static SUBSTITUTION_ADMITTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Called by the RAM-push bridge, whose start record carries [`Guard::substitution`].
+pub fn admit_substitution_flag() {
+    SUBSTITUTION_ADMITTED.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The engine's answers while substitution is on, for privileged A32 only:
+/// MIDR, MPUIR and MPIDR read `SYNTHETIC_ID_BASE | opc2`, PMSELR and
+/// PMXEVTYPER are storage, and PMXEVCNTR reads 0. None is a Cortex-R4F value.
+pub struct Substitution;
+
+impl Substitution {
+    pub const SYNTHETIC_ID_BASE: u32 = 0x5a5a_0000;
+
+    fn admits(refusal: Refusal) -> bool {
+        matches!(refusal, Refusal::IdRegisterRead { crm: 0, opc2: 0 | 4 | 5 })
+    }
+
+    pub fn record() -> serde_json::Value {
+        let id = |opc2: u32| format!("{:#010x}", Self::SYNTHETIC_ID_BASE | opc2);
+        serde_json::json!({
+            "flag": SUBSTITUTION_FLAG,
+            "privileged_a32_only": true,
+            "midr": id(0), "mpuir": id(4), "mpidr": id(5),
+            "pmselr": "storage", "pmxevtyper": "storage", "pmxevcntr": "0x00000000",
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     A32Divide,
@@ -75,6 +109,7 @@ pub fn classify_t32(word: u32) -> Option<Refusal> {
 
 #[derive(Default)]
 struct Admission {
+    substitution: bool,
     refusal: Option<(Refusal, u64, u32)>,
 }
 
@@ -89,11 +124,13 @@ struct CoreHook {
 unsafe fn admit(address: u64, word: u32, thumb: bool, data: *mut c_void) -> bool {
     let admission = unsafe { &*data.cast::<RefCell<Admission>>() };
     let refusal = if thumb { classify_t32(word) } else { classify_a32(word) };
-    if let Some(refusal) = refusal {
-        admission.borrow_mut().refusal = Some((refusal, address, word));
-        false
-    } else {
-        true
+    let mut admission = admission.borrow_mut();
+    match refusal {
+        Some(refusal) if !(admission.substitution && !thumb && Substitution::admits(refusal)) => {
+            admission.refusal = Some((refusal, address, word));
+            false
+        }
+        _ => true,
     }
 }
 
@@ -101,18 +138,34 @@ unsafe fn admit(address: u64, word: u32, thumb: bool, data: *mut c_void) -> bool
 pub struct Guard {
     cores: Vec<CoreHook>,
     protected_words: Vec<u64>,
+    substitution: bool,
 }
 
 impl Guard {
     pub fn for_staged_run() -> Result<Self, String> {
-        let Some(path) = std::env::var_os("XM1_PROTECTED_FETCH_WORDS") else {
-            return Ok(Self::default());
+        let substitution = match std::env::var(SUBSTITUTION_FLAG) {
+            Err(std::env::VarError::NotPresent) => false,
+            Ok(value) if value == "1" && SUBSTITUTION_ADMITTED.load(std::sync::atomic::Ordering::SeqCst) => true,
+            Ok(value) if value == "1" => return Err(format!("{SUBSTITUTION_FLAG} is admitted only by the RAM-push e2e bridge")),
+            _ => return Err(format!("{SUBSTITUTION_FLAG} must be unset or 1")),
         };
-        let text = std::fs::read_to_string(Path::new(&path))
-            .map_err(|err| format!("protected loader fetch words {path:?}: {err}"))?;
-        let physical: Vec<u64> = serde_json::from_str(&text)
-            .map_err(|err| format!("protected loader fetch words {path:?}: {err}"))?;
-        Self::protect_loader_words(physical)
+        let mut guard = match std::env::var_os("XM1_PROTECTED_FETCH_WORDS") {
+            None => Self::default(),
+            Some(path) => {
+                let text = std::fs::read_to_string(Path::new(&path))
+                    .map_err(|err| format!("protected loader fetch words {path:?}: {err}"))?;
+                let physical: Vec<u64> = serde_json::from_str(&text)
+                    .map_err(|err| format!("protected loader fetch words {path:?}: {err}"))?;
+                Self::protect_loader_words(physical)?
+            }
+        };
+        guard.substitution = substitution;
+        Ok(guard)
+    }
+
+    /// The receipt record of an armed substitution; `None` while the guard refuses.
+    pub fn substitution(&self) -> Option<serde_json::Value> {
+        self.substitution.then(Substitution::record)
     }
 
     fn protect_loader_words(mut physical: Vec<u64>) -> Result<Self, String> {
@@ -143,6 +196,10 @@ impl Guard {
             if core.hook.is_some() {
                 continue;
             }
+            if self.substitution {
+                board.cpu(core.core)?.rprofile_substitution(Some(true))?;
+                core.admission.borrow_mut().substitution = true;
+            }
             let data = (&*core.admission as *const RefCell<Admission>).cast_mut().cast();
             let hook = unsafe { board.cpu(core.core)?.install_hook(Hook::TranslationAdmission { callback: admit, data, range: HookRange::All }) }?;
             core.hook = Some(hook);
@@ -157,6 +214,9 @@ impl Guard {
             }
             if let Some(hook) = core.hook.take() {
                 board.cpu(core.core)?.remove_hook(hook)?;
+            }
+            if self.substitution {
+                board.cpu(core.core)?.rprofile_substitution(Some(false))?;
             }
         }
         Ok(())
@@ -275,6 +335,56 @@ mod tests {
             assert!(guard.scan(&board).unwrap_err().contains(&format!("{:#010x}", alias + word)));
             assert_eq!(board.read_register(0, Register::Arm32(fujimod_emulator_cpu::arm::Register::R(0))).unwrap(), 7);
             guard.disarm(&board).unwrap();
+        }
+    }
+
+    #[test]
+    fn identity_and_event_registers_are_refused_by_default_and_substituted_when_opted_in() {
+        use fujimod_emulator::board::{
+            bus::{Bus, Mode},
+            factory::{Engine, Graph, MemoryMap, Options, Processor, Ram},
+            memory::BusMapping,
+        };
+        use fujimod_emulator_cpu::{ExecutionPolicy, Model, Register, arm, timeline::Ratio};
+        fujimod_emulator_exr2_board::register_board_builder();
+        fujimod_emulator_models::register();
+        let code = [
+            0xee10_0f10_u32, // mrc p15,0,r0,c0,c0,0 (MIDR)
+            0xee10_1f90,     // mrc p15,0,r1,c0,c0,4 (MPUIR)
+            0xee10_2fb0,     // mrc p15,0,r2,c0,c0,5 (MPIDR)
+            0xee09_3fbc,     // mcr p15,0,r3,c9,c12,5 (PMSELR)
+            0xee19_4f5d,     // mrc p15,0,r4,c9,c13,2 (PMXEVCNTR)
+            0xeaff_fffe,
+        ];
+        for substitution in [false, true] {
+            let graph = Graph {
+                processors: vec![Processor {
+                    model: Model::CortexR5F, rprofile: Some(Default::default()), mprofile: None,
+                    released: true, registers: vec![(Register::Pc, 0x1000), (Register::Pstate, 0x1d3)],
+                }],
+                ram: vec![Ram { base: 0, size: 0x50000 }],
+                peripherals: vec![], decoders: vec![],
+                dma_mappings: vec![BusMapping::ram(0, 0x50000)],
+                mappings: vec![MemoryMap { core: 0, address: 0, physical: 0, size: 0x50000, permissions: 7 }],
+                instructions_per_tick: Ratio::new(24, 1).unwrap(),
+            };
+            let mut board = graph.build(Options { engine: Engine::Unicorn, translation_cache_bytes: 1 << 20 },
+                Bus::new(Mode::Strict), None).unwrap();
+            board.set_execution_policy(ExecutionPolicy::Exact).unwrap();
+            board.write_physical(0x1000, &code.into_iter().flat_map(u32::to_le_bytes).collect::<Vec<_>>()).unwrap();
+            let mut guard = Guard { substitution, ..Guard::default() };
+            assert_eq!(guard.substitution().is_some(), substitution);
+            guard.arm(&board).unwrap();
+            let _ = board.run_window(8, 8, None, None);
+            let register = |n| board.read_register(0, Register::Arm32(arm::Register::R(n))).unwrap();
+            if substitution {
+                guard.scan(&board).unwrap();
+                assert_eq!([register(0), register(1), register(2), register(4)], [0x5a5a_0000, 0x5a5a_0004, 0x5a5a_0005, 0]);
+                guard.disarm(&board).unwrap();
+            } else {
+                assert!(guard.scan(&board).unwrap_err().contains("CP15 ID register read c0,c0,0"));
+                assert_ne!(register(0), u64::from(Substitution::SYNTHETIC_ID_BASE));
+            }
         }
     }
 }

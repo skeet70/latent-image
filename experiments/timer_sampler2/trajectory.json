@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "trace_sites": [
+    [
+      "runtime:timer_sampler2_on_dispatch",
+      "payload-entry"
+    ],
+    [
+      "runtime:timer_sampler2_a0",
+      "pair0-a"
+    ],
+    [
+      "runtime:timer_sampler2_b0",
+      "pair0-b"
+    ],
+    [
+      "runtime:timer_sampler2_a1",
+      "pair1-a"
+    ],
+    [
+      "runtime:timer_sampler2_b1",
+      "pair1-b"
+    ],
+    [
+      "runtime:timer_sampler2_a2",
+      "pair2-a"
+    ],
+    [
+      "runtime:timer_sampler2_b2",
+      "pair2-b"
+    ],
+    [
+      "runtime:_RNvCs7PATLXb9RiG_10experiment11park_action",
+      "park-action"
+    ]
+  ],
+  "before_unload": [
+    {
+      "phase": "timer-sampler2-root",
+      "observe": true,
+      "capture": "timer-sampler2-root",
+      "steps": []
+    },
+    {
+      "phase": "timer-sampler2-shooting-menu",
+      "observe": true,
+      "capture": "timer-sampler2-shooting-menu",
+      "requires": [
+        "timer-sampler2-root"
+      ],
+      "reads": [
+        [
+          "record",
+          "runtime:TIMER_SAMPLER2_RECORD",
+          6944
+        ]
+      ],
+      "steps": [
+        [
+          "menu",
+          1,
+          5,
+          2,
+          {
+            "idle_instructions": 60000000
+          }
+        ]
+      ]
+    },
+    {
+      "phase": "timer-sampler2-root-return",
+      "observe": true,
+      "capture": "timer-sampler2-root-return",
+      "requires": [
+        "timer-sampler2-shooting-menu"
+      ],
+      "reads": [
+        [
+          "record",
+          "runtime:TIMER_SAMPLER2_RECORD",
+          6944
+        ]
+      ],
+      "steps": [
+        [
+          "back",
+          67,
+          56,
+          0,
+          {
+            "idle_instructions": 90000000
+          }
+        ]
+      ]
+    }
+  ],
+  "after_unload": [
+    {
+      "phase": "timer-sampler2-unloaded",
+      "observe": true,
+      "capture": "timer-sampler2-unloaded",
+      "steps": [
+        [
+          "menu",
+          1,
+          5,
+          2,
+          {
+            "idle_instructions": 4000000
+          }
+        ],
+        [
+          "back",
+          67,
+          56,
+          0,
+          {
+            "idle_instructions": 4000000
+          }
+        ]
+      ]
+    }
+  ]
+}

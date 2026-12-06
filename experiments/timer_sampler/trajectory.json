@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "trace_sites": [
+    ["runtime:timer_sampler_on_dispatch", "payload-entry"]
+  ],
+  "before_unload": [
+    {
+      "phase": "timer-sampler-root",
+      "observe": true,
+      "capture": "timer-sampler-root",
+      "steps": []
+    },
+    {
+      "phase": "timer-sampler-shooting-menu",
+      "observe": true,
+      "capture": "timer-sampler-shooting-menu",
+      "requires": ["timer-sampler-root"],
+      "reads": [["record", "runtime:TIMER_SAMPLER_RECORD", 18128]],
+      "steps": [["menu", 1, 5, 2]]
+    },
+    {
+      "phase": "timer-sampler-root-return",
+      "observe": true,
+      "capture": "timer-sampler-root-return",
+      "requires": ["timer-sampler-shooting-menu"],
+      "reads": [["record", "runtime:TIMER_SAMPLER_RECORD", 18128]],
+      "steps": [["back", 67, 56, 0]]
+    }
+  ],
+  "after_unload": [
+    {
+      "phase": "timer-sampler-unloaded",
+      "observe": true,
+      "capture": "timer-sampler-unloaded",
+      "steps": [["menu", 1, 5, 2, {"idle_instructions": 4000000}], ["back", 67, 56, 0, {"idle_instructions": 4000000}]]
+    }
+  ]
+}
