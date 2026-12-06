@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), StackObservation, parseStackObservation, LzDiagnostics (..), noLzDiagnostics, readPresentationSites, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
+module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), StackObservation, parseStackObservation, ResetObservation (..), LzDiagnostics (..), noLzDiagnostics, readPresentationSites, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
 
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, SomeException, bracket, catch, displayException, finally, mask, onException, throwIO, try)
@@ -203,6 +203,7 @@ data E2ESettings = E2ESettings
   , presentationSites :: Maybe PresentationSites
   , ramCapture :: RamCapture
   , stackObservation :: Maybe StackObservation
+  , resetObservation :: Maybe ResetObservation
   , lzDiagnostics :: LzDiagnostics
   }
 
@@ -234,6 +235,10 @@ stackObservationArguments observation =
     [ "stack" .= pair (observedStack observation), "band" .= pair (observedBand observation)
     , "paint" .= observedPaint observation ]))) ]
   where pair (low, high) = [low, high]
+
+-- | The bridge's reset observation spec file. The bridge arms its sites, reads and write watch at reset, writes the
+-- record at attach, and keeps the sites armed until the route arms its own.
+newtype ResetObservation = ResetObservation FilePath deriving (Eq, Show)
 
 -- | The sites from a render-frame package directory's `render-frame-record.json` `presentation`
 -- object and its `ram-push-manifest.json` publication at 0x006d7920.
@@ -356,6 +361,7 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
     require (card /= Cardless || attachHold settings == NoAttachHold) "the cardless RAM-push bridge holds no key across the attach edge"
     require (null (fixedSceneFrame settings)) "the FujiMod RAM-push bridge takes no --fixed-scene-frame"
     require (null (stackObservation settings) || boot == FreshBoot) "a stack observation starts at a fresh boot"
+    require (null (resetObservation settings) || boot == FreshBoot) "a reset observation starts at a fresh boot"
     pure (fujimodBridge bridge,
       bridgeBootArguments BridgeBoot
         { bootRunDocument = fujimodRunDocument bridge, bootRom = fujimodBootRom bridge, bootDat = installedMedia
@@ -365,6 +371,7 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
         ++ ["--af-prestate-proof" | isJust (afOwnershipPlanFile settings)] ++ attachHoldArguments (attachHold settings)
         ++ ["--capture-ram" | ramCapture settings == CaptureRam]
         ++ maybe [] stackObservationArguments (stackObservation settings)
+        ++ maybe [] (\(ResetObservation spec) -> ["--reset-observation", spec]) (resetObservation settings)
         ++ lzDiagnosticArguments (lzDiagnostics settings))
   (RetainedRuntime, CardBacked cardImage) -> do
     retainedTracker
@@ -404,6 +411,7 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
     retainedTracker = do
       require (not (isJust (presentationSites settings))) "owned presentation sites require the FujiMod bridge"
       require (null (stackObservation settings)) "a stack observation requires the FujiMod bridge"
+      require (null (resetObservation settings)) "a reset observation requires the FujiMod bridge"
     retainedRamCapture = do
       require (ramCapture settings == NoRamCapture) "--capture-ram requires the FujiMod bridge"
       require (lzDiagnostics settings == noLzDiagnostics) "LZ diagnostics require the FujiMod bridge"
@@ -2542,6 +2550,14 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
         stop "modal-source" ("guest modal code at " ++ hexAddress address ++ " differs from the bank ELF")
       _ -> pure ()
     bootStack <- forM (stackObservation settings) (const (stackReport emulator True))
+    resetHits <- forM (resetObservation settings) $ \_ -> do
+      reply <- emulatorBridgeCommand emulator (object ["command" .= String "trace-hits", "from" .= (0 :: Int)])
+      case reply of
+        Object fields | Just (Number count) <- KM.lookup "count" fields, Just (Array hits) <- KM.lookup "hits" fields
+                      , count == fromIntegral (length hits) -> do
+          writePrivateBytes (e2e </> "e2e-reset-trace-hits.json") (BL.toStrict (encode reply) <> "\n")
+          pure (length hits)
+        _ -> stop "reset-observation" "the reset observation's trace hits are not one whole reply"
     declaredTraceSites <- resolveTraceSites resolveName (planTraceSites plan)
     emulatorTraceSitesReading emulator ((menuMessageDrawer, menuMessageSite, []) : declaredTraceSites)
     watchAck <- rawWatch (emulatorExecutionWatchBegin emulator [liveSettingsBlock] watchedFetches limit)
@@ -2663,6 +2679,9 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
               [ "receipt" .= String "e2e-modal-observation.json"
               , "stock_fetch_count" .= either (const Nothing) (Just . length) modal
               , "problem" .= either Just (const Nothing) modal ]
+          , "reset_observation" .= ((\count -> object
+              [ "record" .= String "reset-observation.json", "trace_hits" .= String "e2e-reset-trace-hits.json"
+              , "hit_count" .= count ]) <$> resetHits)
           , "stack_observation" .= ((\boot routeReport -> object
               [ "receipt" .= String "e2e-stack-observation.json"
               , "problems" .= catMaybes [stackProblem phase report | (phase, report) <- [("boot", boot), ("route", routeReport)]] ])

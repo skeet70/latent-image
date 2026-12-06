@@ -118,6 +118,7 @@ renderFramePresentation = do
         , E2E.presentationSites = configured
         , E2E.ramCapture = E2E.NoRamCapture
         , E2E.stackObservation = Nothing
+        , E2E.resetObservation = Nothing
         , E2E.lzDiagnostics = E2E.noLzDiagnostics
         }
       bridge configured = E2E.sessionBridge configured "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
@@ -156,6 +157,12 @@ renderFramePresentation = do
   checkpointObservation <- try (E2E.sessionBridge ((bridgeSettings Nothing) { E2E.stackObservation = Just stackRequest })
     "python" "installed.dat" "adjustment.bin" E2E.CheckpointedBoot "receipt") :: IO (Either IOException (FilePath, [String]))
   check "a stack observation refuses a checkpointed boot" (refused checkpointObservation)
+  (_, resetting) <- bridge ((bridgeSettings Nothing) { E2E.resetObservation = Just (E2E.ResetObservation "spec.json") })
+  check "a reset observation passes its spec to the FujiMod bridge" (["--reset-observation", "spec.json"] `isInfixOf` resetting)
+  check "an ordinary session arms no reset observation" ("--reset-observation" `notElem` unconfigured)
+  checkpointReset <- try (E2E.sessionBridge ((bridgeSettings Nothing) { E2E.resetObservation = Just (E2E.ResetObservation "spec.json") })
+    "python" "installed.dat" "adjustment.bin" E2E.CheckpointedBoot "receipt") :: IO (Either IOException (FilePath, [String]))
+  check "a reset observation refuses a checkpointed boot" (refused checkpointReset)
   check "a stack observation refuses a band outside its stack"
     (refused (E2E.parseStackObservation "{\"stack\":[10969384,11002152],\"band\":[10969380,10995752],\"paint\":43}"))
   check "a stack observation refuses an empty extent"
@@ -266,6 +273,12 @@ main = do
   _ <- acceptedOptions (composedRoute ++ composedImage ++ stackFlag)
   refuses "a stack observation requires a fixed session" (["--ram-push-e2e", "--cardless", "--fujimod", "--fresh-boot", "--trajectories", "route.json"] ++ stackFlag)
   refuses "a stack observation appears once" (noPush ++ stackFlag ++ stackFlag)
+  let resetFlag = ["--reset-observation", "spec.json"]
+  resettingOptions <- acceptedOptions (noPush ++ resetFlag)
+  check "a no-push route takes a reset observation" (Viewer.resetObservationOption resettingOptions == Just "spec.json")
+  _ <- acceptedOptions (composedRoute ++ composedImage ++ resetFlag ++ stackFlag)
+  refuses "a reset observation requires a fixed session" (["--ram-push-e2e", "--cardless", "--fujimod", "--fresh-boot", "--trajectories", "route.json"] ++ resetFlag)
+  refuses "a reset observation appears once" (noPush ++ resetFlag ++ resetFlag)
   forM_
     [ ["--flash-candidate"], ["--no-push"], ["--unreviewed-relink"], ["--modal-lifetime-guard"], ["--ram-push-modal-scoped"]
     , ["--segments", "all"], ["--warm-checkpoint"], ["--modal-observation"], ["--classic-chrome"], composedImage ]
@@ -330,6 +343,7 @@ main = do
           , E2E.presentationSites = Nothing
           , E2E.ramCapture = E2E.NoRamCapture
           , E2E.stackObservation = Nothing
+          , E2E.resetObservation = Nothing
           , E2E.lzDiagnostics = E2E.noLzDiagnostics
           }
     (executable, arguments) <- E2E.sessionBridge settings "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"

@@ -8,7 +8,7 @@ import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), FixedSceneFr
 import qualified Emulation.ViewerRuntime as ViewerRuntime
 import FujiModPaths (fujimodRamPushBridge, fujimodRun)
 import FujiAF.RamPush (Payload, bankModalRenderFramePayload, emulatorExperimentPayload)
-import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), LzDiagnostics (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PushMode (..), RamCapture (..), RelinkMode (..), StackObservation, SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, noLzDiagnostics, parseStackObservation, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
+import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), LzDiagnostics (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PushMode (..), RamCapture (..), RelinkMode (..), ResetObservation (..), StackObservation, SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, noLzDiagnostics, parseStackObservation, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
 import qualified Xm1RamPushE2E as RamE2E
 import Data.List (isPrefixOf, nub)
 import Data.Maybe (isJust, isNothing)
@@ -93,6 +93,7 @@ data Options = Options
   , composedElfOption :: Maybe FilePath
   , composedPublicationsOption :: Maybe FilePath
   , stackObservationOption :: Maybe StackObservation
+  , resetObservationOption :: Maybe FilePath
   , lzDiagnosticsOption :: LzDiagnostics
   }
 
@@ -154,6 +155,9 @@ usage = unlines
   , "                         {\"stack\":[LOW,HIGH],\"band\":[LOW,HIGH],\"paint\":BYTE} from reset: the lowest sp inside"
   , "                         the stack and the stores into the paint band, reported at menu readiness and at the"
   , "                         route's end in e2e-stack-observation.json"
+  , "  --reset-observation SPEC  With --composed-elf or --no-push: the bridge's reset observation SPEC from reset to"
+  , "                         attach; its record is reset-observation.json and the hits of its sites up to menu"
+  , "                         readiness are e2e-reset-trace-hits.json"
   , "  --modal-observation    Opt-in stock FILMSIM canonical permit and physical writer audit"
   , "                         Requires --ram-push-e2e --cardless --fujimod --flash-candidate"
   , "  --menu-crawl PATH      Crawl the stock screens from held snapshots with a crawl config"
@@ -226,12 +230,15 @@ parseCommand args
   | "--help" `elem` args = pure Help
   | otherwise = Launch <$> go defaults args
   where
-    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing noLzDiagnostics
+    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing Nothing noLzDiagnostics
     go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> validateStackObservationOptions options >> pure options
     go options ("--stack-observation" : value : rest) = do
       require (stackObservationOption options == Nothing) "--stack-observation may appear only once"
       observation <- either (ioError . userError . ("--stack-observation: " ++)) pure (parseStackObservation value)
       go options { stackObservationOption = Just observation } rest
+    go options ("--reset-observation" : value : rest) = do
+      require (not (null value) && resetObservationOption options == Nothing) "--reset-observation takes one nonempty path and may appear only once"
+      go options { resetObservationOption = Just value } rest
     go options ("--composed-elf" : value : rest) = do
       require (not (null value) && composedElfOption options == Nothing) "--composed-elf takes one nonempty path and may appear only once"
       go options { composedElfOption = Just value } rest
@@ -418,11 +425,11 @@ fixedCard options = case (cardModeOption options, virtualSDImageOption options) 
   (WithCard, Just _) -> True
   _ -> False
 
--- | A stack observation belongs to a fixed session, which fresh-boots one whole route from reset.
+-- | A stack or reset observation belongs to a fixed session, which fresh-boots one whole route from reset.
 validateStackObservationOptions :: Options -> IO ()
-validateStackObservationOptions options = when (isJust (stackObservationOption options)) $
+validateStackObservationOptions options = when (isJust (stackObservationOption options) || isJust (resetObservationOption options)) $
   require (isJust (composedElfOption options) || pushModeOption options == NoPushBoot)
-    "--stack-observation requires a composed image or --no-push"
+    "--stack-observation and --reset-observation require a composed image or --no-push"
 
 -- | A no-push route boots the DAT alone, so it takes no composed image, payload, relink or other observer.
 validateNoPushOptions :: Options -> IO ()
@@ -768,6 +775,7 @@ launch options = do
               presentation
               (ramCaptureOption options)
               (stackObservationOption options)
+              (ResetObservation . resolve root <$> resetObservationOption options)
               (lzDiagnosticsOption options)
         trajectory <- case trajectoriesOption options of
           Just (TrajectoryFile path) -> pure (Just (resolve root path))
