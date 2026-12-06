@@ -8621,7 +8621,7 @@
   {
     "id": "E-SD-BOOT-RAM-IMAGE-150",
     "claim": "//recovery:build-sd-ram-image reproduces FujiMod's ffboot.bin ({{fujimod_ffboot}}, equal: {{ffboot_equal}}) and ffsys.bin ({{fujimod_ffsys}}, equal: {{ffsys_equal}}) byte for byte from the official DAT when its comparison mode adds FujiMod's marker stub and reset literal to the production patch set. Its production image of the official DAT ({{stock_image}}) differs from FujiMod's ffboot.bin in {{production_differing}} bytes, {{production_outside_stub}} of them outside the marker stub. On FujiMod's runtime, with the captured ROM booted in mode 4 to its handoff and the RAM image swapped into DRAM 0 with the power hold set, the stock-only image and the fixed-probe image ({{probe_image}}, from DAT {{probe_dat}}) reach SHOOTING MENU {{stock_menu}} at {{stock_menu_instructions}} and {{probe_menu_instructions}} instructions with 0x61c008 = {{stock_flag}} and {{probe_flag}}. At the menu RAM equals the image over all {{stock_code_ranges}} decomp function ranges ({{stock_code_bytes}} bytes; intact: {{stock_code_intact}}), and for the probe also over its {{probe_bank_bytes}}-byte bank record (intact: {{probe_code_intact}}); the {{stock_differing}} differing bytes of the stock run lie in data and BSS. The probe bank's call counter at 0xa9b908 reads {{probe_bank_counter}} and its integrity flag at 0xa9b90c reads {{probe_bank_integrity}}, indirect evidence that the bank entry ran. The swap runs issue {{stock_mutating}} and {{probe_mutating}} NAND program or erase commands, {{stock_programs}} and {{probe_programs}} of them page programs, from PC {{stock_program_pc}} (decimal); the plain NAND boot of the same route, with 0x61c008 = {{control_flag}}, issues {{control_mutating}}, {{control_programs}} of them page programs, from PC {{control_program_pc}}.",
-    "scope": "Emulated: FujiMod EXR II runtime with the X-M1 run document and the captured 1.50 ROM, official 1.50 DAT {{firmware_sha256}} as NAND, the first-start route from erased settings to SHOOTING MENU. The ROM's mode-1 SD and FAT transfer is not modelled: the image is swapped in at the mode-4 handoff, so the controller and SRAM state at handoff are mode 4's. Code ranges are the function-range rows of x70view decomp 55436fc85c, covering loaders A and B, images 4 and 5 and the plain-image overlays.",
+    "scope": "Emulated: FujiMod EXR II runtime with the X-M1 run document and the captured 1.50 ROM, official 1.50 DAT {{firmware_sha256}} as NAND, the first-start route from erased settings to SHOOTING MENU. The ROM's mode-1 SD and FAT transfer is not modelled: the image is swapped in at the mode-4 handoff, so the controller and SRAM state at handoff are mode 4's. Code ranges are the function-range rows of x70view decomp 55436fc85c, covering loaders A and B, images 4 and 5 and the plain-image overlays. Silicon: E-BODY-B-SD-BOOT-RAM-IMAGE-150.",
     "notes": "The 64 programs are the stock application's first-start write on erased settings [INFERENCE: the programmed row was not recorded]; a zero-write result needs a route over programmed settings. The writers of the differing data ranges were not instrumented. Silicon timing, card compatibility and cache behaviour are not modelled, and the Root candidate image was built but not run. Report: reports/sd-boot-ram-image.md.",
     "camera_state_change": "none",
     "artifacts": [
@@ -9933,6 +9933,215 @@
         "path": "private-data/scratch/CameraRecordsDay3/runs/20261206T161908Z-body-b-ts2-facts/result/facts.json",
         "pointer": [
           "record_captures"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "E-BODY-B-SD-BOOT-RAM-IMAGE-150",
+    "claim": "On body B, two cold starts with the SD-boot gesture each loaded a //recovery:build-sd-ram-image RAM image from the card through the boot ROM's SD route and reached the shooting screen. SD1, the stock-only image (ffboot.bin {{stock_ffboot}}, ffsys.bin {{stock_ffsys}}), read 0x61c008 = {{sd1_flag}}: the running image was the card's. SD2, the fixed-probe image (ffboot.bin {{probe_ffboot}}, the same ffsys.bin), read 0x61c008 = {{sd2_flag}}. Its {{record_bytes}}-byte bank record at 0xa9b880 hashed {{sd2_record}}, equal to the image's (intact: {{record_intact}}). At the idle shooting screen the bank's call counter at 0xa9b908 read {{sd2_counter}} and its integrity word at 0xa9b90c read {{sd2_integrity}}; the emulator reads {{emu_counter}} at the shooting menu. Owned bank code ran on silicon. Neither start showed the update screen, DISP/BACK was not touched, the card read back with SD2's digests unchanged, and the G1 read's config window 0 was {{w0}} before and after (identical: {{w0_same}}, 0xf7 = {{end_f7}}).",
+    "scope": "Stock X-M1 1.50 body B with stored 0xf7 = 1, 2026-12-06 UTC: the expendable 8 GB reader card prepared by sd-card-prep.sh {{prep}} for each image, one Fn plus sub-command-dial start per card after the supply was out, one ff80 attach and one read-ram per start ({{sd1_captures}} and {{sd2_captures}} windows), and read-config of gate-byte.json in ordinary boots before and after. Images: E-SD-BOOT-RAM-IMAGE-150's stock and probe images (equal: {{stock_same}}, {{probe_same}}). Screens, keys and the card read-back are owner-reported.",
+    "notes": "One boot per card on one body. Lamp and screen times were not read from the webcam clips. The counter was read at the idle shooting screen and the emulator's at the shooting menu, on different routes. The bank executed at 0xa9b8a0, so no MPU region forbade instruction fetch there while it ran; regions 5-7 were not read, and their placement is inferred from the bytes (reports/sd-boot-ram-image.md section 4.3).",
+    "camera_state_change": "temporary",
+    "artifacts": [
+      "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/run.json",
+      "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/derive-sd.sh",
+      "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+      "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/sd-results.md",
+      "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/sd-boot-block.md",
+      "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/webcam.sha256",
+      "private-data/sessions/20261205T022904Z-body-b-sd-g1/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd-g1/outgoing.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd-g1/windows/000000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd-g1/windows/000100.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd-g1/windows/000200.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd-g1/windows/00c000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd1/config-000000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd1/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd1/outgoing.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd1/ram/000-0061c008.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd2/config-000000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd2/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd2/outgoing.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd2/ram/000-0061c008.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd2/ram/000-00a9b880.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd2/ram/000-00a9b908.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd-end/journal.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd-end/outgoing.v1",
+      "private-data/sessions/20261205T022904Z-body-b-sd-end/windows/000000.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd-end/windows/000100.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd-end/windows/000200.bin",
+      "private-data/sessions/20261205T022904Z-body-b-sd-end/windows/00c000.bin",
+      "private-data/scratch/CameraSession/runs/20261206T161725Z-body-b-sd-g1/run.json",
+      "private-data/scratch/CameraSession/runs/20261206T163357Z-body-b-sd1/run.json",
+      "private-data/scratch/CameraSession/runs/20261206T163833Z-body-b-sd2/run.json",
+      "private-data/scratch/CameraSession/runs/20261206T164104Z-body-b-sd-end/run.json",
+      "private-data/scratch/SdBootBuilder/inputs/stock/ffsys.bin",
+      "private-data/scratch/SdBootBuilder/inputs/probe/ffsys.bin",
+      "private-data/scratch/CameraPrep/sd-card-prep.sh",
+      "private-data/read-plans/body-b-sd-boot-stock-flag.json",
+      "private-data/read-plans/body-b-sd-boot-probe.json",
+      "private-data/read-plans/gate-byte.json",
+      "private-data/scratch/SdBootBuilder/runs/20261205T164805Z-sd-3a-stock/result/sd-ram-image.json",
+      "private-data/scratch/SdBootBuilder/runs/20261205T164812Z-sd-3a-probe/result/sd-ram-image.json",
+      "private-data/scratch/SdBootBuilder/runs/20261205T164812Z-sd-3a-probe/result/check.json"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "prep",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "card_prep_sha256"
+        ]
+      },
+      {
+        "name": "stock_ffboot",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "ffboot_sha256"
+        ]
+      },
+      {
+        "name": "stock_ffsys",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "ffsys_sha256"
+        ]
+      },
+      {
+        "name": "stock_same",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "equals_emulated_image"
+        ]
+      },
+      {
+        "name": "probe_ffboot",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "probe",
+          "ffboot_sha256"
+        ]
+      },
+      {
+        "name": "probe_same",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "probe",
+          "equals_emulated_image"
+        ]
+      },
+      {
+        "name": "emu_counter",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "probe",
+          "emulated_counter"
+        ]
+      },
+      {
+        "name": "sd1_flag",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd1",
+          "flag_0x61c008"
+        ]
+      },
+      {
+        "name": "sd1_captures",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd1",
+          "captures"
+        ]
+      },
+      {
+        "name": "sd2_flag",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd2",
+          "flag_0x61c008"
+        ]
+      },
+      {
+        "name": "sd2_captures",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd2",
+          "captures"
+        ]
+      },
+      {
+        "name": "record_bytes",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd2",
+          "record_bytes"
+        ]
+      },
+      {
+        "name": "sd2_record",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd2",
+          "record_sha256"
+        ]
+      },
+      {
+        "name": "record_intact",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd2",
+          "record_intact"
+        ]
+      },
+      {
+        "name": "sd2_counter",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd2",
+          "counter"
+        ]
+      },
+      {
+        "name": "sd2_integrity",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "sd2",
+          "integrity"
+        ]
+      },
+      {
+        "name": "w0",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "end",
+          "window0_sha256"
+        ]
+      },
+      {
+        "name": "w0_same",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "window0_identical"
+        ]
+      },
+      {
+        "name": "end_f7",
+        "path": "private-data/scratch/CameraRecordsSd/runs/20261206T164532Z-body-b-sd-facts/result/facts.json",
+        "pointer": [
+          "end",
+          "f7"
         ]
       }
     ]
