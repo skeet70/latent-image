@@ -23,6 +23,7 @@ pub mod machine_fingerprint;
 pub mod exact_cpu_archive;
 pub mod observation_contract;
 pub mod handoff;
+pub mod heap_log;
 pub mod machine;
 mod loader_code;
 mod memory_view;

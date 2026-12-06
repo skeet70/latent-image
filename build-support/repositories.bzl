@@ -123,6 +123,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/heap_cutover_check.rs",
     "//emulation:fujimod-xm1/src/heap_cutover_contract.rs",
     "//emulation:fujimod-xm1/src/heap_cutover_guard.rs",
+    "//emulation:fujimod-xm1/src/heap_log.rs",
     "//emulation:fujimod-xm1/src/heap_observe.rs",
     "//emulation:fujimod-xm1/src/heap_placement.rs",
     "//emulation:fujimod-xm1/src/fixed_image_check.rs",

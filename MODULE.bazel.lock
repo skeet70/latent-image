@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "VglBkMwMIW3mCqbsGSplHGcepqai8vKEcrf1FfH1kCs=",
+        "bzlTransitiveDigest": "o+QEF9lAsIWB7PwkOvhRAywy8HEkr675NX2cOLzp6jE=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -580,6 +580,7 @@
                 "@@//emulation:fujimod-xm1/src/heap_cutover_check.rs": "//emulation:fujimod-xm1/src/heap_cutover_check.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_contract.rs": "//emulation:fujimod-xm1/src/heap_cutover_contract.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_guard.rs": "//emulation:fujimod-xm1/src/heap_cutover_guard.rs",
+                "@@//emulation:fujimod-xm1/src/heap_log.rs": "//emulation:fujimod-xm1/src/heap_log.rs",
                 "@@//emulation:fujimod-xm1/src/heap_observe.rs": "//emulation:fujimod-xm1/src/heap_observe.rs",
                 "@@//emulation:fujimod-xm1/src/heap_placement.rs": "//emulation:fujimod-xm1/src/heap_placement.rs",
                 "@@//emulation:fujimod-xm1/src/fixed_image_check.rs": "//emulation:fujimod-xm1/src/fixed_image_check.rs",
@@ -808,6 +809,7 @@
                 "@@//emulation:fujimod-xm1/src/heap_cutover_check.rs": "//emulation:fujimod-xm1/src/heap_cutover_check.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_contract.rs": "//emulation:fujimod-xm1/src/heap_cutover_contract.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_guard.rs": "//emulation:fujimod-xm1/src/heap_cutover_guard.rs",
+                "@@//emulation:fujimod-xm1/src/heap_log.rs": "//emulation:fujimod-xm1/src/heap_log.rs",
                 "@@//emulation:fujimod-xm1/src/heap_observe.rs": "//emulation:fujimod-xm1/src/heap_observe.rs",
                 "@@//emulation:fujimod-xm1/src/heap_placement.rs": "//emulation:fujimod-xm1/src/heap_placement.rs",
                 "@@//emulation:fujimod-xm1/src/fixed_image_check.rs": "//emulation:fujimod-xm1/src/fixed_image_check.rs",
@@ -1036,6 +1038,7 @@
                 "@@//emulation:fujimod-xm1/src/heap_cutover_check.rs": "//emulation:fujimod-xm1/src/heap_cutover_check.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_contract.rs": "//emulation:fujimod-xm1/src/heap_cutover_contract.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_guard.rs": "//emulation:fujimod-xm1/src/heap_cutover_guard.rs",
+                "@@//emulation:fujimod-xm1/src/heap_log.rs": "//emulation:fujimod-xm1/src/heap_log.rs",
                 "@@//emulation:fujimod-xm1/src/heap_observe.rs": "//emulation:fujimod-xm1/src/heap_observe.rs",
                 "@@//emulation:fujimod-xm1/src/heap_placement.rs": "//emulation:fujimod-xm1/src/heap_placement.rs",
                 "@@//emulation:fujimod-xm1/src/fixed_image_check.rs": "//emulation:fujimod-xm1/src/fixed_image_check.rs",
@@ -1267,6 +1270,7 @@
                 "@@//emulation:fujimod-xm1/src/heap_cutover_check.rs": "//emulation:fujimod-xm1/src/heap_cutover_check.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_contract.rs": "//emulation:fujimod-xm1/src/heap_cutover_contract.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_guard.rs": "//emulation:fujimod-xm1/src/heap_cutover_guard.rs",
+                "@@//emulation:fujimod-xm1/src/heap_log.rs": "//emulation:fujimod-xm1/src/heap_log.rs",
                 "@@//emulation:fujimod-xm1/src/heap_observe.rs": "//emulation:fujimod-xm1/src/heap_observe.rs",
                 "@@//emulation:fujimod-xm1/src/heap_placement.rs": "//emulation:fujimod-xm1/src/heap_placement.rs",
                 "@@//emulation:fujimod-xm1/src/fixed_image_check.rs": "//emulation:fujimod-xm1/src/fixed_image_check.rs",
@@ -1498,6 +1502,7 @@
                 "@@//emulation:fujimod-xm1/src/heap_cutover_check.rs": "//emulation:fujimod-xm1/src/heap_cutover_check.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_contract.rs": "//emulation:fujimod-xm1/src/heap_cutover_contract.rs",
                 "@@//emulation:fujimod-xm1/src/heap_cutover_guard.rs": "//emulation:fujimod-xm1/src/heap_cutover_guard.rs",
+                "@@//emulation:fujimod-xm1/src/heap_log.rs": "//emulation:fujimod-xm1/src/heap_log.rs",
                 "@@//emulation:fujimod-xm1/src/heap_observe.rs": "//emulation:fujimod-xm1/src/heap_observe.rs",
                 "@@//emulation:fujimod-xm1/src/heap_placement.rs": "//emulation:fujimod-xm1/src/heap_placement.rs",
                 "@@//emulation:fujimod-xm1/src/fixed_image_check.rs": "//emulation:fujimod-xm1/src/fixed_image_check.rs",

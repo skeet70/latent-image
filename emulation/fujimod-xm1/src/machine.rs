@@ -165,6 +165,7 @@ pub struct Machine {
     pub traces: TraceSites,
     pub render_provenance: Option<crate::render_provenance::Collector>,
     pub render_stack_diagnostic: Option<crate::render_stack::Collector>,
+    heap_log: Option<crate::heap_log::Collector>,
     pub guard: Guard,
     pub key_release_observations: Vec<KeyReleaseObservation>,
     release_context: ReleaseContext,
@@ -181,10 +182,12 @@ impl Machine {
     pub fn new(document: RunDocument, session: Session) -> Result<Self, String> {
         let mut guard = Guard::for_staged_run()?;
         guard.arm(&session.board)?;
+        let heap_log = crate::heap_log::Collector::from_environment(&session)?;
         Ok(Self {
             document, session, failure: None, traces: TraceSites::default(), guard,
             render_provenance: None,
             render_stack_diagnostic: None,
+            heap_log,
             key_release_observations: Vec::new(),
             release_context: ReleaseContext {
                 route: std::env::var("XM1_KEY_RELEASE_ROUTE").ok().map(ReleaseRoute),
@@ -260,6 +263,7 @@ impl Machine {
     pub fn disarm(&mut self) -> Result<(), String> {
         if let Some(collector) = &mut self.render_stack_diagnostic { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.render_provenance { collector.disarm(&self.session)?; }
+        if let Some(collector) = &mut self.heap_log { collector.disarm(&self.session)?; }
         self.traces.teardown(&self.session)?;
         self.guard.disarm(&self.session.board)
     }
@@ -267,6 +271,7 @@ impl Machine {
     pub fn rearm(&mut self) -> Result<(), String> {
         self.guard.arm(&self.session.board)?;
         if let Some(collector) = &mut self.render_provenance { collector.rearm(&self.session)?; }
+        if let Some(collector) = &mut self.heap_log { collector.rearm(&self.session)?; }
         self.traces.reinstall(&self.session)
     }
 
@@ -365,6 +370,12 @@ impl Machine {
                     return RunOutcome::Failed;
                 }
             }
+            if let Some(collector) = &self.heap_log {
+                if let Err(error) = collector.begin_advance(&self.session) {
+                    self.failure = Some(error);
+                    return RunOutcome::Failed;
+                }
+            }
             self.traces.begin_advance();
             let result = self.session.board.run_window(window, self.document.execution.quantum, None, until);
             let stack_result = self.render_stack_diagnostic.as_mut()
@@ -384,6 +395,12 @@ impl Machine {
             if let Err(error) = self.collect_render_provenance() {
                 self.failure = Some(error);
                 return RunOutcome::Failed;
+            }
+            if let Some(collector) = &mut self.heap_log {
+                if let Err(error) = collector.collect(&self.session) {
+                    self.failure = Some(error);
+                    return RunOutcome::Failed;
+                }
             }
             let collected = match self.traces.collect(&self.session, current) {
                 Ok(collected) => collected,
