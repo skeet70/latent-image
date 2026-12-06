@@ -9,5 +9,5 @@ jq=$1 compare=$2 elf=$3 capture=$4 output=$5
 layout=$capture/rust-layout.txt
 cells=$(dirname "${BASH_SOURCE[0]}")/task43-callback-fields.tsv
 debug=$("$jq" -er .debug_elf_path "$layout.json")
-OWNER_RUSTC=$("$jq" -er .rustc_path "$layout.json") "$compare" callback-cells --elf "$elf" --debug "$debug" \
+"$compare" callback-cells --elf "$elf" --debug "$debug" \
   --snapshot "$capture/owner.bin" --release-layout "$layout" --symbol OWNER --cells "$cells" > "$output"

@@ -113,8 +113,7 @@ loadImage tool input name = do
       transcript <- lift (B.readFile path)
       proof <- checked . eitherDecodeStrict' =<< lift (B.readFile (path ++ ".json"))
       layout <- loadLayout tool input name sidecar
-      compiler <- lift (lookupEnv "OWNER_RUSTC")
-      bindReleaseImage compiler staged sidecar proof transcript layout
+      bindReleaseImage staged sidecar proof transcript layout
   snapshot <- lift (B.readFile (snapshotPath input))
   receipt <- checked . eitherDecodeStrict' =<< lift (B.readFile (snapshotPath input ++ ".json"))
   pure (image, snapshot, receipt)
@@ -156,7 +155,7 @@ arguments argv = case argv of
     [ "owner-compare --old-elf E --old-debug D --old-snapshot S --new-elf E --new-debug D --new-snapshot S --symbol OWNER --output DIR"
     , "  [--old-release-layout TRANSCRIPT] [--new-release-layout TRANSCRIPT]"
     , "  Each release transcript needs a sibling .json receipt with release_elf_sha256, debug_elf_sha256 and release_layout_sha256."
-    , "  Primitive tuple layout uses OWNER_RUSTC, bound by the receipt's rustc_sha256."
+    , "  Primitive tuple layout uses the receipt's rustc_path, bound by its rustc_sha256."
     , "owner-compare capture-plan --elf E --symbol OWNER"
     , "owner-compare inspect-layout --elf E --debug D --snapshot S --symbol OWNER"
     , "owner-compare callback-cells --elf E --debug D --snapshot S --symbol OWNER --cells TSV [--release-layout TRANSCRIPT]"
