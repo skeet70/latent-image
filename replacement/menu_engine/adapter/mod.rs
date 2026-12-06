@@ -52,6 +52,10 @@ unsafe extern "C" {
     fn rb_menu_engine_call_initial_row(kind: u32, node: u32, class: u32) -> u32;
     /// `FUN_00d5b350(kind, node, id, class)`.
     fn rb_menu_engine_call_notify(kind: u32, node: u32, id: u32, class: u32);
+}
+
+#[cfg(not(rb_fixed_bank))]
+unsafe extern "C" {
     /// The bank's page-entry visit at each `FUN_00bfa800` call site.
     fn rb_ui_probe_visit();
 }
@@ -144,7 +148,10 @@ impl EngineServices for Stock {
             Effect::StoreFromBlock { slot } => {
                 crate::owned_menu::frame::rb_menu_frame_store(NodeId::new(slot.get()));
             }
+            #[cfg(not(rb_fixed_bank))]
             Effect::PageEntry => unsafe { rb_ui_probe_visit() },
+            #[cfg(rb_fixed_bank)]
+            Effect::PageEntry => {}
             Effect::PropertyWrite { property, value } => write_property(property.get(), value.get()),
             Effect::StoreBeyondBlock { offset, value } => store_word(BLOCK_ADDRESS.wrapping_add(offset), value.get()),
         }

@@ -56,6 +56,33 @@ xm1_rust_rlib(
     visibility = ["//replacement/bank:__pkg__"],
 )
 
+# The fixed bank's dispatcher: no bank key arms.
+xm1_rust_rlib(
+    name = "arm-modal75-fixed-bank",
+    src = "src/arm.rs",
+    crate_name = "modal_runtime",
+    out = "fixed-bank/libmodal_runtime_modal75.rlib",
+    data = [
+        ":module",
+        "//replacement/bank/tables:modal75-table.rs",
+    ],
+    env = {
+        "RB_MODAL75_TABLE": "$$PWD/$(location //replacement/bank/tables:modal75-table.rs)",
+    },
+    rlib_deps = {"menu_engine": "//replacement/menu_engine:arm"},
+    rustc_flags = [
+        "-C",
+        "target-feature=+strict-align",
+        "--cfg",
+        "rb_modal75_owned",
+        "--cfg",
+        "rb_fixed_bank",
+        "-C",
+        "llvm-args=-min-jump-table-entries=4096",
+    ],
+    visibility = ["//replacement/saclac:__pkg__"],
+)
+
 filegroup(
     name = "relink-sources",
     srcs = [

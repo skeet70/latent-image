@@ -21,6 +21,15 @@ _ARM_DEPS = {
     "xm1_display_scanout": "//replacement/display_scanout:fixed-bank-owned",
     "xm1_executable_loading": "//replacement/executable_loading:arm-root",
     "xm1_loading_policy": "//replacement/executable_loading:policy-fujimod-root",
+    "menu_engine": "//replacement/menu_engine:arm",
+    "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank",
+    "menu_widgets": "//replacement/menu_widgets:arm",
+    "modal_runtime": "//replacement/modal_runtime:arm-modal75-fixed-bank",
+    "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank",
+    "render_commands": "//replacement/render_commands:runtime-arm",
+    "libm": "//replacement/render_commands:libm-arm",
+    "owned_menu": "//replacement/owned_menu:arm",
+    "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
 }
 
 # The scripts the generated bank script INCLUDEs: the file service's retired extents.
@@ -126,7 +135,7 @@ xm1_rust_rlib(
     xm1_rust_elf(
         name = "saclac-image" + suffix,
         rust_staticlib = ":saclac-fixed-body-archive" + suffix,
-        asm_srcs = ["entry.S"],
+        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"],
         entry = variant.entry,
         link_script = ":saclac.ld",
         link_includes = _BANK_LINK_INCLUDES,
@@ -154,7 +163,7 @@ xm1_rust_rlib(
     xm1_rust_elf(
         name = "saclac-image%s-debug" % suffix,
         rust_staticlib = ":saclac-fixed-body-archive" + suffix,
-        asm_srcs = ["entry.S"],
+        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"],
         entry = BANK_VARIANTS[suffix].entry,
         link_script = ":saclac-debug.ld",
         link_includes = _BANK_LINK_INCLUDES,
@@ -361,7 +370,7 @@ haskell_binary(
 
 haskell_library(
     name = "saclac-artifact",
-    srcs = ["Replacement/Saclac/Artifact.hs"],
+    srcs = ["Replacement/Saclac/Artifact.hs", "Replacement/Saclac/RenderUnit.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [

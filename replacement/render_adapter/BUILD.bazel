@@ -63,6 +63,39 @@ xm1_rust_rlib(
     visibility = ["//replacement/bank:__pkg__"],
 )
 
+# The frame unit for the fixed bank, over the bank's settings-storage core.
+xm1_rust_rlib(
+    name = "arm-frame-fixed-bank",
+    src = "mod.rs",
+    crate_name = "render_adapter",
+    out = "fixed-bank/librender_adapter_frame.rlib",
+    data = [":module"],
+    rlib_deps = {
+        "libm": "//replacement/render_commands:libm-arm",
+        "menu_engine": "//replacement/menu_engine:arm",
+        "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank",
+        "menu_widgets": "//replacement/menu_widgets:arm",
+        "owned_menu": "//replacement/owned_menu:arm",
+        "render_commands": "//replacement/render_commands:runtime-arm",
+        "xm1_kernel": "//replacement/kernel:arm",
+        "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
+        "xm1_settings_storage_core": "//replacement/settings_storage:property-core",
+    },
+    rustc_flags = [
+        "-C",
+        "target-feature=+strict-align",
+        "--cfg",
+        "rb_render_owned",
+        "--cfg",
+        "rb_render_frame_owned",
+        "--cfg",
+        "rb_fixed_bank",
+        "-C",
+        "llvm-args=-min-jump-table-entries=4096",
+    ],
+    visibility = ["//replacement/saclac:__pkg__"],
+)
+
 xm1_rust_rlib(
     name = "arm-control-tree-selected-unstyled",
     src = "mod.rs",

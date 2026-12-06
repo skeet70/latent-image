@@ -28,6 +28,10 @@ use core::ptr::read_volatile;
 unsafe extern "C" {
     /// `FUN_01166200(kind)`, through the bank's trampoline.
     fn rb_call_draw_root_prepare(kind: u32);
+}
+
+#[cfg(not(rb_fixed_bank))]
+unsafe extern "C" {
     static __rb_image_start: u8;
     static __rb_image_end: u8;
 }
@@ -42,8 +46,15 @@ fn halt(entry: UnitEntry, class: HaltClass, argument: u32) -> ! {
     crate::menu_engine::halt::halt(Halt { entry, class, argument })
 }
 
+#[cfg(not(rb_fixed_bank))]
 fn bank_text() -> BankText {
     BankText { start: (&raw const __rb_image_start) as u32, end: (&raw const __rb_image_end) as u32 }
+}
+
+/// The fixed bank links no bank code.
+#[cfg(rb_fixed_bank)]
+fn bank_text() -> BankText {
+    BankText { start: 0, end: 0 }
 }
 
 #[no_mangle]

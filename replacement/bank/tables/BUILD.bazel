@@ -25,6 +25,24 @@ genrule(
     visibility = ["//visibility:public"],
 )
 
+# The fixed bank's tables: the stock menu tables alone, with no installed package.
+genrule(
+    name = "menu-tree-stock-rs",
+    srcs = ["@bank_image_inputs//:menu-tables.json"],
+    outs = [
+        "stock/menu-labels.rs",
+        "stock/menu-records.rs",
+        "stock/menu-tree.rs",
+    ],
+    cmd = "$(location //replacement/modal_runtime:menu-engine-tree)" +
+          " --tables $(location @bank_image_inputs//:menu-tables.json)" +
+          " --tree-out $(location stock/menu-tree.rs)" +
+          " --records-out $(location stock/menu-records.rs)" +
+          " --labels-out $(location stock/menu-labels.rs)",
+    tools = ["//replacement/modal_runtime:menu-engine-tree"],
+    visibility = ["//visibility:public"],
+)
+
 genrule(
     name = "menu-value-rs",
     srcs = [

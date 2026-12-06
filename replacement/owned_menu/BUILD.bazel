@@ -26,6 +26,7 @@ xm1_rust_rlib(
         "//replacement/bank:__pkg__",
         "//replacement/menu_engine:__pkg__",
         "//replacement/render_adapter:__pkg__",
+        "//replacement/saclac:__pkg__",
     ],
 )
 

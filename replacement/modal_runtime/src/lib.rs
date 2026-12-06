@@ -282,6 +282,10 @@ unsafe extern "C" {
     fn rb_lifecycle_node() -> u32;
     fn rb_lifecycle_class() -> u32;
     fn rb_lifecycle_token() -> u32;
+}
+
+#[cfg(all(rb_modal75_owned, not(rb_fixed_bank)))]
+unsafe extern "C" {
     fn rb_bank_key_left() -> u32;
     fn rb_bank_key_right() -> u32;
 }
@@ -334,7 +338,8 @@ impl modal75::GenericServices for ArmServices {
     }
 }
 
-#[cfg(rb_modal75_owned)]
+/// The stock action behind the bank's key arms; the fixed bank links no bank code.
+#[cfg(all(rb_modal75_owned, not(rb_fixed_bank)))]
 #[inline(never)]
 fn stock_picker_action(target: ActionTarget) -> ActionTarget {
     if target.word() == rb_bank_key_left as *const () as usize as u32 {
@@ -344,6 +349,11 @@ fn stock_picker_action(target: ActionTarget) -> ActionTarget {
     } else {
         target
     }
+}
+
+#[cfg(all(rb_modal75_owned, rb_fixed_bank))]
+fn stock_picker_action(target: ActionTarget) -> ActionTarget {
+    target
 }
 
 /// Reads the whole cell word, for a positive high halfword the selected

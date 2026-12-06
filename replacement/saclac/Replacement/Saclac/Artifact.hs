@@ -62,6 +62,7 @@ import Numeric (readHex)
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.RtosPlatform.Aggregate as Agg
+import qualified Replacement.Saclac.RenderUnit as Unit
 import qualified Replacement.FixedImage.Layout as Fixed
 import qualified Replacement.FixedImage.Record as Fixed
 import qualified StackWalk as W
@@ -284,7 +285,7 @@ unitImports =
   ]
 
 externalAddresses :: [Word32]
-externalAddresses = map retainedAddress (retainedExternals ++ unitImports)
+externalAddresses = map retainedAddress (retainedExternals ++ unitImports) ++ map snd Unit.unitServices
 
 -- | The stock tables and arrays the boundary module reads and writes.
 data StockArray
@@ -934,7 +935,13 @@ stageSaclac tools scratch dat image5 image4 elf bin symbolsBytes disasm sections
       if old == new then pure Nothing
         else Just <$> either H.failH pure (Fixed.publication address old new)
   scanoutPublications <- scanoutEntries image4 admitted
-  let publications = image5Publications ++ image4Publications ++ unitPublications ++ scanoutPublications
+  let stockWord address
+        | address >= 0x61c400 && address + 4 <= 0x61c400 + fromIntegral (B.length image4) = Just (U.word32At image4 (fromIntegral (address - 0x61c400)))
+        | address >= 0xbf1a00 && address + 4 <= 0xbf1a00 + fromIntegral (B.length image5) = Just (U.word32At image5 (fromIntegral (address - 0xbf1a00)))
+        | otherwise = Nothing
+      symbol name = F.symbolAddress <$> F.lookupSymbol (admittedSymbols admitted) name
+  renderUnitPublications <- either H.failH pure (Unit.unitPublications stockWord symbol)
+  let publications = image5Publications ++ image4Publications ++ unitPublications ++ scanoutPublications ++ renderUnitPublications
       addresses = [address | Fixed.Publication _ address _ _ <- publications]
   H.ensure (S.size (S.fromList addresses) == length addresses) "two publications name one word"
   scratchDirectory <- Tools.validateScratchDirectory scratch

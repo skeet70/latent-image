@@ -25,6 +25,7 @@ import Numeric (readHex, showHex)
 import qualified Data.Text as T
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.Saclac.Artifact (Admitted (..), Entry (..), Extent (..), Retained (..), entries, extentBytes, extents, loadingEntries, retainedData, retainedExternals, retainedRegions, unitImports, wordAt)
+import qualified Replacement.Saclac.RenderUnit as Unit
 import qualified Data.Map.Strict as M
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FixedImage.Layout as Fixed
@@ -62,7 +63,9 @@ renderLinkerScriptFor debug union = case (entries, extents) of
     , "EXTERN(" ++ unwords (map snd loadingEntries) ++ ")"
     ]
       ++ ("EXTERN(" ++ unwords [name | Scanout.Entry name _ <- Scanout.entries] ++ ")")
+         : ("EXTERN(" ++ unwords Unit.unitRoots ++ ")")
          : [retainedName external ++ " = " ++ hexAddress (retainedAddress external) ++ ";" | external <- unitImports]
+      ++ [name ++ " = " ++ hexAddress address ++ ";" | (name, address) <- Unit.unitServices]
       ++ [ retainedName external ++ " = " ++ hexAddress (retainedAddress external) ++ ";"
          | external <- retainedExternals ++ retainedData,
            any (`isPrefixOf` retainedName external) ["xm1_kernel_", "xm1_decoder_", "__saclac_runtime_"]
@@ -98,7 +101,16 @@ renderLinkerScriptFor debug union = case (entries, extents) of
         | (index, entry) <- zip [0 :: Int ..] entries
         ]
       ++ [ "  .text : { __fixed_body_start = .; KEEP(*(.decoder.*)) *(.text*) } > OWNED_FIXED"
-         , "  .rodata : { KEEP(*(.rodata.XM1_KERNEL_BOUNDARY)) KEEP(*(.rodata.XM1_SACLAC_TASK_STACK)) KEEP(*(.rodata.XM1_SACLAC_CONSTRUCTOR_STACK)) KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) *(.rodata*) . = ALIGN(4); } > OWNED_FIXED"
+         , "  .rodata : { KEEP(*(.rodata.XM1_KERNEL_BOUNDARY)) KEEP(*(.rodata.XM1_SACLAC_TASK_STACK)) KEEP(*(.rodata.XM1_SACLAC_CONSTRUCTOR_STACK)) KEEP(*(.rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT)) *(.rodata*) *(.menu_engine.rodata*) . = ALIGN(4); } > OWNED_FIXED"
+         , "  .menu_engine_stack : {"
+         , "    KEEP(*(.data.rb_menu_engine_stack_state))"
+         , "    . = ALIGN(8);"
+         , "    __rb_menu_engine_stack_bottom = .;"
+         , "    . += " ++ hexAddress Unit.engineStackBand ++ ";"
+         , "    __rb_menu_engine_stack_limit = .;"
+         , "    . += " ++ hexAddress Unit.engineStackBytes ++ ";"
+         , "    __rb_menu_engine_stack_top = .;"
+         , "  } > OWNED_FIXED =" ++ hexAddress Unit.engineStackPaint
          , "  .data : { *(.data*) *(.sdata*) *(.got*) . = ALIGN(4); __fixed_body_end = .; } > OWNED_FIXED"
          , "  .bss (NOLOAD) : { __fixed_bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __fixed_bss_end = .; } > OWNED_FIXED"
          , "  __power_cpu_start = __fixed_body_start;"
@@ -148,6 +160,7 @@ renderAllowlist union = J.object
     calls = M.fromListWith (\(n1, s1) (n2, s2) -> (n2 ++ n1, s2 ++ s1)) $
       [ (retainedAddress external, ([retainedName external], [artifactSource "retainedExternals"])) | external <- retainedExternals ]
       ++ [ (retainedAddress external, ([retainedName external], [artifactSource "unitImports"])) | external <- unitImports ]
+      ++ [ (address, ([name], ["replacement/saclac/Replacement/Saclac/RenderUnit.hs unitServices"])) | (name, address) <- Unit.unitServices ]
       ++ [ (Agg.carrierEntryAddress entry, ([Agg.carrierEntrySymbol entry ++ "_" ++ label], ["replacement/rtos_platform/carriers.json"]))
          | (label, domainEntries) <- [("a", Agg.carrierEntriesA union), ("b", Agg.carrierEntriesB union)]
          , entry <- domainEntries, Agg.carrierEntryBody entry == Agg.LoaderBody ]

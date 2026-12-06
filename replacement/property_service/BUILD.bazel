@@ -88,6 +88,20 @@ xm1_rust_rlib(
     },
 )
 
+# The fixed bank's copy, over the bank's own settings-storage core.
+xm1_rust_rlib(
+    name = "property-service-fixed-bank",
+    src = "src/lib.rs",
+    crate_name = "xm1_property_service",
+    out = "fixed-bank/libxm1_property_service.rlib",
+    rustc_flags = ["-C", "jump-tables=no", "--cfg", "property_reload", "--cfg", "property_rlib"],
+    data = _RUST_DATA,
+    rlib_deps = {
+        "xm1_kernel": "//replacement/kernel:arm",
+        "xm1_settings_storage_core": "//replacement/settings_storage:property-core",
+    },
+)
+
 xm1_rust_staticlib(
     name = "property-service-recipe-edit-rust",
     src = "src/lib.rs",

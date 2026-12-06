@@ -23,6 +23,7 @@ xm1_rust_rlib(
     visibility = [
         "//replacement/bank:__pkg__",
         "//replacement/render_adapter:__pkg__",
+        "//replacement/saclac:__pkg__",
     ],
 )
 

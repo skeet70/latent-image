@@ -19,6 +19,12 @@ extern crate xm1_display_scanout;
 extern crate xm1_executable_loading;
 #[cfg(target_arch = "arm")]
 extern crate xm1_loading_policy;
+#[cfg(target_arch = "arm")]
+extern crate menu_engine_adapter;
+#[cfg(target_arch = "arm")]
+extern crate modal_runtime;
+#[cfg(target_arch = "arm")]
+extern crate render_adapter;
 
 pub mod engine;
 pub mod driver;
