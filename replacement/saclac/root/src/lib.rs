@@ -93,6 +93,8 @@ pub mod peer_services;
 pub mod acquisition;
 pub mod round_services;
 mod controller_records;
+#[allow(unsafe_code)]
+pub mod selection_halt;
 pub mod controller_services;
 pub mod lens;
 pub mod lens_com;

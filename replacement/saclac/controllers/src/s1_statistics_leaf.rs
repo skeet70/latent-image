@@ -126,8 +126,9 @@ impl<L: Layers> Leaf<'_, L> {
     /// with -96 and applied anyway, then answered again with 0 (0xf2371c..0xf23874; suspected
     /// defect).
     fn apply_selection(&mut self, record: RecordHandle) {
-        let words = SelectionWords(core::array::from_fn(|index| self.layers.parameters().word(K::Command17, index)));
-        let [_, requested, offered, ..] = words.0;
+        let raw = core::array::from_fn(|index| self.layers.parameters().word(K::Command17, index));
+        let words = SelectionWords::decode(raw).unwrap_or_else(|unknown| self.layers.profile().halt_unknown_sender(unknown));
+        let [requested, offered] = [1, 2].map(|index| words.word(index));
         if !self.layers.values().admits_selection(requested, offered) {
             respond(self.layers, ReplyCommand::Command17, SELECTION_REFUSED, &[]);
         }

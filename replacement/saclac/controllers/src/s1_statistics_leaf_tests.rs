@@ -100,7 +100,7 @@ fn profile_replies_carry_the_descriptor_the_lens_value_and_the_probe_flags() {
 }
 
 fn command17(fake: &mut Fake, mask: u32, values: u32) {
-    fake.parameters.push((K::Command17, vec![0xc17, mask, values, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99]));
+    fake.parameters.push((K::Command17, vec![0xdefa04, mask, values, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99]));
 }
 
 const FOCUS_BLOCKS: [(Block, &[u32]); 4] = [
@@ -160,6 +160,19 @@ fn a_refused_command17_is_answered_with_minus_96_then_applied_and_answered_again
             Seen::Reply(R::Command17, 0, vec![]),
         ],
     );
+}
+
+#[test]
+fn a_refused_command17_from_an_unknown_sender_halts_before_its_refusal_or_any_write() {
+    let mut fake = with_blocks(Fake { refuses_selection: true, ..Fake::default() }, &FOCUS_BLOCKS);
+    fake.parameters.push((K::Command17, vec![0xc17, 0b1101, 0b0001, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99]));
+    let mut rig = Rig::new(fake);
+    let halted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| rig.leaf().apply(Apply::Command17, record())));
+    assert_eq!(
+        halted.err().and_then(|payload| payload.downcast::<crate::live_profile::UnknownSender>().ok()).map(|sender| *sender),
+        Some(crate::live_profile::UnknownSender(0xc17)),
+    );
+    assert_eq!(rig.seen(), []);
 }
 
 #[test]

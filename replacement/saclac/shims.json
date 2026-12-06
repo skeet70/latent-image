@@ -2493,6 +2493,7 @@
             "XM1_REQUIRES_LENS_SAFETY_CONTRACT",
             "XM1_SACLAC_CONSTRUCTOR_STACK",
             "XM1_SACLAC_ROOT_STATISTICS_RESULTS",
+            "XM1_SACLAC_SELECTION_HALT",
             "XM1_SACLAC_TASK_STACK",
             "helper_observe",
             "helper_release",
