@@ -37,6 +37,7 @@ import Emulation.SegmentReceipt (SegmentReceipt (..), SegmentResult (..), elapse
 import Emulation.Symbols (SymbolTable, parseSymbolTable, resolveSymbol)
 import qualified Emulation.Symbols as Symbols
 import Emulation.ComposedUnit
+import Emulation.NoPushSession (noPushFailed, noPushQualified, noPushSessionKind)
 import Emulation.PreservationObservation
 import Emulation.ModalObservation
 import Emulation.ModalWatchStream (compactFinalWatch, readFinalModalWatch)
@@ -80,7 +81,8 @@ data BootMode = CheckpointedBoot | FreshBoot deriving (Eq, Show)
 -- | FlashCandidate boots a DAT whose own loader publishes the bank and runs the segments
 -- without ram-alloc, ram-push or ram-unload. ComposedBoot fresh-boots a composed fixed image, which
 -- carries the render unit from boot, and observes the whole route in one process from menu readiness.
-data PushMode = RamPush | FlashCandidate | ComposedBoot ComposedImage deriving (Eq, Show)
+-- NoPushBoot fresh-boots the DAT alone, with no package and no push, under ComposedBoot's fixed watch.
+data PushMode = RamPush | FlashCandidate | ComposedBoot ComposedImage | NoPushBoot deriving (Eq, Show)
 
 preservationReceipt :: PreservationRanges -> PreservationObservation -> WatchJudgement -> Value
 preservationReceipt ranges observation judgement = object
@@ -1009,13 +1011,16 @@ runRamPushE2EUsing given python workspace trajectoryFile installedMedia adjustme
       ioError (userError ("segment " ++ T.unpack phase ++ " pins an instruction hold, which only the retained engine takes;"
         ++ " FujiMod presses use the bridge's tick hold (run the NAME.fujimod.json variant without pins)"))
     _ -> pure ()
+  let fixedBoot = require (emulationCardMode given == Cardless && bootMode given == FreshBoot
+        && segmentSelection given == Nothing && modalDiagnostic given == NoModalDiagnostic
+        && modalLifetimeGuard given == NoModalLifetimeGuard && payloadKind (e2ePayload given) == RecipeBankD3
+        && not lifecycleRequested && not (isJust (afOwnershipPlanFile given)) && null (afterUnload trajectories)
+        && case emulationRuntime given of FujiModRuntime _ -> True; _ -> False)
   case pushMode given of
-    ComposedBoot _ -> require (emulationCardMode given == Cardless && bootMode given == FreshBoot
-      && segmentSelection given == Nothing && modalDiagnostic given == NoModalDiagnostic
-      && modalLifetimeGuard given == NoModalLifetimeGuard && payloadKind (e2ePayload given) == RecipeBankD3
-      && not lifecycleRequested && not (isJust (afOwnershipPlanFile given)) && null (afterUnload trajectories)
-      && case emulationRuntime given of FujiModRuntime _ -> True; _ -> False)
+    ComposedBoot _ -> fixedBoot
       "a composed-image route requires a cardless FujiMod fresh boot of one whole before-unload trajectory without other payloads or observers"
+    NoPushBoot -> fixedBoot
+      "a no-push route requires a cardless FujiMod fresh boot of one whole before-unload trajectory without payloads or observers"
     _ -> pure ()
   exists <- doesDirectoryExist receipt
   when exists $ do
@@ -1029,12 +1034,14 @@ runRamPushE2EUsing given python workspace trajectoryFile installedMedia adjustme
   let session = case pushMode settings of
         RamPush -> runSession settings python runtime installedMedia adjustmentNand
         FlashCandidate -> runFlashSession settings python runtime installedMedia adjustmentNand
-        ComposedBoot image -> runComposedSession image settings python runtime installedMedia adjustmentNand
+        ComposedBoot image -> runFixedSession (Just image) settings python runtime installedMedia adjustmentNand
+        NoPushBoot -> runFixedSession Nothing settings python runtime installedMedia adjustmentNand
       selection = case (segmentSelection settings, pushMode settings) of
         (Just names, _) -> Just names
         (Nothing, FlashCandidate) -> Just (phaseNames trajectories)
         (Nothing, RamPush) -> Nothing
         (Nothing, ComposedBoot _) -> Nothing
+        (Nothing, NoPushBoot) -> Nothing
   case selection of
     Nothing -> session (Plan "all" (beforeUnload trajectories) (afterUnload trajectories) True False
       (trajectoryTraceSites trajectories) (trajectoryProtection trajectories) (trajectoryExpect trajectories)
@@ -2427,15 +2434,16 @@ runFlashSession settings python runtime installedMedia adjustmentNand plan e2e =
       , "observations" .= (observed :: [ObservationRef])
       ])) <> "\n")
 
--- | Fresh-boots the composed image and runs its whole before-unload route under one fixed watch, armed at menu
--- readiness, over the unit's stock bodies (guarded), the modal dispatcher's stock body (counted), the stock settings
--- reloads' call and return sites and the live-settings block's stores, which yield the route's settings writes; then
--- reads the engine stack and the halt record. The guest's unit-row words and the ELF's modal code are read back first.
-runComposedSession :: ComposedImage -> E2ESettings -> FilePath -> FilePath -> FilePath -> FilePath -> Plan -> FilePath -> IO ()
-runComposedSession image settings python runtime installedMedia adjustmentNand plan e2e = do
+-- | Fresh-boots the firmware and runs its whole before-unload route under one fixed watch, armed at menu readiness,
+-- over the modal dispatcher's stock body (counted), the stock settings reloads' call and return sites and the
+-- live-settings block's stores, which yield the route's settings writes. A composed image's watch also guards the
+-- unit's stock bodies; its guest unit-row words and the ELF's modal code are read back first, and its engine stack and
+-- halt record at the end. Without one (no push) the DAT runs alone and the stock setter is the only settings writer.
+runFixedSession :: Maybe ComposedImage -> E2ESettings -> FilePath -> FilePath -> FilePath -> FilePath -> Plan -> FilePath -> IO ()
+runFixedSession composed settings python runtime installedMedia adjustmentNand plan e2e = do
   require (planProtection plan == Unprotected && planExpect plan == ExpectClean && null (planForbiddenExecution plan))
-    "a composed-image route takes its fetch guard from the image, not the trajectory"
-  require (null (planAfter plan)) "a composed image has no unload"
+    "a fixed-image route takes its fetch guard from the image, not the trajectory"
+  require (null (planAfter plan)) "a fixed-image route has no unload"
   datDigest <- sha256File (runtime </> installedMedia)
   phases <- newIORef []
   (_, stockSource) <- loadModalStock
@@ -2449,13 +2457,13 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
         pure result
       noInstall _ = pure (Nothing, ())
       limit = either error id (watchLimit 65536)
-      guarded = composedGuarded image
+      guarded = maybe [] composedGuarded composed
+      writers = maybe stockSettingsWriters composedSettingsWriters composed
       watchedBodies = guarded ++ [modalStockBody]
       watchedFetches = watchedBodies ++ concatMap reloadSiteRanges stockSettingsReloads
-      stack = composedEngineStack image
-      halt = composedHalt image
-      table = Symbols.symbolTable (composedSymbols image)
-      resolveName name = either (ioError . userError) pure (resolveSymbol table name)
+      resolveName name = case composed of
+        Just image -> either (ioError . userError) pure (resolveSymbol (Symbols.symbolTable (composedSymbols image)) name)
+        Nothing -> ioError (userError ("a no-push route has no symbol table for " ++ name))
       resolveAddress (FixedAddress value) = pure value
       resolveAddress (RuntimeSymbol name offset) = do
         symbolBase <- resolveName name
@@ -2467,23 +2475,25 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
         writePrivateBytes (e2e </> "e2e-failure.json") (BL.toStrict (encode (object
           [ "phase" .= String phase, "message" .= message ])) <> "\n")
         ioError (userError (show phase ++ " failed: " ++ message))
+      exceptionText = either (\(failure :: SomeException) -> Left (displayException failure)) Right
   (executable, arguments) <- sessionBridge settings python installedMedia adjustmentNand (bootMode settings) e2e
   bracket (timed "emulator-start" (startEmulator executable runtime arguments noInstall)) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
-    putStrLn ("emulator start: " ++ show (bootStart start) ++ "; composed image " ++ sha256Hex (composedElfDigest image))
+    putStrLn ("emulator start: " ++ show (bootStart start) ++ maybe "; no push" (("; composed image " ++) . sha256Hex . composedElfDigest) composed)
     setFileMode e2e 0o700
     ensurePrivateDirectory e2e
-    let binding = object ["dat_sha256" .= sha256Hex datDigest, "image" .= composedImageJson image]
-    writePrivateBytes (e2e </> "e2e-composed-binding.json") (BL.toStrict (encode binding) <> "\n")
-    published <- forM (composedPublishedWords image) $ \(PublishedWord address value) -> do
+    let binding = (\image -> object ["dat_sha256" .= sha256Hex datDigest, "image" .= composedImageJson image]) <$> composed
+    forM_ binding $ \value -> writePrivateBytes (e2e </> "e2e-composed-binding.json") (BL.toStrict (encode value) <> "\n")
+    published <- forM (maybe [] composedPublishedWords composed) $ \(PublishedWord address value) -> do
       bytes <- emulatorReadMemory emulator address 4
       pure (address, value, leWord bytes 0)
     let unpublished = [address | (address, value, actual) <- published, actual /= value]
     unless (null unpublished) $
       stop "published-rows" ("guest words differ from the image's unit rows at " ++ unwords (map hexAddress unpublished))
-    let (linkedStart, linkedBytes) = scopedModalLinkedSource (composedModal image)
-    guestModal <- emulatorReadMemory emulator (watchAddressValue linkedStart) (B.length linkedBytes)
-    unless (guestModal == linkedBytes) $
-      stop "modal-source" ("guest modal code at " ++ hexAddress (watchAddressValue linkedStart) ++ " differs from the bank ELF")
+    forM_ composed $ \image -> do
+      let (linkedStart, linkedBytes) = scopedModalLinkedSource (composedModal image)
+      guestModal <- emulatorReadMemory emulator (watchAddressValue linkedStart) (B.length linkedBytes)
+      unless (guestModal == linkedBytes) $
+        stop "modal-source" ("guest modal code at " ++ hexAddress (watchAddressValue linkedStart) ++ " differs from the bank ELF")
     declaredTraceSites <- resolveTraceSites resolveName (planTraceSites plan)
     emulatorTraceSitesReading emulator ((menuMessageDrawer, menuMessageSite, []) : declaredTraceSites)
     watchAck <- rawWatch (emulatorExecutionWatchBegin emulator [liveSettingsBlock] watchedFetches limit)
@@ -2492,8 +2502,12 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
       either (ioError . userError . ("the fetch guard was not armed: " ++)) (const (pure ())) watchAck
       runSegments runner (planBefore plan)
     finalWatch <- rawWatch (emulatorWatchStateRaw emulator)
-    stackBytes <- try (emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack)))
-    haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) 20)
+    unitEnd <- forM composed $ \image -> do
+      let stack = composedEngineStack image
+          halt = composedHalt image
+      stackBytes <- try (emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack)))
+      haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) 20)
+      pure (image, exceptionText stackBytes >>= readEngineStack stack, exceptionText haltBytes >>= readHaltRecord)
     let routeFailure = either (\(failure :: SomeException) -> Just (displayException failure)) (const Nothing) route
         watchObservation = do
           acknowledgement <- watchAck >>= parseFixedWatchAck
@@ -2506,7 +2520,7 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
           rows <- fixedWatchRecords <$> watchObservation
           unless (and [isJust stored && isJust prior | CpuRecord { cpuAccess = CpuWrite, cpuValue = stored, cpuBefore = prior } <- rows])
             (Left "a live-settings store lacks its value or prior bytes")
-          settingsWritesFrom (composedSettingsWriters image) stockSettingsReloads rows
+          settingsWritesFrom writers stockSettingsReloads rows
         inModalBody fetch = let (low, high) = watchRangeBounds modalStockBody
                                 physical = fromIntegral (watchAddressValue (forbiddenFetchPhysical fetch))
                             in low <= physical && physical < high
@@ -2514,19 +2528,19 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
         modalFetches = either (const []) (filter inModalBody) watched
         guard = (\_ -> fetches) <$> watched
         modal = (\_ -> modalFetches) <$> watched
-        stackReading = either (\(failure :: SomeException) -> Left (displayException failure)) Right stackBytes >>= readEngineStack stack
-        haltReading = either (\(failure :: SomeException) -> Left (displayException failure)) Right haltBytes >>= readHaltRecord
-        problems = catMaybes
-          [ ("route: " ++) <$> routeFailure
-          , either (Just . ("fetch guard: " ++)) (\values -> if null values then Nothing
-              else Just (show (length values) ++ " fetches into the unit's stock bodies")) guard
-          , either (Just . ("engine stack: " ++)) (\reading -> if stackBandIntact reading then Nothing
-              else Just "the engine stack's guard band was written") stackReading
-          , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading
-          , either (Just . ("settings: " ++)) (const Nothing) liveWrites ]
+        unitProblems = case unitEnd of
+          Nothing -> []
+          Just (_, stackReading, haltReading) ->
+            [ either (Just . ("fetch guard: " ++)) (\values -> if null values then Nothing
+                else Just (show (length values) ++ " fetches into the unit's stock bodies")) guard
+            , either (Just . ("engine stack: " ++)) (\reading -> if stackBandIntact reading then Nothing
+                else Just "the engine stack's guard band was written") stackReading
+            , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading ]
+        problems = catMaybes ([("route: " ++) <$> routeFailure] ++ unitProblems
+          ++ [either (Just . ("settings: " ++)) (const Nothing) liveWrites])
         guardEvidence = object
           [ "schema" .= (1 :: Int)
-          , "enforcement" .= String "composed-unit-stock-body-fetch-exclusion"
+          , "enforcement" .= String (maybe "no-push-modal-and-settings-observation" (const "composed-unit-stock-body-fetch-exclusion") composed)
           , "ranges" .= map bounds guarded
           , "modal_stock_body" .= bounds modalStockBody
           , "start" .= String "menu-readiness", "end" .= String "route-end"
@@ -2539,16 +2553,17 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
           , "forbidden_fetch_count" .= length fetches
           , "modal_stock_fetches" .= map forbiddenFetchJson modalFetches
           , "protected_write_ranges" .= [bounds liveSettingsBlock]
-          , "settings_writers" .= map bounds (composedSettingsWriters image)
+          , "settings_writers" .= map bounds writers
           , "settings_reloads" .= map settingsReloadJson stockSettingsReloads
           , "settings_writes" .= either (const Null) settingsWritesJson liveWrites
           , "settings_error" .= either Just (const Nothing) liveWrites
           , "problem" .= either Just (const Nothing) watched ]
         modalEvidence = object
           [ "schema" .= (1 :: Int)
-          , "scope" .= String "composed image modal dispatcher: stock body fetches from menu readiness to route end"
-          , "source" .= object ["stock" .= stockSource, "linked" .= scopedModalSourceJson (composedModal image)]
-          , "linked_source_matches_guest" .= True
+          , "scope" .= String (maybe "no-push image" (const "composed image") composed
+              <> " modal dispatcher: stock body fetches from menu readiness to route end")
+          , "source" .= object (("stock" .= stockSource) : [ "linked" .= scopedModalSourceJson (composedModal image) | Just image <- [composed] ])
+          , "linked_source_matches_guest" .= (True <$ composed)
           , "stock_body" .= bounds modalStockBody
           , "stock_fetches" .= map forbiddenFetchJson modalFetches
           , "stock_fetch_count" .= either (const Nothing) (Just . length) modal
@@ -2558,13 +2573,30 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
     writePrivateBytes (e2e </> "e2e-modal-observation.json") (BL.toStrict (encode modalEvidence) <> "\n")
     observed <- readIORef (runnerObservations runner)
     phaseTimes <- readIORef phases
-    let result = object
+    let kindFields = case unitEnd of
+          Just (image, stackReading, haltReading) ->
+            [ "scope" .= String "emulated X-M1 composed fixed-image route"
+            , "composed" .= binding
+            , "published_rows" .= length published
+            , "fetch_guard" .= object
+                [ "receipt" .= String "e2e-execution-watch.json", "forbidden_fetch_count" .= length fetches
+                , "problem" .= either Just (const Nothing) guard ]
+            , "halt" .= object
+                [ "site" .= hexAddress (haltSite (composedHalt image))
+                , "reached" .= either (const Nothing) (Just . isJust) haltReading
+                , "record" .= either (const Null) haltRecordJson haltReading
+                , "problem" .= either Just (const Nothing) haltReading ]
+            , "engine_stack" .= either (\problem -> object ["problem" .= problem]) (engineStackReadingJson (composedEngineStack image)) stackReading
+            , "outcome" .= String (if null problems then "qualified-composed-route" else "failed-composed-route") ]
+          Nothing ->
+            [ "scope" .= String "emulated X-M1 fresh-boot no-push route"
+            , "session" .= noPushSessionKind
+            , "dat_sha256" .= sha256Hex datDigest
+            , "outcome" .= (if null problems then noPushQualified else noPushFailed) ]
+        result = object (kindFields ++
           [ "schema" .= (1 :: Int)
-          , "scope" .= String "emulated X-M1 composed fixed-image route"
           , "plan" .= planName plan
           , "emulator_start" .= startRecord start
-          , "composed" .= binding
-          , "published_rows" .= length published
           , "declared_trace_sites" .= traceSiteValues declaredTraceSites
           , "phases" .= (phaseTimes :: [Value])
           , "menu_receipts" .= either (const []) catMaybes route
@@ -2572,9 +2604,6 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
               (nub (map segmentPhase (filter (not . segmentObserve) (planBefore plan))))
           , "observations" .= (observed :: [ObservationRef])
           , "trajectory_failure" .= routeFailure
-          , "fetch_guard" .= object
-              [ "receipt" .= String "e2e-execution-watch.json", "forbidden_fetch_count" .= length fetches
-              , "problem" .= either Just (const Nothing) guard ]
           , "modal" .= object
               [ "receipt" .= String "e2e-modal-observation.json"
               , "stock_fetch_count" .= either (const Nothing) (Just . length) modal
@@ -2583,18 +2612,13 @@ runComposedSession image settings python runtime installedMedia adjustmentNand p
               [ "receipt" .= String "e2e-execution-watch.json"
               , "write_count" .= either (const Nothing) (Just . length) liveWrites
               , "problem" .= either Just (const Nothing) liveWrites ]
-          , "halt" .= object
-              [ "site" .= hexAddress (haltSite halt)
-              , "reached" .= either (const Nothing) (Just . isJust) haltReading
-              , "record" .= either (const Null) haltRecordJson haltReading
-              , "problem" .= either Just (const Nothing) haltReading ]
-          , "engine_stack" .= either (\problem -> object ["problem" .= problem]) (engineStackReadingJson stack) stackReading
-          , "outcome" .= String (if null problems then "qualified-composed-route" else "failed-composed-route")
-          , "problems" .= problems ]
-    putStrLn ("composed route: guarded fetches " ++ show (length fetches)
-      ++ ", modal stock fetches " ++ either (const "unobserved") (show . length) modal
-      ++ ", halt " ++ either id (maybe "not reached" (const "reached")) haltReading
-      ++ ", engine stack lowest written " ++ either id (maybe "none" hexAddress . stackLowestWritten) stackReading
+          , "problems" .= problems ])
+    putStrLn ((case unitEnd of
+        Nothing -> "no-push route: "
+        Just (_, stackReading, haltReading) -> "composed route: guarded fetches " ++ show (length fetches)
+          ++ ", halt " ++ either id (maybe "not reached" (const "reached")) haltReading
+          ++ ", engine stack lowest written " ++ either id (maybe "none" hexAddress . stackLowestWritten) stackReading ++ ", ")
+      ++ "modal stock fetches " ++ either (const "unobserved") (show . length) modal
       ++ ", live-settings writes " ++ either id (show . length) liveWrites)
     writePrivateBytes (e2e </> "e2e-result.json") (BL.toStrict (encode result) <> "\n")
     unless (null problems) (ioError (userError (unlines problems)))

@@ -152,10 +152,11 @@ def render_trajectory:
   ] + .before_unload else . end
   | .before_unload |= map(if .phase == "close-menu" then .steps |= presented_handoff else . end);
 
-# The owned role on a composed image (run-render-pairs.sh RENDER_COMPOSED_DAT, `--argjson composed true`) boots the
-# unit without the recipe-bank package and runs no unload: the shooting root lacks the package's rows 33 and 34
-# (menu/recipe_bank_ui.h), so UP from row 2 lands on crawl-5's row 32; no rb_resident exists to read or preserve; the
-# route ends before the unload. A route still reaching row 33 or 34 opens a bank page and has no composed form.
+# A composed pair (run-render-pairs.sh RENDER_COMPOSED_DAT, `--argjson composed true`): the owned role boots the composed
+# image's unit and the stock role the stock DAT alone (--no-push), both without the recipe-bank package and with no
+# unload: the shooting root lacks the package's rows 33 and 34 (menu/recipe_bank_ui.h), so UP from row 2 lands on
+# crawl-5's row 32; no rb_resident exists to read or preserve; the route ends before the unload. A route still reaching
+# row 33 or 34 opens a bank page and has no composed form.
 def composed_enabled: $ARGS.named.composed == true;
 def bank_row: .[1:4] == [1, 5, 33] or .[1:4] == [1, 5, 34];
 def composed_steps:
@@ -168,14 +169,17 @@ def composed_segment:
   .steps |= composed_steps
   | if .reads == null then . else .reads |= map(select(type != "array" or .[1] != "runtime:rb_resident")) end
   | if .read_preservations == null then . else .read_preservations |= map(select(.read != "resident")) end;
-# The composed unit's frame step presents every frame, so its presented-frame completion needs the owned front store;
-# its draw root draws a page's pane without the stock pane entry.
+# The composed unit's frame step presents every frame, so the owned role's presented-frame completion needs the owned
+# front store; its draw root draws a page's pane without the stock pane entry. The stock role's DAT has no runtime
+# symbols to trace.
 def composed_trajectory:
   if composed_enabled then
     .before_unload |= map(composed_segment)
     | .after_unload = []
-    | .trace_sites += (if any(.trace_sites[]; .[1] == "frame-owned-osd-increment") then []
-        else [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] end)
-        + [["runtime:rb_render_draw_root", "render-draw-root-adapter", {"lr": true, "sp": true}]]
+    | if $ARGS.named.role == "owned" then
+        .trace_sites += (if any(.trace_sites[]; .[1] == "frame-owned-osd-increment") then []
+          else [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] end)
+          + [["runtime:rb_render_draw_root", "render-draw-root-adapter", {"lr": true, "sp": true}]]
+      else .trace_sites |= map(select(.[0] | startswith("runtime:") | not)) end
     | if any(.before_unload[].steps[]; bank_row) then error("the route opens a bank page") else . end
   else . end;

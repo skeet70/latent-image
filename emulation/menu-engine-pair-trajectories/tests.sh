@@ -108,6 +108,14 @@ done
   ([.trace_sites[] | select(.[1] == "frame-owned-osd-increment") | .[0]] == ["runtime:rb_render_frame_front_store"]) and
   ([.trace_sites[] | select(.[1] == "render-draw-root-adapter") | .[0]] == ["runtime:rb_render_draw_root"])
 ' "$tmp/composed" > /dev/null
+"$jq" -L "$D" --arg role stock --argjson composed true -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-15.json > "$tmp/no-push"
+"$jq" -e --slurpfile owned "$tmp/composed" '
+  ([.before_unload[].steps] == [$owned[0].before_unload[].steps]) and
+  ([.before_unload[].reads[]? | select(type == "array" and (.[1] | tostring | startswith("runtime:")))] | length == 0) and
+  (.after_unload == []) and
+  ([.trace_sites[] | select(.[0] | startswith("runtime:"))] | length == 0) and
+  ([.trace_sites[] | select(.[1] == "shared-modal-entry")] | length == 1)
+' "$tmp/no-push" > /dev/null
 "$jq" -L "$D" --arg role owned -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/package"
 "$jq" -L "$D" --arg role owned --argjson composed true -f "$D/picker.jq" emulation/modal75-picker-trajectories/picker-36.json > "$tmp/composed"
 "$jq" -e --slurpfile package "$tmp/package" '[.before_unload[].steps] == [$package[0].before_unload[].steps]' "$tmp/composed" > /dev/null

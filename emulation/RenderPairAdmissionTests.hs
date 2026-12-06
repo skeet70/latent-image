@@ -73,9 +73,10 @@ main = do
   results <- concat <$> mapM (runRoot root)
     [("stock", StockRole, RenderSeamsVector), ("owned", OwnedRole, RenderSeamsVector), ("owned-frame", OwnedRole, RenderFrameVector)]
   composed <- composedTests (root </> "composed")
+  noPush <- noPushTests (root </> "no-push")
   removeDirectoryRecursive root
-  unless (and (results ++ composed)) exitFailure
-  putStrLn ("render pair admission tests passed: " ++ show (length results + length composed))
+  unless (and (results ++ composed ++ noPush)) exitFailure
+  putStrLn ("render pair admission tests passed: " ++ show (length results + length composed + length noPush))
 
 removeIfPresent :: FilePath -> IO ()
 removeIfPresent path = do
@@ -354,6 +355,7 @@ buildFixture directory receipt role vector = do
         , expectedPrelinkedSize = if role == OwnedRole then Just 32 else Nothing
         , expectedPins = Nothing
         , expectedComposed = Nothing
+        , expectedStockSession = PushedStock
         }
   pure (Fixture directory receipt expected)
 
@@ -622,7 +624,7 @@ composedTests directory = do
         , expectedBootRom = directory </> "bootrom.bin", expectedRunDocument = directory </> "run.json"
         , expectedArchive = Nothing, expectedArchiveSha = Nothing, expectedSourceIdentity = Nothing
         , expectedChecker = Nothing, expectedPrelinked = Nothing, expectedPrelinkedBase = Nothing
-        , expectedPrelinkedSize = Nothing, expectedPins = Nothing, expectedComposed = Just composed }
+        , expectedPrelinkedSize = Nothing, expectedPins = Nothing, expectedComposed = Just composed, expectedStockSession = PushedStock }
       stockPins dat nand = InputPins (digestBytes dat) (digestBytes nand) (digestBytes bootRomBytes) (digestBytes runBytes)
         (ModelId "model") (ProcedureId "procedure")
       rebound name file value = do
@@ -653,3 +655,85 @@ composedTests directory = do
     , ("composed receipt binding another ELF refuses", "other-elf", "e2e-composed-binding.json", binding (elfBytes <> B.singleton 1))
     , ("composed receipt booting another DAT refuses", "other-dat", "emulator-session.json", session (B.pack [5, 6, 7])) ]
   pure ([bound, reused, otherImageOk, cohortOk, otherNandOk, alteredElfOk, stockDatOk, archivedOk] ++ refused)
+
+-- | The stock role's fresh-boot no-push receipt of the stock DAT, and the receipts of other kinds it must not admit.
+noPushTests :: FilePath -> IO [Bool]
+noPushTests directory = do
+  let receipt = directory </> "receipt"
+      write name bytes = B.writeFile (directory </> name) bytes
+      datBytes = B.pack [41, 42, 43]
+      nandBytes = B.pack [8, 9]
+      bootRomBytes = B.pack [10, 11]
+      runBytes = B.pack [12, 13]
+      sdk = "/nix/store/pfra9jndlp55cmxpjav11yskidbzg1pi-fujimod-xm1-0.1.0"
+      session dat = J.object
+        [ "checkpoint" J..= J.object ["directory" J..= (directory </> ("checkpoint-" ++ replicate 64 'c'))]
+        , "inputs" J..= J.object
+            [ "installed_dat" J..= digestBytes dat, "adjustment_nand" J..= digestBytes nandBytes
+            , "boot_rom" J..= digestBytes bootRomBytes, "run_document" J..= digestBytes runBytes
+            , "model" J..= ("model" :: T.Text), "procedure" J..= ("procedure" :: T.Text) ] ]
+      observationBytes = "{\"phase\":\"render-baseline\",\"trace_hits\":[]}\n" :: B.ByteString
+      observationRef = J.object
+        [ "phase" J..= ("render-baseline" :: T.Text), "path" J..= ("e2e-observation-0.json" :: FilePath)
+        , "sha256" J..= digestBytes observationBytes, "bytes" J..= (fromIntegral (B.length observationBytes) :: Integer)
+        , "trace_hits" J..= J.object
+            [ "schema" J..= (1 :: Int), "path" J..= ("e2e-observation-0.json" :: FilePath)
+            , "sha256" J..= digestBytes observationBytes, "count" J..= (0 :: Int) ] ]
+      route = [ "trajectory_failure" J..= (Nothing :: Maybe T.Text), "observations" J..= [observationRef]
+              , "phases" J..= [J.object ["name" J..= ("segment render-baseline" :: T.Text)]] ]
+      noPushResult outcome = J.object (["session" J..= ("fresh-boot-no-push" :: T.Text), "outcome" J..= (outcome :: T.Text)] ++ route)
+      pushedResult = J.object (["outcome" J..= ("candidate-qualified" :: T.Text)] ++ route)
+      composedResult = J.object (route ++
+        [ "outcome" J..= ("qualified-composed-route" :: T.Text)
+        , "fetch_guard" J..= J.object ["forbidden_fetch_count" J..= (0 :: Int)]
+        , "halt" J..= J.object ["reached" J..= False]
+        , "engine_stack" J..= J.object ["band_intact" J..= True] ])
+  createDirectoryIfMissing True receipt
+  write "FWUP0002.DAT" datBytes
+  write "candidate.DAT" (B.pack [31, 32, 33])
+  write "nand.bin" nandBytes
+  write "bootrom.bin" bootRomBytes
+  write "run.json" runBytes
+  write "trajectory.json" (B.pack [14, 17])
+  writeFile (directory </> "FujiModPaths.hs") (unlines
+    [ "fujimodRamPushBridge = \"" ++ sdk ++ "/bin/fujimod-xm1-ram-push\""
+    , "fujimodRun = \"" ++ sdk ++ "/share/fujimod-xm1/xm1-150.json\"" ])
+  BL.writeFile (receipt </> "e2e-result.json") (J.encode (noPushResult "qualified-stock-route") <> "\n")
+  BL.writeFile (receipt </> "emulator-session.json") (J.encode (session datBytes) <> "\n")
+  BL.writeFile (receipt </> "e2e-modal-observation.json") "{}\n"
+  BL.writeFile (receipt </> "e2e-execution-watch.json") "{}\n"
+  B.writeFile (receipt </> "e2e-observation-0.json") observationBytes
+  trajectorySha <- digestFile (directory </> "trajectory.json")
+  let stockDat = digestBytes datBytes
+      expected = Expected
+        { expectedName = "no-push", expectedRole = StockRole, expectedSourceCommit = "2ef924c6", expectedHeadCommit = "13d92acd"
+        , expectedSdk = sdk, expectedFujiModPaths = directory </> "FujiModPaths.hs"
+        , expectedTrajectory = directory </> "trajectory.json", expectedTrajectorySha = trajectorySha
+        , expectedFirmware = directory </> "FWUP0002.DAT", expectedNand = directory </> "nand.bin"
+        , expectedBootRom = directory </> "bootrom.bin", expectedRunDocument = directory </> "run.json"
+        , expectedArchive = Nothing, expectedArchiveSha = Nothing, expectedSourceIdentity = Nothing
+        , expectedChecker = Nothing, expectedPrelinked = Nothing, expectedPrelinkedBase = Nothing
+        , expectedPrelinkedSize = Nothing, expectedPins = Nothing, expectedComposed = Nothing
+        , expectedStockSession = NoPushStock stockDat }
+      rebound name files = do
+        let copy = directory </> name
+        copyTreeForTest receipt copy
+        removeIfPresent (copy </> "admission.json")
+        forM_ files $ \(file, value) -> BL.writeFile (copy </> file) (J.encode value <> "\n")
+        bindReceipt expected copy GuestRun
+  bound <- bindReceipt expected receipt GuestRun >>= accepts "no-push stock route of the stock DAT binds"
+  reused <- verifyReceipt expected receipt >>= accepts "no-push admitted receipt reuses"
+  pushedReuse <- verifyReceipt expected { expectedStockSession = PushedStock } receipt
+  pushedReuseOk <- expectLeft "a no-push admission does not admit a pushed stock role" pushedReuse
+  otherDat <- verifyInputs expected { expectedFirmware = directory </> "candidate.DAT" }
+  otherDatOk <- expectLeft "no-push inputs refuse a firmware other than the stock DAT" otherDat
+  owned <- verifyInputs expected { expectedRole = OwnedRole }
+  ownedOk <- expectLeft "an owned role refuses the no-push session" owned
+  refused <- mapM (\(label, name, files) -> rebound name files >>= expectLeft label)
+    [ ("a pushed stock receipt passed as the no-push stock role refuses", "pushed", [("e2e-result.json", pushedResult)])
+    , ( "a composed receipt passed as the no-push stock role refuses", "composed"
+      , [ ("e2e-result.json", composedResult)
+        , ("e2e-composed-binding.json", J.object ["dat_sha256" J..= stockDat, "image" J..= J.object []]) ] )
+    , ("a failed no-push route refuses", "failed", [("e2e-result.json", noPushResult "failed-stock-route")])
+    , ("a no-push receipt booting another DAT refuses", "other-dat", [("emulator-session.json", session (B.pack [31, 32, 33]))]) ]
+  pure ([bound, reused, pushedReuseOk, otherDatOk, ownedOk] ++ refused)

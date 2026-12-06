@@ -221,6 +221,16 @@ main = do
     , ["--segments", "all"], ["--warm-checkpoint"], ["--modal-observation"], ["--classic-chrome"]
     , ["--composed-elf", "other.elf"] ]
     $ \extra -> refuses ("a composed route rejects " ++ unwords extra) (composedRoute ++ composedImage ++ extra)
+  let noPush = ["--ram-push-e2e", "--cardless", "--fujimod", "--fresh-boot", "--no-push", "--trajectories", "route.json"]
+  noPushOptions <- acceptedOptions noPush
+  check "a no-push route boots the DAT alone" (Viewer.pushModeOption noPushOptions == E2E.NoPushBoot)
+  forM_ ["--fresh-boot", "--cardless", "--fujimod", "--ram-push-e2e"] $ \required ->
+    refuses ("a no-push route requires " ++ required) (filter (/= required) noPush)
+  refuses "a no-push route requires an explicit trajectory" (take 5 noPush)
+  forM_
+    [ ["--flash-candidate"], ["--no-push"], ["--unreviewed-relink"], ["--modal-lifetime-guard"], ["--ram-push-modal-scoped"]
+    , ["--segments", "all"], ["--warm-checkpoint"], ["--modal-observation"], ["--classic-chrome"], composedImage ]
+    $ \extra -> refuses ("a no-push route rejects " ++ unwords extra) (noPush ++ extra)
   let stock = ["--ram-push-e2e", "--cardless", "--fujimod", "--unreviewed-relink"]
       guard = "--modal-lifetime-guard"
       scoped = "--ram-push-modal-scoped"

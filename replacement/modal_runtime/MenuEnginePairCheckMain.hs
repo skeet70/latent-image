@@ -20,6 +20,7 @@ import qualified Data.Map.Strict as M
 import Data.Word (Word32)
 import qualified EngineStack as S
 import Emulation.ComposedUnit (ComposedFiles (..), FrameSites (..), composedFrame, loadComposedReceipt)
+import Emulation.NoPushSession (checkNoPushResult)
 import Emulation.ObservationStream (countObservationDrawersValue, loadReceiptObservationValues)
 import qualified RenderStack as R
 import Numeric (readHex)
@@ -220,7 +221,7 @@ runCheck arguments = do
       unless ok exitFailure
       exitSuccess
     (Just (OwnedRender config), Just files) | frameRecord == Nothing -> do
-      ok <- runComposed arm config files tree (menuTree stockTables) stockPath ownedPath
+      ok <- runComposed arm config files (menuTree stockTables) stockPath ownedPath
       unless ok exitFailure
       exitSuccess
     (_, Just _) -> fail "--composed takes --render without --render-frame-record"
@@ -267,24 +268,24 @@ runCheck arguments = do
       renderPair config renderBounds stock owned >>= reportRender config ownedPath
   unless (and (valueSeam : rendered : paired : results ++ stacks)) exitFailure
 
--- | The composed owned role against the stock role's segments before its unload. The stock role's tree carries its
--- package's rows; the composed image's is the stock tables'. Task 1 is bound by the image's modal dispatcher and
--- engine wrapper, the engine stack by its own gate and the receipt's band; the render stage by the draws at the
--- stock entries and the image's adapter sites.
-runComposed :: ArmRequirement -> RenderConfig -> ComposedFiles -> MenuTree -> MenuTree -> FilePath -> FilePath -> IO Bool
-runComposed arm config files packageTree stockTree stockPath ownedPath = do
+-- | The composed owned role against the stock role's fresh-boot no-push route: neither carries a package, so both run
+-- the stock tables' tree. Task 1 is bound by the image's modal dispatcher and engine wrapper, the engine stack by its
+-- own gate and the receipt's band; the render stage by the draws at the stock entries and the image's adapter sites.
+runComposed :: ArmRequirement -> RenderConfig -> ComposedFiles -> MenuTree -> FilePath -> FilePath -> IO Bool
+runComposed arm config files tree stockPath ownedPath = do
   image <- loadComposedReceipt files ownedPath >>= either (fail . ("composed receipt: " ++)) pure
   when (arm == ArmRequired) (fail "value seam: --value-arm-required needs the value package")
+  stockResult <- B.readFile (stockPath </> "e2e-result.json")
+  either (fail . ("stock receipt: " ++)) pure (J.eitherDecodeStrict' stockResult >>= checkNoPushResult)
   elf <- B.readFile (filesElf files) >>= either fail pure . ELF.parseElf
-  every <- receiptObservations stockPath
+  stock <- receiptObservations stockPath
   owned <- receiptObservations ownedPath
-  let stock = filter ((== EngineResident) . readerResidency) every
-      code = [(ELF.sectionAddress section, ELF.sectionSize section) | section <- ELF.elfSections elf, ELF.sectionExecutable section, ELF.sectionAllocated section]
+  let code = [(ELF.sectionAddress section, ELF.sectionSize section) | section <- ELF.elfSections elf, ELF.sectionExecutable section, ELF.sectionAllocated section]
       inCode address = any (\(start, count) -> start <= address && address - start < count) code
       sites = composedFrame image
       frame = Just (FramePublication (fst (frameHandOffReturn sites)) (fst (frameFrontStore sites)))
   unless (not (null stock) && not (null owned)) (fail "a role has no e2e observations")
-  results <- sequence [reportRole packageTree StockRole stock, reportRole stockTree OwnedRole owned]
+  results <- sequence [reportRole tree StockRole stock, reportRole tree OwnedRole owned]
   (modal, wrapper) <- either fail pure (S.checkTaskOneStack S.taskOneBudget elf inCode)
   let margin = S.budgetStockMargin S.taskOneBudget
       required = modal + wrapper + margin
@@ -292,9 +293,8 @@ runComposed arm config files packageTree stockTree stockPath ownedPath = do
     ++ " + stock margin " ++ show margin ++ " = " ++ show required ++ " bytes")
   stacks <- reportStacks required stock owned
   paired <- reportPair stock owned
-  forM_ [(StockRole,stockPath,every,Nothing),(OwnedRole,ownedPath,owned,frame)] $ \(role,path,segments,publication) ->
+  forM_ [(StockRole,stockPath,stock,Nothing),(OwnedRole,ownedPath,owned,frame)] $ \(role,path,segments,publication) ->
     writeRoleRenderReceipt config role publication path segments
-  checkLifetime stockPath
   checkComposedModal ownedPath
   rendered <- composedRenderStage config stock owned
   pure (and (rendered : paired : results ++ stacks))

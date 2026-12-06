@@ -51,12 +51,17 @@ data Options = Options
   , optionComposedElfSha :: Maybe String
   , optionComposedPublications :: Maybe FilePath
   , optionComposedPublicationsSha :: Maybe String
+  , optionNoPush :: Bool
   }
 
 emptyOptions :: Options
 emptyOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
   Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-  Nothing Nothing Nothing Nothing Nothing
+  Nothing Nothing Nothing Nothing Nothing False
+
+-- | X-M1 1.50 `FWUP0002.DAT`, the DAT a no-push stock role boots.
+stockDat :: Digest
+stockDat = either error id (parseDigest "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490")
 
 main :: IO ()
 main = do
@@ -168,6 +173,7 @@ expectedFrom options = do
       , expectedPrelinkedSize = optionPrelinkedSize options
       , expectedPins = pins
       , expectedComposed = composed
+      , expectedStockSession = if optionNoPush options then NoPushStock stockDat else PushedStock
       }
  where
   required label = maybe (Left ("missing --" ++ label)) Right
@@ -217,6 +223,7 @@ usage = do
   hPutStrLn stderr "          --firmware --nand --boot-rom --run-document"
   hPutStrLn stderr "          [--archive --archive-sha256] [--source-identity FILE] [--checker FILE] [--bind-admission DIR]"
   hPutStrLn stderr "          [--composed-dat-sha256 --composed-elf --composed-elf-sha256 --composed-publications --composed-publications-sha256]"
+  hPutStrLn stderr "          [--no-push: the stock role fresh-boots the stock X-M1 1.50 DAT alone]"
   exitFailure
 
 parseOptions :: [String] -> Either String Options
@@ -255,6 +262,7 @@ parseOptions = go emptyOptions
   go options ("--composed-elf-sha256" : value : rest) = go options {optionComposedElfSha = Just value} rest
   go options ("--composed-publications" : value : rest) = go options {optionComposedPublications = Just value} rest
   go options ("--composed-publications-sha256" : value : rest) = go options {optionComposedPublicationsSha = Just value} rest
+  go options ("--no-push" : rest) = go options {optionNoPush = True} rest
   go _ (unexpected : _) = Left ("unexpected argument " ++ unexpected)
 
 readHexWord :: String -> Maybe Word32

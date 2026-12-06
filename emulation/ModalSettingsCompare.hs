@@ -12,8 +12,9 @@ import qualified Data.Text as T
 import Emulation.ComposedUnit (ComposedFiles (..), composedSettingsWriters, loadComposedReceipt)
 import Emulation.ModalObservation (SettingsWrite, compareSettingsWrites, completedSettingsWrites, parseRecordedModalBeginRequest, settingsReloadJson, settingsWritesFrom, settingsWritesJson, stockSettingsReloads, stockSettingsWriters)
 import Emulation.ModalWatchStream (readFinalModalWatch)
+import Emulation.NoPushSession (checkNoPushResult)
 import Emulation.Sha256 (sha256File, sha256Hex)
-import Emulation.WatchObservation (fixedWatchRecords, parseFixedWatchObservation, watchLimit, watchRangeBounds)
+import Emulation.WatchObservation (WatchRange, fixedWatchRecords, parseFixedWatchObservation, watchLimit, watchRangeBounds)
 import Data.Scientific (Scientific, floatingOrInteger)
 import System.Directory (doesPathExist)
 import System.Environment (getArgs, lookupEnv)
@@ -48,7 +49,8 @@ main = do
   let resolve path = if isAbsolute path then path else maybe path (</> path) workspace
   exists <- doesPathExist (resolve outputPath)
   when exists (die "modal-settings-compare: the output path already exists")
-  stock <- loadRole False (resolve stockPath) >>= either (die . ("modal-settings-compare: stock: " ++)) pure
+  stock <- maybe (loadRole False (resolve stockPath)) (const (loadNoPushRole (resolve stockPath))) composed
+    >>= either (die . ("modal-settings-compare: stock: " ++)) pure
   owned <- maybe (loadRole True (resolve ownedPath))
     (\files -> loadComposedRole (files {filesDat = resolve (filesDat files), filesElf = resolve (filesElf files), filesPublications = resolve (filesPublications files)}) (resolve ownedPath))
     composed >>= either (die . ("modal-settings-compare: owned: " ++)) pure
@@ -69,17 +71,10 @@ main = do
     , "problem" .= either Just (const Nothing) outcome ])) <> "\n")
   either (const exitFailure) pure outcome
 
--- | Both roles pressed the same keys and observed the same menu states. A composed image has no package rows, so its
--- route's keys differ from the stock role's; its captures must equal the stock role's of the same labels.
+-- | Both roles pressed the same keys and observed the same menu states.
 sameRoute :: Role -> Role -> Either String ()
-sameRoute stock owned = case roleScope owned of
-  ComposedImageStores ->
-    unless (roleCaptures owned == filter ((`elem` map captureLabel (roleCaptures owned)) . captureLabel) (roleCaptures stock))
-      (Left "the roles observed different menu states at their shared captures")
-  _ -> unless (roleCaptures stock == roleCaptures owned && roleKeys stock == roleKeys owned)
-      (Left "the roles pressed different keys or observed different menu states")
- where
-  captureLabel = either (const Null) id . field "label"
+sameRoute stock owned = unless (roleCaptures stock == roleCaptures owned && roleKeys stock == roleKeys owned)
+  (Left "the roles pressed different keys or observed different menu states")
 
 field :: K.Key -> Value -> Either String Value
 field key (Object fields) = maybe (Left ("missing " ++ K.toString key)) Right (KM.lookup key fields)
@@ -154,34 +149,45 @@ loadRole scoped directory = do
         writes <- completedSettingsWrites request final
         pure (Role (if scoped then PackageRuntime runtime else StockSetter) directory writes writers writerBounds reloads captures keys digest package)
 
--- | Re-derives a composed route's settings writes from the live-settings stores and reload-site fetches its execution
--- watch recorded, with the composed image's writers and the stock reloads; the receipt must bind FILES.
+-- | A composed route, whose receipt must bind FILES, with the image's settings writers.
 loadComposedRole :: ComposedFiles -> FilePath -> IO (Either String Role)
 loadComposedRole files directory = do
   bound <- loadComposedReceipt files directory
+  loadWatchRole ComposedImageStores (composedSettingsWriters <$> bound) directory
+
+-- | The stock role's no-push route, whose result must be a qualified no-push session, with the stock setter.
+loadNoPushRole :: FilePath -> IO (Either String Role)
+loadNoPushRole directory = do
+  resultBytes <- B.readFile (directory </> "e2e-result.json")
+  loadWatchRole StockSetter (stockSettingsWriters <$ (eitherDecodeStrict' resultBytes >>= checkNoPushResult)) directory
+
+-- | Re-derives a fixed-watch route's settings writes from the live-settings stores and reload-site fetches its execution
+-- watch recorded, with WRITERS and the stock reloads.
+loadWatchRole :: WriterScope -> Either String [WatchRange] -> FilePath -> IO (Either String Role)
+loadWatchRole scope declared directory = do
   let watchPath = directory </> "e2e-execution-watch.json"
   watchBytes <- B.readFile watchPath
   resultBytes <- B.readFile (directory </> "e2e-result.json")
   sessionBytes <- B.readFile (directory </> "emulator-session.json")
   digest <- sha256Hex <$> sha256File watchPath
   pure $ do
-    image <- bound
+    expectedWriters <- declared
     watch <- eitherDecodeStrict' watchBytes
     result <- eitherDecodeStrict' resultBytes
     session <- eitherDecodeStrict' sessionBytes
     problems <- mapM (`field` watch) ["acknowledgement_error", "state_error", "problem", "settings_error"]
-    unless (all (== Null) problems) (Left "the composed route's execution watch did not complete")
+    unless (all (== Null) problems) (Left "the route's execution watch did not complete")
     writers <- field "settings_writers" watch
     writerBounds <- parseExtents writers
-    unless (writerBounds == [(toInteger low, toInteger high) | (low, high) <- map watchRangeBounds (composedSettingsWriters image)])
-      (Left "the receipt's settings writers are not the composed image's")
+    unless (writerBounds == [(toInteger low, toInteger high) | (low, high) <- map watchRangeBounds expectedWriters])
+      (Left "the receipt's settings writers are not its role's")
     reloads <- field "settings_reloads" watch
     unless (reloads == toJSON (map settingsReloadJson stockSettingsReloads)) (Left "the receipt's settings reloads are not the stock reloads")
     limit <- field "limit" watch >>= integer >>= watchLimit . fromInteger
     final <- field "final_state" watch >>= parseFixedWatchObservation limit
-    writes <- settingsWritesFrom (composedSettingsWriters image) stockSettingsReloads (fixedWatchRecords final)
+    writes <- settingsWritesFrom expectedWriters stockSettingsReloads (fixedWatchRecords final)
     (captures, keys) <- route result session
-    pure (Role ComposedImageStores directory writes writers writerBounds reloads captures keys digest Null)
+    pure (Role scope directory writes writers writerBounds reloads captures keys digest Null)
  where
   integer (Number value) | Just count <- whole value = Right count
   integer _ = Left "the execution watch limit is not an integer"

@@ -53,9 +53,12 @@ case "$submission" in ''|1) ;; *) printf 'RENDER_SUBMISSION must be empty or 1\n
 # DAT.json's dat_sha256 and the ELF to saclac-contract.json's linked_elf_sha256 beside it. Owned trajectories take
 # engine.jq's composed form; a route that opens a bank page has none and is dropped (trajectories/composed-dropped.txt).
 # Each composed owned guest runs in a run-output run of its own, labelled render-pair-composed-NAME[-SUFFIX].
+# The stock role of a composed pair fresh-boots RENDER_STOCK_DAT alone (--no-push) with engine.jq's composed form too;
+# admission pins it to the stock X-M1 1.50 DAT.
 composed_dat=${RENDER_COMPOSED_DAT:-}
 composed_elf=${RENDER_COMPOSED_ELF:-${composed_dat:+$(dirname "$composed_dat")/saclac-image.elf}}
 composed_publications=${RENDER_COMPOSED_PUBLICATIONS:-${composed_dat:+$(dirname "$composed_dat")/publications.json}}
+stock_dat=${RENDER_STOCK_DAT:-private-data/firmware/x-m1-1.50/FWUP0002.DAT}
 if [ -n "$composed_dat" ] && [ -n "$frame_step" ]; then printf 'RENDER_FRAME_STEP selects the pushed package, not RENDER_COMPOSED_DAT\n' >&2; exit 2; fi
 dropped=$trajectories/composed-dropped.txt
 
@@ -163,7 +166,7 @@ write_trajectories() {
   for role in stock owned; do
     frame_arguments "$role" || exit 2
     local composed=()
-    [ "$role" = owned ] && [ -n "$composed_dat" ] && composed=(--argjson composed true)
+    [ -n "$composed_dat" ] && composed=(--argjson composed true)
     for name in $(all_names); do
       output=$trajectories/$name.$role.json
       case "$name" in
@@ -182,7 +185,7 @@ write_trajectories() {
       esac
       problem=$?
       if [ "$problem" -ne 0 ] && [ "${#composed[@]}" -gt 0 ] && grep -q 'the route opens a bank page' "$output.err"; then
-        printf '%s\n' "$name" >> "$dropped"
+        grep -qxF "$name" "$dropped" || printf '%s\n' "$name" >> "$dropped"
         rm -f "$output" "$output.err"
         continue
       fi
@@ -258,6 +261,8 @@ admission_run() {
     [ -f "$prelinked/ram-push-manifest.json" ] || { printf 'missing prelinked manifest: %s\n' "$prelinked/ram-push-manifest.json" >&2; return 2; }
     args+=(--prelinked "$prelinked" --prelinked-base "$prelinked_base" --prelinked-size "$(jq -r .size "$prelinked/ram-push-manifest.json")")
     args+=(--checker "$checker")
+  elif [ -n "$composed_dat" ]; then
+    args+=(--firmware "$stock_dat" --no-push)
   else
     args+=(--firmware "$firmware")
   fi
@@ -272,7 +277,11 @@ guest_arguments() {
     --output "$runtime" --receipt-output "$PWD/$runs4/$dir")
   [ -n "$capture_ram" ] && GUEST+=(--capture-ram)
   case "$role" in
-    stock) GUEST+=(--unreviewed-relink --firmware "$firmware" --modal-lifetime-guard) ;;
+    stock) if [ -n "$composed_dat" ]; then
+             GUEST+=(--fresh-boot --no-push --firmware "$stock_dat")
+           else
+             GUEST+=(--unreviewed-relink --firmware "$firmware" --modal-lifetime-guard)
+           fi ;;
     owned) if [ -n "$composed_dat" ]; then
              GUEST+=(--fresh-boot --firmware "$composed_dat" --composed-elf "$composed_elf" --composed-publications "$composed_publications")
            else

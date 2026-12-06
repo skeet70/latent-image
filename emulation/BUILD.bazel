@@ -1281,6 +1281,7 @@ haskell_binary(
     deps = [
         ":case-sha256",
         ":composed-unit",
+        ":no-push-session",
         ":emulator-usb",
         ":modal-observation",
         ":modal-watch-stream",
@@ -1401,6 +1402,7 @@ haskell_binary(
         ":watch-observation",
         ":modal-observation",
         ":composed-unit",
+        ":no-push-session",
         ":ui-trajectory-lib",
         ":live-settings-lib",
         ":machine-fingerprint-lib",
@@ -1456,6 +1458,7 @@ haskell_test(
         ":watch-observation",
         ":modal-observation",
         ":composed-unit",
+        ":no-push-session",
         ":ui-trajectory-lib",
         ":live-settings-lib",
         ":machine-fingerprint-lib",
@@ -3242,6 +3245,19 @@ haskell_library(
         "//host:bytestring",
         "//host:containers",
         "//host:filepath",
+    ],
+)
+
+haskell_library(
+    name = "no-push-session",
+    srcs = ["Emulation/NoPushSession.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:text",
     ],
 )
 
@@ -5126,6 +5142,7 @@ haskell_library(
     visibility = ["//visibility:public"],
     deps = [
         ":case-sha256",
+        ":no-push-session",
         ":observation-stream-lib",
         "//host/firmware:bank-allowlist",
         "//host:aeson",

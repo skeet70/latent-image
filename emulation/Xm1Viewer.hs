@@ -142,6 +142,9 @@ usage = unlines
   , "                         its engine stack and halt record over the whole --trajectories route"
   , "                         Requires --composed-publications, --cardless --fujimod --fresh-boot"
   , "  --composed-publications PATH  The composed image's staged publications.json"
+  , "  --no-push              --ram-push-e2e: fresh-boot --firmware alone, with no package or push, and observe the"
+  , "                         whole --trajectories route under the composed route's fixed watch with the stock"
+  , "                         settings writers; requires --cardless --fujimod --fresh-boot"
   , "  --modal-observation    Opt-in stock FILMSIM canonical permit and physical writer audit"
   , "                         Requires --ram-push-e2e --cardless --fujimod --flash-candidate"
   , "  --menu-crawl PATH      Crawl the stock screens from held snapshots with a crawl config"
@@ -211,7 +214,7 @@ parseCommand args
   | otherwise = Launch <$> go defaults args
   where
     defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing
-    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateComposedOptions options >> pure options
+    go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> pure options
     go options ("--composed-elf" : value : rest) = do
       require (not (null value) && composedElfOption options == Nothing) "--composed-elf takes one nonempty path and may appear only once"
       go options { composedElfOption = Just value } rest
@@ -274,6 +277,9 @@ parseCommand args
     go options ("--flash-candidate" : rest) = do
       require (pushModeOption options == RamPush) "--flash-candidate may appear only once"
       go options { pushModeOption = FlashCandidate } rest
+    go options ("--no-push" : rest) = do
+      require (pushModeOption options == RamPush) "--no-push may appear only once and excludes --flash-candidate"
+      go options { pushModeOption = NoPushBoot } rest
     go options ("--modal-observation" : rest) = do
       require (modalDiagnosticOption options == NoModalDiagnostic) "--modal-observation may appear only once"
       go options { modalDiagnosticOption = RetainedFilmModalDiagnostic } rest
@@ -378,14 +384,28 @@ validateComposedOptions options = when (isJust (composedElfOption options) || is
   require (pushModeOption options == RamPush && ramPayloadOption options == BankD3Choice
     && relinkModeOption options == ReviewedRelink && allowlistOverrideOption options == Nothing)
     "a composed image takes no --flash-candidate, RAM payload or relink option"
-  require (isJust (trajectoriesOption options) && segmentsOption options == Nothing && not (warmCheckpointOption options)
-    && screenProbeOption options == Nothing && modalDiagnosticOption options == NoModalDiagnostic
-    && modalLifetimeGuardOption options == NoModalLifetimeGuard && modal75ArchiveOption options == Nothing
-    && modal75RetiredOption options == Nothing && prelinkedModalOption options == Nothing
-    && not (menuEngineOwnedOption options) && renderOwnershipOption options == RetainedRender
-    && not (menuValueOwnedOption options) && afOwnershipPlanOption options == Nothing
-    && not (propertyAllocationKeeperOption options))
-    "a composed image runs one whole --trajectories route without other observers or packages"
+  require (wholeFixedRoute options) "a composed image runs one whole --trajectories route without other observers or packages"
+
+-- | A no-push route boots the DAT alone, so it takes no composed image, payload, relink or other observer.
+validateNoPushOptions :: Options -> IO ()
+validateNoPushOptions options = when (pushModeOption options == NoPushBoot) $ do
+  require (ramPushE2EOption options && runtimeOption options == FujiModChoice && cardModeOption options == WithoutCard
+    && virtualSDImageOption options == Nothing && bootModeOption options == FreshBoot)
+    "--no-push requires --ram-push-e2e --cardless --fujimod --fresh-boot"
+  require (composedElfOption options == Nothing && composedPublicationsOption options == Nothing) "--no-push boots no composed image"
+  require (ramPayloadOption options == BankD3Choice && relinkModeOption options == ReviewedRelink && allowlistOverrideOption options == Nothing)
+    "--no-push takes no RAM payload or relink option"
+  require (wholeFixedRoute options) "--no-push runs one whole --trajectories route without other observers or packages"
+
+-- | One whole explicit --trajectories route with no segment selection, checkpoint warm-up, observer or package.
+wholeFixedRoute :: Options -> Bool
+wholeFixedRoute options = isJust (trajectoriesOption options) && segmentsOption options == Nothing && not (warmCheckpointOption options)
+  && screenProbeOption options == Nothing && modalDiagnosticOption options == NoModalDiagnostic
+  && modalLifetimeGuardOption options == NoModalLifetimeGuard && modal75ArchiveOption options == Nothing
+  && modal75RetiredOption options == Nothing && prelinkedModalOption options == Nothing
+  && not (menuEngineOwnedOption options) && renderOwnershipOption options == RetainedRender
+  && not (menuValueOwnedOption options) && afOwnershipPlanOption options == Nothing
+  && not (propertyAllocationKeeperOption options)
 
 validateAllocationKeeperOptions :: Options -> IO ()
 validateAllocationKeeperOptions options = do
@@ -687,6 +707,7 @@ launch options = do
               (RamPush, ExperimentChoice (ExperimentName name)) -> "experiments" </> name </> "trajectory.json"
               (FlashCandidate, _) -> "emulation/ui-trajectories.json"
               (ComposedBoot _, _) -> "emulation/ui-trajectories.json"
+              (NoPushBoot, _) -> "emulation/ui-trajectories.json"
             checkpointRootPath = resolve root $ maybe defaultCheckpointRoot id checkpointOverride
             defaultCheckpointRoot = case (runtimeOption options, selectedCard) of
               (FujiModChoice, WithCard) -> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"

@@ -19,6 +19,7 @@ module Emulation.RenderPairAdmission
   , checkpointText
   , Expected (..)
   , ComposedInputs (..)
+  , StockSession (..)
   , InputPins (..)
   , Provenance (..)
   , ReceiptIdentity (..)
@@ -47,6 +48,7 @@ import Data.String (IsString (..))
 import qualified Data.Text as T
 import Data.Word (Word32)
 import Emulation.Sha256 (Sha256, parseSha256Hex, sha256, sha256File, sha256Hex)
+import Emulation.NoPushSession (checkNoPushResult, noPushSessionKind)
 import qualified Emulation.ObservationStream as OS
 import Numeric (readHex)
 import System.Directory
@@ -147,6 +149,7 @@ data Expected = Expected
   , expectedPins :: Maybe InputPins
   -- | The image an owned role boots in place of an archive it pushes.
   , expectedComposed :: Maybe ComposedInputs
+  , expectedStockSession :: StockSession
   }
 
 data InputPins = InputPins
@@ -167,10 +170,15 @@ data ComposedInputs = ComposedInputs
   , composedPublications :: Digest
   } deriving (Eq, Show)
 
+-- | How the stock role boots: RAM-pushing the stock package onto its firmware, or fresh-booting the stock DAT of this
+-- digest alone, with no package and no push.
+data StockSession = PushedStock | NoPushStock Digest deriving (Eq, Show)
+
 -- | The receipt files a role's identity binds beside its result, session and modal observation.
 data ReceiptArtifacts
   = RelinkedArtifacts { artifactWatchFinal :: Digest, artifactManifest :: Digest, artifactRuntime :: Digest }
   | ComposedArtifacts { artifactFetchGuard :: Digest, artifactBinding :: Digest }
+  | NoPushArtifacts { artifactExecutionWatch :: Digest }
   deriving (Eq, Show)
 
 data Provenance = GuestRun | FromReviewPacket FilePath Digest deriving (Eq, Show)
@@ -340,7 +348,9 @@ checkOwnedInputs :: Expected -> IO (Either String ())
 checkOwnedInputs expected = case expectedRole expected of
   StockRole
     | expectedComposed expected /= Nothing -> pure (Left "a stock role boots no composed image")
+    | NoPushStock dat <- expectedStockSession expected -> checkDigest "stock DAT" (expectedFirmware expected) dat
     | otherwise -> pure (Right ())
+  OwnedRole | expectedStockSession expected /= PushedStock -> pure (Left "a no-push session is the stock role's")
   OwnedRole | Just composed <- expectedComposed expected ->
     if expectedArchive expected /= Nothing || expectedArchiveSha expected /= Nothing || expectedPrelinked expected /= Nothing
         || expectedChecker expected /= Nothing
@@ -668,6 +678,7 @@ data AdmissionRecord = AdmissionRecord
   , recordModal :: Digest
   , recordArtifacts :: ReceiptArtifacts
   , recordComposed :: Maybe ComposedInputs
+  , recordStockSession :: StockSession
   , recordPhases :: [T.Text]
   , recordObservationCount :: Int
   , recordProvenance :: Provenance
@@ -685,6 +696,7 @@ instance J.ToJSON AdmissionRecord where
     , "trajectory" J..= J.object ["path" J..= recordTrajectory record, "sha256" J..= recordTrajectorySha record]
     , "archive" J..= fmap (\path -> J.object ["path" J..= path, "sha256" J..= recordArchiveSha record]) (recordArchive record)
     , "composed" J..= fmap composedValue (recordComposed record)
+    , "stock_session" J..= stockSessionValue (recordStockSession record)
     , "source_identity" J..= recordSourceIdentity record
     , "inputs" J..= pinsValue (recordPins record)
     , "checkpoint" J..= recordCheckpoint record
@@ -709,9 +721,11 @@ instance J.FromJSON AdmissionRecord where
     trajectory <- fields J..: "trajectory"
     archive <- fields J..:? "archive"
     composed <- fields J..:? "composed" >>= traverse parseComposed
+    stockSession <- fields J..:? "stock_session" >>= maybe (pure PushedStock) parseStockSession
     artifacts <- J.withObject "receipt" (\r ->
       (RelinkedArtifacts <$> r J..: "e2e_modal_watch_final_sha256" <*> r J..: "ram_push_manifest_sha256" <*> r J..: "runtime_sha256")
-      <|> (ComposedArtifacts <$> r J..: "e2e_execution_watch_sha256" <*> r J..: "e2e_composed_binding_sha256")) receipt
+      <|> (ComposedArtifacts <$> r J..: "e2e_execution_watch_sha256" <*> r J..: "e2e_composed_binding_sha256")
+      <|> (NoPushArtifacts <$> r J..: "e2e_execution_watch_sha256")) receipt
     AdmissionRecord schema contract
       <$> fields J..: "name" <*> fields J..: "role" <*> fields J..: "source_commit" <*> fields J..: "head_commit"
       <*> fields J..: "sdk_package"
@@ -728,6 +742,7 @@ instance J.FromJSON AdmissionRecord where
       <*> J.withObject "receipt" (\r -> r J..: "e2e_modal_observation_sha256") receipt
       <*> pure artifacts
       <*> pure composed
+      <*> pure stockSession
       <*> J.withObject "receipt" (\r -> r J..: "phases") receipt
       <*> J.withObject "receipt" (\r -> r J..: "observation_count") receipt
       <*> fields J..: "provenance"
@@ -762,12 +777,23 @@ parseComposed = J.withObject "composed image" $ \fields -> do
     <*> J.withObject "composed publications" (J..: "path") publications
     <*> J.withObject "composed publications" (J..: "sha256") publications
 
+stockSessionValue :: StockSession -> J.Value
+stockSessionValue PushedStock = J.Null
+stockSessionValue (NoPushStock dat) = J.object ["kind" J..= noPushSessionKind, "dat_sha256" J..= dat]
+
+parseStockSession :: J.Value -> J.Parser StockSession
+parseStockSession = J.withObject "stock session" $ \fields -> do
+  kind <- fields J..: "kind"
+  unless (kind == noPushSessionKind) (fail "unknown stock session")
+  NoPushStock <$> fields J..: "dat_sha256"
+
 artifactFields :: ReceiptArtifacts -> [(K.Key, J.Value)]
 artifactFields artifacts = case artifacts of
   RelinkedArtifacts watch manifest runtime ->
     [ "e2e_modal_watch_final_sha256" J..= watch, "ram_push_manifest_sha256" J..= manifest, "runtime_sha256" J..= runtime ]
   ComposedArtifacts guard binding ->
     [ "e2e_execution_watch_sha256" J..= guard, "e2e_composed_binding_sha256" J..= binding ]
+  NoPushArtifacts watch -> [ "e2e_execution_watch_sha256" J..= watch ]
 
 provenanceValue :: Provenance -> J.Value
 provenanceValue GuestRun = J.object ["kind" J..= ("guest-run" :: T.Text)]
@@ -804,6 +830,7 @@ admissionRecord expected identity sourceIdentity provenance = AdmissionRecord
   , recordModal = identityModal identity
   , recordArtifacts = identityArtifacts identity
   , recordComposed = expectedComposed expected
+  , recordStockSession = expectedStockSession expected
   , recordPhases = identityPhases identity
   , recordObservationCount = identityObservationCount identity
   , recordProvenance = provenance
@@ -818,6 +845,7 @@ admissionMismatch expected record
   | recordTrajectorySha record /= expectedTrajectorySha expected = Just "admission names a different trajectory"
   | recordArchiveSha record /= expectedArchiveSha expected = Just "admission names a different owned archive"
   | recordComposed record /= expectedComposed expected = Just "admission names a different composed image"
+  | recordStockSession record /= expectedStockSession expected = Just "admission names a different stock session"
   | otherwise = Nothing
  where
   commitMatches (CommitId recorded) (CommitId wanted) = recorded == wanted
@@ -832,7 +860,7 @@ receiptMismatch record identity
   | recordResult record /= identityResult identity = Just "receipt result differs from the admission"
   | recordSession record /= identitySession identity = Just "receipt session differs from the admission"
   | recordModal record /= identityModal identity = Just "receipt modal observation differs from the admission"
-  | recordArtifacts record /= identityArtifacts identity = Just "receipt lifetime watch, manifest, runtime or composed binding differs from the admission"
+  | recordArtifacts record /= identityArtifacts identity = Just "receipt lifetime watch, manifest, runtime, composed binding or execution watch differs from the admission"
   | recordPhases record /= identityPhases identity = Just "receipt phases differ from the admission"
   | recordObservationCount record /= identityObservationCount identity = Just "receipt observation count differs from the admission"
   | otherwise = Nothing
@@ -851,9 +879,10 @@ jsonFile path = do
 -- Receipt contents ---------------------------------------------------------------------------
 
 verifyContents :: Expected -> FilePath -> IO (Either String ReceiptIdentity)
-verifyContents expected directory = case expectedComposed expected of
-  Just composed -> verifyComposedContents expected composed directory
-  Nothing -> verifyRelinkedContents expected directory
+verifyContents expected directory = case (expectedComposed expected, expectedRole expected, expectedStockSession expected) of
+  (Just composed, _, _) -> verifyComposedContents expected composed directory
+  (Nothing, StockRole, NoPushStock dat) -> verifyNoPushContents expected dat directory
+  _ -> verifyRelinkedContents expected directory
 
 requireFiles :: FilePath -> [FilePath] -> IO (Either String ())
 requireFiles directory names = do
@@ -952,6 +981,36 @@ verifyComposedContents expected composed directory = do
                   , identityArtifacts = ComposedArtifacts guardSha bindingSha
                   }
 
+verifyNoPushContents :: Expected -> Digest -> FilePath -> IO (Either String ReceiptIdentity)
+verifyNoPushContents expected dat directory = do
+  present <- requireFiles directory
+    ["e2e-result.json", "emulator-session.json", "e2e-modal-observation.json", "e2e-execution-watch.json"]
+  case present of
+    Left problem -> pure (Left problem)
+    Right () -> do
+      resultValue <- jsonFile (directory </> "e2e-result.json")
+      sessionValue <- jsonFile (directory </> "emulator-session.json")
+      observations <- observationFiles directory
+      case (resultValue, sessionValue, observations) of
+        (Left problem, _, _) -> pure (Left problem)
+        (_, Left problem, _) -> pure (Left problem)
+        (_, _, Left problem) -> pure (Left problem)
+        (Right result, Right session, Right indices) ->
+          case decodeNoPushReceipt expected dat result session indices of
+            Left problem -> pure (Left problem)
+            Right identity -> do
+              documents <- checkObservationDocuments directory result indices
+              [resultSha, sessionSha, modalSha, watchSha] <- mapM (digestFile . (directory </>))
+                ["e2e-result.json", "emulator-session.json", "e2e-modal-observation.json", "e2e-execution-watch.json"]
+              pure $ do
+                documents
+                pure identity
+                  { identityResult = resultSha
+                  , identitySession = sessionSha
+                  , identityModal = modalSha
+                  , identityArtifacts = NoPushArtifacts watchSha
+                  }
+
 observationFiles :: FilePath -> IO (Either String [Int])
 observationFiles directory = do
   names <- listDirectory directory
@@ -993,18 +1052,7 @@ decodeReceipt expected relinkedVariant result session modal indices =
           OwnedRole -> ScopedLifetimeReceipt
     unless (outcome == qualification && trajectoryFailure == Nothing && forbidden == Nothing)
       (fail "receipt qualification does not match its admitted role")
-    phases <- J.withObject "e2e result" (\fields ->
-      fields J..: "phases" >>= mapM (J.withObject "phase" (J..: "name"))) result
-    let segments = [T.drop 8 name | name <- phases, "segment " `T.isPrefixOf` name]
-    unless (not (null segments) && length (nub segments) == length segments && length segments == length indices)
-      (fail "receipt segment phases do not match its observation files")
-    checkpoint <- J.withObject "emulator session" (\fields ->
-      fields J..: "checkpoint" >>= J.withObject "checkpoint" (\c -> c J..: "directory")) session
-    unless (not (null checkpoint)) (fail "receipt has no checkpoint identity")
-    pins <- J.withObject "emulator session" (\fields ->
-      fields J..: "inputs" >>= J.withObject "session inputs" (\inputs ->
-        InputPins <$> inputs J..: "installed_dat" <*> inputs J..: "adjustment_nand" <*> inputs J..: "boot_rom"
-          <*> inputs J..: "run_document" <*> inputs J..: "model" <*> inputs J..: "procedure")) session
+    (segments, checkpoint, pins) <- routeIdentity result session indices
     (verified, coverage, entries, variant, publications) <- J.withObject "modal observation" (\fields -> do
       verified <- fields J..: "task_identity_verified"
       coverage <- fields J..: "whole_installed_lifetime_coverage"
@@ -1033,7 +1081,7 @@ decodeReceipt expected relinkedVariant result session modal indices =
       , identityPhases = segments
       , identityObservationCount = length indices
       , identityPins = pins
-      , identityCheckpoint = CheckpointId (T.pack (takeFileName checkpoint))
+      , identityCheckpoint = checkpoint
       , identityKernelElf = digestBytes B.empty
       , identityResult = digestBytes B.empty
       , identitySession = digestBytes B.empty
@@ -1059,18 +1107,7 @@ decodeComposedReceipt expected composed result session binding indices =
       <*> (fields J..: "engine_stack" >>= J.withObject "engine stack" (J..: "band_intact") :: J.Parser Bool)) result
     unless (outcome == "qualified-composed-route" && trajectoryFailure == Nothing && fetches == 0 && not halted && bandIntact)
       (fail "receipt is not a qualified composed route")
-    phases <- J.withObject "e2e result" (\fields ->
-      fields J..: "phases" >>= mapM (J.withObject "phase" (J..: "name"))) result
-    let segments = [T.drop 8 name | name <- phases, "segment " `T.isPrefixOf` name]
-    unless (not (null segments) && length (nub segments) == length segments && length segments == length indices)
-      (fail "receipt segment phases do not match its observation files")
-    checkpoint <- J.withObject "emulator session" (\fields ->
-      fields J..: "checkpoint" >>= J.withObject "checkpoint" (\c -> c J..: "directory")) session
-    unless (not (null checkpoint)) (fail "receipt has no checkpoint identity")
-    pins <- J.withObject "emulator session" (\fields ->
-      fields J..: "inputs" >>= J.withObject "session inputs" (\inputs ->
-        InputPins <$> inputs J..: "installed_dat" <*> inputs J..: "adjustment_nand" <*> inputs J..: "boot_rom"
-          <*> inputs J..: "run_document" <*> inputs J..: "model" <*> inputs J..: "procedure")) session
+    (segments, checkpoint, pins) <- routeIdentity result session indices
     unless (pinsInstalledDat pins == composedDat composed) (fail "receipt booted a DAT other than the composed image")
     (dat, elf, publications, rows) <- J.withObject "composed binding" (\fields -> do
       image <- fields J..: "image"
@@ -1086,7 +1123,7 @@ decodeComposedReceipt expected composed result session binding indices =
       , identityPhases = segments
       , identityObservationCount = length indices
       , identityPins = pins
-      , identityCheckpoint = CheckpointId (T.pack (takeFileName checkpoint))
+      , identityCheckpoint = checkpoint
       , identityKernelElf = composedElf composed
       , identityResult = digestBytes B.empty
       , identitySession = digestBytes B.empty
@@ -1097,6 +1134,48 @@ decodeComposedReceipt expected composed result session binding indices =
       , identityBankVariant = "composed"
       , identityPublications = length rows
       })) J.Null
+
+-- | A no-push route's receipt: a qualified fresh-boot no-push result and the session's boot of the stock DAT.
+decodeNoPushReceipt :: Expected -> Digest -> J.Value -> J.Value -> [Int] -> Either String ReceiptIdentity
+decodeNoPushReceipt expected dat result session indices = do
+  checkNoPushResult result
+  J.parseEither (\_ -> do
+    (segments, checkpoint, pins) <- routeIdentity result session indices
+    unless (pinsInstalledDat pins == dat) (fail "receipt booted a DAT other than the stock DAT")
+    pure (ReceiptIdentity
+      { identityName = expectedName expected
+      , identityRole = expectedRole expected
+      , identityPhases = segments
+      , identityObservationCount = length indices
+      , identityPins = pins
+      , identityCheckpoint = checkpoint
+      , identityKernelElf = dat
+      , identityResult = digestBytes B.empty
+      , identitySession = digestBytes B.empty
+      , identityModal = digestBytes B.empty
+      , identityArtifacts = NoPushArtifacts (digestBytes B.empty)
+      , identityTaskIdentityVerified = False
+      , identityTaskEntries = 0
+      , identityBankVariant = "stock"
+      , identityPublications = 0
+      })) J.Null
+
+-- | The segments a result's phases name, one per observation file, and its session's checkpoint and guest inputs.
+routeIdentity :: J.Value -> J.Value -> [Int] -> J.Parser ([T.Text], CheckpointId, InputPins)
+routeIdentity result session indices = do
+  phases <- J.withObject "e2e result" (\fields ->
+    fields J..: "phases" >>= mapM (J.withObject "phase" (J..: "name"))) result
+  let segments = [T.drop 8 name | name <- phases, "segment " `T.isPrefixOf` name]
+  unless (not (null segments) && length (nub segments) == length segments && length segments == length indices)
+    (fail "receipt segment phases do not match its observation files")
+  checkpoint <- J.withObject "emulator session" (\fields ->
+    fields J..: "checkpoint" >>= J.withObject "checkpoint" (\c -> c J..: "directory")) session
+  unless (not (null checkpoint)) (fail "receipt has no checkpoint identity")
+  pins <- J.withObject "emulator session" (\fields ->
+    fields J..: "inputs" >>= J.withObject "session inputs" (\inputs ->
+      InputPins <$> inputs J..: "installed_dat" <*> inputs J..: "adjustment_nand" <*> inputs J..: "boot_rom"
+        <*> inputs J..: "run_document" <*> inputs J..: "model" <*> inputs J..: "procedure")) session
+  pure (segments, CheckpointId (T.pack (takeFileName checkpoint)), pins)
 
 -- Review packet ------------------------------------------------------------------------------
 
