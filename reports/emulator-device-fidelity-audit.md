@@ -20,7 +20,7 @@ Four laws besides the timer are contradicted by hardware reads: the boot-ROM ext
 | Interrupt controller `+0x1c0` | disagreement: reads 0 at the acknowledge on body B | 2.2, 4.2 |
 | Interrupt controller enables, priorities, acknowledge, EOI, nesting, line-32 fan-out, WFI | no hardware evidence | 2.2 |
 | Memory DMA `0xfff02000` | no hardware evidence | 2.3 |
-| LZ decoder `0xfff43000` | agreement on output; masked-completion law source-inferred (patched) | 2.3 |
+| LZ decoder `0xfff43000` | agreement on output; masked-completion law source-inferred (patched); reset latency: body B's engine reset was complete by the first poll (reset_polls 0 against the emulator's 5, E-BODY-B-DECODE-TEST-PASS-150) | 2.3 |
 | LZ decoder clock gating (clock `0x29`, `0xfff88030` bit 2) | model gap: registers answer with the clock off; opt-in refusal check (patched) | 2.3 |
 | Display timing, scanout, formatter | no hardware evidence | 2.4 |
 | Boot ROM extent | agreement after the decode widening (fix 1) | 2.5 |
