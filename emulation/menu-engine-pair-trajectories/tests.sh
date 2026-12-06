@@ -49,6 +49,7 @@ for role in stock owned; do
     ([.trace_sites[] | select(.[1] | startswith("render-presenter-")) | .[0]] | length == 16 and (unique | length) == 16) and
     ([.trace_sites[] | select(.[1] == "render-frame-step") | .[0]] == ["006d7920"]) and
     ([.trace_sites[] | .[0]] | length == (unique | length)) and
+    ([.trace_sites[] | .[1]] | length == (unique | length)) and
     all(.before_unload[]; [.reads[]? | select(.[0] | startswith("task-"))] ==
       [["task-records","4005ff0c",6720],["task-definitions","4005beac",4800],["task-stacks","00a4a000",20480]]) and
     all(.trace_sites[] | .[2].reads[]?; (if type == "object" then .bytes else .[1] end) <= 4096)

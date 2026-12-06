@@ -26,8 +26,8 @@ def render_pane_return_reads: render_return_reads(0) | .[0] = ["015e650c",68] | 
 # 0x00d3d894 or its forwarder 0x00d40760, six call 0x00d40094. A composed image publishes its own call at each word.
 def presenter_sites:
   [ "00c32404", "00ca02c0", "00ca030c", "00ca4824", "00ca5070", "00cc464c", "00d152a4", "00d449ac", "00d44d24", "00c2eba0" ]
-    | map([., "render-presenter-call"])
-  + ([ "00c2da10", "00c2eb6c", "00c2f368", "00c2f39c", "00c32298", "00c32360" ] | map([., "render-presenter-d40094-call"]));
+    | map([., "render-presenter-call-\(.)"])
+  + ([ "00c2da10", "00c2eb6c", "00c2f368", "00c2f39c", "00c32298", "00c32360" ] | map([., "render-presenter-d40094-call-\(.)"]));
 def render_sites($role; $name):
   if render_enabled then [
     ["01164e1c","render-tree-entry",{"lr":true,"sp":true,"reads":render_entry_reads}],
