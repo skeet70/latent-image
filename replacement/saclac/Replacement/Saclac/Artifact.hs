@@ -35,6 +35,7 @@ module Replacement.Saclac.Artifact
   , fixedBody
   , installedImage
   , admitInstalled
+  , admitStartupLayout
   , Staged (..)
   , stageSaclac
   , contractValue
@@ -383,6 +384,8 @@ data PlacementError
   | TaskStackContractInvalid
   | TaskCreatePreimage Word32
   | PublishedWordInvalid Word32 Word32
+  -- | The image carries a J-series startup piece, which is staged on the stock task-stack layout.
+  | StockLayoutStartupPiece String
   deriving (Eq, Show)
 
 require :: Bool -> PlacementError -> Either PlacementError ()
@@ -390,6 +393,24 @@ require condition failure = unless condition (Left failure)
 
 digest :: B.ByteString -> String
 digest = SHA.sha256Hex . SHA.sha256
+
+-- | The J-series startup pieces' image-5 carriers: the task 1 actor's (`Replacement.Task1Actor.Artifact.carriers`) and
+-- the application pump's 32 bytes at `0xbfbd20`, and the SHA-256 of their stock bytes in order.
+startupPieceCarriers :: [(Word32, Word32)]
+startupPieceCarriers = [(0xbfb124, 0xbfb1b8), (0xc22f60, 0xc2327c), (0xbfbd20, 0xbfbd40)]
+
+stockStartupCarriersDigest :: String
+stockStartupCarriersDigest = "138090ffa31e491a40bb10aa7766622d0a28fae85f540470d7f4302c73dbaaae"
+
+-- | The bank takes task 43's stack from the heap, which moves task 1's stack 0x1000 lower. The J-series task 1 actor
+-- and application pump declare their writes below task 1's stock entry sp `0xa4ce00` and the pump's `0xa4cdd0`, so
+-- an image 5 whose carriers hold either piece is refused.
+admitStartupLayout :: B.ByteString -> Either PlacementError ()
+admitStartupLayout image5 = do
+  let offset address = fromIntegral (address - 0xbf1a00)
+      carried = B.concat [B.take (offset high - offset low) (B.drop (offset low) image5) | (low, high) <- startupPieceCarriers]
+  require (digest carried == stockStartupCarriersDigest) (StockLayoutStartupPiece
+    "the task 1 actor and application pump assume task 1's stock stack [0xa4c200, 0xa4ce00), which this bank moves 0x1000 lower")
 
 hexWord32 :: String -> Maybe Word32
 hexWord32 text0 =
@@ -914,6 +935,7 @@ stageSaclac
   -> IO Staged
 stageSaclac tools scratch dat image5 image4 elf bin symbolsBytes disasm sectionsBytes union = do
   admitted <- either (H.failH . show) pure (admit union elf bin symbolsBytes disasm sectionsBytes)
+  either (H.failH . show) pure (admitStartupLayout image5)
   installed <- either (H.failH . show) pure (installedImage image5 admitted)
   either (H.failH . show) pure (admitInstalled installed admitted)
   body <- either (H.failH . show) pure (fixedBody admitted)

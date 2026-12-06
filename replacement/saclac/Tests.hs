@@ -68,6 +68,9 @@ main = do
       check "bytes outside declared publications are untouched" (all (outsideUntouched installed) gaps)
       refused "unknown task creation preimage" (TaskCreatePreimage 0)
         (installedImage (patch imageBase blank taskCreateSite 0) admitted)
+      refused "an image 5 whose J-series carriers are not stock" (StockLayoutStartupPiece
+        "the task 1 actor and application pump assume task 1's stock stack [0xa4c200, 0xa4ce00), which this bank moves 0x1000 lower")
+        (admitStartupLayout blank)
       refused "installed task creation target differs" (ExtentImageMismatch taskCreateSite 4)
         (admitInstalled (patch imageBase installed taskCreateSite taskCreateWord) admitted)
       forM_ entries $ \entry -> do
