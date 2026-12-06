@@ -1,14 +1,19 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | @xm1-key-press-e2e@: for each press-key control, from one guest snapshot,
--- the FujiMod bridge's stock input stimulus (ADC key or S1 GPIO) and the
--- camera's press-key operation through the emulated ff80 attach. An untraced
--- pass requires both to leave the same menu reading and UI input-consumer
--- state, different from the snapshot's; a traced pass requires both to enter
--- key_release_event (0x006a1c50) with the control's press and release codes.
--- An installed pass runs ram-alloc, the experiment relink and ram-push of
--- experiments/hello as `ram-session experiment hello` does, then compares
--- stock OK with press-key menu-ok from the installed snapshot, reads the
--- hook's HELLO counter after each, and runs ram-unload after press-key.
+-- | @xm1-key-press-e2e@: for press-key controls, from one guest snapshot,
+-- the FujiMod bridge's stock input stimulus (ADC key, GPIO key, sub-command
+-- dial step or the physical shutter sequence) and the camera's press-key
+-- operation through the emulated ff80 attach. An untraced pass requires both
+-- to leave the same menu reading, UI input-consumer state and screen, and the
+-- stimulus to change one of them; a traced pass requires both to reach
+-- key_release_notification (0x006a1b40) with the gesture's codes, and
+-- press-key's own calls, those returning to the bootstrap, to carry them on
+-- core 0 to the router. Controls the bridge cannot drive (MOVIE, the
+-- sub-command dial push and the main command dial) run press-key alone in
+-- both passes and get the traced pass's press-key checks. An installed pass
+-- runs ram-alloc, the experiment relink and ram-push of experiments/hello as
+-- `ram-session experiment hello` does, then compares stock OK with press-key
+-- menu-ok from the installed snapshot, reads the hook's HELLO counter after
+-- each, and runs ram-unload after press-key.
 module Main (main) where
 
 import Control.Exception (IOException, bracket, catch, displayException)
@@ -20,7 +25,8 @@ import qualified Data.Aeson.Key as K
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef
-import Data.List (isPrefixOf, nub)
+import Data.List (isPrefixOf, nub, tails)
+import Data.Maybe (isJust)
 import Data.Word (Word32, Word64)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
@@ -94,19 +100,50 @@ writeJson path value = writePrivateBytes path (BL.toStrict (encode value) <> "\n
 hex :: Word32 -> String
 hex value = "0x" ++ showHex value ""
 
--- | One control: the bridge's name for its stock stimulus and the stock
+-- | The stock input a scenario compares press-key with. PhysicalShutter is
+-- the bridge's shutter sequence: S1, S1 and S2, S1, then neither.
+-- NoStimulus marks a control the bridge has no input for.
+data Stimulus = BridgeKey String | PhysicalShutter | NoStimulus
+
+stimulusInput :: Stimulus -> Maybe (Emulator -> IO Value)
+stimulusInput stimulus = case stimulus of
+  BridgeKey name -> Just (\emulator -> emulatorKey emulator defaultKeyTiming name)
+  PhysicalShutter -> Just (\emulator -> emulatorBridgeCommand emulator (object ["command" .= String "shutter-sequence"]))
+  NoStimulus -> Nothing
+
+stimulusValue :: Stimulus -> Value
+stimulusValue stimulus = case stimulus of
+  BridgeKey name -> toJSON name
+  PhysicalShutter -> String "shutter-sequence"
+  NoStimulus -> Null
+
+-- | One control: its receipt label, the stock stimulus and the stock
 -- presses that bring the UI to where the control acts.
-data Scenario = Scenario Key String [String]
+data Scenario = Scenario String Key Stimulus [String]
 
 scenarios :: [Scenario]
 scenarios =
-  [ Scenario KeyMenuOk "ok" []
-  , Scenario KeyDown "down" ["ok"]
-  , Scenario KeyUp "up" ["ok", "down"]
-  , Scenario KeyRight "right" ["ok"]
-  , Scenario KeyLeft "left" ["ok", "right"]
-  , Scenario KeyDispBack "back" ["ok"]
-  , Scenario KeyHalfPress "half-press" []
+  [ Scenario "menu-ok" KeyMenuOk (BridgeKey "ok") []
+  , Scenario "down" KeyDown (BridgeKey "down") ["ok"]
+  , Scenario "up" KeyUp (BridgeKey "up") ["ok", "down"]
+  , Scenario "right" KeyRight (BridgeKey "right") ["ok"]
+  , Scenario "left" KeyLeft (BridgeKey "left") ["ok", "right"]
+  , Scenario "disp-back" KeyDispBack (BridgeKey "back") ["ok"]
+  , Scenario "half-press" KeyHalfPress (BridgeKey "half-press") []
+  , Scenario "up-shooting" KeyUp (BridgeKey "up") []
+  , Scenario "down-shooting" KeyDown (BridgeKey "down") []
+  , Scenario "left-shooting" KeyLeft (BridgeKey "left") []
+  , Scenario "right-shooting" KeyRight (BridgeKey "right") []
+  , Scenario "q" KeyQ (BridgeKey "q") []
+  , Scenario "play" KeyPlay (BridgeKey "play") []
+  , Scenario "fn" KeyFn (BridgeKey "fn") []
+  , Scenario "shutter" KeyShutter PhysicalShutter []
+  , Scenario "subdial-left" KeySubdialLeft (BridgeKey "dial-left") ["q"]
+  , Scenario "subdial-right" KeySubdialRight (BridgeKey "dial-right") ["q"]
+  , Scenario "movie" KeyMovie NoStimulus []
+  , Scenario "subdial-push" KeySubdialPush NoStimulus []
+  , Scenario "dial-up" KeyDialUp NoStimulus []
+  , Scenario "dial-down" KeyDialDown NoStimulus []
   ]
 
 -- | The firmware's current menu node id, setting id and cursor, and the UI
@@ -147,14 +184,31 @@ guestClock emulator = do
     forM_ [1 .. (ms + 9) `div` 10] $ \_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))
     modifyIORef' tick (+ fromIntegral ms * 1000000)))
 
--- | The guest time both arms run after their input before they are observed.
-settle :: Emulator -> IO ()
-settle emulator = forM_ [1 .. 30 :: Int] $ \_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))
+-- | Runs the guest for the given board-tick milliseconds in 10 ms steps.
+-- Both arms read the UI 300 ms after their input, while a half-press still
+-- holds its consumer state, and capture the screen 1,000 ms after it, once
+-- the shooting menu's ISO pop-up has finished drawing after press-key's
+-- release.
+settle :: Emulator -> Int -> IO ()
+settle emulator ms = forM_ [1 .. ms `div` 10] $ \_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))
 
-keyEventSite, routerTaskSite, routerCodeSite :: String
-keyEventSite = "key-release-event"
+eventSite, notificationSite, routerTaskSite, routerCodeSite :: String
+eventSite = "key-release-event"
+notificationSite = "key-release-notification"
 routerTaskSite = "router-sending-task"
 routerCodeSite = "router-input-code"
+
+entrySite :: Entry -> String
+entrySite KeyReleaseEvent = eventSite
+entrySite KeyReleaseNotification = notificationSite
+
+entryName :: Entry -> String
+entryName KeyReleaseEvent = "key_release_event"
+entryName KeyReleaseNotification = "key_release_notification"
+
+-- | The return address of the bootstrap's BLEQ at 0x01469b30.
+bootstrapReturn :: Word32
+bootstrapReturn = 0x01469b34
 
 -- | device_notification_router has the current task from dispatch_current_task
 -- in r0 at 0x0072b22c and the notification's input code in r3 at 0x0072b26c;
@@ -186,49 +240,91 @@ keepaliveCodes = [0x2b, 0xab]
 uiTimerInstructionsPerMs :: Integer
 uiTimerInstructionsPerMs = 22040
 
-longPressTimerMs :: Integer
-longPressTimerMs = 2700
+-- | One press-key call, a traced entry returning to the bootstrap, and what
+-- followed it on its core: the code of the next key_release_notification
+-- entry (the call itself when it entered there), then the sending task and
+-- code of the next router message.
+data Chain = Chain
+  { chainCode :: Word32, chainSite :: String, chainCore :: Int, chainInstructions :: Integer
+  , chainNotified :: Maybe Word32, chainRouted :: Maybe (Word32, Word32) }
+
+chains :: [TraceHit] -> [Chain]
+chains hits =
+  [ Chain (traceR0 hit) (traceSite hit) (traceCore hit) (traceInstructions hit) notified (routed afterNotification)
+  | (hit, rest) <- zip hits (drop 1 (tails hits))
+  , traceLr hit == Just bootstrapReturn, traceSite hit `elem` [eventSite, notificationSite]
+  , let onCore = filter ((== traceCore hit) . traceCore) rest
+        (notified, afterNotification)
+          | traceSite hit == notificationSite = (Just (traceR0 hit), onCore)
+          | otherwise = case break ((== notificationSite) . traceSite) onCore of
+              (_, next : after) -> (Just (traceR0 next), after)
+              _ -> (Nothing, []) ]
+  where
+    routed later = case break ((== routerCodeSite) . traceSite) later of
+      (before, code : _) -> case [traceR0 task | task <- reverse before, traceSite task == routerTaskSite] of
+        task : _ -> Just (task, traceR3 code)
+        [] -> Nothing
+      _ -> Nothing
+
+-- | Every router message as (sending task, input code); a code hit pairs
+-- with the latest task hit on its core.
+routerMessages :: [TraceHit] -> [(Word32, Word32)]
+routerMessages = go []
+  where
+    go _ [] = []
+    go tasks (hit : rest)
+      | traceSite hit == routerTaskSite = go ((traceCore hit, traceR0 hit) : tasks) rest
+      | traceSite hit == routerCodeSite, Just task <- lookup (traceCore hit) tasks = (task, traceR3 hit) : go tasks rest
+      | otherwise = go tasks rest
+
+chainValue :: Chain -> Value
+chainValue chain = object
+  [ "code" .= hex (chainCode chain), "entry" .= chainSite chain, "core" .= chainCore chain
+  , "instructions" .= chainInstructions chain, "notified" .= fmap hex (chainNotified chain)
+  , "sending_task" .= fmap (hex . fst) (chainRouted chain), "routed_code" .= fmap (hex . snd) (chainRouted chain) ]
+
+-- | The SHA-256 of the captured scanout planes.
+screenDigest :: Value -> Maybe T.Text
+screenDigest (Object capture)
+  | Just (Object evidence) <- KM.lookup "scanout_evidence" capture
+  , Just (Object source) <- KM.lookup "source_bytes" evidence
+  , Just (String digest) <- KM.lookup "sha256" source = Just digest
+screenDigest _ = Nothing
 
 data Arm = Arm
-  { armObservation :: Observation, armCodes :: [Word32], armCores :: [Int], armMessages :: [(Word32, Word32)]
-  -- | UI-timer milliseconds between the expected press and release entries.
-  , armHoldMs :: Maybe Integer
+  { armObservation :: Observation, armScreen :: Maybe T.Text
+  -- | Codes key_release_notification was entered with, keepalive presses included.
+  , armNotified :: [Word32]
+  , armChains :: [Chain]
   , armRecord :: Value }
 
-armFrom :: Emulator -> Pass -> [Word32] -> String -> Int -> Value -> IO Arm
-armFrom emulator pass expected label start reply = do
-  settle emulator
+armFrom :: Emulator -> Pass -> String -> Int -> Value -> IO Arm
+armFrom emulator pass label start reply = do
+  settle emulator 300
   observation <- observe emulator
+  settle emulator 700
   capture <- emulatorCapture emulator label
   hits <- case pass of
     UiPass -> pure []
     CodePass -> snd <$> emulatorTraceHits emulator start
-  let entries = filter ((== keyEventSite) . traceSite) hits
-      codes = map traceR0 entries
-      pairs _ [] = []
-      pairs tasks (hit : rest)
-        | traceSite hit == routerTaskSite = pairs ((traceCore hit, traceR0 hit) : tasks) rest
-        | traceSite hit == routerCodeSite, Just task <- lookup (traceCore hit) tasks = (task, traceR3 hit) : pairs tasks rest
-        | otherwise = pairs tasks rest
-      messages = filter ((`elem` expected) . snd) (pairs [] hits)
-      holdMs = case [ traceInstructions hit | hit <- entries, traceR0 hit `elem` expected ] of
-        [pressAt, releaseAt] -> Just ((releaseAt - pressAt) `div` uiTimerInstructionsPerMs)
-        _ -> Nothing
-  pure (Arm observation codes (map traceCore entries) messages holdMs (object
-    [ "observation" .= observationValue observation, "key_release_event_codes" .= map hex codes
-    , "key_release_event_cores" .= map traceCore entries, "key_release_event_lr" .= map (fmap hex . traceLr) entries
-    , "key_messages" .= [ object ["sending_task" .= hex task, "code" .= hex code] | (task, code) <- messages ]
-    , "press_to_release_ui_timer_ms" .= holdMs
+  let notified = [ traceR0 hit | hit <- hits, traceSite hit == notificationSite ]
+      own = chains hits
+  pure (Arm observation (screenDigest capture) notified own (object
+    [ "observation" .= observationValue observation
+    , "key_release_event_codes" .= [ hex (traceR0 hit) | hit <- hits, traceSite hit == eventSite ]
+    , "key_release_notification_codes" .= map hex notified
+    , "router_messages" .= [ object ["sending_task" .= hex task, "code" .= hex code] | (task, code) <- routerMessages hits ]
+    , "press_key_calls" .= map chainValue own
     , "reply" .= reply, "capture" .= capture ]))
 
--- | Both arms start from a restore of the snapshot taken after the setup presses.
+-- | Every arm starts from a restore of the snapshot taken after the setup presses.
 runScenario :: Emulator -> FilePath -> Pass -> Scenario -> IO (Bool, Value)
-runScenario emulator receipt pass (Scenario key stimulus setup) = do
-  let name = keyName key
-      directory = receipt </> passName pass </> name
-      InputCode press = pressCode key
-      InputCode release = releaseCode key
-      pre = SnapshotName ("pre-" ++ name)
+runScenario emulator receipt pass (Scenario label key stimulus setup) = do
+  let directory = receipt </> passName pass </> label
+      codes = map inputCodeWord (keyCodes key)
+      entry = gestureEntry (gesture key)
+      pre = SnapshotName ("pre-" ++ label)
+      armLabel suffix = passName pass ++ "-" ++ label ++ "-" ++ suffix
       hitTotal = case pass of
         UiPass -> pure 0
         CodePass -> emulatorTraceHitTotal emulator
@@ -238,45 +334,68 @@ runScenario emulator receipt pass (Scenario key stimulus setup) = do
   setupReplies <- forM setup (emulatorKey emulator defaultKeyTiming)
   emulatorSnapshotSave emulator pre
   before <- observe emulator
-  _ <- emulatorSnapshotRestore emulator pre
-  stimulusStart <- hitTotal
-  stimulusReply <- emulatorKey emulator defaultKeyTiming stimulus
-  stimulusArm <- armFrom emulator pass [press, release] (passName pass ++ "-" ++ name ++ "-stimulus") stimulusStart stimulusReply
+  beforeCapture <- emulatorCapture emulator (armLabel "before")
+  stimulusArm <- forM (stimulusInput stimulus) $ \input -> do
+    _ <- emulatorSnapshotRestore emulator pre
+    start <- hitTotal
+    reply <- input emulator
+    armFrom emulator pass (armLabel "stimulus") start reply
   _ <- emulatorSnapshotRestore emulator pre
   injectedStart <- hitTotal
   clock <- guestClock emulator
   let session = directory </> "press-key"
   ensurePrivateDirectory session
   outcome <- runKeyPress key defaultHold clock (emulatorUsbApi emulator) session
-  injectedArm <- armFrom emulator pass [press, release] (passName pass ++ "-" ++ name ++ "-press-key") injectedStart (toJSON (keyPressResultLine key defaultHold outcome))
+  injectedArm <- armFrom emulator pass (armLabel "press-key") injectedStart (toJSON (keyPressResultLine key defaultHold outcome))
   emulatorSnapshotDrop emulator pre
-  let expected = [press, release]
-      senders = nub (map fst (armMessages injectedArm))
+  let own = armChains injectedArm
+      senders = nub [ task | Just (task, _) <- map chainRouted own ]
       withoutKeepalive = filter (`notElem` keepaliveCodes)
+      spanMs = case own of
+        first : _ : _ -> Just ((chainInstructions (last own) - chainInstructions first) `div` uiTimerInstructionsPerMs)
+        _ -> Nothing
       completed = case outcome of
         KeyPressed _ -> True
         _ -> False
-      checks = ("press-key completed", completed) : case pass of
-        UiPass ->
-          [ ("stock stimulus changed the UI", armObservation stimulusArm /= before)
-          , ("press-key left the stock stimulus's UI state", armObservation injectedArm == armObservation stimulusArm) ]
-        CodePass ->
-          [ ("stock stimulus entered key_release_event with press then release only", armCodes stimulusArm == expected)
-          , ("press-key entered key_release_event with press then release besides keepalive presses", withoutKeepalive (armCodes injectedArm) == expected)
-          , ("press-key's key_release_event calls ran on core 0", all (== 0) (armCores injectedArm))
-          , ("press-key's two key messages reached the router from one sending task", map snd (armMessages injectedArm) == expected && length senders == 1)
-          , ("press-key's release entered key_release_event before the 2,700 ms long-press timer", maybe False (< longPressTimerMs) (armHoldMs injectedArm)) ]
+      changed arm = armObservation arm /= before || armScreen arm /= screenDigest beforeCapture
+      pressKeyChecks =
+        [ ("press-key called " ++ entryName entry ++ " with the gesture's codes on core 0"
+          , map chainCode own == codes && all ((== entrySite entry) . chainSite) own && all ((== 0) . chainCore) own)
+        , ("each press-key call reached key_release_notification and the router with its code from one sending task"
+          , and [ chainNotified chain == Just (chainCode chain) && fmap snd (chainRouted chain) == Just (chainCode chain) | chain <- own ]
+            && length senders == 1) ]
+        ++ [ ("press-key's events entered within the gesture's bound in UI-timer time", maybe False (< toInteger (gestureBoundMs key)) spanMs)
+           | keyHolds key ]
+      checks = ("press-key completed", completed) : case (pass, stimulusArm) of
+        (UiPass, Just stock) ->
+          [ ("stock stimulus changed the UI reading or the screen", changed stock)
+          , ("press-key left the stock stimulus's UI reading", armObservation injectedArm == armObservation stock)
+          , ("press-key left the stock stimulus's screen", isJust (armScreen stock) && armScreen injectedArm == armScreen stock) ]
+        (UiPass, Nothing) -> []
+        (CodePass, Just stock) ->
+          [ ("stock stimulus reached key_release_notification with the gesture's codes", withoutKeepalive (armNotified stock) == codes)
+          , ("press-key reached key_release_notification with the stock stimulus's codes besides keepalive presses"
+            , withoutKeepalive (armNotified injectedArm) == withoutKeepalive (armNotified stock)) ]
+          ++ pressKeyChecks
+        (CodePass, Nothing) -> pressKeyChecks
       passed = all snd checks
       record = object
-        [ "pass" .= passName pass, "key" .= name, "stimulus" .= stimulus, "setup" .= setup, "setup_replies" .= setupReplies
-        , "press_code" .= hex press, "release_code" .= hex release, "hold_ms" .= holdMilliseconds defaultHold
-        , "before" .= observationValue before
-        , "stock_stimulus" .= armRecord stimulusArm, "press_key" .= armRecord injectedArm
+        [ "pass" .= passName pass, "label" .= label, "key" .= keyName key, "stimulus" .= stimulusValue stimulus
+        , "setup" .= setup, "setup_replies" .= setupReplies
+        , "codes" .= map hex codes, "entry" .= entryName entry
+        , "hold_ms" .= (if keyHolds key then Just (holdMilliseconds defaultHold) else Nothing)
+        , "before" .= observationValue before, "before_capture" .= beforeCapture
+        , "stock_stimulus" .= fmap armRecord stimulusArm, "press_key" .= armRecord injectedArm
+        , "press_key_changed_ui_reading_or_screen" .= changed injectedArm
         , "press_key_sending_task" .= (case (pass, senders) of (CodePass, [task]) -> toJSON (hex task); _ -> Null)
-        , "checks" .= object [ K.fromString label .= value | (label, value) <- checks ]
+        , "press_key_ui_timer_span_ms" .= spanMs
+        , "checks" .= object [ K.fromString check .= value | (check, value) <- checks ]
         , "passed" .= passed ]
   writeJson (directory </> "scenario.json") record
-  putStrLn (passName pass ++ " " ++ name ++ ": " ++ (if passed then "matches the stock stimulus" else "MISMATCH " ++ show [label | (label, False) <- checks]))
+  putStrLn (passName pass ++ " " ++ label ++ ": " ++ case (passed, stimulusArm) of
+    (False, _) -> "MISMATCH " ++ show [check | (check, False) <- checks]
+    (True, Just _) -> "matches the stock stimulus"
+    (True, Nothing) -> "press-key completed; no stock stimulus")
   pure (passed, record)
 
 -- | The developer experiment of the installed pass; it hooks the dispatcher
@@ -352,12 +471,12 @@ runInstalled emulator workspace receipt = do
   helloInstalled <- emulatorReadMemory emulator hello 28
   before <- observe emulator
   stimulusReply <- emulatorKey emulator defaultKeyTiming "ok"
-  stimulusArm <- armFrom emulator UiPass [] "installed-menu-ok-stimulus" 0 stimulusReply
+  stimulusArm <- armFrom emulator UiPass "installed-menu-ok-stimulus" 0 stimulusReply
   helloStimulus <- emulatorReadMemory emulator hello 28
   _ <- emulatorSnapshotRestore emulator installedSnapshot
   clock <- guestClock emulator
   outcome <- runKeyPress KeyMenuOk defaultHold clock api pressDirectory
-  pressArm <- armFrom emulator UiPass [] "installed-menu-ok-press-key" 0 (toJSON (keyPressResultLine KeyMenuOk defaultHold outcome))
+  pressArm <- armFrom emulator UiPass "installed-menu-ok-press-key" 0 (toJSON (keyPressResultLine KeyMenuOk defaultHold outcome))
   helloPress <- emulatorReadMemory emulator hello 28
   pressWords <- pressKeyWords emulator
   publications <- forM (R.statePublications pushState) $ \publication -> do
@@ -431,18 +550,19 @@ run options = do
     uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
     installedOutcome <- runInstalled emulator workspace receipt
     emulatorTraceSitesReading emulator
-      [ (unAddress keyEventEntry, keyEventSite, [])
+      [ (unAddress keyEventEntry, eventSite, []), (unAddress keyNotificationEntry, notificationSite, [])
       , (routerTaskAddress, routerTaskSite, []), (routerCodeAddress, routerCodeSite, []) ]
     codeOutcomes <- forM scenarios (runScenario emulator receipt CodePass)
     pure (start, sink, router, uiOutcomes ++ [installedOutcome] ++ codeOutcomes)
   let (start, sink, router, outcomes) = results
       passed = all fst outcomes
   writeJson (receipt </> "result.json") (object
-    [ "schema" .= (1 :: Int)
-    , "scope" .= String "emulated X-M1 1.50 cardless ordinary-boot ff80 attach on the FujiMod RAM-push bridge; stock input stimulus against press-key from one guest snapshot per control, and menu-ok with experiments/hello installed by ram-push"
+    [ "schema" .= (2 :: Int)
+    , "scope" .= String "emulated X-M1 1.50 cardless ordinary-boot ff80 attach on the FujiMod RAM-push bridge; stock input stimulus against press-key from one guest snapshot per control the bridge drives, press-key's codes alone for MOVIE, the sub-command dial push and the main command dial, and menu-ok with experiments/hello installed by ram-push"
     , "emulator_start" .= startRecord start
     , "key_notification_sink" .= hex sink, "device_notification_callback" .= hex router
-    , "bootstrap" .= concatMap (\byte -> let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits) (B.unpack keyEventBootstrapBytes)
+    , "bootstraps" .= object [ K.fromString (entryName KeyReleaseEvent) .= bytesHex keyEventBootstrapBytes
+                             , K.fromString (entryName KeyReleaseNotification) .= bytesHex keyNotificationBootstrapBytes ]
     , "scenarios" .= map snd outcomes, "passed" .= passed ])
   putStrLn ("key-press e2e: " ++ receipt </> "result.json")
   unless passed (ioError (userError "press-key differed from the stock stimulus for at least one control"))

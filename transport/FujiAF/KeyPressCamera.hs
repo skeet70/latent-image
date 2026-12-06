@@ -1,7 +1,7 @@
 -- | The in-process X-M1 1.50 camera press-key rehearses and is tested against:
 -- RAM, the query callback slot, the request-buffer bootstrap window and the
--- stock key_release_event path behind it, answering each transfer as the
--- body does.
+-- stock key_release_event and key_release_notification paths behind it,
+-- answering each transfer as the body does.
 module FujiAF.KeyPressCamera
   ( KeyCameraState(..), stockKeyCameraState
   , StockSideEffect(..), KeyEventCamera(..), newKeyEventCamera
@@ -50,6 +50,8 @@ data KeyEventCamera = KeyEventCamera
   , keyCameraPublished :: IORef [(InputCode, Word64)]
   -- | Codes key_release_event was entered with.
   , keyCameraEntered :: IORef [InputCode]
+  -- | Codes the bootstrap passed to key_release_notification directly.
+  , keyCameraNotified :: IORef [InputCode]
   , keyCameraSideEffects :: IORef [StockSideEffect]
   , keyCameraMemory :: IORef (Map.Map Word32 Word8)
   -- | Function-3 RAM writes the camera accepted.
@@ -59,9 +61,16 @@ data KeyEventCamera = KeyEventCamera
 outputDescriptorAtRest :: [Word8]
 outputDescriptorAtRest = concatMap word32le [0x4b2ece00, 0x00100000]
 
--- | The reviewed allocator bootstrap's words other than its BLEQ at word 4.
+-- | The reviewed allocator bootstrap's words other than word 3, the CPU0
+-- test, and its BLEQ at word 4.
 allocatorShape :: [(Int, Word32)]
-allocatorShape = [(0,0xe92d4032),(1,0xe1a05001),(2,0xee124e10),(3,0xe3140a01),(5,0xe8850011),(6,0xe3a00002),(7,0xe8bd8032)]
+allocatorShape = [(0,0xe92d4032),(1,0xe1a05001),(2,0xee124e10),(5,0xe8850011),(6,0xe3a00002),(7,0xe8bd8032)]
+
+-- | `tst r4, #0x1000` and `ands r1, r4, #0x1000`; the second leaves r1 = 0
+-- on CPU0.
+cpu0Test, cpu0TestClearingR1 :: Word32
+cpu0Test = 0xe3140a01
+cpu0TestClearingR1 = 0xe2141a01
 
 data Pending = Open | Close | Identity | Config | ReadMem Word32 Int | WriteMem Word32 Int | Query deriving (Eq, Show)
 
@@ -86,6 +95,7 @@ newKeyEventCamera state now = do
   pending <- newIORef Open
   published <- newIORef []
   entered <- newIORef []
+  notified <- newIORef []
   effects <- newIORef []
   writes <- newIORef 0
   s1Stable <- newIORef False
@@ -113,12 +123,16 @@ newKeyEventCamera state now = do
         let words' = [u32 (4*index) window | index <- [0..7]]
             branch = words' !! 4
             target = 0x01469b30 + 8 + signExtend24 (branch .&. 0x00ffffff) `shiftL` 2
-        unless (and [words' !! index == word | (index,word) <- allocatorShape] && branch .&. 0xff000000 == 0x0b000000)
+        unless (and [words' !! index == word | (index,word) <- allocatorShape] && (words' !! 3) `elem` [cpu0Test, cpu0TestClearingR1]
+                && branch .&. 0xff000000 == 0x0b000000)
           (P.reject ("camera model: request buffer holds no allocator-shaped bootstrap: "++P.hexBytes window))
         let identity = cameraIdentity state (InputCode tag)
         result <- if testBit identity 12 then pure tag
           else if target == unAddress keyEventEntry then keyReleaseEvent (InputCode tag)
-          else P.reject ("camera model has no function at "++show target)
+          else if target == unAddress keyNotificationEntry && words' !! 3 == cpu0TestClearingR1 then do
+            modifyIORef' notified (++[InputCode tag])
+            notify (InputCode tag)
+          else P.reject ("camera model has no function at "++show target++" for word 3 "++P.hexBytes (word32le (words' !! 3)))
         store (unAddress queryOutputAddress) (word32le result ++ word32le identity)
         writeIORef faultReply (cameraReplyFault state (InputCode tag))
       parse frame
@@ -170,7 +184,7 @@ newKeyEventCamera state now = do
           pure (count,bytes)
       api = UsbApi (\_ -> pure ()) (\_ -> pure [Candidate "001:2.3" 0x04cb 0xff80 (Descriptors 1 0 0 255 0 0 0x81 2 512 512 0 1 [])])
         (\_ _ -> pure ()) (\_ _ -> pure ()) transfer (\_ _ -> pure ()) (\_ -> pure ()) (\_ -> pure ())
-  pure (KeyEventCamera api published entered effects memory writes)
+  pure (KeyEventCamera api published entered notified effects memory writes)
 
 signExtend24 :: Word32 -> Word32
 signExtend24 value = if testBit value 23 then value .|. 0xff000000 else value

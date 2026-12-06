@@ -256,7 +256,7 @@ if (cd "$tmpdir" && "$binary" ram-relink unresolved.json "$tmpdir/ram-relink-rel
 test ! -e "$tmpdir/ram-relink-relative"
 if "$binary" ram-relink "$tmpdir/unresolved.json" relative-out; then exit 1; fi
 if "$binary" rehearse ram-relink "$tmpdir/unresolved.json"; then exit 1; fi
-for bad in "press-key" "press-key full-press" "press-key menu" "press-key shutter" "press-key up --hold-ms 49" "press-key up --hold-ms 1001" "press-key up --hold-ms 0x64" "press-key up --verbose" "rehearse press-key"; do
+for bad in "press-key" "press-key full-press" "press-key menu" "press-key s2" "press-key 0x01" "press-key dial-up --hold-ms 100" "press-key up --hold-ms 49" "press-key up --hold-ms 1001" "press-key up --hold-ms 0x64" "press-key up --verbose" "rehearse press-key"; do
   if "$binary" $bad; then exit 1; fi
 done
 if "$binary" press-key up --hold-ms 49 "$tmpdir/press-refused"; then exit 1; fi
@@ -300,5 +300,7 @@ export TMPDIR="$rehearsals"
 "$binary" rehearse read-bulk 0x40bf1a00 0x1000
 "$binary" rehearse press-key menu-ok
 "$binary" rehearse press-key half-press --hold-ms 1000
+"$binary" rehearse press-key shutter
+"$binary" rehearse press-key subdial-right
 needed="$(llvm-readobj --needed-libs "$binary")"
 if rg "libusb|libudev" <<< "$needed"; then exit 1; fi
