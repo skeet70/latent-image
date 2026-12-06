@@ -1,5 +1,5 @@
-//! The declarative menu tree generated from the decoded image-4 menu tables by
-//! `//replacement/modal_runtime:menu-engine-tree`.
+//! The declarative menu tree generated from the decoded image-4 menu tables and
+//! the installed package's nodes by `//replacement/modal_runtime:menu-engine-tree`.
 //! Stock record addresses are in `block::RecordTable`, not here.
 
 use super::block::RecordAddress;
@@ -90,7 +90,7 @@ pub enum RowChild {
 }
 
 /// A child word as the engine reads it: from the tree, or by its record
-/// address from memory.
+/// address from linked package data or memory.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Child {
     Leaf,
@@ -118,6 +118,9 @@ pub struct Row {
 pub enum Values {
     Null,
     Rows(&'static [Row]),
+    /// `{token, child}` word pairs in package data the image links, through
+    /// their `{0x7ffffffe, 0}` terminator.
+    Linked(&'static [u32]),
 }
 
 impl Values {
@@ -130,6 +133,10 @@ impl Values {
         match self {
             Self::Null => 0,
             Self::Rows(rows) => rows.len(),
+            Self::Linked(words) => words
+                .chunks_exact(2)
+                .position(|pair| matches!(pair, [token, 0] if *token == RowToken::TERMINATOR.get()))
+                .unwrap_or(words.len() / 2),
         }
     }
 
@@ -138,6 +145,8 @@ impl Values {
         match self {
             Self::Null => None,
             Self::Rows(rows) => rows.get(index).map(|row| row.token),
+            Self::Linked(words) if index < self.len() => words.get(2 * index).map(|&token| RowToken::new(token)),
+            Self::Linked(_) => None,
         }
     }
 
@@ -146,6 +155,11 @@ impl Values {
         match self {
             Self::Null => None,
             Self::Rows(rows) => rows.get(index).map(|row| row.child.into()),
+            Self::Linked(words) if index < self.len() => words.get(2 * index + 1).map(|&word| match word {
+                0 => Child::Leaf,
+                record => Child::Record(RecordAddress::new(record)),
+            }),
+            Self::Linked(_) => None,
         }
     }
 }

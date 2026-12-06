@@ -1,4 +1,4 @@
-//! The engine over the generated tables the guest links: build with
+//! The engine over the composed tables the guest links: build with
 //! `--cfg rb_menu_engine_tables` and `RB_MENU_ENGINE_{TREE,RECORDS}` naming the
 //! outputs of `//replacement/bank/tables:menu-tree-rs`. Each test shows from the
 //! tables that a `Refusal` or `DecodeError` cannot arise, or that the engine
@@ -19,6 +19,13 @@ use super::{
 
 include!(env!("RB_MENU_ENGINE_TREE"));
 include!(env!("RB_MENU_ENGINE_RECORDS"));
+
+/// `rb_select_values` as menu/recipe_bank_actions.c defines it.
+mod linked {
+    #[no_mangle]
+    static rb_select_values: [u32; 18] =
+        [0x60, 0, 0x61, 0, 0x62, 0, 0x63, 0, 0x64, 0, 0x65, 0, 0x66, 0, 0x67, 0, 0x7fff_fffe, 0];
+}
 
 fn refs() -> impl Iterator<Item = NodeRef> {
     (0..TREE.nodes.len()).map(|index| NodeRef::new(index as u16))
@@ -85,6 +92,15 @@ fn the_record_table_serves_the_tree_and_every_engine_state_decodes() {
                 let (block, last_move) = mirror(&state, &RECORDS);
                 assert_eq!(decode(&block, &last_move, &TREE, &RECORDS), Ok(state), "{at:?}");
             }
+        }
+    }
+}
+
+#[test]
+fn every_linked_values_array_holds_only_leaf_rows() {
+    for at in refs() {
+        if let Values::Linked(_) = node(at).values {
+            assert!(children(node(at)).all(|child| child == Child::Leaf), "{at:?}");
         }
     }
 }

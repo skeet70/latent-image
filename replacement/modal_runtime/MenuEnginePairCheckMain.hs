@@ -1,10 +1,11 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
 
--- | menu-engine-pair-check [--render [--render-frame-record RECORD] ...] --tables MENU-TABLES.json --stock RECEIPT --owned RECEIPT
+-- | menu-engine-pair-check [--render [--render-frame-record RECORD] ...] --tables MENU-TABLES.json --package-plan BANK-PLAN.json --stock RECEIPT --owned RECEIPT
 --
--- Checks one owned menu engine guest pair against the menu tables: each role's e2e observations by
--- "Replacement.ModalRuntime.MenuEnginePair", then the two roles against each other.
+-- Checks one owned menu engine guest pair against the menu tables composed with the installed
+-- package's rows: each role's e2e observations by "Replacement.ModalRuntime.MenuEnginePair", then
+-- the two roles against each other.
 module Main (main) where
 
 import qualified ArmElf as ELF
@@ -24,7 +25,7 @@ import Numeric (readHex)
 import RamPushLayout (BankVariant, PublicationAddress (..), menuEngineHookAddress, menuValueHookAddress, modalEngineBankVariant, modalRenderBankVariant, modalRenderFrameBankVariant, modalValueBankVariant, parseBankVariantTag, renderHookAddresses, runtimeAllocationSizeFor, safePublicationOrderForVariant)
 import Replacement.ModalRuntime.MenuEngineClass (MenuTree, menuTree)
 import Replacement.ModalRuntime.MenuEnginePair
-import Replacement.ModalRuntime.MenuEngineTree (TablesDocument)
+import Replacement.ModalRuntime.MenuEngineTree (Composed (..), TablesDocument, composePackage, parsePackagePlan, parseStockArrays)
 import Replacement.ModalRuntime.RenderPair
 import qualified Replacement.ModalRuntime.RenderStackEvidence as E
 import System.Directory (doesFileExist)
@@ -201,12 +202,15 @@ runCheck arguments = do
     ([], rest) -> pure (ArmOptional, rest)
     ([_], rest) -> pure (ArmRequired, rest)
     _ -> fail "--value-arm-required is repeated"
-  (render, writeReceipt, frameRecord, tablesPath, stockPath, ownedPath) <- either fail pure (options rest)
+  (render, writeReceipt, frameRecord, tablesPath, planPath, stockPath, ownedPath) <- either fail pure (options rest)
   publication <- forM frameRecord $ \path ->
     B.readFile path >>= either fail pure . (\bytes -> J.eitherDecodeStrict' bytes >>= J.parseEither parseFramePublication)
   tablesBytes <- B.readFile tablesPath
-  document <- either fail pure (J.eitherDecodeStrict' tablesBytes :: Either String TablesDocument)
-  let stockTables = document
+  stockTables <- either fail pure (J.eitherDecodeStrict' tablesBytes :: Either String TablesDocument)
+  arrays <- either fail pure (J.eitherDecodeStrict' tablesBytes >>= parseStockArrays)
+  plan <- B.readFile planPath >>= either fail pure . J.eitherDecodeStrict'
+  overlay <- either (fail . ("package plan: " ++)) pure (parsePackagePlan plan)
+  document <- either (fail . ("package overlay: " ++)) pure (composedDocument <$> composePackage overlay arrays stockTables)
   let tree = menuTree document
   case render of
     Just (RetainedRender config) -> do
@@ -312,7 +316,7 @@ runCheck arguments = do
           pure True
   unless (and (valueSeam : rendered : paired : results ++ stacks)) exitFailure
 
-options :: [String] -> Either String (Maybe RenderSelection,Bool,Maybe FilePath,FilePath,FilePath,FilePath)
+options :: [String] -> Either String (Maybe RenderSelection,Bool,Maybe FilePath,FilePath,FilePath,FilePath,FilePath)
 options = go Nothing False Nothing
  where
   defaults = RenderConfig [0..18] Nothing 0xa4ce00 DrawsRequired
@@ -330,8 +334,8 @@ options = go Nothing False Nothing
   go (Just selection) write frame ("--render-stack-base":address:rest) = case stripPrefix "0x" address of
     Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderStackBase = value}) selection)) write frame rest
     _ -> Left "render stack base requires a hex word"
-  go selection write frame ["--tables",tables,"--stock",stock,"--owned",owned] = Right (selection,write,frame,tables,stock,owned)
-  go _ _ _ _ = Left "usage: menu-engine-pair-check [--render [--render-frame-record RECORD]|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID] [--render-stack-base 0xBASE]] [--value-arm-required] --tables TABLES --stock RECEIPT --owned RECEIPT"
+  go selection write frame ["--tables",tables,"--package-plan",plan,"--stock",stock,"--owned",owned] = Right (selection,write,frame,tables,plan,stock,owned)
+  go _ _ _ _ = Left "usage: menu-engine-pair-check [--render [--render-frame-record RECORD]|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID] [--render-stack-base 0xBASE]] [--value-arm-required] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
 
 -- | `publication` is the role's render-frame package, if it installed one.
 writeRenderReceipt :: Maybe FramePublication -> FilePath -> [ObservationReader] -> IO ()

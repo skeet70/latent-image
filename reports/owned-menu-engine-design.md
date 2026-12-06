@@ -139,6 +139,7 @@ The IMAGE SIZE apply/export/service/layout seams are declared in [menu_value/shi
 | Stock settings reload and restore | Copies around each property write and on BACK | The typed settings service owns the image and its backup |
 | Picker key cells (frozen) | The seven owned controller-75 cells | The owned key layer replaces them |
 | Bank page-entry replay `Effect::PageEntry` | Before each owned `0xbfa800` step the adapter calls `rb_ui_probe_visit`, the work the installed bank's `rb_bank_page_entry` hook on `0xbfa800` does (`menu/recipe_bank_arm.S`) | The bank's page-entry work is an owned consumer of the engine's open and push, or the bank no longer hooks `0xbfa800` |
+| Package-composed tree | The guest tree appends the installed package's shooting-root rows from the recipe-bank `bank-plan.json` (`menu-engine-tree --package-plan`) and marks their children `RowChild::Package`, which the engine and the checker do not own | The package's rows and nodes are declared in the tree itself, or the package no longer republishes the shooting root's values and labels |
 
 ## Increments
 

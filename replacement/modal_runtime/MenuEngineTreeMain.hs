@@ -1,7 +1,9 @@
 {-# LANGUAGE GHC2021 #-}
 
 -- | Writes the owned menu engine's generated Rust tree and record side table from the pinned
--- menu tables JSON of //replacement/modal_runtime:menu-tables.
+-- menu tables JSON of //replacement/modal_runtime:menu-tables, optionally composed with the
+-- installed package's rows, nodes and registry slots from a recipe-bank `bank-plan.json`
+-- (`--package-plan`).
 module Main where
 
 import Control.Monad (forM_, unless, when)
@@ -31,9 +33,17 @@ main = do
   bytes <- B.readFile tablesPath
   let tablesSha = sha256Hex (sha256 bytes)
   unless (tablesSha == tablesSha256) (fail "menu tables identity differs")
-  document <- either (fail . ("menu tables: " ++)) pure (J.eitherDecodeStrict bytes)
+  stock <- either (fail . ("menu tables: " ++)) pure (J.eitherDecodeStrict bytes)
+  arrays <- either (fail . ("menu tables: " ++)) pure (J.eitherDecodeStrict bytes >>= parseStockArrays)
+  composed <- case dropWhile (/= "--package-plan") arguments of
+    _ : planPath : _ -> do
+      plan <- B.readFile planPath >>= either (fail . ("package plan: " ++)) pure . J.eitherDecodeStrict
+      overlay <- either (fail . ("package plan: " ++)) pure (parsePackagePlan plan)
+      either (fail . ("package overlay: " ++)) pure (composePackage overlay arrays stock)
+    _ -> pure (Composed stock [])
   let digest text = sha256Hex (sha256 (B.pack (map (fromIntegral . fromEnum) text)))
-  generated <- either fail pure (generate digest tablesSha document)
+      document = composedDocument composed
+  generated <- either fail pure (generateComposed digest tablesSha composed)
   writeNewFile treePath (generatedTree generated)
   writeNewFile recordsPath (generatedRecords generated)
   writeNewFile labelsPath (generatedLabels generated)

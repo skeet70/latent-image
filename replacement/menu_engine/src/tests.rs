@@ -782,6 +782,32 @@ fn kind_1_on_node_0x38_marks_slot_0x2a_in_ui_states_1_and_5() {
     }
 }
 
+static LINKED_VALUES: [u32; 6] = [0x60, 0, 0x61, 0x0078_0080, 0x7fff_fffe, 0];
+static LINKED_PAGE_ROWS: [Row; 1] = [row(0x7e, Some(NodeRef::new(1)))];
+static LINKED_NODES: [Node; 3] = [
+    node(1, 5, Wrap::Wraps, None, &LINKED_PAGE_ROWS),
+    Node { values: Values::Linked(&LINKED_VALUES), ..node(1, 0x285, Wrap::Wraps, Some(NodeRef::new(0)), &[]) },
+    node(2, 0x104, Wrap::Wraps, Some(NodeRef::new(1)), &PICKER_ROWS),
+];
+static LINKED_TREE: Tree = Tree { nodes: &LINKED_NODES, registry: registry(), identity: TreeIdentity([10; 32]) };
+
+#[test]
+fn a_linked_values_array_gives_rows_through_its_terminator_and_children_by_record() {
+    let state = at(NodeRef::new(0), frame(0, 0, 1, 0), 1, 1);
+    let mut answers = Answers::offering(2);
+    let pushed = run_on(&LINKED_TREE, &state, stage(0xe, 1, 0x1d), &mut answers).expect("owned");
+    assert_eq!(pushed.state.node, OpenNode::Tree(NodeRef::new(1)));
+    assert_eq!(pushed.state.total, RowCount::new(2));
+    let mut onward = pushed.state;
+    onward.live = frame(1, 1, 2, 0);
+    let mut answers = Answers { records: vec![(RecordAddress::new(0x0078_0080), NodeRef::new(2))], ..Answers::offering(4) };
+    let deeper = run_on(&LINKED_TREE, &onward, stage(0xe, 1, 0x1d), &mut answers).expect("owned");
+    assert_eq!(deeper.state.node, OpenNode::Tree(NodeRef::new(2)));
+    let mut answers = Answers::offering(4);
+    let raw = run_on(&LINKED_TREE, &onward, stage(0xe, 1, 0x1d), &mut answers).expect("owned");
+    assert_eq!(raw.state.node, OpenNode::Record(RecordAddress::new(0x0078_0080)));
+}
+
 static EMPTY_PARENT_ROWS: [Row; 1] = [row(0x10, Some(NodeRef::new(1)))];
 static WITHOUT_VALUES_NODES: [Node; 2] = [
     node(5, 5, Wrap::Wraps, None, &EMPTY_PARENT_ROWS),

@@ -6,7 +6,10 @@
 
 genrule(
     name = "menu-tree-rs",
-    srcs = ["@bank_image_inputs//:menu-tables.json"],
+    srcs = [
+        "@bank_image_inputs//:bank-plan.json",
+        "@bank_image_inputs//:menu-tables.json",
+    ],
     outs = [
         "menu-labels.rs",
         "menu-records.rs",
@@ -14,6 +17,7 @@ genrule(
     ],
     cmd = "$(location //replacement/modal_runtime:menu-engine-tree)" +
           " --tables $(location @bank_image_inputs//:menu-tables.json)" +
+          " --package-plan $(location @bank_image_inputs//:bank-plan.json)" +
           " --tree-out $(location menu-tree.rs)" +
           " --records-out $(location menu-records.rs)" +
           " --labels-out $(location menu-labels.rs)",
