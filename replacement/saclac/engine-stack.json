@@ -1,0 +1,243 @@
+{
+  "schema": 1,
+  "retained_reserve": 4096,
+  "sites": [
+    {
+      "symbol": "rb_menu_engine_call_availability",
+      "offset": 12,
+      "evidence": "rb_menu_engine_call_availability loads the retained service word 0xd52684 and enters it with blx r12.",
+      "targets": [
+        {
+          "retained": 13969028
+        }
+      ]
+    },
+    {
+      "symbol": "rb_menu_engine_call_initial_row",
+      "offset": 12,
+      "evidence": "rb_menu_engine_call_initial_row loads the retained service word 0xd588b8 and enters it with blx r12.",
+      "targets": [
+        {
+          "retained": 13994168
+        }
+      ]
+    },
+    {
+      "symbol": "rb_menu_engine_call_notify",
+      "offset": 12,
+      "evidence": "rb_menu_engine_call_notify loads the retained service word 0xd5b350 and enters it with blx r12.",
+      "targets": [
+        {
+          "retained": 14005072
+        }
+      ]
+    },
+    {
+      "symbol": "xm1_kernel_enter_slot",
+      "offset": 32,
+      "evidence": "replacement/kernel/src/slot_table.rs enters the kernel root block's CORE, TASK, HANDLER, IRQ_MASK, IRQ_RESTORE, WAIT, SIGNAL and HANDLER_SIGNAL slot words; both loaders' slot tables name these targets.",
+      "targets": [
+        {
+          "retained": 266940
+        },
+        {
+          "retained": 856764
+        },
+        {
+          "retained": 266636
+        },
+        {
+          "retained": 856460
+        },
+        {
+          "retained": 314328
+        },
+        {
+          "retained": 904088
+        },
+        {
+          "retained": 266560
+        },
+        {
+          "retained": 856384
+        },
+        {
+          "retained": 266596
+        },
+        {
+          "retained": 856420
+        },
+        {
+          "retained": 294352
+        },
+        {
+          "retained": 884112
+        },
+        {
+          "retained": 292356
+        },
+        {
+          "retained": 882116
+        },
+        {
+          "retained": 292932
+        },
+        {
+          "retained": 882692
+        }
+      ]
+    }
+  ],
+  "retained_bounds": [
+    {
+      "target": 266560,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 266596,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 266636,
+      "bytes": 24,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 266940,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 268852,
+      "bytes": 160,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 292356,
+      "bytes": 196,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 292932,
+      "bytes": 196,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 294352,
+      "bytes": 224,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 314328,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 317816,
+      "bytes": 12,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 856384,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 856420,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 856460,
+      "bytes": 24,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 856764,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 882116,
+      "bytes": 196,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 882692,
+      "bytes": 196,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 884112,
+      "bytes": 224,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 904088,
+      "bytes": 8,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6411676,
+      "bytes": 4,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6411760,
+      "bytes": 4,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6411800,
+      "bytes": 4,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6411868,
+      "bytes": 4,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6412452,
+      "bytes": 4,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6414148,
+      "bytes": 4,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6568416,
+      "bytes": 4,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 6969784,
+      "bytes": 632,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 7498868,
+      "bytes": 264,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 13969028,
+      "bytes": 1292,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt) plus the availability recursion's two further activations, 2 x 56"
+    },
+    {
+      "target": 13994168,
+      "bytes": 1404,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt) plus the availability recursion's two further activations, 2 x 56"
+    },
+    {
+      "target": 14005072,
+      "bytes": 1504,
+      "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    }
+  ]
+}

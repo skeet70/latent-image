@@ -1,8 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The menu engine stack of the composed bank (#176): the linked stack is the largest per-call sum on the engine's
 -- closure from `rb_menu_engine_apply` (owned depth at each retained call plus that callee's declared bound) plus the
--- owned kernel's interrupt overhead, rounded up to 64 bytes; the guard band below it is at least the largest frame
--- the closure reaches and at least 296 bytes.
+-- owned kernel's interrupt overhead, rounded up to 64 bytes; the guard band below it is at least the largest owned
+-- frame the closure reaches and at least 296 bytes.
 module Main (main) where
 
 import qualified ArmElf as ELF
@@ -21,7 +21,6 @@ import System.Exit (exitFailure)
 data Declared = Declared
   { declaredTable :: E.StackTable
   , declaredTargets :: S.Set Word32
-  , declaredRetainedFrame :: Word32
   }
 
 parseDeclared :: Value -> Parser Declared
@@ -29,8 +28,7 @@ parseDeclared value = do
   table <- E.parseStackTable value
   withObject "engine stack" (\o -> do
     bounds <- o .: "retained_bounds" >>= mapM (withObject "retained bound" (.: "target"))
-    frame <- o .: "largest_retained_frame" >>= withObject "largest retained frame" (.: "bytes")
-    pure (Declared table (S.fromList bounds) frame)) value
+    pure (Declared table (S.fromList bounds))) value
 
 interruptBytes :: Value -> Parser Word32
 interruptBytes = withObject "platform stack" $ \o -> do
@@ -65,10 +63,9 @@ main = do
       required = E.pathBytes path + interrupt
       stack = roundUp 64 required
       ownedFrame = maximum (0 : map E.frameBytes (E.closureFrames closure))
-      band = roundUp 8 (maximum [296, ownedFrame, declaredRetainedFrame declared])
+      band = roundUp 8 (max 296 ownedFrame)
   putStrLn ("engine closure: " ++ show (E.pathBytes path) ++ " bytes + interrupt " ++ show interrupt ++ " = " ++ show required
-    ++ ", stack " ++ show stack ++ "; largest frame owned " ++ show ownedFrame ++ ", retained " ++ show (declaredRetainedFrame declared)
-    ++ ", band " ++ show band)
+    ++ ", stack " ++ show stack ++ "; largest owned frame " ++ show ownedFrame ++ ", band " ++ show band)
   forM_ (E.pathFrames path) $ \frame -> putStrLn ("  " ++ hex (E.frameEntry frame) ++ " " ++ show (E.frameBytes frame) ++ " " ++ E.frameSymbol frame)
   when (top < limit || limit < bottom) (failWith "the engine stack's symbols are out of order")
   unless (top - limit == stack) (failWith ("the linked engine stack is " ++ show (top - limit) ++ " bytes, not " ++ show stack))

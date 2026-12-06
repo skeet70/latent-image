@@ -39,10 +39,11 @@ unitServices =
   , ("xm1_backup_diagnostic726c74", 0x00726c74), ("xm1_backup_write6a59b8", 0x006a59b8)
   , ("xm1_backup_report633594", 0x00633594) ]
 
--- | The engine stack above its guard band (`rb_menu_engine_entry`, `menu_engine/adapter/entry.S`).
+-- | The engine stack above its guard band (`rb_menu_engine_entry`, `menu_engine/adapter/entry.S`); `engine-stack-gate-tests`
+-- derives both.
 engineStackBytes, engineStackBand :: Word32
-engineStackBytes = 3072
-engineStackBand = 512
+engineStackBytes = 2432
+engineStackBand = 296
 
 -- | `RB_MENU_ENGINE_STACK_PAINT`, the fill of the stack and its band.
 engineStackPaint :: Word32

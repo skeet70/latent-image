@@ -258,6 +258,29 @@ sh_test(
     ] + _BANK_STACK_IMAGE,
 )
 
+haskell_test(
+    name = "engine-stack-gate-tests",
+    srcs = ["EngineStackGateMain.hs"],
+    args = [
+        "$(rootpath :saclac-image.elf)",
+        "$(rootpath engine-stack.json)",
+        "$(rootpath //replacement/rtos_platform:task43-platform-stack)",
+    ],
+    data = [
+        "engine-stack.json",
+        ":saclac-image.elf",
+        "//replacement/rtos_platform:task43-platform-stack",
+    ],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
 _TASK43_BUDGET_INPUTS = [
     ":saclac-extents",
     "@lab_jq//:bin/jq",
