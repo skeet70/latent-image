@@ -1,0 +1,25 @@
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test")
+
+# The host decoder and read-plan writer for TIMER_SAMPLER2_RECORD.
+genrule(
+    name = "timer-sampler2-decode",
+    srcs = [
+        "host/main.rs",
+        "host/decoder.rs",
+        "record.rs",
+    ],
+    outs = ["timer-sampler2-decode-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -C opt-level=2 $(location host/main.rs) -o $@",
+    executable = True,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+xm1_rust_host_test(
+    name = "timer-sampler2-decode-tests",
+    src = "host/tests.rs",
+    crate_name = "timer_sampler2_decode_tests",
+    data = [
+        "host/decoder.rs",
+        "record.rs",
+    ],
+)

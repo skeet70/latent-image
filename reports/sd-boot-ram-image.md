@@ -171,3 +171,7 @@ Study section 3, unchanged by this work: a run-document overlay with GPIO port-0
 ## 8. Review status
 
 The review of `b2ffe2693` found the builder correct and recommended the first card be F3's image minus the stub and reset literal. That is the stock-only image `ebf77d9e…31f7` with `ffsys.bin` `c393cd3c…c19e`. A narrow re-review of the `ed01a077d` diff (the two production words, the self-check expectation) follows.
+
+## 9. On body B
+
+Body B booted both images from the reader card through the ROM's SD route on 2026-12-06 and reached the shooting screen, without the update screen and with DISP/BACK untouched (E-BODY-B-SD-BOOT-RAM-IMAGE-150). SD1 (stock-only, `ebf77d9e…31f7`) read `0x61c008` = 1. SD2 (probe, `fc28b2c2…2980`) read `0x61c008` = 1, its bank record at `0xa9b880` intact, the call counter at `0xa9b908` = 2 at the idle shooting screen and the integrity word at `0xa9b90c` = 0: the bank's code ran on silicon. Execution at `0xa9b8a0` shows no MPU region forbade instruction fetch there while it ran; the region registers were not read, so section 4.3's placement of regions 5-7 is still from the bytes. The card read back unchanged and the G1 read's config window 0 was byte-identical before and after. One boot per card; lamp and screen times were not read from the webcam clips.

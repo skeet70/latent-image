@@ -2188,6 +2188,7 @@ fn drive() -> Result<(), String> {
     }
     fujimod_emulator_exr2_board::register_board_builder();
     fujimod_emulator_models::register();
+    fujimod_xm1::r4f::admit_substitution_flag();
     let started = Instant::now();
     let arguments = arguments()?;
     let adjustment_bytes = arguments.adjustment_nand.as_deref().map(read).transpose()?.unwrap_or_default();
@@ -2370,6 +2371,10 @@ fn drive() -> Result<(), String> {
         Some(template) => template,
         None => CommittedImage::from_medium(&bridge.machine.session.nand_medium(&bridge.machine.document.nand.0)?)?,
     };
+    let mut checkpoint = checkpoint;
+    if let Some(substitution) = bridge.machine.guard.substitution() {
+        checkpoint["r4f_substitution"] = substitution;
+    }
     let mut server = Server {
         bridge,
         attachment,
