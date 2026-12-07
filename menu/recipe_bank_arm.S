@@ -114,15 +114,9 @@ rb_bank_page_entry:
 
 .global rb_call_stock_present
 .type rb_call_stock_present,%function
-#if RB_RENDER_FRAME
-@ Only the published 0x816 call sites reach rb_bank_present; the presenter entry stays stock.
-rb_call_stock_present:
-    b       rb_render_present
-#else
 rb_call_stock_present:
     push    {r11, lr}
     b       rb_stock_present_continue
-#endif
 .size rb_call_stock_present, .-rb_call_stock_present
 
 .global rb_call_stock_draw_root

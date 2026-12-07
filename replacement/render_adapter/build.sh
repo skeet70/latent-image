@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Host-only build of the modal75,menu-engine,render bank image and its relink.
-# RB_RENDER_FRAME=1 selects the modal75,menu-engine,render,render-frame variant.
 # The image is one Rust link unit over the subsystem rlibs; the menu tables,
 # package plan and controller-75 table are declared build inputs of
 # //replacement/bank/tables.
@@ -10,14 +9,10 @@ umask 077
 base=${1:?usage: build.sh BASE OUT_DIR}
 out=${2:?}
 output_base=${RB_BAZEL_OUTPUT_BASE:-$HOME/.cache/bazel/latent-image-RenderAdapter}
-case "${RB_RENDER_FRAME:-0}" in
-  0) variant_tag=modal75,menu-engine,render; archive_target=bank-modal75-engine-render ;;
-  1) variant_tag=modal75,menu-engine,render,render-frame; archive_target=bank-modal75-engine-render-frame ;;
-  *) printf 'RB_RENDER_FRAME must be 0 or 1\n' >&2; exit 1 ;;
-esac
+variant_tag=modal75,menu-engine,render
+archive_target=bank-modal75-engine-render
 bazel=(host-build --output_base="$output_base")
 "${bazel[@]}" build --jobs=2 //host/firmware:build-recipe-bank //host/firmware:check-bank-allowlist \
-  //transport:render-manifest-admission-tests \
   //replacement/bank/tables:menu-tree-rs //replacement/bank/tables:modal75-table-rs \
   "//replacement/bank:$archive_target" \
   @lab_clang//:bin/clang @lab_lld//:bin/ld.lld @lab_llvm//:bin/llvm-objcopy \
@@ -47,5 +42,4 @@ RB_PUBLICATION_GROUPS="$variant_tag" \
   RC0_PLAIN=private-data/analysis/x-m1-1.50/lz/plain-01100000.bin \
   "${external}lab_bash/bin/bash" host/firmware/build-recipe-bank-ram.sh "$base" "$out"
 bazel-bin/host/firmware/check-bank-allowlist "$out/bank-allowlist-input.json" "$out/kernel.elf" --report "$out/bank-allowlist-report.json"
-bazel-bin/transport/render-manifest-admission-tests "$PWD/$out/ram-push-manifest.json"
 sha256sum "$out/runtime.bin" "$out/kernel.elf" "$out/ram-push-manifest.json"

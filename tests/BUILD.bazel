@@ -32,6 +32,16 @@ sh_test(
     ],
 )
 
+# The bank-link tests that read the linked saclac-image ELF; every relink runs them.
+test_suite(
+    name = "bank-link-tests",
+    tests = [
+        "//replacement/saclac:engine-stack-gate-tests",
+        "//replacement/saclac:general-heap-capacity-tests",
+        "//replacement/saclac:render-unit-stack-tests",
+    ],
+)
+
 sh_test(
     name = "ledger-apply",
     size = "small",

@@ -33,6 +33,9 @@ xm1_rust_staticlib(
 
 # The full modal75,menu-engine,render link unit. Every subsystem and adapter is
 # an rlib; the generated tables are declared inputs of //replacement/bank/tables.
+# It remains the base of the property pushes, the rtos_timer combined
+# publication and the menu-value variant, camera-experiment and test builds;
+# the render pairs run the composed bank.
 _ENGINE_RLIB_DEPS = {
     "capture": "//replacement/capture:arm",
     "libm": "//replacement/render_commands:libm-arm",
@@ -71,45 +74,6 @@ xm1_rust_staticlib(
     crate_name = "bank",
     rustc_flags = _ENGINE_FLAGS,
     rlib_deps = _ENGINE_RLIB_DEPS,
-    visibility = [
-        "//emulation:__pkg__",
-        "//host/firmware:__pkg__",
-        "//transport:__pkg__",
-    ],
-)
-
-_ENGINE_CONTROL_RLIB_DEPS = dict(_ENGINE_RLIB_DEPS)
-
-_ENGINE_CONTROL_RLIB_DEPS.update({
-    "menu_widgets": "//replacement/menu_widgets:arm-control-tree-selected-unstyled",
-    "render_adapter": "//replacement/render_adapter:arm-control-tree-selected-unstyled",
-})
-
-# The render link unit with the tree's selected row drawn unstyled, which the render pair suite
-# must report as different from stock.
-xm1_rust_staticlib(
-    name = "bank-modal75-engine-render-control-tree-selected-unstyled",
-    src = "lib.rs",
-    crate_name = "bank",
-    rustc_flags = _ENGINE_FLAGS,
-    rlib_deps = _ENGINE_CONTROL_RLIB_DEPS,
-    testonly = True,
-)
-
-# The modal75,menu-engine,render,render-frame link unit: the render unit plus the owned VGLIB
-# stage-0 frame step published at 0x006d7920.
-_ENGINE_FRAME_RLIB_DEPS = dict(_ENGINE_RLIB_DEPS)
-
-_ENGINE_FRAME_RLIB_DEPS.update({
-    "render_adapter": "//replacement/render_adapter:arm-frame",
-})
-
-xm1_rust_staticlib(
-    name = "bank-modal75-engine-render-frame",
-    src = "lib.rs",
-    crate_name = "bank",
-    rustc_flags = _ENGINE_FLAGS,
-    rlib_deps = _ENGINE_FRAME_RLIB_DEPS,
     visibility = [
         "//emulation:__pkg__",
         "//host/firmware:__pkg__",

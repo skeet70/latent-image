@@ -11,13 +11,13 @@ import Emulation.EmulatorSlot (pinExecutable)
 import Emulation.LiveSettings (LiveSettingChange (..), liveSettingChange, liveSettings)
 import Emulation.Sha256 (parseSha256Hex, sha256, sha256Hex)
 import EmulatorUsb (InstalledObservationIdentity (..))
-import Data.Aeson (Value (..), decodeStrict, encode, object, toJSON, (.=))
+import Data.Aeson (Value (..), object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as BL
-import Data.List (isInfixOf, partition)
+import Data.List (partition)
 import Numeric (showHex)
 import qualified Data.Text as T
 import System.Directory (createDirectoryIfMissing, doesFileExist, getTemporaryDirectory)

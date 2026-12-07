@@ -455,25 +455,6 @@ haskell_test(
     ],
 )
 
-haskell_binary(
-    name = "render-manifest-admission-tests",
-    srcs = ["RenderManifestAdmissionTests.hs"],
-    main_file = "RenderManifestAdmissionTests.hs",
-    ghcopts = _GHCOPTS,
-    visibility = ["//visibility:public"],
-    deps = [
-        ":camera-core",
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//host:containers",
-        "//broker:core",
-        "//host:filepath",
-        "//host:json",
-        "//host/firmware:ram-push-layout",
-    ],
-)
-
 
 # Every camera operation through the native provider, with the usb/ provider's
 # entry points answered by a scripted device, and through the emulator bridge

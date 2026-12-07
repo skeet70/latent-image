@@ -52,7 +52,7 @@ struct OwnedSitesFields {
     hand_off_return: OwnedInstruction, front_store: OwnedInstruction,
 }
 
-/// The render-frame package's branch published over stock Enter, its owned AfterWait and Finish instructions, and
+/// The composed frame step's branch published over stock Enter, its owned AfterWait and Finish instructions, and
 /// its owned stage-0 publication sites.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "OwnedSitesFields")]
@@ -152,7 +152,7 @@ impl Tracker {
         } else {
             return Ok(None);
         };
-        if admitted { Ok(Some(site)) } else { Err("presentation instruction differs from its X-M1 1.50 or render-frame source") }
+        if admitted { Ok(Some(site)) } else { Err("presentation instruction differs from its X-M1 1.50 or composed frame step source") }
     }
     fn add(&mut self, owner: Owner, stage: Stage) -> Result<usize, &'static str> {
         let index = self.invocations.iter().position(Option::is_none).ok_or("presentation invocation bound exceeded")?;

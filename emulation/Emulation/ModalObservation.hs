@@ -361,7 +361,7 @@ scopedPublicationCounts :: [Int]
 scopedPublicationCounts = map Layout.publicationCountFor scopedBankVariants
 
 scopedBankVariants :: [Layout.BankVariant]
-scopedBankVariants = [Layout.modalScopedBankVariant, Layout.modalEngineBankVariant, Layout.modalRenderBankVariant, Layout.modalValueBankVariant, Layout.modalRenderFrameBankVariant]
+scopedBankVariants = [Layout.modalScopedBankVariant, Layout.modalEngineBankVariant, Layout.modalRenderBankVariant, Layout.modalValueBankVariant]
 
 guardPublicationCounts :: [Int]
 guardPublicationCounts = stockPublicationCount : scopedPublicationCounts
@@ -1455,12 +1455,9 @@ bindModalRuntimeSource writers manifest elfBytes = do
   let bindings = [PublicationBinding (watchAddress (Ram.unAddress (Ram.publicationAddress publication)))
         (Ram.publicationOld publication) (Ram.publicationNew publication) | publication <- publications]
   validatePropertyPublicationPlan runtimeExtent propertyPlan bindings
-  retired <- if variant == Layout.modalRenderFrameBankVariant
-    then mapM (\(low, high) -> watchRange (watchAddress low) (watchAddress high)) Layout.renderFrameRetiredBodies
-    else Right []
   pure (ModalRuntimeSource (ModalLifetimeSource variant Catalogue.StockContextCatalogue
     runtimeExtent residentExtent readonly install rollback bindings [] (Just (sha256 elfBytes)) (Just runtimeDigest)
-    (Just manifestHash) retired writers stockSettingsReloads
+    (Just manifestHash) [] writers stockSettingsReloads
     Nothing Nothing RuntimeContextUnbound propertyPlan))
 
 littleWord :: Word32 -> B.ByteString
@@ -1479,12 +1476,9 @@ lifetimeModalRequest (ModalRequest stock scoped _ _ shadow) source = do
     (Left "modal lifetime bank variant or publication count differs from stock or scoped route")
   let hookBound hook old = any (\(PublicationBinding address previous _) ->
         watchAddressValue address == hook && previous == Ram.WordValue old) (lifetimePublications source)
-  when (lifetimeVariant source `elem` [Layout.modalRenderBankVariant, Layout.modalRenderFrameBankVariant]) $
+  when (lifetimeVariant source == Layout.modalRenderBankVariant) $
     unless (all (\(Layout.PublicationAddress hook) -> hookBound hook 0xe92d4ff0) Layout.renderHookAddresses)
       (Left "modal render lifetime lacks a required render hook")
-  when (lifetimeVariant source == Layout.modalRenderFrameBankVariant) $
-    let Layout.PublicationAddress hook = Layout.renderFrameHookAddress
-    in unless (hookBound hook Layout.renderFrameStockWord) (Left "modal render-frame lifetime lacks the frame step hook")
   forM_ scoped $ \(ModalLinked start bytes, _) ->
     unless (SourceImage start bytes `elem` lifetimeReadonly source)
       (Left "modal linked source differs from the bound runtime readonly section")

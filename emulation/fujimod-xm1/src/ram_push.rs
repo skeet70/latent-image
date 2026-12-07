@@ -743,14 +743,14 @@ const PUBLICATION_SITE: u32 = 0x006d_76ec;
 
 fn hex_word(text: &str) -> Option<u32> { u32::from_str_radix(text.trim_start_matches("0x"), 16).ok() }
 
-/// A stage-0 hand-off from a stock caller or, with the render-frame package's sites, from its owned hand-off.
+/// A stage-0 hand-off from a stock caller or, with the composed frame step's sites, from its owned hand-off.
 fn eligible_publication(hit: &Hit, owned: Option<OwnedPublication>) -> bool {
     hit.site == "render-osd-buffer"
         && hex_word(&hit.lr).is_some_and(|caller| matches!(caller, 0x006d_7b3c | 0x006d_7c24 | 0x006d_7d10)
             || owned.is_some_and(|owned| caller == owned.hand_off_return))
 }
 
-/// The front-byte store at `0x006d7d44` or, with the render-frame package's sites, its owned front store.
+/// The front-byte store at `0x006d7d44` or, with the composed frame step's sites, its owned front store.
 fn front_increment(hit: &Hit, owned: Option<OwnedPublication>) -> bool {
     hit.site == "render-osd-increment"
         || owned.is_some_and(|owned| hex_word(&hit.address) == Some(owned.front_store))
@@ -1338,7 +1338,7 @@ impl Server {
         }
     }
 
-    /// Whether a display key awaits a stage-0 publication. With the render-frame package's sites the trajectory
+    /// Whether a display key awaits a stage-0 publication. With the composed frame step's sites the trajectory
     /// must arm both `render-osd-buffer` and the owned front store, or neither.
     fn publication_armed(&self) -> Result<bool, String> {
         let sites = &self.bridge.machine.traces.sites;
@@ -1346,7 +1346,7 @@ impl Server {
         let Some(owned) = self.presentation_sites.map(OwnedSites::publication) else { return Ok(buffer) };
         match (buffer, sites.contains_key(&owned.front_store)) {
             (armed, front) if armed == front => Ok(armed),
-            _ => Err("an owned render-frame trajectory must arm both render-osd-buffer and the owned front store".into()),
+            _ => Err("an owned frame step trajectory must arm both render-osd-buffer and the owned front store".into()),
         }
     }
 
@@ -1356,7 +1356,7 @@ impl Server {
             let mut word = [0; 4];
             self.bridge.machine.session.board.read_physical(u64::from(pc), &mut word)?;
             if u32::from_le_bytes(word) != expected {
-                return Err(format!("owned publication site {pc:#010x} differs from its render-frame instruction"));
+                return Err(format!("owned publication site {pc:#010x} differs from its frame step instruction"));
             }
         }
         Ok(())
