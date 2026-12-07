@@ -7,7 +7,7 @@
 This is the whole process for any camera operation.
 
 1. **Model:** implement or adjust the operation in `//transport:camera` with its bytes built internally, pass the host tests and the offline rehearsal, and commit. Clear the gate its class sets in section 3.2.
-2. **Owner:** confirms in chat, with a go for this run or a standing confirmation in section 3.4 that covers it. For H3 the go is per run and names the operation and the image or payload digest.
+2. **Owner:** confirms in chat, with a go for this run or a standing confirmation in section 3.4 that covers it. For H3 the go names the operation and the image or payload digest; it is per run unless a standing confirmation names that operation and digest.
 3. **Owner:** puts the camera in the mode the operation needs, for example jig mode, and leaves it attached. **Model:** runs the single command, e.g. `devenv shell -- bazel run //transport:camera -- end-setting`. The command picks the one connected `04cb:ff80` device, journals every outgoing byte before sending it, writes its output under `private-data/sessions/` and prints the result, which the model reports in chat.
 4. **Owner:** exits jig mode, power-cycles, takes a shot and plays it back, and tells the model the result in chat, with photos or logs only if something looked wrong. For a payload in owned RAM the power cycle is a battery removal, which also ends the payload (section 3.4).
 5. **Model:** keeps the session record under `private-data/sessions/`. At a milestone or decision it records the result in the relevant report, posts it to the GitHub issue under [issues and comments](../docs/principles.md#issues-and-comments), records a durable research claim in [the evidence ledger](../docs/principles.md#evidence-ledger), and commits.
@@ -21,7 +21,7 @@ A failed or stopped run needs no cleanup record. Fix the code, rehearse, commit,
 | H0 host only | Firmware parsing, emulation, synthetic tests, source inspection | Nothing. Work on an emulated camera is H0. |
 | H1 read or query | USB enumeration, identity query, bounded config reads | Owner's go or a standing confirmation. |
 | H2 temporary state change | Debug flag, RAM payload, a read whose request is staged by writing camera RAM, ordinary focus/capture control over USB | Owner's go or a standing confirmation naming the operation. New mechanism bytes: one independent review. A content-only revision of a reviewed RAM payload: the mechanical payload check, the emulator run and the owner's visual check instead. |
-| H3 persistent state | End Setting, firmware update, configuration, calibration or boot writes | Owner's per-run go naming the operation and digest; one independent review of new bytes; a flash image boots to the stock menus under `//emulation:flash-boot-check`; no boot-path prerequisite is open. |
+| H3 persistent state | End Setting, firmware update, configuration, calibration or boot writes | Owner's per-run go naming the operation and digest, or a standing confirmation that names both; one independent review of new bytes; a flash image boots to the stock menus under `//emulation:flash-boot-check`; no boot-path prerequisite is open. |
 | Invasive | Physical debug pins, opening the body, intentional recovery testing | Discuss a plan with the owner first. |
 
 Classify by camera effect, not USB direction. A routine named `read` can modify a debug flag; an observation query still sends requests.
@@ -48,7 +48,7 @@ For the RAM push the mechanical payload check is the bank ELF allowlist check `/
 
 ### 3.4 Standing confirmations
 
-The owner may grant in chat a standing confirmation for a named H1 operation or a reviewed H2 operation. It is recorded here with its date, scope, conditions and lapse, and while it holds the model runs the covered operation without a per-run go. H3 always needs a per-run go.
+The owner may grant in chat a standing confirmation for a named H1 operation, a reviewed H2 operation or an H3 operation. Since 2026-12-07 a confirmation covers an H3 operation only if it names the operation and the image or payload digest it covers, and H3's other conditions in section 3.2 still apply. It is recorded here with its date, scope, conditions and lapse, and while it holds the model runs the covered operation without a per-run go. No confirmation below names an H3 operation.
 
 **Read grant.** Granted on 2026-10-16 (E-CAMERA-READ-GRANT-150). While the owner leaves the camera attached over USB, the model and its subagents may run the read-only H1 operations `read-ram` and `read-config`. Every other operation, including `commit-f7-*` and `ram-alloc`, `ram-push`, `ram-unload` and `ram-free`, needs a go under section 3.1 or a standing confirmation below that covers it.
 
@@ -78,7 +78,7 @@ The owner may grant in chat a standing confirmation for a named H1 operation or 
 - The operation's go text is followed in full: its gates, including the G1 pre-read in that boot, its live-manifest comparison, its stop rules and its ending with battery removal and the closing pre-read. The owner accepts the residual risks it states.
 - The number of RAM-push sessions per boot follows the operation's test design; the owner removed the one-per-boot limit.
 
-Still per run: H3 operations (firmware, configuration or calibration writes, End Setting), any H2 operation without an approving independent review, and new mechanism bytes until that review approves them. The owner does the steps that need hands, such as the battery removal. The trigger is `press-key`, with a reviewed binary that runs with a RAM push installed (`887a4a61d` and later in the chain above), for the experiments review `887a4a61d` admits: those that hook the dispatcher `0x00bfb028` and whose publications and runtime leave the publication and transport paths intact. For any other experiment the owner presses the key physically.
+Still per run, because no standing confirmation names them: H3 operations (firmware, configuration or calibration writes, End Setting), any H2 operation without an approving independent review, and new mechanism bytes until that review approves them. The owner does the steps that need hands, such as the battery removal. The trigger is `press-key`, with a reviewed binary that runs with a RAM push installed (`887a4a61d` and later in the chain above), for the experiments review `887a4a61d` admits: those that hook the dispatcher `0x00bfb028` and whose publications and runtime leave the publication and transport paths intact. For any other experiment the owner presses the key physically.
 
 **Session ending.** The owner decided on 2026-10-25 that a session ends by removing the battery and confirming the original bytes with a read after reboot. Software unload and switch-off are optional and no run requires either. An orderly switch-off commits the ordinary settings in area 2 (E-AREA2-WRITERS-150) and a battery pull does not, so a setting a payload changed persists only after a switch-off. The owner reports that battery removal has always restored the pre-RAM-push state fully, and that manual unloads and warm switch-off power cycles work but cost extra work for no value.
 
