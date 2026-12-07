@@ -8,7 +8,6 @@ filegroup(
     srcs = [
         "//host/firmware:bank-elf-00c40000.elf",
         "//host/firmware:bank-elf-00c4fc88.elf",
-        "//host/firmware:engine-modal75-menu-engine-render/kernel.elf",
         "//host/firmware:engine-modal75-menu-engine/kernel.elf",
         "//host/firmware:modal-00c40000/kernel.elf",
         "//host/firmware:modal-00c4fc88/kernel.elf",

@@ -13,12 +13,12 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "layout",
           "symbols": [
             "rb_menu_engine_entry"
           ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
+          "contract": "replacement/saclac/saclac.ld",
           "requirement": "stock resource-catalog id classification (`src/resources.rs`, `classify_stock_resource`, ids `0xff000000..=0xff0008c5`). the retained stock resource catalog and bitmaps. an owned asset pack covers every owned screen"
         }
       ],

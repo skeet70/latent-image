@@ -56,15 +56,6 @@
           ],
           "contract": "menu/recipe_bank_ram_engine.ld",
           "requirement": "`rb_service_field_row_state` export. stock menu callers of the row probe. the menu engine declares availability itself"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "export",
-          "symbols": [
-            "rb_service_field_row_state"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_service_field_row_state` export. stock menu callers of the row probe. the menu engine declares availability itself"
         }
       ],
       "predicates": {
@@ -120,15 +111,6 @@
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_call_stock_probe"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_call_stock_probe` in `rb_service_stock.S`. the stock probe `FUN_00d52684`. the probe is owned"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "retained-entry",
           "symbols": [
             "rb_call_stock_probe"

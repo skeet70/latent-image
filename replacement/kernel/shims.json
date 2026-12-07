@@ -22,7 +22,7 @@
           "requirement": "`SlotTable` in `src/slot_table.rs` and `src/slot_table/messages.rs`. the kernel bodies behind the root blocks at 0x96bd20 and 0x96bd24, the loader-A console writer 0x41a34, the error-callback word at 0x4089ea8c, the post hook at 0x4089ea94, task/queue classes and message-pool capacity words. every image whose `.symbols` lists an `xm1_kernel` item also lists the kernel family entry for each slot offset in `SlotTable`'s table"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "layout",
           "symbols": [
             "XM1_KERNEL_BOUNDARY"
@@ -94,12 +94,12 @@
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "export",
           "symbols": [
             "xm1_kernel_enter_slot"
           ],
-          "contract": "menu/recipe_bank_ram.ld",
+          "contract": "replacement/saclac/saclac.ld",
           "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
         },
         {
@@ -204,7 +204,7 @@
           "requirement": "`CoreLock` in `src/slot_table.rs`. the stock cross-core critical section at 0x7235d8 and its release 0x7236b0. no stock caller of 0x7235d8 remains"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "retained-entry",
           "symbols": [
             "XM1_KERNEL_BOUNDARY"

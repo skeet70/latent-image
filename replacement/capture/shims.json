@@ -108,25 +108,6 @@
           "requirement": "`rb_capture_*` exports in `src/lib.rs` and `rb_capture_stock.S`. develop. develop calls the capture crate directly and both sides compare with stock in one image"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "export",
-          "symbols": [
-            "rb_capture_develop_wait",
-            "rb_capture_invalid_descriptor",
-            "rb_capture_step_wait",
-            "rb_capture_stock_advance",
-            "rb_capture_stock_cancel_signals",
-            "rb_capture_stock_check",
-            "rb_capture_stock_clear",
-            "rb_capture_stock_log",
-            "rb_capture_stock_release",
-            "rb_capture_stock_step_plan",
-            "rb_capture_stock_wait"
-          ],
-          "contract": "replacement/capture/capture.ld",
-          "requirement": "`rb_capture_*` exports in `src/lib.rs` and `rb_capture_stock.S`. develop. develop calls the capture crate directly and both sides compare with stock in one image"
-        },
-        {
           "image": "//replacement/capture:capture-candidate",
           "kind": "export",
           "symbols": [
@@ -239,18 +220,6 @@
           "requirement": "`rb_capture_stock_advance`, `rb_capture_stock_check`, `rb_capture_stock_log`, `rb_capture_stock_release` and the wait/step-plan trampolines in `rb_capture_stock.S`. stock capture/develop services at the image-5 boundary. the capture service and its scheduler events are owned"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_capture_stock_advance",
-            "rb_capture_stock_check",
-            "rb_capture_stock_log",
-            "rb_capture_stock_release"
-          ],
-          "contract": "replacement/capture/capture.ld",
-          "requirement": "`rb_capture_stock_advance`, `rb_capture_stock_check`, `rb_capture_stock_log`, `rb_capture_stock_release` and the wait/step-plan trampolines in `rb_capture_stock.S`. stock capture/develop services at the image-5 boundary. the capture service and its scheduler events are owned"
-        },
-        {
           "image": "//replacement/capture:capture-candidate",
           "kind": "retained-entry",
           "symbols": [
@@ -328,15 +297,6 @@
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "publication",
-          "symbols": [
-            "rb_capture_develop_wait"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "`capture.ld`, `high.ld`, `low.ld` placements and the `deps/` low/high fault variants. stock callers of the capture step and the qualification controls. the capture entry is called directly"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "publication",
           "symbols": [
             "rb_capture_develop_wait"

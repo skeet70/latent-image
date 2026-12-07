@@ -408,7 +408,7 @@ caseSpec context role scenario =
     { caseId = "menu-engine-pair-" ++ scenarioId scenario ++ "-" ++ roleLabel role
     , caseProvenance = "menu-engine pair " ++ scenarioId scenario ++ ": " ++ scenarioWhat scenario
         ++ "; X-M1 1.50 FUN_00bf95c8 and its callees from image 5, the snapshot service and fill helpers from image 4, the loader divides from loader A, node data from image 4"
-    , caseExclusion = "one wrapper call with stubbed availability, initial-row and notification services; rb_ui_probe_visit returns at once in the owned run, as stock without the bank's page-entry shim; no scheduler, interrupt or concurrent block change"
+    , caseExclusion = "one wrapper call with stubbed availability, initial-row and notification services; in an image that links rb_ui_probe_visit it returns at once in the owned run, as stock without the bank's page-entry shim; no scheduler, interrupt or concurrent block change"
     , caseEntry = GuestAddress (fromIntegral (if role == Original then 0x00bf95c8 else contextOwnedEntry context))
     , caseExit = GuestAddress (fromIntegral (layoutBase exitArea))
     , caseRegions = shared ++ code
@@ -633,8 +633,11 @@ main = do
       functions =
         [ (ELF.symbolValue s, ELF.symbolSize s)
         | s <- ELF.elfSymbols elf, ELF.symbolKind s == ELF.FunctionSymbol, ELF.symbolSize s > 0, inRuntime (ELF.symbolValue s) ]
-      probe = symbol "rb_ui_probe_visit"
-      patched = [(base, if base <= probe && probe < base + fromIntegral (B.length bytes) then overlay bytes (fromIntegral (probe - base)) (assemble [0xe12fff1e]) else bytes, permission) | (base, bytes, permission) <- segments]
+      probe = ELF.symbolValue <$> find ((== "rb_ui_probe_visit") . ELF.symbolName) (ELF.elfSymbols elf)
+      returnAt address (base, bytes, permission)
+        | base <= address && address < base + fromIntegral (B.length bytes) = (base, overlay bytes (fromIntegral (address - base)) (assemble [0xe12fff1e]), permission)
+        | otherwise = (base, bytes, permission)
+      patched = maybe segments (\address -> map (returnAt address) segments) probe
   path <- either (fail . show) pure (S.stackPath elf inRuntime "rb_menu_engine_apply")
   let stack = S.pathBytes path
   modal <- either (fail . show) pure (S.stackDepth elf inRuntime "rb_modal_entry")

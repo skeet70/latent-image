@@ -13,14 +13,14 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "retained-entry",
           "symbols": [
             "rb_render_pane_apply",
             "rb_render_picker_apply",
             "rb_render_tree_apply"
           ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
           "requirement": "`owned_pane_drawer`, `tree_list_entry` and the picker/pane/tree native entries in `native/*.rs`, placed by `picker.ld`, `pane_drawer.ld`, `tree.ld`. stock draw callers that enter the widget addresses. the owned renderer calls the widgets directly"
         }
       ],
@@ -40,14 +40,14 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "retained-entry",
           "symbols": [
             "rb_render_pane_apply",
             "rb_render_picker_apply",
             "rb_render_tree_apply"
           ],
-          "contract": "menu/recipe_bank_render_allowlist_fragment.json",
+          "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
           "requirement": "`rb_picker_call_*`, `rb_tree_call_*` and `rb_pane_call_*` retained services (draw leaves, hooks, menu-table accessors, setting reads, snapshot readers). stock draw layer and menu table. the owned renderer, tree and settings service own those services"
         }
       ],
@@ -67,12 +67,12 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "layout",
           "symbols": [
             "rb_menu_engine_entry"
           ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
+          "contract": "replacement/saclac/saclac.ld",
           "requirement": "side state `0x15e64d8` and the palette/report block kept for stock readers. stock readers `FUN_011662a0`, `FUN_01165aa0` and the bank root drawer. those readers are owned"
         }
       ],
@@ -92,12 +92,12 @@
       "state": "required",
       "evidence": [
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "layout",
           "symbols": [
             "rb_menu_engine_entry"
           ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
+          "contract": "replacement/saclac/saclac.ld",
           "requirement": "installed label-id bound `0x849` in the native adapters. the installed package's label table. the package's labels are declared in the tree"
         }
       ],

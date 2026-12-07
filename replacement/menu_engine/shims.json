@@ -22,28 +22,7 @@
           "requirement": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer. the owned key layer and stage consumers call the engine directly"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "publication",
-          "symbols": [
-            "rb_menu_engine_entry"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "`rb_menu_engine_entry` in `adapter/entry.S`, published at `0xbf95c8`. the stock stage consumer. the owned key layer and stage consumers call the engine directly"
-        },
-        {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "export",
-          "symbols": [
-            "rb_menu_engine_apply",
-            "rb_unit_halt",
-            "rb_unit_halt_record",
-            "rb_unit_halt_site"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "export",
           "symbols": [
             "rb_menu_engine_apply",
@@ -85,17 +64,6 @@
       "evidence": [
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_menu_engine_call_availability",
-            "rb_menu_engine_call_initial_row",
-            "rb_menu_engine_call_notify"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_menu_engine_call_*` retained services (availability, initial row, notify). stock menu services. the tree and typed settings service answer them"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "retained-entry",
           "symbols": [
             "rb_menu_engine_call_availability",
@@ -151,19 +119,6 @@
           "requirement": "`__aeabi_*` in `adapter/entry.S`. stock ABI helper routines. the engine no longer needs the stock ABI helpers"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "retained-entry",
-          "symbols": [
-            "__aeabi_memclr4",
-            "__aeabi_memclr8",
-            "__aeabi_memcpy",
-            "__aeabi_memcpy4",
-            "__aeabi_memcpy8"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`__aeabi_*` in `adapter/entry.S`. stock ABI helper routines. the engine no longer needs the stock ABI helpers"
-        },
-        {
           "image": "//replacement/saclac:saclac-image",
           "kind": "retained-entry",
           "contract": "replacement/saclac/Replacement/Saclac/RenderUnit.hs",
@@ -190,21 +145,6 @@
       "evidence": [
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "layout",
-          "symbols": [
-            "__rb_menu_engine_stack_band",
-            "__rb_menu_engine_stack_bottom",
-            "__rb_menu_engine_stack_limit",
-            "__rb_menu_engine_stack_size",
-            "__rb_menu_engine_stack_top",
-            "rb_menu_engine_entry",
-            "rb_menu_engine_stack_state"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "block mirror at `0x430` bytes and `0x01467580/84` (`src/state.rs`). stock readers and writers of the menu block. no stock code reads or writes the block"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "layout",
           "symbols": [
             "__rb_menu_engine_stack_band",
@@ -284,15 +224,6 @@
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_bank_page_entry"
-          ],
-          "contract": "menu/recipe_bank_allowlist.json",
-          "requirement": "`rb_ui_probe_visit` page-entry replay. the installed bank's `rb_bank_page_entry` hook. the bank's page-entry work is an owned engine consumer"
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "retained-entry",
           "symbols": [
             "rb_bank_page_entry"

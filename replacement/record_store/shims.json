@@ -238,17 +238,6 @@
           "retained_targets": []
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "layout",
-          "symbols": [
-            "SLOT_BYTES",
-            "TAIL_BYTES"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
-        },
-        {
           "image": "//replacement/develop:develop-candidate",
           "kind": "layout",
           "symbols": [

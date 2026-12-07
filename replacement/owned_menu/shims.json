@@ -135,24 +135,6 @@
           "requirement": "`rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "export",
-          "symbols": [
-            "rb_menu_frame_classify",
-            "rb_menu_frame_snapshot",
-            "rb_menu_frame_store",
-            "rb_menu_frame_store_first_depth",
-            "rb_menu_frame_store_root_depth",
-            "rb_menu_frame_store_second_depth",
-            "rb_ui_editor_cancel",
-            "rb_ui_editor_confirm",
-            "rb_ui_leave",
-            "rb_ui_set"
-          ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
-          "requirement": "`rb_ui_set`, `rb_ui_leave`, `rb_ui_editor_cancel`, `rb_ui_editor_confirm` and the nine `rb_menu_frame_*` accessors. stock controller arms and frame snapshot callers. every controller arm and snapshot caller is owned"
-        },
-        {
           "image": "//replacement/saclac:saclac-image",
           "kind": "export",
           "symbols": [
@@ -488,67 +470,6 @@
           "requirement": "`rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "retained-entry",
-          "symbols": [
-            "rb_call_backdrop_suppressed",
-            "rb_call_draw_mode",
-            "rb_call_draw_pane",
-            "rb_call_draw_root_prepare",
-            "rb_call_loader_uidiv",
-            "rb_call_modal_query",
-            "rb_call_name_ascii",
-            "rb_call_name_background",
-            "rb_call_name_footer",
-            "rb_call_name_label",
-            "rb_call_name_label_position",
-            "rb_call_name_material",
-            "rb_call_name_rect",
-            "rb_call_name_shell",
-            "rb_call_name_stretch",
-            "rb_call_name_style",
-            "rb_call_name_title",
-            "rb_call_name_utf16",
-            "rb_call_postlude",
-            "rb_call_redraw",
-            "rb_call_stage_open",
-            "rb_call_stock_key_left",
-            "rb_call_stock_key_right",
-            "rb_call_stock_redraw_dispatch",
-            "rb_call_transition",
-            "rb_lifecycle_buffer_clear",
-            "rb_lifecycle_buffer_copy",
-            "rb_lifecycle_class",
-            "rb_lifecycle_confirm",
-            "rb_lifecycle_current",
-            "rb_lifecycle_edit_open",
-            "rb_lifecycle_edit_prepare",
-            "rb_lifecycle_enable",
-            "rb_lifecycle_mode_apply",
-            "rb_lifecycle_mode_d0",
-            "rb_lifecycle_mode_e8",
-            "rb_lifecycle_mode_flag_a",
-            "rb_lifecycle_mode_flag_b",
-            "rb_lifecycle_mode_flag_c",
-            "rb_lifecycle_mode_refresh_a",
-            "rb_lifecycle_mode_refresh_b",
-            "rb_lifecycle_mode_set",
-            "rb_lifecycle_node",
-            "rb_lifecycle_prepare",
-            "rb_lifecycle_prepare_2a",
-            "rb_lifecycle_refresh",
-            "rb_lifecycle_reset",
-            "rb_lifecycle_select_29",
-            "rb_lifecycle_select_30",
-            "rb_lifecycle_token",
-            "rb_lifecycle_wb_enable",
-            "rb_lifecycle_wb_ready",
-            "rb_lifecycle_words_clear"
-          ],
-          "contract": "menu/recipe_bank_allowlist.json",
-          "requirement": "`rb_lifecycle_*`, `rb_call_*`, `rb_open_edit*` retained services in `src/lib.rs`. stock lifecycle, modal query, redraw, stage and transition services. those services are owned"
-        },
-        {
           "image": "//replacement/saclac:saclac-image",
           "kind": "retained-entry",
           "symbols": [
@@ -589,12 +510,12 @@
           "requirement": "editor buffers, frame snapshots, mode/gate cells and slot tables. stock readers of the editor and frame state. no stock code reads the editor or frame state"
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
+          "image": "//replacement/saclac:saclac-image",
           "kind": "layout",
           "symbols": [
             "rb_menu_engine_entry"
           ],
-          "contract": "menu/recipe_bank_ram_engine.ld",
+          "contract": "replacement/saclac/saclac.ld",
           "requirement": "editor buffers, frame snapshots, mode/gate cells and slot tables. stock readers of the editor and frame state. no stock code reads the editor or frame state"
         }
       ],

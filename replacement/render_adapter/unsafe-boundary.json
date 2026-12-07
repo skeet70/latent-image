@@ -40,6 +40,19 @@
       "reason": "Native-runner link of the presenter arm: the adapter's entry assembly and the bank trampolines it calls."
     }
   ],
-  "boundary_items": [],
+  "boundary_items": [
+    {
+      "path": "native/draw_root.rs",
+      "kind": "macro",
+      "name": "global_asm",
+      "reason": "Assembles entry.S, whose rb_render_call_* trampolines branch to the retained stock draw services that calls.rs declares."
+    },
+    {
+      "path": "native/draw_root.rs",
+      "kind": "fn",
+      "name": "owned_draw_root",
+      "reason": "Unmangled entry of the draw-root case image: draw_root.ld's ENTRY, which //emulation:draw-root-cases resolves by name and enters with the root in r0."
+    }
+  ],
   "known_exceptions": []
 }

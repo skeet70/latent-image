@@ -32,10 +32,11 @@ sh_test(
     ],
 )
 
-# The bank-link tests that read the linked saclac-image ELF; every relink runs them.
+# The bank-link tests: the checks that read the linked saclac-image ELF and the render adapter's unsafe boundary; every relink runs them.
 test_suite(
     name = "bank-link-tests",
     tests = [
+        "//replacement/render_adapter:unsafe-boundary-check",
         "//replacement/saclac:engine-stack-gate-tests",
         "//replacement/saclac:general-heap-capacity-tests",
         "//replacement/saclac:render-unit-stack-tests",

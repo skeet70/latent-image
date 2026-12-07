@@ -70,18 +70,6 @@
           "retained_targets": []
         },
         {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
-          "kind": "export",
-          "symbols": [
-            "xm1_storage_output16",
-            "xm1_storage_output8",
-            "xm1_storage_status32"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
-        },
-        {
           "image": "//replacement/property_service:property-service-image",
           "kind": "export",
           "symbols": [
@@ -235,21 +223,6 @@
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine",
-          "kind": "export",
-          "symbols": [
-            "xm1_settings_contract_violation",
-            "xm1_storage_diagnostic",
-            "xm1_storage_report",
-            "xm1_storage_store16",
-            "xm1_storage_store8",
-            "xm1_storage_write"
-          ],
-          "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished.",
-          "retained_targets": []
-        },
-        {
-          "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
           "kind": "export",
           "symbols": [
             "xm1_settings_contract_violation",
