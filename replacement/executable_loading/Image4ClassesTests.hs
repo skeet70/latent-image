@@ -58,13 +58,14 @@ main = do
       composed = plain ++ unit ++ [heapRow heapExtend]
       unitImage4 = image4 unit
       bound elfBytes rows = do
-        render <- renderUnitRows elfBytes (staged rows) (image4 rows)
+        render <- renderUnitRows elfBytes (staged rows)
         heap <- heapBreakRows elfBytes (image4 rows)
         classifyImage4 (Expected veneers scanout render heap) (image4 rows)
       outside = Publication Image4 0x0061c400 1 2
       (undefinedFrame, frameDefined) = renamed "rb_render_frame_entry" elf
       (undefinedHeap, heapDefined) = renamed "xm1_saclac_heap_extend" elf
       wrongHeap = plain ++ unit ++ [heapRow (heapExtend + 4)]
+      withoutFrame = plain ++ [row | row@(Publication _ at _ _) <- unit, at /= 0x006d7920] ++ [heapRow heapExtend]
   results <- sequence
     [ check "the composed image's frame-step row forms the render-unit class"
         (not (null unitImage4) && fmap classRenderUnit (bound elf composed) == Right unitImage4)
@@ -74,7 +75,9 @@ main = do
     , check "the frame-step row outside a render-unit class is refused"
         (isLeft (classifyImage4 (Expected veneers scanout [] [heapRow heapExtend]) (image4 composed)))
     , check "a render-unit row the ELF does not define is refused"
-        (frameDefined && isLeft (renderUnitRows undefinedFrame (staged composed) (image4 composed)))
+        (frameDefined && isLeft (renderUnitRows undefinedFrame (staged composed)))
+    , check "an image publishing the unit's image-5 and plain rows without the frame step is refused"
+        (all (`notElem` unit) (image4 withoutFrame) && isLeft (bound elf withoutFrame))
     , check "a heap row branching past the ELF's xm1_saclac_heap_extend is refused" (isLeft (bound elf wrongHeap))
     , check "a heap row the ELF does not define is refused" (heapDefined && isLeft (heapBreakRows undefinedHeap (image4 composed)))
     , check "an image without heap rows has an empty heap-break class, whatever the ELF defines"

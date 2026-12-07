@@ -51,14 +51,14 @@ backendReturn site address r0 =
 -- | One role's component calls: fs_close of a handle, local_record into the caller's frame,
 -- entry_update of an 11-byte name, a divide at the role's own call site, whose enclosing
 -- function's return the bridge also records, and fill_memory into the caller's frame and into a
--- context record. Its inputs beyond the update, by name and digest.
+-- context record. Its inputs beyond the update, by name and digest, and the bridge binary it reports.
 data Role = Role
   { closeHandle :: T.Text, localRecordResult :: T.Text, entryName :: T.Text, divideSite :: Int, divisor :: T.Text
-  , frameFill :: (Integer, Integer), contextFill :: Integer, roleInputs :: [(T.Text, T.Text)]
+  , frameFill :: (Integer, Integer), contextFill :: Integer, roleInputs :: [(T.Text, T.Text)], bridgeBinary :: T.Text
   }
 
 stockRole :: Role
-stockRole = Role "0x5" "0xa19d6c" "44534346333039374a50470018547200" 0x712800 "0x200" (0xa19d00, 0xa19c00) 0x910400 [("bridge", "launcher")]
+stockRole = Role "0x5" "0xa19d6c" "44534346333039374a50470018547200" 0x712800 "0x200" (0xa19d00, 0xa19c00) 0x910400 [("bridge", "launcher")] "bridge"
 
 -- | fill_memory of 0x10 bytes at DESTINATION with sp at SP, and its return.
 fill :: Integer -> Integer -> [Value]
@@ -107,6 +107,7 @@ writeRole directory name noisy role = do
       [ "role" .= name, "outcome" .= object ["status" .= ("completed" :: T.Text)], "reset_segments" .= ([] :: [Value])
       , "inputs" .= object (("update" .= object ["sha256" .= name]) : [K.fromText input .= object ["sha256" .= digest] | (input, digest) <- roleInputs role])
       , "attached_screen" .= object ["sha256" .= ("screen" :: T.Text)]
+      , "emulator_start" .= object ["inputs" .= object ["emulator_binary" .= bridgeBinary role]]
       ]
 
 verdictOf :: FilePath -> IO Value
@@ -137,6 +138,7 @@ main = do
         , ("divisor", 0, stockRole {divisor = "0x400", divideSite = 0xba1000}, ExitFailure 1, "different")
         , ("composed-session-inputs", 0, stockRole {divideSite = 0xba1000, roleInputs = [("bridge", "viewer-bridge"), ("composed-elf", "elf"), ("composed-publications", "publications"), ("trace-sites", "sites")]}, ExitSuccess, "equal")
         , ("run-document", 0, stockRole {divideSite = 0xba1000, roleInputs = [("bridge", "launcher"), ("run", "other")]}, ExitFailure 1, "different")
+        , ("bridge-binary", 0, stockRole {divideSite = 0xba1000, bridgeBinary = "other-bridge"}, ExitFailure 1, "different")
         ]
   failures <- fmap concat . sequence $
     [ do

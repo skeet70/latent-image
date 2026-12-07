@@ -282,6 +282,37 @@ haskell_test(
     ],
 )
 
+# The render unit's 23 published rows, each bounded against its stock task's stack.
+haskell_test(
+    name = "render-unit-stack-tests",
+    size = "small",
+    srcs = ["RenderUnitStackMain.hs"],
+    args = ["$(rootpath :saclac-image.elf)"],
+    data = [":saclac-image.elf"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        ":saclac-render-unit",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_binary(
+    name = "composed-dat",
+    srcs = ["ComposedDatMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":saclac-render-unit",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:update-container",
+    ],
+)
+
 _TASK43_BUDGET_INPUTS = [
     ":saclac-extents",
     "@lab_jq//:bin/jq",
@@ -303,11 +334,18 @@ haskell_test(
     name = "general-heap-capacity-tests",
     size = "small",
     srcs = ["GeneralHeapCapacityTests.hs"],
-    args = ["$(rootpath stock-heap-demand.json)"],
-    data = ["stock-heap-demand.json"],
+    args = [
+        "$(rootpath stock-heap-demand.json)",
+        "$(rootpath :saclac-image.elf)",
+    ],
+    data = [
+        "stock-heap-demand.json",
+        ":saclac-image.elf",
+    ],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
     deps = [
         ":saclac-artifact",
+        "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

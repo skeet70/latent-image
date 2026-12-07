@@ -15,7 +15,7 @@ import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (partition, sortOn)
 import Data.Word (Word32)
-import Emulation.ComposedUnit (PublishedWord (..), bindComposedImage, composedPublishedWords)
+import Emulation.ComposedUnit (PublishedWord (..), bindComposedImage, composedPublishedWords, publishesUnit)
 import Numeric (showHex)
 import Replacement.FileService.Native (extentContains)
 import Replacement.FileService.StockRole (retiredRegions)
@@ -39,17 +39,17 @@ data Image4Classes = Image4Classes
   , classFileService :: [Publication]
   } deriving (Eq, Show)
 
--- | The render unit's image4 rows, bound from the bank ELF and the staged publications; none when no unit
--- row lies among IMAGE4.
-renderUnitRows :: B.ByteString -> B.ByteString -> [Publication] -> Either String [Publication]
-renderUnitRows elf publications image4
-  | not (any ((`elem` map Unit.rowAddress Unit.unitRows) . address) image4) = Right []
-  | otherwise = do
-      image <- bindComposedImage elf publications
-      rows <- sequence
-        [ publication site (Unit.rowStock row) value
-        | PublishedWord site value <- composedPublishedWords image, row <- Unit.unitRows, Unit.rowAddress row == site ]
-      pure [row | row@(Publication Image4 _ _ _) <- rows]
+-- | The render unit's image4 rows, bound from the bank ELF and the staged publications; none when no staged
+-- publication is a unit row.
+renderUnitRows :: B.ByteString -> B.ByteString -> Either String [Publication]
+renderUnitRows elf publications = do
+  unit <- publishesUnit publications
+  if not unit then Right [] else do
+    image <- bindComposedImage elf publications
+    rows <- sequence
+      [ publication site (Unit.rowStock row) value
+      | PublishedWord site value <- composedPublishedWords image, row <- Unit.unitRows, Unit.rowAddress row == site ]
+    pure [row | row@(Publication Image4 _ _ _) <- rows]
 
 -- | IMAGE4's heap-extend rows, each the A32 branch to its entry's symbol in the bank ELF; none when IMAGE4
 -- publishes no heap entry.

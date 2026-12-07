@@ -22,6 +22,7 @@ module Emulation.ComposedUnit
   , PublishedWord (..)
   , composedPublishedWords
   , bindComposedImage
+  , publishesUnit
   , composedImageJson
   , ComposedFiles (..)
   , loadComposedReceipt
@@ -190,6 +191,12 @@ bindComposedImage elfBytes publicationsBytes = do
     , composedFrame = frame
     , composedSettingsWriters = stockSettingsWriters ++ owned
     }
+
+-- | Whether the staged publications hold any of the unit's rows.
+publishesUnit :: B.ByteString -> Either String Bool
+publishesUnit publicationsBytes = do
+  staged <- parsePublications publicationsBytes
+  pure (or [address == Unit.rowAddress row | StagedPublication address _ _ <- staged, row <- Unit.unitRows])
 
 parsePublications :: B.ByteString -> Either String [StagedPublication]
 parsePublications bytes = do

@@ -126,7 +126,7 @@ main = do
         pure (Publication Image4 (entryAddress entry) (word (entryAddress entry)) new)
       scanoutSymbols <- H.readRegular (64 * 1024 * 1024) symbolsPath
       scanout <- either (H.failH . show) pure (Scanout.canonicalPublications image scanoutSymbols)
-      renderUnit <- either H.failH pure (renderUnitRows elf rowsBytes image4Rows)
+      renderUnit <- either H.failH pure (renderUnitRows elf rowsBytes)
       heapBreak <- either H.failH pure (heapBreakRows elf image4Rows)
       classes <- either H.failH pure (classifyImage4 (Expected veneers [Publication Image4 address old new | Scanout.Publication address old new <- scanout] renderUnit heapBreak) image4Rows)
       expected <- either (H.failH . show) pure (applyPublications Image4 (LoadAddress 0x61c400) (reservationPublications ++ rows) image)

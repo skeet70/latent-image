@@ -674,7 +674,8 @@ unitStackBudget :: Word32
 unitStackBudget = 2048
 
 -- | Every published bank entry and task body with the owned stack bytes check-fixed-image allows
--- it. Root's task entries and every other published Root or family entry take task43's owned
+-- it, except the render unit's rows, which `render-unit-stack-tests` bounds against their stock tasks.
+-- Root's task entries and every other published Root or family entry take task43's owned
 -- budget; the constructor and the loading task take their stock-created stacks' owned budgets.
 bankStackEntries :: Agg.CarrierUnion -> Admitted -> Either PlacementError [(String, Word32)]
 bankStackEntries union admitted = do

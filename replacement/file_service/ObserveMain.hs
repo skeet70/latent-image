@@ -51,7 +51,7 @@ import Data.IORef
 import Data.List (isPrefixOf, sort)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Data.Word (Word32, Word8)
@@ -495,7 +495,7 @@ observe inputs directory record = do
       guestRange (Span (Address s) (Address e)) = GuestRange s e
       readRanges = maybe [] pure (inputReadRange inputs)
       spec = observationSpec ([ObservedSite a label (Just (stateReads, capture)) | (Address a, label, capture) <- sites] ++ traced)
-        hitLimit (map guestRange writeSpans) (map guestRange fetchSpans) readRanges watchLimit
+        hitLimit (map guestRange writeSpans) (map guestRange (fetchSpans ++ unitBodies)) readRanges watchLimit
       specPath = directory </> "spec.json"
       watch = watchBegin watchLimit (map guestRange writeSpans) (map guestRange (fetchSpans ++ unitBodies)) readRanges
       boot = BridgeBoot
@@ -540,7 +540,11 @@ observe inputs directory record = do
         Nothing -> pure ()
       attached <- drain emulator
       reset <- B.readFile (directory </> "reset-observation.json") >>= either (ioError . userError) pure . A.eitherDecodeStrict'
-      record "reset_segments" (A.toJSON [object ["phase" .= field "phase" s, "instructions" .= field "instructions" s, "hits_end" .= field "hits_end" s, "watch" .= watchSummary (field "watch" s)] | s <- arrayOf (field "segments" reset)])
+      let segments = arrayOf (field "segments" reset)
+      record "reset_segments" (A.toJSON [object ["phase" .= field "phase" s, "instructions" .= field "instructions" s, "hits_end" .= field "hits_end" s, "watch" .= watchSummary (field "watch" s)] | s <- segments])
+      let beforeAttach = sum [unitFetchCount unitBodies (field "watch" s) | s <- segments]
+      record "unit_stock_fetches_before_attach" (A.toJSON beforeAttach)
+      writeIORef unitFetches beforeAttach
       record "hits_at_attach" (A.toJSON attached)
       shot <- emulatorCapture emulator "attached"
       record "attached_screen" shot
@@ -933,10 +937,14 @@ compareMain stockDir ownedDir symbols output = do
           && cardOf stockSteps == cardOf ownedSteps
           && null (violations stockReceipt stockSteps) && null (violations ownedReceipt ownedSteps)
           && sharedInputs stockReceipt == sharedInputs ownedReceipt
+          && all (isJust . bridgeBinary) [stockReceipt, ownedReceipt]
       ownedRole = field "role" ownedReceipt == String (roleName Owned)
       equal = behaviorEqual && (not ownedRole || ownedFetches == 0)
+      -- The launcher path differs between a named bridge and the composed session; the bridge reports the binary it runs.
+      bridgeBinary receipt = textOf (field "emulator_binary" (field "inputs" (field "emulator_start" receipt)))
       sharedInputs receipt = case field "inputs" receipt of
-        Object fields -> Object (foldr KM.delete fields ["update", "body", "bridge", "composed-elf", "composed-publications", "trace-sites"])
+        Object fields -> Object (KM.insert "bridge_binary" (A.toJSON (bridgeBinary receipt))
+          (foldr KM.delete fields ["update", "body", "bridge", "composed-elf", "composed-publications", "trace-sites"]))
         other -> other
   BL.writeFile output $ A.encode $ object
     [ "schema" .= (1 :: Int)
