@@ -619,9 +619,11 @@ main = do
     (fail "image 4's nodes are not the ones the scenarios name")
   elfBytes <- B.readFile elfPath
   elf <- either fail pure (ELF.parseElf elfBytes)
-  let segments =
+  -- A fixed-bank image's in-place words inside images 4 and 5 stay unmapped; the pairs map those images' stock bytes.
+  let inStockImage segment = any (\(base, image) -> base <= ELF.segmentAddress segment && ELF.segmentAddress segment < base + fromIntegral (B.length image)) [(id4Base, id4), (id5Base, id5)]
+      segments =
         [ (ELF.segmentAddress segment, bytes, permission)
-        | segment <- ELF.elfSegments elf, ELF.loadSegment segment, ELF.segmentMemorySize segment > 0
+        | segment <- ELF.elfSegments elf, ELF.loadSegment segment, ELF.segmentMemorySize segment > 0, not (inStockImage segment)
         , let file = B.take (fromIntegral (ELF.segmentFileSize segment)) (B.drop (fromIntegral (ELF.segmentOffset segment)) (ELF.elfBytes elf))
               bytes = file <> B.replicate (fromIntegral (ELF.segmentMemorySize segment) - B.length file) 0
               permission
