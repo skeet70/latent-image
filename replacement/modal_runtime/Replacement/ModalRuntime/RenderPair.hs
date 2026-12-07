@@ -1,16 +1,16 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
--- | The render drawers' guest pair checks. Each drawer entry is published to the owned adapter for every caller; the
--- adapter draws its classes and halts at `rb_unit_halt_site` on the rest, which the menu engine pair check fails on.
--- While the package is resident, every owned-role draw enters the adapter and none reaches a stock body.
+-- | The render drawers' guest pair checks: the composed image's render stage against the stock DAT's, keyed by
+-- entry, caller and arguments, and a menu-engine package pair's retained drawers, whose owned role must reach no
+-- owned adapter.
 module Replacement.ModalRuntime.RenderPair
   ( RenderConfig(..), DrawCoverage(..), ResourceId(..), DrawFunction(..), Draw(..)
-  , renderDraws, compareDraws, checkRenderStackObservations, checkRetainedRenderStackObservations
+  , renderDraws, compareDraws, checkRetainedRenderStackObservations
   , validateRenderDeclarations, validateRetainedRenderDeclarations, DeclarationScope (..), checkRenderCoverage
-  , FramePublication (..), parseFramePublication
+  , FramePublication (..)
   , osdInputs, discoveredBanks
-  , foldRenderDraws, collectDrawsReader, compareDrawsReader, compareDrawsReaderRole, discoveredBanksReader, discoveredBanksReaderRole
-  , checkRenderCoverageReader, checkRenderStackObservationsReader
+  , foldRenderDraws, collectDrawsReader, compareDrawsReaderRole, discoveredBanksReaderRole
+  , checkRenderCoverageReader
   , checkRetainedRenderStackObservationsReader
   , osdInputsReader, mainProducerInputsReader
   , StageEntry (..), StageDraw (..), StageSites (..), stageDraws, stageDrawsReader, compareStageDraws
@@ -28,7 +28,6 @@ import qualified Data.Set as S
 import qualified Data.Text as T
 import Data.Word (Word8, Word32)
 import Numeric (readHex, showHex)
-import qualified RenderStack as S
 import Replacement.ModalRuntime.MenuEnginePair
 import Replacement.ModalRuntime.RenderObjectProvenance
 import Replacement.ModalRuntime.TaskRecords
@@ -404,9 +403,6 @@ collectDrawsReader :: RenderConfig -> Role -> [ObservationReader] -> IO (Either 
 collectDrawsReader config role readers =
   fmap (fmap reverse) (foldRenderDraws config role readers (\acc draw -> Right (draw:acc)) [])
 
-compareDrawsReader :: RenderConfig -> [Draw] -> [ObservationReader] -> IO (Either String ())
-compareDrawsReader = compareDrawsReaderRole OwnedRole
-
 compareDrawsReaderRole :: Role -> RenderConfig -> [Draw] -> [ObservationReader] -> IO (Either String ())
 compareDrawsReaderRole role config stockDraws ownedReaders = do
   let left = collapseDraws config stockDraws
@@ -432,9 +428,6 @@ compareDrawsReaderRole role config stockDraws ownedReaders = do
   emit remaining leftCount failure (Just draw) = case remaining of
     next : rest | sameDrawValue config next draw -> (rest, leftCount + 1, failure)
     _ -> (remaining, leftCount, Just "render draw order/state differs")
-
-discoveredBanksReader :: RenderConfig -> [ObservationReader] -> IO (Either String [Int])
-discoveredBanksReader = discoveredBanksReaderRole OwnedRole
 
 discoveredBanksReaderRole :: Role -> RenderConfig -> [ObservationReader] -> IO (Either String [Int])
 discoveredBanksReaderRole role config readers = do
@@ -557,29 +550,6 @@ checkSeamTask definition hit = case drop 5 (hitMemory hit) of
     checkDescriptor definition node record
   _ -> Left "render seam lacks task descriptor"
 
-checkRenderStackObservationsReader :: S.RenderStackReport -> [ObservationReader] -> IO (Either String StackReport)
-checkRenderStackObservationsReader bounds readers
-  | case readers of first:_ -> readerPhase first /= "render-baseline"; [] -> True = pure (Left "missing pre-segment render stack baseline")
-  | otherwise = case mapM (\reader -> renderTaskSnapshot (readerPhase reader) (readerReads reader)) readers >>= renderStackChange of
-      Left problem -> pure (Left problem)
-      Right (definition, highWater) -> do
-        result <- foldFloors definition [] readers
-        pure (fmap (\floors -> StackReport (if null floors then Nothing else Just (minimum floors)) highWater) result)
- where
-  foldFloors _ floors [] = pure (Right floors)
-  foldFloors definition floors (reader:rest) = do
-    result <- readerFoldHits reader (step definition) floors
-    case result of
-      Left problem -> pure (Left problem)
-      Right next -> foldFloors definition next rest
-  step definition floors hit
-    | site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"] = do
-        let function = case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw
-        checkSeamTask definition hit
-        floor_ <- entryFloor (definitionStack definition) bounds function hit
-        Right (floor_ : floors)
-    | otherwise = Right floors
-
 checkRetainedRenderStackObservationsReader :: [ObservationReader] -> IO (Either String StackReport)
 checkRetainedRenderStackObservationsReader readers
   | case readers of first:_ -> readerPhase first /= "render-baseline"; [] -> True = pure (Left "missing pre-segment render stack baseline")
@@ -599,27 +569,12 @@ checkRetainedRenderStackObservationsReader readers
     | site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"] = checkSeamTask definition hit
     | otherwise = Right ()
 
--- | The render-frame package's owned stage-0 publication pair (`render-frame-record.json` `presentation`): the
--- hand-off return `pop {r4, pc}`, which the `render-osd-buffer` hit names as lr, and the front store
--- `strb r2, [r3, #0x160]`, traced as `frame-owned-osd-increment` with r2 the incremented byte.
+-- | The composed frame step's owned stage-0 publication pair: the hand-off return `pop {r4, pc}`, which the
+-- `render-osd-buffer` hit names as lr, and the front store `strb r2, [r3, #0x160]`, traced as
+-- `frame-owned-osd-increment` with r2 the incremented byte.
 data FramePublication = FramePublication { publicationHandOffReturn :: Word32, publicationFrontStore :: Word32 } deriving (Eq, Show)
 
-parseFramePublication :: J.Value -> J.Parser FramePublication
-parseFramePublication = J.withObject "render frame record" $ \fields -> do
-  presentation <- fields J..: "presentation"
-  FramePublication <$> owned presentation "hand_off_return" 0xe8bd8010 <*> owned presentation "front_store" 0xe5c32160
- where
-  owned presentation name expected = do
-    instruction <- presentation J..: name
-    pc <- instruction J..: "pc" >>= prefixed
-    value <- instruction J..: "word" >>= prefixed
-    unless (value == expected) (fail ("render frame " ++ show name ++ " word differs"))
-    pure pc
-  prefixed text = case text of
-    '0':'x':digits | length digits == 8, [(value,"")] <- readHex digits -> pure (value :: Word32)
-    _ -> fail "render frame site requires a 0x-prefixed word"
-
--- | One hit of the OSD front fold: a stage-0 hand-off from a stock caller or the package's hand-off return, then its
+-- | One hit of the OSD front fold: a stage-0 hand-off from a stock caller or the frame step's hand-off return, then its
 -- front increment.
 osdHit :: Maybe FramePublication -> (M.Map Word32 Word32,Maybe Word32,Maybe (Word32,Word32),Integer) -> Hit
   -> Either String (M.Map Word32 Word32,Maybe Word32,Maybe (Word32,Word32),Integer)
@@ -769,35 +724,13 @@ checkDescriptor definition node record = do
   seen <- parseDefinition (definitionAddress definition) record
   unless (seen == definition) (Left "task 33 descriptor differs from the captured task records")
 
--- | The static floor of a draw entered at `hit`: its sp less the adapter's bound depth and stock margin.
--- The sp lies in task 33's stack and the floor at or above its base.
-entryFloor :: TaskStack -> S.RenderStackReport -> DrawFunction -> Hit -> Either String Integer
-entryFloor stack bounds function hit = do
-  sp <- maybe (Left "render entry lacks sp") Right (hitSp hit)
-  unless (sp >= stackBase stack && sp <= stackTop stack) (Left "render entry sp lies outside task 33's stack")
-  let bound = case function of TreeDraw -> S.reportTree bounds; PickerDraw -> S.reportPicker bounds; PaneDraw -> S.reportPane bounds
-      floor_ = toInteger sp - toInteger (S.entryDepth bound) - toInteger (S.entryStockMargin bound)
-  unless (floor_ >= toInteger (stackBase stack)) (Left "render static floor below task 33 stack")
-  pure floor_
-
-checkRenderStackObservations :: S.RenderStackReport -> [Observation] -> Either String StackReport
-checkRenderStackObservations bounds = renderStackObservations (Just bounds)
-
 checkRetainedRenderStackObservations :: [Observation] -> Either String StackReport
-checkRetainedRenderStackObservations = renderStackObservations Nothing
-
-renderStackObservations :: Maybe S.RenderStackReport -> [Observation] -> Either String StackReport
-renderStackObservations admission observations = do
+checkRetainedRenderStackObservations observations = do
   unless (case observations of first:_ -> observationPhase first == "render-baseline"; [] -> False) (Left "missing pre-segment render stack baseline")
   (definition, highWater) <- mapM (\observation -> renderTaskSnapshot (observationPhase observation) (observationReads observation)) observations
     >>= renderStackChange
-  let seams = [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]]
-  mapM_ (checkSeamTask definition) seams
-  floors <- case admission of
-    Nothing -> pure []
-    Just bounds -> forM seams $ \hit ->
-      entryFloor (definitionStack definition) bounds (case functionOf (site hit) of Just f -> f; Nothing -> TreeDraw) hit
-  pure (StackReport (if null floors then Nothing else Just (minimum floors)) highWater)
+  mapM_ (checkSeamTask definition) [hit | observation <- observations, hit <- observationHits observation, site hit `elem` ["render-tree-entry","render-picker-entry","render-pane-entry"]]
+  pure (StackReport Nothing highWater)
 
 osdInputs :: Maybe FramePublication -> [Observation] -> Either String [(T.Text,J.Value)]
 osdInputs publication observations = do
@@ -828,7 +761,7 @@ data ReadRange = AbsoluteRange Word32 Int | StackRange Int Int | RegisterRange I
 
 data DeclarationScope = AllDrawers | RetainedTreePicker deriving (Eq)
 
--- | `publication` is the owned role's render-frame package, whose front store the receipt must declare.
+-- | `publication` is the composed frame step's publication pair, whose front store the owned receipt must declare.
 validateRenderDeclarations :: RenderConfig -> Role -> Maybe FramePublication -> J.Value -> J.Parser ()
 validateRenderDeclarations = validateDeclarations AllDrawers
 
@@ -866,7 +799,7 @@ validateDeclarations scope config role publication = J.withObject "render receip
   forM_ selected $ \(label,value) -> unless ([actual | (name,actual) <- declarations,name == label] == [value]) (fail ("render trace declaration differs: " ++ T.unpack label))
   case (publication, [actual | (name,actual) <- declarations,name == "frame-owned-osd-increment"]) of
     (Nothing,[]) -> pure ()
-    (Nothing,_) -> fail "render receipt declares the owned front store without a render-frame package"
+    (Nothing,_) -> fail "render receipt declares the owned front store without a frame step"
     (Just frame,owned) -> unless (owned == [(publicationFrontStore frame,[])]) (fail "render trace declaration differs: frame-owned-osd-increment")
   when (scope == RetainedTreePicker && any (\(label,_) -> "-adapter" `T.isSuffixOf` label) declarations)
     (fail "retained render receipt declares an owned adapter")

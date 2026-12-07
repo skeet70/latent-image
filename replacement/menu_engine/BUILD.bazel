@@ -40,6 +40,29 @@ xm1_rust_rlib(
         "//replacement/render_adapter:__pkg__",
         "//replacement/owned_menu:__pkg__",
         "//replacement/recipe_ui:__pkg__",
+    ],
+)
+
+# The engine for the fixed bank, which links no bank page-entry hook.
+xm1_rust_rlib(
+    name = "arm-fixed-bank",
+    src = "src/lib.rs",
+    crate_name = "menu_engine",
+    out = "fixed-bank/libmenu_engine_arm.rlib",
+    data = [":module"],
+    rustc_flags = [
+        "-C",
+        "target-feature=+strict-align",
+        "--cfg",
+        "rb_fixed_bank",
+        "-C",
+        "llvm-args=-min-jump-table-entries=4096",
+    ],
+    visibility = [
+        "//replacement/menu_widgets:__pkg__",
+        "//replacement/modal_runtime:__pkg__",
+        "//replacement/owned_menu:__pkg__",
+        "//replacement/render_adapter:__pkg__",
         "//replacement/saclac:__pkg__",
     ],
 )
@@ -98,8 +121,8 @@ xm1_rust_rlib(
         "RB_MENU_ENGINE_TREE": "$$PWD/$(location //replacement/bank/tables:stock/menu-tree.rs)",
     },
     rlib_deps = {
-        "menu_engine": ":arm",
-        "owned_menu": "//replacement/owned_menu:arm",
+        "menu_engine": ":arm-fixed-bank",
+        "owned_menu": "//replacement/owned_menu:arm-fixed-bank",
         "xm1_kernel": "//replacement/kernel:arm",
         "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
         "xm1_settings_storage_core": "//replacement/settings_storage:property-core",

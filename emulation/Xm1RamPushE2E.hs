@@ -1,5 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
-module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), StackObservation, parseStackObservation, ResetObservation (..), LzDiagnostics (..), noLzDiagnostics, readPresentationSites, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
+module Xm1RamPushE2E (RelinkMode (..), AllowlistPolicy (..), OverrideReason (..), BootMode (..), PushMode (..), AttachHold (..), UiConversionProfile (..), CardMode (..), EmulationRuntime (..), FujiModBridge (..), ModalDiagnostic (..), ModalLifetimeGuard (..), E2ESettings (..), RamCapture (..), StackObservation, parseStackObservation, ResetObservation (..), LzDiagnostics (..), noLzDiagnostics, ModalOwnedPackage (..), loadModalOwnedPackage, SymbolRead, parseSymbolRead, Payload, bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromePayload, classicChromeIconPayload, experimentPayload, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, sessionBridge, warmAttachCheckpoint, KeeperSessionId, keeperSessionId, KeeperState (..), KeeperAction (..), keeperTransition, checkPropertyAllocationSource, runPropertyAllocationKeeper, validateAfResetProof, validateAfResetPair, AfArchiveBinding (..), validateAfArchiveBinding, ObservedInstallProof, parseObservedInstallProof, checkObservedInstallProof) where
 
 import Control.Applicative ((<|>))
 import Control.Exception (IOException, SomeException, bracket, catch, displayException, finally, mask, onException, throwIO, try)
@@ -39,7 +39,7 @@ import qualified Emulation.Symbols as Symbols
 import Emulation.ComposedUnit
 import Emulation.NoPushSession (noPushFailed, noPushQualified, noPushSessionKind)
 import Emulation.BridgeBoot (BridgeBoot (..), bridgeBootArguments)
-import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
+import Emulation.PresentationSites (PresentationSites (..))
 import Emulation.PreservationObservation
 import Emulation.ModalObservation
 import Emulation.ModalWatchStream (compactFinalWatch, readFinalModalWatch)
@@ -199,7 +199,7 @@ data E2ESettings = E2ESettings
   , prelinkedModalBuild :: Maybe FilePath
   , afOwnershipPlanFile :: Maybe FilePath
   , afOwnershipControl :: Bool
-  -- | The render-frame package's owned sites the FujiMod presentation tracker accepts.
+  -- | The composed image's frame step sites the FujiMod presentation tracker accepts.
   , presentationSites :: Maybe PresentationSites
   , ramCapture :: RamCapture
   , stackObservation :: Maybe StackObservation
@@ -239,43 +239,6 @@ stackObservationArguments observation =
 -- | The bridge's reset observation spec file. The bridge arms its sites, reads and write watch at reset, writes the
 -- record at attach, and keeps the sites armed until the route arms its own.
 newtype ResetObservation = ResetObservation FilePath deriving (Eq, Show)
-
--- | The sites from a render-frame package directory's `render-frame-record.json` `presentation`
--- object and its `ram-push-manifest.json` publication at 0x006d7920.
-readPresentationSites :: FilePath -> IO PresentationSites
-readPresentationSites directory = do
-  let recordPath = directory </> "render-frame-record.json"
-      manifestPath = directory </> "ram-push-manifest.json"
-  forM_ [recordPath, manifestPath] $ \path ->
-    doesFileExist path >>= \present -> require present ("render-frame package lacks " ++ path)
-  recordDocument <- B.readFile recordPath
-  manifestDocument <- B.readFile manifestPath
-  either (ioError . userError . ("render-frame presentation sites: " ++)) pure
-    (parsePresentationSites recordDocument manifestDocument)
-
-parsePresentationSites :: B.ByteString -> B.ByteString -> Either String PresentationSites
-parsePresentationSites recordDocument manifestDocument = do
-  sites <- eitherDecodeStrict' recordDocument >>= parseEither (withObject "render frame record" $ \fields ->
-    fields .: "presentation" >>= withObject "render frame presentation" (\owned ->
-      (\waitSite finishSite handOffSite frontSite branch -> PresentationSites branch waitSite finishSite handOffSite frontSite)
-        <$> (owned .: "after_wait" >>= ownedSite) <*> (owned .: "finish" >>= ownedSite)
-        <*> (owned .: "hand_off_return" >>= ownedSite) <*> (owned .: "front_store" >>= ownedSite)))
-  rows <- eitherDecodeStrict' manifestDocument >>= parseEither (withObject "RAM-push manifest" $ \fields ->
-    fields .: "publications" >>= mapM (withObject "publication" $ \row ->
-      (,,) <$> (row .: "address" >>= packageWord) <*> (row .: "old" >>= packageWord) <*> (row .: "new" >>= packageWord)))
-  branch <- case [(stock, replacement) | (site, stock, replacement) <- rows, site == 0x006d7920] of
-    [(0xe92d49f0, replacement)] -> Right replacement
-    [_] -> Left "the 0x006d7920 publication does not replace the stock word 0xe92d49f0"
-    [] -> Left "the manifest publishes nothing at 0x006d7920"
-    _ -> Left "the manifest publishes 0x006d7920 more than once"
-  pure (sites branch)
-  where
-    ownedSite = withObject "presentation instruction" $ \fields ->
-      PresentationInstruction <$> (fields .: "pc" >>= packageWord) <*> (fields .: "word" >>= packageWord)
-    packageWord :: String -> Parser Word32
-    packageWord text = case text of
-      '0' : 'x' : digits | not (null digits), length digits <= 8, [(word, "")] <- readHex digits -> pure word
-      _ -> fail ("not a 0x-prefixed 32-bit hex word: " ++ text)
 
 -- | A bank Rust archive built with the owned controller-75 table, and the
 -- stock extents its generic actions retire.

@@ -26,6 +26,23 @@ xm1_rust_rlib(
         "//replacement/bank:__pkg__",
         "//replacement/menu_engine:__pkg__",
         "//replacement/render_adapter:__pkg__",
+    ],
+)
+
+xm1_rust_rlib(
+    name = "arm-fixed-bank",
+    src = "src/arm.rs",
+    crate_name = "owned_menu",
+    out = "fixed-bank/libowned_menu.rlib",
+    data = [":module"],
+    rustc_flags = [
+        "-C",
+        "llvm-args=-min-jump-table-entries=4096",
+    ],
+    rlib_deps = {"menu_engine": "//replacement/menu_engine:arm-fixed-bank"},
+    visibility = [
+        "//replacement/menu_engine:__pkg__",
+        "//replacement/render_adapter:__pkg__",
         "//replacement/saclac:__pkg__",
     ],
 )

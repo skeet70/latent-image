@@ -24,10 +24,11 @@ def render_pane_entry_reads: render_entry_reads | .[2] = ["015e64d8",40];
 def render_pane_return_reads: render_return_reads(0) | .[0] = ["015e650c",68] | .[1] = ["015e64d8",40];
 # The sixteen call sites that pass event 0x816 to a presenter (replacement/saclac RenderUnit.unitRows): ten call
 # 0x00d3d894 or its forwarder 0x00d40760, six call 0x00d40094. A composed image publishes its own call at each word.
+# Each hit records sp, which menu-engine-pair-check requires inside task 1's stack.
 def presenter_sites:
   [ "00c32404", "00ca02c0", "00ca030c", "00ca4824", "00ca5070", "00cc464c", "00d152a4", "00d449ac", "00d44d24", "00c2eba0" ]
-    | map([., "render-presenter-call-\(.)"])
-  + ([ "00c2da10", "00c2eb6c", "00c2f368", "00c2f39c", "00c32298", "00c32360" ] | map([., "render-presenter-d40094-call-\(.)"]));
+    | map([., "render-presenter-call-\(.)", {"sp": true}])
+  + ([ "00c2da10", "00c2eb6c", "00c2f368", "00c2f39c", "00c32298", "00c32360" ] | map([., "render-presenter-d40094-call-\(.)", {"sp": true}]));
 def render_sites($role; $name):
   if render_enabled then [
     ["01164e1c","render-tree-entry",{"lr":true,"sp":true,"reads":render_entry_reads}],
@@ -57,11 +58,8 @@ def render_sites($role; $name):
   ] else [] end) else [] end;
 
 # Frame publication observation (FramePresentation.hs), enabled by `--argjson frame_objects [O(0,0), O(0,1)]`:
-# the stage-0 buffer objects whose +0x1c words are the two display images. `frame_record` is the owned role's
-# rb_render_frame_record address (render-frame-record.json of the installed package); that package's
-# rb_render_frame_scanout_bridge registers owned frames' display completion in place of 0x6d80f0.
+# the stage-0 buffer objects whose +0x1c words are the two display images.
 def frame_objects: $ARGS.named.frame_objects // null;
-def frame_record: if $ARGS.named.role == "owned" then $ARGS.named.frame_record // null else null end;
 def frame_enabled:
   if frame_objects == null then false
   elif frame_objects | type == "array" and length == 2 and all(.[]; type == "number" and . == floor and . > 0) then true
@@ -70,7 +68,7 @@ def frame_step_reads: [
   ["008e21f8", 1], ["008e2158", 8],
   [(frame_objects[0] + 28 | hex8), 4], [(frame_objects[1] + 28 | hex8), 4],
   ["0096bc10", 4]
-] + (if frame_record != null then [[(frame_record | hex8), 120]] else [] end);
+];
 # The live-view main plane (RenderPair.mainProducerInputs): the retained mode setter 0x6cffbc (r0 the source, lr its
 # caller) and its shadow store `str r2, [r3, #0x3c]` at 0x6c9b20 (r3 = 0x96b9bc + 420 * engine, r2 the stored word).
 def main_sites: [
@@ -84,7 +82,7 @@ def frame_sites: if frame_enabled then [
   ["006c9cf4", "frame-item-configuration", {"lr": true}],
   ["006d80f0", "frame-display-registration"],
   ["006d7f30", "frame-display-post"]
-] + main_sites + (if frame_record != null then [["runtime:rb_render_frame_scanout_bridge", "frame-owned-display-registration"]] else [] end) else [] end;
+] + main_sites else [] end;
 
 # Stage-0 submission observation (FrameSubmission.hs), enabled by `--argjson submission true`: the retained OpenVG
 # and EGL entries VGLIB's render 0x6d724c calls, with the arrays their pointer arguments name, and the vector-engine
@@ -124,7 +122,6 @@ def submission_sites: if submission_enabled then [
 # seven output-1 pool records of 0x18 bytes at 0x16fed28, each beginning with its buffer address.
 def frame_capture_reads: if frame_enabled then
   [["frame-display-record", "0095a69c", 20], ["main-shadow", "0096bb9c", 4], ["main-producer-pool", "016fed28", 168]]
-  + (if frame_record != null then [["frame-record", (frame_record | hex8), 120]] else [] end)
   else [] end;
 def render_reads: (if render_enabled then render_capture_reads else [] end) + frame_capture_reads;
 
@@ -149,8 +146,6 @@ def engine_sites($role; $name): [
   ["0063270c", "menu-event-post"]
 ] + (if $role == "owned" then [["runtime:rb_unit_halt_site", "unit-halt"]]
      elif $role == "stock" then [] else error("role must be stock or owned") end) + render_sites($role; $name) + frame_sites + submission_sites
-  # The owned frame step's front store (r2 = the incremented byte), its counterpart of render-osd-increment.
-  + (if render_enabled and frame_record != null then [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] else [] end)
   # The frame step's entry, its lr the caller; frame_sites traces the same word with reads.
   + (if render_enabled and (frame_enabled | not) then [["006d7920", "render-frame-step", {"lr": true}]] else [] end);
 def presented_handoff:
@@ -186,9 +181,8 @@ def composed_trajectory:
     .before_unload |= map(composed_segment)
     | .after_unload = []
     | if $ARGS.named.role == "owned" then
-        .trace_sites += (if any(.trace_sites[]; .[1] == "frame-owned-osd-increment") then []
-          else [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"]] end)
-          + [["runtime:rb_render_draw_root", "render-draw-root-adapter", {"lr": true, "sp": true}]]
+        .trace_sites += [["runtime:rb_render_frame_front_store", "frame-owned-osd-increment"],
+          ["runtime:rb_render_draw_root", "render-draw-root-adapter", {"lr": true, "sp": true}]]
       else .trace_sites |= map(select(.[0] | startswith("runtime:") | not)) end
     | if any(.before_unload[].steps[]; bank_row) then error("the route opens a bank page") else . end
   else . end;

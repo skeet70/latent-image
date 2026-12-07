@@ -30,23 +30,12 @@ module RamPushLayout
   , modalLifecycleBankVariant
   , modalEngineBankVariant
   , modalRenderBankVariant
-  , modalRenderFrameBankVariant
   , modalValueBankVariant
   , bankVariantTag
   , parseBankVariantTag
   , bankVariantFromIdentity
   , renderHookAddresses
   , renderHookWordFor
-  , renderFrameHookAddress
-  , renderFrameStockWord
-  , renderFrameHookWordFor
-  , presenterCallSites
-  , PresenterTarget (..)
-  , renderFrameRetiredBankAddresses
-  , renderFrameRetiredBankIndices
-  , renderFrameRetiredClassicChrome
-  , legacyPublicationCountFor
-  , renderFrameRetiredBodies
   , menuEngineHookAddress
   , menuEngineHookWordFor
   , menuEngineRegionStart
@@ -66,7 +55,6 @@ module RamPushLayout
   , PublicationAddress (..)
   , PublicationIndex (..)
   , publicationSetupCount
-  , publicationSetupCountFor
   , publicationActivationCount
   , publicationCount
   , staleFixedReferences
@@ -195,24 +183,21 @@ runtimeInstallerExtent = installerExtent publicationCount
 runtimeAllocationSize :: Word32
 runtimeAllocationSize = 0x1dc98
 
-data PublicationGroup = LifecyclePublications | Modal75Publication | MenuEnginePublication | RenderPublication | MenuValuePublication | RenderFramePublication
+data PublicationGroup = LifecyclePublications | Modal75Publication | MenuEnginePublication | RenderPublication | MenuValuePublication
   deriving (Eq, Ord, Show)
 
 newtype BankVariant = BankVariant [PublicationGroup]
   deriving (Eq, Show)
 
--- | Render requires the modal75 and menu-engine groups; render-frame requires render.
+-- | Render requires the modal75 and menu-engine groups.
 bankVariant :: [PublicationGroup] -> Either String BankVariant
 bankVariant groups = do
   let ordered = sort groups
-      withoutFrame = filter (/= RenderFramePublication) ordered
   when (or (zipWith (==) ordered (drop 1 ordered))) $
     Left "duplicate publication group"
-  when (RenderFramePublication `elem` ordered && ordered /= [Modal75Publication, MenuEnginePublication, RenderPublication, RenderFramePublication]) $
-    Left "the render-frame group requires exactly modal75, menu-engine and render"
-  when (RenderPublication `elem` ordered && withoutFrame /= [Modal75Publication, MenuEnginePublication, RenderPublication]) $
+  when (RenderPublication `elem` ordered && ordered /= [Modal75Publication, MenuEnginePublication, RenderPublication]) $
     Left "the render group requires exactly modal75 and menu-engine"
-  when (MenuEnginePublication `elem` ordered && filter (\group -> group /= RenderPublication && group /= MenuValuePublication && group /= RenderFramePublication) ordered /= [Modal75Publication, MenuEnginePublication]) $
+  when (MenuEnginePublication `elem` ordered && filter (\group -> group /= RenderPublication && group /= MenuValuePublication) ordered /= [Modal75Publication, MenuEnginePublication]) $
     Left "the menu-engine group requires exactly the modal75 group"
   when (MenuValuePublication `elem` ordered && ordered /= [Modal75Publication, MenuEnginePublication, MenuValuePublication]) $
     Left "the menu-value group requires exactly the modal75 and menu-engine groups"
@@ -236,11 +221,6 @@ modalRenderBankVariant = BankVariant [Modal75Publication, MenuEnginePublication,
 
 modalValueBankVariant :: BankVariant
 modalValueBankVariant = BankVariant [Modal75Publication, MenuEnginePublication, MenuValuePublication]
-
--- | The render variant plus the owned VGLIB frame step at `0x006d7920`.
-modalRenderFrameBankVariant :: BankVariant
-modalRenderFrameBankVariant = BankVariant [Modal75Publication, MenuEnginePublication, RenderPublication, RenderFramePublication]
-
 bankVariantTag :: BankVariant -> String
 bankVariantTag variant
   | variant == standardBankVariant = "standard"
@@ -251,7 +231,6 @@ bankVariantTag variant
   groupTag MenuEnginePublication = "menu-engine"
   groupTag RenderPublication = "render"
   groupTag MenuValuePublication = "menu-value"
-  groupTag RenderFramePublication = "render-frame"
   concatTags [] = ""
   concatTags [tag] = tag
   concatTags (tag : rest) = tag ++ "," ++ concatTags rest
@@ -261,7 +240,7 @@ parseBankVariantTag tag = case filter ((== tag) . bankVariantTag) variants of
   [variant] -> Right variant
   _ -> Left "unknown bank variant tag"
  where
-  variants = [standardBankVariant, modalScopedBankVariant, lifecycleBankVariant, modalLifecycleBankVariant, modalEngineBankVariant, modalRenderBankVariant, modalValueBankVariant, modalRenderFrameBankVariant]
+  variants = [standardBankVariant, modalScopedBankVariant, lifecycleBankVariant, modalLifecycleBankVariant, modalEngineBankVariant, modalRenderBankVariant, modalValueBankVariant]
 
 -- | Untagged schema-1 packages retain their legacy count identities.
 bankVariantFromIdentity :: Maybe String -> Int -> Either String BankVariant
@@ -280,32 +259,16 @@ bankVariantFromIdentity tag count = do
   pure variant
 
 publicationCountFor :: BankVariant -> Int
-publicationCountFor variant = legacyPublicationCountFor variant + sum (map groupCount (publicationGroups variant))
+publicationCountFor variant = publicationCount + sum (map groupCount (publicationGroups variant))
  where
   groupCount LifecyclePublications = 3
   groupCount Modal75Publication = 1
   groupCount MenuEnginePublication = 1
   groupCount RenderPublication = 3
   groupCount MenuValuePublication = 1
-  groupCount RenderFramePublication = length presenterCallSites + 1
-
--- | The bank, Classic Chrome, D3 and capture publications a variant keeps.
-legacyPublicationCountFor :: BankVariant -> Int
-legacyPublicationCountFor variant = publicationCount - length (retiredLegacyIndicesFor variant)
-
-retiredLegacyIndicesFor :: BankVariant -> [Int]
-retiredLegacyIndicesFor variant
-  | hasPublicationGroup RenderFramePublication variant =
-      renderFrameRetiredBankIndices <> [index | (_, index) <- renderFrameRetiredClassicChrome]
-  | otherwise = []
-
--- | The setup records a variant keeps: the reviewed order's first `legacyPublicationSetupCount` less the retired ones.
-publicationSetupCountFor :: BankVariant -> Int
-publicationSetupCountFor variant = legacyPublicationSetupCount - length
-  [() | PublicationIndex index <- take legacyPublicationSetupCount legacySafePublicationOrder, index `elem` retiredLegacyIndicesFor variant]
 
 publicationActivationCountFor :: BankVariant -> Int
-publicationActivationCountFor variant = publicationCountFor variant - publicationSetupCountFor variant
+publicationActivationCountFor variant = publicationCountFor variant - publicationSetupCount
 
 runtimeInstallerExtentFor :: BankVariant -> Word32
 runtimeInstallerExtentFor variant
@@ -314,7 +277,7 @@ runtimeInstallerExtentFor variant
 
 runtimeAllocationSizeFor :: BankVariant -> Word32
 runtimeAllocationSizeFor variant
-  | hasPublicationGroup MenuValuePublication variant || hasPublicationGroup RenderFramePublication variant =
+  | hasPublicationGroup MenuValuePublication variant =
       menuEngineRegionStartFor variant 0 + menuEngineRegionExtentFor variant
   | hasPublicationGroup MenuEnginePublication variant =
       menuEngineRegionStart 0 + menuEngineRegionExtent
@@ -468,14 +431,9 @@ publicationCount = legacyPublicationCount + 1
 -- | Map the reviewed order onto the actual logical addresses and insert the
 -- capture hook after the ready setup records, before prior activations.
 safePublicationOrderFor :: [PublicationAddress] -> Either String [PublicationIndex]
-safePublicationOrderFor = safeLegacyOrderWithout []
-
--- | `safePublicationOrderFor` over the reviewed order without the `retired` reviewed indices.
-safeLegacyOrderWithout :: [Int] -> [PublicationAddress] -> Either String [PublicationIndex]
-safeLegacyOrderWithout retired addresses = do
-  let count = publicationCount - length retired
-  when (length addresses /= count) $
-    Left ("publication count " ++ show (length addresses) ++ ", not " ++ show count)
+safePublicationOrderFor addresses = do
+  when (length addresses /= publicationCount) $
+    Left ("publication count " ++ show (length addresses) ++ ", not " ++ show publicationCount)
   let sortedAddresses = sort addresses
   when (or (zipWith (==) sortedAddresses (drop 1 sortedAddresses))) $
     Left "duplicate logical publication address"
@@ -483,14 +441,12 @@ safeLegacyOrderWithout retired addresses = do
     (Left "capture hook publication missing")
     (Right . PublicationIndex)
     (elemIndex captureHookAddress addresses)
-  let kept = [PublicationIndex (oldIndex - length (filter (< oldIndex) retired)) | PublicationIndex oldIndex <- legacySafePublicationOrder, oldIndex `notElem` retired]
-      keptSetup = legacyPublicationSetupCount - length [() | PublicationIndex oldIndex <- take legacyPublicationSetupCount legacySafePublicationOrder, oldIndex `elem` retired]
-      adjust (PublicationIndex oldIndex) =
+  let adjust (PublicationIndex oldIndex) =
         PublicationIndex (if oldIndex < publicationIndex captureIndex then oldIndex else oldIndex + 1)
-      mappedSetup = map adjust (take keptSetup kept)
-      mappedActivation = map adjust (drop keptSetup kept)
+      mappedSetup = map adjust (take legacyPublicationSetupCount legacySafePublicationOrder)
+      mappedActivation = map adjust (drop legacyPublicationSetupCount legacySafePublicationOrder)
       order = mappedSetup ++ [captureIndex] ++ mappedActivation
-  when (sort (map publicationIndex order) /= [0 .. count - 1]) $
+  when (sort (map publicationIndex order) /= [0 .. publicationCount - 1]) $
     Left "derived publication order is not a permutation"
   pure order
 
@@ -508,56 +464,6 @@ menuValueHookAddress = PublicationAddress 0x00d50084
 -- | Tree, picker, and pane entries are the final render publications.
 renderHookAddresses :: [PublicationAddress]
 renderHookAddresses = map PublicationAddress [0x01164e1c, 0x01163f2c, 0x011662a0]
-
--- | VGLIB's frame step `FUN_006d7920`, the render-frame group's final publication.
-renderFrameHookAddress :: PublicationAddress
-renderFrameHookAddress = PublicationAddress 0x006d7920
-
--- | `push {r4-r8,r11,lr}` at `0x006d7920`.
-renderFrameStockWord :: Word32
-renderFrameStockWord = 0xe92d49f0
-
--- | The owned presenter a retargeted call site reaches.
-data PresenterTarget = BankPresent | RenderPresentD40094
-  deriving (Eq, Show)
-
--- | The image-5 `bl` sites that pass event `0x816` to the presenter `0x00d3d894`, its forwarder `0x00d40760`
--- (`0x00c2eba0`) or `0x00d40094`, with their stock words. The render-frame group retargets them after the
--- render hooks, so `0x00d3d894` stays a retained service for every other event.
-presenterCallSites :: [(PublicationAddress, Word32, PresenterTarget)]
-presenterCallSites =
-  [ (PublicationAddress address, word, target)
-  | (address, word, target) <-
-      [ (0x00c32404, 0xeb042d22, BankPresent), (0x00ca02c0, 0xeb027573, BankPresent), (0x00ca030c, 0xeb027560, BankPresent)
-      , (0x00ca4824, 0xeb02641a, BankPresent), (0x00ca5070, 0xeb026207, BankPresent), (0x00cc464c, 0xeb01e490, BankPresent)
-      , (0x00d152a4, 0xeb00a17a, BankPresent), (0x00d449ac, 0xebffe3b8, BankPresent), (0x00d44d24, 0xebffe2da, BankPresent)
-      , (0x00c2eba0, 0xeb0446ee, BankPresent)
-      , (0x00c2da10, 0xeb04499f, RenderPresentD40094), (0x00c2eb6c, 0xeb044548, RenderPresentD40094)
-      , (0x00c2f368, 0xeb044349, RenderPresentD40094), (0x00c2f39c, 0xeb04433c, RenderPresentD40094)
-      , (0x00c32298, 0xeb04377d, RenderPresentD40094), (0x00c32360, 0xeb04374b, RenderPresentD40094) ] ]
-
--- | The bank publications the render-frame variant drops: the label-id gate at `0x011640f0` inside the retired
--- picker body, the presenter entry branch and the two current-value calls inside the retired pane body.
-renderFrameRetiredBankAddresses :: [PublicationAddress]
-renderFrameRetiredBankAddresses = map PublicationAddress [0x011640f0, 0x00d3d894, 0x0116657c, 0x011675c4]
-
--- | `renderFrameRetiredBankAddresses`' reviewed indices: the bank's 97 sorted by activation priority, then address.
-renderFrameRetiredBankIndices :: [Int]
-renderFrameRetiredBankIndices = [7, 91, 95, 96]
-
--- | The Classic Chrome publication the render-frame variant drops, with its legacy logical index: the label-id gate
--- at `0x01164308` inside the retired picker body.
-renderFrameRetiredClassicChrome :: [(PublicationAddress, Int)]
-renderFrameRetiredClassicChrome = [(PublicationAddress 0x01164308, 146)]
-
--- | The stock bodies the render-frame unit takes over, each without its published entry word: frame step, menu
--- dispatch, draw root, picker, tree and pane. No core may fetch them while the package is installed. The modal
--- dispatcher body `[0x00bfb02c,0x00bfb124)` is absent: the modal trace guards each of its instructions and counts
--- their fetches itself.
-renderFrameRetiredBodies :: [(Word32, Word32)]
-renderFrameRetiredBodies =
-  [ (0x006d7924, 0x006d7e00), (0x00bf95cc, 0x00bf95f4), (0x01158160, 0x01158188)
-  , (0x01163f30, 0x01164e1c), (0x01164e20, 0x01165aa0), (0x011662a4, 0x011675ec) ]
 
 -- | The owned engine's code and tree, placed after the scoped modal
 -- allocation's end.
@@ -577,8 +483,6 @@ menuEngineRegionStartFor variant base
 menuEngineRegionExtentFor :: BankVariant -> Word32
 menuEngineRegionExtentFor variant
   | hasPublicationGroup MenuValuePublication variant = 0x20000
-  -- The render region plus 0x30000 bytes for the frame step and the render, core, libm and builtins code it places here.
-  | hasPublicationGroup RenderFramePublication variant = 0x50000
   | otherwise = menuEngineRegionStart 0 + menuEngineRegionExtent - menuEngineRegionStartFor variant 0
 
 lifecycleHookAddresses :: [PublicationAddress]
@@ -594,11 +498,9 @@ safePublicationOrderForVariant variant addresses = do
   let modalSelected = hasPublicationGroup Modal75Publication variant
       engineSelected = hasPublicationGroup MenuEnginePublication variant
       valueSelected = hasPublicationGroup MenuValuePublication variant
-      frameSelected = hasPublicationGroup RenderFramePublication variant
       finalHooks = [modalHookAddress | modalSelected] <> [menuEngineHookAddress | engineSelected]
         <> [menuValueHookAddress | valueSelected]
         <> [hook | hasPublicationGroup RenderPublication variant, hook <- renderHookAddresses]
-        <> [site | frameSelected, (site, _, _) <- presenterCallSites] <> [renderFrameHookAddress | frameSelected]
   when (not (null finalHooks) && drop (length addresses - length finalHooks) addresses /= finalHooks) $
     Left "scoped modal hook must occur once at the final logical index"
   when (not modalSelected && modalHookAddress `elem` addresses) $
@@ -607,19 +509,12 @@ safePublicationOrderForVariant variant addresses = do
     Left "menu engine hook present without its publication group"
   when (not valueSelected && menuValueHookAddress `elem` addresses) $
     Left "menu value hook present without its publication group"
-  when (not frameSelected && renderFrameHookAddress `elem` addresses) $
-    Left "render frame hook present without its publication group"
-  when (not frameSelected && any (\(site, _, _) -> site `elem` addresses) presenterCallSites) $
-    Left "presenter call site present without the render-frame group"
-  when (any (`elem` addresses) [address | frameSelected, address <- renderFrameRetiredBankAddresses <> map fst renderFrameRetiredClassicChrome]) $
-    Left "render-frame variant keeps a retired publication"
   let lifecycleAddresses = if hasPublicationGroup LifecyclePublications variant then lifecycleHookAddresses else []
       selectedAddresses = lifecycleAddresses <> finalHooks
-      legacyCount = legacyPublicationCountFor variant
-  when (drop legacyCount addresses /= selectedAddresses) $
+  when (drop publicationCount addresses /= selectedAddresses) $
     Left "publication group destinations or logical order differ"
-  order <- safeLegacyOrderWithout (retiredLegacyIndicesFor variant) (take legacyCount addresses)
-  pure (order <> map PublicationIndex [legacyCount .. publicationCountFor variant - 1])
+  order <- safePublicationOrderFor (take publicationCount addresses)
+  pure (order <> map PublicationIndex [publicationCount .. publicationCountFor variant - 1])
 
 modalHookWordFor :: BankVariant -> Word32 -> Word32 -> Word32 -> Either String Word32
 modalHookWordFor variant base target source = do
@@ -651,17 +546,6 @@ renderHookWordFor variant base hook target source = do
   when (target .&. 3 /= 0 || target < menuEngineRegionStartFor variant base || target >= menuEngineRegionStartFor variant base + menuEngineRegionExtentFor variant) $
     Left "render target leaves the engine region"
   hookBranchWord variant base hook target
-
--- | The branch at `0x006d7920` to `rb_render_frame_entry` in the engine region.
-renderFrameHookWordFor :: BankVariant -> Word32 -> Word32 -> Word32 -> Either String Word32
-renderFrameHookWordFor variant base target source = do
-  when (not (hasPublicationGroup RenderFramePublication variant)) $
-    Left "render frame hook requires the render-frame publication group"
-  when (source /= renderFrameStockWord) $
-    Left "stock frame step entry is not push r4-r8,r11,lr"
-  when (target .&. 3 /= 0 || target < menuEngineRegionStartFor variant base || target >= menuEngineRegionStartFor variant base + menuEngineRegionExtentFor variant) $
-    Left "render frame target leaves the engine region"
-  hookBranchWord variant base renderFrameHookAddress target
 
 hookBranchWord :: BankVariant -> Word32 -> PublicationAddress -> Word32 -> Either String Word32
 hookBranchWord variant base (PublicationAddress hook) target = do

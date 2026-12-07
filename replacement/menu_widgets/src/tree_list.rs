@@ -161,7 +161,7 @@ pub fn tree_list<S: DrawServices>(services: &mut S, args: DrawArgs, report: &mut
         let row_page = services.divide((visible as u32).wrapping_add(capacity), capacity);
         if page > row_page { visible = visible.wrapping_add(1); continue; }
         if page < row_page { break; }
-        let selected = visible as u32 == selected_index && !cfg!(tree_selected_unstyled);
+        let selected = visible as u32 == selected_index;
         if selected {
             report.put_word(0xc, child.id)?;
             report.0[0x1c] = if row_page > 1 { services.remainder(visible as u32, capacity) as u8 } else { drawn as u8 };

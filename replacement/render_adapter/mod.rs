@@ -94,5 +94,5 @@ fn draw_pane(node: u32, mode: u32) {
 /// The stock draw root `0x0115815c` for every page the bank does not draw itself.
 #[no_mangle]
 pub extern "C" fn rb_render_draw_root(root: u32) {
-    if pane::draw_root(&mut pane::StockServices, root).is_err() { halt(UnitEntry::Pane, HaltClass::ReportRange, root); }
+    if pane::draw_root(&mut pane::StockServices, root).is_err() { halt(UnitEntry::DrawRoot, HaltClass::ReportRange, root); }
 }

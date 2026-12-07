@@ -23,21 +23,18 @@ xm1_rust_rlib(
     visibility = [
         "//replacement/bank:__pkg__",
         "//replacement/render_adapter:__pkg__",
-        "//replacement/saclac:__pkg__",
     ],
 )
 
-# The production rlib with the tree's selected row drawn unstyled: the render pair suite's
-# wrong owned variant.
 xm1_rust_rlib(
-    name = "arm-control-tree-selected-unstyled",
+    name = "arm-fixed-bank",
     src = "src/lib.rs",
     crate_name = "menu_widgets",
-    out = "libmenu_widgets_control_tree_selected_unstyled.rlib",
+    out = "fixed-bank/libmenu_widgets.rlib",
     data = [":module"],
     rlib_deps = {
         "libm": "//replacement/render_commands:libm-arm",
-        "menu_engine": "//replacement/menu_engine:arm",
+        "menu_engine": "//replacement/menu_engine:arm-fixed-bank",
         "render_commands": "//replacement/render_commands:runtime-arm",
     },
     rustc_flags = [
@@ -45,13 +42,10 @@ xm1_rust_rlib(
         "target-feature=+strict-align",
         "-C",
         "llvm-args=-min-jump-table-entries=4096",
-        "--cfg",
-        "tree_selected_unstyled",
     ],
-    testonly = True,
     visibility = [
-        "//replacement/bank:__pkg__",
         "//replacement/render_adapter:__pkg__",
+        "//replacement/saclac:__pkg__",
     ],
 )
 

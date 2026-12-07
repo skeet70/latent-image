@@ -32,37 +32,6 @@ xm1_rust_rlib(
     visibility = ["//replacement/bank:__pkg__"],
 )
 
-# The render link unit with the owned VGLIB stage-0 frame step (`frame.rs`, `frame.S`).
-xm1_rust_rlib(
-    name = "arm-frame",
-    src = "mod.rs",
-    crate_name = "render_adapter",
-    out = "librender_adapter_frame.rlib",
-    data = [":module"],
-    rlib_deps = {
-        "libm": "//replacement/render_commands:libm-arm",
-        "menu_engine": "//replacement/menu_engine:arm",
-        "menu_engine_adapter": "//replacement/menu_engine:adapter-arm",
-        "menu_widgets": "//replacement/menu_widgets:arm",
-        "owned_menu": "//replacement/owned_menu:arm",
-        "render_commands": "//replacement/render_commands:runtime-arm",
-        "xm1_kernel": "//replacement/kernel:arm",
-        "xm1_property_service": "//replacement/property_service:property-service-arm",
-        "xm1_settings_storage_core": "//replacement/settings_storage:property-core-arm",
-    },
-    rustc_flags = [
-        "-C",
-        "target-feature=+strict-align",
-        "--cfg",
-        "rb_render_owned",
-        "--cfg",
-        "rb_render_frame_owned",
-        "-C",
-        "llvm-args=-min-jump-table-entries=4096",
-    ],
-    visibility = ["//replacement/bank:__pkg__"],
-)
-
 # The frame unit for the fixed bank, over the bank's settings-storage core.
 xm1_rust_rlib(
     name = "arm-frame-fixed-bank",
@@ -72,10 +41,10 @@ xm1_rust_rlib(
     data = [":module"],
     rlib_deps = {
         "libm": "//replacement/render_commands:libm-arm",
-        "menu_engine": "//replacement/menu_engine:arm",
+        "menu_engine": "//replacement/menu_engine:arm-fixed-bank",
         "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank",
-        "menu_widgets": "//replacement/menu_widgets:arm",
-        "owned_menu": "//replacement/owned_menu:arm",
+        "menu_widgets": "//replacement/menu_widgets:arm-fixed-bank",
+        "owned_menu": "//replacement/owned_menu:arm-fixed-bank",
         "render_commands": "//replacement/render_commands:runtime-arm",
         "xm1_kernel": "//replacement/kernel:arm",
         "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
@@ -96,34 +65,6 @@ xm1_rust_rlib(
     visibility = ["//replacement/saclac:__pkg__"],
 )
 
-xm1_rust_rlib(
-    name = "arm-control-tree-selected-unstyled",
-    src = "mod.rs",
-    crate_name = "render_adapter",
-    out = "librender_adapter_control_tree_selected_unstyled.rlib",
-    data = [":module"],
-    rlib_deps = {
-        "libm": "//replacement/render_commands:libm-arm",
-        "menu_engine": "//replacement/menu_engine:arm",
-        "menu_engine_adapter": "//replacement/menu_engine:adapter-arm",
-        "menu_widgets": "//replacement/menu_widgets:arm-control-tree-selected-unstyled",
-        "owned_menu": "//replacement/owned_menu:arm",
-        "render_commands": "//replacement/render_commands:runtime-arm",
-        "xm1_kernel": "//replacement/kernel:arm",
-        "xm1_property_service": "//replacement/property_service:property-service-arm",
-        "xm1_settings_storage_core": "//replacement/settings_storage:property-core-arm",
-    },
-    rustc_flags = [
-        "-C",
-        "target-feature=+strict-align",
-        "--cfg",
-        "rb_render_owned",
-        "-C",
-        "llvm-args=-min-jump-table-entries=4096",
-    ],
-    testonly = True,
-    visibility = ["//replacement/bank:__pkg__"],
-)
 filegroup(
     name = "module",
     srcs = ["mod.rs", "class.rs", "calls.rs", "picker.rs", "tree.rs", "pane.rs", "present.rs", "frame.rs", "entry.S", "frame.S"],

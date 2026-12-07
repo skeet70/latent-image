@@ -150,8 +150,6 @@ impl EngineServices for Stock {
             }
             #[cfg(not(rb_fixed_bank))]
             Effect::PageEntry => unsafe { rb_ui_probe_visit() },
-            #[cfg(rb_fixed_bank)]
-            Effect::PageEntry => {}
             Effect::PropertyWrite { property, value } => write_property(property.get(), value.get()),
             Effect::StoreBeyondBlock { offset, value } => store_word(BLOCK_ADDRESS.wrapping_add(offset), value.get()),
         }

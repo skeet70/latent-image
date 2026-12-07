@@ -106,6 +106,9 @@ unloaded observation = observation {observationResidency = EngineUnloaded}
 entryAt :: Word32 -> Hit
 entryAt sp = (entry 0 0x1000 0 (stage 4 3 1)) {hitSp = Just sp}
 
+presenterAt :: Word32 -> Hit
+presenterAt sp = Hit (parseSite "render-presenter-d40094-call-00c2eb6c") 0 (0x816, 0, 0, 0) Nothing (Just sp) [] Nothing Nothing
+
 -- | A segment whose captured task records give task 1 the 0xc00-byte stack at `base`, through creation record 5,
 -- with one stack word changed at `offset` (none for 0).
 stackedAt :: Word32 -> Int -> [Hit] -> Observation
@@ -208,14 +211,22 @@ main = do
         , ("a stage entry without its block read refuses",
             isLeft (checkRole tree OwnedRole [segment [] [Hit StageEntry 0 (4, 3, 1, 0) Nothing Nothing [] Nothing Nothing]]))
         , ("entries within the bound and an unchanged stack pass the stack check",
-            checkStack 2000 [stacked 0 [entryAt 0x00a4cc78], stacked 0 []] == Right (StackReport (Just (0x00a4cc78 - 2000)) Nothing))
+            fmap taskOneStackReport (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78], stacked 0 []]) == Right (StackReport (Just (0x00a4cc78 - 2000)) Nothing))
         , ("an entry whose sp less the bound falls below task 1's stack fails",
             isLeft (checkStack 2000 [stacked 0 [entryAt 0x00a4c900]]))
         , ("the lowest changed stack word is the high-water mark",
-            fmap stackHighWater (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78], stacked 0x800 []]) == Right (Just (0x00a4c200 + 0x800)))
+            fmap (stackHighWater . taskOneStackReport) (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78], stacked 0x800 []]) == Right (Just (0x00a4c200 + 0x800)))
         , ("task records that move task 1's stack 0x1000 lower move the check with it",
-            checkStack 2000 [stackedAt 0x00a4b200 0 [entryAt 0x00a4bc78], stackedAt 0x00a4b200 0x800 []]
+            fmap taskOneStackReport (checkStack 2000 [stackedAt 0x00a4b200 0 [entryAt 0x00a4bc78], stackedAt 0x00a4b200 0x800 []])
               == Right (StackReport (Just (0x00a4bc78 - 2000)) (Just (0x00a4b200 + 0x800))))
+        , ("presenter calls inside task 1's stack pass and are counted",
+            fmap taskOnePresenterCalls (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78, presenterAt 0x00a4cc00], stacked 0 [presenterAt 0x00a4c300]]) == Right 2)
+        , ("a presenter call whose sp lies below task 1's stack fails",
+            isLeft (checkStack 2000 [stacked 0 [entryAt 0x00a4cc78, presenterAt 0x00a4b100]]))
+        , ("a presenter call whose sp lies above task 1's stack fails",
+            isLeft (checkStack 2000 [stacked 0 [presenterAt 0x00a4d000]]))
+        , ("a presenter call without sp refuses the stack check",
+            isLeft (checkStack 2000 [stacked 0 [(presenterAt 0x00a4cc00) {hitSp = Nothing}]]))
         , ("an entry sp above the captured stack's top fails though it lies in the stock extent",
             isLeft (checkStack 2000 [stackedAt 0x00a4b200 0 [entryAt 0x00a4cc78]]))
         , ("an entry sp below the captured stack's base fails",

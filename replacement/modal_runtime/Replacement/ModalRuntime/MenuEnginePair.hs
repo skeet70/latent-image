@@ -44,6 +44,7 @@ module Replacement.ModalRuntime.MenuEnginePair
   , fallbackReturn
   , engineReads
   , StackReport (..)
+  , TaskOneReport (..)
   , checkStack
   , checkStackReader
   ) where
@@ -82,7 +83,7 @@ data RtcByteIndex = RtcByte0 | RtcByte1 | RtcByte2 | RtcByte3 deriving (Eq, Ord,
 data ValueSite = ValueApply | StockValueArm | ValueNotify
   deriving (Eq, Ord, Show, Enum, Bounded)
 
-data Site = StageEntry | KindSwitch | Seek | EventPost | UnitHalt | CalendarSample | RtcCounterByte RtcByteIndex | ValueSite ValueSite | OtherSite T.Text
+data Site = StageEntry | KindSwitch | Seek | EventPost | UnitHalt | PresenterCall | CalendarSample | RtcCounterByte RtcByteIndex | ValueSite ValueSite | OtherSite T.Text
   deriving (Eq, Show)
 
 parseSite :: T.Text -> Site
@@ -100,7 +101,9 @@ parseSite label = case label of
   "owned-value-apply" -> ValueSite ValueApply
   "stock-value-size-arm" -> ValueSite StockValueArm
   "value-notify" -> ValueSite ValueNotify
-  other -> OtherSite other
+  other
+    | any (`T.isPrefixOf` other) ["render-presenter-call-", "render-presenter-d40094-call-"] -> PresenterCall
+    | otherwise -> OtherSite other
 
 -- | One recorded trace hit: site, core, r0-r3, lr, sp and the site's reads at entry.
 data Hit = Hit
@@ -384,6 +387,10 @@ receiptObservations directory = do
 data StackReport = StackReport {stackFloor :: Maybe Integer, stackHighWater :: Maybe Word32}
   deriving (Eq, Show)
 
+-- | Task 1's stack report and the number of presenter calls whose sp lay in task 1's stack.
+data TaskOneReport = TaskOneReport {taskOneStackReport :: StackReport, taskOnePresenterCalls :: Int}
+  deriving (Eq, Show)
+
 -- | Task 1's stack from one segment's captured task records, and its bytes.
 taskOneStack :: T.Text -> [(T.Text, B.ByteString)] -> Either String (TaskStack, B.ByteString)
 taskOneStack phase segmentReads = either (Left . ((T.unpack phase ++ ": ") ++)) Right $ do
@@ -392,19 +399,35 @@ taskOneStack phase segmentReads = either (Left . ((T.unpack phase ++ ": ") ++)) 
   bytes <- stackBytes stack tables
   pure (stack, bytes)
 
--- | Every segment's task records give task 1 the same stack. Each stage entry's sp lies in it, and
--- its sp less `required` (the modal dispatcher's and the engine wrapper's task-1 depth plus the
--- stock margin) stays at or above the stack's base; the lowest stack word that changed between any
--- two segments' reads must not lie below the lowest such floor.
-stackReport :: Word32 -> [Word32] -> [(T.Text, [(T.Text, B.ByteString)])] -> Either String StackReport
-stackReport required sps segments = do
+-- | The sps at a role's stage entries and at its presenter calls.
+data EntrySps = EntrySps {stageSps :: [Word32], presenterSps :: [Word32]}
+
+entrySp :: T.Text -> EntrySps -> Hit -> Either String EntrySps
+entrySp phase sps hit = case hitSite hit of
+  StageEntry -> (\sp -> sps {stageSps = sp : stageSps sps}) <$> spOf "stage entry"
+  PresenterCall -> (\sp -> sps {presenterSps = sp : presenterSps sps}) <$> spOf "presenter call"
+  _ -> Right sps
+ where
+  spOf what = maybe (Left (what ++ " without sp in " ++ T.unpack phase)) Right (hitSp hit)
+
+-- | Every segment's task records give task 1 the same stack. Each stage entry's and presenter call's
+-- sp lies in it, and a stage entry's sp less `required` (the modal dispatcher's and the engine
+-- wrapper's task-1 depth plus the stock margin) stays at or above the stack's base; the lowest stack
+-- word that changed between any two segments' reads must not lie below the lowest such floor.
+stackReport :: Word32 -> EntrySps -> [(T.Text, [(T.Text, B.ByteString)])] -> Either String TaskOneReport
+stackReport required (EntrySps sps presenters) segments = do
   stacks <- mapM (uncurry taskOneStack) segments
   stack <- case map fst stacks of
     first : rest | all (== first) rest -> Right first
     _ : _ -> Left "task 1's stack differs between segments' task records"
     [] -> Left "no segment captured task 1's stack"
-  case [sp | sp <- sps, sp < stackBase stack || sp > stackTop stack] of
-    sp : _ -> Left ("a stage entry's sp 0x" ++ showHex sp " lies outside task 1's stack [0x" ++ showHex (stackBase stack) ", 0x" ++ showHex (stackTop stack) ")")
+  let inside sp = stackBase stack <= sp && sp <= stackTop stack
+      extent = "task 1's stack [0x" ++ showHex (stackBase stack) ", 0x" ++ showHex (stackTop stack) ")"
+  case filter (not . inside) sps of
+    sp : _ -> Left ("a stage entry's sp 0x" ++ showHex sp " lies outside " ++ extent)
+    [] -> Right ()
+  case filter (not . inside) presenters of
+    sp : _ -> Left ("a presenter call's sp 0x" ++ showHex sp " lies outside " ++ extent)
     [] -> Right ()
   let floors = [toInteger sp - toInteger required | sp <- sps]
   case [floor_ | floor_ <- floors, floor_ < toInteger (stackBase stack)] of
@@ -420,12 +443,12 @@ stackReport required sps segments = do
   case (highWater, lowest) of
     (Just mark, Just floor_) | toInteger mark < floor_ ->
       Left ("task 1's stack changed at " ++ show mark ++ ", below the bound's floor " ++ show floor_)
-    _ -> Right (StackReport lowest highWater)
+    _ -> Right (TaskOneReport (StackReport lowest highWater) (length presenters))
 
-checkStack :: Word32 -> [Observation] -> Either String StackReport
+checkStack :: Word32 -> [Observation] -> Either String TaskOneReport
 checkStack required observations = do
-  sps <- forM [(observationPhase observation, hit) | observation <- observations, hit <- observationHits observation, hitSite hit == StageEntry] $
-    \(phase, hit) -> maybe (Left ("stage entry without sp in " ++ T.unpack phase)) Right (hitSp hit)
+  sps <- foldM (\acc observation -> foldM (entrySp (observationPhase observation)) acc (observationHits observation))
+    (EntrySps [] []) observations
   stackReport required sps [(observationPhase observation, observationReads observation) | observation <- observations]
 
 -- | A class as one role ran it: the segment's residency and whether the engine owns the class.
@@ -688,22 +711,17 @@ checkRoleReader tree role readers = go (Walk M.empty (RoleSummary M.empty 0 0) [
         pure walk {walkFailures = ("unit halt entered in " ++ T.unpack phase) : walkFailures walk}
     | otherwise = pure walk
 
-checkStackReader :: Word32 -> [ObservationReader] -> IO (Either String StackReport)
+checkStackReader :: Word32 -> [ObservationReader] -> IO (Either String TaskOneReport)
 checkStackReader required readers = do
-  spsResult <- goSps [] readers
+  spsResult <- goSps (EntrySps [] []) readers
   pure (spsResult >>= \sps -> stackReport required sps [(readerPhase reader, readerReads reader) | reader <- readers])
  where
   goSps sps [] = pure (Right sps)
   goSps sps (reader : rest) = do
-    result <- readerFoldHits reader step sps
+    result <- readerFoldHits reader (entrySp (readerPhase reader)) sps
     case result of
       Left problem -> pure (Left problem)
       Right next -> goSps next rest
-  step sps hit
-    | hitSite hit == StageEntry = case hitSp hit of
-        Nothing -> Left "stage entry without sp"
-        Just sp -> Right (sp : sps)
-    | otherwise = Right sps
 
 comparePairReader :: [ObservationReader] -> [ObservationReader] -> IO (Either String ())
 comparePairReader stock owned = case readsCheck of

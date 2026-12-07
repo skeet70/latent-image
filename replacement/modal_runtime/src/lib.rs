@@ -338,7 +338,7 @@ impl modal75::GenericServices for ArmServices {
     }
 }
 
-/// The stock action behind the bank's key arms; the fixed bank links no bank code.
+/// The stock action behind the bank's key arms.
 #[cfg(all(rb_modal75_owned, not(rb_fixed_bank)))]
 #[inline(never)]
 fn stock_picker_action(target: ActionTarget) -> ActionTarget {
@@ -351,11 +351,6 @@ fn stock_picker_action(target: ActionTarget) -> ActionTarget {
     }
 }
 
-#[cfg(all(rb_modal75_owned, rb_fixed_bank))]
-fn stock_picker_action(target: ActionTarget) -> ActionTarget {
-    target
-}
-
 /// Reads the whole cell word, for a positive high halfword the selected
 /// transition entry, and for a picker cell the open node, before the action.
 #[cfg(rb_modal75_owned)]
@@ -364,6 +359,7 @@ fn owned_plan(controller: ControllerId, captured: &Captured, cell: CellAddress, 
     if controller.word() != 75 {
         return modal75::Plan::Stock;
     }
+    #[cfg(not(rb_fixed_bank))]
     let action = action.map(stock_picker_action);
     let transition = cell.high().positive_index().map(|index| captured.transition.entry(index).map_or(0, TransitionTarget::word));
     modal75::plan(

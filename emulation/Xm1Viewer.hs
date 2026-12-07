@@ -7,8 +7,8 @@ import Emulation.Ff80Rehearsal (runFujiModRehearsal)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), FixedSceneFrame, Python (..), Runtime (..), StagedRuntime (..), StockOriginal (..), Workspace (..), fixedSceneFrameArguments, parseFixedSceneFrame, require, resolve, stageViewerRuntime, stagedFirmwarePath, validateFirmware)
 import qualified Emulation.ViewerRuntime as ViewerRuntime
 import FujiModPaths (fujimodRamPushBridge, fujimodRun)
-import FujiAF.RamPush (Payload, bankModalRenderFramePayload, emulatorExperimentPayload)
-import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), LzDiagnostics (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PushMode (..), RamCapture (..), RelinkMode (..), ResetObservation (..), StackObservation, SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalRenderPayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, noLzDiagnostics, parseStackObservation, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
+import FujiAF.RamPush (Payload, emulatorExperimentPayload)
+import Xm1RamPushE2E (AllowlistPolicy (..), AttachHold (..), BootMode (..), CardMode (..), E2ESettings (..), EmulationRuntime (..), FujiModBridge (..), LzDiagnostics (..), ModalDiagnostic (..), ModalLifetimeGuard (..), OverrideReason (..), PushMode (..), RamCapture (..), RelinkMode (..), ResetObservation (..), StackObservation, SymbolRead, UiConversionProfile (..), bankD3Payload, bankModal75Payload, bankModalEnginePayload, bankModalValuePayload, bankLifecyclePayload, bankModalLifecyclePayload, classicChromeIconPayload, classicChromePayload, loadModalOwnedPackage, noLzDiagnostics, parseStackObservation, parseSymbolRead, runMenuCrawlE2E, runMenuObserveE2E, runRamDiffE2E, runRamPushE2E, warmAttachCheckpoint)
 import qualified Xm1RamPushE2E as RamE2E
 import Data.List (isPrefixOf, nub)
 import Data.Maybe (isJust, isNothing)
@@ -16,7 +16,6 @@ import Data.Char (isAscii, isAlphaNum)
 import qualified Data.Text as T
 import qualified Data.ByteString as B
 import Emulation.ComposedUnit (ComposedImage, bindComposedImage, composedPresentationSites)
-import Emulation.PresentationSites (PresentationSites)
 import Data.Word (Word16)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist, listDirectory, pathIsSymbolicLink)
 import System.Environment (getArgs, lookupEnv)
@@ -45,9 +44,6 @@ newtype FujiModRunFile = FujiModRunFile FilePath deriving (Eq)
 -- | The RAM payload `--ram-push-e2e` pushes.
 newtype ExperimentName = ExperimentName String deriving (Eq)
 data RamPayloadChoice = BankD3Choice | BankModal75Choice | BankLifecycleChoice | BankModalLifecycleChoice | ClassicChromeChoice | ClassicChromeIconChoice | ExperimentChoice ExperimentName deriving (Eq)
-
--- | The render seams an owned engine role publishes.
-data RenderOwnership = RetainedRender | OwnedRenderSeams | OwnedRenderFrameStep deriving (Eq, Show)
 
 data Options = Options
   { workspaceOption :: Maybe Workspace
@@ -81,7 +77,6 @@ data Options = Options
   , modal75RetiredOption :: Maybe FilePath
   , prelinkedModalOption :: Maybe FilePath
   , menuEngineOwnedOption :: Bool
-  , renderOwnershipOption :: RenderOwnership
   , menuValueOwnedOption :: Bool
   , screenProbeOption :: Maybe ScreenProbe
   , propertyAllocationKeeperOption :: Bool
@@ -187,13 +182,8 @@ usage = unlines
   , "  --menu-engine-owned    With --modal75-owned-archive: link the archive (built also with"
   , "                         --cfg rb_menu_engine_owned) into the 225-publication bank that"
   , "                         publishes the owned menu engine at 0xbf95c8"
-  , "  --render-owned         With --menu-engine-owned: publish the three owned render seams (228 publications)"
-  , "  --render-frame-owned   With --menu-engine-owned and --modal75-prelinked: publish the three render seams"
-  , "                         and the owned VGLIB frame step at 0x006d7920 (229 publications); excludes"
-  , "                         --render-owned. The FujiMod frame tracker accepts the package's published"
-  , "                         branch and owned sites from render-frame-record.json and its manifest"
   , "  --menu-value-owned     With --menu-engine-owned: publish the owned value seam at 0x00d50084"
-  , "                         (226 publications); excludes owned render"
+  , "                         (226 publications)"
   , "  --ram-push-lifecycle   Select the unqualified 226-publication lifecycle variant"
   , "                         Cannot combine with the continuously guarded --ram-push-modal-scoped route"
   , "                         Requires --ram-push-e2e --fujimod --unreviewed-relink"
@@ -230,7 +220,7 @@ parseCommand args
   | "--help" `elem` args = pure Help
   | otherwise = Launch <$> go defaults args
   where
-    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False RetainedRender False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing Nothing noLzDiagnostics
+    defaults = Options Nothing Nothing Nothing Nothing Nothing Nothing False False ReviewedRelink Nothing CheckpointedBoot Nothing RamPush Nothing BankD3Choice [] NoAttachHold DeclaredUiCpuFallback Nothing WithCard RetainedChoice (Port 0) IPv4Loopback False NoModalDiagnostic NoModalLifetimeGuard Nothing Nothing Nothing Nothing False False Nothing False Nothing Nothing Nothing False NoRamCapture Nothing Nothing Nothing Nothing noLzDiagnostics
     go options [] = validateModalLifetimeOptions options >> validateAllocationKeeperOptions options >> validateNoPushOptions options >> validateComposedOptions options >> validateStackObservationOptions options >> pure options
     go options ("--stack-observation" : value : rest) = do
       require (stackObservationOption options == Nothing) "--stack-observation may appear only once"
@@ -395,12 +385,6 @@ parseCommand args
     go options ("--menu-engine-owned" : rest) = do
       require (not (menuEngineOwnedOption options)) "--menu-engine-owned may appear only once"
       go options { menuEngineOwnedOption = True } rest
-    go options ("--render-owned" : rest) = do
-      require (renderOwnershipOption options == RetainedRender) "--render-owned and --render-frame-owned select owned render once"
-      go options { renderOwnershipOption = OwnedRenderSeams } rest
-    go options ("--render-frame-owned" : rest) = do
-      require (renderOwnershipOption options == RetainedRender) "--render-owned and --render-frame-owned select owned render once"
-      go options { renderOwnershipOption = OwnedRenderFrameStep } rest
     go options ("--menu-value-owned" : rest) = do
       require (not (menuValueOwnedOption options)) "--menu-value-owned may appear only once"
       go options { menuValueOwnedOption = True } rest
@@ -447,7 +431,7 @@ wholeFixedRoute options = isJust (trajectoriesOption options) && segmentsOption 
   && screenProbeOption options == Nothing && modalDiagnosticOption options == NoModalDiagnostic
   && modalLifetimeGuardOption options == NoModalLifetimeGuard && modal75ArchiveOption options == Nothing
   && modal75RetiredOption options == Nothing && prelinkedModalOption options == Nothing
-  && not (menuEngineOwnedOption options) && renderOwnershipOption options == RetainedRender
+  && not (menuEngineOwnedOption options)
   && not (menuValueOwnedOption options) && afOwnershipPlanOption options == Nothing
   && not (propertyAllocationKeeperOption options)
 
@@ -473,7 +457,7 @@ validateAllocationKeeperOptions options = do
       && modalLifetimeGuardOption options == NoModalLifetimeGuard && screenProbeOption options == Nothing
       && modal75ArchiveOption options == Nothing && modal75RetiredOption options == Nothing
       && prelinkedModalOption options == Nothing && not (menuEngineOwnedOption options)
-      && renderOwnershipOption options == RetainedRender && isNothing (fixedSceneFrameOption options))
+      && isNothing (fixedSceneFrameOption options))
       "property allocation keeper refuses publication, trajectory, checkpoint and diagnostic options"
 
 validateModalLifetimeOptions :: Options -> IO ()
@@ -511,14 +495,9 @@ validateModalLifetimeOptions options = do
   when (menuEngineOwnedOption options) $
     require (ramPayloadOption options == BankModal75Choice && isJust (modal75ArchiveOption options))
       "--menu-engine-owned requires --ram-push-modal-scoped and --modal75-owned-archive"
-  when (renderOwnershipOption options /= RetainedRender) $
-    require (menuEngineOwnedOption options && isJust (modal75ArchiveOption options))
-      "--render-owned and --render-frame-owned require --menu-engine-owned and --modal75-owned-archive"
-  when (renderOwnershipOption options == OwnedRenderFrameStep) $
-    require (isJust (prelinkedModalOption options)) "--render-frame-owned requires --modal75-prelinked"
   when (menuValueOwnedOption options) $
-    require (menuEngineOwnedOption options && renderOwnershipOption options == RetainedRender && isJust (modal75ArchiveOption options))
-      "--menu-value-owned requires --menu-engine-owned and --modal75-owned-archive without owned render"
+    require (menuEngineOwnedOption options && isJust (modal75ArchiveOption options))
+      "--menu-value-owned requires --menu-engine-owned and --modal75-owned-archive"
 
 -- | A regular file beneath workspace/private-data/.
 privateRegularInput :: Workspace -> String -> FilePath -> IO FilePath
@@ -550,12 +529,6 @@ composedImageInput root (Just elf) (Just publications) = do
   Just <$> either (ioError . userError . ("composed image: " ++)) pure (bindComposedImage elfBytes publicationsBytes)
 composedImageInput _ Nothing Nothing = pure Nothing
 composedImageInput _ _ _ = ioError (userError "--composed-elf and --composed-publications are required together")
-
--- | The owned frame step's presentation sites from the prelinked render-frame package.
-renderFramePresentation :: RenderOwnership -> Maybe FilePath -> IO (Maybe PresentationSites)
-renderFramePresentation OwnedRenderFrameStep (Just package) = Just <$> RamE2E.readPresentationSites package
-renderFramePresentation OwnedRenderFrameStep Nothing = ioError (userError "--render-frame-owned requires --modal75-prelinked")
-renderFramePresentation _ _ = pure Nothing
 
 validateVirtualSDImage :: Workspace -> VirtualSDImage -> IO VirtualSDImage
 validateVirtualSDImage root (VirtualSDImage supplied) = do
@@ -598,9 +571,7 @@ bindAddress IPv4Loopback = "127.0.0.1"
 selectedPayload :: Options -> Payload
 selectedPayload options = case ramPayloadOption options of
   BankD3Choice -> bankD3Payload
-  BankModal75Choice | renderOwnershipOption options == OwnedRenderFrameStep -> bankModalRenderFramePayload
-                    | renderOwnershipOption options == OwnedRenderSeams -> bankModalRenderPayload
-                    | menuValueOwnedOption options -> bankModalValuePayload
+  BankModal75Choice | menuValueOwnedOption options -> bankModalValuePayload
                     | menuEngineOwnedOption options -> bankModalEnginePayload
                     | otherwise -> bankModal75Payload
   BankLifecycleChoice -> bankLifecyclePayload
@@ -732,7 +703,7 @@ launch options = do
           _ -> pure Nothing
         prelinked <- traverse (privateDirectoryInput root "--modal75-prelinked") (prelinkedModalOption options)
         composed <- composedImageInput root (composedElfOption options) (composedPublicationsOption options)
-        presentation <- maybe (renderFramePresentation (renderOwnershipOption options) prelinked) (pure . Just . composedPresentationSites) composed
+        let presentation = composedPresentationSites <$> composed
         checkpointOverride <- lookupEnv "XM1_RAM_PUSH_CHECKPOINT_ROOT"
         let nandPath = case nand of Just (InstalledNand path) -> path; Nothing -> error "validated NAND missing"
             receiptPath = case receipt of Just (ReceiptDirectory path) -> path; Nothing -> error "validated receipt directory missing"

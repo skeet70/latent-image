@@ -2,25 +2,22 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | @render-pair-admission@ verifies the input identity of a render-pair role and the recorded
--- identity of its completed receipt, and imports a review-packet-bound stock receipt.
+-- identity of its completed receipt. The stock role fresh-boots the stock X-M1 1.50 DAT alone; the
+-- owned role fresh-boots a composed image.
 module Main (main) where
 
 import qualified Data.Aeson as J
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.Types as J
 import qualified Data.ByteString.Lazy as BL
-import Data.List (stripPrefix)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
-import Data.Word (Word32)
 import Emulation.RenderPairAdmission
-import Numeric (readHex)
 import System.Directory (doesDirectoryExist)
 import System.Environment (getArgs)
 import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
-import Text.Read (readMaybe)
 
 data Options = Options
   { optionName :: Maybe String
@@ -35,31 +32,20 @@ data Options = Options
   , optionNand :: Maybe FilePath
   , optionBootRom :: Maybe FilePath
   , optionRunDocument :: Maybe FilePath
-  , optionArchive :: Maybe FilePath
-  , optionArchiveSha :: Maybe String
-  , optionSourceIdentity :: Maybe FilePath
-  , optionChecker :: Maybe FilePath
-  , optionPrelinked :: Maybe FilePath
-  , optionPrelinkedBase :: Maybe Word32
-  , optionPrelinkedSize :: Maybe Word32
   , optionBindAdmission :: Maybe FilePath
   , optionReceipt :: Maybe FilePath
-  , optionPacket :: Maybe FilePath
-  , optionDestination :: Maybe FilePath
   , optionComposedDatSha :: Maybe String
   , optionComposedElf :: Maybe FilePath
   , optionComposedElfSha :: Maybe String
   , optionComposedPublications :: Maybe FilePath
   , optionComposedPublicationsSha :: Maybe String
-  , optionNoPush :: Bool
   }
 
 emptyOptions :: Options
 emptyOptions = Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-  Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
-  Nothing Nothing Nothing Nothing Nothing False
+  Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing
 
--- | X-M1 1.50 `FWUP0002.DAT`, the DAT a no-push stock role boots.
+-- | X-M1 1.50 `FWUP0002.DAT`, the DAT the stock role boots.
 stockDat :: Digest
 stockDat = either error id (parseDigest "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490")
 
@@ -72,39 +58,31 @@ main = do
       "verify" -> withExpected rest $ \expected -> withReceipt rest $ \directory ->
         verifyReceipt expected directory >>= report "reuse" expected
       "bind" -> withExpected rest $ \expected -> withReceipt rest $ \directory ->
-        bindReceipt expected directory GuestRun >>= report "bind" expected
-      "import" -> withExpected rest $ \expected -> withReceipt rest $ \directory -> withPacket rest $ \packet ->
-        withDestination rest $ \destination -> importReceipt expected packet directory destination >>= report "import" expected
+        bindReceipt expected directory >>= report "bind" expected
       _ -> usage
     [] -> usage
 
 reportInputs :: Expected -> Either String () -> IO ()
 reportInputs expected result = case result of
-  Left problem -> do
-    hPutStrLn stderr ("render-pair-admission: " ++ problem)
-    exitFailure
+  Left problem -> refuse problem
   Right () -> do
     putStrLn (jsonLine
       [ ("result", J.String "inputs")
       , ("name", J.String (expectedName expected))
       , ("role", J.String (roleText (expectedRole expected)))
       , ("trajectory_sha256", J.String (digestText (expectedTrajectorySha expected)))
-      , ("archive_sha256", maybe J.Null (J.String . digestText) (expectedArchiveSha expected))
       ])
     exitSuccess
 
 report :: String -> Expected -> Either String ReceiptIdentity -> IO ()
 report operation expected result = case result of
-  Left problem -> do
-    hPutStrLn stderr ("render-pair-admission: " ++ problem)
-    exitFailure
+  Left problem -> refuse problem
   Right identity -> do
     putStrLn (jsonLine
       [ ("result", J.String (T.pack operation))
       , ("name", J.String (expectedName expected))
       , ("role", J.String (roleText (expectedRole expected)))
       , ("trajectory_sha256", J.String (digestText (expectedTrajectorySha expected)))
-      , ("archive_sha256", maybe J.Null (J.String . digestText) (expectedArchiveSha expected))
       , ("checkpoint", J.String (checkpointText (identityCheckpoint identity)))
       , ("kernel_elf_sha256", J.String (digestText (identityKernelElf identity)))
       , ("observation_count", J.toJSON (identityObservationCount identity))
@@ -141,19 +119,18 @@ expectedFrom options = do
     nand <- required "nand" (optionNand options)
     bootRom <- required "boot-rom" (optionBootRom options)
     runDocument <- required "run-document" (optionRunDocument options)
-    archiveSha <- traverse (digestValue "archive-sha256") (optionArchiveSha options)
-    composed <- case (optionComposedDatSha options, optionComposedElf options, optionComposedElfSha options
-                     , optionComposedPublications options, optionComposedPublicationsSha options) of
-      (Nothing, Nothing, Nothing, Nothing, Nothing) -> Right Nothing
-      (Just dat, Just elf, Just elfSha, Just publications, Just publicationsSha) -> do
+    boot <- case (role, optionComposedDatSha options, optionComposedElf options, optionComposedElfSha options
+                 , optionComposedPublications options, optionComposedPublicationsSha options) of
+      (StockRole, Nothing, Nothing, Nothing, Nothing, Nothing) -> Right (NoPushStock stockDat)
+      (StockRole, _, _, _, _, _) -> Left "the stock role boots no composed image"
+      (OwnedRole, Just dat, Just elf, Just elfSha, Just publications, Just publicationsSha) -> do
         datDigest <- digestValue "composed-dat-sha256" dat
         elfDigest <- digestValue "composed-elf-sha256" elfSha
         publicationsDigest <- digestValue "composed-publications-sha256" publicationsSha
-        Right (Just (ComposedInputs datDigest elf elfDigest publications publicationsDigest))
-      _ -> Left "a composed image needs --composed-dat-sha256, --composed-elf, --composed-elf-sha256, --composed-publications and --composed-publications-sha256"
+        Right (ComposedImage (ComposedInputs datDigest elf elfDigest publications publicationsDigest))
+      (OwnedRole, _, _, _, _, _) -> Left "the owned role needs --composed-dat-sha256, --composed-elf, --composed-elf-sha256, --composed-publications and --composed-publications-sha256"
     pure Expected
       { expectedName = T.pack name
-      , expectedRole = role
       , expectedSourceCommit = CommitId (T.pack source)
       , expectedHeadCommit = CommitId (T.pack headCommit)
       , expectedSdk = sdk
@@ -164,16 +141,8 @@ expectedFrom options = do
       , expectedNand = nand
       , expectedBootRom = bootRom
       , expectedRunDocument = runDocument
-      , expectedArchive = optionArchive options
-      , expectedArchiveSha = archiveSha
-      , expectedSourceIdentity = optionSourceIdentity options
-      , expectedChecker = optionChecker options
-      , expectedPrelinked = optionPrelinked options
-      , expectedPrelinkedBase = optionPrelinkedBase options
-      , expectedPrelinkedSize = optionPrelinkedSize options
       , expectedPins = pins
-      , expectedComposed = composed
-      , expectedStockSession = if optionNoPush options then NoPushStock stockDat else PushedStock
+      , expectedBoot = boot
       }
  where
   required label = maybe (Left ("missing --" ++ label)) Right
@@ -201,16 +170,6 @@ withReceipt arguments action = case parseOptions arguments of
   Left problem -> refuse problem
   Right options -> maybe (refuse "missing --receipt") action (optionReceipt options)
 
-withPacket :: [String] -> (FilePath -> IO ()) -> IO ()
-withPacket arguments action = case parseOptions arguments of
-  Left problem -> refuse problem
-  Right options -> maybe (refuse "missing --packet") action (optionPacket options)
-
-withDestination :: [String] -> (FilePath -> IO ()) -> IO ()
-withDestination arguments action = case parseOptions arguments of
-  Left problem -> refuse problem
-  Right options -> maybe (refuse "missing --destination") action (optionDestination options)
-
 refuse :: String -> IO a
 refuse problem = do
   hPutStrLn stderr ("render-pair-admission: " ++ problem)
@@ -218,12 +177,10 @@ refuse problem = do
 
 usage :: IO a
 usage = do
-  hPutStrLn stderr "usage: render-pair-admission inputs|verify|bind|import EXPECTED [--receipt DIR] [--packet FILE] [--destination DIR]"
+  hPutStrLn stderr "usage: render-pair-admission inputs|verify|bind EXPECTED [--receipt DIR]"
   hPutStrLn stderr "EXPECTED: --name --role --source-commit --head-commit --sdk --fujimod-paths --trajectory --trajectory-sha256"
-  hPutStrLn stderr "          --firmware --nand --boot-rom --run-document"
-  hPutStrLn stderr "          [--archive --archive-sha256] [--source-identity FILE] [--checker FILE] [--bind-admission DIR]"
-  hPutStrLn stderr "          [--composed-dat-sha256 --composed-elf --composed-elf-sha256 --composed-publications --composed-publications-sha256]"
-  hPutStrLn stderr "          [--no-push: the stock role fresh-boots the stock X-M1 1.50 DAT alone]"
+  hPutStrLn stderr "          --firmware --nand --boot-rom --run-document [--bind-admission DIR]"
+  hPutStrLn stderr "          owned: --composed-dat-sha256 --composed-elf --composed-elf-sha256 --composed-publications --composed-publications-sha256"
   exitFailure
 
 parseOptions :: [String] -> Either String Options
@@ -242,36 +199,11 @@ parseOptions = go emptyOptions
   go options ("--nand" : value : rest) = go options {optionNand = Just value} rest
   go options ("--boot-rom" : value : rest) = go options {optionBootRom = Just value} rest
   go options ("--run-document" : value : rest) = go options {optionRunDocument = Just value} rest
-  go options ("--archive" : value : rest) = go options {optionArchive = Just value} rest
-  go options ("--archive-sha256" : value : rest) = go options {optionArchiveSha = Just value} rest
-  go options ("--source-identity" : value : rest) = go options {optionSourceIdentity = Just value} rest
-  go options ("--checker" : value : rest) = go options {optionChecker = Just value} rest
-  go options ("--prelinked" : value : rest) = go options {optionPrelinked = Just value} rest
-  go options ("--prelinked-base" : value : rest) = case readHexWord value of
-    Nothing -> Left ("--prelinked-base is not a hex word: " ++ value)
-    Just base -> go options {optionPrelinkedBase = Just base} rest
-  go options ("--prelinked-size" : value : rest) = case readSize value of
-    Nothing -> Left ("--prelinked-size is not a byte count: " ++ value)
-    Just size -> go options {optionPrelinkedSize = Just size} rest
   go options ("--bind-admission" : value : rest) = go options {optionBindAdmission = Just value} rest
   go options ("--receipt" : value : rest) = go options {optionReceipt = Just value} rest
-  go options ("--packet" : value : rest) = go options {optionPacket = Just value} rest
-  go options ("--destination" : value : rest) = go options {optionDestination = Just value} rest
   go options ("--composed-dat-sha256" : value : rest) = go options {optionComposedDatSha = Just value} rest
   go options ("--composed-elf" : value : rest) = go options {optionComposedElf = Just value} rest
   go options ("--composed-elf-sha256" : value : rest) = go options {optionComposedElfSha = Just value} rest
   go options ("--composed-publications" : value : rest) = go options {optionComposedPublications = Just value} rest
   go options ("--composed-publications-sha256" : value : rest) = go options {optionComposedPublicationsSha = Just value} rest
-  go options ("--no-push" : rest) = go options {optionNoPush = True} rest
   go _ (unexpected : _) = Left ("unexpected argument " ++ unexpected)
-
-readHexWord :: String -> Maybe Word32
-readHexWord text = case stripPrefix "0x" text of
-  Just digits | [(value, "")] <- readHex digits -> Just value
-  _ -> Nothing
-
-readSize :: String -> Maybe Word32
-readSize text = case stripPrefix "0x" text of
-  Just digits | [(value, "")] <- readHex digits -> Just value
-  Just _ -> Nothing
-  Nothing -> readMaybe text

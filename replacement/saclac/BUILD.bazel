@@ -21,14 +21,14 @@ _ARM_DEPS = {
     "xm1_display_scanout": "//replacement/display_scanout:fixed-bank-owned",
     "xm1_executable_loading": "//replacement/executable_loading:arm-root",
     "xm1_loading_policy": "//replacement/executable_loading:policy-fujimod-root",
-    "menu_engine": "//replacement/menu_engine:arm",
+    "menu_engine": "//replacement/menu_engine:arm-fixed-bank",
     "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank",
-    "menu_widgets": "//replacement/menu_widgets:arm",
+    "menu_widgets": "//replacement/menu_widgets:arm-fixed-bank",
     "modal_runtime": "//replacement/modal_runtime:arm-modal75-fixed-bank",
     "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank",
     "render_commands": "//replacement/render_commands:runtime-arm",
     "libm": "//replacement/render_commands:libm-arm",
-    "owned_menu": "//replacement/owned_menu:arm",
+    "owned_menu": "//replacement/owned_menu:arm-fixed-bank",
     "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
 }
 

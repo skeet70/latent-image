@@ -10,7 +10,6 @@ import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import qualified Data.Text as T
 import Data.Word (Word32)
-import qualified RenderStack as S
 import Replacement.ModalRuntime.MenuEnginePair
 import Replacement.ModalRuntime.RenderPair
 import Replacement.ModalRuntime.RenderObjectProvenance
@@ -194,21 +193,13 @@ main = do
       label row = case row of J.Object fields -> KM.lookup "label" fields; _ -> Nothing
       framed = sites (++ [frontStore])
       validates frame value = passes (J.parseEither (validateRenderDeclarations config OwnedRole frame) value)
-  check "a render-frame receipt declaring both owned publication sites passes" (validates (Just publication) framed)
-  check "a render-frame receipt without the owned front store fails" (not (validates (Just publication) declaration))
-  check "a render-frame receipt without the hand-off site fails"
+  check "a composed receipt declaring both owned publication sites passes" (validates (Just publication) framed)
+  check "a composed receipt without the owned front store fails" (not (validates (Just publication) declaration))
+  check "a composed receipt without the hand-off site fails"
     (not (validates (Just publication) (sites (filter ((/= Just (J.String "render-osd-buffer")) . label) . (++ [frontStore])))))
-  check "a render-frame receipt declaring another front store fails"
+  check "a composed receipt declaring another front store fails"
     (not (validates (Just (publication {publicationFrontStore = 0xa9ff70})) framed))
-  check "an owned front store without a render-frame package fails" (not (validates Nothing framed))
-  check "the render-frame record's presentation sites parse"
-    (J.parseEither parseFramePublication (J.object ["presentation" J..= J.object
-      [ "hand_off_return" J..= J.object ["pc" J..= ("0x00a9ff54" :: String),"word" J..= ("0xe8bd8010" :: String)]
-      , "front_store" J..= J.object ["pc" J..= ("0x00a9ff6c" :: String),"word" J..= ("0xe5c32160" :: String)] ]]) == Right publication)
-  check "a render-frame record with another hand-off word fails"
-    (not (passes (J.parseEither parseFramePublication (J.object ["presentation" J..= J.object
-      [ "hand_off_return" J..= J.object ["pc" J..= ("0x00a9ff54" :: String),"word" J..= ("0xe8bd8000" :: String)]
-      , "front_store" J..= J.object ["pc" J..= ("0x00a9ff6c" :: String),"word" J..= ("0xe5c32160" :: String)] ]]))))
+  check "an owned front store without a frame step fails" (not (validates Nothing framed))
   let pane = (entry TreeDraw) {hitSite=OtherSite "render-pane-entry",hitRegisters=(1,0,0,0),hitLr=Just 0x1158184}
       paneReturned = returned {hitSite=OtherSite "render-pane-return",hitMemory=take 1 (hitMemory returned) ++ [B.replicate 40 0] ++ drop 2 (hitMemory returned)}
       paneRun hits = renderDraws config OwnedRole [observation hits]
@@ -259,8 +250,8 @@ main = do
         Draw TreeDraw (memory18 liveKey freeKey liveState freeState liveGeometry) M.empty
       live18 = draw18 0x30 0x30 0 2 0
       reader18 liveKey freeKey liveState freeState liveGeometry =
-        [entry TreeDraw,hit "render-tree-adapter",returned {hitMemory=memory18 liveKey freeKey liveState freeState liveGeometry}]
-      compareReader18 draw = compareDrawsReader config18 [draw]
+        [entry TreeDraw,hit "render-tree-stock",returned {hitMemory=memory18 liveKey freeKey liveState freeState liveGeometry}]
+      compareReader18 draw = compareDrawsReaderRole StockRole config18 [draw]
   check "live bank15 key difference fails" (not (passes (compareDraws config18 [live18] [draw18 0x31 0x30 0 2 0])))
   check "live bank15 geometry difference fails" (not (passes (compareDraws config18 [live18] [draw18 0x30 0x30 0 2 1])))
   check "live bank15 allocation state difference fails" (not (passes (compareDraws config18 [live18] [draw18 0x30 0x30 1 2 0])))
@@ -286,29 +277,23 @@ main = do
   check "clock resource exempts object" (passes (compareDraws clockConfig [clockA] [clockB]))
   check "clock unset refuses object difference" (not (passes (compareDraws config [clockA] [clockB])))
   check "clock-only duplicate draw accepted" (passes (compareDraws clockConfig [clockA,clockB] [clockB]))
-  let bounds = S.RenderStackReport (S.RenderEntryReport 128 3416 1024) (S.RenderEntryReport 128 3720 1024) (S.RenderEntryReport 128 3984 1024)
-      baseline = (observation []) {observationPhase = "render-baseline"}
+  let baseline = (observation []) {observationPhase = "render-baseline"}
       end = observation owned
-  check "task stack admission passes" (passes (checkRenderStackObservations bounds [baseline,end]))
-  check "missing stack baseline fails" (not (passes (checkRenderStackObservations bounds [end])))
-  check "changed word above floor is reported" (checkRenderStackObservations bounds [baseline,stackWord 0xa4ce00 0xef0 end] == Right (StackReport (Just 0xa4d780) (Just 0xa4dcf0)))
-  check "whole-route changed-word mark below borrowed estimate remains a lower bound"
-    (checkRenderStackObservations bounds [baseline,stackWord 0xa4ce00 0x700 end] == Right (StackReport (Just 0xa4d780) (Just 0xa4d500)))
-  check "low entry SP fails" (not (passes (checkRenderStackObservations bounds [baseline,observation [(entry TreeDraw) {hitSp = Just 0xa4ce10}]])))
-  check "low entry SP fails for every caller" (not (passes (checkRenderStackObservations bounds [baseline,observation [(entry PickerDraw) {hitLr = Just 0x1169308,hitSp = Just 0xa4ce10}]])))
-  check "snapshot change inside existing bottom guard fails" (not (passes (checkRenderStackObservations bounds [baseline,stackWord 0xa4ce00 0 end])))
+  check "task 33 stack check passes" (passes (checkRetainedRenderStackObservations [baseline,end]))
+  check "missing stack baseline fails" (not (passes (checkRetainedRenderStackObservations [end])))
+  check "the lowest changed task 33 word is the high-water mark"
+    (checkRetainedRenderStackObservations [baseline,stackWord 0xa4ce00 0xef0 end] == Right (StackReport Nothing (Just 0xa4dcf0)))
+  check "snapshot change inside existing bottom guard fails" (not (passes (checkRetainedRenderStackObservations [baseline,stackWord 0xa4ce00 0 end])))
   let moved = end {observationReads = [(name,if name == "task-records" then put (32*56+8) (0x4005c3ac - 40) bytes else bytes) | (name,bytes) <- observationReads end]}
-  check "moved descriptor fails" (not (passes (checkRenderStackObservations bounds [baseline,moved])))
+  check "moved descriptor fails" (not (passes (checkRetainedRenderStackObservations [baseline,moved])))
   let shifted hits = observationAt 0xa4be00 hits
       shiftedEntry = (entry TreeDraw) {hitSp = Just 0xa4cc00, hitMemory = take 7 (hitMemory (entry TreeDraw)) ++ [recordAt 0xa4be00]}
       shiftedOwned = [shiftedEntry,(hit "render-tree-adapter") {hitSp = Just 0xa4cc00},returned]
       shiftedBaseline = (shifted []) {observationPhase = "render-baseline"}
   check "task records that move task 33's stack 0x1000 lower move the check with it"
-    (checkRenderStackObservations bounds [shiftedBaseline,stackWord 0xa4be00 0xef0 (shifted shiftedOwned)] == Right (StackReport (Just 0xa4c780) (Just 0xa4ccf0)))
-  check "an entry sp in the stock extent but above the captured stack fails"
-    (not (passes (checkRenderStackObservations bounds [shiftedBaseline,shifted [shiftedEntry {hitSp = Just 0xa4dc00}]])))
+    (checkRetainedRenderStackObservations [shiftedBaseline,stackWord 0xa4be00 0xef0 (shifted shiftedOwned)] == Right (StackReport Nothing (Just 0xa4ccf0)))
   check "a seam's creation record differing from the captured one fails"
-    (not (passes (checkRenderStackObservations bounds [shiftedBaseline,shifted [(entry TreeDraw) {hitSp = Just 0xa4cc00}]])))
+    (not (passes (checkRetainedRenderStackObservations [shiftedBaseline,shifted [(entry TreeDraw) {hitSp = Just 0xa4cc00}]])))
   let stage name lr registers = (hit name) {hitLr = Just lr, hitRegisters = registers}
       stockStage = [observation [stage "render-draw-root-entry" 0x1159000 (5,9,9,9), stage "render-pane-entry" 0x1158184 (5,2,0,0), stage "render-pane-entry" 0x11586e8 (6,1,0,0)]]
       composedStage hits = [observation hits]
@@ -350,13 +335,13 @@ main = do
   let ownedHandoff buffer = (handoff buffer) {hitLr = Just 0xa9ff54}
       ownedIncrement n = (hit "frame-owned-osd-increment") {hitRegisters = (0,0,n,0)}
       ownedOsd = observation [ownedHandoff 0x4228c800,ownedIncrement 1,handoff 0x423de000,increment 2]
-  check "render-frame OSD accepts the package's hand-off return and front store beside stock frames"
+  check "frame step OSD accepts the owned hand-off return and front store beside stock frames"
     (osdInputs (Just publication) [ownedOsd] == osdInputs Nothing [osd])
-  check "owned publication sites without the render-frame package give no front"
+  check "owned publication sites without a frame step give no front"
     (osdInputs Nothing [observation [ownedHandoff 0x4228c800,ownedIncrement 1]] == Right [])
-  check "render-frame OSD hand-off without its front store fails"
+  check "frame step OSD hand-off without its front store fails"
     (not (passes (osdInputs (Just publication) [endingOne [ownedHandoff 0x4228c800]])))
-  check "render-frame OSD front store without its hand-off fails"
+  check "frame step OSD front store without its hand-off fails"
     (not (passes (osdInputs (Just publication) [endingOne [ownedIncrement 1]])))
   let beforeDraw = (observation []) {observationPhase = "before"}
       afterDraw = osd {observationPhase = "after"}
@@ -365,7 +350,7 @@ main = do
     [ ("before",J.object ["front_byte" J..= (0 :: Int),"buffers" J..= ([0x423de000,0x4228c800] :: [Word32]),"increments" J..= (0 :: Int)])
     , ("after",J.object ["front_byte" J..= (0 :: Int),"buffers" J..= ([0x423de000,0x4228c800] :: [Word32]),"increments" J..= (2 :: Int)]) ])
   ownedFront <- osdInputsReader (Just publication) (map readerFor [beforeDraw,ownedOsd {observationPhase = "after"}])
-  check "streaming render-frame OSD accepts the owned publication pair" (ownedFront == earlyFront)
+  check "streaming frame step OSD accepts the owned publication pair" (ownedFront == earlyFront)
   bufferDrift <- osdInputsReader Nothing (map readerFor [beforeDraw,osd,endingOne [handoff 0x4228d000,increment 1]])
   check "later buffer replacement refuses streaming front evidence" (not (passes bufferDrift))
   let pool = B.concat [le address <> B.replicate 20 0 | address <- [0x43386000,0x4342ec00,0x434d7800,0x43580400,0,0,0]]

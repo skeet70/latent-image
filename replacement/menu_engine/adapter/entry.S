@@ -2,12 +2,13 @@
 .arm
 
 @ The published branch at 0x00bf95c8 lands here with the stage event in r0-r3;
-@ rb_menu_engine_apply returns FUN_00bf95c8's result. The engine runs on its
-@ own stack, [__rb_menu_engine_stack_limit, __rb_menu_engine_stack_top), above
-@ the painted guard band [__rb_menu_engine_stack_bottom,
-@ __rb_menu_engine_stack_limit) (menu/recipe_bank_ram_engine.ld). An entry
-@ while the stack is in use halts with HaltClass::EngineBusy and the entering
-@ call's return address; a band word other than RB_MENU_ENGINE_STACK_PAINT at
+@ rb_menu_engine_apply returns FUN_00bf95c8's result. The caller's lr stays on
+@ the caller's stack while the engine runs on its own stack,
+@ [__rb_menu_engine_stack_limit, __rb_menu_engine_stack_top), above the painted
+@ guard band [__rb_menu_engine_stack_bottom, __rb_menu_engine_stack_limit)
+@ (menu/recipe_bank_ram_engine.ld). The busy word is taken with ldrex/strex; an
+@ entry while it is held halts with HaltClass::EngineBusy and the entering
+@ call's return address. A band word other than RB_MENU_ENGINE_STACK_PAINT at
 @ return halts with HaltClass::EngineStackGuard and that word's address. A frame
 @ larger than the band can step over it, and the band is read only at return.
 .equ RB_UNIT_MENU_DISPATCH, 2
@@ -21,14 +22,17 @@
 .global rb_menu_engine_entry
 .type rb_menu_engine_entry,%function
 rb_menu_engine_entry:
+    push    {lr}
     movw    r12, #:lower16:rb_menu_engine_stack_state
     movt    r12, #:upper16:rb_menu_engine_stack_state
-    str     lr, [r12, #8]
-    ldr     lr, [r12]
+1:
+    ldrex   lr, [r12]
     cmp     lr, #0
     bne     .Lrb_menu_engine_busy
-    mov     lr, #1
-    str     lr, [r12]
+    strex   lr, r12, [r12]
+    cmp     lr, #0
+    bne     1b
+    dmb
     str     sp, [r12, #4]
     movw    r12, #:lower16:__rb_menu_engine_stack_top
     movt    r12, #:upper16:__rb_menu_engine_stack_top
@@ -49,12 +53,12 @@ rb_menu_engine_entry:
     movw    r12, #:lower16:rb_menu_engine_stack_state
     movt    r12, #:upper16:rb_menu_engine_stack_state
     ldr     sp, [r12, #4]
-    ldr     lr, [r12, #8]
     mov     r1, #0
+    dmb
     str     r1, [r12]
-    bx      lr
+    pop     {pc}
 .Lrb_menu_engine_busy:
-    ldr     r2, [r12, #8]
+    ldr     r2, [sp]
     mov     r1, #RB_HALT_ENGINE_BUSY
     mov     r0, #RB_UNIT_MENU_DISPATCH
     bl      rb_unit_halt
@@ -65,13 +69,13 @@ rb_menu_engine_entry:
     bl      rb_unit_halt
 .size rb_menu_engine_entry, .-rb_menu_engine_entry
 
-@ Busy word, the caller's sp and the caller's lr.
+@ The busy word (nonzero while held) and the caller's sp below its saved lr.
 .section .data.rb_menu_engine_stack_state,"aw",%progbits
 .balign 4
 .global rb_menu_engine_stack_state
 .type rb_menu_engine_stack_state,%object
 rb_menu_engine_stack_state:
-    .word   0, 0, 0
+    .word   0, 0
 .size rb_menu_engine_stack_state, .-rb_menu_engine_stack_state
 
 .macro RB_MENU_ENGINE_CALL name, addr
@@ -131,13 +135,14 @@ __aeabi_memclr8:
     bx      lr
 .size __aeabi_memclr4, .-__aeabi_memclr4
 
-@ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Stores them and the caller's lr after the
-@ magic `RBHL`, then stops at the traced rb_unit_halt_site.
+@ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Masks IRQ and FIQ, stores them and the
+@ caller's lr after the magic `RBHL`, then stops at the traced rb_unit_halt_site.
 .section .text.rb_menu_engine_unit_halt,"ax",%progbits
 .balign 4
 .global rb_unit_halt
 .type rb_unit_halt,%function
 rb_unit_halt:
+    cpsid   if
     movw    r12, #:lower16:rb_unit_halt_record
     movt    r12, #:upper16:rb_unit_halt_record
     str     r0, [r12, #4]

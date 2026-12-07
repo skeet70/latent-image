@@ -11,7 +11,6 @@ import Emulation.EmulatorSlot (pinExecutable)
 import Emulation.LiveSettings (LiveSettingChange (..), liveSettingChange, liveSettings)
 import Emulation.Sha256 (parseSha256Hex, sha256, sha256Hex)
 import EmulatorUsb (InstalledObservationIdentity (..))
-import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
 import Data.Aeson (Value (..), decodeStrict, encode, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
@@ -61,143 +60,9 @@ refuses label arguments = do
   result <- try (Viewer.parseCommand arguments) :: IO (Either IOException Viewer.Command)
   check label (either (const True) (const False) result)
 
-renderFramePresentation :: IO ()
-renderFramePresentation = do
-  scratch <- maybe getTemporaryDirectory pure =<< lookupEnv "TEST_TMPDIR"
-  let site :: String -> String -> Value
-      site pc word = object ["pc" .= pc, "word" .= word]
-      ownedSites =
-        [ ("after_wait", site "0x04010a40" "0xe1a04000"), ("finish", site "0x04010b04" "0xe1a00004")
-        , ("hand_off_return", site "0x04010c10" "0xe8bd8010"), ("front_store", site "0x04010c40" "0xe5c32160") ]
-      -- The owned sites with `changes` applied: `Nothing` drops a site, `Just` replaces it.
-      sitesWith changes = object
-        [name .= value | (name, base) <- ownedSites, Just value <- [maybe (Just base) id (lookup name changes)]]
-      sites = sitesWith []
-      record presentation = object $
-        [ "symbol" .= String "rb_render_frame_record", "address" .= String "0x04012000", "bytes" .= (120 :: Int)
-        , "layout" .= (1 :: Int), "scanout_latch" .= object ["bridge" .= String "0x04013000", "delivery" .= String "0x04013100"] ]
-        ++ ["presentation" .= value | Just value <- [presentation]]
-      publication :: String -> String -> String -> Value
-      publication address old new = object
-        ["address" .= address, "old" .= old, "new" .= new, "phase" .= String "activation", "core" .= String "unknown"]
-      engine = publication "0x00bf95c8" "0xe92d4ff0" "0xea0e5a8c"
-      frame = publication "0x006d7920" "0xe92d49f0" "0xea4cd0c6"
-      manifest rows = object ["schema" .= (1 :: Int), "publications" .= (rows :: [Value])]
-      package name recordValue manifestValue = do
-        let directory = scratch </> ("render-frame-package-" ++ name)
-        createDirectoryIfMissing True directory
-        forM_ recordValue $ \value -> BL.writeFile (directory </> "render-frame-record.json") (encode value)
-        BL.writeFile (directory </> "ram-push-manifest.json") (encode manifestValue)
-        pure directory
-      derive ownership directory =
-        try (Viewer.renderFramePresentation ownership directory) :: IO (Either IOException (Maybe PresentationSites))
-      expected = PresentationSites 0xea4cd0c6
-        (PresentationInstruction 0x04010a40 0xe1a04000) (PresentationInstruction 0x04010b04 0xe1a00004)
-        (PresentationInstruction 0x04010c10 0xe8bd8010) (PresentationInstruction 0x04010c40 0xe5c32160)
-      bridgeSettings configured = E2E.E2ESettings
-        { E2E.relinkMode = E2E.UnreviewedRelink E2E.EnforceAllowlist
-        , E2E.bootMode = E2E.FreshBoot
-        , E2E.checkpointRoot = "checkpoints"
-        , E2E.segmentSelection = Nothing
-        , E2E.pushMode = E2E.RamPush
-        , E2E.e2ePayload = E2E.bankD3Payload
-        , E2E.attachHold = E2E.NoAttachHold
-        , E2E.flashUiConversion = E2E.StrictUiConversion
-        , E2E.emulationCardMode = E2E.Cardless
-        , E2E.fixedSceneFrame = Nothing
-        , E2E.cardAttachKey = Nothing
-        , E2E.emulationRuntime = E2E.FujiModRuntime (E2E.FujiModBridge "bridge" "run.json" "boot.bin")
-        , E2E.firmwareSource = "firmware.dat"
-        , E2E.experimentReads = []
-        , E2E.modalDiagnostic = NoModalDiagnostic
-        , E2E.modalLifetimeGuard = ContinuousModalLifetimeGuard
-        , E2E.modalOwnedPackage = Nothing
-        , E2E.prelinkedModalBuild = Nothing
-        , E2E.afOwnershipPlanFile = Nothing
-        , E2E.afOwnershipControl = False
-        , E2E.presentationSites = configured
-        , E2E.ramCapture = E2E.NoRamCapture
-        , E2E.stackObservation = Nothing
-        , E2E.resetObservation = Nothing
-        , E2E.lzDiagnostics = E2E.noLzDiagnostics
-        }
-      bridge configured = E2E.sessionBridge configured "python" "installed.dat" "adjustment.bin" E2E.FreshBoot "receipt"
-      refused = either (const True) (const False)
-  good <- package "good" (Just (record (Just sites))) (manifest [engine, frame])
-  derived <- derive Viewer.OwnedRenderFrameStep (Just good)
-  check "the owned frame step derives its presentation sites from the package" (either (const False) (== Just expected) derived)
-  retained <- derive Viewer.RetainedRender (Just good)
-  check "other render roles carry no presentation sites" (either (const False) (== Nothing) retained)
-  (_, arguments) <- bridge (bridgeSettings (Just expected))
-  let sent = case dropWhile (/= "--presentation-sites") arguments of
-        _ : value : _ -> decodeStrict (BC.pack value)
-        _ -> Nothing
-  check "the FujiMod bridge receives the derived presentation sites"
-    (sent == Just (object (("published_enter" .= String "0xea4cd0c6") : [name .= value | (name, value) <- ownedSites])))
-  (_, unconfigured) <- bridge (bridgeSettings Nothing)
-  check "an unconfigured bridge receives no presentation sites" ("--presentation-sites" `notElem` unconfigured)
-  retainedBridge <- try (bridge ((bridgeSettings (Just expected)) { E2E.emulationRuntime = E2E.RetainedRuntime }))
-    :: IO (Either IOException (FilePath, [String]))
-  check "retained bridges refuse owned presentation sites" (refused retainedBridge)
-  (_, capturing) <- bridge ((bridgeSettings Nothing) { E2E.ramCapture = E2E.CaptureRam })
-  check "a RAM-capturing session passes --capture-ram to the FujiMod bridge" ("--capture-ram" `elem` capturing)
-  check "an ordinary session does not capture RAM" ("--capture-ram" `notElem` unconfigured)
-  retainedCapture <- try (bridge ((bridgeSettings Nothing) { E2E.ramCapture = E2E.CaptureRam, E2E.emulationRuntime = E2E.RetainedRuntime }))
-    :: IO (Either IOException (FilePath, [String]))
-  check "retained bridges refuse RAM capture" (refused retainedCapture)
-  let observation = "{\"stack\":[10969384,11002152],\"band\":[10969384,10995752],\"paint\":43}"
-  stackRequest <- either (ioError . userError) pure (E2E.parseStackObservation observation)
-  (_, observing) <- bridge ((bridgeSettings Nothing) { E2E.stackObservation = Just stackRequest })
-  let forwarded = case dropWhile (/= "--stack-observation") observing of
-        _ : value : _ -> decodeStrict (BC.pack value) :: Maybe Value
-        _ -> Nothing
-  check "an observing session passes its stack, band and paint to the FujiMod bridge"
-    (forwarded == decodeStrict (BC.pack observation))
-  check "an ordinary session observes no stack" ("--stack-observation" `notElem` unconfigured)
-  checkpointObservation <- try (E2E.sessionBridge ((bridgeSettings Nothing) { E2E.stackObservation = Just stackRequest })
-    "python" "installed.dat" "adjustment.bin" E2E.CheckpointedBoot "receipt") :: IO (Either IOException (FilePath, [String]))
-  check "a stack observation refuses a checkpointed boot" (refused checkpointObservation)
-  (_, resetting) <- bridge ((bridgeSettings Nothing) { E2E.resetObservation = Just (E2E.ResetObservation "spec.json") })
-  check "a reset observation passes its spec to the FujiMod bridge" (["--reset-observation", "spec.json"] `isInfixOf` resetting)
-  check "an ordinary session arms no reset observation" ("--reset-observation" `notElem` unconfigured)
-  checkpointReset <- try (E2E.sessionBridge ((bridgeSettings Nothing) { E2E.resetObservation = Just (E2E.ResetObservation "spec.json") })
-    "python" "installed.dat" "adjustment.bin" E2E.CheckpointedBoot "receipt") :: IO (Either IOException (FilePath, [String]))
-  check "a reset observation refuses a checkpointed boot" (refused checkpointReset)
-  check "a stack observation refuses a band outside its stack"
-    (refused (E2E.parseStackObservation "{\"stack\":[10969384,11002152],\"band\":[10969380,10995752],\"paint\":43}"))
-  check "a stack observation refuses an empty extent"
-    (refused (E2E.parseStackObservation "{\"stack\":[11002152,10969384],\"band\":[10969384,10995752],\"paint\":43}"))
-  (_, diagnosed) <- bridge ((bridgeSettings Nothing) { E2E.lzDiagnostics = E2E.LzDiagnostics True (Just 0x43e40000) })
-  check "LZ diagnostics reach the FujiMod bridge"
-    ("--lz-clock-gate" `elem` diagnosed && ["--lz-withhold-destination", "0x43e40000"] `isInfixOf` diagnosed)
-  check "an ordinary session sends no LZ diagnostics"
-    (not (any (`elem` unconfigured) ["--lz-clock-gate", "--lz-withhold-destination"]))
-  retainedDiagnosed <- try (bridge ((bridgeSettings Nothing) { E2E.lzDiagnostics = E2E.LzDiagnostics True Nothing, E2E.emulationRuntime = E2E.RetainedRuntime }))
-    :: IO (Either IOException (FilePath, [String]))
-  check "retained bridges refuse LZ diagnostics" (refused retainedDiagnosed)
-  absent <- derive Viewer.OwnedRenderFrameStep Nothing
-  check "the owned frame step refuses a missing prelinked package" (refused absent)
-  let malformed =
-        [ ("missing-record", Nothing, manifest [frame])
-        , ("missing-presentation", Just (record (Nothing :: Maybe Value)), manifest [frame])
-        , ("missing-finish", Just (record (Just (sitesWith [("finish", Nothing)]))), manifest [frame])
-        , ("missing-hand-off-return", Just (record (Just (sitesWith [("hand_off_return", Nothing)]))), manifest [frame])
-        , ("missing-front-store", Just (record (Just (sitesWith [("front_store", Nothing)]))), manifest [frame])
-        , ("unprefixed-pc", Just (record (Just (sitesWith [("after_wait", Just (site "04010a40" "0xe1a04000"))]))), manifest [frame])
-        , ("wide-word", Just (record (Just (sitesWith [("after_wait", Just (site "0x04010a40" "0x1e1a04000"))]))), manifest [frame])
-        , ("numeric-pc", Just (record (Just (sitesWith [("after_wait", Just (object ["pc" .= (0x04010a40 :: Int), "word" .= String "0xe1a04000"]))]))), manifest [frame])
-        , ("unpublished-entry", Just (record (Just sites)), manifest [engine])
-        , ("twice-published-entry", Just (record (Just sites)), manifest [frame, frame])
-        , ("foreign-entry-word", Just (record (Just sites)), manifest [publication "0x006d7920" "0xe92d41f0" "0xea4cd0c6"]) ]
-  forM_ malformed $ \(name, recordValue, manifestValue) -> do
-    directory <- package name recordValue manifestValue
-    outcome <- derive Viewer.OwnedRenderFrameStep (Just directory)
-    check ("the owned frame step refuses a " ++ name ++ " package") (refused outcome)
-
 main :: IO ()
 main = do
   observedInstallProofs
-  renderFramePresentation
   let keeper = ["--property-allocation-keeper", "--cardless", "--fujimod", "--fresh-boot"
         , "--allocation-image4", "image4.bin", "--allocation-contract", "composition.json"]
   held <- acceptedOptions keeper
@@ -596,31 +461,13 @@ main = do
   forM_ [stock ++ [scoped, engine] ++ owned, engine : owned ++ scoped : stock] $ \arguments -> do
     candidate <- acceptedOptions arguments
     check "the owned engine selects the scoped payload with the engine" (Viewer.menuEngineOwnedOption candidate && Viewer.ramPayloadOption candidate == Viewer.BankModal75Choice)
-    check "default engine selection excludes render" (Viewer.renderOwnershipOption candidate == Viewer.RetainedRender)
     check "default engine role retains 225 publications" (payloadPublicationCount (Viewer.selectedPayload candidate) == 225)
-  render <- acceptedOptions (stock ++ [scoped, engine, "--render-owned"] ++ owned)
-  check "render flag selects the composed render role" (Viewer.renderOwnershipOption render == Viewer.OwnedRenderSeams && Viewer.menuEngineOwnedOption render)
-  check "render role selects 228 publications" (payloadPublicationCount (Viewer.selectedPayload render) == 228)
-  refuses "render requires engine" (stock ++ [scoped,"--render-owned"] ++ owned)
-  refuses "render requires archive" (stock ++ [scoped,engine,"--render-owned"])
-  refuses "render flag refuses duplicates" (stock ++ [scoped,engine,"--render-owned","--render-owned"] ++ owned)
-  frame <- acceptedOptions (stock ++ [scoped, engine, "--render-frame-owned"] ++ owned ++ ["--modal75-prelinked", "prelinked"])
-  refuses "frame requires the prelinked package" (stock ++ [scoped,engine,"--render-frame-owned"] ++ owned)
-  check "frame flag selects the render-frame role" (Viewer.renderOwnershipOption frame == Viewer.OwnedRenderFrameStep && Viewer.menuEngineOwnedOption frame)
-  check "render-frame role selects 240 publications" (payloadPublicationCount (Viewer.selectedPayload frame) == 240)
-  refuses "frame requires engine" (stock ++ [scoped,"--render-frame-owned"] ++ owned)
-  refuses "frame requires archive" (stock ++ [scoped,engine,"--render-frame-owned"])
-  refuses "frame excludes render" (stock ++ [scoped,engine,"--render-owned","--render-frame-owned"] ++ owned)
-  refuses "frame excludes render in reverse order" (stock ++ [scoped,engine,"--render-frame-owned","--render-owned"] ++ owned)
-  refuses "frame excludes value" (stock ++ [scoped,engine,"--render-frame-owned","--menu-value-owned"] ++ owned)
   value <- acceptedOptions (stock ++ [scoped, engine, "--menu-value-owned"] ++ owned)
   check "value flag selects the owned value role"
-    (Viewer.menuValueOwnedOption value && Viewer.menuEngineOwnedOption value && Viewer.renderOwnershipOption value == Viewer.RetainedRender)
+    (Viewer.menuValueOwnedOption value && Viewer.menuEngineOwnedOption value)
   check "value role selects 226 publications" (payloadPublicationCount (Viewer.selectedPayload value) == 226)
   refuses "value requires engine" (stock ++ [scoped,"--menu-value-owned"] ++ owned)
   refuses "value requires archive" (stock ++ [scoped,engine,"--menu-value-owned"])
-  refuses "value excludes render" (stock ++ [scoped,engine,"--render-owned","--menu-value-owned"] ++ owned)
-  refuses "value excludes render in reverse order" (stock ++ [scoped,engine,"--menu-value-owned","--render-owned"] ++ owned)
   refuses "value flag refuses duplicates" (stock ++ [scoped,engine,"--menu-value-owned","--menu-value-owned"] ++ owned)
   scopedOwned <- acceptedOptions (stock ++ [scoped] ++ owned)
   check "the owned modal role alone carries no engine" (not (Viewer.menuEngineOwnedOption scopedOwned))

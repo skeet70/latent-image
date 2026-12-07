@@ -69,7 +69,7 @@ xm1_rust_rlib(
     env = {
         "RB_MODAL75_TABLE": "$$PWD/$(location //replacement/bank/tables:modal75-table.rs)",
     },
-    rlib_deps = {"menu_engine": "//replacement/menu_engine:arm"},
+    rlib_deps = {"menu_engine": "//replacement/menu_engine:arm-fixed-bank"},
     rustc_flags = [
         "-C",
         "target-feature=+strict-align",

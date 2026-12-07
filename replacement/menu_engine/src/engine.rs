@@ -210,6 +210,7 @@ pub enum Effect {
     StoreFromBlock { slot: SnapshotSlot },
     /// The installed bank's `rb_bank_page_entry` work at each call of
     /// `0xbfa800` (`menu/recipe_bank_arm.S`), before `0xbfa800` runs.
+    #[cfg(not(rb_fixed_bank))]
     PageEntry,
     /// `FUN_0061c91c(property, value, 0)`.
     PropertyWrite { property: PropertyId, value: RowIndex },
@@ -892,6 +893,7 @@ impl<'a, R: Rules, S: EngineServices, P: DerefMut<Target = EngineState>> Machine
 
     /// `0xbfa800(kind, node, direction)`.
     fn open_rows(&mut self, mode: OpenMode, node_word: StageNode, direction: Direction) -> Result<Opened, Refusal> {
+        #[cfg(not(rb_fixed_bank))]
         self.perform(Effect::PageEntry);
         let fixed = self.current()?.availability == Availability::Fixed;
         self.state.total = RowCount::new(self.count(CountMode::All)?);
