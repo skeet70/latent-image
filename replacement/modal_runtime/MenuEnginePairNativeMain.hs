@@ -413,13 +413,16 @@ caseSpec context role scenario =
     , caseExit = GuestAddress (fromIntegral (layoutBase exitArea))
     , caseRegions = shared ++ code
     , caseFunctions = map (\(address, size) -> (GuestAddress (fromIntegral address), size)) functions
-    , caseInitial = [(R0, k), (R1, n), (R2, i), (R3, e)] ++ calleeSaved ++ [(R12, 0), (Sp, stackPointer), (Lr, layoutBase exitArea), (Cpsr, 0x10)]
+    , caseInitial = [(R0, k), (R1, n), (R2, i), (R3, e)] ++ calleeSaved ++ [(R12, 0), (Sp, stackPointer), (Lr, layoutBase exitArea), (Cpsr, 0x13)]
     , caseExpectedStatus = Returned
     , caseExpectedRegisters = calleeSaved ++ [(Sp, stackPointer)]
     , caseExpectedMemory = []
     , caseIgnoredMemory = []
     , caseCp14Identity = Nothing
-    , caseKernel = Nothing
+    -- Tasks run in SVC mode; the owned role is a kernel case so the wrapper's ldrex/strex execute.
+    , caseKernel = case role of
+        Original -> Nothing
+        Owned -> Just (KernelCase plainLimit (Just (GuestAddress (fromIntegral (contextHaltSite context)))) Nothing Nothing Nothing [] [] Nothing Nothing)
     }
  where
   (k, n, i, e) = scenarioEvent scenario
@@ -648,8 +651,18 @@ main = do
   putStrLn ("EngineStack: engine " ++ show stack ++ " on the engine stack, modal " ++ show modal ++ ", " ++ boundText)
   putStrLn ("owned engine stack path: " ++ unwords [S.frameSymbol frame ++ "=" ++ show (S.frameBytes frame) | frame <- S.pathFrames path])
   createDirectoryIfMissing True output
-  let layout = EngineStackLayout (symbol "rb_menu_engine_stack_state") (symbol "__rb_menu_engine_stack_bottom") (symbol "__rb_menu_engine_stack_limit") (symbol "__rb_menu_engine_stack_top")
-      context = Context runner output id4 id5 loader patched (dedupe functions) (symbol "rb_menu_engine_entry") (symbol "rb_unit_halt_site") (symbol "rb_unit_halt_record") layout
+  -- The owned role declares the functions direct branches reach from the wrapper, its halt and `rb_menu_engine_apply`.
+  let owner target = find (\(start, size) -> start <= target && target < start + size) functions
+      callees (start, size) =
+        [ function | at <- [start, start + 4 .. start + size - 4], Just instruction <- [ELF.wordAt elf at]
+        , Just target <- [ELF.directBranchTarget at instruction], Just function <- [owner target] ]
+      close seen [] = seen
+      close seen (function : rest)
+        | function `elem` seen = close seen rest
+        | otherwise = close (function : seen) (callees function ++ rest)
+      reached = close [] [function | name <- ["rb_menu_engine_entry", "rb_unit_halt", "rb_menu_engine_apply"], Just function <- [owner (symbol name)]]
+      layout = EngineStackLayout (symbol "rb_menu_engine_stack_state") (symbol "__rb_menu_engine_stack_bottom") (symbol "__rb_menu_engine_stack_limit") (symbol "__rb_menu_engine_stack_top")
+      context = Context runner output id4 id5 loader patched (dedupe reached) (symbol "rb_menu_engine_entry") (symbol "rb_unit_halt_site") (symbol "rb_unit_halt_record") layout
   outcomes <- forM scenarios (runScenario context)
   control <- runControl context
   natives <- forM (nativeCases layout) (runNative context)
