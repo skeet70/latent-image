@@ -2,8 +2,11 @@
 module Replacement.Saclac.Task43Transfers
   ( Code (..)
   , codeFrom
+  , Link (..)
+  , isolated
   , Produced (..)
   , produce
+  , trace
   , joinPoint
   , computedBranches
   , hex
@@ -11,8 +14,8 @@ module Replacement.Saclac.Task43Transfers
 
 import qualified A32
 import Control.Monad (unless, when)
-import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.State.Strict (StateT, evalStateT, get, put)
+import Control.Monad.Trans.State.Strict (State, evalState, get, put)
+import Data.Bifunctor (first)
 import Data.Bits (complement, shiftL, (.&.), (.|.))
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
@@ -30,8 +33,26 @@ codeFrom start words' = Code start instructions branches
   branches = M.fromListWith (flip (++))
     [(target, [address]) | (address, A32.Branch _ False target) <- M.toList instructions, M.member target instructions]
 
--- | A value the transfer register holds at the site, and the literal it was loaded from.
-data Produced = Produced {producedValue :: Word32, producedLiteral :: Maybe Word32} deriving (Eq, Ord, Show)
+-- | What a trace may follow out of the function holding the site.
+data Link = Link
+  { -- | A word of the link.
+    linkWord :: Word32 -> Maybe Word32
+    -- | The code of the function containing an address.
+  , linkFunction :: Word32 -> Maybe Code
+    -- | The direct branches to a function start, or `Nothing` when a data word holds the start's address.
+  , linkCallers :: Word32 -> Maybe [Word32]
+    -- | The words of the linked data object starting at an address.
+  , linkTable :: Word32 -> Maybe [Word32]
+  }
+
+-- | A link that resolves literals only.
+isolated :: (Word32 -> Maybe Word32) -> Link
+isolated wordAt = Link wordAt (const Nothing) (const Nothing) (const Nothing)
+
+-- | A value the transfer register holds at the site, the literal it was loaded from, and the linked table it is a
+-- word of.
+data Produced = Produced {producedValue :: Word32, producedLiteral :: Maybe Word32, producedTable :: Maybe Word32}
+  deriving (Eq, Ord, Show)
 
 -- | Addresses of instructions that branch through a computed address inside the function: a data-processing write
 -- to PC, or a PC load or block load not based on SP.
@@ -71,39 +92,50 @@ fallsThrough instruction = case instruction of
   A32.DataProcessing cond op _ (A32.Reg 15) _ _ | op `notElem` [A32.TST, A32.TEQ, A32.CMP, A32.CMN] -> not (always cond)
   _ -> True
 
-type Visit = (Word32, Int, Maybe (A32.Cond, Bool))
+type Visit = (Word32, Word32, Int, Maybe (A32.Cond, Bool))
 
--- | Every value the register holds at the site, collected over every incoming path within the function. A
--- conditional write splits the path into one where its condition held and one where it did not; earlier
--- conditional instructions under the same flags follow that outcome. `Nothing` when a path reaches the function
--- entry or an instruction whose effect on the register is not tracked, when a loop changes the register, or when
--- the walk exceeds its budget. `wordAt` reads the literal words the code loads.
-produce :: (Word32 -> Maybe Word32) -> Code -> Word32 -> Int -> Maybe [Produced]
-produce wordAt code site register = case evalStateT (before M.empty 0 Nothing site register) (4096 :: Int) of
-  Just values@(_ : _) -> Just (S.toList (S.fromList values))
-  _ -> Nothing
+-- | Every value the register holds at the site, collected over every incoming path, and the instruction addresses
+-- where a path stops without one. A conditional write splits the path into one where its condition held and one
+-- where it did not; earlier conditional instructions under the same flags follow that outcome. A path reaching the
+-- function entry with the register an argument continues at every direct branch to the function; one that re-enters
+-- a function already on the chain adds no value. A word load indexed by a register from the start of a linked data
+-- object holds any word of that object. A path stops at an entry it cannot follow, at an instruction whose effect on
+-- the register is not tracked, where a loop changes the register, and where the walk exceeds its budget.
+trace :: Link -> Code -> Word32 -> Int -> ([Produced], [Word32])
+trace link start site register = case evalState (before start S.empty M.empty 0 Nothing site register) (65536 :: Int) of
+  (values, stops) -> (S.toList (S.fromList values), S.toList (S.fromList stops))
  where
+  stop at = pure ([], [at])
+  gather = fmap mconcat . sequence
   -- `steps` counts the value-producing instructions on the path; a revisit after one means a loop changes the value.
-  before :: M.Map Visit Int -> Int -> Maybe (A32.Cond, Bool) -> Word32 -> Int -> StateT Int Maybe [Produced]
-  before seen steps assumed pc reg = case M.lookup (pc, reg, assumed) seen of
-    Just earlierSteps | earlierSteps == steps -> pure []
-                      | otherwise -> lift Nothing
+  before :: Code -> S.Set (Word32, Int) -> M.Map Visit Int -> Int -> Maybe (A32.Cond, Bool) -> Word32 -> Int -> State Int ([Produced], [Word32])
+  before code chain seen steps assumed pc reg = case M.lookup key seen of
+    Just earlierSteps | earlierSteps == steps -> pure mempty
+                      | otherwise -> stop pc
     Nothing -> do
       fuel <- get
-      when (fuel <= 0) (lift Nothing)
       put (fuel - 1)
-      case predecessors code pc of
-        [] -> lift Nothing
-        sources -> concat <$> mapM (after (M.insert (pc, reg, assumed) steps seen) steps assumed reg) sources
-  after seen steps assumed reg at = case instruction of
-    A32.Branch _ True _ | clobbered -> lift Nothing
-    A32.BranchExchange _ True _ | clobbered -> lift Nothing
-    _ | not (writes reg instruction) -> before seen steps inherited at reg
-      | always cond -> value seen steps inherited at instruction
+      let sources = predecessors code pc
+      if fuel <= 0 then stop pc
+      else if null sources && pc /= codeStart code then stop pc
+      else gather ([entry code chain reg | pc == codeStart code] ++ map (after code chain (M.insert key steps seen) steps assumed reg) sources)
+   where
+    key = (codeStart code, pc, reg, assumed)
+  entry code chain reg
+    | reg > 3 = stop (codeStart code)
+    | S.member (codeStart code, reg) chain = pure mempty
+    | otherwise = case linkCallers link (codeStart code) of
+        Just calls@(_ : _) -> gather [maybe (stop call) (\caller -> before caller (S.insert (codeStart code, reg) chain) M.empty 0 Nothing call reg) (linkFunction link call) | call <- calls]
+        _ -> stop (codeStart code)
+  after code chain seen steps assumed reg at = case instruction of
+    A32.Branch _ True _ | clobbered -> stop at
+    A32.BranchExchange _ True _ | clobbered -> stop at
+    _ | not (writes reg instruction) -> before code chain seen steps inherited at reg
+      | always cond -> value code chain seen steps inherited at instruction
       | otherwise -> case decided of
-          Just True -> value seen steps inherited at instruction
-          Just False -> before seen steps inherited at reg
-          Nothing -> (++) <$> value seen steps (Just (cond, True)) at instruction <*> before seen steps (Just (cond, False)) at reg
+          Just True -> value code chain seen steps inherited at instruction
+          Just False -> before code chain seen steps inherited at reg
+          Nothing -> gather [value code chain seen steps (Just (cond, True)) at instruction, before code chain seen steps (Just (cond, False)) at reg]
    where
     instruction = codeInstructions code M.! at
     cond = condition instruction
@@ -114,29 +146,39 @@ produce wordAt code site register = case evalStateT (before M.empty 0 Nothing si
       Just (known, held) | known == cond -> Just held
                          | known == A32.negateCond cond -> Just (not held)
       _ -> Nothing
-  value seen steps assumed at instruction = case instruction of
-    A32.MoveWide _ _ v -> pure [plain v]
-    A32.MoveTop _ (A32.Reg rd) v -> map (\low -> low {producedValue = (v `shiftL` 16) .|. (producedValue low .&. 0xffff)}) <$> source rd
-    A32.DataProcessing _ A32.MOV _ _ _ (A32.Immediate v) -> pure [plain v]
-    A32.DataProcessing _ A32.MVN _ _ _ (A32.Immediate v) -> pure [plain (complement v)]
+  value code chain seen steps assumed at instruction = case instruction of
+    A32.MoveWide _ _ v -> pure ([plain v], [])
+    A32.MoveTop _ (A32.Reg rd) v -> first (map (\low -> low {producedValue = (v `shiftL` 16) .|. (producedValue low .&. 0xffff)})) <$> source rd
+    A32.DataProcessing _ A32.MOV _ _ _ (A32.Immediate v) -> pure ([plain v], [])
+    A32.DataProcessing _ A32.MVN _ _ _ (A32.Immediate v) -> pure ([plain (complement v)], [])
     A32.DataProcessing _ A32.MOV _ _ _ (A32.ShiftedImmediate (A32.Reg rm) A32.LSL 0) -> source rm
     A32.DataProcessing _ op _ _ (A32.Reg rn) (A32.Immediate v) | Just f <- arithmetic op -> do
-      bases <- if rn == 15 then pure [plain (at + 8)] else source rn
-      pure [base {producedValue = f (producedValue base) v} | base <- bases]
-    A32.Load _ A32.Word False _ (A32.Reg 15) (A32.OffsetImmediate offset) A32.OffsetOnly -> do
+      bases <- if rn == 15 then pure ([plain (at + 8)], []) else source rn
+      pure (first (map (\base -> base {producedValue = f (producedValue base) v})) bases)
+    A32.Load _ A32.Word False _ (A32.Reg 15) (A32.OffsetImmediate offset) A32.OffsetOnly ->
       let literal = fromIntegral (toInteger at + 8 + toInteger offset)
-      loaded <- lift (wordAt literal)
-      pure [Produced loaded (Just literal)]
-    _ -> lift Nothing
+      in maybe (stop at) (\loaded -> pure ([Produced loaded (Just literal) Nothing], [])) (linkWord link literal)
+    A32.Load _ A32.Word False _ (A32.Reg rn) (A32.OffsetRegister True _ _ _) A32.OffsetOnly | rn /= 15 -> do
+      (bases, stops) <- source rn
+      let tables = [(base, linkTable link (producedValue base)) | base <- bases]
+      pure ( [Produced word Nothing (Just (producedValue base)) | (base, Just words') <- tables, word <- words']
+           , stops ++ [at | (_, Nothing) <- tables] )
+    _ -> stop at
    where
-    source = before seen (steps + 1) assumed at
-  plain v = Produced v Nothing
+    source = before code chain seen (steps + 1) assumed at
+  plain v = Produced v Nothing Nothing
   arithmetic op = case op of
     A32.ADD -> Just (+)
     A32.SUB -> Just (-)
     A32.ORR -> Just (.|.)
     A32.BIC -> Just (\a b -> a .&. complement b)
     _ -> Nothing
+
+-- | The site's values when every path yields one.
+produce :: Link -> Code -> Word32 -> Int -> Maybe [Produced]
+produce link code site register = case trace link code site register of
+  (values@(_ : _), []) -> Just values
+  _ -> Nothing
 
 always :: A32.Cond -> Bool
 always (A32.Cond c) = c == 14

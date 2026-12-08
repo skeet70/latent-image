@@ -10,7 +10,8 @@
 -- Evidence placeholders: {site} the site address; {literal} the one literal address every path loads;
 -- {target:N} the address of owned target N; {slot:N} the one data word holding owned target N's address,
 -- and {slot:N-K} that address less K; {slots:N} every data word holding it, joined by "/"; {join} the last
--- branch target before the site, where at least two paths meet and from which the code runs straight to it.
+-- branch target before the site, where at least two paths meet and from which the code runs straight to it;
+-- {tables} the linked data objects the site's values are words of, as "SYMBOL (ADDRESS)" joined by ", ".
 module Main (main) where
 
 import qualified ArmElf as E
@@ -18,10 +19,10 @@ import Control.Monad (forM, forM_, unless, when)
 import qualified Data.Aeson as J
 import Data.Aeson ((.!=), (.:), (.:?), (.=))
 import qualified Data.Aeson.Types as J
-import Data.Bits (shiftL, (.&.))
+import Data.Bits (complement, shiftL, (.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
-import Data.List (intercalate, isPrefixOf, sortOn)
+import Data.List (find, intercalate, isPrefixOf, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Set as S
 import Data.Word (Word32)
@@ -53,15 +54,20 @@ main = getArgs >>= \args -> case args of
     L.writeFile output (J.encode bound)
   ["describe", elfPath, inventoryPath] -> do
     (elf, sites) <- load elfPath inventoryPath
+    link <- either die pure (linkOf elf)
     let functions = functionsOf elf
     forM_ sites $ \site -> putStrLn $ concat
       [ hex (siteAddress site), "\t", siteSymbol site, "\t", hex (siteWord site), "\tr", show (siteRegister site), "\t"
       , case M.findWithDefault [] (siteSymbol site) functions of
-          [owner] -> maybe "unresolved" (intercalate ", " . map shown) (produce (E.wordAt elf) (codeOf elf owner) (siteAddress site) (siteRegister site))
+          [owner] -> case trace link (codeOf elf owner) (siteAddress site) (siteRegister site) of
+            (values, []) | not (null values) -> intercalate ", " (map shown values)
+            (values, stops) -> "unresolved\t" ++ intercalate ", " (map shown values) ++ "\t" ++ intercalate ", " (map (stopAt functions) stops)
           found -> show (length found) ++ " symbol rows" ]
   _ -> die "usage: task43-transfers bind ELF INVENTORY_JSON DECLARATION_JSON OUTPUT_JSON | task43-transfers describe ELF INVENTORY_JSON"
  where
-  shown p = hex (producedValue p) ++ maybe "" (\at -> " (literal " ++ hex at ++ ")") (producedLiteral p)
+  shown p = hex (producedValue p) ++ maybe "" (\at -> " (literal " ++ hex at ++ ")") (producedLiteral p) ++ maybe "" (\at -> " (table " ++ hex at ++ ")") (producedTable p)
+  stopAt functions at = hex at ++ maybe "" (\s -> " (" ++ E.symbolName s ++ "+" ++ hex (at - E.symbolValue s) ++ ")")
+    (find (\s -> E.symbolValue s <= at && at - E.symbolValue s < E.symbolSize s) (concat (M.elems functions)))
 
 load :: FilePath -> FilePath -> IO (E.Elf, [Site])
 load elfPath inventoryPath = do
@@ -106,8 +112,41 @@ codeOf elf owner = codeFrom start
   start = E.symbolValue owner
   mapping = M.fromList [(E.symbolValue s, "$d" `isPrefixOf` E.symbolName s) | s <- E.elfSymbols elf, take 2 (E.symbolName s) `elem` ["$a", "$d"]]
 
+-- | The link's functions, the direct branches to each, the starts whose address the link holds as data or forms
+-- as an address, and each data object. A relocated branch from outside every function, such as a published veneer,
+-- leaves its target's arguments unknown.
+linkOf :: E.Elf -> Either String Link
+linkOf elf = do
+  relocations <- E.addressRelocations elf
+  let referenced = S.fromList [E.addressTarget r .&. complement 1 | r <- relocations, E.addressKind r == E.DataReference]
+      relocatedBranches = [(E.addressTarget r, E.addressSite r) | r <- relocations, E.addressKind r == E.DirectReference]
+      branches = M.fromListWith (++) [(target, [site]) | (target, site) <- relocatedBranches ++ scanned]
+      callers start
+        | S.member start held || S.member start referenced = Nothing
+        | otherwise = Just (S.toList (S.fromList (M.findWithDefault [] start branches)))
+  pure (Link (E.wordAt elf) function callers table)
+ where
+  owners = M.fromList [(E.symbolValue s, s) | s <- E.elfSymbols elf, E.symbolKind s == E.FunctionSymbol, E.symbolSize s > 0]
+  function address = do
+    (start, owner) <- M.lookupLE address owners
+    if address - start < E.symbolSize owner then Just (codeOf elf owner) else Nothing
+  dataMapping = M.fromList [(E.symbolValue s, "$d" `isPrefixOf` E.symbolName s) | s <- E.elfSymbols elf, take 2 (E.symbolName s) `elem` ["$a", "$d"]]
+  allocated = [s | s <- E.elfSections elf, E.sectionAllocated s, E.sectionType s == 1]
+  wordsOf s = [(address, word) | address <- [E.sectionAddress s, E.sectionAddress s + 4 .. E.sectionAddress s + E.sectionSize s - 4], Just word <- [E.wordAt elf address]]
+  isData s address = not (E.sectionExecutable s) || maybe False snd (M.lookupLE address dataMapping)
+  held = S.fromList [word .&. complement 1 | s <- allocated, (address, word) <- wordsOf s, isData s address]
+  scanned =
+    [ (target, address) | s <- allocated, E.sectionExecutable s, (address, word) <- wordsOf s, not (isData s address)
+    , Just target <- [E.directBranchTarget address word] ]
+  objects = M.fromList [(E.symbolValue s, s) | s <- E.elfSymbols elf, E.symbolKind s == E.ObjectSymbol, E.symbolSize s >= 4, readOnly (E.symbolValue s)]
+  readOnly address = any (\s -> not (E.sectionWritable s) && E.sectionAddress s <= address && address - E.sectionAddress s < E.sectionSize s) allocated
+  table address = do
+    object <- M.lookup address objects
+    mapM (E.wordAt elf) [address, address + 4 .. address + E.symbolSize object - 4]
+
 bind :: E.Elf -> [Site] -> [Row] -> Either String [J.Value]
 bind elf sites rows = do
+  link <- linkOf elf
   let functions = functionsOf elf
       groups = M.fromListWith (flip (++)) [((rowSymbol row, rowWord row), [row]) | row <- rows]
       address (Retained value) = Right value
@@ -126,7 +165,7 @@ bind elf sites rows = do
       _ -> Left (described ++ " has " ++ show (length candidates) ++ " sites, not occurrence " ++ show (rowOccurrence row))
     targets <- mapM address (rowTargets row)
     let code = codeOf elf owner
-        produced = produce (E.wordAt elf) code (siteAddress site) (siteRegister site)
+        produced = produce link code (siteAddress site) (siteRegister site)
         at = described ++ " occurrence " ++ show (rowOccurrence row) ++ " at " ++ hex (siteAddress site)
     case computedBranches code of
       branch : _ -> Left ("transfer table function " ++ rowSymbol row ++ " has a computed branch at " ++ hex branch)
@@ -165,6 +204,10 @@ render elf functions code site produced row = go (rowEvidence row)
       Just [Just literal] -> Right (hex literal)
       _ -> explain name "the site's paths do not all load one literal"
     ("join", "") -> either (explain name) (Right . hex) (joinPoint code (siteAddress site))
+    ("tables", "") -> case S.toList . S.fromList . map producedTable <$> produced of
+      Just tables@(_ : _) | Just starts <- sequence tables ->
+        Right (intercalate ", " [maybe (hex start) (\s -> E.symbolName s ++ " (" ++ hex start ++ ")") (objectAt start) | start <- starts])
+      _ -> explain name "a path loads a value that is not a linked table word"
     ("target", ':' : index) -> hex <$> ownedAddress name index
     ("slots", ':' : index) -> do
       address <- ownedAddress name index
@@ -187,6 +230,7 @@ render elf functions code site produced row = go (rowEvidence row)
       [s] -> Right (E.symbolValue s)
       found -> explain name ("owned target " ++ symbol ++ " has " ++ show (length found) ++ " symbol rows")
     _ -> explain name "not an owned target index"
+  objectAt start = find (\s -> E.symbolValue s == start && E.symbolKind s == E.ObjectSymbol) (E.elfSymbols elf)
   slots address =
     [ E.sectionAddress section + fromIntegral offset
     | section <- E.elfSections elf, E.sectionAllocated section, not (E.sectionExecutable section), E.sectionType section == 1
