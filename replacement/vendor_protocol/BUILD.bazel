@@ -226,6 +226,43 @@ haskell_test(
     ],
 )
 
+genrule(
+    name = "exfat-fixture-check",
+    srcs = ["exfat_fixture/probe.rs", ":core-host"] + _DEPS,
+    outs = ["exfat-fixture-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=exfat_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location exfat_fixture/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_EXFAT_FIXTURE_TOOLS = [
+    ":exfat-fixture-check",
+    "@lab_exfatprogs//:bin/mkfs.exfat",
+    "@lab_exfatprogs//:bin/fsck.exfat",
+    "@lab_exfatprogs//:bin/dump.exfat",
+    "@lab_sleuthkit//:bin/fls",
+    "@lab_sleuthkit//:bin/icat",
+    "@lab_sleuthkit//:bin/istat",
+    "@lab_ffmpeg//:bin/ffmpeg",
+]
+
+haskell_test(
+    name = "exfat-fixture-tests",
+    size = "small",
+    srcs = ["exfat_fixture/ExfatFixtureTests.hs"],
+    main_file = "exfat_fixture/ExfatFixtureTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _EXFAT_FIXTURE_TOOLS],
+    data = _EXFAT_FIXTURE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+    ],
+)
+
 sh_test(
     name = "core-arm-bindings-tests",
     srcs = ["core_arm_bindings_tests.sh"],
