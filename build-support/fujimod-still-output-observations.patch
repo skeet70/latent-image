@@ -915,7 +915,7 @@ diff --git a/crates/emulator/src/board/still_outputs.rs b/crates/emulator/src/bo
 new file mode 100644
 --- /dev/null
 +++ b/crates/emulator/src/board/still_outputs.rs
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,386 @@
 +//! Producer evidence for the existing modeled still operations. Digests bind
 +//! the active row bytes passed to successful model writes, not RAM readback.
 +use super::{Board, ExecutionPolicy};
@@ -999,12 +999,14 @@ new file mode 100644
 +    start_tick: u64,
 +    journal: Journal<Event>,
 +    active: Option<Accepted>,
-+    pending: Option<(u64, ModelEvent)>,
-+    ambiguous: bool,
++    // One normal access can finish the due operation and accept the next.
++    pending: [Option<(u64, ModelEvent)>; 2],
++    overflowed_dispatch: bool,
 +}
 +impl Recorder {
 +    fn new(model_node: usize, capacity: usize, start_tick: u64) -> Self {
-+        Self { model_node, start_tick, journal: Journal::new(capacity), active: None, pending: None, ambiguous: false }
++        Self { model_node, start_tick, journal: Journal::new(capacity), active: None,
++            pending: [None; 2], overflowed_dispatch: false }
 +    }
 +    pub(super) fn interest(&self, node: usize) -> Interest {
 +        if node != self.model_node || self.journal.invalidated.is_some() { Interest::Off }
@@ -1015,7 +1017,11 @@ new file mode 100644
 +        if self.interest(node) == Interest::Off { return; }
 +        if self.journal.note(|sequence| Event { sequence, observed_tick: tick,
 +            sample: Sample::incomplete(Incomplete::UnfinalizedDispatch) }) {
-+            self.ambiguous |= self.pending.replace((tick, event)).is_some();
++            if let Some(slot) = self.pending.iter_mut().find(|slot| slot.is_none()) {
++                *slot = Some((tick, event));
++            } else {
++                self.overflowed_dispatch = true;
++            }
 +        }
 +    }
 +    fn sample(&mut self, event: ModelEvent, tick: u64) -> Sample {
@@ -1043,26 +1049,31 @@ new file mode 100644
 +    pub(super) fn finish_dispatch(&mut self, node: usize, tick: u64, accepted: bool, exact: bool) {
 +        if self.interest(node) == Interest::Off { return; }
 +        let reason = if !accepted { Some(Incomplete::ModelRefused) }
-+            else if !exact { Some(Incomplete::UnsafeDispatch) } else { None };
-+        let sample = if let Some(reason) = reason {
++            else if !exact { Some(Incomplete::UnsafeDispatch) }
++            else if self.overflowed_dispatch { Some(Incomplete::AmbiguousDispatch) } else { None };
++        if let Some(reason) = reason {
 +            if !self.journal.pending() {
 +                self.journal.note(|sequence| Event { sequence, observed_tick: tick, sample: Sample::incomplete(reason) });
 +            }
-+            Sample::incomplete(reason)
-+        } else if let Some((noted_tick, event)) = self.pending.take() {
-+            if self.ambiguous { Sample::incomplete(Incomplete::AmbiguousDispatch) }
-+            else if noted_tick != tick { Sample::incomplete(Incomplete::ClockMismatch) }
-+            else { self.sample(event, tick) }
-+        } else { return; };
-+        if matches!(sample, Sample::Incomplete { .. }) { self.active = None; }
-+        for row in self.journal.pending_rows_mut() { row.sample = sample; }
-+        self.pending = None;
-+        self.ambiguous = false;
++            for row in self.journal.pending_rows_mut() { row.sample = Sample::incomplete(reason); }
++            self.active = None;
++        } else {
++            for (index, pending) in std::mem::take(&mut self.pending).into_iter().enumerate() {
++                let Some((noted_tick, event)) = pending else { continue; };
++                let sample = if noted_tick != tick { Sample::incomplete(Incomplete::ClockMismatch) }
++                    else { self.sample(event, tick) };
++                if matches!(sample, Sample::Incomplete { .. }) { self.active = None; }
++                if let Some(row) = self.journal.pending_rows_mut().get_mut(index) { row.sample = sample; }
++            }
++        }
++        self.pending = [None; 2];
++        self.overflowed_dispatch = false;
 +        self.journal.abandon_dispatch();
 +    }
 +    pub(super) fn abandon_dispatch(&mut self) {
-+        if self.pending.take().is_some() { self.active = None; }
-+        self.ambiguous = false;
++        if self.journal.pending() { self.active = None; }
++        self.pending = [None; 2];
++        self.overflowed_dispatch = false;
 +        self.journal.abandon_dispatch();
 +    }
 +    pub(super) fn invalidate_restore(&mut self) {
@@ -1152,12 +1163,15 @@ new file mode 100644
 +    fn access(board: &mut Board, address: u64, value: Option<u64>) -> Result<u64, String> {
 +        board.state.borrow_mut().with_host(&board.cpus, |bus, host| bus.access(host, 0, 0, address, 4, value))
 +    }
-+    fn due(board: &mut Board, device: usize, tick: u64) {
++    fn clock(board: &mut Board, tick: u64) {
 +        let mut state = board.state.borrow_mut();
 +        // Synthetic host clock input; this fixture does not exercise CPU scheduling.
 +        state.timeline.advance_waiting(true, Some(tick)).unwrap();
 +        assert_eq!(state.timeline.now(), tick);
-+        state.with_host(&board.cpus, |bus, host| bus.event(host, device, None)).unwrap();
++    }
++    fn due(board: &mut Board, device: usize, tick: u64) {
++        clock(board, tick);
++        board.state.borrow_mut().with_host(&board.cpus, |bus, host| bus.event(host, device, None)).unwrap();
 +    }
 +
 +    #[test]
@@ -1217,6 +1231,58 @@ new file mode 100644
 +        let invalid = board.finish_still_outputs().unwrap();
 +        assert_eq!(invalid.invalidated, Some(Invalidation::Restore));
 +        assert!(invalid.validate_complete().is_err());
++    }
++
++    #[test]
++    fn start_at_due_tick_retains_old_completion_then_new_acceptance_in_one_dispatch() {
++        for capacity in [4, 2] {
++            let (mut board, model) = fixture_board();
++            board.begin_still_outputs(model, capacity).unwrap();
++            access(&mut board, 0xfff40004, Some(1)).unwrap();
++            clock(&mut board, 4);
++            access(&mut board, 0xfff40004, Some(1)).unwrap();
++            due(&mut board, model, 8);
++            let evidence = board.finish_still_outputs().unwrap();
++            assert_eq!(board.instruction_counts(), [0]);
++            assert_eq!(evidence.observed, 4);
++            assert_eq!(evidence.events.len(), capacity);
++            let [Event { sample: Sample::Accepted { accepted: first }, .. },
++                Event { sample: Sample::Completed { completed: first_done }, .. }, rest @ ..] = evidence.events.as_slice()
++                else { panic!("initial operation not paired"); };
++            assert_eq!(first.operation, Operation { mode: Mode::Color, accepted_tick: 0, due_tick: 4 });
++            assert!(first_done.matches(*first));
++            assert_eq!(first_done.completed_tick, 4);
++            if capacity == 4 {
++                let [Event { sample: Sample::Accepted { accepted: next }, .. },
++                    Event { sample: Sample::Completed { completed: next_done }, .. }] = rest
++                    else { panic!("overlapping dispatch did not retain next operation"); };
++                assert_eq!(next.operation, Operation { mode: Mode::Color, accepted_tick: 4, due_tick: 8 });
++                assert!(next_done.matches(*next));
++                assert_eq!(next_done.completed_tick, 8);
++                evidence.validate_complete().unwrap();
++            } else {
++                assert_eq!(evidence.omitted, 2);
++                assert!(evidence.validate_complete().is_err());
++            }
++        }
++    }
++
++    #[test]
++    fn due_completion_in_a_refused_next_start_dispatch_is_not_published() {
++        let (mut board, model) = fixture_board();
++        board.begin_still_outputs(model, 3).unwrap();
++        access(&mut board, 0xfff40004, Some(1)).unwrap();
++        clock(&mut board, 4);
++        assert!(access(&mut board, 0xfff40004, Some(2)).is_err());
++        let mut pixels = [0; 96];
++        board.read_physical(0x9000, &mut pixels).unwrap();
++        assert_eq!(&pixels[..4], &[0, 0, 128, 128]);
++        let evidence = board.finish_still_outputs().unwrap();
++        assert_eq!(evidence.observed, 2);
++        assert!(matches!(evidence.events[0].sample, Sample::Accepted { .. }));
++        assert_eq!(evidence.events[1].sample, Sample::incomplete(Incomplete::ModelRefused));
++        assert!(evidence.validate_complete().is_err());
++        assert_eq!(board.instruction_counts(), [0]);
 +    }
 +
 +    #[test]
