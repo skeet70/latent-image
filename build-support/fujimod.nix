@@ -50,6 +50,7 @@ let
       ./fujimod-output-clock.patch
       ./fujimod-rprofile-substitution.patch
       ./fujimod-lz-diagnostics.patch
+      ./fujimod-virtual-presentations.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's
@@ -79,6 +80,8 @@ rustPlatform.buildRustPackage {
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
     cargo test -p fujimod-emulator-exr2-codecs --all-features --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline
+    cargo test -p fujimod-emulator-exr2-display --locked -j "$CARGO_BUILD_JOBS" --profile release \
+      --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib virtual_frame_boundaries_come_from_actual_phase_zero
     cargo test -p fujimod-emulator --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} \
       --offline --lib

@@ -1,0 +1,731 @@
+diff --git a/crates/emulator-devices/src/bus.rs b/crates/emulator-devices/src/bus.rs
+--- a/crates/emulator-devices/src/bus.rs
++++ b/crates/emulator-devices/src/bus.rs
+@@ -65,6 +65,16 @@
+             Self::Core { core, line } => cx.set_core_irq(core, line, high),
+         }
+     }
++}
++
++/// A normal model's virtual frame-clock boundary, not a physical latch or
++/// an assertion that a new pixel buffer was programmed. The clock and frame
++/// ordinal are exactly the timing model's own values.
++#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
++pub struct VirtualFrameBoundary {
++    pub instance: usize,
++    pub model_frame: i64,
++    pub due_tick: i64,
+ }
+ 
+ /// Services a runtime gives its devices.
+@@ -104,6 +114,15 @@
+     fn scanout(&mut self, _frame: crate::graphics::scanout::Frame) -> Result<(), String> {
+         Err("scanout output is not connected".into())
+     }
++    /// Optional observational notification. No guest state, time, or model
++    /// effects depend on whether the runtime observes this boundary.
++    fn virtual_frame_boundary(&mut self, _device: usize, _boundary: VirtualFrameBoundary) {}
++    /// The requested scanout source for a pending observation of this device.
++    fn virtual_frame_scanout(&self, _device: usize) -> Option<usize> { None }
++    /// Called at the checked normal device outcome, before dependent devices
++    /// or guest instructions can proceed. The source is observational only.
++    fn finish_virtual_frame_dispatch(&mut self, _device: usize, _accepted: bool,
++        _source: Option<&dyn crate::capability::ScanoutSource>) {}
+     /// Observational output status for host tooling.
+     fn output_status(&mut self, _output: usize, _state: serde_json::Value) -> Result<(), String> {
+         Ok(())
+@@ -193,6 +212,9 @@
+     pub fn scanout(&mut self, frame: crate::graphics::scanout::Frame) -> Result<(), String> {
+         self.host.scanout(frame)
+     }
++    pub fn virtual_frame_boundary(&mut self, boundary: VirtualFrameBoundary) {
++        self.host.virtual_frame_boundary(self.device, boundary);
++    }
+     pub fn output_status(&mut self, output: usize, state: serde_json::Value) -> Result<(), String> {
+         self.host.output_status(output, state)
+     }
+diff --git a/crates/emulator-exr2-display/src/timing.rs b/crates/emulator-exr2-display/src/timing.rs
+--- a/crates/emulator-exr2-display/src/timing.rs
++++ b/crates/emulator-exr2-display/src/timing.rs
+@@ -81,6 +81,7 @@
+     fn clock_ready(&mut self) -> Result<bool>;
+     fn record(&mut self, record: Record) -> Result<()>;
+     fn queue_irq(&mut self, cpu: u8, line: u8) -> Result<()>;
++    fn virtual_frame_boundary(&mut self, _boundary: fujimod_emulator_devices::bus::VirtualFrameBoundary) {}
+ }
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+ #[serde(deny_unknown_fields)]
+@@ -252,6 +253,12 @@
+         if phase == 0 {
+             b.status |= 2;
+             b.frames += 1;
++            // Report the actual model counter transition before the fallible
++            // routing effects. The host may admit a sample only after this
++            // whole dispatch succeeds.
++            host.virtual_frame_boundary(fujimod_emulator_devices::bus::VirtualFrameBoundary {
++                instance: i, model_frame: b.frames, due_tick: due,
++            });
+         } else if phase == 1 {
+             b.status &= !2;
+         }
+@@ -510,6 +517,9 @@
+     fn record(&mut self, record: Record) -> Result<()> {
+         self.cx.record(record);
+         Ok(())
++    }
++    fn virtual_frame_boundary(&mut self, boundary: fujimod_emulator_devices::bus::VirtualFrameBoundary) {
++        self.cx.virtual_frame_boundary(boundary);
+     }
+     fn queue_irq(&mut self, cpu: u8, line: u8) -> Result<()> {
+         self.cx
+@@ -794,6 +804,38 @@
+         (timing, clock, host)
+     }
+     #[test]
++    fn virtual_frame_boundaries_come_from_actual_phase_zero_including_catchup() {
++        use fujimod_emulator_devices::bus::VirtualFrameBoundary;
++        #[derive(Default)]
++        struct Observation(Vec<VirtualFrameBoundary>);
++        impl TimingHost for Observation {
++            fn enabled(&self) -> [u128; 2] { [0; 2] }
++            fn clock_ready(&mut self) -> Result<bool> { Ok(true) }
++            fn record(&mut self, _: Record) -> Result<()> { Ok(()) }
++            fn queue_irq(&mut self, _: u8, _: u8) -> Result<()> { Ok(()) }
++            fn virtual_frame_boundary(&mut self, boundary: VirtualFrameBoundary) { self.0.push(boundary); }
++        }
++        let mut timing = Timing::new(Some(12), 2, "bit16".into(), 0);
++        timing.banks[0].enabled = true;
++        timing.banks[1].enabled = true;
++        let mut host = Observation::default();
++        timing.tick(9, &mut host).unwrap();
++        assert!(host.0.is_empty());
++        timing.tick(12, &mut host).unwrap();
++        assert_eq!(host.0, [
++            VirtualFrameBoundary { instance: 0, model_frame: 1, due_tick: 12 },
++            VirtualFrameBoundary { instance: 1, model_frame: 1, due_tick: 12 },
++        ]);
++        timing.tick(36, &mut host).unwrap();
++        assert_eq!(&host.0[2..], &[
++            VirtualFrameBoundary { instance: 0, model_frame: 2, due_tick: 24 },
++            VirtualFrameBoundary { instance: 0, model_frame: 3, due_tick: 36 },
++            VirtualFrameBoundary { instance: 1, model_frame: 2, due_tick: 24 },
++            VirtualFrameBoundary { instance: 1, model_frame: 3, due_tick: 36 },
++        ]);
++        assert_eq!(timing.banks.map(|bank| bank.frames), [3, 3]);
++    }
++    #[test]
+     fn pure_status_reads_leave_checkpoint_state_unchanged_between_deadlines() {
+         let (mut timing, _, mut host) = fixture();
+         let before = timing.save();
+diff --git a/crates/emulator/src/board/mod.rs b/crates/emulator/src/board/mod.rs
+--- a/crates/emulator/src/board/mod.rs
++++ b/crates/emulator/src/board/mod.rs
+@@ -19,6 +19,7 @@
+ pub mod mprofile;
+ pub mod observation;
+ pub mod preservation;
++pub mod virtual_presentations;
+ #[cfg(test)]
+ mod preservation_tests;
+ mod observe;
+@@ -92,6 +93,7 @@
+     error: Option<String>,
+     records: Vec<Record>,
+     irq_observations: Option<(usize, Vec<Value>)>,
++    virtual_presentations: Option<virtual_presentations::Recorder>,
+     console: Vec<String>,
+     frames: std::collections::BTreeMap<usize, fujimod_emulator_devices::graphics::scanout::Frame>,
+     outputs: std::collections::BTreeMap<usize, Value>,
+@@ -319,6 +321,7 @@
+             error: None,
+             records: vec![],
+             irq_observations: None,
++            virtual_presentations: None,
+             console: vec![],
+             frames: Default::default(),
+             outputs: Default::default(),
+@@ -1253,6 +1256,7 @@
+             error,
+             records,
+             irq_observations,
++            virtual_presentations,
+             console,
+             frames,
+             outputs,
+@@ -1278,6 +1282,7 @@
+             error,
+             records,
+             irq_observations,
++            virtual_presentations,
+             console,
+             frames,
+             outputs,
+@@ -1291,6 +1296,9 @@
+             writer: active_slice.map(|s| s.core).zip(*access_pc).map(|(core, pc)| observation::SelectionWriter { core, pc }),
+         };
+         let result = f(bus, &mut host);
++        // Non-bus host inputs cannot be mistaken for an exact normal device
++        // dispatch. Never sample an unfinalized boundary at this later point.
++        if let Some(recorder) = host.virtual_presentations.as_mut() { recorder.abandon_dispatch(); }
+         if self::continuation::fired(&self.continuation) {
+             if let Some(core) = host.active_core {
+                 continuation::finish_instruction(&*cpus[core])?;
+@@ -1518,6 +1526,7 @@
+     error: &'a mut Option<String>,
+     records: &'a mut Vec<Record>,
+     irq_observations: &'a mut Option<(usize, Vec<Value>)>,
++    virtual_presentations: &'a mut Option<virtual_presentations::Recorder>,
+     console: &'a mut Vec<String>,
+     frames: &'a mut std::collections::BTreeMap<
+         usize,
+@@ -1663,6 +1672,30 @@
+     ) -> Result<(), String> {
+         self.frames.insert(frame.output, frame);
+         Ok(())
++    }
++    fn virtual_frame_boundary(&mut self, device: usize, boundary: fujimod_emulator_devices::bus::VirtualFrameBoundary) {
++        if let Some(recorder) = self.virtual_presentations.as_mut() {
++            recorder.note(device, boundary, self.timeline.now());
++        }
++    }
++    fn virtual_frame_scanout(&self, device: usize) -> Option<usize> {
++        self.virtual_presentations.as_ref()?.scanout_for(device)
++    }
++    fn finish_virtual_frame_dispatch(&mut self, device: usize, accepted: bool,
++        source: Option<&dyn fujimod_emulator_devices::capability::ScanoutSource>) {
++        let exact = self.execution_policy == ExecutionPolicy::Exact && !self.decoders.pending();
++        let tick = self.timeline.now();
++        let memory = self.memory;
++        if let Some(recorder) = self.virtual_presentations.as_mut() {
++            recorder.finish_dispatch(device, tick, accepted && self.error.is_none(), exact, |instance| {
++                let mut read = |address, count| {
++                    let mut bytes = vec![0; count];
++                    memory.read_host(address, &mut bytes)?;
++                    Ok(bytes)
++                };
++                virtual_presentations::sample(source, instance, &mut read)
++            });
++        }
+     }
+     fn output_status(&mut self, output: usize, state: Value) -> Result<(), String> {
+         self.outputs.insert(output, state);
+diff --git a/crates/emulator/src/board/keyframe.rs b/crates/emulator/src/board/keyframe.rs
+--- a/crates/emulator/src/board/keyframe.rs
++++ b/crates/emulator/src/board/keyframe.rs
+@@ -113,6 +113,7 @@
+             error,
+             records,
+             irq_observations,
++            virtual_presentations: _, // host-only observer, not checkpoint state
+             console,
+             frames,
+             outputs,
+@@ -282,6 +283,7 @@
+             .try_borrow_mut()
+             .map_err(|_| "keyframe requires a stopped board")?;
+         state.checkpoint_boundary()?;
++        if let Some(recorder) = state.virtual_presentations.as_mut() { recorder.invalidate_restore(); }
+         if saved.hooks != self.hooks
+             || saved.observations != self.observation_topology()
+             || saved.mmio != self.mmio
+diff --git a/crates/emulator/src/session/scanout.rs b/crates/emulator/src/session/scanout.rs
+--- a/crates/emulator/src/session/scanout.rs
++++ b/crates/emulator/src/session/scanout.rs
+@@ -3,6 +3,16 @@
+ use fujimod_emulator_devices::exr2::scanout_frame::Frame;
+ use fujimod_emulator_devices::capability::{ScanoutSource};
+ impl Session {
++    /// Observe the model's normal virtual phase-zero transitions and sample
++    /// the explicitly selected scanout source in the same device dispatch.
++    pub fn begin_virtual_presentations(&mut self, timing: &str, scanout: &str, capacity: usize) -> Result<(), String> {
++        let timing = self.node(timing)?;
++        let scanout = self.node(scanout)?;
++        self.board.begin_virtual_presentations(timing, scanout, capacity)
++    }
++    pub fn finish_virtual_presentations(&mut self) -> Result<crate::board::virtual_presentations::Evidence, String> {
++        self.board.finish_virtual_presentations()
++    }
+     /// Reuse a presentation only after rechecking registers and every source byte.
+     /// No event, guest instruction or architectural state participates in this memo.
+     pub fn recording_frame(
+diff --git a/crates/emulator/src/board/bus.rs b/crates/emulator/src/board/bus.rs
+--- a/crates/emulator/src/board/bus.rs
++++ b/crates/emulator/src/board/bus.rs
+@@ -700,6 +700,14 @@
+             }
+         }
+         result
++    }
++    // The model returned and its Cx outcome is known. Observe before running
++    // even a same-tick dependent effect, which could publish different pixels.
++    fn finish_virtual_frame_dispatch(&self, host: &mut dyn Host, device: usize, accepted: bool) {
++        if let Some(scanout) = host.virtual_frame_scanout(device) {
++            let source = self.device_dyn(scanout).ok().and_then(|device| device.scanout_source());
++            host.finish_virtual_frame_dispatch(device, accepted, source);
++        }
+     }
+     fn dispatch(
+         &mut self,
+@@ -780,6 +788,7 @@
+                 }
+                 Ok(supported)
+             })();
++            self.finish_virtual_frame_dispatch(host, id, matches!(&outcome, Ok(true)));
+             self.record_host_time(
+                 id,
+                 if value.is_some() {
+@@ -882,6 +891,7 @@
+         }
+         let outcome = Self::outcome(&mut cx);
+         drop(cx);
++        self.finish_virtual_frame_dispatch(host, device, matches!(&outcome, Ok(true)));
+         self.publication_after(device, publication);
+         self.record_host_time(
+             device,
+@@ -937,6 +947,7 @@
+                     self.windows[id].device.advance(&mut cx);
+                     let outcome = Self::outcome(&mut cx);
+                     drop(cx);
++                    self.finish_virtual_frame_dispatch(host, id, matches!(&outcome, Ok(true)));
+                     self.record_host_time(id, "dependency", started);
+                     if outcome != Ok(true) {
+                         self.skip_refusal(
+diff --git a/crates/emulator/src/board/virtual_presentations.rs b/crates/emulator/src/board/virtual_presentations.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/emulator/src/board/virtual_presentations.rs
+@@ -0,0 +1,434 @@
++//! Passive evidence at the normal model's virtual frame-clock boundary.
++//! This is an end-of-source-dispatch compositor observation, not a physical
++//! display latch, new guest buffer publication, or an IRQ acknowledgement.
++use super::{Board, ExecutionPolicy};
++use fujimod_emulator_devices::{bus::VirtualFrameBoundary, capability::ScanoutSource,
++    exr2::scanout_frame::{Frame, sha256}};
++use serde::{Deserialize, Serialize};
++
++const SCHEMA: u32 = 1;
++const MAX_ROWS: usize = 16384;
++
++#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum Incomplete {
++    InvalidBoundary, NonSequential, ClockMismatch, AmbiguousDispatch, ModelRefused,
++    UnsafeDispatch, MissingSource, RenderRefused, InvalidFrame, UnfinalizedDispatch,
++}
++
++#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(tag = "status", rename_all = "kebab-case")]
++pub enum Sample {
++    Rendered { width: u64, height: u64, rgb_bytes: u64, rgb_sha256: String,
++        frame_state_sha256: String, controller_state_sha256: String },
++    NoFrame { controller_state_sha256: String },
++    Incomplete { reason: Incomplete },
++}
++impl Sample {
++    fn incomplete(reason: Incomplete) -> Self { Self::Incomplete { reason } }
++    fn pending(&self) -> bool { matches!(self, Self::Incomplete { reason: Incomplete::UnfinalizedDispatch }) }
++}
++
++#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Event {
++    /// Arrival order in this observation only. Equal due ticks on different
++    /// banks do not imply a physical presentation order.
++    pub sequence: u64,
++    pub boundary: VirtualFrameBoundary,
++    pub observed_tick: u64,
++    pub sample: Sample,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum Invalidation { Restore, CounterOverflow }
++
++#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Evidence {
++    pub schema: u32,
++    pub timing_node: usize,
++    pub scanout_node: usize,
++    pub start_tick: u64,
++    pub end_tick: u64,
++    pub capacity: usize,
++    pub observed: u64,
++    pub omitted: u64,
++    pub invalidated: Option<Invalidation>,
++    pub events: Vec<Event>,
++}
++
++fn digest(value: &str) -> bool {
++    value.len() == 64 && value.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
++}
++fn follows(previous: Option<VirtualFrameBoundary>, boundary: VirtualFrameBoundary) -> bool {
++    boundary.instance < 2 && boundary.model_frame > 0 && boundary.due_tick >= 0
++        && previous.is_none_or(|old| old.model_frame.checked_add(1) == Some(boundary.model_frame)
++            && old.due_tick < boundary.due_tick)
++}
++
++impl Evidence {
++    /// Validate the whole retained interval independently of the producer.
++    /// A no-plane result is an observed boundary, not a rendered frame.
++    pub fn validate_complete(&self) -> Result<(), String> {
++        if self.schema != SCHEMA || self.timing_node == self.scanout_node
++            || !(1..=MAX_ROWS).contains(&self.capacity) || self.start_tick > self.end_tick {
++            return Err("invalid virtual presentation observation header".into());
++        }
++        if self.invalidated.is_some() || self.observed == 0 || self.omitted != 0
++            || self.events.len() as u64 != self.observed || self.events.len() > self.capacity {
++            return Err("virtual presentation observation is empty, truncated or invalidated".into());
++        }
++        let mut last = [None; 2];
++        let mut tick = self.start_tick;
++        for (index, event) in self.events.iter().enumerate() {
++            let boundary = event.boundary;
++            if event.sequence != index as u64 + 1 || event.observed_tick < tick || event.observed_tick > self.end_tick
++                || u64::try_from(boundary.due_tick).ok() != Some(event.observed_tick)
++                || boundary.instance >= last.len() || !follows(last[boundary.instance], boundary) {
++                return Err(format!("virtual presentation event {index} has invalid clock/identity/ordinal"));
++            }
++            match &event.sample {
++                Sample::Rendered { width, height, rgb_bytes, rgb_sha256, frame_state_sha256, controller_state_sha256 }
++                    if *width != 0 && *height != 0 && width.checked_mul(*height).and_then(|n| n.checked_mul(3)) == Some(*rgb_bytes)
++                    && digest(rgb_sha256) && digest(frame_state_sha256) && digest(controller_state_sha256) => (),
++                Sample::NoFrame { controller_state_sha256 } if digest(controller_state_sha256) => (),
++                _ => return Err(format!("virtual presentation event {index} has no complete model sample")),
++            }
++            last[boundary.instance] = Some(boundary);
++            tick = event.observed_tick;
++        }
++        Ok(())
++    }
++}
++
++pub(super) struct Recorder {
++    evidence: Evidence,
++    last: [Option<VirtualFrameBoundary>; 2],
++    pending_at: usize,
++    counts: [u8; 2],
++    pending: bool,
++}
++impl Recorder {
++    fn new(timing_node: usize, scanout_node: usize, capacity: usize, start_tick: u64) -> Self {
++        Self { evidence: Evidence { schema: SCHEMA, timing_node, scanout_node, start_tick, end_tick: start_tick,
++            capacity, observed: 0, omitted: 0, invalidated: None, events: Vec::new() },
++            last: [None; 2], pending_at: 0, counts: [0; 2], pending: false }
++    }
++    pub(super) fn note(&mut self, device: usize, boundary: VirtualFrameBoundary, tick: u64) {
++        if device != self.evidence.timing_node || self.evidence.invalidated.is_some() { return; }
++        let Some(sequence) = self.evidence.observed.checked_add(1) else {
++            self.evidence.invalidated = Some(Invalidation::CounterOverflow);
++            return;
++        };
++        self.evidence.observed = sequence;
++        self.pending = true;
++        let reason = if boundary.instance >= self.last.len() || boundary.model_frame <= 0 || boundary.due_tick < 0 {
++            Incomplete::InvalidBoundary
++        } else {
++            let instance = boundary.instance;
++            // Two observations of one bank in the same source invocation
++            // cannot be bound to separately observed pixel states.
++            self.counts[instance] = self.counts[instance].saturating_add(1);
++            let previous = self.last[instance].replace(boundary);
++            if !follows(previous, boundary) { Incomplete::NonSequential }
++            else if u64::try_from(boundary.due_tick).ok() != Some(tick) { Incomplete::ClockMismatch }
++            else { Incomplete::UnfinalizedDispatch }
++        };
++        if self.evidence.events.len() < self.evidence.capacity {
++            self.evidence.events.push(Event { sequence, boundary, observed_tick: tick, sample: Sample::incomplete(reason) });
++        } else {
++            self.evidence.omitted += 1; // bounded by observed, checked above
++        }
++    }
++    pub(super) fn scanout_for(&self, device: usize) -> Option<usize> {
++        (device == self.evidence.timing_node && self.pending).then_some(self.evidence.scanout_node)
++    }
++    pub(super) fn finish_dispatch(&mut self, device: usize, tick: u64, accepted: bool, exact: bool,
++        mut sample: impl FnMut(usize) -> Sample) {
++        if self.scanout_for(device).is_none() { return; }
++        for event in &mut self.evidence.events[self.pending_at..] {
++            if !event.sample.pending() { continue; }
++            event.sample = if !accepted { Sample::incomplete(Incomplete::ModelRefused) }
++                else if !exact { Sample::incomplete(Incomplete::UnsafeDispatch) }
++                else if event.observed_tick != tick { Sample::incomplete(Incomplete::ClockMismatch) }
++                else if self.counts[event.boundary.instance] != 1 { Sample::incomplete(Incomplete::AmbiguousDispatch) }
++                else { sample(event.boundary.instance) };
++        }
++        self.abandon_dispatch();
++    }
++    pub(super) fn abandon_dispatch(&mut self) {
++        // A pending row is already explicitly incomplete; do not sample it
++        // later or associate it with a later source invocation.
++        self.pending_at = self.evidence.events.len();
++        self.counts = [0; 2];
++        self.pending = false;
++    }
++    pub(super) fn invalidate_restore(&mut self) {
++        self.evidence.invalidated = Some(Invalidation::Restore);
++        self.abandon_dispatch();
++    }
++    fn finish(mut self, tick: u64) -> Evidence {
++        self.abandon_dispatch();
++        self.evidence.end_tick = tick;
++        self.evidence
++    }
++}
++
++fn identity(frame: Frame, controller_state_sha256: String) -> Sample {
++    let (Ok(width), Ok(height), Some(rgb)) = (u64::try_from(frame.width), u64::try_from(frame.height), frame.rgb) else {
++        return Sample::incomplete(Incomplete::InvalidFrame);
++    };
++    let Ok(rgb_bytes) = u64::try_from(rgb.len()) else { return Sample::incomplete(Incomplete::InvalidFrame); };
++    if width == 0 || height == 0 || width.checked_mul(height).and_then(|n| n.checked_mul(3)) != Some(rgb_bytes) {
++        return Sample::incomplete(Incomplete::InvalidFrame);
++    }
++    let Ok(state) = serde_json::to_vec(&frame.state.json()) else { return Sample::incomplete(Incomplete::InvalidFrame); };
++    Sample::Rendered { width, height, rgb_bytes, rgb_sha256: sha256(&rgb),
++        frame_state_sha256: sha256(&state), controller_state_sha256 }
++}
++
++pub(super) fn sample(source: Option<&dyn ScanoutSource>, instance: usize,
++    read: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, String>) -> Sample {
++    let Some(source) = source else { return Sample::incomplete(Incomplete::MissingSource); };
++    let Ok(metadata) = serde_json::to_vec(&source.metadata()) else { return Sample::incomplete(Incomplete::RenderRefused); };
++    let controller_state_sha256 = sha256(&metadata);
++    match source.frame(instance, true, read, true) {
++        Ok(Some(frame)) => identity(frame, controller_state_sha256),
++        Ok(None) => Sample::NoFrame { controller_state_sha256 },
++        Err(_) => Sample::incomplete(Incomplete::RenderRefused),
++    }
++}
++
++impl Board {
++    /// Arm an optional bounded observation on a stopped, exact-policy board.
++    /// The timing and compositor nodes are explicitly named by the caller.
++    pub fn begin_virtual_presentations(&mut self, timing_node: usize, scanout_node: usize, capacity: usize) -> Result<(), String> {
++        let mut state = self.state.try_borrow_mut().map_err(|_| "board is executing")?;
++        if state.active_slice.is_some() || state.parallel.is_some() || state.memory_access
++            || state.execution_policy != ExecutionPolicy::Exact || state.virtual_presentations.is_some()
++            || !(1..=MAX_ROWS).contains(&capacity) || timing_node == scanout_node {
++            return Err("virtual presentations require a stopped exact board and a fresh bounded observer".into());
++        }
++        if state.bus.device_dyn(timing_node)?.name() != "display-timing"
++            || state.bus.device_dyn(scanout_node)?.scanout_source().is_none() {
++            return Err("virtual presentation nodes do not supply timing and scanout capabilities".into());
++        }
++        state.virtual_presentations = Some(Recorder::new(timing_node, scanout_node, capacity, state.timeline.now()));
++        Ok(())
++    }
++    pub fn finish_virtual_presentations(&mut self) -> Result<Evidence, String> {
++        let mut state = self.state.try_borrow_mut().map_err(|_| "board is executing")?;
++        if state.active_slice.is_some() || state.parallel.is_some() || state.memory_access {
++            return Err("virtual presentation observation requires a stopped board".into());
++        }
++        let recorder = state.virtual_presentations.take().ok_or("no virtual presentation observation is armed")?;
++        Ok(recorder.finish(state.timeline.now()))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use fujimod_emulator_devices::exr2::scanout_frame::State;
++    fn boundary(instance: usize, model_frame: i64, due_tick: i64) -> VirtualFrameBoundary {
++        VirtualFrameBoundary { instance, model_frame, due_tick }
++    }
++    fn rendered(bytes: Vec<u8>) -> Sample {
++        identity(Frame { raw: Vec::new(), rgb: Some(bytes), png: None, state: State::dict(vec![("plane", State::Int(2))]),
++            width: 1, height: 1 }, sha256(b"controller"))
++    }
++    #[test]
++    fn actual_typed_outcome_retains_distinct_same_tick_banks_and_repeated_rendered_bytes() {
++        let mut recorder = Recorder::new(7, 8, 4, 0);
++        recorder.note(99, boundary(0, 1, 10), 10); // not the selected timing node
++        recorder.note(7, boundary(0, 4, 10), 10);
++        recorder.note(7, boundary(1, 2, 10), 10);
++        assert_eq!(recorder.scanout_for(7), Some(8));
++        recorder.finish_dispatch(7, 10, true, true, |instance| {
++            if instance == 0 { rendered(vec![1, 2, 3]) } else { Sample::NoFrame { controller_state_sha256: sha256(b"no plane") } }
++        });
++        recorder.note(7, boundary(0, 5, 20), 20);
++        recorder.finish_dispatch(7, 20, true, true, |_| rendered(vec![1, 2, 3]));
++        let evidence = recorder.finish(21);
++        evidence.validate_complete().unwrap();
++        assert_eq!(evidence.events.iter().map(|row| row.sequence).collect::<Vec<_>>(), [1, 2, 3]);
++        assert_eq!(evidence.events[0].sample, evidence.events[2].sample);
++        assert!(matches!(evidence.events[0].sample, Sample::Rendered { ref rgb_sha256, rgb_bytes: 3, .. }
++            if rgb_sha256 == "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"));
++        assert!(matches!(evidence.events[1].sample, Sample::NoFrame { .. }));
++        let saved = serde_json::to_vec(&evidence).unwrap();
++        serde_json::from_slice::<Evidence>(&saved).unwrap().validate_complete().unwrap();
++        let mut invalid = evidence;
++        invalid.events[2].boundary.model_frame = 4;
++        assert!(invalid.validate_complete().is_err());
++    }
++    #[test]
++    fn late_multiple_refused_and_unfinished_dispatches_never_render_a_later_state() {
++        let mut recorder = Recorder::new(7, 8, 8, 0);
++        recorder.note(7, boundary(0, 1, 10), 20);
++        recorder.note(7, boundary(0, 2, 20), 20);
++        recorder.finish_dispatch(7, 20, true, true, |_| panic!("ambiguous catch-up sampled"));
++        recorder.note(7, boundary(0, 2, 30), 30);
++        recorder.finish_dispatch(7, 30, true, true, |_| panic!("duplicate ordinal sampled"));
++        recorder.note(7, boundary(0, 3, 40), 40);
++        recorder.finish_dispatch(7, 40, false, true, |_| panic!("refused model effect sampled"));
++        recorder.note(7, boundary(0, 4, 50), 50);
++        recorder.abandon_dispatch();
++        recorder.note(7, boundary(0, 5, 60), 60);
++        recorder.finish_dispatch(7, 60, true, false, |_| panic!("unsafe dispatch sampled"));
++        let evidence = recorder.finish(60);
++        assert_eq!(evidence.events.into_iter().map(|row| row.sample).collect::<Vec<_>>(), [
++            Sample::incomplete(Incomplete::ClockMismatch), Sample::incomplete(Incomplete::AmbiguousDispatch),
++            Sample::incomplete(Incomplete::NonSequential), Sample::incomplete(Incomplete::ModelRefused),
++            Sample::incomplete(Incomplete::UnfinalizedDispatch), Sample::incomplete(Incomplete::UnsafeDispatch),
++        ]);
++    }
++    #[test]
++    fn bounded_loss_and_restore_cannot_publish_complete_coverage_or_sample_after_restore() {
++        let mut recorder = Recorder::new(7, 8, 1, 0);
++        for (frame, tick) in [(1, 10), (2, 20)] {
++            recorder.note(7, boundary(0, frame, tick), tick as u64);
++            recorder.finish_dispatch(7, tick as u64, true, true, |_| {
++                assert_eq!(frame, 1); rendered(vec![1, 2, 3])
++            });
++        }
++        recorder.invalidate_restore();
++        recorder.note(7, boundary(0, 1, 10), 10);
++        assert_eq!(recorder.scanout_for(7), None);
++        let evidence = recorder.finish(10);
++        assert_eq!((evidence.observed, evidence.omitted, evidence.events.len()), (2, 1, 1));
++        assert_eq!(evidence.invalidated, Some(Invalidation::Restore));
++        assert!(evidence.validate_complete().is_err());
++    }
++    struct Source;
++    impl ScanoutSource for Source {
++        fn metadata(&self) -> serde_json::Value { serde_json::json!({"source":"synthetic plane"}) }
++        fn frame(&self, instance: usize, pixels: bool, read: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, String>, diagnostics: bool) -> Result<Option<Frame>, String> {
++            assert!(pixels && diagnostics);
++            if instance == 1 { return Ok(None); }
++            let rgb = read(10, 3)?;
++            Ok(Some(Frame { raw: Vec::new(), rgb: Some(rgb), png: None, state: State::Int(1), width: 1, height: 1 }))
++        }
++        fn main_frame(&self, _: usize, _: bool, _: &mut dyn FnMut(u64, usize) -> Result<Vec<u8>, String>, _: bool) -> Result<Option<Frame>, String> {
++            panic!("the composed scanout source must be used")
++        }
++    }
++    // A miniature board with ordinary Device/Bus dispatch, no guest code.
++    // The dependent DMA updates the very source after the timing invocation;
++    // a later-board snapshot would produce the wrong digest.
++    #[derive(Serialize, Deserialize)]
++    enum Fixture { Timing, Screen, Writer { pending: bool } }
++    impl fujimod_emulator_devices::Device for Fixture {
++        fn name(&self) -> &'static str {
++            match self { Self::Timing => "display-timing", Self::Screen => "fixture-screen", Self::Writer {..} => "fixture-dma" }
++        }
++        fn scanout_source(&self) -> Option<&(dyn ScanoutSource + 'static)> {
++            matches!(self, Self::Screen).then_some(&Source as &dyn ScanoutSource)
++        }
++        fn read(&mut self, _: &mut fujimod_emulator_devices::Cx<'_>, _: u64, _: u8) -> u64 { panic!("fixture has no registers") }
++        fn write(&mut self, _: &mut fujimod_emulator_devices::Cx<'_>, _: u64, _: u8, _: u64) { panic!("fixture has no registers") }
++        fn event(&mut self, cx: &mut fujimod_emulator_devices::Cx<'_>, token: u64) {
++            assert!(matches!(self, Self::Timing));
++            cx.virtual_frame_boundary(boundary(0, token.max(1) as i64, cx.now() as i64));
++            if token == 0 { cx.fail("fixture timing refusal"); }
++        }
++        fn next_deadline(&self, _: u64) -> Option<u64> {
++            matches!(self, Self::Writer { pending: true }).then_some(0)
++        }
++        fn advance(&mut self, cx: &mut fujimod_emulator_devices::Cx<'_>) {
++            if let Self::Writer { pending } = self {
++                if std::mem::take(pending) { cx.ram_write(10, &[4, 5, 6]).unwrap(); }
++            }
++        }
++        fn checkpoint(&self) -> Result<fujimod_emulator_devices::checkpoint::Checkpoint, String> {
++            fujimod_emulator_devices::checkpoint::Checkpoint::encode(self.name(), self)
++        }
++        fn validate_checkpoint(&self, checkpoint: &fujimod_emulator_devices::checkpoint::Checkpoint) -> Result<(), String> {
++            let other: Self = checkpoint.decode(self.name())?;
++            if std::mem::discriminant(self) != std::mem::discriminant(&other) { return Err("fixture kind differs".into()); }
++            Ok(())
++        }
++        fn restore_checkpoint(&mut self, checkpoint: &fujimod_emulator_devices::checkpoint::Checkpoint) -> Result<(), String> {
++            self.validate_checkpoint(checkpoint)?;
++            *self = checkpoint.decode(self.name())?;
++            Ok(())
++        }
++        fn save(&self) -> serde_json::Value { serde_json::to_value(self).unwrap() }
++        fn fingerprint(&self) -> Result<serde_json::Value, String> { Ok(self.save()) }
++    }
++    fn fixture_board() -> (Board, usize, usize) {
++        use crate::board::{bus::{Bus, Mode}, factory::{Graph, Processor, Ram, MemoryMap, Options, Engine}, memory::BusMapping};
++        use fujimod_emulator_cpu::{Model, timeline::Ratio};
++        let mut bus = Bus::new(Mode::Strict);
++        let timing = bus.register(0x1000, 4, Box::new(Fixture::Timing)).unwrap();
++        let screen = bus.register(0x2000, 4, Box::new(Fixture::Screen)).unwrap();
++        let writer = bus.register(0x3000, 4, Box::new(Fixture::Writer { pending: true })).unwrap();
++        bus.native_dependencies(writer, vec![timing]).unwrap();
++        let graph = Graph {
++            decoders: vec![], processors: vec![Processor { rprofile: Some(Default::default()), mprofile: None,
++                model: Model::CortexR5F, registers: vec![], released: false }],
++            dma_mappings: vec![BusMapping { address: 0, physical: 0, size: 4096, permissions: 3 }],
++            ram: vec![Ram { base: 0, size: 4096 }], mappings: vec![MemoryMap { core: 0, address: 0, physical: 0, size: 4096, permissions: 7 }],
++            peripherals: vec![], instructions_per_tick: Ratio::new(1, 1).unwrap(),
++        };
++        let board = graph.build(Options { engine: Engine::Unicorn, translation_cache_bytes: 1 << 20 }, bus, None).unwrap();
++        board.write_physical(10, &[1, 2, 3]).unwrap();
++        (board, timing, screen)
++    }
++    fn dispatch(board: &mut Board, timing: usize, token: u64) -> Result<(), String> {
++        // The normal bus invokes the producer, finalizes the checked model
++        // outcome, and wakes dependent devices in that order.
++        board.state.borrow_mut().with_host(&board.cpus, |bus, host| bus.event(host, timing, Some(token)))
++    }
++    #[test]
++    fn normal_bus_samples_before_dependent_effect_and_restore_invalidates_role() {
++        let (mut board, timing, screen) = fixture_board();
++        let point = board.checkpoint(None).unwrap();
++        assert!(board.begin_virtual_presentations(timing, screen, 0).is_err());
++        board.begin_virtual_presentations(timing, screen, 2).unwrap();
++        assert!(board.begin_virtual_presentations(timing, screen, 2).is_err());
++        dispatch(&mut board, timing, 1).unwrap();
++        let mut later = [0; 3];
++        board.read_physical(10, &mut later).unwrap();
++        assert_eq!(later, [4, 5, 6]);
++        assert_eq!(board.instruction_counts(), [0]);
++        board.restore_keyframe(&point).unwrap();
++        let evidence = board.finish_virtual_presentations().unwrap();
++        assert_eq!(evidence.invalidated, Some(Invalidation::Restore));
++        assert!(evidence.validate_complete().is_err());
++        assert!(matches!(&evidence.events[0].sample, Sample::Rendered { rgb_sha256, .. }
++            if rgb_sha256 == "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"));
++        board.begin_virtual_presentations(timing, screen, 2).unwrap();
++        dispatch(&mut board, timing, 1).unwrap();
++        let fresh = board.finish_virtual_presentations().unwrap();
++        fresh.validate_complete().unwrap();
++        assert_eq!(fresh.events, evidence.events);
++        board.restore_keyframe(&point).unwrap();
++        board.begin_virtual_presentations(timing, screen, 2).unwrap();
++        assert!(dispatch(&mut board, timing, 0).is_err());
++        let refused = board.finish_virtual_presentations().unwrap();
++        assert_eq!(refused.events[0].sample, Sample::incomplete(Incomplete::ModelRefused));
++        assert!(refused.validate_complete().is_err());
++        board.restore_keyframe(&point).unwrap();
++        board.begin_virtual_presentations(timing, screen, 2).unwrap();
++        board.device_input::<Fixture, _>(timing, |device, cx| {
++            fujimod_emulator_devices::Device::event(device, cx, 1); Ok(())
++        }).unwrap();
++        let outside = board.finish_virtual_presentations().unwrap();
++        assert_eq!(outside.events[0].sample, Sample::incomplete(Incomplete::UnfinalizedDispatch));
++        assert!(outside.validate_complete().is_err());
++    }
++    #[test]
++    fn composed_source_no_plane_and_render_refusal_are_distinct() {
++        let source = Source;
++        let mut read = |address, count| { assert_eq!((address, count), (10, 3)); Ok(vec![1, 2, 3]) };
++        let event = sample(Some(&source), 0, &mut read);
++        assert!(matches!(event, Sample::Rendered { ref rgb_sha256, .. }
++            if rgb_sha256 == "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"));
++        assert!(matches!(sample(Some(&source), 1, &mut |_, _| panic!("no plane read")), Sample::NoFrame { .. }));
++        assert_eq!(sample(Some(&source), 0, &mut |_, _| Err("source refusal".into())), Sample::incomplete(Incomplete::RenderRefused));
++        assert_eq!(sample(None, 0, &mut read), Sample::incomplete(Incomplete::MissingSource));
++    }
++}

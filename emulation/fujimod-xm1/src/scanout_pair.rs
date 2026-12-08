@@ -14,6 +14,7 @@ use fujimod_xm1::machine::{Machine, RunOutcome};
 use fujimod_xm1::event_sequence::SequenceFinding;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::stimulus::{Deadline, GuestEvent, PhaseShift, ReachedPoint, Stimuli, StimulusClock, await_event, validate_reached_phases};
+use fujimod_xm1::virtual_presentation_evidence::{self, BoundPresentation, Observation};
 use scanout_pair_laws::*;
 use scanout_pair_route::{FRAME_WAIT_LIMIT, FrameAnchor, LEGACY_RECEIPT_SCHEMA, RECEIPT_SCHEMA, checkpoint_wait_admitted};
 use serde::{Deserialize, Serialize};
@@ -383,6 +384,10 @@ impl Checkpoint {
 struct RoutePoint { tick: u64, instructions: u64 }
 
 #[derive(Deserialize, Serialize)]
+#[serde(tag = "status", rename_all = "kebab-case")]
+enum PresentationBinding { Captured { sha256: String }, Refused { error: String } }
+
+#[derive(Deserialize, Serialize)]
 struct Receipt {
     schema: u32, role: Role, complete: bool, error: Option<String>, machine_failure: Option<String>,
     contract_sha256: String, update_sha256: String, run_sha256: String, rom_sha256: String, observer_sha256: String,
@@ -393,6 +398,8 @@ struct Receipt {
     guard_carrier_fetches: u64, guard_body_fetches: u64, guard_installation_writes: u64, guard_carriers_match: bool,
     calls: usize, compared_calls: usize, open_calls: usize, entry_counts: BTreeMap<String, u64>,
     calls_sha256: String, unattributed_writes: usize, unattributed_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    virtual_presentations: Option<PresentationBinding>,
 }
 
 struct Run<'a> {
@@ -531,6 +538,14 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     machine.session.restore(&reset)?;
     machine.rearm()?;
     require(machine.instructions() == 0, "scanout pair checkpoint is not reset")?;
+    let virtual_capacity = match std::env::var("XM1_SCANOUT_VIRTUAL_PRESENTATIONS") {
+        Ok(value) => Some(value.parse::<usize>().map_err(|_| "XM1_SCANOUT_VIRTUAL_PRESENTATIONS must be a bounded row count")?),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    if let Some(capacity) = virtual_capacity {
+        machine.session.begin_virtual_presentations("display_timing", &machine.document.scanout.0, capacity)?;
+    }
     let armed: BTreeSet<u32> = Entry::ALL.into_iter().flat_map(|entry| [entry.address(), entry.address() | ALIAS]).collect();
     machine.traces.bound_full_registers(std::num::NonZeroUsize::new(HIT_LIMIT).ok_or("invalid hit limit")?);
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
@@ -544,7 +559,18 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     run.begin()?;
     let result = run.route().and_then(|()| run.stimuli.require_complete());
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, stimuli, .. } = run;
+    let Run { mut machine, observer, points, checkpoints, stimuli, .. } = run;
+    let virtual_presentations = if virtual_capacity.is_some() {
+        Some(match machine.session.finish_virtual_presentations() {
+            Ok(evidence) => {
+                let record = BoundPresentation { timing: "display_timing".into(), scanout: machine.document.scanout.0.clone(), evidence };
+                let bytes = serde_json::to_vec(&record).map_err(|error| error.to_string())?;
+                write(&output.join("virtual-presentations.json"), &bytes)?;
+                PresentationBinding::Captured { sha256: sha256(&bytes) }
+            }
+            Err(error) => PresentationBinding::Refused { error },
+        })
+    } else { None };
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
         let offset = (low - IMAGE4) as usize;
@@ -573,18 +599,26 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
         guard_installation_writes: guard.installation_writes, guard_carriers_match: carriers_match,
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
         entry_counts, calls_sha256: sha256(&calls_bytes), unattributed_writes: observer.unattributed.len(), unattributed_sha256: sha256(&unattributed_bytes),
+        virtual_presentations,
     };
     write(&output.join("receipt.json"), &serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?)?;
     require(receipt.complete, "scanout role refused; receipt retained")
 }
 
 /// One role's receipt, compared calls and unattributed display-bank writes.
-struct Observed { receipt: Receipt, calls: Vec<Call>, unattributed: Vec<Bus> }
+struct Observed { receipt: Receipt, calls: Vec<Call>, unattributed: Vec<Bus>, presentations: Observation }
 
 fn observed(directory: &Path) -> Result<Observed, String> {
     let json = |name: &str| -> Result<Vec<u8>, String> { read(&directory.join(name)) };
+    let receipt: Receipt = serde_json::from_slice(&json("receipt.json")?).map_err(|error| error.to_string())?;
+    let presentations = match &receipt.virtual_presentations {
+        None => Ok(None),
+        Some(PresentationBinding::Refused { error }) => Err(error.clone()),
+        Some(PresentationBinding::Captured { sha256 }) => json("virtual-presentations.json")
+            .and_then(|bytes| virtual_presentation_evidence::decode_bound(&bytes, sha256)).map(Some),
+    };
     Ok(Observed {
-        receipt: serde_json::from_slice(&json("receipt.json")?).map_err(|error| error.to_string())?,
+        receipt, presentations,
         calls: serde_json::from_slice(&json("calls.json")?).map_err(|error| error.to_string())?,
         unattributed: serde_json::from_slice(&json("unattributed.json")?).map_err(|error| error.to_string())?,
     })
@@ -651,9 +685,18 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
         "carrier_fetches": role.guard_carrier_fetches, "body_fetches": role.guard_body_fetches, "entry_counts": role.entry_counts,
         "instruction_spans": instruction_spans(calls), "frame_costs": costs, "laws": findings,
     });
+    let virtual_presentations = if matches!((&reference.presentations, &subject.presentations), (Ok(None), Ok(None))) {
+        virtual_presentation_evidence::compare(&reference.presentations, &subject.presentations, (false, None, &[]), (false, None, &[]))
+    } else {
+        let ticks = |role: &Receipt| role.inputs.iter().map(|point| point.tick.0).collect::<Vec<_>>();
+        virtual_presentation_evidence::compare(&reference.presentations, &subject.presentations,
+            (stock.complete, stock.points.last().map(|point| point.tick), &ticks(stock)),
+            (other.complete, other.points.last().map(|point| point.tick), &ticks(other)))
+    };
     serde_json::json!({
         "schema": 3, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
         "frame_sequence": sequence, "largest_slip": sequence.largest_slip(),
+        "virtual_presentation_evidence": virtual_presentations,
         "frame_cost_offsets": { "per_frame": offsets, "min": known.iter().min(), "max": known.iter().max(),
             "mean": if known.is_empty() { None } else { Some(known.iter().sum::<i128>() as f64 / known.len() as f64) } },
         "reference": summary(stock, &reference.calls, &stock_laws, &stock_costs), "subject": summary(other, &subject.calls, &other_laws, &other_costs),
