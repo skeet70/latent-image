@@ -377,6 +377,14 @@ def _lab_dependencies_impl(_ctx):
         build_file_content = 'exports_files(["bin/fujimod-emulator"], visibility = ["//visibility:public"])',
     )
     nixpkgs_package(
+        name = "lab_playback_jpeg_stages",
+        nix_file = "//build-support:playback-jpeg-stages.nix",
+        nix_file_deps = _FUJIMOD_NIX_DEPS + ["//emulation:PlaybackJpegStages.rs"],
+        nixopts = _RUST_NIX_BUILD_CAP,
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(["bin/playback-jpeg-stages"], visibility = ["//visibility:public"])',
+    )
+    nixpkgs_package(
         name = "lab_fujimod_xm1",
         nix_file = "//build-support:fujimod-xm1.nix",
         nix_file_deps = _FUJIMOD_NIX_DEPS + _FUJIMOD_XM1_CRATE,

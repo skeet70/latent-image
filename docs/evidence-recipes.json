@@ -11028,5 +11028,31 @@
       {"name":"clip_bytes","path":"private-data/scratch/Stock117Record/runs/20261208T040139Z-stock117-verified-facts/result/facts.json","pointer":["directly_verified","clip_bytes"]},
       {"name":"clip_sha256","path":"private-data/scratch/Stock117Record/runs/20261208T040139Z-stock117-verified-facts/result/facts.json","pointer":["directly_verified","clip_sha256"]}
     ]
+  },
+  {
+    "id": "E-PLAYBACK-JPEG-HOST-STAGES",
+    "claim": "The synthetic host JPEG stage check {{verdict}}. The pinned scalar zune-jpeg and independent JuicyPixels decoders agree on DC-only 4:4:4 native samples ({{native444}} differences), but their RGB conversion differs in {{rgb444}} samples by up to {{rgb444_max}}. On DC-only chroma edges, replication versus interpolation differs before RGB conversion in {{native422}} 4:2:2 samples and {{native420}} 4:2:0 samples, with peak differences of {{native422_max}}/{{native420_max}}. The grayscale AC-only IDCT differs in {{idct}} of 512 samples, peak {{idct_max}}, with both decoders differing from mathematical nearest only at the preselected half-sample boundaries ({{reference_ideal}}/{{zune_ideal}} samples). The declared RGB box, rounded full-range conversion and YYCbCr packing agree exactly for common RGB inputs at supported shifts, including independent expected pixels, chroma pairing, discarded edge tails and zero padding.",
+    "scope": "Host-only coefficient-defined JPEG and RGB fixtures; pinned FujiMod 3d90035d, safe scalar zune-jpeg 0.5.15 and JuicyPixels 3.3.9. The diagnostic compiles the pinned decoder's pixel helpers and packing loop separately from the SDK and checks the existing independent exact comparison. No codec defect is established by these fixtures. The historical photograph differences remain exact counts and witnesses, without per-image stage attribution, a fitted tolerance, silicon pixel fidelity, or a change in the SDK or its qualification.",
+    "notes": "The analytical half-sample cases discriminate IDCT rounding, not complete JPEG conformance. Neither chroma reconstruction nor the shared RGB round trip establishes the camera's physical color or scaling law.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log",
+      "private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"native444","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"444 native YCbCr: differing samples=","suffix":" of "},
+      {"name":"rgb444","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"444 RGB: differing samples=","suffix":" of "},
+      {"name":"rgb444_max","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"444 RGB: differing samples=64 of 192, max=","suffix":"\n"},
+      {"name":"native422","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"422 native YCbCr before RGB: differing samples=","suffix":" of "},
+      {"name":"native422_max","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"422 native YCbCr before RGB: differing samples=32 of 1536, max=","suffix":"\n"},
+      {"name":"native420","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"420 native YCbCr before RGB: differing samples=","suffix":" of "},
+      {"name":"native420_max","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"420 native YCbCr before RGB: differing samples=128 of 3072, max=","suffix":"\n"},
+      {"name":"reference_ideal","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"grayscale IDCT: reference versus mathematical nearest: differing samples=","suffix":" of "},
+      {"name":"zune_ideal","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"grayscale IDCT: zune versus mathematical nearest: differing samples=","suffix":" of "},
+      {"name":"idct","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"grayscale IDCT: reference versus zune: differing samples=","suffix":" of "},
+      {"name":"idct_max","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"grayscale IDCT: reference versus zune: differing samples=32 of 512, max=","suffix":"\n"}
+    ]
   }
 ]

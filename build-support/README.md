@@ -135,6 +135,8 @@ Inspect `systemctl --user status latent-image-scratch-expiry.timer` for the next
 
 A text-only test summary can use `operation: "decimal-between"` with exact nonempty `prefix` and `suffix` strings; the prefix must occur once and the intervening value must be a nonnegative integer. This reads placement-check counts from the test's result log rather than transcribing them.
 
+For a firmware-independent run, the required `firmware_sha256` fact must read an explicit JSON `null` and pin it with `"expected": null` in the recipe. A missing or unpinned null identity is rejected; do not attach an unrelated reference firmware digest to host-only evidence.
+
 ```sh
 devenv shell -- host-build build //build-support:evidence-record
 devenv shell -- run-output exec --label evidence-record -- systemd-run --user --scope -p MemoryMax=1G -p MemorySwapMax=0 bash -c 'uptime; exec bazel-bin/build-support/evidence-record write "$PWD" docs/evidence-recipes.json docs/evidence.jsonl replacement/README.md +RTS -M512M -RTS'

@@ -3761,6 +3761,25 @@ haskell_test(
     ],
 )
 
+exports_files(["PlaybackJpegStages.rs"])
+
+haskell_test(
+    name = "playback-jpeg-stage-tests",
+    size = "small",
+    srcs = ["PlaybackJpegStageTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    args = ["$(rootpath @lab_playback_jpeg_stages//:bin/playback-jpeg-stages)"],
+    data = ["@lab_playback_jpeg_stages//:bin/playback-jpeg-stages"],
+    deps = [
+        ":playback-decode-lib",
+        "//host:JuicyPixels",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:process",
+    ],
+)
+
 haskell_library(
     name = "playback-device-lib",
     srcs = ["Emulation/PlaybackDevice.hs"],
