@@ -487,6 +487,15 @@ impl FileCpu {
         }
         Ok(())
     }
+    /// Abandon a reader owned exclusively by a playback session. Read opens
+    /// have no dirty metadata; unlike explicit close, abandonment performs no
+    /// I/O and does not publish successful completion.
+    pub(crate) fn abandon_reader(&mut self, handle: FileHandle) {
+        let slot = self.slot(handle).expect("owned playback reader");
+        let file = self.files[slot].as_ref().unwrap();
+        assert!(file.mode == OpenMode::Read && !file.dirty);
+        self.files[slot] = None;
+    }
     pub fn close(&mut self, io: &mut impl SectorIo, handle: FileHandle) -> Result<CloseCompletion, FileError> {
         self.close_with_options(io, handle, CloseOptions::default())
     }

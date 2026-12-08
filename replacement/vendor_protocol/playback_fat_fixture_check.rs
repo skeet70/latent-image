@@ -86,11 +86,10 @@ fn select(playback: &mut FixturePlayback<'_, '_, '_>, path: &MediaPath) -> Entry
 fn read_selected(playback: &mut FixturePlayback<'_, '_, '_>, frame: &Frame) {
     let FileCompletion::Opened(reply) = completed(playback, FileRequest::OpenRead) else { panic!("open completion"); };
     assert_eq!(reply.status, Ok(translate(FileStatus(0))));
-    let handle = reply.value.unwrap();
     let mut output = [0; 777];
     let mut at = 0;
     while at < frame.bytes.len() {
-        let FileCompletion::Read(reply) = completed(playback, FileRequest::Read { handle, output: &mut output })
+        let FileCompletion::Read(reply) = completed(playback, FileRequest::Read { output: &mut output })
             else { panic!("read completion"); };
         assert_eq!(reply.status, Ok(translate(FileStatus(0))));
         let count = reply.value as usize;
@@ -98,13 +97,13 @@ fn read_selected(playback: &mut FixturePlayback<'_, '_, '_>, frame: &Frame) {
         assert_eq!(&output[..count], &frame.bytes[at..at + count]);
         at += count;
     }
-    assert_eq!(completed(playback, FileRequest::Read { handle, output: &mut output }),
+    assert_eq!(completed(playback, FileRequest::Read { output: &mut output }),
         FileCompletion::Read(WorkerReply {
             value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))),
         }));
-    assert_eq!(completed(playback, FileRequest::Close(handle)),
+    assert_eq!(completed(playback, FileRequest::Close),
         FileCompletion::Closed(WorkerReply { value: 0, status: Ok(translate(FileStatus(0))) }));
-    assert_eq!(completed(playback, FileRequest::Read { handle, output: &mut output }),
+    assert_eq!(completed(playback, FileRequest::Read { output: &mut output }),
         FileCompletion::Read(WorkerReply {
             value: 0, status: Ok(translate(FileStatus(FileError::InvalidHandle.status()))),
         }));

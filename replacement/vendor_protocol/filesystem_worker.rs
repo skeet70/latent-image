@@ -47,15 +47,15 @@ struct FileSelection {
 pub enum FileRequest<'r> {
     Select(&'r MediaPath),
     OpenRead,
-    Read { handle: FileHandle, output: &'r mut [u8] },
-    Close(FileHandle),
+    Read { output: &'r mut [u8] },
+    Close,
     Protect { protected: bool, cancelled: bool },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum FileCompletion {
     Selected(WorkerReply<Option<Entry>>),
-    Opened(WorkerReply<Option<FileHandle>>),
+    Opened(WorkerReply<()>),
     Read(WorkerReply<u32>),
     Closed(WorkerReply<u32>),
     Protected(WorkerReply<Option<Entry>>),
@@ -64,10 +64,15 @@ pub enum FileCompletion {
 /// Owns one selected file for the duration of a mounted playback session.
 /// Selection is explicit; neither a default file nor stock ordering is assumed.
 /// The exclusive borrow excludes erase, creation and remount while selection
-/// is live. A new session has no selection.
+/// is live. A new session has no selection or reader; its private read handle
+/// never crosses this synchronous request boundary.
+/// A stream blocks reselection until explicit close, which retires it even if
+/// completion reports a flush failure. Dropping the service abandons only its
+/// reader without I/O or a close completion.
 pub struct PlaybackFileService<'w, 'a, I: SectorIo> {
     worker: &'w mut SectorFileWorker<'a, I>,
     selected: Option<FileSelection>,
+    reader: Option<FileHandle>,
 }
 
 pub struct SectorFileWorker<'a, I: SectorIo> {
@@ -109,7 +114,7 @@ impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
     }
 
     pub fn playback(&mut self) -> PlaybackFileService<'_, 'a, I> {
-        PlaybackFileService { worker: self, selected: None }
+        PlaybackFileService { worker: self, selected: None, reader: None }
     }
 
     fn read(&mut self, handle: FileHandle, output: &mut [u8]) -> WorkerReply<u32> {
@@ -229,8 +234,8 @@ impl<I: SectorIo> PlaybackFileService<'_, '_, I> {
         let completion = match request {
             FileRequest::Select(path) => FileCompletion::Selected(self.select_file(path)),
             FileRequest::OpenRead => FileCompletion::Opened(self.open_selected()),
-            FileRequest::Read { handle, output } => FileCompletion::Read(self.worker.read(handle, output)),
-            FileRequest::Close(handle) => FileCompletion::Closed(self.close_read(handle)),
+            FileRequest::Read { output } => FileCompletion::Read(self.read_selected(output)),
+            FileRequest::Close => FileCompletion::Closed(self.close_read()),
             FileRequest::Protect { protected, cancelled } =>
                 FileCompletion::Protected(self.protect_selected(protected, cancelled)),
         };
@@ -238,6 +243,8 @@ impl<I: SectorIo> PlaybackFileService<'_, '_, I> {
     }
 
     fn select_file(&mut self, path: &MediaPath) -> WorkerReply<Option<Entry>> {
+        // A selected stream must close explicitly before changing selection.
+        if self.reader.is_some() { return WorkerReply::catalog_error(None, CatalogError::FileInUse); }
         self.selected = None;
         let result = (|| {
             let entry = self.worker.catalog.resolve(path)?;
@@ -261,19 +268,28 @@ impl<I: SectorIo> PlaybackFileService<'_, '_, I> {
         Ok(entry)
     }
 
-    fn open_selected(&mut self) -> WorkerReply<Option<FileHandle>> {
+    fn open_selected(&mut self) -> WorkerReply<()> {
+        if self.reader.is_some() { return WorkerReply::catalog_error((), CatalogError::FileInUse); }
         match self.selected_entry().and_then(|entry| self.worker.files.open(self.worker.catalog.io(), entry, OpenMode::Read).map_err(CatalogError::File)) {
-            Ok(handle) => WorkerReply::raw(Some(handle), 0),
-            Err(error) => WorkerReply::catalog_error(None, error),
+            Ok(handle) => {
+                self.reader = Some(handle);
+                WorkerReply::raw((), 0)
+            }
+            Err(error) => WorkerReply::catalog_error((), error),
         }
     }
 
-    // This session must not commit a pre-existing dirty writer's metadata.
-    fn close_read(&mut self, handle: FileHandle) -> WorkerReply<u32> {
-        match self.worker.stat(handle) {
-            Ok(stat) if stat.mode == OpenMode::Read => self.worker.close(handle),
-            Ok(_) => WorkerReply::file_error(0, FileError::WrongMode),
-            Err(error) => WorkerReply::file_error(0, error),
+    fn read_selected(&mut self, output: &mut [u8]) -> WorkerReply<u32> {
+        match self.reader {
+            Some(handle) => self.worker.read(handle, output),
+            None => WorkerReply::file_error(0, FileError::InvalidHandle),
+        }
+    }
+
+    fn close_read(&mut self) -> WorkerReply<u32> {
+        match self.reader.take() {
+            Some(handle) => self.worker.close(handle),
+            None => WorkerReply::file_error(0, FileError::InvalidHandle),
         }
     }
 
@@ -291,6 +307,14 @@ impl<I: SectorIo> PlaybackFileService<'_, '_, I> {
         match result {
             Ok(entry) => WorkerReply::raw(Some(entry), 0),
             Err(error) => WorkerReply::catalog_error(None, error),
+        }
+    }
+}
+
+impl<I: SectorIo> Drop for PlaybackFileService<'_, '_, I> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.reader.take() {
+            self.worker.files.abandon_reader(handle);
         }
     }
 }
