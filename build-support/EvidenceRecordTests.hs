@@ -78,7 +78,26 @@ main = do
       assert (KM.lookup "claim" o == Just (String "Cases 2; verdict equal.")) "claim not derived from result"
       assert (KM.lookup "commands" o == Just (toJSON ["run-output exec --label 'fixture-label' -- 'fixture' 'two words' 'single'\\''quote' ''" :: String])) "commands did not preserve argument boundaries"
       assert (KM.lookup "camera_state_change" o == Just (String "none")) "camera state change not derived from recipe"
+      assert (KM.lookup "firmware_sha256" o == Just (toJSON (replicate 64 'b'))) "identified firmware digest changed"
     _ -> fail "record was not an object"
+  putJson metadataPath (replace "firmware_sha256" Null provenance)
+  invoke "write"
+  invoke "check"
+  hostRecord <- readRecord
+  case hostRecord of
+    Object o -> assert (KM.lookup "firmware_sha256" o == Just Null) "host-only evidence acquired a firmware identity"
+    _ -> fail "host-only record was not an object"
+  case provenance of
+    Object o -> putJson metadataPath (Object (KM.delete "firmware_sha256" o))
+    _ -> fail "invalid test provenance"
+  refuses "write"
+  putJson metadataPath (replace "firmware_sha256" (String "invalid") provenance)
+  refuses "write"
+  putJson metadataPath provenance
+  invoke "write"
+  putJson metadataPath (replace "firmware_sha256" (toJSON (replicate 64 'c')) provenance)
+  refuses "check"
+  putJson metadataPath provenance
   writeRecord (replace "claim" (String "hand-edited claim") first)
   refuses "check"
   invoke "write"

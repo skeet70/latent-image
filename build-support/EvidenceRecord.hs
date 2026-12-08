@@ -195,7 +195,7 @@ regenerate root (Recipe _ claim scope notes artifacts facts cameraStateChange) o
   scopeText <- render values scope
   closedTimes <- mapM (field "closed_at" . fst) runFacts :: IO [UTCTime]
   firmwareValue <- maybe (failure "recipe needs a firmware_sha256 fact") pure (KM.lookup "firmware_sha256" values)
-  firmware <- either failure pure (parseEither parseJSON firmwareValue) :: IO Sha256
+  firmware <- either failure pure (parseEither parseJSON firmwareValue) :: IO (Maybe Sha256)
   newest <- case closedTimes of [] -> failure "recipe needs a cited run"; _ -> pure (maximum closedTimes)
   commands <- forM runFacts $ \(v,_) -> do
     RunLabel label <- field "label" v
