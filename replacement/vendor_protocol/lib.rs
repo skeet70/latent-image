@@ -75,6 +75,9 @@ pub mod playback_browse;
 pub mod playback_navigation;
 pub mod playback_consumer;
 pub mod playback_source_workspace;
+#[path = "../playback_actor/src/machine1.rs"]
+pub mod playback_machine1;
+pub mod playback_machine1_preparation;
 pub mod ptp_application;
 pub mod ptp_runtime;
 pub mod ptp_types;
