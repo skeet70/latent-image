@@ -1,4 +1,5 @@
 use super::shared::{Address32, ByteOffset};
+use super::saved_value;
 use core::ptr::{read_volatile, write_volatile};
 #[path = "../ordinary_scatter.rs"]
 mod ordinary_scatter;
@@ -906,7 +907,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_copy_mpf_records(source: Address32, 
 
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_tiff_type_size(kind: u32) -> u32 {
-    unsafe { Address32(0x11c2cb8u32.wrapping_add(kind)).byte() as u32 }
+    unsafe { saved_value::type_width(kind, |defined| Address32(0x11c2cb8u32.wrapping_add(defined)).byte()) }
 }
 
 #[no_mangle]

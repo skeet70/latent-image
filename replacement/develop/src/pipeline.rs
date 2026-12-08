@@ -30,6 +30,8 @@ mod output_coefficients;
 mod output_expansion;
 mod output_jpeg;
 mod output_metadata;
+#[path = "../../exif_writer/src/saved_value.rs"]
+mod saved_value;
 mod output_triplets;
 mod outputs;
 mod packed_software;

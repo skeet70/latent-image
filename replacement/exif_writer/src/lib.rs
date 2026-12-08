@@ -2,6 +2,7 @@
 #![deny(unsafe_code)]
 
 pub mod writer;
+mod saved_value;
 #[cfg(target_arch = "arm")]
 #[allow(unsafe_code)]
 mod stock;
