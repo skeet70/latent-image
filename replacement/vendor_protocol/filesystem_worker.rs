@@ -55,6 +55,11 @@ impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
         &mut self.catalog
     }
 
+    /// Borrow the catalog and the worker's existing handle table together for playback.
+    pub fn file_context(&mut self) -> (&mut Catalog<'a, I>, &mut FileCpu) {
+        (&mut self.catalog, &mut self.files)
+    }
+
     pub fn stat(&self, handle: FileHandle) -> Result<FileStat, FileError> {
         self.files.stat(handle)
     }

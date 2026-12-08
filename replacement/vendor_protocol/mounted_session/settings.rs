@@ -1,0 +1,211 @@
+use std::{fs, io::Write};
+use menu_value as value;
+use ordinary_picker as controller;
+use xm1_power_lifecycle::capture_output_settings as capture;
+use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ReadMode, ValueBits};
+use xm1_settings_storage_core::{self as storage, PreviousValues, ProfileSelection, SettingsBank, SettingsStorage, WriteValue,
+    ConfiguredDefault, DefaultProfile, NetworkNameDefaultByte, SettingsConfiguration, StartupResavePolicy,
+    BANK_WINDOW, PREVIOUS_WINDOW};
+use storage::mirror::{BackupDiagnostic, BackupDriver, BackupKey, BackupSemaphore, BackupValue, BackupWriteMode,
+    DeviceStatus, HeaderBackupDriver, NumberField, NumberFieldOutcome, RequestDirection, RequestStatus,
+    SharedBacking, BACKING_BYTES, BODY_BYTES, CUSTOM_BYTES, HEADER_BYTES};
+
+pub(crate) struct RetainedDriver {
+    retained: [u8; HEADER_BYTES],
+    held: bool,
+    writes: Vec<(BackupKey, BackupValue, DeviceStatus)>,
+}
+impl HeaderBackupDriver for RetainedDriver {
+    type Task = ();
+    fn task(&mut self) -> Option<()> { Some(()) }
+    fn acquire(&mut self, _: &(), semaphore: BackupSemaphore) {
+        assert_eq!(semaphore, BackupSemaphore::Settings);
+        assert!(!self.held);
+        self.held = true;
+    }
+    fn release(&mut self, _: &(), semaphore: BackupSemaphore) {
+        assert_eq!(semaphore, BackupSemaphore::Settings);
+        assert!(self.held);
+        self.held = false;
+    }
+    fn diagnostic(&mut self, _: BackupDiagnostic) { panic!("ordinary task outside settings semaphore") }
+    fn admit(&mut self, _: RequestDirection) -> Result<(), DeviceStatus> { assert!(self.held); Ok(()) }
+    fn write_backup(&mut self, key: BackupKey, byte: BackupValue, mode: BackupWriteMode) -> DeviceStatus {
+        assert!(self.held);
+        assert_eq!(mode, BackupWriteMode::Immediate);
+        self.retained[usize::from(key.0)] = byte.0;
+        self.writes.push((key, byte, DeviceStatus(0)));
+        DeviceStatus(0)
+    }
+    fn store_request_status(&mut self, status: RequestStatus) { assert!(!self.held); assert_eq!(status, RequestStatus::Success); }
+    fn report_failure(&mut self, status: RequestStatus) { panic!("unexpected refused settings request: {status:?}") }
+}
+impl BackupDriver for RetainedDriver {
+    fn refresh_custom(&mut self, _: &[u8; CUSTOM_BYTES]) { panic!("ordinary body setting touched custom record") }
+}
+
+pub(crate) type Storage<'a> = SettingsStorage<'a, SharedBacking<'a, RetainedDriver>>;
+struct Configuration;
+impl SettingsConfiguration for Configuration {
+    fn network_name_default(&self) -> NetworkNameDefaultByte { unreachable!() }
+    fn startup_resave_policy(&self) -> StartupResavePolicy { StartupResavePolicy::Preserve }
+    fn default_61df44(&self) -> ConfiguredDefault { unreachable!() }
+    fn default_61d8a4(&self) -> ConfiguredDefault { unreachable!() }
+    fn default_61d59c(&self) -> ConfiguredDefault { unreachable!() }
+    fn default_61d618(&self) -> ConfiguredDefault { unreachable!() }
+    fn default_61d5f0(&self) -> ConfiguredDefault { unreachable!() }
+    fn default_61d65c(&self, _: DefaultProfile) -> ConfiguredDefault { unreachable!() }
+}
+fn sum(bytes: &[u8]) -> u8 { bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)) }
+
+pub(crate) fn backing_bytes(retained: Option<&str>) -> [u8; BACKING_BYTES] {
+    let mut live = [0; BACKING_BYTES];
+    if let Some(path) = retained {
+        assert!(fs::metadata(path).unwrap().is_file());
+        let bytes = fs::read(path).unwrap();
+        assert_eq!(bytes.len(), HEADER_BYTES + BODY_BYTES);
+        live[..bytes.len()].copy_from_slice(&bytes);
+        assert_eq!(sum(&live[..HEADER_BYTES]), 0);
+    } else {
+        live[2..4].copy_from_slice(&100u16.to_le_bytes());
+        live[4..15].fill(0x35);
+        live[15] = sum(&live[..15]).wrapping_neg();
+    }
+    live
+}
+pub(crate) fn open<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; HEADER_BYTES], keys: &'a [BackupKey; HEADER_BYTES],
+    banks: &'a mut [u8; BANK_WINDOW], previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {
+    assert_eq!(&live[..HEADER_BYTES], shadow);
+    let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new() };
+    let backing = SharedBacking::without_export_residue(live, shadow, keys, driver);
+    let mut settings = SettingsStorage::adopt(banks, PreviousValues::adopt(previous), backing);
+    let loaded = settings.initialize(&Configuration, |_| panic!("unexpected startup resave"));
+    assert_eq!(loaded.requests, [storage::RequestOutcome::success(); 9]);
+    assert!(!loaded.startup_resaved);
+    settings
+}
+
+const SIZE: value::PropertyId = value::PropertyId::new(0xf6);
+const ASPECT: value::PropertyId = value::PropertyId::new(0xf9);
+const QUALITY: value::PropertyId = value::PropertyId::new(0xfa);
+const FILE_TYPE: value::PropertyId = value::PropertyId::new(0x1d);
+const fn row(stored: u32, column1: u32, effective: u32) -> value::ConversionRow {
+    value::ConversionRow { stored: value::ChoiceCode::new(stored), column1: value::ChoiceCode::new(column1), effective: value::ChoiceCode::new(effective) }
+}
+// Source-bound subset matching property_service's IMAGE SIZE and capture output
+// scenarios: size 0, aspects 1/2, NORMAL quality's stored 1 -> effective 0, JPEG.
+static CONVERSIONS: &[(value::PropertyId, &[value::ConversionRow])] = &[
+    (FILE_TYPE, &[row(0, 0, 0)]), (SIZE, &[row(0,0,0)]),
+    (ASPECT, &[row(1,1,1), row(2,2,2)]), (QUALITY, &[row(1,0x7fff_fffe,0)]),
+];
+static PAIRS: &[(value::RowToken, value::ImageSizePair)] = &[
+    (value::RowToken::new(1), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
+    (value::RowToken::new(2), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(2) }),
+];
+static TABLES: value::ValueTables = value::ValueTables::new(CONVERSIONS, PAIRS, Some(value::ImageSizeRule { size_property: SIZE, aspect_property: ASPECT }));
+fn write(settings: &mut Storage<'_>, id: value::PropertyId, stored: u32) -> PersistedPropertyWriteResult {
+    let report = property::write_persisted_property(settings, &Configuration, property::PropertyId::decode(u32::from(id.get())).unwrap(),
+        WriteValue::Value(ValueBits::new(stored)), SettingsBank::Active, ProfileSelection::Current);
+    assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
+    assert_eq!(report.property.mirror, None);
+    assert_eq!(report.body_refreshed, Some(storage::RequestOutcome::success()));
+    assert_eq!(report.body_written, Some(storage::BodyOutcome::unchanged()));
+    report
+}
+fn read(settings: &Storage<'_>, id: value::PropertyId) -> u32 {
+    property::read_property(settings, &Configuration, property::PropertyId::decode(u32::from(id.get())).unwrap(),
+        SettingsBank::Active, ReadMode::Live, ProfileSelection::Current).get()
+}
+struct Menu<'a, 'b> {
+    settings: &'a mut Storage<'b>,
+    writes: Vec<(value::PropertyId, u32, PersistedPropertyWriteResult)>,
+    commit: Option<value::Commit>,
+}
+impl value::Settings for Menu<'_, '_> {
+    fn write(&mut self, id: value::PropertyId, choice: value::ChoiceCode) {
+        self.writes.push((id, choice.get(), write(self.settings, id, choice.get())));
+    }
+}
+impl controller::ImageConfigurationPort for Menu<'_, '_> {
+    fn value_effects(&mut self, commit: &value::Commit) { assert!(self.commit.replace(*commit).is_none()); }
+}
+pub(crate) fn change_one_setting(settings: &mut Storage<'_>) {
+    for (id, stored) in [(SIZE, 0), (ASPECT, 1), (QUALITY, 1), (FILE_TYPE, 0)] { write(settings, id, stored); }
+    assert_capture(settings, 1);
+    let mut menu = Menu { settings, writes: Vec::new(), commit: None };
+    controller::consume_value(&TABLES, controller::ValuePost { property: SIZE, token: value::RowToken::new(2) }, &mut menu).unwrap();
+    let observed: Vec<_> = menu.writes.iter().map(|&(id, stored, _)| (id, stored)).collect();
+    assert_eq!(observed, [(SIZE, 0), (ASPECT, 2)]);
+    assert_eq!(menu.commit.unwrap().image_size, Some(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(2) }));
+    println!("ordinary IMAGE SIZE aspect-only change: two actual property assignments, body reload/admission success separately; retained image-configuration commit observed");
+    assert_capture(settings, 2);
+}
+
+struct Effective<'a, 'b>(&'a Storage<'b>);
+impl capture::EffectiveSettings for Effective<'_, '_> {
+    fn effective(&mut self, property: capture::OutputProperty) -> Option<capture::EffectiveCode> {
+        let id = value::PropertyId::new(property.property_id());
+        let stored = read(self.0, id);
+        value::convert(TABLES.conversion(id)?, stored, value::ConversionMode::Stored, value::Column::Effective)
+            .map(|code| capture::EffectiveCode(code.get()))
+    }
+}
+#[derive(Default)]
+struct OrdinaryMode(Vec<(capture::OutputProperty, capture::EffectiveCode)>);
+impl capture::ModeAvailability for OrdinaryMode {
+    fn available(&mut self, property: capture::OutputProperty, candidate: capture::EffectiveCode) -> bool {
+        self.0.push((property, candidate)); true
+    }
+    fn preferred(&mut self, _: capture::OutputProperty) -> Option<capture::EffectiveCode> { unreachable!() }
+}
+fn tuple(size: u32, quality: u32, aspect: u32) -> capture::OutputTuple {
+    capture::OutputTuple { size: capture::EffectiveCode(size), quality: capture::EffectiveCode(quality), aspect: capture::EffectiveCode(aspect) }
+}
+pub(crate) fn assert_capture(settings: &Storage<'_>, aspect: u32) {
+    use capture::{EffectiveCode as Code, OutputProperty as Property};
+    assert_eq!([read(settings,SIZE), read(settings,QUALITY), read(settings,ASPECT), read(settings,FILE_TYPE)], [0,1,aspect,0]);
+    let mut input = capture::OutputInput { output: tuple(8,9,10), file_type: Code(11) };
+    let mut mode = OrdinaryMode::default();
+    capture::refresh_ordinary(&mut input, tuple(2,1,3), &mut Effective(settings), &mut mode).unwrap();
+    assert_eq!(input, capture::OutputInput { output: tuple(0,0,aspect), file_type: Code(0) });
+    assert_eq!(mode.0, [(Property::Aspect, Code(aspect)), (Property::Quality, Code(0)), (Property::FileType, Code(0)), (Property::Size, Code(0))]);
+    let mut snapshot = tuple(20,21,22);
+    capture::snapshot_output(|field| input.output.read(field), |field, code| snapshot.write(field, code));
+    assert_eq!(snapshot, input.output);
+    println!("committed settings consumer: stored aspect={aspect}, effective output={:?}, file-type={:?}", snapshot, input.file_type);
+}
+
+pub(crate) fn report_header(settings: &mut Storage<'_>, fields: &[(NumberField, NumberFieldOutcome)], expected: u16) {
+    let backing = settings.backend();
+    let mut attempts = Vec::new();
+    for &(field, outcome) in fields {
+        match outcome {
+            NumberFieldOutcome::Accepted { synchronized } => {
+                for observation in synchronized.into_iter().flatten() {
+                    assert_eq!(observation.status, DeviceStatus(0));
+                    attempts.push((observation.key, observation.value, observation.status));
+                }
+                println!("header field {field:?}: accepted; backup writes={}", synchronized.iter().flatten().count());
+            }
+            NumberFieldOutcome::Refused => {
+                assert_eq!(field, NumberField::Directory(0));
+                println!("header field {field:?}: refused without backup writes");
+            }
+        }
+    }
+    assert_eq!(backing.driver().writes, attempts);
+    assert_eq!(backing.read_numbers(), storage::mirror::HeaderNumbers { directory: 100, file: expected });
+    assert_eq!(&backing.live()[..HEADER_BYTES], backing.shadow());
+    assert_eq!(backing.driver().retained, *backing.shadow());
+    assert_eq!(sum(backing.shadow()), 0);
+    assert!(!backing.driver().held);
+    println!("accepted driver-retained header: directory=100 file={expected}; independent backup attempts={}", attempts.len());
+}
+pub(crate) fn retain(settings: &mut Storage<'_>, path: &str) {
+    let backing = settings.backend();
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path).unwrap();
+    file.write_all(&backing.driver().retained).unwrap();
+    // SharedBacking's admitted body bytes are retained as a synthetic fixture
+    // backing image, not a body-driver write or a copied settings bank.
+    file.write_all(&backing.live()[HEADER_BYTES..HEADER_BYTES+BODY_BYTES]).unwrap();
+}

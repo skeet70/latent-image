@@ -7,16 +7,16 @@ use crate as storage;
 mod property_table;
 #[cfg(property_recipe_edit)]
 mod recipe_edit;
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 pub(crate) mod storage_boundary;
 use storage::table;
 use property_table::{PROPERTIES, SLOTS, SPECIALS};
 use storage::{Field, SlotField, FieldValue, HeaderField, MirrorSession, PreviousUpdate, HeaderBackend, SettingsConfiguration, SettingsStorage, SlotDefaultsWindow, TailDefaults};
 pub use storage::{ProfileSelection, SettingsBank, WriteValue};
 use table::{BankDefault, BankOffset, Bits, FieldDefault, Hook, HookedField, Kind, ProfileSelector, Save, SlotDefault, SlotIndex, SlotRecord, Source, SpecialField, SpecialIndex, StockDefault, WriteOnlyPair};
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 use storage::native_configuration::NativeConfiguration;
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 use xm1_kernel::{Kernel, SlotTable};
 
 #[cfg(all(target_arch = "arm", not(test), not(feature = "component"), not(property_rlib)))]
@@ -386,9 +386,9 @@ impl ReportDestination for Reports {
     fn write_body<B: storage::SettingsBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { self.body_written = Some(storage.write_active_body()); }
 }
 /// The device paths keep none of a write's driver reports.
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 struct Discarded;
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 impl ReportDestination for Discarded {
     #[inline(always)]
     fn opened(&mut self, _: Option<storage::RequestOutcome>) {}
@@ -451,7 +451,7 @@ fn write_reloaded<B: storage::SettingsBackend, C: SettingsConfiguration, M: Repo
 }
 
 /// The device paths keep none of a write's driver reports.
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 #[inline(always)]
 fn write_discarding<B: storage::SettingsBackend, C: SettingsConfiguration>(storage: &mut SettingsStorage<'_, B>, configuration: &C, id: PropertyId, value: WriteValue<ValueBits>, bank: SettingsBank, selection: ProfileSelection) -> PropertyWriteOutcome {
     #[cfg(property_reload)]
@@ -462,12 +462,12 @@ fn write_discarding<B: storage::SettingsBackend, C: SettingsConfiguration>(stora
 }
 
 /// The wrappers' bodies over the owned service: slot `0x6439e0`, bank-0 body reload and write-back.
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 pub struct Properties {
     kernel: Kernel<SlotTable>,
 }
 
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 impl Properties {
     /// # Safety
     /// The X-M1 settings windows and the retained configuration callbacks must be mapped and exclusively accessible while this value exists.
@@ -489,7 +489,7 @@ impl Properties {
 }
 
 
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 /// # Safety
 /// The X-M1 compatibility backing and retained configuration callbacks must be mapped and exclusively accessible for this call.
 #[no_mangle]
@@ -511,7 +511,7 @@ pub unsafe extern "C" fn xm1_property_get(id: u32, bank: u32, defaults: u32, sel
         get(storage, &configuration, id, bank, if defaults { ReadMode::Default } else { ReadMode::Live }, selection)
     }) }
 }
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 /// # Safety
 /// The requirements of `xm1_property_get` apply.
 #[no_mangle]
@@ -537,12 +537,12 @@ pub unsafe extern "C" fn xm1_property_set(id: u32, value: u32, bank: u32, select
     }) };
     match result { PropertyWriteOutcome::Assigned => 1, PropertyWriteOutcome::Unassigned => 0 }
 }
-#[cfg(not(test))]
+#[cfg(all(target_arch = "arm", not(test)))]
 fn rejected_id(raw: u32) -> u32 {
     let index = raw.wrapping_sub(1);
     if cfg!(property_defect_signed_bound) && (index as i32) <= 644 || cfg!(property_defect_upper_bound_plus_one) && index == 645 { 1 } else { 0 }
 }
-#[cfg(all(not(test), not(feature = "component"), not(property_rlib)))]
+#[cfg(all(target_arch = "arm", not(test), not(feature = "component"), not(property_rlib)))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { loop {} }
 

@@ -140,7 +140,7 @@ genrule(
     outs = ["libordinary_picker.rlib"],
     cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --crate-name=ordinary_picker --crate-type=rlib --extern menu_engine=$(location //replacement/menu_engine:host-library) --extern menu_value=$(location //replacement/menu_value:host-library) $(location src/ordinary_picker.rs) -o $@",
     tools = ["@lab_rustc//:bin/rustc"],
-    visibility = ["//replacement/property_service:__pkg__"],
+    visibility = ["//replacement/property_service:__pkg__", "//replacement/vendor_protocol:__pkg__"],
 )
 
 haskell_binary(

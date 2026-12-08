@@ -432,6 +432,53 @@ haskell_test(
     deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
 )
 
+# The body property service and numbered header adapter must link the same
+# settings-core crate instance so their SharedBacking type is identical.
+genrule(
+    name = "property-service-host",
+    srcs = ["//replacement/property_service:src/lib.rs", "//replacement/property_service:src/property_table.rs", ":settings-core-host", _RECORD, _VALIDATOR],
+    outs = ["host/libxm1_property_service.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_property_service --extern xm1_settings_storage_core=$(location :settings-core-host)" + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in [_RECORD, _VALIDATOR]]) + " $(location //replacement/property_service:src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+_SESSION_SETTING_DEPS = [
+    ":property-service-host",
+    "//replacement/menu_value:host-library",
+    "//replacement/menu_engine:host-library",
+    "//replacement/modal_runtime:ordinary-picker-host-library",
+]
+_SESSION_SETTING_EXTERN = " --extern xm1_property_service=$(location :property-service-host) --extern menu_value=$(location //replacement/menu_value:host-library) --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library)" + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _SESSION_SETTING_DEPS])
+
+genrule(
+    name = "mounted-session-check",
+    srcs = ["mounted_session/probe.rs", "mounted_session/settings.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS + _SESSION_SETTING_DEPS,
+    outs = ["mounted-session-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_session_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_EXTERN + _SESSION_SETTING_EXTERN + " $(location mounted_session/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_MOUNTED_SESSION_TOOLS = [
+    ":mounted-session-check",
+    "@lab_mtools//:bin/mformat",
+    "@lab_mtools//:bin/mmd",
+    "@lab_mtools//:bin/mcopy",
+    "@lab_mtools//:bin/mdir",
+    "@lab_ffmpeg//:bin/ffmpeg",
+]
+
+haskell_test(
+    name = "mounted-session-tests",
+    size = "small",
+    srcs = ["mounted_session/MountedSessionTests.hs"],
+    main_file = "mounted_session/MountedSessionTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _MOUNTED_SESSION_TOOLS],
+    data = _MOUNTED_SESSION_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+)
+
 sh_test(
     name = "core-arm-bindings-tests",
     srcs = ["core_arm_bindings_tests.sh"],
