@@ -1,7 +1,15 @@
 use crate::{read_property, write_property, PropertyId, PropertyWriteOutcome, ReadMode, ValueBits};
 use storage::{ConfiguredDefault, DefaultProfile, Field, HeaderBackend, NetworkNameDefaultByte, PreviousValues, ProfileSelection, PropertyValue, RequestOutcome, SettingsBank, SettingsConfiguration, SettingsStorage, StartupResavePolicy, WriteValue, BANK_STRIDE, BANK_WINDOW, PREVIOUS_WINDOW};
 
-struct Backing { header: [u8; 16], opened: RequestOutcome, closed: storage::MirrorOutcome }
+#[derive(Clone)]
+struct Backing {
+    header: [u8; 16],
+    opened: RequestOutcome,
+    closed: storage::MirrorOutcome,
+    body: [u8; 0x118],
+    body_written: storage::BodyOutcome,
+    body_writes: usize,
+}
 impl HeaderBackend for Backing {
     fn read_header(&mut self, destination: &mut [u8;16]) -> RequestOutcome {
         if self.opened.mapped == storage::mirror::RequestStatus::Success { *destination = self.header; }
@@ -10,6 +18,21 @@ impl HeaderBackend for Backing {
     fn write_header(&mut self, source: &[u8;16]) -> storage::MirrorOutcome {
         if self.closed.request.mapped == storage::mirror::RequestStatus::Success { self.header = *source; }
         self.closed
+    }
+}
+impl storage::SettingsBackend for Backing {
+    fn read_body(&mut self, destination: &mut [u8; 0x118]) -> RequestOutcome {
+        *destination = self.body;
+        RequestOutcome::success()
+    }
+    fn write_body(&mut self, source: &[u8; 0x118]) -> storage::BodyOutcome {
+        self.body_writes += 1;
+        if self.body_written.request.mapped == storage::mirror::RequestStatus::Success { self.body = *source; }
+        self.body_written
+    }
+    fn read_custom(&mut self, destination: &mut [u8; 40]) -> RequestOutcome {
+        destination.fill(0x77);
+        RequestOutcome::success()
     }
 }
 struct Configuration { network: NetworkNameDefaultByte, startup: StartupResavePolicy }
@@ -24,8 +47,14 @@ impl SettingsConfiguration for Configuration {
     fn default_61d65c(&self, _: DefaultProfile) -> ConfiguredDefault { ConfiguredDefault(3) }
 }
 fn configuration() -> Configuration { Configuration { network: NetworkNameDefaultByte(0xff), startup: StartupResavePolicy::Preserve } }
-fn backend() -> Backing { Backing { header: [0x55;16], opened: RequestOutcome::success(), closed: storage::MirrorOutcome::unchanged() } }
+fn backend() -> Backing {
+    Backing { header: [0x55;16], opened: RequestOutcome::success(), closed: storage::MirrorOutcome::unchanged(),
+        body: [0x66; 0x118], body_written: storage::BodyOutcome::unchanged(), body_writes: 0 }
+}
 fn id(value: u32) -> PropertyId { PropertyId::decode(value).unwrap() }
+
+#[path = "image_size_scenario.rs"]
+mod image_size_scenario;
 
 #[test]
 fn stock_default_saves_the_provisional_value_and_preserves_neighbor_bits() {

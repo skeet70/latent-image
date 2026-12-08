@@ -12,8 +12,6 @@ pub(crate) mod storage_boundary;
 use storage::table;
 use property_table::{PROPERTIES, SLOTS, SPECIALS};
 use storage::{Field, SlotField, FieldValue, HeaderField, MirrorSession, PreviousUpdate, HeaderBackend, SettingsConfiguration, SettingsStorage, SlotDefaultsWindow, TailDefaults};
-#[cfg(not(test))]
-use storage::SettingsBackend;
 pub use storage::{ProfileSelection, SettingsBank, WriteValue};
 use table::{BankDefault, BankOffset, Bits, FieldDefault, Hook, HookedField, Kind, ProfileSelector, Save, SlotDefault, SlotIndex, SlotRecord, Source, SpecialField, SpecialIndex, StockDefault, WriteOnlyPair};
 #[cfg(not(test))]
@@ -211,11 +209,11 @@ fn get<B, C: SettingsConfiguration>(storage: &SettingsStorage<'_, B>, configurat
 }
 /// What `set` did, without the driver report: the caller decides where that report lives.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct WriteSummary { assignment: PropertyWriteOutcome, #[cfg(test)] mirrored: bool }
+struct WriteSummary { assignment: PropertyWriteOutcome, mirrored: bool }
 impl WriteSummary {
-    const ASSIGNED: Self = Self { assignment: PropertyWriteOutcome::Assigned, #[cfg(test)] mirrored: false };
-    const UNASSIGNED: Self = Self { assignment: PropertyWriteOutcome::Unassigned, #[cfg(test)] mirrored: false };
-    const MIRRORED: Self = Self { assignment: PropertyWriteOutcome::Assigned, #[cfg(test)] mirrored: true };
+    const ASSIGNED: Self = Self { assignment: PropertyWriteOutcome::Assigned, mirrored: false };
+    const UNASSIGNED: Self = Self { assignment: PropertyWriteOutcome::Unassigned, mirrored: false };
+    const MIRRORED: Self = Self { assignment: PropertyWriteOutcome::Assigned, mirrored: true };
 }
 
 #[inline(always)]
@@ -349,13 +347,11 @@ fn swapped_selection(selection: ProfileSelection) -> ProfileSelection {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PropertyWriteOutcome { Assigned, Unassigned }
 
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PropertyMirrorOutcome {
     pub opened: Option<storage::RequestOutcome>,
     pub closed: storage::MirrorOutcome,
 }
-#[cfg(test)]
 impl PropertyMirrorOutcome {
     const NONE: Self = Self { opened: None, closed: storage::MirrorOutcome::unchanged() };
 }
@@ -364,15 +360,30 @@ trait ReportDestination {
     fn opened(&mut self, outcome: Option<storage::RequestOutcome>);
     fn close<B: HeaderBackend>(&mut self, session: MirrorSession<'_, '_, B>);
     fn write_active<B: HeaderBackend>(&mut self, storage: &mut SettingsStorage<'_, B>);
+    fn refresh_body<B: storage::SettingsBackend>(&mut self, storage: &mut SettingsStorage<'_, B>);
+    fn write_body<B: storage::SettingsBackend>(&mut self, storage: &mut SettingsStorage<'_, B>);
 }
-#[cfg(test)]
-impl ReportDestination for PropertyMirrorOutcome {
+struct Reports {
+    mirror: PropertyMirrorOutcome,
+    body_refreshed: Option<storage::RequestOutcome>,
+    body_written: Option<storage::BodyOutcome>,
+}
+impl Reports {
+    const NONE: Self = Self { mirror: PropertyMirrorOutcome::NONE, body_refreshed: None, body_written: None };
+
+    fn property(&self, summary: WriteSummary) -> PropertyWriteResult {
+        PropertyWriteResult { assignment: summary.assignment, mirror: if summary.mirrored { Some(self.mirror) } else { None } }
+    }
+}
+impl ReportDestination for Reports {
     #[inline(always)]
-    fn opened(&mut self, outcome: Option<storage::RequestOutcome>) { self.opened = outcome; }
+    fn opened(&mut self, outcome: Option<storage::RequestOutcome>) { self.mirror.opened = outcome; }
     #[inline(always)]
-    fn close<B: HeaderBackend>(&mut self, session: MirrorSession<'_, '_, B>) { session.close_into(&mut self.closed); }
+    fn close<B: HeaderBackend>(&mut self, session: MirrorSession<'_, '_, B>) { session.close_into(&mut self.mirror.closed); }
     #[inline(always)]
-    fn write_active<B: HeaderBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { storage.write_active_header_into(&mut self.closed); }
+    fn write_active<B: HeaderBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { storage.write_active_header_into(&mut self.mirror.closed); }
+    fn refresh_body<B: storage::SettingsBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { self.body_refreshed = Some(storage.refresh_active_body()); }
+    fn write_body<B: storage::SettingsBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { self.body_written = Some(storage.write_active_body()); }
 }
 /// The device paths keep none of a write's driver reports.
 #[cfg(not(test))]
@@ -385,37 +396,68 @@ impl ReportDestination for Discarded {
     fn close<B: HeaderBackend>(&mut self, session: MirrorSession<'_, '_, B>) { session.close_discarding(); }
     #[inline(always)]
     fn write_active<B: HeaderBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { storage.write_active_header_discarding(); }
+    #[inline(always)]
+    fn refresh_body<B: storage::SettingsBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { storage.refresh_active_body(); }
+    #[inline(always)]
+    fn write_body<B: storage::SettingsBackend>(&mut self, storage: &mut SettingsStorage<'_, B>) { storage.write_active_body_discarding(); }
 }
-#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PropertyWriteResult {
     pub assignment: PropertyWriteOutcome,
     pub mirror: Option<PropertyMirrorOutcome>,
 }
 
+/// A public property write's assignment and independent storage-request results.
+/// A failed body write is not a rollback of the in-memory assignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PersistedPropertyWriteResult {
+    pub property: PropertyWriteResult,
+    pub body_refreshed: Option<storage::RequestOutcome>,
+    pub body_written: Option<storage::BodyOutcome>,
+}
+
 pub fn read_property<B, C: SettingsConfiguration>(storage: &SettingsStorage<'_, B>, configuration: &C, id: PropertyId, bank: SettingsBank, mode: ReadMode, selection: ProfileSelection) -> ValueBits {
     ValueBits(get(storage, configuration, id, bank, mode, selection))
 }
-#[cfg(test)]
 pub fn write_property<B: HeaderBackend, C: SettingsConfiguration>(storage: &mut SettingsStorage<'_, B>, configuration: &C, id: PropertyId, value: WriteValue<ValueBits>, bank: SettingsBank, selection: ProfileSelection) -> PropertyWriteResult {
-    let mut mirror = PropertyMirrorOutcome::NONE;
-    let summary = set(storage, configuration, id, value, bank, selection, &mut mirror);
-    PropertyWriteResult { assignment: summary.assignment, mirror: if summary.mirrored { Some(mirror) } else { None } }
+    let mut reports = Reports::NONE;
+    let summary = set(storage, configuration, id, value, bank, selection, &mut reports);
+    reports.property(summary)
+}
+
+/// The active-body reload and write-back policy of the public property wrapper.
+/// Like the wrapper, this reports each request separately from assignment;
+/// it does not provide a multi-property transaction.
+pub fn write_persisted_property<B: storage::SettingsBackend, C: SettingsConfiguration>(storage: &mut SettingsStorage<'_, B>, configuration: &C, id: PropertyId, value: WriteValue<ValueBits>, bank: SettingsBank, selection: ProfileSelection) -> PersistedPropertyWriteResult {
+    let mut reports = Reports::NONE;
+    let summary = write_reloaded(storage, configuration, id, value, bank, selection, &mut reports);
+    PersistedPropertyWriteResult {
+        property: reports.property(summary),
+        body_refreshed: reports.body_refreshed,
+        body_written: reports.body_written,
+    }
+}
+
+#[inline(always)]
+fn write_reloaded<B: storage::SettingsBackend, C: SettingsConfiguration, M: ReportDestination>(storage: &mut SettingsStorage<'_, B>, configuration: &C, id: PropertyId, value: WriteValue<ValueBits>, bank: SettingsBank, selection: ProfileSelection, report: &mut M) -> WriteSummary {
+    if bank == SettingsBank::Active {
+        report.refresh_body(storage);
+    }
+    let summary = set(storage, configuration, id, value, bank, selection, report);
+    if bank == SettingsBank::Active && summary.assignment == PropertyWriteOutcome::Assigned {
+        report.write_body(storage);
+    }
+    summary
 }
 
 /// The device paths keep none of a write's driver reports.
 #[cfg(not(test))]
 #[inline(always)]
-fn write_discarding<B: SettingsBackend, C: SettingsConfiguration>(storage: &mut SettingsStorage<'_, B>, configuration: &C, id: PropertyId, value: WriteValue<ValueBits>, bank: SettingsBank, selection: ProfileSelection) -> PropertyWriteOutcome {
+fn write_discarding<B: storage::SettingsBackend, C: SettingsConfiguration>(storage: &mut SettingsStorage<'_, B>, configuration: &C, id: PropertyId, value: WriteValue<ValueBits>, bank: SettingsBank, selection: ProfileSelection) -> PropertyWriteOutcome {
     #[cfg(property_reload)]
-    if bank == SettingsBank::Active {
-        storage.refresh_active_body();
-    }
+    let summary = write_reloaded(storage, configuration, id, value, bank, selection, &mut Discarded);
+    #[cfg(not(property_reload))]
     let summary = set(storage, configuration, id, value, bank, selection, &mut Discarded);
-    #[cfg(property_reload)]
-    if bank == SettingsBank::Active && summary.assignment == PropertyWriteOutcome::Assigned {
-        storage.write_active_body_discarding();
-    }
     summary.assignment
 }
 
