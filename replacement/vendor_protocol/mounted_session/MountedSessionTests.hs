@@ -155,18 +155,24 @@ main = do
       [drop (length ("PLAY selected path " :: String)) line | line <- lines playObservation, "PLAY selected path " `isPrefixOf` line] == [survivor, survivor]
     check "capture published path still CONT over the lower occupied frame 2" $
       [drop (length ("PLAY-return capture path " :: String)) line | line <- lines playObservation, "PLAY-return capture path " `isPrefixOf` line] == ["A:/DCIM/100_FUJI/DSCF0004.JPG"]
+    check "externally supplied output lease publishes the next CONT path on the same mount" $
+      [drop (length ("PLAY-return leased capture path " :: String)) line | line <- lines playObservation, "PLAY-return leased capture path " `isPrefixOf` line] == ["A:/DCIM/100_FUJI/DSCF0005.JPG"]
     verifyCard mdir mcopy root playCard "play-reconcile"
-      [(takeFileName survivor, first), ("DSCF0002.JPG", second), ("DSCF0004.JPG", second)]
+      [(takeFileName survivor, first), ("DSCF0002.JPG", second), ("DSCF0004.JPG", second), ("DSCF0005.JPG", first)]
     initialBacking <- B.readFile cont
     capturedBytes <- B.readFile capturedBacking
+    leasedBytes <- B.readFile (capturedBacking ++ ".lease")
     reconciledBytes <- B.readFile reconciledBacking
     retainedHeader 4 capturedBytes
+    retainedHeader 5 leasedBytes
     retainedHeader 0 reconciledBytes
     let initialBody = B.drop 16 initialBacking
         -- Property 0x08 is the ordinary bank byte 0x9d, bit 7.
         renewBody = B.take 0x8d initialBody <> B.singleton (B.index initialBody 0x8d .|. 0x80) <> B.drop 0x8e initialBody
     check "complete intermediate retained bytes: CONT saved frame 4, RENEW already persisted" $
       capturedBytes == expectedHeaderFile 4 initialBacking <> renewBody
+    check "complete subsequent retained bytes: leased CONT saved frame 5, RENEW remains persisted" $
+      leasedBytes == expectedHeaderFile 5 initialBacking <> renewBody
     check "complete final retained bytes: explicit accepted RENEW reset, same ordinary body" $
       reconciledBytes == expectedHeaderFile 0 initialBacking <> renewBody
     check "PLAY and capture did not mutate their input image" . (== playInputBytes) =<< B.readFile playInput

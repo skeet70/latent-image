@@ -1,4 +1,5 @@
 use xm1_develop_save::{SaveRequest, Services as DevelopServices};
+use xm1_develop_save::still_output::{FinalizedJpeg, OutputExtent};
 use xm1_save_file_machine::machine::WorkerCompletion;
 use xm1_save_portable::{contract::*, ports::*, session::SessionContext};
 use xm1_sector_save::{NumberPair, NumberProfile, NumberedSaveOwner};
@@ -142,4 +143,41 @@ pub(crate) fn save_one<I: SectorIo, P: NumberProfile>(owner: &mut NumberedSaveOw
     }
     println!("selected {path}");
     SavedSelection { pair: selected.pair(), path: path.to_owned() }
+}
+
+pub(crate) struct Guarded<'a> { source: &'a [u8], backing: [Vec<u8>; 3], lengths: [usize; 3] }
+impl<'a> Guarded<'a> {
+    pub fn new(source: &'a [u8]) -> Self {
+        let (header, rest) = source.split_at(1536);
+        let (scan, final_part) = rest.split_at(rest.len() - 31);
+        let pieces = [header, scan, final_part];
+        let backing = pieces.map(|piece| {
+            let mut storage = vec![0xa5; 7];
+            storage.extend_from_slice(piece);
+            storage.extend_from_slice(&[0x5a; 13]);
+            storage
+        });
+        Self { source, backing, lengths: pieces.map(<[u8]>::len) }
+    }
+    pub fn extent(&self, part: usize) -> OutputExtent<'_> {
+        OutputExtent { storage: Some(&self.backing[part][7..]), bytes: self.lengths[part] as u32 }
+    }
+    pub fn descriptor(&self) -> FinalizedJpeg<'_> {
+        FinalizedJpeg::checked(self.extent(0), self.extent(1), self.extent(2)).unwrap()
+    }
+    pub fn verify_returned(&self, descriptor: FinalizedJpeg<'_>) {
+        assert_eq!(descriptor.byte_len() as usize, self.source.len());
+        let mut offset = 0;
+        for (part, bytes) in descriptor.buffers().iter().enumerate() {
+            assert_eq!(bytes.as_ptr(), self.backing[part][7..].as_ptr());
+            assert_eq!(bytes.len(), self.lengths[part]);
+            assert_eq!(*bytes, &self.source[offset..offset + bytes.len()]);
+            offset += bytes.len();
+        }
+        assert_eq!(offset, self.source.len());
+        for storage in &self.backing {
+            assert_eq!(&storage[..7], &[0xa5; 7]);
+            assert_eq!(&storage[storage.len()-13..], &[0x5a; 13]);
+        }
+    }
 }

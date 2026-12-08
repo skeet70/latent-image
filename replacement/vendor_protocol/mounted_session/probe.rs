@@ -3,6 +3,7 @@ use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::SessionError};
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, ModeChange, NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState, NumberingError, SectorSaveError, SelectedPath,
+    capture_save::{CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion},
     frame_number_delivery::{Admission, DeliveryOutcome, FrameNumberApplication, Selection, SelectionOutcome}};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, NumberField, NumberFieldOutcome, HEADER_BYTES}};
 use xm1_vendor_protocol::{
@@ -17,7 +18,7 @@ use xm1_vendor_protocol::{
 #[path = "../save_fixture_support.rs"]
 mod save_fixture_support;
 mod settings;
-use save_fixture_support::{PreparedFrame, Profile};
+use save_fixture_support::{Guarded, PreparedFrame, Profile};
 use settings::Storage;
 
 struct Frame { bytes: Vec<u8>, dimensions: (u32, u32) }
@@ -419,6 +420,54 @@ fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFi
     assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4)]);
     settings::report_header(settings, &reports, 4);
     settings::retain(settings, captured_backing);
+
+    // The earlier save consumed the reservation that survived PLAY. This new
+    // two-stage producer admission has no preselected filename; its actual
+    // capture submission must select through the same enduring application.
+    let admissions = CaptureAdmissionOwner::new();
+    let identity = CaptureIdentity { frame: 21u32, permission: 37u32, operation: 51u32 };
+    let admission = admissions.admit(identity).unwrap();
+    let ticket = admission.producer_ticket();
+    let guarded = Guarded::new(&first.bytes);
+    let mut lease;
+    {
+        let mut transaction = CaptureTransaction::from_admitted(admission);
+        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+        let mut owner = application.numbering_owner(&mut profile);
+        let mut context = PreparedFrame::new(false);
+        let no_report = |_| panic!("unexpected capture media report");
+        transaction.primary_completed(ticket, &identity, ProducerCompletion::Succeeded).unwrap();
+        assert!(matches!(transaction.save(&mut owner, &mut context, no_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
+        transaction.header_completed(ticket, &identity, ProducerCompletion::Succeeded).unwrap();
+        assert!(matches!(transaction.save(&mut owner, &mut context, no_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
+        assert!(context.completed.is_none() && context.one.is_none() && context.two.is_none());
+        // Externally supplied immutable extents, not inferred from the permission
+        // or compression callbacks. The original producer ticket accompanies them.
+        lease = CaptureOutputLease::offer(ticket, identity, guarded.descriptor());
+        transaction.finalized(&mut lease).unwrap();
+        let observation = transaction.save(&mut owner, &mut context, no_report, RawStatus(2)).unwrap();
+        assert_eq!(observation.selected.pair(), NumberPair { directory: 100, file: 5 });
+        assert_eq!(observation.result, Ok(0));
+        assert_eq!(observation.completion, Some(0));
+        assert!(matches!(observation.last_completion, Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+        assert!(!observation.registered && observation.handle.is_none() && !observation.cancel_finished);
+        assert_eq!(context.completed, Some(true));
+        assert!(context.one.is_none() && context.two.is_none());
+        assert_eq!(transaction.phase(), CapturePhase::Finished);
+        let saved = observation.saved_path.unwrap();
+        assert_eq!(saved.as_str(), "A:/DCIM/100_FUJI/DSCF0005.JPG");
+        assert!(matches!(transaction.save(&mut owner, &mut context, no_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
+        drop(owner);
+        assert_eq!(profile.read(drive()), observation.selected.pair());
+        println!("PLAY-return leased capture path {}", saved.as_str());
+    }
+    assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
+    guarded.verify_returned(lease.handback().unwrap());
+    assert!(matches!(lease.handback(), Err(CaptureError::LeaseUnavailable)));
+    println!("PLAY-return two-stage lease: same admission ticket, withheld header/finalization refused, retired close, same three bounded extents returned once");
+    assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4), NumberField::Directory(100), NumberField::File(5)]);
+    settings::report_header(settings, &reports, 5);
+    settings::retain(settings, &format!("{captured_backing}.lease"));
     settings::frame_mode(settings, Renew);
     settings::assign_frame_value(&mut application, settings, 0, false, Some(Renew));
     assert_eq!(deliver_frame(&mut application, settings, Admission::Accepted, &mut reports),
@@ -427,9 +476,9 @@ fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFi
     settings::assign_frame_value(&mut application, settings, 0, false, None);
     {
         let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
-        assert_eq!(application.numbering_owner(&mut profile).select().unwrap().pair(), NumberPair { directory: 100, file: 5 });
+        assert_eq!(application.numbering_owner(&mut profile).select().unwrap().pair(), NumberPair { directory: 100, file: 6 });
     }
-    assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4), NumberField::Directory(100), NumberField::File(0)]);
+    assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4), NumberField::Directory(100), NumberField::File(5), NumberField::Directory(100), NumberField::File(0)]);
     assert!(reports.iter().all(|&(_, outcome)| outcome.accepted()));
     settings::report_header(settings, &reports, 0);
 }

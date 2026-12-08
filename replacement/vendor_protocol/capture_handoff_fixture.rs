@@ -1,4 +1,5 @@
 use super::{Frame, FailingVolume, Layout, PreparedFrame, Profile};
+use super::save_fixture_support::Guarded;
 use xm1_develop_save::still_output::{FinalizedJpeg, JpegPart, OutputError, OutputExtent};
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::RawStatus, session::SessionError};
@@ -10,43 +11,6 @@ use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_for
 type Identity = CaptureIdentity<u32, u32, u32>;
 const KEY: Identity = CaptureIdentity { frame: 11, permission: 23, operation: 29 };
 const PRIOR: NumberPair = NumberPair { directory: 100, file: 3 };
-
-struct Guarded<'a> { source: &'a [u8], backing: [Vec<u8>; 3], lengths: [usize; 3] }
-impl<'a> Guarded<'a> {
-    fn new(source: &'a [u8]) -> Self {
-        let (header, rest) = source.split_at(1536);
-        let (scan, final_part) = rest.split_at(rest.len() - 31);
-        let pieces = [header, scan, final_part];
-        let backing = pieces.map(|piece| {
-            let mut storage = vec![0xa5; 7];
-            storage.extend_from_slice(piece);
-            storage.extend_from_slice(&[0x5a; 13]);
-            storage
-        });
-        Self { source, backing, lengths: pieces.map(<[u8]>::len) }
-    }
-    fn extent(&self, part: usize) -> OutputExtent<'_> {
-        OutputExtent { storage: Some(&self.backing[part][7..]), bytes: self.lengths[part] as u32 }
-    }
-    fn descriptor(&self) -> FinalizedJpeg<'_> {
-        FinalizedJpeg::checked(self.extent(0), self.extent(1), self.extent(2)).unwrap()
-    }
-    fn verify_returned(&self, descriptor: FinalizedJpeg<'_>) {
-        assert_eq!(descriptor.byte_len() as usize, self.source.len());
-        let mut offset = 0;
-        for (part, bytes) in descriptor.buffers().iter().enumerate() {
-            assert_eq!(bytes.as_ptr(), self.backing[part][7..].as_ptr());
-            assert_eq!(bytes.len(), self.lengths[part]);
-            assert_eq!(*bytes, &self.source[offset..offset + bytes.len()]);
-            offset += bytes.len();
-        }
-        assert_eq!(offset, self.source.len());
-        for storage in &self.backing {
-            assert_eq!(&storage[..7], &[0xa5; 7]);
-            assert_eq!(&storage[storage.len()-13..], &[0x5a; 13]);
-        }
-    }
-}
 
 fn primary_header<'owner, 'lease, 'data>(admission: CaptureAdmission<'owner, Identity>, key: Identity)
     -> CaptureTransaction<'owner, 'lease, 'data, Identity> {
