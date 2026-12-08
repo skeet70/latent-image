@@ -302,6 +302,40 @@ haskell_test(
     deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
 )
 
+genrule(
+    name = "partition-fixture-check",
+    srcs = ["partition_fixture/probe.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
+    outs = ["partition-fixture-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=partition_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_EXTERN + " $(location partition_fixture/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_PARTITION_FIXTURE_TOOLS = [
+    ":partition-fixture-check",
+    "@lab_mtools//:bin/mformat",
+    "@lab_mtools//:bin/mmd",
+    "@lab_mtools//:bin/mcopy",
+    "@lab_mtools//:bin/mdir",
+    "@lab_exfatprogs//:bin/mkfs.exfat",
+    "@lab_exfatprogs//:bin/fsck.exfat",
+    "@lab_exfatprogs//:bin/dump.exfat",
+    "@lab_sleuthkit//:bin/fls",
+    "@lab_sleuthkit//:bin/icat",
+    "@lab_ffmpeg//:bin/ffmpeg",
+]
+
+haskell_test(
+    name = "partition-fixture-tests",
+    size = "small",
+    srcs = ["partition_fixture/PartitionFixtureTests.hs"],
+    main_file = "partition_fixture/PartitionFixtureTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _PARTITION_FIXTURE_TOOLS],
+    data = _PARTITION_FIXTURE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+)
+
 sh_test(
     name = "core-arm-bindings-tests",
     srcs = ["core_arm_bindings_tests.sh"],
