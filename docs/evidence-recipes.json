@@ -11054,5 +11054,30 @@
       {"name":"idct","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"grayscale IDCT: reference versus zune: differing samples=","suffix":" of "},
       {"name":"idct_max","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"grayscale IDCT: reference versus zune: differing samples=32 of 512, max=","suffix":"\n"}
     ]
+  },
+  {
+    "id": "E-PORTABLE-FAT16-JPEG-SAVE-BROWSE",
+    "claim": "The independent FAT16 fixture and {{filesystem_tests}} focused filesystem tests {{verdict}}. Catalog/FileCpu create, open, non-sector-aligned write, flush and dirty close saved {{saved}} consecutive JPEGs in the existing DCF directory (DSCF0004.JPG {{save4_bytes}} bytes and DSCF0005.JPG {{save5_bytes}} bytes), with exact DCF 8.3 names rather than generated DOS aliases and no revived closed handles. A fresh process reopened and compared {{reopened}} complete JPEG streams using owned playback/catalog/file readers. mtools independently confirmed the names, sizes, attributes and exact extracted bytes of both new JPEGs and all four preexisting files; both FAT copies agreed and the original image was unchanged. Protecting only DSCF0002.JPG changed one read-only bit at image byte {{protect_offset}}; unprotect restored every original image byte, and all four original files extracted exactly in every phase.",
+    "scope": "Host-only portable filesystem and playback code on a 16 MiB regular FAT16 image independently created by mformat and populated by mcopy, with 512-byte clusters and ordinary FFmpeg-generated JPEGs (initial sizes {{initial1_bytes}}, {{initial2_bytes}}, {{initial3_bytes}} bytes) plus a non-JPEG marker. Geometry comes from the existing independent BPB parser, and allocation uses the actual FAT. Playback checks browse selection, JPEG dimensions and complete streams; write chunks span cluster boundaries. The focused tests also cover synthetic exFAT entry/bitmap and protection cases, not an independently formatted exFAT image.",
+    "notes": "This portable result neither links nor enters the retained camera file workers, performs capture or camera DCF number allocation, nor establishes physical media flush durability, power-failure recovery or camera acceptance. The prior FAT catalog always generated long-name records and DOS aliases even for exact short names; the independent mdir check exposed that defect and the catalog now emits exact uppercase 8.3 names without overwriting preexisting aliases.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log",
+      "private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/filesystem.log",
+      "private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"filesystem_tests","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/filesystem.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed"},
+      {"name":"saved","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"saved ","suffix":" consecutive JPEGs","expected":2},
+      {"name":"reopened","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"reopened stored image and checked ","suffix":" complete JPEG streams","expected":5},
+      {"name":"protect_offset","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"only read-only bit at byte ","suffix":" changed"},
+      {"name":"initial1_bytes","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"DSCF0001.JPG: (320,240), ","suffix":" encoded bytes"},
+      {"name":"initial2_bytes","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"DSCF0002.JPG: (352,256), ","suffix":" encoded bytes"},
+      {"name":"initial3_bytes","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"DSCF0003.JPG: (384,288), ","suffix":" encoded bytes"},
+      {"name":"save4_bytes","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"DSCF0004.JPG: (416,304), ","suffix":" encoded bytes"},
+      {"name":"save5_bytes","path":"private-data/scratch/IndependentSaveFat/runs/20261208T062549Z-independent-save-fat-evidence/result/fixture.log","operation":"decimal-between","prefix":"DSCF0005.JPG: (448,336), ","suffix":" encoded bytes"}
+    ]
   }
 ]
