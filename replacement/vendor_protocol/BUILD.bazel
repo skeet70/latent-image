@@ -369,6 +369,36 @@ haskell_test(
 )
 
 genrule(
+    name = "formatted-mount-save-check",
+    srcs = ["formatted_mount_fixture/probe.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
+    outs = ["formatted-mount-save-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=formatted_mount_save_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_EXTERN + " $(location formatted_mount_fixture/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_FORMATTED_MOUNT_FIXTURE_TOOLS = [
+    ":formatted-mount-save-check",
+    "@lab_mtools//:bin/mformat",
+    "@lab_mtools//:bin/mmd",
+    "@lab_mtools//:bin/mcopy",
+    "@lab_mtools//:bin/mdir",
+    "@lab_dosfstools//:bin/fsck.fat",
+    "@lab_ffmpeg//:bin/ffmpeg",
+]
+
+haskell_test(
+    name = "formatted-mount-save-tests",
+    size = "small",
+    srcs = ["formatted_mount_fixture/FormattedMountTests.hs"],
+    main_file = "formatted_mount_fixture/FormattedMountTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _FORMATTED_MOUNT_FIXTURE_TOOLS],
+    data = _FORMATTED_MOUNT_FIXTURE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+genrule(
     name = "fat32-fixture-check",
     srcs = ["fat32_fixture/probe.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
     outs = ["fat32-fixture-check-bin"],

@@ -366,7 +366,7 @@ def _lab_dependencies_impl(_ctx):
         name = "lab_dosfstools",
         attribute_path = "dosfstools",
         repository = "@lab_nixpkgs",
-        build_file_content = 'exports_files(["bin/mkfs.vfat"], visibility = ["//visibility:public"])',
+        build_file_content = 'exports_files(["bin/mkfs.vfat", "bin/fsck.fat"], visibility = ["//visibility:public"])',
     )
     nixpkgs_package(
         name = "lab_exfatprogs",
