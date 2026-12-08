@@ -133,6 +133,7 @@ genrule(
     name = "ordinary-picker-host-library",
     srcs = [
         "src/ordinary_picker.rs",
+        "src/ordinary_quality.rs",
         "src/picker.rs",
         "//replacement/menu_engine:host-library",
         "//replacement/menu_value:host-library",

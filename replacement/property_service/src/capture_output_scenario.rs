@@ -4,6 +4,9 @@
 use super::*;
 use capture_output_settings::{self as capture, EffectiveCode as Code, OutputField, OutputInput, OutputProperty, OutputTuple};
 
+#[path = "quality_scenario.rs"]
+mod quality_scenario;
+
 // The same first-match conversion table API used by the menu commit, now
 // projected in the opposite direction (Stored -> Effective).
 struct Committed<'s, 'a>(&'s SettingsStorage<'a, Backing>);
