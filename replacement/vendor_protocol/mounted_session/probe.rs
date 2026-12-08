@@ -2,7 +2,7 @@ use std::{fs, io::Write};
 use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::SessionError};
-use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile, NumberedSaveOwner, NumberingError, SectorSaveError};
+use xm1_sector_save::{FrameNumber, HeaderNumberProfile, ModeChange, NumberPair, NumberProfile, NumberedSaveOwner, NumberingError, SectorSaveError};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, NumberField, NumberFieldOutcome, HEADER_BYTES}};
 use xm1_vendor_protocol::{
     filesystem_catalog::{CatalogError, Drive, EntryName, MediaPath},
@@ -306,6 +306,71 @@ fn blocked(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, Failing
     println!("terminal ReleaseUnavailable: partial write 512, registration and live worker handle retained; fresh facade denies select/mode/stale save with zero I/O/profile effects; prior browse reads exact");
 }
 
+fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>) {
+    use FrameNumber::{Continuous, Renew};
+    // The lower card contains only DSCF0001; the initial header retains (100,3).
+    // Each operation is an independent process-level reopen of the same real
+    // SettingsStorage/SharedBacking and mounted FAT16 machinery.
+    let (applied, request, next, header, expected_fields):
+        (FrameNumber, Option<FrameNumber>, u16, u16, &[NumberField]) = match op {
+        "number-seed-cont" => (settings::assign_frame_value(settings, 1, false), None, 4, 3, &[][..]),
+        "number-cont-cold" => (settings::frame_mode(settings, Continuous), None, 4, 3, &[][..]),
+        "number-cont-after-change" => (settings::frame_mode(settings, Continuous), None, 2, 1, &[][..]),
+        "number-renew-assign" | "number-refused" | "number-change-renew" | "number-ambiguous" => {
+            let applied = settings::frame_mode(settings, Continuous);
+            let incoming = settings::assign_frame_value(settings, 0, op == "number-refused");
+            if op == "number-change-renew" {
+                (applied, Some(incoming), 2, 0, &[NumberField::Directory(100), NumberField::File(0)])
+            } else if op == "number-ambiguous" {
+                (applied, Some(incoming), 0, 3, &[][..])
+            } else {
+                (applied, None, 4, 3, &[][..])
+            }
+        }
+        "number-renew-cold" => (settings::frame_mode(settings, Renew), None, 2, 3, &[][..]),
+        "number-renew-after-reset" => (settings::frame_mode(settings, Renew), None, 2, 0, &[][..]),
+        "number-change-cont" => {
+            let applied = settings::frame_mode(settings, Renew);
+            let incoming = settings::assign_frame_value(settings, 1, false);
+            (applied, Some(incoming), 2, 1, &[NumberField::Directory(100), NumberField::File(1)])
+        }
+        _ => panic!("number configuration operation"),
+    };
+    if matches!(op, "number-cont-cold" | "number-renew-cold") {
+        settings::abandon_frame_value(settings, if applied == Continuous { 0 } else { 1 });
+        settings::frame_mode(settings, applied);
+    }
+    let mut reports = Vec::new();
+    {
+        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+        let mut owner = NumberedSaveOwner::new(worker, &mut profile, applied);
+        assert_eq!(owner.apply_configuration(applied), Ok(ModeChange::Unchanged));
+        if let Some(incoming) = request {
+            // This is a separately admitted configuration request fixture;
+            // no menu assignment, success status or OK fabricated delivery.
+            if op == "number-ambiguous" {
+                assert_eq!(owner.apply_configuration(incoming), Err(NumberingError::AmbiguousInventory));
+                assert_eq!(owner.apply_configuration(applied), Ok(ModeChange::Unchanged));
+                assert_eq!(owner.select(), Err(NumberingError::AmbiguousInventory));
+            } else {
+                assert_eq!(owner.apply_configuration(incoming), Ok(ModeChange::Applied));
+                assert_eq!(owner.apply_configuration(incoming), Ok(ModeChange::Unchanged));
+            }
+        }
+        if next != 0 {
+            let mode = request.unwrap_or(applied);
+            assert_eq!(owner.select().unwrap().pair(), NumberPair { directory: 100, file: next });
+            assert_eq!(owner.apply_configuration(mode), Err(NumberingError::OutstandingSave));
+            assert_eq!(owner.apply_configuration(if mode == Continuous { Renew } else { Continuous }), Err(NumberingError::OutstandingSave));
+            // End the run before create; no number profile write on reservation.
+        }
+    }
+    assert_eq!(fields(&reports), expected_fields);
+    assert!(reports.iter().all(|&(_, outcome)| outcome.accepted()));
+    settings::report_header(settings, &reports, header);
+    println!("{op}: applied={applied:?}, independent request={request:?}, next={next}, retained header={header}, exact group-zero effects={expected_fields:?}");
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert_eq!(args.len(), 8);
@@ -338,6 +403,7 @@ fn main() {
         match op {
             "warm" => warm(&mut settings, &mut worker, &first, &second),
             "cold" => cold(&mut settings, &mut worker, &first, &second, &args[5]),
+            _ if op.starts_with("number-") => frame_number(op, &mut settings, &mut worker),
             _ => panic!("session operation"),
         }
     }

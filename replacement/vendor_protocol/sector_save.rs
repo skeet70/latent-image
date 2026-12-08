@@ -1,9 +1,12 @@
 #![no_std]
 
+use menu_value::{convert, Column, ConversionMode, PropertyId, ValueTables};
 use xm1_dcf_numbering::numbering::{allocate_pair, first_group_pair, merge_profile, scanned_pair, Pair, Status};
 use xm1_develop_save::{self as develop, SaveRequest, Services};
 use xm1_save_file_machine::machine::{FileReply, OpenMode, SaveSession, SaveWorker};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::{SessionContext, SessionError}};
+use xm1_property_service::{self as property, ReadMode};
+use xm1_settings_storage_core::{ProfileSelection, SettingsBank, SettingsConfiguration, SettingsStorage};
 use xm1_settings_storage_core::mirror::{HeaderBackupDriver, NumberField, NumberFieldOutcome, SharedBacking};
 use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, Drive, EntryFilter, EntryName, MediaPath, Pattern};
 use xm1_vendor_protocol::filesystem_file_cpu::FileHandle;
@@ -82,6 +85,28 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameNumber { Continuous, Renew }
+
+impl FrameNumber {
+    pub const PROPERTY: PropertyId = PropertyId::new(0x08);
+
+    /// Ordinary FRAME NO uses the configuration column, not the stored or
+    /// effective column. Read the loaded active setting without any header effect.
+    pub fn from_settings<B, C: SettingsConfiguration>(
+        settings: &SettingsStorage<'_, B>, configuration: &C, tables: &ValueTables,
+    ) -> Option<Self> {
+        let id = property::PropertyId::decode(u32::from(Self::PROPERTY.get())).unwrap();
+        let stored = property::read_property(settings, configuration, id, SettingsBank::Active,
+            ReadMode::Live, ProfileSelection::Current).get();
+        match convert(tables.conversion(Self::PROPERTY)?, stored, ConversionMode::Stored, Column::Column1)?.get() {
+            1 => Some(Self::Continuous),
+            0 => Some(Self::Renew),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModeChange { Unchanged, Applied }
 
 /// DCF basename reservation. The facade descriptor decides the extension at Create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -181,6 +206,16 @@ pub struct NumberedSaveOwner<'w, 'a, I: SectorIo, P> {
 impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
     pub fn new(worker: &'w mut SectorFileWorker<'a, I>, profile: &'w mut P, mode: FrameNumber) -> Self {
         Self { worker, profile, mode, known: Pair { directory: 0, file: 0 }, pending: None }
+    }
+
+    /// Separately accepted configuration request; no delivery or admission is
+    /// inferred from a menu assignment, picker completion, or settings reload.
+    /// Applied means the group-zero operation ran, not backup durability.
+    pub fn apply_configuration(&mut self, mode: FrameNumber) -> Result<ModeChange, NumberingError> {
+        if self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        if mode == self.mode { return Ok(ModeChange::Unchanged); }
+        self.apply_mode(mode)?;
+        Ok(ModeChange::Applied)
     }
 
     /// Apply FRAME NO. CONT/RENEW: the setting operation persists the current

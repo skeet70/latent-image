@@ -3,17 +3,20 @@ use menu_value as value;
 use ordinary_picker as controller;
 use xm1_power_lifecycle::capture_output_settings as capture;
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ReadMode, ValueBits};
+use xm1_sector_save::FrameNumber;
 use xm1_settings_storage_core::{self as storage, PreviousValues, ProfileSelection, SettingsBank, SettingsStorage, WriteValue,
     ConfiguredDefault, DefaultProfile, NetworkNameDefaultByte, SettingsConfiguration, StartupResavePolicy,
     BANK_WINDOW, PREVIOUS_WINDOW};
 use storage::mirror::{BackupDiagnostic, BackupDriver, BackupKey, BackupSemaphore, BackupValue, BackupWriteMode,
-    DeviceStatus, HeaderBackupDriver, NumberField, NumberFieldOutcome, RequestDirection, RequestStatus,
+    BackingStatus, DeviceStatus, HeaderBackupDriver, NumberField, NumberFieldOutcome, RequestDirection, RequestStatus,
     SharedBacking, BACKING_BYTES, BODY_BYTES, CUSTOM_BYTES, HEADER_BYTES};
 
 pub(crate) struct RetainedDriver {
     retained: [u8; HEADER_BYTES],
     held: bool,
     writes: Vec<(BackupKey, BackupValue, DeviceStatus)>,
+    refuse_next_write: bool,
+    failures: usize,
 }
 impl HeaderBackupDriver for RetainedDriver {
     type Task = ();
@@ -29,7 +32,12 @@ impl HeaderBackupDriver for RetainedDriver {
         self.held = false;
     }
     fn diagnostic(&mut self, _: BackupDiagnostic) { panic!("ordinary task outside settings semaphore") }
-    fn admit(&mut self, _: RequestDirection) -> Result<(), DeviceStatus> { assert!(self.held); Ok(()) }
+    fn admit(&mut self, direction: RequestDirection) -> Result<(), DeviceStatus> {
+        assert!(self.held);
+        if direction == RequestDirection::Write && std::mem::take(&mut self.refuse_next_write) {
+            Err(DeviceStatus(-30))
+        } else { Ok(()) }
+    }
     fn write_backup(&mut self, key: BackupKey, byte: BackupValue, mode: BackupWriteMode) -> DeviceStatus {
         assert!(self.held);
         assert_eq!(mode, BackupWriteMode::Immediate);
@@ -37,8 +45,12 @@ impl HeaderBackupDriver for RetainedDriver {
         self.writes.push((key, byte, DeviceStatus(0)));
         DeviceStatus(0)
     }
-    fn store_request_status(&mut self, status: RequestStatus) { assert!(!self.held); assert_eq!(status, RequestStatus::Success); }
-    fn report_failure(&mut self, status: RequestStatus) { panic!("unexpected refused settings request: {status:?}") }
+    fn store_request_status(&mut self, _: RequestStatus) { assert!(!self.held); }
+    fn report_failure(&mut self, status: RequestStatus) {
+        assert!(!self.held);
+        assert_eq!(status, RequestStatus::Failed);
+        self.failures += 1;
+    }
 }
 impl BackupDriver for RetainedDriver {
     fn refresh_custom(&mut self, _: &[u8; CUSTOM_BYTES]) { panic!("ordinary body setting touched custom record") }
@@ -76,7 +88,7 @@ pub(crate) fn backing_bytes(retained: Option<&str>) -> [u8; BACKING_BYTES] {
 pub(crate) fn open<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; HEADER_BYTES], keys: &'a [BackupKey; HEADER_BYTES],
     banks: &'a mut [u8; BANK_WINDOW], previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {
     assert_eq!(&live[..HEADER_BYTES], shadow);
-    let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new() };
+    let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new(), refuse_next_write: false, failures: 0 };
     let backing = SharedBacking::without_export_residue(live, shadow, keys, driver);
     let mut settings = SettingsStorage::adopt(banks, PreviousValues::adopt(previous), backing);
     let loaded = settings.initialize(&Configuration, |_| panic!("unexpected startup resave"));
@@ -95,6 +107,8 @@ const fn row(stored: u32, column1: u32, effective: u32) -> value::ConversionRow 
 // Source-bound subset matching property_service's IMAGE SIZE and capture output
 // scenarios: size 0, aspects 1/2, NORMAL quality's stored 1 -> effective 0, JPEG.
 static CONVERSIONS: &[(value::PropertyId, &[value::ConversionRow])] = &[
+    // FRAME NO ordinals: token 0 / RENEW stores 1; token 1 / CONT stores 0.
+    (FrameNumber::PROPERTY, &[row(1,0,0x7fff_fffe), row(0,1,0x7fff_fffe)]),
     (FILE_TYPE, &[row(0, 0, 0)]), (SIZE, &[row(0,0,0)]),
     (ASPECT, &[row(1,1,1), row(2,2,2)]), (QUALITY, &[row(1,0x7fff_fffe,0)]),
 ];
@@ -109,7 +123,6 @@ fn write(settings: &mut Storage<'_>, id: value::PropertyId, stored: u32) -> Pers
     assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
     assert_eq!(report.property.mirror, None);
     assert_eq!(report.body_refreshed, Some(storage::RequestOutcome::success()));
-    assert_eq!(report.body_written, Some(storage::BodyOutcome::unchanged()));
     report
 }
 fn read(settings: &Storage<'_>, id: value::PropertyId) -> u32 {
@@ -129,12 +142,52 @@ impl value::Settings for Menu<'_, '_> {
 impl controller::ImageConfigurationPort for Menu<'_, '_> {
     fn value_effects(&mut self, commit: &value::Commit) { assert!(self.commit.replace(*commit).is_none()); }
 }
+
+pub(crate) fn frame_mode(settings: &Storage<'_>, expected: FrameNumber) -> FrameNumber {
+    let mode = FrameNumber::from_settings(settings, &Configuration, &TABLES).unwrap();
+    assert_eq!(mode, expected);
+    assert_eq!(read(settings, FrameNumber::PROPERTY), match expected {
+        FrameNumber::Continuous => 0, FrameNumber::Renew => 1,
+    });
+    mode
+}
+pub(crate) fn abandon_frame_value(settings: &Storage<'_>, token: u32) {
+    // Candidate resolution is not dispatch; the ordinary picker/event boundary
+    // remains retained. No property or configuration effect consumes this token.
+    let candidate = value::resolve(&TABLES, TABLES.target(FrameNumber::PROPERTY, value::RowToken::new(token))).unwrap();
+    assert_eq!(candidate.writes.iter().next().unwrap().value.get(), 1 - token);
+    assert_eq!(read(settings, FrameNumber::PROPERTY), token);
+}
+pub(crate) fn assign_frame_value(settings: &mut Storage<'_>, token: u32, refused: bool) -> FrameNumber {
+    let before = settings.backend().driver().failures;
+    settings.backend().driver_mut().refuse_next_write = refused;
+    let mut menu = Menu { settings, writes: Vec::new(), commit: None };
+    controller::consume_value(&TABLES, controller::ValuePost {
+        property: FrameNumber::PROPERTY, token: value::RowToken::new(token),
+    }, &mut menu).unwrap();
+    let [(id, stored, report)] = menu.writes.as_slice() else { panic!("ordinary FRAME NO assignment") };
+    assert_eq!((*id, *stored), (FrameNumber::PROPERTY, 1 - token));
+    assert_eq!(menu.commit.unwrap().image_size, None);
+    assert_eq!(report.body_written, Some(if refused {
+        storage::BodyOutcome { request: storage::RequestOutcome {
+            underlying: BackingStatus::Refused(DeviceStatus(-30)), mapped: RequestStatus::Failed, reported: true,
+        }, synchronized: [None; HEADER_BYTES] }
+    } else { storage::BodyOutcome::unchanged() }));
+    assert_eq!(menu.settings.backend().driver().failures, before + usize::from(refused));
+    let expected = if token == 1 { FrameNumber::Continuous } else { FrameNumber::Renew };
+    let mode = frame_mode(menu.settings, expected);
+    println!("FRAME NO ordinary token={token}, stored={stored}, projected={mode:?}; body refusal={refused}; no configuration request inferred");
+    mode
+}
 pub(crate) fn change_one_setting(settings: &mut Storage<'_>) {
-    for (id, stored) in [(SIZE, 0), (ASPECT, 1), (QUALITY, 1), (FILE_TYPE, 0)] { write(settings, id, stored); }
+    for (id, stored) in [(SIZE, 0), (ASPECT, 1), (QUALITY, 1), (FILE_TYPE, 0)] {
+        assert_eq!(write(settings, id, stored).body_written, Some(storage::BodyOutcome::unchanged()));
+    }
     assert_capture(settings, 1);
     let mut menu = Menu { settings, writes: Vec::new(), commit: None };
     controller::consume_value(&TABLES, controller::ValuePost { property: SIZE, token: value::RowToken::new(2) }, &mut menu).unwrap();
     let observed: Vec<_> = menu.writes.iter().map(|&(id, stored, _)| (id, stored)).collect();
+    assert!(menu.writes.iter().all(|(_, _, report)| report.body_written == Some(storage::BodyOutcome::unchanged())));
     assert_eq!(observed, [(SIZE, 0), (ASPECT, 2)]);
     assert_eq!(menu.commit.unwrap().image_size, Some(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(2) }));
     println!("ordinary IMAGE SIZE aspect-only change: two actual property assignments, body reload/admission success separately; retained image-configuration commit observed");
