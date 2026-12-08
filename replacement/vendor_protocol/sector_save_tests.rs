@@ -182,7 +182,7 @@ fn continuous_setting_on_empty_inventory_refuses_zero_directory_but_clears_file(
         let mut profile = HeaderNumberProfile::new(&mut backing, |field, outcome| reports.push((field, outcome)));
         let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Renew);
         owner.apply_mode(FrameNumber::Continuous).unwrap();
-        assert_eq!(owner.select().unwrap().as_str(), "A:/DCIM/103_FUJI/DSCF3001.JPG");
+        assert_eq!(owner.select().unwrap().base(), "A:/DCIM/103_FUJI/DSCF3001");
     }
     assert_eq!(reports[0], (NumberField::Directory(0), NumberFieldOutcome::Refused));
     assert_eq!(reports[1].0, NumberField::File(0));

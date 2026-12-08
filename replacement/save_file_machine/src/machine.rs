@@ -736,15 +736,54 @@ pub enum SaveSessionError<E> {
     InvalidScatter,
     AlreadyStarted,
     MissingHandle,
+    UnsupportedDescriptor,
+    InvalidPath,
     Worker(E),
     Blocked,
 }
 
-/// One ordinary save of an already named path. Data is borrowed, never copied. Worker requests
-/// execute synchronously but their replies are delivered one at a time by `advance`, modeling the
-/// registry's callback delivery (including a cancel between a request and its completion).
+struct ResolvedName {
+    bytes: [u8; NAME_BYTES as usize],
+    len: usize,
+}
+impl ResolvedName {
+    fn new(base: &str, extension: Extension) -> Option<Self> {
+        let len = base.len().checked_add(4)?;
+        let mut bytes = [0; NAME_BYTES as usize];
+        if len > bytes.len() { return None; }
+        bytes[..base.len()].copy_from_slice(base.as_bytes());
+        bytes[base.len()..len].copy_from_slice(&EXTENSIONS[extension as usize][..4]);
+        Some(Self { bytes, len })
+    }
+    fn as_str(&self) -> &str { core::str::from_utf8(&self.bytes[..self.len]).unwrap() }
+}
+
+enum SessionPath<'a> {
+    Named(&'a str),
+    Numbered { base: &'a str, kind: Option<FileKind>, name: Option<ResolvedName> },
+}
+impl SessionPath<'_> {
+    fn resolved(&self) -> Option<&str> {
+        match self {
+            Self::Named(path) => Some(path),
+            Self::Numbered { name, .. } => name.as_ref().map(ResolvedName::as_str),
+        }
+    }
+    fn kind(&self) -> Option<FileKind> {
+        match self { Self::Named(_) => None, Self::Numbered { kind, .. } => *kind }
+    }
+    fn resolve(&mut self, extension: Option<Extension>) -> Option<&str> {
+        if let Self::Numbered { base, name, .. } = self {
+            *name = Some(ResolvedName::new(base, extension?)?);
+        }
+        self.resolved()
+    }
+}
+
+/// One save of a supplied name or a numbered base whose extension is decided at Create.
+/// Data is borrowed; worker replies are delivered one at a time by `advance`.
 pub struct SaveSession<'a, H: Copy> {
-    path: &'a str,
+    path: SessionPath<'a>,
     buffers: &'a [&'a [u8]],
     append: bool,
     state: State,
@@ -766,10 +805,23 @@ pub struct SaveSession<'a, H: Copy> {
 impl<'a, H: Copy> SaveSession<'a, H> {
     pub fn new(path: &'a str, buffers: &'a [&'a [u8]], append: bool) -> Self {
         Self {
-            path, buffers, append, state: State::Idle, index: 0, handle: None,
+            path: SessionPath::Named(path), buffers, append, state: State::Idle, index: 0, handle: None,
             replies: [None; 2], last_completion: None, result: 0, completion: None,
             fault: None, saved: false, started: false, registered: false, blocked: false,
             cancel_pending: false, cancel_finished: false,
+        }
+    }
+
+    pub fn new_numbered(base: &'a str, buffers: &'a [&'a [u8]]) -> Self {
+        let mut session = Self::new(base, buffers, false);
+        session.path = SessionPath::Numbered { base, kind: None, name: None };
+        session
+    }
+
+    /// The mode written by the save facade, not a filename supplied by the caller.
+    pub fn set_descriptor_mode(&mut self, word: u32) {
+        if let SessionPath::Numbered { kind, .. } = &mut self.path {
+            *kind = Some(FileKind::parse(word));
         }
     }
 
@@ -777,7 +829,8 @@ impl<'a, H: Copy> SaveSession<'a, H> {
     /// The last owner callback value, not necessarily a durable save (cancel can notify with 0).
     pub fn result(&self) -> Option<i32> { self.completion }
     pub fn fault(&self) -> Option<Fault> { self.fault }
-    pub fn saved_path(&self) -> Option<&'a str> { self.saved.then_some(self.path) }
+    pub fn saved_path(&self) -> Option<&str> { if self.saved { self.path.resolved() } else { None } }
+    pub fn resolved_path(&self) -> Option<&str> { self.path.resolved() }
     /// Last unretired handle; after a service refusal its actual validity is unknown.
     pub fn handle(&self) -> Option<H> { self.handle }
     pub fn last_completion(&self) -> Option<WorkerCompletion<H>> { self.last_completion }
@@ -790,6 +843,10 @@ impl<'a, H: Copy> SaveSession<'a, H> {
         }
         if self.buffers.is_empty() || self.buffers.len() >= ENTRY_COUNT as usize {
             return Err(SaveSessionError::InvalidScatter);
+        }
+        if matches!(self.path, SessionPath::Numbered { .. })
+            && !matches!(self.path.kind(), Some(FileKind::Jpeg | FileKind::Raf | FileKind::Mpo)) {
+            return Err(SaveSessionError::UnsupportedDescriptor);
         }
         self.started = true;
         self.registered = true;
@@ -859,7 +916,7 @@ impl<W: SaveWorker> DecisionPort for SessionPort<'_, '_, W> {
     type Callback = ();
 
     fn status(&self) -> Status { self.session.last_completion.unwrap().status() }
-    fn kind(&self) -> Option<FileKind> { None }
+    fn kind(&self) -> Option<FileKind> { self.session.path.kind() }
     fn is_append(&self) -> bool { self.session.append }
     fn index(&self) -> u32 { self.session.index }
     fn set_index(&mut self, index: u32) { self.session.index = index; }
@@ -873,8 +930,9 @@ impl<W: SaveWorker> DecisionPort for SessionPort<'_, '_, W> {
         let s = &mut self.session;
         let handle = || s.handle.ok_or(SaveSessionError::MissingHandle);
         let reply = match operation {
-            Operation::Open { mode, .. } => {
-                let reply = self.worker.open(s.path, mode).map_err(SaveSessionError::Worker)?;
+            Operation::Open { mode, extension } => {
+                let path = s.path.resolve(extension).ok_or(SaveSessionError::InvalidPath)?;
+                let reply = self.worker.open(path, mode).map_err(SaveSessionError::Worker)?;
                 s.handle = reply.value;
                 if reply.status == 0 && s.handle.is_none() {
                     return Err(SaveSessionError::MissingHandle);
@@ -893,7 +951,7 @@ impl<W: SaveWorker> DecisionPort for SessionPort<'_, '_, W> {
                 s.handle = None;
                 WorkerCompletion::Closed(reply)
             }
-            Operation::DeleteSaved | Operation::DeleteCurrent => WorkerCompletion::Deleted(self.worker.delete(s.path).map_err(SaveSessionError::Worker)?),
+            Operation::DeleteSaved | Operation::DeleteCurrent => WorkerCompletion::Deleted(self.worker.delete(s.path.resolved().ok_or(SaveSessionError::InvalidPath)?).map_err(SaveSessionError::Worker)?),
         };
         s.enqueue(reply);
         Ok(())

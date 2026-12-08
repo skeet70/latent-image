@@ -339,6 +339,38 @@ impl SaveWorker for PortableWorker {
 }
 
 #[test]
+fn numbered_create_uses_descriptor_extension_and_cancel_deletes_that_name() {
+    let buffers: &[&[u8]] = &[b"selected"];
+    for (mode, path) in [(0, "A:/DCIM/100_FUJI/DSCF0001.JPG"), (1, "A:/DCIM/100_FUJI/DSCF0001.MPO"), (3, "A:/DCIM/100_FUJI/DSCF0001.RAF")] {
+        let mut worker = PortableWorker::default();
+        let mut session = SaveSession::new_numbered("A:/DCIM/100_FUJI/DSCF0001", buffers);
+        session.set_descriptor_mode(mode);
+        assert_eq!(session.resolved_path(), None);
+        session.start(&mut worker).unwrap();
+        assert_eq!(worker.calls, [OperationCall::Open(path.into(), OpenMode::Create)]);
+        while session.advance(&mut worker).unwrap() {}
+        assert_eq!(session.saved_path(), Some(path));
+        session.cancel(&mut worker).unwrap();
+        while session.advance(&mut worker).unwrap() {}
+        assert_eq!(worker.calls.last(), Some(&OperationCall::Delete(path.into())));
+        assert_eq!(session.saved_path(), None);
+    }
+}
+
+#[test]
+fn numbered_create_refuses_missing_or_unsupported_descriptor_before_open() {
+    let buffers: &[&[u8]] = &[b"selected"];
+    for mode in [None, Some(6), Some(7), Some(99)] {
+        let mut worker = PortableWorker::default();
+        let mut session = SaveSession::new_numbered("A:/DCIM/100_FUJI/DSCF0001", buffers);
+        if let Some(mode) = mode { session.set_descriptor_mode(mode); }
+        assert_eq!(session.start(&mut worker), Err(SaveSessionError::UnsupportedDescriptor));
+        assert!(worker.calls.is_empty() && !session.registered());
+        assert_eq!(session.resolved_path(), None);
+    }
+}
+
+#[test]
 fn portable_append_seeks_and_writes_every_buffer_before_close() {
     let buffers: &[&[u8]] = &[b"first", b"second", b"third"];
     let mut worker = PortableWorker::default();
