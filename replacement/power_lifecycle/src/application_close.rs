@@ -5,7 +5,7 @@ use crate::area2::{Area2Lifecycle, FirmwareVersion};
 use crate::mirror::{HeaderBackupDriver, SharedBacking};
 use crate::record_store::{BlockBuffer, Callbacks, Entry, RecordMedium, Service, Staging};
 use crate::recording_continuation::{self, InvalidControllerState, Runtime};
-use crate::shutdown::{CompletionObservation, CompletionSource, KernelStatus, QueueId, RequestId, Shutdown, ShutdownPhase, TransitionToken};
+use crate::shutdown::{CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseEffects, ReleaseObservation, RequestId, Shutdown, ShutdownPhase, TransitionToken};
 use crate::shutdown_persistence::{close_and_publish, ClosePublication};
 use crate::shutdown_completion::{CompletionEffect, FollowOnRequest};
 use crate::shutdown_requests::{task8_post_status, Task8Readiness};
@@ -210,20 +210,78 @@ impl<'id> ApplicationClose<'id> {
     pub fn into_barrier(self) -> Result<ApplicationBarrier<'id>, Self> {
         if self.phase() != ShutdownPhase::Waiting { return Err(self); }
         let (token, Ok(())) = self.published.expect("acknowledged Close has a publication") else { unreachable!() };
-        Ok(ApplicationBarrier { identity: self.identity, token, shutdown: self.shutdown })
+        Ok(ApplicationBarrier { identity: self.identity, token, shutdown: self.shutdown, release_delivery: ReleaseDelivery::NotAttempted })
     }
 }
 
-/// Owner-bound completion of the acknowledged Close. The existing Shutdown
-/// accounts all nine sources and reaches Releasing; release itself is outside
-/// this interface.
+/// The final logical notification, distinct from recording acknowledgement,
+/// barrier delivery, and actual power completion.
+#[derive(Debug)]
+pub struct ReleaseReceipt<'id> { identity: &'id CloseIdentity, token: TransitionToken }
+impl ReleaseReceipt<'_> {
+    pub const fn operation(&self) -> RequestId { RequestId(0x816) }
+    pub const fn token(&self) -> TransitionToken { self.token }
+}
+
+/// Successful posting transfers the one notification into the logical
+/// queue. Err means not enqueued; no in-place consumer or implicit replay.
+pub trait ApplicationReleasePort<'id>: ReleaseEffects {
+    fn post_release(&mut self, receipt: ReleaseReceipt<'id>) -> Result<(), KernelStatus>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReleaseDelivery { NotAttempted, NotPublished, Posted, Received }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReleaseStartRefusal { BarrierIncomplete, AlreadyAttempted }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReleaseReceiptRefusal { WrongOwner, WrongTransition, NotPublished, Duplicate }
+#[derive(Debug)]
+pub struct RejectedReleaseReceipt<'id> { pub reason: ReleaseReceiptRefusal, pub receipt: ReleaseReceipt<'id> }
+
+/// Owner-bound completion of the acknowledged Close. One Shutdown accounts
+/// all nine sources, performs the release sequence and publishes the final
+/// logical notification. Receipt delivery is tracked independently.
 pub struct ApplicationBarrier<'id> {
     identity: &'id CloseIdentity,
     token: TransitionToken,
     shutdown: Shutdown,
+    release_delivery: ReleaseDelivery,
 }
 impl<'id> ApplicationBarrier<'id> {
     pub const fn phase(&self) -> ShutdownPhase { self.shutdown.phase() }
+    pub const fn release_delivery(&self) -> ReleaseDelivery { self.release_delivery }
+
+    /// A partial or failed attempt is not replayable by this owner, even
+    /// where the retained interface leaves the phase Releasing.
+    pub fn release(&mut self, port: &mut impl ApplicationReleasePort<'id>) -> Result<ReleaseObservation, ReleaseStartRefusal> {
+        if self.release_delivery != ReleaseDelivery::NotAttempted {
+            return Err(ReleaseStartRefusal::AlreadyAttempted);
+        }
+        let identity = self.identity;
+        let observation = self.shutdown.finish_with(port, |port, token|
+            port.post_release(ReleaseReceipt { identity, token }))
+            .map_err(|_| ReleaseStartRefusal::BarrierIncomplete)?;
+        self.release_delivery = match observation.publication() {
+            Some(Ok(())) => ReleaseDelivery::Posted,
+            _ => ReleaseDelivery::NotPublished,
+        };
+        Ok(observation)
+    }
+
+    pub fn receive_release<'message>(&mut self, receipt: ReleaseReceipt<'message>) -> Result<(), RejectedReleaseReceipt<'message>> {
+        let reason = if !core::ptr::eq(self.identity, receipt.identity) { ReleaseReceiptRefusal::WrongOwner }
+        else if self.token != receipt.token { ReleaseReceiptRefusal::WrongTransition }
+        else { match self.release_delivery {
+            ReleaseDelivery::Posted => {
+                self.release_delivery = ReleaseDelivery::Received;
+                return Ok(());
+            }
+            ReleaseDelivery::Received => ReleaseReceiptRefusal::Duplicate,
+            _ => ReleaseReceiptRefusal::NotPublished,
+        }};
+        Err(RejectedReleaseReceipt { reason, receipt })
+    }
+
     pub fn initial_completion(&self, source: CompletionSource) -> Option<CompletionCapability<'id>> {
         initial_source(self.identity, self.token, source)
     }

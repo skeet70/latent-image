@@ -131,6 +131,69 @@ pub trait ShutdownRelease: ShutdownRtos {
     fn release_pins(&mut self);
 }
 
+/// Logical release services. The registration type belongs to the port:
+/// portable callers need not construct a native callback word.
+pub trait ReleaseEffects {
+    type AudioRegistration;
+    fn stop_charge(&mut self) -> i32;
+    fn release_output(&mut self) -> i32;
+    fn stop_timers(&mut self) -> i32;
+    fn register_audio_completion(&mut self) -> Result<Self::AudioRegistration, KernelStatus>;
+    fn release_audio(&mut self, completion: Self::AudioRegistration) -> i32;
+    fn wait_audio_completion(&mut self, observed: &mut u32) -> Result<(), KernelStatus>;
+    fn release_pins(&mut self);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReleaseObservation {
+    pub charge_status: i32,
+    pub continuation: ReleaseContinuation,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReleaseContinuation {
+    OutputRefused(KernelStatus),
+    AudioRegistrationRefused { timer_status: i32, error: KernelStatus },
+    /// All later services, including the pin-release call, were attempted.
+    /// Their statuses are not a guarantee of physical effects.
+    NotificationAttempted {
+        timer_status: i32,
+        audio_status: i32,
+        wait_status: Result<(), KernelStatus>,
+        observed: u32,
+        publication: Result<(), KernelStatus>,
+    },
+}
+impl ReleaseObservation {
+    pub const fn publication(self) -> Option<Result<(), KernelStatus>> {
+        match self.continuation {
+            ReleaseContinuation::NotificationAttempted { publication, .. } => Some(publication),
+            _ => None,
+        }
+    }
+    fn legacy_status(self) -> Result<(), KernelStatus> {
+        match self.continuation {
+            ReleaseContinuation::OutputRefused(error) |
+            ReleaseContinuation::AudioRegistrationRefused { error, .. } => Err(error),
+            ReleaseContinuation::NotificationAttempted { publication, .. } => publication,
+        }
+    }
+}
+
+// The retained adapter preserves the existing raw service contract; only
+// the transport and registration representation differ from portable ports.
+struct RetainedRelease<'a, R>(&'a mut R);
+impl<R: ShutdownRelease> ReleaseEffects for RetainedRelease<'_, R> {
+    type AudioRegistration = crate::callback_registry::CallbackWord;
+    fn stop_charge(&mut self) -> i32 { self.0.stop_charge() }
+    fn release_output(&mut self) -> i32 { self.0.release_output() }
+    fn stop_timers(&mut self) -> i32 { self.0.stop_timers() }
+    fn register_audio_completion(&mut self) -> Result<Self::AudioRegistration, KernelStatus> { self.0.register_audio_completion() }
+    fn release_audio(&mut self, completion: Self::AudioRegistration) -> i32 { self.0.release_audio(completion) }
+    fn wait_audio_completion(&mut self, observed: &mut u32) -> Result<(), KernelStatus> { self.0.wait_current_task(1, observed) }
+    fn release_pins(&mut self) { self.0.release_pins(); }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LifecycleRequest { Save(TransitionToken), Terminal { argument: u32 } }
 
@@ -287,23 +350,42 @@ impl Shutdown {
         events: &mut UiEvents,
         notification_record: &mut [u8; 76],
     ) -> Result<(), KernelStatus> {
+        self.finish_with(&mut RetainedRelease(services), |effects, token|
+            post_transition(effects.0, events, RequestId(0x816), token, notification_record))?.legacy_status()
+    }
+
+    /// Single release sequence behind both the retained and the typed
+    /// application ports. Only output and registration refuse the remaining
+    /// work; the other statuses remain observations.
+    pub(crate) fn finish_with<R: ReleaseEffects>(
+        &mut self,
+        services: &mut R,
+        publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>,
+    ) -> Result<ReleaseObservation, KernelStatus> {
         if self.phase != ShutdownPhase::Releasing { return Err(KernelStatus(-41)); }
-        let _ = services.stop_charge();
-        let status = services.release_output();
-        if status != 0 {
+        let charge_status = services.stop_charge();
+        let output = services.release_output();
+        let continuation = if output != 0 {
             self.phase = ShutdownPhase::ReleaseFailed;
-            return Err(KernelStatus(status));
-        }
-        let _ = services.stop_timers();
-        let _ = crate::shutdown_pins::transfer_pipeline_noop();
-        let completion = services.register_audio_completion()?;
-        let _ = services.release_audio(completion);
-        // 0xec674c continues without testing 0xec6748's status.
-        let mut observed = 0;
-        let _ = services.wait_current_task(1, &mut observed);
-        services.release_pins();
-        self.phase = ShutdownPhase::CompletionPosted;
-        post_transition(services, events, RequestId(0x816), self.token, notification_record)
+            ReleaseContinuation::OutputRefused(KernelStatus(output))
+        } else {
+            let timer_status = services.stop_timers();
+            let _ = crate::shutdown_pins::transfer_pipeline_noop();
+            match services.register_audio_completion() {
+                Err(error) => ReleaseContinuation::AudioRegistrationRefused { timer_status, error },
+                Ok(completion) => {
+                    let audio_status = services.release_audio(completion);
+                    // 0xec674c continues without testing 0xec6748's status.
+                    let mut observed = 0;
+                    let wait_status = services.wait_audio_completion(&mut observed);
+                    services.release_pins();
+                    self.phase = ShutdownPhase::CompletionPosted;
+                    let publication = publish(services, self.token);
+                    ReleaseContinuation::NotificationAttempted { timer_status, audio_status, wait_status, observed, publication }
+                }
+            }
+        };
+        Ok(ReleaseObservation { charge_status, continuation })
     }
 
     #[cfg(target_arch = "arm")]
