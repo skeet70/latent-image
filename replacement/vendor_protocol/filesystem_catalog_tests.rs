@@ -1,6 +1,8 @@
 use crate::filesystem_catalog::*;
-use crate::filesystem_format::{Cluster, FatKind, FormatClass, Geometry, Layout, MetadataStatus, SectorCount, VolumeDescriptor, WriteState};
-use crate::filesystem_runtime::HostVolume;
+use crate::filesystem_file_cpu::FileCpu;
+use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
+use crate::filesystem_runtime::{HostVolume, SectorIo};
+use crate::playback_browse::{Direction, PhotoError, PlaybackBrowse};
 use core::num::NonZeroU16;
 
 fn layout()->Layout {
@@ -41,16 +43,83 @@ fn long_name_creation_metadata_commit_and_deletion_round_trip() {
     assert_eq!(catalog.scan(&root,Pattern::all(),EntryFilter::All).unwrap().next().unwrap(),None);
 }
 
+fn exfat_card(attributes: u8) -> (Layout, Vec<u8>) {
+    let mut layout = layout();
+    layout.kind = FatKind::ExFat;
+    layout.root = Cluster(2);
+    let offset = cluster_sector(&layout, layout.root).unwrap().0 as usize * 512;
+    let data = cluster_sector(&layout, Cluster(3)).unwrap().0 as usize * 512;
+    let mut image = vec![0u8; data + 512];
+    let mut records = [[0u8; 32]; 3];
+    records[0][0] = 0x85;
+    records[0][1] = 2;
+    records[0][4] = attributes;
+    records[1][0] = 0xc0;
+    records[1][1] = 3;
+    records[1][3] = 7;
+    records[1][8..16].copy_from_slice(&4u64.to_le_bytes());
+    records[1][20..24].copy_from_slice(&3u32.to_le_bytes());
+    records[1][24..32].copy_from_slice(&0x100000004u64.to_le_bytes());
+    records[2][0] = 0xc1;
+    for (index, unit) in "one.jpg".encode_utf16().enumerate() {
+        records[2][2+index*2..4+index*2].copy_from_slice(&unit.to_le_bytes());
+    }
+    let mut sum = 0u16;
+    for (index, record) in records.iter().enumerate() {
+        for (at, byte) in record.iter().enumerate() {
+            if index != 0 || !matches!(at, 2|3) {
+                sum = sum.rotate_right(1).wrapping_add(u16::from(*byte));
+            }
+        }
+    }
+    records[0][2..4].copy_from_slice(&sum.to_le_bytes());
+    for (index, record) in records.iter().enumerate() {
+        image[offset+index*32..offset+(index+1)*32].copy_from_slice(record);
+    }
+    image[data..data+4].copy_from_slice(&[1, 2, 3, 4]);
+    (layout, image)
+}
+
 #[test]
 fn exfat_entry_sets_publish_64bit_sizes_and_contiguous_state() {
-    let mut layout=layout();layout.kind=FatKind::ExFat;layout.root=Cluster(2);
-    let mut image=vec![0u8;32768*512];let offset=cluster_sector(&layout,layout.root).unwrap().0 as usize*512;
-    let mut records=[[0u8;32];3];records[0][0]=0x85;records[0][1]=2;records[0][4]=33;
-    records[1][0]=0xc0;records[1][1]=3;records[1][3]=7;records[1][8..16].copy_from_slice(&4u64.to_le_bytes());records[1][20..24].copy_from_slice(&3u32.to_le_bytes());records[1][24..32].copy_from_slice(&0x100000004u64.to_le_bytes());records[2][0]=0xc1;
-    for (index,unit) in "one.jpg".encode_utf16().enumerate() {records[2][2+index*2..4+index*2].copy_from_slice(&unit.to_le_bytes());}
-    let mut sum=0u16;for (index,record) in records.iter().enumerate() {for (at,byte) in record.iter().enumerate() {if index!=0 || !matches!(at,2|3) {sum=sum.rotate_right(1).wrapping_add(u16::from(*byte));}}}records[0][2..4].copy_from_slice(&sum.to_le_bytes());
-    for (index,record) in records.iter().enumerate() {image[offset+index*32..offset+(index+1)*32].copy_from_slice(record);}
-    let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,layout,drive).unwrap();let entry=catalog.resolve(&MediaPath::parse("A:/ONE.JPG").unwrap()).unwrap();assert_eq!(entry.size,FileSize(0x100000004));assert_eq!(entry.valid_size,FileSize(4));assert!(entry.contiguous);assert!(entry.attributes.readonly());
+    let (layout, mut image) = exfat_card(33);
+    let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+    let drive = Drive::parse(b'A').unwrap();
+    let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let entry = catalog.resolve(&MediaPath::parse("A:/ONE.JPG").unwrap()).unwrap();
+    assert_eq!(entry.size, FileSize(0x100000004));
+    assert_eq!(entry.valid_size, FileSize(4));
+    assert!(entry.contiguous);
+    assert!(entry.attributes.readonly());
+}
+
+#[test]
+fn playback_browse_exfat_protect_and_unprotect_preserve_entry_checksum_and_data() {
+    let (layout, mut image) = exfat_card(6);
+    let original = image.clone();
+    let (_, protected_image) = exfat_card(7);
+    let drive = Drive::parse(b'A').unwrap();
+    let root = MediaPath::root(drive);
+    {
+        let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+        let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        let browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
+        let mut expected = browse.current(&mut catalog).unwrap().unwrap();
+        assert_eq!(expected.attributes, Attributes(6));
+        expected.attributes = Attributes(7);
+        assert_eq!(browse.protect_current(&mut catalog, true).unwrap(), expected);
+    }
+    assert_eq!(image, protected_image);
+    {
+        let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+        let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        let browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
+        let mut expected = browse.current(&mut catalog).unwrap().unwrap();
+        assert_eq!(expected.attributes, Attributes(7));
+        expected.attributes = Attributes(6);
+        assert_eq!(browse.protect_current(&mut catalog, false).unwrap(), expected);
+    }
+    assert_eq!(image, original);
 }
 
 #[test]
@@ -73,4 +142,142 @@ fn modified_timestamp_digits_follow_scan_record_written_timestamp() {
     let timestamp=FatTimestamp(((2026-1980)<<25)|(11<<21)|(10<<16)|(23<<11)|(7<<5)|29);
     assert_eq!(timestamp.digits(),*b"20261110230758");
     assert_eq!(FatTimestamp(0).digits(),*b"19800000000000");
+}
+
+// Synthetic FAT directory entries and independent content markers.
+fn playback_card(layout: &Layout) -> Vec<u8> {
+    let offset = root_sector(layout) * 512;
+    let data_end = cluster_sector(layout, Cluster(5)).unwrap().0 as usize * 512 + 512;
+    let mut image = vec![0; data_end];
+    for (i, (name, attributes, size)) in [
+        (b"DSCF0001JPG", 32, 11),
+        (b"DSCF0002JPG", 2, 22),
+        (b"DSCF0002RAF", 32, 33),
+        (b"DSCF0003JPG", 32, 44),
+    ].into_iter().enumerate() {
+        let cluster = i as u16 + 2;
+        let mut record = fat_record(name, attributes, size);
+        record[26..28].copy_from_slice(&cluster.to_le_bytes());
+        record[22..26].copy_from_slice(&(0x58210000 + i as u32).to_le_bytes());
+        image[offset+32*i..offset+32*(i+1)].copy_from_slice(&record);
+        let data = cluster_sector(layout, Cluster(u32::from(cluster))).unwrap().0 as usize * 512;
+        image[data..data+size as usize].fill(i as u8 + 1);
+    }
+    image
+}
+
+#[test]
+fn playback_browse_round_trip_protects_only_the_selected_file_and_reopens() {
+    let layout = layout();
+    let drive = Drive::parse(b'A').unwrap();
+    let root = MediaPath::root(drive);
+    let mut image = playback_card(&layout);
+    let mut expected = image.clone();
+    let selected = EntryName::parse("dscf0002.jpg").unwrap();
+    let previous = Direction::from_selection(u32::MAX).unwrap();
+    let next = Direction::from_selection(1).unwrap();
+    {
+        let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+        let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        let mut browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
+        assert_eq!(browse.current(&mut catalog).unwrap().unwrap().size, FileSize(44));
+        assert_eq!(browse.step(&mut catalog, next).unwrap(), None);
+        assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(22));
+        assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(11));
+        assert_eq!(browse.step(&mut catalog, previous).unwrap(), None);
+        assert_eq!(browse.current(&mut catalog).unwrap().unwrap().size, FileSize(11));
+        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(22));
+        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(44));
+        let before = browse.select(&mut catalog, &selected).unwrap();
+        assert_eq!(before.size, FileSize(22));
+        assert_eq!(browse.select(&mut catalog, &EntryName::parse("DSCF0002.RAF").unwrap()), Err(CatalogError::NotFound));
+        let mut after = before;
+        after.attributes = Attributes(3);
+        assert_eq!(browse.protect_current(&mut catalog, true).unwrap(), after);
+        assert_eq!(browse.current(&mut catalog).unwrap(), Some(after));
+        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(44));
+        assert!(!browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
+    }
+    expected[root_sector(&layout)*512 + 32 + 11] |= 1;
+    assert_eq!(image, expected, "only the selected FAT read-only bit may change");
+    {
+        let mut reopened = HostVolume::adopt(&mut image, 512).unwrap();
+        let mut catalog = Catalog::new(&mut reopened, layout, drive).unwrap();
+        let mut browse = PlaybackBrowse::open(&mut catalog, root, Some(&selected)).unwrap();
+        assert!(browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
+        assert!(!browse.step(&mut catalog, previous).unwrap().unwrap().attributes.protected());
+        assert!(browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
+        assert!(!browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
+        browse.select(&mut catalog, &selected).unwrap();
+        assert_eq!(browse.protect_current(&mut catalog, false).unwrap().attributes, Attributes(2));
+    }
+    expected[root_sector(&layout)*512 + 32 + 11] &= !1;
+    assert_eq!(image, expected, "unprotect restores the original FAT record");
+}
+
+struct FaultVolume<'a> {
+    inner: HostVolume<'a>,
+    write_denied: bool,
+    flush_denied: bool,
+}
+
+impl SectorIo for FaultVolume<'_> {
+    fn sector_bytes(&self) -> u16 { self.inner.sector_bytes() }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> { self.inner.read(sector, output) }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.write_denied { return Err(FormatError::WriteProtected); }
+        self.inner.write(sector, bytes)
+    }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        if self.flush_denied { return Err(FormatError::Flush); }
+        self.inner.flush()
+    }
+}
+
+fn protection_failures(layout: Layout, image: &mut [u8], filename: &str) {
+    let drive = Drive::parse(b'A').unwrap();
+    let mut volume = FaultVolume { inner: HostVolume::adopt(image, 512).unwrap(), write_denied: true, flush_denied: false };
+    let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let selected = EntryName::parse(filename).unwrap();
+    let browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), Some(&selected)).unwrap();
+    let before = browse.current(&mut catalog).unwrap().unwrap();
+    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::Io(FormatError::WriteProtected)));
+    assert_eq!(browse.current(&mut catalog).unwrap(), Some(before));
+    catalog.io().write_denied = false;
+    catalog.io().flush_denied = true;
+    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::Io(FormatError::Flush)));
+    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::Io(FormatError::Flush)));
+    catalog.io().flush_denied = false;
+    assert!(browse.protect_current(&mut catalog, true).unwrap().attributes.protected());
+    assert_eq!(browse.protect_current(&mut catalog, false).unwrap(), before);
+}
+
+#[test]
+fn playback_browse_reports_write_and_flush_failures_without_losing_selection() {
+    let layout = layout();
+    let mut image = playback_card(&layout);
+    let original = image.clone();
+    protection_failures(layout, &mut image, "DSCF0002.JPG");
+    assert_eq!(image, original);
+
+    let (layout, mut image) = exfat_card(6);
+    let original = image.clone();
+    protection_failures(layout, &mut image, "ONE.JPG");
+    assert_eq!(image, original);
+}
+
+#[test]
+fn playback_browse_empty_directory_has_no_frame_to_protect_or_read() {
+    let layout = layout();
+    let drive = Drive::parse(b'A').unwrap();
+    let mut image = vec![0; (root_sector(&layout)+1)*512];
+    let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+    let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let mut browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), None).unwrap();
+    assert_eq!(browse.current(&mut catalog).unwrap(), None);
+    assert_eq!(browse.step(&mut catalog, Direction::Previous).unwrap(), None);
+    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::NotFound));
+    let mut files = FileCpu::new(layout, None).unwrap();
+    assert!(matches!(browse.open_current(&mut catalog, &mut files), Err(CatalogError::NotFound)));
+    assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut [0; 32]), Err(PhotoError::Catalog(CatalogError::NotFound))));
 }

@@ -1,7 +1,8 @@
-use crate::filesystem_catalog::{Catalog, Drive, Entry, MediaPath};
+use crate::filesystem_catalog::{Catalog, CatalogError, Drive, Entry, EntryName, MediaPath};
 use crate::filesystem_file_cpu::{CloseOptions, ExfatAllocation, FileCpu, FileError, OpenMode, SeekFrom, WriteOutcome};
 use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use crate::filesystem_runtime::{HostVolume, SectorIo};
+use crate::playback_browse::{Direction, PlaybackBrowse};
 use core::num::NonZeroU16;
 
 fn layout(kind: FatKind) -> Layout {
@@ -53,6 +54,88 @@ fn fat_image(kind: FatKind, readonly: bool) -> (Layout, Vec<u8>) {
     image[13 * 512..14 * 512].fill(0x31);
     image[17 * 512..18 * 512].fill(0x72);
     (layout, image)
+}
+
+// Distinguishable synthetic JPEG-named payloads, in directory order rather than name order.
+fn browse_image(kind: FatKind) -> (Layout, Vec<u8>) {
+    let (layout, mut image) = fat_image(kind, false);
+    let root = if kind == FatKind::Fat32 { 10 } else { 9 };
+    for (index, (name, clusters, size, first, second)) in [
+        (b"ZPHOTO  JPG", [3u32, 8], 600u32, 0x52, 0x19),
+        (b"APHOTO  JPG", [4u32, 10], 900u32, 0x84, 0x2b),
+    ].into_iter().enumerate() {
+        put_fat(&mut image, &layout, clusters[0], clusters[1]);
+        put_fat(&mut image, &layout, clusters[1], 0x0fff_ffff);
+        let start = root * 512 + (index + 1) * 32;
+        let record = &mut image[start..start + 32];
+        record[..11].copy_from_slice(name);
+        record[11] = 0x20;
+        record[26..28].copy_from_slice(&(clusters[0] as u16).to_le_bytes());
+        record[28..32].copy_from_slice(&size.to_le_bytes());
+        let a = (layout.data_start.0 + clusters[0] - 2) as usize * 512;
+        let b = (layout.data_start.0 + clusters[1] - 2) as usize * 512;
+        image[a..a + 512].fill(first);
+        image[b..b + 512].fill(second);
+    }
+    (layout, image)
+}
+
+fn assert_frame_read<I: SectorIo>(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, I>,
+    files: &mut FileCpu, name: &str, size: usize, patterns: [u8; 2]) {
+    let mut reader = browse.open_current(catalog, files).unwrap();
+    let metadata = reader.metadata().unwrap();
+    assert_eq!(metadata.name, EntryName::parse(name).unwrap());
+    assert_eq!(metadata.size.0, size as u64);
+    let mut output = [0xff; 1024];
+    assert_eq!(reader.read(&mut output[..513]), Ok(513));
+    assert_eq!(reader.read(&mut output[513..]), Ok(size - 513));
+    assert!(output[..512].iter().all(|byte| *byte == patterns[0]));
+    assert!(output[512..size].iter().all(|byte| *byte == patterns[1]));
+    assert!(output[size..].iter().all(|byte| *byte == 0xff));
+    assert_eq!(reader.read(&mut [0]), Err(FileError::EndOfFile));
+    let closed = reader.close().unwrap();
+    assert_eq!(files.stat(closed.handle), Err(FileError::InvalidHandle));
+}
+
+#[test]
+fn playback_reads_browsed_and_protected_frames_across_fragmented_clusters_and_reopen() {
+    let drive = Drive::parse(b'A').unwrap();
+    let root = MediaPath::root(drive);
+    let selected = EntryName::parse("zphoto.jpg").unwrap();
+    for kind in [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32] {
+        let (layout, mut image) = browse_image(kind);
+        let mut expected = image.clone();
+        {
+            let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+            let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+            let mut files = FileCpu::new(layout, None).unwrap();
+            let mut browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
+            assert_frame_read(&browse, &mut catalog, &mut files, "APHOTO.JPG", 900, [0x84, 0x2b]);
+            browse.step(&mut catalog, Direction::Previous).unwrap().unwrap();
+            assert_frame_read(&browse, &mut catalog, &mut files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
+            browse.step(&mut catalog, Direction::Previous).unwrap().unwrap();
+            assert_frame_read(&browse, &mut catalog, &mut files, "PHOTO.JPG", 700, [0x31, 0x72]);
+            browse.step(&mut catalog, Direction::Next).unwrap().unwrap();
+            assert!(browse.protect_current(&mut catalog, true).unwrap().attributes.protected());
+            browse.step(&mut catalog, Direction::Next).unwrap().unwrap();
+            browse.select(&mut catalog, &selected).unwrap();
+            assert_frame_read(&browse, &mut catalog, &mut files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
+        }
+        let root_sector = if kind == FatKind::Fat32 { 10 } else { 9 };
+        expected[root_sector * 512 + 32 + 11] |= 1;
+        assert_eq!(image, expected);
+        {
+            let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+            let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+            let mut files = FileCpu::new(layout, None).unwrap();
+            let mut browse = PlaybackBrowse::open(&mut catalog, root, Some(&selected)).unwrap();
+            assert!(browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
+            assert_frame_read(&browse, &mut catalog, &mut files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
+            browse.step(&mut catalog, Direction::Previous).unwrap().unwrap();
+            assert_frame_read(&browse, &mut catalog, &mut files, "PHOTO.JPG", 700, [0x31, 0x72]);
+        }
+        assert_eq!(image, expected);
+    }
 }
 fn resolve(io: &mut impl SectorIo, layout: Layout) -> Entry {
     Catalog::new(io, layout, Drive::parse(b'A').unwrap()).unwrap()
@@ -214,10 +297,16 @@ fn exfat_contiguous_tail_zeros_and_extension_survive_reopen() {
     assert_eq!(&output[110..], &[0xa9; 500]);
 }
 
-struct FaultVolume<'a> { inner: HostVolume<'a>, fail_sector: Option<Sector>, flush_error: bool }
+struct FaultVolume<'a> { inner: HostVolume<'a>, fail_sector: Option<Sector>, read_error: Option<Sector>, flush_error: bool }
 impl SectorIo for FaultVolume<'_> {
     fn sector_bytes(&self) -> u16 { self.inner.sector_bytes() }
-    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> { self.inner.read(sector, output) }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        if self.read_error == Some(sector) {
+            self.read_error = None;
+            return Err(FormatError::Device(0x101));
+        }
+        self.inner.read(sector, output)
+    }
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
         if self.fail_sector == Some(sector) { return Err(FormatError::Device(0x101)); }
         self.inner.write(sector, bytes)
@@ -228,7 +317,7 @@ impl SectorIo for FaultVolume<'_> {
 #[test]
 fn partial_write_reports_completed_bytes_and_close_failure_releases_handle() {
     let (layout, mut image) = fat_image(FatKind::Fat16, false);
-    let mut io = FaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(), fail_sector: None, flush_error: false };
+    let mut io = FaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(), fail_sector: None, read_error: None, flush_error: false };
     let entry = resolve(&mut io, layout);
     let mut files = FileCpu::new(layout, None).unwrap();
     let handle = files.open(&mut io, entry, OpenMode::Append).unwrap();
@@ -247,6 +336,48 @@ fn partial_write_reports_completed_bytes_and_close_failure_releases_handle() {
     io.flush_error = true;
     assert_eq!(files.close(&mut io, handle), Err(FileError::Flush));
     assert_eq!(files.stat(handle), Err(FileError::InvalidHandle));
+}
+
+#[test]
+fn playback_read_and_close_errors_leave_no_shared_handle_leaks() {
+    let (layout, mut image) = fat_image(FatKind::Fat16, false);
+    let original = image.clone();
+    let drive = Drive::parse(b'A').unwrap();
+    {
+        let mut io = FaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
+            fail_sector: None, read_error: Some(Sector(17)), flush_error: false };
+        let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+        let mut files = FileCpu::new(layout, None).unwrap();
+        let browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), None).unwrap();
+        let mut output = [0; 700];
+        {
+            let mut reader = browse.open_current(&mut catalog, &mut files).unwrap();
+            assert_eq!(reader.read(&mut []), Err(FileError::EmptyTransfer));
+            assert_eq!(reader.read(&mut output), Err(FileError::Read));
+            assert_eq!(reader.read(&mut output), Ok(700));
+            assert_eq!(&output[..512], &[0x31; 512]);
+            assert_eq!(&output[512..], &[0x72; 188]);
+            assert_eq!(reader.read(&mut [0]), Err(FileError::EndOfFile));
+        }
+
+        catalog.io().read_error = Some(Sector(17));
+        {
+            let mut reader = browse.open_current(&mut catalog, &mut files).unwrap();
+            assert_eq!(reader.read(&mut output), Err(FileError::Read));
+        }
+
+        catalog.io().flush_error = true;
+        let reader = browse.open_current(&mut catalog, &mut files).unwrap();
+        assert_eq!(reader.close(), Err(FileError::Flush));
+        catalog.io().flush_error = false;
+
+        let entry = browse.current(&mut catalog).unwrap().unwrap();
+        let handles: Vec<_> = (0..16).map(|_| files.open(catalog.io(), entry, OpenMode::Read).unwrap()).collect();
+        assert!(matches!(browse.open_current(&mut catalog, &mut files), Err(CatalogError::File(FileError::TooManyOpenFiles))));
+        for handle in handles { files.close(catalog.io(), handle).unwrap(); }
+        assert_frame_read(&browse, &mut catalog, &mut files, "PHOTO.JPG", 700, [0x31, 0x72]);
+    }
+    assert_eq!(image, original);
 }
 
 #[test]

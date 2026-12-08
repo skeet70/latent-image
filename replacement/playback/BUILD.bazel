@@ -15,6 +15,14 @@ _SOURCES = [
 ]
 
 genrule(
+    name = "host-tests",
+    srcs = _SOURCES,
+    outs = ["host-tests.passed"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test $(location lib.rs) -o $(@D)/host-tests && $(@D)/host-tests && touch $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
     name = "playback-owned",
     srcs = _SOURCES,
     outs = ["playback-owned.o", "playback-owned.sources.sha256"],

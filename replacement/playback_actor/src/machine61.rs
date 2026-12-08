@@ -2,6 +2,8 @@
 //! request block at 0x014ea6e4 and the selection block at 0x014ea9bc, call retained services, set
 //! the machine's state halfword and return the dispatcher's result.
 
+use crate::navigation::Direction;
+
 /// The state halfword of machine 61 (0x014ea626).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
@@ -133,7 +135,6 @@ const IDLE: i32 = 4;
 const CANCELLED: i32 = 12;
 const BACK: u32 = -3i32 as u32;
 const FORWARD: u32 = 3;
-const PREVIOUS: u32 = -1i32 as u32;
 const UNSELECTED: u32 = 0x7fff_ffff;
 const NAMED_KIND: u32 = 48;
 
@@ -226,22 +227,22 @@ pub fn action08<S: Services>(services: &mut S) -> i32 {
 /// The selection step of actions 9, 11 and 12: the step kind, or the code a refused step
 /// reports through 0x01243948.
 fn step_kind<S: Services>(services: &mut S) -> Result<u32, u32> {
-    match services.request(Request::Selection) {
-        1 => {
+    match Direction::from_selection(services.request(Request::Selection)) {
+        Some(Direction::Next) => {
             if services.call(Call::Fn1243890) == 0 {
                 Ok(1)
             } else {
                 Err(4)
             }
         }
-        PREVIOUS => {
+        Some(Direction::Previous) => {
             if services.call(Call::Fn12438f0) == 0 {
                 Ok(2)
             } else {
                 Err(5)
             }
         }
-        _ => Ok(0),
+        None => Ok(0),
     }
 }
 
@@ -250,7 +251,6 @@ fn refuse<S: Services>(services: &mut S, code: u32) -> i32 {
     services.call_with(CallWith::Fn1243948, code);
     IDLE
 }
-
 fn begin_step<S: Services>(services: &mut S, state: State, kind: u32) {
     services.set_state(state);
     services.call(Call::Fn1243868);

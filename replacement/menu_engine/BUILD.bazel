@@ -183,6 +183,7 @@ genrule(
     cmd = "$(location @lab_rustc//:bin/rustc) --crate-name=menu_engine --edition=2021 --crate-type=rlib $(location src/lib.rs) -o $@",
     tools = ["@lab_rustc//:bin/rustc"],
     visibility = [
+        "//replacement/property_service:__pkg__",
         "//replacement/menu_widgets:__pkg__",
         "//replacement/modal_runtime:__pkg__",
         "//replacement/recipe_ui:__pkg__",

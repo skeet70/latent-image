@@ -24,6 +24,7 @@ pub mod machine66;
 pub mod machine7;
 pub mod machine70;
 pub mod machine8;
+pub mod navigation;
 pub mod request;
 #[cfg(target_arch = "arm")]
 #[allow(unsafe_code)]

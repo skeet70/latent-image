@@ -129,6 +129,20 @@ sh_test(
     data = [":modal75-tests-build"],
 )
 
+genrule(
+    name = "ordinary-picker-host-library",
+    srcs = [
+        "src/ordinary_picker.rs",
+        "src/picker.rs",
+        "//replacement/menu_engine:host-library",
+        "//replacement/menu_value:host-library",
+    ],
+    outs = ["libordinary_picker.rlib"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --crate-name=ordinary_picker --crate-type=rlib --extern menu_engine=$(location //replacement/menu_engine:host-library) --extern menu_value=$(location //replacement/menu_value:host-library) $(location src/ordinary_picker.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+    visibility = ["//replacement/property_service:__pkg__"],
+)
+
 haskell_binary(
     name = "controller75-table",
     srcs = ["Controller75TableMain.hs"],
