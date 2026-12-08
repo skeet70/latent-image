@@ -1,5 +1,6 @@
 #![no_std]
 
+use core::borrow::BorrowMut;
 use menu_value::{convert, Column, ConversionMode, PropertyId, ValueTables};
 use xm1_dcf_numbering::numbering::{allocate_pair, first_group_pair, merge_profile, scanned_pair, Pair, Status};
 use xm1_develop_save::{self as develop, SaveRequest, Services};
@@ -12,6 +13,8 @@ use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, Drive, Entr
 use xm1_vendor_protocol::filesystem_file_cpu::FileHandle;
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 use xm1_vendor_protocol::filesystem_worker::{SectorFileWorker, WorkerReply, completion::MediaReport};
+
+pub mod frame_number_delivery;
 
 pub use xm1_dcf_numbering::numbering::Pair as NumberPair;
 
@@ -194,51 +197,81 @@ fn inventory<I: SectorIo>(catalog: &mut Catalog<'_, I>) -> Result<Inventory, Num
     Ok(Inventory { counter, maximum: u32::from(counter.directory), first_exists: folders[0] })
 }
 
-/// Owns ordinary numbering across consecutive saves. An unretired numbered
-/// save is retained by the mounted worker, not this short-lived facade.
-pub struct NumberedSaveOwner<'w, 'a, I: SectorIo, P> {
-    worker: &'w mut SectorFileWorker<'a, I>,
-    profile: &'w mut P,
+/// Numbering state that survives an application service borrowing the mounted
+/// worker and profile separately for each operation. Reservation and applied
+/// mode are private; borrowing another facade cannot replace either.
+pub struct NumberedSaveState {
     mode: FrameNumber,
     known: Pair,
     pending: Option<SelectedPath>,
 }
+impl NumberedSaveState {
+    fn new(mode: FrameNumber) -> Self {
+        Self { mode, known: Pair { directory: 0, file: 0 }, pending: None }
+    }
+    fn owner<'w, 'a, I: SectorIo, P: NumberProfile>(&'w mut self, worker: &'w mut SectorFileWorker<'a, I>,
+        profile: &'w mut P) -> NumberedSaveOwner<'w, 'a, I, P, &'w mut Self> {
+        NumberedSaveOwner { worker, profile, state: self }
+    }
+}
+
+/// A numbered save facade. The original stand-alone constructor owns its
+/// state; the application service borrows its enduring state.
+pub struct NumberedSaveOwner<'w, 'a, I: SectorIo, P, S = NumberedSaveState> {
+    worker: &'w mut SectorFileWorker<'a, I>,
+    profile: &'w mut P,
+    state: S,
+}
 impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
     pub fn new(worker: &'w mut SectorFileWorker<'a, I>, profile: &'w mut P, mode: FrameNumber) -> Self {
-        Self { worker, profile, mode, known: Pair { directory: 0, file: 0 }, pending: None }
+        Self { worker, profile, state: NumberedSaveState::new(mode) }
     }
+
+    /// An independently admitted configuration request.
+    pub fn apply_configuration(&mut self, mode: FrameNumber) -> Result<ModeChange, NumberingError> {
+        self.apply_configuration_inner(mode)
+    }
+
+    /// Direct lower group-zero setting operation.
+    pub fn apply_mode(&mut self, mode: FrameNumber) -> Result<(), NumberingError> {
+        self.apply_mode_inner(mode)
+    }
+}
+impl<I: SectorIo, P: NumberProfile, S: BorrowMut<NumberedSaveState>> NumberedSaveOwner<'_, '_, I, P, S> {
 
     /// Separately accepted configuration request; no delivery or admission is
     /// inferred from a menu assignment, picker completion, or settings reload.
     /// Applied means the group-zero operation ran, not backup durability.
-    pub fn apply_configuration(&mut self, mode: FrameNumber) -> Result<ModeChange, NumberingError> {
-        if self.worker.has_outstanding_numbered_save() || self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
-        if mode == self.mode { return Ok(ModeChange::Unchanged); }
-        self.apply_mode(mode)?;
+    fn apply_configuration_inner(&mut self, mode: FrameNumber) -> Result<ModeChange, NumberingError> {
+        if self.worker.has_outstanding_numbered_save() || self.state.borrow().pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        if mode == self.state.borrow().mode { return Ok(ModeChange::Unchanged); }
+        self.apply_mode_inner(mode)?;
         Ok(ModeChange::Applied)
     }
 
     /// Apply FRAME NO. CONT/RENEW: the setting operation persists the current
     /// group counter or resets the service. It is separate from consulting the mode.
-    pub fn apply_mode(&mut self, mode: FrameNumber) -> Result<(), NumberingError> {
-        if self.worker.has_outstanding_numbered_save() || self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+    fn apply_mode_inner(&mut self, mode: FrameNumber) -> Result<(), NumberingError> {
+        let state = self.state.borrow_mut();
+        if self.worker.has_outstanding_numbered_save() || state.pending.is_some() { return Err(NumberingError::OutstandingSave); }
         let card = inventory(self.worker.catalog())?;
-        self.known = self.known.max(card.counter);
+        state.known = state.known.max(card.counter);
         match mode {
-            FrameNumber::Continuous => self.profile.write(self.worker.catalog().current_drive(), self.known),
+            FrameNumber::Continuous => self.profile.write(self.worker.catalog().current_drive(), state.known),
             FrameNumber::Renew => self.profile.reset(),
         }
-        self.mode = mode;
+        state.mode = mode;
         Ok(())
     }
 
     pub fn select(&mut self) -> Result<SelectedPath, NumberingError> {
-        if self.worker.has_outstanding_numbered_save() || self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        let state = self.state.borrow_mut();
+        if self.worker.has_outstanding_numbered_save() || state.pending.is_some() { return Err(NumberingError::OutstandingSave); }
         let card = inventory(self.worker.catalog())?;
-        self.known = self.known.max(card.counter);
-        let mut last = scanned_pair(self.known, card.maximum, card.first_exists);
+        state.known = state.known.max(card.counter);
+        let mut last = scanned_pair(state.known, card.maximum, card.first_exists);
         let drive = self.worker.catalog().current_drive();
-        if self.mode == FrameNumber::Continuous {
+        if state.mode == FrameNumber::Continuous {
             let persisted = self.profile.read(drive);
             if persisted != (Pair { directory: 0, file: 0 })
                 && (!(100..=999).contains(&persisted.directory) || persisted.file > 9999) {
@@ -251,7 +284,7 @@ impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
         last = first_group_pair(last, card.maximum, card.maximum, card.first_exists);
         let next = allocate_pair(last, card.maximum, false, 0, || 1).map_err(NumberingError::Decision)?;
         let selected = SelectedPath::new(drive, next.pair);
-        self.pending = Some(selected);
+        state.pending = Some(selected);
         Ok(selected)
     }
 
@@ -262,16 +295,17 @@ impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
         report: R, kind: SaveRequest, bank: DescriptorBank, variant: StorageVariant, cached_status: RawStatus,
     ) -> Result<(SaveSession<'s, FileHandle>, Result<i32, SessionError<SectorSaveError>>), NumberingError> {
         if self.worker.has_outstanding_numbered_save() { return Err(NumberingError::OutstandingSave); }
-        if self.pending.as_ref() != Some(selected) { return Err(NumberingError::UnselectedPath); }
+        let state = self.state.borrow_mut();
+        if state.pending.as_ref() != Some(selected) { return Err(NumberingError::UnselectedPath); }
         if matches!(kind, SaveRequest::Other(_)) { return Err(NumberingError::UnsupportedRequest); }
         let mut session = SaveSession::new_numbered(selected.base(), buffers);
         let mut adapter = SectorSaveWorker { worker: self.worker, profile: self.profile,
-            known: &mut self.known, selected, opened: None, report };
+            known: &mut state.known, selected, opened: None, report };
         let result = develop::save_prepared(context, kind, &mut session, &mut adapter, bank, variant, cached_status);
         if session.registered() || session.handle().is_some() {
             self.worker.retain_outstanding_numbered_save();
         } else {
-            self.pending = None;
+            state.pending = None;
         }
         Ok((session, result))
     }

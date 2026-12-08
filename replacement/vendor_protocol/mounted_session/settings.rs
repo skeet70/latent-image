@@ -3,7 +3,8 @@ use menu_value as value;
 use ordinary_picker as controller;
 use xm1_power_lifecycle::capture_output_settings as capture;
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ReadMode, ValueBits};
-use xm1_sector_save::FrameNumber;
+use xm1_sector_save::{FrameNumber, frame_number_delivery::{FrameNumberApplication, Selection, SelectionOutcome}};
+use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
 use xm1_settings_storage_core::{self as storage, PreviousValues, ProfileSelection, SettingsBank, SettingsStorage, WriteValue,
     ConfiguredDefault, DefaultProfile, NetworkNameDefaultByte, SettingsConfiguration, StartupResavePolicy,
     BANK_WINDOW, PREVIOUS_WINDOW};
@@ -17,6 +18,7 @@ pub(crate) struct RetainedDriver {
     writes: Vec<(BackupKey, BackupValue, DeviceStatus)>,
     refuse_next_write: bool,
     failures: usize,
+    requests: usize,
 }
 impl HeaderBackupDriver for RetainedDriver {
     type Task = ();
@@ -34,6 +36,7 @@ impl HeaderBackupDriver for RetainedDriver {
     fn diagnostic(&mut self, _: BackupDiagnostic) { panic!("ordinary task outside settings semaphore") }
     fn admit(&mut self, direction: RequestDirection) -> Result<(), DeviceStatus> {
         assert!(self.held);
+        self.requests += 1;
         if direction == RequestDirection::Write && std::mem::take(&mut self.refuse_next_write) {
             Err(DeviceStatus(-30))
         } else { Ok(()) }
@@ -88,7 +91,7 @@ pub(crate) fn backing_bytes(retained: Option<&str>) -> [u8; BACKING_BYTES] {
 pub(crate) fn open<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; HEADER_BYTES], keys: &'a [BackupKey; HEADER_BYTES],
     banks: &'a mut [u8; BANK_WINDOW], previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {
     assert_eq!(&live[..HEADER_BYTES], shadow);
-    let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new(), refuse_next_write: false, failures: 0 };
+    let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new(), refuse_next_write: false, failures: 0, requests: 0 };
     let backing = SharedBacking::without_export_residue(live, shadow, keys, driver);
     let mut settings = SettingsStorage::adopt(banks, PreviousValues::adopt(previous), backing);
     let loaded = settings.initialize(&Configuration, |_| panic!("unexpected startup resave"));
@@ -151,33 +154,36 @@ pub(crate) fn frame_mode(settings: &Storage<'_>, expected: FrameNumber) -> Frame
     });
     mode
 }
-pub(crate) fn abandon_frame_value(settings: &Storage<'_>, token: u32) {
-    // Candidate resolution is not dispatch; the ordinary picker/event boundary
-    // remains retained. No property or configuration effect consumes this token.
-    let candidate = value::resolve(&TABLES, TABLES.target(FrameNumber::PROPERTY, value::RowToken::new(token))).unwrap();
-    assert_eq!(candidate.writes.iter().next().unwrap().value.get(), 1 - token);
-    assert_eq!(read(settings, FrameNumber::PROPERTY), token);
+pub(crate) fn frame_application<'w, 'a, I: SectorIo>(worker: &'w mut SectorFileWorker<'a, I>, settings: &Storage<'_>) -> FrameNumberApplication<'w, 'a, I> {
+    FrameNumberApplication::open(worker, settings, &Configuration, &TABLES).unwrap()
 }
-pub(crate) fn assign_frame_value(settings: &mut Storage<'_>, token: u32, refused: bool) -> FrameNumber {
+pub(crate) fn frame_selection<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>, selection: Selection) -> SelectionOutcome {
+    let before = settings.backend().driver().requests;
+    let result = application.submit_selection(selection, settings, &Configuration, &TABLES).unwrap();
+    if matches!(result, SelectionOutcome::Back | SelectionOutcome::PendingDelivery) {
+        assert_eq!(settings.backend().driver().requests, before);
+    }
+    result
+}
+pub(crate) fn assign_frame_value<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>,
+    token: u32, refused: bool, expected_queue: Option<FrameNumber>) {
     let before = settings.backend().driver().failures;
     settings.backend().driver_mut().refuse_next_write = refused;
-    let mut menu = Menu { settings, writes: Vec::new(), commit: None };
-    controller::consume_value(&TABLES, controller::ValuePost {
-        property: FrameNumber::PROPERTY, token: value::RowToken::new(token),
-    }, &mut menu).unwrap();
-    let [(id, stored, report)] = menu.writes.as_slice() else { panic!("ordinary FRAME NO assignment") };
-    assert_eq!((*id, *stored), (FrameNumber::PROPERTY, 1 - token));
-    assert_eq!(menu.commit.unwrap().image_size, None);
+    let SelectionOutcome::Property { persistence: report, queued } =
+        frame_selection(application, settings, Selection::Confirmed(value::RowToken::new(token))) else { panic!("ordinary FRAME NO assignment") };
+    assert_eq!(queued, expected_queue);
+    assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
+    assert_eq!(report.property.mirror, None);
+    assert_eq!(report.body_refreshed, Some(storage::RequestOutcome::success()));
     assert_eq!(report.body_written, Some(if refused {
         storage::BodyOutcome { request: storage::RequestOutcome {
             underlying: BackingStatus::Refused(DeviceStatus(-30)), mapped: RequestStatus::Failed, reported: true,
         }, synchronized: [None; HEADER_BYTES] }
     } else { storage::BodyOutcome::unchanged() }));
-    assert_eq!(menu.settings.backend().driver().failures, before + usize::from(refused));
+    assert_eq!(settings.backend().driver().failures, before + usize::from(refused));
     let expected = if token == 1 { FrameNumber::Continuous } else { FrameNumber::Renew };
-    let mode = frame_mode(menu.settings, expected);
-    println!("FRAME NO ordinary token={token}, stored={stored}, projected={mode:?}; body refusal={refused}; no configuration request inferred");
-    mode
+    let mode = frame_mode(settings, expected);
+    println!("FRAME NO ordinary token={token}, stored={}, projected={mode:?}; body refusal={refused}; queued={queued:?}", 1 - token);
 }
 pub(crate) fn change_one_setting(settings: &mut Storage<'_>) {
     for (id, stored) in [(SIZE, 0), (ASPECT, 1), (QUALITY, 1), (FILE_TYPE, 0)] {

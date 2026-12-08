@@ -105,12 +105,12 @@ main = do
           check (label ++ ": no retained header/body writes") . (== previousBacking) =<< B.readFile next
     cont <- number "number-seed-cont" "number-cont" erased retained 3
     contCold <- number "number-cont-cold" "number-cont-cold" erased cont 3
-    unchanged "CONT cold load and abandoned candidate" cont contCold
+    unchanged "CONT cold load and cancelled selection" cont contCold
     contAgain <- number "number-cont-cold" "number-cont-again" erased contCold 3
     unchanged "CONT repeated cold load" contCold contAgain
     renew <- number "number-renew-assign" "number-renew" erased cont 3
     renewCold <- number "number-renew-cold" "number-renew-cold" erased renew 3
-    unchanged "RENEW cold load and abandoned candidate" renew renewCold
+    unchanged "RENEW cold load and cancelled selection" renew renewCold
     renewAgain <- number "number-renew-cold" "number-renew-again" erased renewCold 3
     unchanged "RENEW repeated cold load" renewCold renewAgain
     reset <- number "number-change-renew" "number-reset" erased cont 0
@@ -123,6 +123,21 @@ main = do
     unchanged "refused body write preserves old backing" cont refused
     refusedCold <- number "number-cont-cold" "number-refused-cold" erased refused 3
     unchanged "refused body write reopens CONT" refused refusedCold
+    rejected <- number "number-rejected" "number-rejected" erased cont 3
+    unchanged "rejected delivery still preserves assigned ordinary body" renew rejected
+    returned <- number "number-return" "number-return" erased cont 3
+    unchanged "confirming the already applied mode after rejection does not reset" cont returned
+    retried <- number "number-retry" "number-retry" erased cont 0
+    unchanged "fresh confirmation after rejection applies exactly the accepted reset" reset retried
+    pending <- number "number-pending-delivery" "number-pending" erased cont 3
+    unchanged "reservation refuses delivery without resetting header" renew pending
+    let lifetimeCard = root </> "number-lifetime-card.img"
+        lifetimeBacking = root </> "number-lifetime-settings"
+    _ <- invoke "number-lifetime" erased lifetimeCard cont lifetimeBacking survivor
+    retainedHeader 0 =<< B.readFile lifetimeBacking
+    verifyCard mdir mcopy root lifetimeCard "number-lifetime" [(takeFileName survivor, first)]
+    lifetimeCold <- number "number-renew-after-reset" "number-lifetime-cold" lifetimeCard lifetimeBacking 0
+    unchanged "new mount reloads RENEW without prior mount's unretained known pair" lifetimeBacking lifetimeCold
     let ambiguous = root </> "number-ambiguous-input.img"
     B.writeFile ambiguous erasedBytes
     _ <- runTool mmd ["-i", ambiguous, "::/DCIM/101_OTHX"]
