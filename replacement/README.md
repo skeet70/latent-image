@@ -508,6 +508,10 @@ Scope: One cold stock s1-s2 route through the media observer and emulator slot, 
 
 <!-- /evidence-record E-SECOND-FILTER-SAVE-SCENARIO-STOCK-150 -->
 
+<!-- evidence-record E-STILL-MODEL-OUTPUT-OBSERVATION-HOST -->
+
+<!-- /evidence-record E-STILL-MODEL-OUTPUT-OBSERVATION-HOST -->
+
 ## Power lifecycle
 
 [`power_lifecycle/`](power_lifecycle/) is two crates. `xm1_power_services` (root `src/services.rs`) is the services leaf: OSAL and delay primitives, the timer services, queue construction, resource routes, the serial driver, area 2, standby, the shutdown path with its task 6, 7 and 8 executors, the settings and storage shutdown actors, a typed callback registry and the dispatch of stock's installed-callback words through it. `:services-host-tests` runs its host tests and `:services-arm` builds the ARM rlib.

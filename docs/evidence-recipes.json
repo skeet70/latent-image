@@ -11068,5 +11068,23 @@
       {"name":"law_tests","path":"private-data/scratch/PresentationEvents/runs/20261208T183054Z-virtual-presentation-sdk-clean/result/scanout-laws.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":43},
       {"name":"route_tests","path":"private-data/scratch/PresentationEvents/runs/20261208T183054Z-virtual-presentation-sdk-clean/result/scanout-route.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":6}
     ]
+  },
+  {
+    "id": "E-STILL-MODEL-OUTPUT-OBSERVATION-HOST",
+    "claim": "The canonical FujiMod engine host build {{engine_verdict}} and thirteen named tests passed: three actual still producer, four actual Board/Bus still and six display regression tests. For the existing supported model START modes 1 and 3, the optional typed observer distinguishes acceptance (mode, operation ticks, modeled input and output layout and IRQ route) from completed modeled output. An active-row output digest is retained only after successful required row writes, the completion status store and successful IRQ signal at the checked dispatch. Synthetic tests independently compare destination rows and unchanged padding, distinguish accepted and actual completion ticks and repeated operations, and compare observation-off fingerprints. A normal access at the previous due tick retains Completed(old) then Accepted(new) in order within one checked dispatch and matches the later completion to the new operation. Capacity loss preserves only a diagnostic prefix; a refused new START after the old job's writes cannot publish that dispatch's completion. Unsupported accesses, partial color or RAW write failures, IRQ refusal, unfinished windows and restore invalidate or refuse complete evidence.",
+    "scope": "Firmware-independent synthetic host checks at {{engine_commit}} of pinned upstream 3d90035d7d8d651e126f89f94f30765506e6f53f with the reviewed local still-output observation patch and shared checked model-event journal. Actual model constructor and normal checked Bus fixtures execute zero CPU instructions; no guest, target, camera/device, or X-M1 still route executed. This adds no second-filter or START processing law. Digests cover active-row staging bytes presented to successful model writes, not independent destination readback in the producer, physical DMA, sensor fidelity, JPEG output, or acceptance of unsupported X-M1 processing.",
+    "notes": "Disabled observation allocates no observation journal and performs no output digest; capacity exhaustion counts loss without hashing omitted output. The bounded recorder and validation check structural pairing, chronology, limits and dispatch outcomes; they do not authenticate arbitrary receipt edits or independently establish all hardware geometry constraints. The separate X-M1 second-filter and capture continuation blockers remain open. The final build is the corrected same-dispatch source, not the prior single-pending-event implementation.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/result/model-tests.log",
+      "private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/result/model.log",
+      "private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/result/build.log",
+      "private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"engine_verdict","path":"private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"engine_commit","path":"private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/run.json","pointer":["commit"],"expected":"245a4fe249ac4acb763164eed86c2e45542060c0"}
+    ]
   }
 ]
