@@ -80,6 +80,23 @@ pub struct ExifDates {
     pub digitized: Option<ExifDate>,
 }
 
+/// A recorded unsigned EXIF RATIONAL, without reducing its fraction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExifRational {
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+/// Values recorded in ExifIFD, not measured exposure or current camera settings.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExifExposure {
+    /// ExposureTime, in seconds.
+    pub exposure_time: Option<ExifRational>,
+    pub f_number: Option<ExifRational>,
+    /// Single SHORT PhotographicSensitivity (ISO, tag 0x8827).
+    pub iso: Option<u16>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaMetadata {
     pub format: MediaFormat,
@@ -88,6 +105,7 @@ pub struct MediaMetadata {
     pub image_width: u32, pub image_height: u32, pub orientation: u16,
     pub focus_warning: Option<FocusWarning>,
     pub exif_dates: ExifDates,
+    pub exif_exposure: ExifExposure,
     pub data_size: u32, pub secondary_size: u32,
     pub thumbnail: Option<ThumbRange>, pub bit_depth: u32, pub components: u32,
     pub embedded_image: Option<ThumbRange>,
@@ -101,6 +119,7 @@ impl MediaMetadata {
             image_height: dimensions.height, orientation: 0, data_size: 0, secondary_size: 0,
             focus_warning: None,
             exif_dates: ExifDates::default(),
+            exif_exposure: ExifExposure::default(),
             thumbnail: None, embedded_image: None, bit_depth: u32::from(dimensions.precision) * u32::from(dimensions.components),
             components: u32::from(dimensions.components) * u32::from(dimensions.sampling),
             duration: 0, average_size: 0, sample_count: 0, sample_format: 0,

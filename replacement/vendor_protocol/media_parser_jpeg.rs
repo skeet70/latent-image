@@ -1,4 +1,4 @@
-use super::{add, bytes, range, ExifDate, ExifDates, FocusWarning, ImageDimensions, MediaError, MediaFormat, MediaMetadata, Source, ThumbRange};
+use super::{add, bytes, range, ExifDate, ExifDates, ExifExposure, ExifRational, FocusWarning, ImageDimensions, MediaError, MediaFormat, MediaMetadata, Source, ThumbRange};
 
 pub(super) fn dimensions(source: &mut impl Source, start: u32, length: u32,
     require_application: bool) -> Result<ImageDimensions, MediaError> {
@@ -67,6 +67,7 @@ pub(super) struct TiffMetadata {
     orientation: Option<u16>,
     focus_warning: Option<FocusWarning>,
     exif_dates: ExifDates,
+    exif_exposure: ExifExposure,
 }
 impl TiffMetadata {
     pub(super) fn image_size(&self) -> Option<(u32, u32)> {
@@ -75,11 +76,18 @@ impl TiffMetadata {
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Directory { Primary, Exif, Gps, Interop, Maker, Thumbnail }
-struct Tiff<'a, S> { source: &'a mut S, base: u32, end: u32, order: Order, record_dates: bool }
+struct Tiff<'a, S> { source: &'a mut S, base: u32, end: u32, order: Order, record_exif: bool }
 impl<S: Source> Tiff<'_, S> {
     fn read<const N: usize>(&mut self, at: u32) -> Result<[u8; N], MediaError> {
         if add(at, N as u32)? > self.end { return Err(MediaError::Truncated); }
         bytes(self.source, at)
+    }
+    fn rational(&mut self, offset: u32) -> Result<ExifRational, MediaError> {
+        let raw = self.read::<8>(add(self.base, offset)?)?;
+        let numerator = self.order.word(raw[..4].try_into().unwrap());
+        let denominator = self.order.word(raw[4..].try_into().unwrap());
+        if denominator == 0 { return Err(MediaError::Malformed); }
+        Ok(ExifRational { numerator, denominator })
     }
     fn directory(&mut self, offset: u32, kind: Directory, output: &mut TiffMetadata,
         ancestors: &mut [u32; 8], depth: usize) -> Result<(), MediaError> {
@@ -120,7 +128,7 @@ impl<S: Source> Tiff<'_, S> {
                     if count < 12 || maker_end > self.end { return Err(MediaError::Truncated); }
                     let maker_offset = u32::from_le_bytes(self.read::<4>(add(maker_base, 8)?)?);
                     if maker_offset < 12 { return Err(MediaError::Malformed); }
-                    let mut maker = Tiff { source: self.source, base: maker_base, end: maker_end, order: Order::Little, record_dates: false };
+                    let mut maker = Tiff { source: self.source, base: maker_base, end: maker_end, order: Order::Little, record_exif: false };
                     maker.directory(maker_offset, Directory::Maker, output, &mut [0; 8], 0)?;
                 }
                 continue;
@@ -137,7 +145,7 @@ impl<S: Source> Tiff<'_, S> {
                 }
                 continue;
             }
-            if self.record_dates {
+            if self.record_exif {
                 let date = match (kind, tag) {
                     (Directory::Primary, 0x0132) => Some(&mut output.exif_dates.modified),
                     (Directory::Exif, 0x9003) => Some(&mut output.exif_dates.original),
@@ -148,6 +156,23 @@ impl<S: Source> Tiff<'_, S> {
                     if value_type != 2 || count != 20 { return Err(MediaError::Malformed); }
                     *date = Some(ExifDate::from_ascii(self.read(add(self.base, word)?)?)?);
                     continue;
+                }
+                if kind == Directory::Exif {
+                    match tag {
+                        0x829a | 0x829d => {
+                            if value_type != 5 || count != 1 { return Err(MediaError::Malformed); }
+                            let value = self.rational(word)?;
+                            if tag == 0x829a { output.exif_exposure.exposure_time = Some(value); }
+                            else { output.exif_exposure.f_number = Some(value); }
+                            continue;
+                        }
+                        0x8827 => {
+                            if value_type != 3 || count != 1 { return Err(MediaError::Malformed); }
+                            output.exif_exposure.iso = Some(self.order.half([raw[0], raw[1]]));
+                            continue;
+                        }
+                        _ => {}
+                    }
                 }
             }
             if count == 0 { continue; }
@@ -190,12 +215,12 @@ pub(super) fn tiff(source: &mut impl Source, base: u32, end: u32) -> Result<Tiff
         _ => return Err(MediaError::InvalidSignature) };
     let offset = order.word(header[4..8].try_into().map_err(|_| MediaError::Malformed)?);
     let mut output = TiffMetadata::default();
-    Tiff { source, base, end, order, record_dates: true }.directory(offset, Directory::Primary, &mut output, &mut [0; 8], 0)?;
+    Tiff { source, base, end, order, record_exif: true }.directory(offset, Directory::Primary, &mut output, &mut [0; 8], 0)?;
     Ok(output)
 }
 pub(super) fn movie_tiff(source: &mut impl Source, base: u32, end: u32) -> Result<TiffMetadata, MediaError> {
     let mut output = TiffMetadata::default();
-    Tiff { source, base, end, order: Order::Little, record_dates: false }.directory(0, Directory::Primary, &mut output, &mut [0; 8], 0)?;
+    Tiff { source, base, end, order: Order::Little, record_exif: false }.directory(0, Directory::Primary, &mut output, &mut [0; 8], 0)?;
     Ok(output)
 }
 pub(super) fn apply_thumbnail(source: &mut impl Source, metadata: &mut MediaMetadata,
@@ -205,6 +230,7 @@ pub(super) fn apply_thumbnail(source: &mut impl Source, metadata: &mut MediaMeta
     metadata.orientation = tiff.orientation.unwrap_or(0);
     metadata.focus_warning = tiff.focus_warning;
     metadata.exif_dates = tiff.exif_dates;
+    metadata.exif_exposure = tiff.exif_exposure;
     match (tiff.thumbnail_offset, tiff.thumbnail_bytes) {
         (None, None) | (Some(0), Some(0)) => Ok(()),
         (Some(offset), Some(length)) if length != 0 => {
