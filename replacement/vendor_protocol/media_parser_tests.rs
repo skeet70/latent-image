@@ -1,4 +1,10 @@
 use super::*;
+use crate::filesystem_catalog::{Drive, EntryName, MediaPath};
+use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
+use crate::filesystem_runtime::HostVolume;
+use crate::playback_browse::{Direction, PhotoError, PhotoSource, PlaybackBrowse, SelectedPhoto};
+use core::cell::Cell;
+use core::num::NonZeroU16;
 
 fn jpeg(width: u16, height: u16) -> Vec<u8> {
     let mut output = vec![0xff, 0xd8, 0xff, 0xe0, 0, 7, b'J', b'F', b'I', b'F', 0,
@@ -156,12 +162,7 @@ fn mvtg_metadata_uses_its_tiff_relative_thumbnail() {
     assert_eq!(metadata.thumbnail.unwrap().offset, 114);
 }
 
-#[test]
-fn canonical_sector_file_caller_matches_byte_parser() {
-    use crate::filesystem_catalog::{Drive, MediaPath};
-    use crate::filesystem_format::{Cluster, FatKind, FormatClass, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
-    use crate::filesystem_runtime::HostVolume;
-    use core::num::NonZeroU16;
+fn photo_card(entries: &[(&[u8; 11], &[u8])]) -> (Layout, Vec<u8>) {
     let volume = VolumeDescriptor { sectors: SectorCount(8192), geometry: Geometry {
         cylinders: 16, heads: NonZeroU16::new(4).unwrap(), sectors_per_track: NonZeroU16::new(32).unwrap() },
         format: FormatClass::Capacity, write_state: WriteState(0), metadata_status: MetadataStatus(0),
@@ -169,19 +170,176 @@ fn canonical_sector_file_caller_matches_byte_parser() {
     let mut layout = Layout::select(&volume).unwrap();
     layout.kind = FatKind::Fat16; layout.partition = Sector(0); layout.volume_sectors = SectorCount(1024);
     layout.cluster_sectors = 1; layout.fat_start = Sector(1); layout.fat_sectors = SectorCount(4);
-    layout.data_start = Sector(10); layout.root_entries = 16; layout.clusters = 400;
-    let bytes = exif(false);
+    layout.data_start = Sector(10); layout.root = Cluster(9); layout.root_entries = 16; layout.clusters = 400;
     let mut image = vec![0; 1024 * 512];
-    for start in [512, 5 * 512] { image[start + 10..start + 12].copy_from_slice(&0xffffu16.to_le_bytes()); }
-    let directory = &mut image[9 * 512..9 * 512 + 32];
-    directory[..11].copy_from_slice(b"PHOTO   JPG"); directory[11] = 0x20;
-    directory[26..28].copy_from_slice(&5u16.to_le_bytes());
-    directory[28..32].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
-    image[13 * 512..13 * 512 + bytes.len()].copy_from_slice(&bytes);
+    for (index, (name, bytes)) in entries.iter().enumerate() {
+        assert!(bytes.len() <= 512);
+        let cluster = 5 + index;
+        for start in [512, 5 * 512] {
+            let at = start + cluster * 2;
+            image[at..at + 2].copy_from_slice(&0xffffu16.to_le_bytes());
+        }
+        let offset = 9 * 512 + index * 32;
+        let directory = &mut image[offset..offset + 32];
+        directory[..11].copy_from_slice(*name);
+        directory[11] = 0x20;
+        directory[26..28].copy_from_slice(&(cluster as u16).to_le_bytes());
+        directory[28..32].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+        let data = (10 + cluster - 2) * 512;
+        image[data..data + bytes.len()].copy_from_slice(bytes);
+    }
+    (layout, image)
+}
+
+#[test]
+fn canonical_sector_file_caller_matches_byte_parser() {
+    let bytes = exif(false);
+    let (layout, mut image) = photo_card(&[(b"PHOTO   JPG", &bytes)]);
     let mut io = HostVolume::adopt(&mut image, 512).unwrap();
     let mut catalog = Catalog::new(&mut io, layout, Drive::parse(b'A').unwrap()).unwrap();
     let entry = catalog.resolve(&MediaPath::parse("A:/PHOTO.JPG").unwrap()).unwrap();
     let mut files = FileCpu::new(layout, None).unwrap();
     assert_eq!(metadata(&mut files, &mut catalog, entry, MediaFormat::Jpeg, &mut [0; 32]), parse(&bytes, MediaFormat::Jpeg));
     assert_eq!(metadata(&mut files, &mut catalog, entry, MediaFormat::Jpeg, &mut [0; 31]), Err(MediaError::ScratchTooSmall));
+}
+
+fn assert_source<I: SectorIo>(photo: &mut SelectedPhoto<'_, I>, source: PhotoSource, expected: &[u8]) {
+    let mut reader = photo.open_source(source).unwrap();
+    let mut output = [0xcc; 256];
+    assert_eq!(reader.read(&mut output[..7]), Ok(7));
+    assert_eq!(reader.read(&mut output[7..]), Ok(expected.len() - 7));
+    assert_eq!(&output[..expected.len()], expected);
+    assert!(output[expected.len()..].iter().all(|byte| *byte == 0xcc));
+    assert_eq!(reader.read(&mut [0]), Err(FileError::EndOfFile));
+    reader.close().unwrap();
+}
+
+#[test]
+fn playback_selected_headers_and_source_bytes_follow_large_and_medium_frames() {
+    let large = exif(false);
+    let preview = jpeg(160, 120);
+    let medium = jpeg(3456, 2304);
+    let (layout, mut image) = photo_card(&[(b"LARGE   JPG", &large), (b"MEDIUM  JPG", &medium)]);
+    let original = image.clone();
+    {
+        let drive = Drive::parse(b'A').unwrap();
+        let mut io = HostVolume::adopt(&mut image, 512).unwrap();
+        let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+        let mut files = FileCpu::new(layout, None).unwrap();
+        let large_name = EntryName::parse("LARGE.JPG").unwrap();
+        let medium_name = EntryName::parse("MEDIUM.JPG").unwrap();
+        let mut browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), Some(&large_name)).unwrap();
+        let mut scratch = [0; 32];
+        {
+            let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut scratch).unwrap();
+            assert_eq!(photo.entry().name, large_name);
+            let info = photo.information();
+            assert_eq!((info.image_width, info.image_height), (4896, 3264));
+            assert_eq!((info.primary_width, info.primary_height), (160, 120));
+            assert_eq!(info.orientation, 6);
+            assert_eq!(info.thumbnail, Some(ThumbRange { offset: 110, bytes: preview.len() as u32 }));
+            assert_source(&mut photo, PhotoSource::Preview, &preview);
+            assert_source(&mut photo, PhotoSource::Full, &large);
+        }
+        browse.step(&mut catalog, Direction::Next).unwrap().unwrap();
+        {
+            let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut scratch).unwrap();
+            assert_eq!(photo.entry().name, medium_name);
+            let info = photo.information();
+            assert_eq!((info.image_width, info.image_height), (3456, 2304));
+            assert_eq!(info.thumbnail, None);
+            assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::PreviewUnavailable)));
+            assert_source(&mut photo, PhotoSource::Full, &medium);
+        }
+        browse.select(&mut catalog, &large_name).unwrap();
+        let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut scratch).unwrap();
+        assert_source(&mut photo, PhotoSource::Preview, &preview);
+    }
+    assert_eq!(image, original);
+}
+
+struct ReadFaultVolume<'a, 'f> {
+    inner: HostVolume<'a>,
+    read_failure: &'f Cell<Option<Sector>>,
+    flush_failure: &'f Cell<bool>,
+}
+
+impl SectorIo for ReadFaultVolume<'_, '_> {
+    fn sector_bytes(&self) -> u16 { self.inner.sector_bytes() }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        if self.read_failure.get() == Some(sector) { return Err(FormatError::Device(3)); }
+        self.inner.read(sector, output)
+    }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        self.inner.write(sector, bytes)
+    }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        if self.flush_failure.get() { return Err(FormatError::Flush); }
+        self.inner.flush()
+    }
+}
+
+#[test]
+fn playback_metadata_and_preview_failures_keep_selection_and_release_shared_handles() {
+    let large = exif(false);
+    let mut malformed = jpeg(3456, 2304);
+    malformed[4..6].fill(0);
+    let medium = jpeg(3456, 2304);
+    let mut invalid_preview = large.clone();
+    invalid_preview[60..64].copy_from_slice(&999u32.to_le_bytes());
+    let (layout, mut image) = photo_card(&[
+        (b"LARGE   JPG", &large),
+        (b"BAD     JPG", &malformed),
+        (b"SHORT   JPG", &medium[..20]),
+        (b"THUMBERRJPG", &invalid_preview),
+    ]);
+    let original = image.clone();
+    {
+        let read_failure = Cell::new(None);
+        let flush_failure = Cell::new(false);
+        let mut io = ReadFaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
+            read_failure: &read_failure, flush_failure: &flush_failure };
+        let drive = Drive::parse(b'A').unwrap();
+        let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+        let mut files = FileCpu::new(layout, None).unwrap();
+        let large_name = EntryName::parse("LARGE.JPG").unwrap();
+        let mut browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), Some(&large_name)).unwrap();
+        let mut scratch = [0; 32];
+        for (name, error) in [("BAD.JPG", MediaError::Malformed), ("SHORT.JPG", MediaError::Truncated),
+            ("THUMBERR.JPG", MediaError::Truncated)] {
+            let selected = browse.select(&mut catalog, &EntryName::parse(name).unwrap()).unwrap();
+            assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(PhotoError::Media(found)) if found == error));
+            assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));
+        }
+        let selected = browse.select(&mut catalog, &large_name).unwrap();
+        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch[..31]), Err(PhotoError::Media(MediaError::ScratchTooSmall))));
+        read_failure.set(Some(Sector(13)));
+        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(PhotoError::Media(MediaError::File(FileError::Read)))));
+        assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));
+        read_failure.set(None);
+        flush_failure.set(true);
+        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(PhotoError::Media(MediaError::File(FileError::Flush)))));
+        assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));
+        flush_failure.set(false);
+        {
+            let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut scratch).unwrap();
+            let mut reader = photo.open_source(PhotoSource::Preview).unwrap();
+            read_failure.set(Some(Sector(13)));
+            let mut output = [0; 256];
+            assert_eq!(reader.read(&mut output), Err(FileError::Read));
+            read_failure.set(None);
+            let expected = jpeg(160, 120);
+            assert_eq!(reader.read(&mut output), Ok(expected.len()));
+            assert_eq!(&output[..expected.len()], &expected);
+            assert_eq!(reader.read(&mut [0]), Err(FileError::EndOfFile));
+            flush_failure.set(true);
+            assert_eq!(reader.close(), Err(FileError::Flush));
+            flush_failure.set(false);
+        }
+        assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));
+        let handles: Vec<_> = (0..16).map(|_| files.open(catalog.io(), selected, OpenMode::Read).unwrap()).collect();
+        assert_eq!(files.open(catalog.io(), selected, OpenMode::Read), Err(FileError::TooManyOpenFiles));
+        for handle in handles { files.close(catalog.io(), handle).unwrap(); }
+    }
+    assert_eq!(image, original);
 }

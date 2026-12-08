@@ -2,7 +2,7 @@ use crate::filesystem_catalog::*;
 use crate::filesystem_file_cpu::FileCpu;
 use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use crate::filesystem_runtime::{HostVolume, SectorIo};
-use crate::playback_browse::{Direction, PlaybackBrowse};
+use crate::playback_browse::{Direction, PhotoError, PlaybackBrowse};
 use core::num::NonZeroU16;
 
 fn layout()->Layout {
@@ -279,4 +279,5 @@ fn playback_browse_empty_directory_has_no_frame_to_protect_or_read() {
     assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::NotFound));
     let mut files = FileCpu::new(layout, None).unwrap();
     assert!(matches!(browse.open_current(&mut catalog, &mut files), Err(CatalogError::NotFound)));
+    assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut [0; 32]), Err(PhotoError::Catalog(CatalogError::NotFound))));
 }
