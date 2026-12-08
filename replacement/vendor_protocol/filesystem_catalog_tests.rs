@@ -37,6 +37,11 @@ fn cancelled_scan_releases_media_for_a_new_scan() {
 fn long_name_creation_metadata_commit_and_deletion_round_trip() {
     let layout=layout();let mut image=vec![0u8;32768*512];let mut volume=HostVolume::adopt(&mut image,512).unwrap();let drive=Drive::parse(b'A').unwrap();let mut catalog=Catalog::new(&mut volume,layout,drive).unwrap();let root=MediaPath::root(drive);
     let name=EntryName::parse("A long synthetic image.jpg").unwrap();let path=root.join(&name).unwrap();let mut entry=catalog.create(&root,name,CreateKind::File).unwrap();assert_eq!(entry.name,name);
+    // A long-name file occupies its DOS alias as well as its visible name.
+    let offset=entry.location.sector.0 as usize*512+usize::from(entry.location.offset);
+    let raw=&catalog.io().bytes()[offset..offset+11];
+    let alias=format!("{}.{}",core::str::from_utf8(&raw[..8]).unwrap().trim_end(),core::str::from_utf8(&raw[8..]).unwrap().trim_end());
+    assert_eq!(catalog.create(&root,EntryName::parse(&alias).unwrap(),CreateKind::File),Err(CatalogError::AlreadyExists));
     entry.size=FileSize(27);entry.valid_size=FileSize(27);entry.modified=FatTimestamp(0x58210000);commit_file(catalog.io(),&layout,&entry).unwrap();
     let stored=catalog.resolve(&path).unwrap();assert_eq!(stored.size,FileSize(27));assert_eq!(stored.modified,entry.modified);
     catalog.delete(&path).unwrap();assert_eq!(catalog.resolve(&path),Err(CatalogError::NotFound));

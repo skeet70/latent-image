@@ -7,11 +7,11 @@ import Control.Monad (forM_, unless)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Char (isSpace, toUpper)
-import Data.List (isInfixOf, sort)
+import Data.List (sort)
 import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
-import System.FilePath ((</>), takeFileName)
+import System.FilePath ((</>), takeFileName, splitExtension)
 import System.IO (hClose, openTempFile)
 import System.Process (proc, readCreateProcessWithExitCode)
 
@@ -39,6 +39,9 @@ data Frame = Frame { filename :: FilePath, width :: Int, height :: Int }
 
 frames :: [Frame]
 frames = [Frame "DSCF0001.JPG" 320 240, Frame "DSCF0002.JPG" 352 256, Frame "DSCF0003.JPG" 384 288]
+
+saveFrames :: [Frame]
+saveFrames = [Frame "DSCF0004.JPG" 416 304, Frame "DSCF0005.JPG" 448 336]
 
 member :: FilePath -> String
 member name = "::/DCIM/100_FUJI/" ++ name
@@ -84,6 +87,29 @@ extractAll mcopy root card phase names = forM_ names $ \name -> do
   expected <- B.readFile (root </> name)
   check ("mtools extracted exact " ++ phase ++ " bytes of " ++ name) (actual == expected)
 
+checkListing :: FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
+checkListing mdir root card names = do
+  listing <- runTool mdir ["-i", card, "-b", "::/DCIM/100_FUJI"]
+  check "mtools lists exactly the expected directory members"
+    (sort (map takeFileName (lines listing)) == sort names)
+  forM_ names $ \name -> do
+    expected <- B.length <$> B.readFile (root </> name)
+    output <- runTool mdir ["-i", card, member name]
+    let (stem, ext) = splitExtension name
+        matches fields = case fields of
+          base : suffix : size : _ ->
+            base == stem && suffix == drop 1 ext && size == show expected
+          _ -> False
+    check ("mtools reports the exact 8.3 name and size of " ++ name ++ ": " ++ output)
+      (any (matches . words) (lines output))
+
+checkFatCopies :: B.ByteString -> Volume -> IO ()
+checkFatCopies image volume = do
+  let start = firstFat volume * 512
+      bytes = (rootLocation volume - firstFat volume) * 512 `div` 2
+  check "both FAT copies agree after saving"
+    (B.take bytes (B.drop start image) == B.take bytes (B.drop (start + bytes) image))
+
 oneProtectionBit :: B.ByteString -> B.ByteString -> IO Int
 oneProtectionBit before after = do
   check "protection preserves image length" (B.length before == B.length after)
@@ -102,11 +128,12 @@ main = do
     let original = root </> "original.img"
         protected = root </> "protected.img"
         restored = root </> "restored.img"
+        saved = root </> "saved.img"
         names = map filename frames ++ ["NOTE.TXT"]
         frameArgs frame = [root </> filename frame, show (width frame), show (height frame)]
-        invoke operation input output volume =
-          runTool probe ([operation, input, output] ++ geometryArgs volume ++ concatMap frameArgs frames)
-    forM_ frames (makeFrame ffmpeg root)
+        invoke operation input output volume selected =
+          runTool probe ([operation, input, output] ++ geometryArgs volume ++ concatMap frameArgs selected)
+    forM_ (frames ++ saveFrames) (makeFrame ffmpeg root)
     B.writeFile (root </> "NOTE.TXT") "independent non-JPEG marker\n"
     _ <- runTool mformat ["-i", original, "-C", "-t", "256", "-h", "4", "-n", "32", "-c", "1", "::"]
     _ <- runTool mmd ["-i", original, "::/DCIM"]
@@ -114,15 +141,14 @@ main = do
     forM_ names $ \name -> do
       _ <- runTool mcopy ["-i", original, root </> name, member name]
       pure ()
-    listing <- runTool mdir ["-i", original, "-b", "::/DCIM/100_FUJI"]
-    check "mtools lists the JPEGs and unrelated file" (all (`isInfixOf` listing) names)
+    checkListing mdir root original names
     (before, volume) <- mountFixture original
     putStrLn ("parsed FAT geometry: " ++ show volume)
     beforeFlags <- attributes mattrib original names
     check "initial frames are not protected" (all ('R' `notElem`) beforeFlags)
     extractAll mcopy root original "original" names
 
-    putStr =<< invoke "protect" original protected volume
+    putStr =<< invoke "protect" original protected volume frames
     (protectedBytes, protectedVolume) <- mountFixture protected
     check "protected media has the same parsed geometry" (protectedVolume == volume)
     offset <- oneProtectionBit before protectedBytes
@@ -131,7 +157,7 @@ main = do
     check "mtools sees protection of only the selected second JPEG" (afterFlags == expectedFlags)
     extractAll mcopy root protected "protected" names
 
-    putStr =<< invoke "unprotect" protected restored protectedVolume
+    putStr =<< invoke "unprotect" protected restored protectedVolume frames
     (restoredBytes, restoredVolume) <- mountFixture restored
     check "unprotected media has the same parsed geometry" (restoredVolume == volume)
     check "unprotect restores the complete original image" (restoredBytes == before)
@@ -141,3 +167,20 @@ main = do
     extractAll mcopy root restored "restored" names
     putStrLn ("mtools attributes: " ++ show beforeFlags ++ " -> " ++ show afterFlags ++ " -> " ++ show restoredFlags)
     putStrLn ("only read-only bit at byte " ++ show offset ++ " changed; all four extracted files and restored image match exactly")
+
+    -- The writer gets the independently populated input, not a formatted replacement.
+    -- The reader runs in a new process starting from the saved ordinary image file.
+    let added = map filename saveFrames
+        savedNames = names ++ added
+    putStr =<< invoke "save" original saved volume saveFrames
+    (savedBytes, savedVolume) <- mountFixture saved
+    check "saved media keeps the same parsed geometry" (savedVolume == volume)
+    checkFatCopies savedBytes savedVolume
+    putStr =<< invoke "verify-saves" saved "-" savedVolume (frames ++ saveFrames)
+    checkListing mdir root saved savedNames
+    savedFlags <- attributes mattrib saved savedNames
+    check "preexisting attributes unchanged and new JPEGs archive only"
+      (savedFlags == beforeFlags ++ replicate (length added) "A")
+    extractAll mcopy root saved "saved" savedNames
+    check "independent source image remains unchanged after both saves" . (== before) =<< B.readFile original
+    putStrLn ("mtools confirms exact names, sizes, attributes and complete bytes of " ++ show savedNames)

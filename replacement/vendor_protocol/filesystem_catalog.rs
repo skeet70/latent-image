@@ -150,6 +150,29 @@ fn short_name(raw:&[u8;32])->EntryName {
         for index in start..end {let mut byte=raw[index];if index==0 && byte==5 {byte=0xe5;}if lower {byte=byte.to_ascii_lowercase();}name.units[usize::from(name.length)]=u16::from(byte);name.length+=1;}
     } name
 }
+
+// Preserve names that FAT can store exactly in a single short directory record.
+// In particular, a DCF filename must not be reduced to a generated DOS alias.
+fn exact_short_name(name:&EntryName)->Option<[u8;11]> {
+    let mut parts=name.units().split(|unit|*unit==46);
+    let stem=parts.next()?;
+    let extension=parts.next();
+    if stem.is_empty() || stem.len()>8 || extension.is_some_and(|ext|ext.is_empty() || ext.len()>3)
+        || parts.next().is_some() {return None;}
+    let mut short=[b' ';11];
+    for (byte,unit) in short[..8].iter_mut().zip(stem) {
+        *byte=short_name_byte(*unit)?;
+    }
+    for (byte,unit) in short[8..].iter_mut().zip(extension.unwrap_or(&[])) {
+        *byte=short_name_byte(*unit)?;
+    }
+    Some(short)
+}
+fn short_name_byte(unit:u16)->Option<u8> {
+    let byte=u8::try_from(unit).ok()?;
+    (byte.is_ascii_uppercase() || byte.is_ascii_digit() || b"$%'-_@~`!(){}^#&".contains(&byte))
+        .then_some(byte)
+}
 fn read_entry(io:&mut impl SectorIo,layout:&Layout,cursor:&mut Cursor)->Result<Option<Entry>,CatalogError> {
     let mut long=EntryName {units:[0xffff;255],length:0};let mut expected=0;let mut checksum=0;let mut delete_position=*cursor;let mut long_count=0;
     loop {
@@ -331,12 +354,23 @@ impl<I:SectorIo> Catalog<'_,I> {
             if free {if available==0 {start=before;}available+=1;if available==count {return Ok(start);}}else{available=0;}
         }
     }
+    fn short_available(&mut self,mut cursor:Cursor,short:&[u8;11])->Result<bool,CatalogError> {
+        while let Some((raw,_))=cursor.raw(self.io,&self.layout)? {
+            if raw[0]==0 {break;}
+            if raw[0]!=0xe5 && raw[11]!=15 && raw[..11]==*short {return Ok(false);}
+        }
+        Ok(true)
+    }
     pub fn create(&mut self,parent:&MediaPath,name:EntryName,kind:CreateKind)->Result<Entry,CatalogError> {
         let path=parent.join(&name)?;
         match self.resolve(&path) {Ok(_)=>return Err(CatalogError::AlreadyExists),Err(CatalogError::NotFound)=>{},Err(error)=>return Err(error)}
         let directory=self.directory(parent)?;
         let exfat=self.layout.kind==FatKind::ExFat;
-        let count=if exfat {2+name.units().len().div_ceil(15)}else{1+name.units().len().div_ceil(13)};
+        let exact=if exfat {None}else{exact_short_name(&name)};
+        if let Some(short)=exact {
+            if !self.short_available(directory,&short)? {return Err(CatalogError::AlreadyExists);}
+        }
+        let count=if exfat {2+name.units().len().div_ceil(15)}else if exact.is_some(){1}else{1+name.units().len().div_ceil(13)};
         let mut position=match self.free_run(directory,count) {
             Ok(position)=>position,
             Err(CatalogError::DirectoryFull) if directory.contiguous=>{
@@ -367,20 +401,21 @@ impl<I:SectorIo> Catalog<'_,I> {
             let mut checksum=0u16;for (index,record) in records[..count].iter().enumerate() {for (offset,byte) in record.iter().enumerate() {if index!=0 || !matches!(offset,2|3) {checksum=checksum.rotate_right(1).wrapping_add(u16::from(*byte));}}}
             records[0][2..4].copy_from_slice(&checksum.to_le_bytes());
         } else {
-            let mut short=[32u8;11];
-            let stem=name.units().iter().rposition(|unit|*unit==46).unwrap_or(name.units().len());
-            let extension=if stem<name.units().len() {&name.units()[stem+1..]}else{&[]};
-            let mut chosen=None;
-            for sequence in 1..=999999u32 {
-                short.fill(32);let mut digits=[0;6];let mut value=sequence;let mut used=0;loop {digits[5-used]=(value%10) as u8+48;used+=1;value/=10;if value==0 {break;}}
-                let prefix=7-used;for (index,unit) in name.units()[..stem].iter().take(prefix).enumerate() {let unit=fold(*unit);short[index]=if unit<128 && (unit as u8).is_ascii_alphanumeric() {unit as u8}else{b'_'};}
-                short[prefix]=b'~';short[prefix+1..8].copy_from_slice(&digits[6-used..]);
-                for (index,unit) in extension.iter().take(3).enumerate() {let unit=fold(*unit);short[8+index]=if unit<128 && (unit as u8).is_ascii_alphanumeric() {unit as u8}else{b'_'};}
-                let mut check=directory;let mut collision=false;
-                while let Some((raw,_))=check.raw(self.io,&self.layout)? {if raw[0]==0 {break;}if raw[0]!=0xe5 && raw[..11]==short {collision=true;break;}}
-                if !collision {chosen=Some(short);break;}
-            }
-            let short=chosen.ok_or(CatalogError::DirectoryFull)?;let checksum=short.iter().fold(0u8,|sum,byte|sum.rotate_right(1).wrapping_add(*byte));
+            let short=if let Some(short)=exact {short}else{
+                let mut short=[32u8;11];
+                let stem=name.units().iter().rposition(|unit|*unit==46).unwrap_or(name.units().len());
+                let extension=if stem<name.units().len() {&name.units()[stem+1..]}else{&[]};
+                let mut chosen=None;
+                for sequence in 1..=999999u32 {
+                    short.fill(32);let mut digits=[0;6];let mut value=sequence;let mut used=0;loop {digits[5-used]=(value%10) as u8+48;used+=1;value/=10;if value==0 {break;}}
+                    let prefix=7-used;for (index,unit) in name.units()[..stem].iter().take(prefix).enumerate() {let unit=fold(*unit);short[index]=if unit<128 && (unit as u8).is_ascii_alphanumeric() {unit as u8}else{b'_'};}
+                    short[prefix]=b'~';short[prefix+1..8].copy_from_slice(&digits[6-used..]);
+                    for (index,unit) in extension.iter().take(3).enumerate() {let unit=fold(*unit);short[8+index]=if unit<128 && (unit as u8).is_ascii_alphanumeric() {unit as u8}else{b'_'};}
+                    if self.short_available(directory,&short)? {chosen=Some(short);break;}
+                }
+                chosen.ok_or(CatalogError::DirectoryFull)?
+            };
+            let checksum=short.iter().fold(0u8,|sum,byte|sum.rotate_right(1).wrapping_add(*byte));
             for index in 0..count-1 {
                 let ordinal=count-1-index;let raw=&mut records[index];raw.fill(255);raw[0]=ordinal as u8|if index==0 {64}else{0};raw[11]=15;raw[12]=0;raw[13]=checksum;raw[26]=0;raw[27]=0;
                 for (unit_index,offset) in [1,3,5,7,9,14,16,18,20,22,24,28,30].iter().enumerate() {let at=(ordinal-1)*13+unit_index;let unit=if at<name.units().len() {name.units()[at]}else if at==name.units().len() {0}else{0xffff};raw[*offset..*offset+2].copy_from_slice(&unit.to_le_bytes());}
