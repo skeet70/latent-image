@@ -53,8 +53,13 @@ seedBacking = header 7 <> ordinary <> B.pack [0x21..0x38] <> B.replicate (0x19a 
   where
     ordinary = R.replace 0x6d (B.singleton 0x35) (R.replace 0x36 (B.singleton 0x35) (B.replicate 0x118 0x15))
 header :: Word16 -> B.ByteString
-header file = let first = R.half file <> R.half 100 <> B.replicate 11 0x35
-              in first <> B.singleton (negate (B.foldl' (+) 0 first))
+header file = checksumHeader (R.half file <> R.half 100 <> B.replicate 10 0x35 <> B.singleton 0xaa)
+checksumHeader :: B.ByteString -> B.ByteString
+checksumHeader first = first <> B.singleton (negate (B.foldl' (+) 0 first))
+
+coldSeed :: B.ByteString
+coldSeed = checksumHeader (R.half 41 <> R.half 321 <> B.replicate 10 0x6b <> B.singleton 0xaa)
+           <> B.replicate (0x19a - 16) 0x6b
 expectedBacking :: Bool -> B.ByteString
 expectedBacking changed
   | changed = R.replace 0 (header 8) (R.replace 0x7d (B.singleton 0x55) seedBacking)
@@ -130,12 +135,16 @@ main = do
     B.writeFile extraIn priorExtra
     forM_ [("changed", True, False, False), ("equal", False, False, False),
            ("refused", True, True, False), ("extra-refused", True, False, True),
-           ("post-refused", True, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
+           ("post-refused", True, False, False), ("wire-publication", True, False, False),
+           ("wire-post-refused", True, False, False), ("output-deferred", True, False, False),
+           ("continuation-deferred", True, False, False), ("recording-rejected", True, False, False),
+           ("ack-refused", True, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
       let cardOut = root </> (scenario ++ "-card.img")
           mediumOut = root </> (scenario ++ "-medium")
           retainedOut = root </> (scenario ++ "-retained-header")
           readbackOut = root </> (scenario ++ "-fresh-record")
           extraOut = root </> (scenario ++ "-extra-medium")
+          coldOut = root </> (scenario ++ "-cold-backing")
           expected = oracle changed refused
           expectedBytes = mediumBytes (A.observedMedium expected)
       putStr =<< runTool probe ["close", scenario, original, jpeg, seed, prior, cardOut, mediumOut, retainedOut, extraIn, extraOut]
@@ -148,24 +157,47 @@ main = do
       actualExtra <- B.readFile extraOut
       check (scenario ++ ": independent complete extra medium matches expected page/sequence or unchanged prior bytes")
         (actualExtra == expectedExtra changed extraRefused)
-      putStr =<< runTool probe ["readback", mediumOut, readbackOut]
+      let landed = changed && not refused
+          expectedBody = B.take 0x118 (B.drop 0x10 (expectedBacking landed))
+          expectedHeader = B.take 16 (expectedBacking changed)
+      putStr =<< runTool probe ["readback", mediumOut, retainedOut, readbackOut, coldOut, "accepted",
+                                if landed then "2" else "1", if changed then "8" else "7"]
       actualRecord <- B.readFile readbackOut
       let (valid, _) = R.readLatest R.OmitRecoveryCount hardware (R.initialStore R.Kind2 (A.observedMedium expected) R.NoFault R.Hardware2)
       expectedRecord <- case valid of
         Just latest -> pure (R.validRecord latest)
         Nothing -> ioError (userError "independent oracle lost latest record")
       check (scenario ++ ": fresh service/cache returns oracle latest record exactly") (actualRecord == expectedRecord)
-      let landed = changed && not refused
-          expectedBody = B.take 0x118 (B.drop 0x10 (expectedBacking landed))
+      restored <- B.readFile coldOut
+      check (scenario ++ ": actual cold live header/body independently restored; no unowned bytes overwritten")
+        (restored == expectedHeader <> expectedBody <> B.drop 0x128 coldSeed)
       check (scenario ++ ": body independently expected byte-for-byte; DCF directory/file and sequence readback")
         (body actualRecord == expectedBody && readHalf actualRecord 0x24 == 100 &&
          readHalf actualRecord 0x26 == (if landed then 8 else 7) && readHalf actualRecord 0 == (if landed then 0x32 else 0x31))
       retained <- B.readFile retainedOut
       check (scenario ++ ": actual driver-retained header independently accepted; record refusal cannot roll it back")
-        (retained == B.take 16 (expectedBacking changed))
+        (retained == expectedHeader)
       if changed then verifyCard mdir mcopy cardOut jpeg (root </> (scenario ++ "-extracted.jpg"))
       else check "equal control creates no new card file or modification" . (== initialCard) =<< B.readFile cardOut
       putStrLn (scenario ++ ": independent ordered-close medium/record, extra page, body, sequence, DCF pair and JPEG evidence matched")
+    let emptyMedium = root </> "empty-area2-medium"
+        validHeader = header 7
+        badMarker = checksumHeader (R.replace 14 (B.singleton 0x55) (B.take 15 validHeader))
+        badChecksum = R.replace 15 (B.singleton (B.index validHeader 15 + 1)) validHeader
+    B.writeFile emptyMedium (B.replicate (2 * R.blockBytes) 0xff)
+    forM_ [("bad-marker", prior, badMarker, priorBytes),
+           ("bad-checksum", prior, badChecksum, priorBytes),
+           ("empty", emptyMedium, validHeader, B.replicate 512 0x5b)] $ \(scenario, mediumIn, retained, expectedRecord) -> do
+      let headerIn = root </> (scenario ++ "-header")
+          recordOut = root </> (scenario ++ "-record")
+          coldOut = root </> (scenario ++ "-cold-backing")
+      B.writeFile headerIn retained
+      beforeMedium <- B.readFile mediumIn
+      putStr =<< runTool probe ["readback", mediumIn, headerIn, recordOut, coldOut, scenario, "-", "-"]
+      check (scenario ++ ": independent read result preserved or missing record stays outside accepted arm") . (== expectedRecord) =<< B.readFile recordOut
+      check (scenario ++ ": rejected gate did not replace live header/body or synthesize defaults") . (== coldSeed) =<< B.readFile coldOut
+      check (scenario ++ ": source record medium unchanged") . (== beforeMedium) =<< B.readFile mediumIn
+      check (scenario ++ ": source retained header unchanged") . (== retained) =<< B.readFile headerIn
     check "independent source card unchanged" . (== initialCard) =<< B.readFile original
     check "independent prior medium unchanged" . (== mediumBytes priorMedium) =<< B.readFile prior
     check "independent prior extra medium unchanged" . (== priorExtra) =<< B.readFile extraIn

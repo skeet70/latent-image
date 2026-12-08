@@ -88,8 +88,24 @@ pub(crate) fn backing_bytes(retained: Option<&str>) -> [u8; BACKING_BYTES] {
 pub(crate) fn open<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; HEADER_BYTES], keys: &'a [BackupKey; HEADER_BYTES],
     banks: &'a mut [u8; BANK_WINDOW], previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {
     assert_eq!(&live[..HEADER_BYTES], shadow);
+    open_storage(open_backing(live, shadow, keys), banks, previous)
+}
+
+pub(crate) fn open_backing<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; HEADER_BYTES],
+    keys: &'a [BackupKey; HEADER_BYTES]) -> SharedBacking<'a, RetainedDriver> {
     let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new(), refuse_next_write: false, failures: 0 };
-    let backing = SharedBacking::without_export_residue(live, shadow, keys, driver);
+    SharedBacking::without_export_residue(live, shadow, keys, driver)
+}
+
+pub(crate) fn assert_retained_unwritten(backing: &SharedBacking<'_, RetainedDriver>, expected: &[u8; HEADER_BYTES]) {
+    assert_eq!(backing.shadow(), expected);
+    assert_eq!(&backing.driver().retained, expected);
+    assert!(backing.driver().writes.is_empty());
+    assert!(!backing.driver().held);
+}
+
+pub(crate) fn open_storage<'a>(backing: SharedBacking<'a, RetainedDriver>, banks: &'a mut [u8; BANK_WINDOW],
+    previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {
     let mut settings = SettingsStorage::adopt(banks, PreviousValues::adopt(previous), backing);
     let loaded = settings.initialize(&Configuration, |_| panic!("unexpected startup resave"));
     assert_eq!(loaded.requests, [storage::RequestOutcome::success(); 9]);
