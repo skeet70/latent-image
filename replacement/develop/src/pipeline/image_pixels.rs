@@ -271,14 +271,9 @@ pub struct MeshRequest { pub count: u32, pub band: u32, pub x: i32, pub y: i32, 
 #[repr(C)]
 pub struct MotionCandidateRequest { pub count: u32, pub band: u32, pub valid: u32, pub first: u32, pub second: u32, pub x: i32, pub y: i32 }
 
-struct MeshOrigin { x: i32, y: i32 }
-struct MeshPointCount(i32);
-struct MeshTriangleCount(i32);
-
-enum MeshOutcome {
-    InsufficientPoints { retained: MeshPointCount },
-    Completed { origin: MeshOrigin, retained_with_corners: MeshPointCount, triangles: MeshTriangleCount },
-}
+#[path = "mesh_outcome.rs"]
+mod mesh_outcome;
+use mesh_outcome::{MeshField, MeshOrigin, MeshOutcome, MeshPointCount, MeshTriangleCount};
 
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_reduce_pair(job: u32, source: *const ImagePlane, destination: *mut ImagePlane, workspace: *const ImagePlane, auxiliary: *const ImagePlane) -> i32 {
@@ -295,24 +290,15 @@ pub unsafe extern "C" fn xm1_pipeline_image_reduce_pair(job: u32, source: *const
     unsafe { image_pixels_cache() };
     let outcome = unsafe { warp_mesh(&input, &mut output, read_volatile(core::ptr::addr_of!((*workspace).address)) & !0x40000000, &auxiliary, &mut request) };
     unsafe { write_volatile(core::ptr::addr_of_mut!((*destination).width), output.width); write_volatile(core::ptr::addr_of_mut!((*destination).height), output.height); }
-    let accepted = match outcome {
-        MeshOutcome::InsufficientPoints { retained } => {
-            unsafe {
-                motion_state(job).offset(ByteOffset(0x128)).write_word(retained.0 as u32);
-                motion_state(job).offset(ByteOffset(0x12c)).write_word(0);
-            }
-            false
-        }
-        MeshOutcome::Completed { origin, retained_with_corners, triangles } => {
-            unsafe {
-                motion_state(job).offset(ByteOffset(0x120)).write_word(origin.x as u32);
-                motion_state(job).offset(ByteOffset(0x124)).write_word(origin.y as u32);
-                motion_state(job).offset(ByteOffset(0x128)).write_word(retained_with_corners.0 as u32);
-                motion_state(job).offset(ByteOffset(0x12c)).write_word(triangles.0 as u32);
-            }
-            threshold <= retained_with_corners.0
-        }
-    };
+    let accepted = outcome.publish(threshold, |field, value| {
+        let offset = match field {
+            MeshField::OriginX => 0x120,
+            MeshField::OriginY => 0x124,
+            MeshField::Retained => 0x128,
+            MeshField::Triangles => 0x12c,
+        };
+        unsafe { motion_state(job).offset(ByteOffset(offset)).write_word(value as u32) };
+    });
     unsafe { image_pixels_cache(); configure_priority(task, TaskPriority(6)); }
     accepted as i32
 }
@@ -719,10 +705,7 @@ pub unsafe extern "C" fn xm1_pipeline_image_draw_mesh_labels(points: u32, triang
 
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_mesh_warp(source: *const MotionRegion, destination: *mut MotionRegion, workspace: u32, auxiliary: *const MotionRegion, request: *mut MeshRequest) -> i32 {
-    match unsafe { warp_mesh(source, destination, workspace, auxiliary, request) } {
-        MeshOutcome::InsufficientPoints { retained } => retained.0,
-        MeshOutcome::Completed { retained_with_corners, .. } => retained_with_corners.0,
-    }
+    unsafe { warp_mesh(source, destination, workspace, auxiliary, request) }.retained()
 }
 
 unsafe fn warp_mesh(source: *const MotionRegion, destination: *mut MotionRegion, workspace: u32, auxiliary: *const MotionRegion, request: *mut MeshRequest) -> MeshOutcome {
