@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "Y4INe23mwk6/2ihmBohTOz6h6HPhonwoLpu9flauoBw=",
+        "bzlTransitiveDigest": "1Fv8GP0bFuexYRKZLz/GLGMFDzT3BI8VYm7+dlKZU6A=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -561,6 +561,7 @@
                 "@@//emulation:fujimod-xm1/src/application_observation/capture.rs": "//emulation:fujimod-xm1/src/application_observation/capture.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/checks.rs": "//emulation:fujimod-xm1/src/application_observation/checks.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/controls.rs": "//emulation:fujimod-xm1/src/application_observation/controls.rs",
+                "@@//emulation:fujimod-xm1/src/application_observation/input_events.rs": "//emulation:fujimod-xm1/src/application_observation/input_events.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/planes.rs": "//emulation:fujimod-xm1/src/application_observation/planes.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/readiness.rs": "//emulation:fujimod-xm1/src/application_observation/readiness.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/scenarios.rs": "//emulation:fujimod-xm1/src/application_observation/scenarios.rs",
@@ -795,6 +796,7 @@
                 "@@//emulation:fujimod-xm1/src/application_observation/capture.rs": "//emulation:fujimod-xm1/src/application_observation/capture.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/checks.rs": "//emulation:fujimod-xm1/src/application_observation/checks.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/controls.rs": "//emulation:fujimod-xm1/src/application_observation/controls.rs",
+                "@@//emulation:fujimod-xm1/src/application_observation/input_events.rs": "//emulation:fujimod-xm1/src/application_observation/input_events.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/planes.rs": "//emulation:fujimod-xm1/src/application_observation/planes.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/readiness.rs": "//emulation:fujimod-xm1/src/application_observation/readiness.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/scenarios.rs": "//emulation:fujimod-xm1/src/application_observation/scenarios.rs",
@@ -1029,6 +1031,7 @@
                 "@@//emulation:fujimod-xm1/src/application_observation/capture.rs": "//emulation:fujimod-xm1/src/application_observation/capture.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/checks.rs": "//emulation:fujimod-xm1/src/application_observation/checks.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/controls.rs": "//emulation:fujimod-xm1/src/application_observation/controls.rs",
+                "@@//emulation:fujimod-xm1/src/application_observation/input_events.rs": "//emulation:fujimod-xm1/src/application_observation/input_events.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/planes.rs": "//emulation:fujimod-xm1/src/application_observation/planes.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/readiness.rs": "//emulation:fujimod-xm1/src/application_observation/readiness.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/scenarios.rs": "//emulation:fujimod-xm1/src/application_observation/scenarios.rs",
@@ -1266,6 +1269,7 @@
                 "@@//emulation:fujimod-xm1/src/application_observation/capture.rs": "//emulation:fujimod-xm1/src/application_observation/capture.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/checks.rs": "//emulation:fujimod-xm1/src/application_observation/checks.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/controls.rs": "//emulation:fujimod-xm1/src/application_observation/controls.rs",
+                "@@//emulation:fujimod-xm1/src/application_observation/input_events.rs": "//emulation:fujimod-xm1/src/application_observation/input_events.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/planes.rs": "//emulation:fujimod-xm1/src/application_observation/planes.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/readiness.rs": "//emulation:fujimod-xm1/src/application_observation/readiness.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/scenarios.rs": "//emulation:fujimod-xm1/src/application_observation/scenarios.rs",
@@ -1503,6 +1507,7 @@
                 "@@//emulation:fujimod-xm1/src/application_observation/capture.rs": "//emulation:fujimod-xm1/src/application_observation/capture.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/checks.rs": "//emulation:fujimod-xm1/src/application_observation/checks.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/controls.rs": "//emulation:fujimod-xm1/src/application_observation/controls.rs",
+                "@@//emulation:fujimod-xm1/src/application_observation/input_events.rs": "//emulation:fujimod-xm1/src/application_observation/input_events.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/planes.rs": "//emulation:fujimod-xm1/src/application_observation/planes.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/readiness.rs": "//emulation:fujimod-xm1/src/application_observation/readiness.rs",
                 "@@//emulation:fujimod-xm1/src/application_observation/scenarios.rs": "//emulation:fujimod-xm1/src/application_observation/scenarios.rs",
