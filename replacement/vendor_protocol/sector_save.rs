@@ -2,7 +2,7 @@
 
 use core::borrow::BorrowMut;
 use menu_value::{convert, Column, ConversionMode, PropertyId, ValueTables};
-use xm1_dcf_numbering::numbering::{allocate_pair, first_group_pair, merge_profile, scanned_pair, Pair, Status};
+use xm1_dcf_numbering::numbering::{advance_written_pair, allocate_pair, first_group_pair, merge_profile, scanned_pair, Pair, Status, WrittenPairPort};
 use xm1_develop_save::{self as develop, SaveRequest, Services};
 use xm1_save_file_machine::machine::{FileReply, OpenMode, SaveSession, SaveWorker};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::{SessionContext, SessionError}};
@@ -328,6 +328,15 @@ impl<I: SectorIo, P, R: FnMut(MediaReport)> SectorSaveWorker<'_, '_, I, P, R> {
         Ok(FileReply { status: translation.status.0, value: reply.value })
     }
 }
+
+impl<I: SectorIo, P: NumberProfile, R> WrittenPairPort for SectorSaveWorker<'_, '_, I, P, R> {
+    fn known_directory(&mut self) -> u16 { self.known.directory }
+    fn known_file(&mut self) -> u16 { self.known.file }
+    fn advance(&mut self, pair: Pair) { *self.known = pair; }
+    fn publish_profile(&mut self, pair: Pair) {
+        self.profile.write(self.worker.catalog().current_drive(), pair);
+    }
+}
 impl<I: SectorIo, P: NumberProfile, R: FnMut(MediaReport)> SaveWorker for SectorSaveWorker<'_, '_, I, P, R> {
     type Handle = FileHandle;
     type Error = SectorSaveError;
@@ -355,10 +364,7 @@ impl<I: SectorIo, P: NumberProfile, R: FnMut(MediaReport)> SaveWorker for Sector
         let reply = self.deliver(reply)?;
         // note_written precedes completion and is independent of FRAME NO. mode.
         // A later interrupted-success deletion does not roll back the counter.
-        if reply.status == 0 && pair > *self.known {
-            *self.known = pair;
-            self.profile.write(self.worker.catalog().current_drive(), pair);
-        }
+        if reply.status == 0 { advance_written_pair(self, pair); }
         Ok(reply)
     }
     fn delete(&mut self, path: &str) -> Result<FileReply<u32>, Self::Error> {

@@ -128,6 +128,31 @@ pub struct Pair {
     pub file: u16,
 }
 
+/// The written-file counter and its separate profile service. The caller
+/// owns the selected group and admits this operation only after a successful
+/// close. Profile publication is an attempt, not a durability result.
+pub trait WrittenPairPort {
+    fn known_directory(&mut self) -> u16;
+    fn known_file(&mut self) -> u16;
+    /// Record the new pair and any local counter bookkeeping first.
+    fn advance(&mut self, pair: Pair);
+    fn publish_profile(&mut self, pair: Pair);
+}
+
+/// Advance only to a strictly newer written DCF pair. The retained counter
+/// reads the known file halfword only if the directories match.
+#[inline]
+pub fn advance_written_pair(port: &mut impl WrittenPairPort, written: Pair) -> bool {
+    let directory = port.known_directory();
+    if written.directory < directory ||
+        (written.directory == directory && written.file <= port.known_file()) {
+        return false;
+    }
+    port.advance(written);
+    port.publish_profile(written);
+    true
+}
+
 /// The file-name prefix source selected by the save path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PrefixMode {
@@ -495,28 +520,39 @@ pub fn prepare_name<G: Guest>(guest: &mut G, path: u32, suffix: u32, prefix: u32
     Status::Done
 }
 
+struct GuestWrittenPair<'a, G> {
+    guest: &'a mut G,
+    record: u32,
+    group: u32,
+}
+impl<G: Guest> WrittenPairPort for GuestWrittenPair<'_, G> {
+    fn known_directory(&mut self) -> u16 { self.guest.read_u16(self.record + COUNTER_DIRECTORY) }
+    fn known_file(&mut self) -> u16 { self.guest.read_u16(self.record + COUNTER_FILE) }
+    fn advance(&mut self, pair: Pair) {
+        self.guest.write_u16(self.record + COUNTER_DIRECTORY, pair.directory);
+        self.guest.write_u16(self.record + COUNTER_FILE, pair.file);
+        let count = self.guest.read_u32(self.record);
+        self.guest.write_u32(self.record, count.wrapping_add(1));
+    }
+    fn publish_profile(&mut self, pair: Pair) {
+        let drive = self.guest.current_drive();
+        if !cfg!(dcf_control_written_unpersisted) {
+            write_profile(self.guest, drive, self.group, u32::from(pair.directory), u32::from(pair.file));
+        }
+    }
+}
+
 /// Entered at `0x71141c` after a written file in context slot `slot` closes: advances its
 /// group's last-used pair, persists it and prepares the next folder.
 pub fn note_written<G: Guest>(guest: &mut G, slot: u32, scratch: FolderScratch) {
     let context = guest.context();
     let entry = context.wrapping_add(slot.wrapping_mul(16));
-    let directory = u32::from(guest.read_u16(entry + 4));
-    let file = u32::from(guest.read_u16(entry + 6));
+    let written = Pair { directory: guest.read_u16(entry + 4), file: guest.read_u16(entry + 6) };
+    let directory = u32::from(written.directory);
+    let file = u32::from(written.file);
     let group = u32::from(guest.read_u8(directory_group(context, directory)));
     let record = counter(context, group);
-    let known = u32::from(guest.read_u16(record + COUNTER_DIRECTORY));
-    let newer = directory > known || (directory == known && u32::from(guest.read_u16(record + COUNTER_FILE)) < file);
-    if !newer {
-        return;
-    }
-    guest.write_u16(record + COUNTER_DIRECTORY, directory as u16);
-    guest.write_u16(record + COUNTER_FILE, file as u16);
-    let count = guest.read_u32(record);
-    guest.write_u32(record, count.wrapping_add(1));
-    let drive = guest.current_drive();
-    if !cfg!(dcf_control_written_unpersisted) {
-        write_profile(guest, drive, group, directory, file);
-    }
+    if !advance_written_pair(&mut GuestWrittenPair { guest, record, group }, written) { return; }
 
     let context = guest.context();
     let sequence = guest.read_u16(context + SEQUENCE);

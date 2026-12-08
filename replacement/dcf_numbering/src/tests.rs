@@ -25,6 +25,7 @@ struct Card {
     configuration: BTreeMap<u32, u8>,
     open_status: u32,
     calls: Vec<Call>,
+    expected_counter_at_profile: Option<(Pair, u32)>,
 }
 
 impl Card {
@@ -37,6 +38,7 @@ impl Card {
             configuration: BTreeMap::new(),
             open_status: 0,
             calls: Vec::new(),
+            expected_counter_at_profile: None,
         };
         card.bytes(DCIM, b"\\DCIM\\");
         card.bytes(CONTEXT, b"DSCF");
@@ -136,6 +138,12 @@ impl Guest for Card {
         u32::from(self.profile.get(&group).map_or(0, |pair| pair.1))
     }
     fn store_profile_directory(&mut self, _drive: u32, group: u32, directory: u32, file: u32) {
+        if let Some((pair, count)) = self.expected_counter_at_profile.take() {
+            let record = CONTEXT + 0x21d0 + group * 16;
+            assert_eq!(self.read_u16(record + 4), pair.directory);
+            assert_eq!(self.read_u16(record + 6), pair.file);
+            assert_eq!(self.read_u32(record), count);
+        }
         self.calls.push(Call::StoreDirectory { group, directory, file });
         self.profile.entry(group).or_insert((100, 0)).0 = directory as u16;
     }
@@ -345,6 +353,42 @@ fn numbering_without_a_drive_or_group_is_refused_and_media_status_passes_through
 }
 
 #[test]
+fn written_pair_advancement_reads_the_file_only_for_equal_directories_and_publishes_after_advance() {
+    #[derive(Debug, PartialEq, Eq)]
+    enum Effect { Directory, File, Advance(Pair), Publish(Pair) }
+    struct Counter {
+        known: Pair,
+        effects: Vec<Effect>,
+    }
+    impl WrittenPairPort for Counter {
+        fn known_directory(&mut self) -> u16 { self.effects.push(Effect::Directory); self.known.directory }
+        fn known_file(&mut self) -> u16 { self.effects.push(Effect::File); self.known.file }
+        fn advance(&mut self, pair: Pair) { self.effects.push(Effect::Advance(pair)); self.known = pair; }
+        fn publish_profile(&mut self, pair: Pair) {
+            assert_eq!(self.known, pair);
+            self.effects.push(Effect::Publish(pair));
+        }
+    }
+
+    use Effect::*;
+    let known = Pair { directory: 103, file: 3095 };
+    let newer_file = Pair { directory: 103, file: 3096 };
+    let newer_directory = Pair { directory: 104, file: 1 };
+    for (written, advances, expected) in [
+        (newer_file, true, vec![Directory, File, Advance(newer_file), Publish(newer_file)]),
+        (known, false, vec![Directory, File]),
+        (Pair { directory: 103, file: 3094 }, false, vec![Directory, File]),
+        (newer_directory, true, vec![Directory, Advance(newer_directory), Publish(newer_directory)]),
+        (Pair { directory: 102, file: 9999 }, false, vec![Directory]),
+    ] {
+        let mut counter = Counter { known, effects: Vec::new() };
+        assert_eq!(advance_written_pair(&mut counter, written), advances);
+        assert_eq!(counter.known, if advances { written } else { known });
+        assert_eq!(counter.effects, expected);
+    }
+}
+
+#[test]
 fn a_closed_file_advances_its_group_and_persists_it() {
     let mut card = Card::new();
     card.last_used(0, 103, 3095);
@@ -352,7 +396,9 @@ fn a_closed_file_advances_its_group_and_persists_it() {
     card.write_u16(CONTEXT + 2 * 16 + 4, 103);
     card.write_u16(CONTEXT + 2 * 16 + 6, 3096);
     card.write_u16(CONTEXT + 0x127d4, 4);
+    card.expected_counter_at_profile = Some((Pair { directory: 103, file: 3096 }, 1));
     note_written(&mut card, 2, Card::scratch());
+    assert!(card.expected_counter_at_profile.is_none());
     assert_eq!((card.read_u16(CONTEXT + 0x21d4), card.read_u16(CONTEXT + 0x21d6)), (103, 3096));
     assert_eq!(card.read_u32(CONTEXT + 0x21d0), 1);
     assert_eq!((card.read_u32(CONTEXT + 0x2168), card.read_u32(CONTEXT + 0x216c)), (103, 3096));
@@ -369,14 +415,43 @@ fn a_closed_file_advances_its_group_and_persists_it() {
 }
 
 #[test]
-fn an_older_closed_file_changes_nothing() {
+fn an_equal_or_older_closed_file_changes_nothing() {
+    for (directory, file) in [(103, 3095), (103, 3001), (102, 9999)] {
+        let mut card = Card::new();
+        card.last_used(0, 103, 3095);
+        card.card_maximum(103, 3095);
+        card.write_u32(CONTEXT + 0x21d0, 7);
+        card.write_u32(CONTEXT + 0x1fc, 11);
+        card.write_u16(CONTEXT + 4, directory);
+        card.write_u16(CONTEXT + 6, file);
+        let before = card.memory.clone();
+        note_written(&mut card, 0, Card::scratch());
+        assert!(card.calls.is_empty());
+        assert_eq!(card.memory, before);
+    }
+}
+
+#[test]
+fn a_written_higher_directory_advances_even_with_a_lower_file_and_counts_before_the_profile() {
     let mut card = Card::new();
     card.last_used(0, 103, 3095);
-    card.write_u16(CONTEXT + 4, 103);
-    card.write_u16(CONTEXT + 6, 3001);
+    card.card_maximum(103, 3095);
+    card.write_u32(CONTEXT + 0x21d0, 7);
+    card.write_u32(CONTEXT + 0x1fc, 11);
+    card.write_u16(CONTEXT + 4, 104);
+    card.write_u16(CONTEXT + 6, 1);
+    card.expected_counter_at_profile = Some((Pair { directory: 104, file: 1 }, 8));
     note_written(&mut card, 0, Card::scratch());
-    assert!(card.calls.is_empty());
-    assert_eq!(card.read_u16(CONTEXT + 0x21d6), 3095);
+    assert!(card.expected_counter_at_profile.is_none());
+    assert_eq!((card.read_u16(CONTEXT + 0x21d4), card.read_u16(CONTEXT + 0x21d6)), (104, 1));
+    assert_eq!(card.read_u32(CONTEXT + 0x21d0), 8);
+    assert_eq!((card.read_u32(CONTEXT + 0x2168), card.read_u32(CONTEXT + 0x216c)), (104, 1));
+    assert_eq!(card.read_u32(CONTEXT + 0x1fc), 12);
+    assert_eq!(card.calls, [
+        Call::StoreDirectory { group: 0, directory: 104, file: 1 },
+        Call::StoreFile { group: 0, file: 1 },
+        Call::Snapshot,
+    ]);
 }
 
 #[test]
