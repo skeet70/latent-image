@@ -1,6 +1,9 @@
 //! Host scenario for E-BODY-B-STOCK-SHOOTING-150. The ordinary controller and
 //! its pipeline acknowledgement are retained; the fixture supplies explicit
 //! confirmation at the value-dispatch boundary, not a replacement key handler.
+//! The size/aspect properties feed the retained image-configuration/output
+//! pipeline, not an owned size-to-JPEG-dimensions contract; 4896x3264 and
+//! 3456x2304 remain observations, not predictions of this scenario.
 
 use super::*;
 use crate::{write_persisted_property, PersistedPropertyWriteResult};
@@ -228,6 +231,8 @@ fn image_size_failed_storage_write_does_not_survive_restart() {
         assert_eq!(report.body_written.unwrap().request, refused);
     }
     assert_eq!(storage.backend().body_writes, 2);
+    // The aspect write reloaded the old body after the size write failed.
+    assert_choice(&storage, 0);
     assert_eq!(storage.backend().body, original_body);
     let persisted = storage.backend().clone();
     drop(storage);
