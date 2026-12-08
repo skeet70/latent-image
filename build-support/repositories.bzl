@@ -360,7 +360,7 @@ def _lab_dependencies_impl(_ctx):
         name = "lab_mtools",
         attribute_path = "mtools",
         repository = "@lab_nixpkgs",
-        build_file_content = 'exports_files(["bin/mcopy", "bin/mdir", "bin/mtype"], visibility = ["//visibility:public"])',
+        build_file_content = 'exports_files(["bin/mcopy", "bin/mdir", "bin/mtype", "bin/mformat", "bin/mmd", "bin/mattrib"], visibility = ["//visibility:public"])',
     )
     nixpkgs_package(
         name = "lab_dosfstools",

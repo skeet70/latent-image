@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "+Rf5/0TYqWDn/OcRoU+QYmA0ySkDA9Ea8GLcKUn7Xm0=",
+        "bzlTransitiveDigest": "/018LdP5jpiUzVnsv39nLqdZSPNQY6kzwDz426IXIKg=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -448,7 +448,7 @@
               "nix_license_path": "",
               "repository": "@@_main~lab_dependencies~lab_nixpkgs//:lab_nixpkgs",
               "repositories": {},
-              "build_file_content": "exports_files([\"bin/mcopy\", \"bin/mdir\", \"bin/mtype\"], visibility = [\"//visibility:public\"])",
+              "build_file_content": "exports_files([\"bin/mcopy\", \"bin/mdir\", \"bin/mtype\", \"bin/mformat\", \"bin/mmd\", \"bin/mattrib\"], visibility = [\"//visibility:public\"])",
               "nixopts": [],
               "quiet": false,
               "fail_not_supported": true
