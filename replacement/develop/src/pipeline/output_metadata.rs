@@ -1,4 +1,5 @@
 use super::shared::{Address32, ByteOffset};
+use super::saved_value::{self, Placement};
 use core::ptr::{read_volatile, write_volatile};
 
 const WRITER: u32 = 0x14e9d50;
@@ -733,13 +734,16 @@ pub unsafe extern "C" fn xm1_pipeline_image_write_saved_directory(source: Metada
             let saved_count = word(slot, 0);
             if saved_count != 0 && flags & present == present {
                 let mut entry = TiffEntry { tag: tag.0, kind: half(slot, 8), count: saved_count, value: 0 };
-                let size = entry.count.wrapping_mul(xm1_pipeline_image_tiff_type_size(entry.kind as u32));
-                if size <= 4 { copy(&mut entry.value as *mut u32 as u32, payload.wrapping_add(word(slot, 4)), 4); }
-                else {
-                    entry.value = values.wrapping_sub(base.0);
-                    copy(values, payload.wrapping_add(word(slot, 4)), size);
-                    if size & 1 != 0 { Address32(values.wrapping_add(size)).write_byte(0); }
-                    values = values.wrapping_add(size).wrapping_add(size & 1);
+                let placement = saved_value::placement(saved_count, xm1_pipeline_image_tiff_type_size(entry.kind as u32), values, base.0, true);
+                let value = payload.wrapping_add(word(slot, 4));
+                match placement {
+                    Placement::Inline { length } => copy(&mut entry.value as *mut u32 as u32, value, length),
+                    Placement::External { relative_offset, length, padding, next_cursor } => {
+                        entry.value = relative_offset;
+                        copy(values, value, length);
+                        if let Some(address) = padding { Address32(address).write_byte(0); }
+                        values = next_cursor;
+                    }
                 }
                 copy_local(cursor, &entry, 12);
                 cursor = cursor.wrapping_add(12);

@@ -1,4 +1,5 @@
 use crate::writer::{self, callback, kind, Guest, DEBUG, SETTINGS, WRITER};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 /// Byte-addressed guest memory; unwritten bytes read as zero. Services act on it directly and
@@ -8,6 +9,8 @@ struct Sim {
     memory: BTreeMap<u32, u8>,
     calls: Vec<(&'static str, u32, u32, u32)>,
     frames: u32,
+    read_count: Cell<u32>,
+    last_read: Cell<u32>,
 }
 
 impl Sim {
@@ -23,6 +26,8 @@ impl Sim {
 
 impl Guest for Sim {
     fn r8(&self, address: u32) -> u8 {
+        self.read_count.set(self.read_count.get() + 1);
+        self.last_read.set(address);
         *self.memory.get(&address).unwrap_or(&0)
     }
     fn r16(&self, address: u32) -> u16 {
@@ -32,6 +37,7 @@ impl Guest for Sim {
         u32::from_le_bytes([self.r8(address), self.r8(address + 1), self.r8(address + 2), self.r8(address + 3)])
     }
     fn w8(&mut self, address: u32, value: u8) {
+        self.calls.push(("write8", address, value as u32, 1));
         self.memory.insert(address, value);
     }
     fn w16(&mut self, address: u32, value: u16) {
@@ -167,9 +173,88 @@ fn types_the_stock_table_does_not_define_have_size_one() {
     let mut sim = guest(&[]);
     sim.put(0x011c_2cb8 + 13, &[0, 0, 0, 0x5a]);
     assert_eq!(writer::type_size(&sim, 12), 16);
+    assert_eq!((sim.read_count.get(), sim.last_read.get()), (1, 0x011c_2cb8 + 12));
     assert_eq!(writer::type_size(&sim, 13), 1);
     assert_eq!(writer::type_size(&sim, 16), 1);
     assert_eq!(writer::type_size(&sim, 0xffff), 1);
+    assert_eq!(sim.read_count.get(), 1, "undefined types must not read beyond the table");
+}
+
+#[test]
+fn saved_directory_preserves_slot_bytes_and_external_span() {
+    let state = 0x0060_0000;
+    let tiff_base = OUTPUT - 0x80;
+    let maker_base = OUTPUT - 0x180;
+    let pad = !cfg!(exif_control_saved_values_unpadded);
+    for (directory, slots_offset, values_offset, base) in [
+        (kind::EXIF, 0x1c4c, 0x1e5c, tiff_base),
+        (kind::MAKER, 0x250c, 0x2c44, maker_base),
+    ] {
+        let mut sim = guest(&[]);
+        sim.w32(0x014e_9e50, state);
+        sim.w32(WRITER, tiff_base);
+        sim.w32(WRITER + 0x1c, maker_base);
+        sim.w32(0x011d_24e4, 1);
+        sim.w32(0x011d_040c, 2);
+        sim.w32(0x011d_2314, 4);
+        let table = writer::select_table(directory);
+        let slots = state + slots_offset;
+        let payload = state + values_offset;
+        let inline = [0x12, 0x34, 0x56, 0x78];
+        let odd = [0x21, 0x22, 0x23, 0x24, 0x25];
+        let following = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36];
+        for (index, tag, saved_type, count, offset) in [
+            (0, 0x101, 1, 1, 0x20),
+            (1, 0x102, 7, 5, 0x30),
+            (2, 0x103, 3, 3, 0x40),
+        ] {
+            let address = table + index * 32;
+            sim.put(address, &rule(tag, 0, 1, 1, 0, 0));
+            sim.w32(address + 0x18, 1);
+            let slot = slots + index * 12;
+            sim.w32(slot, count);
+            sim.w32(slot + 4, offset);
+            sim.w16(slot + 8, saved_type);
+        }
+        sim.put(payload + 0x20, &inline);
+        sim.put(payload + 0x30, &odd);
+        sim.put(payload + 0x40, &following);
+        sim.put(OUTPUT - 1, &[0xa5; 64]);
+        sim.calls.clear();
+
+        let size = writer::write_saved_directory(&mut sim, SOURCE, OUTPUT, directory, 1);
+        let entry = |index: u32| OUTPUT + 2 + 12 * index;
+        let first_value = OUTPUT + 2 + 3 * 12 + 4;
+        let second_value = first_value + 5 + u32::from(pad);
+        let end = second_value + 6;
+        assert_eq!(sim.r16(OUTPUT), 3);
+        assert_eq!(sim.bytes(entry(0), 8), [1, 1, 1, 0, 1, 0, 0, 0]);
+        assert_eq!(sim.bytes(entry(0) + 8, 4), inline, "saved inline bytes include the unused part");
+        assert_eq!(sim.bytes(entry(1), 8), [2, 1, 7, 0, 5, 0, 0, 0]);
+        assert_eq!(sim.r32(entry(1) + 8), first_value - base);
+        assert_eq!(sim.bytes(first_value, 5), odd);
+        if pad {
+            assert_eq!(sim.r8(first_value + 5), 0);
+        }
+        assert_eq!(sim.bytes(entry(2), 8), [3, 1, 3, 0, 3, 0, 0, 0]);
+        assert_eq!(sim.r32(entry(2) + 8), second_value - base);
+        assert_eq!(sim.bytes(second_value, 6), following);
+        assert_eq!(sim.r32(OUTPUT + 2 + 3 * 12), 0);
+        assert_eq!(size, end - OUTPUT);
+        assert_eq!(sim.r8(OUTPUT - 1), 0xa5);
+        assert_eq!(sim.bytes(end, OUTPUT + 63 - end), vec![0xa5; (OUTPUT + 63 - end) as usize]);
+
+        let copy = sim.calls.iter().position(|call| *call == ("memcpy", first_value, payload + 0x30, 5)).unwrap();
+        let publish = sim.calls.iter().position(|call| call.0 == "memcpy" && call.1 == entry(1) && call.3 == 12).unwrap();
+        assert!(copy < publish);
+        let pad_write = sim.calls.iter().position(|call| *call == ("write8", first_value + 5, 0, 1));
+        if pad {
+            let pad_write = pad_write.unwrap();
+            assert!(copy < pad_write && pad_write < publish);
+        } else {
+            assert_eq!(pad_write, None);
+        }
+    }
 }
 
 #[test]

@@ -8,7 +8,7 @@ package(default_visibility = ["//visibility:public"])
 
 filegroup(
     name = "module",
-    srcs = glob(["src/**/*.rs", "src/**/*_stock.S", "*_stock.S"]),
+    srcs = glob(["src/**/*.rs", "src/**/*_stock.S", "*_stock.S"]) + ["//replacement/exif_writer:src/saved_value.rs"],
 )
 
 filegroup(

@@ -3,6 +3,8 @@
 //! Every address is a guest address. Stack temporaries whose addresses reach a service, a
 //! callback or a retained table are taken from [`Guest::frame`]; the rest are Rust locals.
 
+use crate::saved_value::{self, Placement};
+
 /// Writer state at `0x014e9d50`: TIFF base, then the slots later passes patch.
 pub const WRITER: u32 = 0x014e_9d50;
 /// Settings at `0x014e9e3c`: mode, byte order, directory format, buffer, option.
@@ -29,7 +31,6 @@ const EXIF_IDENTIFIER: u32 = 0x011c_2af8;
 const INTEROP_VERSION: u32 = 0x011c_2b00;
 const INTEROP_R03: u32 = 0x011c_2b18;
 const TYPE_SIZES: u32 = 0x011c_2cb8;
-const LAST_DEFINED_TYPE: u32 = 12;
 const MAKER_SIGNATURE: u32 = 0x011d_0404;
 const SAVED_MASK_B: u32 = 0x011d_040c;
 const PRINTIM: u32 = 0x011d_22fc;
@@ -131,10 +132,7 @@ fn allocate<G: Guest>(g: &mut G, size: u32, cursor: &mut u32) -> u32 {
 /// `0x011c2c98`, corrected: a type above 12, which the stock table does not define, has size 1
 /// (reports/exif-writer-interface.md#declared-correction).
 pub fn type_size<G: Guest>(g: &G, value_type: u32) -> u32 {
-    if value_type > LAST_DEFINED_TYPE {
-        return 1;
-    }
-    g.r8(TYPE_SIZES.wrapping_add(value_type)) as u32
+    saved_value::type_width(value_type, |defined| g.r8(TYPE_SIZES.wrapping_add(defined)))
 }
 
 /// `0x011c2b50`.
@@ -826,20 +824,17 @@ pub fn write_saved_directory<G: Guest>(g: &mut G, source: u32, destination: u32,
                 let elements = g.r32(saved);
                 g.w32(entry + 4, elements);
                 let value = values.wrapping_add(g.r32(saved + 4));
-                if g.r32(entry + 4).wrapping_mul(type_size(g, saved_type as u32)) > 4 {
-                    g.w32(entry + 8, cursor.wrapping_sub(base));
-                    let length = g.r32(entry + 4).wrapping_mul(type_size(g, g.r16(entry + 2) as u32));
-                    g.copy_memory(cursor, value, length);
-                    #[cfg(not(exif_control_saved_values_unpadded))]
-                    let length = if length & 1 != 0 {
-                        g.w8(cursor.wrapping_add(length), 0);
-                        length + 1
-                    } else {
-                        length
-                    };
-                    cursor = cursor.wrapping_add(length);
-                } else {
-                    g.copy_memory(entry + 8, value, 4);
+                let placement = saved_value::placement(elements, type_size(g, saved_type as u32), cursor, base, !cfg!(exif_control_saved_values_unpadded));
+                match placement {
+                    Placement::Inline { length } => g.copy_memory(entry + 8, value, length),
+                    Placement::External { relative_offset, length, padding, next_cursor } => {
+                        g.w32(entry + 8, relative_offset);
+                        g.copy_memory(cursor, value, length);
+                        if let Some(address) = padding {
+                            g.w8(address, 0);
+                        }
+                        cursor = next_cursor;
+                    }
                 }
                 g.copy_memory(slot, entry, ENTRY_BYTES);
             }

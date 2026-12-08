@@ -85,6 +85,27 @@ fn detect_script_run_writes_only_the_outputs_it_is_given() {
     assert_eq!(length, 1);
 }
 
+#[test]
+fn saved_exif_policy_places_inline_and_external_values() {
+    use super::saved_value::{placement, type_width, Placement};
+    let mut reads = Vec::new();
+    assert_eq!(type_width(12, |kind| { reads.push(kind); 16 }), 16);
+    assert_eq!(type_width(13, |kind| { reads.push(kind); 0 }), 1);
+    assert_eq!(reads, vec![12]);
+    // This real accessor's undefined-type branch must not read retained memory.
+    assert_eq!(unsafe { super::output_jpeg::xm1_pipeline_image_tiff_type_size(13) }, 1);
+    assert_eq!(placement(1, 1, 0x200, 0x120, true), Placement::Inline { length: 4 });
+    assert_eq!(placement(5, 1, 0x200, 0x120, true), Placement::External {
+        relative_offset: 0xe0, length: 5, padding: Some(0x205), next_cursor: 0x206,
+    });
+    assert_eq!(placement(3, 2, 0x206, 0x120, true), Placement::External {
+        relative_offset: 0xe6, length: 6, padding: None, next_cursor: 0x20c,
+    });
+    assert_eq!(placement(5, 1, 0x200, 0x120, false), Placement::External {
+        relative_offset: 0xe0, length: 5, padding: None, next_cursor: 0x205,
+    });
+}
+
 mod resize_preview {
     use super::super::preview_publication::{publish_resize_preview, Plane};
     use super::super::shared::{Address32, ServiceCompletion};
