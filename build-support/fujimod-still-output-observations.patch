@@ -1,0 +1,1265 @@
+diff --git a/crates/emulator-devices/src/bus.rs b/crates/emulator-devices/src/bus.rs
+--- a/crates/emulator-devices/src/bus.rs
++++ b/crates/emulator-devices/src/bus.rs
+@@ -77,6 +77,12 @@
+     pub due_tick: i64,
+ }
+ 
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum ModelEvent {
++    VirtualFrame(VirtualFrameBoundary),
++    Still(crate::still_observation::Event),
++}
++
+ /// Services a runtime gives its devices.
+ pub trait Host {
+     /// Guest virtual time in the board's unit (X70: virtual timer ticks, so the
+@@ -116,12 +122,15 @@
+     }
+     /// Optional observational notification. No guest state, time, or model
+     /// effects depend on whether the runtime observes this boundary.
+-    fn virtual_frame_boundary(&mut self, _device: usize, _boundary: VirtualFrameBoundary) {}
++    fn model_event(&mut self, _device: usize, _event: ModelEvent) {}
++    fn still_observation(&self, _device: usize) -> crate::still_observation::Interest {
++        crate::still_observation::Interest::Off
++    }
+     /// The requested scanout source for a pending observation of this device.
+     fn virtual_frame_scanout(&self, _device: usize) -> Option<usize> { None }
+     /// Called at the checked normal device outcome, before dependent devices
+     /// or guest instructions can proceed. The source is observational only.
+-    fn finish_virtual_frame_dispatch(&mut self, _device: usize, _accepted: bool,
++    fn finish_model_dispatch(&mut self, _device: usize, _accepted: bool,
+         _source: Option<&dyn crate::capability::ScanoutSource>) {}
+     /// Observational output status for host tooling.
+     fn output_status(&mut self, _output: usize, _state: serde_json::Value) -> Result<(), String> {
+@@ -213,8 +222,14 @@
+         self.host.scanout(frame)
+     }
+     pub fn virtual_frame_boundary(&mut self, boundary: VirtualFrameBoundary) {
+-        self.host.virtual_frame_boundary(self.device, boundary);
++        self.host.model_event(self.device, ModelEvent::VirtualFrame(boundary));
+     }
++    pub fn still_observation(&self) -> crate::still_observation::Interest {
++        self.host.still_observation(self.device)
++    }
++    pub fn still_operation_event(&mut self, event: crate::still_observation::Event) {
++        self.host.model_event(self.device, ModelEvent::Still(event));
++    }
+     pub fn output_status(&mut self, output: usize, state: serde_json::Value) -> Result<(), String> {
+         self.host.output_status(output, state)
+     }
+diff --git a/crates/emulator-devices/src/fingerprint.rs b/crates/emulator-devices/src/fingerprint.rs
+--- a/crates/emulator-devices/src/fingerprint.rs
++++ b/crates/emulator-devices/src/fingerprint.rs
+@@ -1,6 +1,9 @@
+ //! Content identities for observational machine comparison. No host address,
+ //! clock, allocation identity or mutable borrowed bytes enter these digests.
+ use sha2::{Digest, Sha256};
++pub fn byte_sha256(bytes: &[u8]) -> [u8; 32] {
++    Sha256::digest(bytes).into()
++}
+ pub fn bytes(bytes: &[u8]) -> serde_json::Value {
+     serde_json::json!({"bytes":bytes.len(), "sha256":format!("{:x}", Sha256::digest(bytes))})
+ }
+diff --git a/crates/emulator-devices/src/lib.rs b/crates/emulator-devices/src/lib.rs
+--- a/crates/emulator-devices/src/lib.rs
++++ b/crates/emulator-devices/src/lib.rs
+@@ -22,6 +22,7 @@
+ pub mod math;
+ pub mod record;
+ pub mod signals;
++pub mod still_observation;
+ #[doc(hidden)]
+ pub mod test_host;
+ pub mod work;
+diff --git a/crates/emulator-devices/src/still_observation.rs b/crates/emulator-devices/src/still_observation.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/emulator-devices/src/still_observation.rs
+@@ -0,0 +1,112 @@
++//! Observations of the normal still model's declared operations, not a
++//! sensor, filter, physical DMA, or guest-memory readback contract.
++use crate::bus::InterruptLine;
++use serde::{Deserialize, Serialize};
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Interest { Off, Retain, CountOnly }
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum Mode { Color, ColorAndRaw }
++impl Mode {
++    pub fn from_control(control: u32) -> Option<Self> {
++        match control { 1 => Some(Self::Color), 3 => Some(Self::ColorAndRaw), _ => None }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Operation {
++    pub mode: Mode,
++    pub accepted_tick: u64,
++    pub due_tick: u64,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Extent {
++    pub address: u64,
++    pub width: u64,
++    pub height: u64,
++    pub pitch: u64,
++    pub row_bytes: u64,
++}
++impl Extent {
++    pub fn active_bytes(self) -> Option<u64> { self.height.checked_mul(self.row_bytes) }
++    pub fn span_bytes(self) -> Option<u64> { self.height.checked_mul(self.pitch) }
++    pub fn valid(self) -> bool {
++        let physical = if (0x40000000..0x80000000).contains(&self.address) { self.address - 0x40000000 } else { self.address };
++        (1..=8192).contains(&self.width) && (1..=8192).contains(&self.height)
++            && self.row_bytes != 0 && self.row_bytes <= self.pitch && physical >= 0x4000
++            && self.span_bytes().is_some_and(|n| n <= 64 * 1024 * 1024
++                && physical.checked_add(n).is_some_and(|end| end <= 0x40000000))
++    }
++    pub fn valid_output(self) -> bool { self.valid() && self.width.checked_mul(2) == Some(self.row_bytes) }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Accepted {
++    pub operation: Operation,
++    pub source: Extent,
++    pub color: Extent,
++    pub raw: Option<Extent>,
++    pub irq: InterruptLine,
++}
++impl Accepted {
++    pub fn valid(self) -> bool {
++        self.operation.accepted_tick < self.operation.due_tick && self.source.valid() && self.color.valid_output()
++            && matches!(self.irq, InterruptLine::Core { .. })
++            && match self.operation.mode {
++                Mode::Color => self.raw.is_none(),
++                Mode::ColorAndRaw => self.raw.is_some_and(Extent::valid_output),
++            }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Output {
++    pub extent: Extent,
++    pub active_bytes: u64,
++    pub sha256: [u8; 32],
++}
++impl Output {
++    /// Call only for the bytes passed to successful model writes.
++    pub fn from_written(extent: Extent, bytes: &[u8]) -> Option<Self> {
++        let active_bytes = u64::try_from(bytes.len()).ok()?;
++        if !extent.valid_output() || extent.active_bytes()? != active_bytes { return None; }
++        Some(Self { extent, active_bytes, sha256: crate::fingerprint::byte_sha256(bytes) })
++    }
++    pub fn valid(self) -> bool { self.extent.valid_output() && self.extent.active_bytes() == Some(self.active_bytes) }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Completed {
++    pub operation: Operation,
++    pub completed_tick: u64,
++    pub color: Output,
++    pub raw: Option<Output>,
++    pub status: u32,
++    pub irq: InterruptLine,
++}
++impl Completed {
++    pub fn matches(self, accepted: Accepted) -> bool {
++        self.operation == accepted.operation && self.completed_tick >= self.operation.due_tick
++            && self.status & 1 == 1 && self.irq == accepted.irq
++            && self.color.extent == accepted.color && self.color.valid()
++            && self.raw.map(|r| r.extent) == accepted.raw && self.raw.is_none_or(Output::valid)
++    }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq)]
++pub enum Event {
++    Accepted(Accepted),
++    Completed(Completed),
++    /// An actual model completion when the bounded observer cannot retain the digest.
++    CompletionOmitted { operation: Operation, completed_tick: u64 },
++    /// The normal model effects returned success but their required observation was incomplete.
++    Incomplete,
++}
+diff --git a/crates/emulator-imaging/src/exr2_isp/dma.rs b/crates/emulator-imaging/src/exr2_isp/dma.rs
+--- a/crates/emulator-imaging/src/exr2_isp/dma.rs
++++ b/crates/emulator-imaging/src/exr2_isp/dma.rs
+@@ -287,8 +287,14 @@
+         self.pixels.clear();
+     }
+     pub fn write(&mut self, cx: &mut Cx<'_>) -> Result<bool, String> {
++        self.write_with(cx, |_, _, _| ()).map(|result| result.is_some())
++    }
++    /// The observer borrows the active transfer bytes only after every write
++    /// succeeds, before normal staging retirement clears them.
++    pub fn write_with<T>(&mut self, cx: &mut Cx<'_>,
++        observed: impl FnOnce(Raster, usize, &[u8]) -> T) -> Result<Option<T>, String> {
+         if !self.ready(cx.now()) {
+-            return Ok(false);
++            return Ok(None);
+         }
+         self.check_result()?;
+         let (raster, row_bytes) = self.layout();
+@@ -309,8 +315,9 @@
+                 )?;
+             }
+         }
++        let observation = observed(r, row_bytes, &self.pixels);
+         self.cancel();
+-        Ok(true)
++        Ok(Some(observation))
+     }
+     pub fn interrupt(cx: &mut Cx<'_>, irq: Irq) {
+         if let Err(e) = irq.raise(cx) {
+diff --git a/crates/emulator-exr2-isp-output/src/still.rs b/crates/emulator-exr2-isp-output/src/still.rs
+--- a/crates/emulator-exr2-isp-output/src/still.rs
++++ b/crates/emulator-exr2-isp-output/src/still.rs
+@@ -7,9 +7,21 @@
+ use fujimod_emulator_imaging::film::{Film, still_offset};
+ use fujimod_emulator_imaging::raw::{Cfa, Packing, RawView};
+ use fujimod_emulator_devices::{Cx, Device};
++use fujimod_emulator_devices::{bus::InterruptLine, still_observation as observation};
+ use std::sync::Arc;
+ use fujimod_emulator_imaging::exr2_isp::options::still::Options;
+ 
++fn extent(raster: Raster, row_bytes: usize) -> observation::Extent {
++    observation::Extent { address: raster.address, width: raster.width as u64, height: raster.height as u64,
++        pitch: raster.pitch as u64, row_bytes: row_bytes as u64 }
++}
++
++fn observed_output(interest: observation::Interest, raster: Raster, row_bytes: usize, pixels: &[u8])
++    -> Option<observation::Output> {
++    if interest != observation::Interest::Retain { return None; }
++    observation::Output::from_written(extent(raster, row_bytes), pixels)
++}
++
+ pub struct StillProcessor {
+     r: Vec<u32>,
+     cfa: Cfa,
+@@ -41,7 +53,15 @@
+     fn valid(o: usize) -> bool {
+         matches!(o,0|0xb4..=0xf8|0x1400..=0x4bfc|0x8000..=0x805c|0x10000..=0x100fc|0x11000..=0x11ffc|0x14000..=0x160fc)
+     }
+-    fn start(&mut self, cx: &Cx<'_>, control: u32) -> Result<(), String> {
++    fn operation(&self, mode: observation::Mode) -> Option<observation::Operation> {
++        let due_tick = self.dma.deadline()?;
++        Some(observation::Operation { mode, accepted_tick: due_tick.checked_sub(self.delay)?, due_tick })
++    }
++    fn irq_line(&self) -> InterruptLine {
++        InterruptLine::Core { core: self.irq.core, line: self.irq.line }
++    }
++    fn start(&mut self, cx: &Cx<'_>, mode: observation::Mode, observe: bool)
++        -> Result<Option<observation::Accepted>, String> {
+         let r = |o: usize| self.r[(0x10000 + o) / 4];
+         let packing = if r(8) & 0x100 != 0 {
+             Packing::Packed12
+@@ -77,7 +97,7 @@
+         // declared spatial approximation preserves these latched U16 samples;
+         // RAW denoising and defect correction are not modeled. Backward,
+         // sample-aligned overlap supports the register-programmed sliding window.
+-        let raw_output = if control == 3 {
++        let raw_output = if mode == observation::Mode::ColorAndRaw {
+             let raster = Raster {
+                 address: r(0x60) as u64,
+                 width: (r(0x40) >> 16) as usize,
+@@ -202,7 +222,14 @@
+                     out,
+                 );
+             });
+-        Ok(())
++        Ok(if observe {
++            self.operation(mode).map(|operation| observation::Accepted {
++                operation, source: extent(src, packing.row_bytes(src.width)),
++                color: extent(dst, dst.width * 2),
++                raw: raw_output.map(|raster| extent(raster, raster.width * 2)),
++                irq: self.irq_line(),
++            })
++        } else { None })
+     }
+ }
+ impl Device for StillProcessor {
+@@ -256,14 +283,21 @@
+             return;
+         }
+         if o == 0x10004 {
+-            if !matches!(v, 1 | 3) {
++            let Some(mode) = observation::Mode::from_control(v as u32) else {
+                 cx.fail(format!("unknown still processor START {v:#x}"));
+                 return;
++            };
++            let observe = cx.still_observation() != observation::Interest::Off;
++            match self.start(cx, mode, observe) {
++                Ok(accepted) => {
++                    self.r[o / 4] = v as u32;
++                    if observe {
++                        cx.still_operation_event(accepted.map_or(observation::Event::Incomplete, observation::Event::Accepted));
++                    }
++                }
++                Err(e) => cx.fail(e),
+             }
+-            if let Err(e) = self.start(cx, v as u32) {
+-                cx.fail(e);
+-                return;
+-            }
++            return;
+         }
+         self.r[o / 4] = v as u32;
+     }
+@@ -275,14 +309,37 @@
+             .min()
+     }
+     fn advance(&mut self, cx: &mut Cx<'_>) {
+-        match self.dma.write(cx) {
+-            Ok(true) => {
+-                if let Err(e) = self.raw_dma.write(cx) {
+-                    cx.fail(e);
+-                    return;
+-                }
++        let interest = cx.still_observation();
++        let operation = if interest == observation::Interest::Off { None } else {
++            observation::Mode::from_control(self.r[0x10004 / 4]).and_then(|mode| self.operation(mode))
++        };
++        match self.dma.write_with(cx, |raster, row_bytes, pixels| observed_output(interest, raster, row_bytes, pixels)) {
++            Ok(Some(color)) => {
++                let raw = match self.raw_dma.write_with(cx, |raster, row_bytes, pixels| observed_output(interest, raster, row_bytes, pixels)) {
++                    Ok(raw) => raw,
++                    Err(e) => { cx.fail(e); return; }
++                };
+                 self.r[0x10084 / 4] |= 1;
+-                Transfer::interrupt(cx, self.irq)
++                let status = self.r[0x10084 / 4];
++                Transfer::interrupt(cx, self.irq);
++                if interest == observation::Interest::Off || cx.refusal().is_some() { return; }
++                let event = match operation {
++                    Some(operation) if raw.is_some() == (operation.mode == observation::Mode::ColorAndRaw) => {
++                        let completed_tick = cx.now();
++                        if interest == observation::Interest::CountOnly {
++                            observation::Event::CompletionOmitted { operation, completed_tick }
++                        } else if let Some(color) = color {
++                            let raw = raw.flatten();
++                            if raw.is_some() == (operation.mode == observation::Mode::ColorAndRaw) {
++                                observation::Event::Completed(observation::Completed {
++                                    operation, completed_tick, color, raw, status, irq: self.irq_line(),
++                                })
++                            } else { observation::Event::Incomplete }
++                        } else { observation::Event::Incomplete }
++                    }
++                    _ => observation::Event::Incomplete,
++                };
++                cx.still_operation_event(event);
+             }
+             Err(e) => cx.fail(e),
+             _ => {}
+diff --git a/crates/emulator-exr2-isp-output/src/tests/still.rs b/crates/emulator-exr2-isp-output/src/tests/still.rs
+--- a/crates/emulator-exr2-isp-output/src/tests/still.rs
++++ b/crates/emulator-exr2-isp-output/src/tests/still.rs
+@@ -201,3 +201,189 @@
+     raw_writeback_supports_eight_rows_plus_64_byte_displacement();
+     fujimod_emulator_devices::work::configure(0).unwrap();
+ }
++
++mod producer_observation {
++    use super::*;
++    use fujimod_emulator_devices::{Cx, Host, Record, bus::ModelEvent, fingerprint::byte_sha256, still_observation as obs};
++
++    struct ObservedHost {
++        inner: TestHost,
++        capacity: Option<usize>,
++        events: Vec<obs::Event>,
++        omitted: usize,
++        writes: usize,
++        fail_write: Option<usize>,
++        fail_irq: bool,
++    }
++    impl ObservedHost {
++        fn new(inner: TestHost, capacity: Option<usize>) -> Self {
++            Self { inner, capacity, events: Vec::new(), omitted: 0, writes: 0, fail_write: None, fail_irq: false }
++        }
++        fn write(&mut self, device: &mut StillProcessor, address: u64, value: u32) -> Result<(), String> {
++            let mut cx = Cx::new(self, 0, 0, 0);
++            device.write(&mut cx, address, 4, u64::from(value));
++            cx.take_refusal().map_or(Ok(()), Err)
++        }
++        fn advance(&mut self, device: &mut StillProcessor, tick: u64) -> Result<(), String> {
++            self.inner.now = tick;
++            let mut cx = Cx::new(self, 0, 0, 0);
++            device.advance(&mut cx);
++            cx.take_refusal().map_or(Ok(()), Err)
++        }
++        fn status(&mut self, device: &mut StillProcessor) -> u64 {
++            let mut cx = Cx::new(self, 0, 0, 0);
++            device.read(&mut cx, 0xfff40084, 4)
++        }
++    }
++    impl Host for ObservedHost {
++        fn now(&self) -> u64 { self.inner.now() }
++        fn schedule(&mut self, device: usize, at: u64, token: u64) { self.inner.schedule(device, at, token); }
++        fn set_irq(&mut self, line: u32, level: bool) { self.inner.set_irq(line, level); }
++        fn raise_irq(&mut self, core: usize, line: u32) -> Result<(), String> {
++            if self.fail_irq { return Err("fixture IRQ refusal".into()); }
++            self.inner.raise_irq(core, line)
++        }
++        fn ram_read(&self, address: u64, out: &mut [u8]) -> Result<(), String> { self.inner.ram_read(address, out) }
++        fn ram_write(&mut self, address: u64, bytes: &[u8]) -> Result<(), String> {
++            if self.fail_write == Some(self.writes) { return Err("fixture DMA refusal".into()); }
++            self.inner.ram_write(address, bytes)?;
++            self.writes += 1;
++            Ok(())
++        }
++        fn record(&mut self, record: Record) { self.inner.record(record); }
++        fn still_observation(&self, device: usize) -> obs::Interest {
++            match self.capacity {
++                Some(capacity) if device == 0 && self.events.len() < capacity => obs::Interest::Retain,
++                Some(_) if device == 0 => obs::Interest::CountOnly,
++                _ => obs::Interest::Off,
++            }
++        }
++        fn model_event(&mut self, device: usize, event: ModelEvent) {
++            assert_eq!(device, 0);
++            let ModelEvent::Still(event) = event else { panic!("unrelated model event"); };
++            let capacity = self.capacity.expect("disabled observer was called");
++            if self.events.len() == capacity {
++                assert!(!matches!(event, obs::Event::Completed(_)), "omitted output was hashed");
++                self.omitted += 1;
++                return;
++            }
++            self.inner.effects.push(match event {
++                obs::Event::Accepted(_) => "observed-accept",
++                obs::Event::Completed(_) => "observed-complete",
++                _ => "incomplete",
++            });
++            self.events.push(event);
++        }
++    }
++
++    fn rows(ram: &[u8], extent: obs::Extent) -> Vec<u8> {
++        let mut bytes = Vec::new();
++        for y in 0..extent.height as usize {
++            let start = extent.address as usize + y * extent.pitch as usize;
++            bytes.extend_from_slice(&ram[start..start + extent.row_bytes as usize]);
++        }
++        bytes
++    }
++    fn check_output(output: obs::Output, before: &[u8], after: &[u8]) {
++        let active = rows(after, output.extent);
++        assert_eq!(output.active_bytes, active.len() as u64);
++        assert_eq!(output.sha256, byte_sha256(&active));
++        for y in 0..output.extent.height as usize {
++            let start = output.extent.address as usize + y * output.extent.pitch as usize;
++            let padding = start + output.extent.row_bytes as usize..start + output.extent.pitch as usize;
++            assert_eq!(after[padding.clone()], before[padding]);
++        }
++    }
++
++    #[test]
++    fn actual_supported_modes_observe_only_completed_active_rows_and_signal() {
++        for (control, mode) in [(1, obs::Mode::Color), (3, obs::Mode::ColorAndRaw)] {
++            let (mut device, inner) = raw_writeback();
++            let mut host = ObservedHost::new(inner, Some(2));
++            let before = host.inner.ram.clone();
++            host.write(&mut device, 0xfff40004, control).unwrap();
++            let [obs::Event::Accepted(accepted)] = host.events.as_slice() else { panic!("missing admitted operation"); };
++            let accepted = *accepted;
++            assert!(accepted.valid());
++            assert_eq!(accepted.operation, obs::Operation { mode, accepted_tick: 0, due_tick: 4 });
++            assert_eq!(accepted.source, obs::Extent { address: 0x8040, width: 12, height: 12, pitch: 32, row_bytes: 24 });
++            assert_eq!(accepted.color, obs::Extent { address: 0x9000, width: 8, height: 8, pitch: 24, row_bytes: 16 });
++            assert_eq!(accepted.raw, (control == 3).then_some(obs::Extent { address: 0x8000, width: 12, height: 12, pitch: 32, row_bytes: 24 }));
++            host.advance(&mut device, 3).unwrap();
++            assert_eq!(host.events, [obs::Event::Accepted(accepted)]);
++            assert_eq!(host.inner.ram, before);
++            assert_eq!(host.status(&mut device), 0);
++            assert!(host.inner.irqs.is_empty());
++            host.advance(&mut device, 5).unwrap();
++            let [obs::Event::Accepted(_), obs::Event::Completed(completed)] = host.events.as_slice() else { panic!("missing completion"); };
++            assert!(completed.matches(accepted));
++            assert_eq!(completed.completed_tick, 5);
++            check_output(completed.color, &before, &host.inner.ram);
++            if let Some(raw) = completed.raw {
++                check_output(raw, &before, &host.inner.ram);
++                assert_eq!(rows(&host.inner.ram, raw.extent), rows(&before, accepted.source));
++            }
++            assert_eq!(completed.status, 1);
++            assert_eq!(host.status(&mut device), 1);
++            assert_eq!(host.inner.irqs, [(0, 61)]);
++            assert_eq!(host.inner.effects.first(), Some(&"observed-accept"));
++            assert_eq!(&host.inner.effects[host.inner.effects.len()-2..], &["irq", "observed-complete"]);
++            assert_eq!(host.inner.effects[1..host.inner.effects.len()-2], vec!["dma"; if control == 3 {20} else {8}]);
++            host.advance(&mut device, 6).unwrap();
++            assert_eq!(host.events.len(), 2);
++            assert_eq!(host.inner.irqs.len(), 1);
++        }
++    }
++
++    #[test]
++    fn observer_is_optional_and_bounded_and_repeated_mode_has_distinct_identity() {
++        let (mut device, inner) = raw_writeback();
++        let mut bounded = ObservedHost::new(inner, Some(1));
++        let (mut quiet_device, inner) = raw_writeback();
++        let mut quiet = ObservedHost::new(inner, None);
++        for (device, host) in [(&mut device, &mut bounded), (&mut quiet_device, &mut quiet)] {
++            host.write(device, 0xfff40004, 1).unwrap();
++            host.advance(device, 4).unwrap();
++        }
++        assert_eq!(bounded.events.len(), 1);
++        assert_eq!(bounded.omitted, 1);
++        assert!(quiet.events.is_empty());
++        assert_eq!(bounded.inner.ram, quiet.inner.ram);
++        assert_eq!(bounded.inner.irqs, quiet.inner.irqs);
++        assert_eq!(device.fingerprint().unwrap(), quiet_device.fingerprint().unwrap());
++        let previous = bounded.events[0];
++        bounded.capacity = Some(3);
++        bounded.write(&mut device, 0xfff40084, 1).unwrap();
++        bounded.write(&mut device, 0xfff40004, 1).unwrap();
++        bounded.advance(&mut device, 8).unwrap();
++        let [obs::Event::Accepted(first), obs::Event::Accepted(next), obs::Event::Completed(done)] = bounded.events.as_slice() else { panic!("wrong complete event sequence"); };
++        assert_eq!(previous, obs::Event::Accepted(*first));
++        assert_eq!(next.operation, obs::Operation { mode: obs::Mode::Color, accepted_tick: 4, due_tick: 8 });
++        assert_ne!(first.operation, next.operation);
++        assert!(done.matches(*next));
++    }
++
++    #[test]
++    fn unsupported_partial_color_raw_and_irq_refusals_never_emit_completed_output() {
++        let (mut device, inner) = raw_writeback();
++        let mut host = ObservedHost::new(inner, Some(4));
++        assert!(host.write(&mut device, 0xfff30010, 0).is_err());
++        assert!(host.write(&mut device, 0xfff40004, 2).is_err());
++        host.write(&mut device, 0xfff40060, 0x9000).unwrap();
++        assert!(host.write(&mut device, 0xfff40004, 3).is_err());
++        assert!(host.events.is_empty());
++        assert!(host.inner.effects.is_empty());
++        for (fail_write, fail_irq, writes, status) in [(Some(1), false, 1, 0), (Some(8), false, 8, 0), (None, true, 20, 1)] {
++            let (mut device, inner) = raw_writeback();
++            let mut host = ObservedHost::new(inner, Some(2));
++            host.fail_write = fail_write;
++            host.fail_irq = fail_irq;
++            host.write(&mut device, 0xfff40004, 3).unwrap();
++            assert!(host.advance(&mut device, 4).is_err());
++            assert_eq!(host.writes, writes);
++            assert_eq!(host.status(&mut device), status);
++            assert!(host.inner.irqs.is_empty());
++            assert!(matches!(host.events.as_slice(), [obs::Event::Accepted(_)]));
++        }
++    }
++}
+diff --git a/crates/emulator/src/board/model_events.rs b/crates/emulator/src/board/model_events.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/emulator/src/board/model_events.rs
+@@ -0,0 +1,46 @@
++use serde::{Deserialize, Serialize};
++
++pub(super) const MAX_ROWS: usize = 16384;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum Invalidation { Restore, CounterOverflow }
++
++pub(super) struct Journal<T> {
++    pub(super) capacity: usize,
++    pub(super) observed: u64,
++    pub(super) omitted: u64,
++    pub(super) invalidated: Option<Invalidation>,
++    pub(super) events: Vec<T>,
++    pending_at: usize,
++    pending: bool,
++}
++impl<T> Journal<T> {
++    pub(super) fn new(capacity: usize) -> Self {
++        Self { capacity, observed: 0, omitted: 0, invalidated: None, events: Vec::new(), pending_at: 0, pending: false }
++    }
++    pub(super) fn note(&mut self, make: impl FnOnce(u64) -> T) -> bool {
++        if self.invalidated.is_some() { return false; }
++        let Some(sequence) = self.observed.checked_add(1) else {
++            self.invalidated = Some(Invalidation::CounterOverflow);
++            return false;
++        };
++        self.observed = sequence;
++        self.pending = true;
++        let event = make(sequence);
++        if self.events.len() < self.capacity { self.events.push(event); }
++        else { self.omitted += 1; }
++        true
++    }
++    pub(super) fn retaining(&self) -> bool { self.events.len() < self.capacity }
++    pub(super) fn pending(&self) -> bool { self.pending }
++    pub(super) fn pending_rows_mut(&mut self) -> &mut [T] { &mut self.events[self.pending_at..] }
++    pub(super) fn abandon_dispatch(&mut self) {
++        self.pending_at = self.events.len();
++        self.pending = false;
++    }
++    pub(super) fn invalidate_restore(&mut self) {
++        self.invalidated = Some(Invalidation::Restore);
++        self.abandon_dispatch();
++    }
++}
+diff --git a/crates/emulator/src/board/mod.rs b/crates/emulator/src/board/mod.rs
+--- a/crates/emulator/src/board/mod.rs
++++ b/crates/emulator/src/board/mod.rs
+@@ -18,8 +18,10 @@
+ mod memory_tests;
+ pub mod mprofile;
+ pub mod observation;
++mod model_events;
+ pub mod preservation;
+ pub mod virtual_presentations;
++pub mod still_outputs;
+ #[cfg(test)]
+ mod preservation_tests;
+ mod observe;
+@@ -94,6 +96,7 @@
+     records: Vec<Record>,
+     irq_observations: Option<(usize, Vec<Value>)>,
+     virtual_presentations: Option<virtual_presentations::Recorder>,
++    still_outputs: Option<still_outputs::Recorder>,
+     console: Vec<String>,
+     frames: std::collections::BTreeMap<usize, fujimod_emulator_devices::graphics::scanout::Frame>,
+     outputs: std::collections::BTreeMap<usize, Value>,
+@@ -322,6 +325,7 @@
+             records: vec![],
+             irq_observations: None,
+             virtual_presentations: None,
++            still_outputs: None,
+             console: vec![],
+             frames: Default::default(),
+             outputs: Default::default(),
+@@ -1257,6 +1261,7 @@
+             records,
+             irq_observations,
+             virtual_presentations,
++            still_outputs,
+             console,
+             frames,
+             outputs,
+@@ -1283,6 +1288,7 @@
+             records,
+             irq_observations,
+             virtual_presentations,
++            still_outputs,
+             console,
+             frames,
+             outputs,
+@@ -1299,6 +1305,7 @@
+         // Non-bus host inputs cannot be mistaken for an exact normal device
+         // dispatch. Never sample an unfinalized boundary at this later point.
+         if let Some(recorder) = host.virtual_presentations.as_mut() { recorder.abandon_dispatch(); }
++        if let Some(recorder) = host.still_outputs.as_mut() { recorder.abandon_dispatch(); }
+         if self::continuation::fired(&self.continuation) {
+             if let Some(core) = host.active_core {
+                 continuation::finish_instruction(&*cpus[core])?;
+@@ -1527,6 +1534,7 @@
+     records: &'a mut Vec<Record>,
+     irq_observations: &'a mut Option<(usize, Vec<Value>)>,
+     virtual_presentations: &'a mut Option<virtual_presentations::Recorder>,
++    still_outputs: &'a mut Option<still_outputs::Recorder>,
+     console: &'a mut Vec<String>,
+     frames: &'a mut std::collections::BTreeMap<
+         usize,
+@@ -1673,21 +1681,33 @@
+         self.frames.insert(frame.output, frame);
+         Ok(())
+     }
+-    fn virtual_frame_boundary(&mut self, device: usize, boundary: fujimod_emulator_devices::bus::VirtualFrameBoundary) {
+-        if let Some(recorder) = self.virtual_presentations.as_mut() {
+-            recorder.note(device, boundary, self.timeline.now());
++    fn model_event(&mut self, device: usize, event: fujimod_emulator_devices::bus::ModelEvent) {
++        use fujimod_emulator_devices::bus::ModelEvent;
++        let tick = self.timeline.now();
++        match event {
++            ModelEvent::VirtualFrame(boundary) => {
++                if let Some(recorder) = self.virtual_presentations.as_mut() { recorder.note(device, boundary, tick); }
++            }
++            ModelEvent::Still(event) => {
++                if let Some(recorder) = self.still_outputs.as_mut() { recorder.note(device, event, tick); }
++            }
+         }
+     }
++    fn still_observation(&self, device: usize) -> fujimod_emulator_devices::still_observation::Interest {
++        use fujimod_emulator_devices::still_observation::Interest;
++        self.still_outputs.as_ref().map_or(Interest::Off, |recorder| recorder.interest(device))
++    }
+     fn virtual_frame_scanout(&self, device: usize) -> Option<usize> {
+         self.virtual_presentations.as_ref()?.scanout_for(device)
+     }
+-    fn finish_virtual_frame_dispatch(&mut self, device: usize, accepted: bool,
++    fn finish_model_dispatch(&mut self, device: usize, accepted: bool,
+         source: Option<&dyn fujimod_emulator_devices::capability::ScanoutSource>) {
+         let exact = self.execution_policy == ExecutionPolicy::Exact && !self.decoders.pending();
++        let accepted = accepted && self.error.is_none();
+         let tick = self.timeline.now();
+         let memory = self.memory;
+         if let Some(recorder) = self.virtual_presentations.as_mut() {
+-            recorder.finish_dispatch(device, tick, accepted && self.error.is_none(), exact, |instance| {
++            recorder.finish_dispatch(device, tick, accepted, exact, |instance| {
+                 let mut read = |address, count| {
+                     let mut bytes = vec![0; count];
+                     memory.read_host(address, &mut bytes)?;
+@@ -1696,6 +1716,9 @@
+                 virtual_presentations::sample(source, instance, &mut read)
+             });
+         }
++        if let Some(recorder) = self.still_outputs.as_mut() {
++            recorder.finish_dispatch(device, tick, accepted, exact);
++        }
+     }
+     fn output_status(&mut self, output: usize, state: Value) -> Result<(), String> {
+         self.outputs.insert(output, state);
+diff --git a/crates/emulator/src/board/bus.rs b/crates/emulator/src/board/bus.rs
+--- a/crates/emulator/src/board/bus.rs
++++ b/crates/emulator/src/board/bus.rs
+@@ -703,10 +703,11 @@
+     }
+     // The model returned and its Cx outcome is known. Observe before running
+     // even a same-tick dependent effect, which could publish different pixels.
+-    fn finish_virtual_frame_dispatch(&self, host: &mut dyn Host, device: usize, accepted: bool) {
+-        if let Some(scanout) = host.virtual_frame_scanout(device) {
+-            let source = self.device_dyn(scanout).ok().and_then(|device| device.scanout_source());
+-            host.finish_virtual_frame_dispatch(device, accepted, source);
++    fn finish_model_dispatch(&self, host: &mut dyn Host, device: usize, accepted: bool) {
++        let scanout = host.virtual_frame_scanout(device);
++        if scanout.is_some() || host.still_observation(device) != fujimod_emulator_devices::still_observation::Interest::Off {
++            let source = scanout.and_then(|id| self.device_dyn(id).ok()).and_then(|device| device.scanout_source());
++            host.finish_model_dispatch(device, accepted, source);
+         }
+     }
+     fn dispatch(
+@@ -788,7 +789,7 @@
+                 }
+                 Ok(supported)
+             })();
+-            self.finish_virtual_frame_dispatch(host, id, matches!(&outcome, Ok(true)));
++            self.finish_model_dispatch(host, id, matches!(&outcome, Ok(true)));
+             self.record_host_time(
+                 id,
+                 if value.is_some() {
+@@ -891,7 +892,7 @@
+         }
+         let outcome = Self::outcome(&mut cx);
+         drop(cx);
+-        self.finish_virtual_frame_dispatch(host, device, matches!(&outcome, Ok(true)));
++        self.finish_model_dispatch(host, device, matches!(&outcome, Ok(true)));
+         self.publication_after(device, publication);
+         self.record_host_time(
+             device,
+@@ -947,7 +948,7 @@
+                     self.windows[id].device.advance(&mut cx);
+                     let outcome = Self::outcome(&mut cx);
+                     drop(cx);
+-                    self.finish_virtual_frame_dispatch(host, id, matches!(&outcome, Ok(true)));
++                    self.finish_model_dispatch(host, id, matches!(&outcome, Ok(true)));
+                     self.record_host_time(id, "dependency", started);
+                     if outcome != Ok(true) {
+                         self.skip_refusal(
+diff --git a/crates/emulator/src/board/keyframe.rs b/crates/emulator/src/board/keyframe.rs
+--- a/crates/emulator/src/board/keyframe.rs
++++ b/crates/emulator/src/board/keyframe.rs
+@@ -114,6 +114,7 @@
+             records,
+             irq_observations,
+             virtual_presentations: _, // host-only observer, not checkpoint state
++            still_outputs: _,
+             console,
+             frames,
+             outputs,
+@@ -284,6 +285,7 @@
+             .map_err(|_| "keyframe requires a stopped board")?;
+         state.checkpoint_boundary()?;
+         if let Some(recorder) = state.virtual_presentations.as_mut() { recorder.invalidate_restore(); }
++        if let Some(recorder) = state.still_outputs.as_mut() { recorder.invalidate_restore(); }
+         if saved.hooks != self.hooks
+             || saved.observations != self.observation_topology()
+             || saved.mmio != self.mmio
+diff --git a/crates/emulator/src/board/virtual_presentations.rs b/crates/emulator/src/board/virtual_presentations.rs
+--- a/crates/emulator/src/board/virtual_presentations.rs
++++ b/crates/emulator/src/board/virtual_presentations.rs
+@@ -2,12 +2,13 @@
+ //! This is an end-of-source-dispatch compositor observation, not a physical
+ //! display latch, new guest buffer publication, or an IRQ acknowledgement.
+ use super::{Board, ExecutionPolicy};
++use super::model_events::{Journal, MAX_ROWS};
++pub use super::model_events::Invalidation;
+ use fujimod_emulator_devices::{bus::VirtualFrameBoundary, capability::ScanoutSource,
+     exr2::scanout_frame::{Frame, sha256}};
+ use serde::{Deserialize, Serialize};
+ 
+ const SCHEMA: u32 = 1;
+-const MAX_ROWS: usize = 16384;
+ 
+ #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+ #[serde(rename_all = "kebab-case")]
+@@ -40,10 +41,6 @@
+     pub sample: Sample,
+ }
+ 
+-#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+-#[serde(rename_all = "kebab-case")]
+-pub enum Invalidation { Restore, CounterOverflow }
+-
+ #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+ #[serde(deny_unknown_fields)]
+ pub struct Evidence {
+@@ -104,51 +101,45 @@
+ }
+ 
+ pub(super) struct Recorder {
+-    evidence: Evidence,
++    timing_node: usize,
++    scanout_node: usize,
++    start_tick: u64,
++    journal: Journal<Event>,
+     last: [Option<VirtualFrameBoundary>; 2],
+-    pending_at: usize,
+     counts: [u8; 2],
+-    pending: bool,
+ }
+ impl Recorder {
+     fn new(timing_node: usize, scanout_node: usize, capacity: usize, start_tick: u64) -> Self {
+-        Self { evidence: Evidence { schema: SCHEMA, timing_node, scanout_node, start_tick, end_tick: start_tick,
+-            capacity, observed: 0, omitted: 0, invalidated: None, events: Vec::new() },
+-            last: [None; 2], pending_at: 0, counts: [0; 2], pending: false }
++        Self { timing_node, scanout_node, start_tick, journal: Journal::new(capacity),
++            last: [None; 2], counts: [0; 2] }
+     }
+     pub(super) fn note(&mut self, device: usize, boundary: VirtualFrameBoundary, tick: u64) {
+-        if device != self.evidence.timing_node || self.evidence.invalidated.is_some() { return; }
+-        let Some(sequence) = self.evidence.observed.checked_add(1) else {
+-            self.evidence.invalidated = Some(Invalidation::CounterOverflow);
+-            return;
+-        };
+-        self.evidence.observed = sequence;
+-        self.pending = true;
+-        let reason = if boundary.instance >= self.last.len() || boundary.model_frame <= 0 || boundary.due_tick < 0 {
+-            Incomplete::InvalidBoundary
+-        } else {
+-            let instance = boundary.instance;
+-            // Two observations of one bank in the same source invocation
+-            // cannot be bound to separately observed pixel states.
+-            self.counts[instance] = self.counts[instance].saturating_add(1);
+-            let previous = self.last[instance].replace(boundary);
+-            if !follows(previous, boundary) { Incomplete::NonSequential }
+-            else if u64::try_from(boundary.due_tick).ok() != Some(tick) { Incomplete::ClockMismatch }
+-            else { Incomplete::UnfinalizedDispatch }
+-        };
+-        if self.evidence.events.len() < self.evidence.capacity {
+-            self.evidence.events.push(Event { sequence, boundary, observed_tick: tick, sample: Sample::incomplete(reason) });
+-        } else {
+-            self.evidence.omitted += 1; // bounded by observed, checked above
+-        }
++        if device != self.timing_node { return; }
++        let last = &mut self.last;
++        let counts = &mut self.counts;
++        self.journal.note(|sequence| {
++            let reason = if boundary.instance >= last.len() || boundary.model_frame <= 0 || boundary.due_tick < 0 {
++                Incomplete::InvalidBoundary
++            } else {
++                let instance = boundary.instance;
++                // Two observations of one bank in the same source invocation
++                // cannot be bound to separately observed pixel states.
++                counts[instance] = counts[instance].saturating_add(1);
++                let previous = last[instance].replace(boundary);
++                if !follows(previous, boundary) { Incomplete::NonSequential }
++                else if u64::try_from(boundary.due_tick).ok() != Some(tick) { Incomplete::ClockMismatch }
++                else { Incomplete::UnfinalizedDispatch }
++            };
++            Event { sequence, boundary, observed_tick: tick, sample: Sample::incomplete(reason) }
++        });
+     }
+     pub(super) fn scanout_for(&self, device: usize) -> Option<usize> {
+-        (device == self.evidence.timing_node && self.pending).then_some(self.evidence.scanout_node)
++        (device == self.timing_node && self.journal.pending()).then_some(self.scanout_node)
+     }
+     pub(super) fn finish_dispatch(&mut self, device: usize, tick: u64, accepted: bool, exact: bool,
+         mut sample: impl FnMut(usize) -> Sample) {
+         if self.scanout_for(device).is_none() { return; }
+-        for event in &mut self.evidence.events[self.pending_at..] {
++        for event in self.journal.pending_rows_mut() {
+             if !event.sample.pending() { continue; }
+             event.sample = if !accepted { Sample::incomplete(Incomplete::ModelRefused) }
+                 else if !exact { Sample::incomplete(Incomplete::UnsafeDispatch) }
+@@ -161,18 +152,19 @@
+     pub(super) fn abandon_dispatch(&mut self) {
+         // A pending row is already explicitly incomplete; do not sample it
+         // later or associate it with a later source invocation.
+-        self.pending_at = self.evidence.events.len();
++        self.journal.abandon_dispatch();
+         self.counts = [0; 2];
+-        self.pending = false;
+     }
+     pub(super) fn invalidate_restore(&mut self) {
+-        self.evidence.invalidated = Some(Invalidation::Restore);
+-        self.abandon_dispatch();
++        self.journal.invalidate_restore();
++        self.counts = [0; 2];
+     }
+     fn finish(mut self, tick: u64) -> Evidence {
+         self.abandon_dispatch();
+-        self.evidence.end_tick = tick;
+-        self.evidence
++        Evidence { schema: SCHEMA, timing_node: self.timing_node, scanout_node: self.scanout_node,
++            start_tick: self.start_tick, end_tick: tick, capacity: self.journal.capacity,
++            observed: self.journal.observed, omitted: self.journal.omitted,
++            invalidated: self.journal.invalidated, events: self.journal.events }
+     }
+ }
+ 
+diff --git a/crates/emulator/src/board/still_outputs.rs b/crates/emulator/src/board/still_outputs.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/emulator/src/board/still_outputs.rs
+@@ -0,0 +1,320 @@
++//! Producer evidence for the existing modeled still operations. Digests bind
++//! the active row bytes passed to successful model writes, not RAM readback.
++use super::{Board, ExecutionPolicy};
++use super::model_events::{Journal, MAX_ROWS};
++pub use super::model_events::Invalidation;
++use fujimod_emulator_devices::still_observation::{Accepted, Completed, Event as ModelEvent, Interest};
++use serde::{Deserialize, Serialize};
++
++const SCHEMA: u32 = 1;
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(rename_all = "kebab-case")]
++pub enum Incomplete {
++    UnfinalizedDispatch, ModelRefused, UnsafeDispatch, ClockMismatch, AmbiguousDispatch,
++    InvalidAcceptance, UnmatchedCompletion, MissingOutput,
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(tag = "status", rename_all = "kebab-case")]
++pub enum Sample {
++    Accepted { accepted: Accepted },
++    Completed { completed: Completed },
++    Incomplete { reason: Incomplete },
++}
++impl Sample {
++    fn incomplete(reason: Incomplete) -> Self { Self::Incomplete { reason } }
++}
++
++#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Event {
++    pub sequence: u64,
++    pub observed_tick: u64,
++    pub sample: Sample,
++}
++
++#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
++#[serde(deny_unknown_fields)]
++pub struct Evidence {
++    pub schema: u32,
++    pub model_node: usize,
++    pub start_tick: u64,
++    pub end_tick: u64,
++    pub capacity: usize,
++    pub observed: u64,
++    pub omitted: u64,
++    pub invalidated: Option<Invalidation>,
++    pub events: Vec<Event>,
++}
++impl Evidence {
++    pub fn validate_complete(&self) -> Result<(), String> {
++        if self.schema != SCHEMA || !(1..=MAX_ROWS).contains(&self.capacity) || self.start_tick > self.end_tick {
++            return Err("invalid still observation header".into());
++        }
++        if self.invalidated.is_some() || self.observed == 0 || self.omitted != 0
++            || self.events.len() as u64 != self.observed || self.events.len() > self.capacity {
++            return Err("still observation is empty, truncated or invalidated".into());
++        }
++        let mut active = None;
++        let mut tick = self.start_tick;
++        for (index, event) in self.events.iter().enumerate() {
++            if event.sequence != index as u64 + 1 || event.observed_tick < tick || event.observed_tick > self.end_tick {
++                return Err(format!("still event {index} has invalid sequence or clock"));
++            }
++            match event.sample {
++                Sample::Accepted { accepted } if active.is_none() && accepted.valid()
++                    && accepted.operation.accepted_tick == event.observed_tick => active = Some(accepted),
++                Sample::Completed { completed } if completed.completed_tick == event.observed_tick
++                    && active.is_some_and(|accepted| completed.matches(accepted)) => active = None,
++                _ => return Err(format!("still event {index} has no complete paired model observation")),
++            }
++            tick = event.observed_tick;
++        }
++        if active.is_some() { return Err("still operation has no observed completion".into()); }
++        Ok(())
++    }
++}
++
++pub(super) struct Recorder {
++    model_node: usize,
++    start_tick: u64,
++    journal: Journal<Event>,
++    active: Option<Accepted>,
++    pending: Option<(u64, ModelEvent)>,
++    ambiguous: bool,
++}
++impl Recorder {
++    fn new(model_node: usize, capacity: usize, start_tick: u64) -> Self {
++        Self { model_node, start_tick, journal: Journal::new(capacity), active: None, pending: None, ambiguous: false }
++    }
++    pub(super) fn interest(&self, node: usize) -> Interest {
++        if node != self.model_node || self.journal.invalidated.is_some() { Interest::Off }
++        else if self.journal.retaining() { Interest::Retain }
++        else { Interest::CountOnly }
++    }
++    pub(super) fn note(&mut self, node: usize, event: ModelEvent, tick: u64) {
++        if self.interest(node) == Interest::Off { return; }
++        if self.journal.note(|sequence| Event { sequence, observed_tick: tick,
++            sample: Sample::incomplete(Incomplete::UnfinalizedDispatch) }) {
++            self.ambiguous |= self.pending.replace((tick, event)).is_some();
++        }
++    }
++    fn sample(&mut self, event: ModelEvent, tick: u64) -> Sample {
++        match event {
++            ModelEvent::Accepted(accepted) if self.active.is_none() && accepted.valid()
++                && accepted.operation.accepted_tick == tick => {
++                self.active = Some(accepted);
++                Sample::Accepted { accepted }
++            }
++            ModelEvent::Completed(completed) if completed.completed_tick == tick
++                && self.active.is_some_and(|accepted| completed.matches(accepted)) => {
++                self.active = None;
++                Sample::Completed { completed }
++            }
++            ModelEvent::CompletionOmitted { operation, completed_tick } if completed_tick == tick
++                && self.active.is_some_and(|accepted| operation == accepted.operation && tick >= operation.due_tick) => {
++                self.active = None;
++                Sample::incomplete(Incomplete::MissingOutput)
++            }
++            ModelEvent::Accepted(_) => Sample::incomplete(Incomplete::InvalidAcceptance),
++            ModelEvent::Completed(_) | ModelEvent::CompletionOmitted { .. } => Sample::incomplete(Incomplete::UnmatchedCompletion),
++            ModelEvent::Incomplete => Sample::incomplete(Incomplete::MissingOutput),
++        }
++    }
++    pub(super) fn finish_dispatch(&mut self, node: usize, tick: u64, accepted: bool, exact: bool) {
++        if self.interest(node) == Interest::Off { return; }
++        let reason = if !accepted { Some(Incomplete::ModelRefused) }
++            else if !exact { Some(Incomplete::UnsafeDispatch) } else { None };
++        let sample = if let Some(reason) = reason {
++            if !self.journal.pending() {
++                self.journal.note(|sequence| Event { sequence, observed_tick: tick, sample: Sample::incomplete(reason) });
++            }
++            Sample::incomplete(reason)
++        } else if let Some((noted_tick, event)) = self.pending.take() {
++            if self.ambiguous { Sample::incomplete(Incomplete::AmbiguousDispatch) }
++            else if noted_tick != tick { Sample::incomplete(Incomplete::ClockMismatch) }
++            else { self.sample(event, tick) }
++        } else { return; };
++        if matches!(sample, Sample::Incomplete { .. }) { self.active = None; }
++        for row in self.journal.pending_rows_mut() { row.sample = sample; }
++        self.pending = None;
++        self.ambiguous = false;
++        self.journal.abandon_dispatch();
++    }
++    pub(super) fn abandon_dispatch(&mut self) {
++        if self.pending.take().is_some() { self.active = None; }
++        self.ambiguous = false;
++        self.journal.abandon_dispatch();
++    }
++    pub(super) fn invalidate_restore(&mut self) {
++        self.active = None;
++        self.abandon_dispatch();
++        self.journal.invalidate_restore();
++    }
++    fn finish(mut self, tick: u64) -> Evidence {
++        self.abandon_dispatch();
++        Evidence { schema: SCHEMA, model_node: self.model_node, start_tick: self.start_tick, end_tick: tick,
++            capacity: self.journal.capacity, observed: self.journal.observed, omitted: self.journal.omitted,
++            invalidated: self.journal.invalidated, events: self.journal.events }
++    }
++}
++
++impl Board {
++    pub fn begin_still_outputs(&mut self, model_node: usize, capacity: usize) -> Result<(), String> {
++        let mut state = self.state.try_borrow_mut().map_err(|_| "board is executing")?;
++        if state.active_slice.is_some() || state.parallel.is_some() || state.memory_access
++            || state.execution_policy != ExecutionPolicy::Exact || state.still_outputs.is_some()
++            || !(1..=MAX_ROWS).contains(&capacity) {
++            return Err("still outputs require a stopped exact board and a fresh bounded observer".into());
++        }
++        let tick = state.timeline.now();
++        let model = state.bus.device_dyn(model_node)?;
++        if model.name() != "exr2-isp-still-processor" || model.next_deadline(tick).is_some() {
++            return Err("still observation must start before a new admitted still operation".into());
++        }
++        state.still_outputs = Some(Recorder::new(model_node, capacity, tick));
++        Ok(())
++    }
++    pub fn finish_still_outputs(&mut self) -> Result<Evidence, String> {
++        let mut state = self.state.try_borrow_mut().map_err(|_| "board is executing")?;
++        if state.active_slice.is_some() || state.parallel.is_some() || state.memory_access {
++            return Err("still observation requires a stopped board".into());
++        }
++        let recorder = state.still_outputs.take().ok_or("no still output observation is armed")?;
++        Ok(recorder.finish(state.timeline.now()))
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use fujimod_emulator_devices::{bus::InterruptLine, exr2::irq, fingerprint::byte_sha256, still_observation::{Extent, Mode, Operation}};
++
++    fn fixture_board() -> (Board, usize) {
++        use crate::board::{bus::{Bus, Mode as BusMode}, factory::{Graph, Processor, Ram, MemoryMap, Options, Engine}, memory::BusMapping};
++        use fujimod_emulator_cpu::{Model as CpuModel, timeline::Ratio};
++        use fujimod_emulator_exr2_plan::{BuiltBoard, Model, Resources, construction::{Builder, Built, constructors}};
++        use fujimod_emulator_imaging::exr2_isp::{Irq, options::still::Options as StillOptions};
++        fujimod_emulator_models::register();
++        let mut built = BuiltBoard { graph: Default::default(), node_ids: Default::default(), core_interrupts: vec![],
++            contacts: Default::default(), resources: Default::default() };
++        let mut resources = Resources::default();
++        let Built::Device(still) = constructors().unwrap().build(Builder { name: "still", id: 0, windows: &[],
++            resources: &mut resources, built: &mut built, start_tick: 0 },
++            Model::StillProcessor { options: StillOptions { completion_ticks: 4,
++                cfa: fujimod_emulator_devices::test_host::cfa() }, irq: Irq { core: 0, line: 61 } }).unwrap()
++            else { panic!("still constructor did not produce one device"); };
++        let mut bus = Bus::new(BusMode::Strict);
++        let still = bus.register(0xfff30000, 0x16100, still).unwrap();
++        let inputs = irq::Inputs::default();
++        let controller = irq::InterruptController::new(irq::Options { arbitration: irq::Arbitration::Unique },
++            irq::Wiring { base: 0xfffb3000, inputs: inputs.clone(), enables: None, software: vec![] }).unwrap();
++        let irq_node = bus.register(0xfffb3000, 0x1000, Box::new(controller)).unwrap();
++        let graph = Graph {
++            decoders: vec![], processors: vec![Processor { rprofile: Some(Default::default()), mprofile: None,
++                model: CpuModel::CortexR5F, registers: vec![], released: true }],
++            dma_mappings: vec![BusMapping { address: 0, physical: 0, size: 0x10000, permissions: 3 }],
++            ram: vec![Ram { base: 0, size: 0x10000 }],
++            mappings: vec![MemoryMap { core: 0, address: 0, physical: 0, size: 0x10000, permissions: 7 }],
++            peripherals: vec![], instructions_per_tick: Ratio::new(1, 1).unwrap(),
++        };
++        let mut board = graph.build(Options { engine: Engine::Unicorn, translation_cache_bytes: 1 << 20 }, bus, None).unwrap();
++        board.configure_core_interrupts(0, irq_node, Box::new(inputs)).unwrap();
++        board.write_physical(0x8000, &[0; 72]).unwrap();
++        board.write_physical(0x9000, &[0xa5; 96]).unwrap();
++        for (offset, value) in [(0x38, 6 << 16 | 6), (0x44, 6), (0x48, 8), (0x50, 0x8000),
++            (0x58, 0x9000), (0x64, 5 << 16 | 5)] {
++            access(&mut board, 0xfff40000 + offset, Some(value)).unwrap();
++        }
++        access(&mut board, 0xfff38054, Some(0x1000100)).unwrap();
++        access(&mut board, 0xfff38058, Some(0x1000100)).unwrap();
++        (board, still)
++    }
++    fn access(board: &mut Board, address: u64, value: Option<u64>) -> Result<u64, String> {
++        board.state.borrow_mut().with_host(&board.cpus, |bus, host| bus.access(host, 0, 0, address, 4, value))
++    }
++    fn due(board: &mut Board, device: usize, tick: u64) {
++        let mut state = board.state.borrow_mut();
++        // Synthetic host clock input; this fixture does not exercise CPU scheduling.
++        state.timeline.advance_waiting(true, Some(tick)).unwrap();
++        assert_eq!(state.timeline.now(), tick);
++        state.with_host(&board.cpus, |bus, host| bus.event(host, device, None)).unwrap();
++    }
++
++    #[test]
++    fn actual_model_normal_bus_receipt_binds_rows_status_route_and_tick() {
++        let (mut board, model) = fixture_board();
++        let idle = board.checkpoint(None).unwrap();
++        board.begin_still_outputs(model, 2).unwrap();
++        access(&mut board, 0xfff40004, Some(1)).unwrap();
++        due(&mut board, model, 3);
++        let mut pixels = [0; 96];
++        board.read_physical(0x9000, &mut pixels).unwrap();
++        assert_eq!(pixels, [0xa5; 96]);
++        due(&mut board, model, 4);
++        assert_eq!(access(&mut board, 0xfff40084, None).unwrap(), 1);
++        board.read_physical(0x9000, &mut pixels).unwrap();
++        let evidence = board.finish_still_outputs().unwrap();
++        evidence.validate_complete().unwrap();
++        let [Event { sample: Sample::Accepted { accepted }, .. }, Event { sample: Sample::Completed { completed }, .. }] = evidence.events.as_slice()
++            else { panic!("expected exactly one admitted model operation"); };
++        assert_eq!(accepted.operation, Operation { mode: Mode::Color, accepted_tick: 0, due_tick: 4 });
++        assert_eq!(accepted.color, Extent { address: 0x9000, width: 6, height: 6, pitch: 16, row_bytes: 12 });
++        assert_eq!(completed.completed_tick, 4);
++        assert_eq!(completed.irq, InterruptLine::Core { core: 0, line: 61 });
++        let active: Vec<u8> = pixels.chunks_exact(16).flat_map(|row| row[..12].iter().copied()).collect();
++        assert_eq!(completed.color.active_bytes, 72);
++        assert_eq!(completed.color.sha256, byte_sha256(&active));
++        assert_eq!(&active[..4], &[0, 0, 128, 128]);
++        assert!(pixels.chunks_exact(16).all(|row| row[12..] == [0xa5; 4]));
++        assert_eq!(board.instruction_counts(), [0]);
++        serde_json::from_slice::<Evidence>(&serde_json::to_vec(&evidence).unwrap()).unwrap().validate_complete().unwrap();
++        let mut invalid_extent = evidence.clone();
++        let Sample::Completed { completed } = &mut invalid_extent.events[1].sample else { unreachable!() };
++        completed.color.active_bytes -= 1;
++        assert!(invalid_extent.validate_complete().is_err());
++        let mut invalid_clock = evidence.clone();
++        invalid_clock.events[1].observed_tick -= 1;
++        assert!(invalid_clock.validate_complete().is_err());
++        let observed_final = board.fingerprint().unwrap();
++        board.restore_keyframe(&idle).unwrap();
++        access(&mut board, 0xfff40004, Some(1)).unwrap();
++        due(&mut board, model, 3);
++        due(&mut board, model, 4);
++        assert_eq!(access(&mut board, 0xfff40084, None).unwrap(), 1);
++        assert_eq!(board.fingerprint().unwrap(), observed_final);
++        board.restore_keyframe(&idle).unwrap();
++        board.begin_still_outputs(model, 1).unwrap();
++        access(&mut board, 0xfff40004, Some(1)).unwrap();
++        due(&mut board, model, 4);
++        let bounded = board.finish_still_outputs().unwrap();
++        assert_eq!((bounded.observed, bounded.omitted, bounded.events.len()), (2, 1, 1));
++        assert!(matches!(bounded.events[0].sample, Sample::Accepted { .. }));
++        assert!(bounded.validate_complete().is_err());
++        board.restore_keyframe(&idle).unwrap();
++        board.begin_still_outputs(model, 2).unwrap();
++        access(&mut board, 0xfff40004, Some(1)).unwrap();
++        board.restore_keyframe(&idle).unwrap();
++        let invalid = board.finish_still_outputs().unwrap();
++        assert_eq!(invalid.invalidated, Some(Invalidation::Restore));
++        assert!(invalid.validate_complete().is_err());
++    }
++
++    #[test]
++    fn refused_and_unfinished_actual_model_dispatches_are_not_complete_evidence() {
++        let (mut board, model) = fixture_board();
++        board.begin_still_outputs(model, 2).unwrap();
++        assert!(access(&mut board, 0xfff40004, Some(2)).is_err());
++        let refused = board.finish_still_outputs().unwrap();
++        assert_eq!(refused.events[0].sample, Sample::incomplete(Incomplete::ModelRefused));
++        assert!(refused.validate_complete().is_err());
++        let (mut board, model) = fixture_board();
++        board.begin_still_outputs(model, 2).unwrap();
++        access(&mut board, 0xfff40004, Some(1)).unwrap();
++        let pending = board.finish_still_outputs().unwrap();
++        assert_eq!(pending.events.len(), 1);
++        assert!(pending.validate_complete().is_err());
++        assert!(board.begin_still_outputs(model, 2).is_err());
++    }
++}
+diff --git a/crates/emulator/src/session/mod.rs b/crates/emulator/src/session/mod.rs
+--- a/crates/emulator/src/session/mod.rs
++++ b/crates/emulator/src/session/mod.rs
+@@ -9,6 +9,7 @@
+ pub mod nand;
+ pub mod preparation;
+ pub mod scanout;
++pub mod still_outputs;
+ #[cfg(test)]
+ mod tests;
+ pub mod usb;
+diff --git a/crates/emulator/src/session/still_outputs.rs b/crates/emulator/src/session/still_outputs.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/emulator/src/session/still_outputs.rs
+@@ -0,0 +1,11 @@
++use super::Session;
++
++impl Session {
++    pub fn begin_still_outputs(&mut self, model: &str, capacity: usize) -> Result<(), String> {
++        let node = self.node(model)?;
++        self.board.begin_still_outputs(node, capacity)
++    }
++    pub fn finish_still_outputs(&mut self) -> Result<crate::board::still_outputs::Evidence, String> {
++        self.board.finish_still_outputs()
++    }
++}
