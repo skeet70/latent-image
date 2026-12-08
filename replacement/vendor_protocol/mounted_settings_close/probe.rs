@@ -1,8 +1,10 @@
 use std::{cell::RefCell, fs, io::Write};
 use xm1_power_lifecycle::{
-    area2::{Area2Lifecycle, Area2Record, AppendObservation, FirmwareVersion, SavedCounters, RECORD_BYTES},
+    application_close::{ApplicationClose, CloseIdentity, CloseRequest, CloseRequestPort, CloseReceipt, CloseReceiptPort, ReceiptRefusal, RecordingDispatch},
+    area2::{self, Area2Lifecycle, Area2Record, AppendObservation, FirmwareVersion, HeaderValidation, OrdinaryRead, OrdinaryStartup, SavedCounters, RECORD_BYTES},
     area2_codec::Area2Codec,
     record_store::{self as store, *},
+    recording_continuation::{AuxiliaryRequest, CallbackAddress, CaptureRequest, Controller, Field, FinalizeRequest, InvalidControllerState, OutputKind, Runtime, StepRequest},
     shutdown::{KernelStatus, QueueId, RequestId, ServiceMessage, Shutdown, ShutdownPhase, ShutdownRtos, TaskId, TransitionToken},
     shutdown_persistence::{close_and_request, ClosePublication},
     shutdown_requests::OwnedCompletionAddress,
@@ -42,6 +44,8 @@ enum Event {
     ExtraProgram(Bank, PageOffset),
     ExtraErase,
     Publish(RequestId, TaskId, QueueId, [u8; 12]),
+    OwnedPublish(RequestId, QueueId, TransitionToken),
+    ReceiptPublish(RequestId, QueueId, TransitionToken),
 }
 type Events = RefCell<Vec<Event>>;
 
@@ -76,6 +80,78 @@ impl ShutdownRtos for PublicationPort<'_> {
     fn set_event_flag(&mut self, _: u32, _: u32) -> Result<(), KernelStatus> { panic!("publication must not execute the continuation") }
 }
 extern "C" fn completion_address() -> i32 { panic!("completion is a publication identity only") }
+
+struct OwnedQueue<'id, 'log> {
+    events: &'log Events,
+    refuse_request: bool,
+    refuse_receipt: bool,
+    request: Option<CloseRequest<'id>>,
+    receipt: Option<CloseReceipt<'id>>,
+}
+impl<'id> CloseRequestPort<'id> for OwnedQueue<'id, '_> {
+    fn post_request(&mut self, request: CloseRequest<'id>) -> Result<(), KernelStatus> {
+        self.events.borrow_mut().push(Event::OwnedPublish(request.operation(), request.destination(), request.token()));
+        if self.refuse_request { return Err(KernelStatus(-41)); }
+        assert!(self.request.replace(request).is_none());
+        Ok(())
+    }
+}
+impl<'id> CloseReceiptPort<'id> for OwnedQueue<'id, '_> {
+    fn post_receipt(&mut self, receipt: CloseReceipt<'id>) -> Result<(), KernelStatus> {
+        self.events.borrow_mut().push(Event::ReceiptPublish(receipt.operation(), receipt.destination(), receipt.token()));
+        if self.refuse_receipt { return Err(KernelStatus(-42)); }
+        assert!(self.receipt.replace(receipt).is_none());
+        Ok(())
+    }
+}
+
+struct Recording {
+    words: [u32; 12],
+    states: [u16; 2],
+    events: Vec<(Controller, u16)>,
+    channels: Vec<bool>,
+}
+fn field_index(field: Field) -> usize {
+    match field {
+        Field::Selector => 0, Field::SavedCallback => 1, Field::Request => 2,
+        Field::ActiveSelector => 3, Field::Callback => 4, Field::OutputKind => 5,
+        Field::Required => 6, Field::Started => 7, Field::Done => 8,
+        Field::CaptureReady => 9, Field::OutputActive => 10,
+    }
+}
+fn controller_index(controller: Controller) -> usize {
+    match controller { Controller::Output => 0, Controller::Continuation => 1 }
+}
+impl Recording {
+    fn new(output: u16, continuation: u16) -> Self {
+        let mut words = [0x6c; 12];
+        // Unrelated raw message has the same operation but Snapshot selector;
+        // it must not become the typed close's request or callback owner.
+        words[field_index(Field::Selector)] = 1;
+        Self { words, states: [output, continuation], events: Vec::new(), channels: Vec::new() }
+    }
+}
+impl Runtime for Recording {
+    fn word(&self, field: Field) -> u32 { self.words[field_index(field)] }
+    fn set_word(&mut self, field: Field, value: u32) { self.words[field_index(field)] = value; }
+    fn state(&self, controller: Controller) -> u16 { self.states[controller_index(controller)] }
+    fn set_state(&mut self, controller: Controller, state: u16) { self.states[controller_index(controller)] = state; }
+    fn set_event(&mut self, controller: Controller, event: u16) { self.events.push((controller,event)); }
+    fn current_operation(&self) -> u16 { 0x13e7 }
+    fn defer_current(&mut self) { panic!("typed defer must return its own request, not notify for the unrelated raw message") }
+    fn channel_enabled(&mut self, enabled: bool) { self.channels.push(enabled); }
+    fn save_current_request(&mut self) { panic!("do not save unrelated raw Snapshot") }
+    fn clear_saved_request(&mut self) { panic!("do not clear unrelated raw request") }
+    fn step_request(&mut self, _: StepRequest) -> i32 { panic!("Close has no engine work") }
+    fn capture_request(&mut self, _: CaptureRequest) -> i32 { panic!("Close has no engine work") }
+    fn output_request(&mut self, _: OutputKind) -> i32 { panic!("Close has no engine work") }
+    fn finalize_request(&mut self, _: FinalizeRequest) -> i32 { panic!("Close has no engine work") }
+    fn auxiliary_request(&mut self, _: AuxiliaryRequest) -> i32 { panic!("Close has no engine work") }
+    fn auxiliary_state(&mut self) -> u32 { panic!("Close has no engine work") }
+    fn finish_auxiliary(&mut self) -> i32 { panic!("Close has no engine work") }
+    fn request_service_stop(&mut self) { panic!("Close has no engine work") }
+    fn callback(&mut self, _: CallbackAddress) { panic!("never dispatch a raw callback address") }
+}
 
 struct Medium<'a> {
     banks: Vec<u8>,
@@ -161,6 +237,111 @@ fn latest(entry: &mut store::Entry<'_, Medium<'_>, Stage>, service: &mut Service
     }
 }
 
+fn reject_foreign_receipt<'id>(receipt: CloseReceipt<'id>, seed_path: &str, medium_path: &str) -> CloseReceipt<'id> {
+    let mut identity = CloseIdentity::new();
+    let mut other = ApplicationClose::new(&mut identity);
+    let rejected = other.receive(receipt).unwrap_err();
+    assert_eq!(rejected.reason, ReceiptRefusal::Inactive);
+    assert_eq!(other.phase(), ShutdownPhase::Idle);
+    let events = Events::default();
+    let mut medium = Medium::open(medium_path, false, &events);
+    let mut stage = Stage::new();
+    let mut cache = CacheState::new();
+    let mut blocks = blocks();
+    let mut service = Service::new();
+    service.open(&mut stage).unwrap();
+    let area2 = register_area2(&mut service);
+    let area3 = register_area3(&mut service);
+    let mut entry = store::Entry::new(&mut medium, &mut stage, &mut blocks, &mut cache);
+    let (_, prior) = latest(&mut entry, &mut service, area2);
+    let mut working = prior;
+    let mut snapshot = prior;
+    let mut owner = Area2Lifecycle::adopt(&mut working, &mut snapshot, area2, area3);
+    let mut live: [u8; BACKING_BYTES] = regular_file(seed_path).try_into().unwrap();
+    let mut shadow = live[..HEADER_BYTES].try_into().unwrap();
+    let keys = core::array::from_fn(|index| BackupKey(index as u16));
+    let mut backing = settings::open_backing(&mut live, &mut shadow, &keys);
+    let mut queue = OwnedQueue { events: &events, refuse_request: false, refuse_receipt: false, request: None, receipt: None };
+    let publication = other.begin(rejected.receipt.token(), &mut owner, &mut backing, VERSION, &mut service, &mut entry, || (), &mut queue).unwrap();
+    assert_eq!(publication.settings.append, AppendObservation::Equal);
+    assert_eq!(publication.continuation, Ok(()));
+    assert_eq!(queue.request.as_ref().unwrap().token(), rejected.receipt.token());
+    let rejected = other.receive(rejected.receipt).unwrap_err();
+    assert_eq!(rejected.reason, ReceiptRefusal::WrongOwner);
+    assert_eq!(other.phase(), ShutdownPhase::Saving);
+    assert!(other.into_barrier().is_err());
+    println!("genuine receipt rejected by inactive and distinct pending equal-token owner; same returned receipt remains deliverable to origin");
+    rejected.receipt
+}
+
+fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut OwnedQueue<'id, '_>, scenario: &str, args: &[String]) -> bool {
+    assert_eq!(application.phase(), ShutdownPhase::Saving);
+    assert!(queue.receipt.is_none());
+    if scenario == "post-refused" {
+        assert!(queue.request.is_none());
+        println!("typed initial request publication refused; no recording receipt or barrier");
+        return false;
+    }
+    let request = queue.request.take().unwrap();
+    let token = request.token();
+    assert_eq!(request.operation(), RequestId(0x13e7));
+    let mut recording = match scenario {
+        "output-deferred" => Recording::new(1,0),
+        "continuation-deferred" => Recording::new(0,1),
+        "recording-rejected" => Recording::new(7,0),
+        _ => Recording::new(0,0),
+    };
+    let mut result = request.receive(&mut recording, queue);
+    if matches!(scenario, "output-deferred" | "continuation-deferred") {
+        let RecordingDispatch::Deferred(request) = result else { panic!("busy continuation did not defer") };
+        assert_eq!(request.token(), token);
+        assert!(queue.receipt.is_none() && queue.request.is_none());
+        assert!(recording.channels.is_empty());
+        assert_eq!(application.phase(), ShutdownPhase::Saving);
+        println!("owned request deferred; no acknowledgement or barrier; explicit later eligible dispatch of same request");
+        // Synthetic later eligibility supplied by the fixture, not automatic stock replay.
+        recording.set_state(Controller::Output, 0);
+        recording.set_state(Controller::Continuation, 0);
+        result = request.receive(&mut recording, queue);
+    }
+    if scenario == "recording-rejected" {
+        let RecordingDispatch::Rejected { request, error } = result else { panic!("invalid controller not rejected") };
+        assert_eq!(request.token(), token);
+        assert_eq!(error, InvalidControllerState { controller: Controller::Output, state: 7 });
+        assert!(queue.receipt.is_none() && recording.channels.is_empty());
+        assert_eq!(application.phase(), ShutdownPhase::Saving);
+        println!("invalid recording controller rejected same owned request; barrier unadvanced");
+        return false;
+    }
+    assert!(matches!(result, RecordingDispatch::AcknowledgementPublished(_)));
+    assert_eq!(recording.channels, [false,true]);
+    assert_eq!(recording.state(Controller::Continuation), 0);
+    assert_eq!(recording.state(Controller::Output), 5);
+    for field in [Field::Required, Field::Started, Field::Done, Field::ActiveSelector, Field::OutputActive] {
+        assert_eq!(recording.word(field), 0);
+    }
+    assert_eq!(recording.word(Field::Selector), 1);
+    assert_eq!(recording.word(Field::SavedCallback), 0x6c);
+    assert_eq!(recording.word(Field::Callback), 0x6c);
+    assert_eq!(application.phase(), ShutdownPhase::Saving);
+    if scenario == "ack-refused" {
+        assert!(matches!(result, RecordingDispatch::AcknowledgementPublished(Err(KernelStatus(-42)))));
+        assert!(queue.receipt.is_none() && queue.request.is_none());
+        println!("recording coverage completed but typed 93e7 post refused; no receipt, barrier unadvanced and no work replay");
+        return false;
+    }
+    assert!(matches!(result, RecordingDispatch::AcknowledgementPublished(Ok(()))));
+    let receipt = queue.receipt.take().unwrap();
+    assert_eq!((receipt.operation(), receipt.token()), (RequestId(0x93e7), token));
+    let receipt = if scenario == "changed" { reject_foreign_receipt(receipt, &args[4], &args[5]) } else { receipt };
+    assert_eq!(application.phase(), ShutdownPhase::Saving);
+    application.receive(receipt).unwrap();
+    assert_eq!(application.phase(), ShutdownPhase::Waiting);
+    assert!(queue.receipt.is_none() && queue.request.is_none());
+    println!("typed selector-zero coverage ignores unrelated same-opcode Snapshot; 93e7 publication remained Saving until one consuming delivery, now Waiting; not final shutdown/durability");
+    true
+}
+
 fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], jpeg: &[u8], changed: bool) -> Vec<(NumberField,NumberFieldOutcome)> {
     settings::assert_capture(settings, 1);
     settings::apply_image_size(settings, if changed { 2 } else { 1 });
@@ -197,14 +378,17 @@ fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u
 
 fn close(args: &[String]) {
     assert_eq!(args.len(), 11);
-    let changed = match args[1].as_str() {
-        "changed" | "refused" | "extra-refused" | "post-refused" => true,
+    let scenario = args[1].as_str();
+    let changed = match scenario {
+        "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" |
+        "output-deferred" | "continuation-deferred" | "recording-rejected" | "ack-refused" => true,
         "equal" => false,
         _ => panic!("scenario"),
     };
-    let refused = args[1] == "refused";
-    let extra_refused = args[1] == "extra-refused";
-    let post_refused = args[1] == "post-refused";
+    let refused = scenario == "refused";
+    let extra_refused = scenario == "extra-refused";
+    let post_refused = matches!(scenario, "post-refused" | "wire-post-refused");
+    let wire = scenario.starts_with("wire-");
     let mut image = regular_file(&args[2]);
     assert_eq!(image.len(), 16 * 1024 * 1024);
     let jpeg = regular_file(&args[3]);
@@ -244,20 +428,34 @@ fn close(args: &[String]) {
 
     let reports = change_settings_and_card(&mut settings, &mut image, &jpeg, changed);
     let mut shutdown = Shutdown::new();
+    let mut identity = CloseIdentity::new();
+    let mut application = ApplicationClose::new(&mut identity);
     let mut area2_owner = Area2Lifecycle::adopt(&mut working, &mut snapshot, area2, area3);
     let completion = OwnedCompletionAddress::from_entry(completion_address);
     let mut port = PublicationPort { events: &events, refuse: post_refused };
+    let mut queue = OwnedQueue { events: &events, refuse_request: post_refused, refuse_receipt: scenario == "ack-refused",
+        request: None, receipt: None };
     events.borrow_mut().clear();
-    let ClosePublication { settings: observation, extra: extra_result, continuation } = close_and_request(
-        &mut shutdown, TransitionToken(1), &mut area2_owner, settings.backend(), VERSION, &mut service, &mut entry,
-        || {
-            events.borrow_mut().push(Event::ExtraCommit);
-            extra_owner.commit(&mut extra_medium)
-        }, &mut port, completion).unwrap();
+    let commit_extra = || {
+        events.borrow_mut().push(Event::ExtraCommit);
+        extra_owner.commit(&mut extra_medium)
+    };
+    let ClosePublication { settings: observation, extra: extra_result, continuation } = if wire {
+        close_and_request(&mut shutdown, TransitionToken(1), &mut area2_owner, settings.backend(), VERSION,
+            &mut service, &mut entry, commit_extra, &mut port, completion)
+    } else {
+        application.begin(TransitionToken(1), &mut area2_owner, settings.backend(), VERSION,
+            &mut service, &mut entry, commit_extra, &mut queue)
+    }.unwrap();
     let event_count = events.borrow().len();
-    // A second close cannot save, commit or republish even after a post refusal.
-    assert!(close_and_request(&mut shutdown, TransitionToken(2), &mut area2_owner, settings.backend(), VERSION, &mut service, &mut entry,
-        || -> CommitOutcome { panic!("duplicate close reached extra commit") }, &mut port, completion).is_none());
+    let duplicate = || -> CommitOutcome { panic!("duplicate close reached extra commit") };
+    assert!(if wire {
+        close_and_request(&mut shutdown, TransitionToken(2), &mut area2_owner, settings.backend(), VERSION,
+            &mut service, &mut entry, duplicate, &mut port, completion)
+    } else {
+        application.begin(TransitionToken(2), &mut area2_owner, settings.backend(), VERSION,
+            &mut service, &mut entry, duplicate, &mut queue)
+    }.is_none());
     assert_eq!(events.borrow().len(), event_count);
     let page = PageOffset::new(extra::RECORD_BYTES as u32).unwrap();
     assert_eq!(extra_result, if !changed { CommitOutcome::Clean }
@@ -268,7 +466,8 @@ fn close(args: &[String]) {
     payload[8..].copy_from_slice(&completion.word().to_le_bytes());
     let mut expected_tail = vec![Event::ExtraCommit];
     if changed { expected_tail.push(Event::ExtraProgram(Bank::One, page)); }
-    expected_tail.push(Event::Publish(RequestId(0x13e7), TaskId(42), QueueId(3), payload));
+    expected_tail.push(if wire { Event::Publish(RequestId(0x13e7), TaskId(42), QueueId(3), payload) }
+        else { Event::OwnedPublish(RequestId(0x13e7), QueueId(3), TransitionToken(1)) });
     {
         let trace = events.borrow();
         let (settings_io, tail) = trace.split_at(trace.len() - expected_tail.len());
@@ -277,7 +476,17 @@ fn close(args: &[String]) {
         assert_eq!(tail, expected_tail.as_slice());
         println!("ordered close: settings I/O {settings_io:?}; then {tail:?}; extra={extra_result:?}, publication={continuation:?}; duplicate close refused");
     }
-    assert_eq!(shutdown.phase(), ShutdownPhase::Saving);
+    if wire {
+        assert_eq!(shutdown.phase(), ShutdownPhase::Saving);
+    } else {
+        let accepted = receive_close(&mut application, &mut queue, scenario, args);
+        let receipt_attempts = events.borrow().iter().filter(|event| matches!(event, Event::ReceiptPublish(..))).count();
+        assert_eq!(receipt_attempts, usize::from(!matches!(scenario,"post-refused" | "recording-rejected")));
+        match application.into_barrier() {
+            Ok(owner) => { assert!(accepted); assert_eq!(owner.phase(), ShutdownPhase::Waiting); }
+            Err(owner) => { assert!(!accepted); assert_eq!(owner.phase(), ShutdownPhase::Saving); }
+        }
+    }
     assert_eq!(observation.completion.abi(), 0);
     assert!(service.get_mut(area2).is_none() && service.get_mut(area3).is_none());
     assert_eq!(observation.append, if changed {
@@ -290,7 +499,7 @@ fn close(args: &[String]) {
     assert_eq!(medium.erases, 0);
     settings::assert_capture(&settings, if changed {2} else {1});
     settings::report_header(&mut settings, &reports, if changed {8} else {7});
-    println!("settings Close: append={:?}, program requests={}, erase requests={}, legacy completion={}, registrations area2=false area3=false; shutdown phase=Saving (publication only, no callback)",
+    println!("settings Close: append={:?}, program requests={}, erase requests={}, legacy completion={}, registrations area2=false area3=false; independent of recording acknowledgement",
         observation.append, medium.programs, medium.erases, observation.completion.abi());
     write_new(&args[6], &image);
     write_new(&args[7], &medium.banks);
@@ -299,7 +508,7 @@ fn close(args: &[String]) {
 }
 
 fn readback(args: &[String]) {
-    assert_eq!(args.len(), 3);
+    assert_eq!(args.len(), 8);
     let events = Events::default();
     let mut medium = Medium::open(&args[1], false, &events);
     let mut stage = Stage::new();
@@ -308,11 +517,70 @@ fn readback(args: &[String]) {
     let mut service = Service::new();
     service.open(&mut stage).unwrap();
     let area2 = register_area2(&mut service);
-    let (candidate, record) = latest(&mut store::Entry::new(&mut medium, &mut stage, &mut blocks, &mut cache), &mut service, area2);
+    let retained: [u8; HEADER_BYTES] = regular_file(&args[2]).try_into().unwrap();
+    let mut shadow = retained;
+    // Recognizable competing LIVE header and body, independent of both retained
+    // sources. Even a valid live checksum must not rescue a rejected shadow.
+    let mut live = [0x6b; BACKING_BYTES];
+    live[..2].copy_from_slice(&41u16.to_le_bytes());
+    live[2..4].copy_from_slice(&321u16.to_le_bytes());
+    live[14] = 0xaa;
+    live[15] = live[..15].iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte)).wrapping_neg();
+    let initial = live;
+    let keys = core::array::from_fn(|index| BackupKey(index as u16));
+    let mut backing = settings::open_backing(&mut live, &mut shadow, &keys);
+    let mut working = Area2Record([0x4c; RECORD_BYTES]);
+    let mut snapshot = Area2Record([0x5b; RECORD_BYTES]);
+    let observation = area2::restore_ordinary(&mut backing, &mut working, &mut snapshot, area2, &mut service,
+        &mut store::Entry::new(&mut medium, &mut stage, &mut blocks, &mut cache));
     assert!(medium.reads > 0);
     assert_eq!((medium.programs, medium.erases), (0,0));
-    println!("fresh record service/cache read_latest: {:?}, counters={:?}, medium reads={}", candidate, record.saved_counters(), medium.reads);
-    write_new(&args[2], &record.0);
+    settings::assert_retained_unwritten(&backing, &retained);
+    match args[5].as_str() {
+        "accepted" => {
+            let OrdinaryStartup::Restored(candidate) = observation else { panic!("accepted startup: {observation:?}") };
+            assert_eq!(working, snapshot);
+            let mut banks = [0xa5; BANK_WINDOW];
+            let mut previous = [0x5a; PREVIOUS_WINDOW];
+            let mut settings = settings::open_storage(backing, &mut banks, &mut previous);
+            settings::assert_capture(&settings, args[6].parse().unwrap());
+            settings::frame_mode(&settings, FrameNumber::Continuous);
+            let expected = NumberPair { directory: 100, file: args[7].parse().unwrap() };
+            {
+                let mut profile = HeaderNumberProfile::new(settings.backend(), |_, _| panic!("startup header read is not a write"));
+                assert_eq!(profile.read(Drive::parse(b'A').unwrap()), expected);
+            }
+            settings::assert_retained_unwritten(settings.backend(), &retained);
+            write_new(&args[4], settings.backend().live());
+            println!("fresh startup accepted: {candidate:?}, ordinary body restored into actual settings reader; independent retained header numbers={expected:?}, record numbers={:?}; no backup writes", snapshot.saved_counters());
+        }
+        rejected => {
+            let OrdinaryStartup::Rejected { read, header } = observation else { panic!("invalid startup accepted") };
+            match rejected {
+                "bad-marker" => {
+                    assert_eq!(header, HeaderValidation { marker_valid: false, checksum_valid: true });
+                    assert!(matches!(read, OrdinaryRead::Found(_)));
+                    assert_eq!(working, snapshot);
+                }
+                "bad-checksum" => {
+                    assert_eq!(header, HeaderValidation { marker_valid: true, checksum_valid: false });
+                    assert!(matches!(read, OrdinaryRead::Found(_)));
+                    assert_eq!(working, snapshot);
+                }
+                "empty" => {
+                    assert_eq!(header, HeaderValidation { marker_valid: true, checksum_valid: true });
+                    assert_eq!(read, OrdinaryRead::Empty);
+                    assert_eq!(working.0, [0x4c; RECORD_BYTES]);
+                    assert_eq!(snapshot.0, [0x5b; RECORD_BYTES]);
+                }
+                _ => panic!("startup rejection case"),
+            }
+            assert_eq!(backing.live(), &initial);
+            write_new(&args[4], backing.live());
+            println!("fresh startup rejected: {read:?}, header={header:?}; retained reset/default/custom route required, no fabricated fallback/body or backup writes");
+        }
+    }
+    write_new(&args[3], &snapshot.0);
 }
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();

@@ -1,7 +1,8 @@
-use crate::mirror::{HeaderBackupDriver, NumberField, SharedBacking, HEADER_BYTES};
+use crate::mirror::{HeaderBackupDriver, NumberField, SharedBacking, BODY_BYTES, HEADER_BYTES};
 use crate::record_store::{self as store, BlockBuffer, Callbacks, Entry, Handle, RecordMedium, Service, Staging};
 
 pub const RECORD_BYTES: usize = 0x200;
+const BODY_START: usize = 0x28;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SaveSelector { Snapshot, Close }
 impl SaveSelector {
@@ -34,6 +35,67 @@ pub struct SaveObservation { pub append: AppendObservation, pub completion: Lega
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LegacyCompletion { Completed }
 impl LegacyCompletion { pub const fn abi(self) -> i32 { 0 } }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrdinaryRead {
+    Unavailable,
+    Empty,
+    NoneValid(store::FailureOutput),
+    Found(store::Candidate),
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HeaderValidation {
+    pub marker_valid: bool,
+    pub checksum_valid: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OrdinaryStartup {
+    Restored(store::Candidate),
+    Rejected { read: OrdinaryRead, header: HeaderValidation },
+}
+
+/// Accepted ordinary boot arm only (0x6a75a4; checked-in settings service
+/// contract, adjustment-and-service-interfaces.md). The caller supplies a
+/// freshly opened record service/cache and independently retained header
+/// shadow. Header and body adoption do not write retained storage or infer
+/// rejection defaults/custom reset, selection between header sources, or
+/// any additional startup effects of the retained initializer.
+pub fn restore_ordinary<D: HeaderBackupDriver, C: Callbacks, M: RecordMedium, S: Staging, B: BlockBuffer<M>>(
+    backing: &mut SharedBacking<'_, D>,
+    working: &mut Area2Record,
+    snapshot: &mut Area2Record,
+    area2: Handle,
+    service: &mut Service<C>,
+    entry: &mut Entry<'_, M, S, B>,
+) -> OrdinaryStartup {
+    let header = *backing.shadow();
+    let validation = HeaderValidation { marker_valid: header[14] == 0xaa,
+        checksum_valid: header.iter().fold(0u8, |sum, &byte| sum.wrapping_add(byte)) == 0 };
+    let read = match service.get_mut(area2) {
+        Some(registration) if registration.area.kind == store::RecordKind::Kind2
+            && registration.area.geometry.record_bytes() == store::RecordBytes(RECORD_BYTES as u16) => {
+            match entry.read_latest(&mut registration.area, &mut registration.callbacks, None) {
+                store::Latest::Found { candidate, record } => {
+                    snapshot.0.copy_from_slice(record);
+                    working.0.copy_from_slice(&snapshot.0);
+                    if validation.marker_valid && validation.checksum_valid {
+                        let live = backing.live_mut();
+                        live[..HEADER_BYTES].copy_from_slice(&header);
+                        live[HEADER_BYTES..HEADER_BYTES + BODY_BYTES].copy_from_slice(&snapshot.0[BODY_START..BODY_START + BODY_BYTES]);
+                        return OrdinaryStartup::Restored(candidate);
+                    }
+                    OrdinaryRead::Found(candidate)
+                }
+                store::Latest::Empty => OrdinaryRead::Empty,
+                store::Latest::NoneValid { output } => OrdinaryRead::NoneValid(output),
+            }
+        }
+        _ => OrdinaryRead::Unavailable,
+    };
+    OrdinaryStartup::Rejected { read, header: validation }
+}
 
 pub struct Area2Lifecycle<'a> {
     working: &'a mut Area2Record,
@@ -88,7 +150,7 @@ pub(crate) fn prepare<D: HeaderBackupDriver>(working: &mut Area2Record, backing:
         let destination = 4 + index * 8;
         working.0[destination..destination + 6].copy_from_slice(&live[source..source + 6]);
     }
-    working.0[0x28..0x140].copy_from_slice(&live[0x10..0x128]);
+    working.0[BODY_START..BODY_START + BODY_BYTES].copy_from_slice(&live[HEADER_BYTES..HEADER_BYTES + BODY_BYTES]);
     working.0[0x1e8] = version.major;
     working.0[0x1e9] = version.minor;
 }

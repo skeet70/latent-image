@@ -89,25 +89,27 @@ fn start_remaining(runtime: &mut impl Runtime) {
     }
 }
 
-fn finish_if_covered(runtime: &mut impl Runtime) -> i32 {
+fn finish_if_covered<R: Runtime, T>(runtime: &mut R, complete: impl FnOnce(&mut R) -> T) -> Option<T> {
     if (runtime.word(Field::Required) as u8 as u32) & !runtime.word(Field::Done) != 0 {
         runtime.set_state(Controller::Continuation, 1);
-        return 0;
+        return None;
     }
     runtime.set_state(Controller::Continuation, 0);
-    runtime.callback(CallbackAddress(runtime.word(Field::Callback)));
-    runtime.clear_saved_request();
+    let completed = complete(runtime);
     runtime.channel_enabled(true);
-    1
+    Some(completed)
 }
 
-fn begin(runtime: &mut impl Runtime) -> i32 {
-    runtime.channel_enabled(false);
-    runtime.save_current_request();
+fn complete_saved(runtime: &mut impl Runtime) {
+    runtime.callback(CallbackAddress(runtime.word(Field::Callback)));
+    runtime.clear_saved_request();
+}
+
+fn reset_masks(runtime: &mut impl Runtime) {
     for field in [Field::Required, Field::Started, Field::Done] { runtime.set_word(field, 0); }
-    let selector = runtime.word(Field::Selector);
-    runtime.set_word(Field::ActiveSelector, selector);
-    runtime.set_word(Field::Callback, runtime.word(Field::SavedCallback));
+}
+
+fn configure_active(runtime: &mut impl Runtime, selector: u32) {
     let output = match selector { 0 => OutputKind::Idle, 1 => OutputKind::Snapshot, 2 => OutputKind::Second, 3 => OutputKind::Third, _ => OutputKind::Snapshot };
     runtime.set_word(Field::OutputKind, output as u32);
     match selector { 0 => runtime.set_word(Field::OutputActive, 0), 1..=3 => runtime.set_word(Field::OutputActive, 1), _ => {} }
@@ -115,28 +117,60 @@ fn begin(runtime: &mut impl Runtime) -> i32 {
         let capture = if runtime.word(Field::CaptureReady) != 1 { 2 } else { 0 };
         runtime.set_word(Field::Required, 1 | capture | if selector == 2 { 0x1c } else { 0x38 });
     }
+}
+
+fn begin(runtime: &mut impl Runtime) -> i32 {
+    runtime.channel_enabled(false);
+    runtime.save_current_request();
+    reset_masks(runtime);
+    let selector = runtime.word(Field::Selector);
+    runtime.set_word(Field::ActiveSelector, selector);
+    runtime.set_word(Field::Callback, runtime.word(Field::SavedCallback));
+    configure_active(runtime, selector);
     start_remaining(runtime);
-    finish_if_covered(runtime)
+    i32::from(finish_if_covered(runtime, complete_saved).is_some())
 }
 
 /// Processes command 0x13e7 after its payload becomes the current task 3 message.
 pub fn publish_status4(runtime: &mut impl Runtime) -> Result<(), InvalidControllerState> {
+    publish_with(runtime, |runtime| { begin(runtime); }, |runtime| runtime.defer_current())
+}
+
+/// The shared controller-4 admission/defer route. Admission is not itself
+/// completion; the admitted operation decides when coverage allows callback.
+fn publish_with<R: Runtime, T>(runtime: &mut R, admitted: impl FnOnce(&mut R) -> T,
+    deferred: impl FnOnce(&mut R) -> T) -> Result<T, InvalidControllerState> {
     runtime.set_event(Controller::Output, 3);
     match runtime.state(Controller::Output) {
         0 => {
             runtime.set_word(Field::Request, 1);
             runtime.set_event(Controller::Continuation, 1);
-            match runtime.state(Controller::Continuation) {
-                0 => { begin(runtime); }
-                1 => runtime.defer_current(),
+            let outcome = match runtime.state(Controller::Continuation) {
+                0 => admitted(runtime),
+                1 => deferred(runtime),
                 state => return Err(InvalidControllerState { controller: Controller::Continuation, state }),
-            }
+            };
             runtime.set_state(Controller::Output, 5);
+            Ok(outcome)
         }
-        1..=6 => runtime.defer_current(),
-        state => return Err(InvalidControllerState { controller: Controller::Output, state }),
+        1..=6 => Ok(deferred(runtime)),
+        state => Err(InvalidControllerState { controller: Controller::Output, state }),
     }
-    Ok(())
+}
+
+/// Portable receipt of the owned selector-0 request. Its ownership is in the
+/// caller's typed message, not the native saved-header/callback-address words.
+/// The same controller admission and coverage edge invokes its acknowledgement.
+/// No physical engine operation is required for selector 0.
+pub(crate) fn receive_owned_close<R: Runtime, T>(runtime: &mut R, acknowledge: impl FnOnce() -> T) -> Result<Option<T>, InvalidControllerState> {
+    publish_with(runtime, |runtime| {
+        runtime.channel_enabled(false);
+        reset_masks(runtime);
+        runtime.set_word(Field::ActiveSelector, 0);
+        configure_active(runtime, 0);
+        start_remaining(runtime);
+        finish_if_covered(runtime, |_| acknowledge())
+    }, |_| None)
 }
 
 fn event(runtime: &impl Runtime) -> u16 {
@@ -177,7 +211,7 @@ fn dispatch_event(runtime: &mut impl Runtime, event: u16) -> Result<i32, Invalid
         _ => {
             if (runtime.word(Field::Started) as u8 as u32) & !runtime.word(Field::Done) == 0 {
                 start_remaining(runtime);
-                finish_if_covered(runtime)
+                i32::from(finish_if_covered(runtime, complete_saved).is_some())
             } else { runtime.set_state(Controller::Continuation, 1); 0 }
         }
     };

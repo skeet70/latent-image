@@ -43,9 +43,26 @@ pub fn close_and_request<D: HeaderBackupDriver, C: Callbacks, M: RecordMedium, S
     rtos: &mut impl ShutdownRtos,
     completion: OwnedCompletionAddress,
 ) -> Option<ClosePublication<E>> {
+    close_and_publish(shutdown, token, area2, backing, version, service, entry, commit_extra,
+        || request_continuation(rtos, SaveArm::Close, completion))
+}
+
+/// Shared orderly save/extra-commit/publication transaction. The native entry
+/// encodes its callback address; the portable application owns a typed request.
+pub(crate) fn close_and_publish<D: HeaderBackupDriver, C: Callbacks, M: RecordMedium, S: Staging, B: BlockBuffer<M>, E>(
+    shutdown: &mut Shutdown,
+    token: TransitionToken,
+    area2: &mut Area2Lifecycle<'_>,
+    backing: &mut SharedBacking<'_, D>,
+    version: FirmwareVersion,
+    service: &mut Service<C>,
+    entry: &mut Entry<'_, M, S, B>,
+    commit_extra: impl FnOnce() -> E,
+    publish: impl FnOnce() -> Result<(), KernelStatus>,
+) -> Option<ClosePublication<E>> {
     let settings = shutdown.save(token, SaveArm::Close, area2, backing, version, service, entry)?;
     let extra = commit_extra();
-    let continuation = request_continuation(rtos, SaveArm::Close, completion);
+    let continuation = publish();
     Some(ClosePublication { settings, extra, continuation })
 }
 
