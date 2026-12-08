@@ -1,23 +1,38 @@
-//! Ordinary host application FRAME NO handoff. The caller supplies an already
-//! confirmed or cancelled picker selection and a separate configuration
-//! admission decision. Neither stock picker eligibility nor its message/event
-//! transport is claimed by this interface.
+//! Mounted ordinary FRAME NO confirmation and independent configuration
+//! admission. Stock menu eligibility and transport remain separate.
 
 use super::{FrameNumber, ModeChange, NumberedSaveOwner, NumberedSaveState, NumberingError, NumberProfile};
 use menu_value::{self as value, ChoiceCode, PropertyId, RowToken, ValueTables};
-use ordinary_picker::{self as controller, ImageConfigurationPort, ValuePost};
+use ordinary_picker::{self as controller, picker, ImageConfigurationPort, ValuePost};
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ValueBits};
 use xm1_settings_storage_core::{ProfileSelection, SettingsBackend, SettingsBank, SettingsConfiguration, SettingsStorage, WriteValue};
 use xm1_vendor_protocol::{filesystem_catalog::{CatalogError, EntryName, MediaPath}, filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker,
     playback_browse::MountedPhotoPlayback};
 
+#[path = "frame_number_picker.rs"]
+mod ui;
+pub use ui::{PickerEffect, PickerOpen, PickerPolicy};
+use ui::{Confirmation, FrameNumberPicker};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Selection { Back, Confirmed(RowToken) }
+pub enum PickerFault { Navigation(controller::Fault), MissingProjection, Value(value::Refusal) }
+impl From<controller::Fault> for PickerFault {
+    fn from(fault: controller::Fault) -> Self { Self::Navigation(fault) }
+}
+impl From<value::Refusal> for PickerFault {
+    fn from(fault: value::Refusal) -> Self { Self::Value(fault) }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PickerResult {
+    pub route: picker::Outcome,
+    pub highlighted: Option<FrameNumber>,
+    pub selection: Option<SelectionOutcome>,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SelectionOutcome {
     Back,
-    PendingDelivery,
     Property { persistence: PersistedPropertyWriteResult, queued: Option<FrameNumber> },
 }
 
@@ -64,21 +79,40 @@ pub struct FrameNumberApplication<'w, 'a, I: SectorIo> {
     worker: &'w mut SectorFileWorker<'a, I>,
     numbering: NumberedSaveState,
     pending: Option<PendingRequest>,
+    picker: FrameNumberPicker,
 }
 impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
     /// Cold construction from the already loaded ordinary setting; read-only.
     pub fn open<B, C: SettingsConfiguration>(worker: &'w mut SectorFileWorker<'a, I>, settings: &SettingsStorage<'_, B>,
         configuration: &C, tables: &ValueTables) -> Option<Self> {
-        Some(Self { worker, numbering: NumberedSaveState::new(FrameNumber::from_settings(settings, configuration, tables)?), pending: None })
+        Some(Self { worker, numbering: NumberedSaveState::new(FrameNumber::from_settings(settings, configuration, tables)?),
+            pending: None, picker: FrameNumberPicker::new() })
     }
 
-    /// Compare the desired projection to the applied mode, not the prior live
-    /// property. A fresh confirmation can recover an earlier refused delivery.
-    pub fn submit_selection<B: SettingsBackend, C: SettingsConfiguration>(&mut self, selection: Selection,
+    pub fn open_picker<B, C: SettingsConfiguration>(&mut self, settings: &SettingsStorage<'_, B>, configuration: &C,
+        tables: &ValueTables, policy: PickerPolicy, mut effects: impl FnMut(PickerEffect)) -> Result<PickerOpen, PickerFault> {
+        if policy.busy || self.pending.is_some() { return Ok(PickerOpen::Busy); }
+        if let Some(highlighted) = self.picker.highlighted() { return Ok(PickerOpen::AlreadyOpen(highlighted)); }
+        let desired = FrameNumber::from_settings(settings, configuration, tables).ok_or(PickerFault::MissingProjection)?;
+        Ok(self.picker.open(desired, policy, &mut effects)?)
+    }
+
+    pub fn picker_key<B: SettingsBackend, C: SettingsConfiguration>(&mut self, action: picker::PickerAction,
+        settings: &mut SettingsStorage<'_, B>, configuration: &C, tables: &ValueTables, mut policy: PickerPolicy,
+        mut effects: impl FnMut(PickerEffect)) -> Result<PickerResult, PickerFault> {
+        policy.busy |= self.pending.is_some();
+        let (route, confirmation) = self.picker.key(action, policy, &mut effects)?;
+        let selection = match confirmation {
+            Confirmation::None => None,
+            Confirmation::Back => Some(SelectionOutcome::Back),
+            Confirmation::Confirmed(token) => Some(self.commit_confirmed(token, settings, configuration, tables)?),
+        };
+        Ok(PickerResult { route, highlighted: self.picker.highlighted(), selection })
+    }
+
+    fn commit_confirmed<B: SettingsBackend, C: SettingsConfiguration>(&mut self, token: RowToken,
         settings: &mut SettingsStorage<'_, B>, configuration: &C, tables: &ValueTables,
     ) -> Result<SelectionOutcome, value::Refusal> {
-        let Selection::Confirmed(token) = selection else { return Ok(SelectionOutcome::Back); };
-        if self.pending.is_some() { return Ok(SelectionOutcome::PendingDelivery); }
         let mut assignment = Assignment { settings, configuration, tables, applied: self.numbering.mode, report: None, queued: None };
         controller::consume_value(tables, ValuePost { property: FrameNumber::PROPERTY, token }, &mut assignment)?;
         let persistence = assignment.report.unwrap();

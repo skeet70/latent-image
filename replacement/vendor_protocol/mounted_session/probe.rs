@@ -1,10 +1,12 @@
 use std::{borrow::BorrowMut, fs, io::Write};
+use menu_engine::state::RowState;
+use ordinary_picker::picker::{self, PickerAction};
 use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::SessionError};
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, ModeChange, NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState, NumberingError, SectorSaveError, SelectedPath,
     capture_save::{CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion},
-    frame_number_delivery::{Admission, DeliveryOutcome, FrameNumberApplication, Selection, SelectionOutcome}};
+    frame_number_delivery::{Admission, DeliveryOutcome, FrameNumberApplication, PickerOpen, PickerPolicy, SelectionOutcome}};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, NumberField, NumberFieldOutcome, HEADER_BYTES}};
 use xm1_vendor_protocol::{
     filesystem_catalog::{CatalogError, Drive, EntryName, MediaPath},
@@ -488,7 +490,7 @@ fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut 
     use Admission::{Accepted, Rejected};
     let (prior, next, header, expected_fields): (FrameNumber, u16, u16, &[NumberField]) = match op {
         "number-seed-cont" | "number-cont-cold" | "number-renew-assign" | "number-refused" |
-        "number-rejected" | "number-return" | "number-pending-delivery" => (Continuous, 4, 3, &[]),
+        "number-rejected" | "number-return" | "number-pending-delivery" | "number-picker-controls" => (Continuous, 4, 3, &[]),
         "number-cont-after-change" => (Continuous, 2, 1, &[]),
         "number-renew-cold" => (Renew, 2, 3, &[]),
         "number-renew-after-reset" => (Renew, 2, 0, &[]),
@@ -505,9 +507,40 @@ fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut 
     let accepted = |mode, change| DeliveryOutcome::Accepted { mode, change };
     match op {
         "number-seed-cont" | "number-cont-cold" | "number-renew-cold" | "number-cont-after-change" | "number-renew-after-reset" => {
-            assert_eq!(settings::frame_selection(&mut application, settings, Selection::Back), SelectionOutcome::Back);
+            settings::cancel_frame_value(&mut application, settings);
             settings::frame_mode(settings, prior);
             settings::assign_frame_value(&mut application, settings, u32::from(prior == Continuous), false, None);
+            assert_eq!(deliver_frame(&mut application, settings, Accepted, &mut reports), DeliveryOutcome::NoPending);
+        }
+        "number-picker-controls" => {
+            let ready = PickerPolicy::READY;
+            let busy = PickerPolicy { busy: true, ..ready };
+            let unavailable = PickerPolicy { parent: RowState::DISABLED, ..ready };
+            let renew_disabled = PickerPolicy { renew: RowState::DISABLED, ..ready };
+            let no_choices = PickerPolicy { continuous: RowState::DISABLED, ..renew_disabled };
+            assert_eq!(settings::frame_open(&mut application, settings, busy), PickerOpen::Busy);
+            assert_eq!(settings::frame_open(&mut application, settings, unavailable), PickerOpen::Unavailable);
+            assert_eq!(settings::frame_open(&mut application, settings, no_choices), PickerOpen::Unavailable);
+            assert_eq!(settings::frame_open(&mut application, settings, renew_disabled), PickerOpen::Opened(Continuous));
+            let down = settings::frame_key(&mut application, settings, PickerAction::Down, renew_disabled);
+            assert_eq!((down.selection, down.highlighted), (None, Some(Continuous)));
+            assert_eq!(settings::frame_key(&mut application, settings, PickerAction::Back, ready).selection, Some(SelectionOutcome::Back));
+
+            assert_eq!(settings::frame_open(&mut application, settings, ready), PickerOpen::Opened(Continuous));
+            for (action, desired) in [(PickerAction::Down, Renew), (PickerAction::Up, Continuous), (PickerAction::Down, Renew)] {
+                let result = settings::frame_key(&mut application, settings, action, ready);
+                assert_eq!((result.selection, result.highlighted), (None, Some(desired)));
+            }
+            let ignored = picker::Outcome::Result(picker::ActionResult(0));
+            for policy in [busy, renew_disabled, unavailable] {
+                let result = settings::frame_key(&mut application, settings, PickerAction::Ok, policy);
+                assert_eq!((result.route, result.selection, result.highlighted), (ignored, None, Some(Renew)));
+            }
+            assert_eq!(settings::frame_open(&mut application, settings, ready), PickerOpen::AlreadyOpen(Renew));
+            settings::frame_mode(settings, Continuous);
+            assert_eq!(deliver_frame(&mut application, settings, Accepted, &mut reports), DeliveryOutcome::NoPending);
+            assert_eq!(settings::frame_key(&mut application, settings, PickerAction::Back, ready).selection, Some(SelectionOutcome::Back));
+            settings::frame_mode(settings, Continuous);
             assert_eq!(deliver_frame(&mut application, settings, Accepted, &mut reports), DeliveryOutcome::NoPending);
         }
         "number-change-cont" => {
@@ -542,9 +575,12 @@ fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut 
                 assert_eq!(deliver_frame(&mut application, settings, Accepted, &mut reports), accepted(Renew, Err(NumberingError::AmbiguousInventory)));
                 assert_eq!(deliver_frame(&mut application, settings, Accepted, &mut reports), DeliveryOutcome::NoPending);
             } else if op == "number-pending-delivery" {
-                assert_eq!(settings::frame_selection(&mut application, settings, Selection::Confirmed(menu_value::RowToken::new(1))),
-                    SelectionOutcome::PendingDelivery);
-                assert_eq!(settings::frame_selection(&mut application, settings, Selection::Back), SelectionOutcome::Back);
+                assert_eq!(settings::frame_open(&mut application, settings, PickerPolicy::READY), PickerOpen::Busy);
+                for action in [PickerAction::Ok, PickerAction::Back] {
+                    let result = settings::frame_key(&mut application, settings, action, PickerPolicy::READY);
+                    assert_eq!((result.route, result.selection, result.highlighted),
+                        (picker::Outcome::Result(picker::ActionResult(0)), None, None));
+                }
                 settings::frame_mode(settings, Renew);
             }
         }

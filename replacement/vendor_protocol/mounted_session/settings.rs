@@ -1,9 +1,9 @@
 use std::{fs, io::Write};
 use menu_value as value;
-use ordinary_picker as controller;
+use ordinary_picker::{self as controller, picker::{self, PickerAction}};
 use xm1_power_lifecycle::capture_output_settings as capture;
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ReadMode, ValueBits};
-use xm1_sector_save::{FrameNumber, frame_number_delivery::{FrameNumberApplication, Selection, SelectionOutcome}};
+use xm1_sector_save::{FrameNumber, frame_number_delivery::{FrameNumberApplication, PickerEffect, PickerOpen, PickerPolicy, PickerResult, SelectionOutcome}};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
 use xm1_settings_storage_core::{self as storage, PreviousValues, ProfileSelection, SettingsBank, SettingsStorage, WriteValue,
     ConfiguredDefault, DefaultProfile, NetworkNameDefaultByte, SettingsConfiguration, StartupResavePolicy,
@@ -173,20 +173,50 @@ pub(crate) fn frame_mode(settings: &Storage<'_>, expected: FrameNumber) -> Frame
 pub(crate) fn frame_application<'w, 'a, I: SectorIo>(worker: &'w mut SectorFileWorker<'a, I>, settings: &Storage<'_>) -> FrameNumberApplication<'w, 'a, I> {
     FrameNumberApplication::open(worker, settings, &Configuration, &TABLES).unwrap()
 }
-pub(crate) fn frame_selection<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>, selection: Selection) -> SelectionOutcome {
+pub(crate) fn frame_open<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>, policy: PickerPolicy) -> PickerOpen {
     let before = settings.backend().driver().requests;
-    let result = application.submit_selection(selection, settings, &Configuration, &TABLES).unwrap();
-    if matches!(result, SelectionOutcome::Back | SelectionOutcome::PendingDelivery) {
+    let mut effects = Vec::new();
+    let result = application.open_picker(settings, &Configuration, &TABLES, policy, |effect| effects.push(effect)).unwrap();
+    assert_eq!(settings.backend().driver().requests, before);
+    if result == PickerOpen::Busy { assert!(effects.is_empty()); }
+    result
+}
+pub(crate) fn frame_key<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>, action: PickerAction, policy: PickerPolicy) -> PickerResult {
+    let before = settings.backend().driver().requests;
+    let mut effects = Vec::new();
+    let result = application.picker_key(action, settings, &Configuration, &TABLES, policy, |effect| effects.push(effect)).unwrap();
+    if !matches!(result.selection, Some(SelectionOutcome::Property { .. })) {
         assert_eq!(settings.backend().driver().requests, before);
     }
+    if result.selection.is_some() {
+        assert!(matches!(result.route, picker::Outcome::Result(picker::ActionResult(2))));
+        assert!(effects.iter().any(|effect| matches!(effect, PickerEffect::Notification(_))));
+        assert_eq!(result.highlighted, None);
+    }
+    if policy.busy { assert!(effects.is_empty()); }
     result
+}
+fn move_to<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>, desired: FrameNumber) {
+    let action = if desired == FrameNumber::Continuous { PickerAction::Up } else { PickerAction::Down };
+    let result = frame_key(application, settings, action, PickerPolicy::READY);
+    assert_eq!(result.selection, None);
+    assert_eq!(result.highlighted, Some(desired));
+}
+pub(crate) fn cancel_frame_value<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>) {
+    let PickerOpen::Opened(initial) = frame_open(application, settings, PickerPolicy::READY) else { panic!("FRAME NO open") };
+    move_to(application, settings, if initial == FrameNumber::Continuous { FrameNumber::Renew } else { FrameNumber::Continuous });
+    assert_eq!(frame_key(application, settings, PickerAction::Back, PickerPolicy::READY).selection, Some(SelectionOutcome::Back));
+    frame_mode(settings, initial);
 }
 pub(crate) fn assign_frame_value<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, settings: &mut Storage<'_>,
     token: u32, refused: bool, expected_queue: Option<FrameNumber>) {
+    let expected = if token == 1 { FrameNumber::Continuous } else { FrameNumber::Renew };
+    let PickerOpen::Opened(initial) = frame_open(application, settings, PickerPolicy::READY) else { panic!("FRAME NO open") };
+    if initial != expected { move_to(application, settings, expected); }
     let before = settings.backend().driver().failures;
     settings.backend().driver_mut().refuse_next_write = refused;
-    let SelectionOutcome::Property { persistence: report, queued } =
-        frame_selection(application, settings, Selection::Confirmed(value::RowToken::new(token))) else { panic!("ordinary FRAME NO assignment") };
+    let Some(SelectionOutcome::Property { persistence: report, queued }) =
+        frame_key(application, settings, PickerAction::Ok, PickerPolicy::READY).selection else { panic!("ordinary FRAME NO confirmation") };
     assert_eq!(queued, expected_queue);
     assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
     assert_eq!(report.property.mirror, None);
@@ -197,7 +227,6 @@ pub(crate) fn assign_frame_value<I: SectorIo>(application: &mut FrameNumberAppli
         }, synchronized: [None; HEADER_BYTES] }
     } else { storage::BodyOutcome::unchanged() }));
     assert_eq!(settings.backend().driver().failures, before + usize::from(refused));
-    let expected = if token == 1 { FrameNumber::Continuous } else { FrameNumber::Renew };
     let mode = frame_mode(settings, expected);
     println!("FRAME NO ordinary token={token}, stored={}, projected={mode:?}; body refusal={refused}; queued={queued:?}", 1 - token);
 }
