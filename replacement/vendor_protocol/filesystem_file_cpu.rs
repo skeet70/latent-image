@@ -243,6 +243,41 @@ pub fn release_chain(io: &mut impl SectorIo, layout: &Layout, bitmap: Option<Exf
     Err(FileError::Chain)
 }
 
+// Floyd's fast pointer accompanies the read cursor from the start of the chain.
+// It must meet the cursor no later than the cursor's first repeated cluster,
+// including when that repetition lands on the last requested cluster.
+#[derive(Clone, Copy)]
+struct ReadChain {
+    index: u64,
+    cluster: Cluster,
+    fast: Option<Cluster>,
+}
+
+impl ReadChain {
+    fn new(first: Cluster) -> Self {
+        Self { index: 0, cluster: first, fast: Some(first) }
+    }
+
+    fn advance(&mut self, io: &mut impl SectorIo, layout: &Layout) -> Result<(), FileError> {
+        self.cluster = filesystem_catalog::next_cluster(io, layout, self.cluster)
+            .map_err(|_| FileError::Chain)?.ok_or(FileError::Chain)?;
+        for _ in 0..2 {
+            if let Some(fast) = self.fast {
+                self.fast = match filesystem_catalog::next_cluster(io, layout, fast) {
+                    Ok(next) => next,
+                    // A broken future link, like an end marker, cannot lead
+                    // back into the prefix. The cursor still checks its own links.
+                    Err(filesystem_catalog::CatalogError::CorruptChain) => None,
+                    Err(_) => return Err(FileError::Chain),
+                };
+            }
+        }
+        if self.fast == Some(self.cluster) { return Err(FileError::Chain); }
+        self.index += 1;
+        Ok(())
+    }
+}
+
 struct OpenFile {
     handle: FileHandle,
     entry: Entry,
@@ -252,6 +287,7 @@ struct OpenFile {
     pending: bool,
     dirty: bool,
     cluster: Option<(u64, Cluster)>,
+    read_chain: Option<ReadChain>,
     cache_sector: Option<Sector>,
     cache: [u8; 2048],
 }
@@ -311,7 +347,7 @@ impl FileCpu {
         self.files[slot] = Some(OpenFile { handle, entry, mode,
             position: if mode == OpenMode::Append { entry.size.0 } else { 0 },
             allocated_bytes, pending: false, dirty: mode == OpenMode::Write,
-            cluster: None, cache_sector: None, cache: [0; 2048] });
+            cluster: None, read_chain: None, cache_sector: None, cache: [0; 2048] });
         Ok(handle)
     }
     pub fn stat(&self, handle: FileHandle) -> Result<FileStat, FileError> {
@@ -339,7 +375,11 @@ impl FileCpu {
             SeekFrom::End(_) => None,
         }.filter(|position| *position <= end).ok_or(FileError::InvalidSeek)?;
         if target < end {
-            file_cluster(io, &self.layout, file, target)?;
+            if file.mode != OpenMode::Write {
+                read_cluster(io, &self.layout, file, target, None)?;
+            } else {
+                file_cluster(io, &self.layout, file, target)?;
+            }
         }
         file.position = target;
         file.cache_sector = None;
@@ -360,6 +400,7 @@ impl FileCpu {
         let original = file.position;
         let result = read_data(io, &self.layout, file, &mut output[..requested], cancellation);
         if let Err(error) = result {
+            file.read_chain = None;
             file.position = original;
             file.cluster = None;
             file.cache_sector = None;
@@ -395,6 +436,8 @@ impl FileCpu {
                 }
                 if free < needed { return Err(FileError::NoSpace); }
             }
+            // Appended data may change links already visited by a read.
+            file.read_chain = None;
             write_data(io, &self.layout, self.bitmap, file, input, &mut outcome.bytes, cancellation)
         })();
         outcome.error = result.err();
@@ -446,11 +489,35 @@ fn file_cluster(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, po
     file.cluster = Some((target, cluster));
     Ok(cluster)
 }
+fn read_cluster(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, position: u64,
+    cancellation: Option<&FileCancellation>) -> Result<Cluster, FileError> {
+    let cluster_bytes = u64::from(layout.sector_bytes) * u64::from(layout.cluster_sectors);
+    let target = position / cluster_bytes;
+    if target >= u64::from(layout.clusters) || !valid_cluster(layout, file.entry.first_cluster) {
+        return Err(FileError::Chain);
+    }
+    if file.entry.contiguous {
+        return file_cluster(io, layout, file, position);
+    }
+    let mut chain = file.read_chain.filter(|chain| chain.index <= target)
+        .unwrap_or_else(|| ReadChain::new(file.entry.first_cluster));
+    while chain.index < target {
+        if let Some(cancellation) = cancellation { cancellation.checkpoint()?; }
+        chain.advance(io, layout)?;
+    }
+    file.read_chain = Some(chain);
+    file.cluster = Some((target, chain.cluster));
+    Ok(chain.cluster)
+}
+
 fn data_sector(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile) -> Result<Sector, FileError> {
     let position = file.position;
     let cluster = file_cluster(io, layout, file, position)?;
+    cluster_data_sector(layout, cluster, position)
+}
+fn cluster_data_sector(layout: &Layout, cluster: Cluster, position: u64) -> Result<Sector, FileError> {
     let first = filesystem_catalog::cluster_sector(layout, cluster).map_err(|_| FileError::Chain)?;
-    let page = (file.position / u64::from(layout.sector_bytes)) % u64::from(layout.cluster_sectors);
+    let page = (position / u64::from(layout.sector_bytes)) % u64::from(layout.cluster_sectors);
     Ok(Sector(first.0.checked_add(page as u32).ok_or(FileError::Chain)?))
 }
 fn read_data(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, output: &mut [u8], cancellation: &FileCancellation) -> Result<(), FileError> {
@@ -464,7 +531,9 @@ fn read_data(io: &mut impl SectorIo, layout: &Layout, file: &mut OpenFile, outpu
             file.position += (output.len() - done) as u64;
             return Ok(());
         }
-        let sector = data_sector(io, layout, file).map_err(|_| FileError::Read)?;
+        let cluster = read_cluster(io, layout, file, file.position, Some(cancellation))
+            .map_err(|error| if error == FileError::Cancelled { error } else { FileError::Read })?;
+        let sector = cluster_data_sector(layout, cluster, file.position).map_err(|_| FileError::Read)?;
         let offset = (file.position % bytes as u64) as usize;
         let count = (bytes - offset).min(output.len() - done).min((file.entry.valid_size.0 - file.position) as usize);
         if offset == 0 && count == bytes {
