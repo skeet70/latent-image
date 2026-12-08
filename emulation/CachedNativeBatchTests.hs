@@ -14,6 +14,7 @@ import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import qualified Emulation.NativeEvidence as E
+import Emulation.CacheDirectory (canonicalRoot, pruneCacheRoot)
 import Emulation.CachedNativeBatch
   ( BatchReuse (..)
   , CacheEscape
@@ -45,6 +46,7 @@ import qualified Emulation.NativeObservation as N
 import qualified Emulation.OwnedCase as O
 import Emulation.Sha256 (sha256File)
 import FujiAF.Host (ensure, get, jsonRead, list, str, withTemporary, withTemporaryAt)
+import FujiAF.StorageBudget (StorageBytes (..))
 import FujiModNativePaths (fujimodNativeCase)
 import System.Directory
   ( Permissions (..)
@@ -62,7 +64,7 @@ import System.Directory
   , setPermissions
   )
 import System.Environment (lookupEnv, setEnv, unsetEnv)
-import System.Posix.Files (createSymbolicLink, getFileStatus, getSymbolicLinkStatus, isRegularFile, isSymbolicLink)
+import System.Posix.Files (createSymbolicLink, getFileStatus, getSymbolicLinkStatus, isRegularFile, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
 import System.FilePath ((</>), takeFileName)
 
 main :: IO ()
@@ -756,37 +758,48 @@ cacheRecencyTest root runner = do
   firstPath <- O.writeBatch first firstCases
   secondPath <- O.writeBatch second secondCases
   thirdPath <- O.writeBatch third thirdCases
-  _ <- withCacheBudget "20G" $
-    cachedObservedBatchWithSince (MaintenanceInterval 0) WriteFailedResults cache runner thirdPath
-  thirdEntry <- singleEntry cache
-  thirdBytes <- treeBytes thirdEntry
-  removeDirectoryRecursive thirdEntry
-  (_, _) <- withCacheBudget "20G" $
+  (firstReuse, _) <- withCacheBudget "20G" $
     cachedObservedBatchWithSince (MaintenanceInterval 0) WriteFailedResults cache runner firstPath
+  ensure (firstReuse == BatchExecuted) "recency baseline did not publish"
   firstEntry <- singleEntry cache
-  firstBytes <- treeBytes firstEntry
-  _ <- withCacheBudget "20G" $
+  (secondReuse, _) <- withCacheBudget "20G" $
     cachedObservedBatchWithSince (MaintenanceInterval 0) WriteFailedResults cache runner secondPath
+  ensure (secondReuse == BatchExecuted) "recency second baseline did not publish"
   entries <- cacheEntries cache
   secondEntry <- case [entry | entry <- entries, takeFileName entry /= takeFileName firstEntry] of
     [entry] -> pure entry
     _ -> fail ("second publish did not add one entry: " ++ show entries)
-  secondBytes <- treeBytes secondEntry
+  let firstManifest = firstEntry </> "manifest.json"
+      secondManifest = secondEntry </> "manifest.json"
+  setFileTimesHiRes firstManifest 1000 1000
+  setFileTimesHiRes secondManifest 2000 2000
+  firstAge <- modificationTimeHiRes <$> getSymbolicLinkStatus firstManifest
+  secondAge <- modificationTimeHiRes <$> getSymbolicLinkStatus secondManifest
+  ensure (firstAge < secondAge) "fixture timestamps do not represent distinct ages"
   (hit, _) <- withCacheBudget "20G" $
     cachedObservedBatchWithSince (MaintenanceInterval 0) WriteFailedResults cache runner firstPath
   ensure (hit == BatchReused) "recency baseline did not reuse"
-  -- A republished entry is not the same size as its earlier publish: the raw report records
-  -- the case's elapsed time, so the compressed payload moves by a few bytes between runs.
-  -- Only a budget in [first + third, first + third + second) evicts second alone, and that
-  -- interval is as wide as second, so the budget takes its middle.
-  withCacheBudget (show (firstBytes + thirdBytes + secondBytes `div` 2)) $ do
-    _ <- cachedObservedBatchWithSince (MaintenanceInterval 0) WriteFailedResults cache runner thirdPath
-    firstPresent <- doesDirectoryExist firstEntry
-    secondPresent <- doesDirectoryExist secondEntry
-    thirdPresent <- doesDirectoryExist thirdEntry
-    ensure firstPresent "a recently reused entry was evicted"
-    ensure (not secondPresent) "the older entry survived the byte budget"
-    ensure thirdPresent "the newly published entry was evicted"
+  hitAge <- modificationTimeHiRes <$> getSymbolicLinkStatus firstManifest
+  olderAge <- modificationTimeHiRes <$> getSymbolicLinkStatus secondManifest
+  ensure (hitAge > olderAge && olderAge == secondAge) "reuse did not refresh only the selected manifest"
+  (thirdReuse, _) <- withCacheBudget "20G" $
+    cachedObservedBatchWithSince (MaintenanceInterval 0) WriteFailedResults cache runner thirdPath
+  ensure (thirdReuse == BatchExecuted) "recency third baseline did not publish"
+  allEntries <- cacheEntries cache
+  thirdEntry <- case filter (`notElem` [firstEntry, secondEntry]) allEntries of
+    [entry] -> pure entry
+    _ -> fail ("third publish did not add one entry: " ++ show allEntries)
+  -- Compressed reports vary in size between publications. Measure the
+  -- actual entries that maintenance will see, not a prior execution.
+  firstBytes <- treeBytes firstEntry
+  thirdBytes <- treeBytes thirdEntry
+  cacheRoot <- canonicalRoot cache
+  pruneCacheRoot cacheRoot (MaintenanceInterval 0) (StorageBytes (firstBytes + thirdBytes)) (takeFileName thirdEntry)
+  remaining <- cacheEntries cache
+  ensure (firstEntry `elem` remaining) "a recently reused entry was evicted"
+  ensure (secondEntry `notElem` remaining) "the older entry survived the byte budget"
+  ensure (thirdEntry `elem` remaining) "the newly published entry was evicted"
+  ensure (sort remaining == sort [firstEntry, thirdEntry]) "pruning left unexpected cache entries"
 
 withCacheBudget :: String -> IO a -> IO a
 withCacheBudget value action = do
