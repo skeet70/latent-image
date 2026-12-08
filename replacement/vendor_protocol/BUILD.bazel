@@ -10,7 +10,7 @@ _POWER_APPLICATION_SOURCES = [
     "debug_runtime_tests.rs",
 ]
 
-_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs", "sector_save.rs", "save_fixture_support.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs", "//replacement/file_service:src/completion.rs"]
+_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs", "sector_save.rs", "save_fixture_support.rs", "sector_save_tests.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs", "//replacement/file_service:src/completion.rs"]
 _SETTINGS_SOURCES = [
     "//replacement/settings_storage:src/" + name + ".rs"
     for name in ["lib", "projection", "field", "defaults", "default_bytes", "memory", "mirror", "custom"]
@@ -188,6 +188,16 @@ genrule(
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_sector_save --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
 )
+
+genrule(
+    name = "sector-save-test-binary",
+    srcs = ["sector_save.rs", "sector_save_tests.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
+    outs = ["sector-save-tests-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=xm1_sector_save -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+sh_test(name = "sector-save-tests", srcs = [":sector-save-test-binary"])
 
 genrule(
     name = "playback-fat-fixture-check",

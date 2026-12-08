@@ -88,6 +88,32 @@ pub struct DriverObservation {
     pub status: DeviceStatus,
 }
 
+/// The ordinary naming group's device-wide counters in the live settings header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeaderNumbers {
+    pub directory: u16,
+    pub file: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberField {
+    Directory(u16),
+    File(u16),
+}
+
+/// Acceptance of one setter, not a durability result. Synchronization reports
+/// each attempted changed backup byte (including the checksum), and advances
+/// the shadow even when a driver write fails.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberFieldOutcome {
+    Accepted { synchronized: [Option<DriverObservation>; HEADER_BYTES] },
+    Refused,
+}
+
+impl NumberFieldOutcome {
+    pub const fn accepted(&self) -> bool { matches!(self, Self::Accepted { .. }) }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MirrorOutcome {
     pub request: RequestOutcome,
@@ -406,6 +432,41 @@ impl<'a, D: HeaderBackupDriver> SharedBacking<'a, D> {
     #[inline(always)]
     pub fn synchronize_into(&mut self, observations: &mut [Option<DriverObservation>; HEADER_BYTES]) {
         self.synchronize_observing(Some(observations))
+    }
+
+    /// Read normalized counters from the live header, not the backup shadow.
+    pub fn read_numbers(&self) -> HeaderNumbers {
+        let file = u16::from_le_bytes([self.live[0], self.live[1]]);
+        let directory = u16::from_le_bytes([self.live[2], self.live[3]]);
+        HeaderNumbers {
+            directory: if directory.wrapping_sub(100) < 900 { directory } else { 100 },
+            file: if file <= 9999 { file } else { 0 },
+        }
+    }
+
+    /// Each accepted setter takes its own semaphore and synchronizes the header.
+    /// Directory zero is refused; this does not suppress a subsequent file setter.
+    pub fn set_number(&mut self, field: NumberField) -> NumberFieldOutcome {
+        let (offset, value) = match field {
+            NumberField::Directory(0) => return NumberFieldOutcome::Refused,
+            NumberField::Directory(value) => (2, value),
+            NumberField::File(value) => (0, value),
+        };
+        let synchronized = match self.task() {
+            Some(task) => {
+                let hold = self.acquire(task);
+                hold.backing.set_number_unheld(offset, value)
+            }
+            None => self.set_number_unheld(offset, value),
+        };
+        NumberFieldOutcome::Accepted { synchronized }
+    }
+
+    fn set_number_unheld(&mut self, offset: usize, value: u16) -> [Option<DriverObservation>; HEADER_BYTES] {
+        self.live[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
+        let mut synchronized = [None; HEADER_BYTES];
+        self.synchronize_into(&mut synchronized);
+        synchronized
     }
 
     /// Copies `range` into the live backing, synchronising the header it covers.

@@ -4,6 +4,7 @@ use xm1_dcf_numbering::numbering::{allocate_pair, first_group_pair, merge_profil
 use xm1_develop_save::{self as develop, SaveRequest, Services};
 use xm1_save_file_machine::machine::{FileReply, OpenMode, SaveSession, SaveWorker};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::{SessionContext, SessionError}};
+use xm1_settings_storage_core::mirror::{HeaderBackupDriver, NumberField, NumberFieldOutcome, SharedBacking};
 use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, Drive, EntryFilter, EntryName, MediaPath, Pattern};
 use xm1_vendor_protocol::filesystem_file_cpu::FileHandle;
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
@@ -31,13 +32,52 @@ impl From<CatalogError> for NumberingError {
 }
 
 /// Application profile service for the established ordinary naming group (zero).
-/// The caller supplies storage; the portable sector route establishes no camera
-/// persistence mechanism. Reset is a setting-change operation, not a save operation.
+/// Reset is a setting-change operation, not a save operation.
 pub trait NumberProfile {
     fn read(&mut self, drive: Drive) -> Pair;
     fn write(&mut self, drive: Drive, pair: Pair);
     fn reset(&mut self);
 }
+
+/// The source-established settings-header profile, shared by all drives.
+/// Each setter reports its own acceptance and backup driver observations
+/// separately from file close, task bookkeeping and any durability claim.
+pub struct HeaderNumberProfile<'b, 'a, D, R> {
+    backing: &'b mut SharedBacking<'a, D>,
+    report: R,
+}
+impl<'b, 'a, D: HeaderBackupDriver, R: FnMut(NumberField, NumberFieldOutcome)> HeaderNumberProfile<'b, 'a, D, R> {
+    pub fn new(backing: &'b mut SharedBacking<'a, D>, report: R) -> Self {
+        Self { backing, report }
+    }
+
+    fn set(&mut self, field: NumberField) -> bool {
+        let outcome = self.backing.set_number(field);
+        (self.report)(field, outcome);
+        outcome.accepted()
+    }
+}
+impl<D: HeaderBackupDriver, R: FnMut(NumberField, NumberFieldOutcome)> NumberProfile for HeaderNumberProfile<'_, '_, D, R> {
+    fn read(&mut self, _: Drive) -> Pair {
+        let numbers = self.backing.read_numbers();
+        Pair { directory: numbers.directory, file: numbers.file }
+    }
+
+    fn write(&mut self, _: Drive, pair: Pair) {
+        self.set(NumberField::Directory(pair.directory));
+        self.set(NumberField::File(pair.file));
+    }
+
+    fn reset(&mut self) {
+        if self.set(NumberField::Directory(100)) {
+            self.set(NumberField::File(0));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "sector_save_tests.rs"]
+mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameNumber { Continuous, Renew }
