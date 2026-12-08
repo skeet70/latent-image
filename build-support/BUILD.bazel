@@ -6,6 +6,7 @@ exports_files([
     "ledger-apply.sh",
     "libm-source.nix",
     "nixpkgs.nix",
+    "playback-jpeg-stages.nix",
     "repositories.bzl",
     "rules-haskell-nix.patch",
     "rust-source-boundary-test.sh",
