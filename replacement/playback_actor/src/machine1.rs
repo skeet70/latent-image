@@ -58,6 +58,33 @@ pub trait Services {
     fn media_output(&self, word: MediaOutput) -> u32;
 }
 
+/// The actual source/mode action subset needs no image-control or media-output
+/// ports. The retained Services adapter still calls exactly the same services.
+pub trait SourceModeServices {
+    fn prepare_source(&mut self) -> i32;
+    fn prepare_mode(&mut self) -> i32;
+    fn source_prelude(&mut self, prelude: SourcePrelude);
+    fn set_source_mode_state(&mut self, state: State);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourcePrelude {
+    Action13,
+    Action14,
+}
+
+impl<S: Services> SourceModeServices for S {
+    fn prepare_source(&mut self) -> i32 { self.call(Call::Fn120b40c) }
+    fn prepare_mode(&mut self) -> i32 { self.call(Call::Fn120cab0) }
+    fn source_prelude(&mut self, prelude: SourcePrelude) {
+        self.call(match prelude {
+            SourcePrelude::Action13 => Call::Fn1210250,
+            SourcePrelude::Action14 => Call::Fn12142f8,
+        });
+    }
+    fn set_source_mode_state(&mut self, state: State) { self.set_state(state); }
+}
+
 const SELECTED: i32 = 3;
 
 fn enter<S: Services>(services: &mut S, state: State, call: Call) -> i32 {
@@ -65,18 +92,18 @@ fn enter<S: Services>(services: &mut S, state: State, call: Call) -> i32 {
     services.call(call)
 }
 
-pub fn action02<S: Services>(services: &mut S) -> i32 {
-    let status = services.call(Call::Fn120cab0);
+pub fn action02<S: SourceModeServices>(services: &mut S) -> i32 {
+    let status = services.prepare_mode();
     if status != SELECTED {
-        services.set_state(State::S1);
+        services.set_source_mode_state(State::S1);
     }
     status
 }
 
-pub fn action03<S: Services>(services: &mut S) -> i32 {
-    let status = services.call(Call::Fn120cab0);
+pub fn action03<S: SourceModeServices>(services: &mut S) -> i32 {
+    let status = services.prepare_mode();
     if status == SELECTED {
-        services.set_state(State::S0);
+        services.set_source_mode_state(State::S0);
     }
     status
 }
@@ -117,8 +144,8 @@ pub fn action11<S: Services>(services: &mut S) -> i32 {
     enter(services, state, Call::Fn12142f8)
 }
 
-pub fn action12<S: Services>(services: &mut S) -> i32 {
-    let result = services.call(Call::Fn120b40c);
+pub fn action12<S: SourceModeServices>(services: &mut S) -> i32 {
+    let result = services.prepare_source();
     if cfg!(playback_control_m1_action12_result_shifted) {
         result.wrapping_add(1)
     } else {
@@ -126,14 +153,14 @@ pub fn action12<S: Services>(services: &mut S) -> i32 {
     }
 }
 
-pub fn action13<S: Services>(services: &mut S) -> i32 {
-    services.call(Call::Fn1210250);
-    services.call(Call::Fn120b40c)
+pub fn action13<S: SourceModeServices>(services: &mut S) -> i32 {
+    services.source_prelude(SourcePrelude::Action13);
+    services.prepare_source()
 }
 
-pub fn action14<S: Services>(services: &mut S) -> i32 {
-    services.call(Call::Fn12142f8);
-    services.call(Call::Fn120b40c)
+pub fn action14<S: SourceModeServices>(services: &mut S) -> i32 {
+    services.source_prelude(SourcePrelude::Action14);
+    services.prepare_source()
 }
 
 pub fn action15<S: Services>(_services: &mut S) -> i32 {

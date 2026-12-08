@@ -158,9 +158,9 @@ impl NativePlaybackContext {
     pub(crate) unsafe fn prepare_received(
         &mut self, preparation: Preparation, code: PlaybackMessageCode,
         payload: &[MaybeUninit<u8>], dispatch: impl FnOnce(&mut Self, PlaybackMachine) -> i32,
-    ) -> Result<i32, PayloadTooShort> {
-        let request = PreparationRequest::checked(preparation, code, PayloadContents::Native(payload))?;
-        Ok(ReadyPreparation { request, prior_kind: None }.dispatch(self, dispatch))
+    ) -> Result<i32, RequestError> {
+        let request = PreparationRequest::checked(preparation, code, PayloadContents::Native(payload)).map_err(RequestError::Extent)?;
+        prepare_and_dispatch(self, request, dispatch)
     }
 }
 
@@ -237,6 +237,9 @@ impl InitializedFields {
 pub enum RequestError {
     Extent(PayloadTooShort),
     UnexpectedFields,
+    /// A generic workspace selected a parameter-consuming mode after the
+    /// payload copy, output request and step update. Those effects stand.
+    MissingSelectedParameterAfterEffects,
 }
 
 #[derive(Clone, Copy)]
@@ -316,8 +319,8 @@ impl<'a> PreparationRequest<'a> {
 
     /// The opaque extent excludes the meaning of the explicitly supplied
     /// words: those values are inserted at their known offsets during copy.
-    /// Portable mode 0144 snapshots the prior kind before preparation effects;
-    /// the parameter may be omitted when that kind selects no event.
+    /// For mode 0144 the parameter may be omitted when the prior kind sampled
+    /// during preparation selects no event.
     pub fn from_parts(preparation: Preparation, code: PlaybackMessageCode,
         opaque: &'a [MaybeUninit<u8>], fields: InitializedFields) -> Result<Self, RequestError> {
         let request = Self::checked(preparation, code, PayloadContents::Parts { opaque, fields }).map_err(RequestError::Extent)?;
@@ -325,21 +328,21 @@ impl<'a> PreparationRequest<'a> {
         Ok(request)
     }
 
-    pub(crate) fn ready(self, workspace: &impl PreparationWorkspace) -> Result<ReadyPreparation<'a>, RequestError> {
-        // An opaque portable 0144 request is checked against the same queue
-        // workspace before any action. This captures its prior kind, rather
-        // than reading an absent parameter when the kind is unselected.
-        let prior_kind = if let (Preparation::Mode, 0x0144, PayloadContents::Parts { fields, .. }) =
-            (self.preparation, self.code.wire(), self.contents) {
-            let kind = workspace.prior_mode_kind();
-            if matches!(kind, 0x87 | 0x88) && fields == InitializedFields::None {
-                return Err(RequestError::UnexpectedFields);
-            }
-            Some(kind)
-        } else {
-            None
-        };
-        Ok(ReadyPreparation { request: self, prior_kind })
+    pub(crate) fn code(&self) -> PlaybackMessageCode { self.code }
+
+    fn parameter_available(&self) -> bool {
+        !matches!(self.contents, PayloadContents::Parts { fields: InitializedFields::None, .. })
+    }
+
+    /// Only the ordinary receiver can reserve this stable, owner-held kind
+    /// across the action. A generic workspace must instead sample it after
+    /// the preceding preparation effects.
+    pub(crate) fn check_stable_kind(&self, kind: u32) -> Result<(), RequestError> {
+        if matches!((self.preparation, self.code.wire(), kind), (Preparation::Mode, 0x0144, 0x87 | 0x88)) &&
+            !self.parameter_available() {
+            return Err(RequestError::UnexpectedFields);
+        }
+        Ok(())
     }
 
     fn copy_payload(&self, workspace: &mut impl PreparationWorkspace, offset: usize, length: usize) {
@@ -496,7 +499,7 @@ fn prepare_source(workspace: &mut impl PreparationWorkspace, request: &Preparati
     }
 }
 
-fn prepare_mode(workspace: &mut impl PreparationWorkspace, request: &PreparationRequest<'_>, prior_kind: Option<u32>) -> Option<ModeSelector> {
+fn prepare_mode(workspace: &mut impl PreparationWorkspace, request: &PreparationRequest<'_>) -> Result<Option<ModeSelector>, RequestError> {
     use PayloadWord as W;
     let code = request.code.wire();
     if (0x0142..=0x0144).contains(&code) {
@@ -512,21 +515,17 @@ fn prepare_mode(workspace: &mut impl PreparationWorkspace, request: &Preparation
                 copy_mode_word(workspace, request, 0x20, W::Parameter);
                 ModeSelector::Request143
             }
-            _ => match prior_kind.unwrap_or_else(|| workspace.prior_mode_kind()) {
-                0x87 => {
-                    copy_mode_word(workspace, request, 0x1c, W::Parameter);
-                    ModeSelector::Request144Kind87
-                }
-                0x88 => {
-                    copy_mode_word(workspace, request, 0x1c, W::Parameter);
-                    ModeSelector::Request144Kind88
-                }
-                _ => return None,
-            },
+            _ => {
+                let kind = workspace.prior_mode_kind();
+                if !matches!(kind, 0x87 | 0x88) { return Ok(None); }
+                if !request.parameter_available() { return Err(RequestError::MissingSelectedParameterAfterEffects); }
+                copy_mode_word(workspace, request, 0x1c, W::Parameter);
+                if kind == 0x87 { ModeSelector::Request144Kind87 } else { ModeSelector::Request144Kind88 }
+            }
         };
-        Some(event)
+        Ok(Some(event))
     } else if code & 0x7f00 == 0x0100 {
-        match code {
+        Ok(match code {
             0x0103..=0x0119 => {
                 request.copy_payload(workspace, 0xd0, 0xc4);
                 copy_mode_word(workspace, request, 0x1c, W::Parameter);
@@ -543,7 +542,7 @@ fn prepare_mode(workspace: &mut impl PreparationWorkspace, request: &Preparation
                 Some(ModeSelector::Request102)
             }
             _ => None,
-        }
+        })
     } else {
         let event = match code {
             0x2a09 => {
@@ -556,39 +555,29 @@ fn prepare_mode(workspace: &mut impl PreparationWorkspace, request: &Preparation
             }
             _ => ModeSelector::Other,
         };
-        Some(event)
+        Ok(Some(event))
     }
 }
 
 /// Prepare the current message, publish any selected event, and return the nested
 /// dispatcher's result. An unselected message returns zero without dispatch.
+/// A generic opaque mode request can refuse late if the sampled kind requires
+/// an omitted parameter; its preceding copy/output/step effects remain.
 pub fn prepare_and_dispatch<W: PreparationWorkspace>(
     workspace: &mut W,
     request: PreparationRequest<'_>,
     dispatch: impl FnOnce(&mut W, PlaybackMachine) -> i32,
 ) -> Result<i32, RequestError> {
-    Ok(request.ready(workspace)?.dispatch(workspace, dispatch))
-}
-
-pub(crate) struct ReadyPreparation<'a> {
-    request: PreparationRequest<'a>,
-    prior_kind: Option<u32>,
-}
-impl ReadyPreparation<'_> {
-    pub(crate) fn dispatch<W: PreparationWorkspace>(self, workspace: &mut W,
-        dispatch: impl FnOnce(&mut W, PlaybackMachine) -> i32) -> i32 {
-        let request = self.request;
-        let (machine, selected) = match request.preparation {
-            Preparation::Source => (PlaybackMachine(0), prepare_source(workspace, &request).map(|event| event as u16)),
-            Preparation::Mode => (PlaybackMachine(11), prepare_mode(workspace, &request, self.prior_kind).map(|event| event as u16)),
-        };
-        drop(request);
-        if let Some(event) = selected {
-            workspace.set_machine_event(machine, PlaybackMachineEvent(event));
-            dispatch(workspace, machine)
-        } else {
-            0
-        }
+    let (machine, selected) = match request.preparation {
+        Preparation::Source => (PlaybackMachine(0), prepare_source(workspace, &request).map(|event| event as u16)),
+        Preparation::Mode => (PlaybackMachine(11), prepare_mode(workspace, &request)?.map(|event| event as u16)),
+    };
+    drop(request);
+    if let Some(event) = selected {
+        workspace.set_machine_event(machine, PlaybackMachineEvent(event));
+        Ok(dispatch(workspace, machine))
+    } else {
+        Ok(0)
     }
 }
 
@@ -605,6 +594,7 @@ mod tests {
         cancelled: bool,
         work_mode: PlaybackWorkMode,
         output_requests: usize,
+        kind_after_output: Option<u32>,
         preset: bool,
         preset_calls: usize,
         dispatches: usize,
@@ -619,6 +609,7 @@ mod tests {
                 cancelled: false,
                 work_mode: PlaybackWorkMode::One,
                 output_requests: 0,
+                kind_after_output: None,
                 preset: false,
                 preset_calls: 0,
                 dispatches: 0,
@@ -663,7 +654,14 @@ mod tests {
         }
         fn set_cancelled(&mut self, cancelled: bool) { self.cancelled = cancelled; }
         fn set_work_mode(&mut self, mode: PlaybackWorkMode) { self.work_mode = mode; }
-        fn request_output(&mut self) { self.output_requests += 1; }
+        fn request_output(&mut self) {
+            self.output_requests += 1;
+            if let Some(kind) = self.kind_after_output {
+                self.assert_message(0xd0, &[0xa3]);
+                assert_eq!(self.mode[0x18 / 4], 0x99);
+                self.set_prior_kind(kind);
+            }
+        }
         fn preset_latched(&self) -> bool { self.preset }
         fn apply_mode_preset(&mut self) {
             assert!(!self.preset);
@@ -856,10 +854,11 @@ mod tests {
         let mut workspace = Workspace::new();
         workspace.set_prior_kind(0x87);
         let request = PreparationRequest::from_parts(Preparation::Mode, code, &opaque, InitializedFields::None).unwrap();
-        assert_eq!(prepare_and_dispatch(&mut workspace, request, |_, _| panic!("missing field dispatched")), Err(RequestError::UnexpectedFields));
-        workspace.assert_message(0xd0, &[0x55; 0xc4]);
-        assert_eq!(workspace.output_requests, 0);
-        assert_eq!(workspace.mode, [0x99; 0x58 / 4]);
+        assert_eq!(prepare_and_dispatch(&mut workspace, request, |_, _| panic!("missing field dispatched")), Err(RequestError::MissingSelectedParameterAfterEffects));
+        workspace.assert_message(0xd0, &[0xab]);
+        assert_eq!(workspace.output_requests, 1);
+        assert_eq!(workspace.mode[0x18 / 4], 0);
+        assert_eq!(workspace.mode[0x1c / 4], 0x99);
         assert_eq!(workspace.events, [UNSELECTED; 96]);
 
         let request = PreparationRequest::from_parts(Preparation::Mode, code, &opaque, InitializedFields::Parameter(0x5678)).unwrap();
@@ -871,6 +870,54 @@ mod tests {
             state.assert_message(0xd0, &[0xab]);
             -9
         }), Ok(-9));
+    }
+
+    #[test]
+    fn opaque_and_initialized_mode_sample_the_kind_after_the_output_request() {
+        let initialized = {
+            let mut bytes = [0x55; 0xc4];
+            bytes[0] = 0xa3;
+            set_word(&mut bytes, 4, 0x7654);
+            bytes
+        };
+        let mut opaque = [MaybeUninit::uninit(); 0xc4];
+        opaque[0].write(0xa3);
+        let code = PlaybackMessageCode::from_wire(0x144);
+        for (initial_kind, late_kind, selected) in [(0x89, 0x87, Some(1)), (0x87, 0x89, None), (0x87, 0x88, Some(2))] {
+            let mut full = Workspace::new();
+            let mut parts = Workspace::new();
+            for workspace in [&mut full, &mut parts] {
+                workspace.set_prior_kind(initial_kind);
+                workspace.kind_after_output = Some(late_kind);
+            }
+            let fields = if selected.is_some() { InitializedFields::Parameter(0x7654) } else { InitializedFields::None };
+            let full_request = PreparationRequest::from_initialized(Preparation::Mode, code, &initialized).unwrap();
+            let parts_request = PreparationRequest::from_parts(Preparation::Mode, code, &opaque, fields).unwrap();
+            for (workspace, request) in [(&mut full, full_request), (&mut parts, parts_request)] {
+                assert_eq!(prepare_and_dispatch(workspace, request, |state, machine| {
+                    assert_eq!(machine.index(), 11);
+                    assert_eq!(state.events[11], PlaybackMachineEvent(selected.unwrap()));
+                    assert_eq!(state.mode[0x1c / 4], 0x7654);
+                    assert_eq!(state.prior_mode_kind(), late_kind);
+                    -19
+                }), Ok(if selected.is_some() { -19 } else { 0 }));
+            }
+            assert_eq!(parts.mode, full.mode);
+            assert_eq!(parts.events, full.events);
+            assert_eq!(parts.output_requests, full.output_requests);
+        }
+        let mut workspace = Workspace::new();
+        workspace.set_prior_kind(0x89);
+        workspace.kind_after_output = Some(0x88);
+        let request = PreparationRequest::from_parts(Preparation::Mode, code, &opaque, InitializedFields::None).unwrap();
+        assert_eq!(prepare_and_dispatch(&mut workspace, request, |_, _| panic!("missing late field dispatched")),
+            Err(RequestError::MissingSelectedParameterAfterEffects));
+        assert_eq!(workspace.prior_mode_kind(), 0x88);
+        workspace.assert_message(0xd0, &[0xa3]);
+        assert_eq!(workspace.output_requests, 1);
+        assert_eq!(workspace.mode[0x18 / 4], 0);
+        assert_eq!(workspace.mode[0x1c / 4], 0x99);
+        assert_eq!(workspace.events, [UNSELECTED; 96]);
     }
 
     #[test]

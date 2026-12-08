@@ -1,11 +1,12 @@
-//! Compose the actual machine-1 source/mode actions with the receive
-//! preparation on one ordinary queue workspace. Other actor services remain
-//! caller-owned; the source/mode calls cannot bypass preparation.
+//! Compose the actual machine-1 source/mode actions with one owned ordinary
+//! receive workspace. The caller supplies the selected action and external
+//! effects; deeper root/mode execution remains outside this owner.
 
 use core::mem::MaybeUninit;
-use super::{playback_consumer::PlaybackMessageCode, playback_machine1 as machine1,
-    playback_source_workspace::{InitializedFields, PlaybackMachine, Preparation,
-        PreparationRequest, PreparationWorkspace, ReadyPreparation, RequestError}};
+use super::{playback_consumer::{PlaybackMessageCode, PlaybackWorkMode}, playback_machine1 as machine1,
+    playback_source_workspace::{prepare_and_dispatch, InitializedFields, PlaybackMachine,
+        PlaybackMachineEvent, PlaybackModeOffset, Preparation, PreparationRequest,
+        PreparationWorkspace, PreparedPayload, RequestError}};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Action {
@@ -22,17 +23,9 @@ impl Action {
             Self::Source12 | Self::Source13 | Self::Source14 => Preparation::Source,
         }
     }
-
-    fn preparation_call(self) -> machine1::Call {
-        match self.preparation() {
-            Preparation::Mode => machine1::Call::Fn120cab0,
-            Preparation::Source => machine1::Call::Fn120b40c,
-        }
-    }
 }
 
-/// The selected action owns its corresponding checked receive. Construction
-/// and workspace-dependent validation precede even the action's prelude.
+/// The selected action binds its corresponding checked receive.
 pub struct Machine1Request<'a> {
     action: Action,
     request: PreparationRequest<'a>,
@@ -48,12 +41,105 @@ impl<'a> Machine1Request<'a> {
         let request = PreparationRequest::from_parts(action.preparation(), code, opaque, fields)?;
         Ok(Self { action, request })
     }
+}
 
-    pub fn dispatch<W: PreparationWorkspace + machine1::Services>(self, workspace: &mut W,
-        dispatch: impl FnOnce(&mut W, PlaybackMachine) -> i32) -> Result<i32, RequestError> {
-        let ready = self.request.ready(workspace)?;
-        let mut services = PreparedServices { workspace, expected: self.action.preparation_call(), pending: Some((ready, dispatch)) };
-        let result = match self.action {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ModeWords {
+    pub step: u32,
+    pub primary: u32,
+    pub secondary: u32,
+    pub command: u32,
+    pub additional: u32,
+}
+impl ModeWords {
+    fn word(&self, offset: PlaybackModeOffset) -> &u32 {
+        match offset.bytes() {
+            0x18 => &self.step,
+            0x1c => &self.primary,
+            0x20 => &self.secondary,
+            0x28 => &self.command,
+            0x34 => &self.additional,
+            _ => unreachable!("ordinary preparation word"),
+        }
+    }
+    fn word_mut(&mut self, offset: PlaybackModeOffset) -> &mut u32 {
+        match offset.bytes() {
+            0x18 => &mut self.step,
+            0x1c => &mut self.primary,
+            0x20 => &mut self.secondary,
+            0x28 => &mut self.command,
+            0x34 => &mut self.additional,
+            _ => unreachable!("ordinary preparation word"),
+        }
+    }
+}
+
+/// Canonical initialized state of the ordinary preparation and actor subset.
+/// Initial values are supplied by the caller, not inferred from a key or file.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ReceiverState {
+    pub actor: machine1::State,
+    pub code: PlaybackMessageCode,
+    pub prior_mode_kind: u32,
+    pub mode: ModeWords,
+    pub root_event: Option<PlaybackMachineEvent>,
+    pub mode_event: Option<PlaybackMachineEvent>,
+    pub cancelled: bool,
+    pub work_mode: PlaybackWorkMode,
+    pub preset_latched: bool,
+}
+
+const PAYLOAD_START: usize = 0xd0;
+/// All copied payload destinations and the intervening opaque bytes. The
+/// existing prior-mode kind is a separate initialized header word.
+pub const MESSAGE_PAYLOAD_BYTES: usize = 0x258 - PAYLOAD_START;
+
+/// Genuine external operations, none of which receives mutable owner state.
+/// The nested port is called only after the selected event is published.
+pub trait ReceiverEffects {
+    fn source_prelude(&mut self, prelude: machine1::SourcePrelude);
+    fn request_output(&mut self);
+    fn apply_mode_preset(&mut self);
+    fn dispatch(&mut self, prepared: NestedView<'_>) -> i32;
+}
+
+pub struct NestedView<'a> {
+    receiver: &'a Machine1Receiver,
+    machine: PlaybackMachine,
+    event: PlaybackMachineEvent,
+}
+impl NestedView<'_> {
+    pub fn machine(&self) -> PlaybackMachine { self.machine }
+    pub fn event(&self) -> PlaybackMachineEvent { self.event }
+    pub fn state(&self) -> &ReceiverState { self.receiver.state() }
+    pub fn copy_payload_workspace(&self, destination: &mut [MaybeUninit<u8>; MESSAGE_PAYLOAD_BYTES]) {
+        destination.copy_from_slice(&self.receiver.payloads);
+    }
+}
+
+/// An ordinary portable owner of the five explicitly selected machine-1
+/// actions. The borrowed effect ports cannot change its prior header kind
+/// during an admitted action; a different kind is supplied between receives.
+pub struct Machine1Receiver {
+    state: ReceiverState,
+    payloads: [MaybeUninit<u8>; MESSAGE_PAYLOAD_BYTES],
+}
+impl Machine1Receiver {
+    pub fn new(state: ReceiverState, payloads: [MaybeUninit<u8>; MESSAGE_PAYLOAD_BYTES]) -> Self {
+        Self { state, payloads }
+    }
+    pub fn state(&self) -> &ReceiverState { &self.state }
+    pub fn set_prior_mode_kind(&mut self, kind: u32) { self.state.prior_mode_kind = kind; }
+
+    pub fn receive(&mut self, request: Machine1Request<'_>, effects: &mut impl ReceiverEffects) -> Result<i32, RequestError> {
+        request.request.check_stable_kind(self.state.prior_mode_kind)?;
+        self.state.code = request.request.code();
+        let mut services = PreparedServices {
+            workspace: ReceiverWorkspace { receiver: self, effects },
+            expected: request.action.preparation(),
+            pending: Some(request.request),
+        };
+        let result = match request.action {
             Action::Mode02 => machine1::action02(&mut services),
             Action::Mode03 => machine1::action03(&mut services),
             Action::Source12 => machine1::action12(&mut services),
@@ -65,127 +151,132 @@ impl<'a> Machine1Request<'a> {
     }
 }
 
-struct PreparedServices<'w, 'a, W, D> {
-    workspace: &'w mut W,
-    expected: machine1::Call,
-    pending: Option<(ReadyPreparation<'a>, D)>,
+struct ReceiverWorkspace<'w, E> {
+    receiver: &'w mut Machine1Receiver,
+    effects: &'w mut E,
 }
-impl<W, D> machine1::Services for PreparedServices<'_, '_, W, D>
-where W: PreparationWorkspace + machine1::Services, D: FnOnce(&mut W, PlaybackMachine) -> i32 {
-    fn call(&mut self, call: machine1::Call) -> i32 {
-        use machine1::Call as C;
-        match call {
-            C::Fn120b40c | C::Fn120cab0 => {
-                assert_eq!(call, self.expected);
-                let (request, dispatch) = self.pending.take().expect("one preparation per action");
-                request.dispatch(self.workspace, dispatch)
-            }
-            _ => self.workspace.call(call),
+impl<E: ReceiverEffects> PreparationWorkspace for ReceiverWorkspace<'_, E> {
+    fn prior_mode_kind(&self) -> u32 { self.receiver.state.prior_mode_kind }
+    fn mode_word(&self, offset: PlaybackModeOffset) -> u32 { *self.receiver.state.mode.word(offset) }
+    fn set_mode_word(&mut self, offset: PlaybackModeOffset, value: u32) { *self.receiver.state.mode.word_mut(offset) = value; }
+    fn copy_payload(&mut self, payload: PreparedPayload<'_>) {
+        let start = payload.destination().bytes() - PAYLOAD_START;
+        let end = start + payload.len();
+        payload.copy_to(&mut self.receiver.payloads[start..end]);
+    }
+    fn set_cancelled(&mut self, cancelled: bool) { self.receiver.state.cancelled = cancelled; }
+    fn set_work_mode(&mut self, mode: PlaybackWorkMode) { self.receiver.state.work_mode = mode; }
+    fn request_output(&mut self) { self.effects.request_output(); }
+    fn preset_latched(&self) -> bool { self.receiver.state.preset_latched }
+    fn apply_mode_preset(&mut self) { self.effects.apply_mode_preset(); }
+    fn set_preset_latched(&mut self) { self.receiver.state.preset_latched = true; }
+    fn set_machine_event(&mut self, machine: PlaybackMachine, event: PlaybackMachineEvent) {
+        match machine.index() {
+            0 => self.receiver.state.root_event = Some(event),
+            11 => self.receiver.state.mode_event = Some(event),
+            _ => unreachable!("ordinary preparation machine"),
         }
     }
-    fn call_with(&mut self, call: machine1::CallWith, argument: u32) { self.workspace.call_with(call, argument); }
-    fn set_state(&mut self, state: machine1::State) { self.workspace.set_state(state); }
-    fn image_control(&self, byte: machine1::ImageControl) -> u8 { self.workspace.image_control(byte) }
-    fn media_output(&self, word: machine1::MediaOutput) -> u32 { self.workspace.media_output(word) }
+}
+
+struct PreparedServices<'w, 'a, E> {
+    workspace: ReceiverWorkspace<'w, E>,
+    expected: Preparation,
+    pending: Option<PreparationRequest<'a>>,
+}
+impl<E: ReceiverEffects> PreparedServices<'_, '_, E> {
+    fn prepare(&mut self, preparation: Preparation) -> i32 {
+        assert!(matches!((self.expected, preparation), (Preparation::Source, Preparation::Source) | (Preparation::Mode, Preparation::Mode)));
+        let request = self.pending.take().expect("one preparation per action");
+        prepare_and_dispatch(&mut self.workspace, request, |workspace, machine| {
+            let receiver = &*workspace.receiver;
+            let event = match machine.index() {
+                0 => receiver.state.root_event,
+                11 => receiver.state.mode_event,
+                _ => unreachable!("ordinary preparation machine"),
+            }.expect("published event");
+            workspace.effects.dispatch(NestedView { receiver, machine, event })
+        }).expect("owner-held kind was checked and remains stable")
+    }
+}
+impl<E: ReceiverEffects> machine1::SourceModeServices for PreparedServices<'_, '_, E> {
+    fn prepare_source(&mut self) -> i32 { self.prepare(Preparation::Source) }
+    fn prepare_mode(&mut self) -> i32 { self.prepare(Preparation::Mode) }
+    fn source_prelude(&mut self, prelude: machine1::SourcePrelude) { self.workspace.effects.source_prelude(prelude); }
+    fn set_source_mode_state(&mut self, state: machine1::State) { self.workspace.receiver.state.actor = state; }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::{playback_consumer::PlaybackWorkMode, playback_source_workspace::{
-        PayloadTooShort, PlaybackMachineEvent, PlaybackModeOffset, PreparedPayload}};
+    use super::super::playback_source_workspace::PayloadTooShort;
     use std::{vec, vec::Vec};
-    use machine1::{Call, State};
+    use machine1::{SourcePrelude, State};
 
     #[derive(Debug, PartialEq, Eq)]
     enum Effect {
-        Prelude(Call),
-        Copy(usize, usize),
-        Mode(usize, u32),
+        Prelude(SourcePrelude),
         Output,
         Preset,
-        Latch,
-        Event(usize, u16),
         Dispatch(usize),
-        State(State),
     }
-    struct Workspace {
-        message: [MaybeUninit<u8>; 0x260],
-        mode: [u32; 0x58 / 4],
-        events: [u16; 96],
-        prior_kind: u32,
-        preset: bool,
-        state: State,
-        effects: Vec<Effect>,
+    struct ExpectedDispatch {
+        machine: usize,
+        event: u16,
+        code: u16,
+        actor: State,
+        parameter: u32,
+        preset_latched: bool,
+        result: i32,
     }
-    impl Workspace {
-        fn new() -> Self {
-            Self { message: [MaybeUninit::new(0x55); 0x260], mode: [0x99; 0x58 / 4],
-                events: [u16::MAX; 96], prior_kind: 0x89, preset: false, state: State::S3, effects: Vec::new() }
-        }
-        fn assert_bytes(&self, offset: usize, expected: &[u8]) {
-            // Only declared initialized words, explicitly written opaque
-            // sentinels and exterior guards are observed in these controls.
-            for (byte, &value) in self.message[offset..offset + expected.len()].iter().zip(expected) {
-                assert_eq!(unsafe { byte.assume_init() }, value);
-            }
-        }
-        fn receive(&mut self, machine: PlaybackMachine, parameter: u32, event: u16, result: i32) -> i32 {
-            assert_eq!(self.mode[0x1c / 4], parameter);
-            assert_eq!(self.events[machine.index()], event);
-            self.assert_bytes(0xd4, &parameter.to_le_bytes());
-            self.assert_bytes(0xcf, &[0x55]);
-            self.assert_bytes(0xd0, &[0x6a]);
-            self.assert_bytes(0x193, &[0x7b]);
-            self.assert_bytes(0x194, &[0x55]);
-            self.effects.push(Effect::Dispatch(machine.index()));
-            result
-        }
+    #[derive(Default)]
+    struct Effects {
+        calls: Vec<Effect>,
+        expected: Option<ExpectedDispatch>,
     }
-    impl PreparationWorkspace for Workspace {
-        fn prior_mode_kind(&self) -> u32 { self.prior_kind }
-        fn mode_word(&self, offset: PlaybackModeOffset) -> u32 { self.mode[offset.bytes() / 4] }
-        fn set_mode_word(&mut self, offset: PlaybackModeOffset, value: u32) {
-            self.mode[offset.bytes() / 4] = value;
-            self.effects.push(Effect::Mode(offset.bytes(), value));
+    impl ReceiverEffects for Effects {
+        fn source_prelude(&mut self, prelude: SourcePrelude) { self.calls.push(Effect::Prelude(prelude)); }
+        fn request_output(&mut self) { self.calls.push(Effect::Output); }
+        fn apply_mode_preset(&mut self) { self.calls.push(Effect::Preset); }
+        fn dispatch(&mut self, prepared: NestedView<'_>) -> i32 {
+            let expected = self.expected.take().expect("unexpected nested dispatch");
+            assert_eq!(prepared.machine().index(), expected.machine);
+            assert_eq!(prepared.event(), PlaybackMachineEvent(expected.event));
+            let state = prepared.state();
+            assert_eq!(state.code.wire(), expected.code);
+            assert_eq!(state.actor, expected.actor);
+            assert_eq!(state.mode.primary, expected.parameter);
+            assert_eq!(state.preset_latched, expected.preset_latched);
+            let published = if expected.machine == 0 { state.root_event } else { state.mode_event };
+            assert_eq!(published, Some(PlaybackMachineEvent(expected.event)));
+            let mut payloads = [MaybeUninit::uninit(); MESSAGE_PAYLOAD_BYTES];
+            prepared.copy_payload_workspace(&mut payloads);
+            assert_bytes(&payloads, 4, &expected.parameter.to_le_bytes());
+            assert_bytes(&payloads, 0, &[0x6a]);
+            assert_bytes(&payloads, 0xc3, &[0x7b]);
+            assert_bytes(&payloads, 0xc4, &[0x55]);
+            self.calls.push(Effect::Dispatch(expected.machine));
+            expected.result
         }
-        fn copy_payload(&mut self, payload: PreparedPayload<'_>) {
-            let start = payload.destination().bytes();
-            let len = payload.len();
-            payload.copy_to(&mut self.message[start..start + len]);
-            self.effects.push(Effect::Copy(start, len));
-        }
-        fn set_cancelled(&mut self, _: bool) { panic!("unexpected cancellation") }
-        fn set_work_mode(&mut self, _: PlaybackWorkMode) { panic!("unexpected work mode") }
-        fn request_output(&mut self) { self.effects.push(Effect::Output); }
-        fn preset_latched(&self) -> bool { self.preset }
-        fn apply_mode_preset(&mut self) {
-            assert!(!self.preset);
-            self.effects.push(Effect::Preset);
-        }
-        fn set_preset_latched(&mut self) { self.preset = true; self.effects.push(Effect::Latch); }
-        fn set_machine_event(&mut self, machine: PlaybackMachine, event: PlaybackMachineEvent) {
-            self.events[machine.index()] = event.0;
-            self.effects.push(Effect::Event(machine.index(), event.0));
-        }
-    }
-    impl machine1::Services for Workspace {
-        fn call(&mut self, call: Call) -> i32 {
-            assert!(matches!(call, Call::Fn1210250 | Call::Fn12142f8), "preparation bypassed");
-            self.effects.push(Effect::Prelude(call));
-            99
-        }
-        fn call_with(&mut self, _: machine1::CallWith, _: u32) { panic!("unexpected control") }
-        fn set_state(&mut self, state: State) { self.state = state; self.effects.push(Effect::State(state)); }
-        fn image_control(&self, _: machine1::ImageControl) -> u8 { panic!("unexpected control read") }
-        fn media_output(&self, _: machine1::MediaOutput) -> u32 { panic!("unexpected output read") }
     }
 
+    fn assert_bytes(bytes: &[MaybeUninit<u8>], offset: usize, expected: &[u8]) {
+        // The controls read only supplied initialized fields, explicit opaque
+        // sentinels and untouched initialized bytes, never the opaque remainder.
+        for (byte, &value) in bytes[offset..offset + expected.len()].iter().zip(expected) {
+            assert_eq!(unsafe { byte.assume_init() }, value);
+        }
+    }
+    fn receiver() -> Machine1Receiver {
+        Machine1Receiver::new(ReceiverState { actor: State::S3, code: PlaybackMessageCode::from_wire(0x101),
+            prior_mode_kind: 0x89, mode: ModeWords { step: 0x99, primary: 0x98, secondary: 0x97, command: 0x96, additional: 0x95 },
+            root_event: None, mode_event: None, cancelled: false, work_mode: PlaybackWorkMode::One, preset_latched: false },
+            [MaybeUninit::new(0x55); MESSAGE_PAYLOAD_BYTES])
+    }
     fn opaque_payload() -> [MaybeUninit<u8>; 0xc4] {
         let mut payload = [MaybeUninit::uninit(); 0xc4];
         payload[0].write(0x6a);
         payload[0xc3].write(0x7b);
-        // A distinct ignored representation cannot override the explicit word.
         for byte in &mut payload[4..8] { byte.write(0x33); }
         payload
     }
@@ -194,19 +285,25 @@ mod tests {
     fn actual_source_actions_prepare_opaque_receive_and_return_nested_result() {
         let payload = opaque_payload();
         let code = PlaybackMessageCode::from_wire(0x119);
-        let parameter = 0x1234_5678;
-        for (action, prelude) in [(Action::Source12, None), (Action::Source13, Some(Call::Fn1210250)),
-            (Action::Source14, Some(Call::Fn12142f8))] {
-            let mut workspace = Workspace::new();
+        let mut receiver = receiver();
+        let mut effects = Effects::default();
+        for (index, action, prelude) in [(0, Action::Source12, None), (1, Action::Source13, Some(SourcePrelude::Action13)),
+            (2, Action::Source14, Some(SourcePrelude::Action14))] {
+            let parameter = 0x1234_5678 + index;
             let request = Machine1Request::from_parts(action, code, &payload, InitializedFields::Parameter(parameter)).unwrap();
-            assert_eq!(request.dispatch(&mut workspace, |state, machine| state.receive(machine, parameter, 3, -17)), Ok(-17));
+            effects.expected = Some(ExpectedDispatch { machine: 0, event: 3, code: 0x119, actor: State::S3, parameter,
+                preset_latched: false, result: -17 });
+            assert_eq!(receiver.receive(request, &mut effects), Ok(-17));
+            assert!(effects.expected.is_none());
             let mut expected = Vec::new();
-            if let Some(call) = prelude { expected.push(Effect::Prelude(call)); }
-            expected.extend([Effect::Copy(0xd0, 0xc4), Effect::Output, Effect::Mode(0x1c, parameter),
-                Effect::Event(0, 3), Effect::Dispatch(0)]);
-            assert_eq!(workspace.effects, expected);
-            assert_eq!(workspace.state, State::S3);
-            assert_eq!(workspace.events[11], u16::MAX);
+            if let Some(prelude) = prelude { expected.push(Effect::Prelude(prelude)); }
+            expected.extend([Effect::Output, Effect::Dispatch(0)]);
+            assert_eq!(effects.calls, expected);
+            assert_eq!(receiver.state().actor, State::S3);
+            assert_eq!(receiver.state().root_event, Some(PlaybackMachineEvent(3)));
+            assert_eq!(receiver.state().mode_event, None);
+            assert_eq!(receiver.state().mode.primary, parameter);
+            effects.calls.clear();
         }
     }
 
@@ -214,66 +311,100 @@ mod tests {
     fn actual_mode_actions_share_one_preset_and_use_the_real_dispatch_result() {
         let payload = opaque_payload();
         let code = PlaybackMessageCode::from_wire(0x119);
-        let mut workspace = Workspace::new();
-        for (index, action, result, expected_state, state_changed) in [
-            (0, Action::Mode02, 3, State::S3, false),
-            (1, Action::Mode02, -8, State::S1, true),
-            (2, Action::Mode03, 5, State::S1, false),
-            (3, Action::Mode03, 3, State::S0, true),
+        let mut receiver = receiver();
+        let mut effects = Effects::default();
+        let source = Machine1Request::from_parts(Action::Source12, code, &payload, InitializedFields::Parameter(0x4532)).unwrap();
+        effects.expected = Some(ExpectedDispatch { machine: 0, event: 3, code: 0x119, actor: State::S3, parameter: 0x4532,
+            preset_latched: false, result: -17 });
+        assert_eq!(receiver.receive(source, &mut effects), Ok(-17));
+        assert_eq!(effects.calls, [Effect::Output, Effect::Dispatch(0)]);
+        effects.calls.clear();
+        for (index, action, result, before, after) in [
+            (0, Action::Mode02, 3, State::S3, State::S3),
+            (1, Action::Mode02, -8, State::S3, State::S1),
+            (2, Action::Mode03, 5, State::S1, State::S1),
+            (3, Action::Mode03, 3, State::S1, State::S0),
         ] {
             let parameter = 0x1234 + index;
             let request = Machine1Request::from_parts(action, code, &payload, InitializedFields::Parameter(parameter)).unwrap();
-            assert_eq!(request.dispatch(&mut workspace, |state, machine| state.receive(machine, parameter, 4, result)), Ok(result));
-            let mut expected = vec![Effect::Copy(0xd0, 0xc4), Effect::Mode(0x1c, parameter), Effect::Output];
-            if index == 0 { expected.extend([Effect::Preset, Effect::Latch]); }
-            expected.extend([Effect::Event(11, 4), Effect::Dispatch(11)]);
-            if state_changed { expected.push(Effect::State(expected_state)); }
-            assert_eq!(workspace.effects, expected);
-            assert!(workspace.preset);
-            assert_eq!(workspace.state, expected_state);
-            assert_eq!(workspace.events[0], u16::MAX);
-            workspace.effects.clear();
+            effects.expected = Some(ExpectedDispatch { machine: 11, event: 4, code: 0x119, actor: before, parameter,
+                preset_latched: true, result });
+            assert_eq!(receiver.receive(request, &mut effects), Ok(result));
+            assert!(effects.expected.is_none());
+            let mut expected = vec![Effect::Output];
+            if index == 0 { expected.push(Effect::Preset); }
+            expected.push(Effect::Dispatch(11));
+            assert_eq!(effects.calls, expected);
+            assert!(receiver.state().preset_latched);
+            assert_eq!(receiver.state().actor, after);
+            assert_eq!(receiver.state().root_event, Some(PlaybackMachineEvent(3)));
+            assert_eq!(receiver.state().mode_event, Some(PlaybackMachineEvent(4)));
+            assert_eq!(receiver.state().mode, ModeWords { primary: parameter, step: 0x99, secondary: 0x97, command: 0x96, additional: 0x95 });
+            effects.calls.clear();
         }
+        let source = Machine1Request::from_parts(Action::Source14, code, &payload, InitializedFields::Parameter(0x6754)).unwrap();
+        effects.expected = Some(ExpectedDispatch { machine: 0, event: 3, code: 0x119, actor: State::S0, parameter: 0x6754,
+            preset_latched: true, result: 23 });
+        assert_eq!(receiver.receive(source, &mut effects), Ok(23));
+        assert_eq!(effects.calls, [Effect::Prelude(SourcePrelude::Action14), Effect::Output, Effect::Dispatch(0)]);
+        assert_eq!(receiver.state().mode_event, Some(PlaybackMachineEvent(4)));
+        assert_eq!(receiver.state().actor, State::S0);
     }
 
     #[test]
     fn short_and_mismatched_requests_refuse_before_actual_machine1_effects() {
         let payload = opaque_payload();
         let code = PlaybackMessageCode::from_wire(0x119);
-        let mut workspace = Workspace::new();
+        let mut receiver = receiver();
+        let mut effects = Effects::default();
+        let initial = *receiver.state();
         for action in [Action::Source12, Action::Source13, Action::Source14, Action::Mode02, Action::Mode03] {
             assert_eq!(Machine1Request::from_parts(action, code, &payload[..0xc3], InitializedFields::Parameter(7))
-                .and_then(|request| request.dispatch(&mut workspace, |_, _| panic!("short dispatch"))),
+                .and_then(|request| receiver.receive(request, &mut effects)),
                 Err(RequestError::Extent(PayloadTooShort { required: 0xc4, actual: 0xc3 })));
             assert_eq!(Machine1Request::from_parts(action, code, &payload, InitializedFields::None)
-                .and_then(|request| request.dispatch(&mut workspace, |_, _| panic!("missing parameter dispatch"))), Err(RequestError::UnexpectedFields));
+                .and_then(|request| receiver.receive(request, &mut effects)), Err(RequestError::UnexpectedFields));
         }
-        let code144 = PlaybackMessageCode::from_wire(0x144);
-        workspace.prior_kind = 0x88;
-        assert_eq!(Machine1Request::from_parts(Action::Mode02, code144, &payload, InitializedFields::None)
-            .and_then(|request| request.dispatch(&mut workspace, |_, _| panic!("missing selected parameter"))), Err(RequestError::UnexpectedFields));
-        assert!(workspace.effects.is_empty());
-        workspace.assert_bytes(0, &[0x55; 0x260]);
-        assert_eq!(workspace.mode, [0x99; 0x58 / 4]);
-        assert_eq!(workspace.events, [u16::MAX; 96]);
-        assert_eq!(workspace.state, State::S3);
-        assert!(!workspace.preset);
+        assert!(effects.calls.is_empty());
+        assert_bytes(&receiver.payloads, 0, &[0x55; MESSAGE_PAYLOAD_BYTES]);
+        assert_eq!(*receiver.state(), initial);
     }
 
     #[test]
-    fn unselected_mode_144_uses_the_real_zero_result_without_dispatch_or_parameter() {
+    fn stable_owner_kind_admits_unselected_opaque_mode_and_refuses_selected_missing_field() {
         let payload = opaque_payload();
-        let mut workspace = Workspace::new();
-        let request = Machine1Request::from_parts(Action::Mode02, PlaybackMessageCode::from_wire(0x144),
-            &payload, InitializedFields::None).unwrap();
-        assert_eq!(request.dispatch(&mut workspace, |_, _| panic!("unselected dispatcher")), Ok(0));
-        assert_eq!(workspace.effects, [
-            Effect::Copy(0xd0, 0xc4), Effect::Output, Effect::Mode(0x18, 0), Effect::State(State::S1),
-        ]);
-        assert_eq!(workspace.state, State::S1);
-        assert_eq!(workspace.events, [u16::MAX; 96]);
-        assert_eq!(workspace.mode[0x1c / 4], 0x99);
-        workspace.assert_bytes(0xd0, &[0x6a]);
-        workspace.assert_bytes(0x193, &[0x7b]);
+        let code = PlaybackMessageCode::from_wire(0x144);
+        let mut receiver = receiver();
+        let mut effects = Effects::default();
+        receiver.set_prior_mode_kind(0x88);
+        let selected_state = *receiver.state();
+        let missing = Machine1Request::from_parts(Action::Mode02, code, &payload, InitializedFields::None).unwrap();
+        assert_eq!(receiver.receive(missing, &mut effects), Err(RequestError::UnexpectedFields));
+        assert!(effects.calls.is_empty());
+        assert_eq!(*receiver.state(), selected_state);
+        assert_bytes(&receiver.payloads, 0, &[0x55; MESSAGE_PAYLOAD_BYTES]);
+
+        receiver.set_prior_mode_kind(0x89);
+        let request = Machine1Request::from_parts(Action::Mode02, code, &payload, InitializedFields::None).unwrap();
+        assert_eq!(receiver.receive(request, &mut effects), Ok(0));
+        assert_eq!(effects.calls, [Effect::Output]);
+        assert_eq!(receiver.state().actor, State::S1);
+        assert_eq!(receiver.state().mode_event, None);
+        assert_eq!(receiver.state().mode.primary, 0x98);
+        assert_eq!(receiver.state().mode.step, 0);
+        assert_eq!(receiver.state().prior_mode_kind, 0x89);
+        assert_bytes(&receiver.payloads, 0, &[0x6a]);
+        assert_bytes(&receiver.payloads, 0xc3, &[0x7b]);
+        effects.calls.clear();
+
+        receiver.set_prior_mode_kind(0x88);
+        let request = Machine1Request::from_parts(Action::Mode03, code, &payload, InitializedFields::Parameter(0x1020)).unwrap();
+        effects.expected = Some(ExpectedDispatch { machine: 11, event: 2, code: 0x144, actor: State::S1, parameter: 0x1020,
+            preset_latched: false, result: 3 });
+        assert_eq!(receiver.receive(request, &mut effects), Ok(3));
+        assert_eq!(effects.calls, [Effect::Output, Effect::Dispatch(11)]);
+        assert_eq!(receiver.state().actor, State::S0);
+        assert_eq!(receiver.state().prior_mode_kind, 0x88);
+        assert_eq!(receiver.state().mode_event, Some(PlaybackMachineEvent(2)));
     }
 }
