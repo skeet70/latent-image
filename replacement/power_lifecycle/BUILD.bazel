@@ -40,7 +40,7 @@ _HOST_DEPS_BY_FLAVOUR = {
     for suffix, _, settings, settings_deps, _metadata in _HOST_FLAVOURS
 }
 _HOST_EXTERNS_BY_FLAVOUR = {
-    suffix: " --extern xm1_power_services=$(location :services-host" + suffix + ") --extern xm1_calibration_core=$(location " + _HOST_CALIBRATION_CORE + ") --extern record_store=$(location " + _HOST_RECORD + ") --extern xm1_settings_storage_core=$(location " + settings + ")" + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in [":services-host" + suffix, _HOST_RECORD, _HOST_CALIBRATION_CORE, _HOST_CALLBACK_CORE] + settings_deps])
+    suffix: " --extern xm1_power_services=$(location :services-host" + suffix + ") --extern xm1_calibration_core=$(location " + _HOST_CALIBRATION_CORE + ") --extern record_store=$(location " + _HOST_RECORD + ") --extern xm1_settings_storage_core=$(location " + settings + ")" + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in [":services-host" + suffix, _HOST_RECORD, _HOST_CALIBRATION_CORE, _HOST_CALLBACK_CORE] + ([settings] if suffix else []) + settings_deps])
     for suffix, _, settings, settings_deps, _metadata in _HOST_FLAVOURS
 }
 _HOST_DEPS = _HOST_DEPS_BY_FLAVOUR[""]
