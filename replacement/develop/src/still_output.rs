@@ -21,9 +21,10 @@ pub enum OutputError {
     TotalOverflow,
 }
 
-/// The ordinary mode-zero bank-zero descriptor, with no compact, secondary,
-/// raw, MPO or extra diagnostic-buffer lane. The portable file worker cannot
-/// submit a present empty extent; refuse it, not reinterpret it as a terminator.
+/// Finalized descriptor for ordinary two-stage mode-zero bank-zero output,
+/// excluding skip-primary, compact, secondary, RAW, MPO and extra-buffer lanes.
+/// A present empty extent cannot be submitted to the portable file worker;
+/// refuse it rather than reinterpret it as a terminator.
 pub struct FinalizedJpeg<'a> {
     parts: [&'a [u8]; 3],
     len: u32,

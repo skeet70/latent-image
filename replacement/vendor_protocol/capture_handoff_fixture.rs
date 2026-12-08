@@ -3,7 +3,7 @@ use xm1_develop_save::still_output::{FinalizedJpeg, JpegPart, OutputError, Outpu
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::RawStatus, session::SessionError};
 use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError, SectorSaveError,
-    capture_save::{CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion}};
+    capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket}};
 use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_format::SectorCount,
     filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo}, filesystem_worker::SectorFileWorker};
 
@@ -48,11 +48,21 @@ impl<'a> Guarded<'a> {
     }
 }
 
-fn primary_header<'lease, 'data>(key: Identity) -> CaptureTransaction<'lease, 'data, Identity> {
-    let mut transaction = CaptureTransaction::from_admitted(key);
-    transaction.primary_completed(&key, ProducerCompletion::Succeeded).unwrap();
-    transaction.header_completed(&key, ProducerCompletion::Succeeded).unwrap();
+fn primary_header<'owner, 'lease, 'data>(admission: CaptureAdmission<'owner, Identity>, key: Identity)
+    -> CaptureTransaction<'owner, 'lease, 'data, Identity> {
+    let ticket = admission.producer_ticket();
+    let mut transaction = CaptureTransaction::from_admitted(admission);
+    transaction.primary_completed(ticket, &key, ProducerCompletion::Succeeded).unwrap();
+    transaction.header_completed(ticket, &key, ProducerCompletion::Succeeded).unwrap();
     transaction
+}
+
+fn cancelled_admission<'a>(owner: &'a CaptureAdmissionOwner, key: Identity) -> ProducerTicket<'a> {
+    let admission = owner.admit(key).unwrap();
+    let ticket = admission.producer_ticket();
+    let mut transaction = CaptureTransaction::from_admitted(admission);
+    transaction.cancel().unwrap();
+    ticket
 }
 
 fn controls<I: SectorIo>(worker: &mut SectorFileWorker<'_, I>, guarded: &Guarded<'_>) {
@@ -69,51 +79,62 @@ fn controls<I: SectorIo>(worker: &mut SectorFileWorker<'_, I>, guarded: &Guarded
     let mut owner = NumberedSaveOwner::new(worker, &mut profile, FrameNumber::Continuous);
     let mut context = PreparedFrame::new(false);
     let mut never_report = |_| panic!("unexpected control media report");
-    let mut offered = CaptureOutputLease::offer(KEY, guarded.descriptor());
+    let admissions = CaptureAdmissionOwner::new();
+    let foreign_owner = CaptureAdmissionOwner::new();
+    let foreign_admission = foreign_owner.admit(KEY).unwrap();
+    let admission = admissions.admit(KEY).unwrap();
+    let ticket = admission.producer_ticket();
+    let mut offered = CaptureOutputLease::offer(ticket, KEY, guarded.descriptor());
     {
-        let mut transaction = CaptureTransaction::from_admitted(KEY);
-        assert_eq!(transaction.header_completed(&KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
+        let mut transaction = CaptureTransaction::from_admitted(admission);
+        assert_eq!(transaction.primary_completed(foreign_admission.producer_ticket(), &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
+        assert_eq!(transaction.header_completed(ticket, &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
         for different in [Identity { frame: 12, ..KEY }, Identity { permission: 24, ..KEY }, Identity { operation: 30, ..KEY }] {
-            assert_eq!(transaction.primary_completed(&different, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
+            assert_eq!(transaction.primary_completed(ticket, &different, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
         }
         assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
-        transaction.primary_completed(&KEY, ProducerCompletion::Succeeded).unwrap();
-        assert_eq!(transaction.primary_completed(&KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
+        transaction.primary_completed(ticket, &KEY, ProducerCompletion::Succeeded).unwrap();
+        assert_eq!(transaction.primary_completed(ticket, &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
         assert_eq!(transaction.finalized(&mut offered), Err(CaptureError::WrongPhase));
         assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
-        assert_eq!(transaction.header_completed(&Identity { operation: 30, ..KEY }, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
-        transaction.header_completed(&KEY, ProducerCompletion::Succeeded).unwrap();
+        assert_eq!(transaction.header_completed(ticket, &Identity { operation: 30, ..KEY }, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
+        transaction.header_completed(ticket, &KEY, ProducerCompletion::Succeeded).unwrap();
         assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
-        transaction.finalization_failed(&KEY).unwrap();
+        transaction.finalization_failed(ticket, &KEY).unwrap();
         assert_eq!(transaction.phase(), CapturePhase::Failed);
-        assert_eq!(transaction.header_completed(&KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
+        assert_eq!(transaction.header_completed(ticket, &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
     }
     assert_eq!(offered.disposition(), LeaseDisposition::Offered);
     guarded.verify_returned(offered.handback().unwrap());
     assert!(matches!(offered.handback(), Err(CaptureError::LeaseUnavailable)));
     for primary_failure in [true, false] {
-        let mut transaction = CaptureTransaction::<Identity>::from_admitted(KEY);
-        transaction.primary_completed(&KEY, if primary_failure { ProducerCompletion::Failed } else { ProducerCompletion::Succeeded }).unwrap();
-        if !primary_failure { transaction.header_completed(&KEY, ProducerCompletion::Failed).unwrap(); }
+        let admission = admissions.admit(KEY).unwrap();
+        let ticket = admission.producer_ticket();
+        let mut transaction = CaptureTransaction::from_admitted(admission);
+        transaction.primary_completed(ticket, &KEY, if primary_failure { ProducerCompletion::Failed } else { ProducerCompletion::Succeeded }).unwrap();
+        if !primary_failure { transaction.header_completed(ticket, &KEY, ProducerCompletion::Failed).unwrap(); }
         assert_eq!(transaction.phase(), CapturePhase::Failed);
         assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
-        assert_eq!(transaction.header_completed(&KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
+        assert_eq!(transaction.header_completed(ticket, &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
     }
-    let mut wrong = CaptureOutputLease::offer(Identity { permission: 24, ..KEY }, guarded.descriptor());
-    let mut late = CaptureOutputLease::offer(KEY, guarded.descriptor());
+    let admission = admissions.admit(KEY).unwrap();
+    let ticket = admission.producer_ticket();
+    let mut wrong = CaptureOutputLease::offer(ticket, Identity { permission: 24, ..KEY }, guarded.descriptor());
+    let mut late = CaptureOutputLease::offer(ticket, KEY, guarded.descriptor());
     {
-        let mut transaction = primary_header(KEY);
+        let mut transaction = primary_header(admission, KEY);
         assert_eq!(transaction.finalized(&mut wrong), Err(CaptureError::WrongIdentity));
         transaction.cancel().unwrap();
-        assert_eq!(transaction.header_completed(&KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
+        assert_eq!(transaction.header_completed(ticket, &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongPhase));
         assert_eq!(transaction.finalized(&mut late), Err(CaptureError::WrongPhase));
         assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
     }
     guarded.verify_returned(wrong.handback().unwrap());
     guarded.verify_returned(late.handback().unwrap());
-    let mut cancelled = CaptureOutputLease::offer(KEY, guarded.descriptor());
+    let admission = admissions.admit(KEY).unwrap();
+    let mut cancelled = CaptureOutputLease::offer(admission.producer_ticket(), KEY, guarded.descriptor());
     {
-        let mut transaction = primary_header(KEY);
+        let mut transaction = primary_header(admission, KEY);
         transaction.finalized(&mut cancelled).unwrap();
         transaction.cancel().unwrap();
         assert_eq!(transaction.cancel(), Err(CaptureError::WrongPhase));
@@ -122,6 +143,34 @@ fn controls<I: SectorIo>(worker: &mut SectorFileWorker<'_, I>, guarded: &Guarded
     assert_eq!(cancelled.disposition(), LeaseDisposition::Returnable);
     guarded.verify_returned(cancelled.handback().unwrap());
     assert!(matches!(cancelled.handback(), Err(CaptureError::LeaseUnavailable)));
+    let old_ticket = cancelled_admission(&admissions, KEY);
+    let admission = admissions.admit(KEY).unwrap();
+    let ticket = admission.producer_ticket();
+    let mut stale = CaptureOutputLease::offer(old_ticket, KEY, guarded.descriptor());
+    let mut unused = CaptureOutputLease::offer(ticket, KEY, guarded.descriptor());
+    {
+        let mut transaction = CaptureTransaction::from_admitted(admission);
+        assert_eq!(transaction.primary_completed(old_ticket, &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
+        assert_eq!(transaction.phase(), CapturePhase::Primary);
+        assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
+        transaction.primary_completed(ticket, &KEY, ProducerCompletion::Succeeded).unwrap();
+        assert_eq!(transaction.header_completed(old_ticket, &KEY, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
+        assert_eq!(transaction.phase(), CapturePhase::Header);
+        assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
+        transaction.header_completed(ticket, &KEY, ProducerCompletion::Succeeded).unwrap();
+        assert_eq!(transaction.finalization_failed(old_ticket, &KEY), Err(CaptureError::WrongIdentity));
+        assert_eq!(transaction.finalized(&mut stale), Err(CaptureError::WrongIdentity));
+        assert_eq!(transaction.phase(), CapturePhase::Finalization);
+        assert!(matches!(transaction.save(&mut owner, &mut context, &mut never_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
+        transaction.finalized(&mut unused).unwrap();
+        assert_eq!(transaction.phase(), CapturePhase::Ready);
+    }
+    assert_eq!(stale.disposition(), LeaseDisposition::Offered);
+    guarded.verify_returned(stale.handback().unwrap());
+    assert_eq!(unused.disposition(), LeaseDisposition::Returnable);
+    guarded.verify_returned(unused.handback().unwrap());
+    assert!(matches!(unused.handback(), Err(CaptureError::LeaseUnavailable)));
+    println!("two-stage capture admission: cancelled prior generation with identical labels and foreign owner events denied; new generation finalizes, dropped unsubmitted Ready lease returned once");
     assert!(context.completed.is_none() && !context.advanced && context.one.is_none() && context.two.is_none());
     drop(owner);
     assert_eq!(profile.pair, PRIOR);
@@ -133,6 +182,7 @@ fn controls<I: SectorIo>(worker: &mut SectorFileWorker<'_, I>, guarded: &Guarded
 pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation: &str) {
     let backing = SectorCount(u32::try_from(image.len()/512).unwrap());
     let drive = Drive::parse(b'A').unwrap();
+    let admissions = CaptureAdmissionOwner::new();
     if matches!(operation, "capture-short-write" | "capture-close-failed") {
         let fail_flush = operation == "capture-close-failed";
         let guarded = Guarded::new(&frames[0].bytes);
@@ -143,10 +193,11 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
         let catalog = mount_fat16(&mut volume, backing, drive).unwrap();
         let mut worker = SectorFileWorker::new(catalog).unwrap();
         let mut profile = Profile::new(PRIOR);
-        let mut lease = CaptureOutputLease::offer(KEY, guarded.descriptor());
+        let admission = admissions.admit(KEY).unwrap();
+        let mut lease = CaptureOutputLease::offer(admission.producer_ticket(), KEY, guarded.descriptor());
         let handle = {
             let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Continuous);
-            let mut transaction = primary_header(KEY);
+            let mut transaction = primary_header(admission, KEY);
             transaction.finalized(&mut lease).unwrap();
             let mut context = PreparedFrame::new(false);
             let observation = transaction.save(&mut owner, &mut context, |_| panic!("unexpected media report"), RawStatus(2)).unwrap();
@@ -177,9 +228,10 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             assert_eq!(fresh.select(), Err(NumberingError::OutstandingSave));
             let other_guarded = Guarded::new(&frames[1].bytes);
             let other_key = Identity { operation: KEY.operation + 1, ..KEY };
-            let mut other = CaptureOutputLease::offer(other_key, other_guarded.descriptor());
+            let admission = admissions.admit(other_key).unwrap();
+            let mut other = CaptureOutputLease::offer(admission.producer_ticket(), other_key, other_guarded.descriptor());
             {
-                let mut transaction = primary_header(other_key);
+                let mut transaction = primary_header(admission, other_key);
                 transaction.finalized(&mut other).unwrap();
                 let mut context = PreparedFrame::new(false);
                 assert!(matches!(transaction.save(&mut fresh, &mut context, |_| panic!("unexpected media report"), RawStatus(2)),
@@ -213,10 +265,20 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
     for (index, frame) in frames.iter().enumerate() {
         let guarded = Guarded::new(&frame.bytes);
         let key = Identity { operation: KEY.operation + index as u32, ..KEY };
-        let mut lease = CaptureOutputLease::offer(key, guarded.descriptor());
+        let prior_ticket = cancelled_admission(&admissions, key);
+        let admission = admissions.admit(key).unwrap();
+        let ticket = admission.producer_ticket();
+        let stale_guarded = Guarded::new(&frame.bytes);
+        let mut stale = CaptureOutputLease::offer(prior_ticket, key, stale_guarded.descriptor());
+        let mut lease = CaptureOutputLease::offer(ticket, key, guarded.descriptor());
         let expected = NumberPair { directory: 100, file: 4 + index as u16 };
         {
-            let mut transaction = primary_header(key);
+            let mut transaction = CaptureTransaction::from_admitted(admission);
+            assert_eq!(transaction.primary_completed(prior_ticket, &key, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
+            transaction.primary_completed(ticket, &key, ProducerCompletion::Succeeded).unwrap();
+            assert_eq!(transaction.header_completed(prior_ticket, &key, ProducerCompletion::Succeeded), Err(CaptureError::WrongIdentity));
+            transaction.header_completed(ticket, &key, ProducerCompletion::Succeeded).unwrap();
+            assert_eq!(transaction.finalized(&mut stale), Err(CaptureError::WrongIdentity));
             transaction.finalized(&mut lease).unwrap();
             let mut context = PreparedFrame::new(interrupted);
             let observation = transaction.save(&mut owner, &mut context, |_| panic!("unexpected media report"), RawStatus(2)).unwrap();
@@ -237,6 +299,9 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             assert_eq!(transaction.phase(), CapturePhase::Finished);
             assert!(matches!(transaction.save(&mut owner, &mut context, |_| panic!("duplicate save"), RawStatus(2)), Err(CaptureError::WrongPhase)));
         }
+        assert_eq!(stale.disposition(), LeaseDisposition::Offered);
+        stale_guarded.verify_returned(stale.handback().unwrap());
+        assert!(matches!(stale.handback(), Err(CaptureError::LeaseUnavailable)));
         assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
         guarded.verify_returned(lease.handback().unwrap());
         assert!(matches!(lease.handback(), Err(CaptureError::LeaseUnavailable)));
