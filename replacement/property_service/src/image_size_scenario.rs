@@ -114,7 +114,8 @@ fn open(storage: &SettingsStorage<'_, Backing>, state: &mut EngineState) {
 }
 fn move_to_m(storage: &SettingsStorage<'_, Backing>, state: &mut EngineState) {
     assert_eq!(highlight(state), L);
-    for _ in 0..3 { stage(storage, state, StageKind::MoveDown, 0x1d); }
+    // For move events the third stage word is a step count, not a notification ID.
+    for _ in 0..3 { stage(storage, state, StageKind::MoveDown, 1); }
     assert_eq!(highlight(state), M);
     assert_eq!(state.last_move.token.get(), M);
 }
