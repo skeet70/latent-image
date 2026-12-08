@@ -129,6 +129,8 @@ main = do
         protected = root </> "protected.img"
         restored = root </> "restored.img"
         saved = root </> "saved.img"
+        savedBySession = root </> "saved-by-session.img"
+        cancelled = root </> "cancelled.img"
         names = map filename frames ++ ["NOTE.TXT"]
         frameArgs frame = [root </> filename frame, show (width frame), show (height frame)]
         invoke operation input output volume selected =
@@ -168,19 +170,33 @@ main = do
     putStrLn ("mtools attributes: " ++ show beforeFlags ++ " -> " ++ show afterFlags ++ " -> " ++ show restoredFlags)
     putStrLn ("only read-only bit at byte " ++ show offset ++ " changed; all four extracted files and restored image match exactly")
 
-    -- The writer gets the independently populated input, not a formatted replacement.
-    -- The reader runs in a new process starting from the saved ordinary image file.
+    -- Each writer gets the independently populated input, not a formatted replacement.
+    -- Readback runs in a new process starting from the resulting image file.
     let added = map filename saveFrames
         savedNames = names ++ added
-    putStr =<< invoke "save" original saved volume saveFrames
-    (savedBytes, savedVolume) <- mountFixture saved
-    check "saved media keeps the same parsed geometry" (savedVolume == volume)
-    checkFatCopies savedBytes savedVolume
-    putStr =<< invoke "verify-saves" saved "-" savedVolume (frames ++ saveFrames)
-    checkListing mdir root saved savedNames
-    savedFlags <- attributes mattrib saved savedNames
-    check "preexisting attributes unchanged and new JPEGs archive only"
-      (savedFlags == beforeFlags ++ replicate (length added) "A")
-    extractAll mcopy root saved "saved" savedNames
-    check "independent source image remains unchanged after both saves" . (== before) =<< B.readFile original
-    putStrLn ("mtools confirms exact names, sizes, attributes and complete bytes of " ++ show savedNames)
+        verifySaved operation image phase = do
+          putStr =<< invoke operation original image volume saveFrames
+          (savedBytes, savedVolume) <- mountFixture image
+          check "saved media keeps the same parsed geometry" (savedVolume == volume)
+          checkFatCopies savedBytes savedVolume
+          putStr =<< invoke "verify-saves" image "-" savedVolume (frames ++ saveFrames)
+          checkListing mdir root image savedNames
+          savedFlags <- attributes mattrib image savedNames
+          check "preexisting attributes unchanged and new JPEGs archive only"
+            (savedFlags == beforeFlags ++ replicate (length added) "A")
+          extractAll mcopy root image phase savedNames
+          check "independent source image remains unchanged after both saves" . (== before) =<< B.readFile original
+          putStrLn (phase ++ ": mtools confirms exact names, sizes, attributes and complete bytes of " ++ show savedNames)
+    verifySaved "save" saved "saved"
+    verifySaved "save-session" savedBySession "saved-by-session"
+    putStr =<< invoke "save-interrupted" original cancelled volume saveFrames
+    (cancelledBytes, cancelledVolume) <- mountFixture cancelled
+    check "cancelled media keeps geometry" (cancelledVolume == volume)
+    checkFatCopies cancelledBytes cancelledVolume
+    checkListing mdir root cancelled names
+    cancelledFlags <- attributes mattrib cancelled names
+    check "interrupted successful save deletes only the new JPEGs" (cancelledFlags == beforeFlags)
+    extractAll mcopy root cancelled "cancelled" names
+    putStr =<< invoke "save-refused" original "-" volume saveFrames
+    putStr =<< invoke "save-close-failed" original "-" volume saveFrames
+    check "input image remains unchanged after the failure controls" . (== before) =<< B.readFile original

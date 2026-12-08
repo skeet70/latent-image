@@ -54,16 +54,18 @@ pub fn admission_shortcut<S: SaveServices>(services: &mut S) -> bool {
     services.profile().is_a8()
 }
 
-fn phase_two<S: SaveServices>(services: &mut S, status_out: Option<StatusOut>) {
+fn phase_two<S: SaveServices>(services: &mut S, status_out: Option<StatusOut>) -> Result<(), S::Error> {
     let task = services.current_task();
     services.set_save_task(SaveTaskSlot::PhaseTwo, task);
     let completion = services.release_completion();
-    services.register_release(completion);
-    let _flags = services.wait(WaitMask::PHASE_TWO, WaitTimeout::Infinite);
+    let result = services.register_release(completion)
+        .and_then(|()| services.wait(WaitMask::PHASE_TWO, WaitTimeout::Infinite));
     services.set_save_task(SaveTaskSlot::PhaseTwo, None);
+    result?;
     if let Some(out) = status_out {
         out.write(RawStatus::SAVED);
     }
+    Ok(())
 }
 
 /// Runs `FUN_00e518c0`.
@@ -71,19 +73,19 @@ pub fn run<S: SaveServices>(
     services: &mut S,
     kind: SaveKind,
     status_out: Option<StatusOut>,
-) -> SaveOutcome {
+) -> Result<SaveOutcome, S::Error> {
     if admission_shortcut(services) {
         let status = services.save_status();
         if let Some(out) = status_out {
             out.write(status);
         }
-        return SaveOutcome {
+        return Ok(SaveOutcome {
             returned: SaveReturn::Success,
             status,
             shortcut: true,
             phase_one: PhaseOne::NotWaited,
             phase_two: PhaseTwo::NotRun,
-        };
+        });
     }
 
     let bank = kind.bank();
@@ -118,10 +120,11 @@ pub fn run<S: SaveServices>(
     let task = services.current_task();
     services.set_save_task(SaveTaskSlot::PhaseOne, task);
     let completion = services.save_completion();
-    services.start(kind.storage_variant(), bank, completion);
-    let flags = services.wait(WaitMask::PHASE_ONE, WaitTimeout::Infinite);
+    let wait = services.start(kind.storage_variant(), bank, completion)
+        .and_then(|()| services.wait(WaitMask::PHASE_ONE, WaitTimeout::Infinite));
     services.set_save_task(SaveTaskSlot::PhaseOne, None);
     services.stage(StagePoint::End);
+    let flags = wait?;
 
     if kind != SaveKind::Kind3
         && bank == DescriptorBank::BANK2
@@ -144,18 +147,18 @@ pub fn run<S: SaveServices>(
     }
 
     let phase_two = if interrupted && status.is_saved() {
-        phase_two(services, status_out);
+        phase_two(services, status_out)?;
         status = RawStatus::SAVED;
         PhaseTwo::Completed
     } else {
         PhaseTwo::NotRun
     };
 
-    SaveOutcome {
+    Ok(SaveOutcome {
         returned,
         status,
         shortcut: false,
         phase_one,
         phase_two,
-    }
+    })
 }

@@ -130,12 +130,16 @@ impl ExtentService for AbiServices {
 }
 
 impl StorageService for AbiServices {
+    type Error = core::convert::Infallible;
+    type SaveSignal = SaveCompletion;
+    type ReleaseSignal = ReleaseCompletion;
+
     fn sample_cached_state(&mut self) {
         let mut state = core::mem::MaybeUninit::<u32>::uninit();
         unsafe { rb_save_sample_cached_state(2, state.as_mut_ptr()) }
     }
 
-    fn start(&mut self, variant: StorageVariant, bank: DescriptorBank, completion: SaveCompletion) {
+    fn start(&mut self, variant: StorageVariant, bank: DescriptorBank, completion: SaveCompletion) -> Result<(), Self::Error> {
         let descriptor = self.descriptor(bank);
         match variant {
             StorageVariant::Direct => unsafe {
@@ -145,10 +149,12 @@ impl StorageService for AbiServices {
                 rb_save_storage_kind_three(1, descriptor, completion.0)
             },
         }
+        Ok(())
     }
 
-    fn register_release(&mut self, completion: ReleaseCompletion) {
+    fn register_release(&mut self, completion: ReleaseCompletion) -> Result<(), Self::Error> {
         unsafe { rb_save_register_release(completion.0) }
+        Ok(())
     }
 }
 
@@ -161,12 +167,12 @@ impl TaskService for AbiServices {
         TaskId::from_word(unsafe { rb_save_current_task() })
     }
 
-    fn wait(&mut self, mask: WaitMask, timeout: WaitTimeout) -> SaveFlags {
+    fn wait(&mut self, mask: WaitMask, timeout: WaitTimeout) -> Result<SaveFlags, Self::Error> {
         let mut flags = 0u32;
         unsafe {
             rb_save_wait(mask.word(), &mut flags, timeout.word());
         }
-        SaveFlags::from_word(flags)
+        Ok(SaveFlags::from_word(flags))
     }
 
     fn set_save_task(&mut self, slot: SaveTaskSlot, task: Option<TaskId>) {
@@ -229,7 +235,7 @@ pub unsafe extern "C" fn xm1_save_facade(
 ) -> i32 {
     let mut services = unsafe { AbiServices::new(frame as usize) };
     let out = unsafe { StatusOut::new(status_out) };
-    let outcome = facade::run(&mut services, SaveKind::from_abi(kind), out);
+    let outcome = facade::run(&mut services, SaveKind::from_abi(kind), out).unwrap_or_else(|never| match never {});
     match outcome.returned {
         SaveReturn::Success => 1,
         SaveReturn::Interrupted => 0,
@@ -247,7 +253,7 @@ pub unsafe extern "C" fn xm1_save_facade(
 ) -> i32 {
     let mut services = unsafe { AbiServices::new(frame as usize) };
     let out = unsafe { StatusOut::new(status_out) };
-    let outcome = facade::run(&mut services, SaveKind::from_abi(kind), out);
+    let outcome = facade::run(&mut services, SaveKind::from_abi(kind), out).unwrap_or_else(|never| match never {});
     if outcome.status.is_saved() {
         if let Some(out) = out {
             out.write(RawStatus::SAVED);

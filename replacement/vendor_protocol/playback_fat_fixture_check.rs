@@ -6,9 +6,15 @@ use std::path::Path;
 use std::num::NonZeroU16;
 use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, CreateKind, Drive, EntryName, MediaPath};
 use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, OpenMode, WriteOutcome};
-use xm1_vendor_protocol::filesystem_format::{Cluster, FatKind, FormatClass, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
+use xm1_vendor_protocol::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
 use xm1_vendor_protocol::playback_browse::{Direction, PhotoSource, PlaybackBrowse};
+use xm1_develop_save::{save_prepared, SaveRequest, Services as DevelopServices};
+use xm1_save_file_machine::machine::{SaveSession, SaveSessionError, WorkerCompletion};
+use xm1_save_portable::{contract::*, ports::*, session::{SessionContext, SessionError}};
+use xm1_sector_save::{SectorSaveError, SectorSaveWorker};
+use xm1_vendor_protocol::filesystem_runtime::SectorIo;
+use xm1_vendor_protocol::filesystem_worker::SectorFileWorker;
 
 struct Frame {
     name: EntryName,
@@ -154,6 +160,184 @@ fn save(image: &mut [u8], layout: Layout, frames: &[Frame]) {
     }
 }
 
+#[derive(Default)]
+struct PreparedFrame {
+    interrupted: bool,
+    started: bool,
+    initialized: bool,
+    advanced: bool,
+    traced: bool,
+    metadata: Option<MetadataPass>,
+    mode: Option<SaveMode>,
+    stages: Vec<StagePoint>,
+    one: Option<TaskId>,
+    two: Option<TaskId>,
+    completed: Option<bool>,
+}
+
+impl DevelopServices for PreparedFrame {
+    fn admitted(&mut self, kind: SaveRequest) -> bool { kind == SaveRequest::Primary }
+    fn advance(&mut self) { self.advanced = true; }
+    fn initialize_status(&mut self) { self.initialized = true; }
+    fn begin(&mut self) -> i32 { assert!(self.initialized); self.started = true; 0 }
+    fn bypass_storage(&mut self) -> bool { false }
+    fn storage_ready(&mut self) -> bool { true }
+    fn trace_end(&mut self, _: SaveRequest) { self.traced = true; }
+    fn complete(&mut self, completed: bool) -> i32 {
+        assert!(self.one.is_none() && self.two.is_none());
+        self.completed = Some(completed);
+        0
+    }
+}
+impl FrameAccess for PreparedFrame {
+    fn frame_state(&mut self) -> FrameState { FrameState::ONE }
+    fn subframe_command(&mut self) -> SubframeCommand { SubframeCommand::ZERO }
+    fn extent_preset(&mut self) -> ExtentPreset { ExtentPreset::Zero }
+    fn extent_layout(&mut self) -> ExtentLayout { ExtentLayout::from_word(0) }
+    fn write_save_mode(&mut self, bank: DescriptorBank, mode: SaveMode) {
+        assert_eq!(bank, DescriptorBank::BANK0);
+        self.mode = Some(mode);
+    }
+    fn clear_descriptor_word(&mut self, bank: DescriptorBank) { assert_eq!(bank, DescriptorBank::BANK0); }
+}
+impl SelectorService for PreparedFrame {
+    fn present(&mut self) -> bool { false }
+    fn save_dispatch(&mut self) -> SaveDispatch { unreachable!() }
+    fn profile(&mut self) -> ServiceProfile { unreachable!() }
+}
+impl MetadataService for PreparedFrame {
+    fn prepare_metadata(&mut self, pass: MetadataPass) {
+        assert!(self.started);
+        assert!(self.metadata.replace(pass).is_none());
+    }
+}
+impl ExtentService for PreparedFrame {
+    fn set_extent_preset(&mut self, preset: ExtentPreset) { assert_eq!(preset, ExtentPreset::Zero); }
+    fn name_extent(&mut self, _: DescriptorBank) { unreachable!() }
+    fn copy_extent_name(&mut self, _: DescriptorBank) { unreachable!() }
+}
+impl SessionContext for PreparedFrame {
+    fn sample_cached_state(&mut self) {
+        assert_eq!(self.metadata, Some(MetadataPass::Selected));
+        assert_eq!(self.mode, Some(SaveMode::Zero));
+    }
+    fn stage(&mut self, point: StagePoint) { self.stages.push(point); }
+    fn current_task(&mut self) -> Option<TaskId> { TaskId::from_word(17) }
+    fn set_save_task(&mut self, slot: SaveTaskSlot, task: Option<TaskId>) {
+        let previous = match slot { SaveTaskSlot::PhaseOne => &mut self.one, SaveTaskSlot::PhaseTwo => &mut self.two };
+        assert_ne!(previous.is_some(), task.is_some());
+        *previous = task;
+    }
+    fn interrupted(&mut self) -> bool { self.interrupted }
+}
+
+fn dcim_path(frame: &Frame) -> String {
+    let mut name = [0; 12];
+    let length = frame.name.ascii(&mut name).unwrap();
+    format!("A:/DCIM/100_FUJI/{}", std::str::from_utf8(&name[..length]).unwrap())
+}
+
+fn save_sessions(image: &mut [u8], layout: Layout, frames: &[Frame], interrupted: bool) {
+    let drive = Drive::parse(b'A').unwrap();
+    let mut volume = HostVolume::adopt(image, layout.sector_bytes).unwrap();
+    let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    for frame in frames {
+        let path = dcim_path(frame);
+        let buffers: Vec<_> = frame.bytes.chunks(1536).collect();
+        let mut session = SaveSession::new(&path, &buffers, false);
+        let mut context = PreparedFrame { interrupted, ..Default::default() };
+        let mut adapter = SectorSaveWorker::new(&mut worker, |report| panic!("unexpected media report: {report:?}"));
+        let result = save_prepared(&mut context, SaveRequest::Primary, &mut session, &mut adapter,
+            DescriptorBank::BANK0, StorageVariant::Direct, RawStatus(2));
+        assert_eq!(result, Ok(0));
+        assert_eq!(session.result(), Some(0));
+        assert!(session.handle().is_none() && !session.registered());
+        assert_eq!(session.saved_path(), (!interrupted).then_some(path.as_str()));
+        assert_eq!(context.completed, Some(!interrupted));
+        assert_eq!(context.stages, [StagePoint::Start, StagePoint::End]);
+        assert!(context.traced && !context.advanced);
+        assert!(context.one.is_none() && context.two.is_none());
+        assert_eq!(session.cancel_finished(), interrupted);
+        if !interrupted {
+            assert!(matches!(session.last_completion(), Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+        }
+    }
+    let (mut catalog, _) = worker.into_parts();
+    for frame in frames {
+        let path = MediaPath::parse(&dcim_path(frame)).unwrap();
+        if interrupted {
+            assert_eq!(catalog.resolve(&path), Err(CatalogError::NotFound));
+        } else {
+            let stored = catalog.resolve(&path).unwrap();
+            assert_eq!(stored.size.0, frame.bytes.len() as u64);
+            assert_eq!(stored.name, frame.name);
+        }
+    }
+}
+
+struct FailingVolume<'a> {
+    medium: HostVolume<'a>,
+    first_data: &'a [u8],
+    fail_write: Option<&'a [u8]>,
+    seen_first: bool,
+    fail_flush: bool,
+    refused: bool,
+}
+impl SectorIo for FailingVolume<'_> {
+    fn sector_bytes(&self) -> u16 { self.medium.sector_bytes() }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> { self.medium.read(sector, output) }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.seen_first && self.fail_write == Some(bytes) {
+            self.refused = true;
+            return Err(FormatError::Write);
+        }
+        if bytes == self.first_data { self.seen_first = true; }
+        self.medium.write(sector, bytes)
+    }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        if self.fail_flush && self.seen_first { self.refused = true; return Err(FormatError::Flush); }
+        self.medium.flush()
+    }
+}
+
+fn save_failure(image: &mut [u8], layout: Layout, frame: &Frame, fail_flush: bool) {
+    let drive = Drive::parse(b'A').unwrap();
+    let path = dcim_path(frame);
+    let bytes = usize::from(layout.sector_bytes);
+    let mut volume = FailingVolume {
+        medium: HostVolume::adopt(image, layout.sector_bytes).unwrap(),
+        first_data: &frame.bytes[..bytes],
+        fail_write: (!fail_flush).then_some(&frame.bytes[bytes..2 * bytes]),
+        seen_first: false, fail_flush, refused: false,
+    };
+    let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let buffers: Vec<_> = frame.bytes.chunks(1536).collect();
+    let mut session = SaveSession::new(&path, &buffers, false);
+    let mut context = PreparedFrame { interrupted: true, ..Default::default() };
+    let mut reports = Vec::new();
+    let mut adapter = SectorSaveWorker::new(&mut worker, |report| reports.push(report));
+    let result = save_prepared(&mut context, SaveRequest::Primary, &mut session, &mut adapter,
+        DescriptorBank::BANK0, StorageVariant::Direct, RawStatus(2));
+    assert!(context.completed.is_none() && context.one.is_none() && context.two.is_none());
+    assert!(session.saved_path().is_none() && !session.cancel_finished());
+    assert!(reports.is_empty());
+    if fail_flush {
+        assert_eq!(result, Ok(2));
+        assert_eq!(session.result(), Some(-3));
+        assert!(session.handle().is_none() && !session.registered() && context.advanced);
+    } else {
+        assert_eq!(result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
+        assert!(matches!(session.last_completion(), Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == bytes as u32));
+        assert!(session.result().is_none() && session.registered() && !context.advanced);
+        assert_eq!(worker.stat(session.handle().unwrap()).unwrap().position, bytes as u64);
+    }
+    let (mut catalog, _) = worker.into_parts();
+    assert!(catalog.io().refused);
+    assert!(catalog.resolve(&MediaPath::parse(&path).unwrap()).is_ok());
+}
+
 fn verify_saves(image: &mut [u8], layout: Layout, frames: &[Frame]) {
     let drive = Drive::parse(b'A').unwrap();
     let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
@@ -188,6 +372,17 @@ fn main() {
             assert!(frames.len() >= 2);
             save(&mut image, layout, &frames);
             println!("saved {} consecutive JPEGs with explicit flush, dirty close and retired write handles", frames.len());
+        }
+        "save-session" | "save-interrupted" => {
+            assert!(frames.len() >= 2);
+            let interrupted = args[0] == "save-interrupted";
+            save_sessions(&mut image, layout, &frames, interrupted);
+            println!("{}: {} JPEG develop/save-facade sessions, actual worker completions", args[0], frames.len());
+        }
+        "save-refused" | "save-close-failed" => {
+            save_failure(&mut image, layout, &frames[0], args[0] == "save-close-failed");
+            println!("{}: no successful save, no deletion, task slots clear", args[0]);
+            return;
         }
         "verify-saves" => {
             verify_saves(&mut image, layout, &frames);

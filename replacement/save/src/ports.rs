@@ -33,23 +33,26 @@ pub trait ExtentService {
 
 /// `0x007101e4`, `0x011d5600`, `0x011d5688` and `0x011d5714`.
 pub trait StorageService {
+    type Error;
+    type SaveSignal;
+    type ReleaseSignal;
     fn sample_cached_state(&mut self);
-    fn start(&mut self, variant: StorageVariant, bank: DescriptorBank, completion: SaveCompletion);
-    fn register_release(&mut self, completion: ReleaseCompletion);
+    fn start(&mut self, variant: StorageVariant, bank: DescriptorBank, completion: Self::SaveSignal) -> Result<(), Self::Error>;
+    fn register_release(&mut self, completion: Self::ReleaseSignal) -> Result<(), Self::Error>;
 }
 
 /// `0x006fae80`, `0x00723cb8`, `0x007243a8` and `0x00724558`.
-pub trait TaskService {
+pub trait TaskService: StorageService {
     fn stage(&mut self, point: StagePoint);
     fn current_task(&mut self) -> Option<TaskId>;
-    fn wait(&mut self, mask: WaitMask, timeout: WaitTimeout) -> SaveFlags;
+    fn wait(&mut self, mask: WaitMask, timeout: WaitTimeout) -> Result<SaveFlags, Self::Error>;
     fn set_save_task(&mut self, slot: SaveTaskSlot, task: Option<TaskId>);
 }
 
-pub trait CompletionState {
+pub trait CompletionState: StorageService {
     fn save_status(&mut self) -> RawStatus;
-    fn save_completion(&self) -> SaveCompletion;
-    fn release_completion(&self) -> ReleaseCompletion;
+    fn save_completion(&self) -> Self::SaveSignal;
+    fn release_completion(&self) -> Self::ReleaseSignal;
 }
 
 pub trait SaveServices:

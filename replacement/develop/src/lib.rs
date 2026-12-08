@@ -193,11 +193,6 @@ impl save_stage::Services for DevelopSaveServices {
         unsafe { self.context.frame_word(0x27c8) != 0 }
     }
 
-    fn save(&mut self, kind: SaveRequest) -> StorageResult {
-        let mut status = 0;
-        let saved = unsafe { xm1_save_facade(self.context.frame().cast::<u32>(), kind.word() as i32, &mut status) };
-        StorageResult { completed: saved == 1, status }
-    }
 
     fn trace_end(&mut self, kind: SaveRequest) {
         let trace = kind == SaveRequest::Combined
@@ -215,9 +210,17 @@ impl save_stage::Services for DevelopSaveServices {
     }
 }
 
+impl DevelopSaveServices {
+    fn save(&mut self, kind: SaveRequest) -> Result<StorageResult, core::convert::Infallible> {
+        let mut status = 0;
+        let saved = unsafe { xm1_save_facade(self.context.frame().cast::<u32>(), kind.word() as i32, &mut status) };
+        Ok(StorageResult { completed: saved == 1, status })
+    }
+}
+
 unsafe fn save_step(context: Context, kind: SaveRequest, status_out: *mut i32) -> i32 {
     let plan = unsafe { framework::xm1_develop_plan_lookup(kind.step(), 13) };
-    save_stage::run(&mut DevelopSaveServices { context, plan, status_out }, kind)
+    save_stage::run(&mut DevelopSaveServices { context, plan, status_out }, kind, DevelopSaveServices::save).unwrap_or_else(|never| match never {})
 }
 
 /// # Safety

@@ -25,6 +25,14 @@ filegroup(
     ],
 )
 
+genrule(
+    name = "portable-host",
+    srcs = ["src/portable.rs", "src/contract.rs", "src/facade.rs", "src/ports.rs", "src/session.rs", "//replacement/save_file_machine:portable-host"],
+    outs = ["host/libxm1_save_portable.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_save_portable --extern xm1_save_file_machine=$(location //replacement/save_file_machine:portable-host) $(location src/portable.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
 xm1_rust_rlib(
     name = "arm",
     src = "src/arm.rs",

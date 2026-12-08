@@ -2,7 +2,7 @@
 //! Shutter acceptance, autofocus and frame production precede this boundary.
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SaveRequest { Primary, Secondary, Raw, Combined, Other(u32) }
+pub enum SaveRequest { Primary, Secondary, Raw, Combined, Other(u32) }
 
 impl SaveRequest {
     pub(super) fn parse(word: u32) -> Self {
@@ -17,42 +17,42 @@ impl SaveRequest {
 }
 
 /// The two independent results from storage: completion of the wait and save status.
-pub(super) struct StorageResult {
+pub struct StorageResult {
     pub completed: bool,
     pub status: i32,
 }
 
-pub(super) trait Services {
+pub trait Services {
     fn admitted(&mut self, kind: SaveRequest) -> bool;
     fn advance(&mut self);
     fn initialize_status(&mut self);
     fn begin(&mut self) -> i32;
     fn bypass_storage(&mut self) -> bool;
     fn storage_ready(&mut self) -> bool;
-    fn save(&mut self, kind: SaveRequest) -> StorageResult;
     fn trace_end(&mut self, kind: SaveRequest);
     fn complete(&mut self, completed: bool) -> i32;
 }
 
-pub(super) fn run(services: &mut impl Services, kind: SaveRequest) -> i32 {
+pub fn run<S: Services, E>(services: &mut S, kind: SaveRequest,
+    save: impl FnOnce(&mut S, SaveRequest) -> Result<StorageResult, E>) -> Result<i32, E> {
     if !services.admitted(kind) {
         services.advance();
-        return 0;
+        return Ok(0);
     }
     services.initialize_status();
     let status = services.begin();
-    if status != 0 { return status; }
-    if services.bypass_storage() { return services.complete(true); }
+    if status != 0 { return Ok(status); }
+    if services.bypass_storage() { return Ok(services.complete(true)); }
 
     let saved = if services.storage_ready() {
-        services.save(kind)
+        save(services, kind)?
     } else {
         StorageResult { completed: false, status: 2 }
     };
     services.trace_end(kind);
     if saved.status != 0 {
         services.advance();
-        return if saved.status == 1 { 1 } else { 2 };
+        return Ok(if saved.status == 1 { 1 } else { 2 });
     }
-    services.complete(saved.completed)
+    Ok(services.complete(saved.completed))
 }

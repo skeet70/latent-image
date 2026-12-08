@@ -258,7 +258,11 @@ impl Develop {
         Self { card: Card::new(), payload: [1, 2, 3, 4, 5], admitted: true, begin_status: 0,
             interrupted: false, status: RawStatus(2), output_status: -1, task_one: None, task_two: None, effects: Vec::new() }
     }
-    fn run(&mut self) -> i32 { save_stage::run(self, SaveRequest::Primary) }
+    fn run(&mut self) -> i32 { save_stage::run(self, SaveRequest::Primary, Self::save).unwrap() }
+    fn save(&mut self, kind: SaveRequest) -> Result<StorageResult, core::convert::Infallible> {
+        let outcome = facade::run(self, SaveKind::from_abi(kind.word() as i32), None)?;
+        Ok(StorageResult { completed: outcome.returned == SaveReturn::Success, status: outcome.status.0 })
+    }
 }
 
 impl save_stage::Services for Develop {
@@ -268,10 +272,6 @@ impl save_stage::Services for Develop {
     fn begin(&mut self) -> i32 { self.effects.push(Effect::Begin); self.begin_status }
     fn bypass_storage(&mut self) -> bool { false }
     fn storage_ready(&mut self) -> bool { true }
-    fn save(&mut self, kind: SaveRequest) -> StorageResult {
-        let outcome = facade::run(self, SaveKind::from_abi(kind.word() as i32), None);
-        StorageResult { completed: outcome.returned == SaveReturn::Success, status: outcome.status.0 }
-    }
     fn trace_end(&mut self, _: SaveRequest) { self.effects.push(Effect::TraceEnd); }
     fn complete(&mut self, completed: bool) -> i32 {
         assert_eq!(self.card.state(), State::Idle as u32);
@@ -321,36 +321,41 @@ impl ExtentService for Develop {
     fn copy_extent_name(&mut self, _: DescriptorBank) { panic!("unexpected extent copy") }
 }
 impl StorageService for Develop {
+    type Error = core::convert::Infallible;
+    type SaveSignal = SaveCompletion;
+    type ReleaseSignal = ReleaseCompletion;
     fn sample_cached_state(&mut self) { assert!(self.card.open.is_none()); }
-    fn start(&mut self, variant: StorageVariant, bank: DescriptorBank, completion: SaveCompletion) {
+    fn start(&mut self, variant: StorageVariant, bank: DescriptorBank, completion: SaveCompletion) -> Result<(), Self::Error> {
         assert_eq!(variant, StorageVariant::Direct);
         assert_eq!(bank, DescriptorBank::BANK0);
         assert!(self.task_one.is_some());
         assert!(self.card.completion.replace(completion).is_none());
         machine::begin(&mut self.card, Worker(1), DESCRIPTOR, SAVE_CALLBACK, false);
         assert!(self.card.open.is_none());
+        Ok(())
     }
-    fn register_release(&mut self, completion: ReleaseCompletion) {
+    fn register_release(&mut self, completion: ReleaseCompletion) -> Result<(), Self::Error> {
         assert!(self.task_two.is_some());
         assert!(self.card.release.replace(completion).is_none());
         machine::request_cancel(&mut self.card, RELEASE_CALLBACK);
+        Ok(())
     }
 }
 impl TaskService for Develop {
     fn stage(&mut self, point: StagePoint) { self.effects.push(Effect::Stage(point)); }
     fn current_task(&mut self) -> Option<TaskId> { TaskId::from_word(17) }
-    fn wait(&mut self, mask: WaitMask, _: WaitTimeout) -> SaveFlags {
+    fn wait(&mut self, mask: WaitMask, _: WaitTimeout) -> Result<SaveFlags, Self::Error> {
         self.card.pump();
         if mask == WaitMask::PHASE_ONE {
             assert!(self.task_one.is_some());
             let code = COMPLETION.take().expect("save must signal completion after closing");
             self.status = RawStatus::from_completion(CompletionCode(code));
-            SaveFlags::from_word(SignalMask::COMPLETION.word() | if self.interrupted { SaveFlags::INTERRUPTION } else { 0 })
+            Ok(SaveFlags::from_word(SignalMask::COMPLETION.word() | if self.interrupted { SaveFlags::INTERRUPTION } else { 0 }))
         } else {
             assert_eq!(mask, WaitMask::PHASE_TWO);
             assert!(self.task_two.is_some());
             assert!(RELEASED.replace(false), "release must signal before the second wait returns");
-            SaveFlags::from_word(SignalMask::COMPLETION.word())
+            Ok(SaveFlags::from_word(SignalMask::COMPLETION.word()))
         }
     }
     fn set_save_task(&mut self, slot: SaveTaskSlot, task: Option<TaskId>) {
