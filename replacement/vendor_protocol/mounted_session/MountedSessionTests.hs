@@ -125,7 +125,7 @@ main = do
     unchanged "refused body write reopens CONT" refused refusedCold
     let ambiguous = root </> "number-ambiguous-input.img"
     B.writeFile ambiguous erasedBytes
-    _ <- runTool mmd ["-i", ambiguous, "::/DCIM/101_OTHER"]
+    _ <- runTool mmd ["-i", ambiguous, "::/DCIM/101_OTHX"]
     ambiguousBacking <- number "number-ambiguous" "number-ambiguous" ambiguous cont 3
     ambiguousCold <- number "number-renew-cold" "number-ambiguous-cold" erased ambiguousBacking 3
     unchanged "lower configuration refusal separate from accepted body" ambiguousBacking ambiguousCold
