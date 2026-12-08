@@ -8,12 +8,13 @@ mod scanout_pair_route;
 use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator_cpu::{Register, arm};
+use fujimod_emulator_devices::Device;
+use fujimod_emulator_exr2_display::timing::{DisplayTiming, Timing};
 use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::guest::RouteKey;
 use fujimod_xm1::machine::{Machine, RunOutcome};
-use fujimod_xm1::event_sequence::SequenceFinding;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
-use fujimod_xm1::stimulus::{Deadline, GuestEvent, PhaseShift, ReachedPoint, Stimuli, await_event};
+use fujimod_xm1::stimulus::{Deadline, EventWait, GuestEvent, PhaseShift, ReachedPoint, Stimuli, await_event};
 use scanout_pair_laws::*;
 use scanout_pair_route::{FRAME_WAIT_LIMIT, FrameAnchor};
 use serde::{Deserialize, Serialize};
@@ -22,10 +23,11 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
-    scanout-pair stock-shifted SHIFT_TICKS CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
+    scanout-pair stock-shifted SHIFT_TICKS STOCK_DIR CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
+    scanout-pair stock-held HOLD_VSYNCS CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
     scanout-pair check REFERENCE_DIR SUBJECT_DIR SLIP_BOUND REPORT_JSON\n\
-    scanout-pair qualify STOCK_DIR SHIFTED_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON";
+    scanout-pair qualify STOCK_DIR SHIFTED_QUARTER_DIR SHIFTED_HALF_DIR SHIFTED_THREE_QUARTERS_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR HELD_DIR REPORT_JSON";
 const ALIAS: u32 = 0x4000_0000;
 const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
@@ -37,8 +39,12 @@ const KEY_HOLD: u64 = 8_000_000;
 const FRAME_WAIT: u64 = 1_000_000;
 /// Board ticks between display interrupts.
 const VSYNC_TICKS: u64 = 400_000;
+/// Declared phases, one quarter, one half and three quarters of a display period.
+const SHIFT_PHASES: [u64; 3] = [VSYNC_TICKS / 4, VSYNC_TICKS / 2, 3 * VSYNC_TICKS / 4];
+/// First shooting-menu down input, after the setup route.
+const HOLD_AFTER_INPUT: usize = 16;
 /// Receipts whose route inputs are anchored to presented frames.
-const RECEIPT_SCHEMA: u32 = 4;
+const RECEIPT_SCHEMA: u32 = 5;
 
 fn require(condition: bool, reason: &str) -> Result<(), String> { if condition { Ok(()) } else { Err(reason.into()) } }
 
@@ -61,10 +67,12 @@ struct Inputs {
     image4: Vec<u8>, entries: Vec<u32>, body: (u32, u32),
     /// The shift of the stock-shifted role's route inputs.
     phase_shift: Option<PhaseShift>,
+    replay: Option<Receipt>,
+    hold_vsyncs: Option<u64>,
 }
 
 /// `arguments`: CONTRACT DAT ANALYSIS RUN ROM.
-fn load(role: Role, phase_shift: Option<PhaseShift>, arguments: &[String]) -> Result<Inputs, String> {
+fn load(role: Role, phase_shift: Option<PhaseShift>, replay: Option<Receipt>, hold_vsyncs: Option<u64>, arguments: &[String]) -> Result<Inputs, String> {
     let contract_bytes = read(Path::new(&arguments[0]))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
     require(contract.schema == 2 && contract.subsystem == "display_scanout", "contract is not a display scanout fixed-bank contract")?;
@@ -87,7 +95,7 @@ fn load(role: Role, phase_shift: Option<PhaseShift>, arguments: &[String]) -> Re
         && sha256(&rom) == "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be", "the pair requires the canonical no-card run and boot ROM")?;
     Ok(Inputs {
         role, contract_sha256: sha256(&contract_bytes), run, rom, dat: ValidatedUpdate(read(Path::new(&arguments[1]))?), image4,
-        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), phase_shift,
+        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), phase_shift, replay, hold_vsyncs,
     })
 }
 
@@ -373,11 +381,21 @@ impl Observer {
 }
 
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
-struct Checkpoint { label: String, waits: u32, menu: Option<[u32; 3]>, frame_sha256: Option<String>, front: FrontState }
+struct Checkpoint {
+    label: String, waits: u32, menu: Option<[u32; 3]>, frame_sha256: Option<String>, front: FrontState,
+    samples: Vec<u64>,
+}
 
 impl Checkpoint {
     /// What two roles must agree on at a checkpoint: all but the wait steps.
     fn state(&self) -> (&str, Option<[u32; 3]>, Option<&str>, FrontState) { (&self.label, self.menu, self.frame_sha256.as_deref(), self.front) }
+}
+
+/// Actual simulator timing perturbation: a pending frame's phase zero is postponed once.
+#[derive(Clone, Copy, Deserialize, Serialize)]
+struct HeldFrame {
+    vsyncs: u64, input: usize, applied_tick: u64, original_due: u64, delayed_due: u64,
+    presented_tick: Option<u64>,
 }
 
 /// Where one route step ended.
@@ -389,6 +407,10 @@ struct Receipt {
     schema: u32, role: Role, complete: bool, error: Option<String>, machine_failure: Option<String>,
     contract_sha256: String, update_sha256: String, run_sha256: String, rom_sha256: String, observer_sha256: String,
     phase_shift: Option<PhaseShift>,
+    held_frame: Option<HeldFrame>,
+    origin_tick: u64,
+    /// Route advances outside each event wait, including the press and release holds.
+    advances: Vec<u64>,
     /// Each route input where it fired.
     inputs: Vec<ReachedPoint<RouteKey>>,
     instructions: u64, points: Vec<RoutePoint>, checkpoints: Vec<Checkpoint>,
@@ -407,6 +429,10 @@ struct Run<'a> {
     checkpoints: Vec<Checkpoint>,
     stimuli: Stimuli<RouteKey>,
     anchor: FrameAnchor,
+    event: Option<EventWait<String>>,
+    advances: Vec<u64>,
+    samples: Vec<u64>,
+    held_frame: Option<HeldFrame>,
 }
 
 impl Run<'_> {
@@ -434,8 +460,49 @@ impl Run<'_> {
     }
 
     fn advance(&mut self, budget: u64) -> Result<(), String> {
+        if let Some(replay) = &self.inputs.replay {
+            let tick = *replay.advances.get(self.advances.len()).ok_or("reference has no route advance left")?;
+            self.replay_to(tick)?;
+        } else { self.advance_instructions(budget)?; }
+        self.advances.push(self.machine.session.board.now());
+        Ok(())
+    }
+
+    fn advance_instructions(&mut self, budget: u64) -> Result<(), String> {
         let end = self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?;
         self.run_to(Deadline::instructions(end))
+    }
+
+    fn shifted_tick(&self, tick: u64) -> Result<u64, String> {
+        tick.checked_add(self.inputs.phase_shift.ok_or("replay has no shift")?.ticks()).ok_or("route tick overflow".into())
+    }
+
+    fn replay_to(&mut self, tick: u64) -> Result<(), String> {
+        let target = self.shifted_tick(tick)?;
+        require(self.machine.session.board.now() <= target, "route missed its replay deadline")?;
+        self.run_to(Deadline::board_tick(target))?;
+        require(self.machine.session.board.now() == target, "route did not land at its replay deadline")
+    }
+
+    /// Hold one pending frame by postponing the model's next phase-zero event. No guest bytes
+    /// or observation records are changed; the board reschedules the edited display device.
+    fn hold_pending_frame(&mut self) -> Result<(), String> {
+        let Some(vsyncs) = self.inputs.hold_vsyncs else { return Ok(()) };
+        if self.held_frame.is_some() || self.stimuli.receipt().points.len() != HOLD_AFTER_INPUT
+            || self.machine.word(u64::from(runtime(1) + 0x0c))? != 1 { return Ok(()); }
+        let node = self.machine.session.node("display_timing")?;
+        let now = self.machine.session.board.now();
+        let mut state: Timing = serde_json::from_value(self.machine.session.board.device_save(node)?).map_err(|error| error.to_string())?;
+        if state.banks[1].next_phase_index != 2 { return Ok(()); }
+        let Some(due) = state.phase_due(1).filter(|due| *due > now as i64) else { return Ok(()) };
+        let delay = vsyncs.checked_mul(VSYNC_TICKS).and_then(|ticks| i64::try_from(ticks).ok()).ok_or("hold duration overflows")?;
+        state.banks[1].frame_start = state.banks[1].frame_start.checked_add(delay).ok_or("held frame tick overflows")?;
+        let delayed_due = state.phase_due(1).ok_or("held display phase is no longer scheduled")?;
+        let saved = serde_json::to_value(&state).map_err(|error| error.to_string())?;
+        self.machine.session.board.edit_device::<DisplayTiming, _>(node, |device| device.restore(&saved))?;
+        self.held_frame = Some(HeldFrame { vsyncs, input: HOLD_AFTER_INPUT, applied_tick: now, original_due: due as u64,
+            delayed_due: delayed_due as u64, presented_tick: None });
+        Ok(())
     }
 
     /// One route step, to `deadline`.
@@ -458,6 +525,7 @@ impl Run<'_> {
             let new: BTreeMap<u32, String> = sites.into_iter().filter(|site| *site != 0 && (*site & !ALIAS) < 0x0200_0000)
                 .flat_map(|site| [site, site ^ ALIAS]).filter(|site| armed.insert(*site)).map(|site| (site, LABEL.into())).collect();
             if !new.is_empty() { self.machine.traces.add_sites(&self.machine.session, new)?; }
+            self.hold_pending_frame()?;
         }
         self.points.push(RoutePoint { tick: self.machine.session.board.now(), instructions: self.machine.instructions() });
         Ok(())
@@ -467,7 +535,13 @@ impl Run<'_> {
 
     /// Sends one route input under the phase shift; the returned anchor awaits the frame it produces.
     fn key(&mut self, key: RouteKey) -> Result<FrameAnchor, String> {
-        if let Some(deadline) = self.stimuli.phase_deadline(&self.machine)? { self.run_to(deadline)?; }
+        let event = self.event.take().ok_or("route input has no successful frame anchor")?;
+        let deadline = if let Some(replay) = &self.inputs.replay {
+            let due = replay.inputs.get(self.stimuli.receipt().points.len()).ok_or("reference has no route input left")?;
+            require(due.stimulus == key, "reference route input differs")?;
+            Some(self.stimuli.replay_event_deadline(&self.machine, event, due.tick)?)
+        } else { self.stimuli.event_deadline(&self.machine, event)? };
+        if let Some(deadline) = deadline { self.run_to(deadline)?; }
         let before = self.presented()?;
         self.stimuli.reach(&self.machine, key)?;
         self.machine.press(key)?;
@@ -477,14 +551,16 @@ impl Run<'_> {
         Ok(FrameAnchor::after(before))
     }
 
-    /// Records a checkpoint once `anchor`'s frame is produced, or as it stands after `FRAME_WAIT_LIMIT` wait steps.
+    /// Records a checkpoint once `anchor`'s frame is produced. A missed event refuses the route.
     fn checkpoint(&mut self, label: String, anchor: FrameAnchor) -> Result<(), String> {
         self.anchor = anchor;
-        let wait = await_event(self, FRAME_WAIT_LIMIT)?;
-        let frame_sha256 = match wait.event { Some(frame) => Some(frame), None => self.presented()? };
+        let wait = await_event(self, FRAME_WAIT_LIMIT).map_err(|error| format!("checkpoint {label}: {error}"))?;
+        let frame_sha256 = Some(wait.event().clone());
         let machine = &self.machine;
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
-        let checkpoint = Checkpoint { label, waits: wait.waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)? };
+        let checkpoint = Checkpoint { label, waits: wait.waits(), menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)?,
+            samples: std::mem::take(&mut self.samples) };
+        self.event = Some(wait);
         self.checkpoints.push(checkpoint);
         Ok(())
     }
@@ -506,7 +582,14 @@ impl Run<'_> {
             self.checkpoint(format!("shooting-{number}"), anchor)?;
         }
         self.advance(40_000_000)?;
-        self.checkpoint("final".into(), FrameAnchor::after(None))
+        self.checkpoint("final".into(), FrameAnchor::after(None))?;
+        self.stimuli.require_complete()?;
+        require(self.inputs.hold_vsyncs.is_none() || self.held_frame.is_some(), "held frame control never delayed a pending frame")?;
+        if let Some(replay) = &self.inputs.replay {
+            require(self.advances.len() == replay.advances.len() && self.checkpoints.len() == replay.checkpoints.len()
+                && self.stimuli.receipt().points.len() == replay.inputs.len(), "reference route schedule was not exhausted")?;
+        }
+        Ok(())
     }
 }
 
@@ -516,9 +599,24 @@ impl GuestEvent for Run<'_> {
     fn occurred(&mut self) -> Result<Option<String>, String> {
         let frame = self.presented()?;
         let open = self.observer.open.iter().map(Vec::len).sum();
-        Ok(self.anchor.observe(frame, open))
+        let observed = self.anchor.observe(frame, open);
+        let tick = self.machine.session.board.now();
+        let ready = if let Some(replay) = &self.inputs.replay {
+            let samples = &replay.checkpoints.get(self.checkpoints.len()).ok_or("reference has no checkpoint left")?.samples;
+            let due = *samples.get(self.samples.len()).ok_or("checkpoint missed its replay event deadline")?;
+            require(tick == self.shifted_tick(due)?, "checkpoint sample is off its replay deadline")?;
+            self.samples.len() + 1 == samples.len()
+        } else { true };
+        self.samples.push(tick);
+        Ok(if ready { observed } else { None })
     }
-    fn wait(&mut self) -> Result<(), String> { self.advance(FRAME_WAIT) }
+    fn wait(&mut self) -> Result<(), String> {
+        if let Some(replay) = &self.inputs.replay {
+            let tick = *replay.checkpoints[self.checkpoints.len()].samples.get(self.samples.len())
+                .ok_or("checkpoint missed its replay event deadline")?;
+            self.replay_to(tick)
+        } else { self.advance_instructions(FRAME_WAIT) }
+    }
 }
 
 fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
@@ -543,11 +641,16 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     let stimuli = match inputs.phase_shift { Some(shift) => stimuli.with_phase_shift(shift), None => stimuli };
     let mut run = Run {
         inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), stimuli, anchor: FrameAnchor::after(None),
+        event: None, advances: Vec::new(), samples: Vec::new(), held_frame: None,
     };
     run.begin()?;
     let result = run.route();
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, stimuli, .. } = run;
+    let Run { machine, observer, points, checkpoints, stimuli, advances, mut held_frame, .. } = run;
+    if let Some(held) = &mut held_frame {
+        held.presented_tick = observer.calls.iter().find(|call| call.engine == Some(1) && presents(call)
+            && call.ticks[0] >= held.applied_tick).map(|call| call.ticks[0]);
+    }
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
         let offset = (low - IMAGE4) as usize;
@@ -572,6 +675,8 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
         run_sha256: sha256(&inputs.run), rom_sha256: sha256(&inputs.rom),
         observer_sha256: sha256(&read(&std::env::current_exe().map_err(|error| error.to_string())?)?),
         phase_shift: stimuli.phase_shift(), inputs: stimuli.receipt().points.to_vec(),
+        origin_tick: stimuli.receipt().origin.board_tick, advances,
+        held_frame,
         instructions: machine.instructions(), points, checkpoints, guard_carrier_fetches: guard.carrier_fetches, guard_body_fetches: guard.body_fetches,
         guard_installation_writes: guard.installation_writes, guard_carriers_match: carriers_match,
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
@@ -593,16 +698,36 @@ fn observed(directory: &Path) -> Result<Observed, String> {
     })
 }
 
-/// The instruction count at each of a role's route inputs.
-fn input_instructions(receipt: &Receipt) -> Vec<u64> { receipt.inputs.iter().map(|point| point.instructions).collect() }
+/// The instruction count and absolute board tick at each route input.
+fn input_positions(receipt: &Receipt) -> Vec<(u64, u64)> {
+    receipt.inputs.iter().map(|point| (point.instructions, receipt.origin_tick + point.tick.0)).collect()
+}
 
 /// Compares a subject role, owned or shifted stock, against the unshifted stock role under the frame-sequence law
 /// with `bound` vsyncs of slip.
 fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Value {
     let (stock, other) = (&reference.receipt, &subject.receipt);
     let mut reasons = Vec::new();
-    if stock.role != Role::Stock || stock.phase_shift.is_some() { reasons.push("the reference is not the unshifted stock role".to_owned()); }
-    if other.role == Role::Stock && other.phase_shift.is_none() { reasons.push("the subject is neither owned nor shifted stock".to_owned()); }
+    if stock.role != Role::Stock || stock.phase_shift.is_some() || stock.held_frame.is_some() { reasons.push("the reference is not the unshifted stock role".to_owned()); }
+    if let Some(shift) = other.phase_shift {
+        if other.role != Role::Stock || shift.period() != VSYNC_TICKS || !SHIFT_PHASES.contains(&shift.ticks()) {
+            reasons.push("subject shift is not a declared stock phase".into());
+        }
+        let exact = stock.inputs.len() == other.inputs.len() && stock.inputs.iter().zip(&other.inputs).all(|(left, right)|
+            right.due_tick == Some(left.tick) && left.tick.0.checked_add(shift.ticks()) == Some(right.tick.0));
+        if !exact { reasons.push("shifted subject did not meet all replay input deadlines".into()); }
+        let shifted_ticks = |left: &[u64], right: &[u64]| left.len() == right.len() && left.iter().zip(right)
+            .all(|(left, right)| left.checked_add(shift.ticks()) == Some(*right));
+        if !shifted_ticks(&stock.advances, &other.advances) || stock.checkpoints.len() != other.checkpoints.len()
+            || !stock.checkpoints.iter().zip(&other.checkpoints).all(|(left, right)| shifted_ticks(&left.samples, &right.samples)) {
+            reasons.push("shifted subject did not meet all replay route deadlines".into());
+        }
+        if other.held_frame.is_some() || stock.origin_tick != other.origin_tick { reasons.push("shifted subject is not a pure phase replay".into()); }
+    }
+    if other.role == Role::Stock && (stock.update_sha256 != other.update_sha256 || stock.contract_sha256 != other.contract_sha256
+        || stock.observer_sha256 != other.observer_sha256) {
+        reasons.push("stock roles used different images, contracts or observers".into());
+    }
     if stock.schema != RECEIPT_SCHEMA || other.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates frame-anchored route inputs".to_owned()); }
     for (name, role) in [("reference", stock), ("subject", other)] {
         if !role.complete { reasons.push(format!("{name} role is incomplete: {:?}", role.error)); }
@@ -623,7 +748,7 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
     let unattributed_equal = reference.unattributed == subject.unattributed;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
-    let sequence = frame_sequence(&reference.calls, &subject.calls, &input_instructions(stock), &input_instructions(other), bound);
+    let sequence = frame_sequence(&reference.calls, &subject.calls, &input_positions(stock), &input_positions(other), bound);
     if !sequence.equal() { reasons.push("the presented frame sequences differ".into()); }
     let (stock_costs, other_costs) = (frame_costs(&reference.calls), frame_costs(&subject.calls));
     let offsets: Vec<Option<i64>> = stock_costs.iter().zip(&other_costs)
@@ -632,6 +757,7 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     let heads = |calls: &[Call]| calls.iter().filter(|call| call.head && call.returned).count();
     let drained = |calls: &[Call]| calls.iter().filter(|call| call.head).map(|call| call.callbacks.len()).sum::<usize>();
     let summary = |role: &Receipt, calls: &[Call], findings: &[Finding], costs: &[Option<u64>]| serde_json::json!({
+        "held_frame": role.held_frame,
         "role": role.role, "phase_shift": role.phase_shift,
         "complete": role.complete, "update_sha256": role.update_sha256, "contract_sha256": role.contract_sha256, "calls_sha256": role.calls_sha256,
         "compared_calls": role.compared_calls, "interrupt_calls": in_context(calls, Context::Interrupt).len(), "task_calls": in_context(calls, Context::Task).len(),
@@ -643,6 +769,9 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     serde_json::json!({
         "schema": 3, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
         "frame_sequence": sequence, "largest_slip": sequence.largest_slip(),
+        "input_phase_offsets": stock.inputs.iter().zip(&other.inputs).map(|(left, right)|
+            (i128::from(other.origin_tick) + i128::from(right.tick.0) - i128::from(stock.origin_tick) - i128::from(left.tick.0))
+                .rem_euclid(i128::from(VSYNC_TICKS)) as u64).collect::<Vec<_>>(),
         "frame_cost_offsets": { "per_frame": offsets, "min": known.iter().min(), "max": known.iter().max(),
             "mean": if known.is_empty() { None } else { Some(known.iter().sum::<i64>() as f64 / known.len() as f64) } },
         "reference": summary(stock, &reference.calls, &stock_laws, &stock_costs), "subject": summary(other, &subject.calls, &other_laws, &other_costs),
@@ -652,46 +781,51 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     })
 }
 
-/// Validates the slip tolerance on stock against shifted stock and declares the bound as the largest slip that run
-/// shows; then a frame held one vsync past the bound and both defect controls must be refused and the owned role
-/// must compare equal.
+/// All declared stock phases must preserve content and demonstrate a nonzero bounded slip.
 fn qualify(arguments: &[String]) -> Result<(), String> {
     let stock = observed(Path::new(&arguments[1]))?;
-    let shifted = observed(Path::new(&arguments[2]))?;
-    let shift = shifted.receipt.phase_shift;
-    let validation = check(&stock, &shifted, u64::MAX);
-    let bound = validation["largest_slip"].as_u64().ok_or("validation reports no slip")?;
-    let validated = validation["verdict"] == "equal" && shifted.receipt.role == Role::Stock && shift.is_some_and(|shift| shift.period() == VSYNC_TICKS);
-    let (stock_inputs, shifted_inputs) = (input_instructions(&stock.receipt), input_instructions(&shifted.receipt));
-    let slips = frame_sequence(&stock.calls, &shifted.calls, &stock_inputs, &shifted_inputs, bound).frames.slips;
-    let frame = (slips.len() / 2..slips.len()).find(|frame| slips[*frame] >= 0).ok_or("no frame to hold")?;
-    let held = held_frame(&shifted.calls, frame, bound + 1).ok_or("the held frame is absent")?;
-    let held_sequence = frame_sequence(&stock.calls, &held, &stock_inputs, &shifted_inputs, bound);
-    let held_detected = held_sequence.frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::BeyondBound { .. }));
-    let positive = check(&stock, &observed(Path::new(&arguments[3]))?, bound);
+    let mut validations = Vec::new();
+    let mut bound = 0;
+    let mut validated = true;
+    for (phase, directory) in SHIFT_PHASES.into_iter().zip(&arguments[2..5]) {
+        let shifted = observed(Path::new(directory))?;
+        let report = check(&stock, &shifted, u64::MAX);
+        let equal = report["verdict"] == "equal" && shifted.receipt.phase_shift == Some(PhaseShift::new(phase, VSYNC_TICKS)?);
+        validated &= equal;
+        bound = bound.max(report["largest_slip"].as_u64().ok_or("validation reports no slip")?);
+        validations.push(serde_json::json!({ "phase": phase, "validated": equal, "report": report }));
+    }
+    validated &= bound != 0;
+    let positive = check(&stock, &observed(Path::new(&arguments[5]))?, bound);
     let control = |directory: &str, law: &str| -> Result<serde_json::Value, String> {
         let report = check(&stock, &observed(Path::new(directory))?, bound);
         let returned = report["subject"]["complete"] == true;
         let named = report["subject"]["laws"].as_array().is_some_and(|laws| laws.iter().any(|finding| finding["law"] == law));
         Ok(serde_json::json!({ "expected_law": law, "returned": returned, "detected": report["verdict"] == "refused" && named, "report": report }))
     };
+    let held = check(&stock, &observed(Path::new(&arguments[8]))?, bound);
+    let held_receipt = &held["subject"]["held_frame"];
+    let held_detected = held["subject"]["complete"] == true && held["verdict"] == "refused"
+        && held_receipt["vsyncs"].as_u64().is_some_and(|vsyncs| vsyncs > bound)
+        && held_receipt["presented_tick"].as_u64().zip(held_receipt["delayed_due"].as_u64()).is_some_and(|(presented, due)| presented >= due)
+        && (!held["frame_sequence"]["frames"]["findings"].as_array().is_some_and(Vec::is_empty) || !held["frame_sequence"]["tail"].is_null());
     let controls = serde_json::json!({
-        "register-order": control(&arguments[4], "register-sequence")?, "skipped-drain": control(&arguments[5], "drain")?,
-        "held-frame": { "frame": frame, "held_vsyncs": bound + 1, "detected": held_detected, "frame_sequence": held_sequence },
+        "register-order": control(&arguments[6], "register-sequence")?, "skipped-drain": control(&arguments[7], "drain")?,
+        "held-frame": { "detected": held_detected, "report": held },
     });
     let qualified = validated && held_detected && positive["verdict"] == "equal"
         && ["register-order", "skipped-drain"].iter().all(|name| controls[name]["returned"] == true && controls[name]["detected"] == true);
     let report = serde_json::json!({
-        "schema": 3, "qualified": qualified, "slip_bound": bound,
-        "validation": { "phase_shift": shift, "validated": validated, "report": validation },
+        "schema": 4, "qualified": qualified, "slip_bound": bound,
+        "validation": { "validated": validated, "phases": validations },
         "positive": positive, "controls": controls,
     });
-    write(Path::new(&arguments[6]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    write(Path::new(&arguments[9]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     require(qualified, "scanout cutover is not qualified")
 }
 
-fn observe(role: Role, phase_shift: Option<PhaseShift>, arguments: &[String], output: &str) -> Result<(), String> {
-    let inputs = load(role, phase_shift, arguments)?;
+fn observe(role: Role, phase_shift: Option<PhaseShift>, replay: Option<Receipt>, hold_vsyncs: Option<u64>, arguments: &[String], output: &str) -> Result<(), String> {
+    let inputs = load(role, phase_shift, replay, hold_vsyncs, arguments)?;
     fujimod_emulator_exr2_board::register_board_builder();
     fujimod_emulator_models::register();
     execute(&inputs, Path::new(output))
@@ -700,19 +834,29 @@ fn observe(role: Role, phase_shift: Option<PhaseShift>, arguments: &[String], ou
 fn drive() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
-        Some("stock") if arguments.len() == 7 => observe(Role::Stock, None, &arguments[1..6], &arguments[6]),
-        Some("stock-shifted") if arguments.len() == 8 => {
+        Some("stock") if arguments.len() == 7 => observe(Role::Stock, None, None, None, &arguments[1..6], &arguments[6]),
+        Some("stock-shifted") if arguments.len() == 9 => {
             let ticks = arguments[1].parse::<u64>().map_err(|error| error.to_string())?;
-            observe(Role::Stock, Some(PhaseShift::new(ticks, VSYNC_TICKS)?), &arguments[2..7], &arguments[7])
+            require(SHIFT_PHASES.contains(&ticks), "shift is not a declared scanout phase")?;
+            let reference: Receipt = serde_json::from_slice(&read(&Path::new(&arguments[2]).join("receipt.json"))?).map_err(|error| error.to_string())?;
+            require(reference.schema == RECEIPT_SCHEMA && reference.role == Role::Stock && reference.phase_shift.is_none()
+                && reference.held_frame.is_none() && reference.complete,
+                "phase replay requires a complete unshifted stock receipt")?;
+            observe(Role::Stock, Some(PhaseShift::new(ticks, VSYNC_TICKS)?), Some(reference), None, &arguments[3..8], &arguments[8])
         }
-        Some("owned") if arguments.len() == 7 => observe(Role::Owned, None, &arguments[1..6], &arguments[6]),
+        Some("stock-held") if arguments.len() == 8 => {
+            let vsyncs = arguments[1].parse::<u64>().map_err(|error| error.to_string())?;
+            require(vsyncs > 0 && vsyncs <= 16, "hold must be between one and sixteen vsyncs")?;
+            observe(Role::Stock, None, None, Some(vsyncs), &arguments[2..7], &arguments[7])
+        }
+        Some("owned") if arguments.len() == 7 => observe(Role::Owned, None, None, None, &arguments[1..6], &arguments[6]),
         Some("check") if arguments.len() == 5 => {
             let bound = arguments[3].parse::<u64>().map_err(|error| error.to_string())?;
             let report = check(&observed(Path::new(&arguments[1]))?, &observed(Path::new(&arguments[2]))?, bound);
             write(Path::new(&arguments[4]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
             require(report["verdict"] == "equal", "reference and subject scanout roles differ")
         }
-        Some("qualify") if arguments.len() == 7 => qualify(&arguments),
+        Some("qualify") if arguments.len() == 10 => qualify(&arguments),
         _ => Err(USAGE.into()),
     }
 }

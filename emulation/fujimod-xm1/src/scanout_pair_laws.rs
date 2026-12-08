@@ -445,18 +445,16 @@ pub fn idle_vsync(call: &Call) -> bool {
 pub fn presents(call: &Call) -> bool { call.head && call.returned && call.pending == 1 }
 
 /// One role's presented frames as ranges of its calls, each ending at the frame's commit and starting after the
-/// previous frame's, landing at the route input it follows and the display interrupt commits since that input; then
-/// the calls after the last frame. `inputs` holds the instruction count at each route input, ascending.
-pub fn frames(calls: &[Call], inputs: &[u64]) -> (Vec<Timed<Range<usize>>>, Range<usize>) {
-    let (mut frames, mut start, mut stimulus, mut period) = (Vec::new(), 0, 0, 0);
-    for (index, call) in calls.iter().enumerate().filter(|(_, call)| call.compared()) {
-        let at = inputs.partition_point(|input| *input <= call.instructions[0]);
-        if at != stimulus { (stimulus, period) = (at, 0); }
-        if presents(call) {
-            frames.push(Timed { event: start..index + 1, landing: Landing { stimulus, period } });
-            start = index + 1;
-        }
-        if call.head && call.context() == Context::Interrupt { period += 1; }
+/// previous frame's. Landing uses the actual board-clock periods since the input, including periods where the
+/// display timing model did not emit an interrupt. `inputs` holds instruction count and absolute board tick.
+pub fn frames(calls: &[Call], inputs: &[(u64, u64)]) -> (Vec<Timed<Range<usize>>>, Range<usize>) {
+    let (mut frames, mut start) = (Vec::new(), 0);
+    for (index, call) in calls.iter().enumerate().filter(|(_, call)| call.compared() && presents(call)) {
+        let stimulus = inputs.partition_point(|input| *input <= (call.instructions[0], call.ticks[0]));
+        let elapsed_ticks = call.ticks[0] - stimulus.checked_sub(1).map_or(0, |i| inputs[i].1);
+        let period = elapsed_ticks / super::VSYNC_TICKS;
+        frames.push(Timed { event: start..index + 1, landing: Landing { stimulus, period, elapsed_ticks } });
+        start = index + 1;
     }
     (frames, start..calls.len())
 }
@@ -496,25 +494,15 @@ impl FrameSequence {
     pub fn largest_slip(&self) -> u64 { self.frames.largest_slip() }
 }
 
-pub fn frame_sequence(reference: &[Call], subject: &[Call], reference_inputs: &[u64], subject_inputs: &[u64], bound: u64) -> FrameSequence {
+pub fn frame_sequence(reference: &[Call], subject: &[Call], reference_inputs: &[(u64, u64)], subject_inputs: &[(u64, u64)], bound: u64) -> FrameSequence {
     let ((left, left_tail), (right, right_tail)) = (frames(reference, reference_inputs), frames(subject, subject_inputs));
     let mut law = FrameLaw { reference, subject, calls: CallLaw::default() };
-    let frames = event_sequence::compare(&mut law, &left, &right, bound);
+    let frames = event_sequence::compare(&mut law, &left, &right, bound, super::VSYNC_TICKS);
     let content_equal = !frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::Content { .. }));
     let tail = if content_equal && left.len() == right.len() { law.compare(&left_tail, &right_tail) } else { None };
     FrameSequence { frames, tail }
 }
 
-/// `calls` with `vsyncs` idle vsyncs inserted before presented frame `frame`, each a copy of the first idle vsync
-/// at that frame's entry instruction count.
-pub fn held_frame(calls: &[Call], frame: usize, vsyncs: u64) -> Option<Vec<Call>> {
-    let at = calls.iter().enumerate().filter(|(_, call)| call.compared() && presents(call)).nth(frame)?.0;
-    let idle = Call { instructions: [calls[at].instructions[0]; 2], ..calls.iter().find(|call| idle_vsync(call))?.clone() };
-    let mut held = calls[..at].to_vec();
-    held.extend(std::iter::repeat_n(idle, vsyncs as usize));
-    held.extend_from_slice(&calls[at..]);
-    Some(held)
-}
 
 /// Compared calls and the instructions between their entry and return, per entry.
 pub fn instruction_spans(calls: &[Call]) -> std::collections::BTreeMap<Entry, [u64; 2]> {

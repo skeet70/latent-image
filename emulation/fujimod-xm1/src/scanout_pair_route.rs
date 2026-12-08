@@ -1,6 +1,6 @@
 //! The guest event a scanout route input waits for: the frame the previous input produced.
 
-/// Wait steps a checkpoint may take before it is recorded as it stands.
+/// Wait steps a checkpoint may take before a missing frame refuses the run.
 pub const FRAME_WAIT_LIMIT: u32 = 64;
 
 /// Observes presented frames, one per wait step, after a route input. The input's frame has been produced once a

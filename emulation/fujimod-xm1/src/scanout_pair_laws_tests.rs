@@ -334,7 +334,17 @@ fn frame(image: u32) -> Call { Call { pending: 1, front: Some(FrontState { front
 
 fn vsync() -> Call { interrupt(Entry::CommitOne) }
 
-fn sequence(reference: &[Call], subject: &[Call], bound: u64) -> FrameSequence { frame_sequence(reference, subject, &[], &[], bound) }
+fn sequence(reference: &[Call], subject: &[Call], bound: u64) -> FrameSequence {
+    let clocked = |calls: &[Call]| {
+        let mut tick = 0;
+        calls.iter().map(|call| {
+            let current = Call { ticks: [tick; 2], ..call.clone() };
+            if call.head && call.context() == Context::Interrupt { tick += super::super::VSYNC_TICKS; }
+            current
+        }).collect::<Vec<_>>()
+    };
+    frame_sequence(&clocked(reference), &clocked(subject), &[], &[], bound)
+}
 
 fn content_differs(compared: &FrameSequence) -> bool {
     compared.frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::Content { .. })) || compared.tail.is_some()
@@ -379,29 +389,12 @@ fn a_different_call_after_the_last_frame_is_refused() {
     assert!(!compared.equal());
 }
 
-#[test]
-fn a_frame_held_past_the_bound_is_refused() {
-    let at = |instructions: u64, call: Call| Call { instructions: [instructions, instructions], ..call };
-    let reference = [at(5, vsync()), at(20, frame(1)), at(30, vsync()), at(40, frame(2)), at(50, frame(3))];
-    let held = held_frame(&reference, 1, 2).unwrap();
-    let compared = frame_sequence(&reference, &held, &[10], &[10], 1);
-    assert!(!content_differs(&compared));
-    assert_eq!(compared.frames.slips, [0, 2, 2]);
-    assert!(compared.frames.findings.contains(&SequenceFinding::BeyondBound { index: 1, slip: 2, bound: 1 }));
-}
-
-#[test]
-fn a_growing_slip_is_refused_within_the_bound() {
-    let compared = sequence(&[frame(1), frame(2), frame(3)], &[frame(1), vsync(), frame(2), vsync(), vsync(), frame(3)], 3);
-    assert_eq!(compared.frames.slips, [0, 1, 3]);
-    assert_eq!(compared.frames.findings, [SequenceFinding::Growing { index: 2, slips: [0, 1, 3] }]);
-}
 
 #[test]
 fn a_frame_after_a_different_route_input_is_refused() {
     let at = |instructions: u64, call: Call| Call { instructions: [instructions, instructions], ..call };
     let reference = [at(10, frame(1)), at(30, frame(2))];
     let subject = [at(10, frame(1)), at(15, frame(2))];
-    let compared = frame_sequence(&reference, &subject, &[20], &[20], 1);
+    let compared = frame_sequence(&reference, &subject, &[(20, 0)], &[(20, 0)], 1);
     assert!(compared.frames.findings.contains(&SequenceFinding::Stimulus { index: 1, reference: 1, subject: 0 }));
 }

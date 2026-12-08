@@ -143,6 +143,7 @@ fujimod-emulator-cpu-unicorn = { path = "../fujimod/crates/emulator-cpu-unicorn"
 fujimod-emulator-devices = { path = "../fujimod/crates/emulator-devices" }
 fujimod-emulator-ip = { path = "../fujimod/crates/emulator-ip" }
 fujimod-emulator-exr2-codecs = { path = "../fujimod/crates/emulator-exr2-codecs" }
+fujimod-emulator-exr2-display = { path = "../fujimod/crates/emulator-exr2-display" }
 fujimod-emulator-exr2-system = { path = "../fujimod/crates/emulator-exr2-system" }
 fujimod-emulator-exr2-isp-input = { path = "../fujimod/crates/emulator-exr2-isp-input" }
 fujimod-emulator-exr2-isp-output = { path = "../fujimod/crates/emulator-exr2-isp-output" }
