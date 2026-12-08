@@ -10971,5 +10971,74 @@
       {"name":"presenters_traced","path":"private-data/scratch/Compose176/runs/20261207T113433Z-requal-r1-facts/result/r1-facts.json","pointer":["presenters_traced"]},
       {"name":"presenters_unreached","path":"private-data/scratch/Compose176/runs/20261207T113433Z-requal-r1-facts/result/r1-facts.json","pointer":["presenters_unreached"],"expected":["00ca02c0","00ca030c","00cc464c","00d152a4","00d449ac","00d44d24","d40094-call-00c2f39c","d40094-call-00c32360"]}
     ]
+  },
+  {
+    "id": "E-DISPLAY-SCANOUT-PHASE-LAW-HOST",
+    "claim": "The clean host phase-law build {{verdict}} and the 67 focused pure tests ({{event_tests}} event-sequence, 10 individual stimulus, {{scanout_tests}} scanout-law and {{route_tests}} scanout-route tests) passed. Event landing comparison computes the full signed difference of two u64 period ordinals in i128, preserves exact integral JSON including both extreme signs and the u64 maximum slip, and refuses mismatched content, count, stimulus epoch, out-of-bound or growing slip without a narrowing cast. Schedule concatenation and widening and absolute shifted deadlines reject overflow; absolute board schedules apply a single offset, while each instruction/guest-event stimulus must arm once at its own role-local due tick and realize that tick plus its declared delay. Unfired phases, premature/late firing and missing role-local due evidence refuse. Schema 5 requires an actually produced frame, different from the pre-input frame, stable one wait step later with no observed open call; an observed final poll succeeds, a timeout fails, and the legacy final-poll receipt is ambiguous. The frame-sequence law retains each returned pending commit even with identical programming, excludes only fully observed returned empty interrupt commits with all twelve completion slots sampled zero, and refuses a pending commit spanning or tied at either endpoint to an input in either role, including identical ambiguity in both. Synthetic controls distinguish held, dropped, differently ordered and content-different frames and register/drain-law failures.",
+    "scope": "Host-only deterministic Rust law and schedule tests on commit 69afa8905c364ed7bf72979ff5047971120ee957, no guest run, modified-image staging, target qualification, hardware or scanout pixel-equivalence claim. The tests establish exact finite arithmetic and receipt admission/comparison behavior, not natural-route phase equality or its held-frame calibration. The historical fixed-bank stock/owned pair remains E-DISPLAY-SCANOUT-FIXED-PAIR-150; the saved shifted-stock refusal is E-DISPLAY-SCANOUT-PHASE-EQUALITY-REFUSED.",
+    "notes": "Role-local phase evidence is not obtained by subtracting reference and subject timestamps. A presenting commit is a returned pending transaction, not proof that a new unique pixel image appeared. Only a successful shifted-stock validation can establish the natural-route slip bound used by qualification.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/verdict.json",
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/event-sequence.log",
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/stimulus.log",
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/scanout-laws.log",
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/scanout-route.log"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"event_tests","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/event-sequence.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":8},
+      {"name":"scanout_tests","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/scanout-laws.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":43},
+      {"name":"route_tests","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/scanout-route.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":6}
+    ]
+  },
+  {
+    "id": "E-DISPLAY-SCANOUT-PHASE-EQUALITY-REFUSED",
+    "claim": "The clean host checker re-evaluated the two existing saved schema-4 stock and shifted-stock scanout receipts and {{phase_verdict}} equality even at the full u64 maximum slip bound. The {{checkpoint_count}} checkpoints agree and the unattributed writes agree, but the original reference has {{stock_pending}} pending returned presenting commits and the shifted subject has {{shifted_pending}}. First compared frame content differs at index {{first_content_index}}; the differing interrupt comparison has {{bus_different}} of {{bus_rows}} ordered bus rows different. Signed slip grows at index {{first_growing_index}} and the largest slip is {{largest_slip}} periods. No input boundary overlap was reported for these saved receipts, but the shifted schema-4 receipt lacks the newly required role-local due evidence starting at stimulus zero. A separate offline audit verifies the saved raw call hashes and distinguishes two projections: engine plus ordered pre-drain writes (address/value) yields {{prefix_stock}}/{{prefix_shifted}} unique signatures and {{prefix_only}} shifted-only; engine plus entire ordered raw bus vector (address/value/write, including reads and post-drain rows) yields {{bus_stock}}/{{bus_shifted}} unique signatures and {{bus_only}} distinct shifted-only. Neither projection establishes per-pixel uniqueness or makes repeated pending commits redundant. Both roles name the same {{stimulus_count}} stimuli; the shifted role declares {{declared_delay}} ticks of a {{phase_period}}-tick period each. The nominal added delay is {{nominal_delay}} ticks, whereas recorded route-end difference is {{route_delta}} ticks, leaving {{unexplained_remainder}} ticks unexplained by that simple delay sum. This is not proof of individually realized delays or the cause of the timing remainder.",
+    "scope": "Host-only recheck and offline audit of previously executed stock/shifted-stock no-card scanout receipts from 2026-12-08 (original observed role DAT {{saved_update}}, contract {{saved_contract}}, source run commit 1baed2b0e893d408ddd2752f08cbadc2b284cea2). The host-check build has null firmware identity and no new guest execution, target staging or camera operation. This negative result applies to the saved roles and current equality law, not the older replay-tick fixed-bank pair E-DISPLAY-SCANOUT-FIXED-PAIR-150. No validated positive phase equality, calibrated slip bound, full natural held-frame qualification, physical timing or per-pixel uniqueness.",
+    "notes": "Equal checkpoints and unattributed writes do not establish sequence equality. The raw bus vector projection is not the pre-drain register programming signature. Do not collapse returned pending presentations merely to fit the counts, nor use largest reported slip as a calibrated bound on this refused comparison. Legacy saved receipts lack a per-input due time; the tick remainder is descriptive, not a verified delay model.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/verdict.json",
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/comparison.log",
+      "private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json",
+      "private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json",
+      "private-data/scratch/PhaseShift/inputs/scanout-stock/receipt.json",
+      "private-data/scratch/PhaseShift/inputs/scanout-stock/calls.json",
+      "private-data/scratch/PhaseShift/inputs/scanout-stock-shifted/receipt.json",
+      "private-data/scratch/PhaseShift/inputs/scanout-stock-shifted/calls.json",
+      "private-data/scratch/PhaseShift/runs/20261208T013009Z-phase-shift-scanout-stock/run.json",
+      "private-data/scratch/PhaseShift/runs/20261208T013114Z-phase-shift-scanout-stock-shifted/run.json",
+      "private-data/scratch/PhaseShift/runs/20261208T013212Z-phase-shift-scanout-check/result/inputs.sha256"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"phase_verdict","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["verdict"],"expected":"refused"},
+      {"name":"checkpoint_count","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["checkpoints"],"expected":25},
+      {"name":"checkpoints_equal","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["checkpoints_equal"],"expected":true},
+      {"name":"unattributed_equal","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["unattributed_writes_equal"],"expected":true},
+      {"name":"stock_pending","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["reference","pending_commits"],"expected":326},
+      {"name":"shifted_pending","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["subject","pending_commits"],"expected":334},
+      {"name":"first_content_index","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["frame_sequence","frames","findings","0","index"],"expected":84},
+      {"name":"first_growing_index","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["frame_sequence","frames","findings","46","index"],"expected":14},
+      {"name":"largest_slip","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["largest_slip"],"expected":111},
+      {"name":"phase_period","path":"private-data/scratch/PhaseLaw/runs/20261208T163802Z-phase-law-pure-clean/result/saved-phase-refusal.json","pointer":["subject","phase_shift","period"],"expected":400000},
+      {"name":"saved_update","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["saved_update_sha256"],"expected":"eb265fa74dc4af72dac11336c0debe218793806d71a22ee2718592bb928373ad"},
+      {"name":"saved_contract","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["saved_contract_sha256"],"expected":"3518bc6c73c2d613b20f67c24c2c0672d9c8994e0aa6e459a27ffac534bc0679"},
+      {"name":"bus_rows","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["first_content_bus_rows"],"expected":105},
+      {"name":"bus_different","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["first_content_differing_rows"],"expected":7},
+      {"name":"prefix_stock","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["pre_drain_write_signature_reference"],"expected":28},
+      {"name":"prefix_shifted","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["pre_drain_write_signature_subject"],"expected":28},
+      {"name":"prefix_only","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["pre_drain_write_signature_shifted_only"],"expected":0},
+      {"name":"bus_stock","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["full_bus_signature_reference"],"expected":39},
+      {"name":"bus_shifted","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["full_bus_signature_subject"],"expected":38},
+      {"name":"bus_only","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["full_bus_signature_shifted_only"],"expected":1},
+      {"name":"stimulus_count","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["stimulus_count"],"expected":23},
+      {"name":"declared_delay","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["declared_shift_ticks"],"expected":150000},
+      {"name":"nominal_delay","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["nominal_delay_ticks"],"expected":3450000},
+      {"name":"route_delta","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["route_end_delta_ticks"],"expected":5615098},
+      {"name":"unexplained_remainder","path":"private-data/scratch/PhaseLawEvidence/runs/20261208T164250Z-saved-phase-vector-audit/result/phase-audit.json","pointer":["unexplained_remainder_ticks"],"expected":2165098}
+    ]
   }
 ]
