@@ -404,6 +404,51 @@ fn exfat_image(size: u64, contiguous: bool) -> (Layout, Vec<u8>, ExfatAllocation
 }
 
 #[test]
+fn playback_raf_embedded_range_requires_initialized_exfat_bytes() {
+    use crate::media_parser::{MediaError, MediaFormat, ThumbRange};
+    use crate::playback_browse::{PhotoError, PhotoSource};
+    let (layout, mut image, bitmap) = exfat_image(700, true);
+    // Keep the 600 initialized bytes but declare a 512-byte JPEG at offset
+    // 144. Its header fits, while the full declaration would include 56
+    // logical zero-fill bytes. The partial header metadata remains usable.
+    let primary = 10 * 512 + 32;
+    let name = primary + 64;
+    for (index, unit) in "PHOTO.RAF".encode_utf16().enumerate() {
+        image[name + 2 + index * 2..name + 4 + index * 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    let checksum = image[primary..primary + 96].iter().enumerate().filter(|(index, _)| *index != 2 && *index != 3)
+        .fold(0u16, |sum, (_, byte)| sum.rotate_right(1).wrapping_add(u16::from(*byte)));
+    image[primary + 2..primary + 4].copy_from_slice(&checksum.to_le_bytes());
+    let data = (layout.data_start.0 + 2) as usize * 512;
+    let header = &mut image[data..data + 0x90];
+    header.fill(0);
+    header[..16].copy_from_slice(b"FUJIFILMCCD-RAW ");
+    header[0x54..0x58].copy_from_slice(&0x90u32.to_be_bytes());
+    header[0x58..0x5c].copy_from_slice(&512u32.to_be_bytes());
+    let jpeg = [0xff, 0xd8, 0xff, 0xe0, 0, 7, b'J', b'F', b'I', b'F', 0,
+        0xff, 0xc0, 0, 17, 8, 0, 120, 0, 160, 3, 1, 0x21, 0, 2, 0x11, 1, 3, 0x11, 1, 0xff, 0xd9];
+    image[data + 0x90..data + 0x90 + jpeg.len()].copy_from_slice(&jpeg);
+    let drive = Drive::parse(b'A').unwrap();
+    let mut io = HostVolume::adopt(&mut image, 512).unwrap();
+    let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+    let mut files = FileCpu::new(layout, Some(bitmap)).unwrap();
+    let browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), None).unwrap();
+    let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut [0; 32]).unwrap();
+    assert_eq!(photo.information().format, MediaFormat::Raf);
+    assert_eq!(photo.information().embedded_image, Some(ThumbRange { offset: 0x90, bytes: 512 }));
+    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(PhotoError::Media(MediaError::Truncated))));
+    let mut full = photo.open_source(PhotoSource::Full).unwrap();
+    let mut bytes = [0xff; 700];
+    assert_eq!(full.read(&mut bytes), Ok(700));
+    assert_eq!(&bytes[0x90..0x90 + jpeg.len()], &jpeg);
+    assert_eq!(&bytes[600..], &[0; 100]);
+    assert_eq!(full.read(&mut [0]), Err(FileError::EndOfFile));
+    let close = full.close().unwrap();
+    drop(photo);
+    assert_eq!(files.stat(close.handle), Err(FileError::InvalidHandle));
+}
+
+#[test]
 fn exfat_contiguous_tail_zeros_and_extension_survive_reopen() {
     let (layout, mut image, bitmap) = exfat_image(700, true);
     let mut io = HostVolume::adopt(&mut image, 512).unwrap();

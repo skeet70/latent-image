@@ -273,6 +273,42 @@ haskell_test(
     ],
 )
 
+genrule(
+    name = "raf-fixture-check",
+    srcs = ["raf_fixture/probe.rs", ":core-host"] + _DEPS,
+    outs = ["raf-fixture-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=raf_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location raf_fixture/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_RAF_FIXTURE_TOOLS = [
+    ":raf-fixture-check",
+    "@lab_mtools//:bin/mformat",
+    "@lab_mtools//:bin/mmd",
+    "@lab_mtools//:bin/mcopy",
+    "@lab_mtools//:bin/mdir",
+    "@lab_mtools//:bin/mattrib",
+    "@lab_ffmpeg//:bin/ffmpeg",
+]
+
+haskell_test(
+    name = "raf-fixture-tests",
+    size = "small",
+    srcs = ["raf_fixture/RafFixtureTests.hs"],
+    main_file = "raf_fixture/RafFixtureTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _RAF_FIXTURE_TOOLS],
+    data = _RAF_FIXTURE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+    ],
+)
+
 sh_test(
     name = "core-arm-bindings-tests",
     srcs = ["core_arm_bindings_tests.sh"],

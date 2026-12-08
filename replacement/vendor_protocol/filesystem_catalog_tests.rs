@@ -187,19 +187,23 @@ fn playback_browse_round_trip_protects_only_the_selected_file_and_reopens() {
         let mut browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
         assert_eq!(browse.current(&mut catalog).unwrap().unwrap().size, FileSize(44));
         assert_eq!(browse.step(&mut catalog, next).unwrap(), None);
+        assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(33));
         assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(22));
         assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(11));
         assert_eq!(browse.step(&mut catalog, previous).unwrap(), None);
         assert_eq!(browse.current(&mut catalog).unwrap().unwrap().size, FileSize(11));
         assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(22));
+        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(33));
         assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(44));
+        let raf = browse.select(&mut catalog, &EntryName::parse("DSCF0002.RAF").unwrap()).unwrap();
+        assert_eq!(raf.size, FileSize(33));
         let before = browse.select(&mut catalog, &selected).unwrap();
         assert_eq!(before.size, FileSize(22));
-        assert_eq!(browse.select(&mut catalog, &EntryName::parse("DSCF0002.RAF").unwrap()), Err(CatalogError::NotFound));
         let mut after = before;
         after.attributes = Attributes(3);
         assert_eq!(browse.protect_current(&mut catalog, true).unwrap(), after);
         assert_eq!(browse.current(&mut catalog).unwrap(), Some(after));
+        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap(), raf);
         assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(44));
         assert!(!browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
     }
@@ -212,6 +216,7 @@ fn playback_browse_round_trip_protects_only_the_selected_file_and_reopens() {
         assert!(browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
         assert!(!browse.step(&mut catalog, previous).unwrap().unwrap().attributes.protected());
         assert!(browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
+        assert!(!browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
         assert!(!browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
         browse.select(&mut catalog, &selected).unwrap();
         assert_eq!(browse.protect_current(&mut catalog, false).unwrap().attributes, Attributes(2));
