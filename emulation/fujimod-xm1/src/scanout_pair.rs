@@ -13,16 +13,17 @@ use fujimod_xm1::guest::RouteKey;
 use fujimod_xm1::machine::{Machine, RunOutcome};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use scanout_pair_laws::*;
-use scanout_pair_route::{Binding, Presenting, bind_frame};
+use scanout_pair_route::{Presenting, anchor};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "scanout-pair stock CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
-    scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM STOCK_DIR OUTPUT\n\
-    scanout-pair check STOCK_DIR OWNED_DIR REPORT_JSON\n\
-    scanout-pair qualify STOCK_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON";
+    scanout-pair stock-shifted SHIFT_TICKS CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
+    scanout-pair owned CONTRACT DAT ANALYSIS RUN ROM OUTPUT\n\
+    scanout-pair check REFERENCE_DIR SUBJECT_DIR SLIP_BOUND REPORT_JSON\n\
+    scanout-pair qualify STOCK_DIR SHIFTED_DIR OWNED_DIR REGISTER_ORDER_DIR SKIPPED_DRAIN_DIR REPORT_JSON";
 const ALIAS: u32 = 0x4000_0000;
 const IMAGE4: u32 = 0x61c400;
 const LABEL: &str = "scanout";
@@ -32,8 +33,10 @@ const WATCH_LIMIT: usize = 1 << 20;
 const HIT_LIMIT: usize = 1 << 16;
 const KEY_HOLD: u64 = 8_000_000;
 const FRAME_WAIT: u64 = 1_000_000;
-/// Receipts whose checkpoints carry the wait steps they took before their frame.
-const RECEIPT_SCHEMA: u32 = 3;
+/// Board ticks between display interrupts.
+const VSYNC_TICKS: u64 = 400_000;
+/// Receipts whose route inputs are anchored to presented frames.
+const RECEIPT_SCHEMA: u32 = 4;
 
 fn require(condition: bool, reason: &str) -> Result<(), String> { if condition { Ok(()) } else { Err(reason.into()) } }
 
@@ -54,16 +57,13 @@ struct Inputs {
     role: Role, contract_sha256: String, run: Vec<u8>, rom: Vec<u8>, dat: ValidatedUpdate,
     /// Image 4 as the role runs it: canonical for stock, canonical with the entry branches for owned.
     image4: Vec<u8>, entries: Vec<u32>, body: (u32, u32),
-    /// The owned role's route: the board tick each stock route point ended at, the stock checkpoints' wait steps
-    /// and the stock receipt's digest.
-    schedule: Option<Schedule>,
+    /// Board ticks a role waits before each route input; nonzero only for the shifted stock role.
+    input_shift: u64,
 }
 
-struct Schedule { ticks: Vec<u64>, waits: Vec<u32>, digest: String }
-
-fn load(arguments: &[String]) -> Result<Inputs, String> {
-    let role = if arguments[0] == "stock" { Role::Stock } else { Role::Owned };
-    let contract_bytes = read(Path::new(&arguments[1]))?;
+/// `arguments`: CONTRACT DAT ANALYSIS RUN ROM.
+fn load(role: Role, input_shift: u64, arguments: &[String]) -> Result<Inputs, String> {
+    let contract_bytes = read(Path::new(&arguments[0]))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
     require(contract.schema == 2 && contract.subsystem == "display_scanout", "contract is not a display scanout fixed-bank contract")?;
     require(contract.carriers.iter().map(|range| (range.low, range.high)).eq(CARRIERS), "contract carriers differ from the retired bodies")?;
@@ -71,7 +71,7 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         "group_options", "commit", "commit_zero", "commit_one", "blank"];
     require(contract.entries.len() == Entry::ALL.len() && contract.entries.iter().zip(Entry::ALL).zip(names)
         .all(|((named, entry), name)| named.name == format!("xm1_scanout_{name}") && named.address == entry.address()), "contract entries differ")?;
-    let mut image4 = read(&Path::new(&arguments[3]).join("lz/id4-0061c400.bin"))?;
+    let mut image4 = read(&Path::new(&arguments[2]).join("lz/id4-0061c400.bin"))?;
     require(sha256(&image4) == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16", "canonical image 4 differs")?;
     require(contract.publications.iter().map(|row| row.address).eq(Entry::ALL.map(Entry::address)), "contract publications differ from the entries")?;
     for row in &contract.publications {
@@ -79,26 +79,13 @@ fn load(arguments: &[String]) -> Result<Inputs, String> {
         require(image4[offset..offset + 4] == row.old.to_le_bytes(), "publication preimage differs from canonical image 4")?;
         if role == Role::Owned { image4[offset..offset + 4].copy_from_slice(&row.new.to_le_bytes()); }
     }
-    let run = read(Path::new(&arguments[4]))?;
-    let rom = read(Path::new(&arguments[5]))?;
+    let run = read(Path::new(&arguments[3]))?;
+    let rom = read(Path::new(&arguments[4]))?;
     require(sha256(&run) == "efa32ff8d2a378ba9e098ac28015faf82856765c866d5db5b97cb1c38342deef"
         && sha256(&rom) == "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be", "the pair requires the canonical no-card run and boot ROM")?;
-    let schedule = match role {
-        Role::Stock => None,
-        Role::Owned => {
-            let bytes = read(&Path::new(&arguments[6]).join("receipt.json"))?;
-            let stock: Receipt = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-            require(stock.role == Role::Stock && stock.complete && !stock.points.is_empty(), "the owned route needs a complete stock receipt")?;
-            Some(Schedule {
-                ticks: stock.points.iter().map(|point| point.tick).collect(),
-                waits: stock.checkpoints.iter().map(|checkpoint| checkpoint.waits).collect(),
-                digest: sha256(&bytes),
-            })
-        }
-    };
     Ok(Inputs {
-        role, contract_sha256: sha256(&contract_bytes), run, rom, dat: ValidatedUpdate(read(Path::new(&arguments[2]))?), image4,
-        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), schedule,
+        role, contract_sha256: sha256(&contract_bytes), run, rom, dat: ValidatedUpdate(read(Path::new(&arguments[1]))?), image4,
+        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), input_shift,
     })
 }
 
@@ -386,6 +373,11 @@ impl Observer {
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 struct Checkpoint { label: String, waits: u32, menu: Option<[u32; 3]>, frame_sha256: Option<String>, front: FrontState }
 
+impl Checkpoint {
+    /// What two roles must agree on at a checkpoint: all but the wait steps.
+    fn state(&self) -> (&str, Option<[u32; 3]>, Option<&str>, FrontState) { (&self.label, self.menu, self.frame_sha256.as_deref(), self.front) }
+}
+
 /// Where one route step ended.
 #[derive(Clone, Copy, Deserialize, Serialize)]
 struct RoutePoint { tick: u64, instructions: u64 }
@@ -394,8 +386,9 @@ struct RoutePoint { tick: u64, instructions: u64 }
 struct Receipt {
     schema: u32, role: Role, complete: bool, error: Option<String>, machine_failure: Option<String>,
     contract_sha256: String, update_sha256: String, run_sha256: String, rom_sha256: String, observer_sha256: String,
-    /// The stock receipt whose route ticks an owned role replayed.
-    schedule_sha256: Option<String>,
+    input_shift_ticks: u64,
+    /// The instruction count at each route input.
+    inputs: Vec<u64>,
     instructions: u64, points: Vec<RoutePoint>, checkpoints: Vec<Checkpoint>,
     guard_carrier_fetches: u64, guard_body_fetches: u64, guard_installation_writes: u64, guard_carriers_match: bool,
     calls: usize, compared_calls: usize, open_calls: usize, entry_counts: BTreeMap<String, u64>,
@@ -410,6 +403,7 @@ struct Run<'a> {
     maps: Vec<MemoryMap>,
     points: Vec<RoutePoint>,
     checkpoints: Vec<Checkpoint>,
+    route_inputs: Vec<u64>,
 }
 
 impl Run<'_> {
@@ -436,17 +430,17 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// One route step: `budget` instructions in the stock role; in an owned role, until the board tick the stock
-    /// role's step ended at, so both roles reach each route point at the same guest time.
-    fn advance(&mut self, budget: u64) -> Result<(), String> {
-        let (target, until) = match &self.inputs.schedule {
-            None => (self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?, None),
-            Some(Schedule { ticks, .. }) => {
-                let tick = *ticks.get(self.points.len()).ok_or("the stock route has fewer points")?;
-                let bound = self.machine.hold_bound(tick.saturating_sub(self.machine.session.board.now()) + 1);
-                (self.machine.instructions().checked_add(bound).ok_or("route budget overflow")?, Some(tick))
-            }
-        };
+    fn advance(&mut self, budget: u64) -> Result<(), String> { self.run_to(budget, None) }
+
+    fn advance_ticks(&mut self, ticks: u64) -> Result<(), String> {
+        let tick = self.machine.session.board.now().checked_add(ticks).ok_or("route tick overflow")?;
+        let bound = self.machine.hold_bound(ticks + 1);
+        self.run_to(bound, Some(tick))
+    }
+
+    /// One route step: `budget` instructions, or until board tick `until` within that budget.
+    fn run_to(&mut self, budget: u64, until: Option<u64>) -> Result<(), String> {
+        let target = self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?;
         let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
         while !reached(&self.machine) {
             let outcome = self.machine.run_until(target - self.machine.instructions(), until);
@@ -475,19 +469,21 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn key(&mut self, key: RouteKey) -> Result<(), String> {
+    /// Sends one route input; returns the frame presented when it was sent.
+    fn key(&mut self, key: RouteKey) -> Result<Option<String>, String> {
+        if self.inputs.input_shift > 0 { self.advance_ticks(self.inputs.input_shift)?; }
+        let before = self.presented()?;
+        self.route_inputs.push(self.machine.instructions());
         self.machine.press(key)?;
         self.advance(KEY_HOLD)?;
         self.machine.release_key(key)?;
-        self.advance(KEY_HOLD)
+        self.advance(KEY_HOLD)?;
+        Ok(before)
     }
 
-    fn checkpoint(&mut self, label: String, binding: Binding) -> Result<(), String> {
-        let replay = match &self.inputs.schedule {
-            None => None,
-            Some(Schedule { waits, .. }) => Some(*waits.get(self.checkpoints.len()).ok_or("the stock route has fewer checkpoints")?),
-        };
-        let (waits, frame_sha256) = bind_frame(self, binding, replay)?;
+    /// Anchors the route on the frame the last input produced: one other than `before`.
+    fn checkpoint(&mut self, label: String, before: Option<String>) -> Result<(), String> {
+        let (waits, frame_sha256) = anchor(self, before.as_deref())?;
         let machine = &self.machine;
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
         let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)? };
@@ -498,21 +494,21 @@ impl Run<'_> {
     /// The natural no-card route of the general-heap pair, then four rows down and back up the shooting menu.
     fn route(&mut self) -> Result<(), String> {
         self.advance(80_000_000)?;
-        self.checkpoint("setup".into(), Binding::Frame)?;
+        self.checkpoint("setup".into(), None)?;
         for (number, key) in std::iter::repeat_n(RouteKey::Up, 12).chain([RouteKey::Ok, RouteKey::Ok]).enumerate() {
-            self.key(key)?;
-            self.checkpoint(format!("setup-{number}"), Binding::Frame)?;
+            let before = self.key(key)?;
+            self.checkpoint(format!("setup-{number}"), before)?;
         }
         self.advance(40_000_000)?;
-        self.key(RouteKey::Ok)?;
+        let before = self.key(RouteKey::Ok)?;
         self.advance(90_000_000)?;
-        self.checkpoint("shooting-menu".into(), Binding::Frame)?;
+        self.checkpoint("shooting-menu".into(), before)?;
         for (number, key) in std::iter::repeat_n(RouteKey::Down, 4).chain(std::iter::repeat_n(RouteKey::Up, 4)).enumerate() {
-            self.key(key)?;
-            self.checkpoint(format!("shooting-{number}"), Binding::Frame)?;
+            let before = self.key(key)?;
+            self.checkpoint(format!("shooting-{number}"), before)?;
         }
         self.advance(40_000_000)?;
-        self.checkpoint("final".into(), Binding::FrameBetweenCalls)
+        self.checkpoint("final".into(), None)
     }
 }
 
@@ -540,11 +536,11 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), guard: Guard::default(), armed };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new() };
+    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), route_inputs: Vec::new() };
     run.begin()?;
     let result = run.route();
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, .. } = run;
+    let Run { machine, observer, points, checkpoints, route_inputs, .. } = run;
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
         let offset = (low - IMAGE4) as usize;
@@ -568,7 +564,7 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
         error, machine_failure: machine.failure.clone(), contract_sha256: inputs.contract_sha256.clone(), update_sha256: sha256(&inputs.dat.0),
         run_sha256: sha256(&inputs.run), rom_sha256: sha256(&inputs.rom),
         observer_sha256: sha256(&read(&std::env::current_exe().map_err(|error| error.to_string())?)?),
-        schedule_sha256: inputs.schedule.as_ref().map(|schedule| schedule.digest.clone()),
+        input_shift_ticks: inputs.input_shift, inputs: route_inputs,
         instructions: machine.instructions(), points, checkpoints, guard_carrier_fetches: guard.carrier_fetches, guard_body_fetches: guard.body_fetches,
         guard_installation_writes: guard.installation_writes, guard_carriers_match: carriers_match,
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
@@ -578,96 +574,134 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     require(receipt.complete, "scanout role refused; receipt retained")
 }
 
-fn check(stock_dir: &Path, owned_dir: &Path) -> Result<serde_json::Value, String> {
-    let receipt = |directory: &Path| -> Result<Receipt, String> { serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string()) };
-    let calls = |directory: &Path| -> Result<Vec<Call>, String> { serde_json::from_slice(&read(&directory.join("calls.json"))?).map_err(|error| error.to_string()) };
-    let unattributed = |directory: &Path| -> Result<Vec<Bus>, String> { serde_json::from_slice(&read(&directory.join("unattributed.json"))?).map_err(|error| error.to_string()) };
-    let (stock, owned) = (receipt(stock_dir)?, receipt(owned_dir)?);
-    let (stock_calls, owned_calls) = (calls(stock_dir)?, calls(owned_dir)?);
+/// One role's receipt, compared calls and unattributed display-bank writes.
+struct Observed { receipt: Receipt, calls: Vec<Call>, unattributed: Vec<Bus> }
+
+fn observed(directory: &Path) -> Result<Observed, String> {
+    let json = |name: &str| -> Result<Vec<u8>, String> { read(&directory.join(name)) };
+    Ok(Observed {
+        receipt: serde_json::from_slice(&json("receipt.json")?).map_err(|error| error.to_string())?,
+        calls: serde_json::from_slice(&json("calls.json")?).map_err(|error| error.to_string())?,
+        unattributed: serde_json::from_slice(&json("unattributed.json")?).map_err(|error| error.to_string())?,
+    })
+}
+
+/// Compares a subject role, owned or shifted stock, against the unshifted stock role under the frame-sequence law
+/// with `bound` vsyncs of slip.
+fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Value {
+    let (stock, other) = (&reference.receipt, &subject.receipt);
     let mut reasons = Vec::new();
-    if stock.role != Role::Stock || owned.role != Role::Owned { reasons.push("roles are not stock and owned".to_owned()); }
-    if stock.schema != RECEIPT_SCHEMA || owned.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates entry-word and read sampling".to_owned()); }
-    for (name, role) in [("stock", &stock), ("owned", &owned)] {
+    if stock.role != Role::Stock || stock.input_shift_ticks != 0 { reasons.push("the reference is not the unshifted stock role".to_owned()); }
+    if other.role == Role::Stock && other.input_shift_ticks == 0 { reasons.push("the subject is neither owned nor shifted stock".to_owned()); }
+    if stock.schema != RECEIPT_SCHEMA || other.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates frame-anchored route inputs".to_owned()); }
+    for (name, role) in [("reference", stock), ("subject", other)] {
         if !role.complete { reasons.push(format!("{name} role is incomplete: {:?}", role.error)); }
     }
-    let stock_receipt_sha256 = sha256(&read(&stock_dir.join("receipt.json"))?);
-    let replayed = owned.schedule_sha256.as_deref() == Some(stock_receipt_sha256.as_str()) && owned.points.len() == stock.points.len()
-        && owned.points.iter().zip(&stock.points).all(|(owned, stock)| owned.tick >= stock.tick);
-    if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (owned.run_sha256.as_str(), owned.rom_sha256.as_str()) || !replayed {
-        reasons.push("roles ran different inputs, or the owned role did not replay this stock role's route ticks".into());
+    if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (other.run_sha256.as_str(), other.rom_sha256.as_str()) || stock.inputs.len() != other.inputs.len() {
+        reasons.push("roles ran different inputs".into());
     }
-    let (stock_laws, owned_laws) = (laws(&stock_calls), laws(&owned_calls));
-    if !stock_laws.is_empty() { reasons.push(format!("stock role breaks {} scanout laws", stock_laws.len())); }
-    if !owned_laws.is_empty() { reasons.push(format!("owned role breaks {} scanout laws", owned_laws.len())); }
+    let (stock_laws, other_laws) = (laws(&reference.calls), laws(&subject.calls));
+    if !stock_laws.is_empty() { reasons.push(format!("reference role breaks {} scanout laws", stock_laws.len())); }
+    if !other_laws.is_empty() { reasons.push(format!("subject role breaks {} scanout laws", other_laws.len())); }
     let menu_at = |label: &str| stock.checkpoints.iter().find(|checkpoint| checkpoint.label == label).and_then(|checkpoint| checkpoint.menu);
     if menu_at("setup") != Some([69, 52, 12]) || menu_at("shooting-menu") != Some([1, 5, 2]) {
         reasons.push("stock role did not reach the setup and shooting-menu endpoints".into());
     }
     if stock.checkpoints.iter().any(|checkpoint| checkpoint.frame_sha256.is_none()) { reasons.push("a stock checkpoint has no rendered frame".into()); }
-    let checkpoints_equal = stock.checkpoints == owned.checkpoints;
+    let checkpoints_equal = stock.checkpoints.iter().map(Checkpoint::state).eq(other.checkpoints.iter().map(Checkpoint::state));
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
-    let unattributed_equal = unattributed(stock_dir)? == unattributed(owned_dir)?;
+    let unattributed_equal = reference.unattributed == subject.unattributed;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
-    let difference = first_difference(&stock_calls, &owned_calls);
-    if difference.is_some() { reasons.push("compared calls differ".into()); }
+    let sequence = frame_sequence(&reference.calls, &subject.calls, &stock.inputs, &other.inputs, bound);
+    if !sequence.equal() { reasons.push("the presented frame sequences differ".into()); }
+    let (stock_costs, other_costs) = (frame_costs(&reference.calls), frame_costs(&subject.calls));
+    let offsets: Vec<Option<i64>> = stock_costs.iter().zip(&other_costs)
+        .map(|(stock, other)| stock.zip(*other).map(|(stock, other)| other as i64 - stock as i64)).collect();
+    let known: Vec<i64> = offsets.iter().flatten().copied().collect();
     let heads = |calls: &[Call]| calls.iter().filter(|call| call.head && call.returned).count();
-    let pending = |calls: &[Call]| calls.iter().filter(|call| call.head && call.returned && call.pending == 1).count();
     let drained = |calls: &[Call]| calls.iter().filter(|call| call.head).map(|call| call.callbacks.len()).sum::<usize>();
-    let summary = |role: &Receipt, calls: &[Call], findings: &[Finding]| serde_json::json!({
+    let summary = |role: &Receipt, calls: &[Call], findings: &[Finding], costs: &[Option<u64>]| serde_json::json!({
+        "role": role.role, "input_shift_ticks": role.input_shift_ticks,
         "complete": role.complete, "update_sha256": role.update_sha256, "contract_sha256": role.contract_sha256, "calls_sha256": role.calls_sha256,
         "compared_calls": role.compared_calls, "interrupt_calls": in_context(calls, Context::Interrupt).len(), "task_calls": in_context(calls, Context::Task).len(),
-        "commits": heads(calls), "pending_commits": pending(calls), "drained_callbacks": drained(calls),
-        "instructions": role.instructions, "route_end_tick": role.points.last().map(|point| point.tick),
+        "commits": heads(calls), "pending_commits": calls.iter().filter(|call| presents(call)).count(), "idle_vsyncs": calls.iter().filter(|call| idle_vsync(call)).count(),
+        "drained_callbacks": drained(calls), "instructions": role.instructions, "route_end_tick": role.points.last().map(|point| point.tick),
         "carrier_fetches": role.guard_carrier_fetches, "body_fetches": role.guard_body_fetches, "entry_counts": role.entry_counts,
-        "instruction_spans": instruction_spans(calls), "laws": findings,
+        "instruction_spans": instruction_spans(calls), "frame_costs": costs, "laws": findings,
     });
-    Ok(serde_json::json!({
-        "schema": 2, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons,
-        "stock": summary(&stock, &stock_calls, &stock_laws), "owned": summary(&owned, &owned_calls, &owned_laws),
+    serde_json::json!({
+        "schema": 3, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
+        "frame_sequence": sequence, "largest_slip": sequence.largest_slip(),
+        "frame_cost_offsets": { "per_frame": offsets, "min": known.iter().min(), "max": known.iter().max(),
+            "mean": if known.is_empty() { None } else { Some(known.iter().sum::<i64>() as f64 / known.len() as f64) } },
+        "reference": summary(stock, &reference.calls, &stock_laws, &stock_costs), "subject": summary(other, &subject.calls, &other_laws, &other_costs),
         "checkpoints": stock.checkpoints.len(), "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal,
-        "stack_excess_bytes": stack_excess(&stock_calls, &owned_calls), "difference": difference,
-        "cross_context_order_difference": cross_context_order(&stock_calls, &owned_calls),
-    }))
+        "stack_excess_bytes": stack_excess(&reference.calls, &subject.calls),
+        "cross_context_order_difference": cross_context_order(&reference.calls, &subject.calls),
+    })
 }
 
+/// Validates the slip tolerance on stock against shifted stock and declares the bound as the largest slip that run
+/// shows; then a frame held one vsync past the bound and both defect controls must be refused and the owned role
+/// must compare equal.
 fn qualify(arguments: &[String]) -> Result<(), String> {
-    let stock = Path::new(&arguments[1]);
-    let positive = check(stock, Path::new(&arguments[2]))?;
+    let stock = observed(Path::new(&arguments[1]))?;
+    let shifted = observed(Path::new(&arguments[2]))?;
+    let shift = shifted.receipt.input_shift_ticks;
+    let validation = check(&stock, &shifted, u64::MAX);
+    let bound = validation["largest_slip"].as_u64().ok_or("validation reports no slip")?;
+    let validated = validation["verdict"] == "equal" && shifted.receipt.role == Role::Stock && 0 < shift && shift < VSYNC_TICKS;
+    let sequence = frame_sequence(&stock.calls, &shifted.calls, &stock.receipt.inputs, &shifted.receipt.inputs, bound);
+    let frame = (sequence.slips.len() / 2..sequence.slips.len()).find(|frame| sequence.slips[*frame] >= 0).ok_or("no frame to hold")?;
+    let held = held_frame(&shifted.calls, frame, bound + 1).ok_or("the held frame is absent")?;
+    let held_sequence = frame_sequence(&stock.calls, &held, &stock.receipt.inputs, &shifted.receipt.inputs, bound);
+    let held_detected = held_sequence.findings.iter().any(|finding| matches!(finding, SlipFinding::BeyondBound { .. }));
+    let positive = check(&stock, &observed(Path::new(&arguments[3]))?, bound);
     let control = |directory: &str, law: &str| -> Result<serde_json::Value, String> {
-        let report = check(stock, Path::new(directory))?;
-        let returned = report["owned"]["complete"] == true;
-        let named = report["owned"]["laws"].as_array().is_some_and(|laws| laws.iter().any(|finding| finding["law"] == law));
+        let report = check(&stock, &observed(Path::new(directory))?, bound);
+        let returned = report["subject"]["complete"] == true;
+        let named = report["subject"]["laws"].as_array().is_some_and(|laws| laws.iter().any(|finding| finding["law"] == law));
         Ok(serde_json::json!({ "expected_law": law, "returned": returned, "detected": report["verdict"] == "refused" && named, "report": report }))
     };
-    let controls = serde_json::json!({ "register-order": control(&arguments[3], "register-sequence")?, "skipped-drain": control(&arguments[4], "drain")? });
-    let qualified = positive["verdict"] == "equal"
+    let controls = serde_json::json!({
+        "register-order": control(&arguments[4], "register-sequence")?, "skipped-drain": control(&arguments[5], "drain")?,
+        "held-frame": { "frame": frame, "held_vsyncs": bound + 1, "detected": held_detected, "frame_sequence": held_sequence },
+    });
+    let qualified = validated && held_detected && positive["verdict"] == "equal"
         && ["register-order", "skipped-drain"].iter().all(|name| controls[name]["returned"] == true && controls[name]["detected"] == true);
-    let report = serde_json::json!({ "schema": 2, "qualified": qualified, "positive": positive, "controls": controls });
-    write(Path::new(&arguments[5]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+    let report = serde_json::json!({
+        "schema": 3, "qualified": qualified, "slip_bound": bound,
+        "validation": { "input_shift_ticks": shift, "vsync_ticks": VSYNC_TICKS, "validated": validated, "report": validation },
+        "positive": positive, "controls": controls,
+    });
+    write(Path::new(&arguments[6]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     require(qualified, "scanout cutover is not qualified")
+}
+
+fn observe(role: Role, input_shift: u64, arguments: &[String], output: &str) -> Result<(), String> {
+    let inputs = load(role, input_shift, arguments)?;
+    fujimod_emulator_exr2_board::register_board_builder();
+    fujimod_emulator_models::register();
+    execute(&inputs, Path::new(output))
 }
 
 fn drive() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
-        Some("stock") if arguments.len() == 7 => {
-            let inputs = load(&arguments)?;
-            fujimod_emulator_exr2_board::register_board_builder();
-            fujimod_emulator_models::register();
-            execute(&inputs, Path::new(&arguments[6]))
+        Some("stock") if arguments.len() == 7 => observe(Role::Stock, 0, &arguments[1..6], &arguments[6]),
+        Some("stock-shifted") if arguments.len() == 8 => {
+            let shift = arguments[1].parse::<u64>().map_err(|error| error.to_string())?;
+            require(shift > 0, "a shifted stock role needs a nonzero shift")?;
+            observe(Role::Stock, shift, &arguments[2..7], &arguments[7])
         }
-        Some("owned") if arguments.len() == 8 => {
-            let inputs = load(&arguments)?;
-            fujimod_emulator_exr2_board::register_board_builder();
-            fujimod_emulator_models::register();
-            execute(&inputs, Path::new(&arguments[7]))
+        Some("owned") if arguments.len() == 7 => observe(Role::Owned, 0, &arguments[1..6], &arguments[6]),
+        Some("check") if arguments.len() == 5 => {
+            let bound = arguments[3].parse::<u64>().map_err(|error| error.to_string())?;
+            let report = check(&observed(Path::new(&arguments[1]))?, &observed(Path::new(&arguments[2]))?, bound);
+            write(Path::new(&arguments[4]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
+            require(report["verdict"] == "equal", "reference and subject scanout roles differ")
         }
-        Some("check") if arguments.len() == 4 => {
-            let report = check(Path::new(&arguments[1]), Path::new(&arguments[2]))?;
-            write(Path::new(&arguments[3]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
-            require(report["verdict"] == "equal", "stock and owned scanout roles differ")
-        }
-        Some("qualify") if arguments.len() == 6 => qualify(&arguments),
+        Some("qualify") if arguments.len() == 7 => qualify(&arguments),
         _ => Err(USAGE.into()),
     }
 }

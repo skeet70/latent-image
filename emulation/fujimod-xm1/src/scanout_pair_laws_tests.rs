@@ -324,3 +324,64 @@ fn a_publication_consumed_one_frame_later_is_refused() {
     let difference = first_difference(&[drain(true), drain(false)], &[drain(false), drain(true)]).unwrap();
     assert_eq!((difference.context, difference.boundary_call), (Context::Interrupt, 0));
 }
+
+/// A display interrupt commit presenting image `image`.
+fn frame(image: u32) -> Call { Call { pending: 1, front: Some(FrontState { front: 1, image_address: image, shadow: 0 }), ..interrupt(Entry::CommitOne) } }
+
+fn vsync() -> Call { interrupt(Entry::CommitOne) }
+
+fn sequence(reference: &[Call], subject: &[Call], bound: u64) -> FrameSequence { frame_sequence(reference, subject, &[], &[], bound) }
+
+#[test]
+fn the_same_frames_landing_within_the_bound_compare_equal() {
+    let reference = [frame(1), vsync(), frame(2), vsync(), vsync(), frame(3)];
+    let subject = [vsync(), frame(1), frame(2), vsync(), vsync(), frame(3)];
+    let compared = sequence(&reference, &subject, 1);
+    assert!(compared.equal());
+    assert_eq!(compared.slips, [1, 0, 0]);
+}
+
+#[test]
+fn a_constant_offset_compares_equal() {
+    assert!(sequence(&[frame(1), frame(2), frame(3)], &[vsync(), frame(1), frame(2), frame(3)], 1).equal());
+}
+
+#[test]
+fn a_different_frame_is_refused() {
+    let compared = sequence(&[frame(1), vsync(), frame(2)], &[frame(1), vsync(), frame(9)], 1);
+    assert!(compared.difference.is_some());
+}
+
+#[test]
+fn a_dropped_frame_is_refused() {
+    let compared = sequence(&[frame(1), vsync(), frame(2), frame(3)], &[frame(1), vsync(), vsync(), frame(3)], 1);
+    assert!(compared.difference.is_some());
+    assert!(compared.findings.contains(&SlipFinding::FrameCount { reference: 3, subject: 2 }));
+}
+
+#[test]
+fn a_frame_held_past_the_bound_is_refused() {
+    let at = |instructions: u64, call: Call| Call { instructions: [instructions, instructions], ..call };
+    let reference = [at(5, vsync()), at(20, frame(1)), at(30, vsync()), at(40, frame(2)), at(50, frame(3))];
+    let held = held_frame(&reference, 1, 2).unwrap();
+    let compared = frame_sequence(&reference, &held, &[10], &[10], 1);
+    assert_eq!(compared.difference, None);
+    assert_eq!(compared.slips, [0, 2, 2]);
+    assert!(compared.findings.contains(&SlipFinding::BeyondBound { frame: 1, slip: 2, bound: 1 }));
+}
+
+#[test]
+fn a_growing_slip_is_refused_within_the_bound() {
+    let compared = sequence(&[frame(1), frame(2), frame(3)], &[frame(1), vsync(), frame(2), vsync(), vsync(), frame(3)], 3);
+    assert_eq!(compared.slips, [0, 1, 3]);
+    assert_eq!(compared.findings, [SlipFinding::Growing { frame: 2, slips: [0, 1, 3] }]);
+}
+
+#[test]
+fn a_frame_after_a_different_route_input_is_refused() {
+    let at = |instructions: u64, call: Call| Call { instructions: [instructions, instructions], ..call };
+    let reference = [at(10, frame(1)), at(30, frame(2))];
+    let subject = [at(10, frame(1)), at(15, frame(2))];
+    let compared = frame_sequence(&reference, &subject, &[20], &[20], 1);
+    assert!(compared.findings.contains(&SlipFinding::Segment { frame: 1, reference: 1, subject: 0 }));
+}

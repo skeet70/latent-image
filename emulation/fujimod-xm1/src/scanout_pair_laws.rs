@@ -424,6 +424,94 @@ pub fn cross_context_order(stock: &[Call], owned: &[Call]) -> Option<usize> {
     (0..left.len().max(right.len())).find(|index| left.get(*index) != right.get(*index))
 }
 
+/// A display interrupt's commit that presented nothing, drained nothing and changed no record word: a vsync without
+/// a frame.
+pub fn idle_vsync(call: &Call) -> bool {
+    call.head && call.context() == Context::Interrupt && call.pending == 0 && call.bus.is_empty() && call.callbacks.is_empty()
+        && call.changes.is_empty() && call.writes.is_empty() && call.slots.iter().all(|slot| *slot == 0)
+}
+
+/// A commit that presented a pending frame.
+pub fn presents(call: &Call) -> bool { call.head && call.returned && call.pending == 1 }
+
+/// Where a presented frame landed: the route input it follows (`segment`, the number of inputs sent before its
+/// commit) and the display interrupt commits in that segment before it (`vsync`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct FramePosition { pub segment: usize, pub vsync: u64 }
+
+/// `inputs` holds the instruction count at each route input, ascending.
+pub fn frame_positions(calls: &[Call], inputs: &[u64]) -> Vec<FramePosition> {
+    let (mut positions, mut segment, mut vsync) = (Vec::new(), 0, 0);
+    for call in calls.iter().filter(|call| call.compared()) {
+        let at = inputs.partition_point(|input| *input <= call.instructions[0]);
+        if at != segment { (segment, vsync) = (at, 0); }
+        if presents(call) { positions.push(FramePosition { segment, vsync }); }
+        if call.head && call.context() == Context::Interrupt { vsync += 1; }
+    }
+    positions
+}
+
+/// Instructions from the first task-context call after the previous presented frame to this frame's commit
+/// return; `None` for a frame no task call preceded.
+pub fn frame_costs(calls: &[Call]) -> Vec<Option<u64>> {
+    let (mut costs, mut submitted) = (Vec::new(), None);
+    for call in calls.iter().filter(|call| call.compared()) {
+        if call.context() == Context::Task && submitted.is_none() { submitted = Some(call.instructions[0]); }
+        if presents(call) { costs.push(submitted.take().map(|start| call.instructions[1].saturating_sub(start))); }
+    }
+    costs
+}
+
+#[derive(Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "law", rename_all = "kebab-case")]
+pub enum SlipFinding {
+    FrameCount { reference: usize, subject: usize },
+    /// A frame followed a different route input in the two roles.
+    Segment { frame: usize, reference: usize, subject: usize },
+    BeyondBound { frame: usize, slip: i64, bound: u64 },
+    /// The slip rose at two consecutive frames.
+    Growing { frame: usize, slips: [i64; 3] },
+}
+
+/// The frame-sequence law between a reference role and a subject role. `difference` pairs both roles' compared
+/// calls without their idle vsyncs, so each presented frame is compared on its commit, the calls that handled it
+/// and their record words. `slips` are subject minus reference vsyncs per frame.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct FrameSequence { pub frames: usize, pub difference: Option<Difference>, pub slips: Vec<i64>, pub findings: Vec<SlipFinding> }
+
+impl FrameSequence {
+    pub fn equal(&self) -> bool { self.difference.is_none() && self.findings.is_empty() }
+    pub fn largest_slip(&self) -> u64 { self.slips.iter().map(|slip| slip.unsigned_abs()).max().unwrap_or(0) }
+}
+
+pub fn frame_sequence(reference: &[Call], subject: &[Call], reference_inputs: &[u64], subject_inputs: &[u64], bound: u64) -> FrameSequence {
+    let framed = |calls: &[Call]| calls.iter().filter(|call| !idle_vsync(call)).cloned().collect::<Vec<_>>();
+    let difference = first_difference(&framed(reference), &framed(subject));
+    let (left, right) = (frame_positions(reference, reference_inputs), frame_positions(subject, subject_inputs));
+    let mut findings = Vec::new();
+    if left.len() != right.len() { findings.push(SlipFinding::FrameCount { reference: left.len(), subject: right.len() }); }
+    let slips: Vec<i64> = left.iter().zip(&right).map(|(left, right)| right.vsync as i64 - left.vsync as i64).collect();
+    for (frame, (left, right)) in left.iter().zip(&right).enumerate() {
+        if left.segment != right.segment { findings.push(SlipFinding::Segment { frame, reference: left.segment, subject: right.segment }); }
+        if slips[frame].unsigned_abs() > bound { findings.push(SlipFinding::BeyondBound { frame, slip: slips[frame], bound }); }
+    }
+    if let Some(frame) = (2..slips.len()).find(|frame| slips[frame - 2] < slips[frame - 1] && slips[frame - 1] < slips[*frame]) {
+        findings.push(SlipFinding::Growing { frame, slips: [slips[frame - 2], slips[frame - 1], slips[frame]] });
+    }
+    FrameSequence { frames: left.len().min(right.len()), difference, slips, findings }
+}
+
+/// `calls` with `vsyncs` idle vsyncs inserted before presented frame `frame`, each a copy of the first idle vsync
+/// at that frame's entry instruction count.
+pub fn held_frame(calls: &[Call], frame: usize, vsyncs: u64) -> Option<Vec<Call>> {
+    let at = calls.iter().enumerate().filter(|(_, call)| call.compared() && presents(call)).nth(frame)?.0;
+    let idle = Call { instructions: [calls[at].instructions[0]; 2], ..calls.iter().find(|call| idle_vsync(call))?.clone() };
+    let mut held = calls[..at].to_vec();
+    held.extend(std::iter::repeat_n(idle, vsyncs as usize));
+    held.extend_from_slice(&calls[at..]);
+    Some(held)
+}
+
 /// Compared calls and the instructions between their entry and return, per entry.
 pub fn instruction_spans(calls: &[Call]) -> std::collections::BTreeMap<Entry, [u64; 2]> {
     let mut spans = std::collections::BTreeMap::new();
