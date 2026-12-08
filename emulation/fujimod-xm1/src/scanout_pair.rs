@@ -13,6 +13,7 @@ use fujimod_emulator_exr2_display::timing::{DisplayTiming, Timing};
 use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::guest::RouteKey;
 use fujimod_xm1::machine::{Machine, RunOutcome};
+use fujimod_xm1::publication_sequence::{self, Coverage, MissingWitness, Trace};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::stimulus::{Deadline, EventWait, GuestEvent, PhaseShift, ReachedPoint, Stimuli, await_event};
 use scanout_pair_laws::*;
@@ -391,11 +392,11 @@ impl Checkpoint {
     fn state(&self) -> (&str, Option<[u32; 3]>, Option<&str>, FrontState) { (&self.label, self.menu, self.frame_sha256.as_deref(), self.front) }
 }
 
-/// Actual simulator timing perturbation: a pending frame's phase zero is postponed once.
-#[derive(Clone, Copy, Deserialize, Serialize)]
+/// Actual simulator timing perturbation: a pending frame's commit interrupt is postponed once.
+#[derive(Deserialize, Serialize)]
 struct HeldFrame {
-    vsyncs: u64, input: usize, applied_tick: u64, original_due: u64, delayed_due: u64,
-    presented_tick: Option<u64>,
+    vsyncs: u64, input: usize, offered_tick: u64, applied_tick: u64, original_due: u64, delayed_due: u64,
+    front: FrontState, slots: Vec<u32>, presented_tick: Option<u64>,
 }
 
 /// Where one route step ended.
@@ -484,24 +485,33 @@ impl Run<'_> {
         require(self.machine.session.board.now() == target, "route did not land at its replay deadline")
     }
 
-    /// Hold one pending frame by postponing the model's next phase-zero event. No guest bytes
+    /// Hold one pending frame by postponing the model's next phase-two (commit) interrupt. No guest bytes
     /// or observation records are changed; the board reschedules the edited display device.
     fn hold_pending_frame(&mut self) -> Result<(), String> {
         let Some(vsyncs) = self.inputs.hold_vsyncs else { return Ok(()) };
         if self.held_frame.is_some() || self.stimuli.receipt().points.len() != HOLD_AFTER_INPUT
             || self.machine.word(u64::from(runtime(1) + 0x0c))? != 1 { return Ok(()); }
+        // Target a pending VGLIB submission with completion work, not an unchanged-front refresh.
+        let input = &self.stimuli.receipt().points[HOLD_AFTER_INPUT - 1];
+        let front = front_state(&self.machine, 1)?;
+        let Some(offer) = self.observer.calls.iter().rev().find(|call| call.instructions[0] >= input.instructions
+            && call.returned && call.caller == Caller::Vglib && call.entry == Entry::ItemConfiguration
+            && call.arguments.as_slice() == [1, 1, 0, front.image_address]) else { return Ok(()) };
+        let slots = words(&self.machine, runtime(1) + 0x24, 12)?;
+        if slots.iter().all(|slot| *slot == 0) { return Ok(()); }
+        let offered_tick = offer.ticks[1];
         let node = self.machine.session.node("display_timing")?;
         let now = self.machine.session.board.now();
         let mut state: Timing = serde_json::from_value(self.machine.session.board.device_save(node)?).map_err(|error| error.to_string())?;
-        if state.banks[1].next_phase_index != 2 { return Ok(()); }
+        if state.phase_order[state.banks[1].next_phase_index] != 2 { return Ok(()); }
         let Some(due) = state.phase_due(1).filter(|due| *due > now as i64) else { return Ok(()) };
         let delay = vsyncs.checked_mul(VSYNC_TICKS).and_then(|ticks| i64::try_from(ticks).ok()).ok_or("hold duration overflows")?;
         state.banks[1].frame_start = state.banks[1].frame_start.checked_add(delay).ok_or("held frame tick overflows")?;
         let delayed_due = state.phase_due(1).ok_or("held display phase is no longer scheduled")?;
         let saved = serde_json::to_value(&state).map_err(|error| error.to_string())?;
         self.machine.session.board.edit_device::<DisplayTiming, _>(node, |device| device.restore(&saved))?;
-        self.held_frame = Some(HeldFrame { vsyncs, input: HOLD_AFTER_INPUT, applied_tick: now, original_due: due as u64,
-            delayed_due: delayed_due as u64, presented_tick: None });
+        self.held_frame = Some(HeldFrame { vsyncs, input: HOLD_AFTER_INPUT, offered_tick, applied_tick: now,
+            original_due: due as u64, delayed_due: delayed_due as u64, front, slots, presented_tick: None });
         Ok(())
     }
 
@@ -649,7 +659,10 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     let Run { machine, observer, points, checkpoints, stimuli, advances, mut held_frame, .. } = run;
     if let Some(held) = &mut held_frame {
         held.presented_tick = observer.calls.iter().find(|call| call.engine == Some(1) && presents(call)
-            && call.ticks[0] >= held.applied_tick).map(|call| call.ticks[0]);
+            && call.ticks[0] >= held.applied_tick)
+            .filter(|call| call.front == Some(held.front) && call.slots == held.slots
+                && held.slots.iter().filter(|slot| **slot != 0).all(|slot| call.callbacks.iter().any(|callback| callback.target == *slot)))
+            .map(|call| call.ticks[0]);
     }
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
@@ -667,6 +680,8 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     let mut entry_counts = BTreeMap::new();
     for call in &observer.calls { *entry_counts.entry(serde_json::to_value(call.entry).map_err(|error| error.to_string())?.as_str().unwrap_or("").to_owned()).or_insert(0) += 1; }
     let error = result.err().or(drained.err())
+        .or_else(|| held_frame.as_ref().filter(|held| held.presented_tick.is_none_or(|tick| tick < held.delayed_due))
+            .map(|_| "the pending frame did not wait for the postponed presentation interrupt".into()))
         .or_else(|| (!carriers_match).then(|| "retired body bytes differ from the role's image 4".into()))
         .or_else(|| (!executed).then(|| "the role did not execute the code its image publishes".into()));
     let receipt = Receipt {
@@ -701,6 +716,16 @@ fn observed(directory: &Path) -> Result<Observed, String> {
 /// The instruction count and absolute board tick at each route input.
 fn input_positions(receipt: &Receipt) -> Vec<(u64, u64)> {
     receipt.inputs.iter().map(|point| (point.instructions, receipt.origin_tick + point.tick.0)).collect()
+}
+
+fn publication_contract() -> publication_sequence::Verdict {
+    // Existing receipts observe calls, not consumed input or independently correlated
+    // producer, sample, presentation and completion tokens. Do not invent those identities.
+    use MissingWitness::*;
+    let missing = [ConsumedInput, PublicationOffer, PublicationDecision, Presentation, Completion,
+        CallbackOffer, CallbackDecision, CallbackVisit, RefreshWork];
+    let trace = Trace::<(), (), (), (), ()> { coverage: Coverage::Missing(&missing), events: &[], boundaries: &[] };
+    publication_sequence::compare(&trace, &trace)
 }
 
 /// Compares a subject role, owned or shifted stock, against the unshifted stock role under the frame-sequence law
@@ -767,7 +792,8 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
         "instruction_spans": instruction_spans(calls), "frame_costs": costs, "laws": findings,
     });
     serde_json::json!({
-        "schema": 3, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
+        "schema": 4, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
+        "publication_contract": publication_contract(),
         "frame_sequence": sequence, "largest_slip": sequence.largest_slip(),
         "input_phase_offsets": stock.inputs.iter().zip(&other.inputs).map(|(left, right)|
             (i128::from(other.origin_tick) + i128::from(right.tick.0) - i128::from(stock.origin_tick) - i128::from(left.tick.0))
@@ -785,39 +811,46 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
 fn qualify(arguments: &[String]) -> Result<(), String> {
     let stock = observed(Path::new(&arguments[1]))?;
     let mut validations = Vec::new();
-    let mut bound = 0;
+    let mut observed_max = 0;
     let mut validated = true;
+    let mut witnessed = true;
     for (phase, directory) in SHIFT_PHASES.into_iter().zip(&arguments[2..5]) {
         let shifted = observed(Path::new(directory))?;
         let report = check(&stock, &shifted, u64::MAX);
         let equal = report["verdict"] == "equal" && shifted.receipt.phase_shift == Some(PhaseShift::new(phase, VSYNC_TICKS)?);
         validated &= equal;
-        bound = bound.max(report["largest_slip"].as_u64().ok_or("validation reports no slip")?);
-        validations.push(serde_json::json!({ "phase": phase, "validated": equal, "report": report }));
+        let semantic_equal = report["publication_contract"]["verdict"] == "equal";
+        witnessed &= semantic_equal;
+        observed_max = observed_max.max(report["largest_slip"].as_u64().ok_or("validation reports no slip")?);
+        validations.push(serde_json::json!({ "phase": phase, "validated": equal, "semantic_equal": semantic_equal, "report": report }));
     }
-    validated &= bound != 0;
-    let positive = check(&stock, &observed(Path::new(&arguments[5]))?, bound);
+    validated &= observed_max != 0;
+    let bound = (validated && witnessed).then_some(observed_max);
+    // With no validated bound these comparisons are diagnostic, never qualification.
+    let diagnostic_bound = bound.unwrap_or(u64::MAX);
+    let positive = check(&stock, &observed(Path::new(&arguments[5]))?, diagnostic_bound);
     let control = |directory: &str, law: &str| -> Result<serde_json::Value, String> {
-        let report = check(&stock, &observed(Path::new(directory))?, bound);
+        let report = check(&stock, &observed(Path::new(directory))?, diagnostic_bound);
         let returned = report["subject"]["complete"] == true;
         let named = report["subject"]["laws"].as_array().is_some_and(|laws| laws.iter().any(|finding| finding["law"] == law));
         Ok(serde_json::json!({ "expected_law": law, "returned": returned, "detected": report["verdict"] == "refused" && named, "report": report }))
     };
-    let held = check(&stock, &observed(Path::new(&arguments[8]))?, bound);
+    let held = check(&stock, &observed(Path::new(&arguments[8]))?, diagnostic_bound);
     let held_receipt = &held["subject"]["held_frame"];
     let held_detected = held["subject"]["complete"] == true && held["verdict"] == "refused"
-        && held_receipt["vsyncs"].as_u64().is_some_and(|vsyncs| vsyncs > bound)
+        && held_receipt["vsyncs"].as_u64().zip(bound).is_some_and(|(vsyncs, bound)| vsyncs > bound)
         && held_receipt["presented_tick"].as_u64().zip(held_receipt["delayed_due"].as_u64()).is_some_and(|(presented, due)| presented >= due)
         && (!held["frame_sequence"]["frames"]["findings"].as_array().is_some_and(Vec::is_empty) || !held["frame_sequence"]["tail"].is_null());
     let controls = serde_json::json!({
         "register-order": control(&arguments[6], "register-sequence")?, "skipped-drain": control(&arguments[7], "drain")?,
         "held-frame": { "detected": held_detected, "report": held },
     });
-    let qualified = validated && held_detected && positive["verdict"] == "equal"
+    let qualified = bound.is_some() && held_detected && positive["verdict"] == "equal"
+        && positive["publication_contract"]["verdict"] == "equal"
         && ["register-order", "skipped-drain"].iter().all(|name| controls[name]["returned"] == true && controls[name]["detected"] == true);
     let report = serde_json::json!({
-        "schema": 4, "qualified": qualified, "slip_bound": bound,
-        "validation": { "validated": validated, "phases": validations },
+        "schema": 5, "qualified": qualified, "slip_bound": bound,
+        "validation": { "validated": validated, "publication_witnesses_equal": witnessed, "observed_max_slip": observed_max, "phases": validations },
         "positive": positive, "controls": controls,
     });
     write(Path::new(&arguments[9]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;

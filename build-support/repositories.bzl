@@ -115,6 +115,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/composed_receipt.rs",
     "//emulation:fujimod-xm1/src/composed_startup.rs",
     "//emulation:fujimod-xm1/src/event_sequence.rs",
+    "//emulation:fujimod-xm1/src/publication_sequence.rs",
     "//emulation:fujimod-xm1/src/ff80.rs",
     "//emulation:fujimod-xm1/src/frame_capture.rs",
     "//emulation:fujimod-xm1/src/guest.rs",
