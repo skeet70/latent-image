@@ -52,6 +52,76 @@ fn exif_jpeg(tiff: &[u8], dimensions: (u16, u16)) -> Vec<u8> {
     image
 }
 
+const MODIFIED: &[u8; 20] = b"2024:02:03 04:05:06\0";
+const ORIGINAL: &[u8; 20] = b"2021:01:02 03:04:05\0";
+const DIGITIZED: &[u8; 20] = b"2023:03:04 05:06:07\0";
+const THUMBNAIL_DATE: &[u8; 20] = b"2025:06:07 08:09:10\0";
+
+fn date_tiff(big: bool, modified: bool, original: bool) -> Vec<u8> {
+    fn date_entry(output: &mut Vec<u8>, tag: u16, offset: u32, big: bool) {
+        output.extend_from_slice(&half(tag, big));
+        output.extend_from_slice(&half(2, big));
+        output.extend_from_slice(&word(20, big));
+        output.extend_from_slice(&word(offset, big));
+    }
+    let mut tiff = if big { b"MM\0*".to_vec() } else { b"II*\0".to_vec() };
+    tiff.extend_from_slice(&word(8, big));
+    tiff.extend_from_slice(&half(2, big));
+    date_entry(&mut tiff, if modified { 0x132 } else { 0x131 }, 86, big);
+    entry(&mut tiff, 0x8769, 4, 56, big);
+    tiff.extend_from_slice(&word(38, big));
+    tiff.extend_from_slice(&half(1, big));
+    date_entry(&mut tiff, 0x132, 146, big);
+    tiff.extend_from_slice(&word(0, big));
+    tiff.extend_from_slice(&half(2, big));
+    date_entry(&mut tiff, if original { 0x9003 } else { 0x9002 }, 106, big);
+    date_entry(&mut tiff, 0x9004, 126, big);
+    tiff.extend_from_slice(&word(0, big));
+    assert_eq!(tiff.len(), 86);
+    for data in [MODIFIED, ORIGINAL, DIGITIZED, THUMBNAIL_DATE] { tiff.extend_from_slice(data); }
+    tiff
+}
+
+#[test]
+fn exif_dates_keep_ifd0_and_exif_fields_distinct_from_thumbnail() {
+    for big in [false, true] {
+        for (modified, original) in [(true, true), (false, false)] {
+            let image = exif_jpeg(&date_tiff(big, modified, original), (320, 240));
+            let dates = parse(&image, MediaFormat::Jpeg).unwrap().exif_dates;
+            assert_eq!(dates.modified.as_ref().map(ExifDate::as_str), modified.then_some("2024:02:03 04:05:06"));
+            assert_eq!(dates.original.as_ref().map(ExifDate::as_str), original.then_some("2021:01:02 03:04:05"));
+            assert_eq!(dates.digitized.unwrap().as_str(), "2023:03:04 05:06:07");
+        }
+    }
+    assert_eq!(parse(&jpeg(320, 240), MediaFormat::Jpeg).unwrap().exif_dates, ExifDates::default());
+}
+
+#[test]
+fn exif_date_malformed_and_out_of_segment_values_are_not_absent() {
+    for big in [false, true] {
+        let valid = date_tiff(big, true, true);
+        let mut tiff = valid.clone();
+        tiff[12..14].copy_from_slice(&half(3, big));
+        assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg), Err(MediaError::Malformed));
+        tiff = valid.clone();
+        tiff[14..18].copy_from_slice(&word(19, big));
+        assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg), Err(MediaError::Malformed));
+        tiff = valid.clone();
+        tiff[105] = b'X'; // DateTime's terminating NUL.
+        assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg), Err(MediaError::Malformed));
+        tiff = valid.clone();
+        let outside = tiff.len() as u32;
+        tiff[18..22].copy_from_slice(&word(outside, big));
+        let mut image = exif_jpeg(&tiff, (320, 240));
+        image.extend_from_slice(MODIFIED);
+        assert_eq!(parse(&image, MediaFormat::Jpeg), Err(MediaError::Truncated));
+        tiff = valid;
+        tiff[86..105].copy_from_slice(b"    :  :     :  :  ");
+        assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg).unwrap().exif_dates.modified.unwrap().as_str(),
+            "    :  :     :  :  ");
+    }
+}
+
 fn focus_note(value: u16) -> Vec<u8> {
     let mut note = b"FUJIFILM".to_vec();
     note.extend_from_slice(&12u32.to_le_bytes());

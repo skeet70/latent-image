@@ -48,6 +48,38 @@ pub enum FocusWarning {
     Unknown(u16),
 }
 
+/// An original EXIF date string, without a timezone or filesystem-date fallback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ExifDate([u8; 19]);
+impl ExifDate {
+    pub fn as_str(&self) -> &str { core::str::from_utf8(&self.0).unwrap() }
+
+    fn from_ascii(encoded: [u8; 20]) -> Result<Self, MediaError> {
+        // EXIF's fixed-width date may also contain the unknown-date blanks.
+        // Preserve the recorded text; do not infer or validate civil time.
+        let value: [u8; 19] = encoded[..19].try_into().unwrap();
+        let canonical = value.iter().enumerate().all(|(index, &byte)| match index {
+            4 | 7 | 13 | 16 => byte == b':',
+            10 => byte == b' ',
+            _ => byte.is_ascii_digit(),
+        });
+        let unknown = value.iter().enumerate().all(|(index, &byte)|
+            byte == b' ' || (matches!(index, 4 | 7 | 13 | 16) && byte == b':'));
+        if encoded[19] != 0 || !(canonical || unknown) { return Err(MediaError::Malformed); }
+        Ok(Self(value))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ExifDates {
+    /// IFD0 DateTime (also known as ModifyDate), not the IFD1 thumbnail's date.
+    pub modified: Option<ExifDate>,
+    /// ExifIFD DateTimeOriginal.
+    pub original: Option<ExifDate>,
+    /// ExifIFD DateTimeDigitized (also known as CreateDate).
+    pub digitized: Option<ExifDate>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaMetadata {
     pub format: MediaFormat,
@@ -55,6 +87,7 @@ pub struct MediaMetadata {
     pub secondary_width: u32, pub secondary_height: u32,
     pub image_width: u32, pub image_height: u32, pub orientation: u16,
     pub focus_warning: Option<FocusWarning>,
+    pub exif_dates: ExifDates,
     pub data_size: u32, pub secondary_size: u32,
     pub thumbnail: Option<ThumbRange>, pub bit_depth: u32, pub components: u32,
     pub embedded_image: Option<ThumbRange>,
@@ -67,6 +100,7 @@ impl MediaMetadata {
             secondary_width: 0, secondary_height: 0, image_width: dimensions.width,
             image_height: dimensions.height, orientation: 0, data_size: 0, secondary_size: 0,
             focus_warning: None,
+            exif_dates: ExifDates::default(),
             thumbnail: None, embedded_image: None, bit_depth: u32::from(dimensions.precision) * u32::from(dimensions.components),
             components: u32::from(dimensions.components) * u32::from(dimensions.sampling),
             duration: 0, average_size: 0, sample_count: 0, sample_format: 0,

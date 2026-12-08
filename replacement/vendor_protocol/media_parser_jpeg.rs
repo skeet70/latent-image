@@ -1,4 +1,4 @@
-use super::{add, bytes, range, FocusWarning, ImageDimensions, MediaError, MediaFormat, MediaMetadata, Source, ThumbRange};
+use super::{add, bytes, range, ExifDate, ExifDates, FocusWarning, ImageDimensions, MediaError, MediaFormat, MediaMetadata, Source, ThumbRange};
 
 pub(super) fn dimensions(source: &mut impl Source, start: u32, length: u32,
     require_application: bool) -> Result<ImageDimensions, MediaError> {
@@ -66,6 +66,7 @@ pub(super) struct TiffMetadata {
     thumbnail_height: Option<u32>, thumbnail_compression: Option<u32>,
     orientation: Option<u16>,
     focus_warning: Option<FocusWarning>,
+    exif_dates: ExifDates,
 }
 impl TiffMetadata {
     pub(super) fn image_size(&self) -> Option<(u32, u32)> {
@@ -74,7 +75,7 @@ impl TiffMetadata {
 }
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Directory { Primary, Exif, Gps, Interop, Maker, Thumbnail }
-struct Tiff<'a, S> { source: &'a mut S, base: u32, end: u32, order: Order }
+struct Tiff<'a, S> { source: &'a mut S, base: u32, end: u32, order: Order, record_dates: bool }
 impl<S: Source> Tiff<'_, S> {
     fn read<const N: usize>(&mut self, at: u32) -> Result<[u8; N], MediaError> {
         if add(at, N as u32)? > self.end { return Err(MediaError::Truncated); }
@@ -119,7 +120,7 @@ impl<S: Source> Tiff<'_, S> {
                     if count < 12 || maker_end > self.end { return Err(MediaError::Truncated); }
                     let maker_offset = u32::from_le_bytes(self.read::<4>(add(maker_base, 8)?)?);
                     if maker_offset < 12 { return Err(MediaError::Malformed); }
-                    let mut maker = Tiff { source: self.source, base: maker_base, end: maker_end, order: Order::Little };
+                    let mut maker = Tiff { source: self.source, base: maker_base, end: maker_end, order: Order::Little, record_dates: false };
                     maker.directory(maker_offset, Directory::Maker, output, &mut [0; 8], 0)?;
                 }
                 continue;
@@ -135,6 +136,19 @@ impl<S: Source> Tiff<'_, S> {
                     });
                 }
                 continue;
+            }
+            if self.record_dates {
+                let date = match (kind, tag) {
+                    (Directory::Primary, 0x0132) => Some(&mut output.exif_dates.modified),
+                    (Directory::Exif, 0x9003) => Some(&mut output.exif_dates.original),
+                    (Directory::Exif, 0x9004) => Some(&mut output.exif_dates.digitized),
+                    _ => None,
+                };
+                if let Some(date) = date {
+                    if value_type != 2 || count != 20 { return Err(MediaError::Malformed); }
+                    *date = Some(ExifDate::from_ascii(self.read(add(self.base, word)?)?)?);
+                    continue;
+                }
             }
             if count == 0 { continue; }
             let value = match value_type {
@@ -176,12 +190,12 @@ pub(super) fn tiff(source: &mut impl Source, base: u32, end: u32) -> Result<Tiff
         _ => return Err(MediaError::InvalidSignature) };
     let offset = order.word(header[4..8].try_into().map_err(|_| MediaError::Malformed)?);
     let mut output = TiffMetadata::default();
-    Tiff { source, base, end, order }.directory(offset, Directory::Primary, &mut output, &mut [0; 8], 0)?;
+    Tiff { source, base, end, order, record_dates: true }.directory(offset, Directory::Primary, &mut output, &mut [0; 8], 0)?;
     Ok(output)
 }
 pub(super) fn movie_tiff(source: &mut impl Source, base: u32, end: u32) -> Result<TiffMetadata, MediaError> {
     let mut output = TiffMetadata::default();
-    Tiff { source, base, end, order: Order::Little }.directory(0, Directory::Primary, &mut output, &mut [0; 8], 0)?;
+    Tiff { source, base, end, order: Order::Little, record_dates: false }.directory(0, Directory::Primary, &mut output, &mut [0; 8], 0)?;
     Ok(output)
 }
 pub(super) fn apply_thumbnail(source: &mut impl Source, metadata: &mut MediaMetadata,
@@ -190,6 +204,7 @@ pub(super) fn apply_thumbnail(source: &mut impl Source, metadata: &mut MediaMeta
     metadata.secondary_height = tiff.height.unwrap_or(0);
     metadata.orientation = tiff.orientation.unwrap_or(0);
     metadata.focus_warning = tiff.focus_warning;
+    metadata.exif_dates = tiff.exif_dates;
     match (tiff.thumbnail_offset, tiff.thumbnail_bytes) {
         (None, None) | (Some(0), Some(0)) => Ok(()),
         (Some(offset), Some(length)) if length != 0 => {

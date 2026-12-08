@@ -9,6 +9,7 @@ use xm1_vendor_protocol::filesystem_format::{FormatError, Layout, Sector, Sector
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
 use xm1_vendor_protocol::playback_browse::{Direction, PhotoSource, PlaybackBrowse};
+use xm1_vendor_protocol::media_parser::{ExifDate, ExifDates};
 use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::*, session::SessionError};
@@ -40,13 +41,14 @@ fn mounted_layout(image: &mut [u8]) -> Layout {
 }
 
 fn read_frame(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
-    frame: &Frame, protected: bool) {
+    frame: &Frame, protected: bool) -> ExifDates {
     let mut photo = browse.inspect_current(catalog, files, &mut [0; 32]).unwrap();
     assert_eq!(photo.entry().name, frame.name);
     assert_eq!(photo.entry().attributes.protected(), protected);
     assert_eq!(photo.entry().size.0, frame.bytes.len() as u64);
     let info = photo.information();
     assert_eq!((info.image_width, info.image_height), frame.dimensions);
+    let dates = info.exif_dates;
     let mut reader = photo.open_source(PhotoSource::Full).unwrap();
     let mut output = [0; 777];
     let mut at = 0;
@@ -61,6 +63,7 @@ fn read_frame(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>
     assert_eq!(closed.status, 0);
     drop(photo);
     assert_eq!(files.stat(closed.handle), Err(FileError::InvalidHandle));
+    dates
 }
 
 fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], protect: bool) {
@@ -302,6 +305,28 @@ fn verify_saves(image: &mut [u8], layout: Layout, frames: &[Frame]) {
     }
 }
 
+fn verify_dates(image: &mut [u8], layout: Layout, frames: &[Frame]) {
+    assert_eq!(frames.len(), 2);
+    let drive = Drive::parse(b'A').unwrap();
+    let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
+    let mut volume = HostVolume::adopt(image, layout.sector_bytes).unwrap();
+    let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let mut files = FileCpu::new(layout, catalog.allocation_bitmap().unwrap()).unwrap();
+    let mut browse = PlaybackBrowse::open(&mut catalog, directory, Some(&frames[0].name)).unwrap();
+    fn date_text(date: &Option<ExifDate>) -> &str { date.as_ref().map(ExifDate::as_str).unwrap_or("-") }
+    for (index, direction) in [(0, None), (1, Some(Direction::Next)), (0, Some(Direction::Previous))] {
+        if let Some(direction) = direction { browse.step(&mut catalog, direction).unwrap().unwrap(); }
+        let entry = browse.current(&mut catalog).unwrap().unwrap();
+        let dates = read_frame(&browse, &mut catalog, &mut files, &frames[index], false);
+        for date in [dates.modified, dates.original, dates.digitized].into_iter().flatten() {
+            assert_ne!(&date.as_str().as_bytes()[..4], &entry.created.digits()[..4]);
+            assert_ne!(&date.as_str().as_bytes()[..4], &entry.modified.digits()[..4]);
+        }
+        println!("EXIF dates {}: {} | {} | {}", index + 1,
+            date_text(&dates.modified), date_text(&dates.original), date_text(&dates.digitized));
+    }
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert!(args.len() >= 3);
@@ -357,6 +382,10 @@ fn main() {
         "verify-saves" => {
             verify_saves(&mut image, layout, &frames);
             println!("reopened stored image and checked {} complete JPEG streams", frames.len());
+            return;
+        }
+        "verify-dates" => {
+            verify_dates(&mut image, layout, &frames);
             return;
         }
         _ => panic!("fixture operation"),

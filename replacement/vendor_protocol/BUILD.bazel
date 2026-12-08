@@ -216,6 +216,7 @@ _PLAYBACK_FIXTURE_TOOLS = [
     "@lab_mtools//:bin/mdir",
     "@lab_mtools//:bin/mattrib",
     "@lab_ffmpeg//:bin/ffmpeg",
+    "@lab_exiftool//:bin/exiftool",
 ]
 
 haskell_test(

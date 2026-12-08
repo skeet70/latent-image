@@ -7,8 +7,8 @@ import Control.Monad (forM_, unless, when)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Char (isSpace, toUpper)
-import Data.List (sort)
-import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
+import Data.List (intercalate, sort)
+import System.Directory (copyFile, createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>), takeFileName, splitExtension)
@@ -126,7 +126,7 @@ oneProtectionBit before after = do
 
 main :: IO ()
 main = do
-  [probe, mformat, mmd, mcopy, mdir, mattrib, ffmpeg] <- getArgs >>= mapM makeAbsolute
+  [probe, mformat, mmd, mcopy, mdir, mattrib, ffmpeg, exiftool] <- getArgs >>= mapM makeAbsolute
   let layouts = [(["-t", "256", "-h", "4", "-n", "32", "-c", "1"], 16 * 1024 * 1024, 1),
                  (["-t", "288", "-h", "8", "-n", "32", "-c", "4", "-r", "16"], 36 * 1024 * 1024, 4)]
   forM_ layouts $ \(formatArgs, expectedBytes, expectedSpc) -> withScratch $ \root -> do
@@ -306,3 +306,45 @@ main = do
       _ <- runProfile "profile-failure" original "-" "DSCF0004.JPG" first names
       check "retained input header stays unchanged across independent processes" . (== retainedBefore) =<< B.readFile header
       putStrLn "fresh header backing on second independent card: CONT, RENEW, empty CONT and backup failure checked by independent extraction"
+
+      let dated = root </> "dated"
+          datedSave = root </> "dated-saved.img"
+          dateTags = ["IFD0:ModifyDate", "ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate"]
+          assignments = [["2024:02:03 04:05:06", "2021:01:02 03:04:05", "2023:03:04 05:06:07"],
+                         ["2027:06:07 08:09:10", "-", "2026:05:06 07:08:09"]]
+          tagArgs = map ('-' :) dateTags
+          writeTags values = zipWith (\tag value -> tag ++ "=" ++ if value == "-" then "" else value) tagArgs values
+          readTags path = lines <$> runTool exiftool (["-f", "-s3"] ++ tagArgs ++ [path])
+          datedArgs frame = [dated </> filename frame, show (width frame), show (height frame)]
+          invokeDated operation input output = runTool probe ([operation, input, output] ++ concatMap datedArgs saveFrames)
+      createDirectory dated
+      forM_ (zip saveFrames assignments) $ \(frame, values) -> do
+        let path = dated </> filename frame
+        copyFile (root </> filename frame) path
+        _ <- runTool exiftool (["-overwrite_original"] ++ writeTags values ++ [path])
+        actual <- readTags path
+        check "independently assigned separate EXIF fields" (actual == values)
+      putStr =<< invokeDated "save-session" original datedSave
+      (datedBefore, datedVolume) <- mountFixture probe datedSave
+      check "numbered dated JPEGs preserve mounted geometry" (datedVolume == volume)
+      checkFatCopies datedBefore datedVolume
+      listing <- runTool mdir ["-i", datedSave, "-b", "::/DCIM/100_FUJI"]
+      check "mtools confirms dated saves add exactly the two numbered JPEGs"
+        (sort (map takeFileName (lines listing)) == sort savedNames)
+      extractAll mcopy root datedSave "dated-unchanged" names
+      extractedDates <- mapM (\frame -> do
+        let destination = root </> ("dated-extracted-" ++ filename frame)
+        _ <- runTool mcopy ["-i", datedSave, member (filename frame), destination]
+        check "independently extracted dated JPEG is byte identical" =<<
+          ((==) <$> B.readFile destination <*> B.readFile (dated </> filename frame))
+        readTags destination) saveFrames
+      check "independent ExifTool extraction preserves distinct and missing tags" (extractedDates == assignments)
+      actual <- invokeDated "verify-dates" datedSave "-"
+      putStr actual
+      let expected = zipWith (\index values -> "EXIF dates " ++ show (index :: Int) ++ ": " ++ intercalate " | " values)
+            [1, 2] extractedDates
+      check "mounted selection matches independent IFD0/ExifIFD dates going forward then backward"
+        (lines actual == expected ++ take 1 expected)
+      check "date inspection leaves mounted card unchanged" . (== datedBefore) =<< B.readFile datedSave
+      check "dated save leaves original card unchanged" . (== before) =<< B.readFile original
+      putStrLn "ExifTool confirmed all recorded dates independently after save and reopen; missing Original stays absent, FAT dates distinct"
