@@ -1,5 +1,5 @@
-//! Mount ordinary FAT16 media from the BPB, independently of the formatter.
-use crate::filesystem_catalog::{Catalog, CatalogError, Drive};
+//! Mount ordinary FAT16 and exFAT media independently of the formatter.
+use crate::filesystem_catalog::{next_cluster, Catalog, CatalogError, Drive};
 use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, MountedGeometry, Sector, SectorCount};
 use crate::filesystem_runtime::SectorIo;
 
@@ -12,6 +12,9 @@ pub enum MountError {
     VolumeExceedsBacking,
     FatTooShort,
     Catalog(CatalogError),
+    InvalidBootChecksum,
+    BootRegionMismatch,
+    InvalidAllocationBitmap,
 }
 
 /// Decode the layout of a FAT16 superfloppy with two FAT copies and 512-byte sectors.
@@ -65,6 +68,135 @@ pub fn mount_fat16_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
 /// Return a catalog for an ordinary FAT16 volume, with the same read-only mount checks.
 pub fn mount_fat16<I: SectorIo>(io: &mut I, backing: SectorCount, drive: Drive) -> Result<Catalog<'_, I>, MountError> {
     let layout = mount_fat16_layout(io, backing)?;
+    Catalog::new(io, layout, drive).map_err(MountError::Catalog)
+}
+
+fn check_exfat_boot_identity(boot: &[u8; 512]) -> Result<(), MountError> {
+    if boot[..3] != [0xeb, 0x76, 0x90] || &boot[3..11] != b"EXFAT   " ||
+        boot[11..64].iter().any(|byte| *byte != 0) || boot[510..] != [0x55, 0xaa] {
+        return Err(MountError::InvalidBootSector);
+    }
+    Ok(())
+}
+
+// exFAT specification §3.4: the first eleven sectors are checksummed, apart
+// from the mutable VolumeFlags and PercentInUse bytes in the boot sector.
+fn check_exfat_boot_region(io: &mut impl SectorIo, start: u32, boot: &[u8; 512]) -> Result<(), MountError> {
+    let mut sum = 0u32;
+    for (offset, byte) in boot.iter().enumerate() {
+        if !matches!(offset, 106 | 107 | 112) { sum = sum.rotate_right(1).wrapping_add(u32::from(*byte)); }
+    }
+    let mut sector = [0; 512];
+    for offset in 1..11 {
+        io.read(Sector(start + offset), &mut sector).map_err(MountError::Io)?;
+        if offset <= 8 && sector[508..] != [0, 0, 0x55, 0xaa] {
+            return Err(MountError::InvalidBootSector);
+        }
+        for byte in &sector { sum = sum.rotate_right(1).wrapping_add(u32::from(*byte)); }
+    }
+    io.read(Sector(start + 11), &mut sector).map_err(MountError::Io)?;
+    if sector.chunks_exact(4).any(|word| word != sum.to_le_bytes()) {
+        return Err(MountError::InvalidBootChecksum);
+    }
+    Ok(())
+}
+
+// Bound walks by the declared number of clusters, detecting cycles early
+// with Brent's algorithm and no retained cluster list or extra FAT reads.
+fn checked_chain(io: &mut impl SectorIo, layout: &Layout, first: Cluster, limit: u32)
+    -> Result<(u32, Cluster), MountError> {
+    let (mut current, mut anchor) = (first, first);
+    let (mut span, mut power) = (0u32, 1u32);
+    for count in 1..=limit {
+        let Some(next) = next_cluster(io, layout, current).map_err(MountError::Catalog)? else {
+            return Ok((count, current));
+        };
+        span += 1;
+        if next == anchor { return Err(MountError::Catalog(CatalogError::CorruptChain)); }
+        if span == power {
+            anchor = next;
+            span = 0;
+            power = power.saturating_mul(2);
+        }
+        current = next;
+    }
+    Err(MountError::Catalog(CatalogError::CorruptChain))
+}
+
+/// Decode a clean exFAT 1.00 superfloppy with 512-byte sectors and one FAT.
+/// `backing` is the trusted accessible sector count. Validate both boot regions,
+/// declared geometry and the root and active bitmap FAT chains. This is not
+/// directory/file consistency checking, bitmap reconciliation or repair.
+/// Neither successful nor refused mounts write or flush sectors.
+pub fn mount_exfat_layout(io: &mut impl SectorIo, backing: SectorCount) -> Result<Layout, MountError> {
+    if io.sector_bytes() != 512 { return Err(MountError::UnsupportedGeometry); }
+    if backing.0 < 24 { return Err(MountError::VolumeExceedsBacking); }
+    let mut boot = [0; 512];
+    io.read(Sector(0), &mut boot).map_err(MountError::Io)?;
+    check_exfat_boot_identity(&boot)?;
+    let word = |at: usize| u16::from_le_bytes(boot[at..at + 2].try_into().unwrap());
+    let dword = |at: usize| u32::from_le_bytes(boot[at..at + 4].try_into().unwrap());
+    let qword = |at: usize| u64::from_le_bytes(boot[at..at + 8].try_into().unwrap());
+    // The writer has no TexFAT, partition selection or dirty-media recovery.
+    // Layout's u16 cluster sector count cannot represent the 32 MiB option.
+    if qword(64) != 0 || word(104) != 0x0100 || word(106) & 0xf != 0 ||
+        boot[108] != 9 || boot[109] > 15 || boot[110] != 1 ||
+        (boot[112] > 100 && boot[112] != 0xff) {
+        return Err(MountError::UnsupportedGeometry);
+    }
+    let volume_sectors = qword(72);
+    if volume_sectors > u64::from(backing.0) { return Err(MountError::VolumeExceedsBacking); }
+    let volume_sectors = volume_sectors as u32;
+    let cluster_sectors = 1u16 << boot[109];
+    let fat_start = dword(80);
+    let fat_sectors = dword(84);
+    let data_start = dword(88);
+    let clusters = dword(92);
+    let root = dword(96);
+    if volume_sectors < 2048 || fat_start < 24 || fat_sectors == 0 ||
+        fat_start.checked_add(fat_sectors).is_none_or(|end| end > data_start) ||
+        data_start >= volume_sectors || clusters == 0 || clusters > u32::MAX - 10 ||
+        clusters != (volume_sectors - data_start) / u32::from(cluster_sectors) ||
+        !(2..=clusters + 1).contains(&root) {
+        return Err(MountError::InvalidRegions);
+    }
+    if u64::from(fat_sectors) * (512 / 4) < u64::from(clusters) + 2 {
+        return Err(MountError::FatTooShort);
+    }
+    check_exfat_boot_region(io, 0, &boot)?;
+    let mut backup = [0; 512];
+    io.read(Sector(12), &mut backup).map_err(MountError::Io)?;
+    check_exfat_boot_identity(&backup)?;
+    check_exfat_boot_region(io, 12, &backup)?;
+    // Compare identity/geometry, not mutable flags and percent-in-use whose
+    // backup values are explicitly stale. Boot code is not used for mounting.
+    if boot[64..106] != backup[64..106] || boot[108..112] != backup[108..112] {
+        return Err(MountError::BootRegionMismatch);
+    }
+    let layout = Layout::from_mounted(MountedGeometry {
+        kind: FatKind::ExFat, partition: Sector(0), volume_sectors: SectorCount(volume_sectors),
+        sector_bytes: 512, cluster_sectors, reserved_sectors: 0, fat_sectors: SectorCount(fat_sectors),
+        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root), root_entries: 0, clusters,
+    });
+    let (_, root_tail) = checked_chain(io, &layout, layout.root, clusters)?;
+    let bitmap = Catalog::new(io, layout, Drive::parse(b'A').unwrap()).map_err(MountError::Catalog)?
+        .mount_allocation_bitmap().map_err(MountError::Catalog)?;
+    if bitmap.bitmap_bytes != u64::from(clusters).div_ceil(8) ||
+        !(2..=clusters + 1).contains(&bitmap.bitmap_first.0) {
+        return Err(MountError::InvalidAllocationBitmap);
+    }
+    let bitmap_clusters = bitmap.bitmap_bytes.div_ceil(u64::from(cluster_sectors) * 512) as u32;
+    let (actual, bitmap_tail) = checked_chain(io, &layout, bitmap.bitmap_first, bitmap_clusters)?;
+    // Terminating FAT chains intersect exactly when they share their tail.
+    if actual != bitmap_clusters || root_tail == bitmap_tail {
+        return Err(MountError::InvalidAllocationBitmap);
+    }
+    Ok(layout)
+}
+
+/// Return a catalog after the same read-only exFAT mount checks.
+pub fn mount_exfat<I: SectorIo>(io: &mut I, backing: SectorCount, drive: Drive) -> Result<Catalog<'_, I>, MountError> {
+    let layout = mount_exfat_layout(io, backing)?;
     Catalog::new(io, layout, drive).map_err(MountError::Catalog)
 }
 

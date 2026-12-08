@@ -129,3 +129,246 @@ fn checks_fat16_cluster_class_and_preserves_read_error() {
     io.fail = true;
     assert_eq!(io.mount(11000), Err(MountError::Io(FormatError::Device(3))));
 }
+
+// In-memory sectors only: ordinary geometry from the independent 16 MiB
+// fixture. Sparse storage keeps each defensive test bounded and isolated.
+struct ExfatIo {
+    sectors: std::collections::BTreeMap<u32, [u8; 512]>,
+    bytes: u16,
+    backing: u32,
+    reads: u32,
+    fail: Option<u32>,
+}
+const EXFAT_VOLUME: u32 = 32768;
+const EXFAT_FAT: u32 = 2048;
+const EXFAT_HEAP: u32 = 4096;
+const EXFAT_CLUSTERS: u32 = 14336;
+const EXFAT_ROOT: u32 = 10;
+const ROOT_NEXT: u32 = 12;
+const BITMAP_ROOT_SECTOR: u32 = EXFAT_HEAP + (ROOT_NEXT - 2) * 2;
+
+impl ExfatIo {
+    fn fixture() -> Self {
+        let mut io = Self { sectors: std::collections::BTreeMap::new(), bytes: 512,
+            backing: EXFAT_VOLUME + 32, reads: 0, fail: None };
+        let boot = io.sector(0);
+        boot[..11].copy_from_slice(b"\xeb\x76\x90EXFAT   ");
+        boot[72..80].copy_from_slice(&u64::from(EXFAT_VOLUME).to_le_bytes());
+        boot[80..84].copy_from_slice(&EXFAT_FAT.to_le_bytes());
+        boot[84..88].copy_from_slice(&120u32.to_le_bytes());
+        boot[88..92].copy_from_slice(&EXFAT_HEAP.to_le_bytes());
+        boot[92..96].copy_from_slice(&EXFAT_CLUSTERS.to_le_bytes());
+        boot[96..100].copy_from_slice(&EXFAT_ROOT.to_le_bytes());
+        boot[104..106].copy_from_slice(&0x0100u16.to_le_bytes());
+        boot[108..113].copy_from_slice(&[9, 1, 1, 0x80, 0xff]);
+        boot[510..].copy_from_slice(&[0x55, 0xaa]);
+        for sector in 1..=8 { io.sector(sector)[508..].copy_from_slice(&[0, 0, 0x55, 0xaa]); }
+        io.mirror_boot();
+        // Root and bitmap both have non-contiguous two-cluster chains. Place
+        // the bitmap directory record in the second root cluster.
+        io.fat(EXFAT_ROOT, ROOT_NEXT);
+        io.fat(ROOT_NEXT, u32::MAX);
+        io.fat(2, 5);
+        io.fat(5, u32::MAX);
+        for sector in EXFAT_HEAP + (EXFAT_ROOT - 2) * 2..EXFAT_HEAP + (EXFAT_ROOT - 2) * 2 + 2 {
+            for entry in io.sector(sector).chunks_exact_mut(32) { entry[0] = 0x05; }
+        }
+        let record = io.sector(BITMAP_ROOT_SECTOR);
+        record[0] = 0x81;
+        record[20..24].copy_from_slice(&2u32.to_le_bytes());
+        record[24..32].copy_from_slice(&1792u64.to_le_bytes());
+        io
+    }
+    fn sector(&mut self, sector: u32) -> &mut [u8; 512] {
+        self.sectors.entry(sector).or_insert([0; 512])
+    }
+    fn fat(&mut self, cluster: u32, next: u32) {
+        let at = cluster * 4;
+        let offset = (at % 512) as usize;
+        self.sector(EXFAT_FAT + at / 512)[offset..offset + 4].copy_from_slice(&next.to_le_bytes());
+    }
+    fn checksum(&mut self, start: u32) {
+        let mut sum = 0u32;
+        for sector in start..start + 11 {
+            for (offset, byte) in self.sector(sector).iter().enumerate() {
+                if sector == start && matches!(offset, 106 | 107 | 112) { continue; }
+                sum = ((sum >> 1) | (sum << 31)).wrapping_add(u32::from(*byte));
+            }
+        }
+        for word in self.sector(start + 11).chunks_exact_mut(4) { word.copy_from_slice(&sum.to_le_bytes()); }
+    }
+    fn mirror_boot(&mut self) {
+        for sector in 0..11 { let source = *self.sector(sector); *self.sector(sector + 12) = source; }
+        self.checksum(0);
+        self.checksum(12);
+    }
+    fn mount(&mut self) -> Result<Layout, MountError> {
+        let backing = SectorCount(self.backing);
+        mount_exfat_layout(self, backing)
+    }
+}
+impl SectorIo for ExfatIo {
+    fn sector_bytes(&self) -> u16 { self.bytes }
+    fn read(&mut self, sector: Sector, out: &mut [u8]) -> Result<(), FormatError> {
+        self.reads += 1;
+        assert!(sector.0 < self.backing, "mount read outside trusted backing");
+        assert_eq!(out.len(), 512);
+        if self.fail == Some(sector.0) { return Err(FormatError::Device(7)); }
+        if let Some(bytes) = self.sectors.get(&sector.0) { out.copy_from_slice(bytes); }
+        else { out.fill(0); }
+        Ok(())
+    }
+    fn write(&mut self, _: Sector, _: &[u8]) -> Result<(), FormatError> { panic!("mount wrote media") }
+    fn flush(&mut self) -> Result<(), FormatError> { panic!("mount flushed media") }
+}
+
+#[test]
+fn exfat_mount_reads_real_geometry_and_fragmented_system_chains() {
+    let mut io = ExfatIo::fixture();
+    // These excluded backup fields may be stale, including volume flags.
+    io.sector(12)[106] = 0x0e;
+    io.sector(12)[112] = 91;
+    let drive = Drive::parse(b'B').unwrap();
+    let mut catalog = mount_exfat(&mut io, SectorCount(EXFAT_VOLUME), drive).unwrap();
+    let layout = catalog.layout();
+    assert_eq!(catalog.current_drive(), drive);
+    assert_eq!(layout.kind, FatKind::ExFat);
+    assert_eq!(layout.partition, Sector(0));
+    assert_eq!(layout.sector_bytes, 512);
+    assert_eq!(layout.cluster_sectors, 2);
+    assert_eq!(layout.volume_sectors, SectorCount(EXFAT_VOLUME));
+    assert_eq!(layout.fat_start, Sector(EXFAT_FAT));
+    assert_eq!(layout.fat_sectors, SectorCount(120));
+    assert_eq!(layout.data_start, Sector(EXFAT_HEAP));
+    assert_eq!(layout.root, Cluster(EXFAT_ROOT));
+    assert_eq!(layout.root_entries, 0);
+    assert_eq!(layout.clusters, EXFAT_CLUSTERS);
+    let bitmap = catalog.allocation_bitmap().unwrap().unwrap();
+    assert_eq!((bitmap.bitmap_first, bitmap.bitmap_bytes), (Cluster(2), 1792));
+}
+
+#[test]
+fn exfat_mount_rejects_unsupported_media_without_trusting_boot_geometry() {
+    let mut io = ExfatIo::fixture();
+    io.backing = 23;
+    assert_eq!(io.mount(), Err(MountError::VolumeExceedsBacking));
+    assert_eq!(io.reads, 0);
+    io.backing = EXFAT_VOLUME;
+    io.bytes = 2048;
+    assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    assert_eq!(io.reads, 0);
+    io.bytes = 512;
+    io.backing = EXFAT_VOLUME - 1;
+    assert_eq!(io.mount(), Err(MountError::VolumeExceedsBacking));
+    assert_eq!(io.reads, 1);
+    let mut io = ExfatIo::fixture();
+    io.sector(0)[72..80].copy_from_slice(&(u64::from(u32::MAX) + 1).to_le_bytes());
+    io.backing = u32::MAX;
+    assert_eq!(io.mount(), Err(MountError::VolumeExceedsBacking));
+    for (offset, value) in [(64, 1), (104, 1), (106, 1), (106, 2), (106, 4), (106, 8),
+                            (108, 10), (109, 16), (110, 2), (112, 101)] {
+        let mut io = ExfatIo::fixture();
+        io.sector(0)[offset] = value;
+        io.mirror_boot();
+        assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry), "field {offset}");
+    }
+}
+
+#[test]
+fn exfat_mount_checks_region_arithmetic_fat_capacity_and_root_bounds() {
+    for (offset, value, expected) in [
+        (80, 23u32, MountError::InvalidRegions),
+        (84, 0, MountError::InvalidRegions),
+        (84, u32::MAX, MountError::InvalidRegions),
+        (88, EXFAT_FAT, MountError::InvalidRegions),
+        (88, EXFAT_VOLUME, MountError::InvalidRegions),
+        (92, EXFAT_CLUSTERS - 1, MountError::InvalidRegions),
+        (92, u32::MAX, MountError::InvalidRegions),
+        (96, 1, MountError::InvalidRegions),
+        (96, EXFAT_CLUSTERS + 2, MountError::InvalidRegions),
+        (84, 112, MountError::FatTooShort),
+    ] {
+        let mut io = ExfatIo::fixture();
+        io.sector(0)[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        io.mirror_boot();
+        assert_eq!(io.mount(), Err(expected), "field {offset}");
+        assert_eq!(io.reads, 1, "invalid geometry must not be used for later reads");
+    }
+}
+
+#[test]
+fn exfat_mount_checks_both_boot_regions_and_every_checksum_word() {
+    for (sector, offset, value, expected) in [
+        (0, 3, 0, MountError::InvalidBootSector),
+        (0, 11, 1, MountError::InvalidBootSector),
+        (0, 510, 0, MountError::InvalidBootSector),
+        (1, 508, 1, MountError::InvalidBootSector),
+        (12, 510, 0, MountError::InvalidBootSector),
+        (13, 508, 1, MountError::InvalidBootSector),
+        (9, 0, 1, MountError::InvalidBootChecksum),
+        (21, 0, 1, MountError::InvalidBootChecksum),
+    ] {
+        let mut io = ExfatIo::fixture();
+        io.sector(sector)[offset] = value;
+        assert_eq!(io.mount(), Err(expected), "sector {sector}, byte {offset}");
+    }
+    for sector in [11, 23] {
+        let mut io = ExfatIo::fixture();
+        io.sector(sector)[511] ^= 1;
+        assert_eq!(io.mount(), Err(MountError::InvalidBootChecksum));
+    }
+    let mut io = ExfatIo::fixture();
+    io.sector(12)[100] = 1; // Distinct serial, independently checksummed.
+    io.checksum(12);
+    assert_eq!(io.mount(), Err(MountError::BootRegionMismatch));
+    let mut io = ExfatIo::fixture();
+    io.fail = Some(22);
+    assert_eq!(io.mount(), Err(MountError::Io(FormatError::Device(7))));
+}
+
+#[test]
+fn exfat_mount_refuses_bad_root_and_bitmap_metadata_or_chains() {
+    let chain_error = MountError::Catalog(CatalogError::CorruptChain);
+    let entry_error = MountError::Catalog(CatalogError::CorruptEntry);
+    for next in [0, EXFAT_CLUSTERS + 2, EXFAT_ROOT] {
+        let mut io = ExfatIo::fixture();
+        io.fat(EXFAT_ROOT, next);
+        assert_eq!(io.mount(), Err(chain_error));
+        assert!(io.reads < 30, "must stop before scanning a bad root");
+    }
+    let mut io = ExfatIo::fixture();
+    io.fat(ROOT_NEXT, EXFAT_ROOT);
+    assert_eq!(io.mount(), Err(chain_error));
+    assert!(io.reads < 32, "cycle must not traverse the full cluster limit");
+    for offset in [0, 1] {
+        let mut io = ExfatIo::fixture();
+        io.sector(BITMAP_ROOT_SECTOR)[offset] = if offset == 0 { 0 } else { 1 };
+        assert_eq!(io.mount(), Err(entry_error));
+    }
+    let mut io = ExfatIo::fixture();
+    io.sector(BITMAP_ROOT_SECTOR).copy_within(0..32, 32);
+    assert_eq!(io.mount(), Err(entry_error));
+    for length in [0u64, 1791, 1793, u64::MAX] {
+        let mut io = ExfatIo::fixture();
+        io.sector(BITMAP_ROOT_SECTOR)[24..32].copy_from_slice(&length.to_le_bytes());
+        assert_eq!(io.mount(), Err(MountError::InvalidAllocationBitmap));
+    }
+    let mut io = ExfatIo::fixture();
+    io.sector(BITMAP_ROOT_SECTOR)[20..24].copy_from_slice(&(EXFAT_CLUSTERS + 2).to_le_bytes());
+    assert_eq!(io.mount(), Err(MountError::InvalidAllocationBitmap));
+    let mut io = ExfatIo::fixture();
+    io.fat(2, u32::MAX);
+    assert_eq!(io.mount(), Err(MountError::InvalidAllocationBitmap)); // short bitmap
+    for next in [2, 6, 0] {
+        let mut io = ExfatIo::fixture();
+        io.fat(5, next);
+        io.fat(6, u32::MAX);
+        assert_eq!(io.mount(), Err(chain_error)); // cycle, excess chain or free cluster
+    }
+    let mut io = ExfatIo::fixture();
+    io.fat(2, ROOT_NEXT);
+    assert_eq!(io.mount(), Err(MountError::InvalidAllocationBitmap)); // overlapping system chains
+    let mut io = ExfatIo::fixture();
+    io.fail = Some(BITMAP_ROOT_SECTOR);
+    assert_eq!(io.mount(), Err(MountError::Catalog(CatalogError::Io(FormatError::Device(7)))));
+}

@@ -129,7 +129,7 @@ pub fn next_cluster(io:&mut impl SectorIo,layout:&Layout,cluster:Cluster)->Resul
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Cursor { cluster:Option<Cluster>, fixed_sector:Sector, fixed_entries:u32, index:u32, sectors:u32, remaining:Option<u64>, contiguous:bool, ended:bool }
 impl Cursor {
-    fn root(layout:&Layout)->Self { let fixed=matches!(layout.kind,FatKind::Fat12|FatKind::Fat16); Self {cluster:if fixed {None}else{Some(layout.root)},fixed_sector:Sector(layout.fat_start.0+2*layout.fat_sectors.0),fixed_entries:u32::from(layout.root_entries),index:0,sectors:0,remaining:None,contiguous:false,ended:false} }
+    fn root(layout:&Layout)->Self { let fixed=matches!(layout.kind,FatKind::Fat12|FatKind::Fat16); Self {cluster:if fixed {None}else{Some(layout.root)},fixed_sector:if fixed {Sector(layout.fat_start.0+2*layout.fat_sectors.0)}else{Sector(0)},fixed_entries:u32::from(layout.root_entries),index:0,sectors:0,remaining:None,contiguous:false,ended:false} }
     fn directory(entry:&Entry)->Self { Self {cluster:Some(entry.first_cluster),fixed_sector:Sector(0),fixed_entries:0,index:0,sectors:0,remaining:if entry.contiguous {Some(entry.size.0/32)}else{None},contiguous:entry.contiguous,ended:false} }
     fn raw(&mut self,io:&mut impl SectorIo,layout:&Layout)->Result<Option<([u8;32],EntryLocation)>,CatalogError> {
         if self.ended || self.remaining==Some(0) {return Ok(None);}
@@ -325,12 +325,30 @@ pub fn commit_file(io:&mut impl SectorIo,layout:&Layout,entry:&Entry)->Result<()
 
 impl<I:SectorIo> Catalog<'_,I> {
     pub fn allocation_bitmap(&mut self)->Result<Option<crate::filesystem_file_cpu::ExfatAllocation>,CatalogError> {
+        self.find_allocation_bitmap(false)
+    }
+    // The one-FAT mount must find exactly one bitmap, not silently admit
+    // competing or second-FAT allocation metadata. Existing callers retain
+    // their early return after finding the active bitmap.
+    pub(crate) fn mount_allocation_bitmap(&mut self)->Result<crate::filesystem_file_cpu::ExfatAllocation,CatalogError> {
+        self.find_allocation_bitmap(true)?.ok_or(CatalogError::CorruptEntry)
+    }
+    fn find_allocation_bitmap(&mut self,single:bool)->Result<Option<crate::filesystem_file_cpu::ExfatAllocation>,CatalogError> {
         if self.layout.kind!=FatKind::ExFat {return Ok(None);}
         let mut cursor=Cursor::root(&self.layout);
+        let mut found=None;
         while let Some((raw,_))=cursor.raw(self.io,&self.layout)? {
             if raw[0]==0 {break;}
-            if raw[0]==0x81 && raw[1]&1==0 {return Ok(Some(crate::filesystem_file_cpu::ExfatAllocation {bitmap_first:Cluster(le32(&raw,20)),bitmap_bytes:le64(&raw,24)}));}
-        } Err(CatalogError::CorruptEntry)
+            if raw[0]!=0x81 {continue;}
+            if raw[1]&1!=0 {
+                if single {return Err(CatalogError::CorruptEntry);}
+                continue;
+            }
+            let bitmap=crate::filesystem_file_cpu::ExfatAllocation {bitmap_first:Cluster(le32(&raw,20)),bitmap_bytes:le64(&raw,24)};
+            if !single {return Ok(Some(bitmap));}
+            if found.replace(bitmap).is_some() {return Err(CatalogError::CorruptEntry);}
+        }
+        found.map(Some).ok_or(CatalogError::CorruptEntry)
     }
 }
 
