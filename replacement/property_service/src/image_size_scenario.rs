@@ -114,7 +114,7 @@ enum Event {
     Reply,
     Released,
     Routed(EngineResult),
-    Notify(picker::NotifyCode),
+    Notify(picker::NotifyCode, u32, u32),
     Word(picker::WordCell, u32),
 }
 
@@ -127,12 +127,13 @@ struct Services<'s, 'a> {
     pending: bool,
     rows: RowState,
     allowed: Option<controller::ValueMode>,
+    router: picker::RouterResult,
 }
 impl<'s, 'a> Services<'s, 'a> {
     fn new(storage: &'s mut SettingsStorage<'a, Backing>) -> Self {
         let cells = [value::ChoiceCode::new(live(storage, SIZE)), value::ChoiceCode::new(live(storage, ASPECT)), value::ChoiceCode::new(0)];
         Self { storage, events: Vec::new(), reports: Vec::new(), working: cells, applied: cells,
-            pending: false, rows: RowState::OFFERED, allowed: Some(controller::ValueMode::Three) }
+            pending: false, rows: RowState::OFFERED, allowed: Some(controller::ValueMode::Three), router: picker::RouterResult(2) }
     }
 
     // The fixture receives these inputs separately, never as a consequence of
@@ -199,13 +200,19 @@ impl controller::NavigationServices for Services<'_, '_> {
     fn busy(&mut self) -> bool { self.pending }
     fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult {
         self.events.push(Event::Routed(result));
-        picker::RouterResult(2)
+        self.router
     }
-    fn notify(&mut self, code: picker::NotifyCode) { self.events.push(Event::Notify(code)); }
+    fn notify(&mut self, code: picker::NotifyCode) {
+        // Independent property read at the actual renderer notification boundary.
+        self.events.push(Event::Notify(code, live(self.storage, SIZE), live(self.storage, ASPECT)));
+    }
     fn read_word(&mut self, _: picker::WordCell) -> u32 { 0 }
     fn write_word(&mut self, cell: picker::WordCell, word: u32) { self.events.push(Event::Word(cell, word)); }
 }
 impl controller::Services for Services<'_, '_> {
+    fn read_live(&mut self, property: value::PropertyId) -> value::ChoiceCode {
+        value::ChoiceCode::new(live(self.storage, property))
+    }
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
         self.events.push(Event::Eligibility(mode, selection));
         selection.class == CLASS && self.allowed == Some(mode)
@@ -221,19 +228,23 @@ impl controller::Services for Services<'_, '_> {
 
 const PICKER_NODE: picker::PickerNode = picker::PickerNode { node: picker::NodeAddress(0x1040), property: picker::PropertyId(0xf6) };
 
-fn stage(services: &mut Services<'_, '_>, state: &mut EngineState, kind: StageKind, id: u32) -> Result<EngineResult, controller::Fault> {
-    controller::consume_stage(&TREE, state, StageEvent { kind: kind.raw(), node: 1, id, extra: 0 }, &TABLES, services)
+fn stage(services: &mut Services<'_, '_>, state: &mut EngineState, visit: &mut controller::ImageSizeVisit, kind: StageKind, id: u32) -> Result<EngineResult, controller::Fault> {
+    controller::consume_stage(&TREE, state, visit, StageEvent { kind: kind.raw(), node: 1, id, extra: 0 }, &TABLES, services)
 }
-fn key(services: &mut Services<'_, '_>, state: &mut EngineState, action: PickerAction) -> picker::Outcome {
-    controller::run_picker(action, &PICKER_NODE, &TREE, state, &TABLES, services).unwrap()
+fn key(services: &mut Services<'_, '_>, state: &mut EngineState, visit: &mut controller::ImageSizeVisit, action: PickerAction) -> picker::Outcome {
+    controller::run_picker(action, &PICKER_NODE, &TREE, state, visit, &TABLES, services).unwrap()
 }
 fn highlight(state: &EngineState) -> u32 {
     assert_eq!(state.node, OpenNode::Tree(PICKER));
     TREE.node(PICKER).unwrap().values.token(state.live.cursor.get() as usize).unwrap().get()
 }
-fn open(services: &mut Services<'_, '_>, state: &mut EngineState) {
-    assert_eq!(stage(services, state, StageKind::Open, 0), Ok(EngineResult::Accepted));
-    assert_eq!(stage(services, state, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
+fn open(services: &mut Services<'_, '_>, state: &mut EngineState, visit: &mut controller::ImageSizeVisit) {
+    assert_eq!(stage(services, state, visit, StageKind::Open, 0), Ok(EngineResult::Accepted));
+    assert_eq!(stage(services, state, visit, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
+}
+
+fn release(services: &mut Services<'_, '_>) {
+    for input in [Event::Completed, Event::Callback, Event::Reply, Event::Released] { services.signal(input); }
 }
 fn assert_choice(storage: &SettingsStorage<'_, Backing>, size: u32, aspect: u32) {
     assert_eq!((live(storage, SIZE), live(storage, ASPECT)), (size, aspect));
@@ -244,6 +255,7 @@ fn seed() -> Backing {
     let mut storage = SettingsStorage::adopt(&mut banks, PreviousValues::adopt(&mut previous), backend());
     storage.write(SettingsBank::Active, Field::<PropertyValue<0xf6>>::property().unwrap(), PropertyValue::new(0), PreviousUpdate::None);
     storage.write(SettingsBank::Active, Field::<PropertyValue<0xf9>>::property().unwrap(), PropertyValue::new(1), PreviousUpdate::None);
+    storage.write(SettingsBank::Active, Field::<PropertyValue<0xfa>>::property().unwrap(), PropertyValue::new(0), PreviousUpdate::None);
     storage.write_active_body();
     let mut backing = storage.backend().clone();
     backing.body_writes = 0;
@@ -287,9 +299,10 @@ fn image_size_changed_down_and_pending_ok_or_back() {
         let mut storage = boot(&mut banks, &mut previous, seed());
         let mut services = Services::new(&mut storage);
         let mut state = EngineState::EMPTY;
-        assert_eq!(stage(&mut services, &mut state, StageKind::Open, 0), Ok(EngineResult::Accepted));
+        let mut visit = controller::ImageSizeVisit::default();
+        assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Open, 0), Ok(EngineResult::Accepted));
         services.events.clear();
-        assert_eq!(stage(&mut services, &mut state, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
+        assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
         // The value-open receipt has Push notification followed by value apply,
         // but no configuration submission. A landing is itself a value post.
         assert_eq!(services.events, [
@@ -306,7 +319,7 @@ fn image_size_changed_down_and_pending_ok_or_back() {
         services.events.clear();
         services.reports.clear();
 
-        assert_eq!(key(&mut services, &mut state, PickerAction::Down), ACTED);
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Down), ACTED);
         // Value-change's reported property arguments are size 0, aspect 2
         // (full-system-emulation.md, Passive IMAGE SIZE command localization).
         // The gate receipt orders Notify, ValueApplied, Submitted/Received.
@@ -326,14 +339,14 @@ fn image_size_changed_down_and_pending_ok_or_back() {
         let pending = state;
         services.events.clear();
         for key_while_pending in [action, PickerAction::Down] {
-            assert_eq!(key(&mut services, &mut state, key_while_pending), BUSY);
+            assert_eq!(key(&mut services, &mut state, &mut visit, key_while_pending), BUSY);
             assert_eq!(state, pending);
         }
         assert!(services.events.is_empty());
         assert_eq!(services.storage.backend().body_writes, 4);
         for input in [Event::Completed, Event::Callback, Event::Reply] {
             services.signal(input);
-            assert_eq!(key(&mut services, &mut state, action), BUSY);
+            assert_eq!(key(&mut services, &mut state, &mut visit, action), BUSY);
             assert_eq!(state, pending);
         }
         services.signal(Event::Released);
@@ -341,53 +354,102 @@ fn image_size_changed_down_and_pending_ok_or_back() {
         assert_eq!(services.events, [Event::Completed, Event::Callback, Event::Reply, Event::Released]);
         assert_eq!(state, pending);
         assert_eq!(services.storage.backend().body_writes, 4);
-        assert_eq!(key(&mut services, &mut state, action), ACTED);
-        assert_eq!(&services.events[4..], [
+        assert_choice(services.storage, 0, 2);
+        assert_eq!(key(&mut services, &mut state, &mut visit, action), ACTED);
+        assert_eq!(&services.events[4..7], [
             notification(StageKind::Pop, id, CLASS),
             Event::Special(0xf, id, Some(selected(CLASS, 2))),
             Event::Routed(EngineResult::Accepted),
-            Event::Notify(picker::NotifyCode(code)),
-            Event::Word(picker::WordCell::NotifyFlag, 1),
         ]);
         assert_eq!(state.node, OpenNode::Tree(PAGE));
-        assert_eq!(services.reports.len(), 2);
-        assert_eq!(services.storage.backend().body_writes, 4);
-        // The special BACK post is retained. The late-back receipt contains
-        // another pipeline submission there; its settings restore is not
-        // implemented by the fixture, so no cancellation claim follows.
-        assert_choice(services.storage, 0, 2);
+        if action == PickerAction::Back {
+            assert_eq!(&services.events[7..], [
+                Event::Write(SIZE, value::ChoiceCode::new(0)),
+                Event::Write(ASPECT, value::ChoiceCode::new(1)),
+                Event::Submit(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
+                Event::Notify(picker::NotifyCode(code), 0, 1),
+                Event::Word(picker::WordCell::NotifyFlag, 1),
+            ]);
+            successful(&services.reports[2..]);
+            assert_eq!(services.storage.backend().body_writes, 6);
+            assert_choice(services.storage, 0, 1);
+            release(&mut services);
+            assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), picker::Outcome::Decline);
+            assert_eq!(services.storage.backend().body_writes, 6);
+        } else {
+            assert_eq!(&services.events[7..], [
+                Event::Notify(picker::NotifyCode(code), 0, 2),
+                Event::Word(picker::WordCell::NotifyFlag, 1),
+            ]);
+            assert_eq!(services.reports.len(), 2);
+            assert_eq!(services.storage.backend().body_writes, 4);
+            assert_choice(services.storage, 0, 2);
+        }
     }
 }
 
 #[test]
-fn image_size_m_reopens_from_persisted_body() {
-    let mut banks = [0xa5; BANK_WINDOW];
-    let mut previous = [0x5a; PREVIOUS_WINDOW];
-    let mut storage = boot(&mut banks, &mut previous, seed());
-    let mut state = EngineState::EMPTY;
-    {
-        let mut services = Services::new(&mut storage);
-        open(&mut services, &mut state);
-        for token in [2, 3, M] {
-            assert_eq!(key(&mut services, &mut state, PickerAction::Down), ACTED);
-            assert_eq!(highlight(&state), token);
-            for input in [Event::Completed, Event::Callback, Event::Reply, Event::Released] { services.signal(input); }
+fn image_size_visit_back_or_ok_reopens_only_its_pair_and_preserves_unrelated_edit() {
+    for (action, expected_size, expected_token) in [(PickerAction::Back, 0, L), (PickerAction::Ok, 1, M), (PickerAction::Left, 1, M)] {
+        let mut banks = [0xa5; BANK_WINDOW];
+        let mut previous = [0x5a; PREVIOUS_WINDOW];
+        let mut storage = boot(&mut banks, &mut previous, seed());
+        let mut state = EngineState::EMPTY;
+        let mut visit = controller::ImageSizeVisit::default();
+        {
+            let mut services = Services::new(&mut storage);
+            open(&mut services, &mut state, &mut visit);
+            assert_eq!(highlight(&state), L);
+            for token in [2, 3, M] {
+                assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Down), ACTED);
+                assert_eq!(highlight(&state), token);
+                release(&mut services);
+                if token == 2 {
+                    assert_eq!(live(services.storage, QUALITY), 0);
+                    value::Settings::write(&mut services, QUALITY, value::ChoiceCode::new(1));
+                    assert_eq!(live(services.storage, QUALITY), 1);
+                }
+            }
+            assert_choice(services.storage, 1, 1);
+            services.events.clear();
+            services.reports.clear();
+            assert_eq!(key(&mut services, &mut state, &mut visit, action), ACTED);
+            assert_eq!(state.node, OpenNode::Tree(PAGE));
+            assert_choice(services.storage, expected_size, 1);
+            assert_eq!(live(services.storage, QUALITY), 1);
+            if action == PickerAction::Back {
+                successful(&services.reports);
+                assert_eq!(&services.events[3..], [
+                    Event::Write(SIZE, value::ChoiceCode::new(0)),
+                    Event::Write(ASPECT, value::ChoiceCode::new(1)),
+                    Event::Submit(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
+                    Event::Notify(picker::NotifyCode(0x933), 0, 1),
+                    Event::Word(picker::WordCell::NotifyFlag, 1),
+                ]);
+                release(&mut services);
+            } else {
+                assert!(services.reports.is_empty());
+                assert_eq!(&services.events[3..], [
+                    Event::Notify(picker::NotifyCode(0x930), 1, 1),
+                    Event::Word(picker::WordCell::NotifyFlag, 1),
+                ]);
+                assert!(!services.pending);
+            }
+            assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
+            assert_eq!(highlight(&state), expected_token);
         }
-        assert_choice(services.storage, 1, 1);
-        assert_eq!(key(&mut services, &mut state, PickerAction::Ok), ACTED);
-        assert_eq!(state.node, OpenNode::Tree(PAGE));
-        assert_eq!(stage(&mut services, &mut state, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
-        assert_eq!(highlight(&state), M);
+        let persisted = storage.backend().clone();
+        drop(storage);
+        let mut banks = [0xe1; BANK_WINDOW];
+        let mut previous = [0x1e; PREVIOUS_WINDOW];
+        let mut storage = boot(&mut banks, &mut previous, persisted);
+        assert_choice(&storage, expected_size, 1);
+        assert_eq!(live(&storage, QUALITY), 1);
+        let mut state = EngineState::EMPTY;
+        let mut visit = controller::ImageSizeVisit::default();
+        open(&mut Services::new(&mut storage), &mut state, &mut visit);
+        assert_eq!(highlight(&state), expected_token);
     }
-    let persisted = storage.backend().clone();
-    drop(storage);
-    let mut banks = [0xe1; BANK_WINDOW];
-    let mut previous = [0x1e; PREVIOUS_WINDOW];
-    let mut storage = boot(&mut banks, &mut previous, persisted);
-    assert_choice(&storage, 1, 1);
-    let mut state = EngineState::EMPTY;
-    open(&mut Services::new(&mut storage), &mut state);
-    assert_eq!(highlight(&state), M);
 }
 
 #[test]
@@ -399,12 +461,13 @@ fn image_size_completed_change_with_failed_storage_reloads_l() {
     let mut previous = [0x5a; PREVIOUS_WINDOW];
     let mut storage = boot(&mut banks, &mut previous, backing);
     let mut state = EngineState::EMPTY;
+    let mut visit = controller::ImageSizeVisit::default();
     {
         let mut services = Services::new(&mut storage);
-        open(&mut services, &mut state);
+        open(&mut services, &mut state, &mut visit);
         services.reports.clear();
         services.storage.backend().body_written.request = refused;
-        assert_eq!(key(&mut services, &mut state, PickerAction::Down), ACTED);
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Down), ACTED);
         assert_eq!(services.reports.len(), 2);
         for report in &services.reports {
             assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
@@ -412,8 +475,8 @@ fn image_size_completed_change_with_failed_storage_reloads_l() {
             assert_eq!(report.body_written.unwrap().request, refused);
         }
         assert_choice(services.storage, 0, 2);
-        for input in [Event::Completed, Event::Callback, Event::Reply, Event::Released] { services.signal(input); }
-        assert_eq!(key(&mut services, &mut state, PickerAction::Ok), ACTED);
+        release(&mut services);
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Ok), ACTED);
         assert_eq!(services.storage.backend().body, original_body);
     }
     let persisted = storage.backend().clone();
@@ -423,8 +486,96 @@ fn image_size_completed_change_with_failed_storage_reloads_l() {
     let mut storage = boot(&mut banks, &mut previous, persisted);
     assert_choice(&storage, 0, 1);
     let mut state = EngineState::EMPTY;
-    open(&mut Services::new(&mut storage), &mut state);
+    let mut visit = controller::ImageSizeVisit::default();
+    open(&mut Services::new(&mut storage), &mut state, &mut visit);
     assert_eq!(highlight(&state), L);
+}
+
+#[test]
+fn refused_backing_restore_restores_live_pair_but_cold_reopens_changed_pair() {
+    let refused = RequestOutcome { underlying: BackingStatus::Refused(DeviceStatus(-11)), mapped: RequestStatus::Failed, reported: true };
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    let mut state = EngineState::EMPTY;
+    let mut visit = controller::ImageSizeVisit::default();
+    {
+        let mut services = Services::new(&mut storage);
+        open(&mut services, &mut state, &mut visit);
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Down), ACTED);
+        release(&mut services);
+        assert_choice(services.storage, 0, 2);
+        let changed_body = services.storage.backend().body;
+        services.reports.clear();
+        services.events.clear();
+        services.storage.backend().body_written.request = refused;
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), ACTED);
+        assert_choice(services.storage, 0, 1);
+        assert_eq!(services.reports.len(), 2);
+        for report in &services.reports {
+            assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
+            assert_eq!(report.body_refreshed, Some(RequestOutcome::success()));
+            assert_eq!(report.body_written.unwrap().request, refused);
+        }
+        assert_eq!(services.storage.backend().body, changed_body);
+        assert_eq!(&services.events[5..], [
+            Event::Submit(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
+            Event::Notify(picker::NotifyCode(0x933), 0, 1),
+            Event::Word(picker::WordCell::NotifyFlag, 1),
+        ]);
+        release(&mut services);
+    }
+    let persisted = storage.backend().clone();
+    drop(storage);
+    let mut banks = [0xe1; BANK_WINDOW];
+    let mut previous = [0x1e; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, persisted);
+    assert_choice(&storage, 0, 2);
+    let mut state = EngineState::EMPTY;
+    let mut visit = controller::ImageSizeVisit::default();
+    open(&mut Services::new(&mut storage), &mut state, &mut visit);
+    assert_eq!(highlight(&state), 2);
+}
+
+#[test]
+fn refused_picker_or_direct_stage_exit_never_restores_a_previous_visit() {
+    for direct in [false, true] {
+        let mut banks = [0xa5; BANK_WINDOW];
+        let mut previous = [0x5a; PREVIOUS_WINDOW];
+        let mut storage = boot(&mut banks, &mut previous, seed());
+        let mut state = EngineState::EMPTY;
+        let mut visit = controller::ImageSizeVisit::default();
+        let mut services = Services::new(&mut storage);
+        open(&mut services, &mut state, &mut visit);
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Down), ACTED);
+        release(&mut services);
+        services.reports.clear();
+        services.events.clear();
+        let writes_before = services.storage.backend().body_writes;
+        if direct {
+            assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Pop, 0x1a), Ok(EngineResult::Accepted));
+        } else {
+            services.router = picker::RouterResult(0);
+            assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), BUSY);
+            assert_eq!(services.events.last(), Some(&Event::Routed(EngineResult::Accepted)));
+            services.router = picker::RouterResult(2);
+        }
+        assert_eq!(state.node, OpenNode::Tree(PAGE));
+        assert!(services.reports.is_empty());
+        assert_eq!(services.storage.backend().body_writes, writes_before);
+        assert!(!services.pending);
+        assert_choice(services.storage, 0, 2);
+        // The next visit takes the actual live pair (0,2), not the previous
+        // opening pair (0,1), and its accepted BACK restores only that pair.
+        assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
+        assert_eq!(highlight(&state), 2);
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Down), ACTED);
+        assert_eq!(highlight(&state), 3);
+        release(&mut services);
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), ACTED);
+        assert_choice(services.storage, 0, 2);
+        release(&mut services);
+    }
 }
 
 #[test]
@@ -434,7 +585,8 @@ fn rejected_stage_restores_block_before_any_value_post() {
     let mut storage = boot(&mut banks, &mut previous, seed());
     let mut services = Services::new(&mut storage);
     let mut state = EngineState::EMPTY;
-    open(&mut services, &mut state);
+    let mut visit = controller::ImageSizeVisit::default();
+    open(&mut services, &mut state, &mut visit);
     let checkpoint = state;
     let writes_before = services.storage.backend().body_writes;
     services.events.clear();
@@ -442,7 +594,7 @@ fn rejected_stage_restores_block_before_any_value_post() {
     services.rows = RowState::HIDDEN;
     // Open of the parent with no selectable rows partly changes engine state,
     // then rejects. Controller 100 restores the previous working block.
-    assert_eq!(stage(&mut services, &mut state, StageKind::Open, 0), Ok(EngineResult::Rejected));
+    assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Open, 0), Ok(EngineResult::Rejected));
     assert_eq!(state, checkpoint);
     assert!(services.events.is_empty());
     assert!(services.reports.is_empty());
@@ -456,11 +608,12 @@ fn value_post_honors_ordered_eligibility_queries() {
     let mut storage = boot(&mut banks, &mut previous, seed());
     let mut services = Services::new(&mut storage);
     let mut state = EngineState::EMPTY;
-    open(&mut services, &mut state);
+    let mut visit = controller::ImageSizeVisit::default();
+    open(&mut services, &mut state, &mut visit);
     services.events.clear();
     services.reports.clear();
     services.allowed = None;
-    assert_eq!(key(&mut services, &mut state, PickerAction::Down), ACTED);
+    assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Down), ACTED);
     assert_eq!(highlight(&state), 2);
     assert_eq!(services.events, [
         notification(StageKind::MoveDown, 0x1d, CLASS),
@@ -471,5 +624,41 @@ fn value_post_honors_ordered_eligibility_queries() {
         Event::Routed(EngineResult::Accepted),
     ]);
     assert_eq!(services.reports.len(), 0);
+    assert_choice(services.storage, 0, 1);
+    assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), ACTED);
+    assert!(services.reports.is_empty());
+    assert!(!services.pending);
+}
+
+#[test]
+fn unresolved_opening_pair_refuses_back_before_renderer_notification() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    // The stored field can contain an unrepresented size code; it is not
+    // an offered IMAGE SIZE row and must not be fabricated into a commit.
+    storage.write(SettingsBank::Active, Field::<PropertyValue<0xf6>>::property().unwrap(), PropertyValue::new(3), PreviousUpdate::None);
+    assert_eq!(live(&storage, SIZE), 3);
+    let mut services = Services::new(&mut storage);
+    let mut state = EngineState::EMPTY;
+    let mut visit = controller::ImageSizeVisit::default();
+    open(&mut services, &mut state, &mut visit);
+    assert_eq!(highlight(&state), L);
+    assert_choice(services.storage, 0, 1);
+    release(&mut services);
+    services.events.clear();
+    services.reports.clear();
+    assert_eq!(
+        controller::run_picker(PickerAction::Back, &PICKER_NODE, &TREE, &mut state, &mut visit, &TABLES, &mut services),
+        Err(controller::Fault::Value(value::Refusal::NoConversion { property: SIZE, value: 3, mode: value::ConversionMode::Stored })),
+    );
+    assert_eq!(state.node, OpenNode::Tree(PAGE));
+    assert_eq!(services.events, [
+        notification(StageKind::Pop, 0x1a, CLASS),
+        Event::Special(0xf, 0x1a, Some(selected(CLASS, L))),
+        Event::Routed(EngineResult::Accepted),
+    ]);
+    assert!(services.reports.is_empty());
+    assert!(!services.pending);
     assert_choice(services.storage, 0, 1);
 }

@@ -14,7 +14,7 @@ use menu_engine::{
     engine::{self, EngineResult, EngineServices, StageEvent, StageKind},
     frame::{MenuClass, NodeId, RowToken},
     state::{EngineState, OpenNode, RowState},
-    tree::Tree,
+    tree::{Tree, TreeIdentity},
 };
 use menu_value as value;
 
@@ -40,13 +40,17 @@ pub trait ImageConfigurationPort {
     fn value_effects(&mut self, commit: &value::Commit);
 }
 
-/// Controller 30's portable value consumer. Only this entry applies a value
-/// in the portable stage-to-value handoff.
+/// Controller 30's portable landed-value consumer. Visit restoration shares
+/// its ordered assignment and retained effects without fabricating a row post.
 pub fn consume_value(tables: &value::ValueTables, post: ValuePost, services: &mut (impl value::Settings + ImageConfigurationPort)) -> Result<(), value::Refusal> {
     let commit = value::resolve(tables, tables.target(post.property, post.token))?;
-    commit.write_to(services);
-    services.value_effects(&commit);
+    apply_commit(&commit, services);
     Ok(())
+}
+
+fn apply_commit(commit: &value::Commit, services: &mut (impl value::Settings + ImageConfigurationPort)) {
+    commit.write_to(services);
+    services.value_effects(commit);
 }
 
 /// Navigation and key services shared by the immediate-value and
@@ -61,7 +65,9 @@ pub trait NavigationServices: EngineServices {
 }
 
 /// The controller-100 immediate-value eligibility and dispatch services.
-pub trait Services: NavigationServices {
+pub trait Services: NavigationServices + value::Settings + ImageConfigurationPort {
+    /// The actual live stored property value, not a backing-store read.
+    fn read_live(&mut self, property: value::PropertyId) -> value::ChoiceCode;
     fn value_allowed(&mut self, mode: ValueMode, selection: Selection) -> bool;
     fn post_value(&mut self, post: ValuePost);
     /// Synchronously run the separate controller-30 consumer of this post.
@@ -108,16 +114,74 @@ pub fn navigate_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, s
     navigation(tree, state, event, services).map(|(_, _, result)| result)
 }
 
+/// Lifetime of one ordinary IMAGE SIZE visit. Keep this beside one engine
+/// state and route its stage transitions through this module; neither the
+/// guest-facing frame nor the retained busy gate owns the opening pair.
+#[derive(Default)]
+pub struct ImageSizeVisit {
+    opening: Option<Opening>,
+}
+
+struct Opening {
+    tree: TreeIdentity,
+    node: OpenNode,
+    rule: value::ImageSizeRule,
+    pair: value::StoredImageSizePair,
+}
+
+impl ImageSizeVisit {
+    fn retain_for(&mut self, tree: &Tree, state: &EngineState, tables: &value::ValueTables) {
+        if self.opening.as_ref().is_some_and(|opening| opening.tree != tree.identity
+            || opening.node != state.node || Some(opening.rule) != tables.image_size_rule()) {
+            self.opening = None;
+        }
+    }
+}
+
+fn live_pair(rule: value::ImageSizeRule, services: &mut impl Services) -> value::StoredImageSizePair {
+    value::StoredImageSizePair { size: services.read_live(rule.size_property), aspect: services.read_live(rule.aspect_property) }
+}
+
 /// The ordinary IMAGE SIZE route retains its immediate-value eligibility
-/// and dispatch on accepted move or push.
-pub fn consume_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, tables: &value::ValueTables, services: &mut impl Services) -> Result<EngineResult, Fault> {
+/// and dispatch on accepted move or push. A direct stage exit discards its
+/// visit; only an admitted picker BACK establishes cancellation intent.
+pub fn consume_stage(tree: &Tree, state: &mut EngineState, visit: &mut ImageSizeVisit, event: StageEvent,
+    tables: &value::ValueTables, services: &mut impl Services) -> Result<EngineResult, Fault> {
+    consume_stage_with_exit(tree, state, visit, event, tables, services).map(|(result, _)| result)
+}
+
+fn consume_stage_with_exit(tree: &Tree, state: &mut EngineState, visit: &mut ImageSizeVisit, event: StageEvent,
+    tables: &value::ValueTables, services: &mut impl Services) -> Result<(EngineResult, Option<Opening>), Fault> {
+    visit.retain_for(tree, state, tables);
     let (kind, _, result) = navigation(tree, state, event, services)?;
-    if result == EngineResult::Rejected || !matches!(kind, StageKind::MoveDown | StageKind::MoveUp | StageKind::Push) {
-        return Ok(result);
+    if result == EngineResult::Rejected {
+        return Ok((result, None));
+    }
+    match kind {
+        StageKind::Pop => {
+            let exited = visit.opening.take().filter(|opening| opening.node != state.node);
+            return Ok((result, exited));
+        }
+        StageKind::Open | StageKind::Push => {
+            // A newly admitted visit takes its opening live values before
+            // any landed value post, even when that post is ineligible.
+            visit.opening = None;
+            if let (Some(rule), OpenNode::Tree(reference)) = (tables.image_size_rule(), state.node) {
+                if tree.node(reference).is_some_and(|node| node.class.get() == u32::from(rule.size_property.get())) {
+                    visit.opening = Some(Opening { tree: tree.identity, node: state.node, rule,
+                        pair: live_pair(rule, services) });
+                }
+            }
+        }
+        StageKind::Close => { visit.opening = None; }
+        _ => { visit.retain_for(tree, state, tables); }
+    }
+    if !matches!(kind, StageKind::MoveDown | StageKind::MoveUp | StageKind::Push) {
+        return Ok((result, None));
     }
     let selected = current_selection(tree, state).ok_or(Fault::UnownedSelection)?;
     if ![ValueMode::Three, ValueMode::Two, ValueMode::One].into_iter().any(|mode| services.value_allowed(mode, selected)) {
-        return Ok(result);
+        return Ok((result, None));
     }
     let rule = tables.image_size_rule().ok_or(Fault::UnownedSelection)?;
     if selected.class.get() != u32::from(rule.size_property.get()) {
@@ -126,14 +190,32 @@ pub fn consume_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, ta
     let post = ValuePost { property: rule.size_property, token: value::RowToken::new(selected.token.get()) };
     services.post_value(post);
     services.dispatch_value(post).map_err(Fault::Value)?;
-    Ok(result)
+    Ok((result, None))
 }
 
 /// A controller-75 picker action routed to the owned stage consumer. The
 /// action's stage slot is local to this call: an ignored key cannot be replayed
 /// after an independent pipeline release.
-pub fn run_picker(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree, state: &mut EngineState, tables: &value::ValueTables, services: &mut impl Services) -> Result<picker::Outcome, Fault> {
-    drive_picker(action, node, tree, state, services, |tree, state, event, services| consume_stage(tree, state, event, tables, services))
+pub fn run_picker(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree, state: &mut EngineState,
+    visit: &mut ImageSizeVisit, tables: &value::ValueTables, services: &mut impl Services) -> Result<picker::Outcome, Fault> {
+    visit.retain_for(tree, state, tables);
+    drive_picker(action, node, tree, state, services, |tree, state, event, services| {
+        let (result, opening) = consume_stage_with_exit(tree, state, visit, event, tables, services)?;
+        let routed = services.router_continuation(result);
+        // A refused router may already have popped the navigation frame:
+        // discard its opening snapshot without restoring. On acceptance the
+        // renderer notification must see the restored pair, even when the
+        // generic picker skips that notification for the resulting node.
+        if action == picker::PickerAction::Back && routed.accepted() {
+            if let Some(opening) = opening {
+                if live_pair(opening.rule, services) != opening.pair {
+                    let commit = value::resolve_image_size_restore(tables, opening.pair).map_err(Fault::Value)?;
+                    apply_commit(&commit, services);
+                }
+            }
+        }
+        Ok(routed)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,7 +232,7 @@ pub fn run_confirmed_picker(action: picker::PickerAction, node: &picker::PickerN
         if action == Confirm && StageKind::parse(event.kind) == Some(StageKind::Pop) {
             let selected = current_selection(tree, state).ok_or(Fault::UnownedSelection)?;
             if services.availability(state, selected.class, selected.token).raw() >= RowState::DISABLED.raw() {
-                return Ok(EngineResult::Rejected);
+                return Ok(services.router_continuation(EngineResult::Rejected));
             }
         }
         let (kind, previous, result) = navigation(tree, state, event, services)?;
@@ -161,7 +243,7 @@ pub fn run_confirmed_picker(action: picker::PickerAction, node: &picker::PickerN
                 _ => Confirmation::None,
             };
         }
-        Ok(result)
+        Ok(services.router_continuation(result))
     })?;
     if !matches!(result, picker::Outcome::Result(action) if picker::RouterResult(action.0).accepted()) {
         confirmation = Confirmation::None;
@@ -171,7 +253,7 @@ pub fn run_confirmed_picker(action: picker::PickerAction, node: &picker::PickerN
 
 fn drive_picker<S: NavigationServices, F>(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree,
     state: &mut EngineState, services: &mut S, route_stage: F) -> Result<picker::Outcome, Fault>
-where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResult, Fault> {
+where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<picker::RouterResult, Fault> {
     if action == picker::PickerAction::RouterTail {
         return Err(Fault::UnadmittedAction(action));
     }
@@ -200,7 +282,7 @@ impl<S, F> PickerRoute<'_, S, F> {
 }
 
 impl<S: NavigationServices, F> picker::PickerServices for PickerRoute<'_, S, F>
-where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResult, Fault> {
+where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<picker::RouterResult, Fault> {
     fn busy(&mut self) -> bool { self.services.busy() }
     fn node_id(&mut self) -> NodeId { self.current().map_or(NodeId::new(0), |node| node.id) }
     fn class(&mut self) -> picker::ClassId { picker::ClassId(self.current().map_or(0, |node| node.class.get())) }
@@ -211,7 +293,7 @@ where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResu
     fn router(&mut self) -> picker::RouterResult {
         let event = self.stage.take().expect("picker stage precedes router");
         match (self.route_stage)(self.tree, self.state, event, self.services) {
-            Ok(result) => self.services.router_continuation(result),
+            Ok(routed) => routed,
             Err(fault) => {
                 self.fault = Some(fault);
                 // Stop the picker's post-router effects; the public entry returns the fault.

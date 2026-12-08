@@ -135,6 +135,24 @@ fn image_size_commit_returns_the_retained_effects() {
 }
 
 #[test]
+fn image_size_restore_preserves_stored_alias_and_projects_effective_cells() {
+    let alias_tables = ValueTables::new(CONVERSIONS, &IMAGE_SIZES,
+        Some(ImageSizeRule { size_property: OTHER, aspect_property: ASPECT }));
+    let normal = resolve(&alias_tables, alias_tables.target(OTHER, RowToken::new(2))).unwrap();
+    assert_eq!(writes(&normal), vec![(OTHER.get(), 10), (ASPECT.get(), 2)]);
+    let restored = resolve_image_size_restore(&alias_tables,
+        StoredImageSizePair { size: ChoiceCode::new(20), aspect: ChoiceCode::new(2) }).unwrap();
+    let mut settings = FakeSettings::with(&[(OTHER.get(), 30), (ASPECT.get(), 3)]);
+    restored.write_to(&mut settings);
+    assert_eq!(settings.take_writes(), vec![(OTHER.get(), 20), (ASPECT.get(), 2)]);
+    assert_eq!(restored.image_size, normal.image_size);
+    assert_eq!(restored.retained, normal.retained);
+    assert!(matches!(resolve_image_size_restore(&alias_tables,
+        StoredImageSizePair { size: ChoiceCode::new(99), aspect: ChoiceCode::new(2) }),
+        Err(Refusal::NoConversion { property: OTHER, value: 99, mode: ConversionMode::Stored })));
+}
+
+#[test]
 fn every_offered_token_commits_its_pair() {
     for token in OFFERED {
         let (_, size, aspect) = PAIRS[token as usize];
