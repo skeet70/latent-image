@@ -116,10 +116,11 @@ genrule(
     srcs = ["src/lib.rs", "src/tests.rs", "src/image_size_scenario.rs"] + _RUST_DATA + [
         "//replacement/menu_engine:host-library",
         "//replacement/menu_value:host-library",
+        "//replacement/modal_runtime:ordinary-picker-host-library",
         "//replacement/settings_storage:property-core-host",
     ],
     outs = ["property-service-rust-tests-bin"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=property_service_tests --extern xm1_settings_storage_core=$(location //replacement/settings_storage:property-core-host) --extern menu_engine=$(location //replacement/menu_engine:host-library) --extern menu_value=$(location //replacement/menu_value:host-library) $(location src/lib.rs) -o $@",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=property_service_tests --extern xm1_settings_storage_core=$(location //replacement/settings_storage:property-core-host) --extern menu_engine=$(location //replacement/menu_engine:host-library) --extern menu_value=$(location //replacement/menu_value:host-library) --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library) $(location src/lib.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
     executable = True,
     testonly = True,
