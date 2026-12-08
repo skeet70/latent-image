@@ -9,7 +9,8 @@
 use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern, Scan};
 use crate::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, FileHandle, OpenMode, SeekFrom};
 use crate::filesystem_runtime::SectorIo;
-use crate::filesystem_worker::{completion::ClientStatus, FileCompletion, FileRequest, PlaybackFileService, SectorFileWorker, WorkerReply};
+use crate::filesystem_worker::{completion::ClientStatus, FileCompletion, FileRequest, PlaybackFileService, SectorFileWorker, WorkerReply,
+    PlaybackDispatchOwner, PlaybackDispatchSlot, PlaybackTicket, PlaybackPostError, PlaybackDispatchError, PlaybackReceipt};
 use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata, ThumbRange};
 pub use crate::playback_navigation::Direction;
 
@@ -206,8 +207,12 @@ impl<'w, 'a, I: SectorIo> MountedPhotoPlayback<'w, 'a, I> {
 /// Only the cursor's current file admits reads and protection; no arbitrary
 /// path selection, file creation or deletion is available through this borrow.
 pub struct SelectedPhotoFile<'w, 'a, I: SectorIo>(PlaybackFileService<'w, 'a, I>);
-impl<I: SectorIo> SelectedPhotoFile<'_, '_, I> {
+impl<'w, 'a, I: SectorIo> SelectedPhotoFile<'w, 'a, I> {
     pub fn selected_path(&self) -> Option<&MediaPath> { self.0.selected_path() }
+    pub fn dispatch_slot<'s, 'o, 'r>(&'s mut self, owner: &'o PlaybackDispatchOwner)
+        -> SelectedPhotoDispatchSlot<'s, 'w, 'a, 'o, 'r, I> {
+        SelectedPhotoDispatchSlot(self.0.dispatch_slot(owner))
+    }
     pub fn open_read(&mut self, complete: impl FnOnce(FileCompletion)) {
         self.0.submit(FileRequest::OpenRead, complete);
     }
@@ -219,6 +224,32 @@ impl<I: SectorIo> SelectedPhotoFile<'_, '_, I> {
     }
     pub fn protect(&mut self, protected: bool, cancelled: bool, complete: impl FnOnce(FileCompletion)) {
         self.0.submit(FileRequest::Protect { protected, cancelled }, complete);
+    }
+}
+
+/// The cursor-bound slot accepts only commands for its selected file.
+pub struct SelectedPhotoDispatchSlot<'s, 'w, 'a, 'o, 'r, I: SectorIo>(PlaybackDispatchSlot<'s, 'w, 'a, 'o, 'r, I>);
+impl<'o, 'r, I: SectorIo> SelectedPhotoDispatchSlot<'_, '_, '_, 'o, 'r, I> {
+    pub fn post_open_read(&mut self) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
+        self.0.post(FileRequest::OpenRead)
+    }
+    pub fn post_read(&mut self, output: &'r mut [u8]) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
+        self.0.post(FileRequest::Read { output })
+    }
+    pub fn post_close(&mut self) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
+        self.0.post(FileRequest::Close)
+    }
+    pub fn post_protect(&mut self, protected: bool) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
+        self.0.post(FileRequest::Protect { protected, cancelled: false })
+    }
+    pub fn dispatch_one(&mut self, ticket: PlaybackTicket<'_>) -> Result<(), PlaybackDispatchError> {
+        self.0.dispatch_one(ticket)
+    }
+    pub fn receive(&mut self, ticket: PlaybackTicket<'_>) -> Result<PlaybackReceipt<'r>, PlaybackDispatchError> {
+        self.0.receive(ticket)
+    }
+    pub fn cancel(&mut self, ticket: PlaybackTicket<'_>) -> Result<FileRequest<'r>, PlaybackDispatchError> {
+        self.0.cancel(ticket)
     }
 }
 
