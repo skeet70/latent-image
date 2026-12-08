@@ -59,7 +59,7 @@ impl Pattern {
         if pattern.length==0 { return Err(CatalogError::InvalidName); } Ok(pattern)
     }
     pub const fn all() -> Self { let mut units=[0;255]; units[0]=42; Self {units,length:1} }
-    fn matches(&self, name: &EntryName) -> bool {
+    pub(crate) fn matches(&self, name: &EntryName) -> bool {
         let pattern=&self.units[..usize::from(self.length)];
         if pattern==[42,46,42] { return true; }
         let text=name.units(); let (mut p,mut t,mut star,mut retry)=(0,0,None,0);
@@ -215,6 +215,29 @@ impl<'a,I:SectorIo> Catalog<'a,I> {
         while let Some(entry)=read_entry(self.io,&self.layout,&mut cursor)? {if entry.name.units().len()==units[start..].len() && entry.name.units().iter().zip(&units[start..]).all(|(a,b)|fold(*a)==fold(*b)) {return Ok(entry);}}
         Err(CatalogError::NotFound)
     }
+    /// Change only a file's protection flag and commit it to the sector provider.
+    /// In particular, do not mark the file as modified or set the archive flag.
+    pub fn set_file_protection(&mut self, path: &MediaPath, protected: bool) -> Result<Entry, CatalogError> {
+        let mut entry = self.resolve(path)?;
+        if entry.attributes.directory() { return Err(CatalogError::InvalidPath); }
+        if entry.attributes.protected() == protected {
+            self.io.flush()?;
+            return Ok(entry);
+        }
+        entry.attributes = Attributes((entry.attributes.raw() & !1) | u16::from(protected));
+        let mut cursor = entry.position;
+        let (mut primary, location) = cursor.raw(self.io, &self.layout)?.ok_or(CatalogError::NotFound)?;
+        if self.layout.kind == FatKind::ExFat {
+            let (stream, _) = cursor.raw(self.io, &self.layout)?.ok_or(CatalogError::CorruptEntry)?;
+            primary[4..6].copy_from_slice(&entry.attributes.raw().to_le_bytes());
+            update_entry_checksum(self.io, &self.layout, &mut cursor, &mut primary, &stream)?;
+        } else {
+            primary[11] = entry.attributes.raw() as u8;
+        }
+        write_record(self.io, &self.layout, location, &primary)?;
+        self.io.flush()?;
+        Ok(entry)
+    }
 }
 pub struct Scan<'s,'a,I:SectorIo> {catalog:&'s mut Catalog<'a,I>,cursor:Cursor,pattern:Pattern,filter:EntryFilter}
 impl<I:SectorIo> Scan<'_,'_,I> {
@@ -230,6 +253,21 @@ fn write_record(io:&mut impl SectorIo,layout:&Layout,location:EntryLocation,reco
     let mut buffer=[0;2048];let bytes=usize::from(layout.sector_bytes);io.read(location.sector,&mut buffer[..bytes])?;
     let offset=usize::from(location.offset);buffer[offset..offset+32].copy_from_slice(record);io.write(location.sector,&buffer[..bytes])?;Ok(())
 }
+
+fn update_entry_checksum(io: &mut impl SectorIo, layout: &Layout, cursor: &mut Cursor,
+    primary: &mut [u8; 32], stream: &[u8; 32]) -> Result<(), CatalogError> {
+    let mut sum = 0u16;
+    for (index, byte) in primary.iter().enumerate() {
+        if index != 2 && index != 3 { sum = sum.rotate_right(1).wrapping_add(u16::from(*byte)); }
+    }
+    for byte in stream { sum = sum.rotate_right(1).wrapping_add(u16::from(*byte)); }
+    for _ in 1..primary[1] {
+        let (raw, _) = cursor.raw(io, layout)?.ok_or(CatalogError::CorruptEntry)?;
+        for byte in raw { sum = sum.rotate_right(1).wrapping_add(u16::from(byte)); }
+    }
+    primary[2..4].copy_from_slice(&sum.to_le_bytes());
+    Ok(())
+}
 pub fn commit_file(io:&mut impl SectorIo,layout:&Layout,entry:&Entry)->Result<(),CatalogError> {
     let mut cursor=entry.position;
     let (mut primary,location)=cursor.raw(io,layout)?.ok_or(CatalogError::NotFound)?;
@@ -242,17 +280,13 @@ pub fn commit_file(io:&mut impl SectorIo,layout:&Layout,entry:&Entry)->Result<()
         return write_record(io,layout,location,&primary);
     }
     if primary[0]!=0x85 {return Err(CatalogError::CorruptEntry);}
-    let count=primary[1];
     let (mut stream,stream_location)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;
     if stream[0]!=0xc0 {return Err(CatalogError::CorruptEntry);}
     primary[4..6].copy_from_slice(&(entry.attributes.raw()|32).to_le_bytes());
     primary[12..16].copy_from_slice(&entry.modified.0.to_le_bytes());
     stream[1]=(stream[1]&!2)|if entry.contiguous {2}else{0};
     stream[8..16].copy_from_slice(&entry.valid_size.0.to_le_bytes());stream[20..24].copy_from_slice(&entry.first_cluster.0.to_le_bytes());stream[24..32].copy_from_slice(&entry.size.0.to_le_bytes());
-    let mut sum=0u16;for (index,byte) in primary.iter().enumerate() {if index!=2 && index!=3 {sum=sum.rotate_right(1).wrapping_add(u16::from(*byte));}}
-    for byte in stream {sum=sum.rotate_right(1).wrapping_add(u16::from(byte));}
-    for _ in 1..count {let (raw,_)=cursor.raw(io,layout)?.ok_or(CatalogError::CorruptEntry)?;for byte in raw {sum=sum.rotate_right(1).wrapping_add(u16::from(byte));}}
-    primary[2..4].copy_from_slice(&sum.to_le_bytes());
+    update_entry_checksum(io, layout, &mut cursor, &mut primary, &stream)?;
     write_record(io,layout,stream_location,&stream)?;write_record(io,layout,location,&primary)
 }
 

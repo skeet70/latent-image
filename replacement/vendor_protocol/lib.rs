@@ -68,6 +68,9 @@ pub mod nand_event_mode;
 pub mod persistent_queue;
 pub mod pictbridge_runtime;
 pub mod playback_aux_machines;
+pub mod playback_browse;
+#[path = "../playback_actor/src/navigation.rs"]
+pub mod playback_navigation;
 pub mod playback_consumer;
 pub mod playback_source_workspace;
 pub mod ptp_application;

@@ -29,6 +29,7 @@ _SOURCES = [
     "src/machine61.rs",
     "src/machine66.rs",
     "src/machine70.rs",
+    "src/navigation.rs",
     "src/request.rs",
     "src/stock.rs",
 ]

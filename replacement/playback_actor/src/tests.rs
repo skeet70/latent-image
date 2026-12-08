@@ -129,3 +129,65 @@ fn error_in_buffer_actions_restarts_primary_work() {
         ]
     );
 }
+
+mod machine61_tests {
+    use crate::machine61::{self, Call, CallWith, Request, Selection, Services, State};
+
+    struct Step {
+        direction: u32,
+        available: bool,
+        calls: Vec<Call>,
+        reports: Vec<u32>,
+        state: State,
+    }
+
+    impl Services for Step {
+        fn call(&mut self, call: Call) -> i32 {
+            self.calls.push(call);
+            match call {
+                Call::Fn1243890 | Call::Fn12438f0 => i32::from(!self.available),
+                _ => 0,
+            }
+        }
+        fn call_with(&mut self, call: CallWith, argument: u32) -> i32 {
+            match call {
+                CallWith::Fn1243948 => self.reports.push(argument),
+                CallWith::Fn1243198 => assert_eq!(argument, 0),
+                _ => panic!("unexpected call {call:?}"),
+            }
+            0
+        }
+        fn set_state(&mut self, state: State) { self.state = state; }
+        fn request(&self, word: Request) -> u32 {
+            assert_eq!(word, Request::Selection);
+            self.direction
+        }
+        fn byte_at(&self, _: u32) -> u8 { unreachable!() }
+        fn selection(&self, _: Selection) -> u32 { unreachable!() }
+        fn set_selection(&mut self, _: Selection, _: u32) { unreachable!() }
+    }
+
+    #[test]
+    fn previous_and_next_steps_admit_or_refuse_the_corresponding_direction() {
+        for (direction, guard, kind, refusal) in [
+            (1, Call::Fn1243890, 1, 4),
+            (u32::MAX, Call::Fn12438f0, 2, 5),
+        ] {
+            for available in [true, false] {
+                let mut step = Step { direction, available, calls: Vec::new(), reports: Vec::new(), state: State::S3 };
+                let result = machine61::action09(&mut step);
+                if available {
+                    assert_eq!(result, 0);
+                    assert_eq!(step.state, State::S5);
+                    assert_eq!(step.calls, [guard, Call::Fn1243868, Call::Fn1243590]);
+                    assert_eq!(step.reports, [kind]);
+                } else {
+                    assert_eq!(result, 4);
+                    assert_eq!(step.state, State::S0);
+                    assert_eq!(step.calls, [guard]);
+                    assert_eq!(step.reports, [refusal]);
+                }
+            }
+        }
+    }
+}
