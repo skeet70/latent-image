@@ -8,6 +8,7 @@
 use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern, Scan};
 use crate::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, FileHandle, OpenMode, SeekFrom};
 use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_worker::{completion::ClientStatus, SectorFileWorker, WorkerReply};
 use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata, ThumbRange};
 pub use crate::playback_navigation::Direction;
 
@@ -117,8 +118,18 @@ impl PlaybackBrowse {
 
     /// Confirm protection without changing the browse cursor.
     pub fn protect_current<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>, protected: bool) -> Result<Entry, CatalogError> {
-        let name = self.selected.as_ref().ok_or(CatalogError::NotFound)?;
-        catalog.set_file_protection(&self.directory.join(name)?, protected)
+        catalog.set_file_protection(&self.selected_path()?, protected)
+    }
+
+    fn selected_path(&self) -> Result<MediaPath, CatalogError> {
+        self.directory.join(self.selected.as_ref().ok_or(CatalogError::NotFound)?)
+    }
+
+    /// Enter the ordinary FRAME erase operation, borrowing the same worker
+    /// and file table until leaving the mode.
+    pub fn enter_frame_erase<'b, 'w, 'a, I: SectorIo>(&'b mut self, worker: &'w mut SectorFileWorker<'a, I>)
+        -> FrameErase<'b, 'w, 'a, I> {
+        FrameErase { browse: self, worker }
     }
 
     /// Borrow the selected frame, shared file table and catalog's sector provider until close.
@@ -137,6 +148,42 @@ impl PlaybackBrowse {
         let information = media_parser::metadata(files, catalog, entry, format, scratch)?;
         Ok(SelectedPhoto { entry, information, files, io: catalog.io() })
     }
+}
+
+/// Portable single-file FRAME erase, not the retained image-remove service.
+/// Its catalog entry flags, audit/rebuild and request callback machinery are
+/// not modeled here.
+pub struct FrameErase<'b, 'w, 'a, I: SectorIo> {
+    browse: &'b mut PlaybackBrowse,
+    worker: &'w mut SectorFileWorker<'a, I>,
+}
+
+impl<I: SectorIo> FrameErase<'_, '_, '_, I> {
+    pub fn current(&mut self) -> Result<Option<Entry>, CatalogError> {
+        self.browse.current(self.worker.catalog())
+    }
+
+    pub fn select(&mut self, name: &EntryName) -> Result<Entry, CatalogError> {
+        self.browse.select(self.worker.catalog(), name)
+    }
+
+    pub fn step(&mut self, direction: Direction) -> Result<Option<Entry>, CatalogError> {
+        self.browse.step(self.worker.catalog(), direction)
+    }
+
+    /// MENU/OK submits one removal. Worker return value and translated
+    /// service result remain distinct. No automatic survivor is selected.
+    pub fn confirm(&mut self) -> Result<WorkerReply<u32>, CatalogError> {
+        let path = self.browse.selected_path()?;
+        let reply = self.worker.delete_path(&path);
+        if matches!(reply.status, Ok(translation) if translation.status == ClientStatus::OK) {
+            self.browse.selected = None;
+        }
+        Ok(reply)
+    }
+
+    /// Leaving before MENU/OK does not submit a removal.
+    pub fn leave(self) {}
 }
 
 /// Metadata and source selection remain attached to the same catalog entry and volume.
