@@ -3,7 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, CreateKind, Drive, EntryName, MediaPath};
+use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, CreateKind, Drive, Entry, EntryName, MediaPath};
 use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, OpenMode, WriteOutcome};
 use xm1_vendor_protocol::filesystem_format::{FormatError, Layout, Sector, SectorCount};
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
@@ -15,7 +15,9 @@ use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::*, session::SessionError};
 use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError, SectorSaveError};
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
-use xm1_vendor_protocol::filesystem_worker::SectorFileWorker;
+use xm1_vendor_protocol::filesystem_worker::{
+    completion::{translate, RawStatus as FileStatus}, FileCompletion, FileRequest, PlaybackFileService, SectorFileWorker, WorkerReply,
+};
 mod save_fixture_support;
 mod profile_fixture;
 use save_fixture_support::{PreparedFrame, Profile, save_one};
@@ -66,10 +68,91 @@ fn read_frame(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>
     recorded
 }
 
-fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], protect: bool) {
+type FixturePlayback<'w, 'a, 'i> = PlaybackFileService<'w, 'a, HostVolume<'i>>;
+
+fn completed(playback: &mut FixturePlayback<'_, '_, '_>, request: FileRequest<'_>) -> FileCompletion {
+    let mut response = None;
+    playback.submit(request, |completion| response = Some(completion));
+    response.expect("file-service completion")
+}
+
+fn select(playback: &mut FixturePlayback<'_, '_, '_>, path: &MediaPath) -> Entry {
+    let FileCompletion::Selected(reply) = completed(playback, FileRequest::Select(path)) else { panic!("selection completion"); };
+    assert_eq!(reply.status, Ok(translate(FileStatus(0))));
+    assert_eq!(playback.selected_path(), Some(path));
+    reply.value.unwrap()
+}
+
+fn read_selected(playback: &mut FixturePlayback<'_, '_, '_>, frame: &Frame) {
+    let FileCompletion::Opened(reply) = completed(playback, FileRequest::OpenRead) else { panic!("open completion"); };
+    assert_eq!(reply.status, Ok(translate(FileStatus(0))));
+    let mut output = [0; 777];
+    let mut at = 0;
+    while at < frame.bytes.len() {
+        let FileCompletion::Read(reply) = completed(playback, FileRequest::Read { output: &mut output })
+            else { panic!("read completion"); };
+        assert_eq!(reply.status, Ok(translate(FileStatus(0))));
+        let count = reply.value as usize;
+        assert_eq!(count, output.len().min(frame.bytes.len() - at));
+        assert_eq!(&output[..count], &frame.bytes[at..at + count]);
+        at += count;
+    }
+    assert_eq!(completed(playback, FileRequest::Read { output: &mut output }),
+        FileCompletion::Read(WorkerReply {
+            value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))),
+        }));
+    assert_eq!(completed(playback, FileRequest::Close),
+        FileCompletion::Closed(WorkerReply { value: 0, status: Ok(translate(FileStatus(0))) }));
+    assert_eq!(completed(playback, FileRequest::Read { output: &mut output }),
+        FileCompletion::Read(WorkerReply {
+            value: 0, status: Ok(translate(FileStatus(FileError::InvalidHandle.status()))),
+        }));
+}
+
+fn typed_requests(image: &mut [u8], layout: Layout, frames: &[Frame], protection: Option<(&MediaPath, bool, bool)>) {
+    let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
+    let mut volume = HostVolume::adopt(image, 512).unwrap();
+    let catalog = Catalog::new(&mut volume, layout, directory.drive()).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let mut playback = worker.playback();
+    for frame in frames {
+        let path = directory.join(&frame.name).unwrap();
+        assert_eq!(select(&mut playback, &path).name, frame.name);
+        read_selected(&mut playback, frame);
+    }
+    if let Some((target_path, protected, cancelled)) = protection {
+        // The selection command is independently supplied by the test driver.
+        // Expected frames only serve as the oracle for the resolved identity.
+        let before = select(&mut playback, target_path);
+        let target = frames.iter().find(|frame| frame.name == before.name).unwrap();
+        let FileCompletion::Protected(reply) = completed(&mut playback, FileRequest::Protect { protected, cancelled })
+            else { panic!("protection completion"); };
+        if cancelled {
+            assert_eq!(reply.status, Ok(translate(FileStatus(FileError::Cancelled.status()))));
+            assert_eq!(reply.value, None);
+        } else {
+            assert_eq!(reply.status, Ok(translate(FileStatus(0))));
+            let updated = reply.value.unwrap();
+            assert_eq!(updated.name, target.name);
+            assert_eq!(updated.location, before.location);
+            assert_eq!(updated.attributes.raw(), (before.attributes.raw() & !1) | u16::from(protected));
+        }
+        assert_eq!(playback.selected_path(), Some(target_path));
+        read_selected(&mut playback, target);
+        drop(playback);
+        let after = worker.catalog().resolve(target_path).unwrap();
+        assert_eq!(after.attributes.protected(), if cancelled { before.attributes.protected() } else { protected });
+    }
+}
+
+fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], target: &MediaPath, protect: bool) {
     let drive = Drive::parse(b'A').unwrap();
     let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
-    let selected_index = frames.len() - 2;
+    let selected_name = {
+        let mut volume = HostVolume::adopt(image, 512).unwrap();
+        Catalog::new(&mut volume, layout, drive).unwrap().resolve(target).unwrap().name
+    };
+    let selected_index = frames.iter().position(|frame| frame.name == selected_name).unwrap();
     {
         let mut volume = HostVolume::adopt(image, 512).unwrap();
         let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
@@ -87,10 +170,9 @@ fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], protect: bool) {
         assert_eq!(browse.step(&mut catalog, Direction::Next).unwrap(), None);
         let selected = browse.select(&mut catalog, &frames[selected_index].name).unwrap();
         assert_eq!(selected.attributes.protected(), !protect);
-        let updated = browse.protect_current(&mut catalog, protect).unwrap();
-        assert_eq!(updated.attributes.raw(), (selected.attributes.raw() & !1) | u16::from(protect));
-        read_frame(&browse, &mut catalog, &mut files, &frames[selected_index], protect);
+        read_frame(&browse, &mut catalog, &mut files, &frames[selected_index], !protect);
     }
+    typed_requests(image, layout, frames, Some((target, protect, false)));
     assert_eq!(mounted_layout(image), layout);
     let mut volume = HostVolume::adopt(image, 512).unwrap();
     let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
@@ -344,14 +426,18 @@ fn main() {
         OpenOptions::new().write(true).create_new(true).open(&args[2]).unwrap().write_all(&image).unwrap();
         return;
     }
-    assert_eq!((args.len() - 3) % 3, 0);
+    let has_selection = matches!(args[0].as_str(), "protect" | "unprotect" | "cancel-protection-request");
+    let first_frame = if has_selection { 4 } else { 3 };
+    assert!(args.len() >= first_frame);
+    assert_eq!((args.len() - first_frame) % 3, 0);
+    let selection = has_selection.then(|| MediaPath::parse(&args[3]).unwrap());
     let layout = mounted_layout(&mut image);
     if args[0] == "geometry" {
         println!("{} {} {} {} {} {}", layout.fat_start.0, layout.root.0, layout.data_start.0,
             layout.cluster_sectors, layout.clusters + 2, layout.root_entries);
         return;
     }
-    let frames: Vec<_> = args[3..].chunks_exact(3).map(|fields| {
+    let frames: Vec<_> = args[first_frame..].chunks_exact(3).map(|fields| {
         let name = EntryName::parse(Path::new(&fields[0]).file_name().unwrap().to_str().unwrap()).unwrap();
         let bytes = regular_file(&fields[0]);
         assert!(bytes.len() > usize::from(layout.cluster_sectors) * usize::from(layout.sector_bytes));
@@ -361,8 +447,14 @@ fn main() {
         "protect" | "unprotect" => {
             assert!(frames.len() >= 3);
             let protect = args[0] == "protect";
-            exercise(&mut image, layout, &frames, protect);
+            exercise(&mut image, layout, &frames, selection.as_ref().unwrap(), protect);
             println!("{}: selected frame read-only={}, {} complete JPEG streams and catalog reopen checked", args[0], protect, frames.len());
+        }
+        "play-requests" | "cancel-protection-request" => {
+            assert!(frames.len() >= 3);
+            typed_requests(&mut image, layout, &frames,
+                selection.as_ref().map(|target| (target, true, true)));
+            println!("{}: typed selection, open/read/close and completion checked for {} complete JPEG streams", args[0], frames.len());
         }
         "save" => {
             assert!(frames.len() >= 2);

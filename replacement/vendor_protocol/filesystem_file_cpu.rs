@@ -341,6 +341,9 @@ impl FileCpu {
     pub(crate) fn is_open(&self, entry: &Entry) -> bool {
         self.files.iter().flatten().any(|file| file.entry.location == entry.location)
     }
+    pub(crate) fn has_writer(&self, entry: &Entry) -> bool {
+        self.files.iter().flatten().any(|file| file.entry.location == entry.location && file.mode != OpenMode::Read)
+    }
     pub fn open(&mut self, io: &mut impl SectorIo, mut entry: Entry, mode: OpenMode) -> Result<FileHandle, FileError> {
         validate(&self.layout, io)?;
         if self.write_state.0 & 1 != 0 { return Err(FileError::Device(FormatError::Device(1))); }
@@ -483,6 +486,15 @@ impl FileCpu {
             file.dirty = false;
         }
         Ok(())
+    }
+    /// Abandon a reader owned exclusively by a playback session. Read opens
+    /// have no dirty metadata; unlike explicit close, abandonment performs no
+    /// I/O and does not publish successful completion.
+    pub(crate) fn abandon_reader(&mut self, handle: FileHandle) {
+        let slot = self.slot(handle).expect("owned playback reader");
+        let file = self.files[slot].as_ref().unwrap();
+        assert!(file.mode == OpenMode::Read && !file.dirty);
+        self.files[slot] = None;
     }
     pub fn close(&mut self, io: &mut impl SectorIo, handle: FileHandle) -> Result<CloseCompletion, FileError> {
         self.close_with_options(io, handle, CloseOptions::default())
