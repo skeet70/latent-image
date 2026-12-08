@@ -38,17 +38,26 @@ impl<T> WorkerReply<T> {
 pub struct SectorFileWorker<'a, I: SectorIo> {
     catalog: Catalog<'a, I>,
     files: FileCpu,
+    outstanding_numbered_save: bool,
 }
 
 impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
     pub fn new(mut catalog: Catalog<'a, I>) -> Result<Self, CatalogError> {
         let files = FileCpu::new(catalog.layout(), catalog.allocation_bitmap()?)
             .map_err(CatalogError::File)?;
-        Ok(Self { catalog, files })
+        Ok(Self { catalog, files, outstanding_numbered_save: false })
     }
 
-    pub fn into_parts(self) -> (Catalog<'a, I>, FileCpu) {
-        (self.catalog, self.files)
+    /// A prepared numbered save returned with an unretired registration or
+    /// handle. A new facade over this mounted worker must not allocate again.
+    pub fn has_outstanding_numbered_save(&self) -> bool {
+        self.outstanding_numbered_save
+    }
+
+    /// Preserve unresolved save ownership for the life of this mounted worker.
+    /// No release or recovery law is established, so there is no clear operation.
+    pub fn retain_outstanding_numbered_save(&mut self) {
+        self.outstanding_numbered_save = true;
     }
 
     pub fn catalog(&mut self) -> &mut Catalog<'a, I> {

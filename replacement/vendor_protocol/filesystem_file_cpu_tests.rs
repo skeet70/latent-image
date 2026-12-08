@@ -713,7 +713,7 @@ fn sector_worker_creates_appends_and_reopens_dcf_files() {
     let tail = worker.write(append_handle, &[0x6b; 350]);
     assert_eq!((tail.status.unwrap().status, tail.value), (ClientStatus::OK, 350));
     assert_eq!(worker.close(append_handle).status.unwrap().status, ClientStatus::OK);
-    let (mut catalog, mut files) = worker.into_parts();
+    let (catalog, files) = worker.file_context();
     let path = MediaPath::parse(path).unwrap();
     let entry = catalog.resolve(&path).unwrap();
     assert_eq!(entry.name, EntryName::parse("DSCF0001.JPG").unwrap());

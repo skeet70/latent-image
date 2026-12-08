@@ -54,15 +54,15 @@ fn exercise(op: &str, mut worker: SectorFileWorker<'_, HostVolume<'_>>, root: &P
         assert_eq!(worker.catalog().resolve(&MediaPath::parse(TARGET_PATH).unwrap()), Err(CatalogError::NotFound));
         assert_eq!(browse.select(worker.catalog(), &target), Err(CatalogError::NotFound));
         assert_eq!(browse.current(worker.catalog()).unwrap().unwrap().name, name(LAST));
-        let (mut catalog, mut files) = worker.into_parts();
+        let (catalog, files) = worker.file_context();
         for filename in [LAST, SIBLING, FIRST] {
-            assert_eq!(browse.current(&mut catalog).unwrap().unwrap().name, name(filename));
-            read_selected(&browse, &mut catalog, &mut files, root, filename);
-            if filename != FIRST { browse.step(&mut catalog, Direction::Previous).unwrap().unwrap(); }
+            assert_eq!(browse.current(catalog).unwrap().unwrap().name, name(filename));
+            read_selected(&browse, catalog, files, root, filename);
+            if filename != FIRST { browse.step(catalog, Direction::Previous).unwrap().unwrap(); }
         }
-        assert_eq!(browse.step(&mut catalog, Direction::Previous).unwrap(), None);
-        assert_eq!(browse.step(&mut catalog, Direction::Next).unwrap().unwrap().name, sibling);
-        assert_eq!(browse.step(&mut catalog, Direction::Next).unwrap().unwrap().name, name(LAST));
+        assert_eq!(browse.step(catalog, Direction::Previous).unwrap(), None);
+        assert_eq!(browse.step(catalog, Direction::Next).unwrap().unwrap().name, sibling);
+        assert_eq!(browse.step(catalog, Direction::Next).unwrap().unwrap().name, name(LAST));
         println!("reopened: target absent, three surviving JPEG streams exact, both navigation directions skip removed RAF");
         return;
     }
@@ -121,13 +121,13 @@ fn exercise(op: &str, mut worker: SectorFileWorker<'_, HostVolume<'_>>, root: &P
         }
         _ => panic!("fixture operation"),
     }
-    let (mut catalog, mut files) = worker.into_parts();
+    let (catalog, files) = worker.file_context();
     if op == "delete" {
         assert_eq!(catalog.resolve(&MediaPath::parse(TARGET_PATH).unwrap()), Err(CatalogError::NotFound));
-        read_selected(&browse, &mut catalog, &mut files, root, SIBLING);
+        read_selected(&browse, catalog, files, root, SIBLING);
     } else {
         assert_eq!(catalog.resolve(&MediaPath::parse(TARGET_PATH).unwrap()).unwrap(), selected);
-        read_selected(&browse, &mut catalog, &mut files, root, TARGET);
+        read_selected(&browse, catalog, files, root, TARGET);
     }
 }
 

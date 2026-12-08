@@ -16,7 +16,7 @@ use xm1_vendor_protocol::{
 #[path = "../save_fixture_support.rs"]
 mod save_fixture_support;
 mod settings;
-use save_fixture_support::PreparedFrame;
+use save_fixture_support::{PreparedFrame, Profile};
 use settings::Storage;
 
 struct Frame { bytes: Vec<u8>, dimensions: (u32, u32) }
@@ -130,10 +130,23 @@ fn warm<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'
     assert_eq!(browse.current(worker.catalog()).unwrap().unwrap().name, survivor.name);
     assert_absent(worker, "A:/DCIM/100_FUJI/DSCF0003.JPG");
     assert_eq!(profile.read(drive()), NumberPair { directory: 100, file: 3 });
+    // A retired interrupted save permits a new facade; an unused selection
+    // reserves no worker-lifetime state.
+    {
+        let mut owner = NumberedSaveOwner::new(worker, &mut profile, FrameNumber::Continuous);
+        assert_eq!(owner.select().unwrap().pair(), NumberPair { directory: 100, file: 4 });
+    }
 
     let active = worker.open(&survivor.full, OpenMode::Read);
     assert_eq!(active.status.unwrap().status, ClientStatus::OK);
     let active = active.value.unwrap();
+    // An unrelated open read handle is not an outstanding numbered save.
+    {
+        let mut owner = NumberedSaveOwner::new(worker, &mut profile, FrameNumber::Continuous);
+        assert_eq!(owner.select().unwrap().pair(), NumberPair { directory: 100, file: 4 });
+    }
+    assert!(worker.stat(active).is_ok());
+    println!("fresh numbered facades after normal and retired interrupted saves admit the later number; abandoned selection and unrelated read handle do not interlock");
     assert_eq!(browse.select(worker.catalog(), &target.name).unwrap().name, target.name);
     read_selected(worker, &browse, &target, second, Some(active));
     let protected = browse.protect_current(worker.catalog(), true).unwrap();
@@ -209,11 +222,16 @@ struct FailingVolume<'a, 'b> {
     second: &'b [u8],
     seen_first: bool,
     refused: bool,
+    activity: [u32; 3],
 }
 impl SectorIo for FailingVolume<'_, '_> {
     fn sector_bytes(&self) -> u16 { self.medium.sector_bytes() }
-    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> { self.medium.read(sector, output) }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        self.activity[0] += 1;
+        self.medium.read(sector, output)
+    }
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        self.activity[1] += 1;
         if self.seen_first && bytes == self.second {
             self.refused = true;
             return Err(FormatError::Write);
@@ -221,41 +239,71 @@ impl SectorIo for FailingVolume<'_, '_> {
         if bytes == self.first { self.seen_first = true; }
         self.medium.write(sector, bytes)
     }
-    fn flush(&mut self) -> Result<(), FormatError> { self.medium.flush() }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        self.activity[2] += 1;
+        self.medium.flush()
+    }
 }
-fn blocked(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, FailingVolume<'_, '_>>, second: &Frame, survivor_path: &str) {
+fn blocked(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, FailingVolume<'_, '_>>, first: &Frame, second: &Frame, survivor_path: &str) {
     settings::assert_capture(settings, 2);
     let survivor = SavedIdentity::from_path(survivor_path);
     let browse = PlaybackBrowse::open(worker.catalog(), survivor.directory, Some(&survivor.name)).unwrap();
     let mut reports = Vec::new();
     let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
     assert_eq!(profile.read(drive()), NumberPair { directory: 100, file: 3 });
-    let mut owner = NumberedSaveOwner::new(worker, &mut profile, FrameNumber::Continuous);
-    let selected = owner.select().unwrap();
-    assert_eq!(selected.pair(), NumberPair { directory: 100, file: 4 });
     let buffers: Vec<_> = second.bytes.chunks(1536).collect();
-    let mut context = PreparedFrame::new(true);
-    let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
-        |report| panic!("unexpected media report {report:?}"), SaveRequest::Primary, DescriptorBank::BANK0,
-        StorageVariant::Direct, RawStatus(2)).unwrap();
-    assert_eq!(result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
-    assert!(matches!(session.last_completion(), Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == 512));
-    assert!(session.saved_path().is_none() && !session.cancel_finished());
-    assert!(session.registered() && session.result().is_none());
-    let outstanding = session.handle().unwrap();
-    assert!(context.completed.is_none() && context.one.is_none() && context.two.is_none() && !context.advanced);
-    assert_eq!(owner.select(), Err(NumberingError::OutstandingSave));
-    assert_eq!(owner.apply_mode(FrameNumber::Continuous), Err(NumberingError::OutstandingSave));
-    // This run ends at the refused Release. End the borrow only to observe the
-    // actual worker table; never create another owner or resume this session.
-    drop(owner);
-    assert_eq!(worker.stat(outstanding).unwrap().position, 512);
+    let (selected, outstanding) = {
+        let mut owner = NumberedSaveOwner::new(worker, &mut profile, FrameNumber::Continuous);
+        let selected = owner.select().unwrap();
+        assert_eq!(selected.pair(), NumberPair { directory: 100, file: 4 });
+        let mut context = PreparedFrame::new(true);
+        let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
+            |report| panic!("unexpected media report {report:?}"), SaveRequest::Primary, DescriptorBank::BANK0,
+            StorageVariant::Direct, RawStatus(2)).unwrap();
+        assert_eq!(result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
+        assert!(matches!(session.last_completion(), Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == 512));
+        assert!(session.saved_path().is_none() && !session.cancel_finished());
+        assert!(session.registered() && session.result().is_none());
+        let outstanding = session.handle().unwrap();
+        assert!(context.completed.is_none() && context.one.is_none() && context.two.is_none() && !context.advanced);
+        assert_eq!(owner.select(), Err(NumberingError::OutstandingSave));
+        assert_eq!(owner.apply_mode(FrameNumber::Continuous), Err(NumberingError::OutstandingSave));
+        drop(session);
+        (selected, outstanding)
+    };
+    let partial_path = MediaPath::parse("A:/DCIM/100_FUJI/DSCF0004.JPG").unwrap();
+    let partial = worker.catalog().resolve(&partial_path).unwrap();
+    let status = worker.stat(outstanding).unwrap();
+    assert_eq!(status.position, 512);
     assert!(worker.catalog().io().refused);
+    let activity = worker.catalog().io().activity;
+    let initial = NumberPair { directory: 100, file: 42 };
+    let mut other_profile = Profile::new(initial);
+    // The original facade and its returned session are gone, but the same
+    // mounted worker must still refuse before scans, profile access or effects.
+    {
+        let mut fresh = NumberedSaveOwner::new(worker, &mut other_profile, FrameNumber::Renew);
+        assert_eq!(fresh.select(), Err(NumberingError::OutstandingSave));
+        assert_eq!(fresh.apply_mode(FrameNumber::Continuous), Err(NumberingError::OutstandingSave));
+        let mut context = PreparedFrame::new(false);
+        assert!(matches!(fresh.save_prepared(&selected, &buffers, &mut context,
+            |report| panic!("unexpected media report {report:?}"), SaveRequest::Primary, DescriptorBank::BANK0,
+            StorageVariant::Direct, RawStatus(2)), Err(NumberingError::OutstandingSave)));
+        assert!(context.completed.is_none() && context.one.is_none() && context.two.is_none() && !context.advanced);
+    }
+    assert_eq!(worker.catalog().io().activity, activity);
+    assert_eq!(other_profile.pair, initial);
+    assert!(other_profile.writes.is_empty());
+    assert_eq!((other_profile.reads, other_profile.resets), (0, 0));
+    assert_eq!(worker.stat(outstanding).unwrap(), status);
+    assert_eq!(worker.catalog().resolve(&partial_path).unwrap(), partial);
     assert_eq!(browse.current(worker.catalog()).unwrap().unwrap().name, survivor.name);
+    read_selected(worker, &browse, &survivor, first, Some(outstanding));
+    assert_eq!(worker.stat(outstanding).unwrap(), status);
     drop(profile);
     assert!(reports.is_empty());
     settings::report_header(settings, &reports, 3);
-    println!("terminal ReleaseUnavailable: partial write 512, registration and live worker handle retained, same owner denies another selection/mode setting, saved_path=None; prior browse selection unchanged");
+    println!("terminal ReleaseUnavailable: partial write 512, registration and live worker handle retained; fresh facade denies select/mode/stale save with zero I/O/profile effects; prior browse reads exact");
 }
 
 fn main() {
@@ -277,10 +325,10 @@ fn main() {
     let accessible = SectorCount(u32::try_from(image.len() / 512).unwrap());
     if op == "blocked" {
         let mut volume = FailingVolume { medium: HostVolume::adopt(&mut image, 512).unwrap(),
-            first: &second.bytes[..512], second: &second.bytes[512..1024], seen_first: false, refused: false };
+            first: &second.bytes[..512], second: &second.bytes[512..1024], seen_first: false, refused: false, activity: [0; 3] };
         let catalog = mount_fat16(&mut volume, accessible, drive()).unwrap();
         let mut worker = SectorFileWorker::new(catalog).unwrap();
-        blocked(&mut settings, &mut worker, &second, &args[5]);
+        blocked(&mut settings, &mut worker, &first, &second, &args[5]);
         return;
     }
     {

@@ -169,25 +169,24 @@ fn inventory<I: SectorIo>(catalog: &mut Catalog<'_, I>) -> Result<Inventory, Num
     Ok(Inventory { counter, maximum: u32::from(counter.directory), first_exists: folders[0] })
 }
 
-/// Owns ordinary numbering across consecutive saves. A refused lower Release retains
-/// its save reservation and cannot become a new allocation in this owner.
+/// Owns ordinary numbering across consecutive saves. An unretired numbered
+/// save is retained by the mounted worker, not this short-lived facade.
 pub struct NumberedSaveOwner<'w, 'a, I: SectorIo, P> {
     worker: &'w mut SectorFileWorker<'a, I>,
     profile: &'w mut P,
     mode: FrameNumber,
     known: Pair,
     pending: Option<SelectedPath>,
-    blocked: bool,
 }
 impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
     pub fn new(worker: &'w mut SectorFileWorker<'a, I>, profile: &'w mut P, mode: FrameNumber) -> Self {
-        Self { worker, profile, mode, known: Pair { directory: 0, file: 0 }, pending: None, blocked: false }
+        Self { worker, profile, mode, known: Pair { directory: 0, file: 0 }, pending: None }
     }
 
     /// Apply FRAME NO. CONT/RENEW: the setting operation persists the current
     /// group counter or resets the service. It is separate from consulting the mode.
     pub fn apply_mode(&mut self, mode: FrameNumber) -> Result<(), NumberingError> {
-        if self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        if self.worker.has_outstanding_numbered_save() || self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
         let card = inventory(self.worker.catalog())?;
         self.known = self.known.max(card.counter);
         match mode {
@@ -199,7 +198,7 @@ impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
     }
 
     pub fn select(&mut self) -> Result<SelectedPath, NumberingError> {
-        if self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        if self.worker.has_outstanding_numbered_save() || self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
         let card = inventory(self.worker.catalog())?;
         self.known = self.known.max(card.counter);
         let mut last = scanned_pair(self.known, card.maximum, card.first_exists);
@@ -227,7 +226,7 @@ impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
         &mut self, selected: &'s SelectedPath, buffers: &'s [&'s [u8]], context: &mut C,
         report: R, kind: SaveRequest, bank: DescriptorBank, variant: StorageVariant, cached_status: RawStatus,
     ) -> Result<(SaveSession<'s, FileHandle>, Result<i32, SessionError<SectorSaveError>>), NumberingError> {
-        if self.blocked { return Err(NumberingError::OutstandingSave); }
+        if self.worker.has_outstanding_numbered_save() { return Err(NumberingError::OutstandingSave); }
         if self.pending.as_ref() != Some(selected) { return Err(NumberingError::UnselectedPath); }
         if matches!(kind, SaveRequest::Other(_)) { return Err(NumberingError::UnsupportedRequest); }
         let mut session = SaveSession::new_numbered(selected.base(), buffers);
@@ -235,7 +234,7 @@ impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
             known: &mut self.known, selected, opened: None, report };
         let result = develop::save_prepared(context, kind, &mut session, &mut adapter, bank, variant, cached_status);
         if session.registered() || session.handle().is_some() {
-            self.blocked = true;
+            self.worker.retain_outstanding_numbered_save();
         } else {
             self.pending = None;
         }

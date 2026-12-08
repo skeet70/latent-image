@@ -288,7 +288,7 @@ fn save_failure(image: &mut [u8], layout: Layout, frame: &Frame, fail_flush: boo
     if !fail_flush {
         assert_eq!(worker.stat(session.handle().unwrap()).unwrap().position, bytes as u64);
     }
-    let (mut catalog, _) = worker.into_parts();
+    let catalog = worker.catalog();
     assert!(catalog.io().refused);
     assert_eq!(session.resolved_path(), Some("A:/DCIM/100_FUJI/DSCF0004.JPG"));
     assert!(catalog.resolve(&MediaPath::parse(session.resolved_path().unwrap()).unwrap()).is_ok());

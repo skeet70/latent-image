@@ -89,30 +89,30 @@ fn main() {
         assert_eq!(photo.step(worker.catalog(), Direction::Next).unwrap().unwrap().name, raf);
         assert_eq!(photo.step(worker.catalog(), Direction::Next).unwrap(), None);
 
-        let (mut catalog, mut files) = worker.into_parts();
-        let mut movies = MovieBrowse::open(&mut catalog, directory, None).unwrap();
-        assert_eq!(movies.current(&mut catalog).unwrap().unwrap().name, bad);
-        assert_eq!(movies.step(&mut catalog, Direction::Previous).unwrap().unwrap().name, second.name);
-        verify(&movies, &mut catalog, &mut files, &second, "second MOV (mixed case)");
-        assert_eq!(movies.step(&mut catalog, Direction::Previous).unwrap().unwrap().name, first.name);
-        assert_eq!(movies.step(&mut catalog, Direction::Previous).unwrap(), None);
-        verify(&movies, &mut catalog, &mut files, &first, "first MOV (same stem as photos)");
+        let (catalog, files) = worker.file_context();
+        let mut movies = MovieBrowse::open(catalog, directory, None).unwrap();
+        assert_eq!(movies.current(catalog).unwrap().unwrap().name, bad);
+        assert_eq!(movies.step(catalog, Direction::Previous).unwrap().unwrap().name, second.name);
+        verify(&movies, catalog, files, &second, "second MOV (mixed case)");
+        assert_eq!(movies.step(catalog, Direction::Previous).unwrap().unwrap().name, first.name);
+        assert_eq!(movies.step(catalog, Direction::Previous).unwrap(), None);
+        verify(&movies, catalog, files, &first, "first MOV (same stem as photos)");
         for excluded in [jpg, raf, name("SKIP.MP4"), name("DIR.MOV")] {
-            assert_eq!(movies.select(&mut catalog, &excluded), Err(CatalogError::NotFound));
+            assert_eq!(movies.select(catalog, &excluded), Err(CatalogError::NotFound));
         }
-        assert_eq!(movies.current(&mut catalog).unwrap().unwrap().name, first.name);
-        assert_eq!(movies.step(&mut catalog, Direction::Next).unwrap().unwrap().name, second.name);
-        assert_eq!(movies.step(&mut catalog, Direction::Next).unwrap().unwrap().name, bad);
-        assert_eq!(movies.step(&mut catalog, Direction::Next).unwrap(), None);
-        assert!(matches!(movies.inspect_current(&mut catalog, &mut files, &mut [0; 64]),
+        assert_eq!(movies.current(catalog).unwrap().unwrap().name, first.name);
+        assert_eq!(movies.step(catalog, Direction::Next).unwrap().unwrap().name, second.name);
+        assert_eq!(movies.step(catalog, Direction::Next).unwrap().unwrap().name, bad);
+        assert_eq!(movies.step(catalog, Direction::Next).unwrap(), None);
+        assert!(matches!(movies.inspect_current(catalog, files, &mut [0; 64]),
             Err(BrowseError::Media(MediaError::Truncated))));
-        assert_eq!(movies.current(&mut catalog).unwrap().unwrap().name, bad);
+        assert_eq!(movies.current(catalog).unwrap().unwrap().name, bad);
         println!("truncated MOV inspection refused, selection unchanged; JPG/RAF/MP4/directory excluded from Movies and MOV excluded from Photos/FRAME erase");
-        movies.select(&mut catalog, &first.name).unwrap();
-        verify(&movies, &mut catalog, &mut files, &first, "explicit first MOV reselection");
-        let empty = MovieBrowse::open(&mut catalog, directory.join(&name("DIR.MOV")).unwrap(), None).unwrap();
-        assert_eq!(empty.current(&mut catalog).unwrap(), None);
-        assert!(matches!(empty.inspect_current(&mut catalog, &mut files, &mut [0; 64]),
+        movies.select(catalog, &first.name).unwrap();
+        verify(&movies, catalog, files, &first, "explicit first MOV reselection");
+        let empty = MovieBrowse::open(catalog, directory.join(&name("DIR.MOV")).unwrap(), None).unwrap();
+        assert_eq!(empty.current(catalog).unwrap(), None);
+        assert!(matches!(empty.inspect_current(catalog, files, &mut [0; 64]),
             Err(BrowseError::Catalog(CatalogError::NotFound))));
     }
     assert_eq!(image, read_file(&args[0]));
