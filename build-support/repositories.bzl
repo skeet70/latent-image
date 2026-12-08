@@ -369,6 +369,18 @@ def _lab_dependencies_impl(_ctx):
         build_file_content = 'exports_files(["bin/mkfs.vfat"], visibility = ["//visibility:public"])',
     )
     nixpkgs_package(
+        name = "lab_exfatprogs",
+        attribute_path = "exfatprogs",
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(["bin/mkfs.exfat", "bin/fsck.exfat", "bin/dump.exfat"], visibility = ["//visibility:public"])',
+    )
+    nixpkgs_package(
+        name = "lab_sleuthkit",
+        attribute_path = "sleuthkit",
+        repository = "@lab_nixpkgs",
+        build_file_content = 'exports_files(["bin/fls", "bin/icat", "bin/istat"], visibility = ["//visibility:public"])',
+    )
+    nixpkgs_package(
         name = "lab_fujimod",
         nix_file = "//build-support:fujimod.nix",
         nix_file_deps = _FUJIMOD_NIX_DEPS,

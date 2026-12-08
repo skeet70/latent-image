@@ -401,6 +401,10 @@ impl<I:SectorIo> Catalog<'_,I> {
         let mut records=[[0u8;32];21];
         if exfat {
             records[0][0]=0x85;records[0][1]=(count-1) as u8;records[0][4]=if kind==CreateKind::Directory {16}else{32};
+            // exFAT requires a valid date in all three timestamp fields. This
+            // clock-independent create path uses the earliest representable
+            // date (1980-01-01), not the invalid month/day zero.
+            for offset in [8,12,16] {records[0][offset..offset+4].copy_from_slice(&0x0021_0000u32.to_le_bytes());}
             records[1][0]=0xc0;records[1][1]=1;records[1][3]=name.length;
             records[1][20..24].copy_from_slice(&first.0.to_le_bytes());
             let size=if kind==CreateKind::Directory {u64::from(self.layout.sector_bytes)*u64::from(self.layout.cluster_sectors)}else{0};
