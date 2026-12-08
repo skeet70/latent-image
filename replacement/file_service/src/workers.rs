@@ -5,6 +5,7 @@
 
 use crate::completion::RawStatus;
 use crate::handles::FileIndex;
+use crate::normal_reader::{self, Backend, Reply};
 use crate::requests::Callback;
 
 /// A byte offset into a posted request payload.
@@ -162,6 +163,36 @@ pub trait Port {
     fn rescan(&mut self) -> u32;
 }
 
+struct RetainedReader<'a, P>(&'a mut P);
+
+impl<P: Port> Backend<normal_reader::OpenRead<&Name, FileIndex, u32>> for RetainedReader<'_, P> {
+    type Status = RawStatus;
+    fn execute(&mut self, request: normal_reader::OpenRead<&Name, FileIndex, u32>) -> Reply<(), RawStatus> {
+        Reply { value: (), status: self.0.fs_open(request.path, OpenMode(b'r'), request.reader, request.options) }
+    }
+}
+
+struct RetainedSeek {
+    low: u32,
+    high: u32,
+    whence: u32,
+}
+
+impl<P: Port> Backend<normal_reader::Seek<FileIndex, RetainedSeek>> for RetainedReader<'_, P> {
+    type Status = RawStatus;
+    fn execute(&mut self, request: normal_reader::Seek<FileIndex, RetainedSeek>) -> Reply<Option<u64>, RawStatus> {
+        let RetainedSeek { low, high, whence } = request.from;
+        Reply { value: None, status: self.0.fs_seek(request.reader, whence, low, high, whence) }
+    }
+}
+
+impl<P: Port> Backend<normal_reader::Close<FileIndex>> for RetainedReader<'_, P> {
+    type Status = RawStatus;
+    fn execute(&mut self, request: normal_reader::Close<FileIndex>) -> Reply<(), RawStatus> {
+        Reply { value: (), status: self.0.fs_close(request.reader) }
+    }
+}
+
 fn deliver<P: Port>(port: &mut P, blocking: Blocking, status: u32, value: u32) {
     if port.word(blocking.flag) == 0 {
         return;
@@ -246,6 +277,12 @@ fn open_file<P: Port>(port: &mut P) -> u32 {
     let name = port.name(open::PATH);
     let raw = if port.context() {
         let raw = match OpenMode::from_word(port.word(open::MODE)) {
+            Some(OpenMode(b'r')) => {
+                let request = normal_reader::OpenRead {
+                    path: &name, reader: FileIndex(port.word(open::TAG)), options: port.word(open::WORD),
+                };
+                RetainedReader(port).execute(request).status
+            }
             Some(mode) => port.fs_open(&name, mode, FileIndex(port.word(open::TAG)), port.word(open::WORD)),
             None => RAW_BAD_MODE,
         };
@@ -314,7 +351,10 @@ pub fn seek<P: Port>(port: &mut P) -> u32 {
     let callback = Callback(port.word(CALLBACK));
     let raw = if port.context() {
         let whence = port.word(seek::WHENCE);
-        port.fs_seek(index, whence, port.word(seek::LOW), port.word(seek::HIGH), whence)
+        let request = normal_reader::Seek {
+            reader: index, from: RetainedSeek { low: port.word(seek::LOW), high: port.word(seek::HIGH), whence },
+        };
+        RetainedReader(port).execute(request).status
     } else {
         RAW_NO_CONTEXT
     };
@@ -387,7 +427,7 @@ fn close_file<P: Port>(port: &mut P) -> u32 {
         let raw = if port.file_mode(index) != 0 && (port.word(close::WORD) != 0 || port.byte(close::NAME) != 0) {
             port.fs_close_named(index, port.word(close::WORD), port.address(close::NAME))
         } else {
-            port.fs_close(index)
+            RetainedReader(port).execute(normal_reader::Close { reader: index }).status
         };
         port.cache_release(FileIndex(port.word(HANDLE)));
         raw

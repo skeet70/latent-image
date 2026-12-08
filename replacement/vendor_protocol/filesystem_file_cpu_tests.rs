@@ -788,6 +788,8 @@ fn playback_requests_require_selection_after_same_slot_replacement_and_refuse_ac
         let mut output = [0x7f; 4];
         assert_eq!(completed(&mut playback, FileRequest::Read { output: &mut output }),
             FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(RawStatus(FileError::InvalidHandle.status()))) }));
+        assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Start(0))),
+            FileCompletion::Sought(WorkerReply { value: None, status: Ok(translate(RawStatus(FileError::InvalidHandle.status()))) }));
         assert_eq!(output, [0x7f; 4]);
         assert_eq!(completed(&mut playback, FileRequest::Close),
             FileCompletion::Closed(WorkerReply { value: 0, status: Ok(translate(RawStatus(FileError::InvalidHandle.status()))) }));
@@ -840,9 +842,11 @@ fn playback_requests_own_only_the_selected_read_stream_on_each_mount() {
             let mut output = [0xff; 600];
             let refused_read = FileCompletion::Read(WorkerReply { value: 0, status: invalid });
             let refused_close = FileCompletion::Closed(WorkerReply { value: 0, status: invalid });
+            let refused_seek = FileCompletion::Sought(WorkerReply { value: None, status: invalid });
             // A fresh session cannot address any unrelated reader, even if
             // an application still knows its raw handle from another mount.
             assert_eq!(completed(&mut playback, FileRequest::Read { output: &mut output }), refused_read);
+            assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Start(1))), refused_seek);
             assert_eq!(completed(&mut playback, FileRequest::Close), refused_close);
             assert_eq!(completed(&mut playback, FileRequest::OpenRead),
                 FileCompletion::Opened(WorkerReply { value: (), status: Err(CatalogError::NotFound) }));
@@ -850,6 +854,7 @@ fn playback_requests_own_only_the_selected_read_stream_on_each_mount() {
             let FileCompletion::Selected(reply) = completed(&mut playback, FileRequest::Select(&selected)) else { panic!() };
             assert_eq!(reply.status, ok);
             assert_eq!(completed(&mut playback, FileRequest::Read { output: &mut output }), refused_read);
+            assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Start(1))), refused_seek);
             assert_eq!(completed(&mut playback, FileRequest::Close), refused_close);
             assert_eq!(completed(&mut playback, FileRequest::OpenRead),
                 FileCompletion::Opened(WorkerReply { value: (), status: ok }));
@@ -862,9 +867,30 @@ fn playback_requests_own_only_the_selected_read_stream_on_each_mount() {
                 FileCompletion::Read(WorkerReply { value: 600, status: ok }));
             assert_eq!(&output[..512], &[0x52; 512]);
             assert_eq!(&output[512..], &[0x19; 88]);
+            assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Current(-100))),
+                FileCompletion::Sought(WorkerReply { value: Some(500), status: ok }));
+            assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Current(-501))),
+                FileCompletion::Sought(WorkerReply { value: None, status: Ok(translate(RawStatus(FileError::InvalidSeek.status()))) }));
+            let mut across = [0; 25];
+            assert_eq!(completed(&mut playback, FileRequest::Read { output: &mut across }),
+                FileCompletion::Read(WorkerReply { value: 25, status: ok }));
+            assert_eq!(&across[..12], &[0x52; 12]);
+            assert_eq!(&across[12..], &[0x19; 13]);
+            let size = reply.value.unwrap().size.0;
+            assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Start(size + 1))),
+                FileCompletion::Sought(WorkerReply { value: None, status: Ok(translate(RawStatus(FileError::InvalidSeek.status()))) }));
+            assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::End(-1))),
+                FileCompletion::Sought(WorkerReply { value: Some(size - 1), status: ok }));
+            let mut tail = [0xff; 2];
+            assert_eq!(completed(&mut playback, FileRequest::Read { output: &mut tail }),
+                FileCompletion::Read(WorkerReply { value: 1, status: ok }));
+            assert_eq!(tail, [0x19, 0xff]);
+            assert_eq!(completed(&mut playback, FileRequest::Read { output: &mut tail }),
+                FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(RawStatus(FileError::EndOfFile.status()))) }));
             assert_eq!(completed(&mut playback, FileRequest::Close),
                 FileCompletion::Closed(WorkerReply { value: 0, status: ok }));
             assert_eq!(completed(&mut playback, FileRequest::Close), refused_close);
+            assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Start(0))), refused_seek);
         }
         // Abandon enough sessions to exhaust the sixteen-slot table if
         // any reader is leaked. The unrelated read handle stays live.
@@ -909,6 +935,8 @@ fn playback_requests_close_failure_is_terminal_and_abandoned_readers_do_not_leak
             FileCompletion::Closed(WorkerReply { value: 0, status: Ok(translate(RawStatus(FileError::Flush.status()))) }));
         assert_eq!(completed(&mut playback, FileRequest::Close),
             FileCompletion::Closed(WorkerReply { value: 0, status: Ok(translate(RawStatus(FileError::InvalidHandle.status()))) }));
+        assert_eq!(completed(&mut playback, FileRequest::Seek(SeekFrom::Start(0))),
+            FileCompletion::Sought(WorkerReply { value: None, status: Ok(translate(RawStatus(FileError::InvalidHandle.status()))) }));
         assert_eq!(completed(&mut playback, FileRequest::OpenRead),
             FileCompletion::Opened(WorkerReply { value: (), status: ok }));
         // Drop abandons the current read slot without reporting a successful

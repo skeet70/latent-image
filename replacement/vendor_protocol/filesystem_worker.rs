@@ -10,6 +10,9 @@ use core::{cell::Cell, ptr};
 #[path = "../file_service/src/completion.rs"]
 pub mod completion;
 use completion::{translate, RawStatus, Translation};
+#[path = "../file_service/src/normal_reader.rs"]
+mod normal_reader;
+use normal_reader::{Backend, Reply};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WorkerReply<T> {
@@ -34,6 +37,14 @@ impl<T> WorkerReply<T> {
             _ => Self { value, status: Err(error) },
         }
     }
+
+    fn from_backend(reply: Reply<T, ReaderStatus>) -> Self {
+        let Reply { value, status } = reply.translate_status(|status| match status {
+            Ok(raw) => Ok(translate(raw)),
+            Err(error) => WorkerReply::catalog_error((), error).status,
+        });
+        Self { value, status }
+    }
 }
 
 /// The selected directory record within one exclusively borrowed playback service.
@@ -50,6 +61,7 @@ pub enum FileRequest<'r> {
     Select(&'r MediaPath),
     OpenRead,
     Read { output: &'r mut [u8] },
+    Seek(SeekFrom),
     Close,
     Protect { protected: bool, cancelled: bool },
 }
@@ -59,6 +71,7 @@ pub enum FileCompletion {
     Selected(WorkerReply<Option<Entry>>),
     Opened(WorkerReply<()>),
     Read(WorkerReply<u32>),
+    Sought(WorkerReply<Option<u64>>),
     Closed(WorkerReply<u32>),
     Protected(WorkerReply<Option<Entry>>),
 }
@@ -169,9 +182,8 @@ impl<'o, 'r, I: SectorIo> PlaybackDispatchSlot<'_, '_, '_, 'o, 'r, I> {
 /// completion reports a flush failure. Dropping the service abandons only its
 /// reader without I/O or a close completion.
 pub struct PlaybackFileService<'w, 'a, I: SectorIo> {
-    worker: &'w mut SectorFileWorker<'a, I>,
+    backend: MountedReader<'w, 'a, I>,
     selected: Option<FileSelection>,
-    reader: Option<FileHandle>,
 }
 
 pub struct SectorFileWorker<'a, I: SectorIo> {
@@ -213,14 +225,7 @@ impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
     }
 
     pub fn playback(&mut self) -> PlaybackFileService<'_, 'a, I> {
-        PlaybackFileService { worker: self, selected: None, reader: None }
-    }
-
-    fn read(&mut self, handle: FileHandle, output: &mut [u8]) -> WorkerReply<u32> {
-        match self.files.read(self.catalog.io(), handle, output) {
-            Ok(count) => WorkerReply::raw(count as u32, 0),
-            Err(error) => WorkerReply::file_error(0, error),
-        }
+        PlaybackFileService { backend: MountedReader { worker: self, handle: None }, selected: None }
     }
 
     pub fn open(&mut self, path: &str, mode: OpenMode) -> WorkerReply<Option<FileHandle>> {
@@ -321,6 +326,91 @@ impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
     }
 }
 
+type ReaderStatus = Result<RawStatus, CatalogError>;
+
+fn reader_reply<T>(result: Result<T, CatalogError>, refused: T) -> Reply<T, ReaderStatus> {
+    match result {
+        Ok(value) => Reply { value, status: Ok(RawStatus(0)) },
+        Err(error) => Reply { value: refused, status: Err(error) },
+    }
+}
+
+/// Exclusively borrowed normal-reader backend. Its unit key denotes only
+/// this session; the FileCpu handle never leaves the backend.
+struct MountedReader<'w, 'a, I: SectorIo> {
+    worker: &'w mut SectorFileWorker<'a, I>,
+    handle: Option<FileHandle>,
+}
+
+impl<I: SectorIo> MountedReader<'_, '_, I> {
+    fn resolve(&mut self, path: &MediaPath, location: EntryLocation) -> Result<Entry, CatalogError> {
+        let entry = self.worker.catalog.resolve(path)?;
+        if entry.location != location || entry.attributes.directory() {
+            return Err(CatalogError::NotFound);
+        }
+        Ok(entry)
+    }
+
+    fn handle(&self) -> Result<FileHandle, CatalogError> {
+        self.handle.ok_or(CatalogError::File(FileError::InvalidHandle))
+    }
+}
+
+impl<I: SectorIo> Backend<normal_reader::OpenRead<&MediaPath, (), EntryLocation>> for MountedReader<'_, '_, I> {
+    type Status = ReaderStatus;
+    fn execute(&mut self, request: normal_reader::OpenRead<&MediaPath, (), EntryLocation>) -> Reply<(), ReaderStatus> {
+        let normal_reader::OpenRead { reader: (), path, options } = request;
+        let result = (|| {
+            if self.handle.is_some() { return Err(CatalogError::FileInUse); }
+            let entry = self.resolve(path, options)?;
+            let handle = self.worker.files.open(self.worker.catalog.io(), entry, OpenMode::Read)
+                .map_err(CatalogError::File)?;
+            self.handle = Some(handle);
+            Ok(())
+        })();
+        reader_reply(result, ())
+    }
+}
+
+impl<I: SectorIo> Backend<normal_reader::Read<(), &mut [u8]>> for MountedReader<'_, '_, I> {
+    type Status = ReaderStatus;
+    fn execute(&mut self, request: normal_reader::Read<(), &mut [u8]>) -> Reply<u32, ReaderStatus> {
+        let normal_reader::Read { reader: (), output } = request;
+        let result = self.handle().and_then(|handle|
+            self.worker.files.read(self.worker.catalog.io(), handle, output)
+                .map(|count| count as u32).map_err(CatalogError::File));
+        reader_reply(result, 0)
+    }
+}
+
+impl<I: SectorIo> Backend<normal_reader::Seek<(), SeekFrom>> for MountedReader<'_, '_, I> {
+    type Status = ReaderStatus;
+    fn execute(&mut self, request: normal_reader::Seek<(), SeekFrom>) -> Reply<Option<u64>, ReaderStatus> {
+        let normal_reader::Seek { reader: (), from } = request;
+        let result = self.handle().and_then(|handle|
+            self.worker.files.seek(self.worker.catalog.io(), handle, from).map(Some).map_err(CatalogError::File));
+        reader_reply(result, None)
+    }
+}
+
+impl<I: SectorIo> Backend<normal_reader::Close<()>> for MountedReader<'_, '_, I> {
+    type Status = ReaderStatus;
+    fn execute(&mut self, normal_reader::Close { reader: () }: normal_reader::Close<()>) -> Reply<(), ReaderStatus> {
+        let status = self.handle.take().ok_or(CatalogError::File(FileError::InvalidHandle))
+            .and_then(|handle| self.worker.files.close(self.worker.catalog.io(), handle)
+                .map(|completion| RawStatus(completion.status)).map_err(CatalogError::File));
+        Reply { value: (), status }
+    }
+}
+
+impl<I: SectorIo> Drop for MountedReader<'_, '_, I> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            self.worker.files.abandon_reader(handle);
+        }
+    }
+}
+
 impl<'w, 'a, I: SectorIo> PlaybackFileService<'w, 'a, I> {
     pub fn selected_path(&self) -> Option<&MediaPath> {
         self.selected.as_ref().map(|file| &file.path)
@@ -341,8 +431,12 @@ impl<'w, 'a, I: SectorIo> PlaybackFileService<'w, 'a, I> {
         match request {
             FileRequest::Select(path) => FileCompletion::Selected(self.select_file(path)),
             FileRequest::OpenRead => FileCompletion::Opened(self.open_selected()),
-            FileRequest::Read { output } => FileCompletion::Read(self.read_selected(output)),
-            FileRequest::Close => FileCompletion::Closed(self.close_read()),
+            FileRequest::Read { output } => FileCompletion::Read(WorkerReply::from_backend(
+                self.backend.execute(normal_reader::Read { reader: (), output: &mut **output }))),
+            FileRequest::Seek(from) => FileCompletion::Sought(WorkerReply::from_backend(
+                self.backend.execute(normal_reader::Seek { reader: (), from: *from }))),
+            FileRequest::Close => FileCompletion::Closed(WorkerReply::from_backend(
+                self.backend.execute(normal_reader::Close { reader: () }).map_value(|()| 0))),
             FileRequest::Protect { protected, cancelled } =>
                 FileCompletion::Protected(self.protect_selected(*protected, *cancelled)),
         }
@@ -350,10 +444,10 @@ impl<'w, 'a, I: SectorIo> PlaybackFileService<'w, 'a, I> {
 
     fn select_file(&mut self, path: &MediaPath) -> WorkerReply<Option<Entry>> {
         // A selected stream must close explicitly before changing selection.
-        if self.reader.is_some() { return WorkerReply::catalog_error(None, CatalogError::FileInUse); }
+        if self.backend.handle.is_some() { return WorkerReply::catalog_error(None, CatalogError::FileInUse); }
         self.selected = None;
         let result = (|| {
-            let entry = self.worker.catalog.resolve(path)?;
+            let entry = self.backend.worker.catalog.resolve(path)?;
             if entry.attributes.directory() { return Err(CatalogError::InvalidPath); }
             let (parent, _) = path.split_name()?;
             self.selected = Some(FileSelection { path: parent.join(&entry.name)?, location: entry.location });
@@ -367,36 +461,16 @@ impl<'w, 'a, I: SectorIo> PlaybackFileService<'w, 'a, I> {
 
     fn selected_entry(&mut self) -> Result<Entry, CatalogError> {
         let file = self.selected.as_ref().ok_or(CatalogError::NotFound)?;
-        let entry = self.worker.catalog.resolve(&file.path)?;
-        if entry.location != file.location || entry.attributes.directory() {
-            return Err(CatalogError::NotFound);
-        }
-        Ok(entry)
+        self.backend.resolve(&file.path, file.location)
     }
 
     fn open_selected(&mut self) -> WorkerReply<()> {
-        if self.reader.is_some() { return WorkerReply::catalog_error((), CatalogError::FileInUse); }
-        match self.selected_entry().and_then(|entry| self.worker.files.open(self.worker.catalog.io(), entry, OpenMode::Read).map_err(CatalogError::File)) {
-            Ok(handle) => {
-                self.reader = Some(handle);
-                WorkerReply::raw((), 0)
-            }
-            Err(error) => WorkerReply::catalog_error((), error),
-        }
-    }
-
-    fn read_selected(&mut self, output: &mut [u8]) -> WorkerReply<u32> {
-        match self.reader {
-            Some(handle) => self.worker.read(handle, output),
-            None => WorkerReply::file_error(0, FileError::InvalidHandle),
-        }
-    }
-
-    fn close_read(&mut self) -> WorkerReply<u32> {
-        match self.reader.take() {
-            Some(handle) => self.worker.close(handle),
-            None => WorkerReply::file_error(0, FileError::InvalidHandle),
-        }
+        let Some(file) = self.selected.as_ref() else {
+            return WorkerReply::catalog_error((), CatalogError::NotFound);
+        };
+        WorkerReply::from_backend(self.backend.execute(normal_reader::OpenRead {
+            path: &file.path, reader: (), options: file.location,
+        }))
     }
 
     fn protect_selected(&mut self, protected: bool, cancelled: bool) -> WorkerReply<Option<Entry>> {
@@ -407,20 +481,12 @@ impl<'w, 'a, I: SectorIo> PlaybackFileService<'w, 'a, I> {
             let entry = self.selected_entry()?;
             // A dirty write handle could otherwise commit its stale attributes
             // over the completed protection change once this session ends.
-            if self.worker.files.has_writer(&entry) { return Err(CatalogError::FileInUse); }
-            self.worker.catalog.protect_entry(entry, protected)
+            if self.backend.worker.files.has_writer(&entry) { return Err(CatalogError::FileInUse); }
+            self.backend.worker.catalog.protect_entry(entry, protected)
         })();
         match result {
             Ok(entry) => WorkerReply::raw(Some(entry), 0),
             Err(error) => WorkerReply::catalog_error(None, error),
-        }
-    }
-}
-
-impl<I: SectorIo> Drop for PlaybackFileService<'_, '_, I> {
-    fn drop(&mut self) {
-        if let Some(handle) = self.reader.take() {
-            self.worker.files.abandon_reader(handle);
         }
     }
 }

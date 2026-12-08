@@ -5,7 +5,7 @@ load(":controls.bzl", "FILE_SERVICE_CONTROLS", "file_service_suffixes")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["retired.ld", "retired-memory.ld", "shims.json", "src/completion.rs"])
+exports_files(["retired.ld", "retired-memory.ld", "shims.json", "src/completion.rs", "src/normal_reader.rs"])
 
 _SOURCES = glob(["src/*.rs"], exclude = ["src/lib.rs", "src/*tests.rs"])
 
