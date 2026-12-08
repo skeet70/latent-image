@@ -16,6 +16,7 @@ use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 use xm1_vendor_protocol::filesystem_worker::SectorFileWorker;
 mod save_fixture_support;
+mod profile_fixture;
 use save_fixture_support::{PreparedFrame, Profile, save_one};
 
 struct Frame {
@@ -303,8 +304,15 @@ fn verify_saves(image: &mut [u8], layout: Layout, frames: &[Frame]) {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert!(args.len() >= 3 && (args.len() - 3) % 3 == 0);
+    assert!(args.len() >= 3);
     let mut image = regular_file(&args[1]);
+    if args[0].starts_with("profile-") {
+        assert_eq!(args.len(), 6);
+        profile_fixture::exercise(&args[0], &mut image, &args[3], &args[4], &regular_file(&args[5]));
+        OpenOptions::new().write(true).create_new(true).open(&args[2]).unwrap().write_all(&image).unwrap();
+        return;
+    }
+    assert_eq!((args.len() - 3) % 3, 0);
     let layout = mounted_layout(&mut image);
     if args[0] == "geometry" {
         println!("{} {} {} {} {} {}", layout.fat_start.0, layout.root.0, layout.data_start.0,

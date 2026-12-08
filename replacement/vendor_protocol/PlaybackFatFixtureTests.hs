@@ -3,7 +3,7 @@ module Main (main) where
 
 import BootCard (FatKind (..), Volume (..), mountRom)
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless)
+import Control.Monad (forM_, unless, when)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Char (isSpace, toUpper)
@@ -270,3 +270,39 @@ main = do
     putStr =<< invoke "numbering-limit" limit "-" saveFrames
     putStr =<< invoke "numbering-mode" original "-" saveFrames
     putStr =<< invoke "numbering-occupied" original "-" saveFrames
+
+    when (expectedBytes == 16 * 1024 * 1024) $ do
+      let empty = root </> "empty-card-b.img"
+      _ <- runTool mformat ["-i", empty, "-C", "-t", "288", "-h", "8", "-n", "32", "-c", "4", "-r", "16", "::"]
+      _ <- runTool mmd ["-i", empty, "::/DCIM"]
+      let runProfile operation card retainedInput chosen frame existing = do
+            let image = root </> (operation ++ ".img")
+                retained = root </> (operation ++ ".header")
+                directory = "::/DCIM/100_FUJI/"
+                destination = root </> (operation ++ "-extracted.jpg")
+            (inputBytes, inputVolume) <- mountFixture probe card
+            putStr =<< runTool probe [operation, card, image, retainedInput, retained, root </> filename frame]
+            (outputBytes, outputVolume) <- mountFixture probe image
+            check "profile save preserves independent mounted geometry" (inputVolume == outputVolume)
+            checkFatCopies outputBytes outputVolume
+            listing <- runTool mdir ["-i", image, "-b", directory]
+            check "mtools confirms profile-selected name" (sort (map takeFileName (lines listing)) == sort (chosen : existing))
+            _ <- runTool mcopy ["-i", image, directory ++ chosen, destination]
+            check "profile-selected JPEG bytes match independent extraction" =<<
+              ((==) <$> B.readFile destination <*> B.readFile (root </> filename frame))
+            extractAll mcopy root image operation existing
+            check "profile-selected JPEG is archive only" . (== ["A"]) =<< attributes mattrib image [chosen]
+            check "input card remains unchanged" . (== inputBytes) =<< B.readFile card
+            check "retained-header fixture contains exactly the settings header" . (== 16) . B.length =<< B.readFile retained
+            pure retained
+      (first, second) <- case saveFrames of
+        [a, b] -> pure (a, b)
+        _ -> fail "profile test needs exactly two independent JPEGs"
+      header <- runProfile "profile-save" original "-" "DSCF0004.JPG" first names
+      retainedBefore <- B.readFile header
+      _ <- runProfile "profile-continue" empty header "DSCF0005.JPG" second []
+      _ <- runProfile "profile-renew" empty header "DSCF0001.JPG" second []
+      _ <- runProfile "profile-empty-cont" empty header "DSCF0001.JPG" second []
+      _ <- runProfile "profile-failure" original "-" "DSCF0004.JPG" first names
+      check "retained input header stays unchanged across independent processes" . (== retainedBefore) =<< B.readFile header
+      putStrLn "fresh header backing on second independent card: CONT, RENEW, empty CONT and backup failure checked by independent extraction"
