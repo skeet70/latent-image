@@ -15,6 +15,8 @@ use xm1_vendor_protocol::filesystem_worker::{SectorFileWorker, WorkerReply, comp
 
 pub use xm1_dcf_numbering::numbering::Pair as NumberPair;
 
+pub mod capture_save;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectorSaveError {
     Catalog(CatalogError),

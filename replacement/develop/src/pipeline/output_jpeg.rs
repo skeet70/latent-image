@@ -1,5 +1,8 @@
 use super::shared::{Address32, ByteOffset};
 use core::ptr::{read_volatile, write_volatile};
+#[path = "../ordinary_scatter.rs"]
+mod ordinary_scatter;
+use ordinary_scatter::{ordinary_scatter, Entry, Part};
 
 #[derive(Clone, Copy)]
 #[repr(transparent)]
@@ -215,27 +218,29 @@ pub unsafe extern "C" fn xm1_pipeline_image_prepare_output_planes(job: OutputJob
 #[no_mangle]
 pub unsafe extern "C" fn xm1_pipeline_image_build_scatter_list(list: ScatterList, image: ImageWork) {
     unsafe {
-        let mut count = 0;
-        if word(image.0, 0xf2fc) == 1 {
+        let final_slot = if word(image.0, 0xf2fc) == 1 {
             store(list.0, 8, word(image.0, 0xf310));
             let mut total = 0u32;
             for offset in [0xf324, 0xf328, 0xf32c, 0xf330, 0xf334] { total = total.wrapping_add(word(image.0, offset)); }
             store(list.0, 12, total);
+            1
         } else {
-            for (address, size, include) in [(0, 8, true), (0x180, 0x188, true), (0x2d8, 0x2e0, word(image.0, 0x424) == 1)] {
-                if include {
-                    let data = word(image.0, address);
-                    let size = word(image.0, size);
-                    store(list.0, (count + 1) * 8, data);
-                    store(list.0, (count + 1) * 8 + 4, size);
-                    if data != 0 && size != 0 { count += 1; }
-                }
-            }
-            store(list.0, (count + 1) * 8, word(image.0, 0x38));
-            store(list.0, (count + 1) * 8 + 4, word(image.0, 0x40));
-        }
-        store(list.0, (count + 2) * 8, 0);
-        store(list.0, (count + 2) * 8 + 4, 0);
+            ordinary_scatter(word(image.0, 0x424) == 1, |part| {
+                let (address, size) = match part {
+                    Part::Header => (0, 8),
+                    Part::Scan => (0x180, 0x188),
+                    Part::Secondary => (0x2d8, 0x2e0),
+                    Part::Final => (0x38, 0x40),
+                };
+                let data = word(image.0, address);
+                Entry { data, present: data != 0, bytes: word(image.0, size) }
+            }, |slot, entry| {
+                store(list.0, slot * 8, entry.data);
+                store(list.0, slot * 8 + 4, entry.bytes);
+            })
+        };
+        store(list.0, (final_slot + 1) * 8, 0);
+        store(list.0, (final_slot + 1) * 8 + 4, 0);
         store(list.0, 0x88, 0);
     }
 }

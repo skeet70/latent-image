@@ -1,6 +1,8 @@
 #![no_std]
 
 mod save_stage;
+mod ordinary_scatter;
+pub mod still_output;
 use xm1_save_file_machine::machine::{SaveSession, SaveWorker};
 use xm1_save_portable::contract::{DescriptorBank, RawStatus, SaveKind, SaveReturn, StorageVariant};
 use xm1_save_portable::{facade, session::{SessionContext, SessionError, SessionServices}};

@@ -14,6 +14,37 @@ mod ports;
 mod machine;
 #[path = "../../dcf_numbering/src/numbering.rs"]
 mod numbering;
+#[path = "../src/ordinary_scatter.rs"]
+mod ordinary_scatter;
+
+#[test]
+fn ordinary_scatter_keeps_presence_and_extent_distinct_until_final_slot() {
+    use ordinary_scatter::{ordinary_scatter, Entry, Part};
+    let mut emitted = Vec::new();
+    let final_slot = ordinary_scatter(true, |part| {
+        let (data, bytes) = match part {
+            Part::Header => (0, 31),
+            Part::Scan => (20, 0),
+            Part::Secondary => (30, 12),
+            Part::Final => (40, 0),
+        };
+        Entry { data, present: data != 0, bytes }
+    }, |slot, entry| emitted.push((slot, entry.data, entry.bytes)));
+    assert_eq!(emitted, [(1, 0, 31), (1, 20, 0), (1, 30, 12), (2, 40, 0)]);
+    assert_eq!(final_slot, 2);
+    emitted.clear();
+    let final_slot = ordinary_scatter(false, |part| {
+        let (data, bytes) = match part {
+            Part::Header => (10, 31),
+            Part::Scan => (20, 12),
+            Part::Secondary => panic!("unselected secondary scatter lane"),
+            Part::Final => (0, 17),
+        };
+        Entry { data, present: data != 0, bytes }
+    }, |slot, entry| emitted.push((slot, entry.data, entry.bytes)));
+    assert_eq!(emitted, [(1, 10, 31), (2, 20, 12), (3, 0, 17)]);
+    assert_eq!(final_slot, 3);
+}
 
 use contract::*;
 use machine::{Extension, Fault, Guest, Message, OpenMode, Request, State, Task, Worker, RECORD, SAVED_PATH};

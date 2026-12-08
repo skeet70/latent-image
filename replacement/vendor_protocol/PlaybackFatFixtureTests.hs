@@ -223,6 +223,21 @@ main = do
           putStrLn (phase ++ ": mtools confirms exact names, sizes, attributes and complete bytes of " ++ show savedNames)
     verifySaved "save" saved "saved"
     verifySaved "save-session" savedBySession "saved-by-session"
+    let captured = root </> "captured-by-output-lease.img"
+        captureControls = root </> "capture-controls.img"
+        captureInterrupted = root </> "capture-interrupted.img"
+    verifySaved "capture-save" captured "captured-by-output-lease"
+    putStr =<< invoke "capture-controls" original captureControls saveFrames
+    check "refused and cancelled producer events leave full card unchanged" . (== before) =<< B.readFile captureControls
+    putStr =<< invoke "capture-interrupted" original captureInterrupted saveFrames
+    (captureInterruptedBytes, captureInterruptedVolume) <- mountFixture probe captureInterrupted
+    check "retired interrupted capture output keeps geometry" (captureInterruptedVolume == volume)
+    checkFatCopies captureInterruptedBytes captureInterruptedVolume
+    checkListing mdir root captureInterrupted names
+    extractAll mcopy root captureInterrupted "capture-interrupted" names
+    putStr =<< invoke "capture-short-write" original "-" saveFrames
+    putStr =<< invoke "capture-close-failed" original "-" saveFrames
+    check "capture handoff controls never mutate input card" . (== before) =<< B.readFile original
 
     -- Protect a newly numbered JPEG, then reopen and restore it in a fresh process.
     let savedProtected = root </> "numbered-protected.img"
