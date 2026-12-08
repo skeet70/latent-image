@@ -389,6 +389,8 @@ pub mod record_statistics_windows;
 #[cfg(target_arch = "arm")]
 pub mod record_task43;
 pub mod record_task43_application;
+#[path = "../../task1_actor/events.rs"]
+pub mod ui_events;
 #[cfg(target_arch = "arm")]
 pub mod record_task43_aux_adjustment;
 #[cfg(target_arch = "arm")]
