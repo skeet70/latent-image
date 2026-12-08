@@ -6,6 +6,8 @@ pub mod font_core;
 pub mod framework;
 pub mod permit;
 mod pipeline;
+mod save_stage;
+use save_stage::{SaveRequest, StorageResult};
 
 #[derive(Clone, Copy)]
 struct Context(*mut u8);
@@ -25,21 +27,6 @@ struct PlanIndex(u8);
 #[repr(u32)]
 #[derive(Clone, Copy)]
 enum Stage { Idle = 0, Running = 1, Suspended = 2 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum SaveRequest { Primary, Secondary, Raw, Combined, Other(u32) }
-
-impl SaveRequest {
-    fn parse(word: u32) -> Self {
-        match word { 0 => Self::Primary, 1 => Self::Secondary, 2 => Self::Raw, 4 => Self::Combined, other => Self::Other(other) }
-    }
-    fn word(self) -> u32 {
-        match self { Self::Primary => 0, Self::Secondary => 1, Self::Raw => 2, Self::Combined => 4, Self::Other(word) => word }
-    }
-    fn step(self) -> u32 {
-        match self { Self::Raw => 0x32, Self::Combined => 0x33, Self::Secondary => 0x34, _ => 0x35 }
-    }
-}
 
 enum Command { Pipeline(pipeline::PipelineStep), Save(SaveRequest), Wait(u8), Post, Finish, Unassigned }
 
@@ -168,49 +155,69 @@ pub unsafe extern "C" fn xm1_develop_wait_step(context: *mut u8, step: u32) -> i
     unsafe { capture::rb_capture_step_wait(context, plan) }
 }
 
-unsafe fn complete_save(context: Context, plan: *const capture::StepPlan, completed: bool, status_out: *mut i32) -> i32 {
-    let result = unsafe { framework::xm1_develop_complete(context.0, plan, completed as i32) };
-    let output = if completed { unsafe { read_volatile(status_out) } } else { 1 };
-    unsafe { write_volatile(status_out, output); }
-    result
+struct DevelopSaveServices {
+    context: Context,
+    plan: *const capture::StepPlan,
+    status_out: *mut i32,
 }
 
+impl save_stage::Services for DevelopSaveServices {
+    fn admitted(&mut self, kind: SaveRequest) -> bool {
+        unsafe {
+            framework::xm1_develop_precondition(self.context.0, kind.word()) != 0
+                && (kind != SaveRequest::Combined || self.context.frame_word(0x322c) == 2)
+        }
+    }
+
+    fn advance(&mut self) {
+        unsafe { framework::xm1_develop_store(self.context.0, read_volatile((self.plan as *const u32).add(4))); }
+    }
+
+    fn initialize_status(&mut self) {
+        unsafe { write_volatile(self.status_out, 1); }
+    }
+
+    fn begin(&mut self) -> i32 {
+        unsafe { framework::xm1_develop_begin(self.context.0, self.plan) }
+    }
+
+    fn bypass_storage(&mut self) -> bool {
+        if unsafe { self.context.frame_word(0x27cc) } != 0 { return true; }
+        let mut numbering = 0u32;
+        let mut storage = 0u32;
+        unsafe { develop_numbering(1, &mut numbering); develop_numbering(2, &mut storage); }
+        numbering & 1 != 0 || storage == 7 || unsafe { xm1_develop_loadtest_setting() } == 0xa8
+    }
+
+    fn storage_ready(&mut self) -> bool {
+        unsafe { self.context.frame_word(0x27c8) != 0 }
+    }
+
+    fn save(&mut self, kind: SaveRequest) -> StorageResult {
+        let mut status = 0;
+        let saved = unsafe { xm1_save_facade(self.context.frame().cast::<u32>(), kind.word() as i32, &mut status) };
+        StorageResult { completed: saved == 1, status }
+    }
+
+    fn trace_end(&mut self, kind: SaveRequest) {
+        let trace = kind == SaveRequest::Combined
+            || (kind == SaveRequest::Raw && unsafe { self.context.frame_word(0x4a8) } == 0)
+            || (kind != SaveRequest::Raw && unsafe { self.context.frame_word(0x4a8) } != 0)
+            || unsafe { self.context.frame_word(0x578) } != 2;
+        if trace { unsafe { xm1_pipeline_image_trace_end(0x06000000); develop_trace_event(1, 0x61); } }
+    }
+
+    fn complete(&mut self, completed: bool) -> i32 {
+        let result = unsafe { framework::xm1_develop_complete(self.context.0, self.plan, completed as i32) };
+        let output = if completed { unsafe { read_volatile(self.status_out) } } else { 1 };
+        unsafe { write_volatile(self.status_out, output); }
+        result
+    }
+}
 
 unsafe fn save_step(context: Context, kind: SaveRequest, status_out: *mut i32) -> i32 {
     let plan = unsafe { framework::xm1_develop_plan_lookup(kind.step(), 13) };
-    if unsafe { framework::xm1_develop_precondition(context.0, kind.word()) } == 0
-        || (kind == SaveRequest::Combined && unsafe { context.frame_word(0x322c) } != 2) {
-        unsafe { framework::xm1_develop_store(context.0, read_volatile((plan as *const u32).add(4))); }
-        return 0;
-    }
-    unsafe { write_volatile(status_out, 1); }
-    let mut status = unsafe { framework::xm1_develop_begin(context.0, plan) };
-    if status != 0 { return status; }
-    if unsafe { context.frame_word(0x27cc) } != 0 {
-        return unsafe { complete_save(context, plan, true, status_out) };
-    }
-    let mut numbering = 0u32;
-    let mut storage = 0u32;
-    unsafe { develop_numbering(1, &mut numbering); develop_numbering(2, &mut storage); }
-    if numbering & 1 != 0 || storage == 7 || unsafe { xm1_develop_loadtest_setting() } == 0xa8 {
-        return unsafe { complete_save(context, plan, true, status_out) };
-    }
-    let saved = if unsafe { context.frame_word(0x27c8) } == 0 {
-        status = 2;
-        0
-    } else {
-        unsafe { xm1_save_facade(context.frame().cast::<u32>(), kind.word() as i32, &mut status) }
-    };
-    let trace = kind == SaveRequest::Combined
-        || (kind == SaveRequest::Raw && unsafe { context.frame_word(0x4a8) } == 0)
-        || (kind != SaveRequest::Raw && unsafe { context.frame_word(0x4a8) } != 0)
-        || unsafe { context.frame_word(0x578) } != 2;
-    if trace { unsafe { xm1_pipeline_image_trace_end(0x06000000); develop_trace_event(1, 0x61); } }
-    if status != 0 {
-        unsafe { framework::xm1_develop_store(context.0, read_volatile((plan as *const u32).add(4))); }
-        return if status == 1 { 1 } else { 2 };
-    }
-    unsafe { complete_save(context, plan, saved == 1, status_out) }
+    save_stage::run(&mut DevelopSaveServices { context, plan, status_out }, kind)
 }
 
 /// # Safety

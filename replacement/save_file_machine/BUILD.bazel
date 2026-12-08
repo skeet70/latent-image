@@ -8,6 +8,8 @@ exports_files([
     "plain-overlay-unit.json",
 ])
 
+exports_files(["src/machine.rs"], visibility = ["//replacement/develop:__pkg__"])
+
 _SOURCES = ["src/machine.rs", "src/stock.rs"]
 
 SAVE_FILE_MACHINE_CONTROLS = [

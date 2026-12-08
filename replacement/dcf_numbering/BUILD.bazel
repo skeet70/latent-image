@@ -5,6 +5,8 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["imports.ld"])
 
+exports_files(["src/numbering.rs"], visibility = ["//replacement/develop:__pkg__"])
+
 _SOURCES = ["src/numbering.rs", "src/stock.rs"]
 
 DCF_CONTROLS = [

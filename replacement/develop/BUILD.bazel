@@ -51,6 +51,27 @@ sh_test(
     srcs = [":pipeline-test-binary"],
 )
 
+genrule(
+    name = "save-lifecycle-test-binary",
+    srcs = [
+        "tests/save_lifecycle.rs",
+        "src/save_stage.rs",
+        "//replacement/save:module",
+        "//replacement/save_file_machine:src/machine.rs",
+        "//replacement/dcf_numbering:src/numbering.rs",
+    ],
+    outs = ["save-lifecycle-tests-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=save_lifecycle_tests $(location tests/save_lifecycle.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    executable = True,
+    testonly = True,
+)
+
+sh_test(
+    name = "save-lifecycle-tests",
+    srcs = [":save-lifecycle-test-binary"],
+)
+
 # Zero-step low-memory reader of a RAM-push attach checkpoint, built against @lab_fujimod_xm1's SDK.
 sh_binary(
     name = "checkpoint-low-prefix",
