@@ -72,7 +72,7 @@ pub fn format(io: &mut impl SectorIo, volume: &mut VolumeDescriptor, control: &F
     }
     let mut buffer = [0; 2048];
     let bytes = usize::from(layout.sector_bytes);
-    let capacity = matches!(layout.formatter, Formatter::Capacity(_));
+    let capacity = matches!(layout.formatter(), Formatter::Capacity(_));
     if capacity {
         let count = if layout.kind == FatKind::Fat32 {
             layout.data_start.0.wrapping_add(u32::from(layout.cluster_sectors))
@@ -125,7 +125,7 @@ pub fn format(io: &mut impl SectorIo, volume: &mut VolumeDescriptor, control: &F
             if !capacity { zero(io, control, start.wrapping_add(1), layout.fat_sectors.0.wrapping_sub(1), &mut buffer)?; }
         }
         if !capacity {
-            let root_count = match layout.formatter {
+            let root_count = match layout.formatter() {
                 Formatter::Tables(index) => u32::from(crate::filesystem_format::TABLE_ROOT_PAGES[usize::from(index)]),
                 Formatter::Small => 0x2000 / u32::from(layout.sector_bytes),
                 _ => u32::from(layout.root_entries) * 32 / u32::from(layout.sector_bytes),

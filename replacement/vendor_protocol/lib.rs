@@ -53,6 +53,7 @@ pub mod filesystem_exfat;
 pub mod filesystem_file_cpu;
 pub mod filesystem_format;
 pub mod filesystem_ftl;
+pub mod filesystem_mount;
 pub mod filesystem_runtime;
 pub mod filesystem_service;
 pub mod filesystem_worker;

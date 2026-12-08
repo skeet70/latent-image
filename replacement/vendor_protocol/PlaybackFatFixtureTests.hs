@@ -56,18 +56,21 @@ makeFrame ffmpeg root frame = do
   bytes <- B.readFile path
   putStrLn (filename frame ++ ": " ++ show (width frame, height frame) ++ ", " ++ show (B.length bytes) ++ " encoded bytes")
 
-mountFixture :: FilePath -> IO (B.ByteString, Volume)
-mountFixture path = do
+mountFixture :: FilePath -> FilePath -> IO (B.ByteString, Volume)
+mountFixture probe path = do
   bytes <- B.readFile path
   volume <- either (ioError . userError) pure (mountRom bytes)
-  check "mformat generated a 16 MiB FAT16 superfloppy with two 512-byte-sector FAT copies"
-    (B.length bytes == 16 * 1024 * 1024 && fatKind volume == Fat16 && B.index bytes 11 == 0 &&
+  check "mformat generated a FAT16 superfloppy with two 512-byte-sector FAT copies"
+    (fatKind volume == Fat16 && B.index bytes 11 == 0 &&
      B.index bytes 12 == 2 && B.index bytes 16 == 2 && firstFat volume > 0 &&
      even (rootLocation volume - firstFat volume))
+  actual <- runTool probe ["geometry", path, "-"]
+  check ("production mount agrees with independent geometry: " ++ actual)
+    (words actual == geometryFields volume)
   pure (bytes, volume)
 
-geometryArgs :: Volume -> [String]
-geometryArgs volume = map show
+geometryFields :: Volume -> [String]
+geometryFields volume = map show
   [firstFat volume, rootLocation volume, dataStart volume, clusterSectors volume, clusterLimit volume, rootEntries volume]
 
 attributes :: FilePath -> FilePath -> [FilePath] -> IO [String]
@@ -124,7 +127,9 @@ oneProtectionBit before after = do
 main :: IO ()
 main = do
   [probe, mformat, mmd, mcopy, mdir, mattrib, ffmpeg] <- getArgs >>= mapM makeAbsolute
-  withScratch $ \root -> do
+  let layouts = [(["-t", "256", "-h", "4", "-n", "32", "-c", "1"], 16 * 1024 * 1024, 1),
+                 (["-t", "288", "-h", "8", "-n", "32", "-c", "4", "-r", "16"], 36 * 1024 * 1024, 4)]
+  forM_ layouts $ \(formatArgs, expectedBytes, expectedSpc) -> withScratch $ \root -> do
     let original = root </> "original.img"
         protected = root </> "protected.img"
         restored = root </> "restored.img"
@@ -133,25 +138,27 @@ main = do
         cancelled = root </> "cancelled.img"
         names = map filename frames ++ ["NOTE.TXT"]
         frameArgs frame = [root </> filename frame, show (width frame), show (height frame)]
-        invoke operation input output volume selected =
-          runTool probe ([operation, input, output] ++ geometryArgs volume ++ concatMap frameArgs selected)
+        invoke operation input output selected =
+          runTool probe ([operation, input, output] ++ concatMap frameArgs selected)
     forM_ (frames ++ saveFrames) (makeFrame ffmpeg root)
     B.writeFile (root </> "NOTE.TXT") "independent non-JPEG marker\n"
-    _ <- runTool mformat ["-i", original, "-C", "-t", "256", "-h", "4", "-n", "32", "-c", "1", "::"]
+    _ <- runTool mformat (["-i", original, "-C"] ++ formatArgs ++ ["::"])
     _ <- runTool mmd ["-i", original, "::/DCIM"]
     _ <- runTool mmd ["-i", original, "::/DCIM/100_FUJI"]
     forM_ names $ \name -> do
       _ <- runTool mcopy ["-i", original, root </> name, member name]
       pure ()
     checkListing mdir root original names
-    (before, volume) <- mountFixture original
+    (before, volume) <- mountFixture probe original
+    check "fixture has requested distinct size and cluster geometry"
+      (B.length before == expectedBytes && clusterSectors volume == expectedSpc)
     putStrLn ("parsed FAT geometry: " ++ show volume)
     beforeFlags <- attributes mattrib original names
     check "initial frames are not protected" (all ('R' `notElem`) beforeFlags)
     extractAll mcopy root original "original" names
 
-    putStr =<< invoke "protect" original protected volume frames
-    (protectedBytes, protectedVolume) <- mountFixture protected
+    putStr =<< invoke "protect" original protected frames
+    (protectedBytes, protectedVolume) <- mountFixture probe protected
     check "protected media has the same parsed geometry" (protectedVolume == volume)
     offset <- oneProtectionBit before protectedBytes
     afterFlags <- attributes mattrib protected names
@@ -159,8 +166,8 @@ main = do
     check "mtools sees protection of only the selected second JPEG" (afterFlags == expectedFlags)
     extractAll mcopy root protected "protected" names
 
-    putStr =<< invoke "unprotect" protected restored protectedVolume frames
-    (restoredBytes, restoredVolume) <- mountFixture restored
+    putStr =<< invoke "unprotect" protected restored frames
+    (restoredBytes, restoredVolume) <- mountFixture probe restored
     check "unprotected media has the same parsed geometry" (restoredVolume == volume)
     check "unprotect restores the complete original image" (restoredBytes == before)
     check "independent input image was not modified" . (== before) =<< B.readFile original
@@ -175,11 +182,11 @@ main = do
     let added = map filename saveFrames
         savedNames = names ++ added
         verifySaved operation image phase = do
-          putStr =<< invoke operation original image volume saveFrames
-          (savedBytes, savedVolume) <- mountFixture image
+          putStr =<< invoke operation original image saveFrames
+          (savedBytes, savedVolume) <- mountFixture probe image
           check "saved media keeps the same parsed geometry" (savedVolume == volume)
           checkFatCopies savedBytes savedVolume
-          putStr =<< invoke "verify-saves" image "-" savedVolume (frames ++ saveFrames)
+          putStr =<< invoke "verify-saves" image "-" (frames ++ saveFrames)
           checkListing mdir root image savedNames
           savedFlags <- attributes mattrib image savedNames
           check "preexisting attributes unchanged and new JPEGs archive only"
@@ -189,24 +196,41 @@ main = do
           putStrLn (phase ++ ": mtools confirms exact names, sizes, attributes and complete bytes of " ++ show savedNames)
     verifySaved "save" saved "saved"
     verifySaved "save-session" savedBySession "saved-by-session"
-    putStr =<< invoke "save-interrupted" original cancelled volume saveFrames
-    (cancelledBytes, cancelledVolume) <- mountFixture cancelled
+
+    -- Protect a newly numbered JPEG, then reopen and restore it in a fresh process.
+    let savedProtected = root </> "numbered-protected.img"
+        savedRestored = root </> "numbered-restored.img"
+        allFrames = frames ++ saveFrames
+    (sessionBytes, sessionVolume) <- mountFixture probe savedBySession
+    putStr =<< invoke "protect" savedBySession savedProtected allFrames
+    (sessionProtected, sessionProtectedVolume) <- mountFixture probe savedProtected
+    check "numbered protection preserves mounted geometry" (sessionProtectedVolume == sessionVolume)
+    _ <- oneProtectionBit sessionBytes sessionProtected
+    numberedFlags <- attributes mattrib savedProtected savedNames
+    check "mtools sees protection on the first newly numbered file only" (numberedFlags == beforeFlags ++ ["AR", "A"])
+    extractAll mcopy root savedProtected "numbered-protected" savedNames
+    putStr =<< invoke "unprotect" savedProtected savedRestored allFrames
+    (sessionRestored, _) <- mountFixture probe savedRestored
+    check "numbered protection round-trip restores the whole image" (sessionRestored == sessionBytes)
+
+    putStr =<< invoke "save-interrupted" original cancelled saveFrames
+    (cancelledBytes, cancelledVolume) <- mountFixture probe cancelled
     check "cancelled media keeps geometry" (cancelledVolume == volume)
     checkFatCopies cancelledBytes cancelledVolume
     checkListing mdir root cancelled names
     cancelledFlags <- attributes mattrib cancelled names
     check "interrupted successful save deletes only the new JPEGs" (cancelledFlags == beforeFlags)
     extractAll mcopy root cancelled "cancelled" names
-    putStr =<< invoke "save-refused" original "-" volume saveFrames
-    putStr =<< invoke "save-close-failed" original "-" volume saveFrames
+    putStr =<< invoke "save-refused" original "-" saveFrames
+    putStr =<< invoke "save-close-failed" original "-" saveFrames
     check "input image remains unchanged after the failure controls" . (== before) =<< B.readFile original
 
     let verifyNumbered operation input folder expected oldNames = do
           let output = root </> (operation ++ ".img")
               directory = "::/DCIM/" ++ folder ++ "/"
-          (inputBytes, inputVolume) <- mountFixture input
-          putStr =<< invoke operation input output inputVolume saveFrames
-          (outputBytes, outputVolume) <- mountFixture output
+          (inputBytes, inputVolume) <- mountFixture probe input
+          putStr =<< invoke operation input output saveFrames
+          (outputBytes, outputVolume) <- mountFixture probe output
           check "numbered save preserves geometry" (outputVolume == inputVolume)
           checkFatCopies outputBytes outputVolume
           listing <- runTool mdir ["-i", output, "-b", directory]
@@ -239,10 +263,10 @@ main = do
 
     B.writeFile ambiguous before
     _ <- runTool mmd ["-i", ambiguous, "::/DCIM/103_TEST"]
-    putStr =<< invoke "numbering-ambiguous" ambiguous "-" volume saveFrames
+    putStr =<< invoke "numbering-ambiguous" ambiguous "-" saveFrames
     B.writeFile limit before
     _ <- runTool mmd ["-i", limit, "::/DCIM/999_FUJI"]
     _ <- runTool mcopy ["-i", limit, priorPhoto, "::/DCIM/999_FUJI/DSCF9999.JPG"]
-    putStr =<< invoke "numbering-limit" limit "-" volume saveFrames
-    putStr =<< invoke "numbering-mode" original "-" volume saveFrames
-    putStr =<< invoke "numbering-occupied" original "-" volume saveFrames
+    putStr =<< invoke "numbering-limit" limit "-" saveFrames
+    putStr =<< invoke "numbering-mode" original "-" saveFrames
+    putStr =<< invoke "numbering-occupied" original "-" saveFrames
