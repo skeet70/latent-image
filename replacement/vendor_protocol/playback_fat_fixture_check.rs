@@ -1,12 +1,12 @@
-//! Host-only consumer of a separately formatted FAT16 image and its parsed geometry.
+//! Host-only consumer of a separately formatted FAT16 image.
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
-use std::num::NonZeroU16;
 use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, CreateKind, Drive, EntryName, MediaPath};
 use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, OpenMode, WriteOutcome};
-use xm1_vendor_protocol::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
+use xm1_vendor_protocol::filesystem_format::{FormatError, Layout, Sector, SectorCount};
+use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
 use xm1_vendor_protocol::playback_browse::{Direction, PhotoSource, PlaybackBrowse};
 use xm1_develop_save::{SaveRequest, Services as DevelopServices};
@@ -29,34 +29,11 @@ fn regular_file(path: &str) -> Vec<u8> {
 
 fn number(value: &str) -> u32 { value.parse().unwrap() }
 
-fn mounted_layout(words: &[String], bytes: usize) -> Layout {
-    let [first_fat, root, data, cluster_sectors, cluster_limit, root_entries] =
-        core::array::from_fn::<_, 6, _>(|index| number(&words[index]));
-    let sectors = SectorCount(u32::try_from(bytes / 512).unwrap());
-    let volume = VolumeDescriptor {
-        sectors,
-        geometry: Geometry { cylinders: 256, heads: NonZeroU16::new(4).unwrap(), sectors_per_track: NonZeroU16::new(32).unwrap() },
-        format: FormatClass::Capacity, write_state: WriteState(0), metadata_status: MetadataStatus(0),
-        sector_bytes: 512, layout: None, next_free: Cluster(2), free_count: 0,
-    };
-    // Layout::select supplies only the formatter's private fields. No mounted free-space
-    // descriptor is consumed: FileCpu checks and allocates against the actual FAT.
-    // All fields used for mounted sector I/O come from the independent parser or the
-    // known superfloppy/two-FAT fixture contract.
-    let mut layout = Layout::select(&volume).unwrap();
-    layout.kind = FatKind::Fat16;
-    layout.partition = Sector(0);
-    layout.volume_sectors = sectors;
-    layout.sector_bytes = 512;
-    layout.cluster_sectors = u16::try_from(cluster_sectors).unwrap();
-    layout.reserved_sectors = u16::try_from(first_fat).unwrap();
-    layout.fat_sectors = SectorCount((root - first_fat) / 2);
-    layout.fat_start = Sector(first_fat);
-    layout.data_start = Sector(data);
-    layout.root = Cluster(root);
-    layout.root_entries = u16::try_from(root_entries).unwrap();
-    layout.clusters = cluster_limit - 2;
-    layout
+fn mounted_layout(image: &mut [u8]) -> Layout {
+    assert_eq!(image.len() % 512, 0);
+    let backing = SectorCount(u32::try_from(image.len() / 512).unwrap());
+    let mut volume = HostVolume::adopt(image, 512).unwrap();
+    mount_fat16(&mut volume, backing, Drive::parse(b'A').unwrap()).unwrap().layout()
 }
 
 fn read_frame(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
@@ -86,32 +63,34 @@ fn read_frame(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>
 fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], protect: bool) {
     let drive = Drive::parse(b'A').unwrap();
     let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
+    let selected_index = frames.len() - 2;
     {
         let mut volume = HostVolume::adopt(image, 512).unwrap();
         let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
         let mut files = FileCpu::new(layout, None).unwrap();
         let mut browse = PlaybackBrowse::open(&mut catalog, directory, None).unwrap();
-        for index in [2, 1, 0] {
-            read_frame(&browse, &mut catalog, &mut files, &frames[index], index == 1 && !protect);
+        for index in (0..frames.len()).rev() {
+            read_frame(&browse, &mut catalog, &mut files, &frames[index], index == selected_index && !protect);
             if index != 0 { browse.step(&mut catalog, Direction::Previous).unwrap().unwrap(); }
         }
         assert_eq!(browse.step(&mut catalog, Direction::Previous).unwrap(), None);
-        for index in [1, 2] {
+        for index in 1..frames.len() {
             browse.step(&mut catalog, Direction::Next).unwrap().unwrap();
-            read_frame(&browse, &mut catalog, &mut files, &frames[index], index == 1 && !protect);
+            read_frame(&browse, &mut catalog, &mut files, &frames[index], index == selected_index && !protect);
         }
         assert_eq!(browse.step(&mut catalog, Direction::Next).unwrap(), None);
-        let selected = browse.select(&mut catalog, &frames[1].name).unwrap();
+        let selected = browse.select(&mut catalog, &frames[selected_index].name).unwrap();
         assert_eq!(selected.attributes.protected(), !protect);
         let updated = browse.protect_current(&mut catalog, protect).unwrap();
         assert_eq!(updated.attributes.raw(), (selected.attributes.raw() & !1) | u16::from(protect));
-        read_frame(&browse, &mut catalog, &mut files, &frames[1], protect);
+        read_frame(&browse, &mut catalog, &mut files, &frames[selected_index], protect);
     }
+    assert_eq!(mounted_layout(image), layout);
     let mut volume = HostVolume::adopt(image, 512).unwrap();
     let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
     let mut files = FileCpu::new(layout, None).unwrap();
-    let browse = PlaybackBrowse::open(&mut catalog, directory, Some(&frames[1].name)).unwrap();
-    read_frame(&browse, &mut catalog, &mut files, &frames[1], protect);
+    let browse = PlaybackBrowse::open(&mut catalog, directory, Some(&frames[selected_index].name)).unwrap();
+    read_frame(&browse, &mut catalog, &mut files, &frames[selected_index], protect);
 }
 
 fn save(image: &mut [u8], layout: Layout, frames: &[Frame]) {
@@ -438,10 +417,15 @@ fn verify_saves(image: &mut [u8], layout: Layout, frames: &[Frame]) {
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert!(args.len() >= 12 && (args.len() - 9) % 3 == 0);
+    assert!(args.len() >= 3 && (args.len() - 3) % 3 == 0);
     let mut image = regular_file(&args[1]);
-    let layout = mounted_layout(&args[3..9], image.len());
-    let frames: Vec<_> = args[9..].chunks_exact(3).map(|fields| {
+    let layout = mounted_layout(&mut image);
+    if args[0] == "geometry" {
+        println!("{} {} {} {} {} {}", layout.fat_start.0, layout.root.0, layout.data_start.0,
+            layout.cluster_sectors, layout.clusters + 2, layout.root_entries);
+        return;
+    }
+    let frames: Vec<_> = args[3..].chunks_exact(3).map(|fields| {
         let name = EntryName::parse(Path::new(&fields[0]).file_name().unwrap().to_str().unwrap()).unwrap();
         let bytes = regular_file(&fields[0]);
         assert!(bytes.len() > usize::from(layout.cluster_sectors) * usize::from(layout.sector_bytes));
@@ -449,10 +433,10 @@ fn main() {
     }).collect();
     match args[0].as_str() {
         "protect" | "unprotect" => {
-            assert_eq!(frames.len(), 3);
+            assert!(frames.len() >= 3);
             let protect = args[0] == "protect";
             exercise(&mut image, layout, &frames, protect);
-            println!("{}: selected frame read-only={}, three complete JPEG streams and catalog reopen checked", args[0], protect);
+            println!("{}: selected frame read-only={}, {} complete JPEG streams and catalog reopen checked", args[0], protect, frames.len());
         }
         "save" => {
             assert!(frames.len() >= 2);
