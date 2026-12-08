@@ -35,6 +35,7 @@ mod outputs;
 mod packed_software;
 mod preparation;
 mod processing;
+mod preview_publication;
 mod profile_calibration;
 mod redeye;
 mod redeye_backend;
