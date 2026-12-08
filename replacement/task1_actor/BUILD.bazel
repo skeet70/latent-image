@@ -7,6 +7,12 @@ xm1_rust_staticlib(
     name = "task1-actor-rust",
     src = "src.rs",
     crate_name = "xm1_task1_actor",
+    data = ["events.rs"],
+)
+
+filegroup(
+    name = "event-source",
+    srcs = ["events.rs"],
 )
 
 xm1_rust_elf(

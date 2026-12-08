@@ -2,6 +2,8 @@
 
 use core::ptr::{read_volatile, write_volatile};
 
+pub mod events;
+
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! { loop { core::hint::spin_loop(); } }
 
@@ -101,10 +103,9 @@ unsafe fn clear_command() {
 }
 
 unsafe fn accept_received(held: bool) -> bool {
-    let command = word(0x944580);
-    if command & !0xc0 < 0x600 {
-        write_volatile(0x944588 as *mut u16, (command & 0xc0) as u16);
-        store(0x944580, command & !0xc0);
+    if let Some((command, modifiers)) = events::low_command(word(0x944580)) {
+        write_volatile(0x944588 as *mut u16, modifiers);
+        store(0x944580, command);
         low_command();
     }
     command_service();
@@ -159,16 +160,14 @@ pub unsafe extern "C" fn xm1_task1_actor() -> ! {
         store(0x94f5e0, 0);
         let held = read_volatile(0x949dd4 as *const u8) != 0;
         site!("c22fb4");
-        let dispatch = if !held && pending() {
-            true
-        } else {
+        let dispatch = events::dispatch(&mut (), held, |_| pending(), |_| {
             let request = Receive {
                 operation: ReceiveOperation::Block,
                 command: 0x944580 as *mut u32,
                 argument: 0x944584 as *mut u32,
                 payload: 0x94458c as *mut u32,
             };
-            let status = if held {
+            if held {
                 let status = receive(&request);
                 site!("c22fd8");
                 status
@@ -176,9 +175,8 @@ pub unsafe extern "C" fn xm1_task1_actor() -> ! {
                 let status = receive(&request);
                 site!("c23150");
                 status
-            };
-            status == 0 && accept_received(held)
-        };
+            }
+        }, |_, held| accept_received(held));
         if dispatch {
             site!("c231fc");
             after_first();

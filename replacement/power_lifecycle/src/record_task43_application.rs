@@ -2,6 +2,7 @@
 
 use crate::callback_registry::{registry as callbacks, CallbackError, CallbackWord};
 use crate::shutdown::{KernelStatus, QueueId, RequestId, ServiceMessage, ShutdownRtos, TaskId, UiRouting};
+use crate::ui_events::{is_notification, next_notification_sequence};
 
 pub type ApplicationCallback = crate::callback_slots::Application;
 
@@ -76,12 +77,12 @@ impl ApplicationDispatcher {
             UiRouting::Primary if event & 0x900 != 0 => QueueId(7),
             UiRouting::Primary | UiRouting::Other => QueueId(1),
         };
-        if event == 0x82e && destination == QueueId(1) {
-            if self.gate.issued != self.gate.consumed {
+        if is_notification(event) && destination == QueueId(1) {
+            let Some(next) = next_notification_sequence(self.gate.issued.0, self.gate.consumed.0) else {
                 marker(ApplicationMarker::GateOccupied);
                 return Ok(());
-            }
-            self.gate.issued.0 = self.gate.issued.0.wrapping_add(1);
+            };
+            self.gate.issued = SequenceNumber(next);
         }
         let result = rtos.post(ServiceMessage { operation: RequestId(0), sender, destination, payload: record });
         if event == 0x91b && self.first_request_task.0 == 0 {
@@ -161,13 +162,13 @@ pub unsafe extern "C" fn xm1_power_record_helper_72b680(record: u32) -> i32 {
     let primary = word(0x9134f8) == 1;
     let event = word(record as usize);
     let destination = if primary && event & 0x900 != 0 { 7 } else { 1 };
-    if event == 0x82e && destination == 1 {
+    if is_notification(event) && destination == 1 {
         let issued = word(0x9121bc);
-        if issued != word(0x9134c4) {
+        let Some(next) = next_notification_sequence(issued, word(0x9134c4)) else {
             unsafe { xm1_power_record_application_gate_marker() };
             return 0;
-        }
-        put_word(0x9121bc, issued.wrapping_add(1));
+        };
+        put_word(0x9121bc, next);
     }
     let packet = crate::record_task43::StorageMessage { code: 0, task, destination, length: 76, payload: record };
     let status = unsafe { xm1_pipeline_image_send_message(u32::from(destination), &packet) };
