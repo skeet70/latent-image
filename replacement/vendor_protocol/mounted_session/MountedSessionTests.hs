@@ -91,6 +91,44 @@ main = do
     retainedHeader 4 afterCold
     check "cold capture settings body remains the accepted backing bytes" (B.drop 16 afterCold == B.drop 16 coldBacking)
     _ <- invoke "blocked" erased "-" retained "-" survivor
+    let number op label input prior expected = do
+          let output = root </> (label ++ ".img")
+              backing = root </> (label ++ "-settings")
+          _ <- invoke op input output prior backing "-"
+          retainedHeader expected =<< B.readFile backing
+          inputCard <- B.readFile input
+          check (label ++ ": configuration/reservation did not mutate card") . (== inputCard) =<< B.readFile output
+          removeFile output
+          pure backing
+        unchanged label prior next = do
+          previousBacking <- B.readFile prior
+          check (label ++ ": no retained header/body writes") . (== previousBacking) =<< B.readFile next
+    cont <- number "number-seed-cont" "number-cont" erased retained 3
+    contCold <- number "number-cont-cold" "number-cont-cold" erased cont 3
+    unchanged "CONT cold load and abandoned candidate" cont contCold
+    contAgain <- number "number-cont-cold" "number-cont-again" erased contCold 3
+    unchanged "CONT repeated cold load" contCold contAgain
+    renew <- number "number-renew-assign" "number-renew" erased cont 3
+    renewCold <- number "number-renew-cold" "number-renew-cold" erased renew 3
+    unchanged "RENEW cold load and abandoned candidate" renew renewCold
+    renewAgain <- number "number-renew-cold" "number-renew-again" erased renewCold 3
+    unchanged "RENEW repeated cold load" renewCold renewAgain
+    reset <- number "number-change-renew" "number-reset" erased cont 0
+    resetCold <- number "number-renew-after-reset" "number-reset-cold" erased reset 0
+    unchanged "accepted RENEW reset survives cold load" reset resetCold
+    changedCont <- number "number-change-cont" "number-changed-cont" erased reset 1
+    changedContCold <- number "number-cont-after-change" "number-changed-cont-cold" erased changedCont 1
+    unchanged "accepted CONT scanned pair survives cold load" changedCont changedContCold
+    refused <- number "number-refused" "number-refused" erased cont 3
+    unchanged "refused body write preserves old backing" cont refused
+    refusedCold <- number "number-cont-cold" "number-refused-cold" erased refused 3
+    unchanged "refused body write reopens CONT" refused refusedCold
+    let ambiguous = root </> "number-ambiguous-input.img"
+    B.writeFile ambiguous erasedBytes
+    _ <- runTool mmd ["-i", ambiguous, "::/DCIM/101_OTHER"]
+    ambiguousBacking <- number "number-ambiguous" "number-ambiguous" ambiguous cont 3
+    ambiguousCold <- number "number-renew-cold" "number-ambiguous-cold" erased ambiguousBacking 3
+    unchanged "lower configuration refusal separate from accepted body" ambiguousBacking ambiguousCold
     check "original independently formatted card unchanged" . (== before) =<< B.readFile original
     check "cold and blocked probes did not modify their input card" . (== erasedBytes) =<< B.readFile erased
     check "cold and blocked probes did not modify their retained settings input" . (== coldBacking) =<< B.readFile retained
