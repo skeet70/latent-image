@@ -1,6 +1,6 @@
 # Exif writer interface (X-M1 1.50)
 
-The block step 1 of the [capture save path](capture-save-path.md) writes: `metadata_write_exif_header` `0x011db098` in overlay 46 of the plain image (`plain-01100000.bin` sha256 `ee211bda…d2889d`, base `0x01100000`) and `metadata_finish_exif` `0x011db188`. Everything here is read from the A32 bytes; the x70view decomp (`55436fc85c`) served as a reading aid. The owned unit is [`replacement/exif_writer`](../replacement/exif_writer/).
+The block step 1 of the [capture save path](capture-save-path.md) writes: `metadata_write_exif_header` `0x011db098` in overlay 46 of the plain image (`plain-01100000.bin` sha256 `ee211bda…d2889d`, base `0x01100000`) and `metadata_finish_exif` `0x011db188`. The original interface is read from the A32 bytes; the x70view decomp (`55436fc85c`) served as a reading aid. The owned unit is [`replacement/exif_writer`](../replacement/exif_writer/); current source changes and their host evidence are identified separately.
 
 ## Inputs
 
@@ -17,11 +17,13 @@ The block step 1 of the [capture save path](capture-save-path.md) writes: `metad
 
 ## Output
 
-At `output`: SOI (2), APP1 marker and a zero length (4), `Exif\0\0`, the little-endian TIFF header with IFD0 at 8, then in order IFD0, Exif IFD, maker note (`FUJIFILM`, `0x0c`, then an IFD whose offsets count from the note), interoperability IFD (`R98` from the identity, or `R03` when ColorSpace is `0xffff`; version `0100`), GPS IFD when `option` is 1 and the GPS pointer rule armed it, and IFD1. Each directory is followed by its out-of-line values, odd lengths padded with a zero; values of four bytes or fewer sit in the entry, zero-filled. Pointer tags are callbacks that record their value slot in the writer state `0x014e9d50`, and the following directory patches it. A filtered IFD0 also stores its next-IFD slot at `ifd0+0x154` and zero at `ifd0+0x158`.
+At `output`: SOI (2), APP1 marker and a zero length (4), `Exif\0\0`, the little-endian TIFF header with IFD0 at 8, then in order IFD0, Exif IFD, maker note (`FUJIFILM`, `0x0c`, then an IFD whose offsets count from the note), interoperability IFD (`R98` from the identity, or `R03` when ColorSpace is `0xffff`; version `0100`), GPS IFD when `option` is 1 and the GPS pointer rule armed it, and IFD1. Each directory is followed by its out-of-line values, odd lengths padded with a zero. Values of four bytes or fewer sit in the entry: the generated-value copier zero-fills unused bytes, whereas actual saved-slot replay copies the full four bytes, including unused bytes. Pointer tags are callbacks that record their value slot in the writer state `0x014e9d50`, and the following directory patches it. A filtered IFD0 also stores its next-IFD slot at `ifd0+0x154` and zero at `ifd0+0x158`.
 
 `0x011db188(total, thumbnail_length)` stores `total - 4` big-endian as the APP1 length and `thumbnail_length` in the IFD1 JPEGInterchangeFormatLength slot.
 
 Side effects outside the output: writer state `0x014e9d50..0x014e9d98`, settings `0x014e9e3c..0x014e9e4a`, a trace of the last directory and value at `0x014e9ea0..0x014e9efc`, and the identity copy into the IFD0 block.
+
+The current writer and Develop saved-format branch share the [saved-value sizing and placement policy](../replacement/exif_writer/src/saved_value.rs). Both keep their own memory and callback adapters; the external value uses the selected TIFF or maker-note base, with the payload copied before its odd zero pad and before publishing the entry. The existing unpadded control still omits the pad. The accepted type-width rule is shared by both width accessors: only defined types consult the retained table. Host tests exercise the actual writer (including the control), the actual Develop accessor's undefined-type path, and the shared placement rule. Develop's address-backed replay caller is compiled, not executed. This supports valid output and effect-order preservation in the tested writer and reviewed source, not identical volatile reads or timing, native/target parity, or a finding about malformed types on the camera (E-PORTABLE-SAVED-EXIF-VALUE-POLICY).
 
 ## Services
 

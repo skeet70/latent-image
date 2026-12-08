@@ -11859,5 +11859,26 @@
       {"name":"failed_backup_bytes","path":"private-data/scratch/StockApplicationSource/runs/20261208T182933Z-written-close-dcf-composed/result/playback-fat-fixture-tests.log","operation":"decimal-between","prefix":"profile-failure: selected A:/DCIM/100_FUJI/DSCF0004.JPG after 2 observed field operations; failed backup bytes=","suffix":", retained equals shadow=false","expected":1},
       {"name":"source_run","path":"private-data/scratch/StockApplicationSource/runs/20261208T182933Z-written-close-dcf-composed/result/verdict.json","pointer":["source_run"],"expected":"20261208T182818Z-written-close-dcf-composed"}
     ]
+  },
+  {
+    "id": "E-PORTABLE-SAVED-EXIF-VALUE-POLICY",
+    "claim": "The composed host build gate {{verdict}}: {{writer_tests}} writer tests, {{control_tests}} unpadded-control test and {{develop_tests}} Develop pipeline tests. The actual saved-slot replay branches in the EXIF writer and Develop use one no_std sizing and placement rule. Both type-width accessors use the accepted defined-type rule (read the retained table only for types 0..12, width 1 otherwise). The actual writer's synthetic EXIF and maker-note replay tests preserve all four inline bytes, base-relative offsets, five external payload bytes followed by zero padding, the following value span and untouched guards. They check external payload copy, optional pad and entry publication order, and the unpadded control retains its distinct span. The actual Develop undefined-type accessor returns without reading the retained table; the shared rule is exercised directly with a width-reader witness and placement cases.",
+    "scope": "Host-only at composed source commit {{source_commit}}. The actual Develop saved-format replay caller and width accessor are compiled against the same EXIF policy source; only the undefined-type accessor and pure policy execute in the Develop host test, not its address-backed replay. The writer's synthetic Guest executes the real saved-directory function with separate TIFF and maker-note bases. Generated entry selection and callbacks remain in their respective adapters. This establishes tested writer output and source-reviewed effect order, with no assertion of identical volatile reads or timing, linked native or target parity, or that the camera normally produces undefined types.",
+    "notes": "The native EXIF writer and overlay receipts predate this source sharing. This host source result does not requalify either and does not establish a physical camera failure or capture-to-save acceptance.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/exif-host-tests.log",
+      "private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/exif-unpadded-control.log",
+      "private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/pipeline-tests.log",
+      "private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"source_commit","path":"private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/run.json","pointer":["commit"],"expected":"e7373f117c5a9b61c298dd1abb3c06ca1fed6951"},
+      {"name":"writer_tests","path":"private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/exif-host-tests.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":8},
+      {"name":"control_tests","path":"private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/exif-unpadded-control.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":1},
+      {"name":"develop_tests","path":"private-data/scratch/StockApplicationSource/runs/20261208T183714Z-saved-exif-policy-composed/result/pipeline-tests.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":81}
+    ]
   }
 ]

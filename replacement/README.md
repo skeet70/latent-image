@@ -449,6 +449,14 @@ Scope: Host-only X-M1 1.50. Native Cortex-R5F runs of 0x011db098 over captures w
 
 <!-- /evidence-record E-EXIF-WRITER-NATIVE-150 -->
 
+<!-- evidence-record E-PORTABLE-SAVED-EXIF-VALUE-POLICY -->
+
+E-PORTABLE-SAVED-EXIF-VALUE-POLICY: The composed host build gate passed: 8 writer tests, 1 unpadded-control test and 81 Develop pipeline tests. The actual saved-slot replay branches in the EXIF writer and Develop use one no_std sizing and placement rule. Both type-width accessors use the accepted defined-type rule (read the retained table only for types 0..12, width 1 otherwise). The actual writer's synthetic EXIF and maker-note replay tests preserve all four inline bytes, base-relative offsets, five external payload bytes followed by zero padding, the following value span and untouched guards. They check external payload copy, optional pad and entry publication order, and the unpadded control retains its distinct span. The actual Develop undefined-type accessor returns without reading the retained table; the shared rule is exercised directly with a width-reader witness and placement cases.
+
+Scope: Host-only at composed source commit e7373f117c5a9b61c298dd1abb3c06ca1fed6951. The actual Develop saved-format replay caller and width accessor are compiled against the same EXIF policy source; only the undefined-type accessor and pure policy execute in the Develop host test, not its address-backed replay. The writer's synthetic Guest executes the real saved-directory function with separate TIFF and maker-note bases. Generated entry selection and callbacks remain in their respective adapters. This establishes tested writer output and source-reviewed effect order, with no assertion of identical volatile reads or timing, linked native or target parity, or that the camera normally produces undefined types.
+
+<!-- /evidence-record E-PORTABLE-SAVED-EXIF-VALUE-POLICY -->
+
 ## Save file machine
 
 [`save_file_machine/`](save_file_machine/) owns the overlay-46 machine that carries a save from the facade's `0x2b01` to the closed file and the completion `0x00e4e5dc` ([contract](../reports/save-file-machine.md)): the 29 stock functions of `[0x011d5090,0x011d5df8)`, with the registry record `0x014ddbfc`, the scatter-list writes, the cancel and error paths, the naming and the output mode. It shares the overlay-46 carrier with the Exif writer: `save-file-machine.ld` links a four-byte `sfm_entry_<name>` veneer at the seven called entries and the five callbacks the machine hands to the file service, keeps the dispatcher's event table, extension strings and state table at `0x011d5d44`, and packs the Rust handlers, state lists and bodies into the rest of the extent. `//replacement/save_file_machine:host-tests` runs the crate's tests.
