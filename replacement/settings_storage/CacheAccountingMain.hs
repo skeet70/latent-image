@@ -73,7 +73,7 @@ main = do
   binary <- required args "--linked" >>= readRegular 0x200000
   symbols <- required args "--symbols" >>= readSymbolsFile
   planPath <- required args "--plan"
-  cacheRoot <- maybe defaultNativeCacheRoot id (argument args "--cache")
+  let cacheRoot = fromMaybe defaultNativeCacheRoot (argument args "--cache")
   createDirectoryIfMissing True cacheRoot
   runner <- required args "--runner"
   output <- required args "--out"

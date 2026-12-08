@@ -577,12 +577,22 @@ haskell_test(
     deps = [":storage-oracle-lib", ":custom-oracle-lib", ":bank-apply-fixture", "//replacement/property_service:property-oracle-lib", "//replacement/property_service:property-service-artifact", "//replacement/property_service:classify", "//replacement/media_permit:property-fields", "//emulation:owned-case", "//emulation:native-adapter", "//emulation:native-observation", "//host:base", "//host:bytestring", "//host:containers", "//host:first-stage"],
 )
 
-haskell_test(
-    name = "close-append-purpose-tests",
-    srcs = ["CloseAppendPurposeTests.hs"],
-    main_file = "CloseAppendPurposeTests.hs",
-    local = True,
-    tags = ["manual", "local"],
+# `bazel run` with the seven owner-supplied firmware paths (bank-record-native-contract.md).
+haskell_binary(
+    name = "close-append-purpose-check",
+    srcs = ["CloseAppendPurposeCheck.hs"],
+    main_file = "CloseAppendPurposeCheck.hs",
+    args = [
+        "$(rootpath //replacement/property_service:property-service-storage-control-close-appends-area3.bin)",
+        "$(rootpath //replacement/property_service:property-service-storage-control-close-appends-area3.symbols)",
+        "$(rootpath //replacement/property_service:property-service-storage-control-close-appends-area3.elf)",
+    ],
+    data = [
+        "//replacement/property_service:property-service-storage-control-close-appends-area3.bin",
+        "//replacement/property_service:property-service-storage-control-close-appends-area3.symbols",
+        "//replacement/property_service:property-service-storage-control-close-appends-area3.elf",
+    ],
+    tags = ["manual"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         ":custom-oracle-lib",
@@ -592,6 +602,7 @@ haskell_test(
         "//emulation:owned-case",
         "//host:base",
         "//host:bytestring",
+        "//host:filepath",
     ],
 )
 
