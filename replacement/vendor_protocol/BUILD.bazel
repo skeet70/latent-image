@@ -33,7 +33,7 @@ _SCHEDULER_SOURCES = [
 _CALIBRATION_HOST = "//replacement/calibration_core:host"
 _ARM_CALIBRATION = "//replacement/calibration_core:libxm1_calibration_core"
 
-# The Power Services leaf links main's property flavour beside this one, which carries `custom`.
+# The mounted Power host flavour links this same settings crate.
 genrule(
     name = "settings-core-host",
     srcs = _SETTINGS_SOURCES + [_RECORD, _VALIDATOR],
@@ -82,14 +82,13 @@ _CRYPTO_EXTERN = {
     for platform in ["host", "arm"]
 }
 
-_POWER_HOST = "//replacement/power_lifecycle:services-host"
-_POWER_APPLICATION_HOST = "//replacement/power_lifecycle:host-core"
+_POWER_HOST = "//replacement/power_lifecycle:services-host-mounted"
+_POWER_APPLICATION_HOST = "//replacement/power_lifecycle:host-core-mounted"
 _LENS_HOST = "//replacement/lens_transport:host-core"
 _OWN_FIRST_HOST = "//replacement/rtos_own_first:host-core"
-_POWER_SETTINGS_HOST = "//replacement/settings_storage:property-core-host"
 _DISPLAY_HOST = "//replacement/display_scanout/host:display-scanout-panel"
 _LIVEVIEW_HOST = "//replacement/display_scanout/host:calibration-liveview-rlib"
-_DEPS = [":settings-core-host", _CALIBRATION_HOST, _RECORD, _VALIDATOR, _POWER_HOST, _POWER_APPLICATION_HOST, "//replacement/callback_core:host", _DISPLAY_HOST, _LIVEVIEW_HOST, _LENS_HOST, _OWN_FIRST_HOST, _POWER_SETTINGS_HOST, _CRYPTO_RLIB["host"], _CRYPTO_DEPS["host"]]
+_DEPS = [":settings-core-host", _CALIBRATION_HOST, _RECORD, _VALIDATOR, _POWER_HOST, _POWER_APPLICATION_HOST, "//replacement/callback_core:host", _DISPLAY_HOST, _LIVEVIEW_HOST, _LENS_HOST, _OWN_FIRST_HOST, _CRYPTO_RLIB["host"], _CRYPTO_DEPS["host"]]
 _LINK_PATHS = " ".join([" -L dependency=$$(dirname $(location " + dependency + "))" for dependency in _DEPS])
 _EXTERN = " --extern xm1_settings_storage_core=$(location :settings-core-host) --extern xm1_calibration_core=$(location " + _CALIBRATION_HOST + ") --extern record_store=$(location " + _RECORD + ") --extern area3_validator=$(location " + _VALIDATOR + ") --extern xm1_power_services=$(location " + _POWER_HOST + ") --extern xm1_power_lifecycle=$(location " + _POWER_APPLICATION_HOST + ") --extern display_scanout_panel=$(location " + _DISPLAY_HOST + ") --extern xm1_lens_transport=$(location " + _LENS_HOST + ") --extern xm1_rtos_own_first=$(location " + _OWN_FIRST_HOST + ")" + _CRYPTO_EXTERN["host"] + _LINK_PATHS
 
@@ -507,6 +506,31 @@ haskell_test(
     data = _MOUNTED_SESSION_TOOLS,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+genrule(
+    name = "mounted-settings-close-check",
+    srcs = ["mounted_settings_close/probe.rs", "mounted_session/settings.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS + _SESSION_SETTING_DEPS,
+    outs = ["mounted-settings-close-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_EXTERN + _SESSION_SETTING_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_MOUNTED_CLOSE_TOOLS = [":mounted-settings-close-check"] + _MOUNTED_SESSION_TOOLS[1:]
+haskell_test(
+    name = "mounted-settings-close-tests",
+    size = "small",
+    srcs = ["mounted_settings_close/MountedSettingsCloseTests.hs"],
+    main_file = "mounted_settings_close/MountedSettingsCloseTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _MOUNTED_CLOSE_TOOLS],
+    data = _MOUNTED_CLOSE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//replacement/power_lifecycle:area2-oracle-model",
+        "//replacement/record_store:oracle-lib",
+        "//host:base", "//host:bytestring", "//host:containers", "//host:directory", "//host:filepath", "//host:process",
+    ],
 )
 
 sh_test(

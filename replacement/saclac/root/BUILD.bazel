@@ -6,9 +6,8 @@ _SOURCES = glob(["src/**/*.rs"], exclude = ["src/lib.rs", "src/*_tests.rs", "src
 
 _HOST_SEARCH_DEPS = [
     "//replacement/settings_storage:record-store-host-rlib",
-    "//replacement/settings_storage:property-core-host",
     "//replacement/settings_storage:area3-validator-host-rlib",
-    "//replacement/power_lifecycle:services-host",
+    "//replacement/power_lifecycle:services-host-mounted",
     "//replacement/callback_core:host",
     "//replacement/vendor_protocol:settings-core-host",
     "//replacement/vendor_protocol:host/libxm1_wireless_crypto.rlib",
@@ -115,7 +114,7 @@ xm1_rust_host_test(
     dependency_archives = ["//replacement/vendor_protocol:host/wireless-crypto-deps.tar"],
     rlib_deps = {
         "xm1_calibration_core": "//replacement/calibration_core:host",
-        "xm1_power_lifecycle": "//replacement/power_lifecycle:host-core",
+        "xm1_power_lifecycle": "//replacement/power_lifecycle:host-core-mounted",
         "xm1_vendor_protocol": "//replacement/vendor_protocol:core-host",
         "xm1_saclac_search_bindings": "//replacement/saclac/root/search_bindings:host",
         "xm1_shot_sequence": "//replacement/shot_sequence:host",
@@ -145,7 +144,7 @@ xm1_rust_host_test(
     dependency_archives = ["//replacement/vendor_protocol:host/wireless-crypto-deps.tar"],
     rlib_deps = {
         "xm1_calibration_core": "//replacement/calibration_core:host",
-        "xm1_power_lifecycle": "//replacement/power_lifecycle:host-core",
+        "xm1_power_lifecycle": "//replacement/power_lifecycle:host-core-mounted",
         "xm1_vendor_protocol": "//replacement/vendor_protocol:core-host",
         "xm1_saclac_search_bindings": "//replacement/saclac/root/search_bindings:host-qualification",
         "xm1_shot_sequence": "//replacement/shot_sequence:host-qualification",
@@ -174,7 +173,7 @@ xm1_rust_host_rlib(
     dependency_archives = ["//replacement/vendor_protocol:host/wireless-crypto-deps.tar"],
     rlib_deps = {
         "xm1_calibration_core": "//replacement/calibration_core:host",
-        "xm1_power_lifecycle": "//replacement/power_lifecycle:host-core",
+        "xm1_power_lifecycle": "//replacement/power_lifecycle:host-core-mounted",
         "xm1_vendor_protocol": "//replacement/vendor_protocol:core-host",
         "xm1_saclac_search_bindings": "//replacement/saclac/root/search_bindings:host",
         "xm1_shot_sequence": "//replacement/shot_sequence:host",

@@ -1,0 +1,150 @@
+module Main (main) where
+
+import Control.Exception (bracket)
+import Control.Monad (forM_, unless)
+import qualified Data.ByteString as B
+import qualified Data.Map.Strict as M
+import Data.Word (Word8, Word16)
+import qualified Replacement.PowerLifecycle.Area2Oracle as A
+import qualified Replacement.RecordStore.Model as R
+import Replacement.RecordStore.Hardware (hardware)
+import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
+import System.Environment (getArgs)
+import System.Exit (ExitCode (..), exitFailure)
+import System.FilePath ((</>), takeFileName)
+import System.IO (hClose, openTempFile)
+import System.Process (proc, readCreateProcessWithExitCode)
+
+check :: String -> Bool -> IO ()
+check label passed = unless passed (putStrLn ("FAIL: " ++ label) >> exitFailure)
+runTool :: FilePath -> [String] -> IO String
+runTool tool args = do
+  (code, out, err) <- readCreateProcessWithExitCode (proc tool args) ""
+  check (takeFileName tool ++ " " ++ unwords args ++ ": " ++ out ++ err) (code == ExitSuccess)
+  pure out
+withScratch :: (FilePath -> IO a) -> IO a
+withScratch action = do
+  temporary <- getTemporaryDirectory
+  let acquire = do
+        (root, handle) <- openTempFile temporary "mounted-settings-close"
+        hClose handle
+        removeFile root
+        createDirectory root
+        pure root
+  bracket acquire removeDirectoryRecursive action
+
+makeFrame :: FilePath -> FilePath -> IO ()
+makeFrame ffmpeg path = do
+  _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=416x304:rate=1",
+         "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-threads", "1", path]
+  _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-i", path, "-frames:v", "1", "-f", "null", "-"]
+  pure ()
+
+-- Ordinary active-bank fields in property_service/src/property_table.rs:
+-- 0xfa 0x288c353 -> bank 0x46 bits 5..7 NORMAL (1),
+-- 0xf9 0x24fa253 -> bank 0x7d bits 5..6 aspect 1/2,
+-- 0xf6 0x20de253 -> bank 0x6f bits 5..6 size 0,
+-- 0x1d 0x500253 -> bank 0x80 bits 5..6 JPEG (0),
+-- 0x08 0x13a17a -> bank 0x9d bit 7 CONT (0).
+-- Body starts at bank +0x10. Seed low neighbor bits distinctly, and build
+-- the expected changed backing independently of the observed close payload.
+seedBacking :: B.ByteString
+seedBacking = header 7 <> ordinary <> B.pack [0x21..0x38] <> B.replicate (0x19a - 0x140) 0x6d
+  where
+    ordinary = R.replace 0x6d (B.singleton 0x35) (R.replace 0x36 (B.singleton 0x35) (B.replicate 0x118 0x15))
+header :: Word16 -> B.ByteString
+header file = let first = R.half file <> R.half 100 <> B.replicate 11 0x35
+              in first <> B.singleton (negate (B.foldl' (+) 0 first))
+expectedBacking :: Bool -> B.ByteString
+expectedBacking changed
+  | changed = R.replace 0 (header 8) (R.replace 0x7d (B.singleton 0x55) seedBacking)
+  | otherwise = seedBacking
+
+version :: A.Version
+version = A.Version 1 80
+priorRecord :: A.Record
+priorRecord = A.Record sealed
+  where
+    template = A.Record (R.replace 0 (R.half 0x31) (B.replicate 512 0x9a))
+    (_, A.Record prepared) = A.prepare version (A.Backing seedBacking) template
+    (_, sealed) = hardware R.Prepare R.Hardware2 prepared
+
+geometry :: R.Geometry
+geometry = R.geometry R.Kind2
+priorMedium :: R.Medium
+priorMedium = R.putBank geometry R.Bank0 (recordBytes priorRecord <> B.replicate (R.blockBytes - 512) 0xff) (R.Medium M.empty)
+  where recordBytes (A.Record bytes) = bytes
+mediumBytes :: R.Medium -> B.ByteString
+mediumBytes medium = R.bankBytes geometry R.Bank0 medium <> R.bankBytes geometry R.Bank1 medium
+
+oracle :: Bool -> Bool -> A.Observation
+oracle changed refused = A.observe (A.Input priorRecord priorRecord (A.Backing (expectedBacking changed)) version
+   [A.Save A.Close] priorMedium (if refused then R.FailRequest (R.PersistenceStep 0) else R.NoFault) False)
+
+readHalf :: B.ByteString -> Int -> Word16
+readHalf bytes offset = fromIntegral (B.index bytes offset) + 256 * fromIntegral (B.index bytes (offset + 1))
+body :: B.ByteString -> B.ByteString
+body = B.take 0x118 . B.drop 0x28
+
+verifyCard :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+verifyCard mdir mcopy card jpeg destination = do
+  listing <- runTool mdir ["-i", card, "-b", "::/DCIM/100_FUJI"]
+  check "independent mtools lists exactly the successfully closed JPEG" (map takeFileName (lines listing) == ["DSCF0008.JPG"])
+  _ <- runTool mcopy ["-i", card, "::/DCIM/100_FUJI/DSCF0008.JPG", destination]
+  expected <- B.readFile jpeg
+  actual <- B.readFile destination
+  check "independent mtools complete prepared JPEG bytes" (actual == expected)
+
+main :: IO ()
+main = do
+  [probe, mformat, mmd, mcopy, mdir, ffmpeg] <- getArgs >>= mapM makeAbsolute
+  withScratch $ \root -> do
+    let original = root </> "original.img"
+        jpeg = root </> "prepared.jpg"
+        seed = root </> "initial-backing"
+        prior = root </> "prior-medium"
+        A.Record priorBytes = priorRecord
+    makeFrame ffmpeg jpeg
+    _ <- runTool mformat ["-i", original, "-C", "-t", "256", "-h", "4", "-n", "32", "-c", "1", "::"]
+    _ <- runTool mmd ["-i", original, "::/DCIM"]
+    initialCard <- B.readFile original
+    check "independently constructed prior area2 CRC/parity valid without correction"
+      (hardware R.Check R.Hardware2 priorBytes == (R.Accept, priorBytes))
+    check "independent prior sequence and distinguishing body/counters" (readHalf priorBytes 0 == 0x31 && readHalf priorBytes 0x24 == 100 && readHalf priorBytes 0x26 == 7 && B.index (body priorBytes) 0x6d == (0x35 :: Word8))
+    B.writeFile seed seedBacking
+    B.writeFile prior (mediumBytes priorMedium)
+    forM_ [("changed", True, False), ("equal", False, False), ("refused", True, True)] $ \(scenario, changed, refused) -> do
+      let cardOut = root </> (scenario ++ "-card.img")
+          mediumOut = root </> (scenario ++ "-medium")
+          retainedOut = root </> (scenario ++ "-retained-header")
+          readbackOut = root </> (scenario ++ "-fresh-record")
+          expected = oracle changed refused
+          expectedBytes = mediumBytes (A.observedMedium expected)
+      putStr =<< runTool probe ["close", scenario, original, jpeg, seed, prior, cardOut, mediumOut, retainedOut]
+      actualMedium <- B.readFile mediumOut
+      check (scenario ++ ": complete actual medium matches independent Area2Oracle prior+expected effects") (actualMedium == expectedBytes)
+      check (scenario ++ ": independent oracle predicts closure and legacy completion")
+        (not (A.observedArea2Open expected) && not (A.observedArea3Open expected) && A.returnedStatuses expected == [0])
+      check (scenario ++ ": only successful changed close lands new record")
+        ((actualMedium /= mediumBytes priorMedium) == (changed && not refused))
+      putStr =<< runTool probe ["readback", mediumOut, readbackOut]
+      actualRecord <- B.readFile readbackOut
+      let (valid, _) = R.readLatest R.OmitRecoveryCount hardware (R.initialStore R.Kind2 (A.observedMedium expected) R.NoFault R.Hardware2)
+      expectedRecord <- case valid of
+        Just latest -> pure (R.validRecord latest)
+        Nothing -> ioError (userError "independent oracle lost latest record")
+      check (scenario ++ ": fresh service/cache returns oracle latest record exactly") (actualRecord == expectedRecord)
+      let landed = changed && not refused
+          expectedBody = B.take 0x118 (B.drop 0x10 (expectedBacking landed))
+      check (scenario ++ ": body independently expected byte-for-byte; DCF directory/file and sequence readback")
+        (body actualRecord == expectedBody && readHalf actualRecord 0x24 == 100 &&
+         readHalf actualRecord 0x26 == (if landed then 8 else 7) && readHalf actualRecord 0 == (if landed then 0x32 else 0x31))
+      retained <- B.readFile retainedOut
+      check (scenario ++ ": actual driver-retained header independently accepted; record refusal cannot roll it back")
+        (retained == B.take 16 (expectedBacking changed))
+      if changed then verifyCard mdir mcopy cardOut jpeg (root </> (scenario ++ "-extracted.jpg"))
+      else check "equal control creates no new card file or modification" . (== initialCard) =<< B.readFile cardOut
+      putStrLn (scenario ++ ": independent medium/record, body, sequence, DCF pair and JPEG evidence matched")
+    check "independent source card unchanged" . (== initialCard) =<< B.readFile original
+    check "independent prior medium unchanged" . (== mediumBytes priorMedium) =<< B.readFile prior
+    check "source backing seed unchanged" . (== seedBacking) =<< B.readFile seed

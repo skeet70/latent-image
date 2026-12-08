@@ -184,14 +184,19 @@ pub(crate) fn change_one_setting(settings: &mut Storage<'_>) {
         assert_eq!(write(settings, id, stored).body_written, Some(storage::BodyOutcome::unchanged()));
     }
     assert_capture(settings, 1);
+    apply_image_size(settings, 2);
+}
+
+pub(crate) fn apply_image_size(settings: &mut Storage<'_>, token: u32) {
+    assert!(matches!(token, 1 | 2));
     let mut menu = Menu { settings, writes: Vec::new(), commit: None };
-    controller::consume_value(&TABLES, controller::ValuePost { property: SIZE, token: value::RowToken::new(2) }, &mut menu).unwrap();
+    controller::consume_value(&TABLES, controller::ValuePost { property: SIZE, token: value::RowToken::new(token) }, &mut menu).unwrap();
     let observed: Vec<_> = menu.writes.iter().map(|&(id, stored, _)| (id, stored)).collect();
     assert!(menu.writes.iter().all(|(_, _, report)| report.body_written == Some(storage::BodyOutcome::unchanged())));
-    assert_eq!(observed, [(SIZE, 0), (ASPECT, 2)]);
-    assert_eq!(menu.commit.unwrap().image_size, Some(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(2) }));
-    println!("ordinary IMAGE SIZE aspect-only change: two actual property assignments, body reload/admission success separately; retained image-configuration commit observed");
-    assert_capture(settings, 2);
+    assert_eq!(observed, [(SIZE, 0), (ASPECT, token)]);
+    assert_eq!(menu.commit.unwrap().image_size, Some(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(token) }));
+    println!("ordinary IMAGE SIZE token={token}: two actual property assignments, body reload/admission success separately; retained image-configuration commit observed");
+    assert_capture(settings, token);
 }
 
 struct Effective<'a, 'b>(&'a Storage<'b>);
@@ -253,6 +258,9 @@ pub(crate) fn report_header(settings: &mut Storage<'_>, fields: &[(NumberField, 
     assert_eq!(sum(backing.shadow()), 0);
     assert!(!backing.driver().held);
     println!("accepted driver-retained header: directory=100 file={expected}; independent backup attempts={}", attempts.len());
+}
+pub(crate) fn retained_header<'s>(settings: &'s mut Storage<'_>) -> &'s [u8; HEADER_BYTES] {
+    &settings.backend().driver().retained
 }
 pub(crate) fn retain(settings: &mut Storage<'_>, path: &str) {
     let backing = settings.backend();
