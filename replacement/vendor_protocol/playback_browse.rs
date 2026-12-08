@@ -5,6 +5,7 @@
 //! a protection write. Those joins, key events and stock DCF ordering are not established here.
 
 use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern};
+use crate::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, FileHandle, OpenMode};
 use crate::filesystem_runtime::SectorIo;
 pub use crate::playback_navigation::Direction;
 
@@ -73,5 +74,45 @@ impl PlaybackBrowse {
     pub fn protect_current<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>, protected: bool) -> Result<Entry, CatalogError> {
         let name = self.selected.as_ref().ok_or(CatalogError::NotFound)?;
         catalog.set_file_protection(&self.directory.join(name)?, protected)
+    }
+
+    /// Borrow the selected frame, shared file table and catalog's sector provider until close.
+    pub fn open_current<'a, I: SectorIo>(&'a self, catalog: &'a mut Catalog<'_, I>,
+        files: &'a mut FileCpu) -> Result<PhotoReader<'a, I>, CatalogError> {
+        let entry = self.current(catalog)?.ok_or(CatalogError::NotFound)?;
+        let io = catalog.io();
+        let handle = files.open(io, entry, OpenMode::Read).map_err(CatalogError::File)?;
+        Ok(PhotoReader { files, io, handle: Some(handle) })
+    }
+}
+
+/// The selected frame's read-only handle. Navigation resumes after the reader is closed.
+pub struct PhotoReader<'a, I: SectorIo> {
+    files: &'a mut FileCpu,
+    io: &'a mut I,
+    handle: Option<FileHandle>,
+}
+
+impl<I: SectorIo> PhotoReader<'_, I> {
+    pub fn metadata(&self) -> Result<&Entry, FileError> {
+        self.files.metadata(self.handle.unwrap())
+    }
+
+    /// Only bytes returned by a successful read are valid. EOF is `FileError::EndOfFile`.
+    pub fn read(&mut self, output: &mut [u8]) -> Result<usize, FileError> {
+        self.files.read(self.io, self.handle.unwrap(), output)
+    }
+
+    /// Explicit close reports flush errors; dropping an abandoned reader also releases its handle.
+    pub fn close(mut self) -> Result<CloseCompletion, FileError> {
+        self.files.close(self.io, self.handle.take().unwrap())
+    }
+}
+
+impl<I: SectorIo> Drop for PhotoReader<'_, I> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = self.files.close(self.io, handle);
+        }
     }
 }

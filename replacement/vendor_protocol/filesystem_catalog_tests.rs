@@ -1,4 +1,5 @@
 use crate::filesystem_catalog::*;
+use crate::filesystem_file_cpu::FileCpu;
 use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use crate::filesystem_runtime::{HostVolume, SectorIo};
 use crate::playback_browse::{Direction, PlaybackBrowse};
@@ -266,7 +267,7 @@ fn playback_browse_reports_write_and_flush_failures_without_losing_selection() {
 }
 
 #[test]
-fn playback_browse_empty_directory_has_no_frame_to_protect() {
+fn playback_browse_empty_directory_has_no_frame_to_protect_or_read() {
     let layout = layout();
     let drive = Drive::parse(b'A').unwrap();
     let mut image = vec![0; (root_sector(&layout)+1)*512];
@@ -276,4 +277,6 @@ fn playback_browse_empty_directory_has_no_frame_to_protect() {
     assert_eq!(browse.current(&mut catalog).unwrap(), None);
     assert_eq!(browse.step(&mut catalog, Direction::Previous).unwrap(), None);
     assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::NotFound));
+    let mut files = FileCpu::new(layout, None).unwrap();
+    assert!(matches!(browse.open_current(&mut catalog, &mut files), Err(CatalogError::NotFound)));
 }
