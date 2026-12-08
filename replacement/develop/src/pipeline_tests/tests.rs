@@ -84,3 +84,141 @@ fn detect_script_run_writes_only_the_outputs_it_is_given() {
     };
     assert_eq!(length, 1);
 }
+
+mod resize_preview {
+    use super::super::preview_publication::{publish_resize_preview, Plane};
+    use super::super::shared::{Address32, ServiceCompletion};
+    use core::mem::MaybeUninit;
+
+    const OBJECT: [u32; 7] = [0x91, 0xa00000, 4096, 128, 120, 32, 0x81001234];
+    const OLD_PRIMARY: [u32; 7] = [0x17, 0x9c9000, 64, 16, 16, 4, 0x00400000];
+    const HISTORIES: [[u32; 7]; 2] = [
+        [0x10203040, 0x9c7000, 0x13579bdf, 0x2468ace0, 0x0badcafe, 0x81234567, 0x55667788],
+        [0xfedcba98, 0x9d7000, 0x89abcdef, 0x76543210, 0xa55a3cc3, 0x80000001, 0xffffffff],
+    ];
+    const SNAPSHOTS: [[u32; 7]; 2] = [
+        [0x31415926, 0x9c9000, 0x27182818, 0x44332211, 0x88776655, 0xcafebabe, 0x5aa53cc3],
+        [0xabcdef01, 0x9da000, 0x90807060, 0x10293847, 0x56473829, 0x13572468, 0x8000ffff],
+    ];
+    const GEOMETRIES: [(u32, u32, [u32; 7]); 4] = [
+        (272, 204, [0x91, 0xa00000, 110976, 544, 544, 204, 0x81001234]),
+        (272, 180, [0x91, 0xa00000, 97920, 544, 544, 180, 0x81001234]),
+        (272, 153, [0x91, 0xa00000, 83232, 544, 544, 153, 0x81001234]),
+        (204, 204, [0x91, 0xa00000, 83232, 408, 408, 204, 0x81001234]),
+    ];
+
+    fn plane([format, address, length, stride, width, height, flags]: [u32; 7]) -> Plane {
+        Plane { format, address: Address32(address), length, stride, width, height, flags }
+    }
+
+    fn bytes(words: [u32; 7]) -> [u8; 28] {
+        core::array::from_fn(|i| words[i / 4].to_ne_bytes()[i % 4])
+    }
+
+    unsafe fn initialized_bytes(slot: &MaybeUninit<Plane>) -> &[u8] {
+        unsafe { core::slice::from_raw_parts(slot.as_ptr().cast(), 28) }
+    }
+
+    #[repr(C)]
+    struct Destinations {
+        before: u32,
+        primary: MaybeUninit<Plane>,
+        middle: u32,
+        secondary: MaybeUninit<Plane>,
+        after: u32,
+    }
+
+    impl Destinations {
+        fn new(history: [u32; 7]) -> Self {
+            Self {
+                before: 0x19375573, primary: MaybeUninit::new(plane(OLD_PRIMARY)),
+                middle: 0x28466482, secondary: MaybeUninit::new(plane(history)),
+                after: 0xe3ad4f69,
+            }
+        }
+
+        fn assert_guards(&self) {
+            assert_eq!([self.before, self.middle, self.after], [0x19375573, 0x28466482, 0xe3ad4f69]);
+        }
+    }
+
+    #[test]
+    fn root_publication_reentry_updates_all_primary_words_and_retains_secondary() {
+        for history in HISTORIES {
+            let mut slots = Destinations::new(history);
+            for (width, height, expected) in GEOMETRIES {
+                let destination = plane(OBJECT).resized_preview(width, height);
+                unsafe {
+                    publish_resize_preview(ServiceCompletion(1), destination, None,
+                        || slots.primary.as_mut_ptr(),
+                        || panic!("root has no secondary target"));
+                    assert_eq!(initialized_bytes(&slots.primary), &bytes(expected));
+                    assert_eq!(initialized_bytes(&slots.secondary), &bytes(history));
+                }
+                slots.assert_guards();
+            }
+        }
+    }
+
+    #[test]
+    fn direct_publication_copies_only_supplied_snapshot_after_primary() {
+        for (history, supplied) in HISTORIES.into_iter().zip(SNAPSHOTS) {
+            let mut slots = Destinations::new(history);
+            let snapshot = MaybeUninit::new(plane(supplied));
+            let (width, height, expected) = GEOMETRIES[0];
+            let primary = slots.primary.as_mut_ptr();
+            unsafe {
+                publish_resize_preview(ServiceCompletion(1), plane(OBJECT).resized_preview(width, height), Some(&snapshot),
+                    || primary,
+                    || {
+                        assert_eq!(initialized_bytes(&*primary.cast::<MaybeUninit<Plane>>()), &bytes(expected));
+                        &mut slots.secondary
+                    });
+                assert_eq!(initialized_bytes(&slots.primary), &bytes(expected));
+                assert_eq!(initialized_bytes(&slots.secondary), &bytes(supplied));
+                assert_eq!(initialized_bytes(&snapshot), &bytes(supplied));
+                let (width, height, expected) = GEOMETRIES[1];
+                publish_resize_preview(ServiceCompletion(1), plane(OBJECT).resized_preview(width, height), None,
+                    || slots.primary.as_mut_ptr(),
+                    || panic!("root re-entry has no secondary target"));
+                assert_eq!(initialized_bytes(&slots.primary), &bytes(expected));
+                assert_eq!(initialized_bytes(&slots.secondary), &bytes(supplied));
+            }
+            slots.assert_guards();
+        }
+    }
+
+    #[test]
+    fn failed_publication_leaves_both_slots_and_skips_target_resolution() {
+        let slots = Destinations::new(HISTORIES[0]);
+        let snapshot = MaybeUninit::new(plane(SNAPSHOTS[0]));
+        for status in [0, 2, u32::MAX] {
+            for supplied in [None, Some(&snapshot)] {
+                unsafe {
+                    publish_resize_preview(ServiceCompletion(status), plane(OBJECT).resized_preview(272, 204), supplied,
+                        || panic!("failed primary target"),
+                        || panic!("failed secondary target"));
+                    assert_eq!(initialized_bytes(&slots.primary), &bytes(OLD_PRIMARY));
+                    assert_eq!(initialized_bytes(&slots.secondary), &bytes(HISTORIES[0]));
+                }
+                slots.assert_guards();
+            }
+        }
+    }
+
+    #[test]
+    fn direct_publication_accepts_partially_initialized_opaque_snapshot() {
+        let mut slots = Destinations::new(HISTORIES[1]);
+        let mut snapshot = MaybeUninit::<Plane>::uninit();
+        let known_flags = 0xa17463ef;
+        unsafe {
+            core::ptr::addr_of_mut!((*snapshot.as_mut_ptr()).flags).write(known_flags);
+            publish_resize_preview(ServiceCompletion(1), plane(OBJECT).resized_preview(272, 204), Some(&snapshot),
+                || slots.primary.as_mut_ptr(),
+                || &mut slots.secondary);
+            assert_eq!(initialized_bytes(&slots.primary), &bytes(GEOMETRIES[0].2));
+            assert_eq!(core::ptr::addr_of!((*slots.secondary.as_ptr()).flags).read(), known_flags);
+        }
+        slots.assert_guards();
+    }
+}

@@ -1,4 +1,5 @@
 use super::shared::{Address32, ByteOffset, ObjectGroup, ObjectKind, OperationCode, ServiceCompletion, StageContext, StageResult};
+use super::preview_publication::{Plane, publish_resize_preview};
 use super::stage::StagePlan;
 use crate::develop::framework;
 use core::ptr::{read_volatile, write_volatile};
@@ -9,17 +10,6 @@ pub(super) struct Selection(pub(super) u32);
 #[repr(transparent)]
 #[derive(Clone, Copy)]
 pub(super) struct ProcessingMode(pub(super) u32);
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub(super) struct Plane {
-    format: u32,
-    address: Address32,
-    length: u32,
-    stride: u32,
-    width: u32,
-    height: u32,
-    flags: u32,
-}
 
 #[repr(C)]
 struct OutputRequest {
@@ -345,18 +335,15 @@ unsafe fn execute_with_snapshot(context: StageContext, stage: Stage, legacy_snap
                 }
             }
             Stage::ResizePreview => {
-                let mut destination = load_plane(object(context, 0x1e, 0));
+                let destination = load_plane(object(context, 0x1e, 0));
                 let mut width = 0; let mut height = 0;
                 processing_dimensions(3, field(context, 0x4f0), 0, &mut width, &mut height);
-                destination.stride = width.wrapping_mul(2); destination.width = destination.stride; destination.height = height; destination.length = height.wrapping_mul(destination.stride);
+                let destination = destination.resized_preview(width, height);
                 let status = if bypass(context) { 1 } else { processing_resize_preview(frame(context).at(0x3d0).0, &destination) };
                 let result = complete(context, plan, status);
-                if status == 1 {
-                    store_plane(frame(context).at(0x3ec), destination);
-                    if let Some(snapshot) = legacy_snapshot {
-                        core::ptr::copy_nonoverlapping(snapshot, frame(context).at(0x408).0 as *mut core::mem::MaybeUninit<Plane>, 1);
-                    }
-                }
+                publish_resize_preview(ServiceCompletion(status), destination, legacy_snapshot,
+                    || frame(context).at(0x3ec).0 as *mut Plane,
+                    || frame(context).at(0x408).0 as *mut core::mem::MaybeUninit<Plane>);
                 return result;
             }
             Stage::PreparePreview => {

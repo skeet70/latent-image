@@ -18,6 +18,8 @@ pub(super) mod image_planes;
 pub(super) mod image_references;
 #[path = "../pipeline/motion_search.rs"]
 pub(super) mod motion_search;
+#[path = "../pipeline/preview_publication.rs"]
+pub(super) mod preview_publication;
 
 /// Host stand-in for the physical configuration reader. The real module reads the live
 /// 0x420000-byte RAM allocation, which has no host mapping; no host test enters `channel_count`.
