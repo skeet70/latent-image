@@ -111,3 +111,31 @@ fn parity_accepts_corrects_single_bit_and_refuses_two_columns() {
     record.0[18] ^= 3;
     assert_eq!(crate::area2_codec::validate(&mut record), crate::area2_codec::Validation::Rejected);
 }
+
+#[test]
+fn prepare_rolls_over_maximum_pair_and_keeps_snapshot_order() {
+    for (directory, file) in [(999u16, 9999u16), (1000, 9999), (999, 10000)] {
+        let mut live = [0x35; BACKING_BYTES];
+        live[..2].copy_from_slice(&file.to_le_bytes());
+        live[2..4].copy_from_slice(&directory.to_le_bytes());
+        live[15] = live[..15].iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte)).wrapping_neg();
+        let original = live;
+        let mut shadow = live[..HEADER_BYTES].try_into().unwrap();
+        let keys = core::array::from_fn(|index| BackupKey(index as u16));
+        let mut backing = SharedBacking::without_export_residue(&mut live, &mut shadow, &keys, Driver { writes: Vec::new(), failed: false });
+        let mut record = Area2Record([0; RECORD_BYTES]);
+        prepare(&mut record, &mut backing, FirmwareVersion { major: 1, minor: 80 });
+        if (directory, file) == (999, 9999) {
+            assert_eq!(record.saved_counters(), SavedCounters { limit: 100, count: 0 });
+            assert_eq!(&backing.live()[..4], &[0, 0, 100, 0]);
+            let positions: Vec<_> = backing.driver().writes.iter().map(|(key, _)| key.0).collect();
+            assert_eq!(positions, [2, 3, 15, 0, 1, 15]);
+            assert_eq!(backing.shadow(), &backing.live()[..HEADER_BYTES]);
+            assert_eq!(&backing.live()[4..15], &original[4..15]);
+        } else {
+            assert_eq!(record.saved_counters(), SavedCounters { limit: directory, count: file });
+            assert!(backing.driver().writes.is_empty());
+            assert_eq!(*backing.live(), original);
+        }
+    }
+}

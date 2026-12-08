@@ -1,4 +1,4 @@
-use crate::mirror::{BackupDiagnostic, BackupSemaphore, HeaderBackupDriver, SharedBacking, HEADER_BYTES};
+use crate::mirror::{HeaderBackupDriver, NumberField, SharedBacking, HEADER_BYTES};
 use crate::record_store::{self as store, BlockBuffer, Callbacks, Entry, Handle, RecordMedium, Service, Staging};
 
 pub const RECORD_BYTES: usize = 0x200;
@@ -73,14 +73,10 @@ impl<'a> Area2Lifecycle<'a> {
 }
 
 pub(crate) fn prepare<D: HeaderBackupDriver>(working: &mut Area2Record, backing: &mut SharedBacking<'_, D>, version: FirmwareVersion) {
-    let header: [u8; HEADER_BYTES] = backing.live()[..HEADER_BYTES].try_into().unwrap();
-    let counter = u16::from_le_bytes([header[0], header[1]]);
-    let limit = u16::from_le_bytes([header[2], header[3]]);
-    let read_limit = if limit.wrapping_sub(100) < 900 { limit } else { 100 };
-    let read_counter = if counter <= 9999 { counter } else { 0 };
-    if read_limit >= 999 && read_counter >= 9999 {
-        set_counter(backing, CounterField::Limit, 100);
-        set_counter(backing, CounterField::Count, 0);
+    let numbers = backing.read_numbers();
+    if numbers.directory >= 999 && numbers.file >= 9999 {
+        backing.set_number(NumberField::Directory(100));
+        backing.set_number(NumberField::File(0));
         let mut observations = [None; HEADER_BYTES];
         backing.synchronize_into(&mut observations);
     }
@@ -97,21 +93,6 @@ pub(crate) fn prepare<D: HeaderBackupDriver>(working: &mut Area2Record, backing:
     working.0[0x1e9] = version.minor;
 }
 
-enum CounterField { Count, Limit }
-fn set_counter<D: HeaderBackupDriver>(backing: &mut SharedBacking<'_, D>, field: CounterField, value: u16) {
-    let task = backing.driver_mut().task();
-    match &task {
-        Some(task) => backing.driver_mut().acquire(task, BackupSemaphore::Settings),
-        None => backing.driver_mut().diagnostic(BackupDiagnostic::OutsideTask),
-    }
-    let offset = match field { CounterField::Count => 0, CounterField::Limit => 2 };
-    backing.live_mut()[offset..offset + 2].copy_from_slice(&value.to_le_bytes());
-    let mut observations = [None; HEADER_BYTES];
-    backing.synchronize_into(&mut observations);
-    if let Some(task) = &task {
-        backing.driver_mut().release(task, BackupSemaphore::Settings);
-    }
-}
 
 #[cfg(test)]
 #[path = "area2_tests.rs"]
