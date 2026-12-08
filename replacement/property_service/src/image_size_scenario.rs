@@ -114,7 +114,7 @@ enum Event {
     Reply,
     Released,
     Routed(EngineResult),
-    Notify(picker::NotifyCode),
+    Notify(picker::NotifyCode, u32, u32),
     Word(picker::WordCell, u32),
 }
 
@@ -202,7 +202,10 @@ impl controller::NavigationServices for Services<'_, '_> {
         self.events.push(Event::Routed(result));
         self.router
     }
-    fn notify(&mut self, code: picker::NotifyCode) { self.events.push(Event::Notify(code)); }
+    fn notify(&mut self, code: picker::NotifyCode) {
+        // Independent property read at the actual renderer notification boundary.
+        self.events.push(Event::Notify(code, live(self.storage, SIZE), live(self.storage, ASPECT)));
+    }
     fn read_word(&mut self, _: picker::WordCell) -> u32 { 0 }
     fn write_word(&mut self, cell: picker::WordCell, word: u32) { self.events.push(Event::Word(cell, word)); }
 }
@@ -353,19 +356,19 @@ fn image_size_changed_down_and_pending_ok_or_back() {
         assert_eq!(services.storage.backend().body_writes, 4);
         assert_choice(services.storage, 0, 2);
         assert_eq!(key(&mut services, &mut state, &mut visit, action), ACTED);
-        assert_eq!(&services.events[4..9], [
+        assert_eq!(&services.events[4..7], [
             notification(StageKind::Pop, id, CLASS),
             Event::Special(0xf, id, Some(selected(CLASS, 2))),
             Event::Routed(EngineResult::Accepted),
-            Event::Notify(picker::NotifyCode(code)),
-            Event::Word(picker::WordCell::NotifyFlag, 1),
         ]);
         assert_eq!(state.node, OpenNode::Tree(PAGE));
         if action == PickerAction::Back {
-            assert_eq!(&services.events[9..], [
+            assert_eq!(&services.events[7..], [
                 Event::Write(SIZE, value::ChoiceCode::new(0)),
                 Event::Write(ASPECT, value::ChoiceCode::new(1)),
                 Event::Submit(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
+                Event::Notify(picker::NotifyCode(code), 0, 1),
+                Event::Word(picker::WordCell::NotifyFlag, 1),
             ]);
             successful(&services.reports[2..]);
             assert_eq!(services.storage.backend().body_writes, 6);
@@ -374,7 +377,10 @@ fn image_size_changed_down_and_pending_ok_or_back() {
             assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), picker::Outcome::Decline);
             assert_eq!(services.storage.backend().body_writes, 6);
         } else {
-            assert_eq!(services.events.len(), 9);
+            assert_eq!(&services.events[7..], [
+                Event::Notify(picker::NotifyCode(code), 0, 2),
+                Event::Word(picker::WordCell::NotifyFlag, 1),
+            ]);
             assert_eq!(services.reports.len(), 2);
             assert_eq!(services.storage.backend().body_writes, 4);
             assert_choice(services.storage, 0, 2);
@@ -413,14 +419,20 @@ fn image_size_visit_back_or_ok_reopens_only_its_pair_and_preserves_unrelated_edi
             assert_eq!(live(services.storage, QUALITY), 1);
             if action == PickerAction::Back {
                 successful(&services.reports);
-                assert_eq!(&services.events[5..], [
+                assert_eq!(&services.events[3..], [
                     Event::Write(SIZE, value::ChoiceCode::new(0)),
                     Event::Write(ASPECT, value::ChoiceCode::new(1)),
                     Event::Submit(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
+                    Event::Notify(picker::NotifyCode(0x933), 0, 1),
+                    Event::Word(picker::WordCell::NotifyFlag, 1),
                 ]);
                 release(&mut services);
             } else {
                 assert!(services.reports.is_empty());
+                assert_eq!(&services.events[3..], [
+                    Event::Notify(picker::NotifyCode(0x930), 1, 1),
+                    Event::Word(picker::WordCell::NotifyFlag, 1),
+                ]);
                 assert!(!services.pending);
             }
             assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
@@ -506,9 +518,11 @@ fn refused_backing_restore_restores_live_pair_but_cold_reopens_changed_pair() {
             assert_eq!(report.body_written.unwrap().request, refused);
         }
         assert_eq!(services.storage.backend().body, changed_body);
-        assert_eq!(services.events.last(), Some(&Event::Submit(value::ImageSizePair {
-            size: value::SizeCode::new(0), aspect: value::AspectCode::new(1),
-        })));
+        assert_eq!(&services.events[5..], [
+            Event::Submit(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
+            Event::Notify(picker::NotifyCode(0x933), 0, 1),
+            Event::Word(picker::WordCell::NotifyFlag, 1),
+        ]);
         release(&mut services);
     }
     let persisted = storage.backend().clone();
@@ -614,4 +628,37 @@ fn value_post_honors_ordered_eligibility_queries() {
     assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), ACTED);
     assert!(services.reports.is_empty());
     assert!(!services.pending);
+}
+
+#[test]
+fn unresolved_opening_pair_refuses_back_before_renderer_notification() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    // The stored field can contain an unrepresented size code; it is not
+    // an offered IMAGE SIZE row and must not be fabricated into a commit.
+    storage.write(SettingsBank::Active, Field::<PropertyValue<0xf6>>::property().unwrap(), PropertyValue::new(3), PreviousUpdate::None);
+    assert_eq!(live(&storage, SIZE), 3);
+    let mut services = Services::new(&mut storage);
+    let mut state = EngineState::EMPTY;
+    let mut visit = controller::ImageSizeVisit::default();
+    open(&mut services, &mut state, &mut visit);
+    assert_eq!(highlight(&state), L);
+    assert_choice(services.storage, 0, 1);
+    release(&mut services);
+    services.events.clear();
+    services.reports.clear();
+    assert_eq!(
+        controller::run_picker(PickerAction::Back, &PICKER_NODE, &TREE, &mut state, &mut visit, &TABLES, &mut services),
+        Err(controller::Fault::Value(value::Refusal::NoConversion { property: SIZE, value: 3, mode: value::ConversionMode::Stored })),
+    );
+    assert_eq!(state.node, OpenNode::Tree(PAGE));
+    assert_eq!(services.events, [
+        notification(StageKind::Pop, 0x1a, CLASS),
+        Event::Special(0xf, 0x1a, Some(selected(CLASS, L))),
+        Event::Routed(EngineResult::Accepted),
+    ]);
+    assert!(services.reports.is_empty());
+    assert!(!services.pending);
+    assert_choice(services.storage, 0, 1);
 }

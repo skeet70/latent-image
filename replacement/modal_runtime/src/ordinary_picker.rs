@@ -199,24 +199,23 @@ fn consume_stage_with_exit(tree: &Tree, state: &mut EngineState, visit: &mut Ima
 pub fn run_picker(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree, state: &mut EngineState,
     visit: &mut ImageSizeVisit, tables: &value::ValueTables, services: &mut impl Services) -> Result<picker::Outcome, Fault> {
     visit.retain_for(tree, state, tables);
-    let mut exited = None;
-    let outcome = drive_picker(action, node, tree, state, services, |tree, state, event, services| {
+    drive_picker(action, node, tree, state, services, |tree, state, event, services| {
         let (result, opening) = consume_stage_with_exit(tree, state, visit, event, tables, services)?;
-        exited = opening;
-        Ok(result)
-    })?;
-    // A refused router may have already popped the navigation frame. Drop
-    // its opening snapshot, but do not issue an assignment or effect.
-    if action == picker::PickerAction::Back
-        && matches!(outcome, picker::Outcome::Result(result) if picker::RouterResult(result.0).accepted()) {
-        if let Some(opening) = exited {
-            if live_pair(opening.rule, services) != opening.pair {
-                let commit = value::resolve_image_size_restore(tables, opening.pair).map_err(Fault::Value)?;
-                apply_commit(&commit, services);
+        let routed = services.router_continuation(result);
+        // A refused router may already have popped the navigation frame:
+        // discard its opening snapshot without restoring. On acceptance the
+        // renderer notification must see the restored pair, even when the
+        // generic picker skips that notification for the resulting node.
+        if action == picker::PickerAction::Back && routed.accepted() {
+            if let Some(opening) = opening {
+                if live_pair(opening.rule, services) != opening.pair {
+                    let commit = value::resolve_image_size_restore(tables, opening.pair).map_err(Fault::Value)?;
+                    apply_commit(&commit, services);
+                }
             }
         }
-    }
-    Ok(outcome)
+        Ok(routed)
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -233,7 +232,7 @@ pub fn run_confirmed_picker(action: picker::PickerAction, node: &picker::PickerN
         if action == Confirm && StageKind::parse(event.kind) == Some(StageKind::Pop) {
             let selected = current_selection(tree, state).ok_or(Fault::UnownedSelection)?;
             if services.availability(state, selected.class, selected.token).raw() >= RowState::DISABLED.raw() {
-                return Ok(EngineResult::Rejected);
+                return Ok(services.router_continuation(EngineResult::Rejected));
             }
         }
         let (kind, previous, result) = navigation(tree, state, event, services)?;
@@ -244,7 +243,7 @@ pub fn run_confirmed_picker(action: picker::PickerAction, node: &picker::PickerN
                 _ => Confirmation::None,
             };
         }
-        Ok(result)
+        Ok(services.router_continuation(result))
     })?;
     if !matches!(result, picker::Outcome::Result(action) if picker::RouterResult(action.0).accepted()) {
         confirmation = Confirmation::None;
@@ -254,7 +253,7 @@ pub fn run_confirmed_picker(action: picker::PickerAction, node: &picker::PickerN
 
 fn drive_picker<S: NavigationServices, F>(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree,
     state: &mut EngineState, services: &mut S, route_stage: F) -> Result<picker::Outcome, Fault>
-where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResult, Fault> {
+where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<picker::RouterResult, Fault> {
     if action == picker::PickerAction::RouterTail {
         return Err(Fault::UnadmittedAction(action));
     }
@@ -283,7 +282,7 @@ impl<S, F> PickerRoute<'_, S, F> {
 }
 
 impl<S: NavigationServices, F> picker::PickerServices for PickerRoute<'_, S, F>
-where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResult, Fault> {
+where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<picker::RouterResult, Fault> {
     fn busy(&mut self) -> bool { self.services.busy() }
     fn node_id(&mut self) -> NodeId { self.current().map_or(NodeId::new(0), |node| node.id) }
     fn class(&mut self) -> picker::ClassId { picker::ClassId(self.current().map_or(0, |node| node.class.get())) }
@@ -294,7 +293,7 @@ where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResu
     fn router(&mut self) -> picker::RouterResult {
         let event = self.stage.take().expect("picker stage precedes router");
         match (self.route_stage)(self.tree, self.state, event, self.services) {
-            Ok(result) => self.services.router_continuation(result),
+            Ok(routed) => routed,
             Err(fault) => {
                 self.fault = Some(fault);
                 // Stop the picker's post-router effects; the public entry returns the fault.
