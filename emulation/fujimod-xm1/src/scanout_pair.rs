@@ -650,7 +650,9 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
         }
     }
     let keys = |role: &Receipt| role.inputs.iter().map(|point| point.stimulus).collect::<Vec<_>>();
-    if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (other.run_sha256.as_str(), other.rom_sha256.as_str()) || keys(stock) != keys(other) {
+    let same_inputs = (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) == (other.run_sha256.as_str(), other.rom_sha256.as_str()) && keys(stock) == keys(other);
+    let comparable_scenario = reasons.is_empty() && same_inputs;
+    if !same_inputs {
         reasons.push("roles ran different inputs".into());
     }
     let (stock_laws, other_laws) = (laws(&reference.calls), laws(&subject.calls));
@@ -686,10 +688,10 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
         "instruction_spans": instruction_spans(calls), "frame_costs": costs, "laws": findings,
     });
     let virtual_presentations = if matches!((&reference.presentations, &subject.presentations), (Ok(None), Ok(None))) {
-        virtual_presentation_evidence::compare(&reference.presentations, &subject.presentations, (false, None, &[]), (false, None, &[]))
+        virtual_presentation_evidence::compare(&reference.presentations, &subject.presentations, comparable_scenario, (false, None, &[]), (false, None, &[]))
     } else {
         let ticks = |role: &Receipt| role.inputs.iter().map(|point| point.tick.0).collect::<Vec<_>>();
-        virtual_presentation_evidence::compare(&reference.presentations, &subject.presentations,
+        virtual_presentation_evidence::compare(&reference.presentations, &subject.presentations, comparable_scenario,
             (stock.complete, stock.points.last().map(|point| point.tick), &ticks(stock)),
             (other.complete, other.points.last().map(|point| point.tick), &ticks(other)))
     };
