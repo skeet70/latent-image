@@ -54,7 +54,7 @@ mod tests {
         let mut state = [73, -19, 12, 8];
         let mut fields = Vec::new();
         let mut write = |field, value| {
-            fields.push(field);
+            fields.push((field, value));
             state[match field { OriginX => 0, OriginY => 1, Retained => 2, Triangles => 3 }] = value;
         };
         let result = MeshOutcome::InsufficientPoints { retained: MeshPointCount(3) };
@@ -62,7 +62,7 @@ mod tests {
         assert!(!result.publish(1, &mut write));
         assert!(!MeshOutcome::InsufficientPoints { retained: MeshPointCount(0) }.publish(0, &mut write));
         assert_eq!(state, [73, -19, 0, 0]);
-        assert_eq!(fields, [Retained, Triangles, Retained, Triangles]);
+        assert_eq!(fields, [(Retained, 3), (Triangles, 0), (Retained, 0), (Triangles, 0)]);
     }
 
     #[test]
@@ -71,6 +71,9 @@ mod tests {
         let result = completed(0, 0, 4, 2);
         assert_eq!(result.retained(), 4);
         assert!(!result.publish(5, |field, value| writes.push((field, value))));
+        assert_eq!(writes, [(OriginX, 0), (OriginY, 0), (Retained, 4), (Triangles, 2)]);
+        writes.clear();
+        assert!(completed(0, 0, 4, 2).publish(4, |field, value| writes.push((field, value))));
         assert_eq!(writes, [(OriginX, 0), (OriginY, 0), (Retained, 4), (Triangles, 2)]);
     }
 
