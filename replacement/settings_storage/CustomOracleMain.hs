@@ -1100,8 +1100,8 @@ planQualification args = do
         ++ [("ee-control-" ++ Ee.eeControlName control, length cases) | (control,cases) <- Ee.eeControlCases preparedEe]
       stockSpecs = map (stockCase image loader ranges) customCases
   candidateSpecs <- either (fail . ("custom: " ++)) pure (mapM (candidateCase base binary symbols) stockSpecs)
-  preparedCustomControls <- forM (customControlGroups stockSpecs) $ \(control,witnesses) -> do
-    controlSpecs <- prepareCustomControl args base binary symbols control witnesses
+  preparedCustomControls <- forM (customControlGroups stockSpecs) $ \(control,customWitnesses) -> do
+    controlSpecs <- prepareCustomControl args base binary symbols control customWitnesses
     pure (control,controlSpecs)
   let cohorts =
         [("bank-stock",length specs),("bank-owned",length specs)
