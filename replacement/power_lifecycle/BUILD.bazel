@@ -73,6 +73,15 @@ genrule(
 )
 
 genrule(
+    name = "capture-output-settings-host",
+    srcs = ["src/capture_output_settings.rs"],
+    tools = [_RUSTC],
+    outs = ["host/libcapture_output_settings.rlib"],
+    cmd = "$(location " + _RUSTC + ") --edition=2021 --crate-name=capture_output_settings --crate-type=rlib $(location src/capture_output_settings.rs) -o $@",
+    visibility = ["//replacement/property_service:__pkg__"],
+)
+
+genrule(
     name = "host-tests-binary",
     srcs = _RUST_SOURCE + _HOST_DEPS,
     tools = [_RUSTC],

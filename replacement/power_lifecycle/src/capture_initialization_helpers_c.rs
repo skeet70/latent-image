@@ -4,6 +4,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use crate::mode_initialization::{CaptureModeId, FlagId, query_flag};
 use crate::capture_initialization_helpers_a::{PropertyKey, SettingValue, property, project, value_available, preferred_value};
+use crate::capture_output_settings::{select_available, size_candidate, snapshot_output, EffectiveCode, OutputField};
 
 const INPUT: usize = 0x956838;
 const FRAME: usize = 0x944580;
@@ -15,8 +16,9 @@ fn put_byte(address: usize, value: u8) { unsafe { write_volatile(address as *mut
 unsafe fn get(key: u32) -> u32 { unsafe { property(PropertyKey(key)).0 } }
 unsafe fn mapped(key: u32, value: u32) -> u32 { unsafe { project(PropertyKey(key), SettingValue(value), 1, 3).0 } }
 unsafe fn selected(mode: CaptureModeId, key: u32, value: u32) -> Option<u32> {
-    let value = unsafe { if value_available(mode, PropertyKey(key), SettingValue(value)) { value } else { preferred_value(mode, PropertyKey(key)).0 } };
-    (value != 0x7fff_ffff).then_some(value)
+    let available = unsafe { value_available(mode, PropertyKey(key), SettingValue(value)) };
+    select_available(EffectiveCode(value), available, || Some(EffectiveCode(unsafe { preferred_value(mode, PropertyKey(key)) }.0)))
+        .map(|code| code.0)
 }
 unsafe fn first_flag(table: usize, stride: usize) -> u32 {
     let first = word(table);
@@ -124,12 +126,12 @@ pub(crate) unsafe fn f_63be0c() {
 }
 pub(crate) unsafe fn f_63c054() { put(INPUT + 0x3b0, 0); }
 pub(crate) unsafe fn f_63c068(mode: CaptureModeId) {
-    let mut value = unsafe { mapped(0xf6, get(0xf6)) };
-    if word(INPUT + 0x64) == 1 {
+    let committed = EffectiveCode(unsafe { mapped(0xf6, get(0xf6)) });
+    let candidate = size_candidate(committed, EffectiveCode(word(INPUT + 0x64)), || {
         for (source, destination) in [(0xcfd0, 0x50), (0xcfd4, 0x58), (0xcfd8, 0x60)] { put(INPUT + destination, word(FRAME + source)); }
-        value = word(INPUT + 0x50);
-    }
-    if let Some(value) = unsafe { selected(mode, 0xf6, value) } { put(INPUT + 0x50, value); }
+        EffectiveCode(word(INPUT + 0x50))
+    });
+    if let Some(value) = unsafe { selected(mode, 0xf6, candidate.0) } { put(INPUT + 0x50, value); }
 }
 pub(crate) unsafe fn f_63c108(mode: CaptureModeId) { if let Some(value) = unsafe { selected(mode, 0xf2, mapped(0xf2, get(0xf2))) } { put(INPUT + 0x54, value); } }
 pub(crate) unsafe fn f_63c170(mode: CaptureModeId) { if let Some(value) = unsafe { selected(mode, 0xf3, mapped(0xf3, get(0xf3))) } { put(INPUT + 0x58, value); } }
@@ -158,7 +160,24 @@ impl TrackedSetting {
     const ALL: [Self; 9] = [Self::Output, Self::Recording, Self::Detail, Self::Exposure, Self::Focus, Self::Drive, Self::Stabilization, Self::Metering, Self::Mode];
     const fn flag(self) -> usize { match self { Self::Output => 0xd02c, Self::Recording => 0xd074, Self::Detail => 0xd234, Self::Exposure => 0xd2b4, Self::Focus => 0xd2f4, Self::Drive => 0xd0f4, Self::Stabilization => 0xd274, Self::Metering => 0xd334, Self::Mode => 0xd1f4 } }
     const fn input(self) -> usize { match self { Self::Output => 0x50, Self::Recording => 0x7c, Self::Detail => 0x344, Self::Exposure => 0x30c, Self::Focus => 0x4c, Self::Drive => 0x84, Self::Stabilization => 0x148, Self::Metering => 0x28, Self::Mode => 0xc } }
-    fn snapshot(self) { put(FRAME + self.flag() + 0x3c, word(INPUT + self.input())); }
+    fn snapshot(self) {
+        if matches!(self, Self::Output) {
+            snapshot_output(
+                |field| EffectiveCode(word(INPUT + match field {
+                    OutputField::Size => self.input(),
+                    OutputField::Quality => 0x58,
+                    OutputField::Aspect => 0x60,
+                })),
+                |field, code| put(FRAME + match field {
+                    OutputField::Size => self.flag() + 0x3c,
+                    OutputField::Quality => 0xd06c,
+                    OutputField::Aspect => 0xd070,
+                }, code.0),
+            );
+        } else {
+            put(FRAME + self.flag() + 0x3c, word(INPUT + self.input()));
+        }
+    }
     fn clear(self) {
         put_byte(FRAME + self.flag(), 0);
         for index in 0..14 { put(FRAME + self.flag() + 4 + index * 4, 0); }
@@ -198,10 +217,6 @@ pub(crate) unsafe fn f_63c51c(operation: u32, source: u32, key: u32) {
             for setting in TrackedSetting::ALL {
                 put_byte(FRAME + setting.flag() + 3, 0);
                 setting.snapshot();
-                if matches!(setting, TrackedSetting::Output) {
-                    put(FRAME + 0xd06c, word(INPUT + 0x58));
-                    put(FRAME + 0xd070, word(INPUT + 0x60));
-                }
                 if unsafe { tracker_default(setting, mode) } { setting.clear(); }
                 setting.latch();
                 put_byte(FRAME + setting.flag() + 1, 0);
@@ -221,10 +236,6 @@ pub(crate) unsafe fn f_63c51c(operation: u32, source: u32, key: u32) {
             if !matches!(setting, TrackedSetting::Mode) { setting.clear(); }
             setting.latch();
             setting.snapshot();
-            if matches!(setting, TrackedSetting::Output) {
-                put(FRAME + 0xd06c, word(INPUT + 0x58));
-                put(FRAME + 0xd070, word(INPUT + 0x60));
-            }
         }
         0x1d => {
             let output = TrackedSetting::Output;

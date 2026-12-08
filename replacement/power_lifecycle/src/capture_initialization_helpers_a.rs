@@ -1,4 +1,5 @@
 use crate::mode_initialization::CaptureModeId;
+use crate::capture_output_settings::{select_available, EffectiveCode};
 use core::ptr::{read_volatile, write_volatile};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,7 +110,9 @@ pub(crate) unsafe fn project(key: PropertyKey, value: SettingValue, from: u32, t
     SettingValue(0)
 }
 unsafe fn selected(mode: CaptureModeId, key: PropertyKey, value: SettingValue) -> SettingValue {
-    if unsafe { value_available(mode, key, value) } { value } else { unsafe { preferred_value(mode, key) } }
+    let available = unsafe { value_available(mode, key, value) };
+    select_available(EffectiveCode(value.0), available, || Some(EffectiveCode(unsafe { preferred_value(mode, key) }.0)))
+        .map_or(UNAVAILABLE, |code| SettingValue(code.0))
 }
 unsafe fn converted(key: PropertyKey) -> SettingValue { unsafe { project(key, property(key), 1, 3) } }
 unsafe fn apply(mode: CaptureModeId, key: PropertyKey, target: usize) -> SettingValue {
