@@ -7,6 +7,8 @@
 
 #[path = "picker.rs"]
 pub mod picker;
+#[path = "ordinary_quality.rs"]
+pub mod quality;
 
 use menu_engine::{
     engine::{self, EngineResult, EngineServices, StageEvent, StageKind},

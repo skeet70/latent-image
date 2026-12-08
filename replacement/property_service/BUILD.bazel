@@ -113,7 +113,7 @@ xm1_rust_staticlib(
 
 genrule(
     name = "property-service-rust-test-binary",
-    srcs = ["src/lib.rs", "src/tests.rs", "src/image_size_scenario.rs", "src/capture_output_scenario.rs"] + _RUST_DATA + [
+    srcs = ["src/lib.rs", "src/tests.rs", "src/image_size_scenario.rs", "src/capture_output_scenario.rs", "src/quality_scenario.rs"] + _RUST_DATA + [
         "//replacement/menu_engine:host-library",
         "//replacement/menu_value:host-library",
         "//replacement/modal_runtime:ordinary-picker-host-library",
