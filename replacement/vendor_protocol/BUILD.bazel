@@ -273,6 +273,35 @@ haskell_test(
     ],
 )
 
+genrule(
+    name = "fat32-fixture-check",
+    srcs = ["fat32_fixture/probe.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
+    outs = ["fat32-fixture-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=fat32_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_EXTERN + " $(location fat32_fixture/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_FAT32_FIXTURE_TOOLS = [
+    ":fat32-fixture-check",
+    "@lab_mtools//:bin/mformat",
+    "@lab_mtools//:bin/mmd",
+    "@lab_mtools//:bin/mcopy",
+    "@lab_mtools//:bin/mdir",
+    "@lab_ffmpeg//:bin/ffmpeg",
+]
+
+haskell_test(
+    name = "fat32-fixture-tests",
+    size = "small",
+    srcs = ["fat32_fixture/Fat32FixtureTests.hs"],
+    main_file = "fat32_fixture/Fat32FixtureTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _FAT32_FIXTURE_TOOLS],
+    data = _FAT32_FIXTURE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+)
+
 sh_test(
     name = "core-arm-bindings-tests",
     srcs = ["core_arm_bindings_tests.sh"],

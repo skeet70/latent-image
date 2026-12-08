@@ -106,6 +106,7 @@ pub(crate) struct MountedGeometry {
     pub root: Cluster,
     pub root_entries: u16,
     pub clusters: u32,
+    pub fat32_fsinfo: Option<Sector>,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Layout {
@@ -121,7 +122,47 @@ pub struct Layout {
     pub root: Cluster,
     pub root_entries: u16,
     pub clusters: u32,
+    pub(crate) fat32_fsinfo: Option<Sector>,
     format_plan: Option<FormatPlan>,
+}
+
+/// FAT32 FSInfo values are independently optional hints; the all-ones sentinel
+/// is not a count or a cluster. Backup FSInfo is not live allocation state.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Fat32FreeInfo {
+    pub free: Option<u32>,
+    next: Option<u32>,
+}
+impl Fat32FreeInfo {
+    pub fn decode(sector: &[u8; 512], clusters: u32) -> Option<Self> {
+        let read = |offset: usize| u32::from_le_bytes(sector[offset..offset + 4].try_into().unwrap());
+        if read(0) != 0x4161_5252 || read(484) != 0x6141_7272 || read(508) != 0xaa55_0000 {
+            return None;
+        }
+        let (free, next) = (read(488), read(492));
+        if free != u32::MAX && free > clusters ||
+            next != u32::MAX && !(2..=clusters + 1).contains(&next) {
+            return None;
+        }
+        Some(Self { free: (free != u32::MAX).then_some(free), next: (next != u32::MAX).then_some(next) })
+    }
+
+    pub fn update(&mut self, clusters: u32, cluster: Cluster, allocated: bool) -> Option<()> {
+        if let Some(free) = self.free {
+            self.free = Some(if allocated { free.checked_sub(1)? } else { free.checked_add(1).filter(|n| *n <= clusters)? });
+        }
+        if let Some(next) = self.next {
+            self.next = Some(if allocated && next == cluster.0 {
+                if next == clusters + 1 { 2 } else { next + 1 }
+            } else if !allocated { next.min(cluster.0) } else { next });
+        }
+        Some(())
+    }
+
+    pub fn encode(self, sector: &mut [u8; 512]) {
+        sector[488..492].copy_from_slice(&self.free.unwrap_or(u32::MAX).to_le_bytes());
+        sector[492..496].copy_from_slice(&self.next.unwrap_or(u32::MAX).to_le_bytes());
+    }
 }
 
 const CLUSTER_PAGES: [u16; 20] = [16,16,16,16,32,32,32,32,32,32,32,64,64,64,64,64,256,256,512,512];
@@ -152,7 +193,7 @@ impl Layout {
             sector_bytes: g.sector_bytes, cluster_sectors: g.cluster_sectors,
             reserved_sectors: g.reserved_sectors, fat_sectors: g.fat_sectors,
             fat_start: g.fat_start, data_start: g.data_start, root: g.root,
-            root_entries: g.root_entries, clusters: g.clusters, format_plan: None,
+            root_entries: g.root_entries, clusters: g.clusters, fat32_fsinfo: g.fat32_fsinfo, format_plan: None,
         }
     }
 
@@ -184,7 +225,7 @@ impl Layout {
         let root_entries = 256;
         let fat_start = partition.wrapping_add(1) & 0xffff;
         let data = fat_start + fat * 2 + 16;
-        Ok(Self { kind: if TABLE_TYPES[index] == 1 { FatKind::Fat12 } else { FatKind::Fat16 }, partition: Sector(partition), volume_sectors: SectorCount(total.wrapping_sub(partition)), sector_bytes: 512, cluster_sectors: pages as u16, reserved_sectors: 1, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(fat_start + fat * 2), root_entries, clusters: v.sectors.0.wrapping_sub(data) / pages, format_plan: Some(FormatPlan { partition_type: TABLE_TYPES[index], formatter: Formatter::Tables(index as u8) }) })
+        Ok(Self { kind: if TABLE_TYPES[index] == 1 { FatKind::Fat12 } else { FatKind::Fat16 }, partition: Sector(partition), volume_sectors: SectorCount(total.wrapping_sub(partition)), sector_bytes: 512, cluster_sectors: pages as u16, reserved_sectors: 1, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(fat_start + fat * 2), root_entries, clusters: v.sectors.0.wrapping_sub(data) / pages, fat32_fsinfo: None, format_plan: Some(FormatPlan { partition_type: TABLE_TYPES[index], formatter: Formatter::Tables(index as u8) }) })
     }
     fn small(v: &VolumeDescriptor) -> Result<Self, FormatError> {
         let bytes = if v.format == FormatClass::Type6 { 2048u16 } else { 512 };
@@ -207,7 +248,7 @@ impl Layout {
         let partition = u32::from(v.geometry.sectors_per_track.get());
         let fat_start = partition.wrapping_add(1) & 0xffff;
         let data = fat_start.wrapping_add(fat.wrapping_mul(2)).wrapping_add(0x4000 / u32::from(bytes));
-        Ok(Self { kind: if bits == 12 { FatKind::Fat12 } else { FatKind::Fat16 }, partition: Sector(partition), volume_sectors: SectorCount(total), sector_bytes: bytes, cluster_sectors: pages, reserved_sectors: 1, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(fat_start.wrapping_add(fat.wrapping_mul(2))), root_entries: 512, clusters: partition.wrapping_sub(data).wrapping_add(total) / u32::from(pages), format_plan: Some(FormatPlan { partition_type: if bits == 12 { 1 } else if mib < 32 { 4 } else { 6 }, formatter: Formatter::Small }) })
+        Ok(Self { kind: if bits == 12 { FatKind::Fat12 } else { FatKind::Fat16 }, partition: Sector(partition), volume_sectors: SectorCount(total), sector_bytes: bytes, cluster_sectors: pages, reserved_sectors: 1, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(fat_start.wrapping_add(fat.wrapping_mul(2))), root_entries: 512, clusters: partition.wrapping_sub(data).wrapping_add(total) / u32::from(pages), fat32_fsinfo: None, format_plan: Some(FormatPlan { partition_type: if bits == 12 { 1 } else if mib < 32 { 4 } else { 6 }, formatter: Formatter::Small }) })
     }
     fn type6_fat32(v: &VolumeDescriptor) -> Result<Self, FormatError> {
         let total = adjusted_sectors(v);
@@ -220,7 +261,7 @@ impl Layout {
         let mut heads = u32::from(v.geometry.heads.get());
         let mut cyl = u32::from(v.geometry.cylinders);
         while cyl > 1024 && heads.wrapping_sub(1) as i32 <= 255 { heads = (heads * 2) & 0xffff; cyl >>= 1; }
-        Ok(Self { kind: FatKind::Fat32, partition: Sector(partition), volume_sectors: SectorCount(total), sector_bytes: 512, cluster_sectors: 64, reserved_sectors: 32, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(2), root_entries: 0, clusters: partition.wrapping_sub(data).wrapping_add(total) / 64, format_plan: Some(FormatPlan { partition_type: if heads.wrapping_sub(1) as i32 <= 255 { 11 } else { 12 }, formatter: Formatter::Type6Fat32 }) })
+        Ok(Self { kind: FatKind::Fat32, partition: Sector(partition), volume_sectors: SectorCount(total), sector_bytes: 512, cluster_sectors: 64, reserved_sectors: 32, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(2), root_entries: 0, clusters: partition.wrapping_sub(data).wrapping_add(total) / 64, fat32_fsinfo: None, format_plan: Some(FormatPlan { partition_type: if heads.wrapping_sub(1) as i32 <= 255 { 11 } else { 12 }, formatter: Formatter::Type6Fat32 }) })
     }
     fn capacity(v: &VolumeDescriptor) -> Result<Self, FormatError> {
         let mut mode = 0usize;
@@ -231,13 +272,13 @@ impl Layout {
             let partition = if mode < 18 { 32768u32 } else { 65536 };
             let descriptor_partition = partition & 0xffff;
             let data = descriptor_partition + partition;
-            return Ok(Self { kind: FatKind::ExFat, partition: Sector(partition), volume_sectors: SectorCount(v.sectors.0.wrapping_sub(partition)), sector_bytes: 512, cluster_sectors: pages, reserved_sectors: 0, fat_sectors: SectorCount(partition >> 1), fat_start: Sector(descriptor_partition + (partition >> 1)), data_start: Sector(data), root: Cluster(4), root_entries: 0, clusters: v.sectors.0.wrapping_sub(data) / u32::from(pages), format_plan: Some(FormatPlan { partition_type: 7, formatter: Formatter::Capacity(mode as u8) }) });
+            return Ok(Self { kind: FatKind::ExFat, partition: Sector(partition), volume_sectors: SectorCount(v.sectors.0.wrapping_sub(partition)), sector_bytes: 512, cluster_sectors: pages, reserved_sectors: 0, fat_sectors: SectorCount(partition >> 1), fat_start: Sector(descriptor_partition + (partition >> 1)), data_start: Sector(data), root: Cluster(4), root_entries: 0, clusters: v.sectors.0.wrapping_sub(data) / u32::from(pages), fat32_fsinfo: None, format_plan: Some(FormatPlan { partition_type: 7, formatter: Formatter::Capacity(mode as u8) }) });
         }
         let kind = if mode >= 12 { FatKind::Fat32 } else if v.sectors.0 / u32::from(pages) >= 0xff5 { FatKind::Fat16 } else { FatKind::Fat12 };
         let (partition,reserved,fat) = solve_capacity(v.sectors.0, u32::from(pages), ALIGN_PAGES[mode], kind)?;
         let fat_start = if kind == FatKind::Fat32 { (partition & 0xffff) + u32::from(reserved) } else { (partition + u32::from(reserved)) & 0xffff };
         let data = fat_start + fat * 2 + if kind == FatKind::Fat32 { 0 } else { 32 };
-        Ok(Self { kind, partition: Sector(partition), volume_sectors: SectorCount(v.sectors.0.wrapping_sub(partition)), sector_bytes: 512, cluster_sectors: pages, reserved_sectors: reserved, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(if kind == FatKind::Fat32 { 2 } else { fat_start + fat * 2 }), root_entries: if kind == FatKind::Fat32 { 0 } else { 512 }, clusters: (partition & 0xffff).wrapping_sub(data).wrapping_add(v.sectors.0.wrapping_sub(partition)) / u32::from(pages), format_plan: Some(FormatPlan { partition_type: if kind == FatKind::Fat32 { if v.sectors.0 < 0xfb0400 { 11 } else { 12 } } else if v.sectors.0 < 0x7fa8 { 1 } else if v.sectors.0 < 0x10000 { 4 } else { 6 }, formatter: Formatter::Capacity(mode as u8) }) })
+        Ok(Self { kind, partition: Sector(partition), volume_sectors: SectorCount(v.sectors.0.wrapping_sub(partition)), sector_bytes: 512, cluster_sectors: pages, reserved_sectors: reserved, fat_sectors: SectorCount(fat), fat_start: Sector(fat_start), data_start: Sector(data), root: Cluster(if kind == FatKind::Fat32 { 2 } else { fat_start + fat * 2 }), root_entries: if kind == FatKind::Fat32 { 0 } else { 512 }, clusters: (partition & 0xffff).wrapping_sub(data).wrapping_add(v.sectors.0.wrapping_sub(partition)) / u32::from(pages), fat32_fsinfo: None, format_plan: Some(FormatPlan { partition_type: if kind == FatKind::Fat32 { if v.sectors.0 < 0xfb0400 { 11 } else { 12 } } else if v.sectors.0 < 0x7fa8 { 1 } else if v.sectors.0 < 0x10000 { 4 } else { 6 }, formatter: Formatter::Capacity(mode as u8) }) })
     }
 }
 

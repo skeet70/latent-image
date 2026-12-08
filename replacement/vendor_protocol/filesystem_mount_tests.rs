@@ -372,3 +372,213 @@ fn exfat_mount_refuses_bad_root_and_bitmap_metadata_or_chains() {
     io.fail = Some(BITMAP_ROOT_SECTOR);
     assert_eq!(io.mount(), Err(MountError::Catalog(CatalogError::Io(FormatError::Device(7)))));
 }
+
+const FAT32_FAT: u32 = 32;
+const FAT32_FAT_SECTORS: u32 = 512;
+const FAT32_DATA: u32 = FAT32_FAT + 2 * FAT32_FAT_SECTORS;
+const FAT32_CLUSTERS: u32 = 65525;
+const FAT32_VOLUME: u32 = FAT32_DATA + FAT32_CLUSTERS;
+
+struct Fat32Io {
+    sparse: ExfatIo,
+    writable: bool,
+}
+impl Fat32Io {
+    fn fixture() -> Self {
+        let mut io = Self { sparse: ExfatIo { sectors: std::collections::BTreeMap::new(), bytes: 512,
+            backing: FAT32_VOLUME, reads: 0, fail: None }, writable: false };
+        let boot = io.sparse.sector(0);
+        boot[0..3].copy_from_slice(&[0xeb, 0x58, 0x90]);
+        boot[11..13].copy_from_slice(&512u16.to_le_bytes());
+        boot[13] = 1;
+        boot[14..16].copy_from_slice(&(FAT32_FAT as u16).to_le_bytes());
+        boot[16] = 2;
+        boot[21] = 0xf8;
+        boot[32..36].copy_from_slice(&FAT32_VOLUME.to_le_bytes());
+        boot[36..40].copy_from_slice(&FAT32_FAT_SECTORS.to_le_bytes());
+        boot[44..48].copy_from_slice(&7u32.to_le_bytes());
+        boot[48..50].copy_from_slice(&1u16.to_le_bytes());
+        boot[50..52].copy_from_slice(&6u16.to_le_bytes());
+        boot[510..].copy_from_slice(&[0x55, 0xaa]);
+        let boot = *boot;
+        *io.sparse.sector(6) = boot;
+        let info = io.sparse.sector(1);
+        info[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
+        info[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
+        info[488..492].copy_from_slice(&(FAT32_CLUSTERS - 2).to_le_bytes());
+        info[492..496].copy_from_slice(&2u32.to_le_bytes());
+        info[508..512].copy_from_slice(&0xaa55_0000u32.to_le_bytes());
+        let info = *info;
+        *io.sparse.sector(7) = info;
+        for (cluster, value) in [(0, 0x0fff_fff8), (1, 0x0fff_ffff), (7, 131), (131, 0x0fff_ffff)] {
+            io.fat(cluster, value);
+        }
+        io
+    }
+    fn fat(&mut self, cluster: u32, value: u32) {
+        for copy in 0..2 {
+            let sector = FAT32_FAT + copy * FAT32_FAT_SECTORS + cluster / 128;
+            let offset = (cluster % 128 * 4) as usize;
+            self.sparse.sector(sector)[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+        }
+    }
+    fn mount(&mut self) -> Result<Layout, MountError> {
+        let backing = SectorCount(self.sparse.backing);
+        mount_fat32_layout(self, backing)
+    }
+    fn free_info(&mut self, free: u32, next: u32) {
+        let info = self.sparse.sector(1);
+        info[488..492].copy_from_slice(&free.to_le_bytes());
+        info[492..496].copy_from_slice(&next.to_le_bytes());
+    }
+    fn read_info(&mut self) -> (u32, u32) {
+        let info = self.sparse.sector(1);
+        (u32::from_le_bytes(info[488..492].try_into().unwrap()), u32::from_le_bytes(info[492..496].try_into().unwrap()))
+    }
+}
+impl SectorIo for Fat32Io {
+    fn sector_bytes(&self) -> u16 { self.sparse.sector_bytes() }
+    fn read(&mut self, sector: Sector, out: &mut [u8]) -> Result<(), FormatError> { self.sparse.read(sector, out) }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        assert!(self.writable, "mount wrote media");
+        assert!(sector.0 < self.sparse.backing);
+        self.sparse.sector(sector.0).copy_from_slice(bytes);
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), FormatError> { assert!(self.writable, "mount flushed media"); Ok(()) }
+}
+
+#[test]
+fn fat32_mount_bounds_and_checks_mirrored_fats_and_fragmented_root() {
+    let mut io = Fat32Io::fixture();
+    let layout = io.mount().unwrap();
+    assert_eq!(layout.kind, FatKind::Fat32);
+    assert_eq!(layout.partition, Sector(0));
+    assert_eq!(layout.volume_sectors, SectorCount(FAT32_VOLUME));
+    assert_eq!(layout.fat_start, Sector(FAT32_FAT));
+    assert_eq!(layout.fat_sectors, SectorCount(FAT32_FAT_SECTORS));
+    assert_eq!(layout.data_start, Sector(FAT32_DATA));
+    assert_eq!(layout.root, Cluster(7));
+    assert_eq!(layout.clusters, FAT32_CLUSTERS);
+    assert_eq!(layout.cluster_sectors, 1);
+    assert_eq!(layout.root_entries, 0);
+    assert_eq!(io.sparse.reads, 3 + 2 * FAT32_FAT_SECTORS + 2);
+    assert_eq!(crate::filesystem_catalog::cluster_sector(&layout, Cluster(FAT32_CLUSTERS + 1)), Ok(Sector(FAT32_VOLUME - 1)));
+    assert_eq!(crate::filesystem_catalog::cluster_sector(&layout, Cluster(FAT32_CLUSTERS + 2)), Err(CatalogError::CorruptChain));
+}
+
+#[test]
+fn fat32_mount_refuses_invalid_geometry_before_reading_declared_regions() {
+    for (offset, value, error) in [
+        (28, 1, MountError::UnsupportedGeometry), (32, 0, MountError::InvalidRegions),
+        (32, FAT32_VOLUME + 1, MountError::VolumeExceedsBacking),
+        (32, FAT32_VOLUME - 1, MountError::UnsupportedGeometry),
+        (36, u32::MAX, MountError::InvalidRegions), (36, 0, MountError::InvalidRegions),
+        (36, 511, MountError::FatTooShort), (44, 1, MountError::InvalidRegions),
+        (44, FAT32_CLUSTERS + 2, MountError::InvalidRegions),
+    ] {
+        let mut io = Fat32Io::fixture();
+        io.sparse.sector(0)[offset..offset+4].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(io.mount(), Err(error), "field {offset}");
+        assert_eq!(io.sparse.reads, 1);
+    }
+    for (offset, value, error) in [
+        (11, 2048, MountError::UnsupportedGeometry), (14, 0, MountError::InvalidRegions),
+        (17, 1, MountError::UnsupportedGeometry), (19, 1, MountError::UnsupportedGeometry),
+        (22, 1, MountError::UnsupportedGeometry), (40, 0x80, MountError::UnsupportedGeometry),
+        (42, 1, MountError::UnsupportedGeometry), (48, 32, MountError::InvalidRegions),
+        (50, 1, MountError::InvalidRegions), (50, 32, MountError::InvalidRegions),
+    ] {
+        let mut io = Fat32Io::fixture();
+        io.sparse.sector(0)[offset..offset+2].copy_from_slice(&u16::try_from(value).unwrap().to_le_bytes());
+        assert_eq!(io.mount(), Err(error), "field {offset}");
+        assert_eq!(io.sparse.reads, 1);
+    }
+    for (offset, value) in [(13, 3), (13, 128), (16, 1), (16, 3)] {
+        let mut io = Fat32Io::fixture();
+        io.sparse.sector(0)[offset] = value;
+        assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    }
+    let mut io = Fat32Io::fixture();
+    io.sparse.bytes = 2048;
+    assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    io.sparse.bytes = 512;
+    io.sparse.backing = 0;
+    assert_eq!(io.mount(), Err(MountError::VolumeExceedsBacking));
+    assert_eq!(io.sparse.reads, 0);
+}
+
+#[test]
+fn fat32_mount_refuses_dirty_mismatched_or_corrupt_metadata() {
+    for value in [0x07ff_ffff, 0x0bff_ffff, 0x0fff_fff0] {
+        let mut io = Fat32Io::fixture();
+        io.fat(1, value);
+        assert_eq!(io.mount(), Err(MountError::UncleanFat));
+    }
+    let mut io = Fat32Io::fixture();
+    io.sparse.sector(FAT32_DATA - 1)[511] = 1;
+    assert_eq!(io.mount(), Err(MountError::FatMirrorMismatch));
+    let mut io = Fat32Io::fixture();
+    io.sparse.sector(6)[44] = 9;
+    assert_eq!(io.mount(), Err(MountError::BootRegionMismatch));
+    for (free, next) in [(FAT32_CLUSTERS + 1, 2), (FAT32_CLUSTERS - 1, 2), (u32::MAX, 1), (u32::MAX, FAT32_CLUSTERS + 2)] {
+        let mut io = Fat32Io::fixture();
+        io.free_info(free, next);
+        assert_eq!(io.mount(), Err(MountError::InvalidFsInfo));
+    }
+    let mut io = Fat32Io::fixture();
+    io.sparse.sector(1)[484] = 0;
+    assert_eq!(io.mount(), Err(MountError::InvalidFsInfo));
+    for invalid in [7, 0, 0x0fff_fff7, FAT32_CLUSTERS + 2] {
+        let mut io = Fat32Io::fixture();
+        io.free_info(u32::MAX, u32::MAX);
+        io.fat(131, invalid);
+        assert_eq!(io.mount(), Err(MountError::Catalog(CatalogError::CorruptChain)));
+        assert!(io.sparse.reads < 3 + 2 * FAT32_FAT_SECTORS + 10);
+    }
+    let mut io = Fat32Io::fixture();
+    io.sparse.fail = Some(FAT32_DATA - 1);
+    assert_eq!(io.mount(), Err(MountError::Io(FormatError::Device(7))));
+}
+
+#[test]
+fn mounted_fat32_allocation_counts_transitions_and_preserves_unknown_hints() {
+    use crate::filesystem_file_cpu::{allocate_cluster, release_chain, set_fat_entry};
+    for (free, next) in [(FAT32_CLUSTERS - 2, 2), (u32::MAX, 2), (FAT32_CLUSTERS - 2, u32::MAX), (u32::MAX, u32::MAX)] {
+        let mut io = Fat32Io::fixture();
+        io.free_info(free, next);
+        let backup_info = *io.sparse.sector(7);
+        let layout = io.mount().unwrap();
+        io.writable = true;
+        let first = allocate_cluster(&mut io, &layout, None, None).unwrap();
+        let second = allocate_cluster(&mut io, &layout, None, Some(first)).unwrap();
+        assert_eq!((first, second), (Cluster(2), Cluster(3)));
+        let count_after = if free == u32::MAX { free } else { free - 2 };
+        let hint_after = if next == u32::MAX { next } else { 4 };
+        assert_eq!(io.read_info(), (count_after, hint_after));
+        set_fat_entry(&mut io, &layout, second, 0x0fff_fff8).unwrap();
+        assert_eq!(io.read_info(), (count_after, hint_after));
+        release_chain(&mut io, &layout, None, first, 1024, false).unwrap();
+        assert_eq!(io.read_info(), (free, next));
+        assert_eq!(*io.sparse.sector(7), backup_info);
+        io.writable = false;
+        assert_eq!(io.mount().unwrap(), layout);
+    }
+}
+
+#[test]
+fn mounted_fat32_directory_dot_dot_uses_zero_for_root_parent() {
+    use crate::filesystem_catalog::{cluster_sector, CreateKind, EntryName, MediaPath};
+    let mut io = Fat32Io::fixture();
+    let layout = io.mount().unwrap();
+    io.writable = true;
+    let drive = Drive::parse(b'A').unwrap();
+    let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+    let entry = catalog.create(&MediaPath::root(drive), EntryName::parse("DCIM").unwrap(), CreateKind::Directory).unwrap();
+    let sector = cluster_sector(&layout, entry.first_cluster).unwrap();
+    let mut data = [0; 512];
+    catalog.io().read(sector, &mut data).unwrap();
+    assert_eq!(&data[32..43], b"..         ");
+    assert_eq!(&data[52..54], &[0, 0]);
+    assert_eq!(&data[58..60], &[0, 0]);
+}

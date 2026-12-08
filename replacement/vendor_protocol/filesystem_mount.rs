@@ -1,6 +1,6 @@
-//! Mount ordinary FAT16 and exFAT media independently of the formatter.
+//! Mount ordinary FAT16, FAT32 and exFAT media independently of the formatter.
 use crate::filesystem_catalog::{next_cluster, Catalog, CatalogError, Drive};
-use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, MountedGeometry, Sector, SectorCount};
+use crate::filesystem_format::{Cluster, Fat32FreeInfo, FatKind, FormatError, Layout, MountedGeometry, Sector, SectorCount};
 use crate::filesystem_runtime::SectorIo;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -15,6 +15,9 @@ pub enum MountError {
     InvalidBootChecksum,
     BootRegionMismatch,
     InvalidAllocationBitmap,
+    FatMirrorMismatch,
+    UncleanFat,
+    InvalidFsInfo,
 }
 
 /// Decode the layout of a FAT16 superfloppy with two FAT copies and 512-byte sectors.
@@ -61,13 +64,106 @@ pub fn mount_fat16_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     Ok(Layout::from_mounted(MountedGeometry {
         kind: FatKind::Fat16, partition: Sector(0), volume_sectors: SectorCount(volume_sectors),
         sector_bytes: 512, cluster_sectors, reserved_sectors, fat_sectors: SectorCount(fat_sectors),
-        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root), root_entries, clusters,
+        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root), root_entries, clusters, fat32_fsinfo: None,
     }))
 }
 
 /// Return a catalog for an ordinary FAT16 volume, with the same read-only mount checks.
 pub fn mount_fat16<I: SectorIo>(io: &mut I, backing: SectorCount, drive: Drive) -> Result<Catalog<'_, I>, MountError> {
     let layout = mount_fat16_layout(io, backing)?;
+    Catalog::new(io, layout, drive).map_err(MountError::Catalog)
+}
+
+/// Decode a standard FAT32 superfloppy with 512-byte sectors, two mirrored FATs
+/// and a valid primary FSInfo sector. The mount reads both entire FAT copies
+/// once to compare them and validate any known free count, then checks the
+/// bounded root chain. This is not a whole-volume consistency check or repair.
+/// Neither success nor refusal writes or flushes the medium.
+pub fn mount_fat32_layout(io: &mut impl SectorIo, backing: SectorCount) -> Result<Layout, MountError> {
+    if io.sector_bytes() != 512 { return Err(MountError::UnsupportedGeometry); }
+    if backing.0 == 0 { return Err(MountError::VolumeExceedsBacking); }
+    let mut boot = [0; 512];
+    io.read(Sector(0), &mut boot).map_err(MountError::Io)?;
+    if boot[510..] != [0x55, 0xaa] || !(boot[0] == 0xe9 || boot[0] == 0xeb && boot[2] == 0x90) {
+        return Err(MountError::InvalidBootSector);
+    }
+    let word = |at: usize| u16::from_le_bytes(boot[at..at + 2].try_into().unwrap());
+    let dword = |at: usize| u32::from_le_bytes(boot[at..at + 4].try_into().unwrap());
+    let cluster_sectors = u16::from(boot[13]);
+    let reserved_sectors = word(14);
+    let fat_sectors = dword(36);
+    let root = dword(44);
+    let fsinfo = word(48);
+    let backup = word(50);
+    let volume_sectors = dword(32);
+    // Require FAT32 0.0, short cluster sizes supported by ordinary FAT32,
+    // no partition offset, and no active-FAT selection.
+    if word(11) != 512 || !cluster_sectors.is_power_of_two() || cluster_sectors > 64 ||
+        boot[16] != 2 || word(17) != 0 || word(19) != 0 || word(22) != 0 ||
+        dword(28) != 0 || word(40) != 0 || word(42) != 0 ||
+        !(boot[21] == 0xf0 || boot[21] >= 0xf8) {
+        return Err(MountError::UnsupportedGeometry);
+    }
+    if volume_sectors > backing.0 { return Err(MountError::VolumeExceedsBacking); }
+    if reserved_sectors == 0 || fat_sectors == 0 || fsinfo == 0 || fsinfo >= reserved_sectors ||
+        (backup != 0 && backup != u16::MAX && (backup >= reserved_sectors || backup == fsinfo)) {
+        return Err(MountError::InvalidRegions);
+    }
+    let fat_start = u32::from(reserved_sectors);
+    let data_start = fat_sectors.checked_mul(2).and_then(|n| fat_start.checked_add(n))
+        .ok_or(MountError::InvalidRegions)?;
+    let data_sectors = volume_sectors.checked_sub(data_start).filter(|n| *n != 0)
+        .ok_or(MountError::InvalidRegions)?;
+    let clusters = data_sectors / u32::from(cluster_sectors);
+    if !(65525..=0x0fff_ffee).contains(&clusters) { return Err(MountError::UnsupportedGeometry); }
+    if !(2..=clusters + 1).contains(&root) { return Err(MountError::InvalidRegions); }
+    if u64::from(fat_sectors) * 128 < u64::from(clusters) + 2 { return Err(MountError::FatTooShort); }
+    let mut primary = [0; 512];
+    io.read(Sector(u32::from(fsinfo)), &mut primary).map_err(MountError::Io)?;
+    let info = Fat32FreeInfo::decode(&primary, clusters).ok_or(MountError::InvalidFsInfo)?;
+    if backup != 0 && backup != u16::MAX {
+        io.read(Sector(u32::from(backup)), &mut primary).map_err(MountError::Io)?;
+        if primary[510..] != [0x55, 0xaa] || primary[11..64] != boot[11..64] {
+            return Err(MountError::BootRegionMismatch);
+        }
+    }
+
+    let mut mirror = [0; 512];
+    let mut free = 0;
+    for page in 0..fat_sectors {
+        io.read(Sector(fat_start + page), &mut primary).map_err(MountError::Io)?;
+        io.read(Sector(fat_start + fat_sectors + page), &mut mirror).map_err(MountError::Io)?;
+        if primary != mirror { return Err(MountError::FatMirrorMismatch); }
+        if page == 0 {
+            let media = u32::from_le_bytes(primary[..4].try_into().unwrap()) & 0x0fff_ffff;
+            let status = u32::from_le_bytes(primary[4..8].try_into().unwrap()) & 0x0fff_ffff;
+            if media != 0x0fff_ff00 | u32::from(boot[21]) || status < 0x0fff_fff8 {
+                return Err(MountError::UncleanFat);
+            }
+        }
+        if info.free.is_some() {
+            let first = u64::from(page) * 128;
+            for (index, bytes) in primary.chunks_exact(4).enumerate() {
+                if (2..=u64::from(clusters) + 1).contains(&(first + index as u64)) &&
+                    u32::from_le_bytes(bytes.try_into().unwrap()) & 0x0fff_ffff == 0 {
+                    free += 1;
+                }
+            }
+        }
+    }
+    if info.free.is_some_and(|count| count != free) { return Err(MountError::InvalidFsInfo); }
+    let layout = Layout::from_mounted(MountedGeometry {
+        kind: FatKind::Fat32, partition: Sector(0), volume_sectors: SectorCount(volume_sectors),
+        sector_bytes: 512, cluster_sectors, reserved_sectors, fat_sectors: SectorCount(fat_sectors),
+        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root),
+        root_entries: 0, clusters, fat32_fsinfo: Some(Sector(u32::from(fsinfo))),
+    });
+    checked_chain(io, &layout, layout.root, clusters)?;
+    Ok(layout)
+}
+
+pub fn mount_fat32<I: SectorIo>(io: &mut I, backing: SectorCount, drive: Drive) -> Result<Catalog<'_, I>, MountError> {
+    let layout = mount_fat32_layout(io, backing)?;
     Catalog::new(io, layout, drive).map_err(MountError::Catalog)
 }
 
@@ -176,7 +272,7 @@ pub fn mount_exfat_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     let layout = Layout::from_mounted(MountedGeometry {
         kind: FatKind::ExFat, partition: Sector(0), volume_sectors: SectorCount(volume_sectors),
         sector_bytes: 512, cluster_sectors, reserved_sectors: 0, fat_sectors: SectorCount(fat_sectors),
-        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root), root_entries: 0, clusters,
+        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root), root_entries: 0, clusters, fat32_fsinfo: None,
     });
     let (_, root_tail) = checked_chain(io, &layout, layout.root, clusters)?;
     let bitmap = Catalog::new(io, layout, Drive::parse(b'A').unwrap()).map_err(MountError::Catalog)?
