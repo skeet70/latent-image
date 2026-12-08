@@ -522,13 +522,16 @@ fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut 
             assert_eq!(settings::frame_open(&mut application, settings, unavailable), PickerOpen::Unavailable);
             assert_eq!(settings::frame_open(&mut application, settings, no_choices), PickerOpen::Unavailable);
             assert_eq!(settings::frame_open(&mut application, settings, renew_disabled), PickerOpen::Opened(Continuous));
-            let down = settings::frame_key(&mut application, settings, PickerAction::Down, renew_disabled);
-            assert_eq!((down.selection, down.highlighted), (None, Some(Continuous)));
+            for policy in [renew_disabled, ready] {
+                let down = settings::frame_key(&mut application, settings, PickerAction::Down, policy);
+                assert_eq!((down.selection, down.highlighted), (None, Some(Continuous)));
+            }
             assert_eq!(settings::frame_key(&mut application, settings, PickerAction::Back, ready).selection, Some(SelectionOutcome::Back));
 
             assert_eq!(settings::frame_open(&mut application, settings, ready), PickerOpen::Opened(Continuous));
-            for (action, desired) in [(PickerAction::Down, Renew), (PickerAction::Up, Continuous), (PickerAction::Down, Renew)] {
-                let result = settings::frame_key(&mut application, settings, action, ready);
+            for (action, desired, policy) in [(PickerAction::Down, Renew, renew_disabled),
+                (PickerAction::Up, Continuous, ready), (PickerAction::Down, Renew, renew_disabled)] {
+                let result = settings::frame_key(&mut application, settings, action, policy);
                 assert_eq!((result.selection, result.highlighted), (None, Some(desired)));
             }
             let ignored = picker::Outcome::Result(picker::ActionResult(0));
@@ -542,6 +545,7 @@ fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut 
             assert_eq!(settings::frame_key(&mut application, settings, PickerAction::Back, ready).selection, Some(SelectionOutcome::Back));
             settings::frame_mode(settings, Continuous);
             assert_eq!(deliver_frame(&mut application, settings, Accepted, &mut reports), DeliveryOutcome::NoPending);
+            println!("FRAME NO movement used open-time eligibility; current disabled OK rejected; fresh open refreshed available rows");
         }
         "number-change-cont" => {
             settings::assign_frame_value(&mut application, settings, 1, false, Some(Continuous));

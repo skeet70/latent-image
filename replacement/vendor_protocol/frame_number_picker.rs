@@ -36,6 +36,8 @@ const fn registry() -> [Option<NodeRef>; REGISTRY_SLOTS] {
 static TREE: Tree = Tree { nodes: &NODES, registry: registry(), identity: TreeIdentity([0; 32]) };
 const PICKER_NODE: picker::PickerNode = picker::PickerNode { node: picker::NodeAddress(2), property: picker::PropertyId(FrameNumber::PROPERTY.get()) };
 
+/// Movement uses the engine's row states cached on opening the picker.
+/// OK separately checks the current policy; a fresh open refreshes navigation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PickerPolicy {
     pub busy: bool,
