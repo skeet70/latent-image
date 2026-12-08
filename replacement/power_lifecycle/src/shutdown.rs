@@ -357,7 +357,7 @@ impl Shutdown {
     /// Single release sequence behind both the retained and the typed
     /// application ports. Only output and registration refuse the remaining
     /// work; the other statuses remain observations.
-    pub(crate) fn finish_with<R: ReleaseEffects>(
+    pub fn finish_with<R: ReleaseEffects>(
         &mut self,
         services: &mut R,
         publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>,
