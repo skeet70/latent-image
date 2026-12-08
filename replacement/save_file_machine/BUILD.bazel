@@ -52,6 +52,14 @@ _VARIANTS = [("", [])] + [
 ) for suffix, _ in _VARIANTS]
 
 genrule(
+    name = "portable-host",
+    srcs = ["src/lib.rs", "src/machine.rs"],
+    outs = ["libxm1_save_file_machine.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_save_file_machine $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
+genrule(
     name = "host-tests",
     srcs = ["src/lib.rs", "src/tests.rs"] + _SOURCES,
     outs = ["host-tests.passed"],

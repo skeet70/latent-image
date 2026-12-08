@@ -275,3 +275,253 @@ fn output_modes_map_to_prefix_modes() {
     assert_eq!(sim.calls, vec![Call::PrefixMode(0), Call::PrefixMode(0), Call::PrefixMode(1), Call::PrefixMode(2)]);
     assert_eq!(machine::output_mode(&sim), 3);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PortableHandle(u16);
+
+const PORTABLE_HANDLE: PortableHandle = PortableHandle(17);
+const PATH: &str = "L:\\DCIM\\100_FUJI\\DSCF0001.JPG";
+
+use machine::{FileReply, SaveSession, SaveSessionError, SaveWorker, State, WorkerCompletion};
+
+#[derive(Debug, PartialEq, Eq)]
+enum OperationCall {
+    Open(String, OpenMode),
+    Seek(PortableHandle),
+    Write(PortableHandle, Vec<u8>),
+    Close(PortableHandle),
+    Release(Option<PortableHandle>),
+    Delete(String),
+}
+
+#[derive(Default)]
+struct PortableWorker {
+    calls: Vec<OperationCall>,
+    write_reply: Option<FileReply<u32>>,
+    open_status: u32,
+    close_status: u32,
+    release_status: u32,
+    refuse_release: bool,
+}
+
+impl SaveWorker for PortableWorker {
+    type Handle = PortableHandle;
+    type Error = &'static str;
+
+    fn open(&mut self, path: &str, mode: OpenMode) -> Result<FileReply<Option<Self::Handle>>, Self::Error> {
+        self.calls.push(OperationCall::Open(path.into(), mode));
+        Ok(FileReply { status: self.open_status, value: (self.open_status == 0).then_some(PORTABLE_HANDLE) })
+    }
+    fn seek_end(&mut self, handle: Self::Handle) -> Result<FileReply<u32>, Self::Error> {
+        self.calls.push(OperationCall::Seek(handle));
+        Ok(FileReply { status: 0, value: 19 })
+    }
+    fn write(&mut self, handle: Self::Handle, data: &[u8]) -> Result<FileReply<u32>, Self::Error> {
+        self.calls.push(OperationCall::Write(handle, data.to_vec()));
+        Ok(self.write_reply.take().unwrap_or(FileReply { status: 0, value: data.len() as u32 }))
+    }
+    fn close(&mut self, handle: Self::Handle) -> Result<FileReply<u32>, Self::Error> {
+        self.calls.push(OperationCall::Close(handle));
+        Ok(FileReply { status: self.close_status, value: 0 })
+    }
+    fn release(&mut self, handle: Option<Self::Handle>) -> Result<FileReply<u32>, Self::Error> {
+        self.calls.push(OperationCall::Release(handle));
+        if self.refuse_release {
+            Err("release not implemented")
+        } else {
+            Ok(FileReply { status: self.release_status, value: 0 })
+        }
+    }
+    fn delete(&mut self, path: &str) -> Result<FileReply<u32>, Self::Error> {
+        self.calls.push(OperationCall::Delete(path.into()));
+        Ok(FileReply { status: 0, value: 0 })
+    }
+}
+
+#[test]
+fn portable_append_seeks_and_writes_every_buffer_before_close() {
+    let buffers: &[&[u8]] = &[b"first", b"second", b"third"];
+    let mut worker = PortableWorker::default();
+    let mut session = SaveSession::new(PATH, buffers, true);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.result(), None);
+    assert_eq!(session.state(), State::Open);
+    assert_eq!(
+        worker.calls,
+        [OperationCall::Open(PATH.into(), OpenMode::Append), OperationCall::Seek(PORTABLE_HANDLE)]
+    );
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.last_completion(), Some(WorkerCompletion::Positioned(FileReply { status: 0, value: 19 })));
+    for _ in buffers {
+        assert!(session.advance(&mut worker).unwrap());
+    }
+    assert_eq!(session.state(), State::Closing);
+    assert_eq!(session.result(), None);
+    assert_eq!(session.saved_path(), None);
+    assert_eq!(
+        worker.calls[2..],
+        [
+            OperationCall::Write(PORTABLE_HANDLE, b"first".to_vec()),
+            OperationCall::Write(PORTABLE_HANDLE, b"second".to_vec()),
+            OperationCall::Write(PORTABLE_HANDLE, b"third".to_vec()),
+            OperationCall::Close(PORTABLE_HANDLE),
+        ]
+    );
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(!session.advance(&mut worker).unwrap());
+    assert_eq!(session.state(), State::Idle);
+    assert_eq!(session.result(), Some(0));
+    assert_eq!(session.saved_path(), Some(PATH));
+    assert_eq!(session.handle(), None);
+    assert!(!session.registered());
+}
+
+#[test]
+fn portable_failed_write_preserves_partial_count_and_waits_for_release_completion() {
+    let buffers: &[&[u8]] = &[b"first", b"second"];
+    let mut worker = PortableWorker {
+        write_reply: Some(FileReply { status: 3, value: 2 }),
+        ..Default::default()
+    };
+    let mut session = SaveSession::new(PATH, buffers, false);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.last_completion(), Some(WorkerCompletion::Written(FileReply { status: 3, value: 2 })));
+    assert_eq!(session.state(), State::Closing);
+    assert_eq!(session.result(), None);
+    assert_eq!(session.fault(), Some(Fault::Transfer));
+    assert_eq!(
+        worker.calls,
+        [
+            OperationCall::Open(PATH.into(), OpenMode::Create),
+            OperationCall::Write(PORTABLE_HANDLE, b"first".to_vec()),
+            OperationCall::Release(Some(PORTABLE_HANDLE)),
+        ]
+    );
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.result(), Some(-4));
+    assert_eq!(session.state(), State::Idle);
+    assert!(!session.registered());
+}
+
+#[test]
+fn portable_close_failure_never_saves_path_or_completes_successfully() {
+    let mut worker = PortableWorker { close_status: 5, ..Default::default() };
+    let buffers: &[&[u8]] = &[b"data"];
+    let mut session = SaveSession::new(PATH, buffers, false);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.state(), State::Closing);
+    assert_eq!(session.result(), None);
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.result(), Some(-3));
+    assert_eq!(session.fault(), Some(Fault::Close));
+    assert_eq!(session.saved_path(), None);
+    assert_eq!(session.handle(), None);
+    assert!(!session.registered());
+}
+
+#[test]
+fn portable_cancel_open_notifies_owner_on_outstanding_write_then_runs_pending_on_release() {
+    let buffers: &[&[u8]] = &[b"first", b"second"];
+    let mut worker = PortableWorker::default();
+    let mut session = SaveSession::new(PATH, buffers, false);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(session.cancel(&mut worker).unwrap());
+    assert_eq!(session.state(), State::CancelledOpen);
+    assert_eq!(session.result(), None);
+    assert!(!session.cancel_finished());
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.result(), Some(0));
+    assert!(!session.cancel_finished());
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(session.cancel_finished());
+    assert_eq!(session.state(), State::Idle);
+    assert_eq!(session.saved_path(), None);
+    assert_eq!(
+        worker.calls,
+        [
+            OperationCall::Open(PATH.into(), OpenMode::Create),
+            OperationCall::Write(PORTABLE_HANDLE, b"first".to_vec()),
+            OperationCall::Release(Some(PORTABLE_HANDLE)),
+        ]
+    );
+}
+
+#[test]
+fn portable_cancel_closing_deletes_before_owner_and_pending_notifications() {
+    let buffers: &[&[u8]] = &[b"data"];
+    let mut worker = PortableWorker::default();
+    let mut session = SaveSession::new(PATH, buffers, false);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(session.cancel(&mut worker).unwrap());
+    assert_eq!(session.state(), State::CancelledClose);
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(worker.calls.last(), Some(&OperationCall::Delete(PATH.into())));
+    assert_eq!(session.result(), None);
+    assert!(!session.cancel_finished());
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.result(), Some(0));
+    assert!(session.cancel_finished());
+    assert_eq!(session.saved_path(), None);
+    assert_eq!(session.state(), State::Idle);
+}
+
+#[test]
+fn portable_refused_release_does_not_invent_a_close_callback() {
+    let buffers: &[&[u8]] = &[b"data"];
+    let mut worker = PortableWorker {
+        write_reply: Some(FileReply { status: 5, value: 1 }),
+        refuse_release: true,
+        ..Default::default()
+    };
+    let mut session = SaveSession::new(PATH, buffers, false);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.advance(&mut worker), Err(SaveSessionError::Worker("release not implemented")));
+    assert_eq!(session.last_completion(), Some(WorkerCompletion::Written(FileReply { status: 5, value: 1 })));
+    assert_eq!(session.state(), State::Open);
+    assert_eq!(session.result(), None);
+    assert_eq!(session.fault(), Some(Fault::Transfer));
+    assert_eq!(session.handle(), Some(PORTABLE_HANDLE));
+    assert_eq!(session.advance(&mut worker), Err(SaveSessionError::Blocked));
+}
+
+#[test]
+fn portable_close_callback_failure_after_release_overrides_transfer_result() {
+    let buffers: &[&[u8]] = &[b"data"];
+    let mut worker = PortableWorker {
+        write_reply: Some(FileReply { status: 5, value: 1 }),
+        release_status: 5,
+        ..Default::default()
+    };
+    let mut session = SaveSession::new(PATH, buffers, false);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.fault(), Some(Fault::Transfer));
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.result(), Some(-3));
+    assert_eq!(session.fault(), Some(Fault::Close));
+    assert_eq!(session.saved_path(), None);
+    assert_eq!(session.handle(), None);
+}
+
+#[test]
+fn portable_failed_open_status_completes_without_writing() {
+    let buffers: &[&[u8]] = &[b"data"];
+    let mut worker = PortableWorker { open_status: 3, ..Default::default() };
+    let mut session = SaveSession::new(PATH, buffers, false);
+    session.start(&mut worker).unwrap();
+    assert!(session.advance(&mut worker).unwrap());
+    assert_eq!(session.result(), Some(-4));
+    assert_eq!(session.fault(), Some(Fault::Open));
+    assert_eq!(worker.calls, [OperationCall::Open(PATH.into(), OpenMode::Create)]);
+    assert!(!session.advance(&mut worker).unwrap());
+}

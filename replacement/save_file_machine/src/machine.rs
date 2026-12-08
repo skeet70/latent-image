@@ -241,9 +241,9 @@ fn entry(descriptor: u32, index: u32) -> u32 {
     descriptor + ENTRIES + 8 * index
 }
 
-fn write_entry(g: &mut impl Guest, descriptor: u32, index: u32) {
+fn write_entry(g: &mut impl Guest, descriptor: u32, index: u32, handle: u32) {
     let at = entry(descriptor, index);
-    let request = Request::Write { handle: g.r32(descriptor + HANDLE), size: g.r32(at + 4), data: g.r32(at) };
+    let request = Request::Write { handle, size: g.r32(at + 4), data: g.r32(at) };
     g.request(request);
 }
 
@@ -252,18 +252,6 @@ fn run_pending(g: &mut impl Guest) {
     if pending != 0 {
         g.run(pending);
         g.w32(PENDING, 0);
-    }
-}
-
-fn fail(g: &mut impl Guest, task: Task, result: i32, fault: Fault) {
-    let owner = owner(g, task);
-    let completion = g.r32(owner + COMPLETION);
-    set_state(g, task, State::Idle);
-    g.unregister(task.0);
-    g.w32(owner + RESULT, result as u32);
-    g.report(fault);
-    if completion != 0 {
-        g.complete(completion, g.r32(owner + RESULT) as i32);
     }
 }
 
@@ -404,165 +392,524 @@ pub fn on_opened(g: &mut impl Guest, status: u32, value: u32) {
 
 // Handlers --------------------------------------------------------------------------------------
 
-/// Idle, start (`0x011d5aac`).
-pub fn open(g: &mut impl Guest, task: Task) {
-    let file = descriptor(g, task);
-    g.w32(file + WRITE_INDEX, 0);
-    let name = file + NAME;
-    let kind = FileKind::parse(g.r32(file + KIND));
-    let mode = if kind == FileKind::Named {
-        OpenMode::Create
-    } else if g.r32(file + APPEND) == 1 {
-        if cfg!(sfm_control_append_mode_create) { OpenMode::Create } else { OpenMode::Append }
-    } else {
-        build_name(g, task);
-        g.append_extension(name, kind.extension());
-        OpenMode::Create
-    };
-    let handle = g.request(Request::Open { name, mode });
-    g.w32(file + HANDLE, handle);
-    set_state(g, task, State::Open);
+/// An ordinary file-worker reply. The value is the worker's actual value, not a synthetic success
+/// value; the save machine chooses its next action from the status (not the byte count).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct FileReply<T> {
+    pub status: u32,
+    pub value: T,
 }
 
-/// Idle, cancel (`0x011d51f0`).
-pub fn cancel_idle(g: &mut impl Guest, _: Task) {
-    if g.r8(SAVED_PATH) != 0 {
-        g.request(Request::Delete { path: SAVED_PATH });
-    } else {
-        run_pending(g);
+/// The portable file-service port. A service refusal is distinct from a translated callback status.
+/// Release and delete are explicit operations: release is not an alias for a normal close.
+pub trait SaveWorker {
+    type Handle: Copy;
+    type Error;
+
+    fn open(&mut self, path: &str, mode: OpenMode) -> Result<FileReply<Option<Self::Handle>>, Self::Error>;
+    fn seek_end(&mut self, handle: Self::Handle) -> Result<FileReply<u32>, Self::Error>;
+    fn write(&mut self, handle: Self::Handle, data: &[u8]) -> Result<FileReply<u32>, Self::Error>;
+    /// A delivered close/release status retires the handle, even when that status is nonzero.
+    /// A refusal has no delivered status and may leave ownership indeterminate.
+    fn close(&mut self, handle: Self::Handle) -> Result<FileReply<u32>, Self::Error>;
+    fn release(&mut self, handle: Option<Self::Handle>) -> Result<FileReply<u32>, Self::Error>;
+    fn delete(&mut self, path: &str) -> Result<FileReply<u32>, Self::Error>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Operation {
+    Open { mode: OpenMode, extension: Option<Extension> },
+    Seek,
+    Write(u32),
+    Close,
+    Release,
+    DeleteSaved,
+    DeleteCurrent,
+}
+
+/// Only the storage and effect boundary differs between the registry handler and the portable
+/// session. All decisions, result mapping and ordering of the effects live in `transition`.
+trait DecisionPort {
+    type Error;
+    type Callback: Copy;
+
+    fn status(&self) -> Status;
+    fn kind(&self) -> Option<FileKind>;
+    fn is_append(&self) -> bool;
+    fn index(&self) -> u32;
+    fn set_index(&mut self, index: u32);
+    fn end(&self, index: u32) -> bool;
+    fn submit(&mut self, operation: Operation) -> Result<(), Self::Error>;
+    fn set_state(&mut self, state: State);
+    fn unregister(&mut self);
+    fn callback(&self) -> Option<Self::Callback>;
+    fn result(&self) -> i32;
+    fn set_result(&mut self, result: i32);
+    fn report(&mut self, fault: Fault);
+    fn complete(&mut self, callback: Self::Callback, result: i32);
+    fn has_saved_path(&self) -> bool;
+    fn save_path(&mut self);
+    fn clear_saved_path(&mut self);
+    fn run_pending(&mut self);
+}
+
+fn fail(p: &mut impl DecisionPort, result: i32, fault: Fault) {
+    let callback = p.callback();
+    p.set_state(State::Idle);
+    p.unregister();
+    p.set_result(result);
+    p.report(fault);
+    if let Some(callback) = callback {
+        p.complete(callback, p.result());
     }
 }
 
-/// Idle, deleted (`0x011d52f4`).
-pub fn deleted_idle(g: &mut impl Guest, task: Task) {
-    g.w8(SAVED_PATH, 0);
-    g.unregister(task.0);
-    run_pending(g);
-}
-
-/// Open, opened (`0x011d5540`).
-pub fn opened(g: &mut impl Guest, task: Task) {
-    let file = descriptor(g, task);
-    let status = status(g, task);
-    if status.failed() {
-        fail(g, task, status.result(-1), Fault::Open);
-    } else if g.r32(file + APPEND) == 1 {
-        g.request(Request::Seek { handle: g.r32(file + HANDLE) });
-    } else {
-        write_entry(g, file, g.r32(file + WRITE_INDEX));
-    }
-}
-
-/// Open, positioned (`0x011d54b8`).
-pub fn positioned(g: &mut impl Guest, task: Task) {
-    let file = descriptor(g, task);
-    let status = status(g, task);
-    if status.failed() {
-        fail(g, task, status.result(-2), Fault::Transfer);
-    } else {
-        write_entry(g, file, g.r32(file + WRITE_INDEX));
-    }
-}
-
-/// Open, written (`0x011d5400`).
-pub fn written(g: &mut impl Guest, task: Task) {
-    let owner = owner(g, task);
-    let file = g.r32(owner + DESCRIPTOR);
-    let status = status(g, task);
-    let handle = g.r32(file + HANDLE);
-    if status.failed() {
-        if cfg!(sfm_control_write_error_completes) {
-            fail(g, task, status.result(-2), Fault::Transfer);
-            return;
+#[inline]
+fn transition<P: DecisionPort>(p: &mut P, state: State, event: Event) -> Result<bool, P::Error> {
+    match (state, event) {
+        (State::Idle, Event::Start) => {
+            p.set_index(0);
+            let kind = p.kind();
+            let (mode, extension) = if kind == Some(FileKind::Named) {
+                (OpenMode::Create, None)
+            } else if p.is_append() {
+                let mode = if cfg!(sfm_control_append_mode_create) { OpenMode::Create } else { OpenMode::Append };
+                (mode, None)
+            } else {
+                (OpenMode::Create, kind.map(FileKind::extension))
+            };
+            p.submit(Operation::Open { mode, extension })?;
+            p.set_state(State::Open);
         }
-        g.w32(owner + RESULT, status.result(-2) as u32);
-        g.report(Fault::Transfer);
-        g.request(Request::Release { handle });
-        set_state(g, task, State::Closing);
-        return;
-    }
-    let index = g.r32(file + WRITE_INDEX) + 1;
-    if !cfg!(sfm_control_index_unadvanced) {
-        g.w32(file + WRITE_INDEX, index);
-    }
-    let at = entry(file, index);
-    let end = if cfg!(sfm_control_terminator_by_size) { g.r32(at + 4) == 0 } else { g.r32(at) == 0 };
-    if end {
-        g.request(Request::Close { handle });
-        set_state(g, task, State::Closing);
-    } else {
-        g.request(Request::Write { handle, size: g.r32(at + 4), data: g.r32(at) });
-    }
-}
-
-/// Open, cancel (`0x011d533c`).
-pub fn cancel_open(g: &mut impl Guest, task: Task) {
-    let file = descriptor(g, task);
-    g.request(Request::Release { handle: g.r32(file + HANDLE) });
-    set_state(g, task, State::CancelledOpen);
-}
-
-/// Closing, closed (`0x011d536c`).
-pub fn closed(g: &mut impl Guest, task: Task) {
-    let owner = owner(g, task);
-    let file = g.r32(owner + DESCRIPTOR);
-    if status(g, task).failed() {
-        let completion = g.r32(owner + COMPLETION);
-        set_state(g, task, State::Idle);
-        g.unregister(task.0);
-        g.w32(owner + RESULT, -3i32 as u32);
-        g.report(Fault::Close);
-        if completion != 0 {
-            g.complete(completion, g.r32(owner + RESULT) as i32);
+        (State::Idle, Event::Cancel) => {
+            if p.has_saved_path() {
+                p.submit(Operation::DeleteSaved)?;
+            } else {
+                p.run_pending();
+            }
         }
-        return;
+        (State::Idle, Event::Deleted) => {
+            p.clear_saved_path();
+            p.unregister();
+            p.run_pending();
+        }
+        (State::Open, Event::Opened) => {
+            let status = p.status();
+            if status.failed() {
+                fail(p, status.result(-1), Fault::Open);
+            } else if p.is_append() {
+                p.submit(Operation::Seek)?;
+            } else {
+                p.submit(Operation::Write(p.index()))?;
+            }
+        }
+        (State::Open, Event::Positioned) => {
+            let status = p.status();
+            if status.failed() {
+                fail(p, status.result(-2), Fault::Transfer);
+            } else {
+                p.submit(Operation::Write(p.index()))?;
+            }
+        }
+        (State::Open, Event::Written) => {
+            let status = p.status();
+            if status.failed() {
+                if cfg!(sfm_control_write_error_completes) {
+                    fail(p, status.result(-2), Fault::Transfer);
+                } else {
+                    p.set_result(status.result(-2));
+                    p.report(Fault::Transfer);
+                    p.submit(Operation::Release)?;
+                    p.set_state(State::Closing);
+                }
+            } else {
+                let index = p.index() + 1;
+                if !cfg!(sfm_control_index_unadvanced) {
+                    p.set_index(index);
+                }
+                if p.end(index) {
+                    p.submit(Operation::Close)?;
+                    p.set_state(State::Closing);
+                } else {
+                    p.submit(Operation::Write(index))?;
+                }
+            }
+        }
+        (State::Open, Event::Cancel) => {
+            p.submit(Operation::Release)?;
+            p.set_state(State::CancelledOpen);
+        }
+        (State::Closing, Event::Closed) => {
+            if p.status().failed() {
+                fail(p, -3, Fault::Close);
+            } else {
+                if !cfg!(sfm_control_path_unsaved) {
+                    p.save_path();
+                }
+                p.set_state(State::Idle);
+                let callback = p.callback();
+                p.unregister();
+                if let Some(callback) = callback {
+                    p.complete(callback, p.result());
+                }
+            }
+        }
+        (State::Closing, Event::Cancel) => p.set_state(State::CancelledClose),
+        (State::CancelledOpen, Event::Opened | Event::Written) => {
+            if let Some(callback) = p.callback() {
+                p.complete(callback, 0);
+            }
+        }
+        (State::CancelledOpen, Event::Closed) => {
+            p.set_state(State::Idle);
+            p.unregister();
+            p.run_pending();
+        }
+        (State::CancelledClose, Event::Closed) => p.submit(Operation::DeleteCurrent)?,
+        (State::CancelledClose, Event::Deleted) => {
+            p.clear_saved_path();
+            p.set_state(State::Idle);
+            let callback = p.callback();
+            p.unregister();
+            if let Some(callback) = callback {
+                p.complete(callback, 0);
+            }
+            p.run_pending();
+        }
+        _ => return Ok(false),
     }
-    if !cfg!(sfm_control_path_unsaved) {
-        g.copy_string(SAVED_PATH, file + NAME);
+    Ok(true)
+}
+
+struct GuestPort<'a, G> {
+    g: &'a mut G,
+    task: Task,
+    owner: u32,
+    file: u32,
+    status: Status,
+    written_handle: Option<u32>,
+}
+
+impl<G: Guest> DecisionPort for GuestPort<'_, G> {
+    type Error = core::convert::Infallible;
+    type Callback = u32;
+
+    fn status(&self) -> Status { self.status }
+    fn kind(&self) -> Option<FileKind> { Some(FileKind::parse(self.g.r32(self.file + KIND))) }
+    fn is_append(&self) -> bool { self.g.r32(self.file + APPEND) == 1 }
+    fn index(&self) -> u32 { self.g.r32(self.file + WRITE_INDEX) }
+    fn set_index(&mut self, index: u32) {
+        self.g.w32(self.file + WRITE_INDEX, index);
     }
-    set_state(g, task, State::Idle);
-    let completion = g.r32(owner + COMPLETION);
-    g.unregister(task.0);
-    if completion != 0 {
-        g.complete(completion, g.r32(owner + RESULT) as i32);
+    fn end(&self, index: u32) -> bool {
+        let at = entry(self.file, index);
+        self.g.r32(at + if cfg!(sfm_control_terminator_by_size) { 4 } else { 0 }) == 0
+    }
+    fn submit(&mut self, operation: Operation) -> Result<(), Self::Error> {
+        let file = self.file;
+        let handle = || self.written_handle.unwrap_or_else(|| self.g.r32(file + HANDLE));
+        let request = match operation {
+            Operation::Open { mode, extension } => {
+                let name = file + NAME;
+                if let Some(extension) = extension {
+                    build_name(self.g, self.task);
+                    self.g.append_extension(name, extension);
+                }
+                let handle = self.g.request(Request::Open { name, mode });
+                self.g.w32(file + HANDLE, handle);
+                return Ok(());
+            }
+            Operation::Seek => Request::Seek { handle: handle() },
+            Operation::Write(index) => {
+                let handle = handle();
+                write_entry(self.g, file, index, handle);
+                return Ok(());
+            }
+            Operation::Close => Request::Close { handle: handle() },
+            Operation::Release => Request::Release { handle: handle() },
+            Operation::DeleteCurrent => Request::Delete { path: file + NAME },
+            Operation::DeleteSaved => Request::Delete { path: SAVED_PATH },
+        };
+        self.g.request(request);
+        Ok(())
+    }
+    fn set_state(&mut self, state: State) { set_state(self.g, self.task, state); }
+    fn unregister(&mut self) { self.g.unregister(self.task.0); }
+    fn callback(&self) -> Option<u32> {
+        let callback = self.g.r32(self.owner + COMPLETION);
+        (callback != 0).then_some(callback)
+    }
+    fn result(&self) -> i32 { self.g.r32(self.owner + RESULT) as i32 }
+    fn set_result(&mut self, result: i32) {
+        self.g.w32(self.owner + RESULT, result as u32);
+    }
+    fn report(&mut self, fault: Fault) { self.g.report(fault); }
+    fn complete(&mut self, callback: u32, result: i32) { self.g.complete(callback, result); }
+    fn has_saved_path(&self) -> bool { self.g.r8(SAVED_PATH) != 0 }
+    fn save_path(&mut self) {
+        self.g.copy_string(SAVED_PATH, self.file + NAME);
+    }
+    fn clear_saved_path(&mut self) { self.g.w8(SAVED_PATH, 0); }
+    fn run_pending(&mut self) { run_pending(self.g); }
+}
+
+// The retained registry dispatcher supplies the state and event by its choice of handler.
+// Snapshot the same guest words each original handler acquired before emitting effects. In
+// particular, reporting a transfer fault must not cause the handle to be reloaded for release.
+#[inline]
+fn guest_transition(g: &mut impl Guest, task: Task, state: State, event: Event) {
+    let has_file = matches!((state, event),
+        (State::Idle, Event::Start) |
+        (State::Open, Event::Opened | Event::Positioned | Event::Written | Event::Cancel) |
+        (State::Closing | State::CancelledClose, Event::Closed));
+    let owner = if has_file || matches!((state, event),
+        (State::CancelledOpen, Event::Opened | Event::Written) | (State::CancelledClose, Event::Deleted)) {
+        owner(g, task)
+    } else { 0 };
+    let file = if has_file { g.r32(owner + DESCRIPTOR) } else { 0 };
+    let status = if matches!((state, event),
+        (State::Open, Event::Opened | Event::Positioned | Event::Written) | (State::Closing, Event::Closed)) {
+        status(g, task)
+    } else { Status(0) };
+    let written_handle = if (state, event) == (State::Open, Event::Written) {
+        Some(g.r32(file + HANDLE))
+    } else { None };
+    let _ = transition(&mut GuestPort { g, task, owner, file, status, written_handle }, state, event).unwrap();
+}
+
+macro_rules! handlers {
+    ($($handler:ident: $state:ident, $event:ident;)*) => {$(
+        pub fn $handler(g: &mut impl Guest, task: Task) {
+            guest_transition(g, task, State::$state, Event::$event);
+        }
+    )*};
+}
+
+handlers! {
+    open: Idle, Start;
+    cancel_idle: Idle, Cancel;
+    deleted_idle: Idle, Deleted;
+    opened: Open, Opened;
+    positioned: Open, Positioned;
+    written: Open, Written;
+    cancel_open: Open, Cancel;
+    closed: Closing, Closed;
+    cancel_closing: Closing, Cancel;
+    notify_owner: CancelledOpen, Opened;
+    closed_after_cancel: CancelledOpen, Closed;
+    delete_written: CancelledClose, Closed;
+    deleted_after_cancel: CancelledClose, Deleted;
+}
+
+/// One worker reply awaiting delivery to the save machine. Values are preserved even where the
+/// stock handler intentionally does not inspect them (e.g. the count on a failed write).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum WorkerCompletion<H> {
+    Opened(FileReply<Option<H>>),
+    Positioned(FileReply<u32>),
+    Written(FileReply<u32>),
+    Closed(FileReply<u32>),
+    Deleted(FileReply<u32>),
+}
+
+impl<H> WorkerCompletion<H> {
+    fn event(&self) -> Event {
+        match self {
+            Self::Opened(_) => Event::Opened,
+            Self::Positioned(_) => Event::Positioned,
+            Self::Written(_) => Event::Written,
+            Self::Closed(_) => Event::Closed,
+            Self::Deleted(_) => Event::Deleted,
+        }
+    }
+
+    fn status(&self) -> Status {
+        Status(match self {
+            Self::Opened(reply) => reply.status,
+            Self::Positioned(reply) | Self::Written(reply) | Self::Closed(reply) | Self::Deleted(reply) => reply.status,
+        })
     }
 }
 
-/// Closing, cancel (`0x011d5090`).
-pub fn cancel_closing(g: &mut impl Guest, task: Task) {
-    set_state(g, task, State::CancelledClose);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum SaveSessionError<E> {
+    InvalidScatter,
+    AlreadyStarted,
+    MissingHandle,
+    Worker(E),
+    Blocked,
 }
 
-/// Cancelled open, opened or written (`0x011d50ac`).
-pub fn notify_owner(g: &mut impl Guest, task: Task) {
-    let completion = g.r32(owner(g, task) + COMPLETION);
-    if completion != 0 {
-        g.complete(completion, 0);
+/// One ordinary save of an already named path. Data is borrowed, never copied. Worker requests
+/// execute synchronously but their replies are delivered one at a time by `advance`, modeling the
+/// registry's callback delivery (including a cancel between a request and its completion).
+pub struct SaveSession<'a, H: Copy> {
+    path: &'a str,
+    buffers: &'a [&'a [u8]],
+    append: bool,
+    state: State,
+    index: u32,
+    handle: Option<H>,
+    replies: [Option<WorkerCompletion<H>>; 2],
+    last_completion: Option<WorkerCompletion<H>>,
+    result: i32,
+    completion: Option<i32>,
+    fault: Option<Fault>,
+    saved: bool,
+    started: bool,
+    registered: bool,
+    blocked: bool,
+    cancel_pending: bool,
+    cancel_finished: bool,
+}
+
+impl<'a, H: Copy> SaveSession<'a, H> {
+    pub fn new(path: &'a str, buffers: &'a [&'a [u8]], append: bool) -> Self {
+        Self {
+            path, buffers, append, state: State::Idle, index: 0, handle: None,
+            replies: [None; 2], last_completion: None, result: 0, completion: None,
+            fault: None, saved: false, started: false, registered: false, blocked: false,
+            cancel_pending: false, cancel_finished: false,
+        }
+    }
+
+    pub fn state(&self) -> State { self.state }
+    /// The last owner callback value, not necessarily a durable save (cancel can notify with 0).
+    pub fn result(&self) -> Option<i32> { self.completion }
+    pub fn fault(&self) -> Option<Fault> { self.fault }
+    pub fn saved_path(&self) -> Option<&'a str> { self.saved.then_some(self.path) }
+    /// Last unretired handle; after a service refusal its actual validity is unknown.
+    pub fn handle(&self) -> Option<H> { self.handle }
+    pub fn last_completion(&self) -> Option<WorkerCompletion<H>> { self.last_completion }
+    pub fn cancel_finished(&self) -> bool { self.cancel_finished }
+    pub fn registered(&self) -> bool { self.registered }
+
+    pub fn start<W: SaveWorker<Handle = H>>(&mut self, worker: &mut W) -> Result<(), SaveSessionError<W::Error>> {
+        if self.started {
+            return Err(SaveSessionError::AlreadyStarted);
+        }
+        if self.buffers.is_empty() || self.buffers.len() >= ENTRY_COUNT as usize {
+            return Err(SaveSessionError::InvalidScatter);
+        }
+        self.started = true;
+        self.registered = true;
+        self.dispatch(worker, Event::Start).map(|_| ())
+    }
+
+    /// Consume the next actual worker reply. `false` means no reply is queued.
+    pub fn advance<W: SaveWorker<Handle = H>>(&mut self, worker: &mut W) -> Result<bool, SaveSessionError<W::Error>> {
+        if self.blocked {
+            return Err(SaveSessionError::Blocked);
+        }
+        let Some(reply) = self.replies[0].take() else { return Ok(false) };
+        self.replies[0] = self.replies[1].take();
+        self.last_completion = Some(reply);
+        self.dispatch(worker, reply.event())?;
+        Ok(true)
+    }
+
+    /// Post a pending cancellation and dispatch it before the next queued worker callback.
+    /// `cancel_finished` records the source's pending-call notification, separately from the owner
+    /// completion. A repeated cancel while one is pending does not submit a second operation.
+    pub fn cancel<W: SaveWorker<Handle = H>>(&mut self, worker: &mut W) -> Result<bool, SaveSessionError<W::Error>> {
+        if self.blocked {
+            return Err(SaveSessionError::Blocked);
+        }
+        if self.cancel_pending {
+            return Ok(false);
+        }
+        if self.state == State::Idle {
+            self.registered = true;
+            self.result = 0;
+        }
+        self.cancel_pending = true;
+        self.cancel_finished = false;
+        self.dispatch(worker, Event::Cancel)
+    }
+
+    fn dispatch<W: SaveWorker<Handle = H>>(&mut self, worker: &mut W, event: Event) -> Result<bool, SaveSessionError<W::Error>> {
+        let state = self.state;
+        let result = transition(&mut SessionPort { session: self, worker }, state, event);
+        if result.is_err() {
+            // There is no grounded callback for a refused operation. Retain the handle/state and
+            // prevent further dispatch rather than retrying effects or fabricating a completion.
+            self.blocked = true;
+        }
+        result
+    }
+
+    fn enqueue(&mut self, completion: WorkerCompletion<H>) {
+        if self.replies[0].is_none() {
+            self.replies[0] = Some(completion);
+        } else {
+            // Only cancel during an outstanding open/seek/write submits another request before
+            // consuming the first reply. Subsequent cancel events cannot enqueue another.
+            self.replies[1] = Some(completion);
+        }
     }
 }
 
-/// Cancelled open, closed (`0x011d5250`).
-pub fn closed_after_cancel(g: &mut impl Guest, task: Task) {
-    set_state(g, task, State::Idle);
-    g.unregister(task.0);
-    run_pending(g);
+struct SessionPort<'a, 's, W: SaveWorker> {
+    session: &'s mut SaveSession<'a, W::Handle>,
+    worker: &'s mut W,
 }
 
-/// Cancelled close, closed (`0x011d51cc`).
-pub fn delete_written(g: &mut impl Guest, task: Task) {
-    let file = descriptor(g, task);
-    g.request(Request::Delete { path: file + NAME });
-}
+impl<W: SaveWorker> DecisionPort for SessionPort<'_, '_, W> {
+    type Error = SaveSessionError<W::Error>;
+    type Callback = ();
 
-/// Cancelled close, deleted (`0x011d5290`).
-pub fn deleted_after_cancel(g: &mut impl Guest, task: Task) {
-    let owner = owner(g, task);
-    g.w8(SAVED_PATH, 0);
-    set_state(g, task, State::Idle);
-    let completion = g.r32(owner + COMPLETION);
-    g.unregister(task.0);
-    if completion != 0 {
-        g.complete(completion, 0);
+    fn status(&self) -> Status { self.session.last_completion.unwrap().status() }
+    fn kind(&self) -> Option<FileKind> { None }
+    fn is_append(&self) -> bool { self.session.append }
+    fn index(&self) -> u32 { self.session.index }
+    fn set_index(&mut self, index: u32) { self.session.index = index; }
+    fn end(&self, index: u32) -> bool {
+        match self.session.buffers.get(index as usize) {
+            None => true,
+            Some(buffer) => cfg!(sfm_control_terminator_by_size) && buffer.is_empty(),
+        }
     }
-    run_pending(g);
+    fn submit(&mut self, operation: Operation) -> Result<(), Self::Error> {
+        let s = &mut self.session;
+        let handle = || s.handle.ok_or(SaveSessionError::MissingHandle);
+        let reply = match operation {
+            Operation::Open { mode, .. } => {
+                let reply = self.worker.open(s.path, mode).map_err(SaveSessionError::Worker)?;
+                s.handle = reply.value;
+                if reply.status == 0 && s.handle.is_none() {
+                    return Err(SaveSessionError::MissingHandle);
+                }
+                WorkerCompletion::Opened(reply)
+            }
+            Operation::Seek => WorkerCompletion::Positioned(self.worker.seek_end(handle()?).map_err(SaveSessionError::Worker)?),
+            Operation::Write(index) => WorkerCompletion::Written(self.worker.write(handle()?, s.buffers[index as usize]).map_err(SaveSessionError::Worker)?),
+            Operation::Close => {
+                let reply = self.worker.close(handle()?).map_err(SaveSessionError::Worker)?;
+                s.handle = None;
+                WorkerCompletion::Closed(reply)
+            }
+            Operation::Release => {
+                let reply = self.worker.release(s.handle).map_err(SaveSessionError::Worker)?;
+                s.handle = None;
+                WorkerCompletion::Closed(reply)
+            }
+            Operation::DeleteSaved | Operation::DeleteCurrent => WorkerCompletion::Deleted(self.worker.delete(s.path).map_err(SaveSessionError::Worker)?),
+        };
+        s.enqueue(reply);
+        Ok(())
+    }
+    fn set_state(&mut self, state: State) { self.session.state = state; }
+    fn unregister(&mut self) { self.session.registered = false; }
+    fn callback(&self) -> Option<()> { Some(()) }
+    fn result(&self) -> i32 { self.session.result }
+    fn set_result(&mut self, result: i32) { self.session.result = result; }
+    fn report(&mut self, fault: Fault) { self.session.fault = Some(fault); }
+    fn complete(&mut self, _: (), result: i32) { self.session.completion = Some(result); }
+    fn has_saved_path(&self) -> bool { self.session.saved }
+    fn save_path(&mut self) { self.session.saved = true; }
+    fn clear_saved_path(&mut self) { self.session.saved = false; }
+    fn run_pending(&mut self) {
+        self.session.cancel_finished = self.session.cancel_pending;
+        self.session.cancel_pending = false;
+    }
 }
