@@ -285,6 +285,8 @@ fn blocked(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, Failing
         let mut fresh = NumberedSaveOwner::new(worker, &mut other_profile, FrameNumber::Renew);
         assert_eq!(fresh.select(), Err(NumberingError::OutstandingSave));
         assert_eq!(fresh.apply_mode(FrameNumber::Continuous), Err(NumberingError::OutstandingSave));
+        assert_eq!(fresh.apply_configuration(FrameNumber::Renew), Err(NumberingError::OutstandingSave));
+        assert_eq!(fresh.apply_configuration(FrameNumber::Continuous), Err(NumberingError::OutstandingSave));
         let mut context = PreparedFrame::new(false);
         assert!(matches!(fresh.save_prepared(&selected, &buffers, &mut context,
             |report| panic!("unexpected media report {report:?}"), SaveRequest::Primary, DescriptorBank::BANK0,
@@ -303,7 +305,7 @@ fn blocked(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, Failing
     drop(profile);
     assert!(reports.is_empty());
     settings::report_header(settings, &reports, 3);
-    println!("terminal ReleaseUnavailable: partial write 512, registration and live worker handle retained; fresh facade denies select/mode/stale save with zero I/O/profile effects; prior browse reads exact");
+    println!("terminal ReleaseUnavailable: partial write 512, registration and live worker handle retained; fresh facade denies select/mode/changed-or-unchanged configuration/stale save with zero I/O/profile effects; prior browse reads exact");
 }
 
 fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>) {

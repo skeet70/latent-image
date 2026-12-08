@@ -212,7 +212,7 @@ impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
     /// inferred from a menu assignment, picker completion, or settings reload.
     /// Applied means the group-zero operation ran, not backup durability.
     pub fn apply_configuration(&mut self, mode: FrameNumber) -> Result<ModeChange, NumberingError> {
-        if self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        if self.worker.has_outstanding_numbered_save() || self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
         if mode == self.mode { return Ok(ModeChange::Unchanged); }
         self.apply_mode(mode)?;
         Ok(ModeChange::Applied)
