@@ -40,12 +40,92 @@ fn exif(big: bool) -> Vec<u8> {
     entry(&mut tiff, 0xa003, 4, 3264, big);
     tiff.extend_from_slice(&word(0, big));
     tiff.extend_from_slice(&thumbnail);
+    exif_jpeg(&tiff, (4896, 3264))
+}
+
+fn exif_jpeg(tiff: &[u8], dimensions: (u16, u16)) -> Vec<u8> {
     let mut image = vec![0xff, 0xd8, 0xff, 0xe1];
     image.extend_from_slice(&((tiff.len() + 8) as u16).to_be_bytes());
     image.extend_from_slice(b"Exif\0\0");
-    image.extend_from_slice(&tiff);
-    image.extend_from_slice(&jpeg(4896, 3264)[11..]);
+    image.extend_from_slice(tiff);
+    image.extend_from_slice(&jpeg(dimensions.0, dimensions.1)[11..]);
     image
+}
+
+fn focus_note(value: u16) -> Vec<u8> {
+    let mut note = b"FUJIFILM".to_vec();
+    note.extend_from_slice(&12u32.to_le_bytes());
+    note.extend_from_slice(&1u16.to_le_bytes());
+    entry(&mut note, 0x1301, 3, u32::from(value), false);
+    note.extend_from_slice(&0u32.to_le_bytes());
+    note
+}
+
+// Independent synthetic EXIF directories; only the maker note uses fixed little endian.
+fn maker_jpeg(big: bool, dimensions: (u16, u16), note: &[u8], declared_bytes: u32) -> Vec<u8> {
+    let mut tiff = if big { b"MM\0*".to_vec() } else { b"II*\0".to_vec() };
+    tiff.extend_from_slice(&word(8, big));
+    tiff.extend_from_slice(&half(1, big));
+    entry(&mut tiff, 0x8769, 4, 26, big);
+    tiff.extend_from_slice(&word(0, big));
+    tiff.extend_from_slice(&half(1, big));
+    tiff.extend_from_slice(&half(0x927c, big));
+    tiff.extend_from_slice(&half(7, big));
+    tiff.extend_from_slice(&word(declared_bytes, big));
+    tiff.extend_from_slice(&word(44, big));
+    tiff.extend_from_slice(&word(0, big));
+    tiff.extend_from_slice(note);
+    exif_jpeg(&tiff, dimensions)
+}
+
+fn focus_jpeg(big: bool, dimensions: (u16, u16), value: u16) -> Vec<u8> {
+    let note = focus_note(value);
+    maker_jpeg(big, dimensions, &note, note.len() as u32)
+}
+
+#[test]
+fn fuji_focus_warning_distinguishes_absent_known_and_unknown_values() {
+    for big in [false, true] {
+        for (raw, expected) in [(0, FocusWarning::Good), (1, FocusWarning::OutOfFocus),
+            (0x1234, FocusWarning::Unknown(0x1234))] {
+            let metadata = parse(&focus_jpeg(big, (4896, 3264), raw), MediaFormat::Jpeg).unwrap();
+            assert_eq!(metadata.focus_warning, Some(expected));
+        }
+        let mut other_tag = focus_note(1);
+        other_tag[14..16].copy_from_slice(&0x1300u16.to_le_bytes());
+        assert_eq!(parse(&maker_jpeg(big, (4896, 3264), &other_tag, other_tag.len() as u32),
+            MediaFormat::Jpeg).unwrap().focus_warning, None);
+        let mut other_maker = focus_note(1);
+        other_maker[..8].copy_from_slice(b"NOTFUJI!");
+        assert_eq!(parse(&maker_jpeg(big, (4896, 3264), &other_maker, other_maker.len() as u32),
+            MediaFormat::Jpeg).unwrap().focus_warning, None);
+    }
+    assert_eq!(parse(&exif(false), MediaFormat::Jpeg).unwrap().focus_warning, None);
+}
+
+#[test]
+fn malformed_and_truncated_fuji_maker_notes_do_not_publish_focus_warnings() {
+    let note = focus_note(1);
+    for declared in [8, note.len() as u32 - 1, note.len() as u32 + 1] {
+        assert_eq!(parse(&maker_jpeg(false, (4896, 3264), &note, declared), MediaFormat::Jpeg),
+            Err(MediaError::Truncated));
+    }
+    let mut short_directory = note.clone();
+    short_directory[12..14].copy_from_slice(&2u16.to_le_bytes());
+    assert_eq!(parse(&maker_jpeg(false, (4896, 3264), &short_directory, short_directory.len() as u32),
+        MediaFormat::Jpeg), Err(MediaError::Truncated));
+    let mut bad_offset = note.clone();
+    bad_offset[8..12].copy_from_slice(&8u32.to_le_bytes());
+    assert_eq!(parse(&maker_jpeg(false, (4896, 3264), &bad_offset, bad_offset.len() as u32),
+        MediaFormat::Jpeg), Err(MediaError::Malformed));
+    let mut bad_type = note.clone();
+    bad_type[16..18].copy_from_slice(&4u16.to_le_bytes());
+    assert_eq!(parse(&maker_jpeg(false, (4896, 3264), &bad_type, bad_type.len() as u32),
+        MediaFormat::Jpeg), Err(MediaError::Malformed));
+    let mut bad_count = note;
+    bad_count[18..22].copy_from_slice(&2u32.to_le_bytes());
+    assert_eq!(parse(&maker_jpeg(false, (4896, 3264), &bad_count, bad_count.len() as u32),
+        MediaFormat::Jpeg), Err(MediaError::Malformed));
 }
 #[test]
 fn baseline_dimensions_and_absent_thumbnail_are_distinct() {
@@ -53,6 +133,7 @@ fn baseline_dimensions_and_absent_thumbnail_are_distinct() {
     let metadata = parse(&image, MediaFormat::Jpeg).unwrap();
     assert_eq!((metadata.image_width, metadata.image_height), (640, 480));
     assert_eq!(metadata.thumbnail, None);
+    assert_eq!(metadata.focus_warning, None);
     assert_eq!((metadata.primary_width, metadata.primary_height), (0, 0));
     assert_eq!(metadata.bit_depth, 24);
     assert_eq!(metadata.components, 6);
@@ -258,6 +339,42 @@ fn playback_selected_headers_and_source_bytes_follow_large_and_medium_frames() {
     assert_eq!(image, original);
 }
 
+#[test]
+fn playback_focus_warning_follows_selected_photo_information() {
+    let good = focus_jpeg(false, (4896, 3264), 0);
+    let out_of_focus = focus_jpeg(true, (3456, 2304), 1);
+    let unknown = focus_jpeg(false, (4896, 3264), 7);
+    let absent = jpeg(3456, 2304);
+    let (layout, mut image) = photo_card(&[
+        (b"GOOD    JPG", &good),
+        (b"UNFOCUS JPG", &out_of_focus),
+        (b"UNKNOWN JPG", &unknown),
+        (b"ABSENT  JPG", &absent),
+    ]);
+    let drive = Drive::parse(b'A').unwrap();
+    let mut io = HostVolume::adopt(&mut image, 512).unwrap();
+    let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+    let mut files = FileCpu::new(layout, None).unwrap();
+    let good_name = EntryName::parse("GOOD.JPG").unwrap();
+    let mut browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), Some(&good_name)).unwrap();
+    let mut scratch = [0; 32];
+    for (name, expected) in [
+        ("GOOD.JPG", Some(FocusWarning::Good)),
+        ("UNFOCUS.JPG", Some(FocusWarning::OutOfFocus)),
+        ("UNKNOWN.JPG", Some(FocusWarning::Unknown(7))),
+        ("ABSENT.JPG", None),
+    ] {
+        let photo = browse.inspect_current(&mut catalog, &mut files, &mut scratch).unwrap();
+        assert_eq!(photo.entry().name, EntryName::parse(name).unwrap());
+        assert_eq!(photo.information().focus_warning, expected);
+        drop(photo);
+        if name != "ABSENT.JPG" { browse.step(&mut catalog, Direction::Next).unwrap().unwrap(); }
+    }
+    browse.select(&mut catalog, &good_name).unwrap();
+    assert_eq!(browse.inspect_current(&mut catalog, &mut files, &mut scratch).unwrap().information().focus_warning,
+        Some(FocusWarning::Good));
+}
+
 struct ReadFaultVolume<'a, 'f> {
     inner: HostVolume<'a>,
     read_failure: &'f Cell<Option<Sector>>,
@@ -287,11 +404,18 @@ fn playback_metadata_and_preview_failures_keep_selection_and_release_shared_hand
     let medium = jpeg(3456, 2304);
     let mut invalid_preview = large.clone();
     invalid_preview[60..64].copy_from_slice(&999u32.to_le_bytes());
+    let note = focus_note(1);
+    let short_note = maker_jpeg(false, (4896, 3264), &note, note.len() as u32 - 1);
+    let mut bad_note = note.clone();
+    bad_note[16..18].copy_from_slice(&4u16.to_le_bytes());
+    let bad_note = maker_jpeg(false, (4896, 3264), &bad_note, bad_note.len() as u32);
     let (layout, mut image) = photo_card(&[
         (b"LARGE   JPG", &large),
         (b"BAD     JPG", &malformed),
         (b"SHORT   JPG", &medium[..20]),
         (b"THUMBERRJPG", &invalid_preview),
+        (b"BADNOTE JPG", &bad_note),
+        (b"SHORTMK JPG", &short_note),
     ]);
     let original = image.clone();
     {
@@ -306,7 +430,8 @@ fn playback_metadata_and_preview_failures_keep_selection_and_release_shared_hand
         let mut browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), Some(&large_name)).unwrap();
         let mut scratch = [0; 32];
         for (name, error) in [("BAD.JPG", MediaError::Malformed), ("SHORT.JPG", MediaError::Truncated),
-            ("THUMBERR.JPG", MediaError::Truncated)] {
+            ("THUMBERR.JPG", MediaError::Truncated), ("BADNOTE.JPG", MediaError::Malformed),
+            ("SHORTMK.JPG", MediaError::Truncated)] {
             let selected = browse.select(&mut catalog, &EntryName::parse(name).unwrap()).unwrap();
             assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(PhotoError::Media(found)) if found == error));
             assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));

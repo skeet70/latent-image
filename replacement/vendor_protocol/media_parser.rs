@@ -39,12 +39,22 @@ pub struct ImageDimensions {
     pub width: u32, pub height: u32, pub precision: u8, pub components: u8,
     pub sampling: u8,
 }
+
+/// Recorded Fujifilm maker-note FocusWarning (not a diagnosis of image sharpness).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FocusWarning {
+    Good,
+    OutOfFocus,
+    Unknown(u16),
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MediaMetadata {
     pub format: MediaFormat,
     pub primary_width: u32, pub primary_height: u32,
     pub secondary_width: u32, pub secondary_height: u32,
     pub image_width: u32, pub image_height: u32, pub orientation: u16,
+    pub focus_warning: Option<FocusWarning>,
     pub data_size: u32, pub secondary_size: u32,
     pub thumbnail: Option<ThumbRange>, pub bit_depth: u32, pub components: u32,
     pub embedded_image: Option<ThumbRange>,
@@ -56,6 +66,7 @@ impl MediaMetadata {
         Self { format, primary_width: 0, primary_height: 0,
             secondary_width: 0, secondary_height: 0, image_width: dimensions.width,
             image_height: dimensions.height, orientation: 0, data_size: 0, secondary_size: 0,
+            focus_warning: None,
             thumbnail: None, embedded_image: None, bit_depth: u32::from(dimensions.precision) * u32::from(dimensions.components),
             components: u32::from(dimensions.components) * u32::from(dimensions.sampling),
             duration: 0, average_size: 0, sample_count: 0, sample_format: 0,

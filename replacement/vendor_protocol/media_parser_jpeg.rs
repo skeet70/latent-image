@@ -1,4 +1,4 @@
-use super::{add, bytes, range, ImageDimensions, MediaError, MediaFormat, MediaMetadata, Source, ThumbRange};
+use super::{add, bytes, range, FocusWarning, ImageDimensions, MediaError, MediaFormat, MediaMetadata, Source, ThumbRange};
 
 pub(super) fn dimensions(source: &mut impl Source, start: u32, length: u32,
     require_application: bool) -> Result<ImageDimensions, MediaError> {
@@ -65,6 +65,7 @@ pub(super) struct TiffMetadata {
     thumbnail_offset: Option<u32>, thumbnail_bytes: Option<u32>, thumbnail_width: Option<u32>,
     thumbnail_height: Option<u32>, thumbnail_compression: Option<u32>,
     orientation: Option<u16>,
+    focus_warning: Option<FocusWarning>,
 }
 impl TiffMetadata {
     pub(super) fn image_size(&self) -> Option<(u32, u32)> {
@@ -110,13 +111,28 @@ impl<S: Source> Tiff<'_, S> {
                 self.directory(word, nested, output, ancestors, depth + 1)?;
                 continue;
             }
-            if kind == Directory::Exif && tag == 0x927c && count >= 12 {
+            if kind == Directory::Exif && tag == 0x927c {
+                if value_type != 7 || count < 8 { continue; }
                 let maker_base = add(self.base, word)?;
-                let signature = self.read::<12>(maker_base)?;
-                if signature[..8] == *b"FUJIFILM" {
-                    let maker_offset = u32::from_le_bytes(signature[8..12].try_into().map_err(|_| MediaError::Malformed)?);
-                    let mut maker = Tiff { source: self.source, base: maker_base, end: self.end, order: Order::Little };
+                if self.read::<8>(maker_base)? == *b"FUJIFILM" {
+                    let maker_end = add(maker_base, count)?;
+                    if count < 12 || maker_end > self.end { return Err(MediaError::Truncated); }
+                    let maker_offset = u32::from_le_bytes(self.read::<4>(add(maker_base, 8)?)?);
+                    if maker_offset < 12 { return Err(MediaError::Malformed); }
+                    let mut maker = Tiff { source: self.source, base: maker_base, end: maker_end, order: Order::Little };
                     maker.directory(maker_offset, Directory::Maker, output, &mut [0; 8], 0)?;
+                }
+                continue;
+            }
+            if kind == Directory::Maker {
+                // FujiFilm tag 0x1301, unsigned SHORT: https://exiftool.org/TagNames/FujiFilm.html
+                if tag == 0x1301 {
+                    if value_type != 3 || count != 1 { return Err(MediaError::Malformed); }
+                    output.focus_warning = Some(match self.order.half([raw[0], raw[1]]) {
+                        0 => FocusWarning::Good,
+                        1 => FocusWarning::OutOfFocus,
+                        value => FocusWarning::Unknown(value),
+                    });
                 }
                 continue;
             }
@@ -173,6 +189,7 @@ pub(super) fn apply_thumbnail(source: &mut impl Source, metadata: &mut MediaMeta
     metadata.secondary_width = tiff.width.unwrap_or(0);
     metadata.secondary_height = tiff.height.unwrap_or(0);
     metadata.orientation = tiff.orientation.unwrap_or(0);
+    metadata.focus_warning = tiff.focus_warning;
     match (tiff.thumbnail_offset, tiff.thumbnail_bytes) {
         (None, None) | (Some(0), Some(0)) => Ok(()),
         (Some(offset), Some(length)) if length != 0 => {
