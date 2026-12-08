@@ -1,4 +1,7 @@
-use crate::shutdown::{KernelStatus, QueueId, RequestId, SaveArm, ServiceMessage, ShutdownRtos};
+use crate::area2::{Area2Lifecycle, FirmwareVersion, SaveObservation};
+use crate::mirror::{HeaderBackupDriver, SharedBacking};
+use crate::record_store::{BlockBuffer, Callbacks, Entry, RecordMedium, Service, Staging};
+use crate::shutdown::{KernelStatus, QueueId, RequestId, SaveArm, ServiceMessage, Shutdown, ShutdownRtos, TransitionToken};
 use crate::shutdown_requests::OwnedCompletionAddress;
 
 pub fn request_continuation(
@@ -13,6 +16,37 @@ pub fn request_continuation(
     payload[8..].copy_from_slice(&completion.word().to_le_bytes());
     let sender = rtos.current_task();
     rtos.post(ServiceMessage { operation: RequestId(0x13e7), sender, destination: QueueId(3), payload: &payload })
+}
+
+/// The ordinary close's independent outcomes. Successful publication is not
+/// persistence success, callback completion or permission to power off.
+pub struct ClosePublication<E> {
+    pub settings: SaveObservation,
+    pub extra: E,
+    pub continuation: Result<(), KernelStatus>,
+}
+
+/// One admitted orderly close, in source order (x70view 55436fc85c,
+/// system_transitions.c): settings close, extra configuration commit, then
+/// continuation request regardless of either persistence result.
+/// The extra commit belongs to the application's configuration owner; the
+/// caller supplies that operation without coupling the Power and vendor crates.
+pub fn close_and_request<D: HeaderBackupDriver, C: Callbacks, M: RecordMedium, S: Staging, B: BlockBuffer<M>, E>(
+    shutdown: &mut Shutdown,
+    token: TransitionToken,
+    area2: &mut Area2Lifecycle<'_>,
+    backing: &mut SharedBacking<'_, D>,
+    version: FirmwareVersion,
+    service: &mut Service<C>,
+    entry: &mut Entry<'_, M, S, B>,
+    commit_extra: impl FnOnce() -> E,
+    rtos: &mut impl ShutdownRtos,
+    completion: OwnedCompletionAddress,
+) -> Option<ClosePublication<E>> {
+    let settings = shutdown.save(token, SaveArm::Close, area2, backing, version, service, entry)?;
+    let extra = commit_extra();
+    let continuation = request_continuation(rtos, SaveArm::Close, completion);
+    Some(ClosePublication { settings, extra, continuation })
 }
 
 #[cfg(target_arch = "arm")]

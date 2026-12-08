@@ -81,6 +81,19 @@ oracle :: Bool -> Bool -> A.Observation
 oracle changed refused = A.observe (A.Input priorRecord priorRecord (A.Backing (expectedBacking changed)) version
    [A.Save A.Close] priorMedium (if refused then R.FailRequest (R.PersistenceStep 0) else R.NoFault) False)
 
+-- Independent extra configuration bytes. Two populated pages in different
+-- banks establish the newer bank; only its following erased page may change.
+extraPage :: Word8 -> Word8 -> B.ByteString
+extraPage sequenceByte fill = B.pack [sequenceByte, 0, 0, 0] <> B.replicate (0x800 - 4) fill
+priorExtra :: B.ByteString
+priorExtra = bank (extraPage 0x10 0x27) <> bank (extraPage 0x29 0x4d)
+  where bank page = page <> B.replicate (0x20000 - 0x800) 0xff
+expectedExtra :: Bool -> Bool -> B.ByteString
+expectedExtra dirty refused
+  | dirty && not refused = R.replace (0x20000 + 0x800)
+      (R.replace 0x14 (B.singleton 0x93) (extraPage 0x2a 0x4d)) priorExtra
+  | otherwise = priorExtra
+
 readHalf :: B.ByteString -> Int -> Word16
 readHalf bytes offset = fromIntegral (B.index bytes offset) + 256 * fromIntegral (B.index bytes (offset + 1))
 body :: B.ByteString -> B.ByteString
@@ -103,6 +116,7 @@ main = do
         jpeg = root </> "prepared.jpg"
         seed = root </> "initial-backing"
         prior = root </> "prior-medium"
+        extraIn = root </> "prior-extra-medium"
         A.Record priorBytes = priorRecord
     makeFrame ffmpeg jpeg
     _ <- runTool mformat ["-i", original, "-C", "-t", "256", "-h", "4", "-n", "32", "-c", "1", "::"]
@@ -113,20 +127,27 @@ main = do
     check "independent prior sequence and distinguishing body/counters" (readHalf priorBytes 0 == 0x31 && readHalf priorBytes 0x24 == 100 && readHalf priorBytes 0x26 == 7 && B.index (body priorBytes) 0x6d == (0x35 :: Word8))
     B.writeFile seed seedBacking
     B.writeFile prior (mediumBytes priorMedium)
-    forM_ [("changed", True, False), ("equal", False, False), ("refused", True, True)] $ \(scenario, changed, refused) -> do
+    B.writeFile extraIn priorExtra
+    forM_ [("changed", True, False, False), ("equal", False, False, False),
+           ("refused", True, True, False), ("extra-refused", True, False, True),
+           ("post-refused", True, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
       let cardOut = root </> (scenario ++ "-card.img")
           mediumOut = root </> (scenario ++ "-medium")
           retainedOut = root </> (scenario ++ "-retained-header")
           readbackOut = root </> (scenario ++ "-fresh-record")
+          extraOut = root </> (scenario ++ "-extra-medium")
           expected = oracle changed refused
           expectedBytes = mediumBytes (A.observedMedium expected)
-      putStr =<< runTool probe ["close", scenario, original, jpeg, seed, prior, cardOut, mediumOut, retainedOut]
+      putStr =<< runTool probe ["close", scenario, original, jpeg, seed, prior, cardOut, mediumOut, retainedOut, extraIn, extraOut]
       actualMedium <- B.readFile mediumOut
       check (scenario ++ ": complete actual medium matches independent Area2Oracle prior+expected effects") (actualMedium == expectedBytes)
       check (scenario ++ ": independent oracle predicts closure and legacy completion")
         (not (A.observedArea2Open expected) && not (A.observedArea3Open expected) && A.returnedStatuses expected == [0])
       check (scenario ++ ": only successful changed close lands new record")
         ((actualMedium /= mediumBytes priorMedium) == (changed && not refused))
+      actualExtra <- B.readFile extraOut
+      check (scenario ++ ": independent complete extra medium matches expected page/sequence or unchanged prior bytes")
+        (actualExtra == expectedExtra changed extraRefused)
       putStr =<< runTool probe ["readback", mediumOut, readbackOut]
       actualRecord <- B.readFile readbackOut
       let (valid, _) = R.readLatest R.OmitRecoveryCount hardware (R.initialStore R.Kind2 (A.observedMedium expected) R.NoFault R.Hardware2)
@@ -144,7 +165,8 @@ main = do
         (retained == B.take 16 (expectedBacking changed))
       if changed then verifyCard mdir mcopy cardOut jpeg (root </> (scenario ++ "-extracted.jpg"))
       else check "equal control creates no new card file or modification" . (== initialCard) =<< B.readFile cardOut
-      putStrLn (scenario ++ ": independent medium/record, body, sequence, DCF pair and JPEG evidence matched")
+      putStrLn (scenario ++ ": independent ordered-close medium/record, extra page, body, sequence, DCF pair and JPEG evidence matched")
     check "independent source card unchanged" . (== initialCard) =<< B.readFile original
     check "independent prior medium unchanged" . (== mediumBytes priorMedium) =<< B.readFile prior
+    check "independent prior extra medium unchanged" . (== priorExtra) =<< B.readFile extraIn
     check "source backing seed unchanged" . (== seedBacking) =<< B.readFile seed
