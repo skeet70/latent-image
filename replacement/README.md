@@ -510,6 +510,10 @@ Scope: One cold stock s1-s2 route through the media observer and emulator slot, 
 
 <!-- evidence-record E-STILL-MODEL-OUTPUT-OBSERVATION-HOST -->
 
+E-STILL-MODEL-OUTPUT-OBSERVATION-HOST: The canonical FujiMod engine host build passed and thirteen named tests passed: three actual still producer, four actual Board/Bus still and six display regression tests. For the existing supported model START modes 1 and 3, the optional typed observer distinguishes acceptance (mode, operation ticks, modeled input and output layout and IRQ route) from completed modeled output. An active-row output digest is retained only after successful required row writes, the completion status store and successful IRQ signal at the checked dispatch. Synthetic tests independently compare destination rows and unchanged padding, distinguish accepted and actual completion ticks and repeated operations, and compare observation-off fingerprints. A normal access at the previous due tick retains Completed(old) then Accepted(new) in order within one checked dispatch and matches the later completion to the new operation. Capacity loss preserves only a diagnostic prefix; a refused new START after the old job's writes cannot publish that dispatch's completion. Unsupported accesses, partial color or RAW write failures, IRQ refusal, unfinished windows and restore invalidate or refuse complete evidence.
+
+Scope: Firmware-independent synthetic host checks at 245a4fe249ac4acb763164eed86c2e45542060c0 of pinned upstream 3d90035d7d8d651e126f89f94f30765506e6f53f with the reviewed local still-output observation patch and shared checked model-event journal. Actual model constructor and normal checked Bus fixtures execute zero CPU instructions; no guest, target, camera/device, or X-M1 still route executed. This adds no second-filter or START processing law. Digests cover active-row staging bytes presented to successful model writes, not independent destination readback in the producer, physical DMA, sensor fidelity, JPEG output, or acceptance of unsupported X-M1 processing.
+
 <!-- /evidence-record E-STILL-MODEL-OUTPUT-OBSERVATION-HOST -->
 
 ## Power lifecycle
