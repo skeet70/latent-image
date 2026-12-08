@@ -28,6 +28,14 @@ impl OuterState {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UiRouting { Primary, Other }
+impl UiRouting {
+    pub const fn queue_for(self, event: u32) -> QueueId {
+        match self {
+            Self::Primary if event & 0x900 != 0 => QueueId(7),
+            _ => QueueId(1),
+        }
+    }
+}
 
 pub struct UiEvents {
     routing: UiRouting,
@@ -165,10 +173,7 @@ pub fn post_application_record(
 ) -> Result<(), KernelStatus> {
     let request = u32::from_le_bytes(caller_record[..4].try_into().unwrap());
     let sender = rtos.try_current_task()?;
-    let destination = match events.routing {
-        UiRouting::Primary if request & 0x900 != 0 => QueueId(7),
-        UiRouting::Primary | UiRouting::Other => QueueId(1),
-    };
+    let destination = events.routing.queue_for(request);
     let result = rtos.post(ServiceMessage { operation: RequestId(0), sender, destination, payload: caller_record });
     if request == 0x91b && events.first_request_task.0 == 0 {
         events.first_request_task = sender;

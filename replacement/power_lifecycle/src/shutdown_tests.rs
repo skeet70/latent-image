@@ -345,6 +345,36 @@ fn release_continuation_requires_the_full_matching_barrier_then_posts_after_serv
 }
 
 #[test]
+fn nonprimary_shutdown_posts_completion_and_late_notification_to_queue_one() {
+    let mut test = ReleaseTest::new();
+    test.events = UiEvents::new(UiRouting::Other);
+    test.complete_all();
+    assert_eq!(test.shutdown.finish(&mut test.services, &mut test.events, &mut test.record), Ok(()));
+    assert_eq!(test.complete(LIVE_TRANSITION, CompletionSource::Storage), CompletionDisposition::Late);
+    let notifications = test.notifications().map(|message| (message.2, u32::from_le_bytes(message.3[..4].try_into().unwrap()))).collect::<Vec<_>>();
+    assert_eq!(notifications, [(QueueId(1), 0x816), (QueueId(1), 0x91b)]);
+}
+
+#[test]
+fn failed_shutdown_notification_records_the_sender_captured_before_post() {
+    struct FailingQueue(TaskId);
+    impl ShutdownRtos for FailingQueue {
+        fn current_task(&mut self) -> TaskId { self.0 }
+        fn post(&mut self, message: ServiceMessage<'_>) -> Result<(), KernelStatus> {
+            assert_eq!(message.sender, self.0);
+            self.0 = TaskId(3);
+            Err(KernelStatus(-50))
+        }
+        fn set_event_flag(&mut self, _: u32, _: u32) -> Result<(), KernelStatus> { unreachable!() }
+    }
+    let mut queue = FailingQueue(TaskId(2));
+    let mut events = UiEvents::new(UiRouting::Other);
+    let mut record = [0; 76];
+    assert_eq!(post_transition(&mut queue, &mut events, RequestId(0x91b), TransitionToken(0), &mut record), Err(KernelStatus(-50)));
+    assert_eq!(events.first_request_task(), Some(TaskId(2)));
+}
+
+#[test]
 fn output_release_failure_stops_the_continuation_without_releasing_later_owners() {
     let mut test = ReleaseTest::new();
     test.complete_all();

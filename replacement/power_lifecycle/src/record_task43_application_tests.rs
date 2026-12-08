@@ -14,6 +14,8 @@ struct Queue {
     receives: usize,
     releases: usize,
     report: Option<KernelStatus>,
+    task: TaskId,
+    task_after_post: Option<TaskId>,
 }
 
 impl Queue {
@@ -21,13 +23,15 @@ impl Queue {
         Self {
             messages: Vec::new(), failure: None, receive_failure: None,
             received_record: [0; 76], receives: 0, releases: 0, report: None,
+            task: TaskId(17), task_after_post: None,
         }
     }
 }
 
 impl ShutdownRtos for Queue {
-    fn current_task(&mut self) -> TaskId { TaskId(17) }
+    fn current_task(&mut self) -> TaskId { self.task }
     fn post(&mut self, message: ServiceMessage<'_>) -> Result<(), KernelStatus> {
+        if let Some(task) = self.task_after_post.take() { self.task = task; }
         if let Some(status) = self.failure.take() { return Err(status); }
         self.messages.push((message.operation.0, message.destination.0, message.payload.to_vec()));
         Ok(())
@@ -127,10 +131,11 @@ fn active_dispatch_routes_and_copies_the_complete_record() {
 fn diagnostic_first_task_is_saved_after_queue_failure() {
     let mut queue = Queue::new();
     queue.failure = Some(KernelStatus(-50));
+    queue.task_after_post = Some(TaskId(18));
     let mut application = dispatcher(UiRouting::Other);
     assert_eq!(application.dispatch(&mut queue, &record(0x91b), |_| unreachable!()), Err(KernelStatus(-50)));
     assert!(queue.messages.is_empty());
-    assert_eq!(application.first_request_task, TaskId(17));
+    assert_eq!(application.first_request_task, TaskId(18));
 }
 
 #[test]
@@ -143,6 +148,18 @@ fn occupied_gate_reports_without_publishing_or_advancing_sequence() {
     assert_eq!(marker, Some(ApplicationMarker::GateOccupied));
     assert!(queue.messages.is_empty());
     assert_eq!(application.gate.issued, SequenceNumber(1));
+}
+
+#[test]
+fn primary_notifications_bypass_the_queue_one_gate() {
+    let mut queue = Queue::new();
+    let mut application = dispatcher(UiRouting::Primary);
+    application.gate.issued = SequenceNumber(1);
+    let input = record(0x82e);
+    assert_eq!(application.dispatch(&mut queue, &input, |_| unreachable!()), Ok(()));
+    assert_eq!(queue.messages, [(0, 7, input.to_vec())]);
+    assert_eq!(application.gate.issued, SequenceNumber(1));
+    assert_eq!(application.gate.consumed, SequenceNumber(0));
 }
 
 struct Delivery {

@@ -73,10 +73,7 @@ impl ApplicationDispatcher {
         }
         let sender = rtos.current_task();
         let event = u32::from_le_bytes(record[..4].try_into().unwrap());
-        let destination = match self.routing {
-            UiRouting::Primary if event & 0x900 != 0 => QueueId(7),
-            UiRouting::Primary | UiRouting::Other => QueueId(1),
-        };
+        let destination = self.routing.queue_for(event);
         if is_notification(event) && destination == QueueId(1) {
             let Some(next) = next_notification_sequence(self.gate.issued.0, self.gate.consumed.0) else {
                 marker(ApplicationMarker::GateOccupied);
