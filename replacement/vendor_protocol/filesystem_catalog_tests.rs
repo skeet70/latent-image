@@ -1,5 +1,5 @@
 use crate::filesystem_catalog::*;
-use crate::filesystem_file_cpu::FileCpu;
+use crate::filesystem_worker::SectorFileWorker;
 use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use crate::filesystem_runtime::{HostVolume, SectorIo};
 use crate::playback_browse::{BrowseError, Direction, PlaybackBrowse};
@@ -54,7 +54,9 @@ fn exfat_card(attributes: u8) -> (Layout, Vec<u8>) {
     layout.root = Cluster(2);
     let offset = cluster_sector(&layout, layout.root).unwrap().0 as usize * 512;
     let data = cluster_sector(&layout, Cluster(3)).unwrap().0 as usize * 512;
-    let mut image = vec![0u8; data + 512];
+    let bitmap = cluster_sector(&layout, Cluster(4)).unwrap().0 as usize * 512;
+    let bitmap_bytes = layout.clusters.div_ceil(8) as usize;
+    let mut image = vec![0u8; bitmap + bitmap_bytes.div_ceil(512)*512];
     let mut records = [[0u8; 32]; 3];
     records[0][0] = 0x85;
     records[0][1] = 2;
@@ -81,6 +83,12 @@ fn exfat_card(attributes: u8) -> (Layout, Vec<u8>) {
     for (index, record) in records.iter().enumerate() {
         image[offset+index*32..offset+(index+1)*32].copy_from_slice(record);
     }
+    let descriptor = &mut image[offset+96..offset+128];
+    descriptor[0] = 0x81;
+    descriptor[20..24].copy_from_slice(&4u32.to_le_bytes());
+    descriptor[24..32].copy_from_slice(&(bitmap_bytes as u64).to_le_bytes());
+    let bitmap_clusters = bitmap_bytes.div_ceil(usize::from(layout.cluster_sectors)*512);
+    for bit in 0..2+bitmap_clusters { image[bitmap + bit/8] |= 1 << (bit%8); }
     image[data..data+4].copy_from_slice(&[1, 2, 3, 4]);
     (layout, image)
 }
@@ -107,22 +115,24 @@ fn playback_browse_exfat_protect_and_unprotect_preserve_entry_checksum_and_data(
     let root = MediaPath::root(drive);
     {
         let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
-        let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
-        let browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
-        let mut expected = browse.current(&mut catalog).unwrap().unwrap();
+        let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let browse = PlaybackBrowse::open(worker.catalog(), root, None).unwrap();
+        let mut expected = browse.current(worker.catalog()).unwrap().unwrap();
         assert_eq!(expected.attributes, Attributes(6));
         expected.attributes = Attributes(7);
-        assert_eq!(browse.protect_current(&mut catalog, true).unwrap(), expected);
+        assert_eq!(browse.protect_current(&mut worker, true).unwrap(), expected);
     }
     assert_eq!(image, protected_image);
     {
         let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
-        let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
-        let browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
-        let mut expected = browse.current(&mut catalog).unwrap().unwrap();
+        let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let browse = PlaybackBrowse::open(worker.catalog(), root, None).unwrap();
+        let mut expected = browse.current(worker.catalog()).unwrap().unwrap();
         assert_eq!(expected.attributes, Attributes(7));
         expected.attributes = Attributes(6);
-        assert_eq!(browse.protect_current(&mut catalog, false).unwrap(), expected);
+        assert_eq!(browse.protect_current(&mut worker, false).unwrap(), expected);
     }
     assert_eq!(image, original);
 }
@@ -183,43 +193,45 @@ fn playback_browse_round_trip_protects_only_the_selected_file_and_reopens() {
     let next = Direction::from_selection(1).unwrap();
     {
         let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
-        let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
-        let mut browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
-        assert_eq!(browse.current(&mut catalog).unwrap().unwrap().size, FileSize(44));
-        assert_eq!(browse.step(&mut catalog, next).unwrap(), None);
-        assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(33));
-        assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(22));
-        assert_eq!(browse.step(&mut catalog, previous).unwrap().unwrap().size, FileSize(11));
-        assert_eq!(browse.step(&mut catalog, previous).unwrap(), None);
-        assert_eq!(browse.current(&mut catalog).unwrap().unwrap().size, FileSize(11));
-        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(22));
-        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(33));
-        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(44));
-        let raf = browse.select(&mut catalog, &EntryName::parse("DSCF0002.RAF").unwrap()).unwrap();
+        let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let mut browse = PlaybackBrowse::open(worker.catalog(), root, None).unwrap();
+        assert_eq!(browse.current(worker.catalog()).unwrap().unwrap().size, FileSize(44));
+        assert_eq!(browse.step(worker.catalog(), next).unwrap(), None);
+        assert_eq!(browse.step(worker.catalog(), previous).unwrap().unwrap().size, FileSize(33));
+        assert_eq!(browse.step(worker.catalog(), previous).unwrap().unwrap().size, FileSize(22));
+        assert_eq!(browse.step(worker.catalog(), previous).unwrap().unwrap().size, FileSize(11));
+        assert_eq!(browse.step(worker.catalog(), previous).unwrap(), None);
+        assert_eq!(browse.current(worker.catalog()).unwrap().unwrap().size, FileSize(11));
+        assert_eq!(browse.step(worker.catalog(), next).unwrap().unwrap().size, FileSize(22));
+        assert_eq!(browse.step(worker.catalog(), next).unwrap().unwrap().size, FileSize(33));
+        assert_eq!(browse.step(worker.catalog(), next).unwrap().unwrap().size, FileSize(44));
+        let raf = browse.select(worker.catalog(), &EntryName::parse("DSCF0002.RAF").unwrap()).unwrap();
         assert_eq!(raf.size, FileSize(33));
-        let before = browse.select(&mut catalog, &selected).unwrap();
+        let before = browse.select(worker.catalog(), &selected).unwrap();
         assert_eq!(before.size, FileSize(22));
         let mut after = before;
         after.attributes = Attributes(3);
-        assert_eq!(browse.protect_current(&mut catalog, true).unwrap(), after);
-        assert_eq!(browse.current(&mut catalog).unwrap(), Some(after));
-        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap(), raf);
-        assert_eq!(browse.step(&mut catalog, next).unwrap().unwrap().size, FileSize(44));
-        assert!(!browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
+        assert_eq!(browse.protect_current(&mut worker, true).unwrap(), after);
+        assert_eq!(browse.current(worker.catalog()).unwrap(), Some(after));
+        assert_eq!(browse.step(worker.catalog(), next).unwrap().unwrap(), raf);
+        assert_eq!(browse.step(worker.catalog(), next).unwrap().unwrap().size, FileSize(44));
+        assert!(!browse.current(worker.catalog()).unwrap().unwrap().attributes.protected());
     }
     expected[root_sector(&layout)*512 + 32 + 11] |= 1;
     assert_eq!(image, expected, "only the selected FAT read-only bit may change");
     {
         let mut reopened = HostVolume::adopt(&mut image, 512).unwrap();
-        let mut catalog = Catalog::new(&mut reopened, layout, drive).unwrap();
-        let mut browse = PlaybackBrowse::open(&mut catalog, root, Some(&selected)).unwrap();
-        assert!(browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
-        assert!(!browse.step(&mut catalog, previous).unwrap().unwrap().attributes.protected());
-        assert!(browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
-        assert!(!browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
-        assert!(!browse.step(&mut catalog, next).unwrap().unwrap().attributes.protected());
-        browse.select(&mut catalog, &selected).unwrap();
-        assert_eq!(browse.protect_current(&mut catalog, false).unwrap().attributes, Attributes(2));
+        let catalog = Catalog::new(&mut reopened, layout, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let mut browse = PlaybackBrowse::open(worker.catalog(), root, Some(&selected)).unwrap();
+        assert!(browse.current(worker.catalog()).unwrap().unwrap().attributes.protected());
+        assert!(!browse.step(worker.catalog(), previous).unwrap().unwrap().attributes.protected());
+        assert!(browse.step(worker.catalog(), next).unwrap().unwrap().attributes.protected());
+        assert!(!browse.step(worker.catalog(), next).unwrap().unwrap().attributes.protected());
+        assert!(!browse.step(worker.catalog(), next).unwrap().unwrap().attributes.protected());
+        browse.select(worker.catalog(), &selected).unwrap();
+        assert_eq!(browse.protect_current(&mut worker, false).unwrap().attributes, Attributes(2));
     }
     expected[root_sector(&layout)*512 + 32 + 11] &= !1;
     assert_eq!(image, expected, "unprotect restores the original FAT record");
@@ -247,19 +259,20 @@ impl SectorIo for FaultVolume<'_> {
 fn protection_failures(layout: Layout, image: &mut [u8], filename: &str) {
     let drive = Drive::parse(b'A').unwrap();
     let mut volume = FaultVolume { inner: HostVolume::adopt(image, 512).unwrap(), write_denied: true, flush_denied: false };
-    let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
     let selected = EntryName::parse(filename).unwrap();
-    let browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), Some(&selected)).unwrap();
-    let before = browse.current(&mut catalog).unwrap().unwrap();
-    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::Io(FormatError::WriteProtected)));
-    assert_eq!(browse.current(&mut catalog).unwrap(), Some(before));
-    catalog.io().write_denied = false;
-    catalog.io().flush_denied = true;
-    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::Io(FormatError::Flush)));
-    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::Io(FormatError::Flush)));
-    catalog.io().flush_denied = false;
-    assert!(browse.protect_current(&mut catalog, true).unwrap().attributes.protected());
-    assert_eq!(browse.protect_current(&mut catalog, false).unwrap(), before);
+    let browse = PlaybackBrowse::open(worker.catalog(), MediaPath::root(drive), Some(&selected)).unwrap();
+    let before = browse.current(worker.catalog()).unwrap().unwrap();
+    assert_eq!(browse.protect_current(&mut worker, true), Err(CatalogError::Io(FormatError::WriteProtected)));
+    assert_eq!(browse.current(worker.catalog()).unwrap(), Some(before));
+    worker.catalog().io().write_denied = false;
+    worker.catalog().io().flush_denied = true;
+    assert_eq!(browse.protect_current(&mut worker, true), Err(CatalogError::Io(FormatError::Flush)));
+    assert_eq!(browse.protect_current(&mut worker, true), Err(CatalogError::Io(FormatError::Flush)));
+    worker.catalog().io().flush_denied = false;
+    assert!(browse.protect_current(&mut worker, true).unwrap().attributes.protected());
+    assert_eq!(browse.protect_current(&mut worker, false).unwrap(), before);
 }
 
 #[test]
@@ -282,12 +295,13 @@ fn playback_browse_empty_directory_has_no_frame_to_protect_or_read() {
     let drive = Drive::parse(b'A').unwrap();
     let mut image = vec![0; (root_sector(&layout)+1)*512];
     let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
-    let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
-    let mut browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), None).unwrap();
-    assert_eq!(browse.current(&mut catalog).unwrap(), None);
-    assert_eq!(browse.step(&mut catalog, Direction::Previous).unwrap(), None);
-    assert_eq!(browse.protect_current(&mut catalog, true), Err(CatalogError::NotFound));
-    let mut files = FileCpu::new(layout, None).unwrap();
-    assert!(matches!(browse.open_current(&mut catalog, &mut files), Err(CatalogError::NotFound)));
-    assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut [0; 32]), Err(BrowseError::Catalog(CatalogError::NotFound))));
+    let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let mut browse = PlaybackBrowse::open(worker.catalog(), MediaPath::root(drive), None).unwrap();
+    assert_eq!(browse.current(worker.catalog()).unwrap(), None);
+    assert_eq!(browse.step(worker.catalog(), Direction::Previous).unwrap(), None);
+    assert_eq!(browse.protect_current(&mut worker, true), Err(CatalogError::NotFound));
+    let (catalog, files) = worker.file_context();
+    assert!(matches!(browse.open_current(catalog, files), Err(CatalogError::NotFound)));
+    assert!(matches!(browse.inspect_current(catalog, files, &mut [0; 32]), Err(BrowseError::Catalog(CatalogError::NotFound))));
 }

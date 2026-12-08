@@ -157,7 +157,7 @@ fn warm<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'
     println!("fresh numbered facades after normal and retired interrupted saves admit the later number; abandoned selection and unrelated read handle do not interlock");
     assert_eq!(browse.select(worker.catalog(), &target.name).unwrap().name, target.name);
     read_selected(worker, &browse, &target, second, Some(active));
-    let protected = browse.protect_current(worker.catalog(), true).unwrap();
+    let protected = browse.protect_current(worker, true).unwrap();
     assert_eq!(protected.name, target.name);
     assert!(protected.attributes.protected());
     {
@@ -169,7 +169,7 @@ fn warm<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'
         erase.leave();
     }
     assert_eq!(worker.catalog().resolve(&MediaPath::parse(&target.full).unwrap()).unwrap(), protected);
-    assert!(!browse.protect_current(worker.catalog(), false).unwrap().attributes.protected());
+    assert!(!browse.protect_current(worker, false).unwrap().attributes.protected());
     {
         let mut erase = browse.enter_frame_erase(worker);
         let removed = erase.confirm().unwrap();

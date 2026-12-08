@@ -5,6 +5,7 @@ use xm1_vendor_protocol::filesystem_file_cpu::{FileCpu, FileError, FileHandle};
 use xm1_vendor_protocol::filesystem_format::SectorCount;
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
+use xm1_vendor_protocol::filesystem_worker::SectorFileWorker;
 use xm1_vendor_protocol::media_parser::{MediaError, MediaFormat, ThumbRange};
 use xm1_vendor_protocol::playback_browse::{BrowseError, Direction, MediaReader, PhotoSource, PlaybackBrowse, SelectedPhoto};
 
@@ -54,8 +55,8 @@ impl Inputs {
     }
 }
 
-fn check_jpg(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
-    inputs: &Inputs, protected: bool) {
+fn check_jpg(browse: &PlaybackBrowse, worker: &mut SectorFileWorker<'_, HostVolume<'_>>, inputs: &Inputs, protected: bool) {
+    let (catalog, files) = worker.file_context();
     let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
     assert_eq!(photo.entry().name, name(JPG));
     assert_eq!(photo.entry().attributes.protected(), protected);
@@ -68,8 +69,8 @@ fn check_jpg(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>,
     retired(files, &[full]);
 }
 
-fn check_raf(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
-    inputs: &Inputs, protected: bool) {
+fn check_raf(browse: &PlaybackBrowse, worker: &mut SectorFileWorker<'_, HostVolume<'_>>, inputs: &Inputs, protected: bool) {
+    let (catalog, files) = worker.file_context();
     let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
     assert_eq!(photo.entry().name, name(RAF));
     assert_eq!(photo.entry().attributes.protected(), protected);
@@ -87,30 +88,30 @@ fn check_raf(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>,
     retired(files, &[full, embedded, preview]);
 }
 
-fn exercise_pair(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
-    inputs: &Inputs, before: (bool, bool), after: (bool, bool)) {
+fn exercise_pair(worker: &mut SectorFileWorker<'_, HostVolume<'_>>, inputs: &Inputs, before: (bool, bool), after: (bool, bool)) {
     let dir = MediaPath::parse(DIRECTORY).unwrap();
-    let mut browse = PlaybackBrowse::open(catalog, dir, None).unwrap();
+    let mut browse = PlaybackBrowse::open(worker.catalog(), dir, None).unwrap();
     // Independently populated physical order: JPG, NOTE.TXT, RAF.
-    check_raf(&browse, catalog, files, inputs, before.1);
-    assert_eq!(browse.step(catalog, Direction::Next).unwrap(), None);
-    assert_eq!(browse.step(catalog, Direction::Previous).unwrap().unwrap().name, name(JPG));
-    check_jpg(&browse, catalog, files, inputs, before.0);
-    assert_eq!(browse.step(catalog, Direction::Previous).unwrap(), None);
-    assert_eq!(browse.select(catalog, &name("NOTE.TXT")), Err(CatalogError::NotFound));
-    assert_eq!(browse.current(catalog).unwrap().unwrap().name, name(JPG));
-    assert_eq!(browse.step(catalog, Direction::Next).unwrap().unwrap().name, name(RAF));
-    assert_eq!(browse.select(catalog, &name("dscf0002.raf")).unwrap().name, name(RAF));
+    check_raf(&browse, worker, inputs, before.1);
+    assert_eq!(browse.step(worker.catalog(), Direction::Next).unwrap(), None);
+    assert_eq!(browse.step(worker.catalog(), Direction::Previous).unwrap().unwrap().name, name(JPG));
+    check_jpg(&browse, worker, inputs, before.0);
+    assert_eq!(browse.step(worker.catalog(), Direction::Previous).unwrap(), None);
+    assert_eq!(browse.select(worker.catalog(), &name("NOTE.TXT")), Err(CatalogError::NotFound));
+    assert_eq!(browse.current(worker.catalog()).unwrap().unwrap().name, name(JPG));
+    assert_eq!(browse.step(worker.catalog(), Direction::Next).unwrap().unwrap().name, name(RAF));
+    assert_eq!(browse.select(worker.catalog(), &name("dscf0002.raf")).unwrap().name, name(RAF));
     if before.1 != after.1 {
-        assert_eq!(browse.protect_current(catalog, after.1).unwrap().attributes.protected(), after.1);
+        assert_eq!(browse.protect_current(worker, after.1).unwrap().attributes.protected(), after.1);
     }
-    check_raf(&browse, catalog, files, inputs, after.1);
-    assert_eq!(browse.select(catalog, &name("dscf0002.jpg")).unwrap().name, name(JPG));
+    check_raf(&browse, worker, inputs, after.1);
+    assert_eq!(browse.select(worker.catalog(), &name("dscf0002.jpg")).unwrap().name, name(JPG));
     if before.0 != after.0 {
-        assert_eq!(browse.protect_current(catalog, after.0).unwrap().attributes.protected(), after.0);
+        assert_eq!(browse.protect_current(worker, after.0).unwrap().attributes.protected(), after.0);
     }
-    check_jpg(&browse, catalog, files, inputs, after.0);
-    check_raf(&PlaybackBrowse::open(catalog, dir, Some(&name(RAF))).unwrap(), catalog, files, inputs, after.1);
+    check_jpg(&browse, worker, inputs, after.0);
+    let reopened = PlaybackBrowse::open(worker.catalog(), dir, Some(&name(RAF))).unwrap();
+    check_raf(&reopened, worker, inputs, after.1);
 }
 
 fn exercise_controls(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu, root: &Path, inputs: &Inputs) {
@@ -171,8 +172,8 @@ fn main() {
     assert_eq!(image.len(), 16 * 1024 * 1024);
     let backing = SectorCount(u32::try_from(image.len() / 512).unwrap());
     let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
-    let mut catalog = mount_fat16(&mut volume, backing, Drive::parse(b'A').unwrap()).unwrap();
-    let mut files = FileCpu::new(catalog.layout(), None).unwrap();
+    let catalog = mount_fat16(&mut volume, backing, Drive::parse(b'A').unwrap()).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
     let (before, after) = match op {
         "protect-raf" => ((false, false), (false, true)),
         "protect-jpg" => ((false, true), (true, false)),
@@ -180,10 +181,11 @@ fn main() {
         "verify" => ((false, false), (false, false)),
         _ => panic!("fixture operation"),
     };
-    exercise_pair(&mut catalog, &mut files, &inputs, before, after);
+    exercise_pair(&mut worker, &inputs, before, after);
     println!("{op}: mounted FAT16, same-stem JPG/RAF navigation both directions; exact original, embedded JPEG and preview bytes/EOF; protection {before:?} -> {after:?}");
     if op == "verify" {
-        exercise_controls(&mut catalog, &mut files, root, &inputs);
+        let (catalog, files) = worker.file_context();
+        exercise_controls(catalog, files, root, &inputs);
     } else {
         fs::OpenOptions::new().write(true).create_new(true).open(&args[2]).unwrap().write_all(&image).unwrap();
     }

@@ -142,8 +142,9 @@ impl PlaybackBrowse {
     }
 
     /// Confirm protection without changing the browse cursor.
-    pub fn protect_current<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>, protected: bool) -> Result<Entry, CatalogError> {
-        catalog.set_file_protection(&self.selected_path()?, protected)
+    pub fn protect_current<I: SectorIo>(&self, worker: &mut SectorFileWorker<'_, I>, protected: bool) -> Result<Entry, CatalogError> {
+        let entry = self.current(worker.catalog())?.ok_or(CatalogError::NotFound)?;
+        worker.protect_resolved(entry, protected)
     }
 
     fn selected_path(&self) -> Result<MediaPath, CatalogError> {

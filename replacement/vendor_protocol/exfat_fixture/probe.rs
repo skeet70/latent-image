@@ -1,7 +1,7 @@
 //! Host-only fixture consumer. The volume was formatted by mkfs.exfat, not by this crate.
 use std::{fs, io::Write, path::Path};
 use xm1_vendor_protocol::filesystem_catalog::{Catalog, CreateKind, Drive, EntryName, MediaPath};
-use xm1_vendor_protocol::filesystem_file_cpu::{FileCpu, FileError, OpenMode};
+use xm1_vendor_protocol::filesystem_file_cpu::{FileError, OpenMode};
 use xm1_vendor_protocol::filesystem_format::SectorCount;
 use xm1_vendor_protocol::filesystem_mount::mount_exfat;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
@@ -77,13 +77,14 @@ fn save_numbered(mut catalog: Catalog<'_, HostVolume<'_>>, frames: &[Frame]) {
     println!("numbered exFAT: {} JPEG develop/save-facade sessions, actual worker completions", frames.len());
 }
 
-fn verify(mut catalog: Catalog<'_, HostVolume<'_>>, frames: &[Frame], protected: bool, change: Option<bool>) {
+fn verify(catalog: Catalog<'_, HostVolume<'_>>, frames: &[Frame], protected: bool, change: Option<bool>) {
     let directory = MediaPath::parse(DIRECTORY).unwrap();
-    let mut files = FileCpu::new(catalog.layout(), catalog.allocation_bitmap().unwrap()).unwrap();
-    let mut browse = PlaybackBrowse::open(&mut catalog, directory, None).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let mut browse = PlaybackBrowse::open(worker.catalog(), directory, None).unwrap();
     for index in (0..frames.len()).rev() {
         let frame = &frames[index];
-        let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut [0; 32]).unwrap();
+        let (catalog, files) = worker.file_context();
+        let mut photo = browse.inspect_current(catalog, files, &mut [0; 32]).unwrap();
         assert_eq!(photo.entry().name, frame.name);
         assert_eq!(photo.entry().size.0, frame.bytes.len() as u64);
         assert_eq!(photo.entry().attributes.raw(), 0x20 | u16::from(protected && index == 1));
@@ -103,12 +104,12 @@ fn verify(mut catalog: Catalog<'_, HostVolume<'_>>, frames: &[Frame], protected:
         assert_eq!(close.status, 0);
         drop(photo);
         assert_eq!(files.stat(close.handle), Err(FileError::InvalidHandle));
-        if index > 0 { browse.step(&mut catalog, Direction::Previous).unwrap().unwrap(); }
+        if index > 0 { browse.step(worker.catalog(), Direction::Previous).unwrap().unwrap(); }
     }
-    assert_eq!(browse.step(&mut catalog, Direction::Previous).unwrap(), None);
+    assert_eq!(browse.step(worker.catalog(), Direction::Previous).unwrap(), None);
     if let Some(value) = change {
-        browse.select(&mut catalog, &frames[1].name).unwrap();
-        let updated = browse.protect_current(&mut catalog, value).unwrap();
+        browse.select(worker.catalog(), &frames[1].name).unwrap();
+        let updated = browse.protect_current(&mut worker, value).unwrap();
         assert_eq!(updated.attributes.raw(), 0x20 | u16::from(value));
     }
     println!("reopened, browsed and compared {} JPEGs byte-for-byte; protected={protected}, change={change:?}", frames.len());

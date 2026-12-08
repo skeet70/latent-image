@@ -228,6 +228,12 @@ impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
         PlaybackFileService { backend: MountedReader { worker: self, handle: None }, selected: None }
     }
 
+    pub(crate) fn protect_resolved(&mut self, entry: Entry, protected: bool) -> Result<Entry, CatalogError> {
+        // A writable handle may later publish its cached directory attributes.
+        if self.files.has_writer(&entry) { return Err(CatalogError::FileInUse); }
+        self.catalog.protect_entry(entry, protected)
+    }
+
     pub fn open(&mut self, path: &str, mode: OpenMode) -> WorkerReply<Option<FileHandle>> {
         match MediaPath::parse(path).and_then(|path| self.open_file(&path, mode, false)) {
             Ok(handle) => WorkerReply::raw(Some(handle), 0),
@@ -479,10 +485,7 @@ impl<'w, 'a, I: SectorIo> PlaybackFileService<'w, 'a, I> {
         }
         let result = (|| {
             let entry = self.selected_entry()?;
-            // A dirty write handle could otherwise commit its stale attributes
-            // over the completed protection change once this session ends.
-            if self.backend.worker.files.has_writer(&entry) { return Err(CatalogError::FileInUse); }
-            self.backend.worker.catalog.protect_entry(entry, protected)
+            self.backend.worker.protect_resolved(entry, protected)
         })();
         match result {
             Ok(entry) => WorkerReply::raw(Some(entry), 0),

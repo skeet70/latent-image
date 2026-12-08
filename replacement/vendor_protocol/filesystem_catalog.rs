@@ -250,11 +250,6 @@ impl<'a,I:SectorIo> Catalog<'a,I> {
     }
     /// Change only a file's protection flag and commit it to the sector provider.
     /// In particular, do not mark the file as modified or set the archive flag.
-    pub fn set_file_protection(&mut self, path: &MediaPath, protected: bool) -> Result<Entry, CatalogError> {
-        let entry = self.resolve(path)?;
-        self.protect_entry(entry, protected)
-    }
-
     pub(crate) fn protect_entry(&mut self, mut entry: Entry, protected: bool) -> Result<Entry, CatalogError> {
         if entry.attributes.directory() { return Err(CatalogError::InvalidPath); }
         if entry.attributes.protected() == protected {

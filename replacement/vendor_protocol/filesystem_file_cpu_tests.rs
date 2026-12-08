@@ -2,6 +2,7 @@ use crate::filesystem_catalog::{Catalog, CatalogError, Drive, Entry, EntryName, 
 use crate::filesystem_file_cpu::{CloseOptions, ExfatAllocation, FileCpu, FileError, OpenMode, SeekFrom, WriteOutcome};
 use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use crate::filesystem_runtime::{HostVolume, SectorIo};
+use crate::filesystem_worker::SectorFileWorker;
 use crate::playback_browse::{Direction, PlaybackBrowse};
 use core::num::NonZeroU16;
 
@@ -107,35 +108,173 @@ fn playback_reads_browsed_and_protected_frames_across_fragmented_clusters_and_re
         let mut expected = image.clone();
         {
             let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
-            let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
-            let mut files = FileCpu::new(layout, None).unwrap();
-            let mut browse = PlaybackBrowse::open(&mut catalog, root, None).unwrap();
-            assert_frame_read(&browse, &mut catalog, &mut files, "APHOTO.JPG", 900, [0x84, 0x2b]);
-            browse.step(&mut catalog, Direction::Previous).unwrap().unwrap();
-            assert_frame_read(&browse, &mut catalog, &mut files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
-            browse.step(&mut catalog, Direction::Previous).unwrap().unwrap();
-            assert_frame_read(&browse, &mut catalog, &mut files, "PHOTO.JPG", 700, [0x31, 0x72]);
-            browse.step(&mut catalog, Direction::Next).unwrap().unwrap();
-            assert!(browse.protect_current(&mut catalog, true).unwrap().attributes.protected());
-            browse.step(&mut catalog, Direction::Next).unwrap().unwrap();
-            browse.select(&mut catalog, &selected).unwrap();
-            assert_frame_read(&browse, &mut catalog, &mut files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
+            let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+            let mut worker = SectorFileWorker::new(catalog).unwrap();
+            let mut browse = PlaybackBrowse::open(worker.catalog(), root, None).unwrap();
+            {
+                let (catalog, files) = worker.file_context();
+                assert_frame_read(&browse, catalog, files, "APHOTO.JPG", 900, [0x84, 0x2b]);
+                browse.step(catalog, Direction::Previous).unwrap().unwrap();
+                assert_frame_read(&browse, catalog, files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
+                browse.step(catalog, Direction::Previous).unwrap().unwrap();
+                assert_frame_read(&browse, catalog, files, "PHOTO.JPG", 700, [0x31, 0x72]);
+                browse.step(catalog, Direction::Next).unwrap().unwrap();
+            }
+            assert!(browse.protect_current(&mut worker, true).unwrap().attributes.protected());
+            let (catalog, files) = worker.file_context();
+            browse.step(catalog, Direction::Next).unwrap().unwrap();
+            browse.select(catalog, &selected).unwrap();
+            assert_frame_read(&browse, catalog, files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
         }
         let root_sector = if kind == FatKind::Fat32 { 10 } else { 9 };
         expected[root_sector * 512 + 32 + 11] |= 1;
         assert_eq!(image, expected);
         {
             let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
-            let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
-            let mut files = FileCpu::new(layout, None).unwrap();
-            let mut browse = PlaybackBrowse::open(&mut catalog, root, Some(&selected)).unwrap();
-            assert!(browse.current(&mut catalog).unwrap().unwrap().attributes.protected());
-            assert_frame_read(&browse, &mut catalog, &mut files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
-            browse.step(&mut catalog, Direction::Previous).unwrap().unwrap();
-            assert_frame_read(&browse, &mut catalog, &mut files, "PHOTO.JPG", 700, [0x31, 0x72]);
+            let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+            let mut worker = SectorFileWorker::new(catalog).unwrap();
+            let (catalog, files) = worker.file_context();
+            let mut browse = PlaybackBrowse::open(catalog, root, Some(&selected)).unwrap();
+            assert!(browse.current(catalog).unwrap().unwrap().attributes.protected());
+            assert_frame_read(&browse, catalog, files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
+            browse.step(catalog, Direction::Previous).unwrap().unwrap();
+            assert_frame_read(&browse, catalog, files, "PHOTO.JPG", 700, [0x31, 0x72]);
         }
         assert_eq!(image, expected);
     }
+}
+
+#[test]
+fn mounted_browse_protection_refuses_dirty_selected_writer_and_preserves_reader_and_sibling() {
+    use crate::filesystem_worker::{FileCompletion, FileRequest, WorkerReply, completion::{translate, RawStatus}};
+
+    struct MutationVolume<'a> { inner: HostVolume<'a>, writes: usize, flushes: usize }
+    impl SectorIo for MutationVolume<'_> {
+        fn sector_bytes(&self) -> u16 { self.inner.sector_bytes() }
+        fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+            self.inner.read(sector, output)
+        }
+        fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+            self.writes += 1;
+            self.inner.write(sector, bytes)
+        }
+        fn flush(&mut self) -> Result<(), FormatError> {
+            self.flushes += 1;
+            self.inner.flush()
+        }
+    }
+
+    let (layout, mut image) = browse_image(FatKind::Fat16);
+    let drive = Drive::parse(b'A').unwrap();
+    let root = MediaPath::root(drive);
+    let selected = EntryName::parse("PHOTO.JPG").unwrap();
+    let sibling = EntryName::parse("ZPHOTO.JPG").unwrap();
+    let selected_path = root.join(&selected).unwrap();
+    let sibling_path = root.join(&sibling).unwrap();
+    let suffix = [0xa7; 400];
+    let sibling_suffix = [0xb3; 37];
+    let ok = Ok(translate(RawStatus(0)));
+    let readonly = Ok(translate(RawStatus(FileError::ReadOnly.status())));
+    let expected = [&[0x31; 512][..], &[0x72; 188], &suffix].concat();
+    {
+        let mut io = MutationVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(), writes: 0, flushes: 0 };
+        let catalog = Catalog::new(&mut io, layout, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let browse = PlaybackBrowse::open(worker.catalog(), root, Some(&selected)).unwrap();
+        let original = browse.current(worker.catalog()).unwrap().unwrap();
+        let writer = worker.open("A:/PHOTO.JPG", OpenMode::Append).value.unwrap();
+        let other = worker.open("A:/ZPHOTO.JPG", OpenMode::Append).value.unwrap();
+        assert_eq!(worker.write(writer, &suffix), WorkerReply { value: suffix.len() as u32, status: ok });
+        assert_eq!(worker.write(other, &sibling_suffix), WorkerReply { value: sibling_suffix.len() as u32, status: ok });
+        assert_eq!(browse.current(worker.catalog()).unwrap(), Some(original));
+        let selected_stat = worker.stat(writer).unwrap();
+        let sibling_stat = worker.stat(other).unwrap();
+        assert_eq!(selected_stat.bytes, expected.len() as u64);
+        let before = worker.catalog().io().inner.bytes().to_vec();
+        let activity = { let io = worker.catalog().io(); (io.writes, io.flushes) };
+        assert_eq!(browse.protect_current(&mut worker, true), Err(CatalogError::FileInUse));
+        assert_eq!(browse.protect_current(&mut worker, false), Err(CatalogError::FileInUse));
+        {
+            let mut service = worker.playback();
+            assert_eq!(completed(&mut service, FileRequest::Select(&selected_path)),
+                FileCompletion::Selected(WorkerReply { value: Some(original), status: ok }));
+            assert_eq!(completed(&mut service, FileRequest::Protect { protected: true, cancelled: true }),
+                FileCompletion::Protected(WorkerReply { value: None, status: Ok(translate(RawStatus(FileError::Cancelled.status()))) }));
+            assert_eq!(completed(&mut service, FileRequest::Protect { protected: true, cancelled: false }),
+                FileCompletion::Protected(WorkerReply { value: None, status: Err(CatalogError::FileInUse) }));
+            assert_eq!(service.selected_path(), Some(&selected_path));
+        }
+        assert_eq!(browse.current(worker.catalog()).unwrap(), Some(original));
+        assert_eq!(worker.stat(writer), Ok(selected_stat));
+        assert_eq!(worker.stat(other), Ok(sibling_stat));
+        assert_eq!(worker.catalog().io().inner.bytes(), &before);
+        { let io = worker.catalog().io(); assert_eq!((io.writes, io.flushes), activity); }
+
+        assert_eq!(worker.close(writer).status, ok);
+        let after_append = browse.current(worker.catalog()).unwrap().unwrap();
+        assert_eq!(after_append.location, original.location);
+        assert_eq!(after_append.size.0, expected.len() as u64);
+        assert!(!after_append.attributes.protected());
+        let reader = worker.open("A:/PHOTO.JPG", OpenMode::Read).value.unwrap();
+        {
+            let (catalog, files) = worker.file_context();
+            let mut prefix = [0; 17];
+            assert_eq!(files.read(catalog.io(), reader, &mut prefix), Ok(prefix.len()));
+            assert_eq!(prefix, expected[..17]);
+        }
+        let reader_stat = worker.stat(reader).unwrap();
+        let mut protected_image = worker.catalog().io().inner.bytes().to_vec();
+        protected_image[after_append.location.sector.0 as usize*512 + usize::from(after_append.location.offset) + 11] |= 1;
+        let protected = browse.protect_current(&mut worker, true).unwrap();
+        assert_eq!(protected.location, original.location);
+        assert!(protected.attributes.protected());
+        assert_eq!(browse.current(worker.catalog()).unwrap(), Some(protected));
+        assert_eq!(worker.catalog().io().inner.bytes(), &protected_image);
+        assert_eq!(worker.stat(reader), Ok(reader_stat));
+        assert_eq!(worker.stat(other), Ok(sibling_stat));
+        {
+            let (catalog, files) = worker.file_context();
+            let mut rest = vec![0; expected.len()-17];
+            assert_eq!(files.read(catalog.io(), reader, &mut rest), Ok(rest.len()));
+            assert_eq!(rest, expected[17..]);
+        }
+        assert_eq!(worker.close(reader).status, ok);
+        assert_eq!(worker.close(other).status, ok);
+        assert_eq!(browse.current(worker.catalog()).unwrap(), Some(protected));
+        let sibling_entry = worker.catalog().resolve(&sibling_path).unwrap();
+        assert!(!sibling_entry.attributes.protected());
+        assert_eq!(sibling_entry.size.0, 600 + sibling_suffix.len() as u64);
+        let before_delete = worker.catalog().io().inner.bytes().to_vec();
+        assert_eq!(worker.delete("A:/PHOTO.JPG").status, readonly);
+        assert_eq!(worker.catalog().io().inner.bytes(), &before_delete);
+    }
+    let persisted = image.clone();
+    {
+        let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+        let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let mut browse = PlaybackBrowse::open(worker.catalog(), root, Some(&selected)).unwrap();
+        assert!(browse.current(worker.catalog()).unwrap().unwrap().attributes.protected());
+        let (catalog, files) = worker.file_context();
+        let mut reader = browse.open_current(catalog, files).unwrap();
+        let mut actual = vec![0; expected.len()];
+        assert_eq!(reader.read(&mut actual), Ok(expected.len()));
+        assert_eq!(actual, expected);
+        assert_eq!(reader.read(&mut [0]), Err(FileError::EndOfFile));
+        assert_eq!(reader.close().unwrap().status, 0);
+        browse.select(worker.catalog(), &sibling).unwrap();
+        assert!(!browse.current(worker.catalog()).unwrap().unwrap().attributes.protected());
+        let (catalog, files) = worker.file_context();
+        let mut reader = browse.open_current(catalog, files).unwrap();
+        let mut actual = [0; 637];
+        assert_eq!(reader.read(&mut actual), Ok(actual.len()));
+        assert_eq!(actual[..512], [0x52; 512]);
+        assert_eq!(actual[512..600], [0x19; 88]);
+        assert_eq!(actual[600..], sibling_suffix);
+        assert_eq!(reader.close().unwrap().status, 0);
+        assert_eq!(worker.delete("A:/PHOTO.JPG").status, readonly);
+    }
+    assert_eq!(image, persisted);
 }
 fn resolve(io: &mut impl SectorIo, layout: Layout) -> Entry {
     Catalog::new(io, layout, Drive::parse(b'A').unwrap()).unwrap()
