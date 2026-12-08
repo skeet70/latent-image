@@ -109,6 +109,8 @@ main = do
           previousBacking <- B.readFile prior
           check (label ++ ": no retained header/body writes") . (== previousBacking) =<< B.readFile next
     cont <- number "number-seed-cont" "number-cont" erased retained 3
+    pickerControl <- number "number-picker-controls" "number-picker-controls" erased cont 3
+    unchanged "FRAME NO navigation, unavailable/busy confirmation and BACK leave exact backing untouched" cont pickerControl
     contCold <- number "number-cont-cold" "number-cont-cold" erased cont 3
     unchanged "CONT cold load and cancelled selection" cont contCold
     contAgain <- number "number-cont-cold" "number-cont-again" erased contCold 3

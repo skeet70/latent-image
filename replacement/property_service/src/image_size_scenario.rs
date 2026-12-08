@@ -192,10 +192,20 @@ impl controller::ImageConfigurationPort for Services<'_, '_> {
         }
     }
 }
-impl controller::Services for Services<'_, '_> {
+impl controller::NavigationServices for Services<'_, '_> {
     fn special_post(&mut self, event: StageEvent, previous: Option<controller::Selection>, _: &EngineState) {
         self.events.push(Event::Special(event.kind, event.id, previous));
     }
+    fn busy(&mut self) -> bool { self.pending }
+    fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult {
+        self.events.push(Event::Routed(result));
+        picker::RouterResult(2)
+    }
+    fn notify(&mut self, code: picker::NotifyCode) { self.events.push(Event::Notify(code)); }
+    fn read_word(&mut self, _: picker::WordCell) -> u32 { 0 }
+    fn write_word(&mut self, cell: picker::WordCell, word: u32) { self.events.push(Event::Word(cell, word)); }
+}
+impl controller::Services for Services<'_, '_> {
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
         self.events.push(Event::Eligibility(mode, selection));
         selection.class == CLASS && self.allowed == Some(mode)
@@ -207,14 +217,6 @@ impl controller::Services for Services<'_, '_> {
         self.events.push(Event::ValueReturned);
         Ok(())
     }
-    fn busy(&mut self) -> bool { self.pending }
-    fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult {
-        self.events.push(Event::Routed(result));
-        picker::RouterResult(2)
-    }
-    fn notify(&mut self, code: picker::NotifyCode) { self.events.push(Event::Notify(code)); }
-    fn read_word(&mut self, _: picker::WordCell) -> u32 { 0 }
-    fn write_word(&mut self, cell: picker::WordCell, word: u32) { self.events.push(Event::Word(cell, word)); }
 }
 
 const PICKER_NODE: picker::PickerNode = picker::PickerNode { node: picker::NodeAddress(0x1040), property: picker::PropertyId(0xf6) };

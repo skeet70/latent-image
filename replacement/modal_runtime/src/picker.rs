@@ -51,7 +51,7 @@ pub struct RouterResult(pub u32);
 
 impl RouterResult {
     /// Stock tests `r == -1 || r == 2` after the router.
-    const fn accepted(self) -> bool {
+    pub(super) const fn accepted(self) -> bool {
         self.0 == u32::MAX || self.0 == 2
     }
 }

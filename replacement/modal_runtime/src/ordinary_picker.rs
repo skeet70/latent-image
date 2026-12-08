@@ -13,7 +13,7 @@ pub mod quality;
 use menu_engine::{
     engine::{self, EngineResult, EngineServices, StageEvent, StageKind},
     frame::{MenuClass, NodeId, RowToken},
-    state::{EngineState, OpenNode},
+    state::{EngineState, OpenNode, RowState},
     tree::Tree,
 };
 use menu_value as value;
@@ -49,20 +49,24 @@ pub fn consume_value(tables: &value::ValueTables, post: ValuePost, services: &mu
     Ok(())
 }
 
-/// The retained services of controller 100 and the picker action.
-pub trait Services: EngineServices {
+/// Navigation and key services shared by the immediate-value and
+/// confirmation-only application routes.
+pub trait NavigationServices: EngineServices {
     fn special_post(&mut self, event: StageEvent, previous: Option<Selection>, state: &EngineState);
-    fn value_allowed(&mut self, mode: ValueMode, selection: Selection) -> bool;
-    fn post_value(&mut self, post: ValuePost);
-    /// Synchronously run the separate controller-30 consumer of this post.
-    /// Its effects and return precede the enclosing stage's continuation.
-    fn dispatch_value(&mut self, post: ValuePost) -> Result<(), value::Refusal>;
-    /// The independent Menu admission query, including an outstanding pipeline reply.
     fn busy(&mut self) -> bool;
     fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult;
     fn notify(&mut self, code: picker::NotifyCode);
     fn read_word(&mut self, cell: picker::WordCell) -> u32;
     fn write_word(&mut self, cell: picker::WordCell, word: u32);
+}
+
+/// The controller-100 immediate-value eligibility and dispatch services.
+pub trait Services: NavigationServices {
+    fn value_allowed(&mut self, mode: ValueMode, selection: Selection) -> bool;
+    fn post_value(&mut self, post: ValuePost);
+    /// Synchronously run the separate controller-30 consumer of this post.
+    /// Its effects and return precede the enclosing stage's continuation.
+    fn dispatch_value(&mut self, post: ValuePost) -> Result<(), value::Refusal>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,34 +78,44 @@ pub enum Fault {
     Value(value::Refusal),
 }
 
-fn selection(tree: &Tree, state: &EngineState) -> Option<Selection> {
+pub fn current_selection(tree: &Tree, state: &EngineState) -> Option<Selection> {
     let OpenNode::Tree(reference) = state.node else { return None; };
     let node = tree.node(reference)?;
     Some(Selection { class: node.class, token: node.values.token(state.live.cursor.get() as usize)? })
 }
 
-/// The controller-100 rollback bracket and regular value-post branch, scoped
-/// to Open, Close, Up, Down, Push and Pop on the ordinary route. On a rejected
-/// engine result the block is restored, not the last-move pair outside it.
-/// An engine refusal is a fault, not a rejected stock transition.
-pub fn consume_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, tables: &value::ValueTables, services: &mut impl Services) -> Result<EngineResult, Fault> {
+/// The shared rollback bracket restores the block on rejection, but not the
+/// last-move pair outside it. Engine refusal remains a distinct fault.
+fn navigation(tree: &Tree, state: &mut EngineState, event: StageEvent, services: &mut impl NavigationServices)
+    -> Result<(StageKind, Option<Selection>, EngineResult), Fault> {
     let Some(kind @ (StageKind::Open | StageKind::Close | StageKind::MoveDown | StageKind::MoveUp | StageKind::Push | StageKind::Pop)) = StageKind::parse(event.kind) else {
         return Err(Fault::UnadmittedStage(event.kind));
     };
     let checkpoint = *state;
-    let previous = selection(tree, &checkpoint);
+    let previous = current_selection(tree, &checkpoint);
     let result = engine::apply(tree, &mut *state, event, services).map_err(Fault::Engine)?;
     if result == EngineResult::Rejected {
         let last_move = state.last_move;
         *state = checkpoint;
         state.last_move = last_move;
+    } else {
+        services.special_post(event, previous, state);
+    }
+    Ok((kind, previous, result))
+}
+
+pub fn navigate_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, services: &mut impl NavigationServices) -> Result<EngineResult, Fault> {
+    navigation(tree, state, event, services).map(|(_, _, result)| result)
+}
+
+/// The ordinary IMAGE SIZE route retains its immediate-value eligibility
+/// and dispatch on accepted move or push.
+pub fn consume_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, tables: &value::ValueTables, services: &mut impl Services) -> Result<EngineResult, Fault> {
+    let (kind, _, result) = navigation(tree, state, event, services)?;
+    if result == EngineResult::Rejected || !matches!(kind, StageKind::MoveDown | StageKind::MoveUp | StageKind::Push) {
         return Ok(result);
     }
-    services.special_post(event, previous, state);
-    if !matches!(kind, StageKind::MoveDown | StageKind::MoveUp | StageKind::Push) {
-        return Ok(result);
-    }
-    let selected = selection(tree, state).ok_or(Fault::UnownedSelection)?;
+    let selected = current_selection(tree, state).ok_or(Fault::UnownedSelection)?;
     if ![ValueMode::Three, ValueMode::Two, ValueMode::One].into_iter().any(|mode| services.value_allowed(mode, selected)) {
         return Ok(result);
     }
@@ -119,10 +133,49 @@ pub fn consume_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, ta
 /// action's stage slot is local to this call: an ignored key cannot be replayed
 /// after an independent pipeline release.
 pub fn run_picker(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree, state: &mut EngineState, tables: &value::ValueTables, services: &mut impl Services) -> Result<picker::Outcome, Fault> {
+    drive_picker(action, node, tree, state, services, |tree, state, event, services| consume_stage(tree, state, event, tables, services))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Confirmation { None, Back, Confirmed(Selection) }
+
+/// Confirmation-only application policy. No immediate-value predicate is
+/// assumed; confirmation rechecks availability before the actual OK pop.
+pub fn run_confirmed_picker(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree, state: &mut EngineState,
+    services: &mut impl NavigationServices) -> Result<(picker::Outcome, Confirmation), Fault> {
+    use picker::PickerAction::{Up, Down, Ok as Confirm, Back};
+    if !matches!(action, Up | Down | Confirm | Back) { return Err(Fault::UnadmittedAction(action)); }
+    let mut confirmation = Confirmation::None;
+    let result = drive_picker(action, node, tree, state, services, |tree, state, event, services| {
+        if action == Confirm && StageKind::parse(event.kind) == Some(StageKind::Pop) {
+            let selected = current_selection(tree, state).ok_or(Fault::UnownedSelection)?;
+            if services.availability(state, selected.class, selected.token).raw() >= RowState::DISABLED.raw() {
+                return Ok(EngineResult::Rejected);
+            }
+        }
+        let (kind, previous, result) = navigation(tree, state, event, services)?;
+        if kind == StageKind::Pop && result == EngineResult::Accepted {
+            confirmation = match action {
+                Confirm => Confirmation::Confirmed(previous.ok_or(Fault::UnownedSelection)?),
+                Back => Confirmation::Back,
+                _ => Confirmation::None,
+            };
+        }
+        Ok(result)
+    })?;
+    if !matches!(result, picker::Outcome::Result(action) if picker::RouterResult(action.0).accepted()) {
+        confirmation = Confirmation::None;
+    }
+    Ok((result, confirmation))
+}
+
+fn drive_picker<S: NavigationServices, F>(action: picker::PickerAction, node: &picker::PickerNode, tree: &Tree,
+    state: &mut EngineState, services: &mut S, route_stage: F) -> Result<picker::Outcome, Fault>
+where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResult, Fault> {
     if action == picker::PickerAction::RouterTail {
         return Err(Fault::UnadmittedAction(action));
     }
-    let mut route = PickerRoute { tree, state, tables, services, stage: None, fault: None };
+    let mut route = PickerRoute { tree, state, services, route_stage, stage: None, fault: None };
     let result = picker::run(action, node, &mut route);
     match route.fault {
         Some(fault) => Err(fault),
@@ -130,33 +183,34 @@ pub fn run_picker(action: picker::PickerAction, node: &picker::PickerNode, tree:
     }
 }
 
-struct PickerRoute<'a, S> {
+struct PickerRoute<'a, S, F> {
     tree: &'a Tree,
     state: &'a mut EngineState,
-    tables: &'a value::ValueTables,
     services: &'a mut S,
+    route_stage: F,
     stage: Option<StageEvent>,
     fault: Option<Fault>,
 }
 
-impl<S: Services> PickerRoute<'_, S> {
+impl<S, F> PickerRoute<'_, S, F> {
     fn current(&self) -> Option<&menu_engine::tree::Node> {
         let OpenNode::Tree(reference) = self.state.node else { return None; };
         self.tree.node(reference)
     }
 }
 
-impl<S: Services> picker::PickerServices for PickerRoute<'_, S> {
+impl<S: NavigationServices, F> picker::PickerServices for PickerRoute<'_, S, F>
+where F: FnMut(&Tree, &mut EngineState, StageEvent, &mut S) -> Result<EngineResult, Fault> {
     fn busy(&mut self) -> bool { self.services.busy() }
     fn node_id(&mut self) -> NodeId { self.current().map_or(NodeId::new(0), |node| node.id) }
     fn class(&mut self) -> picker::ClassId { picker::ClassId(self.current().map_or(0, |node| node.class.get())) }
-    fn cursor_token(&mut self) -> RowToken { selection(self.tree, self.state).map_or(RowToken::TERMINATOR, |selection| selection.token) }
+    fn cursor_token(&mut self) -> RowToken { current_selection(self.tree, self.state).map_or(RowToken::TERMINATOR, |selection| selection.token) }
     fn stage_open(&mut self, kind: picker::StageKind, id: picker::StageId) {
         self.stage = Some(StageEvent { kind: kind.0, node: self.node_id().get(), id: id.0, extra: 0 });
     }
     fn router(&mut self) -> picker::RouterResult {
         let event = self.stage.take().expect("picker stage precedes router");
-        match consume_stage(self.tree, self.state, event, self.tables, self.services) {
+        match (self.route_stage)(self.tree, self.state, event, self.services) {
             Ok(result) => self.services.router_continuation(result),
             Err(fault) => {
                 self.fault = Some(fault);
