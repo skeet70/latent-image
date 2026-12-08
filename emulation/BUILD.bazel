@@ -2867,6 +2867,41 @@ haskell_test(
 )
 
 haskell_library(
+    name = "cache-directory",
+    srcs = ["Emulation/CacheDirectory.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:storage-budget",
+        "//host:time",
+        "//host:unix",
+    ],
+)
+
+haskell_test(
+    name = "cache-directory-tests",
+    size = "small",
+    srcs = ["CacheDirectoryTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
+    deps = [
+        ":cache-directory",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:storage-budget",
+        "//host:time",
+        "//host:unix",
+    ],
+)
+
+haskell_library(
     name = "cached-native-batch",
     srcs = ["Emulation/CachedNativeBatch.hs"],
     ghcopts = [
@@ -2878,6 +2913,7 @@ haskell_library(
     src_strip_prefix = ".",
     visibility = ["//visibility:public"],
     deps = [
+        ":cache-directory",
         ":case-sha256",
         ":native-adapter",
         ":native-observation",
@@ -2889,7 +2925,6 @@ haskell_library(
         "//host:host-support",
         "//host:json",
         "//host:storage-budget",
-        "//host:time",
         "//host:unix",
         "//host:zlib",
     ],
@@ -2907,6 +2942,7 @@ haskell_test(
         "-threaded",
     ],
     deps = [
+        ":cache-directory",
         ":cached-native-batch",
         ":case-sha256",
         ":fujimod-native-paths",
@@ -2922,6 +2958,7 @@ haskell_test(
         "//host:directory",
         "//host:filepath",
         "//host:host-support",
+        "//host:storage-budget",
         "//host:time",
         "//host:unix",
         "//host:zlib",

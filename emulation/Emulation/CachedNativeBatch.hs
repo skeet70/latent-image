@@ -1,7 +1,6 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE ForeignFunctionInterface #-}
 -- | Reuse raw native-runner observations keyed by the ordered case wire and the canonical Nix
 -- runner path. A committed entry binds raw runner JSON, its recorded exit and the run's provenance;
 -- the current case expectation is re-judged on every read.
@@ -29,21 +28,17 @@ module Emulation.CachedNativeBatch
 
 import qualified Codec.Compression.GZip as GZip
 import qualified Codec.Compression.Zlib.Internal as Z
-import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, IOException, bracket, catch, evaluate, onException, throwIO, try)
-import Control.Monad (forM, forM_, unless, when)
+import Control.Exception (IOException, catch, evaluate, onException, throwIO, try)
+import Control.Monad (forM, forM_, when)
 import Data.Aeson (Value (..))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
-import Data.List (isPrefixOf, nub, sortOn)
-import Data.Maybe (catMaybes)
-import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
-import Foreign.C.Error (eAGAIN, eWOULDBLOCK, getErrno, throwErrno)
-import Foreign.C.Types (CInt (..))
+import Data.List (isPrefixOf, nub)
 import GHC.Clock (getMonotonicTimeNSec)
+import Emulation.CacheDirectory
 import Emulation.NativeCase
   ( Admitted (..)
   , BatchStatus (..)
@@ -82,7 +77,6 @@ import FujiAF.Host
   , list
   , n
   , obj
-  , readRegularWith
   , s
   , set
   , str
@@ -93,46 +87,17 @@ import System.Directory
   ( canonicalizePath
   , createDirectory
   , createDirectoryIfMissing
-  , listDirectory
   , removeDirectoryRecursive
-  , renameDirectory
   )
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (addTrailingPathSeparator, takeDirectory, (</>))
-import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, tryIOError)
-import System.Posix.Files (fileSize, getSymbolicLinkStatus, isDirectory, isRegularFile, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
+import System.FilePath (takeDirectory, (</>))
+import System.IO (hPutStrLn, stderr)
 import System.Posix.Process (getProcessID)
-import System.Posix.IO (FdOption (CloseOnExec), OpenFileFlags (creat), OpenMode (ReadWrite), closeFd, defaultFileFlags, openFd, setFdOption)
-import System.Posix.Types (Fd (..))
-
-foreign import ccall unsafe "flock" flock :: CInt -> CInt -> IO CInt
 
 -- | Relative to the workspace root.
 defaultNativeCacheRoot :: FilePath
 defaultNativeCacheRoot = "private-data/cache/native"
-
-withCacheFlight :: CacheRoot -> CacheKey -> IO a -> IO a
-withCacheFlight root key action = do
-  directory <- ownedDirectory (rootPath root) ["flights"]
-  let path = ownedPath directory </> cacheKeyText key
-      acquire = do
-        status <- tryIOError (getSymbolicLinkStatus path)
-        case status of
-          Left problem | isDoesNotExistError problem -> pure ()
-          Left problem -> throwIO problem
-          Right entry -> when (isSymbolicLink entry) (refuseEscape ("cache lock is a symbolic link: " ++ path))
-        fd <- openFd path ReadWrite defaultFileFlags {creat = Just 0o600}
-        setFdOption fd CloseOnExec True `onException` closeFd fd
-        pure fd
-      wait fd@(Fd descriptor) = do
-        result <- flock descriptor 6
-        if result == 0 then pure () else do
-          problem <- getErrno
-          if problem == eAGAIN || problem == eWOULDBLOCK
-            then threadDelay 10000 >> wait fd
-            else throwErrno "native cache flock"
-  bracket acquire closeFd $ \fd -> wait fd >> action
 
 data BatchReuse = BatchExecuted | BatchReused
   deriving (Eq, Show)
@@ -142,122 +107,6 @@ newtype CacheKey = CacheKey DigestHex
 
 cacheKeyText :: CacheKey -> String
 cacheKeyText (CacheKey key) = digestHex key
-
--- | The caller-selected cache root, resolved once so an intentional alias (a
--- symlinked cache directory) keeps working while everything below it is owned.
-newtype CacheRoot = CacheRoot FilePath
-
--- | A cache-owned path carrying its canonical root and the relative components
--- already admitted as non-symbolic directories.
-data OwnedPath = OwnedPath CacheRoot [FilePath]
-
-ownedPath :: OwnedPath -> FilePath
-ownedPath (OwnedPath (CacheRoot base) components) = foldl (</>) base components
-
-ownedCacheRoot :: OwnedPath -> CacheRoot
-ownedCacheRoot (OwnedPath root _) = root
-
-ownedRelative :: OwnedPath -> [FilePath]
-ownedRelative (OwnedPath _ components) = components
-
-ownedChild :: OwnedPath -> [FilePath] -> OwnedPath
-ownedChild (OwnedPath root components) extra = OwnedPath root (components ++ extra)
-
-rootPath :: CacheRoot -> OwnedPath
-rootPath root = OwnedPath root []
-
--- | A cache-owned path that would resolve outside the canonical root. The call
--- refuses rather than following the link, so no outside path is read, written,
--- renamed or quarantined.
-newtype CacheEscape = CacheEscape String
-  deriving (Show)
-
-instance Exception CacheEscape
-
-refuseEscape :: String -> IO a
-refuseEscape = throwIO . CacheEscape
-
-withinRoot :: CacheRoot -> FilePath -> Bool
-withinRoot (CacheRoot base) resolved =
-  resolved == base || addTrailingPathSeparator base `isPrefixOf` resolved
-
--- | Check every existing component for a symbolic link. A missing component
--- ends the walk because nothing below it can exist.
-admitComponents :: FilePath -> [FilePath] -> IO ()
-admitComponents parent = go parent
-  where
-    go _ [] = pure ()
-    go base (component : rest) = do
-      let path = base </> component
-      status <- tryIOError (getSymbolicLinkStatus path)
-      case status of
-        Left problem | isDoesNotExistError problem -> pure ()
-        Left problem -> throwIO problem
-        Right entry -> do
-          when (isSymbolicLink entry) (refuseEscape ("cache path is a symbolic link: " ++ path))
-          ensure (isDirectory entry) ("cache path is not a directory: " ++ path)
-          go path rest
-
--- | Admit an existing directory below an owned parent. Missing components report
--- absence; a symbolic link refuses the call.
-admitDirectory :: OwnedPath -> [FilePath] -> IO (Maybe OwnedPath)
-admitDirectory parent components = do
-  present <- go (ownedPath (rootPath (ownedCacheRoot parent))) (ownedRelative parent ++ components)
-  pure (if present then Just (ownedChild parent components) else Nothing)
-  where
-    go _ [] = pure True
-    go base (component : rest) = do
-      let path = base </> component
-      status <- tryIOError (getSymbolicLinkStatus path)
-      case status of
-        Left problem | isDoesNotExistError problem -> pure False
-        Left problem -> throwIO problem
-        Right entry -> do
-          when (isSymbolicLink entry) (refuseEscape ("cache path is a symbolic link: " ++ path))
-          ensure (isDirectory entry) ("cache path is not a directory: " ++ path)
-          go path rest
-
--- | Admit or create a directory below an owned parent. Symbolic links are
--- refused before and after creation, and the resolved path must stay under the
--- canonical root.
-ownedDirectory :: OwnedPath -> [FilePath] -> IO OwnedPath
-ownedDirectory parent components = do
-  let root = ownedCacheRoot parent
-      full = ownedRelative parent ++ components
-  admitComponents (ownedPath (rootPath root)) full
-  let target = ownedChild parent components
-  createDirectoryIfMissing True (ownedPath target)
-  admitComponents (ownedPath (rootPath root)) full
-  resolved <- canonicalizePath (ownedPath target)
-  when (not (withinRoot root resolved))
-    (refuseEscape ("cache path resolves outside its root: " ++ resolved))
-  pure target
-
-canonicalRoot :: FilePath -> IO CacheRoot
-canonicalRoot path = do
-  createDirectoryIfMissing True path
-  CacheRoot <$> canonicalizePath path
-
-requireDirectory :: OwnedPath -> [FilePath] -> IO OwnedPath
-requireDirectory parent components =
-  admitDirectory parent components >>= maybe (failH "cache directory is missing") pure
-
-ownedFilePresent :: OwnedPath -> FilePath -> IO Bool
-ownedFilePresent directory name = do
-  admitted <- requireDirectory (rootPath (ownedCacheRoot directory)) (ownedRelative directory)
-  let path = ownedPath admitted </> name
-  status <- tryIOError (getSymbolicLinkStatus path)
-  case status of
-    Left problem | isDoesNotExistError problem -> pure False
-    Left problem -> throwIO problem
-    Right entry -> do
-      when (isSymbolicLink entry) (refuseEscape ("cache file is a symbolic link: " ++ path))
-      pure True
-
-readOwnedRegular :: OwnedPath -> FilePath -> Int -> IO B.ByteString
-readOwnedRegular directory name limit = do
-  _ <- ownedFilePresent directory name
-  readRegularWith (pure ()) True limit (ownedPath directory </> name)
 
 data RunnerIdentity = RunnerIdentity
   { identityPath :: FilePath
@@ -309,20 +158,11 @@ data ProvenanceRecord = ProvenanceRecord
   }
   deriving (Show)
 
-cacheVersion :: String
-cacheVersion = "cached-native-batch-v1"
-
-manifestLimit :: Int
-manifestLimit = 64 * 1024 * 1024
-
 payloadLimit :: Int
 payloadLimit = 128 * 1024 * 1024
 
 digestBytes :: B.ByteString -> DigestHex
 digestBytes bytes = DigestHex (sha256Hex (sha256 bytes))
-
-isDigestText :: String -> Bool
-isDigestText text = length text == 64 && all (\c -> isDigit c || c >= 'a' && c <= 'f') text
 
 digestValue :: String -> Value -> IO DigestHex
 digestValue label value =
@@ -386,8 +226,6 @@ data CacheInspection
   | InspectionInvalid FilePath String
   | InspectionIneligible FilePath
 
-newtype MaintenanceInterval = MaintenanceInterval POSIXTime
-
 defaultMaintenanceInterval :: MaintenanceInterval
 defaultMaintenanceInterval = MaintenanceInterval 600
 
@@ -429,13 +267,17 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
         if identityImmutable identity
           then case (temporary, limit) of
             (Just directory, Just budget) -> do
-              published <-
-                publishAttempt root identity key batchSha256 directory manifests
+              (published, maintenance) <-
+                publishAttempt root identity key batchSha256 directory manifests interval budget
                   `onException` cleanup
               if published
-                then
-                  (pruneCacheRoot root interval budget key `catch` \(_ :: IOException) -> pure ())
-                    `catch` \(_ :: CacheEscape) -> pure ()
+                then (case maintenance of
+                  MaintenanceDeferred (StorageBytes remaining) -> do
+                    let StorageBytes budgetBytes = budget
+                    hPutStrLn stderr ("native cache maintenance deferred: " ++ show remaining ++ " bytes remain above budget " ++ show budgetBytes)
+                  MaintenanceUnmeasured problem ->
+                    hPutStrLn stderr ("native cache maintenance deferred: unable to measure committed entries: " ++ problem)
+                  _ -> pure ()) `catch` \(_ :: IOException) -> pure ()
                 else cleanup
             _ -> pure ()
           else pure ()
@@ -444,7 +286,7 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
     then do
       (reuse, observed) <- executed
       pure (reuse, observed, Nothing)
-    else withCacheFlight root key $ do
+    else withCacheFlight root (cacheKeyText key) $ do
       cached <- readCache (PersistResults policy batchPath) root identity key cases
       (reuse, observed, binding) <- case cached of
         CacheHit manifestSha items ->
@@ -458,7 +300,7 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
           binding <- makeBinding root key cases
           pure (reuse, observed, Just binding)
         CacheInvalid _reason -> do
-          quarantine root key
+          quarantineEntry root (cacheKeyText key)
           (reuse, observed) <- executed
           binding <- makeBinding root key cases
           pure (reuse, observed, Just binding)
@@ -478,16 +320,21 @@ cachedObservedBatchOnly policy cacheRoot (CacheOnlyRunner identity) batchPath = 
   (_, cases) <- prepareCurrent batchPath
   let key = cacheKey identity cases
       entry = cacheRoot </> "v1" </> cacheKeyText key
-  cached <- readCache (PersistResults policy batchPath) root identity key cases
-  case cached of
-    CacheHit manifestSha items ->
-      pure
-        ( BatchReused
-        , [(ident, observation) | (ident, observation, _) <- items]
-        , Just (CacheBinding root key manifestSha (map currentId cases))
-        )
-    CacheAbsent -> failH ("cache-only runner observation missing: " ++ entry)
-    CacheInvalid reason -> failH ("cache-only runner observation invalid: " ++ reason)
+  present <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
+  case present of
+    Nothing -> failH ("cache-only runner observation missing: " ++ entry)
+    Just _ -> pure ()
+  withCacheFlight root (cacheKeyText key) $ do
+    cached <- readCache (PersistResults policy batchPath) root identity key cases
+    case cached of
+      CacheHit manifestSha items ->
+        pure
+          ( BatchReused
+          , [(ident, observation) | (ident, observation, _) <- items]
+          , Just (CacheBinding root key manifestSha (map currentId cases))
+          )
+      CacheAbsent -> failH ("cache-only runner observation missing: " ++ entry)
+      CacheInvalid reason -> failH ("cache-only runner observation invalid: " ++ reason)
 
 inspectCachedBatch :: FilePath -> FilePath -> FilePath -> IO CacheInspection
 inspectCachedBatch cacheRoot runner batchPath = do
@@ -532,14 +379,6 @@ readCache destination root identity key cases = do
               (touchManifest ownedEntry `catch` \(_ :: IOException) -> pure ())
                 `catch` \(_ :: CacheEscape) -> pure ()
           pure (CacheHit manifestSha observed)
-
-touchManifest :: OwnedPath -> IO ()
-touchManifest entry = do
-  let path = ownedPath entry </> "manifest.json"
-  status <- getSymbolicLinkStatus path
-  when (isSymbolicLink status) (refuseEscape ("cache file is a symbolic link: " ++ path))
-  now <- getPOSIXTime
-  setFileTimesHiRes path now now
 
 validateCachedWith :: ValidationDestination -> RunnerIdentity -> CacheKey -> [CurrentCase] -> OwnedPath -> IO (Sha256, [(CaseId, NativeObservation, CacheVerdict)])
 validateCachedWith destination identity key cases entry = do
@@ -964,25 +803,13 @@ removeAttempt directory =
   )
     `catch` (\(_ :: IOException) -> pure ())
 
-publishAttempt :: CacheRoot -> RunnerIdentity -> CacheKey -> DigestHex -> OwnedPath -> [ManifestCase] -> IO Bool
-publishAttempt root identity key batchSha256 temporary manifests = do
+publishAttempt :: CacheRoot -> RunnerIdentity -> CacheKey -> DigestHex -> OwnedPath -> [ManifestCase] -> MaintenanceInterval -> StorageBytes -> IO (Bool, MaintenanceResult)
+publishAttempt root identity key batchSha256 temporary manifests interval budget = do
   attempt <-
     admitDirectory (rootPath (ownedCacheRoot temporary)) (ownedRelative temporary)
       >>= maybe (failH "cache attempt directory is missing") pure
   B.writeFile (ownedPath attempt </> "manifest.json") (manifestBytes identity key batchSha256 manifests)
-  existing <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
-  case existing of
-    Just _ -> pure False
-    Nothing -> do
-      let final = ownedPath (rootPath root) </> "v1" </> cacheKeyText key
-      result <- try (renameDirectory (ownedPath attempt) final)
-      case result of
-        Right () -> pure True
-        Left (problem :: IOException) -> do
-          present <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
-          case present of
-            Just _ -> pure False
-            Nothing -> throwIO problem
+  publishPrepared root interval budget (cacheKeyText key) attempt
 
 manifestBytes :: RunnerIdentity -> CacheKey -> DigestHex -> [ManifestCase] -> B.ByteString
 manifestBytes identity key batchSha256 manifests =
@@ -1030,20 +857,6 @@ uniqueDirectory base label = go (0 :: Int)
           | attempt < 100 -> go (attempt + 1)
           | otherwise -> throwIO problem
 
-quarantine :: CacheRoot -> CacheKey -> IO ()
-quarantine root key = do
-  destinationRoot <- ownedDirectory (rootPath root) ["v1", "quarantine"]
-  entry <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
-  case entry of
-    Nothing -> pure ()
-    Just ownedEntry -> do
-      pid <- getProcessID
-      stamp <- getMonotonicTimeNSec
-      let destination =
-            ownedPath destinationRoot
-              </> (cacheKeyText key ++ "-" ++ show pid ++ "-" ++ show stamp)
-      renameDirectory (ownedPath ownedEntry) destination `catch` \(_ :: IOException) -> pure ()
-
 nativeCacheBudget :: IO StorageBytes
 nativeCacheBudget = do
   raw <- maybe "20G" id <$> lookupEnv "XM1_NATIVE_CACHE_MAX"
@@ -1052,146 +865,3 @@ nativeCacheBudget = do
     pure
     (parseByteCount raw)
 
-data CacheEntry = CacheEntry
-  { prunedName :: FilePath
-  , prunedBytes :: StorageBytes
-  , prunedModified :: POSIXTime
-  }
-
-zeroBytes :: StorageBytes
-zeroBytes = StorageBytes 0
-
-addBytes :: StorageBytes -> StorageBytes -> StorageBytes
-addBytes (StorageBytes left) (StorageBytes right) = StorageBytes (left + right)
-
-subtractBytes :: StorageBytes -> StorageBytes -> StorageBytes
-subtractBytes (StorageBytes left) (StorageBytes right) = StorageBytes (left - right)
-
-pruneCacheRoot :: CacheRoot -> MaintenanceInterval -> StorageBytes -> CacheKey -> IO ()
-pruneCacheRoot root interval budget publishedKey = do
-  version <- ownedDirectory (rootPath root) ["v1"]
-  fd@(Fd descriptor) <- openPruneLock version
-  bracket (pure fd) closeFd $ \_ -> do
-    result <- flock descriptor 6
-    if result /= 0
-      then do
-        problem <- getErrno
-        if problem == eAGAIN || problem == eWOULDBLOCK
-          then pure ()
-          else throwErrno "native cache prune flock"
-      else do
-        recent <- stampRecent version interval
-        unless recent $ do
-          entries <- prunedEntries version
-          evictEntries
-            version
-            budget
-            (foldr (addBytes . prunedBytes) zeroBytes entries)
-            [ item
-            | item <- sortOn (\entry -> (prunedModified entry, prunedName entry)) entries
-            , prunedName item /= cacheKeyText publishedKey
-            ]
-          writeStamp version
-
-openPruneLock :: OwnedPath -> IO Fd
-openPruneLock version = do
-  let path = ownedPath version </> ".prune-lock"
-  status <- tryIOError (getSymbolicLinkStatus path)
-  case status of
-    Left problem | isDoesNotExistError problem -> pure ()
-    Left problem -> throwIO problem
-    Right entry -> when (isSymbolicLink entry) (refuseEscape ("cache lock is a symbolic link: " ++ path))
-  fd <- openFd path ReadWrite defaultFileFlags {creat = Just 0o600}
-  setFdOption fd CloseOnExec True `onException` closeFd fd
-  pure fd
-
-stampRecent :: OwnedPath -> MaintenanceInterval -> IO Bool
-stampRecent version (MaintenanceInterval interval)
-  | interval <= 0 = pure False
-  | otherwise = do
-      let path = ownedPath version </> ".prune-stamp"
-      now <- getPOSIXTime
-      status <- tryIOError (getSymbolicLinkStatus path)
-      case status of
-        Left problem | isDoesNotExistError problem -> pure False
-        Left problem -> throwIO problem
-        Right entry -> do
-          when (isSymbolicLink entry) (refuseEscape ("cache file is a symbolic link: " ++ path))
-          pure (now - modificationTimeHiRes entry < interval)
-
-writeStamp :: OwnedPath -> IO ()
-writeStamp version = do
-  let path = ownedPath version </> ".prune-stamp"
-  status <- tryIOError (getSymbolicLinkStatus path)
-  case status of
-    Left problem | isDoesNotExistError problem -> pure ()
-    Left problem -> throwIO problem
-    Right entry -> when (isSymbolicLink entry) (refuseEscape ("cache file is a symbolic link: " ++ path))
-  B.writeFile path B.empty
-  now <- getPOSIXTime
-  setFileTimesHiRes path now now
-
-prunedEntries :: OwnedPath -> IO [CacheEntry]
-prunedEntries version = do
-  names <- listDirectory (ownedPath version)
-  fmap catMaybes . forM names $ \name ->
-    if name == "tmp" || name == "quarantine" || "." `isPrefixOf` name
-      then pure Nothing
-      else do
-        let path = ownedPath version </> name
-        status <- tryIOError (getSymbolicLinkStatus path)
-        case status of
-          Right entry | isDirectory entry -> do
-            manifest <- tryIOError (getSymbolicLinkStatus (path </> "manifest.json"))
-            case manifest of
-              Right found | isRegularFile found && not (isSymbolicLink found) -> do
-                bytes <- measureEntry path
-                pure (Just (CacheEntry name bytes (modificationTimeHiRes found)))
-              _ -> pure Nothing
-          _ -> pure Nothing
-
-measureEntry :: FilePath -> IO StorageBytes
-measureEntry path = do
-  status <- tryIOError (getSymbolicLinkStatus path)
-  case status of
-    Left _ -> pure zeroBytes
-    Right entry
-      | isDirectory entry -> do
-          names <- tryIOError (listDirectory path)
-          case names of
-            Left _ -> pure zeroBytes
-            Right children -> foldr addBytes zeroBytes <$> mapM (measureEntry . (path </>)) children
-      | isRegularFile entry -> pure (StorageBytes (fromIntegral (fileSize entry)))
-      | otherwise -> pure zeroBytes
-
-evictEntries :: OwnedPath -> StorageBytes -> StorageBytes -> [CacheEntry] -> IO ()
-evictEntries version budget total candidates
-  | total <= budget = pure ()
-  | otherwise = case candidates of
-      [] -> pure ()
-      candidate : rest -> do
-        moved <- moveEntryToTmp version (prunedName candidate)
-        case moved of
-          Just destination -> removeDirectoryRecursive destination `catch` \(_ :: IOException) -> pure ()
-          Nothing -> pure ()
-        let remaining = case moved of
-              Just _ -> subtractBytes total (prunedBytes candidate)
-              Nothing -> total
-        evictEntries version budget remaining rest
-
-moveEntryToTmp :: OwnedPath -> FilePath -> IO (Maybe FilePath)
-moveEntryToTmp version name = do
-  temporary <- ownedDirectory version ["tmp"]
-  pid <- getProcessID
-  stamp <- getMonotonicTimeNSec
-  let attempt index = do
-        let destination =
-              ownedPath temporary
-                </> (name ++ "-" ++ show pid ++ "-" ++ show stamp ++ "-" ++ show index)
-        result <- tryIOError (renameDirectory (ownedPath version </> name) destination)
-        case result of
-          Right () -> pure (Just destination)
-          Left problem
-            | isAlreadyExistsError problem && index < 100 -> attempt (index + 1)
-            | otherwise -> pure Nothing
-  attempt (0 :: Int)
