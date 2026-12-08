@@ -225,23 +225,24 @@ main = do
     let rollover = root </> "rollover.img"
         ambiguous = root </> "ambiguous.img"
         limit = root </> "limit.img"
+        priorPhoto = root </> "DSCF0001.JPG"
     B.writeFile rollover before
     _ <- runTool mmd ["-i", rollover, "::/DCIM/103_FUJI"]
-    _ <- runTool mcopy ["-i", rollover, root </> filename (head frames), "::/DCIM/103_FUJI/DSCF3999.JPG"]
+    _ <- runTool mcopy ["-i", rollover, priorPhoto, "::/DCIM/103_FUJI/DSCF3999.JPG"]
     verifyNumbered "save-rollover" rollover "104_FUJI" ["DSCF4001.JPG", "DSCF4002.JPG"] []
     -- The original folder and rollover source survive the new numbered folder.
     let rolled = root </> "save-rollover.img"
     extractAll mcopy root rolled "rollover" names
     _ <- runTool mcopy ["-i", rolled, "::/DCIM/103_FUJI/DSCF3999.JPG", root </> "rollover-retained.jpg"]
     check "rollover retains the prior photo" =<<
-      ((==) <$> B.readFile (root </> "rollover-retained.jpg") <*> B.readFile (root </> filename (head frames)))
+      ((==) <$> B.readFile (root </> "rollover-retained.jpg") <*> B.readFile priorPhoto)
 
     B.writeFile ambiguous before
     _ <- runTool mmd ["-i", ambiguous, "::/DCIM/103_TEST"]
     putStr =<< invoke "numbering-ambiguous" ambiguous "-" volume saveFrames
     B.writeFile limit before
     _ <- runTool mmd ["-i", limit, "::/DCIM/999_FUJI"]
-    _ <- runTool mcopy ["-i", limit, root </> filename (head frames), "::/DCIM/999_FUJI/DSCF9999.JPG"]
+    _ <- runTool mcopy ["-i", limit, priorPhoto, "::/DCIM/999_FUJI/DSCF9999.JPG"]
     putStr =<< invoke "numbering-limit" limit "-" volume saveFrames
     putStr =<< invoke "numbering-mode" original "-" volume saveFrames
     putStr =<< invoke "numbering-occupied" original "-" volume saveFrames
