@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "Frtd0uV+WMCGNOJRRZ+SqxPhAO7RIv6O9TskbbAfRiY=",
+        "bzlTransitiveDigest": "7DGmVVwVehoBbCk8ICQjhoYgW1n4iRLBjFScmerMjyI=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -498,6 +498,7 @@
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
                 "@@//build-support:fujimod-virtual-presentations.patch": "//build-support:fujimod-virtual-presentations.patch",
+                "@@//build-support:fujimod-still-output-observations.patch": "//build-support:fujimod-still-output-observations.patch",
                 "@@//build-support:fujimod-wifi-unanswered-cmd53.patch": "//build-support:fujimod-wifi-unanswered-cmd53.patch",
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix"
@@ -544,6 +545,7 @@
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
                 "@@//build-support:fujimod-virtual-presentations.patch": "//build-support:fujimod-virtual-presentations.patch",
+                "@@//build-support:fujimod-still-output-observations.patch": "//build-support:fujimod-still-output-observations.patch",
                 "@@//build-support:fujimod-wifi-unanswered-cmd53.patch": "//build-support:fujimod-wifi-unanswered-cmd53.patch",
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
@@ -779,6 +781,7 @@
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
                 "@@//build-support:fujimod-virtual-presentations.patch": "//build-support:fujimod-virtual-presentations.patch",
+                "@@//build-support:fujimod-still-output-observations.patch": "//build-support:fujimod-still-output-observations.patch",
                 "@@//build-support:fujimod-wifi-unanswered-cmd53.patch": "//build-support:fujimod-wifi-unanswered-cmd53.patch",
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
@@ -1014,6 +1017,7 @@
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
                 "@@//build-support:fujimod-virtual-presentations.patch": "//build-support:fujimod-virtual-presentations.patch",
+                "@@//build-support:fujimod-still-output-observations.patch": "//build-support:fujimod-still-output-observations.patch",
                 "@@//build-support:fujimod-wifi-unanswered-cmd53.patch": "//build-support:fujimod-wifi-unanswered-cmd53.patch",
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
@@ -1252,6 +1256,7 @@
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
                 "@@//build-support:fujimod-virtual-presentations.patch": "//build-support:fujimod-virtual-presentations.patch",
+                "@@//build-support:fujimod-still-output-observations.patch": "//build-support:fujimod-still-output-observations.patch",
                 "@@//build-support:fujimod-wifi-unanswered-cmd53.patch": "//build-support:fujimod-wifi-unanswered-cmd53.patch",
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
@@ -1490,6 +1495,7 @@
                 "@@//build-support:fujimod-translation-admission.patch": "//build-support:fujimod-translation-admission.patch",
                 "@@//build-support:fujimod-unicorn-context-align.patch": "//build-support:fujimod-unicorn-context-align.patch",
                 "@@//build-support:fujimod-virtual-presentations.patch": "//build-support:fujimod-virtual-presentations.patch",
+                "@@//build-support:fujimod-still-output-observations.patch": "//build-support:fujimod-still-output-observations.patch",
                 "@@//build-support:fujimod-wifi-unanswered-cmd53.patch": "//build-support:fujimod-wifi-unanswered-cmd53.patch",
                 "@@//build-support:fujimod.nix": "//build-support:fujimod.nix",
                 "@@//build-support:nixpkgs.nix": "//build-support:nixpkgs.nix",
