@@ -1,4 +1,5 @@
 {-# LANGUAGE GHC2021 #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE ForeignFunctionInterface #-}
 module Emulation.CacheDirectory
@@ -17,6 +18,9 @@ module Emulation.CacheDirectory
   , requireDirectory
   , ownedFilePresent
   , readOwnedRegular
+  , cacheVersion
+  , manifestLimit
+  , isDigestText
   , withCacheFlight
   , MaintenanceInterval (..)
   , publishPrepared
@@ -36,10 +40,10 @@ import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Foreign.C.Error (eAGAIN, eWOULDBLOCK, getErrno, throwErrno)
 import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
-import FujiAF.Host (ensure, failH, readRegularWith)
+import FujiAF.Host (ensure, failH, get, integer, jsonRead, readRegularWith, str)
 import FujiAF.StorageBudget (StorageBytes (..))
 import System.Directory (canonicalizePath, createDirectoryIfMissing, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory, renameFile)
-import System.FilePath (addTrailingPathSeparator, (</>))
+import System.FilePath (addTrailingPathSeparator, isValid, takeFileName, (</>))
 import System.IO (hClose, openBinaryTempFile)
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, tryIOError)
 import System.Posix.Files (fileSize, getSymbolicLinkStatus, isDirectory, isRegularFile, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
@@ -51,7 +55,7 @@ foreign import ccall unsafe "flock" flock :: CInt -> CInt -> IO CInt
 
 -- | The caller-selected cache root, resolved once so an intentional alias (a
 -- symlinked cache directory) keeps working while everything below it is owned.
-newtype CacheRoot = CacheRoot FilePath
+newtype CacheRoot = CacheRoot FilePath deriving (Eq)
 
 -- | A cache-owned path carrying its canonical root and the relative components
 -- already admitted as non-symbolic directories.
@@ -165,6 +169,25 @@ readOwnedRegular directory name limit = do
   _ <- ownedFilePresent directory name
   readRegularWith (pure ()) True limit (ownedPath directory </> name)
 
+cacheVersion :: String
+cacheVersion = "cached-native-batch-v1"
+
+manifestLimit :: Int
+manifestLimit = 64 * 1024 * 1024
+
+isDigestText :: String -> Bool
+isDigestText text = length text == 64 && all (\c -> c >= '0' && c <= '9' || c >= 'a' && c <= 'f') text
+
+requireKey :: FilePath -> IO ()
+requireKey key = ensure (isDigestText key) ("cache entry is outside the digest namespace: " ++ key)
+
+verifyManifestOwnership :: OwnedPath -> FilePath -> IO ()
+verifyManifestOwnership entry key = do
+  manifest <- jsonRead =<< readOwnedRegular entry "manifest.json" manifestLimit
+  _ <- integer (get manifest "schema_version") 1 1 "cache manifest schema version"
+  ensure (str (get manifest "kind") == cacheVersion) "cache manifest kind differs"
+  ensure (str (get manifest "key") == key) "cache manifest key differs from its directory"
+
 openLock :: FilePath -> IO Fd
 openLock path = do
   status <- tryIOError (getSymbolicLinkStatus path)
@@ -178,6 +201,7 @@ openLock path = do
 
 openFlight :: CacheRoot -> FilePath -> IO Fd
 openFlight root name = do
+  requireKey name
   directory <- ownedDirectory (rootPath root) ["flights"]
   openLock (ownedPath directory </> name)
 
@@ -248,49 +272,60 @@ withRootLock root action = do
 -- Publish under the same lock as the completed byte accounting. The caller
 -- holds its key flight; reports and attempt contents were prepared beforehand.
 publishPrepared :: CacheRoot -> MaintenanceInterval -> StorageBytes -> FilePath -> OwnedPath -> IO (Bool, MaintenanceResult)
-publishPrepared root interval budget key temporary = withRootLock root $ \version -> do
-  attempt <- requireDirectory (rootPath (ownedCacheRoot temporary)) (ownedRelative temporary)
-  existing <- admitDirectory version [key]
-  case existing of
-    Just _ -> pure (False, MaintenanceSkipped)
-    Nothing -> do
-      recent <- recentStamp version interval
-      invalidateStamp version
-      let final = ownedPath version </> key
-      result <- try (renameDirectory (ownedPath attempt) final)
-      case result of
-        Left (problem :: IOException) -> do
-          present <- admitDirectory version [key]
-          case present of
-            Just _ -> pure (False, MaintenanceSkipped)
-            Nothing -> throwIO problem
-        Right () -> do
-          measured <- measureMaintenance $ do
-            case recent of
-              Nothing -> pruneMeasured root version budget key
-              Just (previous, sampledAt) -> do
-                added <- prunedBytes <$> prunedEntry version key
-                let total = addBytes previous added
-                if total <= budget
-                  then writeStamp version total sampledAt >> pure MaintenanceComplete
-                  else pruneMeasured root version budget key
-          pure (True, measured)
+publishPrepared root interval budget key temporary = do
+  requireKey key
+  ensure (ownedCacheRoot temporary == root) "cache attempt belongs to another root"
+  leaf <- case ownedRelative temporary of
+    ["v1", "tmp", name]
+      | not (null name) && isValid name && takeFileName name == name && name /= "." && name /= ".." -> pure name
+    _ -> failH "cache attempt is not a direct child of v1/tmp"
+  withRootLock root $ \version -> do
+    attempt <- requireDirectory version ["tmp", leaf]
+    verifyManifestOwnership attempt key
+    existing <- admitDirectory version [key]
+    case existing of
+      Just _ -> pure (False, MaintenanceSkipped)
+      Nothing -> do
+        recent <- recentStamp version interval
+        invalidateStamp version
+        let final = ownedPath version </> key
+        result <- try (renameDirectory (ownedPath attempt) final)
+        case result of
+          Left (problem :: IOException) -> do
+            present <- admitDirectory version [key]
+            case present of
+              Just _ -> pure (False, MaintenanceSkipped)
+              Nothing -> throwIO problem
+          Right () -> do
+            measured <- measureMaintenance $ do
+              case recent of
+                Nothing -> pruneMeasured root version budget key
+                Just (previous, sampledAt) -> do
+                  added <- prunedBytes <$> prunedEntry version key
+                  let total = addBytes previous added
+                  if total <= budget
+                    then writeStamp version total sampledAt >> pure MaintenanceComplete
+                    else pruneMeasured root version budget key
+            pure (True, measured)
 
 quarantineEntry :: CacheRoot -> FilePath -> IO ()
-quarantineEntry root key = withRootLock root $ \version -> do
-  destinationRoot <- ownedDirectory version ["quarantine"]
-  entry <- admitDirectory version [key]
-  case entry of
-    Nothing -> pure ()
-    Just ownedEntry -> do
-      invalidateStamp version
-      pid <- getProcessID
-      stamp <- getMonotonicTimeNSec
-      let destination = ownedPath destinationRoot </> (key ++ "-" ++ show pid ++ "-" ++ show stamp)
-      renameDirectory (ownedPath ownedEntry) destination `catch` \(_ :: IOException) -> pure ()
+quarantineEntry root key = do
+  requireKey key
+  withRootLock root $ \version -> do
+    destinationRoot <- ownedDirectory version ["quarantine"]
+    entry <- admitDirectory version [key]
+    case entry of
+      Nothing -> pure ()
+      Just ownedEntry -> do
+        invalidateStamp version
+        pid <- getProcessID
+        stamp <- getMonotonicTimeNSec
+        let destination = ownedPath destinationRoot </> (key ++ "-" ++ show pid ++ "-" ++ show stamp)
+        renameDirectory (ownedPath ownedEntry) destination `catch` \(_ :: IOException) -> pure ()
 
 pruneCacheRoot :: CacheRoot -> MaintenanceInterval -> StorageBytes -> FilePath -> IO MaintenanceResult
 pruneCacheRoot root interval budget publishedKey = do
+  requireKey publishedKey
   version <- ownedDirectory (rootPath root) ["v1"]
   bracket (openLock (ownedPath version </> ".prune-lock")) closeFd $ \fd -> do
     acquired <- tryLock "native cache prune flock" fd
@@ -368,14 +403,18 @@ writeStamp version (StorageBytes bytes) sampledAt =
 prunedEntries :: OwnedPath -> IO [CacheEntry]
 prunedEntries version = do
   names <- listDirectory (ownedPath version)
-  forM [name | name <- names, name /= "tmp", name /= "quarantine", not ("." `isPrefixOf` name)] (prunedEntry version)
+  forM [name | name <- names, not (cacheMetadata name)] (prunedEntry version)
+  where
+    cacheMetadata name =
+      name `elem` ["tmp", "quarantine", ".prune-lock", ".prune-stamp"] || ".prune-stamp-" `isPrefixOf` name
 
 prunedEntry :: OwnedPath -> FilePath -> IO CacheEntry
 prunedEntry version name = do
+  requireKey name
   entry <- requireDirectory version [name]
   let path = ownedPath entry
+  verifyManifestOwnership entry name
   manifest <- getSymbolicLinkStatus (path </> "manifest.json")
-  ensure (isRegularFile manifest && not (isSymbolicLink manifest)) "cache entry manifest is not regular"
   bytes <- measureEntry path
   pure (CacheEntry name bytes (modificationTimeHiRes manifest))
 

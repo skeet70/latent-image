@@ -2,15 +2,16 @@
 module Main (main) where
 
 import Control.Concurrent (forkFinally, killThread, newEmptyMVar, putMVar, readMVar, takeMVar)
-import Control.Exception (onException, throwIO)
+import Control.Exception (IOException, onException, throwIO, try)
 import Control.Monad (forM_)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
 import Emulation.CacheDirectory
 import FujiAF.Host (ensure, withTemporary)
 import FujiAF.StorageBudget (StorageBytes (..))
 import System.Directory (doesDirectoryExist, doesFileExist, getFileSize, listDirectory)
 import System.FilePath ((</>), takeFileName)
-import System.Posix.Files (getSymbolicLinkStatus, modificationTimeHiRes, setFileTimesHiRes)
+import System.Posix.Files (createSymbolicLink, getSymbolicLinkStatus, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
 import System.Timeout (timeout)
 
 main :: IO ()
@@ -186,23 +187,93 @@ main = withTemporary "cache-directory-tests" $ \directory -> do
   completedStamp <- doesFileExist (directory </> "unmeasured" </> "v1" </> ".prune-stamp")
   ensure (not completedStamp) "unmeasured publication created complete accounting"
   putStrLn "cache publication: unmeasured committed subtree deferred without deleting measured entries"
+
+  forM_
+    [ ("invalid-marker", key 'b', BC.pack "{}")
+    , ("wrong-schema", key 'b', markerFor 2 cacheVersion (key 'b'))
+    , ("wrong-kind", key 'b', markerFor 1 "unrelated-format" (key 'b'))
+    , ("wrong-key", key 'b', manifestFor (key 'c'))
+    , ("non-key", "notes", manifestFor (key 'b'))
+    ] $ \(label, name, marker) -> do
+      scope <- canonicalRoot (directory </> label)
+      valid <- entry scope 'a' 173
+      outsider <- ownedDirectory (rootPath scope) ["v1", name]
+      let outsiderPath = ownedPath outsider
+          sentinel = BC.pack "unrelated sentinel"
+      B.writeFile (outsiderPath </> "manifest.json") marker
+      B.writeFile (outsiderPath </> "sentinel") sentinel
+      unowned <- pruneCacheRoot scope (MaintenanceInterval 0) (StorageBytes 1) (key 'c')
+      case unowned of
+        MaintenanceUnmeasured _ -> pure ()
+        _ -> fail ("unexpected ownership was accounted: " ++ show unowned)
+      assertPresent (ownedPath valid) 173
+      markerAfter <- B.readFile (outsiderPath </> "manifest.json")
+      sentinelAfter <- B.readFile (outsiderPath </> "sentinel")
+      ensure (markerAfter == marker && sentinelAfter == sentinel) "maintenance retired or rewrote an unrelated directory"
+      stamp <- doesFileExist (directory </> label </> "v1" </> ".prune-stamp")
+      ensure (not stamp) "unexpected ownership produced complete accounting"
+  putStrLn "cache ownership: mismatched schema/kind/key and non-key directories retained with sentinel; no unrelated retirement or stamp"
+
+  linkedRoot <- canonicalRoot (directory </> "linked")
+  linked <- entry linkedRoot 'a' 173
+  other <- entry linkedRoot 'b' 139
+  let outsideSentinel = directory </> "outside-sentinel"
+      link = ownedPath linked </> "linked-payload"
+      outsideBytes = BC.pack "outside ordinary file"
+  B.writeFile outsideSentinel outsideBytes
+  createSymbolicLink outsideSentinel link
+  linkResult <- pruneCacheRoot linkedRoot (MaintenanceInterval 0) (StorageBytes 1) (key 'c')
+  case linkResult of
+    MaintenanceUnmeasured _ -> pure ()
+    _ -> fail ("linked subtree was accounted: " ++ show linkResult)
+  linkedStatus <- getSymbolicLinkStatus link
+  outsideAfter <- B.readFile outsideSentinel
+  ensure (isSymbolicLink linkedStatus && outsideAfter == outsideBytes) "maintenance followed or retired a linked subtree"
+  assertPresent (ownedPath linked) 173
+  assertPresent (ownedPath other) 139
+
+  sourceRoot <- canonicalRoot (directory </> "source")
+  targetRoot <- canonicalRoot (directory </> "target")
+  foreignAttempt <- prepare sourceRoot 'a' 173
+  outsideAttempt <- ownedDirectory (rootPath targetRoot) ["elsewhere", key 'b'] >>= \owned -> populate owned (key 'b') 139
+  localAttempt <- prepare targetRoot 'c' 251
+  let publish name source = publishPrepared targetRoot interval (StorageBytes 10000) name source
+  assertRefused (publish (key 'a') foreignAttempt)
+  assertRefused (publish (key 'b') outsideAttempt)
+  assertRefused (publish "notes" localAttempt)
+  assertPresent (ownedPath foreignAttempt) 173
+  assertPresent (ownedPath outsideAttempt) 139
+  assertPresent (ownedPath localAttempt) 251
+  assertRefused (publish (key 'd') localAttempt)
+  assertPresent (ownedPath localAttempt) 251
+  forM_ [key 'a', key 'b', key 'c', key 'd', "notes"] $ \name ->
+    assertAbsent (directory </> "target" </> "v1" </> name)
+  putStrLn "cache publication ownership: cross-root, outside-tmp, non-digest and marker/destination mismatch refused before rename"
   where
     entry root key count = do
       owned <- ownedDirectory (rootPath root) ["v1", replicate 64 key]
-      populate owned count
+      populate owned (replicate 64 key) count
     prepare root key count = do
       owned <- ownedDirectory (rootPath root) ["v1", "tmp", replicate 64 key]
-      populate owned count
-    populate owned count = do
-      B.writeFile (ownedPath owned </> "manifest.json") (B.pack [123, 125])
+      populate owned (replicate 64 key) count
+    populate owned key count = do
+      B.writeFile (ownedPath owned </> "manifest.json") (manifestFor key)
       B.writeFile (ownedPath owned </> "payload") (B.replicate count 42)
       pure owned
+    markerFor :: Int -> String -> String -> B.ByteString
+    markerFor version kind key = BC.pack ("{\"schema_version\":" ++ show version ++ ",\"kind\":\"" ++ kind ++ "\",\"key\":\"" ++ key ++ "\"}")
+    manifestFor = markerFor 1 cacheVersion
+    assertRefused action = do
+      attempted <- try action :: IO (Either IOException (Bool, MaintenanceResult))
+      case attempted of
+        Left _ -> pure ()
+        Right outcome -> fail ("unexpected publication admission: " ++ show outcome)
     entryBytes path = (+) <$> getFileSize (path </> "manifest.json") <*> getFileSize (path </> "payload")
     assertPresent path count = do
       body <- B.readFile (path </> "payload")
       ensure (body == B.replicate count 42) ("retained entry changed: " ++ path)
       marker <- B.readFile (path </> "manifest.json")
-      ensure (marker == B.pack [123, 125]) ("retained manifest changed: " ++ path)
+      ensure (marker == manifestFor (takeFileName path)) ("retained manifest changed: " ++ path)
     assertAbsent path = do
       present <- doesDirectoryExist path
       ensure (not present) ("evicted cache entry retained: " ++ path)

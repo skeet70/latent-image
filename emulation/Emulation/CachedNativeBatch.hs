@@ -158,20 +158,11 @@ data ProvenanceRecord = ProvenanceRecord
   }
   deriving (Show)
 
-cacheVersion :: String
-cacheVersion = "cached-native-batch-v1"
-
-manifestLimit :: Int
-manifestLimit = 64 * 1024 * 1024
-
 payloadLimit :: Int
 payloadLimit = 128 * 1024 * 1024
 
 digestBytes :: B.ByteString -> DigestHex
 digestBytes bytes = DigestHex (sha256Hex (sha256 bytes))
-
-isDigestText :: String -> Bool
-isDigestText text = length text == 64 && all (\c -> isDigit c || c >= 'a' && c <= 'f') text
 
 digestValue :: String -> Value -> IO DigestHex
 digestValue label value =
