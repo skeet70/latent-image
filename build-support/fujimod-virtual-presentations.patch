@@ -294,7 +294,7 @@ diff --git a/crates/emulator/src/board/virtual_presentations.rs b/crates/emulato
 new file mode 100644
 --- /dev/null
 +++ b/crates/emulator/src/board/virtual_presentations.rs
-@@ -0,0 +1,434 @@
+@@ -0,0 +1,441 @@
 +//! Passive evidence at the normal model's virtual frame-clock boundary.
 +//! This is an end-of-source-dispatch compositor observation, not a physical
 +//! display latch, new guest buffer publication, or an IRQ acknowledgement.
@@ -665,7 +665,7 @@ new file mode 100644
 +        bus.native_dependencies(writer, vec![timing]).unwrap();
 +        let graph = Graph {
 +            decoders: vec![], processors: vec![Processor { rprofile: Some(Default::default()), mprofile: None,
-+                model: Model::CortexR5F, registers: vec![], released: false }],
++                model: Model::CortexR5F, registers: vec![], released: true }],
 +            dma_mappings: vec![BusMapping { address: 0, physical: 0, size: 4096, permissions: 3 }],
 +            ram: vec![Ram { base: 0, size: 4096 }], mappings: vec![MemoryMap { core: 0, address: 0, physical: 0, size: 4096, permissions: 7 }],
 +            peripherals: vec![], instructions_per_tick: Ratio::new(1, 1).unwrap(),
@@ -683,9 +683,11 @@ new file mode 100644
 +    fn normal_bus_samples_before_dependent_effect_and_restore_invalidates_role() {
 +        let (mut board, timing, screen) = fixture_board();
 +        let point = board.checkpoint(None).unwrap();
++        let before = board.fingerprint().unwrap();
 +        assert!(board.begin_virtual_presentations(timing, screen, 0).is_err());
 +        board.begin_virtual_presentations(timing, screen, 2).unwrap();
 +        assert!(board.begin_virtual_presentations(timing, screen, 2).is_err());
++        assert_eq!(board.fingerprint().unwrap(), before);
 +        dispatch(&mut board, timing, 1).unwrap();
 +        let mut later = [0; 3];
 +        board.read_physical(10, &mut later).unwrap();
@@ -702,6 +704,11 @@ new file mode 100644
 +        let fresh = board.finish_virtual_presentations().unwrap();
 +        fresh.validate_complete().unwrap();
 +        assert_eq!(fresh.events, evidence.events);
++        let observed_final = board.fingerprint().unwrap();
++        board.restore_keyframe(&point).unwrap();
++        dispatch(&mut board, timing, 1).unwrap();
++        assert_eq!(board.fingerprint().unwrap(), observed_final);
++        assert_eq!(board.instruction_counts(), [0]);
 +        board.restore_keyframe(&point).unwrap();
 +        board.begin_virtual_presentations(timing, screen, 2).unwrap();
 +        assert!(dispatch(&mut board, timing, 0).is_err());
