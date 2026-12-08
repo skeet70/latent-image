@@ -18,6 +18,8 @@ pub mod frame_number_delivery;
 
 pub use xm1_dcf_numbering::numbering::Pair as NumberPair;
 
+pub mod capture_save;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectorSaveError {
     Catalog(CatalogError),

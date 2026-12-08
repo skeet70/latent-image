@@ -53,7 +53,7 @@ sh_test(
 
 genrule(
     name = "portable-save-host",
-    srcs = ["src/save_portable.rs", "src/save_stage.rs", "//replacement/save:portable-host", "//replacement/save_file_machine:portable-host"],
+    srcs = ["src/save_portable.rs", "src/save_stage.rs", "src/ordinary_scatter.rs", "src/still_output.rs", "//replacement/save:portable-host", "//replacement/save_file_machine:portable-host"],
     outs = ["host/libxm1_develop_save.rlib"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_develop_save --extern xm1_save_portable=$(location //replacement/save:portable-host) --extern xm1_save_file_machine=$(location //replacement/save_file_machine:portable-host) -L dependency=$$(dirname $(location //replacement/save_file_machine:portable-host)) $(location src/save_portable.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
@@ -64,6 +64,7 @@ genrule(
     srcs = [
         "tests/save_lifecycle.rs",
         "src/save_stage.rs",
+        "src/ordinary_scatter.rs",
         "//replacement/save:module",
         "//replacement/save_file_machine:src/machine.rs",
         "//replacement/dcf_numbering:src/numbering.rs",

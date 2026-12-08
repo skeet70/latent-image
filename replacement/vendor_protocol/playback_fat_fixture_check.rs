@@ -20,6 +20,7 @@ use xm1_vendor_protocol::filesystem_worker::{
 };
 mod save_fixture_support;
 mod profile_fixture;
+mod capture_handoff_fixture;
 use save_fixture_support::{PreparedFrame, Profile, save_one};
 
 struct Frame {
@@ -465,6 +466,11 @@ fn main() {
             assert_eq!(frames.len(), 2);
             save_sessions(&mut image, layout, &frames, &args[0]);
             println!("{}: {} numbered JPEG develop/save-facade sessions, actual worker completions", args[0], frames.len());
+        }
+        "capture-save" | "capture-interrupted" | "capture-controls" | "capture-short-write" | "capture-close-failed" => {
+            assert_eq!(frames.len(), 2);
+            capture_handoff_fixture::run(&mut image, layout, &frames, &args[0]);
+            if matches!(args[0].as_str(), "capture-short-write" | "capture-close-failed") { return; }
         }
         "save-refused" | "save-close-failed" => {
             save_failure(&mut image, layout, &frames[0], args[0] == "save-close-failed");
