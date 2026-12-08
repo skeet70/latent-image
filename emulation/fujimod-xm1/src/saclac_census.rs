@@ -10,7 +10,7 @@ use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::checkpoint::{BootIdentity, PostBootReceipt, SHARED_STORE, post_boot};
 use fujimod_xm1::trace::{Hit, SiteRead, TaskCapture};
 use fujimod_xm1::guest::{GpioKey, ModeDialPosition, RouteKey, ShutterStage};
-use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, key_pulse, route_phase_shift};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::stimulus::{Deadline, Origin, StimulusClock, StimulusReceipt, Stimuli, TickSchedule};
 use serde::{Deserialize, Serialize, Serializer};
@@ -2193,7 +2193,13 @@ fn drive() -> Result<(), String> {
     let reused_instructions = checkpoint.as_ref().filter(|receipt| receipt.lookup == fujimod_xm1::checkpoint::CacheLookup::Hit)
         .map_or(0, |receipt| receipt.record.instructions);
     let anchored_schedule = if anchored { schedule.take() } else { None };
-    census.stimuli = match (preparation_schedule, schedule) {
+    let phase_shift = route_phase_shift()?;
+    let shifted = |stimuli: Stimuli<Stimulus>| match phase_shift {
+        Some(shift) if stimuli.clock() == StimulusClock::BoardTicks => Ok(stimuli.with_phase_shift(shift)),
+        Some(_) => Err("a phase shift needs a board-tick schedule".to_owned()),
+        None => Ok(stimuli),
+    };
+    census.stimuli = shifted(match (preparation_schedule, schedule) {
         (Some(preparation), Some(route)) => {
             require(machine.instructions() == 0 && machine.session.board.now() == 0, "observed preparation must start from reset")?;
             Stimuli::board_ticks(&machine, preparation.followed_by(route)?)
@@ -2201,7 +2207,7 @@ fn drive() -> Result<(), String> {
         (Some(preparation), None) => Stimuli::board_ticks(&machine, preparation),
         (None, Some(schedule)) => Stimuli::board_ticks(&machine, schedule),
         (None, None) => Stimuli::instructions(&machine),
-    };
+    })?;
     machine.traces.bound_full_registers(NonZeroUsize::new(2).ok_or("zero hit bound")?);
     machine.traces.stop_labels = [SITE_LABEL.to_owned(), "pending-context".into(), "time-return".into()].into_iter().collect();
     let mut site_reads = BTreeMap::new();
@@ -2255,7 +2261,7 @@ fn drive() -> Result<(), String> {
                         |census| census.route_anchor.as_ref().is_some_and(|anchor| anchor.witness.is_some()))?;
                     let start = census.route_anchor.as_ref().ok_or("route anchor: absent search")?.start_tick()?;
                     census.run_to(&mut machine, Deadline::board_tick(start))?;
-                    census.stimuli = Stimuli::board_ticks(&machine, anchored_schedule.ok_or("route anchor: absent schedule")?);
+                    census.stimuli = shifted(Stimuli::board_ticks(&machine, anchored_schedule.ok_or("route anchor: absent schedule")?))?;
                 }
             }
             census.record_stores()?;

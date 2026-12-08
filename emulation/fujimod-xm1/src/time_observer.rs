@@ -1,7 +1,7 @@
 use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::checkpoint::{BootIdentity, PostBootReceipt, SHARED_STORE, post_boot};
 use fujimod_xm1::guest::{RouteKey, ShutterStage};
-use fujimod_xm1::machine::{Machine, RunOutcome, SCANNED_HOLD_TICKS};
+use fujimod_xm1::machine::{Machine, RunOutcome, SCANNED_HOLD_TICKS, route_phase_shift};
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use fujimod_xm1::stimulus::{Deadline, Origin, StimulusClock, StimulusReceipt, Stimuli, TickSchedule};
 use fujimod_xm1::trace::{Hit, TaskCapture};
@@ -357,6 +357,11 @@ fn drive() -> Result<(), String> {
         (Some((schedule, digest)), None) => (Stimuli::board_ticks(&machine, schedule), Some(digest), None),
         (None, None) => (Stimuli::instructions(&machine), None, None),
         _ => return Err("observed preparation requires both board-clock schedules".into()),
+    };
+    let stimuli = match route_phase_shift()? {
+        Some(shift) if stimuli.clock() == StimulusClock::BoardTicks => stimuli.with_phase_shift(shift),
+        Some(_) => return Err("a phase shift needs a board-tick schedule".into()),
+        None => stimuli,
     };
     let mut observer = Observer::new(&interface, output, stimuli)?;
     observer.arm(&mut machine)?;

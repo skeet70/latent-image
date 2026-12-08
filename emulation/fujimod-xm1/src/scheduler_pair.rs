@@ -5,7 +5,8 @@ use fujimod_emulator_cpu::{Access, Cpu, Hook, HookId, HookRange, InstructionEntr
 use fujimod_xm1::bridge::{read, sha256};
 use fujimod_xm1::guest::RouteKey;
 use fujimod_xm1::provenance::Guest;
-use fujimod_xm1::machine::{Hold, KeyPulse, Machine, RunOutcome, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, Machine, RunOutcome, key_pulse, route_phase_shift};
+use fujimod_xm1::stimulus::PhaseShift;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1602,6 +1603,7 @@ struct Observer<'p> {
     segments: Vec<Segment>,
     phase: String,
     milestones: Vec<Milestone>,
+    phase_shift: Option<PhaseShift>,
     data_hooks: Vec<(usize, HookId, Box<RefCell<DataCapture>>)>,
     bank_counts: [u64; 2],
     pc_watches: BTreeMap<(Core, u32), PcWatch>,
@@ -2201,6 +2203,10 @@ impl Observer<'_> {
     }
 
     fn pulse(&mut self, machine: &mut Machine, key: Key, pulse: KeyPulse) -> Result<Pulse, String> {
+        if let Some(shift) = self.phase_shift {
+            let until = machine.session.board.now().saturating_add(shift.ticks());
+            self.advance_until(machine, machine.hold_bound(shift.ticks()), Some(until))?;
+        }
         let pressed = machine.instructions();
         machine.press(key.guest())?;
         match pulse.hold {
@@ -2319,6 +2325,8 @@ struct Report<'a> {
     demand_paging: &'a [DemandPaging],
     scheduler_stops: Vec<Hex>,
     dropped_stops: &'a [PlanDroppedStop],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase_shift: Option<PhaseShift>,
 }
 
 fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
@@ -2417,6 +2425,7 @@ fn drive() -> Result<(), String> {
         segments: Vec::new(),
         phase: String::new(),
         milestones: Vec::new(),
+        phase_shift: route_phase_shift()?,
         data_hooks: Vec::new(),
         bank_counts: [0; 2], pc_watches: BTreeMap::new(),
         loader_watches,
@@ -2570,6 +2579,7 @@ fn drive() -> Result<(), String> {
         demand_paging: &observer.demand_paging,
         scheduler_stops: observer.scheduler_stops.iter().copied().map(Hex).collect(),
         dropped_stops: &validated.plan.dropped_stops,
+        phase_shift: observer.phase_shift,
     };
     let file = File::create_new(output.join("observation.json")).map_err(|error| error.to_string())?;
     let mut writer = BufWriter::new(file);

@@ -104,8 +104,11 @@ data Receipt = Receipt
   , watches :: [Watch]
   , observationStart :: Integer
   , checkpointAt :: Maybe Integer
-  -- | The board tick of a board-clock schedule's `end` stimulus, when the run stopped exactly there.
+  -- | The scheduled board tick of a board-clock schedule's `end` stimulus, when the run stopped
+  -- exactly there: the reached tick less the run's phase shift.
   , scheduleEnd :: Maybe Integer
+  -- | The board ticks a phase-shifted run delayed each stimulus by.
+  , phaseShift :: Maybe Integer
   , inputBindings :: [Binding]
   , observationError :: Maybe String
   , machineFailure :: Maybe String
@@ -125,6 +128,8 @@ instance FromJSON Receipt where
       withObject "checkpoint record" (.: "instructions") =<< row .: "record") checkpoint
     executed <- value .: "instructions"
     stimuli <- value .:? "stimuli"
+    shift <- join <$> traverse (withObject "stimuli" $ \row ->
+      traverse (withObject "phase shift" (.: "ticks")) =<< row .:? "phase_shift") stimuli
     ending <- traverse (withObject "stimuli" $ \row -> do
       clock <- row .: "clock"
       points <- row .: "points" :: J.Parser [Value]
@@ -133,11 +138,11 @@ instance FromJSON Receipt where
           action <- withObject "stimulus" (.: "action") =<< entry .: "stimulus"
           tick <- entry .: "tick"
           at <- entry .: "instructions"
-          pure (if (action :: String) == "end" && at == (executed :: Integer) then Just tick else Nothing)) point
+          pure (if (action :: String) == "end" && at == (executed :: Integer) then Just (tick - maybe 0 id shift) else Nothing)) point
         [] -> pure Nothing
       pure (if (clock :: String) == "board-ticks" then final else Nothing)) stimuli
     Receipt name (concatMap (normalize . observedEvent) rows) rows phases (sum fetches)
-      watches start checkpointTick (join ending) bindings <$> value .:? "error" <*> value .:? "machine_failure"
+      watches start checkpointTick (join ending) shift bindings <$> value .:? "error" <*> value .:? "machine_failure"
 
 normalize :: Event -> [Event]
 normalize (Store (Address address) bytes) = zipWith (\offset byte -> Store (Address (address + offset)) [byte]) [0..] bytes
@@ -185,6 +190,13 @@ imageBinding text = case splitOn ',' text of
     splitOn separator value = case break (== separator) value of
       (part, []) -> [part]
       (part, _ : rest) -> part : splitOn separator rest
+
+-- | The compared candidate: an owned lane, or the stock route run with a phase shift.
+data Candidate = OwnedCandidate ImageBinding | ShiftedStock
+
+candidateArgument :: String -> IO Candidate
+candidateArgument "stock" = pure ShiftedStock
+candidateArgument text = OwnedCandidate <$> imageBinding text
 
 ownedRole :: Receipt -> ImageBinding -> IO (Payload.Role, Value)
 ownedRole receipt binding = do
@@ -271,7 +283,7 @@ options _ = H.failH "an option needs a value"
 main :: IO ()
 main = do
   arguments <- getArgs
-  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE] [--control NAME]"
+  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS|stock --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE] [--control NAME]"
   (stockPath, candidatePath, controlPath, projectionPath, output) <- case take 5 arguments of
     [stock, candidate, control, fields, target] -> pure (stock, candidate, control, fields, target)
     _ -> H.failH usage
@@ -279,17 +291,29 @@ main = do
   let phase = lookup "--milestone" given
       variant = maybe "unconditional-command-present-store" id (lookup "--control" given)
       required key = maybe (H.failH usage) imageBinding (lookup key given)
-  candidateBinding <- required "--candidate-image"
+  candidateKind <- maybe (H.failH usage) candidateArgument (lookup "--candidate-image" given)
   controlBinding <- required "--control-image"
   declaration <- H.readRegular (1024 * 1024) projectionPath >>= either H.failH pure . Payload.parseDeclaration
   stockReceipt <- maskCommand17 Command17.StockRole <$> load stockPath
-  candidateReceipt <- maskCommand17 Command17.OwnedRole <$> load candidatePath
+  let candidateMask = case candidateKind of
+        ShiftedStock -> Command17.StockRole
+        OwnedCandidate _ -> Command17.OwnedRole
+  candidateReceipt <- maskCommand17 candidateMask <$> load candidatePath
   controlReceipt <- maskCommand17 Command17.OwnedRole <$> load controlPath
-  (candidateRole, candidateBound) <- ownedRole candidateReceipt candidateBinding
+  (candidateRole, candidateBound) <- case candidateKind of
+    OwnedCandidate binding -> ownedRole candidateReceipt binding
+    ShiftedStock -> do
+      H.ensure (phaseShift stockReceipt == Nothing && phaseShift candidateReceipt /= Nothing)
+        "a stock candidate is the stock route with a phase shift"
+      pure (Payload.StockRole, object ["phase_shift_ticks" .= phaseShift candidateReceipt])
   (controlRole, controlBound) <- ownedRole controlReceipt controlBinding
   stock <- applyProjection Payload.StockRole declaration stockReceipt
   candidate <- applyProjection candidateRole declaration candidateReceipt
   control <- applyProjection controlRole declaration controlReceipt
+  -- A shifted stock candidate executes the retired extents; the control still executes the owned one.
+  let (candidateExtents, ownedExtents) = case candidateKind of
+        ShiftedStock -> (Artifact.extents, Artifact.fixedExtent : Artifact.extents)
+        OwnedCandidate _ -> ([Artifact.fixedExtent], [Artifact.fixedExtent])
   -- A continuous window end is one bound only when every side stopped at the same scheduled tick.
   let sides = [stock, candidate, control]
       continuous = all ((== Nothing) . checkpointAt) sides
@@ -306,7 +330,7 @@ main = do
       (_, mark) = project phase stock
       milestone = fmap (\name -> object ["name" .= name, "observation" .= mark]) phase
   stockRun <- runValue compatible Artifact.extents phase stock
-  ownedRun <- runValue compatible [Artifact.fixedExtent] phase candidate
+  ownedRun <- runValue compatible candidateExtents phase candidate
   wrongRun <- runValue compatible [Artifact.fixedExtent] phase control
   L.writeFile output (encode (object
     [ "schema" .= (1 :: Int)
@@ -315,7 +339,7 @@ main = do
     , "scenario" .= scenario stock
     , "payload_projection" .= Payload.declarationJson declaration
     , "retired_extents" .= map spanValue Artifact.extents
-    , "owned_extents" .= [spanValue Artifact.fixedExtent]
+    , "owned_extents" .= map spanValue ownedExtents
     , "stock" .= stockRun
     , "owned" .= ownedRun
     , "controls" .= [object ["name" .= variant, "run" .= wrongRun]]

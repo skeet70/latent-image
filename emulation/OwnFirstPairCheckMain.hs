@@ -6,6 +6,7 @@ module Main (main) where
 import Control.Monad (unless, when)
 import Data.Aeson (Value, object, (.=))
 import qualified Data.Aeson as A
+import qualified Data.Aeson.Types as AT
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Emulation.OwnFirstPairCheck
@@ -19,6 +20,7 @@ usage :: String
 usage = unlines
   [ "usage: own-first-pair-check qualify PLAN OBSERVATION_DIR OUTPUT"
   , "       own-first-pair-check compare STOCK_PLAN STOCK_OBSERVATION_DIR OWNED_PLAN OWNED_OBSERVATION_DIR OUTPUT"
+  , "         (the second observation may instead be the stock route run with a phase shift)"
   , "       own-first-pair-check control CONTROL_PLAN OBSERVATION_DIR OUTPUT" ]
 
 load :: FilePath -> FilePath -> IO (B.ByteString, Plan, Observation)
@@ -43,6 +45,13 @@ qualified what planPath directory = do
   (planBytes, plan, observed) <- load planPath directory
   either (\refusal -> die ("own-first-pair-check: " ++ what ++ " refused: " ++ show refusal)) pure (qualify planBytes plan observed)
 
+-- | Whether the observation ran its route keys with a phase shift.
+phaseShifted :: FilePath -> IO Bool
+phaseShifted directory = do
+  bytes <- B.readFile (directory </> "observation.json")
+  observation <- either (die . ("own-first-pair-check: observation: " ++)) pure (A.eitherDecodeStrict bytes)
+  pure (either (const False) id (AT.parseEither (A.withObject "observation" (\fields -> (/= Nothing) <$> (fields A..:? "phase_shift" :: AT.Parser (Maybe Value)))) observation))
+
 main :: IO ()
 main = getArgs >>= \arguments -> case arguments of
   ["qualify", planPath, directory, output] -> do
@@ -58,7 +67,11 @@ main = getArgs >>= \arguments -> case arguments of
   ["compare", stockPlan, stockDirectory, ownedPlan, ownedDirectory, output] -> do
     stock <- qualified "stock" stockPlan stockDirectory
     owned <- qualified "owned" ownedPlan ownedDirectory
-    unless (qualifiedRole stock == StockRole && qualifiedRole owned == OwnedRole) (die "own-first-pair-check: compare takes a stock and an owned observation")
+    stockShifted <- phaseShifted stockDirectory
+    ownedShifted <- phaseShifted ownedDirectory
+    let subject = qualifiedRole owned == OwnedRole || (qualifiedRole owned == StockRole && ownedShifted)
+    unless (qualifiedRole stock == StockRole && not stockShifted && subject)
+      (die "own-first-pair-check: compare takes an unshifted stock observation and an owned or phase-shifted stock one")
     differences <- either (\indices -> die ("own-first-pair-check: observation inputs " ++ show indices ++ " differ between the runs")) pure
       (compareRoutes stock owned)
     let step = maybe A.Null (\milestone -> object ["phase" .= milestonePhase milestone, "key" .= milestoneKey milestone

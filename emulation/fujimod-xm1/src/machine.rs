@@ -7,6 +7,7 @@ use crate::modal_permit::CoreId;
 use crate::r4f::Guard;
 use crate::run::RunDocument;
 use crate::sd_host::{Contacts, MediaRead, RetainedCard, SectorAddress, SectorCount, SdHost};
+use crate::stimulus::PhaseShift;
 use crate::trace::{CaptureMemory, CaptureScope, CollectionOutcome, InstructionCount, TraceSites};
 use fujimod_emulator::session::Session;
 use fujimod_emulator_devices::exr2::scanout_frame::Frame as ScanoutFrame;
@@ -78,6 +79,14 @@ pub struct PendingPress {
 
 /// Board ticks between two X-M1 key-scanner samples (period argument 25, 25 ms at 12 MHz).
 pub const SCAN_INTERVAL_TICKS: u64 = 300_000;
+
+/// The route-input phase shift `XM1_INPUT_PHASE_SHIFT_TICKS` requests, part of one scan interval.
+pub fn route_phase_shift() -> Result<Option<PhaseShift>, String> {
+    std::env::var_os("XM1_INPUT_PHASE_SHIFT_TICKS").map(|text| {
+        let ticks = text.to_str().and_then(|text| text.parse::<u64>().ok()).ok_or("XM1_INPUT_PHASE_SHIFT_TICKS takes board ticks")?;
+        PhaseShift::new(ticks, SCAN_INTERVAL_TICKS)
+    }).transpose()
+}
 
 /// Two scan intervals, the longest an ADC key row waits for its second matching sample, plus
 /// 120,000 ticks (10 ms); 2.4 of the 40 scans before rows 14..20 repeat.
@@ -172,6 +181,8 @@ pub struct Machine {
     release_context: ReleaseContext,
     release_log: Option<PathBuf>,
     native_refusal: Option<NativeExecutionRefusal>,
+    /// Delays each latched route press.
+    input_phase_shift: Option<PhaseShift>,
 }
 
 pub fn instructions(session: &Session) -> u64 {
@@ -197,6 +208,7 @@ impl Machine {
             },
             release_log: std::env::var_os("XM1_KEY_RELEASE_LOG").map(PathBuf::from),
             native_refusal: None,
+            input_phase_shift: None,
         })
     }
 
@@ -579,8 +591,17 @@ impl Machine {
         }
     }
 
-    /// Presses once and fails when the key-table row read released at the end of the hold.
+    pub fn set_input_phase_shift(&mut self, shift: PhaseShift) { self.input_phase_shift = Some(shift); }
+
+    pub fn input_phase_shift(&self) -> Option<PhaseShift> { self.input_phase_shift }
+
+    /// Presses once and fails when the key-table row read released at the end of the hold. A
+    /// phase shift first runs its ticks.
     pub fn press_latched(&mut self, press: Press, pulse: KeyPulse) -> Result<(), String> {
+        if let Some(shift) = self.input_phase_shift {
+            self.require_running()?;
+            self.hold(Hold::BoardTicks(shift.ticks()));
+        }
         let latch = self.press_once(press, pulse)?;
         self.require_running()?;
         match latch {
@@ -679,6 +700,7 @@ impl Machine {
 
     pub fn start_pending_press(&mut self, press: Press, pulse: KeyPulse) -> Result<PendingPress, String> {
         self.require_running()?;
+        if self.input_phase_shift.is_some() { return Err("trace-paused keys do not take a phase shift".into()); }
         let pad = match press {
             Press::Key(key) => InputPad::Adc(key),
             Press::Play => InputPad::Gpio(self.document.firmware.play(&self.session)?, GpioReleaseKey::Play),

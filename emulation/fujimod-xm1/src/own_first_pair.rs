@@ -10,7 +10,8 @@ use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, 
 use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{read, sha256};
 use fujimod_xm1::guest::RouteKey;
-use fujimod_xm1::machine::{Hold, KeyPulse, Machine, RunOutcome, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, Machine, RunOutcome, key_pulse, route_phase_shift};
+use fujimod_xm1::stimulus::PhaseShift;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -456,6 +457,7 @@ struct Observer<'p> {
     segments: Vec<Segment>,
     phase: String,
     milestones: Vec<Milestone>,
+    phase_shift: Option<PhaseShift>,
 }
 
 impl Observer<'_> {
@@ -639,6 +641,10 @@ impl Observer<'_> {
     }
 
     fn pulse(&mut self, machine: &mut Machine, key: Key, pulse: KeyPulse) -> Result<Pulse, String> {
+        if let Some(shift) = self.phase_shift {
+            let until = machine.session.board.now().saturating_add(shift.ticks());
+            self.advance_until(machine, machine.hold_bound(shift.ticks()), Some(until))?;
+        }
         let pressed = machine.instructions();
         machine.press(key.guest())?;
         match pulse.hold {
@@ -751,6 +757,8 @@ struct Report<'a> {
     pending: Vec<&'a OpenCall>,
     error: Option<String>,
     machine_failure: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    phase_shift: Option<PhaseShift>,
 }
 
 fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
@@ -827,6 +835,7 @@ fn drive() -> Result<(), String> {
         segments: Vec::new(),
         phase: String::new(),
         milestones: Vec::new(),
+        phase_shift: route_phase_shift()?,
     };
     machine.traces.bound_full_registers(NonZeroUsize::new(2).ok_or("zero hit bound")?);
     machine.traces.stop_labels = [ENTRY_LABEL, CONTINUATION_LABEL, TAIL_LABEL, FILL_LABEL, ARM_LABEL]
@@ -870,6 +879,7 @@ fn drive() -> Result<(), String> {
         pending: observer.open.pending.values().flatten().collect(),
         error: error.clone(),
         machine_failure: machine.failure.clone(),
+        phase_shift: observer.phase_shift,
     };
     let file = File::create_new(output.join("observation.json")).map_err(|error| error.to_string())?;
     let mut writer = BufWriter::new(file);

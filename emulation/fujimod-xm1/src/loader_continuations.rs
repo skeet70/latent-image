@@ -1,6 +1,6 @@
 use fujimod_emulator::board::{bus::TransactionBatch, factory::MemoryMap, observation::{ViewPolicy, WatchKinds, WatchRange}};
 use fujimod_emulator_cpu::{Register, arm};
-use fujimod_xm1::{bridge::{read, write}, guest::RouteKey, machine::Machine, provenance::Guest, run::{self, RunDocument, ValidatedUpdate}};
+use fujimod_xm1::{bridge::{read, write}, guest::RouteKey, machine::{Machine, route_phase_shift}, provenance::Guest, run::{self, RunDocument, ValidatedUpdate}, stimulus::PhaseShift};
 use fujimod_xm1::startup_sites::{Component,StartupSites};
 use serde::{Deserialize, Serialize};
 use std::{collections::{BTreeMap, BTreeSet}, num::NonZeroUsize, path::{Path, PathBuf}, process::ExitCode};
@@ -131,14 +131,14 @@ enum ReleaseOutcome { Debounced, Deadline }
 #[derive(Deserialize, Serialize)]
 struct Pulse {key:Key,pressed:Count,released:Option<Count>,finished:Option<Count>,outcome:Option<ReleaseOutcome>}
 #[derive(Deserialize, Serialize)]
-struct Report {schema:u32,program:ProgramBinding,#[serde(default,skip_serializing_if="Option::is_none")] plain:Option<plain_wire::Evidence>,#[serde(default,skip_serializing_if="Option::is_none")] image5:Option<image5_wire::Evidence>,origin:Option<EventId>,identity:InputIdentity,checkpoint:Digest,instructions:Count,menu:Result<Option<[u32;3]>,String>,error:Option<String>,machine_failure:Option<String>,events:Vec<Event>,calls:Vec<Call>,snapshots:Vec<Snapshot>,pulses:Vec<Pulse>,epochs:Vec<Epoch>,trace:FileBinding,timer_transactions:FileBinding,static_calls:Vec<StaticCall>}
+struct Report {schema:u32,program:ProgramBinding,#[serde(default,skip_serializing_if="Option::is_none")] plain:Option<plain_wire::Evidence>,#[serde(default,skip_serializing_if="Option::is_none")] image5:Option<image5_wire::Evidence>,origin:Option<EventId>,identity:InputIdentity,checkpoint:Digest,instructions:Count,menu:Result<Option<[u32;3]>,String>,error:Option<String>,machine_failure:Option<String>,events:Vec<Event>,calls:Vec<Call>,snapshots:Vec<Snapshot>,pulses:Vec<Pulse>,epochs:Vec<Epoch>,trace:FileBinding,timer_transactions:FileBinding,static_calls:Vec<StaticCall>,#[serde(default,skip_serializing_if="Option::is_none")] phase_shift:Option<PhaseShift>}
 const TIMER_RANGE:[Guest;2]=[Guest(0xfff91000),Guest(0xfff91008)];
 const TIMER_LIMIT:usize=3_000_000;
 #[derive(Serialize)]
 struct TimerWatch {start:Count,end:Count,range:[Guest;2],limit:usize,batch:Option<TransactionBatch>,error:Option<String>}
 
 #[derive(Default)]
-struct Observation {events:Vec<Event>,calls:Vec<Call>,snapshots:Vec<Snapshot>,pulses:Vec<Pulse>,cursor:usize,plain_views:BTreeSet<u32>,image5_seen:bool,loader_sp:[Option<Guest>;2],first_loader:Option<EventId>,flexible_origin:bool,shared_owners:Option<StartupSites>,plain:Option<plain_runtime::Runtime>,image5:Option<image5_runtime::Runtime>}
+struct Observation {events:Vec<Event>,calls:Vec<Call>,snapshots:Vec<Snapshot>,pulses:Vec<Pulse>,cursor:usize,plain_views:BTreeSet<u32>,image5_seen:bool,loader_sp:[Option<Guest>;2],first_loader:Option<EventId>,flexible_origin:bool,shared_owners:Option<StartupSites>,plain:Option<plain_runtime::Runtime>,image5:Option<image5_runtime::Runtime>,phase_shift:Option<PhaseShift>}
 /// Image5 producer boundaries that carry resource projections: the fill-request return and the producer's final instruction.
 fn image5_boundaries(program:Option<&image5_program::Program>)->(Option<Guest>,Guest){program.map_or((Some(Guest(0x6a9734)),Guest(0x6a9840)),|program|(program.fill_return_pc(),program.return_pc()))}
 
@@ -305,6 +305,14 @@ fn advance(machine:&mut Machine,observation:&mut Observation,catalog:&Catalog,ma
     Ok(())
 }
 fn pulse(machine:&mut Machine,observation:&mut Observation,catalog:&Catalog,maps:&[MemoryMap],output:&Path,permanent:&BTreeMap<u32,String>,calls:&[StaticCall],key:Key,program:&Program)->Result<(),String>{
+    if let Some(shift)=observation.phase_shift{
+        let until=machine.session.board.now().saturating_add(shift.ticks());
+        while machine.session.board.now()<until{
+            let before=(machine.instructions(),machine.session.board.now());
+            machine.run_until(machine.hold_bound(shift.ticks()),Some(until));observation.collect(machine,catalog,maps,output,permanent,calls,program)?;machine.require_running()?;
+            if (machine.instructions(),machine.session.board.now())==before{return Err("observer made no progress through the phase shift".into());}
+        }
+    }
     machine.press(key.guest())?;let index=observation.pulses.len();observation.pulses.push(Pulse {key,pressed:Count(machine.instructions()),released:None,finished:None,outcome:None});
     advance(machine,observation,catalog,maps,output,permanent,calls,8_000_000,program,Until::Budget)?;machine.release_key(key.guest())?;let start=machine.instructions();observation.pulses[index].released=Some(Count(start));
     let outcome=loop{if machine.document.firmware.released(&machine.session,key.guest())?{break ReleaseOutcome::Debounced;}let spent=machine.instructions()-start;if spent>=8_000_000{break ReleaseOutcome::Deadline;}advance(machine,observation,catalog,maps,output,permanent,calls,(8_000_000-spent).min(250_000),program,Until::Budget)?;};
@@ -418,7 +426,7 @@ fn drive()->Result<(),String>{
         let mut initial=permanent.clone();
         for side in [Side::LoaderA,Side::LoaderB]{for pc in (side.base().0+0x9ac..side.base().0+0xb00).step_by(4){initial.entry(pc).or_insert_with(||"first-carrier-fetch".into());}}
         machine.traces.bound_full_registers(NonZeroUsize::new(TRACE_LIMIT).ok_or("zero trace bound")?);machine.traces.stop_labels=initial.values().cloned().chain(["temporary-boundary".into()]).collect();
-        let mut observation=Observation {plain,image5,..Observation::default()};let mut epochs=Vec::new();
+        let mut observation=Observation {plain,image5,phase_shift:route_phase_shift()?,..Observation::default()};let mut epochs=Vec::new();
         let mut timer=TimerWatch {start:Count(0),end:Count(0),range:TIMER_RANGE,limit:TIMER_LIMIT,batch:None,error:None};let mut timer_active=false;
         let outcome=(||->Result<(),String>{
             machine.traces.arm(&machine.session,initial)?;
@@ -440,7 +448,7 @@ fn drive()->Result<(),String>{
         if timer_active{timer.end=Count(machine.instructions());match machine.session.board.transaction_watch_end(){Ok(batch)=>timer.batch=Some(batch),Err(error)=>timer.error=Some(error)}}
         persist(&output.join("timer-transactions.json"),&timer)?;
         persist(&output.join("trace.json"),&machine.traces.hits)?;
-        let report=Report {schema:3,program:program.binding(),plain:observation.plain.map(|plain|plain.evidence),image5:observation.image5.map(|image5|image5.evidence),origin:observation.first_loader,identity,checkpoint:Digest::of(&checkpoint),instructions:Count(machine.instructions()),menu:machine.menu().map(|menu|menu.map(|menu|[menu.menu_id,menu.setting_id,menu.cursor])),error:outcome.err(),machine_failure:machine.failure.clone(),events:observation.events,calls:observation.calls,snapshots:observation.snapshots,pulses:observation.pulses,epochs,trace:binding(&output,"trace.json")?,timer_transactions:binding(&output,"timer-transactions.json")?,static_calls:calls};
+        let report=Report {schema:3,program:program.binding(),plain:observation.plain.map(|plain|plain.evidence),image5:observation.image5.map(|image5|image5.evidence),origin:observation.first_loader,identity,checkpoint:Digest::of(&checkpoint),instructions:Count(machine.instructions()),menu:machine.menu().map(|menu|menu.map(|menu|[menu.menu_id,menu.setting_id,menu.cursor])),error:outcome.err(),machine_failure:machine.failure.clone(),events:observation.events,calls:observation.calls,snapshots:observation.snapshots,pulses:observation.pulses,epochs,trace:binding(&output,"trace.json")?,timer_transactions:binding(&output,"timer-transactions.json")?,static_calls:calls,phase_shift:observation.phase_shift};
         persist(&output.join("continuations.json"),&report)?;
         if report.error.is_some()||report.machine_failure.is_some(){return Err("continuation observation did not complete".into());}
         drop(catalog);let verified=loader_continuations_check::check(&output,&analysis)?;persist(&output.join("verification.json"),&verified)

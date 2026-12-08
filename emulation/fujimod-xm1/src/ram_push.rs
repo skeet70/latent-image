@@ -12,7 +12,8 @@ use fujimod_xm1::bridge::BootSource;
 use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::ff80::{Ff80, RENDEZVOUS_LOCKED, RendezvousInputs, Transfer, encode_hex};
 use fujimod_xm1::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, Press, RouteKey};
-use fujimod_xm1::machine::{KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, key_pulse};
+use fujimod_xm1::machine::{KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, key_pulse, route_phase_shift};
+use fujimod_xm1::stimulus::PhaseShift;
 use fujimod_xm1::modal_trace::BeginRequest as ModalBeginRequest;
 use fujimod_xm1::presentation::{OwnedPublication, OwnedSites, OWNED_FRONT_STORE, OWNED_HAND_OFF_RETURN};
 use fujimod_xm1::render::MAX_SETTLE;
@@ -43,7 +44,8 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n\
+XM1_INPUT_PHASE_SHIFT_TICKS=TICKS delays each route key by TICKS board ticks, part of one key-scanner period.\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -148,6 +150,8 @@ struct Arguments {
     presentation_sites: Option<OwnedSites>,
     stack_observation: Option<fujimod_xm1::stack_observation::Request>,
     lz: LzDiagnostics,
+    /// Delays each route key by part of a key-scanner period.
+    phase_shift: Option<PhaseShift>,
 }
 
 fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
@@ -266,6 +270,7 @@ fn arguments() -> Result<Arguments, String> {
         presentation_sites: sites,
         stack_observation,
         lz,
+        phase_shift: route_phase_shift()?,
     })
 }
 
@@ -2445,10 +2450,15 @@ fn drive() -> Result<(), String> {
         None => CommittedImage::from_medium(&bridge.machine.session.nand_medium(&bridge.machine.document.nand.0)?)?,
     };
     let mut checkpoint = checkpoint;
+    let mut bridge = bridge;
     if let Some(substitution) = bridge.machine.guard.substitution() {
         checkpoint["r4f_substitution"] = substitution;
     }
     checkpoint["lz_diagnostics"] = json!(arguments.lz);
+    if let Some(shift) = arguments.phase_shift {
+        bridge.machine.set_input_phase_shift(shift);
+        checkpoint["phase_shift"] = json!(shift);
+    }
     let mut server = Server {
         bridge,
         attachment,
@@ -4423,6 +4433,7 @@ mod tests {
             presentation_sites: None,
             stack_observation: None,
             lz: LzDiagnostics::default(),
+            phase_shift: None,
         };
         let without = boot_key(&arguments(None), &inputs, &adjustment, None, None).unwrap();
         let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();
