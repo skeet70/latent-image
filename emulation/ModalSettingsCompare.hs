@@ -41,19 +41,20 @@ data Role = Role
 main :: IO ()
 main = do
   arguments <- getArgs
-  (stockPath, ownedPath, outputPath, composed) <- case arguments of
-    [stock, owned, output] -> pure (stock, owned, output, Nothing)
-    [stock, owned, output, "--composed", dat, elf, publications] -> pure (stock, owned, output, Just (ComposedFiles dat elf publications))
-    _ -> die "usage: modal-settings-compare STOCK_RECEIPT_DIRECTORY OWNED_RECEIPT_DIRECTORY NEW_OUTPUT_JSON [--composed DAT ELF PUBLICATIONS]"
+  (stockPath, ownedPath, outputPath, composed, stockPair) <- case arguments of
+    [stock, owned, output] -> pure (stock, owned, output, Nothing, False)
+    [stock, candidate, output, "--stock-pair"] -> pure (stock, candidate, output, Nothing, True)
+    [stock, owned, output, "--composed", dat, elf, publications] -> pure (stock, owned, output, Just (ComposedFiles dat elf publications), False)
+    _ -> die "usage: modal-settings-compare STOCK_RECEIPT_DIRECTORY CANDIDATE_RECEIPT_DIRECTORY NEW_OUTPUT_JSON [--stock-pair | --composed DAT ELF PUBLICATIONS]"
   workspace <- lookupEnv "BUILD_WORKSPACE_DIRECTORY"
   let resolve path = if isAbsolute path then path else maybe path (</> path) workspace
   exists <- doesPathExist (resolve outputPath)
   when exists (die "modal-settings-compare: the output path already exists")
-  stock <- maybe (loadRole False (resolve stockPath)) (const (loadNoPushRole (resolve stockPath))) composed
-    >>= either (die . ("modal-settings-compare: stock: " ++)) pure
-  owned <- maybe (loadRole True (resolve ownedPath))
-    (\files -> loadComposedRole (files {filesDat = resolve (filesDat files), filesElf = resolve (filesElf files), filesPublications = resolve (filesPublications files)}) (resolve ownedPath))
-    composed >>= either (die . ("modal-settings-compare: owned: " ++)) pure
+  let reference = if stockPair then loadNoPushRole else maybe (loadRole False) (const loadNoPushRole) composed
+      candidate = if stockPair then loadNoPushRole else maybe (loadRole True)
+        (\files -> loadComposedRole (files {filesDat = resolve (filesDat files), filesElf = resolve (filesElf files), filesPublications = resolve (filesPublications files)})) composed
+  stock <- reference (resolve stockPath) >>= either (die . ("modal-settings-compare: stock: " ++)) pure
+  owned <- candidate (resolve ownedPath) >>= either (die . ("modal-settings-compare: candidate: " ++)) pure
   let outcome = do
         unless (roleSettingsReloads stock == roleSettingsReloads owned) (Left "the roles declare different settings reloads")
         sameRoute stock owned

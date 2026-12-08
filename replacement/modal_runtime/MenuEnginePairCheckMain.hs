@@ -34,11 +34,12 @@ import System.Exit (exitFailure, exitSuccess)
 import System.FilePath ((</>))
 import System.IO (hPutStrLn, stderr)
 
-data RenderSelection = OwnedRender RenderConfig | RetainedRender RenderConfig deriving (Eq)
+data RenderSelection = OwnedRender RenderConfig | RetainedRender RenderConfig | StockRender RenderConfig deriving (Eq)
 
 mapSelection :: (RenderConfig -> RenderConfig) -> RenderSelection -> RenderSelection
 mapSelection f (OwnedRender config) = OwnedRender (f config)
 mapSelection f (RetainedRender config) = RetainedRender (f config)
+mapSelection f (StockRender config) = StockRender (f config)
 
 sessionHits :: FilePath -> IO (Either String [Hit])
 sessionHits directory = do
@@ -211,6 +212,11 @@ runCheck arguments = do
       ok <- runComposed arm config files (menuTree stockTables) stockPath ownedPath
       unless ok exitFailure
       exitSuccess
+    (Just (StockRender config), Nothing) -> do
+      when (arm == ArmRequired) (fail "value seam: --value-arm-required needs the value package")
+      ok <- runStockRender config (menuTree stockTables) stockPath ownedPath
+      unless ok exitFailure
+      exitSuccess
     (Just (OwnedRender _), Nothing) -> fail "--render takes --composed"
     (_, Just _) -> fail "--composed takes --render"
     (Nothing, Nothing) -> pure ()
@@ -271,12 +277,33 @@ runComposed arm config files tree stockPath ownedPath = do
   rendered <- composedRenderStage config stock owned
   pure (and (rendered : paired : results ++ stacks))
 
+-- | A stock-versus-stock survey checks both receipts in the stock role. Composed-image
+-- publication, code identity and owned stack bounds are not claims of this mode.
+runStockRender :: RenderConfig -> MenuTree -> FilePath -> FilePath -> IO Bool
+runStockRender config tree stockPath candidatePath = do
+  let readSide path = do
+        result <- B.readFile (path </> "e2e-result.json")
+        either (fail . ("stock receipt: " ++)) pure (J.eitherDecodeStrict' result >>= checkNoPushResult)
+        segments <- receiptObservations path
+        when (null segments) (fail "a role has no e2e observations")
+        writeRoleRenderReceipt config StockRole Nothing path segments
+        checked <- reportRole tree StockRole segments
+        pure (segments, checked)
+  (stock, stockOk) <- readSide stockPath
+  (candidate, candidateOk) <- readSide candidatePath
+  paired <- reportPair stock candidate
+  rendered <- renderStage StockEntrySites config stock candidate
+  pure (and [stockOk, candidateOk, paired, rendered])
+
 -- | The render stage: both roles' draws at the stock entries and the image's adapter sites, and each role's task 33
 -- stack from its task records.
 composedRenderStage :: RenderConfig -> [ObservationReader] -> [ObservationReader] -> IO Bool
-composedRenderStage config stock owned = do
+composedRenderStage = renderStage ComposedAdapterSites
+
+renderStage :: StageSites -> RenderConfig -> [ObservationReader] -> [ObservationReader] -> IO Bool
+renderStage candidateSites config stock owned = do
   stockDraws <- stageDrawsReader StockEntrySites stock
-  ownedDraws <- stageDrawsReader ComposedAdapterSites owned
+  ownedDraws <- stageDrawsReader candidateSites owned
   stockStack <- checkRetainedRenderStackObservationsReader stock
   ownedStack <- checkRetainedRenderStackObservationsReader owned
   let compared = do
@@ -289,8 +316,10 @@ composedRenderStage config stock owned = do
   case (,,) <$> compared <*> stockStack <*> ownedStack of
     Left problem -> hPutStrLn stderr ("render: " ++ problem) >> pure False
     Right (count, left, right) -> do
-      putStrLn ("render: " ++ show count ++ " draws equal at the stock entries and the composed adapter sites; task 33 stack "
-        ++ show (left, right))
+      let sites = case candidateSites of
+            StockEntrySites -> "the stock entries in both roles"
+            ComposedAdapterSites -> "the stock entries and the composed adapter sites"
+      putStrLn ("render: " ++ show count ++ " draws equal at " ++ sites ++ "; task 33 stack " ++ show (left, right))
       pure True
 
 -- | `--composed DAT ELF PUBLICATIONS`: the composed image the owned receipt ran.
@@ -357,6 +386,7 @@ options = go Nothing False
   defaults = RenderConfig [0..18] Nothing DrawsRequired
   go selection _write ("--write-render-receipt":rest) = go selection True rest
   go Nothing write ("--render":rest) = go (Just (OwnedRender defaults)) write rest
+  go Nothing write ("--stock-render":rest) = go (Just (StockRender defaults)) write rest
   go Nothing write ("--retained-render":rest) = go (Just (RetainedRender (defaults {renderCoverage = RetainedObservation}))) write rest
   go (Just selection) write ("--render-draw-free":rest) = go (Just (mapSelection (\config -> config {renderCoverage = DeclaredDrawFree}) selection)) write rest
   go (Just selection) write ("--render-banks":banks:rest) = do
@@ -366,7 +396,7 @@ options = go Nothing False
     Just digits | [(value,"")] <- readHex digits -> go (Just (mapSelection (\config -> config {renderClock = Just (ResourceId value)}) selection)) write rest
     _ -> Left "render clock resource requires a hex word"
   go selection write ["--tables",tables,"--package-plan",plan,"--stock",stock,"--owned",owned] = Right (selection,write,tables,plan,stock,owned)
-  go _ _ _ = Left "usage: menu-engine-pair-check [--render|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID]] [--value-arm-required] [--composed DAT ELF PUBLICATIONS] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
+  go _ _ _ = Left "usage: menu-engine-pair-check [--render|--stock-render|--retained-render [--write-render-receipt] [--render-draw-free] [--render-banks JSON] [--render-clock-resource 0xID]] [--value-arm-required] [--composed DAT ELF PUBLICATIONS] --tables TABLES --package-plan PLAN --stock RECEIPT --owned RECEIPT"
 
 -- | `publication` is the composed frame step's owned stage-0 publication pair, which the owned role's receipt declares.
 writeRenderReceipt :: Maybe FramePublication -> FilePath -> [ObservationReader] -> IO ()
