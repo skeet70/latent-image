@@ -1,8 +1,10 @@
 //! Display scanout cutover observations: the records one role writes, the laws each role's records must satisfy
 //! and the stock/owned comparison. Laws come from reports/display-render-contracts/scanout.md (image-4 bytes).
 
+use fujimod_xm1::event_sequence::{self, EventLaw, Landing, SequenceComparison, SequenceFinding, Timed};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 /// Retired stock bodies of image 4, half-open, at x70view 55436fc8 `function-ranges.json` extents.
 pub const CARRIERS: [(u32, u32); 5] = [(0x6c6eb0, 0x6c75f0), (0x6c926c, 0x6c994c), (0x6c9cf4, 0x6ca04c), (0x6ca3e0, 0x6cb0ec), (0x6cb8b4, 0x6cb9cc)];
@@ -390,31 +392,39 @@ pub struct Difference {
     pub words: Option<WordMismatch>,
 }
 
-/// The first paired call, interrupt context first, whose projection or record words differ. Each context's calls
-/// pair in order, compared on their projections, the words they read at entry and the words they wrote, not on
-/// changes another context made during them. The order between contexts follows interrupt arrival against task
-/// progress and is not compared. One handle renaming per role spans the interrupt calls, then the task calls.
-pub fn first_difference(stock: &[Call], owned: &[Call]) -> Option<Difference> {
-    let mut names = (HandleNames::default(), HandleNames::default());
-    for context in [Context::Interrupt, Context::Task] {
-        let (left, right) = (in_context(stock, context), in_context(owned, context));
-        for index in 0..left.len().max(right.len()) {
-            let (stock_call, owned_call) = (left.get(index).copied(), right.get(index).copied());
-            let (stock_projection, owned_projection) = (stock_call.map(projection), owned_call.map(projection));
-            let words = match (stock_call, owned_call) {
-                (Some(stock), Some(owned)) if stock_projection == owned_projection => word_difference(stock, owned, &mut names),
-                _ => None,
-            };
-            if stock_projection != owned_projection || words.is_some() {
-                return Some(Difference {
-                    context, boundary_call: index, words,
-                    stock: stock_projection.and_then(|value| serde_json::to_value(value).ok()),
-                    owned: owned_projection.and_then(|value| serde_json::to_value(value).ok()),
-                });
+/// Pairs calls in order within each context, compared on their projections, the words they read at entry and the
+/// words they wrote, not on changes another context made during them. The order between contexts follows interrupt
+/// arrival against task progress and is not compared. One handle renaming per role spans every comparison the law
+/// makes, and `boundary_call` counts every call it has paired in that context.
+#[derive(Default)]
+pub struct CallLaw { names: (HandleNames, HandleNames), paired: (usize, usize) }
+
+impl CallLaw {
+    /// The first paired call, interrupt context first, whose projection or record words differ.
+    pub fn first_difference(&mut self, stock: &[&Call], owned: &[&Call]) -> Option<Difference> {
+        for context in [Context::Interrupt, Context::Task] {
+            let left: Vec<&Call> = stock.iter().copied().filter(|call| call.compared() && call.context() == context).collect();
+            let right: Vec<&Call> = owned.iter().copied().filter(|call| call.compared() && call.context() == context).collect();
+            let paired = match context { Context::Interrupt => &mut self.paired.0, Context::Task => &mut self.paired.1 };
+            for index in 0..left.len().max(right.len()) {
+                let (stock_call, owned_call) = (left.get(index).copied(), right.get(index).copied());
+                let (stock_projection, owned_projection) = (stock_call.map(projection), owned_call.map(projection));
+                let words = match (stock_call, owned_call) {
+                    (Some(stock), Some(owned)) if stock_projection == owned_projection => word_difference(stock, owned, &mut self.names),
+                    _ => None,
+                };
+                if stock_projection != owned_projection || words.is_some() {
+                    return Some(Difference {
+                        context, boundary_call: *paired + index, words,
+                        stock: stock_projection.and_then(|value| serde_json::to_value(value).ok()),
+                        owned: owned_projection.and_then(|value| serde_json::to_value(value).ok()),
+                    });
+                }
             }
+            *paired += left.len();
         }
+        None
     }
-    None
 }
 
 /// The first position where the two roles' compared calls, in entry order across both contexts, name different entries.
@@ -434,21 +444,21 @@ pub fn idle_vsync(call: &Call) -> bool {
 /// A commit that presented a pending frame.
 pub fn presents(call: &Call) -> bool { call.head && call.returned && call.pending == 1 }
 
-/// Where a presented frame landed: the route input it follows (`segment`, the number of inputs sent before its
-/// commit) and the display interrupt commits in that segment before it (`vsync`).
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
-pub struct FramePosition { pub segment: usize, pub vsync: u64 }
-
-/// `inputs` holds the instruction count at each route input, ascending.
-pub fn frame_positions(calls: &[Call], inputs: &[u64]) -> Vec<FramePosition> {
-    let (mut positions, mut segment, mut vsync) = (Vec::new(), 0, 0);
-    for call in calls.iter().filter(|call| call.compared()) {
+/// One role's presented frames as ranges of its calls, each ending at the frame's commit and starting after the
+/// previous frame's, landing at the route input it follows and the display interrupt commits since that input; then
+/// the calls after the last frame. `inputs` holds the instruction count at each route input, ascending.
+pub fn frames(calls: &[Call], inputs: &[u64]) -> (Vec<Timed<Range<usize>>>, Range<usize>) {
+    let (mut frames, mut start, mut stimulus, mut period) = (Vec::new(), 0, 0, 0);
+    for (index, call) in calls.iter().enumerate().filter(|(_, call)| call.compared()) {
         let at = inputs.partition_point(|input| *input <= call.instructions[0]);
-        if at != segment { (segment, vsync) = (at, 0); }
-        if presents(call) { positions.push(FramePosition { segment, vsync }); }
-        if call.head && call.context() == Context::Interrupt { vsync += 1; }
+        if at != stimulus { (stimulus, period) = (at, 0); }
+        if presents(call) {
+            frames.push(Timed { event: start..index + 1, landing: Landing { stimulus, period } });
+            start = index + 1;
+        }
+        if call.head && call.context() == Context::Interrupt { period += 1; }
     }
-    positions
+    (frames, start..calls.len())
 }
 
 /// Instructions from the first task-context call after the previous presented frame to this frame's commit
@@ -462,43 +472,37 @@ pub fn frame_costs(calls: &[Call]) -> Vec<Option<u64>> {
     costs
 }
 
-#[derive(Debug, Eq, PartialEq, Serialize)]
-#[serde(tag = "law", rename_all = "kebab-case")]
-pub enum SlipFinding {
-    FrameCount { reference: usize, subject: usize },
-    /// A frame followed a different route input in the two roles.
-    Segment { frame: usize, reference: usize, subject: usize },
-    BeyondBound { frame: usize, slip: i64, bound: u64 },
-    /// The slip rose at two consecutive frames.
-    Growing { frame: usize, slips: [i64; 3] },
+/// Compares two roles' frames on their calls with idle vsyncs removed: the commit, its bus rows and the calls that
+/// handled the frame.
+struct FrameLaw<'a> { reference: &'a [Call], subject: &'a [Call], calls: CallLaw }
+
+impl EventLaw for FrameLaw<'_> {
+    type Event = Range<usize>;
+    type Difference = Difference;
+    fn compare(&mut self, reference: &Range<usize>, subject: &Range<usize>) -> Option<Difference> {
+        let reference: Vec<&Call> = self.reference[reference.clone()].iter().filter(|call| !idle_vsync(call)).collect();
+        let subject: Vec<&Call> = self.subject[subject.clone()].iter().filter(|call| !idle_vsync(call)).collect();
+        self.calls.first_difference(&reference, &subject)
+    }
 }
 
-/// The frame-sequence law between a reference role and a subject role. `difference` pairs both roles' compared
-/// calls without their idle vsyncs, so each presented frame is compared on its commit, the calls that handled it
-/// and their record words. `slips` are subject minus reference vsyncs per frame.
+/// The frame-sequence law between a reference role and a subject role. `tail` compares the calls after each role's
+/// last frame when the frames agree in content.
 #[derive(Debug, Eq, PartialEq, Serialize)]
-pub struct FrameSequence { pub frames: usize, pub difference: Option<Difference>, pub slips: Vec<i64>, pub findings: Vec<SlipFinding> }
+pub struct FrameSequence { pub frames: SequenceComparison<Difference>, pub tail: Option<Difference> }
 
 impl FrameSequence {
-    pub fn equal(&self) -> bool { self.difference.is_none() && self.findings.is_empty() }
-    pub fn largest_slip(&self) -> u64 { self.slips.iter().map(|slip| slip.unsigned_abs()).max().unwrap_or(0) }
+    pub fn equal(&self) -> bool { self.frames.equal() && self.tail.is_none() }
+    pub fn largest_slip(&self) -> u64 { self.frames.largest_slip() }
 }
 
 pub fn frame_sequence(reference: &[Call], subject: &[Call], reference_inputs: &[u64], subject_inputs: &[u64], bound: u64) -> FrameSequence {
-    let framed = |calls: &[Call]| calls.iter().filter(|call| !idle_vsync(call)).cloned().collect::<Vec<_>>();
-    let difference = first_difference(&framed(reference), &framed(subject));
-    let (left, right) = (frame_positions(reference, reference_inputs), frame_positions(subject, subject_inputs));
-    let mut findings = Vec::new();
-    if left.len() != right.len() { findings.push(SlipFinding::FrameCount { reference: left.len(), subject: right.len() }); }
-    let slips: Vec<i64> = left.iter().zip(&right).map(|(left, right)| right.vsync as i64 - left.vsync as i64).collect();
-    for (frame, (left, right)) in left.iter().zip(&right).enumerate() {
-        if left.segment != right.segment { findings.push(SlipFinding::Segment { frame, reference: left.segment, subject: right.segment }); }
-        if slips[frame].unsigned_abs() > bound { findings.push(SlipFinding::BeyondBound { frame, slip: slips[frame], bound }); }
-    }
-    if let Some(frame) = (2..slips.len()).find(|frame| slips[frame - 2] < slips[frame - 1] && slips[frame - 1] < slips[*frame]) {
-        findings.push(SlipFinding::Growing { frame, slips: [slips[frame - 2], slips[frame - 1], slips[frame]] });
-    }
-    FrameSequence { frames: left.len().min(right.len()), difference, slips, findings }
+    let ((left, left_tail), (right, right_tail)) = (frames(reference, reference_inputs), frames(subject, subject_inputs));
+    let mut law = FrameLaw { reference, subject, calls: CallLaw::default() };
+    let frames = event_sequence::compare(&mut law, &left, &right, bound);
+    let content_equal = !frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::Content { .. }));
+    let tail = if content_equal && left.len() == right.len() { law.compare(&left_tail, &right_tail) } else { None };
+    FrameSequence { frames, tail }
 }
 
 /// `calls` with `vsyncs` idle vsyncs inserted before presented frame `frame`, each a copy of the first idle vsync

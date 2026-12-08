@@ -11,9 +11,11 @@ use fujimod_emulator_cpu::{Register, arm};
 use fujimod_xm1::bridge::{read, sha256, write};
 use fujimod_xm1::guest::RouteKey;
 use fujimod_xm1::machine::{Machine, RunOutcome};
+use fujimod_xm1::event_sequence::SequenceFinding;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
+use fujimod_xm1::stimulus::{Deadline, GuestEvent, PhaseShift, ReachedPoint, Stimuli, await_event};
 use scanout_pair_laws::*;
-use scanout_pair_route::{Presenting, anchor};
+use scanout_pair_route::{FRAME_WAIT_LIMIT, FrameAnchor};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -57,12 +59,12 @@ struct Inputs {
     role: Role, contract_sha256: String, run: Vec<u8>, rom: Vec<u8>, dat: ValidatedUpdate,
     /// Image 4 as the role runs it: canonical for stock, canonical with the entry branches for owned.
     image4: Vec<u8>, entries: Vec<u32>, body: (u32, u32),
-    /// Board ticks a role waits before each route input; nonzero only for the shifted stock role.
-    input_shift: u64,
+    /// The shift of the stock-shifted role's route inputs.
+    phase_shift: Option<PhaseShift>,
 }
 
 /// `arguments`: CONTRACT DAT ANALYSIS RUN ROM.
-fn load(role: Role, input_shift: u64, arguments: &[String]) -> Result<Inputs, String> {
+fn load(role: Role, phase_shift: Option<PhaseShift>, arguments: &[String]) -> Result<Inputs, String> {
     let contract_bytes = read(Path::new(&arguments[0]))?;
     let contract: Contract = serde_json::from_slice(&contract_bytes).map_err(|error| error.to_string())?;
     require(contract.schema == 2 && contract.subsystem == "display_scanout", "contract is not a display scanout fixed-bank contract")?;
@@ -85,7 +87,7 @@ fn load(role: Role, input_shift: u64, arguments: &[String]) -> Result<Inputs, St
         && sha256(&rom) == "4ecedfbfc1910bde488d36abe4380621f8845e6afcfc6cf54a49a33ec0abf9be", "the pair requires the canonical no-card run and boot ROM")?;
     Ok(Inputs {
         role, contract_sha256: sha256(&contract_bytes), run, rom, dat: ValidatedUpdate(read(Path::new(&arguments[1]))?), image4,
-        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), input_shift,
+        entries: contract.publications.iter().map(|row| row.address).collect(), body: (contract.body.low, contract.body.high), phase_shift,
     })
 }
 
@@ -386,9 +388,9 @@ struct RoutePoint { tick: u64, instructions: u64 }
 struct Receipt {
     schema: u32, role: Role, complete: bool, error: Option<String>, machine_failure: Option<String>,
     contract_sha256: String, update_sha256: String, run_sha256: String, rom_sha256: String, observer_sha256: String,
-    input_shift_ticks: u64,
-    /// The instruction count at each route input.
-    inputs: Vec<u64>,
+    phase_shift: Option<PhaseShift>,
+    /// Each route input where it fired.
+    inputs: Vec<ReachedPoint<RouteKey>>,
     instructions: u64, points: Vec<RoutePoint>, checkpoints: Vec<Checkpoint>,
     guard_carrier_fetches: u64, guard_body_fetches: u64, guard_installation_writes: u64, guard_carriers_match: bool,
     calls: usize, compared_calls: usize, open_calls: usize, entry_counts: BTreeMap<String, u64>,
@@ -403,7 +405,8 @@ struct Run<'a> {
     maps: Vec<MemoryMap>,
     points: Vec<RoutePoint>,
     checkpoints: Vec<Checkpoint>,
-    route_inputs: Vec<u64>,
+    stimuli: Stimuli<RouteKey>,
+    anchor: FrameAnchor,
 }
 
 impl Run<'_> {
@@ -430,20 +433,15 @@ impl Run<'_> {
         Ok(())
     }
 
-    fn advance(&mut self, budget: u64) -> Result<(), String> { self.run_to(budget, None) }
-
-    fn advance_ticks(&mut self, ticks: u64) -> Result<(), String> {
-        let tick = self.machine.session.board.now().checked_add(ticks).ok_or("route tick overflow")?;
-        let bound = self.machine.hold_bound(ticks + 1);
-        self.run_to(bound, Some(tick))
+    fn advance(&mut self, budget: u64) -> Result<(), String> {
+        let end = self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?;
+        self.run_to(Deadline::instructions(end))
     }
 
-    /// One route step: `budget` instructions, or until board tick `until` within that budget.
-    fn run_to(&mut self, budget: u64, until: Option<u64>) -> Result<(), String> {
-        let target = self.machine.instructions().checked_add(budget).ok_or("route budget overflow")?;
-        let reached = |machine: &Machine| machine.instructions() >= target || until.is_some_and(|tick| machine.session.board.now() >= tick);
-        while !reached(&self.machine) {
-            let outcome = self.machine.run_until(target - self.machine.instructions(), until);
+    /// One route step, to `deadline`.
+    fn run_to(&mut self, deadline: Deadline) -> Result<(), String> {
+        while !deadline.reached(&self.machine) {
+            let outcome = deadline.run(&mut self.machine, u64::MAX);
             self.machine.require_running()?;
             if outcome == RunOutcome::Completed { continue; }
             require(outcome == RunOutcome::Stopped, "unexpected scanout route run outcome")?;
@@ -461,32 +459,32 @@ impl Run<'_> {
                 .flat_map(|site| [site, site ^ ALIAS]).filter(|site| armed.insert(*site)).map(|site| (site, LABEL.into())).collect();
             if !new.is_empty() { self.machine.traces.add_sites(&self.machine.session, new)?; }
         }
-        match until {
-            None => require(self.machine.instructions() == target, "route instruction endpoint differs")?,
-            Some(tick) => require(self.machine.session.board.now() >= tick, "route tick endpoint not reached within its instruction bound")?,
-        }
         self.points.push(RoutePoint { tick: self.machine.session.board.now(), instructions: self.machine.instructions() });
         Ok(())
     }
 
-    /// Sends one route input; returns the frame presented when it was sent.
-    fn key(&mut self, key: RouteKey) -> Result<Option<String>, String> {
-        if self.inputs.input_shift > 0 { self.advance_ticks(self.inputs.input_shift)?; }
+    fn presented(&mut self) -> Result<Option<String>, String> { Ok(self.machine.frame()?.map(|bytes| sha256(&bytes))) }
+
+    /// Sends one route input under the phase shift; the returned anchor awaits the frame it produces.
+    fn key(&mut self, key: RouteKey) -> Result<FrameAnchor, String> {
+        if let Some(deadline) = self.stimuli.phase_deadline(&self.machine)? { self.run_to(deadline)?; }
         let before = self.presented()?;
-        self.route_inputs.push(self.machine.instructions());
+        self.stimuli.reach(&self.machine, key)?;
         self.machine.press(key)?;
         self.advance(KEY_HOLD)?;
         self.machine.release_key(key)?;
         self.advance(KEY_HOLD)?;
-        Ok(before)
+        Ok(FrameAnchor::after(before))
     }
 
-    /// Anchors the route on the frame the last input produced: one other than `before`.
-    fn checkpoint(&mut self, label: String, before: Option<String>) -> Result<(), String> {
-        let (waits, frame_sha256) = anchor(self, before.as_deref())?;
+    /// Records a checkpoint once `anchor`'s frame is produced, or as it stands after `FRAME_WAIT_LIMIT` wait steps.
+    fn checkpoint(&mut self, label: String, anchor: FrameAnchor) -> Result<(), String> {
+        self.anchor = anchor;
+        let wait = await_event(self, FRAME_WAIT_LIMIT)?;
+        let frame_sha256 = match wait.event { Some(frame) => Some(frame), None => self.presented()? };
         let machine = &self.machine;
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
-        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)? };
+        let checkpoint = Checkpoint { label, waits: wait.waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)? };
         self.checkpoints.push(checkpoint);
         Ok(())
     }
@@ -494,27 +492,32 @@ impl Run<'_> {
     /// The natural no-card route of the general-heap pair, then four rows down and back up the shooting menu.
     fn route(&mut self) -> Result<(), String> {
         self.advance(80_000_000)?;
-        self.checkpoint("setup".into(), None)?;
+        self.checkpoint("setup".into(), FrameAnchor::after(None))?;
         for (number, key) in std::iter::repeat_n(RouteKey::Up, 12).chain([RouteKey::Ok, RouteKey::Ok]).enumerate() {
-            let before = self.key(key)?;
-            self.checkpoint(format!("setup-{number}"), before)?;
+            let anchor = self.key(key)?;
+            self.checkpoint(format!("setup-{number}"), anchor)?;
         }
         self.advance(40_000_000)?;
-        let before = self.key(RouteKey::Ok)?;
+        let anchor = self.key(RouteKey::Ok)?;
         self.advance(90_000_000)?;
-        self.checkpoint("shooting-menu".into(), before)?;
+        self.checkpoint("shooting-menu".into(), anchor)?;
         for (number, key) in std::iter::repeat_n(RouteKey::Down, 4).chain(std::iter::repeat_n(RouteKey::Up, 4)).enumerate() {
-            let before = self.key(key)?;
-            self.checkpoint(format!("shooting-{number}"), before)?;
+            let anchor = self.key(key)?;
+            self.checkpoint(format!("shooting-{number}"), anchor)?;
         }
         self.advance(40_000_000)?;
-        self.checkpoint("final".into(), None)
+        self.checkpoint("final".into(), FrameAnchor::after(None))
     }
 }
 
-impl Presenting for Run<'_> {
-    fn presented(&mut self) -> Result<Option<String>, String> { Ok(self.machine.frame()?.map(|bytes| sha256(&bytes))) }
-    fn open_calls(&self) -> usize { self.observer.open.iter().map(Vec::len).sum() }
+/// A route input's guest event: the frame it produced.
+impl GuestEvent for Run<'_> {
+    type Event = String;
+    fn occurred(&mut self) -> Result<Option<String>, String> {
+        let frame = self.presented()?;
+        let open = self.observer.open.iter().map(Vec::len).sum();
+        Ok(self.anchor.observe(frame, open))
+    }
     fn wait(&mut self) -> Result<(), String> { self.advance(FRAME_WAIT) }
 }
 
@@ -536,11 +539,15 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     machine.traces.arm(&machine.session, armed.iter().map(|address| (*address, LABEL.into())).collect())?;
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), guard: Guard::default(), armed };
-    let mut run = Run { inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), route_inputs: Vec::new() };
+    let stimuli = Stimuli::guest_events(&machine);
+    let stimuli = match inputs.phase_shift { Some(shift) => stimuli.with_phase_shift(shift), None => stimuli };
+    let mut run = Run {
+        inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), stimuli, anchor: FrameAnchor::after(None),
+    };
     run.begin()?;
     let result = run.route();
     let drained = run.drain(false);
-    let Run { machine, observer, points, checkpoints, route_inputs, .. } = run;
+    let Run { machine, observer, points, checkpoints, stimuli, .. } = run;
     let mut carriers_match = true;
     for (low, high) in CARRIERS {
         let offset = (low - IMAGE4) as usize;
@@ -564,7 +571,7 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
         error, machine_failure: machine.failure.clone(), contract_sha256: inputs.contract_sha256.clone(), update_sha256: sha256(&inputs.dat.0),
         run_sha256: sha256(&inputs.run), rom_sha256: sha256(&inputs.rom),
         observer_sha256: sha256(&read(&std::env::current_exe().map_err(|error| error.to_string())?)?),
-        input_shift_ticks: inputs.input_shift, inputs: route_inputs,
+        phase_shift: stimuli.phase_shift(), inputs: stimuli.receipt().points.to_vec(),
         instructions: machine.instructions(), points, checkpoints, guard_carrier_fetches: guard.carrier_fetches, guard_body_fetches: guard.body_fetches,
         guard_installation_writes: guard.installation_writes, guard_carriers_match: carriers_match,
         calls: observer.calls.len(), compared_calls: observer.calls.iter().filter(|call| call.compared()).count(), open_calls,
@@ -586,18 +593,22 @@ fn observed(directory: &Path) -> Result<Observed, String> {
     })
 }
 
+/// The instruction count at each of a role's route inputs.
+fn input_instructions(receipt: &Receipt) -> Vec<u64> { receipt.inputs.iter().map(|point| point.instructions).collect() }
+
 /// Compares a subject role, owned or shifted stock, against the unshifted stock role under the frame-sequence law
 /// with `bound` vsyncs of slip.
 fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Value {
     let (stock, other) = (&reference.receipt, &subject.receipt);
     let mut reasons = Vec::new();
-    if stock.role != Role::Stock || stock.input_shift_ticks != 0 { reasons.push("the reference is not the unshifted stock role".to_owned()); }
-    if other.role == Role::Stock && other.input_shift_ticks == 0 { reasons.push("the subject is neither owned nor shifted stock".to_owned()); }
+    if stock.role != Role::Stock || stock.phase_shift.is_some() { reasons.push("the reference is not the unshifted stock role".to_owned()); }
+    if other.role == Role::Stock && other.phase_shift.is_none() { reasons.push("the subject is neither owned nor shifted stock".to_owned()); }
     if stock.schema != RECEIPT_SCHEMA || other.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates frame-anchored route inputs".to_owned()); }
     for (name, role) in [("reference", stock), ("subject", other)] {
         if !role.complete { reasons.push(format!("{name} role is incomplete: {:?}", role.error)); }
     }
-    if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (other.run_sha256.as_str(), other.rom_sha256.as_str()) || stock.inputs.len() != other.inputs.len() {
+    let keys = |role: &Receipt| role.inputs.iter().map(|point| point.stimulus).collect::<Vec<_>>();
+    if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (other.run_sha256.as_str(), other.rom_sha256.as_str()) || keys(stock) != keys(other) {
         reasons.push("roles ran different inputs".into());
     }
     let (stock_laws, other_laws) = (laws(&reference.calls), laws(&subject.calls));
@@ -612,7 +623,7 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     if !checkpoints_equal { reasons.push("menus, rendered frames or front-buffer state differ at a route checkpoint".into()); }
     let unattributed_equal = reference.unattributed == subject.unattributed;
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
-    let sequence = frame_sequence(&reference.calls, &subject.calls, &stock.inputs, &other.inputs, bound);
+    let sequence = frame_sequence(&reference.calls, &subject.calls, &input_instructions(stock), &input_instructions(other), bound);
     if !sequence.equal() { reasons.push("the presented frame sequences differ".into()); }
     let (stock_costs, other_costs) = (frame_costs(&reference.calls), frame_costs(&subject.calls));
     let offsets: Vec<Option<i64>> = stock_costs.iter().zip(&other_costs)
@@ -621,7 +632,7 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     let heads = |calls: &[Call]| calls.iter().filter(|call| call.head && call.returned).count();
     let drained = |calls: &[Call]| calls.iter().filter(|call| call.head).map(|call| call.callbacks.len()).sum::<usize>();
     let summary = |role: &Receipt, calls: &[Call], findings: &[Finding], costs: &[Option<u64>]| serde_json::json!({
-        "role": role.role, "input_shift_ticks": role.input_shift_ticks,
+        "role": role.role, "phase_shift": role.phase_shift,
         "complete": role.complete, "update_sha256": role.update_sha256, "contract_sha256": role.contract_sha256, "calls_sha256": role.calls_sha256,
         "compared_calls": role.compared_calls, "interrupt_calls": in_context(calls, Context::Interrupt).len(), "task_calls": in_context(calls, Context::Task).len(),
         "commits": heads(calls), "pending_commits": calls.iter().filter(|call| presents(call)).count(), "idle_vsyncs": calls.iter().filter(|call| idle_vsync(call)).count(),
@@ -647,15 +658,16 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
 fn qualify(arguments: &[String]) -> Result<(), String> {
     let stock = observed(Path::new(&arguments[1]))?;
     let shifted = observed(Path::new(&arguments[2]))?;
-    let shift = shifted.receipt.input_shift_ticks;
+    let shift = shifted.receipt.phase_shift;
     let validation = check(&stock, &shifted, u64::MAX);
     let bound = validation["largest_slip"].as_u64().ok_or("validation reports no slip")?;
-    let validated = validation["verdict"] == "equal" && shifted.receipt.role == Role::Stock && 0 < shift && shift < VSYNC_TICKS;
-    let sequence = frame_sequence(&stock.calls, &shifted.calls, &stock.receipt.inputs, &shifted.receipt.inputs, bound);
-    let frame = (sequence.slips.len() / 2..sequence.slips.len()).find(|frame| sequence.slips[*frame] >= 0).ok_or("no frame to hold")?;
+    let validated = validation["verdict"] == "equal" && shifted.receipt.role == Role::Stock && shift.is_some_and(|shift| shift.period() == VSYNC_TICKS);
+    let (stock_inputs, shifted_inputs) = (input_instructions(&stock.receipt), input_instructions(&shifted.receipt));
+    let slips = frame_sequence(&stock.calls, &shifted.calls, &stock_inputs, &shifted_inputs, bound).frames.slips;
+    let frame = (slips.len() / 2..slips.len()).find(|frame| slips[*frame] >= 0).ok_or("no frame to hold")?;
     let held = held_frame(&shifted.calls, frame, bound + 1).ok_or("the held frame is absent")?;
-    let held_sequence = frame_sequence(&stock.calls, &held, &stock.receipt.inputs, &shifted.receipt.inputs, bound);
-    let held_detected = held_sequence.findings.iter().any(|finding| matches!(finding, SlipFinding::BeyondBound { .. }));
+    let held_sequence = frame_sequence(&stock.calls, &held, &stock_inputs, &shifted_inputs, bound);
+    let held_detected = held_sequence.frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::BeyondBound { .. }));
     let positive = check(&stock, &observed(Path::new(&arguments[3]))?, bound);
     let control = |directory: &str, law: &str| -> Result<serde_json::Value, String> {
         let report = check(&stock, &observed(Path::new(directory))?, bound);
@@ -671,15 +683,15 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
         && ["register-order", "skipped-drain"].iter().all(|name| controls[name]["returned"] == true && controls[name]["detected"] == true);
     let report = serde_json::json!({
         "schema": 3, "qualified": qualified, "slip_bound": bound,
-        "validation": { "input_shift_ticks": shift, "vsync_ticks": VSYNC_TICKS, "validated": validated, "report": validation },
+        "validation": { "phase_shift": shift, "validated": validated, "report": validation },
         "positive": positive, "controls": controls,
     });
     write(Path::new(&arguments[6]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
     require(qualified, "scanout cutover is not qualified")
 }
 
-fn observe(role: Role, input_shift: u64, arguments: &[String], output: &str) -> Result<(), String> {
-    let inputs = load(role, input_shift, arguments)?;
+fn observe(role: Role, phase_shift: Option<PhaseShift>, arguments: &[String], output: &str) -> Result<(), String> {
+    let inputs = load(role, phase_shift, arguments)?;
     fujimod_emulator_exr2_board::register_board_builder();
     fujimod_emulator_models::register();
     execute(&inputs, Path::new(output))
@@ -688,13 +700,12 @@ fn observe(role: Role, input_shift: u64, arguments: &[String], output: &str) -> 
 fn drive() -> Result<(), String> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     match arguments.first().map(String::as_str) {
-        Some("stock") if arguments.len() == 7 => observe(Role::Stock, 0, &arguments[1..6], &arguments[6]),
+        Some("stock") if arguments.len() == 7 => observe(Role::Stock, None, &arguments[1..6], &arguments[6]),
         Some("stock-shifted") if arguments.len() == 8 => {
-            let shift = arguments[1].parse::<u64>().map_err(|error| error.to_string())?;
-            require(shift > 0, "a shifted stock role needs a nonzero shift")?;
-            observe(Role::Stock, shift, &arguments[2..7], &arguments[7])
+            let ticks = arguments[1].parse::<u64>().map_err(|error| error.to_string())?;
+            observe(Role::Stock, Some(PhaseShift::new(ticks, VSYNC_TICKS)?), &arguments[2..7], &arguments[7])
         }
-        Some("owned") if arguments.len() == 7 => observe(Role::Owned, 0, &arguments[1..6], &arguments[6]),
+        Some("owned") if arguments.len() == 7 => observe(Role::Owned, None, &arguments[1..6], &arguments[6]),
         Some("check") if arguments.len() == 5 => {
             let bound = arguments[3].parse::<u64>().map_err(|error| error.to_string())?;
             let report = check(&observed(Path::new(&arguments[1]))?, &observed(Path::new(&arguments[2]))?, bound);

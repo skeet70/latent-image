@@ -1623,7 +1623,7 @@ impl<'a> Census<'a> {
     /// Runs `budget` instructions on the instruction clock; on the board-tick clock, to the next point's tick.
     fn wait(&mut self, machine: &mut Machine, budget: u64) -> Result<(), String> {
         match self.stimuli.clock() {
-            StimulusClock::Instructions => self.advance(machine, budget),
+            StimulusClock::Instructions | StimulusClock::GuestEvent => self.advance(machine, budget),
             StimulusClock::BoardTicks => {
                 let deadline = self.stimuli.deadline(machine, budget)?;
                 self.run_to(machine, deadline)
@@ -1652,7 +1652,7 @@ impl<'a> Census<'a> {
         loop {
             if probe(self, machine)? { return Ok((machine.instructions(), true)); }
             match self.stimuli.clock() {
-                StimulusClock::Instructions => {
+                StimulusClock::Instructions | StimulusClock::GuestEvent => {
                     let spent = machine.instructions() - start;
                     if spent >= cap { return Ok((machine.instructions(), false)); }
                     self.advance(machine, (cap - spent).min(slice))?;
@@ -1762,7 +1762,7 @@ impl<'a> Census<'a> {
         let mut spent = 0;
         loop {
             match self.stimuli.clock() {
-                StimulusClock::Instructions => {
+                StimulusClock::Instructions | StimulusClock::GuestEvent => {
                     if spent >= budget { break; }
                     let step = (budget - spent).min(MENU_POLL);
                     self.advance(machine, step)?;
