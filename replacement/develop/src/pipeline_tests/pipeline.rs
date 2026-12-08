@@ -14,6 +14,8 @@ pub(super) mod font_scripts;
 pub(super) mod image_geometry;
 #[path = "../pipeline/image_planes.rs"]
 pub(super) mod image_planes;
+#[path = "../pipeline/image_pixels.rs"]
+pub(super) mod image_pixels;
 #[path = "../pipeline/image_references.rs"]
 pub(super) mod image_references;
 #[path = "../pipeline/motion_search.rs"]
