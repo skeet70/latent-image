@@ -81,7 +81,7 @@ instance FromJSON Fact where
       "count-true" -> CountTrue <$> o .: "field"
       "decimal-between" -> DecimalBetween <$> o .: "prefix" <*> o .: "suffix"
       _ -> fail "unknown fact operation"
-    Fact <$> o .: "name" <*> o .: "path" <*> o .:? "pointer" .!= [] <*> pure operation <*> o .:? "expected"
+    Fact <$> o .: "name" <*> o .: "path" <*> o .:? "pointer" .!= [] <*> pure operation <*> pure (KM.lookup "expected" o)
 instance FromJSON Recipe where
   parseJSON = withObject "recipe" $ \o -> Recipe . RecordId <$> o .: "id" <*> o .: "claim" <*> o .: "scope" <*> o .: "notes" <*> o .: "artifacts" <*> o .: "facts" <*> o .:? "camera_state_change"
 
@@ -146,6 +146,8 @@ factValue root (Fact name (ArtifactPath p) pointer op expected) = do
         _ -> failure (p <> ": incompatible fact operation and value")
   forM_ expected $ \value ->
     unless (result == value) $ failure (p <> ": unexpected value for " <> T.unpack name)
+  when (name == "firmware_sha256" && result == Null && expected /= Just Null) $
+    failure (p <> ": null firmware identity requires expected:null")
   pure (K.fromText name, result)
 
 render :: KM.KeyMap Value -> T.Text -> IO T.Text

@@ -11040,7 +11040,7 @@
       "private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/verdict.json"
     ],
     "facts": [
-      {"name":"firmware_sha256","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/verdict.json","pointer":["firmware_sha256"]},
+      {"name":"firmware_sha256","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
       {"name":"verdict","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/verdict.json","pointer":["verdict"],"expected":"passed"},
       {"name":"native444","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"444 native YCbCr: differing samples=","suffix":" of "},
       {"name":"rgb444","path":"private-data/scratch/JpegReference/runs/20261208T054538Z-playback-jpeg-stages-evidence/result/test.log","operation":"decimal-between","prefix":"444 RGB: differing samples=","suffix":" of "},
