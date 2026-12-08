@@ -88,7 +88,6 @@ import System.Directory
   , createDirectory
   , createDirectoryIfMissing
   , removeDirectoryRecursive
-  , renameDirectory
   )
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
@@ -277,18 +276,17 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
         if identityImmutable identity
           then case (temporary, limit) of
             (Just directory, Just budget) -> do
-              published <-
-                publishAttempt root identity key batchSha256 directory manifests
+              (published, maintenance) <-
+                publishAttempt root identity key batchSha256 directory manifests interval budget
                   `onException` cleanup
               if published
-                then ((do
-                  result <- pruneCacheRoot root interval budget (cacheKeyText key)
-                  case result of
-                    MaintenanceDeferred (StorageBytes remaining) -> do
-                      let StorageBytes budgetBytes = budget
-                      hPutStrLn stderr ("native cache maintenance deferred: " ++ show remaining ++ " bytes remain above budget " ++ show budgetBytes)
-                    _ -> pure ()) `catch` \(_ :: IOException) -> pure ())
-                      `catch` \(_ :: CacheEscape) -> pure ()
+                then (case maintenance of
+                  MaintenanceDeferred (StorageBytes remaining) -> do
+                    let StorageBytes budgetBytes = budget
+                    hPutStrLn stderr ("native cache maintenance deferred: " ++ show remaining ++ " bytes remain above budget " ++ show budgetBytes)
+                  MaintenanceUnmeasured problem ->
+                    hPutStrLn stderr ("native cache maintenance deferred: unable to measure committed entries: " ++ problem)
+                  _ -> pure ()) `catch` \(_ :: IOException) -> pure ()
                 else cleanup
             _ -> pure ()
           else pure ()
@@ -311,7 +309,7 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
           binding <- makeBinding root key cases
           pure (reuse, observed, Just binding)
         CacheInvalid _reason -> do
-          quarantine root key
+          quarantineEntry root (cacheKeyText key)
           (reuse, observed) <- executed
           binding <- makeBinding root key cases
           pure (reuse, observed, Just binding)
@@ -814,25 +812,13 @@ removeAttempt directory =
   )
     `catch` (\(_ :: IOException) -> pure ())
 
-publishAttempt :: CacheRoot -> RunnerIdentity -> CacheKey -> DigestHex -> OwnedPath -> [ManifestCase] -> IO Bool
-publishAttempt root identity key batchSha256 temporary manifests = do
+publishAttempt :: CacheRoot -> RunnerIdentity -> CacheKey -> DigestHex -> OwnedPath -> [ManifestCase] -> MaintenanceInterval -> StorageBytes -> IO (Bool, MaintenanceResult)
+publishAttempt root identity key batchSha256 temporary manifests interval budget = do
   attempt <-
     admitDirectory (rootPath (ownedCacheRoot temporary)) (ownedRelative temporary)
       >>= maybe (failH "cache attempt directory is missing") pure
   B.writeFile (ownedPath attempt </> "manifest.json") (manifestBytes identity key batchSha256 manifests)
-  existing <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
-  case existing of
-    Just _ -> pure False
-    Nothing -> do
-      let final = ownedPath (rootPath root) </> "v1" </> cacheKeyText key
-      result <- try (renameDirectory (ownedPath attempt) final)
-      case result of
-        Right () -> pure True
-        Left (problem :: IOException) -> do
-          present <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
-          case present of
-            Just _ -> pure False
-            Nothing -> throwIO problem
+  publishPrepared root interval budget (cacheKeyText key) attempt
 
 manifestBytes :: RunnerIdentity -> CacheKey -> DigestHex -> [ManifestCase] -> B.ByteString
 manifestBytes identity key batchSha256 manifests =
@@ -879,20 +865,6 @@ uniqueDirectory base label = go (0 :: Int)
         Left (problem :: IOException)
           | attempt < 100 -> go (attempt + 1)
           | otherwise -> throwIO problem
-
-quarantine :: CacheRoot -> CacheKey -> IO ()
-quarantine root key = do
-  destinationRoot <- ownedDirectory (rootPath root) ["v1", "quarantine"]
-  entry <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
-  case entry of
-    Nothing -> pure ()
-    Just ownedEntry -> do
-      pid <- getProcessID
-      stamp <- getMonotonicTimeNSec
-      let destination =
-            ownedPath destinationRoot
-              </> (cacheKeyText key ++ "-" ++ show pid ++ "-" ++ show stamp)
-      renameDirectory (ownedPath ownedEntry) destination `catch` \(_ :: IOException) -> pure ()
 
 nativeCacheBudget :: IO StorageBytes
 nativeCacheBudget = do

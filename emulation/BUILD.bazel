@@ -2886,7 +2886,7 @@ haskell_test(
     name = "cache-directory-tests",
     size = "small",
     srcs = ["CacheDirectoryTests.hs"],
-    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
     deps = [
         ":cache-directory",
         "//host:base",

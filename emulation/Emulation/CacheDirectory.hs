@@ -19,25 +19,28 @@ module Emulation.CacheDirectory
   , readOwnedRegular
   , withCacheFlight
   , MaintenanceInterval (..)
+  , publishPrepared
+  , quarantineEntry
   , MaintenanceResult (..)
   , touchManifest
   , pruneCacheRoot
   ) where
 
 import Control.Concurrent (threadDelay)
-import Control.Exception (Exception, IOException, bracket, catch, onException, throwIO)
+import Control.Exception (Exception, IOException, bracket, bracketOnError, catch, onException, throwIO, try)
 import Control.Monad (forM, when)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
 import Data.List (isPrefixOf, sortOn)
-import Data.Maybe (catMaybes)
 import Data.Time.Clock.POSIX (POSIXTime, getPOSIXTime)
 import Foreign.C.Error (eAGAIN, eWOULDBLOCK, getErrno, throwErrno)
 import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import FujiAF.Host (ensure, failH, readRegularWith)
 import FujiAF.StorageBudget (StorageBytes (..))
-import System.Directory (canonicalizePath, createDirectoryIfMissing, listDirectory, removeDirectoryRecursive, renameDirectory)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, listDirectory, removeDirectoryRecursive, removeFile, renameDirectory, renameFile)
 import System.FilePath (addTrailingPathSeparator, (</>))
+import System.IO (hClose, openBinaryTempFile)
 import System.IO.Error (isAlreadyExistsError, isDoesNotExistError, tryIOError)
 import System.Posix.Files (fileSize, getSymbolicLinkStatus, isDirectory, isRegularFile, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
 import System.Posix.IO (FdOption (CloseOnExec), OpenFileFlags (creat), OpenMode (ReadWrite), closeFd, defaultFileFlags, openFd, setFdOption)
@@ -187,13 +190,14 @@ tryLock label (Fd descriptor) = do
       then pure False
       else throwErrno label
 
+waitLock :: String -> Fd -> IO ()
+waitLock label fd = do
+  acquired <- tryLock label fd
+  if acquired then pure () else threadDelay 10000 >> waitLock label fd
+
 withCacheFlight :: CacheRoot -> FilePath -> IO a -> IO a
 withCacheFlight root name action =
-  bracket (openFlight root name) closeFd $ \fd -> wait fd >> action
-  where
-    wait fd = do
-      acquired <- tryLock "native cache flock" fd
-      if acquired then pure () else threadDelay 10000 >> wait fd
+  bracket (openFlight root name) closeFd $ \fd -> waitLock "native cache flock" fd >> action
 
 -- A publisher holds its own flight before attempting the prune lock.
 -- Maintenance must never wait for a candidate flight while holding that lock.
@@ -209,6 +213,7 @@ data MaintenanceResult
   = MaintenanceSkipped
   | MaintenanceComplete
   | MaintenanceDeferred StorageBytes
+  | MaintenanceUnmeasured String
   deriving (Eq, Show)
 
 touchManifest :: OwnedPath -> IO ()
@@ -234,86 +239,155 @@ addBytes (StorageBytes left) (StorageBytes right) = StorageBytes (left + right)
 subtractBytes :: StorageBytes -> StorageBytes -> StorageBytes
 subtractBytes (StorageBytes left) (StorageBytes right) = StorageBytes (left - right)
 
+withRootLock :: CacheRoot -> (OwnedPath -> IO a) -> IO a
+withRootLock root action = do
+  version <- ownedDirectory (rootPath root) ["v1"]
+  bracket (openLock (ownedPath version </> ".prune-lock")) closeFd $ \fd ->
+    waitLock "native cache prune flock" fd >> action version
+
+-- Publish under the same lock as the completed byte accounting. The caller
+-- holds its key flight; reports and attempt contents were prepared beforehand.
+publishPrepared :: CacheRoot -> MaintenanceInterval -> StorageBytes -> FilePath -> OwnedPath -> IO (Bool, MaintenanceResult)
+publishPrepared root interval budget key temporary = withRootLock root $ \version -> do
+  attempt <- requireDirectory (rootPath (ownedCacheRoot temporary)) (ownedRelative temporary)
+  existing <- admitDirectory version [key]
+  case existing of
+    Just _ -> pure (False, MaintenanceSkipped)
+    Nothing -> do
+      recent <- recentStamp version interval
+      invalidateStamp version
+      let final = ownedPath version </> key
+      result <- try (renameDirectory (ownedPath attempt) final)
+      case result of
+        Left (problem :: IOException) -> do
+          present <- admitDirectory version [key]
+          case present of
+            Just _ -> pure (False, MaintenanceSkipped)
+            Nothing -> throwIO problem
+        Right () -> do
+          measured <- measureMaintenance $ do
+            case recent of
+              Nothing -> pruneMeasured root version budget key
+              Just (previous, sampledAt) -> do
+                added <- prunedBytes <$> prunedEntry version key
+                let total = addBytes previous added
+                if total <= budget
+                  then writeStamp version total sampledAt >> pure MaintenanceComplete
+                  else pruneMeasured root version budget key
+          pure (True, measured)
+
+quarantineEntry :: CacheRoot -> FilePath -> IO ()
+quarantineEntry root key = withRootLock root $ \version -> do
+  destinationRoot <- ownedDirectory version ["quarantine"]
+  entry <- admitDirectory version [key]
+  case entry of
+    Nothing -> pure ()
+    Just ownedEntry -> do
+      invalidateStamp version
+      pid <- getProcessID
+      stamp <- getMonotonicTimeNSec
+      let destination = ownedPath destinationRoot </> (key ++ "-" ++ show pid ++ "-" ++ show stamp)
+      renameDirectory (ownedPath ownedEntry) destination `catch` \(_ :: IOException) -> pure ()
+
 pruneCacheRoot :: CacheRoot -> MaintenanceInterval -> StorageBytes -> FilePath -> IO MaintenanceResult
 pruneCacheRoot root interval budget publishedKey = do
   version <- ownedDirectory (rootPath root) ["v1"]
   bracket (openLock (ownedPath version </> ".prune-lock")) closeFd $ \fd -> do
     acquired <- tryLock "native cache prune flock" fd
-    if not acquired then pure MaintenanceSkipped else do
-      recent <- stampRecent version interval
-      if recent then pure MaintenanceSkipped else do
-        entries <- prunedEntries version
-        remaining <- evictEntries root version budget
-          (foldr (addBytes . prunedBytes) zeroBytes entries)
-          [ item
-          | item <- sortOn (\entry -> (prunedModified entry, prunedName entry)) entries
-          , prunedName item /= publishedKey
-          ]
-        if remaining <= budget
-          then writeStamp version >> pure MaintenanceComplete
-          else pure (MaintenanceDeferred remaining)
+    if not acquired then pure MaintenanceSkipped else measureMaintenance $ do
+      recent <- recentStamp version interval
+      case recent of
+        Just (previous, _) | previous <= budget -> pure MaintenanceSkipped
+        _ -> invalidateStamp version >> pruneMeasured root version budget publishedKey
 
-stampRecent :: OwnedPath -> MaintenanceInterval -> IO Bool
-stampRecent version (MaintenanceInterval interval)
-  | interval <= 0 = pure False
+measureMaintenance :: IO MaintenanceResult -> IO MaintenanceResult
+measureMaintenance action =
+  (action `catch` \(problem :: IOException) -> pure (MaintenanceUnmeasured (show problem)))
+    `catch` \(problem :: CacheEscape) -> pure (MaintenanceUnmeasured (show problem))
+
+pruneMeasured :: CacheRoot -> OwnedPath -> StorageBytes -> FilePath -> IO MaintenanceResult
+pruneMeasured root version budget publishedKey = do
+  entries <- prunedEntries version
+  remaining <- evictEntries root version budget
+    (foldr (addBytes . prunedBytes) zeroBytes entries)
+    [ item
+    | item <- sortOn (\entry -> (prunedModified entry, prunedName entry)) entries
+    , prunedName item /= publishedKey
+    ]
+  if remaining <= budget then do
+    now <- getPOSIXTime
+    writeStamp version remaining now
+    pure MaintenanceComplete
+  else pure (MaintenanceDeferred remaining)
+
+recentStamp :: OwnedPath -> MaintenanceInterval -> IO (Maybe (StorageBytes, POSIXTime))
+recentStamp version (MaintenanceInterval interval)
+  | interval <= 0 = pure Nothing
   | otherwise = do
       let path = ownedPath version </> ".prune-stamp"
       now <- getPOSIXTime
       status <- tryIOError (getSymbolicLinkStatus path)
       case status of
-        Left problem | isDoesNotExistError problem -> pure False
+        Left problem | isDoesNotExistError problem -> pure Nothing
         Left problem -> throwIO problem
         Right entry -> do
           when (isSymbolicLink entry) (refuseEscape ("cache file is a symbolic link: " ++ path))
-          pure (now - modificationTimeHiRes entry < interval)
+          let sampledAt = modificationTimeHiRes entry
+          if now - sampledAt >= interval then pure Nothing else do
+            content <- try (readOwnedRegular version ".prune-stamp" 128)
+            pure $ case content of
+              Left (_ :: IOException) -> Nothing
+              Right bytes -> case BC.readInteger bytes of
+                Just (total, ending) | total >= 0 && ending == B.singleton 10 -> Just (StorageBytes total, sampledAt)
+                _ -> Nothing
 
-writeStamp :: OwnedPath -> IO ()
-writeStamp version = do
+invalidateStamp :: OwnedPath -> IO ()
+invalidateStamp version = do
   let path = ownedPath version </> ".prune-stamp"
   status <- tryIOError (getSymbolicLinkStatus path)
   case status of
     Left problem | isDoesNotExistError problem -> pure ()
     Left problem -> throwIO problem
-    Right entry -> when (isSymbolicLink entry) (refuseEscape ("cache file is a symbolic link: " ++ path))
-  B.writeFile path B.empty
-  now <- getPOSIXTime
-  setFileTimesHiRes path now now
+    Right entry -> do
+      when (isSymbolicLink entry) (refuseEscape ("cache file is a symbolic link: " ++ path))
+      removeFile path
+
+writeStamp :: OwnedPath -> StorageBytes -> POSIXTime -> IO ()
+writeStamp version (StorageBytes bytes) sampledAt =
+  bracketOnError
+    (openBinaryTempFile (ownedPath version) ".prune-stamp-")
+    (\(path, handle) -> do
+      hClose handle `catch` \(_ :: IOException) -> pure ()
+      removeFile path `catch` \(_ :: IOException) -> pure ())
+    (\(path, handle) -> do
+      B.hPut handle (BC.pack (show bytes ++ "\n"))
+      hClose handle
+      setFileTimesHiRes path sampledAt sampledAt
+      renameFile path (ownedPath version </> ".prune-stamp"))
 
 prunedEntries :: OwnedPath -> IO [CacheEntry]
 prunedEntries version = do
   names <- listDirectory (ownedPath version)
-  fmap catMaybes . forM names $ \name ->
-    if name == "tmp" || name == "quarantine" || "." `isPrefixOf` name
-      then pure Nothing
-      else prunedEntry version name
+  forM [name | name <- names, name /= "tmp", name /= "quarantine", not ("." `isPrefixOf` name)] (prunedEntry version)
 
-prunedEntry :: OwnedPath -> FilePath -> IO (Maybe CacheEntry)
+prunedEntry :: OwnedPath -> FilePath -> IO CacheEntry
 prunedEntry version name = do
-  let path = ownedPath version </> name
-  status <- tryIOError (getSymbolicLinkStatus path)
-  case status of
-    Right entry | isDirectory entry -> do
-      manifest <- tryIOError (getSymbolicLinkStatus (path </> "manifest.json"))
-      case manifest of
-        Right found | isRegularFile found && not (isSymbolicLink found) -> do
-          bytes <- measureEntry path
-          pure (Just (CacheEntry name bytes (modificationTimeHiRes found)))
-        _ -> pure Nothing
-    _ -> pure Nothing
+  entry <- requireDirectory version [name]
+  let path = ownedPath entry
+  manifest <- getSymbolicLinkStatus (path </> "manifest.json")
+  ensure (isRegularFile manifest && not (isSymbolicLink manifest)) "cache entry manifest is not regular"
+  bytes <- measureEntry path
+  pure (CacheEntry name bytes (modificationTimeHiRes manifest))
 
 measureEntry :: FilePath -> IO StorageBytes
 measureEntry path = do
-  status <- tryIOError (getSymbolicLinkStatus path)
-  case status of
-    Left _ -> pure zeroBytes
-    Right entry
-      | isDirectory entry -> do
-          names <- tryIOError (listDirectory path)
-          case names of
-            Left _ -> pure zeroBytes
-            Right children -> foldr addBytes zeroBytes <$> mapM (measureEntry . (path </>)) children
-      | isRegularFile entry -> pure (StorageBytes (fromIntegral (fileSize entry)))
-      | otherwise -> pure zeroBytes
+  entry <- getSymbolicLinkStatus path
+  if isDirectory entry then do
+    names <- listDirectory path
+    foldr addBytes zeroBytes <$> mapM (measureEntry . (path </>)) names
+  else if isRegularFile entry
+    then pure (StorageBytes (fromIntegral (fileSize entry)))
+    else failH ("cache entry contains a nonregular file: " ++ path)
 
 evictEntries :: CacheRoot -> OwnedPath -> StorageBytes -> StorageBytes -> [CacheEntry] -> IO StorageBytes
 evictEntries root version budget total candidates
@@ -322,20 +396,17 @@ evictEntries root version budget total candidates
       [] -> pure total
       candidate : rest -> do
         result <- tryCacheFlight root (prunedName candidate) $ do
-          current <- prunedEntry version (prunedName candidate)
+          found <- prunedEntry version (prunedName candidate)
           let withoutCandidate = subtractBytes total (prunedBytes candidate)
-          case current of
-            Nothing -> pure withoutCandidate
-            Just found -> do
-              let adjusted = addBytes withoutCandidate (prunedBytes found)
-              -- A refreshed or replaced entry is no longer the observed LRU candidate.
-              if found /= candidate || adjusted <= budget then pure adjusted else do
-                moved <- moveEntryToTmp version (prunedName candidate)
-                case moved of
-                  Just destination -> do
-                    removeDirectoryRecursive destination `catch` \(_ :: IOException) -> pure ()
-                    pure withoutCandidate
-                  Nothing -> pure adjusted
+              adjusted = addBytes withoutCandidate (prunedBytes found)
+          -- A refreshed or replaced entry is no longer the observed LRU candidate.
+          if found /= candidate || adjusted <= budget then pure adjusted else do
+            moved <- moveEntryToTmp version (prunedName candidate)
+            case moved of
+              Just destination -> do
+                removeDirectoryRecursive destination `catch` \(_ :: IOException) -> pure ()
+                pure withoutCandidate
+              Nothing -> pure adjusted
         evictEntries root version budget (maybe total id result) rest
 
 moveEntryToTmp :: OwnedPath -> FilePath -> IO (Maybe FilePath)
