@@ -341,6 +341,9 @@ impl FileCpu {
     pub(crate) fn is_open(&self, entry: &Entry) -> bool {
         self.files.iter().flatten().any(|file| file.entry.location == entry.location)
     }
+    pub(crate) fn has_writer(&self, entry: &Entry) -> bool {
+        self.files.iter().flatten().any(|file| file.entry.location == entry.location && file.mode != OpenMode::Read)
+    }
     pub fn open(&mut self, io: &mut impl SectorIo, mut entry: Entry, mode: OpenMode) -> Result<FileHandle, FileError> {
         validate(&self.layout, io)?;
         if self.write_state.0 & 1 != 0 { return Err(FileError::Device(FormatError::Device(1))); }

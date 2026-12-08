@@ -727,6 +727,78 @@ fn sector_worker_creates_appends_and_reopens_dcf_files() {
 }
 
 #[test]
+fn playback_requests_require_selection_after_same_slot_replacement_and_refuse_active_writer() {
+    use crate::filesystem_worker::{FileCompletion, FileRequest, PlaybackFileService, SectorFileWorker, WorkerReply,
+        completion::{translate, RawStatus}};
+    fn completed<I: SectorIo>(service: &mut PlaybackFileService<'_, '_, I>, request: FileRequest<'_>) -> FileCompletion {
+        let mut response = None;
+        service.submit(request, |completion| response = Some(completion));
+        response.unwrap()
+    }
+
+    let (layout, mut image) = fat_image(FatKind::Fat16, false);
+    let mut io = HostVolume::adopt(&mut image, 512).unwrap();
+    let drive = Drive::parse(b'A').unwrap();
+    let catalog = Catalog::new(&mut io, layout, drive).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let path = MediaPath::parse("A:/PHOTO.JPG").unwrap();
+    let previous = {
+        let mut playback = worker.playback();
+        let FileCompletion::Selected(reply) = completed(&mut playback, FileRequest::Select(&path)) else { panic!() };
+        assert_eq!(reply.status, Ok(translate(RawStatus(0))));
+        reply.value.unwrap()
+    };
+    assert_eq!(worker.delete("A:/PHOTO.JPG").status, Ok(translate(RawStatus(0))));
+    let opened = worker.create_exclusive(&path);
+    assert_eq!(opened.status, Ok(translate(RawStatus(0))));
+    let handle = opened.value.unwrap();
+    assert_eq!(worker.write(handle, b"replacement").status, Ok(translate(RawStatus(0))));
+    assert_eq!(worker.close(handle).status, Ok(translate(RawStatus(0))));
+    let replacement = worker.catalog().resolve(&path).unwrap();
+    assert_eq!(previous.location, replacement.location);
+    assert_ne!(previous.size, replacement.size);
+    let replacement_image = worker.catalog().io().bytes().to_vec();
+    {
+        let mut playback = worker.playback();
+        // No selection token escaped the old service, even though the path
+        // and physical record location have been reused.
+        assert_eq!(completed(&mut playback, FileRequest::Protect { protected: true, cancelled: false }),
+            FileCompletion::Protected(WorkerReply { value: None, status: Err(CatalogError::NotFound) }));
+        assert_eq!(completed(&mut playback, FileRequest::Select(&path)),
+            FileCompletion::Selected(WorkerReply { value: Some(replacement), status: Ok(translate(RawStatus(0))) }));
+        let missing = MediaPath::parse("A:/NOFILE.JPG").unwrap();
+        assert_eq!(completed(&mut playback, FileRequest::Select(&missing)),
+            FileCompletion::Selected(WorkerReply { value: None, status: Err(CatalogError::NotFound) }));
+        assert_eq!(completed(&mut playback, FileRequest::Protect { protected: true, cancelled: false }),
+            FileCompletion::Protected(WorkerReply { value: None, status: Err(CatalogError::NotFound) }));
+    }
+    assert_eq!(worker.catalog().io().bytes(), &replacement_image);
+    assert_eq!(worker.catalog().resolve(&path).unwrap(), replacement);
+    let writer = worker.open("A:/PHOTO.JPG", OpenMode::Append).value.unwrap();
+    {
+        let mut playback = worker.playback();
+        assert_eq!(completed(&mut playback, FileRequest::Select(&path)),
+            FileCompletion::Selected(WorkerReply { value: Some(replacement), status: Ok(translate(RawStatus(0))) }));
+        assert_eq!(completed(&mut playback, FileRequest::Protect { protected: true, cancelled: false }),
+            FileCompletion::Protected(WorkerReply { value: None, status: Err(CatalogError::FileInUse) }));
+        assert_eq!(completed(&mut playback, FileRequest::Close(writer)),
+            FileCompletion::Closed(WorkerReply { value: 0, status: Ok(translate(RawStatus(FileError::WrongMode.status()))) }));
+    }
+    assert_eq!(worker.close(writer).status, Ok(translate(RawStatus(0))));
+    assert_eq!(worker.catalog().resolve(&path).unwrap(), replacement);
+    assert_eq!(worker.catalog().io().bytes(), &replacement_image);
+    {
+        let mut playback = worker.playback();
+        assert_eq!(completed(&mut playback, FileRequest::Select(&path)),
+            FileCompletion::Selected(WorkerReply { value: Some(replacement), status: Ok(translate(RawStatus(0))) }));
+        let FileCompletion::Protected(reply) = completed(&mut playback, FileRequest::Protect { protected: true, cancelled: false }) else { panic!() };
+        assert_eq!(reply.status, Ok(translate(RawStatus(0))));
+        assert!(reply.value.unwrap().attributes.protected());
+    }
+    assert!(worker.catalog().resolve(&path).unwrap().attributes.protected());
+}
+
+#[test]
 fn sector_worker_reports_partial_write_and_consumes_failed_close() {
     use crate::filesystem_worker::{SectorFileWorker, completion::{ClientStatus, MediaReport}};
     let (layout, mut image) = fat_image(FatKind::Fat16, false);

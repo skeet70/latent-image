@@ -167,6 +167,8 @@ main = do
         frameArgs frame = [root </> filename frame, show (width frame), show (height frame)]
         invoke operation input output selected =
           runTool probe ([operation, input, output] ++ concatMap frameArgs selected)
+        invokeSelected operation input output target selected =
+          runTool probe ([operation, input, output, "A:/DCIM/100_FUJI/" ++ target] ++ concatMap frameArgs selected)
     forM_ (frames ++ saveFrames) (makeFrame ffmpeg root)
     B.writeFile (root </> "NOTE.TXT") "independent non-JPEG marker\n"
     _ <- runTool mformat (["-i", original, "-C"] ++ formatArgs ++ ["::"])
@@ -184,7 +186,14 @@ main = do
     check "initial frames are not protected" (all ('R' `notElem`) beforeFlags)
     extractAll mcopy root original "original" names
 
-    putStr =<< invoke "protect" original protected frames
+    let played = root </> "played.img"
+        cancelledProtection = root </> "cancelled-protection.img"
+    putStr =<< invoke "play-requests" original played frames
+    check "completed typed PLAY requests leave every image byte unchanged" . (== before) =<< B.readFile played
+    putStr =<< invokeSelected "cancel-protection-request" original cancelledProtection "DSCF0002.JPG" frames
+    check "metadata cancellation before protection leaves every image byte unchanged" . (== before) =<< B.readFile cancelledProtection
+
+    putStr =<< invokeSelected "protect" original protected "DSCF0002.JPG" frames
     (protectedBytes, protectedVolume) <- mountFixture probe protected
     check "protected media has the same parsed geometry" (protectedVolume == volume)
     offset <- oneProtectionBit before protectedBytes
@@ -193,7 +202,7 @@ main = do
     check "mtools sees protection of only the selected second JPEG" (afterFlags == expectedFlags)
     extractAll mcopy root protected "protected" names
 
-    putStr =<< invoke "unprotect" protected restored frames
+    putStr =<< invokeSelected "unprotect" protected restored "DSCF0002.JPG" frames
     (restoredBytes, restoredVolume) <- mountFixture probe restored
     check "unprotected media has the same parsed geometry" (restoredVolume == volume)
     check "unprotect restores the complete original image" (restoredBytes == before)
@@ -229,14 +238,14 @@ main = do
         savedRestored = root </> "numbered-restored.img"
         allFrames = frames ++ saveFrames
     (sessionBytes, sessionVolume) <- mountFixture probe savedBySession
-    putStr =<< invoke "protect" savedBySession savedProtected allFrames
+    putStr =<< invokeSelected "protect" savedBySession savedProtected "DSCF0004.JPG" allFrames
     (sessionProtected, sessionProtectedVolume) <- mountFixture probe savedProtected
     check "numbered protection preserves mounted geometry" (sessionProtectedVolume == sessionVolume)
     _ <- oneProtectionBit sessionBytes sessionProtected
     numberedFlags <- attributes mattrib savedProtected savedNames
     check "mtools sees protection on the first newly numbered file only" (numberedFlags == beforeFlags ++ ["AR", "A"])
     extractAll mcopy root savedProtected "numbered-protected" savedNames
-    putStr =<< invoke "unprotect" savedProtected savedRestored allFrames
+    putStr =<< invokeSelected "unprotect" savedProtected savedRestored "DSCF0004.JPG" allFrames
     (sessionRestored, _) <- mountFixture probe savedRestored
     check "numbered protection round-trip restores the whole image" (sessionRestored == sessionBytes)
 
