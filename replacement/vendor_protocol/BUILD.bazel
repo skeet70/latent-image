@@ -275,6 +275,36 @@ haskell_test(
 )
 
 genrule(
+    name = "movie-fixture-check",
+    srcs = ["movie_fixture/probe.rs", ":core-host"] + _DEPS,
+    outs = ["movie-fixture-check-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=movie_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location movie_fixture/probe.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_MOVIE_FIXTURE_TOOLS = [
+    ":movie-fixture-check",
+    "@lab_mtools//:bin/mformat",
+    "@lab_mtools//:bin/mmd",
+    "@lab_mtools//:bin/mcopy",
+    "@lab_mtools//:bin/mdir",
+    "@lab_ffmpeg//:bin/ffmpeg",
+    "@lab_ffmpeg//:bin/ffprobe",
+]
+
+haskell_test(
+    name = "movie-fixture-tests",
+    size = "small",
+    srcs = ["movie_fixture/MovieFixtureTests.hs"],
+    main_file = "movie_fixture/MovieFixtureTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _MOVIE_FIXTURE_TOOLS],
+    data = _MOVIE_FIXTURE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base", "//host:bytestring", "//host:directory", "//host:filepath", "//host:process"],
+)
+
+genrule(
     name = "prepared-raf-save-check",
     srcs = ["prepared_raf_fixture.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
     outs = ["prepared-raf-save-check-bin"],

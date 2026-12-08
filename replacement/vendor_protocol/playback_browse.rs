@@ -1,6 +1,7 @@
-//! Portable single-directory JPG/RAF file browsing. The caller supplies a catalog directory
-//! and may choose an initial full filename; otherwise the final photo in catalog traversal
-//! order is selected. Same-stem JPG and RAF entries remain distinct.
+//! Portable single-directory media views. Photos admit JPG and RAF; Movies
+//! separately admits MOV for read-only inspection and streaming. The caller
+//! supplies a directory and optional full filename; otherwise the final
+//! admitted entry in catalog order is selected. Same-stem entries remain distinct.
 //! The queue-4 consumer and source workspace classify and prepare requests for the retained
 //! dispatcher; they do not identify a catalog directory or photo, or publish completion of
 //! a protection write. Those joins, key events and stock DCF ordering are not established here.
@@ -21,99 +22,122 @@ pub enum PhotoSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PhotoError {
+pub enum BrowseError {
     Catalog(CatalogError),
     Media(MediaError),
     EmbeddedUnavailable,
     PreviewUnavailable,
 }
 
-impl From<CatalogError> for PhotoError {
+impl From<CatalogError> for BrowseError {
     fn from(error: CatalogError) -> Self { Self::Catalog(error) }
 }
 
-impl From<MediaError> for PhotoError {
+impl From<MediaError> for BrowseError {
     fn from(error: MediaError) -> Self { Self::Media(error) }
 }
 
-impl From<FileError> for PhotoError {
+impl From<FileError> for BrowseError {
     fn from(error: FileError) -> Self { Self::Media(MediaError::File(error)) }
 }
 
-// The extension chooses the metadata parser, not a proof of format or content.
-fn photo_format(name: &EntryName) -> Option<MediaFormat> {
-    match name.units() {
-        [.., 46, 74 | 106, 80 | 112, 71 | 103] => Some(MediaFormat::Jpeg),
-        [.., 46, 82 | 114, 65 | 97, 70 | 102] => Some(MediaFormat::Raf),
-        _ => None,
+#[derive(Clone, Copy)]
+enum BrowseKind { Photos, Movies }
+impl BrowseKind {
+    // The extension selects a parser, not proof of format or content.
+    fn format(self, name: &EntryName) -> Option<MediaFormat> {
+        match (self, name.units()) {
+            (Self::Photos, [.., 46, 74 | 106, 80 | 112, 71 | 103]) => Some(MediaFormat::Jpeg),
+            (Self::Photos, [.., 46, 82 | 114, 65 | 97, 70 | 102]) => Some(MediaFormat::Raf),
+            (Self::Movies, [.., 46, 77 | 109, 79 | 111, 86 | 118]) => Some(MediaFormat::Movie),
+            _ => None,
+        }
+    }
+    fn next<I: SectorIo>(self, scan: &mut Scan<'_, '_, I>) -> Result<Option<Entry>, CatalogError> {
+        while let Some(entry) = scan.next()? {
+            if self.format(&entry.name).is_some() { return Ok(Some(entry)); }
+        }
+        Ok(None)
     }
 }
 
-fn next_photo<I: SectorIo>(scan: &mut Scan<'_, '_, I>) -> Result<Option<Entry>, CatalogError> {
-    while let Some(entry) = scan.next()? {
-        if photo_format(&entry.name).is_some() { return Ok(Some(entry)); }
-    }
-    Ok(None)
-}
-
-/// The cursor owns only the selected name, never file metadata or a second catalog.
-pub struct PlaybackBrowse {
+/// One directory cursor. No metadata storage or second catalog.
+struct BrowseCursor {
     directory: MediaPath,
     selected: Option<EntryName>,
+    kind: BrowseKind,
 }
-
-impl PlaybackBrowse {
-    pub fn open<I: SectorIo>(catalog: &mut Catalog<'_, I>, directory: MediaPath,
-        initial: Option<&EntryName>) -> Result<Self, CatalogError> {
-        let mut browse = Self { directory, selected: None };
+impl BrowseCursor {
+    fn open<I: SectorIo>(catalog: &mut Catalog<'_, I>, directory: MediaPath,
+        initial: Option<&EntryName>, kind: BrowseKind) -> Result<Self, CatalogError> {
+        let mut browse = Self { directory, selected: None, kind };
         if let Some(name) = initial {
             browse.select(catalog, name)?;
         } else {
             let mut scan = catalog.scan(&directory, Pattern::all(), EntryFilter::Files)?;
-            while let Some(entry) = next_photo(&mut scan)? {
+            while let Some(entry) = kind.next(&mut scan)? {
                 browse.selected = Some(entry.name);
             }
         }
         Ok(browse)
     }
 
-    fn image<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>, name: &EntryName) -> Result<Entry, CatalogError> {
+    fn entry<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>, name: &EntryName) -> Result<Entry, CatalogError> {
         let entry = catalog.resolve(&self.directory.join(name)?)?;
-        if entry.attributes.directory() || photo_format(&entry.name).is_none() {
+        if entry.attributes.directory() || self.kind.format(&entry.name).is_none() {
             return Err(CatalogError::NotFound);
         }
         Ok(entry)
     }
 
-    pub fn current<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>) -> Result<Option<Entry>, CatalogError> {
-        self.selected.as_ref().map(|name| self.image(catalog, name)).transpose()
+    fn current<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>) -> Result<Option<Entry>, CatalogError> {
+        self.selected.as_ref().map(|name| self.entry(catalog, name)).transpose()
     }
 
     /// Select by file identity, for example when returning from a frame chooser.
-    pub fn select<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, name: &EntryName) -> Result<Entry, CatalogError> {
-        let entry = self.image(catalog, name)?;
+    fn select<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, name: &EntryName) -> Result<Entry, CatalogError> {
+        let entry = self.entry(catalog, name)?;
         self.selected = Some(entry.name);
         Ok(entry)
     }
 
-    /// Move to the adjacent photo. At either catalog boundary return None and retain the cursor.
+    /// Move to the adjacent admitted entry. At either boundary return None and retain the cursor.
     /// A missing current file is an error, not a boundary.
-    pub fn step<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, direction: Direction) -> Result<Option<Entry>, CatalogError> {
+    fn step<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, direction: Direction) -> Result<Option<Entry>, CatalogError> {
         let Some(selected) = self.selected else { return Ok(None); };
         let mut scan = catalog.scan(&self.directory, Pattern::all(), EntryFilter::Files)?;
         let mut previous = None;
         let adjacent = loop {
-            let Some(entry) = next_photo(&mut scan)? else { return Err(CatalogError::NotFound); };
+            let Some(entry) = self.kind.next(&mut scan)? else { return Err(CatalogError::NotFound); };
             if entry.name == selected {
                 break match direction {
                     Direction::Previous => previous,
-                    Direction::Next => next_photo(&mut scan)?,
+                    Direction::Next => self.kind.next(&mut scan)?,
                 };
             }
             if direction == Direction::Previous { previous = Some(entry); }
         };
         if let Some(entry) = &adjacent { self.selected = Some(entry.name); }
         Ok(adjacent)
+    }
+}
+
+/// Single-directory photo cursor. MOV files are never admitted to photo
+/// selection or its protect/FRAME erase operations.
+pub struct PlaybackBrowse(BrowseCursor);
+impl PlaybackBrowse {
+    pub fn open<I: SectorIo>(catalog: &mut Catalog<'_, I>, directory: MediaPath,
+        initial: Option<&EntryName>) -> Result<Self, CatalogError> {
+        BrowseCursor::open(catalog, directory, initial, BrowseKind::Photos).map(Self)
+    }
+    pub fn current<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>) -> Result<Option<Entry>, CatalogError> {
+        self.0.current(catalog)
+    }
+    pub fn select<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, name: &EntryName) -> Result<Entry, CatalogError> {
+        self.0.select(catalog, name)
+    }
+    pub fn step<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, direction: Direction) -> Result<Option<Entry>, CatalogError> {
+        self.0.step(catalog, direction)
     }
 
     /// Confirm protection without changing the browse cursor.
@@ -122,7 +146,7 @@ impl PlaybackBrowse {
     }
 
     fn selected_path(&self) -> Result<MediaPath, CatalogError> {
-        self.directory.join(self.selected.as_ref().ok_or(CatalogError::NotFound)?)
+        self.0.directory.join(self.0.selected.as_ref().ok_or(CatalogError::NotFound)?)
     }
 
     /// Enter the ordinary FRAME erase operation, borrowing the same worker
@@ -134,19 +158,43 @@ impl PlaybackBrowse {
 
     /// Borrow the selected frame, shared file table and catalog's sector provider until close.
     pub fn open_current<'a, I: SectorIo>(&'a self, catalog: &'a mut Catalog<'_, I>,
-        files: &'a mut FileCpu) -> Result<PhotoReader<'a, I>, CatalogError> {
+        files: &'a mut FileCpu) -> Result<MediaReader<'a, I>, CatalogError> {
         let entry = self.current(catalog)?.ok_or(CatalogError::NotFound)?;
-        PhotoReader::open(files, catalog.io(), entry).map_err(CatalogError::File)
+        MediaReader::open(files, catalog.io(), entry).map_err(CatalogError::File)
     }
 
     /// Inspect the current file with the shared media parser and borrow its identity and volume.
     /// The metadata is header information, not validation of decoded image pixels.
     pub fn inspect_current<'a, I: SectorIo>(&'a self, catalog: &'a mut Catalog<'_, I>,
-        files: &'a mut FileCpu, scratch: &mut [u8]) -> Result<SelectedPhoto<'a, I>, PhotoError> {
+        files: &'a mut FileCpu, scratch: &mut [u8]) -> Result<SelectedPhoto<'a, I>, BrowseError> {
         let entry = self.current(catalog)?.ok_or(CatalogError::NotFound)?;
-        let format = photo_format(&entry.name).ok_or(CatalogError::NotFound)?;
-        let information = media_parser::metadata(files, catalog, entry, format, scratch)?;
-        Ok(SelectedPhoto { entry, information, files, io: catalog.io() })
+        let format = self.0.kind.format(&entry.name).ok_or(CatalogError::NotFound)?;
+        SelectedEntry::inspect(catalog, files, entry, format, scratch).map(SelectedPhoto)
+    }
+}
+
+/// Read-only view of MOV entries in the supplied directory. It owns no movie
+/// decoding, playback transport, global search index, or photo mutations.
+pub struct MovieBrowse(BrowseCursor);
+impl MovieBrowse {
+    pub fn open<I: SectorIo>(catalog: &mut Catalog<'_, I>, directory: MediaPath,
+        initial: Option<&EntryName>) -> Result<Self, CatalogError> {
+        BrowseCursor::open(catalog, directory, initial, BrowseKind::Movies).map(Self)
+    }
+    pub fn current<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>) -> Result<Option<Entry>, CatalogError> {
+        self.0.current(catalog)
+    }
+    pub fn select<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, name: &EntryName) -> Result<Entry, CatalogError> {
+        self.0.select(catalog, name)
+    }
+    pub fn step<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, direction: Direction) -> Result<Option<Entry>, CatalogError> {
+        self.0.step(catalog, direction)
+    }
+    /// An extension match alone is not successful movie inspection.
+    pub fn inspect_current<'a, I: SectorIo>(&'a self, catalog: &'a mut Catalog<'_, I>,
+        files: &'a mut FileCpu, scratch: &mut [u8]) -> Result<SelectedMovie<'a, I>, BrowseError> {
+        let entry = self.current(catalog)?.ok_or(CatalogError::NotFound)?;
+        SelectedEntry::inspect(catalog, files, entry, MediaFormat::Movie, scratch).map(SelectedMovie)
     }
 }
 
@@ -177,7 +225,7 @@ impl<I: SectorIo> FrameErase<'_, '_, '_, I> {
         let path = self.browse.selected_path()?;
         let reply = self.worker.delete_path(&path);
         if matches!(reply.status, Ok(translation) if translation.status == ClientStatus::OK) {
-            self.browse.selected = None;
+            self.browse.0.selected = None;
         }
         Ok(reply)
     }
@@ -186,12 +234,35 @@ impl<I: SectorIo> FrameErase<'_, '_, '_, I> {
     pub fn leave(self) {}
 }
 
-/// Metadata and source selection remain attached to the same catalog entry and volume.
-pub struct SelectedPhoto<'a, I: SectorIo> {
+/// The inspected identity, metadata and borrowed file/sector providers.
+struct SelectedEntry<'a, I: SectorIo> {
     entry: Entry,
     information: MediaMetadata,
     files: &'a mut FileCpu,
     io: &'a mut I,
+}
+impl<'a, I: SectorIo> SelectedEntry<'a, I> {
+    fn inspect(catalog: &'a mut Catalog<'_, I>, files: &'a mut FileCpu,
+        entry: Entry, format: MediaFormat, scratch: &mut [u8]) -> Result<Self, BrowseError> {
+        let information = media_parser::metadata(files, catalog, entry, format, scratch)?;
+        Ok(Self { entry, information, files, io: catalog.io() })
+    }
+    fn open_full(&mut self) -> Result<MediaReader<'_, I>, BrowseError> {
+        Ok(MediaReader::open(self.files, self.io, self.entry)?)
+    }
+}
+
+/// An inspected photo with access to its original or validated image ranges.
+pub struct SelectedPhoto<'a, I: SectorIo>(SelectedEntry<'a, I>);
+
+/// An inspected movie with access only to its complete original file.
+pub struct SelectedMovie<'a, I: SectorIo>(SelectedEntry<'a, I>);
+impl<I: SectorIo> SelectedMovie<'_, I> {
+    pub fn entry(&self) -> &Entry { &self.0.entry }
+    pub fn information(&self) -> &MediaMetadata { &self.0.information }
+    pub fn open_source(&mut self) -> Result<MediaReader<'_, I>, BrowseError> {
+        self.0.open_full()
+    }
 }
 
 fn range_end(range: ThumbRange) -> Result<u32, MediaError> {
@@ -200,35 +271,35 @@ fn range_end(range: ThumbRange) -> Result<u32, MediaError> {
 }
 
 impl<I: SectorIo> SelectedPhoto<'_, I> {
-    pub fn entry(&self) -> &Entry { &self.entry }
-    pub fn information(&self) -> &MediaMetadata { &self.information }
+    pub fn entry(&self) -> &Entry { &self.0.entry }
+    pub fn information(&self) -> &MediaMetadata { &self.0.information }
 
     /// The original file is always the full source. Embedded and preview
     /// sources are available only when their complete declared byte ranges
     /// fit in initialized file bytes. This does not validate decoded pixels.
-    pub fn open_source(&mut self, source: PhotoSource) -> Result<PhotoReader<'_, I>, PhotoError> {
+    pub fn open_source(&mut self, source: PhotoSource) -> Result<MediaReader<'_, I>, BrowseError> {
         let range = match source {
             PhotoSource::Full => None,
-            PhotoSource::Embedded => Some(self.information.embedded_image.ok_or(PhotoError::EmbeddedUnavailable)?),
-            PhotoSource::Preview => Some(self.information.thumbnail.ok_or(PhotoError::PreviewUnavailable)?),
+            PhotoSource::Embedded => Some(self.0.information.embedded_image.ok_or(BrowseError::EmbeddedUnavailable)?),
+            PhotoSource::Preview => Some(self.0.information.thumbnail.ok_or(BrowseError::PreviewUnavailable)?),
         };
         if let Some(range) = range {
             let end = range_end(range)?;
-            if u64::from(end) > self.entry.size.0.min(self.entry.valid_size.0) {
+            if u64::from(end) > self.0.entry.size.0.min(self.0.entry.valid_size.0) {
                 return Err(MediaError::Truncated.into());
             }
             // The RAF parser deliberately accepts partial input and publishes
             // declared ranges. A nested thumbnail must also fit inside the
             // embedded JPEG declaration, even if that declaration is partial.
             if source == PhotoSource::Preview {
-                if let Some(embedded) = self.information.embedded_image {
+                if let Some(embedded) = self.0.information.embedded_image {
                     if range.offset < embedded.offset || end > range_end(embedded)? {
                         return Err(MediaError::Truncated.into());
                     }
                 }
             }
         }
-        let mut reader = PhotoReader::open(self.files, self.io, self.entry)?;
+        let mut reader = self.0.open_full()?;
         if let Some(range) = range {
             reader.files.seek(reader.io, reader.handle.unwrap(), SeekFrom::Start(u64::from(range.offset)))?;
             reader.remaining = Some(range.bytes);
@@ -238,17 +309,17 @@ impl<I: SectorIo> SelectedPhoto<'_, I> {
 }
 
 /// A read-only handle; a ranged source's EOF is the end of its validated byte range.
-pub struct PhotoReader<'a, I: SectorIo> {
+pub struct MediaReader<'a, I: SectorIo> {
     files: &'a mut FileCpu,
     io: &'a mut I,
     handle: Option<FileHandle>,
     remaining: Option<u32>,
 }
 
-impl<I: SectorIo> PhotoReader<'_, I> {
-    fn open<'a>(files: &'a mut FileCpu, io: &'a mut I, entry: Entry) -> Result<PhotoReader<'a, I>, FileError> {
+impl<I: SectorIo> MediaReader<'_, I> {
+    fn open<'a>(files: &'a mut FileCpu, io: &'a mut I, entry: Entry) -> Result<MediaReader<'a, I>, FileError> {
         let handle = files.open(io, entry, OpenMode::Read)?;
-        Ok(PhotoReader { files, io, handle: Some(handle), remaining: None })
+        Ok(MediaReader { files, io, handle: Some(handle), remaining: None })
     }
 
     pub fn metadata(&self) -> Result<&Entry, FileError> {
@@ -270,7 +341,7 @@ impl<I: SectorIo> PhotoReader<'_, I> {
     }
 }
 
-impl<I: SectorIo> Drop for PhotoReader<'_, I> {
+impl<I: SectorIo> Drop for MediaReader<'_, I> {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
             let _ = self.files.close(self.io, handle);

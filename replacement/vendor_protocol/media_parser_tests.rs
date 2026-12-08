@@ -2,7 +2,7 @@ use super::*;
 use crate::filesystem_catalog::{Drive, EntryName, MediaPath};
 use crate::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use crate::filesystem_runtime::HostVolume;
-use crate::playback_browse::{Direction, PhotoError, PhotoSource, PlaybackBrowse, SelectedPhoto};
+use crate::playback_browse::{BrowseError, Direction, PhotoSource, PlaybackBrowse, SelectedPhoto};
 use core::cell::Cell;
 use core::num::NonZeroU16;
 
@@ -482,7 +482,7 @@ fn playback_selected_headers_and_source_bytes_follow_large_and_medium_frames() {
             let info = photo.information();
             assert_eq!((info.image_width, info.image_height), (3456, 2304));
             assert_eq!(info.thumbnail, None);
-            assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::PreviewUnavailable)));
+            assert!(matches!(photo.open_source(PhotoSource::Preview), Err(BrowseError::PreviewUnavailable)));
             assert_source(&mut photo, PhotoSource::Full, &medium);
         }
         browse.select(&mut catalog, &large_name).unwrap();
@@ -586,17 +586,17 @@ fn playback_metadata_and_preview_failures_keep_selection_and_release_shared_hand
             ("THUMBERR.JPG", MediaError::Truncated), ("BADNOTE.JPG", MediaError::Malformed),
             ("SHORTMK.JPG", MediaError::Truncated)] {
             let selected = browse.select(&mut catalog, &EntryName::parse(name).unwrap()).unwrap();
-            assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(PhotoError::Media(found)) if found == error));
+            assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(BrowseError::Media(found)) if found == error));
             assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));
         }
         let selected = browse.select(&mut catalog, &large_name).unwrap();
-        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch[..31]), Err(PhotoError::Media(MediaError::ScratchTooSmall))));
+        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch[..31]), Err(BrowseError::Media(MediaError::ScratchTooSmall))));
         read_failure.set(Some(Sector(13)));
-        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(PhotoError::Media(MediaError::File(FileError::Read)))));
+        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(BrowseError::Media(MediaError::File(FileError::Read)))));
         assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));
         read_failure.set(None);
         flush_failure.set(true);
-        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(PhotoError::Media(MediaError::File(FileError::Flush)))));
+        assert!(matches!(browse.inspect_current(&mut catalog, &mut files, &mut scratch), Err(BrowseError::Media(MediaError::File(FileError::Flush)))));
         assert_eq!(browse.current(&mut catalog).unwrap(), Some(selected));
         flush_failure.set(false);
         {

@@ -12,12 +12,12 @@ use xm1_vendor_protocol::{
     filesystem_runtime::HostVolume,
     filesystem_worker::SectorFileWorker,
     media_parser::{MediaFormat, ThumbRange},
-    playback_browse::{PhotoReader, PhotoSource, PlaybackBrowse},
+    playback_browse::{MediaReader, PhotoSource, PlaybackBrowse},
 };
 mod save_fixture_support;
 use save_fixture_support::{PreparedFrame, Profile};
 
-fn read_exact(mut reader: PhotoReader<'_, HostVolume<'_>>, expected: &[u8]) {
+fn read_exact(mut reader: MediaReader<'_, HostVolume<'_>>, expected: &[u8]) {
     let mut pos = 0;
     while pos < expected.len() {
         let mut chunk = [0xa5; 777];

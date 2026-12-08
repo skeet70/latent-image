@@ -406,7 +406,7 @@ fn exfat_image(size: u64, contiguous: bool) -> (Layout, Vec<u8>, ExfatAllocation
 #[test]
 fn playback_raf_embedded_range_requires_initialized_exfat_bytes() {
     use crate::media_parser::{MediaError, MediaFormat, ThumbRange};
-    use crate::playback_browse::{PhotoError, PhotoSource};
+    use crate::playback_browse::{BrowseError, PhotoSource};
     let (layout, mut image, bitmap) = exfat_image(700, true);
     // Keep the 600 initialized bytes but declare a 512-byte JPEG at offset
     // 144. Its header fits, while the full declaration would include 56
@@ -436,7 +436,7 @@ fn playback_raf_embedded_range_requires_initialized_exfat_bytes() {
     let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut [0; 32]).unwrap();
     assert_eq!(photo.information().format, MediaFormat::Raf);
     assert_eq!(photo.information().embedded_image, Some(ThumbRange { offset: 0x90, bytes: 512 }));
-    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(PhotoError::Media(MediaError::Truncated))));
+    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(BrowseError::Media(MediaError::Truncated))));
     let mut full = photo.open_source(PhotoSource::Full).unwrap();
     let mut bytes = [0xff; 700];
     assert_eq!(full.read(&mut bytes), Ok(700));

@@ -6,7 +6,7 @@ use xm1_vendor_protocol::filesystem_format::SectorCount;
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
 use xm1_vendor_protocol::media_parser::{MediaError, MediaFormat, ThumbRange};
-use xm1_vendor_protocol::playback_browse::{Direction, PhotoError, PhotoReader, PhotoSource, PlaybackBrowse, SelectedPhoto};
+use xm1_vendor_protocol::playback_browse::{BrowseError, Direction, MediaReader, PhotoSource, PlaybackBrowse, SelectedPhoto};
 
 const RAF_OFFSET: u32 = 525;
 const JPG: &str = "DSCF0002.JPG";
@@ -20,7 +20,7 @@ fn regular_file(path: &Path) -> Vec<u8> {
 
 fn name(value: &str) -> EntryName { EntryName::parse(value).unwrap() }
 
-fn read_exact(mut reader: PhotoReader<'_, HostVolume<'_>>, expected: &[u8]) -> FileHandle {
+fn read_exact(mut reader: MediaReader<'_, HostVolume<'_>>, expected: &[u8]) -> FileHandle {
     let mut at = 0;
     while at < expected.len() {
         let mut chunk = [0xa5; 777];
@@ -61,8 +61,8 @@ fn check_jpg(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>,
     assert_eq!(photo.entry().attributes.protected(), protected);
     assert_eq!(photo.information().format, MediaFormat::Jpeg);
     assert_eq!((photo.information().image_width, photo.information().image_height), (352, 256));
-    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(PhotoError::EmbeddedUnavailable)));
-    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::PreviewUnavailable)));
+    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(BrowseError::EmbeddedUnavailable)));
+    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(BrowseError::PreviewUnavailable)));
     let full = source(&mut photo, PhotoSource::Full, &inputs.jpg);
     drop(photo);
     retired(files, &[full]);
@@ -121,7 +121,7 @@ fn exercise_controls(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut File
     let range = photo.information().embedded_image.unwrap();
     assert!(range.offset as usize + range.bytes as usize > original.len());
     assert_eq!((photo.information().image_width, photo.information().image_height), (416, 304));
-    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(PhotoError::Media(MediaError::Truncated))));
+    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(BrowseError::Media(MediaError::Truncated))));
     let full = source(&mut photo, PhotoSource::Full, &original);
     let preview = source(&mut photo, PhotoSource::Preview, &inputs.thumbnail);
     drop(photo);
@@ -130,7 +130,7 @@ fn exercise_controls(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut File
     browse.select(catalog, &name("NOPREV.RAF")).unwrap();
     let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
     assert!(photo.information().thumbnail.is_none());
-    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::PreviewUnavailable)));
+    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(BrowseError::PreviewUnavailable)));
     let full = source(&mut photo, PhotoSource::Full, &regular_file(&root.join("NOPREV.RAF")));
     let embedded = source(&mut photo, PhotoSource::Embedded, &regular_file(&root.join("embedded-base.jpg")));
     drop(photo);
@@ -144,7 +144,7 @@ fn exercise_controls(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut File
     assert!(thumbnail.offset >= jpeg.offset + jpeg.bytes);
     assert!((thumbnail.offset + thumbnail.bytes) as usize <= original.len());
     // The shared parser intentionally reports absolute file offsets, even for partial RAF metadata.
-    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::Media(MediaError::Truncated))));
+    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(BrowseError::Media(MediaError::Truncated))));
     let full = source(&mut photo, PhotoSource::Full, &original);
     let embedded = source(&mut photo, PhotoSource::Embedded, &regular_file(&root.join("outside-embedded.jpg")));
     drop(photo);
@@ -153,7 +153,7 @@ fn exercise_controls(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut File
     for (filename, expected) in [("OUTFILE.RAF", MediaError::Truncated), ("SHORT.RAF", MediaError::Truncated),
         ("BADHDR.RAF", MediaError::InvalidSignature), ("BADHDR.JPG", MediaError::InvalidSignature)] {
         browse.select(catalog, &name(filename)).unwrap();
-        assert!(matches!(browse.inspect_current(catalog, files, &mut [0; 64]), Err(PhotoError::Media(error)) if error == expected));
+        assert!(matches!(browse.inspect_current(catalog, files, &mut [0; 64]), Err(BrowseError::Media(error)) if error == expected));
         assert_eq!(browse.current(catalog).unwrap().unwrap().name, name(filename));
         let handle = read_exact(browse.open_current(catalog, files).unwrap(), &regular_file(&root.join(filename)));
         retired(files, &[handle]);
