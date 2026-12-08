@@ -10,7 +10,7 @@ _POWER_APPLICATION_SOURCES = [
     "debug_runtime_tests.rs",
 ]
 
-_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs"]
+_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs", "//replacement/file_service:src/completion.rs"]
 _SETTINGS_SOURCES = [
     "//replacement/settings_storage:src/" + name + ".rs"
     for name in ["lib", "projection", "field", "defaults", "default_bytes", "memory", "mirror", "custom"]

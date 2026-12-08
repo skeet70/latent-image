@@ -632,3 +632,71 @@ fn in_flight_cancellation_publishes_only_completed_write_sectors() {
     assert_eq!(&output[..512], &[0x9c; 512]);
     assert_eq!(&output[512..], &[0x72; 188]);
 }
+
+#[test]
+fn sector_worker_creates_appends_and_reopens_dcf_files() {
+    use crate::filesystem_worker::{SectorFileWorker, completion::ClientStatus};
+    let (layout, mut image) = fat_image(FatKind::Fat16, false);
+    let mut io = HostVolume::adopt(&mut image, 512).unwrap();
+    let drive = Drive::parse(b'A').unwrap();
+    let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+    catalog.create(&MediaPath::root(drive), EntryName::parse("DCIM").unwrap(),
+        crate::filesystem_catalog::CreateKind::Directory).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let path = "A:/DCIM/100_FUJI/DSCF0001.JPG";
+    assert_eq!(worker.open(path, OpenMode::Append).status, Err(CatalogError::NotFound));
+    assert_eq!(worker.open("A:/MISSING/DSCF0001.JPG", OpenMode::Write).status,
+        Err(CatalogError::NotFound));
+    let opened = worker.open(path, OpenMode::Write);
+    assert_eq!(opened.status.unwrap().status, ClientStatus::OK);
+    let handle = opened.value.unwrap();
+    let written = worker.write(handle, &[0xa6; 777]);
+    assert_eq!((written.status.unwrap().status, written.value), (ClientStatus::OK, 777));
+    assert_eq!(worker.delete(path).status, Err(CatalogError::FileInUse));
+    assert_eq!(worker.close(handle).status.unwrap().status, ClientStatus::OK);
+    assert_eq!(worker.stat(handle), Err(FileError::InvalidHandle));
+
+    let appended = worker.open(path, OpenMode::Append);
+    assert_eq!(appended.status.unwrap().status, ClientStatus::OK);
+    let append_handle = appended.value.unwrap();
+    assert_ne!(append_handle, handle);
+    let stale = worker.write(handle, b"x");
+    assert_eq!((stale.status.unwrap().status, stale.value), (ClientStatus(14), 0));
+    let seek = worker.seek_end(append_handle);
+    assert_eq!((seek.status.unwrap().status, seek.value), (ClientStatus::OK, 0));
+    assert_eq!(worker.stat(append_handle).unwrap().position, 777);
+    let tail = worker.write(append_handle, &[0x6b; 350]);
+    assert_eq!((tail.status.unwrap().status, tail.value), (ClientStatus::OK, 350));
+    assert_eq!(worker.close(append_handle).status.unwrap().status, ClientStatus::OK);
+    let (mut catalog, mut files) = worker.into_parts();
+    let path = MediaPath::parse(path).unwrap();
+    let entry = catalog.resolve(&path).unwrap();
+    assert_eq!(entry.name, EntryName::parse("DSCF0001.JPG").unwrap());
+    assert_eq!(entry.size.0, 1127);
+    let reader = files.open(catalog.io(), entry, OpenMode::Read).unwrap();
+    let mut bytes = [0; 1127];
+    assert_eq!(files.read(catalog.io(), reader, &mut bytes), Ok(1127));
+    assert_eq!(&bytes[..777], &[0xa6; 777]);
+    assert_eq!(&bytes[777..], &[0x6b; 350]);
+    files.close(catalog.io(), reader).unwrap();
+}
+
+#[test]
+fn sector_worker_reports_partial_write_and_consumes_failed_close() {
+    use crate::filesystem_worker::{SectorFileWorker, completion::{ClientStatus, MediaReport}};
+    let (layout, mut image) = fat_image(FatKind::Fat16, false);
+    let mut io = FaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
+        fail_sector: Some(Sector(10)), read_error: None, flush_error: true };
+    let catalog = Catalog::new(&mut io, layout, Drive::parse(b'A').unwrap()).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let opened = worker.open("A:/PHOTO.JPG", OpenMode::Append);
+    assert_eq!(opened.status.unwrap().status, ClientStatus::OK);
+    let handle = opened.value.unwrap();
+    let written = worker.write(handle, &[0x8b; 500]);
+    assert_eq!(written.value, 324);
+    assert_eq!(written.status.unwrap().status, ClientStatus::FAILED);
+    assert_eq!(worker.stat(handle).unwrap().position, 1024);
+    assert_eq!(worker.close(handle).status.unwrap().status, ClientStatus::FAILED);
+    assert_eq!(worker.stat(handle), Err(FileError::InvalidHandle));
+    assert_eq!(worker.close(handle).status.unwrap().report, Some(MediaReport(0x64)));
+}

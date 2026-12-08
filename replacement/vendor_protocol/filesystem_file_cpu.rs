@@ -312,6 +312,12 @@ impl FileCpu {
     fn slot(&self, handle: FileHandle) -> Result<usize, FileError> {
         self.files.iter().position(|file| file.as_ref().is_some_and(|file| file.handle == handle)).ok_or(FileError::InvalidHandle)
     }
+    pub(crate) fn available_slot(&self) -> Result<usize, FileError> {
+        self.files.iter().position(Option::is_none).ok_or(FileError::TooManyOpenFiles)
+    }
+    pub(crate) fn is_open(&self, entry: &Entry) -> bool {
+        self.files.iter().flatten().any(|file| file.entry.location == entry.location)
+    }
     pub fn open(&mut self, io: &mut impl SectorIo, mut entry: Entry, mode: OpenMode) -> Result<FileHandle, FileError> {
         validate(&self.layout, io)?;
         if self.write_state.0 & 1 != 0 { return Err(FileError::Device(FormatError::Device(1))); }
@@ -322,7 +328,7 @@ impl FileCpu {
         if entry.size.0 > u64::from(u32::MAX) { return Err(FileError::NoSpace); }
         if entry.valid_size.0 > entry.size.0 { return Err(FileError::Chain); }
         if entry.size.0 != 0 && !valid_cluster(&self.layout, entry.first_cluster) { return Err(FileError::Chain); }
-        let slot = self.files.iter().position(Option::is_none).ok_or(FileError::TooManyOpenFiles)?;
+        let slot = self.available_slot()?;
         if self.files.iter().flatten().any(|file| file.entry.location == entry.location
             && (file.mode != OpenMode::Read || mode != OpenMode::Read)) {
             return Err(FileError::WrongMode);

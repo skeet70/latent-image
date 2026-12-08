@@ -4,7 +4,7 @@ use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_runtime::SectorIo;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CatalogError { Io(FormatError), InvalidPath, InvalidName, InvalidDrive, WrongDrive, InvalidLayout, CorruptChain, CorruptEntry, NotFound, NotDirectory, ShortOutput, AlreadyExists, DirectoryFull, DirectoryNotEmpty, ReadOnly, File(crate::filesystem_file_cpu::FileError) }
+pub enum CatalogError { Io(FormatError), InvalidPath, InvalidName, InvalidDrive, WrongDrive, InvalidLayout, CorruptChain, CorruptEntry, NotFound, NotDirectory, ShortOutput, AlreadyExists, DirectoryFull, DirectoryNotEmpty, ReadOnly, FileInUse, File(crate::filesystem_file_cpu::FileError) }
 impl From<FormatError> for CatalogError { fn from(value: FormatError) -> Self { Self::Io(value) } }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Drive(u8);
@@ -48,6 +48,16 @@ impl MediaPath {
         if start != 0 { if start == 260 { return Err(CatalogError::InvalidPath); } path.units[start]=47; start+=1; }
         let end=start+name.units().len(); if end>260 { return Err(CatalogError::InvalidPath); }
         path.units[start..end].copy_from_slice(name.units()); path.length=end as u16; Ok(path)
+    }
+    pub(crate) fn split_name(&self) -> Result<(Self, EntryName), CatalogError> {
+        let split = self.units().iter().rposition(|&unit| unit == 47);
+        let units = &self.units()[split.map_or(0, |index| index + 1)..];
+        if units.is_empty() { return Err(CatalogError::InvalidPath); }
+        let mut name = EntryName { units: [0; 255], length: units.len() as u8 };
+        name.units[..units.len()].copy_from_slice(units);
+        let mut parent = *self;
+        parent.length = split.unwrap_or(0) as u16;
+        Ok((parent, name))
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -441,7 +451,10 @@ impl<I:SectorIo> Catalog<'_,I> {
         self.io.flush()?;self.resolve(&path)
     }
     pub fn delete(&mut self,path:&MediaPath)->Result<(),CatalogError> {
-        let entry=self.resolve(path)?;if entry.attributes.readonly() {return Err(CatalogError::ReadOnly);}
+        let entry=self.resolve(path)?;self.delete_entry(entry)
+    }
+    pub(crate) fn delete_entry(&mut self,entry:Entry)->Result<(),CatalogError> {
+        if entry.attributes.readonly() {return Err(CatalogError::ReadOnly);}
         if entry.attributes.directory() {let mut cursor=Cursor::directory(&entry);if read_entry(self.io,&self.layout,&mut cursor)?.is_some() {return Err(CatalogError::DirectoryNotEmpty);}}
         let bitmap=self.allocation_bitmap()?;
         let mut cursor=entry.position;let (mut raw,location)=cursor.raw(self.io,&self.layout)?.ok_or(CatalogError::NotFound)?;

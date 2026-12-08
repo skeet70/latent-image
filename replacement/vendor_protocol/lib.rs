@@ -55,6 +55,7 @@ pub mod filesystem_format;
 pub mod filesystem_ftl;
 pub mod filesystem_runtime;
 pub mod filesystem_service;
+pub mod filesystem_worker;
 pub mod imaging_driver66;
 pub mod lens_actuator_cpu;
 pub mod lens_control_runtime;

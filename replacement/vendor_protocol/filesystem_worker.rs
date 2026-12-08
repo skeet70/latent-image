@@ -1,0 +1,153 @@
+//! Ordinary file-service operations on the owned sector-backed file engine.
+//! This worker delivers values and translations independently, without a second tag map.
+
+use crate::filesystem_catalog::{Catalog, CatalogError, CreateKind, EntryName, MediaPath};
+use crate::filesystem_file_cpu::{FileCpu, FileError, FileHandle, FileStat, OpenMode, SeekFrom};
+use crate::filesystem_runtime::SectorIo;
+
+// The file-service callbacks and this worker use the very same translation source.
+#[path = "../file_service/src/completion.rs"]
+pub mod completion;
+use completion::{translate, RawStatus, Translation};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkerReply<T> {
+    pub value: T,
+    /// Catalog errors without an established raw filesystem status remain distinguishable.
+    pub status: Result<Translation, CatalogError>,
+}
+
+impl<T> WorkerReply<T> {
+    fn raw(value: T, raw: u32) -> Self {
+        Self { value, status: Ok(translate(RawStatus(raw))) }
+    }
+
+    fn file_error(value: T, error: FileError) -> Self {
+        Self::raw(value, error.status())
+    }
+
+    fn catalog_error(value: T, error: CatalogError) -> Self {
+        match error {
+            CatalogError::File(error) => Self::file_error(value, error),
+            CatalogError::Io(error) => Self::file_error(value, FileError::Device(error)),
+            _ => Self { value, status: Err(error) },
+        }
+    }
+}
+
+pub struct SectorFileWorker<'a, I: SectorIo> {
+    catalog: Catalog<'a, I>,
+    files: FileCpu,
+}
+
+impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
+    pub fn new(mut catalog: Catalog<'a, I>) -> Result<Self, CatalogError> {
+        let files = FileCpu::new(catalog.layout(), catalog.allocation_bitmap()?)
+            .map_err(CatalogError::File)?;
+        Ok(Self { catalog, files })
+    }
+
+    pub fn into_parts(self) -> (Catalog<'a, I>, FileCpu) {
+        (self.catalog, self.files)
+    }
+
+    pub fn stat(&self, handle: FileHandle) -> Result<FileStat, FileError> {
+        self.files.stat(handle)
+    }
+
+    pub fn open(&mut self, path: &str, mode: OpenMode) -> WorkerReply<Option<FileHandle>> {
+        match self.open_file(path, mode) {
+            Ok(handle) => WorkerReply::raw(Some(handle), 0),
+            Err(error) => WorkerReply::catalog_error(None, error),
+        }
+    }
+
+    fn open_file(&mut self, path: &str, mode: OpenMode) -> Result<FileHandle, CatalogError> {
+        let path = MediaPath::parse(path)?;
+        let entry = match self.catalog.resolve(&path) {
+            Ok(entry) => entry,
+            Err(CatalogError::NotFound) if mode == OpenMode::Write => {
+                let (parent, name) = path.split_name()?;
+                // Refuse an exhausted file table before creating any directory records.
+                self.files.available_slot().map_err(CatalogError::File)?;
+                self.prepare_directory(&parent)?;
+                self.catalog.create(&parent, name, CreateKind::File)?
+            }
+            Err(error) => return Err(error),
+        };
+        self.files.open(self.catalog.io(), entry, mode).map_err(CatalogError::File)
+    }
+
+    // The service creates a missing numbered directory for a writable open. Restrict
+    // directory creation to the DCF parent of the supplied filename; the DCIM root must exist.
+    fn prepare_directory(&mut self, parent: &MediaPath) -> Result<(), CatalogError> {
+        if parent.units().is_empty() { return Ok(()); }
+        match self.catalog.resolve(parent) {
+            Ok(_) => Ok(()),
+            Err(CatalogError::NotFound) => {
+                let (dcim, name) = parent.split_name()?;
+                if !is_dcim(&dcim) || !numbered_directory(&name) {
+                    return Err(CatalogError::NotFound);
+                }
+                self.catalog.create(&dcim, name, CreateKind::Directory)?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn write(&mut self, handle: FileHandle, bytes: &[u8]) -> WorkerReply<u32> {
+        let outcome = self.files.write(self.catalog.io(), handle, bytes);
+        // FileCpu limits file positions and sizes to u32, including partial writes.
+        let count = outcome.bytes as u32;
+        match outcome.error {
+            Some(error) => WorkerReply::file_error(count, error),
+            None => WorkerReply::raw(count, 0),
+        }
+    }
+
+    pub fn seek_end(&mut self, handle: FileHandle) -> WorkerReply<u32> {
+        match self.files.seek(self.catalog.io(), handle, SeekFrom::End(0)) {
+            Ok(_) => WorkerReply::raw(0, 0),
+            Err(error) => WorkerReply::file_error(0, error),
+        }
+    }
+
+    pub fn close(&mut self, handle: FileHandle) -> WorkerReply<u32> {
+        match self.files.close(self.catalog.io(), handle) {
+            Ok(completion) => WorkerReply::raw(0, completion.status),
+            Err(error) => WorkerReply::file_error(0, error),
+        }
+    }
+
+    /// Ordinary file deletion; do not delete an entry still held by the file CPU.
+    pub fn delete(&mut self, path: &str) -> WorkerReply<u32> {
+        let result = (|| {
+            let path = MediaPath::parse(path)?;
+            let entry = self.catalog.resolve(&path)?;
+            if entry.attributes.directory() { return Err(CatalogError::InvalidPath); }
+            if self.files.is_open(&entry) { return Err(CatalogError::FileInUse); }
+            self.catalog.delete_entry(entry)
+        })();
+        match result {
+            Ok(()) => WorkerReply::raw(0, 0),
+            // The path workers establish raw 17 for a protected file's removal.
+            Err(CatalogError::ReadOnly) => WorkerReply::file_error(0, FileError::ReadOnly),
+            Err(error) => WorkerReply::catalog_error(0, error),
+        }
+    }
+}
+
+fn is_dcim(path: &MediaPath) -> bool {
+    matches!(path.units(), [68 | 100, 67 | 99, 73 | 105, 77 | 109])
+}
+
+fn numbered_directory(name: &EntryName) -> bool {
+    let mut bytes = [0; 8];
+    name.ascii(&mut bytes) == Ok(8)
+        && matches!(bytes[0], b'1'..=b'9')
+        && bytes[1..3].iter().all(u8::is_ascii_digit)
+}
+
+// Release is deliberately absent: the separate retained release request is not a
+// flush/close, and the portable file engine has no established equivalent.
