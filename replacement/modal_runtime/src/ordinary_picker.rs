@@ -31,20 +31,32 @@ pub struct ValuePost {
     pub property: value::PropertyId,
     pub token: value::RowToken,
 }
-/// The retained IMAGE SIZE effect/acknowledgement boundary. `value_effects`
-/// receives the resolved commit after its ordered property writes and owns
-/// any resulting image-configuration submission. `busy` is the independent
-/// Menu admission query, including an outstanding pipeline reply.
+/// The retained effect boundary of controller 30's value application.
+/// This receives the resolved commit after its ordered property writes and
+/// owns any resulting image-configuration submission.
 pub trait ImageConfigurationPort {
     fn value_effects(&mut self, commit: &value::Commit);
-    fn busy(&mut self) -> bool;
 }
 
-/// The remaining retained services of the stage consumer.
-pub trait Services: EngineServices + value::Settings + ImageConfigurationPort {
+/// Controller 30's portable value consumer. Only this entry applies a value
+/// in the portable stage-to-value handoff.
+pub fn consume_value(tables: &value::ValueTables, post: ValuePost, services: &mut (impl value::Settings + ImageConfigurationPort)) -> Result<(), value::Refusal> {
+    let commit = value::resolve(tables, tables.target(post.property, post.token))?;
+    commit.write_to(services);
+    services.value_effects(&commit);
+    Ok(())
+}
+
+/// The retained services of controller 100 and the picker action.
+pub trait Services: EngineServices {
     fn special_post(&mut self, event: StageEvent, previous: Option<Selection>, state: &EngineState);
     fn value_allowed(&mut self, mode: ValueMode, selection: Selection) -> bool;
     fn post_value(&mut self, post: ValuePost);
+    /// Synchronously run the separate controller-30 consumer of this post.
+    /// Its effects and return precede the enclosing stage's continuation.
+    fn dispatch_value(&mut self, post: ValuePost) -> Result<(), value::Refusal>;
+    /// The independent Menu admission query, including an outstanding pipeline reply.
+    fn busy(&mut self) -> bool;
     fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult;
     fn notify(&mut self, code: picker::NotifyCode);
     fn read_word(&mut self, cell: picker::WordCell) -> u32;
@@ -97,9 +109,7 @@ pub fn consume_stage(tree: &Tree, state: &mut EngineState, event: StageEvent, ta
     }
     let post = ValuePost { property: rule.size_property, token: value::RowToken::new(selected.token.get()) };
     services.post_value(post);
-    let commit = value::resolve(tables, tables.target(post.property, post.token)).map_err(Fault::Value)?;
-    commit.write_to(services);
-    services.value_effects(&commit);
+    services.dispatch_value(post).map_err(Fault::Value)?;
     Ok(result)
 }
 

@@ -88,6 +88,8 @@ enum Event {
     Special(u32, u32, Option<controller::Selection>),
     Eligibility(controller::ValueMode, controller::Selection),
     Post(controller::ValuePost),
+    Dispatch(controller::ValuePost),
+    ValueReturned,
     Write(value::PropertyId, value::ChoiceCode),
     Submit(value::ImageSizePair),
     Completed,
@@ -172,7 +174,6 @@ impl controller::ImageConfigurationPort for Services<'_, '_> {
             self.pending = true;
         }
     }
-    fn busy(&mut self) -> bool { self.pending }
 }
 impl controller::Services for Services<'_, '_> {
     fn special_post(&mut self, event: StageEvent, previous: Option<controller::Selection>, _: &EngineState) {
@@ -183,6 +184,13 @@ impl controller::Services for Services<'_, '_> {
         selection.class == CLASS && self.allowed == Some(mode)
     }
     fn post_value(&mut self, post: controller::ValuePost) { self.events.push(Event::Post(post)); }
+    fn dispatch_value(&mut self, post: controller::ValuePost) -> Result<(), value::Refusal> {
+        self.events.push(Event::Dispatch(post));
+        controller::consume_value(&TABLES, post, self)?;
+        self.events.push(Event::ValueReturned);
+        Ok(())
+    }
+    fn busy(&mut self) -> bool { self.pending }
     fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult {
         self.events.push(Event::Routed(result));
         picker::RouterResult(2)
@@ -238,6 +246,9 @@ fn selected(class: MenuClass, token: u32) -> controller::Selection {
 fn post(token: u32) -> Event {
     Event::Post(controller::ValuePost { property: SIZE, token: value::RowToken::new(token) })
 }
+fn dispatch(token: u32) -> Event {
+    Event::Dispatch(controller::ValuePost { property: SIZE, token: value::RowToken::new(token) })
+}
 fn successful(reports: &[PersistedPropertyWriteResult]) {
     assert_eq!(reports.len(), 2);
     for report in reports {
@@ -266,9 +277,11 @@ fn image_size_changed_down_and_pending_ok_or_back() {
             notification(StageKind::Push, 0x1d, MenuClass::new(5)),
             Event::Special(0xe, 0x1d, Some(selected(MenuClass::new(5), 0xf6))),
             Event::Eligibility(controller::ValueMode::Three, selected(CLASS, L)),
-            post(L), Event::Write(SIZE, value::ChoiceCode::new(0)), Event::Write(ASPECT, value::ChoiceCode::new(1)),
+            post(L), dispatch(L), Event::Write(SIZE, value::ChoiceCode::new(0)), Event::Write(ASPECT, value::ChoiceCode::new(1)),
+            Event::ValueReturned,
         ]);
         successful(&services.reports);
+        assert_eq!(services.storage.backend().body_writes, 2);
         assert_eq!(highlight(&state), L);
         assert!(!services.pending);
         services.events.clear();
@@ -282,11 +295,13 @@ fn image_size_changed_down_and_pending_ok_or_back() {
             notification(StageKind::MoveDown, 0x1d, CLASS),
             Event::Special(4, 1, Some(selected(CLASS, L))),
             Event::Eligibility(controller::ValueMode::Three, selected(CLASS, 2)),
-            post(2), Event::Write(SIZE, value::ChoiceCode::new(0)), Event::Write(ASPECT, value::ChoiceCode::new(2)),
+            post(2), dispatch(2), Event::Write(SIZE, value::ChoiceCode::new(0)), Event::Write(ASPECT, value::ChoiceCode::new(2)),
             Event::Submit(value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(2) }),
+            Event::ValueReturned,
             Event::Routed(EngineResult::Accepted),
         ]);
         successful(&services.reports);
+        assert_eq!(services.storage.backend().body_writes, 4);
         assert_eq!(highlight(&state), 2);
         assert_choice(services.storage, 0, 2);
         let pending = state;
@@ -296,6 +311,7 @@ fn image_size_changed_down_and_pending_ok_or_back() {
             assert_eq!(state, pending);
         }
         assert!(services.events.is_empty());
+        assert_eq!(services.storage.backend().body_writes, 4);
         for input in [Event::Completed, Event::Callback, Event::Reply] {
             services.signal(input);
             assert_eq!(key(&mut services, &mut state, action), BUSY);
@@ -305,6 +321,7 @@ fn image_size_changed_down_and_pending_ok_or_back() {
         // Release alone cannot process either ignored key.
         assert_eq!(services.events, [Event::Completed, Event::Callback, Event::Reply, Event::Released]);
         assert_eq!(state, pending);
+        assert_eq!(services.storage.backend().body_writes, 4);
         assert_eq!(key(&mut services, &mut state, action), ACTED);
         assert_eq!(&services.events[4..], [
             notification(StageKind::Pop, id, CLASS),
@@ -315,6 +332,7 @@ fn image_size_changed_down_and_pending_ok_or_back() {
         ]);
         assert_eq!(state.node, OpenNode::Tree(PAGE));
         assert_eq!(services.reports.len(), 2);
+        assert_eq!(services.storage.backend().body_writes, 4);
         // The special BACK post is retained. The late-back receipt contains
         // another pipeline submission there; its settings restore is not
         // implemented by the fixture, so no cancellation claim follows.
@@ -399,6 +417,7 @@ fn rejected_stage_restores_block_before_any_value_post() {
     let mut state = EngineState::EMPTY;
     open(&mut services, &mut state);
     let checkpoint = state;
+    let writes_before = services.storage.backend().body_writes;
     services.events.clear();
     services.reports.clear();
     services.rows = RowState::HIDDEN;
@@ -408,6 +427,7 @@ fn rejected_stage_restores_block_before_any_value_post() {
     assert_eq!(state, checkpoint);
     assert!(services.events.is_empty());
     assert!(services.reports.is_empty());
+    assert_eq!(services.storage.backend().body_writes, writes_before);
 }
 
 #[test]
