@@ -63,6 +63,46 @@ customCases =
   where
     make name records steps unchanged = CustomCase (C.CaseName name) records Preserve ZeroConfiguration steps R.NoFault unchanged
 
+data CustomControl = RefreshOmitted | CorrectionOmitted | DefaultsOmitted | AcceptHighRowBits | DropRecovery
+  deriving (Eq, Show, Enum, Bounded)
+
+data CustomControlArtifact = OmitFunction String | CompiledDefect deriving (Eq, Show)
+
+customControlName :: CustomControl -> String
+customControlName control = case control of
+  RefreshOmitted -> "refresh-omitted"
+  CorrectionOmitted -> "correction-omitted"
+  DefaultsOmitted -> "defaults-omitted"
+  AcceptHighRowBits -> "accept-high-row-bits"
+  DropRecovery -> "drop-recovery"
+
+customControlArtifact :: CustomControl -> CustomControlArtifact
+customControlArtifact control = case control of
+  RefreshOmitted -> OmitFunction "settings_custom_refresh"
+  CorrectionOmitted -> OmitFunction "settings_custom_codec_check"
+  DefaultsOmitted -> OmitFunction "settings_custom_defaults"
+  AcceptHighRowBits -> CompiledDefect
+  DropRecovery -> CompiledDefect
+
+customControlSelects :: CustomControl -> CustomCase -> Bool
+customControlSelects control c = case control of
+  RefreshOmitted -> C.caseName (customName c) == "sequence-reload"
+  CorrectionOmitted -> inputRecords c == CorrectableRecord
+  DefaultsOmitted -> C.caseName (customName c) == "explicit-defaults-maximum"
+  AcceptHighRowBits -> case inputRecords c of
+    HighParityRecord _ -> True
+    NewerHighParityRecord _ -> True
+    _ -> False
+  DropRecovery -> inputRecords c == NewerRejectedRecords
+    || (inputRecords c == BoundaryProbeRecords && customSteps c == [Boot,Read])
+
+-- The rows are the stock specs, or those same specs paired with observations.
+-- Both the planner and executor select each control's witnesses in this order.
+customControlGroups :: [a] -> [(CustomControl,[a])]
+customControlGroups rows =
+  [(control,[row | (c,row) <- zip customCases rows,customControlSelects control c])
+  | control <- [minBound..maxBound]]
+
 payloadRecord :: Word32 -> B.ByteString
 payloadRecord sequenceNumber = snd (hardware R.Prepare R.Hardware3 (R.half (fromIntegral sequenceNumber) <> B.pack [fromIntegral (offset + 0x20) | offset <- [2..51::Int]]))
 

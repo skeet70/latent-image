@@ -367,36 +367,49 @@ _QUALIFICATION_DEFAULTS = _CUSTOM_ORACLE_DEFAULTS + [
     "--full-export-control-mutant", "$(location :rust-full-export-control)",
 ]
 
+_CUSTOM_ORACLE_DRIVER_DEPS = [
+    ":custom-oracle-lib",
+    ":storage-oracle-lib",
+    "//replacement/property_service:property-oracle-lib",
+    "//replacement/property_service:classify",
+    "//replacement/media_permit:property-fields",
+    "//replacement/media_permit:service-inventory",
+    "//replacement/record_store:oracle-lib",
+    "//replacement/record_store_carrier:record-store-artifact",
+    "//replacement/property_service:property-service-artifact",
+    "//host/firmware:bank-allowlist",
+    "//emulation:fujimod-native-paths",
+    "//emulation:native-adapter",
+    "//emulation:cached-native-batch",
+    "//emulation:native-evidence",
+    "//emulation:parallel-cases",
+    "//emulation:owned-case", "//emulation:native-observation", "//emulation:case-sha256",
+    "//host:base", "//host:bytestring", "//host:containers", "//host:aeson",
+    "//host:directory", "//host:filepath", "//host:host-support", "//host:json",
+    "//host:first-stage",
+    "//host:storage-budget",
+    "//host:process",
+]
+
 haskell_binary(
     name = "custom-oracle",
     srcs = ["CustomOracleMain.hs", "BankRecordNative.hs"],
     main_file = "CustomOracleMain.hs",
+    main_function = "CustomOracleMain.main",
     args = _CUSTOM_ORACLE_DEFAULTS,
     data = _CUSTOM_ORACLE_DEFAULT_DATA,
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
-    deps = [
-        ":custom-oracle-lib",
-        ":storage-oracle-lib",
-        "//replacement/property_service:property-oracle-lib",
-        "//replacement/property_service:classify",
-        "//replacement/media_permit:property-fields",
-        "//replacement/media_permit:service-inventory",
-        "//replacement/record_store:oracle-lib",
-        "//replacement/record_store_carrier:record-store-artifact",
-        "//replacement/property_service:property-service-artifact",
-        "//host/firmware:bank-allowlist",
-        "//emulation:fujimod-native-paths",
-        "//emulation:native-adapter",
-        "//emulation:cached-native-batch",
-        "//emulation:native-evidence",
-        "//emulation:parallel-cases",
-        "//emulation:owned-case", "//emulation:native-observation", "//emulation:case-sha256",
-        "//host:base", "//host:bytestring", "//host:containers", "//host:aeson",
-        "//host:directory", "//host:filepath", "//host:host-support", "//host:json",
-        "//host:first-stage",
-        "//host:storage-budget",
-        "//host:process",
-    ],
+    deps = _CUSTOM_ORACLE_DRIVER_DEPS,
+)
+
+haskell_test(
+    name = "custom-control-planner-tests",
+    size = "small",
+    srcs = ["CustomOracleMain.hs", "BankRecordNative.hs", "CustomControlPlannerTests.hs"],
+    main_file = "CustomControlPlannerTests.hs",
+    main_function = "CustomControlPlannerTests.main",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = _CUSTOM_ORACLE_DRIVER_DEPS,
 )
 
 haskell_binary(

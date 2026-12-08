@@ -1,6 +1,6 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
-module Main (main) where
+module CustomOracleMain (main, customControlCohorts) where
 
 import qualified BankRecordNative as Join
 import Control.Exception (AsyncException, Exception, IOException, SomeException, evaluate, fromException, throwIO, try)
@@ -163,6 +163,28 @@ defectArguments :: [String] -> [(String,FilePath,FilePath)]
 defectArguments ("--defect":name:binary:symbols:rest) = (name,binary,symbols) : defectArguments rest
 defectArguments (_:rest) = defectArguments rest
 defectArguments [] = []
+
+prepareCustomControl :: [String] -> Word32 -> B.ByteString -> M.Map String Symbol -> CustomControl -> [CaseSpec] -> IO [CaseSpec]
+prepareCustomControl args base binary symbols control witnesses = do
+  let name = customControlName control
+  ensure (not (null witnesses)) (name ++ ": no custom control witness")
+  (controlBinary,controlSymbols) <- case customControlArtifact control of
+    OmitFunction function -> do
+      mutated <- either fail pure (mutateFunction base symbols function binary)
+      pure (mutated,symbols)
+    CompiledDefect -> do
+      (binaryPath,symbolPath) <- case [(bin,sym) | (variant,bin,sym) <- defectArguments args,variant == name] of
+        [paths] -> pure paths
+        _ -> fail ("missing or duplicate --defect " ++ name)
+      defectBinary <- readRegular 0x200000 binaryPath
+      defectSymbols <- readSymbols symbolPath
+      either (fail . ((name ++ ": ") ++)) pure (admitCustomBoundaries base defectBinary defectSymbols)
+      pure (defectBinary,defectSymbols)
+  either (fail . ((name ++ ": ") ++)) pure (mapM (candidateCase base controlBinary controlSymbols) witnesses)
+
+customControlCohorts :: [(CustomControl,[a])] -> [(String,Int)]
+customControlCohorts groups =
+  [("custom-control-" ++ customControlName control,length witnesses) | (control,witnesses) <- groups]
 
 probePathObserved :: [CustomObservation] -> Bool
 probePathObserved observations = case (find "recovery-boundary-probe",find "recovery-boundary-null") of
@@ -706,37 +728,12 @@ runCustomQualification cache args runner output image loader ranges binary symbo
       candidate = map roleObservation candidateRun
       pairRows = [(c,original,owned,comparePair original owned ++ customInvariants c original ++ customInvariants c owned) | (c,original,owned) <- zip3 customCases stock candidate]
       paired = [differences | (_,_,_,differences) <- pairRows]
-      controls = [("refresh-omitted","settings_custom_refresh",\c -> C.caseName (customName c) == "sequence-reload"),("correction-omitted","settings_custom_codec_check",\c -> inputRecords c == CorrectableRecord),("defaults-omitted","settings_custom_defaults",\c -> C.caseName (customName c) == "explicit-defaults-maximum")]
   forM_ (zip3 stockRun candidateRun pairRows) $ \(stockRole,candidateRole,(_,_,_,differences)) -> do
     finishRole stockRole differences
     finishRole candidateRole differences
-  controlRows <- forM controls $ \(name,function,select) -> do
-    mutated <- either fail pure (mutateFunction base symbols function binary)
-    let chosen = [(c,spec,reference) | (c,spec,reference) <- zip3 customCases stockSpecs stock,select c]
-    ensure (not (null chosen)) (name ++ ": no custom control witness")
-    specs <- either (fail . ((name ++ ": ") ++)) pure (mapM (candidateCase base mutated symbols . (\(_,spec,_) -> spec)) chosen)
-    observedRun <- runRole cache runner (output </> name) specs
-    let observed = map roleObservation observedRun
-    refused <- observeCustomControl output (output </> name) specs
-      [CustomControlWitness (CaseId (caseId spec)) reference subject | ((_,spec,reference),subject) <- zip chosen observed]
-    forM_ observedRun $ \role -> finishRole role (if refused then [] else ["control not observed"])
-    pure (name,refused)
-  defectRows <- forM ["accept-high-row-bits","drop-recovery"] $ \name -> do
-    (binaryPath,symbolPath) <- case [(binaryPath,symbolPath) | (variant,binaryPath,symbolPath) <- defectArguments args,variant == name] of
-      [paths] -> pure paths
-      _ -> fail ("missing or duplicate --defect " ++ name)
-    defectBinary <- readRegular 0x200000 binaryPath
-    defectSymbols <- readSymbols symbolPath
-    either (fail . ((name ++ ": ") ++)) pure (admitCustomBoundaries base defectBinary defectSymbols)
-    let selected c = case (name,inputRecords c) of
-          ("accept-high-row-bits",HighParityRecord _) -> True
-          ("accept-high-row-bits",NewerHighParityRecord _) -> True
-          ("drop-recovery",NewerRejectedRecords) -> True
-          ("drop-recovery",BoundaryProbeRecords) -> customSteps c == [Boot,Read]
-          _ -> False
-        chosen = [(spec,reference) | (c,spec,reference) <- zip3 customCases stockSpecs stock,selected c]
-    ensure (not (null chosen)) (name ++ ": no defect witnesses")
-    specs <- either (fail . ((name ++ ": ") ++)) pure (mapM (candidateCase base defectBinary defectSymbols . fst) chosen)
+  controlRows <- forM (customControlGroups (zip stockSpecs stock)) $ \(control,chosen) -> do
+    let name = customControlName control
+    specs <- prepareCustomControl args base binary symbols control (map fst chosen)
     observedRun <- runRole cache runner (output </> name) specs
     let observed = map roleObservation observedRun
     refused <- observeCustomControl output (output </> name) specs
@@ -750,7 +747,7 @@ runCustomQualification cache args runner output image loader ranges binary symbo
               changed = B.take offset binary <> word32le 0xe320f000 <> B.drop (offset+4) binary
           in [("guarded-custom-store",isLeft (admitCustomBoundaries base changed symbols))]
       probeControls = [("stock-recovery-probe-and-restoration",probePathObserved stock),("candidate-recovery-probe-and-restoration",probePathObserved candidate)]
-      allControls = controlRows ++ defectRows ++ boundaryControls ++ probeControls
+      allControls = controlRows ++ boundaryControls ++ probeControls
       passed = all null paired && all snd allControls
   pure (CustomQualification passed (all null paired) allControls
     [(C.caseName (customName c),differences) | (c,differences) <- zip customCases paired]
@@ -1103,23 +1100,9 @@ planQualification args = do
         ++ [("ee-control-" ++ Ee.eeControlName control, length cases) | (control,cases) <- Ee.eeControlCases preparedEe]
       stockSpecs = map (stockCase image loader ranges) customCases
   candidateSpecs <- either (fail . ("custom: " ++)) pure (mapM (candidateCase base binary symbols) stockSpecs)
-  customControlCohorts <- forM ["accept-high-row-bits","drop-recovery"] $ \name -> do
-    (defectPath,defectSymbolPath) <- case [(binaryPath,symbolPath) | (variant,binaryPath,symbolPath) <- defectArguments args,variant == name] of
-      [paths] -> pure paths
-      _ -> fail ("missing or duplicate --defect " ++ name)
-    defectBinary <- readRegular 0x200000 defectPath
-    defectSymbols <- readSymbols defectSymbolPath
-    either (fail . ((name ++ ": ") ++)) pure (admitCustomBoundaries base defectBinary defectSymbols)
-    let selected c = case (name,inputRecords c) of
-          ("accept-high-row-bits",HighParityRecord _) -> True
-          ("accept-high-row-bits",NewerHighParityRecord _) -> True
-          ("drop-recovery",NewerRejectedRecords) -> True
-          ("drop-recovery",BoundaryProbeRecords) -> customSteps c == [Boot,Read]
-          _ -> False
-        chosen = [(c,spec) | (c,spec) <- zip customCases stockSpecs,selected c]
-    ensure (not (null chosen)) (name ++ ": no custom control witness")
-    controlSpecs <- either (fail . ((name ++ ": ") ++)) pure (mapM (candidateCase base defectBinary symbols . snd) chosen)
-    pure ("custom-control-" ++ name,length controlSpecs)
+  preparedCustomControls <- forM (customControlGroups stockSpecs) $ \(control,customWitnesses) -> do
+    controlSpecs <- prepareCustomControl args base binary symbols control customWitnesses
+    pure (control,controlSpecs)
   let cohorts =
         [("bank-stock",length specs),("bank-owned",length specs)
         ,("joined-stock",length (Join.joinStockCases joined)),("joined-owned",length (Join.joinOwnedCases joined))]
@@ -1129,7 +1112,7 @@ planQualification args = do
         ++ [("preemption-stock",length preStock),("preemption-owned",length preOwned),("preemption-control-unlock-before-copy",length preControl)]
         ++ eeCohorts
         ++ [("stock",length stockSpecs),("candidate",length candidateSpecs)]
-        ++ customControlCohorts
+        ++ customControlCohorts preparedCustomControls
   let total = sum (map snd cohorts)
       proxySecondsPerBatch = 0.3003 :: Double
       proxyBytesPerBatch = 712000 :: Int
