@@ -1,14 +1,18 @@
-use std::{fs, io::Write};
+use std::{cell::RefCell, fs, io::Write};
 use xm1_power_lifecycle::{
     area2::{Area2Lifecycle, Area2Record, AppendObservation, FirmwareVersion, SavedCounters, RECORD_BYTES},
     area2_codec::Area2Codec,
     record_store::{self as store, *},
-    shutdown::{SaveArm, Shutdown, ShutdownPhase, TransitionToken},
+    shutdown::{KernelStatus, QueueId, RequestId, ServiceMessage, Shutdown, ShutdownPhase, ShutdownRtos, TaskId, TransitionToken},
+    shutdown_persistence::{close_and_request, ClosePublication},
+    shutdown_requests::OwnedCompletionAddress,
 };
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile, NumberedSaveOwner};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, custom::{CustomCodec, CUSTOM_RECORD_BYTES},
     mirror::{BackupKey, NumberField, NumberFieldOutcome, BACKING_BYTES, HEADER_BYTES}};
 use xm1_vendor_protocol::{
+    backend::BackendError,
+    extra_configuration::{self as extra, CommitOutcome, ConfigurationMedium, ExtraConfiguration, HostConfigurationMedium, PageOffset},
     filesystem_catalog::{Drive, MediaPath}, filesystem_format::SectorCount,
     filesystem_mount::mount_fat16, filesystem_runtime::HostVolume, filesystem_worker::SectorFileWorker,
 };
@@ -28,18 +32,64 @@ fn write_new(path: &str, bytes: &[u8]) {
     fs::OpenOptions::new().create_new(true).write(true).open(path).unwrap().write_all(bytes).unwrap();
 }
 
-struct Medium {
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Event {
+    SettingsRead,
+    SettingsProgram,
+    SettingsErase,
+    ExtraCommit,
+    ExtraRead,
+    ExtraProgram(Bank, PageOffset),
+    ExtraErase,
+    Publish(RequestId, TaskId, QueueId, [u8; 12]),
+}
+type Events = RefCell<Vec<Event>>;
+
+struct ExtraMedium<'a, 'log> {
+    medium: HostConfigurationMedium<'a>,
+    events: &'log Events,
+    refuse_program: bool,
+}
+impl ConfigurationMedium for ExtraMedium<'_, '_> {
+    fn read(&mut self, bank: Bank, page: PageOffset, output: &mut [u8; extra::RECORD_BYTES]) -> Result<(), BackendError> {
+        self.events.borrow_mut().push(Event::ExtraRead);
+        self.medium.read(bank, page, output)
+    }
+    fn program(&mut self, bank: Bank, page: PageOffset, input: &[u8; extra::RECORD_BYTES]) -> Result<(), BackendError> {
+        self.events.borrow_mut().push(Event::ExtraProgram(bank, page));
+        if self.refuse_program { return Err(BackendError::Medium(-63)); }
+        self.medium.program(bank, page, input)
+    }
+    fn erase(&mut self, bank: Bank) -> Result<(), BackendError> {
+        self.events.borrow_mut().push(Event::ExtraErase);
+        self.medium.erase(bank)
+    }
+}
+
+struct PublicationPort<'a> { events: &'a Events, refuse: bool }
+impl ShutdownRtos for PublicationPort<'_> {
+    fn current_task(&mut self) -> TaskId { TaskId(42) }
+    fn post(&mut self, message: ServiceMessage<'_>) -> Result<(), KernelStatus> {
+        self.events.borrow_mut().push(Event::Publish(message.operation, message.sender, message.destination, message.payload.try_into().unwrap()));
+        if self.refuse { Err(KernelStatus(-41)) } else { Ok(()) }
+    }
+    fn set_event_flag(&mut self, _: u32, _: u32) -> Result<(), KernelStatus> { panic!("publication must not execute the continuation") }
+}
+extern "C" fn completion_address() -> i32 { panic!("completion is a publication identity only") }
+
+struct Medium<'a> {
     banks: Vec<u8>,
     refuse_program: bool,
     programs: usize,
     erases: usize,
     reads: usize,
+    events: &'a Events,
 }
-impl Medium {
-    fn open(path: &str, refuse_program: bool) -> Self {
+impl<'a> Medium<'a> {
+    fn open(path: &str, refuse_program: bool, events: &'a Events) -> Self {
         let banks = regular_file(path);
         assert_eq!(banks.len(), 2 * BLOCK_BYTES);
-        Self { banks, refuse_program, programs: 0, erases: 0, reads: 0 }
+        Self { banks, refuse_program, programs: 0, erases: 0, reads: 0, events }
     }
     fn range(kind: RecordKind, bank: Bank, offset: BytePosition, length: usize) -> core::ops::Range<usize> {
         assert_eq!(kind, RecordKind::Kind2, "area3 registration close must not access its record medium");
@@ -49,13 +99,15 @@ impl Medium {
         start..start + length
     }
 }
-impl RecordMedium for Medium {
+impl RecordMedium for Medium<'_> {
     fn read(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, output: &mut [u8]) -> Result<(), MediumError> {
+        self.events.borrow_mut().push(Event::SettingsRead);
         self.reads += 1;
         output.copy_from_slice(&self.banks[Self::range(kind, bank, offset, output.len())]);
         Ok(())
     }
     fn program(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, bytes: &[u8]) -> Result<(), MediumError> {
+        self.events.borrow_mut().push(Event::SettingsProgram);
         self.programs += 1;
         let range = Self::range(kind, bank, offset, bytes.len());
         if self.refuse_program { return Err(MediumError(-63)); }
@@ -63,6 +115,7 @@ impl RecordMedium for Medium {
         Ok(())
     }
     fn erase(&mut self, kind: RecordKind, bank: Bank) -> Result<(), MediumError> {
+        self.events.borrow_mut().push(Event::SettingsErase);
         self.erases += 1;
         self.banks[Self::range(kind, bank, BytePosition(0), BLOCK_BYTES)].fill(0xff);
         Ok(())
@@ -100,7 +153,7 @@ fn register_area3(service: &mut Service<Codec>) -> Handle {
 fn blocks() -> Box<[[u8; BLOCK_BYTES];2]> {
     vec![[0; BLOCK_BYTES]; 2].into_boxed_slice().try_into().ok().unwrap()
 }
-fn latest(entry: &mut store::Entry<'_, Medium, Stage>, service: &mut Service<Codec>, handle: Handle) -> (Candidate, Area2Record) {
+fn latest(entry: &mut store::Entry<'_, Medium<'_>, Stage>, service: &mut Service<Codec>, handle: Handle) -> (Candidate, Area2Record) {
     let registration = service.get_mut(handle).unwrap();
     match entry.read_latest(&mut registration.area, &mut registration.callbacks, None) {
         Latest::Found { candidate, record } => (candidate, Area2Record(record.try_into().unwrap())),
@@ -143,9 +196,15 @@ fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u
 }
 
 fn close(args: &[String]) {
-    assert_eq!(args.len(), 9);
-    let changed = match args[1].as_str() { "changed" | "refused" => true, "equal" => false, _ => panic!("scenario") };
+    assert_eq!(args.len(), 11);
+    let changed = match args[1].as_str() {
+        "changed" | "refused" | "extra-refused" | "post-refused" => true,
+        "equal" => false,
+        _ => panic!("scenario"),
+    };
     let refused = args[1] == "refused";
+    let extra_refused = args[1] == "extra-refused";
+    let post_refused = args[1] == "post-refused";
     let mut image = regular_file(&args[2]);
     assert_eq!(image.len(), 16 * 1024 * 1024);
     let jpeg = regular_file(&args[3]);
@@ -156,7 +215,8 @@ fn close(args: &[String]) {
     let mut banks = [0xa5; BANK_WINDOW];
     let mut previous = [0x5a; PREVIOUS_WINDOW];
     let mut settings = settings::open(&mut live, &mut shadow, &keys, &mut banks, &mut previous);
-    let mut medium = Medium::open(&args[5], refused);
+    let events = Events::default();
+    let mut medium = Medium::open(&args[5], refused, &events);
     let mut stage = Stage::new();
     let mut cache = CacheState::new();
     let mut blocks = blocks();
@@ -171,11 +231,52 @@ fn close(args: &[String]) {
     let mut working = prior;
     let mut snapshot = prior;
 
+    let mut extra_banks: Box<[[u8; extra::BLOCK_BYTES]; 2]> =
+        vec![[0; extra::BLOCK_BYTES]; 2].into_boxed_slice().try_into().ok().unwrap();
+    extra_banks.as_flattened_mut().copy_from_slice(&regular_file(&args[9]));
+    let mut extra_medium = ExtraMedium { medium: HostConfigurationMedium::adopt(&mut extra_banks), events: &events, refuse_program: extra_refused };
+    let mut extra_record = [0; extra::RECORD_BYTES];
+    let mut extra_scratch = [0; extra::RECORD_BYTES];
+    let mut extra_owner = ExtraConfiguration::load(&mut extra_record, &mut extra_scratch, &mut extra_medium).unwrap();
+    assert_eq!(&extra_owner.record()[..4], &0x29u32.to_le_bytes());
+    assert_eq!(extra_owner.record()[0x14], 0x4d);
+    if changed { extra_owner.edit()[0x14] = 0x93; }
+
     let reports = change_settings_and_card(&mut settings, &mut image, &jpeg, changed);
     let mut shutdown = Shutdown::new();
     let mut area2_owner = Area2Lifecycle::adopt(&mut working, &mut snapshot, area2, area3);
-    let observation = shutdown.save(TransitionToken(1), SaveArm::Close, &mut area2_owner,
-        settings.backend(), VERSION, &mut service, &mut entry).unwrap();
+    let completion = OwnedCompletionAddress::from_entry(completion_address);
+    let mut port = PublicationPort { events: &events, refuse: post_refused };
+    events.borrow_mut().clear();
+    let ClosePublication { settings: observation, extra: extra_result, continuation } = close_and_request(
+        &mut shutdown, TransitionToken(1), &mut area2_owner, settings.backend(), VERSION, &mut service, &mut entry,
+        || {
+            events.borrow_mut().push(Event::ExtraCommit);
+            extra_owner.commit(&mut extra_medium)
+        }, &mut port, completion).unwrap();
+    let event_count = events.borrow().len();
+    // A second close cannot save, commit or republish even after a post refusal.
+    assert!(close_and_request(&mut shutdown, TransitionToken(2), &mut area2_owner, settings.backend(), VERSION, &mut service, &mut entry,
+        || -> CommitOutcome { panic!("duplicate close reached extra commit") }, &mut port, completion).is_none());
+    assert_eq!(events.borrow().len(), event_count);
+    let page = PageOffset::new(extra::RECORD_BYTES as u32).unwrap();
+    assert_eq!(extra_result, if !changed { CommitOutcome::Clean }
+        else if extra_refused { CommitOutcome::Failed(BackendError::Medium(-63)) }
+        else { CommitOutcome::Written { bank: Bank::One, page } });
+    assert_eq!(continuation, if post_refused { Err(KernelStatus(-41)) } else { Ok(()) });
+    let mut payload = [0; 12];
+    payload[8..].copy_from_slice(&completion.word().to_le_bytes());
+    let mut expected_tail = vec![Event::ExtraCommit];
+    if changed { expected_tail.push(Event::ExtraProgram(Bank::One, page)); }
+    expected_tail.push(Event::Publish(RequestId(0x13e7), TaskId(42), QueueId(3), payload));
+    {
+        let trace = events.borrow();
+        let (settings_io, tail) = trace.split_at(trace.len() - expected_tail.len());
+        assert!(settings_io.iter().all(|event| matches!(event, Event::SettingsRead | Event::SettingsProgram)));
+        assert_eq!(settings_io.iter().filter(|event| **event == Event::SettingsProgram).count(), usize::from(changed));
+        assert_eq!(tail, expected_tail.as_slice());
+        println!("ordered close: settings I/O {settings_io:?}; then {tail:?}; extra={extra_result:?}, publication={continuation:?}; duplicate close refused");
+    }
     assert_eq!(shutdown.phase(), ShutdownPhase::Saving);
     assert_eq!(observation.completion.abi(), 0);
     assert!(service.get_mut(area2).is_none() && service.get_mut(area3).is_none());
@@ -189,16 +290,18 @@ fn close(args: &[String]) {
     assert_eq!(medium.erases, 0);
     settings::assert_capture(&settings, if changed {2} else {1});
     settings::report_header(&mut settings, &reports, if changed {8} else {7});
-    println!("settings Close: append={:?}, program requests={}, erase requests={}, legacy completion={}, registrations area2=false area3=false; shutdown phase=Saving (no continuation)",
+    println!("settings Close: append={:?}, program requests={}, erase requests={}, legacy completion={}, registrations area2=false area3=false; shutdown phase=Saving (publication only, no callback)",
         observation.append, medium.programs, medium.erases, observation.completion.abi());
     write_new(&args[6], &image);
     write_new(&args[7], &medium.banks);
     write_new(&args[8], settings::retained_header(&mut settings));
+    write_new(&args[10], extra_banks.as_flattened());
 }
 
 fn readback(args: &[String]) {
     assert_eq!(args.len(), 3);
-    let mut medium = Medium::open(&args[1], false);
+    let events = Events::default();
+    let mut medium = Medium::open(&args[1], false, &events);
     let mut stage = Stage::new();
     let mut cache = CacheState::new();
     let mut blocks = blocks();
