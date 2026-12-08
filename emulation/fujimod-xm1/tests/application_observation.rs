@@ -1084,6 +1084,12 @@ fn a_rejected_down_press_is_not_accepted_by_its_pump_and_pending_is_not_a_releas
     assert!(matches!(&first[2].observation, ActorInputObservation::Pump { normalizer_result: NORMALIZED, visits, .. } if visits.len() == 3));
     assert!(first.iter().all(|event| event.iteration == first[0].iteration));
     assert!(first.windows(2).all(|pair| pair[0].sample < pair[1].sample));
+    assert!(matches!(&events[3].observation, ActorInputObservation::Receive {
+        outcome: ReceiveOutcome::Message { raw_command: 0x83, decoded: Some(stroke), .. }, ..
+    } if stroke.key == RouteKey::Down && stroke.edge == KeyEdge::Release));
+    assert!(matches!(&events[4].observation, ActorInputObservation::ReceiveDecision {
+        decision: Decision::Dispatch, context, ..
+    } if context.command == 3 && context.modifier == 0x80 && context.argument == PAYLOAD[1]));
     assert!(events.iter().any(|event| matches!(&event.observation, ActorInputObservation::PendingDecision { context, .. } if context.command == 0x83)));
 }
 
@@ -1110,6 +1116,13 @@ fn a_pump_does_not_supply_a_missing_decision_or_adapter_handoff() {
     let receive = scenario.evidence.samples.iter_mut().find(|sample| sample.site == SiteRef::Application(SiteLabel::of(Pc(0xc23150)))).unwrap();
     receive.state.retain(|view| view.address != Guest(0x944580));
     assert!(scenario.events().is_err());
+    let mut scenario = Scenario::with_key_events(true);
+    let receive = scenario.evidence.samples.iter_mut().find(|sample| sample.site == SiteRef::Application(SiteLabel::of(Pc(0xc23150)))).unwrap();
+    let controller = receive.state.iter_mut().find(|view| view.address == Guest(0x944580)).unwrap();
+    for bytes in std::iter::once(&mut controller.physical).chain(controller.spellings.iter_mut().flatten()) {
+        bytes.0[..4].copy_from_slice(&0x83u32.to_le_bytes());
+    }
+    assert_eq!(scenario.events().unwrap_err().detail, "actual adapter handback command/argument differs from the copied payload");
 }
 
 #[test]

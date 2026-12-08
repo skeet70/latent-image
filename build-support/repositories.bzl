@@ -102,6 +102,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/application_observation/capture.rs",
     "//emulation:fujimod-xm1/src/application_observation/checks.rs",
     "//emulation:fujimod-xm1/src/application_observation/controls.rs",
+    "//emulation:fujimod-xm1/src/application_observation/input_events.rs",
     "//emulation:fujimod-xm1/src/application_observation/planes.rs",
     "//emulation:fujimod-xm1/src/application_observation/readiness.rs",
     "//emulation:fujimod-xm1/src/application_observation/scenarios.rs",
