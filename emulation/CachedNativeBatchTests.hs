@@ -14,7 +14,7 @@ import Data.List (isPrefixOf, isSuffixOf, sort)
 import Data.Maybe (fromMaybe)
 import Data.Word (Word32)
 import qualified Emulation.NativeEvidence as E
-import Emulation.CacheDirectory (canonicalRoot, pruneCacheRoot)
+import Emulation.CacheDirectory (MaintenanceResult (..), canonicalRoot, pruneCacheRoot)
 import Emulation.CachedNativeBatch
   ( BatchReuse (..)
   , CacheEscape
@@ -794,7 +794,8 @@ cacheRecencyTest root runner = do
   firstBytes <- treeBytes firstEntry
   thirdBytes <- treeBytes thirdEntry
   cacheRoot <- canonicalRoot cache
-  pruneCacheRoot cacheRoot (MaintenanceInterval 0) (StorageBytes (firstBytes + thirdBytes)) (takeFileName thirdEntry)
+  pruned <- pruneCacheRoot cacheRoot (MaintenanceInterval 0) (StorageBytes (firstBytes + thirdBytes)) (takeFileName thirdEntry)
+  ensure (pruned == MaintenanceComplete) "pruning did not meet the exact byte budget"
   remaining <- cacheEntries cache
   ensure (firstEntry `elem` remaining) "a recently reused entry was evicted"
   ensure (secondEntry `notElem` remaining) "the older entry survived the byte budget"

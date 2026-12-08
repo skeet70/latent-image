@@ -5,9 +5,10 @@ import qualified Data.ByteString as B
 import Emulation.CacheDirectory
 import FujiAF.Host (ensure, withTemporary)
 import FujiAF.StorageBudget (StorageBytes (..))
-import System.Directory (doesDirectoryExist, getFileSize, listDirectory)
+import System.Directory (doesDirectoryExist, doesFileExist, getFileSize, listDirectory)
 import System.FilePath ((</>), takeFileName)
 import System.Posix.Files (getSymbolicLinkStatus, modificationTimeHiRes, setFileTimesHiRes)
+import System.Timeout (timeout)
 
 main :: IO ()
 main = withTemporary "cache-directory-tests" $ \directory -> do
@@ -33,23 +34,55 @@ main = withTemporary "cache-directory-tests" $ \directory -> do
   firstBytes <- entryBytes firstPath
   thirdBytes <- entryBytes thirdPath
   let prune bytes = pruneCacheRoot root (MaintenanceInterval 0) (StorageBytes bytes) (takeFileName thirdPath)
-  prune (firstBytes + thirdBytes)
+  result <- prune (firstBytes + thirdBytes)
+  ensure (result == MaintenanceComplete) "pruning did not meet the byte budget"
   assertPresent firstPath 173
   assertAbsent secondPath
   assertPresent thirdPath 139
   -- The retained entries are exactly at the measured budget. A repeated
   -- pass must not discard one until the budget decreases.
-  prune (firstBytes + thirdBytes)
+  exact <- prune (firstBytes + thirdBytes)
+  ensure (exact == MaintenanceComplete) "exact budget was not complete"
   assertPresent firstPath 173
   assertPresent thirdPath 139
-  prune thirdBytes
+  reduced <- prune thirdBytes
+  ensure (reduced == MaintenanceComplete) "reduced budget was not complete"
   assertAbsent firstPath
   assertPresent thirdPath 139
-  prune (thirdBytes - 1)
+  oversize <- prune (thirdBytes - 1)
+  ensure (oversize == MaintenanceDeferred (StorageBytes thirdBytes)) "protected published entry over budget was not deferred"
   assertPresent thirdPath 139
   retired <- listDirectory (directory </> "v1" </> "tmp")
   ensure (null retired) "eviction left retired entries in tmp"
   putStrLn "cache maintenance: promoted manifest survives; exact measured boundary, oldest eviction, newest exclusion and retired cleanup"
+
+  activeRoot <- canonicalRoot (directory </> "active")
+  busy <- entry activeRoot 'a' 173
+  idle <- entry activeRoot 'b' 251
+  published <- entry activeRoot 'c' 139
+  let busyPath = ownedPath busy
+      idlePath = ownedPath idle
+      publishedPath = ownedPath published
+  setFileTimesHiRes (manifest busyPath) 1000 1000
+  setFileTimesHiRes (manifest idlePath) 2000 2000
+  busyBytes <- entryBytes busyPath
+  publishedBytes <- entryBytes publishedPath
+  let pruneActive = pruneCacheRoot activeRoot (MaintenanceInterval 600) (StorageBytes publishedBytes) (takeFileName publishedPath)
+  withCacheFlight activeRoot (takeFileName busyPath) $ do
+    -- Hold the same flight lock a publisher/hit holds during its operation.
+    -- Pruning must return without waiting for that lock.
+    deferred <- timeout 5000000 pruneActive
+    ensure (deferred == Just (MaintenanceDeferred (StorageBytes (busyBytes + publishedBytes)))) "active oldest candidate was not deferred"
+    assertPresent busyPath 173
+    assertAbsent idlePath
+    assertPresent publishedPath 139
+    stamped <- doesFileExist (directory </> "active" </> "v1" </> ".prune-stamp")
+    ensure (not stamped) "deferred maintenance suppressed a later pass"
+  completed <- pruneActive
+  ensure (completed == MaintenanceComplete) "released active flight did not become eligible"
+  assertAbsent busyPath
+  assertPresent publishedPath 139
+  putStrLn "cache maintenance: active oldest retained, idle evicted, exact deferred bytes, released flight immediately eligible"
   where
     entry root key count = do
       owned <- ownedDirectory (rootPath root) ["v1", replicate 64 key]
@@ -60,6 +93,8 @@ main = withTemporary "cache-directory-tests" $ \directory -> do
     assertPresent path count = do
       body <- B.readFile (path </> "payload")
       ensure (body == B.replicate count 42) ("retained entry changed: " ++ path)
+      marker <- B.readFile (path </> "manifest.json")
+      ensure (marker == B.pack [123, 125]) ("retained manifest changed: " ++ path)
     assertAbsent path = do
       present <- doesDirectoryExist path
       ensure (not present) ("evicted cache entry retained: " ++ path)

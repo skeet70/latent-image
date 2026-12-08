@@ -1,7 +1,6 @@
 {-# LANGUAGE GHC2021 #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE ScopedTypeVariables #-}
-{-# LANGUAGE ForeignFunctionInterface #-}
 -- | Reuse raw native-runner observations keyed by the ordered case wire and the canonical Nix
 -- runner path. A committed entry binds raw runner JSON, its recorded exit and the run's provenance;
 -- the current case expectation is re-judged on every read.
@@ -29,8 +28,7 @@ module Emulation.CachedNativeBatch
 
 import qualified Codec.Compression.GZip as GZip
 import qualified Codec.Compression.Zlib.Internal as Z
-import Control.Concurrent (threadDelay)
-import Control.Exception (IOException, bracket, catch, evaluate, onException, throwIO, try)
+import Control.Exception (IOException, catch, evaluate, onException, throwIO, try)
 import Control.Monad (forM, forM_, when)
 import Data.Aeson (Value (..))
 import qualified Data.ByteString as B
@@ -39,8 +37,6 @@ import qualified Data.ByteString.Lazy as BL
 import Data.Char (isDigit)
 import Data.IORef (modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, nub)
-import Foreign.C.Error (eAGAIN, eWOULDBLOCK, getErrno, throwErrno)
-import Foreign.C.Types (CInt (..))
 import GHC.Clock (getMonotonicTimeNSec)
 import Emulation.CacheDirectory
 import Emulation.NativeCase
@@ -97,39 +93,12 @@ import System.Directory
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, (</>))
-import System.IO.Error (isDoesNotExistError, tryIOError)
-import System.Posix.Files (getSymbolicLinkStatus, isSymbolicLink)
+import System.IO (hPutStrLn, stderr)
 import System.Posix.Process (getProcessID)
-import System.Posix.IO (FdOption (CloseOnExec), OpenFileFlags (creat), OpenMode (ReadWrite), closeFd, defaultFileFlags, openFd, setFdOption)
-import System.Posix.Types (Fd (..))
-
-foreign import ccall unsafe "flock" flock :: CInt -> CInt -> IO CInt
 
 -- | Relative to the workspace root.
 defaultNativeCacheRoot :: FilePath
 defaultNativeCacheRoot = "private-data/cache/native"
-
-withCacheFlight :: CacheRoot -> CacheKey -> IO a -> IO a
-withCacheFlight root key action = do
-  directory <- ownedDirectory (rootPath root) ["flights"]
-  let path = ownedPath directory </> cacheKeyText key
-      acquire = do
-        status <- tryIOError (getSymbolicLinkStatus path)
-        case status of
-          Left problem | isDoesNotExistError problem -> pure ()
-          Left problem -> throwIO problem
-          Right entry -> when (isSymbolicLink entry) (refuseEscape ("cache lock is a symbolic link: " ++ path))
-        fd <- openFd path ReadWrite defaultFileFlags {creat = Just 0o600}
-        setFdOption fd CloseOnExec True `onException` closeFd fd
-        pure fd
-      wait fd@(Fd descriptor) = do
-        result <- flock descriptor 6
-        if result == 0 then pure () else do
-          problem <- getErrno
-          if problem == eAGAIN || problem == eWOULDBLOCK
-            then threadDelay 10000 >> wait fd
-            else throwErrno "native cache flock"
-  bracket acquire closeFd $ \fd -> wait fd >> action
 
 data BatchReuse = BatchExecuted | BatchReused
   deriving (Eq, Show)
@@ -312,9 +281,14 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
                 publishAttempt root identity key batchSha256 directory manifests
                   `onException` cleanup
               if published
-                then
-                  (pruneCacheRoot root interval budget (cacheKeyText key) `catch` \(_ :: IOException) -> pure ())
-                    `catch` \(_ :: CacheEscape) -> pure ()
+                then ((do
+                  result <- pruneCacheRoot root interval budget (cacheKeyText key)
+                  case result of
+                    MaintenanceDeferred (StorageBytes remaining) -> do
+                      let StorageBytes budgetBytes = budget
+                      hPutStrLn stderr ("native cache maintenance deferred: " ++ show remaining ++ " bytes remain above budget " ++ show budgetBytes)
+                    _ -> pure ()) `catch` \(_ :: IOException) -> pure ())
+                      `catch` \(_ :: CacheEscape) -> pure ()
                 else cleanup
             _ -> pure ()
           else pure ()
@@ -323,7 +297,7 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
     then do
       (reuse, observed) <- executed
       pure (reuse, observed, Nothing)
-    else withCacheFlight root key $ do
+    else withCacheFlight root (cacheKeyText key) $ do
       cached <- readCache (PersistResults policy batchPath) root identity key cases
       (reuse, observed, binding) <- case cached of
         CacheHit manifestSha items ->
@@ -357,16 +331,21 @@ cachedObservedBatchOnly policy cacheRoot (CacheOnlyRunner identity) batchPath = 
   (_, cases) <- prepareCurrent batchPath
   let key = cacheKey identity cases
       entry = cacheRoot </> "v1" </> cacheKeyText key
-  cached <- readCache (PersistResults policy batchPath) root identity key cases
-  case cached of
-    CacheHit manifestSha items ->
-      pure
-        ( BatchReused
-        , [(ident, observation) | (ident, observation, _) <- items]
-        , Just (CacheBinding root key manifestSha (map currentId cases))
-        )
-    CacheAbsent -> failH ("cache-only runner observation missing: " ++ entry)
-    CacheInvalid reason -> failH ("cache-only runner observation invalid: " ++ reason)
+  present <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
+  case present of
+    Nothing -> failH ("cache-only runner observation missing: " ++ entry)
+    Just _ -> pure ()
+  withCacheFlight root (cacheKeyText key) $ do
+    cached <- readCache (PersistResults policy batchPath) root identity key cases
+    case cached of
+      CacheHit manifestSha items ->
+        pure
+          ( BatchReused
+          , [(ident, observation) | (ident, observation, _) <- items]
+          , Just (CacheBinding root key manifestSha (map currentId cases))
+          )
+      CacheAbsent -> failH ("cache-only runner observation missing: " ++ entry)
+      CacheInvalid reason -> failH ("cache-only runner observation invalid: " ++ reason)
 
 inspectCachedBatch :: FilePath -> FilePath -> FilePath -> IO CacheInspection
 inspectCachedBatch cacheRoot runner batchPath = do
