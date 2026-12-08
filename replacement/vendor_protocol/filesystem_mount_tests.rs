@@ -582,3 +582,217 @@ fn mounted_fat32_directory_dot_dot_uses_zero_for_root_parent() {
     assert_eq!(&data[52..54], &[0, 0]);
     assert_eq!(&data[58..60], &[0, 0]);
 }
+
+const PARTITION_START: u32 = 100_000;
+struct PartitionIo<I> {
+    inner: I,
+    mbr: [u8; 512],
+    start: u32,
+    count: u32,
+    backing: u32,
+    mbr_reads: u32,
+    partition_reads: u32,
+}
+impl<I: SectorIo> PartitionIo<I> {
+    fn new(inner: I, kind: u8, count: u32) -> Self {
+        let mut io = Self { inner, mbr: [0; 512], start: PARTITION_START, count,
+            backing: PARTITION_START + count + 16, mbr_reads: 0, partition_reads: 0 };
+        io.mbr[510..].copy_from_slice(&[0x55, 0xaa]);
+        io.entry(0, 0x83, 1, 31);
+        io.entry(2, kind, PARTITION_START, count);
+        io.entry(3, 0x83, PARTITION_START + count + 1, 8);
+        io
+    }
+    fn entry(&mut self, index: usize, kind: u8, start: u32, count: u32) {
+        let record = &mut self.mbr[446 + index * 16..462 + index * 16];
+        record.fill(0);
+        record[4] = kind;
+        record[8..12].copy_from_slice(&start.to_le_bytes());
+        record[12..16].copy_from_slice(&count.to_le_bytes());
+    }
+    fn mount(&mut self) -> Result<Layout, MountError> {
+        let backing = SectorCount(self.backing);
+        mount_primary_layout(self, backing, PrimaryPartition::Third)
+    }
+    fn relative(&self, sector: Sector) -> Sector {
+        assert!((self.start..self.start + self.count).contains(&sector.0), "partition operation escaped selected extent: {:?}", sector);
+        Sector(sector.0 - self.start)
+    }
+}
+impl<I: SectorIo> SectorIo for PartitionIo<I> {
+    fn sector_bytes(&self) -> u16 { self.inner.sector_bytes() }
+    fn read(&mut self, sector: Sector, out: &mut [u8]) -> Result<(), FormatError> {
+        if sector.0 == 0 {
+            self.mbr_reads += 1;
+            out.copy_from_slice(&self.mbr);
+            Ok(())
+        } else {
+            let relative = self.relative(sector);
+            self.partition_reads += 1;
+            self.inner.read(relative, out)
+        }
+    }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        let relative = self.relative(sector);
+        self.inner.write(relative, bytes)
+    }
+    fn flush(&mut self) -> Result<(), FormatError> { self.inner.flush() }
+}
+
+fn partitioned_fat16(kind: u8) -> PartitionIo<BootIo> {
+    let mut boot = BootIo::fixture();
+    boot.dword(28, PARTITION_START);
+    PartitionIo::new(boot, kind, 10100)
+}
+
+#[test]
+fn primary_fat16_rebases_fixed_root_and_allows_smaller_declared_volume() {
+    for kind in [0x04, 0x06, 0x0e] {
+        let mut io = partitioned_fat16(kind);
+        let layout = io.mount().unwrap();
+        assert_eq!(io.mbr_reads, 1);
+        assert_eq!(io.partition_reads, 1);
+        assert_eq!(layout.kind, FatKind::Fat16);
+        assert_eq!(layout.partition, Sector(PARTITION_START));
+        assert_eq!(layout.volume_sectors, SectorCount(10074));
+        assert_eq!(layout.fat_start, Sector(PARTITION_START + 1));
+        assert_eq!(layout.root, Cluster(PARTITION_START + 41));
+        assert_eq!(layout.data_start, Sector(PARTITION_START + 73));
+        assert_eq!(crate::filesystem_catalog::cluster_sector(&layout, Cluster(5001)), Ok(Sector(PARTITION_START + 10071)));
+    }
+}
+
+#[test]
+fn primary_mbr_checks_table_before_any_partition_access() {
+    let mut io = partitioned_fat16(0x06);
+    io.mbr[510] = 0;
+    assert_eq!(io.mount(), Err(MountError::InvalidPartitionTable));
+    assert_eq!(io.partition_reads, 0);
+    for (kind, start, count, error) in [
+        (0, PARTITION_START, 10100, MountError::InvalidPartitionTable),
+        (0x06, 0, 10100, MountError::InvalidPartitionTable),
+        (0x06, PARTITION_START, 0, MountError::InvalidPartitionTable),
+        (0x06, u32::MAX - 3, 8, MountError::PartitionExceedsBacking),
+        (0x06, PARTITION_START, 10117, MountError::PartitionExceedsBacking),
+        (0x06, 30, 10100, MountError::InvalidPartitionTable),
+        (0x06, PARTITION_START, 10102, MountError::InvalidPartitionTable),
+        (0x83, PARTITION_START, 10100, MountError::UnsupportedPartitionType),
+        (0x01, PARTITION_START, 10100, MountError::UnsupportedPartitionType),
+        (0x00, 0, 0, MountError::MissingPartition),
+    ] {
+        let mut io = partitioned_fat16(0x06);
+        io.entry(2, kind, start, count);
+        assert_eq!(io.mount(), Err(error));
+        assert_eq!(io.partition_reads, 0);
+    }
+    for kind in [0x05, 0x0f, 0x85, 0xee] {
+        let mut io = partitioned_fat16(0x06);
+        io.entry(0, kind, 1, 31);
+        assert_eq!(io.mount(), Err(MountError::UnsupportedPartitionType));
+        assert_eq!(io.partition_reads, 0);
+        io.entry(0, 0x83, 1, 31);
+        io.entry(2, kind, PARTITION_START, 10100);
+        assert_eq!(io.mount(), Err(MountError::UnsupportedPartitionType));
+        assert_eq!(io.partition_reads, 0);
+    }
+    let mut io = partitioned_fat16(0x06);
+    io.mbr[446 + 2 * 16] = 2;
+    assert_eq!(io.mount(), Err(MountError::InvalidPartitionTable));
+    assert_eq!(io.partition_reads, 0);
+    let mut io = partitioned_fat16(0x06);
+    assert_eq!(mount_primary_layout(&mut io, SectorCount(0), PrimaryPartition::Third), Err(MountError::VolumeExceedsBacking));
+    assert_eq!(io.mbr_reads, 0);
+    let backing = SectorCount(io.backing);
+    assert_eq!(mount_primary_layout(&mut io, backing, PrimaryPartition::Second), Err(MountError::MissingPartition));
+    assert_eq!(io.partition_reads, 0);
+    io.inner.bytes = 2048;
+    assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    assert_eq!(io.mbr_reads, 1);
+}
+
+#[test]
+fn primary_mount_checks_hidden_sectors_and_declared_length_without_fallback() {
+    let mut io = partitioned_fat16(0x06);
+    io.inner.dword(28, 0);
+    assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    io.inner.dword(28, PARTITION_START + 1);
+    assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    io.inner.dword(28, PARTITION_START);
+    io.inner.word(19, 10101);
+    assert_eq!(io.mount(), Err(MountError::VolumeExceedsBacking));
+    io.inner.word(19, 10074);
+    io.entry(2, 0x07, PARTITION_START, 10100);
+    assert_eq!(io.mount(), Err(MountError::InvalidBootSector));
+    let backing = SectorCount(io.backing);
+    assert_eq!(mount_fat16_layout(&mut io, backing), Err(MountError::UnsupportedGeometry));
+}
+
+fn partitioned_fat32(kind: u8) -> PartitionIo<Fat32Io> {
+    let mut inner = Fat32Io::fixture();
+    for sector in [0, 6] {
+        inner.sparse.sector(sector)[28..32].copy_from_slice(&PARTITION_START.to_le_bytes());
+    }
+    PartitionIo::new(inner, kind, FAT32_VOLUME)
+}
+
+#[test]
+fn primary_fat32_rebases_both_fats_and_primary_fsinfo_but_not_root_cluster() {
+    use crate::filesystem_file_cpu::{allocate_cluster, release_chain};
+    for kind in [0x0b, 0x0c] {
+        let mut io = partitioned_fat32(kind);
+        let layout = io.mount().unwrap();
+        assert_eq!(layout.kind, FatKind::Fat32);
+        assert_eq!(layout.partition, Sector(PARTITION_START));
+        assert_eq!(layout.fat_start, Sector(PARTITION_START + FAT32_FAT));
+        assert_eq!(layout.data_start, Sector(PARTITION_START + FAT32_DATA));
+        assert_eq!(layout.root, Cluster(7));
+        assert_eq!(layout.fat32_fsinfo, Some(Sector(PARTITION_START + 1)));
+        let mbr = io.mbr;
+        io.inner.writable = true;
+        let prior = io.inner.read_info();
+        let allocated = allocate_cluster(&mut io, &layout, None, None).unwrap();
+        assert_eq!(io.inner.read_info().0, prior.0 - 1);
+        release_chain(&mut io, &layout, None, allocated, 512, false).unwrap();
+        assert_eq!(io.inner.read_info(), prior);
+        assert_eq!(io.mbr, mbr);
+        io.inner.writable = false;
+        assert_eq!(io.mount().unwrap(), layout);
+    }
+    let mut io = partitioned_fat32(0x0c);
+    io.inner.sparse.sector(6)[28..32].fill(0);
+    assert_eq!(io.mount(), Err(MountError::BootRegionMismatch));
+    io.inner.sparse.sector(0)[28..32].fill(0);
+    assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    let mut io = partitioned_fat32(0x0c);
+    io.inner.sparse.sector(0)[32..36].copy_from_slice(&(FAT32_VOLUME + 1).to_le_bytes());
+    assert_eq!(io.mount(), Err(MountError::VolumeExceedsBacking));
+    assert_eq!(io.partition_reads, 1);
+}
+
+#[test]
+fn primary_exfat_rebases_both_boot_regions_and_bitmap_geometry() {
+    let mut inner = ExfatIo::fixture();
+    inner.sector(0)[64..72].copy_from_slice(&u64::from(PARTITION_START).to_le_bytes());
+    inner.mirror_boot();
+    let mut io = PartitionIo::new(inner, 0x07, EXFAT_VOLUME);
+    let layout = io.mount().unwrap();
+    assert_eq!(layout.kind, FatKind::ExFat);
+    assert_eq!(layout.partition, Sector(PARTITION_START));
+    assert_eq!(layout.fat_start, Sector(PARTITION_START + EXFAT_FAT));
+    assert_eq!(layout.data_start, Sector(PARTITION_START + EXFAT_HEAP));
+    assert_eq!(layout.root, Cluster(EXFAT_ROOT));
+    let backing = SectorCount(io.backing);
+    let mut catalog = mount_primary(&mut io, backing, PrimaryPartition::Third, Drive::parse(b'B').unwrap()).unwrap();
+    let bitmap = catalog.allocation_bitmap().unwrap().unwrap();
+    assert_eq!((bitmap.bitmap_first, bitmap.bitmap_bytes), (Cluster(2), 1792));
+    io.inner.sector(12)[64..72].fill(0);
+    io.inner.checksum(12);
+    assert_eq!(io.mount(), Err(MountError::BootRegionMismatch));
+    io.inner.sector(0)[64..72].fill(0);
+    io.inner.mirror_boot();
+    assert_eq!(io.mount(), Err(MountError::UnsupportedGeometry));
+    io.inner.sector(0)[64..72].copy_from_slice(&u64::from(PARTITION_START).to_le_bytes());
+    io.inner.sector(0)[72..80].copy_from_slice(&u64::from(EXFAT_VOLUME + 1).to_le_bytes());
+    io.inner.mirror_boot();
+    assert_eq!(io.mount(), Err(MountError::VolumeExceedsBacking));
+}

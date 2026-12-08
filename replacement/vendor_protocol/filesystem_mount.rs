@@ -18,6 +18,75 @@ pub enum MountError {
     FatMirrorMismatch,
     UncleanFat,
     InvalidFsInfo,
+    InvalidPartitionTable,
+    UnsupportedPartitionType,
+    PartitionExceedsBacking,
+    MissingPartition,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PrimaryPartition { First, Second, Third, Fourth }
+
+#[derive(Clone, Copy)]
+struct VolumeExtent {
+    start: Sector,
+    sectors: SectorCount,
+}
+impl VolumeExtent {
+    fn superfloppy(backing: SectorCount) -> Self { Self { start: Sector(0), sectors: backing } }
+    fn at(self, relative: u32) -> Result<Sector, MountError> {
+        if relative >= self.sectors.0 { return Err(MountError::InvalidRegions); }
+        self.start.0.checked_add(relative).map(Sector).ok_or(MountError::InvalidRegions)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct PrimaryEntry {
+    kind: u8,
+    extent: VolumeExtent,
+    end: u32,
+}
+
+/// Select one of the four primary entries of an ordinary MBR data disk.
+/// Only partition table bytes and its signature are used. GPT and extended
+/// tables are unsupported; other nonoverlapping primary entries are opaque.
+/// The selected filesystem is determined by its type, with no fallback to
+/// another filesystem or to sector zero if its on-media geometry is refused.
+pub fn mount_primary_layout(io: &mut impl SectorIo, backing: SectorCount, selected: PrimaryPartition) -> Result<Layout, MountError> {
+    if io.sector_bytes() != 512 { return Err(MountError::UnsupportedGeometry); }
+    if backing.0 == 0 { return Err(MountError::VolumeExceedsBacking); }
+    let mut mbr = [0; 512];
+    io.read(Sector(0), &mut mbr).map_err(MountError::Io)?;
+    if mbr[510..] != [0x55, 0xaa] { return Err(MountError::InvalidPartitionTable); }
+    let mut entries: [Option<PrimaryEntry>; 4] = [None; 4];
+    for (index, bytes) in mbr[446..510].chunks_exact(16).enumerate() {
+        let kind = bytes[4];
+        let start = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        let sectors = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+        if kind == 0 && start == 0 && sectors == 0 && bytes[0] == 0 { continue; }
+        if matches!(kind, 0x05 | 0x0f | 0x85 | 0xee) { return Err(MountError::UnsupportedPartitionType); }
+        if !matches!(bytes[0], 0 | 0x80) || kind == 0 || start == 0 || sectors == 0 {
+            return Err(MountError::InvalidPartitionTable);
+        }
+        let end = start.checked_add(sectors).filter(|end| *end <= backing.0)
+            .ok_or(MountError::PartitionExceedsBacking)?;
+        if entries[..index].iter().flatten().any(|entry| start < entry.end && entry.extent.start.0 < end) {
+            return Err(MountError::InvalidPartitionTable);
+        }
+        entries[index] = Some(PrimaryEntry { kind, extent: VolumeExtent { start: Sector(start), sectors: SectorCount(sectors) }, end });
+    }
+    let entry = entries[selected as usize].ok_or(MountError::MissingPartition)?;
+    match entry.kind {
+        0x04 | 0x06 | 0x0e => fat16_in_extent(io, entry.extent),
+        0x0b | 0x0c => fat32_in_extent(io, entry.extent),
+        0x07 => exfat_in_extent(io, entry.extent),
+        _ => Err(MountError::UnsupportedPartitionType),
+    }
+}
+
+pub fn mount_primary<I: SectorIo>(io: &mut I, backing: SectorCount, selected: PrimaryPartition, drive: Drive) -> Result<Catalog<'_, I>, MountError> {
+    let layout = mount_primary_layout(io, backing, selected)?;
+    Catalog::new(io, layout, drive).map_err(MountError::Catalog)
 }
 
 /// Decode the layout of a FAT16 superfloppy with two FAT copies and 512-byte sectors.
@@ -25,10 +94,14 @@ pub enum MountError {
 /// Only the boot sector is read; this checks geometry, not FAT or directory consistency.
 /// No writes or flushes occur, including on refusal.
 pub fn mount_fat16_layout(io: &mut impl SectorIo, backing: SectorCount) -> Result<Layout, MountError> {
+    fat16_in_extent(io, VolumeExtent::superfloppy(backing))
+}
+
+fn fat16_in_extent(io: &mut impl SectorIo, extent: VolumeExtent) -> Result<Layout, MountError> {
     if io.sector_bytes() != 512 { return Err(MountError::UnsupportedGeometry); }
-    if backing.0 == 0 { return Err(MountError::VolumeExceedsBacking); }
+    if extent.sectors.0 == 0 { return Err(MountError::VolumeExceedsBacking); }
     let mut boot = [0; 512];
-    io.read(Sector(0), &mut boot).map_err(MountError::Io)?;
+    io.read(extent.start, &mut boot).map_err(MountError::Io)?;
     if boot[510..] != [0x55, 0xaa] { return Err(MountError::InvalidBootSector); }
     let word = |at: usize| u16::from_le_bytes([boot[at], boot[at + 1]]);
     let dword = |at: usize| u32::from_le_bytes(boot[at..at + 4].try_into().unwrap());
@@ -36,10 +109,9 @@ pub fn mount_fat16_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     let reserved_sectors = word(14);
     let root_entries = word(17);
     let fat_sectors = u32::from(word(22));
-    // FAT16 has a fixed root directory and a 16-bit FAT length. The existing
-    // writer mirrors exactly two FATs. This entry does not locate partitions.
+    // FAT16's root directory is a fixed sector region, not a data cluster.
     if word(11) != 512 || !cluster_sectors.is_power_of_two() || boot[16] != 2
-        || reserved_sectors == 0 || root_entries == 0 || fat_sectors == 0 || dword(28) != 0 {
+        || reserved_sectors == 0 || root_entries == 0 || fat_sectors == 0 || dword(28) != extent.start.0 {
         return Err(MountError::UnsupportedGeometry);
     }
     let volume_sectors = match (word(19), dword(32)) {
@@ -47,7 +119,7 @@ pub fn mount_fat16_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
         (n, 0) if n != 0 => u32::from(n),
         _ => return Err(MountError::InvalidBootSector),
     };
-    if volume_sectors > backing.0 { return Err(MountError::VolumeExceedsBacking); }
+    if volume_sectors > extent.sectors.0 { return Err(MountError::VolumeExceedsBacking); }
     let fat_start = u32::from(reserved_sectors);
     let root = fat_sectors.checked_mul(2).and_then(|n| fat_start.checked_add(n))
         .ok_or(MountError::InvalidRegions)?;
@@ -62,9 +134,10 @@ pub fn mount_fat16_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     let required = clusters.checked_add(2).ok_or(MountError::InvalidRegions)?;
     if fat_entries < required { return Err(MountError::FatTooShort); }
     Ok(Layout::from_mounted(MountedGeometry {
-        kind: FatKind::Fat16, partition: Sector(0), volume_sectors: SectorCount(volume_sectors),
+        kind: FatKind::Fat16, partition: extent.start, volume_sectors: SectorCount(volume_sectors),
         sector_bytes: 512, cluster_sectors, reserved_sectors, fat_sectors: SectorCount(fat_sectors),
-        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root), root_entries, clusters, fat32_fsinfo: None,
+        fat_start: extent.at(fat_start)?, data_start: extent.at(data_start)?,
+        root: Cluster(extent.at(root)?.0), root_entries, clusters, fat32_fsinfo: None,
     }))
 }
 
@@ -80,10 +153,14 @@ pub fn mount_fat16<I: SectorIo>(io: &mut I, backing: SectorCount, drive: Drive) 
 /// bounded root chain. This is not a whole-volume consistency check or repair.
 /// Neither success nor refusal writes or flushes the medium.
 pub fn mount_fat32_layout(io: &mut impl SectorIo, backing: SectorCount) -> Result<Layout, MountError> {
+    fat32_in_extent(io, VolumeExtent::superfloppy(backing))
+}
+
+fn fat32_in_extent(io: &mut impl SectorIo, extent: VolumeExtent) -> Result<Layout, MountError> {
     if io.sector_bytes() != 512 { return Err(MountError::UnsupportedGeometry); }
-    if backing.0 == 0 { return Err(MountError::VolumeExceedsBacking); }
+    if extent.sectors.0 == 0 { return Err(MountError::VolumeExceedsBacking); }
     let mut boot = [0; 512];
-    io.read(Sector(0), &mut boot).map_err(MountError::Io)?;
+    io.read(extent.start, &mut boot).map_err(MountError::Io)?;
     if boot[510..] != [0x55, 0xaa] || !(boot[0] == 0xe9 || boot[0] == 0xeb && boot[2] == 0x90) {
         return Err(MountError::InvalidBootSector);
     }
@@ -96,15 +173,15 @@ pub fn mount_fat32_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     let fsinfo = word(48);
     let backup = word(50);
     let volume_sectors = dword(32);
-    // Require FAT32 0.0, short cluster sizes supported by ordinary FAT32,
-    // no partition offset, and no active-FAT selection.
+    // Require FAT32 0.0, short ordinary FAT32 cluster sizes, and no
+    // active-FAT selection.
     if word(11) != 512 || !cluster_sectors.is_power_of_two() || cluster_sectors > 64 ||
         boot[16] != 2 || word(17) != 0 || word(19) != 0 || word(22) != 0 ||
-        dword(28) != 0 || word(40) != 0 || word(42) != 0 ||
+        dword(28) != extent.start.0 || word(40) != 0 || word(42) != 0 ||
         !(boot[21] == 0xf0 || boot[21] >= 0xf8) {
         return Err(MountError::UnsupportedGeometry);
     }
-    if volume_sectors > backing.0 { return Err(MountError::VolumeExceedsBacking); }
+    if volume_sectors > extent.sectors.0 { return Err(MountError::VolumeExceedsBacking); }
     if reserved_sectors == 0 || fat_sectors == 0 || fsinfo == 0 || fsinfo >= reserved_sectors ||
         (backup != 0 && backup != u16::MAX && (backup >= reserved_sectors || backup == fsinfo)) {
         return Err(MountError::InvalidRegions);
@@ -118,11 +195,14 @@ pub fn mount_fat32_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     if !(65525..=0x0fff_ffee).contains(&clusters) { return Err(MountError::UnsupportedGeometry); }
     if !(2..=clusters + 1).contains(&root) { return Err(MountError::InvalidRegions); }
     if u64::from(fat_sectors) * 128 < u64::from(clusters) + 2 { return Err(MountError::FatTooShort); }
+    let fat_start = extent.at(fat_start)?.0;
+    let data_start = extent.at(data_start)?;
+    let fsinfo = extent.at(u32::from(fsinfo))?;
     let mut primary = [0; 512];
-    io.read(Sector(u32::from(fsinfo)), &mut primary).map_err(MountError::Io)?;
+    io.read(fsinfo, &mut primary).map_err(MountError::Io)?;
     let info = Fat32FreeInfo::decode(&primary, clusters).ok_or(MountError::InvalidFsInfo)?;
     if backup != 0 && backup != u16::MAX {
-        io.read(Sector(u32::from(backup)), &mut primary).map_err(MountError::Io)?;
+        io.read(extent.at(u32::from(backup))?, &mut primary).map_err(MountError::Io)?;
         if primary[510..] != [0x55, 0xaa] || primary[11..64] != boot[11..64] {
             return Err(MountError::BootRegionMismatch);
         }
@@ -153,10 +233,10 @@ pub fn mount_fat32_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     }
     if info.free.is_some_and(|count| count != free) { return Err(MountError::InvalidFsInfo); }
     let layout = Layout::from_mounted(MountedGeometry {
-        kind: FatKind::Fat32, partition: Sector(0), volume_sectors: SectorCount(volume_sectors),
+        kind: FatKind::Fat32, partition: extent.start, volume_sectors: SectorCount(volume_sectors),
         sector_bytes: 512, cluster_sectors, reserved_sectors, fat_sectors: SectorCount(fat_sectors),
-        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root),
-        root_entries: 0, clusters, fat32_fsinfo: Some(Sector(u32::from(fsinfo))),
+        fat_start: Sector(fat_start), data_start, root: Cluster(root),
+        root_entries: 0, clusters, fat32_fsinfo: Some(fsinfo),
     });
     checked_chain(io, &layout, layout.root, clusters)?;
     Ok(layout)
@@ -225,23 +305,27 @@ fn checked_chain(io: &mut impl SectorIo, layout: &Layout, first: Cluster, limit:
 /// directory/file consistency checking, bitmap reconciliation or repair.
 /// Neither successful nor refused mounts write or flush sectors.
 pub fn mount_exfat_layout(io: &mut impl SectorIo, backing: SectorCount) -> Result<Layout, MountError> {
+    exfat_in_extent(io, VolumeExtent::superfloppy(backing))
+}
+
+fn exfat_in_extent(io: &mut impl SectorIo, extent: VolumeExtent) -> Result<Layout, MountError> {
     if io.sector_bytes() != 512 { return Err(MountError::UnsupportedGeometry); }
-    if backing.0 < 24 { return Err(MountError::VolumeExceedsBacking); }
+    if extent.sectors.0 < 24 { return Err(MountError::VolumeExceedsBacking); }
     let mut boot = [0; 512];
-    io.read(Sector(0), &mut boot).map_err(MountError::Io)?;
+    io.read(extent.start, &mut boot).map_err(MountError::Io)?;
     check_exfat_boot_identity(&boot)?;
     let word = |at: usize| u16::from_le_bytes(boot[at..at + 2].try_into().unwrap());
     let dword = |at: usize| u32::from_le_bytes(boot[at..at + 4].try_into().unwrap());
     let qword = |at: usize| u64::from_le_bytes(boot[at..at + 8].try_into().unwrap());
-    // The writer has no TexFAT, partition selection or dirty-media recovery.
+    // The writer has no TexFAT or dirty-media recovery.
     // Layout's u16 cluster sector count cannot represent the 32 MiB option.
-    if qword(64) != 0 || word(104) != 0x0100 || word(106) & 0xf != 0 ||
+    if qword(64) != u64::from(extent.start.0) || word(104) != 0x0100 || word(106) & 0xf != 0 ||
         boot[108] != 9 || boot[109] > 15 || boot[110] != 1 ||
         (boot[112] > 100 && boot[112] != 0xff) {
         return Err(MountError::UnsupportedGeometry);
     }
     let volume_sectors = qword(72);
-    if volume_sectors > u64::from(backing.0) { return Err(MountError::VolumeExceedsBacking); }
+    if volume_sectors > u64::from(extent.sectors.0) { return Err(MountError::VolumeExceedsBacking); }
     let volume_sectors = volume_sectors as u32;
     let cluster_sectors = 1u16 << boot[109];
     let fat_start = dword(80);
@@ -259,20 +343,22 @@ pub fn mount_exfat_layout(io: &mut impl SectorIo, backing: SectorCount) -> Resul
     if u64::from(fat_sectors) * (512 / 4) < u64::from(clusters) + 2 {
         return Err(MountError::FatTooShort);
     }
-    check_exfat_boot_region(io, 0, &boot)?;
+    check_exfat_boot_region(io, extent.start.0, &boot)?;
     let mut backup = [0; 512];
-    io.read(Sector(12), &mut backup).map_err(MountError::Io)?;
+    let backup_start = extent.at(12)?;
+    io.read(backup_start, &mut backup).map_err(MountError::Io)?;
     check_exfat_boot_identity(&backup)?;
-    check_exfat_boot_region(io, 12, &backup)?;
+    check_exfat_boot_region(io, backup_start.0, &backup)?;
     // Compare identity/geometry, not mutable flags and percent-in-use whose
     // backup values are explicitly stale. Boot code is not used for mounting.
     if boot[64..106] != backup[64..106] || boot[108..112] != backup[108..112] {
         return Err(MountError::BootRegionMismatch);
     }
     let layout = Layout::from_mounted(MountedGeometry {
-        kind: FatKind::ExFat, partition: Sector(0), volume_sectors: SectorCount(volume_sectors),
+        kind: FatKind::ExFat, partition: extent.start, volume_sectors: SectorCount(volume_sectors),
         sector_bytes: 512, cluster_sectors, reserved_sectors: 0, fat_sectors: SectorCount(fat_sectors),
-        fat_start: Sector(fat_start), data_start: Sector(data_start), root: Cluster(root), root_entries: 0, clusters, fat32_fsinfo: None,
+        fat_start: extent.at(fat_start)?, data_start: extent.at(data_start)?, root: Cluster(root),
+        root_entries: 0, clusters, fat32_fsinfo: None,
     });
     let (_, root_tail) = checked_chain(io, &layout, layout.root, clusters)?;
     let bitmap = Catalog::new(io, layout, Drive::parse(b'A').unwrap()).map_err(MountError::Catalog)?
