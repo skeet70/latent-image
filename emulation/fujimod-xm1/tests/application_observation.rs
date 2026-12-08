@@ -4,6 +4,7 @@ use fujimod_xm1::application_observation::{
     InputPurpose, Menu, PairField, Publication, RawView, ReadinessIndex, ReadinessKind, ReadinessSample, Recorder, Registers, RenderViews,
     RoleEvidence, RoleSummary, RouteInput, Sample, SampleIndex, ScopeObservation, SideFile, SiteRef, Task1, TaskTableViews, UiWorkViews,
     VisibleCapture, Observers, EVIDENCE, Scenario as RouteScenario, ControllerState, ControllerStateView, BoardTicks, ReleaseClock,
+    input_events, witnessed_key_pair, ActorInputObservation, ActorInputEvent, Decision, KeyEdge, ReceiveOutcome,
 };
 use fujimod_xm1::composed_catalog::{
     Application, ApplicationProblem, CatalogRefusal, CodeLabel, CodeWord, Contract, Core, Domain, Instructions, Pc, QueueLabel, Role, Schema,
@@ -378,6 +379,7 @@ impl<'a> Builder<'a> {
                 views.push(self.memory.view(root + slot, 1));
             }
         }
+        views.extend([self.memory.view(0x9571d0, 3), self.memory.view(0x9575f4, 1), self.memory.view(MENU_NODE, 3)]);
         views
     }
 
@@ -533,7 +535,28 @@ impl<'a> Builder<'a> {
         self.site(0xdb5174, registers(with(BASE, &[(0, 0)]), queue_sp, 0));
         self.site(0xdb5178, registers(with(BASE, &[(5, 0)]), queue_sp, 0));
         self.site(0xdb51d0, registers(with(BASE, &[(5, 0)]), queue_sp, 0));
+        let raw = self.memory.0[&(PACKET + 12)];
+        self.memory.set(0x944580, raw);
+        self.memory.set(0x944584, self.memory.0[&(PACKET + 16)]);
         self.site(0xc23150, registers(BASE, call_sp, 0));
+        if raw & !0xc0 < 0x600 {
+            self.memory.set(0x944580, raw & !0xc0);
+            self.memory.set(0x944588, raw & 0xc0);
+        }
+        self.site(if raw == 3 { 0xc231ec } else { 0xc231fc }, registers(BASE, call_sp, 0));
+        self.pump();
+        self.site(0xc22f84, registers(BASE, STACK_END - 0x40, 0));
+    }
+
+    fn pending_cycle(&mut self) {
+        let sp = STACK_END - 0x80;
+        let mut pending = registers(BASE, sp, 0);
+        pending.cpsr.0 |= 1 << 30;
+        self.site(0xc230a0, pending);
+        // The pending branch can dispatch a command resembling the last received key.
+        self.memory.set(0x944580, 0x83);
+        self.memory.set(0x944588, 0x80);
+        self.site(0xc231fc, registers(BASE, sp, 0));
         self.pump();
         self.site(0xc22f84, registers(BASE, STACK_END - 0x40, 0));
     }
@@ -657,6 +680,14 @@ impl Scenario {
     fn initializer_owned() -> Self { Self::from_contract(&owned_initializer(), &[Plan::Stable, Plan::Quiet], &[]) }
 
     fn from_contract(value: &Value, plans: &[Plan], words: &[(u32, u32)]) -> Self {
+        Self::from_contract_with_events(value, plans, words, None)
+    }
+
+    fn with_key_events(release: bool) -> Self {
+        Self::from_contract_with_events(&schema5(), &[Plan::Stable, Plan::Quiet], &[], Some(release))
+    }
+
+    fn from_contract_with_events(value: &Value, plans: &[Plan], words: &[(u32, u32)], key_release: Option<bool>) -> Self {
         let contract = parse(value).unwrap();
         let directory = scratch();
         let application = contract.application().unwrap();
@@ -665,8 +696,18 @@ impl Scenario {
             builder.memory.set(address, value);
         }
         let entry = builder.startup();
-        for &plan in plans {
+        for (index, &plan) in plans.iter().enumerate() {
+            if let Some(release) = key_release {
+                let raw = if index == 0 { 3 } else if index == 1 && release { 0x83 } else { PAYLOAD[0] };
+                builder.memory.set(PACKET + 12, raw);
+                builder.memory.set(COPIED, raw);
+            }
             builder.cycle(plan);
+        }
+        if key_release.is_some() {
+            builder.pending_cycle();
+            builder.memory.set(PACKET + 12, PAYLOAD[0]);
+            builder.memory.set(COPIED, PAYLOAD[0]);
         }
         let inputs = route();
         for index in 15..20 {
@@ -731,6 +772,13 @@ impl Scenario {
     }
 
     fn check(&self) -> Result<(), ApplicationRefusal> { self.summary().map(|_| ()) }
+
+    fn events(&self) -> Result<Vec<ActorInputEvent>, ApplicationRefusal> {
+        input_events(&RoleEvidence {
+            application: self.contract.application().unwrap(), role: Role::Composed, receipt: self.section(), evidence: &self.evidence,
+            directory: &self.directory,
+        })
+    }
 
     fn refusal(&self) -> Option<ApplicationCheck> { self.check().err().map(|refusal| refusal.check) }
 
@@ -1016,6 +1064,52 @@ fn a_release_under_another_packet_is_a_queue_provenance_refusal() {
     let target = scenario.evidence.samples[index + 1].registers.r[1].0 + 4;
     scenario.evidence.samples[index + 1].registers.r[1] = Word(target);
     assert_eq!(scenario.refusal(), Some(ApplicationCheck::QueueProvenance));
+}
+
+#[test]
+fn a_rejected_down_press_is_not_accepted_by_its_pump_and_pending_is_not_a_release() {
+    let scenario = Scenario::with_key_events(true);
+    let events = scenario.events().unwrap();
+    assert_eq!(witnessed_key_pair(&events, RouteKey::Down).unwrap(), [Decision::Reject, Decision::Dispatch]);
+    let first = &events[..3];
+    let token = match &first[0].observation {
+        ActorInputObservation::Receive { token, outcome: ReceiveOutcome::Message { raw_command: 3, decoded: Some(stroke), context, .. }, .. } => {
+            assert_eq!((stroke.key, stroke.edge), (RouteKey::Down, KeyEdge::Press));
+            assert_eq!((context.command, context.argument, context.menu.id), (3, PAYLOAD[1], Some(1)));
+            *token
+        }
+        other => panic!("unexpected receive: {other:?}"),
+    };
+    assert!(matches!(&first[1].observation, ActorInputObservation::ReceiveDecision { token: id, decision: Decision::Reject, .. } if *id == token));
+    assert!(matches!(&first[2].observation, ActorInputObservation::Pump { normalizer_result: NORMALIZED, visits, .. } if visits.len() == 3));
+    assert!(first.iter().all(|event| event.iteration == first[0].iteration));
+    assert!(first.windows(2).all(|pair| pair[0].sample < pair[1].sample));
+    assert!(events.iter().any(|event| matches!(&event.observation, ActorInputObservation::PendingDecision { context, .. } if context.command == 0x83)));
+}
+
+#[test]
+fn a_pending_dispatch_with_a_release_like_command_cannot_supply_a_missing_receive() {
+    let scenario = Scenario::with_key_events(false);
+    let events = scenario.events().unwrap();
+    assert!(witnessed_key_pair(&events, RouteKey::Down).is_err());
+}
+
+#[test]
+fn a_pump_does_not_supply_a_missing_decision_or_adapter_handoff() {
+    let mut scenario = Scenario::with_key_events(true);
+    let site = scenario.contract.application().unwrap().site(&SiteLabel::of(Pc(0xc22fb4))).unwrap();
+    let (pc, word) = (site.pc(Role::Composed), site.word(Role::Composed));
+    let mut memory = Memory::default();
+    memory.set(pc.0, word.0);
+    let decision = scenario.evidence.samples.iter_mut().find(|sample| sample.site == SiteRef::Application(SiteLabel::of(Pc(0xc231ec)))).unwrap();
+    decision.site = SiteRef::Application(SiteLabel::of(Pc(0xc22fb4)));
+    decision.pc = pc;
+    decision.code = memory.view(pc.0, 1);
+    assert_eq!(scenario.events().unwrap_err().detail, "pump is not after a unique decision in its iteration");
+    let mut scenario = Scenario::with_key_events(true);
+    let receive = scenario.evidence.samples.iter_mut().find(|sample| sample.site == SiteRef::Application(SiteLabel::of(Pc(0xc23150)))).unwrap();
+    receive.state.retain(|view| view.address != Guest(0x944580));
+    assert!(scenario.events().is_err());
 }
 
 #[test]

@@ -288,7 +288,14 @@ impl<'a> Recorder<'a> {
         let code = RawView::read(session, Guest(pc), 1)?;
         let task = if attributed { task_views(session, self.application)? } else { Vec::new() };
         let stack = if attributed && registers.sp.0 % 4 == 0 { vec![RawView::read(session, Guest(registers.sp.0), STACK_WORDS)?] } else { Vec::new() };
-        let state = if scoped || stock == CHAIN[0] || stock == TASK1_RESET { state_views(session)? } else { Vec::new() };
+        let mut state = if scoped || stock == CHAIN[0] || stock == TASK1_RESET { state_views(session)? } else { Vec::new() };
+        if matches!(stock, 0xc22fd8 | 0xc23150 | 0xc231ec | 0xc231fc) {
+            // At existing actor stops, preserve the controller record and contemporaneous menu, not a later settled sample.
+            state.push(RawView::read(session, Guest(CONTROLLER), CONTROLLER_WORDS)?);
+            let ui = UiWorkViews::read(session)?;
+            state.extend([ui.menu, ui.depth]);
+            state.extend(ui.node);
+        }
         let packet = packet_views(session, stock, scoped, receiving, &registers)?;
         let counts = match session.board.instruction_counts()[..] {
             [first, second] => [Instructions(first), Instructions(second)],

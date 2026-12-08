@@ -16,6 +16,7 @@ mod capture;
 mod checks;
 mod controls;
 mod planes;
+mod input_events;
 mod readiness;
 mod scenarios;
 
@@ -27,6 +28,7 @@ pub use checks::{
     readiness, render_completion, route, stack_context, task_context, ApplicationCheck, ApplicationRefusal, PairField, RoleEvidence,
     RoleSummary,
 };
+pub use input_events::{input_events, witnessed_key_pair, ActorInputEvent, ActorInputObservation, CommandContext, Decision, KeyEdge, KeyStroke, ReceiveOutcome};
 pub use controls::{run_controls, Control, ControlReport, ControlRow, Expected};
 
 const ALIAS: u32 = 0x4000_0000;
@@ -216,7 +218,7 @@ pub struct Sample {
     /// Both domains' task layout cells; at task1-attributed sites only.
     pub task: Vec<RawView>,
     pub stack: Vec<RawView>,
-    /// Controller, state, queue roots and their tables; at task1's entry and reset and at queue and dynamic-target sites.
+    /// Controller, state, queue roots, and at actor receive/decision stops the contemporaneous controller and menu.
     pub state: Vec<RawView>,
     pub packet: Vec<RawView>,
     pub input: Option<InputIndex>,
