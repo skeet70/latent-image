@@ -3,7 +3,7 @@ extern crate std;
 use super::{ApplicationDispatcher, ApplicationGate, ApplicationMarker, BufferedCount, EarlyApplicationBuffer, InstalledCallback, SequenceNumber};
 use crate::shutdown::{KernelStatus, QueueId, RequestId, ServiceMessage, ShutdownRtos, TaskId, UiRouting};
 use crate::shutdown_receive::{receive_into, PayloadAddress, ReceiveDescriptor, ReceiveKernel, ReceivedHeader, ReceiveTimeout};
-use crate::ui_events::{self, EventWords};
+use crate::ui_events::{self, EventRecord};
 use std::vec::Vec;
 
 struct Queue {
@@ -73,6 +73,9 @@ fn record(event: u32) -> [u8; 76] {
     let mut result = [0xa5; 76];
     result[..4].copy_from_slice(&event.to_le_bytes());
     result[4..8].copy_from_slice(&0x11223344u32.to_le_bytes());
+    for (index, byte) in result[8..].iter_mut().enumerate() {
+        *byte = (event as u8).wrapping_add(index as u8);
+    }
     result
 }
 
@@ -146,7 +149,7 @@ struct Delivery {
     application: ApplicationDispatcher,
     queue: Queue,
     descriptor: ReceiveDescriptor,
-    output: EventWords,
+    output: EventRecord,
     raw_status: Option<u32>,
 }
 
@@ -156,7 +159,7 @@ impl Delivery {
             application: dispatcher(UiRouting::Other),
             queue: Queue::new(),
             descriptor: ReceiveDescriptor::new(PayloadAddress(0)),
-            output: EventWords { command: 0, argument: 0, payload: 0 },
+            output: EventRecord { command: 0, argument: 0, payload: [0; 68] },
             raw_status: None,
         }
     }
@@ -166,14 +169,12 @@ impl Delivery {
     }
 
     fn receive(&mut self) -> u32 {
-        let status = ui_events::receive_blocking(|| {
+        let queue = &mut self.queue;
+        let descriptor = &mut self.descriptor;
+        let status = ui_events::receive_blocking(move || {
             // The mock kernel resolves this descriptor's payload token to its owned record.
-            let result = unsafe { receive_into(&mut self.queue, QueueId(1), &mut self.descriptor, ReceiveTimeout::Forever) };
-            let record = &self.queue.received_record;
-            let word = |offset| u32::from_le_bytes(record[offset..offset + 4].try_into().unwrap());
-            (result.err().map_or(0, |status| status.0 as u32), EventWords {
-                command: word(0), argument: word(4), payload: word(8),
-            })
+            let result = unsafe { receive_into(queue, QueueId(1), descriptor, ReceiveTimeout::Forever) };
+            (result.err().map_or(0, |status| status.0 as u32), &queue.received_record)
         }, &mut self.output, &mut self.application.gate.consumed.0);
         self.raw_status = Some(status);
         status
@@ -188,7 +189,9 @@ fn down_and_release_deliver_the_same_base_with_distinct_modifiers() {
     for (command, modifiers) in [(0x42, 0x40), (0x82, 0x80)] {
         assert!(ui_events::dispatch(&mut delivery, false, |_| false, Delivery::receive, |delivery, held| {
             assert!(!held);
-            assert_eq!(delivery.output, EventWords { command, argument: 0x11223344, payload: 0xa5a5a5a5 });
+            assert_eq!(delivery.output.command, command);
+            assert_eq!(delivery.output.argument, 0x11223344);
+            assert_eq!(delivery.output.payload, record(command)[8..]);
             assert_eq!(ui_events::low_command(delivery.output.command), Some((2, modifiers)));
             true
         }));
@@ -225,11 +228,14 @@ fn failed_receive_copies_persistent_words_without_acceptance_or_packet_release()
     let mut delivery = Delivery::new();
     delivery.post(0x82e);
     assert_eq!(delivery.receive(), 0);
-    let previous = delivery.output;
+    let previous = delivery.output.clone();
+    assert_eq!(previous.command, 0x82e);
+    assert_eq!(previous.argument, 0x11223344);
+    assert_eq!(previous.payload, record(0x82e)[8..]);
     let descriptor = delivery.descriptor;
     let record = delivery.queue.received_record;
     delivery.post(0x42);
-    delivery.output.command = 0;
+    delivery.output = EventRecord { command: 0, argument: 0, payload: [0; 68] };
     delivery.queue.receive_failure = Some(KernelStatus(-18));
 
     assert!(!ui_events::dispatch(&mut delivery, true, |_| panic!("held must skip pending"), Delivery::receive, |_, _| panic!("failed receive accepted")));
@@ -247,7 +253,7 @@ fn failed_receive_copies_persistent_words_without_acceptance_or_packet_release()
 fn pending_only_leaves_input_and_notification_unconsumed() {
     let mut delivery = Delivery::new();
     delivery.post(0x82e);
-    let previous = delivery.output;
+    let previous = delivery.output.clone();
     assert!(ui_events::dispatch(&mut delivery, false, |_| true, Delivery::receive, |_, _| panic!("pending is not received input")));
     assert_eq!(delivery.raw_status, None);
     assert_eq!(delivery.queue.receives, 0);

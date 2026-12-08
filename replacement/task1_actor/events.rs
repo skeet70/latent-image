@@ -7,25 +7,27 @@ pub const fn next_notification_sequence(issued: u32, consumed: u32) -> Option<u3
     if issued == consumed { Some(issued.wrapping_add(1)) } else { None }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EventWords {
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct EventRecord {
     pub command: u32,
     pub argument: u32,
-    pub payload: u32,
+    pub payload: [u8; 68],
 }
 
 /// The service owns the persistent receive record and any queue packets. Its
-/// result includes the record's current words even if the receive failed.
-/// Copying those words (including notification accounting) is independent of
-/// whether the actor will accept the command. Do not change the raw status.
-pub fn receive_blocking(
-    service: impl FnOnce() -> (u32, EventWords),
-    output: &mut EventWords,
+/// result includes the current record even if the receive failed.
+/// Copying the record (including notification accounting) is independent of
+/// whether the actor will accept the command.
+pub fn receive_blocking<'a>(
+    service: impl FnOnce() -> (u32, &'a [u8; 76]),
+    output: &mut EventRecord,
     consumed: &mut u32,
 ) -> u32 {
-    let (status, words) = service();
-    *output = words;
-    if is_notification(words.command) { *consumed = consumed.wrapping_add(1); }
+    let (status, record) = service();
+    output.command = u32::from_le_bytes(record[..4].try_into().unwrap());
+    output.argument = u32::from_le_bytes(record[4..8].try_into().unwrap());
+    output.payload.copy_from_slice(&record[8..]);
+    if is_notification(output.command) { *consumed = consumed.wrapping_add(1); }
     status
 }
 
