@@ -18,6 +18,16 @@ _GHCOPTS = [
     "-XGHC2021",
 ]
 
+# The bank relink's source-boundary check reads these generated sources from the
+# workspace's bazel-bin; they need owner-supplied inputs, so only the targets that
+# relink the bank from private-data declare them.
+_BANK_GENERATED_SOURCES = [
+    "//replacement/bank/tables:menu-records.rs",
+    "//replacement/bank/tables:menu-tree.rs",
+    "//replacement/bank/tables:menu-value-table.rs",
+    "//replacement/bank/tables:modal75-table.rs",
+]
+
 haskell_library(
     name = "camera-core",
     srcs = [
@@ -886,6 +896,7 @@ haskell_test(
 haskell_binary(
     name = "ram-push-repin",
     srcs = ["RamPushRepin.hs"],
+    data = _BANK_GENERATED_SOURCES,
     ghcopts = _GHCOPTS,
     deps = [
         ":camera-core",
@@ -947,6 +958,7 @@ haskell_binary(
 haskell_binary(
     name = "ram-push-reviewed-build-check",
     srcs = ["RamPushReviewedBuildCheck.hs"],
+    data = _BANK_GENERATED_SOURCES,
     ghcopts = _GHCOPTS,
     main_file = "RamPushReviewedBuildCheck.hs",
     deps = [
@@ -1148,7 +1160,7 @@ haskell_test(
     name = "ram-push-reviewed-identity",
     srcs = ["RamPushReviewedIdentityTest.hs"],
     args = ["$(location ram-push-review.json)"],
-    data = ["ram-push-review.json"],
+    data = ["ram-push-review.json"] + _BANK_GENERATED_SOURCES,
     ghcopts = _GHCOPTS,
     main_file = "RamPushReviewedIdentityTest.hs",
     # The private inputs are read from the checkout, which Bazel does not track;
