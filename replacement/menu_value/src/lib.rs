@@ -117,6 +117,13 @@ pub struct ImageSizePair {
     pub aspect: AspectCode,
 }
 
+/// Exact live stored codes, not row tokens or effective configuration cells.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct StoredImageSizePair {
+    pub size: ChoiceCode,
+    pub aspect: ChoiceCode,
+}
+
 /// The two ordinary properties the IMAGE SIZE composite writes.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ImageSizeRule {
@@ -336,11 +343,26 @@ fn resolve_ordinary(tables: &ValueTables, property: PropertyId, token: RowToken)
 fn resolve_image_size(tables: &ValueTables, token: RowToken) -> Result<Commit, Refusal> {
     let rule = tables.image_size_rule().ok_or(Refusal::MissingImageSizeRule)?;
     let pair = tables.image_size_pair(token).ok_or(Refusal::UnofferedRow(token))?;
-    let size = convert_key(tables, rule.size_property, pair.size.get())?;
-    let aspect = convert_key(tables, rule.aspect_property, pair.aspect.get())?;
+    let size = convert_property(tables, rule.size_property, pair.size.get(), ConversionMode::Effective, Column::Stored)?;
+    let aspect = convert_property(tables, rule.aspect_property, pair.aspect.get(), ConversionMode::Effective, Column::Stored)?;
+    Ok(image_size_commit(rule, pair, StoredImageSizePair { size, aspect }))
+}
+
+/// Restore the exact opening stored pair. The retained effects still receive
+/// effective cells; do not round-trip through a row token (which could lose a
+/// stored-code alias).
+pub fn resolve_image_size_restore(tables: &ValueTables, stored: StoredImageSizePair) -> Result<Commit, Refusal> {
+    let rule = tables.image_size_rule().ok_or(Refusal::MissingImageSizeRule)?;
+    let size = convert_property(tables, rule.size_property, stored.size.get(), ConversionMode::Stored, Column::Effective)?;
+    let aspect = convert_property(tables, rule.aspect_property, stored.aspect.get(), ConversionMode::Stored, Column::Effective)?;
+    let pair = ImageSizePair { size: SizeCode::new(size.get()), aspect: AspectCode::new(aspect.get()) };
+    Ok(image_size_commit(rule, pair, stored))
+}
+
+fn image_size_commit(rule: ImageSizeRule, pair: ImageSizePair, stored: StoredImageSizePair) -> Commit {
     let mut writes = PropertyWrites::default();
-    writes.push(PropertyWrite { property: rule.size_property, value: size });
-    writes.push(PropertyWrite { property: rule.aspect_property, value: aspect });
+    writes.push(PropertyWrite { property: rule.size_property, value: stored.size });
+    writes.push(PropertyWrite { property: rule.aspect_property, value: stored.aspect });
     let mut retained = RetainedEffects::default();
     for effect in [
         RetainedEffect::SizeCell,
@@ -351,7 +373,7 @@ fn resolve_image_size(tables: &ValueTables, token: RowToken) -> Result<Commit, R
     ] {
         retained.push(effect);
     }
-    Ok(Commit { writes, retained, image_size: Some(pair) })
+    Commit { writes, retained, image_size: Some(pair) }
 }
 
 /// The stock 0xf6 arm's change condition: the working size, aspect and third
@@ -361,13 +383,9 @@ pub fn cells_differ(working: [ChoiceCode; 3], stored: [ChoiceCode; 3]) -> bool {
     working != stored
 }
 
-fn convert_key(tables: &ValueTables, property: PropertyId, key: u32) -> Result<ChoiceCode, Refusal> {
+fn convert_property(tables: &ValueTables, property: PropertyId, key: u32, mode: ConversionMode, column: Column) -> Result<ChoiceCode, Refusal> {
     let table = tables.conversion(property).ok_or(Refusal::MissingTable(property))?;
-    convert(table, key, ConversionMode::Effective, Column::Stored).ok_or(Refusal::NoConversion {
-        property,
-        value: key,
-        mode: ConversionMode::Effective,
-    })
+    convert(table, key, mode, column).ok_or(Refusal::NoConversion { property, value: key, mode })
 }
 
 #[cfg(test)]
