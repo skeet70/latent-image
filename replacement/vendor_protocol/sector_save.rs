@@ -1,10 +1,15 @@
 #![no_std]
 
-use xm1_save_file_machine::machine::{FileReply, OpenMode, SaveWorker};
-use xm1_vendor_protocol::filesystem_catalog::CatalogError;
-use xm1_vendor_protocol::filesystem_file_cpu::{FileHandle, OpenMode as FileMode};
+use xm1_dcf_numbering::numbering::{allocate_pair, first_group_pair, merge_profile, scanned_pair, Pair, Status};
+use xm1_develop_save::{self as develop, SaveRequest, Services};
+use xm1_save_file_machine::machine::{FileReply, OpenMode, SaveSession, SaveWorker};
+use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::{SessionContext, SessionError}};
+use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, Drive, EntryFilter, EntryName, MediaPath, Pattern};
+use xm1_vendor_protocol::filesystem_file_cpu::FileHandle;
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 use xm1_vendor_protocol::filesystem_worker::{SectorFileWorker, WorkerReply, completion::MediaReport};
+
+pub use xm1_dcf_numbering::numbering::Pair as NumberPair;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectorSaveError {
@@ -12,31 +17,216 @@ pub enum SectorSaveError {
     ReleaseUnavailable,
 }
 
-pub struct SectorSaveWorker<'w, 'a, I: SectorIo, R> {
-    worker: &'w mut SectorFileWorker<'a, I>,
-    report: R,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberingError {
+    Catalog(CatalogError),
+    AmbiguousInventory,
+    InvalidProfile,
+    Decision(Status),
+    OutstandingSave,
+    UnselectedPath,
+}
+impl From<CatalogError> for NumberingError {
+    fn from(error: CatalogError) -> Self { Self::Catalog(error) }
 }
 
-impl<'w, 'a, I: SectorIo, R: FnMut(MediaReport)> SectorSaveWorker<'w, 'a, I, R> {
-    pub fn new(worker: &'w mut SectorFileWorker<'a, I>, report: R) -> Self {
-        Self { worker, report }
+/// Application profile service for the established ordinary naming group (zero).
+/// The caller supplies storage; the portable sector route establishes no camera
+/// persistence mechanism. Reset is a setting-change operation, not a save operation.
+pub trait NumberProfile {
+    fn read(&mut self, drive: Drive) -> Pair;
+    fn write(&mut self, drive: Drive, pair: Pair);
+    fn reset(&mut self);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrameNumber { Continuous, Renew }
+
+/// An ordinary JPEG path selected by the numbering owner, not a caller-supplied name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SelectedPath {
+    pair: Pair,
+    text: [u8; 29],
+}
+impl SelectedPath {
+    fn new(drive: Drive, pair: Pair) -> Self {
+        let mut text = *b"A:/DCIM/100_FUJI/DSCF0001.JPG";
+        text[0] = drive.byte();
+        decimal(&mut text[8..11], pair.directory);
+        decimal(&mut text[21..25], pair.file);
+        Self { pair, text }
+    }
+    pub fn pair(&self) -> Pair { self.pair }
+    pub fn as_str(&self) -> &str { core::str::from_utf8(&self.text).unwrap() }
+}
+
+fn decimal(bytes: &mut [u8], mut number: u16) {
+    for byte in bytes.iter_mut().rev() {
+        *byte = b'0' + (number % 10) as u8;
+        number /= 10;
+    }
+}
+fn number(units: &[u16]) -> Option<u16> {
+    units.iter().try_fold(0, |value, &unit| {
+        (48..=57).contains(&unit).then(|| value * 10 + unit - 48)
+    })
+}
+fn ascii_matches(units: &[u16], text: &[u8]) -> bool {
+    units.len() == text.len() && units.iter().zip(text).all(|(&unit, &byte)|
+        u8::try_from(unit).is_ok_and(|ch| ch.eq_ignore_ascii_case(&byte)))
+}
+
+struct Inventory {
+    counter: Pair,
+    maximum: u32,
+    first_exists: bool,
+}
+
+/// Only the source-established `_FUJI` / ordinary DSCF naming group is supported.
+/// Refuse other numbered folders (including duplicate numbers), rather than assign
+/// their ownership or choose a maximum based only on files in one directory.
+fn inventory<I: SectorIo>(catalog: &mut Catalog<'_, I>) -> Result<Inventory, NumberingError> {
+    let dcim = MediaPath::dcim(catalog.current_drive());
+    let mut folders = [false; 900];
+    {
+        let mut scan = catalog.scan(&dcim, Pattern::all(), EntryFilter::All)?;
+        while let Some(entry) = scan.next()? {
+            let name = entry.name.units();
+            if name.len() != 8 { continue; }
+            let Some(directory @ 100..=999) = number(&name[..3]) else { continue; };
+            let present = &mut folders[usize::from(directory - 100)];
+            if *present || !entry.attributes.directory() || !ascii_matches(&name[3..], b"_FUJI") {
+                return Err(NumberingError::AmbiguousInventory);
+            }
+            *present = true;
+        }
+    }
+    let mut counter = Pair { directory: 0, file: 0 };
+    for (index, &present) in folders.iter().enumerate() {
+        if !present { continue; }
+        let directory = index as u16 + 100;
+        let mut name = *b"100_FUJI";
+        decimal(&mut name[..3], directory);
+        let path = dcim.join(&EntryName::parse(core::str::from_utf8(&name).unwrap())?)?;
+        let mut scan = catalog.scan(&path, Pattern::all(), EntryFilter::All)?;
+        let mut highest = 0;
+        while let Some(entry) = scan.next()? {
+            let name = entry.name.units();
+            if name.len() < 8 { continue; }
+            let Some(file) = number(&name[4..8]) else { continue; };
+            if name.len() > 8 && name[8] != u16::from(b'.') { continue; }
+            if entry.attributes.directory() || !ascii_matches(&name[..4], b"DSCF")
+                || !ascii_matches(&name[8..], b".JPG") {
+                return Err(NumberingError::AmbiguousInventory);
+            }
+            highest = highest.max(file);
+        }
+        // A created but still empty folder has a counter of (folder, 0).
+        counter = Pair { directory, file: highest };
+    }
+    Ok(Inventory { counter, maximum: u32::from(counter.directory), first_exists: folders[0] })
+}
+
+/// Owns ordinary numbering across consecutive saves. A refused lower Release retains
+/// its save reservation and cannot become a new allocation in this owner.
+pub struct NumberedSaveOwner<'w, 'a, I: SectorIo, P> {
+    worker: &'w mut SectorFileWorker<'a, I>,
+    profile: &'w mut P,
+    mode: FrameNumber,
+    known: Pair,
+    pending: Option<SelectedPath>,
+    blocked: bool,
+}
+impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
+    pub fn new(worker: &'w mut SectorFileWorker<'a, I>, profile: &'w mut P, mode: FrameNumber) -> Self {
+        Self { worker, profile, mode, known: Pair { directory: 0, file: 0 }, pending: None, blocked: false }
     }
 
+    /// Apply FRAME NO. CONT/RENEW: the setting operation persists the current
+    /// group counter or resets the service. It is separate from consulting the mode.
+    pub fn apply_mode(&mut self, mode: FrameNumber) -> Result<(), NumberingError> {
+        if self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        let card = inventory(self.worker.catalog())?;
+        self.known = self.known.max(card.counter);
+        match mode {
+            FrameNumber::Continuous => self.profile.write(self.worker.catalog().current_drive(), self.known),
+            FrameNumber::Renew => self.profile.reset(),
+        }
+        self.mode = mode;
+        Ok(())
+    }
+
+    pub fn select(&mut self) -> Result<SelectedPath, NumberingError> {
+        if self.pending.is_some() { return Err(NumberingError::OutstandingSave); }
+        let card = inventory(self.worker.catalog())?;
+        self.known = self.known.max(card.counter);
+        let mut last = scanned_pair(self.known, card.maximum, card.first_exists);
+        let drive = self.worker.catalog().current_drive();
+        if self.mode == FrameNumber::Continuous {
+            let persisted = self.profile.read(drive);
+            if persisted != (Pair { directory: 0, file: 0 })
+                && (!(100..=999).contains(&persisted.directory) || persisted.file > 9999) {
+                return Err(NumberingError::InvalidProfile);
+            }
+            // Every recognized folder belongs to group zero; all other DCF ownership
+            // was refused while scanning, so no profile-owner substitution is guessed.
+            last = merge_profile(last, persisted);
+        }
+        last = first_group_pair(last, card.maximum, card.maximum, card.first_exists);
+        let next = allocate_pair(last, card.maximum, false, 0, || 1).map_err(NumberingError::Decision)?;
+        let selected = SelectedPath::new(drive, next.pair);
+        self.pending = Some(selected);
+        Ok(selected)
+    }
+
+    /// The actual prepared-image develop route, through the facade and save machine.
+    /// Return its session even on refusal so the outstanding state remains observable.
+    pub fn save_prepared<'s, C: Services + SessionContext, R: FnMut(MediaReport)>(
+        &mut self, selected: &'s SelectedPath, buffers: &'s [&'s [u8]], context: &mut C,
+        report: R, kind: SaveRequest, bank: DescriptorBank, variant: StorageVariant, cached_status: RawStatus,
+    ) -> Result<(SaveSession<'s, FileHandle>, Result<i32, SessionError<SectorSaveError>>), NumberingError> {
+        if self.blocked { return Err(NumberingError::OutstandingSave); }
+        if self.pending.as_ref() != Some(selected) { return Err(NumberingError::UnselectedPath); }
+        let mut session = SaveSession::new(selected.as_str(), buffers, false);
+        let mut adapter = SectorSaveWorker { worker: self.worker, profile: self.profile,
+            known: &mut self.known, selected, opened: None, report };
+        let result = develop::save_prepared(context, kind, &mut session, &mut adapter, bank, variant, cached_status);
+        if session.registered() || session.handle().is_some() {
+            self.blocked = true;
+        } else {
+            self.pending = None;
+        }
+        Ok((session, result))
+    }
+}
+
+struct SectorSaveWorker<'w, 'a, I: SectorIo, P, R> {
+    worker: &'w mut SectorFileWorker<'a, I>,
+    profile: &'w mut P,
+    known: &'w mut Pair,
+    selected: &'w SelectedPath,
+    opened: Option<(FileHandle, Pair)>,
+    report: R,
+}
+impl<I: SectorIo, P, R: FnMut(MediaReport)> SectorSaveWorker<'_, '_, I, P, R> {
     fn deliver<T>(&mut self, reply: WorkerReply<T>) -> Result<FileReply<T>, SectorSaveError> {
         let translation = reply.status.map_err(SectorSaveError::Catalog)?;
         if let Some(report) = translation.report { (self.report)(report); }
         Ok(FileReply { status: translation.status.0, value: reply.value })
     }
 }
-
-impl<I: SectorIo, R: FnMut(MediaReport)> SaveWorker for SectorSaveWorker<'_, '_, I, R> {
+impl<I: SectorIo, P: NumberProfile, R: FnMut(MediaReport)> SaveWorker for SectorSaveWorker<'_, '_, I, P, R> {
     type Handle = FileHandle;
     type Error = SectorSaveError;
 
     fn open(&mut self, path: &str, mode: OpenMode) -> Result<FileReply<Option<FileHandle>>, Self::Error> {
-        let mode = match mode { OpenMode::Create => FileMode::Write, OpenMode::Append => FileMode::Append };
-        let reply = self.worker.open(path, mode);
-        self.deliver(reply)
+        assert_eq!(path, self.selected.as_str());
+        assert_eq!(mode, OpenMode::Create);
+        let path = MediaPath::parse(path).map_err(SectorSaveError::Catalog)?;
+        let reply = self.worker.create_exclusive(&path);
+        let reply = self.deliver(reply)?;
+        self.opened = reply.value.map(|handle| (handle, self.selected.pair));
+        Ok(reply)
     }
     fn seek_end(&mut self, handle: FileHandle) -> Result<FileReply<u32>, Self::Error> {
         let reply = self.worker.seek_end(handle);
@@ -47,8 +237,17 @@ impl<I: SectorIo, R: FnMut(MediaReport)> SaveWorker for SectorSaveWorker<'_, '_,
         self.deliver(reply)
     }
     fn close(&mut self, handle: FileHandle) -> Result<FileReply<u32>, Self::Error> {
+        let (opened, pair) = self.opened.take().unwrap();
+        assert_eq!(opened, handle);
         let reply = self.worker.close(handle);
-        self.deliver(reply)
+        let reply = self.deliver(reply)?;
+        // note_written precedes completion and is independent of FRAME NO. mode.
+        // A later interrupted-success deletion does not roll back the counter.
+        if reply.status == 0 && pair > *self.known {
+            *self.known = pair;
+            self.profile.write(self.worker.catalog().current_drive(), pair);
+        }
+        Ok(reply)
     }
     fn delete(&mut self, path: &str) -> Result<FileReply<u32>, Self::Error> {
         let reply = self.worker.delete(path);

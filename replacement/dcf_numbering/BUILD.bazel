@@ -49,6 +49,14 @@ genrule(
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
 
+genrule(
+    name = "portable-host",
+    srcs = ["src/lib.rs"] + _SOURCES,
+    outs = ["host/libxm1_dcf_numbering.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_dcf_numbering $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+)
+
 haskell_library(
     name = "cases",
     srcs = ["Replacement/DcfNumbering/Cases.hs"],

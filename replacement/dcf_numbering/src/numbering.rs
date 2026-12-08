@@ -122,7 +122,7 @@ impl Status {
 }
 
 /// A DCF folder and file number as the context stores them, in halfwords.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pair {
     pub directory: u16,
     pub file: u16,
@@ -238,6 +238,35 @@ pub fn write_profile<G: Guest>(guest: &mut G, drive: u32, group: u32, directory:
     guest.store_profile_file(drive, group, file);
 }
 
+/// Normalize an unused group counter against the card's folder inventory.
+pub fn scanned_pair(pair: Pair, maximum: u32, first_folder_exists: bool) -> Pair {
+    if u32::from(pair.directory) >= FIRST_FOLDER {
+        pair
+    } else if maximum <= FIRST_FOLDER && !first_folder_exists {
+        Pair { directory: FIRST_FOLDER as u16, file: 0 }
+    } else {
+        Pair { directory: maximum as u16, file: block_end(maximum & 0xffff) as u16 }
+    }
+}
+
+/// Select the later of the scanned counter and a profile pair already checked for ownership.
+pub fn merge_profile(scanned: Pair, persisted: Pair) -> Pair {
+    scanned.max(persisted)
+}
+
+/// Group zero starts beyond folders assigned to other groups.
+pub fn first_group_pair(pair: Pair, maximum: u32, largest_first_group: u32, first_folder_exists: bool) -> Pair {
+    let directory = u32::from(pair.directory);
+    if directory < maximum || (directory == maximum && directory != largest_first_group
+        && (directory > FIRST_FOLDER || first_folder_exists))
+    {
+        let directory = maximum as u16;
+        Pair { directory, file: block_end(u32::from(directory)) as u16 }
+    } else {
+        pair
+    }
+}
+
 /// Entered at `0x70faa0`: FRAME NO. CONT (1) persists every group's pair, any other value
 /// resets the persisted pair; the value then selects whether naming consults it.
 pub fn apply_continuous_numbering<G: Guest>(guest: &mut G, enabled: u32) {
@@ -266,25 +295,17 @@ pub fn apply_continuous_numbering<G: Guest>(guest: &mut G, enabled: u32) {
 pub fn last_used<G: Guest>(guest: &mut G, drive: u32, group: u32) -> Pair {
     let context = guest.context();
     let record = counter(context, group);
-    let mut directory = u32::from(guest.read_u16(record + COUNTER_DIRECTORY));
-    let mut file = u32::from(guest.read_u16(record + COUNTER_FILE));
-    if directory < FIRST_FOLDER {
-        let maximum = guest.read_u32(context + MAXIMUM_DIRECTORY);
-        if maximum <= FIRST_FOLDER && guest.read_u32(directory_cluster(context, FIRST_FOLDER)) == 0 {
-            directory = FIRST_FOLDER;
-            file = 0;
-        } else {
-            directory = maximum & 0xffff;
-            file = block_end(directory);
-        }
-    }
+    let maximum = guest.read_u32(context + MAXIMUM_DIRECTORY);
+    let first_exists = guest.read_u32(directory_cluster(context, FIRST_FOLDER)) != 0;
+    let scanned = scanned_pair(Pair {
+        directory: guest.read_u16(record + COUNTER_DIRECTORY),
+        file: guest.read_u16(record + COUNTER_FILE),
+    }, maximum, first_exists);
     let persisted = if guest.read_u32(context + PROFILE_ENABLED) == 0 || cfg!(dcf_control_profile_ignored) {
         Pair { directory: FIRST_FOLDER as u16, file: 0 }
     } else {
         let mut persisted = read_profile(guest, drive, group);
-        let ahead = directory < u32::from(persisted.directory)
-            || (directory == u32::from(persisted.directory) && u32::from(persisted.file) > file);
-        if ahead {
+        if persisted > scanned {
             let context = guest.context();
             let owner = u32::from(guest.read_u8(directory_group(context, u32::from(persisted.directory))));
             if owner != group && owner != NO_GROUP {
@@ -294,27 +315,14 @@ pub fn last_used<G: Guest>(guest: &mut G, drive: u32, group: u32) -> Pair {
         }
         persisted
     };
-    let persisted_directory = u32::from(persisted.directory);
-    if directory < persisted_directory {
-        directory = persisted_directory;
-        file = u32::from(persisted.file);
-    } else if directory == persisted_directory && u32::from(persisted.file) > file {
-        file = u32::from(persisted.file);
-    }
+    let pair = merge_profile(scanned, persisted);
     if group == 0 {
-        let context = guest.context();
-        let maximum = guest.read_u32(context + MAXIMUM_DIRECTORY);
-        if directory < maximum {
-            directory = maximum & 0xffff;
-            file = block_end(directory);
-        } else if directory == maximum
-            && directory != guest.read_u32(context + LARGEST_FIRST_GROUP_DIRECTORY)
-            && (directory > FIRST_FOLDER || guest.read_u32(directory_cluster(context, FIRST_FOLDER)) != 0)
-        {
-            file = block_end(directory);
-        }
+        first_group_pair(pair, guest.read_u32(context + MAXIMUM_DIRECTORY),
+            guest.read_u32(context + LARGEST_FIRST_GROUP_DIRECTORY),
+            guest.read_u32(directory_cluster(context, FIRST_FOLDER)) != 0)
+    } else {
+        pair
     }
-    Pair { directory: directory as u16, file: file as u16 }
 }
 
 /// Entered at `0x70fb68`: the last-used pair of the selected naming group.
@@ -340,13 +348,9 @@ fn folder_after(previous: u32, maximum: u32) -> u32 {
     (if previous < maximum { maximum.wrapping_add(1) } else { previous + 1 }) & 0xffff
 }
 
-fn next_folder<G: Guest>(guest: &mut G, previous: u32) -> Result<u32, Status> {
-    let next = folder_after(previous, guest.read_u32(guest.context() + MAXIMUM_DIRECTORY));
-    if next >= FOLDER_LIMIT {
-        guest.report_folder_limit();
-        return Err(Status::FolderLimit);
-    }
-    Ok(next)
+fn next_folder(previous: u32, maximum: u32) -> Result<u32, Status> {
+    let next = folder_after(previous, maximum);
+    if next >= FOLDER_LIMIT { Err(Status::FolderLimit) } else { Ok(next) }
 }
 
 fn restart_sequence<G: Guest>(guest: &mut G) -> u32 {
@@ -355,38 +359,39 @@ fn restart_sequence<G: Guest>(guest: &mut G) -> u32 {
     1
 }
 
-fn sequence_exhausted<G: Guest>(guest: &G, sequence: u32) -> bool {
-    guest.read_u8(guest.context() + SEQUENCE_LATCH) != Latch::Idle as u8 && sequence > SEQUENCE_LIMIT
+/// Typed allocation decision shared by the ordinary and retained numbering paths.
+pub struct Allocation {
+    pub pair: Pair,
+    pub sequence: u32,
 }
 
-struct Next {
-    directory: u32,
-    file: u32,
-    sequence: u32,
-}
-
-#[inline(never)]
-fn allocate<G: Guest>(guest: &mut G, last: Pair, mut sequence: u32) -> Result<Next, Status> {
+/// `restart` performs the sequence reset at the same point as the retained allocator,
+/// even if a subsequent folder-limit check refuses the name.
+pub fn allocate_pair(last: Pair, maximum: u32, sequenced: bool, mut sequence: u32,
+    mut restart: impl FnMut() -> u32) -> Result<Allocation, Status> {
     let previous = u32::from(last.directory);
     let mut directory = previous;
     let mut file = u32::from(last.file);
+    let finish = |directory: u32, file: u32, sequence| Allocation {
+        pair: Pair { directory: directory as u16, file: file as u16 }, sequence,
+    };
     if last_digit(previous) == thousands(file) {
         file = (file + 1) & 0xffff;
-        if below_thousand(file) == 0 || sequence_exhausted(guest, sequence) {
-            directory = next_folder(guest, previous)?;
+        if below_thousand(file) == 0 || (sequenced && sequence > SEQUENCE_LIMIT) {
+            directory = next_folder(previous, maximum)?;
             file = block_start(directory);
             if !cfg!(dcf_control_block_sequence_kept) {
-                sequence = restart_sequence(guest);
+                sequence = restart();
             }
         }
-        return Ok(Next { directory, file, sequence });
+        return Ok(finish(directory, file, sequence));
     }
     let stepped = (file + 1) & 0xffff;
     let wrapped = stepped > LAST_FILE;
     if wrapped {
         file = 1;
-        directory = next_folder(guest, previous)?;
-        sequence = restart_sequence(guest);
+        directory = next_folder(previous, maximum)?;
+        sequence = restart();
     } else if below_thousand(stepped) == 0 {
         file = (file + 2) & 0xffff;
     } else {
@@ -394,28 +399,38 @@ fn allocate<G: Guest>(guest: &mut G, last: Pair, mut sequence: u32) -> Result<Ne
     }
     let block_of_file = thousands(file);
     if block_of_file == last_digit(directory) {
-        return Ok(Next { directory, file, sequence });
+        return Ok(finish(directory, file, sequence));
     }
     if wrapped || block_of_file > last_digit(directory) {
-        let maximum = guest.read_u32(guest.context() + MAXIMUM_DIRECTORY);
         directory = folder_after(previous, maximum);
         let block = last_digit(thousands(file));
         while last_digit(directory) != block {
             directory = (directory + 1) & 0xffff;
         }
         if directory >= FOLDER_LIMIT {
-            guest.report_folder_limit();
             return Err(Status::FolderLimit);
         }
-        sequence = restart_sequence(guest);
-    } else if sequence_exhausted(guest, sequence) {
-        directory = next_folder(guest, previous)?;
+        sequence = restart();
+    } else if sequenced && sequence > SEQUENCE_LIMIT {
+        directory = next_folder(previous, maximum)?;
         file = block_start(directory);
-        sequence = restart_sequence(guest);
+        sequence = restart();
     } else {
         file = block_start(previous);
     }
-    Ok(Next { directory, file, sequence })
+    Ok(finish(directory, file, sequence))
+}
+
+#[inline(never)]
+fn allocate<G: Guest>(guest: &mut G, last: Pair, sequence: u32) -> Result<Allocation, Status> {
+    let context = guest.context();
+    let maximum = guest.read_u32(context + MAXIMUM_DIRECTORY);
+    let sequenced = guest.read_u8(context + SEQUENCE_LATCH) != Latch::Idle as u8;
+    let result = allocate_pair(last, maximum, sequenced, sequence, || restart_sequence(guest));
+    if matches!(result, Err(Status::FolderLimit)) {
+        guest.report_folder_limit();
+    }
+    result
 }
 
 /// Entered at `0x70fbfc`: writes the next `L:\DCIM\NNN_SSSSS\PPPPFFFF` base name into `path`.
@@ -448,7 +463,7 @@ pub fn prepare_name<G: Guest>(guest: &mut G, path: u32, suffix: u32, prefix: u32
     guest.drive_prefix(path);
     let dcim = guest.dcim_text();
     guest.copy_bytes(path + PATH_DCIM, dcim, 6);
-    guest.format_decimal(path + PATH_FOLDER, next.directory, 3);
+    guest.format_decimal(path + PATH_FOLDER, u32::from(next.pair.directory), 3);
     let own_suffix = counter(guest.context(), group) + COUNTER_SUFFIX;
     let suffix = if suffix != 0 && check_name(guest, suffix, 5) == Status::Done { suffix } else { own_suffix };
     guest.copy_bytes(path + PATH_SUFFIX, suffix, 5);
@@ -475,7 +490,7 @@ pub fn prepare_name<G: Guest>(guest: &mut G, path: u32, suffix: u32, prefix: u32
             guest.format_decimal(path + PATH_SEQUENCE, next.sequence, 2);
         }
     }
-    guest.format_decimal(path + PATH_FILE, next.file, 4);
+    guest.format_decimal(path + PATH_FILE, u32::from(next.pair.file), 4);
     guest.write_u8(path + PATH_END, 0);
     Status::Done
 }

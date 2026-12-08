@@ -51,20 +51,33 @@ impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
         (self.catalog, self.files)
     }
 
+    pub fn catalog(&mut self) -> &mut Catalog<'a, I> {
+        &mut self.catalog
+    }
+
     pub fn stat(&self, handle: FileHandle) -> Result<FileStat, FileError> {
         self.files.stat(handle)
     }
 
     pub fn open(&mut self, path: &str, mode: OpenMode) -> WorkerReply<Option<FileHandle>> {
-        match self.open_file(path, mode) {
+        match MediaPath::parse(path).and_then(|path| self.open_file(&path, mode, false)) {
             Ok(handle) => WorkerReply::raw(Some(handle), 0),
             Err(error) => WorkerReply::catalog_error(None, error),
         }
     }
 
-    fn open_file(&mut self, path: &str, mode: OpenMode) -> Result<FileHandle, CatalogError> {
-        let path = MediaPath::parse(path)?;
-        let entry = match self.catalog.resolve(&path) {
+    /// Numbered saves must not overwrite an existing file, even if a cached selection
+    /// became occupied after allocation.
+    pub fn create_exclusive(&mut self, path: &MediaPath) -> WorkerReply<Option<FileHandle>> {
+        match self.open_file(path, OpenMode::Write, true) {
+            Ok(handle) => WorkerReply::raw(Some(handle), 0),
+            Err(error) => WorkerReply::catalog_error(None, error),
+        }
+    }
+
+    fn open_file(&mut self, path: &MediaPath, mode: OpenMode, exclusive: bool) -> Result<FileHandle, CatalogError> {
+        let entry = match self.catalog.resolve(path) {
+            Ok(_) if exclusive => return Err(CatalogError::AlreadyExists),
             Ok(entry) => entry,
             Err(CatalogError::NotFound) if mode == OpenMode::Write => {
                 let (parent, name) = path.split_name()?;

@@ -175,14 +175,17 @@ sh_test(name = "tests", srcs = [":rust-test-binary"])
 _SAVE_MACHINE = "//replacement/save_file_machine:portable-host"
 _SAVE_FACADE = "//replacement/save:portable-host"
 _DEVELOP_SAVE = "//replacement/develop:portable-save-host"
-_SAVE_DEPS = [_SAVE_MACHINE, _SAVE_FACADE, _DEVELOP_SAVE, ":sector-save-host"]
-_SAVE_EXTERN = " --extern xm1_save_file_machine=$(location " + _SAVE_MACHINE + ") --extern xm1_save_portable=$(location " + _SAVE_FACADE + ") --extern xm1_develop_save=$(location " + _DEVELOP_SAVE + ") --extern xm1_sector_save=$(location :sector-save-host)" + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _SAVE_DEPS])
+_DCF_NUMBERING = "//replacement/dcf_numbering:portable-host"
+_SAVE_LIBS = [_SAVE_MACHINE, _SAVE_FACADE, _DEVELOP_SAVE, _DCF_NUMBERING]
+_SAVE_LIB_EXTERN = " --extern xm1_save_file_machine=$(location " + _SAVE_MACHINE + ") --extern xm1_save_portable=$(location " + _SAVE_FACADE + ") --extern xm1_develop_save=$(location " + _DEVELOP_SAVE + ") --extern xm1_dcf_numbering=$(location " + _DCF_NUMBERING + ")" + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _SAVE_LIBS])
+_SAVE_DEPS = _SAVE_LIBS + [":sector-save-host"]
+_SAVE_EXTERN = _SAVE_LIB_EXTERN + " --extern xm1_sector_save=$(location :sector-save-host) -L dependency=$$(dirname $(location :sector-save-host))"
 
 genrule(
     name = "sector-save-host",
-    srcs = ["sector_save.rs", ":core-host", _SAVE_MACHINE] + _DEPS,
+    srcs = ["sector_save.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
     outs = ["host/libxm1_sector_save.rlib"],
-    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_sector_save --extern xm1_vendor_protocol=$(location :core-host) --extern xm1_save_file_machine=$(location " + _SAVE_MACHINE + ") -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location sector_save.rs) -o $@",
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_sector_save --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
 )
 

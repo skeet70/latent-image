@@ -9,10 +9,10 @@ use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileErr
 use xm1_vendor_protocol::filesystem_format::{Cluster, FatKind, FormatClass, FormatError, Geometry, Layout, MetadataStatus, Sector, SectorCount, VolumeDescriptor, WriteState};
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
 use xm1_vendor_protocol::playback_browse::{Direction, PhotoSource, PlaybackBrowse};
-use xm1_develop_save::{save_prepared, SaveRequest, Services as DevelopServices};
-use xm1_save_file_machine::machine::{SaveSession, SaveSessionError, WorkerCompletion};
+use xm1_develop_save::{SaveRequest, Services as DevelopServices};
+use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::*, ports::*, session::{SessionContext, SessionError}};
-use xm1_sector_save::{SectorSaveError, SectorSaveWorker};
+use xm1_sector_save::{FrameNumber, NumberPair, NumberProfile, NumberedSaveOwner, NumberingError, SectorSaveError};
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 use xm1_vendor_protocol::filesystem_worker::SectorFileWorker;
 
@@ -231,48 +231,125 @@ impl SessionContext for PreparedFrame {
     fn interrupted(&mut self) -> bool { self.interrupted }
 }
 
-fn dcim_path(frame: &Frame) -> String {
-    let mut name = [0; 12];
-    let length = frame.name.ascii(&mut name).unwrap();
-    format!("A:/DCIM/100_FUJI/{}", std::str::from_utf8(&name[..length]).unwrap())
+struct Profile {
+    pair: NumberPair,
+    writes: Vec<NumberPair>,
+    reads: usize,
+    resets: usize,
+}
+impl Profile {
+    fn new(pair: NumberPair) -> Self { Self { pair, writes: Vec::new(), reads: 0, resets: 0 } }
+}
+impl NumberProfile for Profile {
+    fn read(&mut self, drive: Drive) -> NumberPair {
+        assert_eq!(drive.byte(), b'A');
+        self.reads += 1;
+        self.pair
+    }
+    fn write(&mut self, drive: Drive, pair: NumberPair) {
+        assert_eq!(drive.byte(), b'A');
+        self.writes.push(pair);
+        self.pair = pair;
+    }
+    fn reset(&mut self) {
+        self.resets += 1;
+        self.pair = NumberPair { directory: 0, file: 0 };
+    }
 }
 
-fn save_sessions(image: &mut [u8], layout: Layout, frames: &[Frame], interrupted: bool) {
+fn save_sessions(image: &mut [u8], layout: Layout, frames: &[Frame], operation: &str) {
     let drive = Drive::parse(b'A').unwrap();
     let mut volume = HostVolume::adopt(image, layout.sector_bytes).unwrap();
     let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
     let mut worker = SectorFileWorker::new(catalog).unwrap();
-    for frame in frames {
-        let path = dcim_path(frame);
-        let buffers: Vec<_> = frame.bytes.chunks(1536).collect();
-        let mut session = SaveSession::new(&path, &buffers, false);
-        let mut context = PreparedFrame { interrupted, ..Default::default() };
-        let mut adapter = SectorSaveWorker::new(&mut worker, |report| panic!("unexpected media report: {report:?}"));
-        let result = save_prepared(&mut context, SaveRequest::Primary, &mut session, &mut adapter,
-            DescriptorBank::BANK0, StorageVariant::Direct, RawStatus(2));
-        assert_eq!(result, Ok(0));
-        assert_eq!(session.result(), Some(0));
-        assert!(session.handle().is_none() && !session.registered());
-        assert_eq!(session.saved_path(), (!interrupted).then_some(path.as_str()));
-        assert_eq!(context.completed, Some(!interrupted));
-        assert_eq!(context.stages, [StagePoint::Start, StagePoint::End]);
-        assert!(context.traced && !context.advanced);
-        assert!(context.one.is_none() && context.two.is_none());
-        assert_eq!(session.cancel_finished(), interrupted);
-        if !interrupted {
-            assert!(matches!(session.last_completion(), Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+    let interrupted = operation == "save-interrupted";
+    let mode = if operation == "save-renew" { FrameNumber::Renew } else { FrameNumber::Continuous };
+    let persisted = if matches!(operation, "save-ahead" | "save-renew") {
+        NumberPair { directory: 100, file: 7 }
+    } else {
+        NumberPair { directory: 0, file: 0 }
+    };
+    let mut profile = Profile::new(persisted);
+    let mut selected_paths = Vec::new();
+    {
+        let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, mode);
+        for frame in frames {
+            let selected = owner.select().unwrap();
+            let buffers: Vec<_> = frame.bytes.chunks(1536).collect();
+            let mut context = PreparedFrame { interrupted, ..Default::default() };
+            let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
+                |report| panic!("unexpected media report: {report:?}"),
+                SaveRequest::Primary, DescriptorBank::BANK0, StorageVariant::Direct, RawStatus(2)).unwrap();
+            assert_eq!(result, Ok(0));
+            assert_eq!(session.result(), Some(0));
+            assert!(session.handle().is_none() && !session.registered());
+            assert_eq!(session.saved_path(), (!interrupted).then_some(selected.as_str()));
+            assert_eq!(context.completed, Some(!interrupted));
+            assert_eq!(context.stages, [StagePoint::Start, StagePoint::End]);
+            assert!(context.traced && !context.advanced);
+            assert!(context.one.is_none() && context.two.is_none());
+            assert_eq!(session.cancel_finished(), interrupted);
+            if !interrupted {
+                assert!(matches!(session.last_completion(), Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+            }
+            println!("selected {}", selected.as_str());
+            selected_paths.push(selected);
         }
     }
-    let (mut catalog, _) = worker.into_parts();
-    for frame in frames {
-        let path = MediaPath::parse(&dcim_path(frame)).unwrap();
+    assert_eq!(profile.reads, if mode == FrameNumber::Continuous { frames.len() } else { 0 });
+    assert_eq!(profile.resets, 0);
+    let expected_pairs: Vec<_> = selected_paths.iter().map(|selected| selected.pair()).collect();
+    assert_eq!(profile.writes, expected_pairs);
+    assert_eq!(profile.pair, *expected_pairs.last().unwrap());
+    let first = match operation {
+        "save-ahead" => NumberPair { directory: 100, file: 8 },
+        "save-rollover" => NumberPair { directory: 104, file: 4001 },
+        _ => NumberPair { directory: 100, file: 4 },
+    };
+    assert_eq!(expected_pairs, [first, NumberPair { directory: first.directory, file: first.file + 1 }]);
+    for (frame, selected) in frames.iter().zip(&selected_paths) {
+        let path = MediaPath::parse(selected.as_str()).unwrap();
         if interrupted {
-            assert_eq!(catalog.resolve(&path), Err(CatalogError::NotFound));
+            assert_eq!(worker.catalog().resolve(&path), Err(CatalogError::NotFound));
         } else {
-            let stored = catalog.resolve(&path).unwrap();
+            let stored = worker.catalog().resolve(&path).unwrap();
             assert_eq!(stored.size.0, frame.bytes.len() as u64);
-            assert_eq!(stored.name, frame.name);
         }
+    }
+}
+
+fn numbering_controls(image: &mut [u8], layout: Layout, operation: &str) {
+    let drive = Drive::parse(b'A').unwrap();
+    let mut volume = HostVolume::adopt(image, layout.sector_bytes).unwrap();
+    let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let mut profile = Profile::new(NumberPair { directory: 100, file: 7 });
+    match operation {
+        "numbering-ambiguous" | "numbering-limit" => {
+            let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Continuous);
+            let error = if operation == "numbering-ambiguous" { NumberingError::AmbiguousInventory }
+                else { NumberingError::Decision(xm1_dcf_numbering::numbering::Status::FolderLimit) };
+            assert_eq!(owner.select(), Err(error));
+            assert!(profile.writes.is_empty());
+        }
+        "numbering-mode" => {
+            let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Renew);
+            owner.apply_mode(FrameNumber::Continuous).unwrap();
+            owner.apply_mode(FrameNumber::Renew).unwrap();
+            assert_eq!(owner.select().unwrap().pair(), NumberPair { directory: 100, file: 4 });
+            assert_eq!(profile.writes, [NumberPair { directory: 100, file: 3 }]);
+            assert_eq!(profile.resets, 1);
+            assert_eq!(profile.reads, 0);
+        }
+        "numbering-occupied" => {
+            let path = MediaPath::parse("A:/DCIM/100_FUJI/DSCF0003.JPG").unwrap();
+            let original = worker.catalog().resolve(&path).unwrap();
+            let reply = worker.create_exclusive(&path);
+            assert_eq!(reply.status, Err(CatalogError::AlreadyExists));
+            assert!(reply.value.is_none());
+            assert_eq!(worker.catalog().resolve(&path).unwrap(), original);
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -303,7 +380,7 @@ impl SectorIo for FailingVolume<'_> {
 
 fn save_failure(image: &mut [u8], layout: Layout, frame: &Frame, fail_flush: bool) {
     let drive = Drive::parse(b'A').unwrap();
-    let path = dcim_path(frame);
+    let persisted = NumberPair { directory: 100, file: 3 };
     let bytes = usize::from(layout.sector_bytes);
     let mut volume = FailingVolume {
         medium: HostVolume::adopt(image, layout.sector_bytes).unwrap(),
@@ -314,12 +391,15 @@ fn save_failure(image: &mut [u8], layout: Layout, frame: &Frame, fail_flush: boo
     let catalog = Catalog::new(&mut volume, layout, drive).unwrap();
     let mut worker = SectorFileWorker::new(catalog).unwrap();
     let buffers: Vec<_> = frame.bytes.chunks(1536).collect();
-    let mut session = SaveSession::new(&path, &buffers, false);
+    let mut profile = Profile::new(persisted);
+    let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Continuous);
+    let selected = owner.select().unwrap();
+    assert_eq!(selected.pair(), NumberPair { directory: 100, file: 4 });
     let mut context = PreparedFrame { interrupted: true, ..Default::default() };
     let mut reports = Vec::new();
-    let mut adapter = SectorSaveWorker::new(&mut worker, |report| reports.push(report));
-    let result = save_prepared(&mut context, SaveRequest::Primary, &mut session, &mut adapter,
-        DescriptorBank::BANK0, StorageVariant::Direct, RawStatus(2));
+    let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
+        |report| reports.push(report), SaveRequest::Primary, DescriptorBank::BANK0,
+        StorageVariant::Direct, RawStatus(2)).unwrap();
     assert!(context.completed.is_none() && context.one.is_none() && context.two.is_none());
     assert!(session.saved_path().is_none() && !session.cancel_finished());
     assert!(reports.is_empty());
@@ -331,11 +411,17 @@ fn save_failure(image: &mut [u8], layout: Layout, frame: &Frame, fail_flush: boo
         assert_eq!(result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
         assert!(matches!(session.last_completion(), Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == bytes as u32));
         assert!(session.result().is_none() && session.registered() && !context.advanced);
+        assert_eq!(owner.select(), Err(NumberingError::OutstandingSave));
+    }
+    drop(owner);
+    assert_eq!(profile.pair, persisted);
+    assert!(profile.writes.is_empty());
+    if !fail_flush {
         assert_eq!(worker.stat(session.handle().unwrap()).unwrap().position, bytes as u64);
     }
     let (mut catalog, _) = worker.into_parts();
     assert!(catalog.io().refused);
-    assert!(catalog.resolve(&MediaPath::parse(&path).unwrap()).is_ok());
+    assert!(catalog.resolve(&MediaPath::parse(selected.as_str()).unwrap()).is_ok());
 }
 
 fn verify_saves(image: &mut [u8], layout: Layout, frames: &[Frame]) {
@@ -373,15 +459,21 @@ fn main() {
             save(&mut image, layout, &frames);
             println!("saved {} consecutive JPEGs with explicit flush, dirty close and retired write handles", frames.len());
         }
-        "save-session" | "save-interrupted" => {
-            assert!(frames.len() >= 2);
-            let interrupted = args[0] == "save-interrupted";
-            save_sessions(&mut image, layout, &frames, interrupted);
-            println!("{}: {} JPEG develop/save-facade sessions, actual worker completions", args[0], frames.len());
+        "save-session" | "save-interrupted" | "save-ahead" | "save-renew" | "save-rollover" => {
+            assert_eq!(frames.len(), 2);
+            save_sessions(&mut image, layout, &frames, &args[0]);
+            println!("{}: {} numbered JPEG develop/save-facade sessions, actual worker completions", args[0], frames.len());
         }
         "save-refused" | "save-close-failed" => {
             save_failure(&mut image, layout, &frames[0], args[0] == "save-close-failed");
             println!("{}: no successful save, no deletion, task slots clear", args[0]);
+            return;
+        }
+        "numbering-ambiguous" | "numbering-limit" | "numbering-mode" | "numbering-occupied" => {
+            let before = image.clone();
+            numbering_controls(&mut image, layout, &args[0]);
+            assert_eq!(image, before);
+            println!("{}: numbering control leaves the FAT image unchanged", args[0]);
             return;
         }
         "verify-saves" => {
