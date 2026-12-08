@@ -32,8 +32,10 @@ withScratch action = do
   bracket acquire removeDirectoryRecursive action
 
 data Frame = Frame { filename :: FilePath, width :: Int, height :: Int }
+seedFrame :: Frame
+seedFrame = Frame "DSCF0001.JPG" 320 240
 frames :: [Frame]
-frames = [Frame "DSCF0001.JPG" 320 240, Frame "DSCF0002.JPG" 416 304, Frame "DSCF0003.JPG" 448 336]
+frames = [seedFrame, Frame "DSCF0002.JPG" 416 304, Frame "DSCF0003.JPG" 448 336]
 member :: Frame -> String
 member frame = "DCIM/100_FUJI/" ++ filename frame
 makeFrame :: FilePath -> FilePath -> Frame -> IO ()
@@ -229,7 +231,7 @@ main = do
       let image = mtoolsImage e original
       _ <- runTool mmd ["-i", image, "::/DCIM"]
       _ <- runTool mmd ["-i", image, "::/DCIM/100_FUJI"]
-      _ <- runTool mcopy ["-i", image, root </> filename (head frames), "::/" ++ member (head frames)]
+      _ <- runTool mcopy ["-i", image, root </> filename seedFrame, "::/" ++ member seedFrame]
       before <- B.readFile original
       outside e composed before
       let beforeVolume = selected e before
