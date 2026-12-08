@@ -300,7 +300,7 @@ fn update_entry_checksum(io: &mut impl SectorIo, layout: &Layout, cursor: &mut C
     primary[2..4].copy_from_slice(&sum.to_le_bytes());
     Ok(())
 }
-pub fn commit_file(io:&mut impl SectorIo,layout:&Layout,entry:&Entry)->Result<(),CatalogError> {
+pub(crate) fn commit_file(io:&mut impl SectorIo,layout:&Layout,entry:&Entry)->Result<(),CatalogError> {
     let mut cursor=entry.position;
     let (mut primary,location)=cursor.raw(io,layout)?.ok_or(CatalogError::NotFound)?;
     if layout.kind!=FatKind::ExFat {
