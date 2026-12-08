@@ -8,7 +8,8 @@ use menu_value::{self as value, ChoiceCode, PropertyId, RowToken, ValueTables};
 use ordinary_picker::{self as controller, ImageConfigurationPort, ValuePost};
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ValueBits};
 use xm1_settings_storage_core::{ProfileSelection, SettingsBackend, SettingsBank, SettingsConfiguration, SettingsStorage, WriteValue};
-use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
+use xm1_vendor_protocol::{filesystem_catalog::{CatalogError, EntryName, MediaPath}, filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker,
+    playback_browse::MountedPhotoPlayback};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Selection { Back, Confirmed(RowToken) }
@@ -99,5 +100,10 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
     /// Reborrow the same applied mode, known pair and outstanding reservation.
     pub fn numbering_owner<'b, P: NumberProfile>(&'b mut self, profile: &'b mut P) -> NumberedSaveOwner<'b, 'a, I, P, &'b mut NumberedSaveState> {
         self.numbering.owner(self.worker, profile)
+    }
+
+    /// PLAY borrows the same mount without rebuilding the numbered save owner.
+    pub fn photo_playback(&mut self, directory: MediaPath, initial: Option<&EntryName>) -> Result<MountedPhotoPlayback<'_, 'a, I>, CatalogError> {
+        MountedPhotoPlayback::open(self.worker, directory, initial)
     }
 }

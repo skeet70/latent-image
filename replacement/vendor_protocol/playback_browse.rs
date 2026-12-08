@@ -9,7 +9,7 @@
 use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern, Scan};
 use crate::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, FileHandle, OpenMode, SeekFrom};
 use crate::filesystem_runtime::SectorIo;
-use crate::filesystem_worker::{completion::ClientStatus, SectorFileWorker, WorkerReply};
+use crate::filesystem_worker::{completion::ClientStatus, FileCompletion, FileRequest, PlaybackFileService, SectorFileWorker, WorkerReply};
 use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata, ThumbRange};
 pub use crate::playback_navigation::Direction;
 
@@ -170,6 +170,55 @@ impl PlaybackBrowse {
         let entry = self.current(catalog)?.ok_or(CatalogError::NotFound)?;
         let format = self.0.kind.format(&entry.name).ok_or(CatalogError::NotFound)?;
         SelectedEntry::inspect(catalog, files, entry, format, scratch).map(SelectedPhoto)
+    }
+}
+
+/// A mounted PLAY borrow: navigation uses the ordinary cursor, and its selected
+/// identity alone can enter the typed file service.
+pub struct MountedPhotoPlayback<'w, 'a, I: SectorIo> {
+    worker: &'w mut SectorFileWorker<'a, I>,
+    browse: PlaybackBrowse,
+}
+impl<'w, 'a, I: SectorIo> MountedPhotoPlayback<'w, 'a, I> {
+    pub fn open(worker: &'w mut SectorFileWorker<'a, I>, directory: MediaPath,
+        initial: Option<&EntryName>) -> Result<Self, CatalogError> {
+        let browse = PlaybackBrowse::open(worker.catalog(), directory, initial)?;
+        Ok(Self { worker, browse })
+    }
+    pub fn current(&mut self) -> Result<Option<Entry>, CatalogError> {
+        self.browse.current(self.worker.catalog())
+    }
+    pub fn select(&mut self, name: &EntryName) -> Result<Entry, CatalogError> {
+        self.browse.select(self.worker.catalog(), name)
+    }
+    pub fn step(&mut self, direction: Direction) -> Result<Option<Entry>, CatalogError> {
+        self.browse.step(self.worker.catalog(), direction)
+    }
+
+    pub fn selected_file(&mut self, complete: impl FnOnce(FileCompletion)) -> Result<SelectedPhotoFile<'_, 'a, I>, CatalogError> {
+        let path = self.browse.selected_path()?;
+        let mut service = self.worker.playback();
+        service.submit(FileRequest::Select(&path), complete);
+        Ok(SelectedPhotoFile(service))
+    }
+}
+
+/// Only the cursor's current file admits reads and protection; no arbitrary
+/// path selection, file creation or deletion is available through this borrow.
+pub struct SelectedPhotoFile<'w, 'a, I: SectorIo>(PlaybackFileService<'w, 'a, I>);
+impl<I: SectorIo> SelectedPhotoFile<'_, '_, I> {
+    pub fn selected_path(&self) -> Option<&MediaPath> { self.0.selected_path() }
+    pub fn open_read(&mut self, complete: impl FnOnce(FileCompletion)) {
+        self.0.submit(FileRequest::OpenRead, complete);
+    }
+    pub fn read(&mut self, output: &mut [u8], complete: impl FnOnce(FileCompletion)) {
+        self.0.submit(FileRequest::Read { output }, complete);
+    }
+    pub fn close(&mut self, complete: impl FnOnce(FileCompletion)) {
+        self.0.submit(FileRequest::Close, complete);
+    }
+    pub fn protect(&mut self, protected: bool, cancelled: bool, complete: impl FnOnce(FileCompletion)) {
+        self.0.submit(FileRequest::Protect { protected, cancelled }, complete);
     }
 }
 

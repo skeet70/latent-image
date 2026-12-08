@@ -2,7 +2,7 @@ use std::{borrow::BorrowMut, fs, io::Write};
 use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::SessionError};
-use xm1_sector_save::{FrameNumber, HeaderNumberProfile, ModeChange, NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState, NumberingError, SectorSaveError,
+use xm1_sector_save::{FrameNumber, HeaderNumberProfile, ModeChange, NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState, NumberingError, SectorSaveError, SelectedPath,
     frame_number_delivery::{Admission, DeliveryOutcome, FrameNumberApplication, Selection, SelectionOutcome}};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, NumberField, NumberFieldOutcome, HEADER_BYTES}};
 use xm1_vendor_protocol::{
@@ -11,7 +11,7 @@ use xm1_vendor_protocol::{
     filesystem_format::{FormatError, Sector, SectorCount},
     filesystem_mount::mount_fat16,
     filesystem_runtime::{HostVolume, SectorIo},
-    filesystem_worker::{SectorFileWorker, completion::{ClientStatus, RawStatus as FileStatus, translate}},
+    filesystem_worker::{FileCompletion, SectorFileWorker, WorkerReply, completion::{ClientStatus, RawStatus as FileStatus, translate}},
     playback_browse::{Direction, PhotoSource, PlaybackBrowse},
 };
 #[path = "../save_fixture_support.rs"]
@@ -49,10 +49,14 @@ fn drive() -> Drive { Drive::parse(b'A').unwrap() }
 fn save<I: SectorIo, P: NumberProfile, S: BorrowMut<NumberedSaveState>>(owner: &mut NumberedSaveOwner<'_, '_, I, P, S>, frame: &Frame,
     number: u16, interrupted: bool) -> Option<SavedIdentity> {
     let selected = owner.select().unwrap();
+    save_reserved(owner, &selected, frame, number, interrupted)
+}
+fn save_reserved<I: SectorIo, P: NumberProfile, S: BorrowMut<NumberedSaveState>>(owner: &mut NumberedSaveOwner<'_, '_, I, P, S>,
+    selected: &SelectedPath, frame: &Frame, number: u16, interrupted: bool) -> Option<SavedIdentity> {
     assert_eq!(selected.pair(), NumberPair { directory: 100, file: number });
     let buffers: Vec<_> = frame.bytes.chunks(1536).collect();
     let mut context = PreparedFrame::new(interrupted);
-    let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
+    let (session, result) = owner.save_prepared(selected, &buffers, &mut context,
         |report| panic!("unexpected media report: {report:?}"), SaveRequest::Primary,
         DescriptorBank::BANK0, StorageVariant::Direct, RawStatus(2)).unwrap();
     assert_eq!(result, Ok(0));
@@ -321,6 +325,115 @@ fn deliver_frame<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
     application.deliver(admission, &mut profile)
 }
 
+fn typed_completion(call: impl FnOnce(&mut dyn FnMut(FileCompletion))) -> FileCompletion {
+    let mut completion = None;
+    call(&mut |reply| assert!(completion.replace(reply).is_none()));
+    completion.unwrap()
+}
+
+fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, frame: &Frame, protect: bool) {
+    let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
+    let mut play = application.photo_playback(directory, None).unwrap();
+    let landing = play.current().unwrap().unwrap();
+    let entry = play.step(Direction::Previous).unwrap().unwrap();
+    assert_ne!(entry.name, landing.name);
+    assert_eq!(play.step(Direction::Previous).unwrap(), None);
+    assert_eq!(play.current().unwrap(), Some(entry));
+    let selected_path = directory.join(&entry.name).unwrap();
+    assert_eq!(entry.size.0, frame.bytes.len() as u64);
+    let success = Ok(translate(FileStatus(0)));
+    let mut selection = None;
+    {
+        let mut file = play.selected_file(|completion| selection = Some(completion)).unwrap();
+        assert_eq!(selection, Some(FileCompletion::Selected(WorkerReply { value: Some(entry), status: success })));
+        let selected = file.selected_path().unwrap();
+        assert_eq!(*selected, selected_path);
+        println!("PLAY selected path {}:/{}", selected.drive().byte() as char, String::from_utf16(selected.units()).unwrap());
+        assert_eq!(typed_completion(|complete| file.open_read(complete)),
+            FileCompletion::Opened(WorkerReply { value: (), status: success }));
+        let mut at = 0;
+        while at < frame.bytes.len() {
+            let mut buffer = [0xa5; 777];
+            let count = (frame.bytes.len() - at).min(buffer.len());
+            assert_eq!(typed_completion(|complete| file.read(&mut buffer, complete)),
+                FileCompletion::Read(WorkerReply { value: count as u32, status: success }));
+            assert_eq!(&buffer[..count], &frame.bytes[at..at+count]);
+            assert!(buffer[count..].iter().all(|&byte| byte == 0xa5));
+            at += count;
+        }
+        assert_eq!(typed_completion(|complete| file.read(&mut [0], complete)),
+            FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))) }));
+        assert_eq!(typed_completion(|complete| file.close(complete)),
+            FileCompletion::Closed(WorkerReply { value: 0, status: success }));
+        assert_eq!(typed_completion(|complete| file.read(&mut [0], complete)),
+            FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::InvalidHandle.status()))) }));
+        if protect {
+            assert_eq!(typed_completion(|complete| file.protect(true, true, complete)),
+                FileCompletion::Protected(WorkerReply { value: None, status: Ok(translate(FileStatus(FileError::Cancelled.status()))) }));
+            let FileCompletion::Protected(protected) = typed_completion(|complete| file.protect(true, false, complete)) else { panic!("protect completion") };
+            assert_eq!(protected.status, success);
+            let protected = protected.value.unwrap();
+            assert_eq!(protected.name, entry.name);
+            assert_eq!(protected.location, entry.location);
+            assert!(protected.attributes.protected());
+            assert_eq!(typed_completion(|complete| file.protect(false, false, complete)),
+                FileCompletion::Protected(WorkerReply { value: Some(entry), status: success }));
+        }
+    }
+    assert_eq!(play.current().unwrap(), Some(entry));
+    assert_eq!(play.step(Direction::Next).unwrap(), Some(landing));
+    println!("PLAY selected stream exact bytes={}, translated close OK, retired reader; protection restored={protect}", frame.bytes.len());
+}
+
+fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, first: &Frame, second: &Frame,
+    captured_backing: &str) {
+    use FrameNumber::{Continuous, Renew};
+    settings::frame_mode(settings, Continuous);
+    let mut application = settings::frame_application(worker, settings);
+    let mut reports = Vec::new();
+    settings::assign_frame_value(&mut application, settings, 0, false, Some(Renew));
+    assert_eq!(deliver_frame(&mut application, settings, Admission::Rejected, &mut reports), DeliveryOutcome::Rejected(Renew));
+    assert_eq!(deliver_frame(&mut application, settings, Admission::Accepted, &mut reports), DeliveryOutcome::NoPending);
+    play_selected(&mut application, first, true);
+    assert!(reports.is_empty());
+    settings::report_header(settings, &reports, 3);
+    let selected = {
+        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+        let selected = application.numbering_owner(&mut profile).select().unwrap();
+        assert_eq!(selected.pair(), NumberPair { directory: 100, file: 4 });
+        selected
+    };
+    // A second PLAY borrows the same mount while that reservation is live.
+    play_selected(&mut application, first, false);
+    assert!(reports.is_empty());
+    settings::report_header(settings, &reports, 3);
+    {
+        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+        let mut owner = application.numbering_owner(&mut profile);
+        assert_eq!(owner.select(), Err(NumberingError::OutstandingSave));
+        let saved = save_reserved(&mut owner, &selected, second, 4, false).unwrap();
+        println!("PLAY-return capture path {}", saved.full);
+        drop(owner);
+        assert_eq!(profile.read(drive()), selected.pair());
+    }
+    assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4)]);
+    settings::report_header(settings, &reports, 4);
+    settings::retain(settings, captured_backing);
+    settings::frame_mode(settings, Renew);
+    settings::assign_frame_value(&mut application, settings, 0, false, Some(Renew));
+    assert_eq!(deliver_frame(&mut application, settings, Admission::Accepted, &mut reports),
+        DeliveryOutcome::Accepted { mode: Renew, change: Ok(ModeChange::Applied) });
+    assert_eq!(deliver_frame(&mut application, settings, Admission::Accepted, &mut reports), DeliveryOutcome::NoPending);
+    settings::assign_frame_value(&mut application, settings, 0, false, None);
+    {
+        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+        assert_eq!(application.numbering_owner(&mut profile).select().unwrap().pair(), NumberPair { directory: 100, file: 5 });
+    }
+    assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4), NumberField::Directory(100), NumberField::File(0)]);
+    assert!(reports.iter().all(|&(_, outcome)| outcome.accepted()));
+    settings::report_header(settings, &reports, 0);
+}
+
 fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, frame: &Frame) {
     use FrameNumber::{Continuous, Renew};
     use Admission::{Accepted, Rejected};
@@ -441,6 +554,7 @@ fn main() {
         match op {
             "warm" => warm(&mut settings, &mut worker, &first, &second),
             "cold" => cold(&mut settings, &mut worker, &first, &second, &args[5]),
+            "play-reconcile" => play_reconcile(&mut settings, &mut worker, &first, &second, &args[5]),
             _ if op.starts_with("number-") => frame_number(op, &mut settings, &mut worker, &second),
             _ => panic!("session operation"),
         }

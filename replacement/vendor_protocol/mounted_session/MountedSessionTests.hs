@@ -2,6 +2,7 @@ module Main (main) where
 
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
+import Data.Bits ((.|.))
 import qualified Data.ByteString as B
 import Data.List (isPrefixOf, sort)
 import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
@@ -55,6 +56,10 @@ retainedHeader file bytes = do
       checksum = sum (map fromIntegral (B.unpack (B.take 16 bytes))) `mod` (256 :: Int)
   check "synthetic retained header plus ordinary backing body size" (B.length bytes == 16 + 0x118)
   check "driver-retained header not rewound by erase or interruption" (word 0 == file && word 2 == 100 && checksum == 0)
+
+expectedHeaderFile :: Int -> B.ByteString -> B.ByteString
+expectedHeaderFile file original = prefix <> B.singleton (negate (B.foldl' (+) 0 prefix))
+  where prefix = B.pack [fromIntegral file, fromIntegral (file `div` 256)] <> B.take 13 (B.drop 2 original)
 
 main :: IO ()
 main = do
@@ -138,6 +143,33 @@ main = do
     verifyCard mdir mcopy root lifetimeCard "number-lifetime" [(takeFileName survivor, first)]
     lifetimeCold <- number "number-renew-after-reset" "number-lifetime-cold" lifetimeCard lifetimeBacking 0
     unchanged "new mount reloads RENEW without prior mount's unretained known pair" lifetimeBacking lifetimeCold
+    let playInput = root </> "play-reconcile-input.img"
+        playCard = root </> "play-reconcile-card.img"
+        capturedBacking = root </> "play-reconcile-captured-settings"
+        reconciledBacking = root </> "play-reconcile-final-settings"
+    B.writeFile playInput erasedBytes
+    _ <- runTool mcopy ["-i", playInput, second, "::/DCIM/100_FUJI/DSCF0002.JPG"]
+    playInputBytes <- B.readFile playInput
+    playObservation <- invoke "play-reconcile" playInput playCard cont reconciledBacking capturedBacking
+    check "both PLAY visits derive the same selected identity by cursor navigation" $
+      [drop (length ("PLAY selected path " :: String)) line | line <- lines playObservation, "PLAY selected path " `isPrefixOf` line] == [survivor, survivor]
+    check "capture published path still CONT over the lower occupied frame 2" $
+      [drop (length ("PLAY-return capture path " :: String)) line | line <- lines playObservation, "PLAY-return capture path " `isPrefixOf` line] == ["A:/DCIM/100_FUJI/DSCF0004.JPG"]
+    verifyCard mdir mcopy root playCard "play-reconcile"
+      [(takeFileName survivor, first), ("DSCF0002.JPG", second), ("DSCF0004.JPG", second)]
+    initialBacking <- B.readFile cont
+    capturedBytes <- B.readFile capturedBacking
+    reconciledBytes <- B.readFile reconciledBacking
+    retainedHeader 4 capturedBytes
+    retainedHeader 0 reconciledBytes
+    let initialBody = B.drop 16 initialBacking
+        -- Property 0x08 is the ordinary bank byte 0x9d, bit 7.
+        renewBody = B.take 0x8d initialBody <> B.singleton (B.index initialBody 0x8d .|. 0x80) <> B.drop 0x8e initialBody
+    check "complete intermediate retained bytes: CONT saved frame 4, RENEW already persisted" $
+      capturedBytes == expectedHeaderFile 4 initialBacking <> renewBody
+    check "complete final retained bytes: explicit accepted RENEW reset, same ordinary body" $
+      reconciledBytes == expectedHeaderFile 0 initialBacking <> renewBody
+    check "PLAY and capture did not mutate their input image" . (== playInputBytes) =<< B.readFile playInput
     let ambiguous = root </> "number-ambiguous-input.img"
     B.writeFile ambiguous erasedBytes
     _ <- runTool mmd ["-i", ambiguous, "::/DCIM/101_OTHX"]
