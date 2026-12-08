@@ -1,6 +1,8 @@
 //! Portable single-directory JPEG browsing. The caller supplies a catalog directory and may
 //! choose an initial frame; otherwise the final frame in catalog traversal order is selected.
-//! This does not assign key codes, asynchronous dispatcher events, or stock DCF ordering.
+//! The queue-4 consumer and source workspace classify and prepare requests for the retained
+//! dispatcher; they do not identify a catalog directory or photo, or publish completion of
+//! a protection write. Those joins, key events and stock DCF ordering are not established here.
 
 use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern};
 use crate::filesystem_runtime::SectorIo;
