@@ -9,12 +9,14 @@ use xm1_vendor_protocol::filesystem_format::{FormatError, Layout, Sector, Sector
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
 use xm1_vendor_protocol::playback_browse::{Direction, PhotoSource, PlaybackBrowse};
-use xm1_develop_save::{SaveRequest, Services as DevelopServices};
+use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
-use xm1_save_portable::{contract::*, ports::*, session::{SessionContext, SessionError}};
-use xm1_sector_save::{FrameNumber, NumberPair, NumberProfile, NumberedSaveOwner, NumberingError, SectorSaveError};
+use xm1_save_portable::{contract::*, session::SessionError};
+use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError, SectorSaveError};
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 use xm1_vendor_protocol::filesystem_worker::SectorFileWorker;
+mod save_fixture_support;
+use save_fixture_support::{PreparedFrame, Profile, save_one};
 
 struct Frame {
     name: EntryName,
@@ -139,103 +141,6 @@ fn save(image: &mut [u8], layout: Layout, frames: &[Frame]) {
     }
 }
 
-#[derive(Default)]
-struct PreparedFrame {
-    interrupted: bool,
-    started: bool,
-    initialized: bool,
-    advanced: bool,
-    traced: bool,
-    metadata: Option<MetadataPass>,
-    mode: Option<SaveMode>,
-    stages: Vec<StagePoint>,
-    one: Option<TaskId>,
-    two: Option<TaskId>,
-    completed: Option<bool>,
-}
-
-impl DevelopServices for PreparedFrame {
-    fn admitted(&mut self, kind: SaveRequest) -> bool { kind == SaveRequest::Primary }
-    fn advance(&mut self) { self.advanced = true; }
-    fn initialize_status(&mut self) { self.initialized = true; }
-    fn begin(&mut self) -> i32 { assert!(self.initialized); self.started = true; 0 }
-    fn bypass_storage(&mut self) -> bool { false }
-    fn storage_ready(&mut self) -> bool { true }
-    fn trace_end(&mut self, _: SaveRequest) { self.traced = true; }
-    fn complete(&mut self, completed: bool) -> i32 {
-        assert!(self.one.is_none() && self.two.is_none());
-        self.completed = Some(completed);
-        0
-    }
-}
-impl FrameAccess for PreparedFrame {
-    fn frame_state(&mut self) -> FrameState { FrameState::ONE }
-    fn subframe_command(&mut self) -> SubframeCommand { SubframeCommand::ZERO }
-    fn extent_preset(&mut self) -> ExtentPreset { ExtentPreset::Zero }
-    fn extent_layout(&mut self) -> ExtentLayout { ExtentLayout::from_word(0) }
-    fn write_save_mode(&mut self, bank: DescriptorBank, mode: SaveMode) {
-        assert_eq!(bank, DescriptorBank::BANK0);
-        self.mode = Some(mode);
-    }
-    fn clear_descriptor_word(&mut self, bank: DescriptorBank) { assert_eq!(bank, DescriptorBank::BANK0); }
-}
-impl SelectorService for PreparedFrame {
-    fn present(&mut self) -> bool { false }
-    fn save_dispatch(&mut self) -> SaveDispatch { unreachable!() }
-    fn profile(&mut self) -> ServiceProfile { unreachable!() }
-}
-impl MetadataService for PreparedFrame {
-    fn prepare_metadata(&mut self, pass: MetadataPass) {
-        assert!(self.started);
-        assert!(self.metadata.replace(pass).is_none());
-    }
-}
-impl ExtentService for PreparedFrame {
-    fn set_extent_preset(&mut self, preset: ExtentPreset) { assert_eq!(preset, ExtentPreset::Zero); }
-    fn name_extent(&mut self, _: DescriptorBank) { unreachable!() }
-    fn copy_extent_name(&mut self, _: DescriptorBank) { unreachable!() }
-}
-impl SessionContext for PreparedFrame {
-    fn sample_cached_state(&mut self) {
-        assert_eq!(self.metadata, Some(MetadataPass::Selected));
-        assert_eq!(self.mode, Some(SaveMode::Zero));
-    }
-    fn stage(&mut self, point: StagePoint) { self.stages.push(point); }
-    fn current_task(&mut self) -> Option<TaskId> { TaskId::from_word(17) }
-    fn set_save_task(&mut self, slot: SaveTaskSlot, task: Option<TaskId>) {
-        let previous = match slot { SaveTaskSlot::PhaseOne => &mut self.one, SaveTaskSlot::PhaseTwo => &mut self.two };
-        assert_ne!(previous.is_some(), task.is_some());
-        *previous = task;
-    }
-    fn interrupted(&mut self) -> bool { self.interrupted }
-}
-
-struct Profile {
-    pair: NumberPair,
-    writes: Vec<NumberPair>,
-    reads: usize,
-    resets: usize,
-}
-impl Profile {
-    fn new(pair: NumberPair) -> Self { Self { pair, writes: Vec::new(), reads: 0, resets: 0 } }
-}
-impl NumberProfile for Profile {
-    fn read(&mut self, drive: Drive) -> NumberPair {
-        assert_eq!(drive.byte(), b'A');
-        self.reads += 1;
-        self.pair
-    }
-    fn write(&mut self, drive: Drive, pair: NumberPair) {
-        assert_eq!(drive.byte(), b'A');
-        self.writes.push(pair);
-        self.pair = pair;
-    }
-    fn reset(&mut self) {
-        self.resets += 1;
-        self.pair = NumberPair { directory: 0, file: 0 };
-    }
-}
-
 fn save_sessions(image: &mut [u8], layout: Layout, frames: &[Frame], operation: &str) {
     let drive = Drive::parse(b'A').unwrap();
     let mut volume = HostVolume::adopt(image, layout.sector_bytes).unwrap();
@@ -253,26 +158,7 @@ fn save_sessions(image: &mut [u8], layout: Layout, frames: &[Frame], operation: 
     {
         let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, mode);
         for frame in frames {
-            let selected = owner.select().unwrap();
-            let buffers: Vec<_> = frame.bytes.chunks(1536).collect();
-            let mut context = PreparedFrame { interrupted, ..Default::default() };
-            let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
-                |report| panic!("unexpected media report: {report:?}"),
-                SaveRequest::Primary, DescriptorBank::BANK0, StorageVariant::Direct, RawStatus(2)).unwrap();
-            assert_eq!(result, Ok(0));
-            assert_eq!(session.result(), Some(0));
-            assert!(session.handle().is_none() && !session.registered());
-            assert_eq!(session.saved_path(), (!interrupted).then_some(selected.as_str()));
-            assert_eq!(context.completed, Some(!interrupted));
-            assert_eq!(context.stages, [StagePoint::Start, StagePoint::End]);
-            assert!(context.traced && !context.advanced);
-            assert!(context.one.is_none() && context.two.is_none());
-            assert_eq!(session.cancel_finished(), interrupted);
-            if !interrupted {
-                assert!(matches!(session.last_completion(), Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
-            }
-            println!("selected {}", selected.as_str());
-            selected_paths.push(selected);
+            selected_paths.push(save_one(&mut owner, &frame.bytes, interrupted));
         }
     }
     assert_eq!(profile.reads, if mode == FrameNumber::Continuous { frames.len() } else { 0 });
@@ -374,7 +260,7 @@ fn save_failure(image: &mut [u8], layout: Layout, frame: &Frame, fail_flush: boo
     let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Continuous);
     let selected = owner.select().unwrap();
     assert_eq!(selected.pair(), NumberPair { directory: 100, file: 4 });
-    let mut context = PreparedFrame { interrupted: true, ..Default::default() };
+    let mut context = PreparedFrame::new(true);
     let mut reports = Vec::new();
     let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
         |report| reports.push(report), SaveRequest::Primary, DescriptorBank::BANK0,

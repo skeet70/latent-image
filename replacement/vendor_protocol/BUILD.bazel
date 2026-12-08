@@ -10,7 +10,7 @@ _POWER_APPLICATION_SOURCES = [
     "debug_runtime_tests.rs",
 ]
 
-_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs", "sector_save.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs", "//replacement/file_service:src/completion.rs"]
+_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs", "sector_save.rs", "save_fixture_support.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs", "//replacement/file_service:src/completion.rs"]
 _SETTINGS_SOURCES = [
     "//replacement/settings_storage:src/" + name + ".rs"
     for name in ["lib", "projection", "field", "defaults", "default_bytes", "memory", "mirror", "custom"]
@@ -191,7 +191,7 @@ genrule(
 
 genrule(
     name = "playback-fat-fixture-check",
-    srcs = ["playback_fat_fixture_check.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
+    srcs = ["playback_fat_fixture_check.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
     outs = ["playback-fat-fixture-check-bin"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=playback_fat_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_EXTERN + " $(location playback_fat_fixture_check.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
@@ -228,9 +228,9 @@ haskell_test(
 
 genrule(
     name = "exfat-fixture-check",
-    srcs = ["exfat_fixture/probe.rs", ":core-host"] + _DEPS,
+    srcs = ["exfat_fixture/probe.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,
     outs = ["exfat-fixture-check-bin"],
-    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=exfat_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location exfat_fixture/probe.rs) -o $@",
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=exfat_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_EXTERN + " $(location exfat_fixture/probe.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
     executable = True,
 )

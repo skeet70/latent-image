@@ -110,6 +110,7 @@ main = do
   withScratch $ \root -> do
     let original = root </> "original.img"
         saved = root </> "saved.img"
+        numbered = root </> "numbered.img"
         protected = root </> "protected.img"
         restored = root </> "restored.img"
         invoke op input output = runTool probe ([op, input, output] ++ concatMap frameArgs frames)
@@ -123,7 +124,16 @@ main = do
     putStr initial
     let free output = read (field "Free Clusters:" output) :: Integer
         clusterBytes = read (field "Cluster size:" initial) :: Integer
-    putStr =<< invoke "save" original saved
+        geometry = "boot: sectors=" ++ field "Volume Length(sectors):" initial
+          ++ " fat=" ++ field "FAT Offset(sector offset):" initial ++ "+" ++ field "FAT Length(sectors):" initial
+          ++ " heap=" ++ field "Cluster Heap Offset (sector offset):" initial ++ " clusters=" ++ field "Cluster Count:" initial
+          ++ " root=" ++ field "Root Cluster (cluster offset):" initial ++ " sectors/cluster=" ++ field "Sectors per Cluster:" initial
+          ++ "; bitmap=" ++ field "Bitmap start cluster:" initial ++ "+" ++ field "Bitmap size:" initial ++ " bytes"
+        mounted op input output = do
+          observed <- invoke op input output
+          check "production exFAT mount agrees with independent dump geometry" (geometry `elem` lines observed)
+          putStr observed
+    mounted "save" original saved
     savedBytes <- B.readFile saved
     clean fsck saved 3 3
     after <- runTool dump [saved]
@@ -138,22 +148,30 @@ main = do
     check "bitmap's external free cluster count reflects two new directories and all JPEG data"
       (free initial - free after == 2 + sum [(n + clusterBytes - 1) `div` clusterBytes | n <- sizes])
     verify dump fls icat istat root saved "saved" False
-    selected <- runTool dump ["-d", '/' : member (frames !! 1), saved]
+    mounted "save-session" original numbered
+    numberedBytes <- B.readFile numbered
+    clean fsck numbered 3 3
+    numberedDump <- runTool dump [numbered]
+    check "numbered save allocates the same number of clusters" (free numberedDump == free after)
+    check "numbered save preserves both boot regions" (B.take (24 * 512) before == B.take (24 * 512) numberedBytes)
+    verify dump fls icat istat root numbered "numbered" False
+    mounted "verify" numbered "-"
+    selected <- runTool dump ["-d", '/' : member (frames !! 1), numbered]
     position <- case fields "Position:" selected of
       primary : _ -> pure (read primary :: Int)
       _ -> ioError (userError "missing primary file entry position")
-    putStr =<< invoke "protect" saved protected
+    mounted "protect" numbered protected
     clean fsck protected 3 3
     verify dump fls icat istat root protected "protected" True
     protectedBytes <- B.readFile protected
     check "protection changes only the attribute and directory checksum bytes"
-      (B.length protectedBytes == B.length savedBytes &&
-       B.take (position + 2) protectedBytes == B.take (position + 2) savedBytes &&
-       B.index savedBytes (position + 4) == 0x20 && B.index protectedBytes (position + 4) == 0x21 &&
-       B.drop (position + 5) protectedBytes == B.drop (position + 5) savedBytes)
-    putStr =<< invoke "unprotect" protected restored
+      (B.length protectedBytes == B.length numberedBytes &&
+       B.take (position + 2) protectedBytes == B.take (position + 2) numberedBytes &&
+       B.index numberedBytes (position + 4) == 0x20 && B.index protectedBytes (position + 4) == 0x21 &&
+       B.drop (position + 5) protectedBytes == B.drop (position + 5) numberedBytes)
+    mounted "unprotect" protected restored
     clean fsck restored 3 3
     verify dump fls icat istat root restored "restored" False
-    putStr =<< invoke "verify" restored "-"
-    check "removing protection restores the complete image" . (== savedBytes) =<< B.readFile restored
+    mounted "verify" restored "-"
+    check "removing protection restores the complete image" . (== numberedBytes) =<< B.readFile restored
     check "independent original was unchanged" . (== before) =<< B.readFile original
