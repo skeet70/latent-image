@@ -122,6 +122,89 @@ fn exif_date_malformed_and_out_of_segment_values_are_not_absent() {
     }
 }
 
+fn exposure_tiff(big: bool, present: [bool; 3]) -> Vec<u8> {
+    let mut tiff = if big { b"MM\0*".to_vec() } else { b"II*\0".to_vec() };
+    tiff.extend_from_slice(&word(8, big));
+    tiff.extend_from_slice(&half(4, big));
+    entry(&mut tiff, 0x829a, 5, 146, big);
+    entry(&mut tiff, 0x829d, 5, 154, big);
+    entry(&mut tiff, 0x8769, 4, 104, big);
+    entry(&mut tiff, 0x8827, 3, 100, big);
+    tiff.extend_from_slice(&word(62, big));
+    tiff.extend_from_slice(&half(3, big));
+    entry(&mut tiff, 0x829a, 5, 146, big);
+    entry(&mut tiff, 0x829d, 5, 154, big);
+    entry(&mut tiff, 0x8827, 3, 200, big);
+    tiff.extend_from_slice(&word(0, big));
+    tiff.extend_from_slice(&half(3, big));
+    entry(&mut tiff, if present[0] { 0x829a } else { 0xc100 }, 5, 162, big);
+    entry(&mut tiff, if present[1] { 0x829d } else { 0xc101 }, 5, 170, big);
+    entry(&mut tiff, if present[2] { 0x8827 } else { 0xc102 }, 3, 1600, big);
+    tiff.extend_from_slice(&word(0, big));
+    assert_eq!(tiff.len(), 146);
+    for value in [1, 2, 99, 10, 2, 250, 28, 10] { tiff.extend_from_slice(&word(value, big)); }
+    tiff
+}
+
+#[test]
+fn exif_exposure_keeps_exact_rationals_and_only_the_exif_ifd_fields() {
+    let time = ExifRational { numerator: 2, denominator: 250 };
+    let aperture = ExifRational { numerator: 28, denominator: 10 };
+    for big in [false, true] {
+        for present in [[true; 3], [false, true, true], [true, false, true], [true, true, false], [false; 3]] {
+            let image = exif_jpeg(&exposure_tiff(big, present), (320, 240));
+            let exposure = parse(&image, MediaFormat::Jpeg).unwrap().exif_exposure;
+            assert_eq!(exposure, ExifExposure {
+                exposure_time: present[0].then_some(time),
+                f_number: present[1].then_some(aperture),
+                iso: present[2].then_some(1600),
+            });
+        }
+        let mut tiff = exposure_tiff(big, [true; 3]);
+        tiff[162..166].copy_from_slice(&word(0, big));
+        tiff[138..140].copy_from_slice(&half(u16::MAX, big));
+        let exposure = parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg).unwrap().exif_exposure;
+        assert_eq!(exposure.exposure_time, Some(ExifRational { numerator: 0, denominator: 250 }));
+        assert_eq!(exposure.iso, Some(u16::MAX));
+    }
+    assert_eq!(parse(&jpeg(320, 240), MediaFormat::Jpeg).unwrap().exif_exposure, ExifExposure::default());
+}
+
+#[test]
+fn exif_exposure_malformed_values_are_distinct_from_absent() {
+    for big in [false, true] {
+        let valid = exposure_tiff(big, [true; 3]);
+        for (at, wrong_type) in [(106, 10), (118, 4), (130, 4)] {
+            let mut tiff = valid.clone();
+            tiff[at + 2..at + 4].copy_from_slice(&half(wrong_type, big));
+            assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg), Err(MediaError::Malformed));
+            for count in [0, 2] {
+                let mut tiff = valid.clone();
+                tiff[at + 4..at + 8].copy_from_slice(&word(count, big));
+                assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg), Err(MediaError::Malformed));
+            }
+        }
+        for denominator in [166, 174] {
+            let mut tiff = valid.clone();
+            tiff[denominator..denominator + 4].fill(0);
+            assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg), Err(MediaError::Malformed));
+        }
+        for rational in [114, 126] {
+            for outside in [valid.len() as u32 - 4, valid.len() as u32] {
+                let mut tiff = valid.clone();
+                tiff[rational..rational + 4].copy_from_slice(&word(outside, big));
+                let mut image = exif_jpeg(&tiff, (320, 240));
+                image.extend_from_slice(&word(1, big));
+                image.extend_from_slice(&word(60, big));
+                assert_eq!(parse(&image, MediaFormat::Jpeg), Err(MediaError::Truncated));
+            }
+            let mut tiff = valid.clone();
+            tiff[rational..rational + 4].copy_from_slice(&word(u32::MAX, big));
+            assert_eq!(parse(&exif_jpeg(&tiff, (320, 240)), MediaFormat::Jpeg), Err(MediaError::SizeOverflow));
+        }
+    }
+}
+
 fn focus_note(value: u16) -> Vec<u8> {
     let mut note = b"FUJIFILM".to_vec();
     note.extend_from_slice(&12u32.to_le_bytes());

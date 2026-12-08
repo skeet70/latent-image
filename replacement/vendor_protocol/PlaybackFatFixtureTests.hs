@@ -6,7 +6,7 @@ import Control.Exception (bracket)
 import Control.Monad (forM_, unless, when)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
-import Data.Char (isSpace, toUpper)
+import Data.Char (isDigit, isSpace, toUpper)
 import Data.List (intercalate, sort)
 import System.Directory (copyFile, createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
@@ -89,6 +89,33 @@ extractAll mcopy root card phase names = forM_ names $ \name -> do
   actual <- B.readFile destination
   expected <- B.readFile (root </> name)
   check ("mtools extracted exact " ++ phase ++ " bytes of " ++ name) (actual == expected)
+
+-- ExifTool's verbose TIFF listing exposes the stored fraction rather than
+-- its usual rounded or reduced numeric display.
+readRawExposure :: FilePath -> FilePath -> IO [String]
+readRawExposure exiftool path = do
+  verbose <- runTool exiftool ["-v2", "-ExifIFD:ExposureTime", "-ExifIFD:FNumber", "-ExifIFD:ISO", path]
+  let fields tag = [values | row <- lines verbose, ("|" : "|" : _ : name : "=" : values) <- [words row], name == tag]
+      rational tag = case fields tag of
+        [] -> pure "-"
+        [values] -> case reverse values of
+          ('(' : rest) : _ -> case reverse rest of
+            ')' : reversed ->
+              let raw = reverse reversed
+              in case break (== '/') raw of
+                (n, '/' : d) | not (null n) && not (null d) && all isDigit n && all isDigit d -> pure raw
+                _ -> malformed tag
+            _ -> malformed tag
+          _ -> malformed tag
+        _ -> malformed tag
+      malformed tag = ioError (userError ("unexpected raw ExifTool field " ++ tag ++ " in " ++ path ++ "\n" ++ verbose))
+  exposure <- rational "ExposureTime"
+  aperture <- rational "FNumber"
+  iso <- case fields "ISO" of
+    [] -> pure "-"
+    [[value]] | not (null value) && all isDigit value -> pure value
+    _ -> malformed "ISO"
+  pure [exposure, aperture, iso]
 
 checkListing :: FilePath -> FilePath -> FilePath -> [FilePath] -> IO ()
 checkListing mdir root card names = do
@@ -308,43 +335,57 @@ main = do
       putStrLn "fresh header backing on second independent card: CONT, RENEW, empty CONT and backup failure checked by independent extraction"
 
       let dated = root </> "dated"
-          datedSave = root </> "dated-saved.img"
           dateTags = ["IFD0:ModifyDate", "ExifIFD:DateTimeOriginal", "ExifIFD:CreateDate"]
-          assignments = [["2024:02:03 04:05:06", "2021:01:02 03:04:05", "2023:03:04 05:06:07"],
-                         ["2027:06:07 08:09:10", "-", "2026:05:06 07:08:09"]]
-          tagArgs = map ('-' :) dateTags
+          exposureTags = ["ExifIFD:ExposureTime", "ExifIFD:FNumber", "ExifIFD:ISO"]
+          assignments = [["2024:02:03 04:05:06", "2021:01:02 03:04:05", "2023:03:04 05:06:07", "1/125", "2.8", "1600"],
+                         ["2027:06:07 08:09:10", "-", "2026:05:06 07:08:09", "1/30", "5.6", "400"]]
+          tagArgs = map ('-' :) (dateTags ++ exposureTags)
           writeTags values = zipWith (\tag value -> tag ++ "=" ++ if value == "-" then "" else value) tagArgs values
           readTags path = lines <$> runTool exiftool (["-f", "-s3"] ++ tagArgs ++ [path])
           datedArgs frame = [dated </> filename frame, show (width frame), show (height frame)]
           invokeDated operation input output = runTool probe ([operation, input, output] ++ concatMap datedArgs saveFrames)
+          verifyAnnotated phase expectedTags = do
+            let annotatedSave = root </> (phase ++ "-saved.img")
+            putStr =<< invokeDated "save-session" original annotatedSave
+            (annotatedBefore, annotatedVolume) <- mountFixture probe annotatedSave
+            check "numbered annotated JPEGs preserve mounted geometry" (annotatedVolume == volume)
+            checkFatCopies annotatedBefore annotatedVolume
+            listing <- runTool mdir ["-i", annotatedSave, "-b", "::/DCIM/100_FUJI"]
+            check "mtools confirms annotated saves add exactly the two numbered JPEGs"
+              (sort (map takeFileName (lines listing)) == sort savedNames)
+            extractAll mcopy root annotatedSave (phase ++ "-unchanged") names
+            extracted <- mapM (\(frame, expected) -> do
+              let source = dated </> filename frame
+                  destination = root </> (phase ++ "-extracted-" ++ filename frame)
+              check "independently annotated source has the expected separate fields" . (== expected) =<< readTags source
+              sourceExposure <- readRawExposure exiftool source
+              _ <- runTool mcopy ["-i", annotatedSave, member (filename frame), destination]
+              check "independently extracted annotated JPEG is byte identical" =<<
+                ((==) <$> B.readFile destination <*> B.readFile source)
+              actual <- readTags destination
+              check "independent ExifTool extraction preserves distinct and missing tags" (actual == expected)
+              exposure <- readRawExposure exiftool destination
+              check "independently extracted raw rational values and ISO are unchanged" (exposure == sourceExposure)
+              pure (take 3 actual, exposure)) (zip saveFrames expectedTags)
+            actual <- invokeDated "verify-recorded-exif" annotatedSave "-"
+            putStr actual
+            let expected = concat (zipWith (\index (dates, exposure) ->
+                  ["EXIF dates " ++ show (index :: Int) ++ ": " ++ intercalate " | " dates,
+                   "EXIF exposure " ++ show index ++ ": " ++ intercalate " | " exposure]) [1, 2] extracted)
+            check "mounted selection matches independent EXIF dates and raw exposure values going forward then backward"
+              (lines actual == expected ++ take 2 expected)
+            check "recorded EXIF inspection leaves mounted card unchanged" . (== annotatedBefore) =<< B.readFile annotatedSave
+            check "annotated save leaves original card unchanged" . (== before) =<< B.readFile original
+            putStrLn (phase ++ ": ExifTool confirmed recorded dates, exact rational components and ISO after save/reopen")
       createDirectory dated
       forM_ (zip saveFrames assignments) $ \(frame, values) -> do
         let path = dated </> filename frame
         copyFile (root </> filename frame) path
         _ <- runTool exiftool (["-overwrite_original"] ++ writeTags values ++ [path])
-        actual <- readTags path
-        check "independently assigned separate EXIF fields" (actual == values)
-      putStr =<< invokeDated "save-session" original datedSave
-      (datedBefore, datedVolume) <- mountFixture probe datedSave
-      check "numbered dated JPEGs preserve mounted geometry" (datedVolume == volume)
-      checkFatCopies datedBefore datedVolume
-      listing <- runTool mdir ["-i", datedSave, "-b", "::/DCIM/100_FUJI"]
-      check "mtools confirms dated saves add exactly the two numbered JPEGs"
-        (sort (map takeFileName (lines listing)) == sort savedNames)
-      extractAll mcopy root datedSave "dated-unchanged" names
-      extractedDates <- mapM (\frame -> do
-        let destination = root </> ("dated-extracted-" ++ filename frame)
-        _ <- runTool mcopy ["-i", datedSave, member (filename frame), destination]
-        check "independently extracted dated JPEG is byte identical" =<<
-          ((==) <$> B.readFile destination <*> B.readFile (dated </> filename frame))
-        readTags destination) saveFrames
-      check "independent ExifTool extraction preserves distinct and missing tags" (extractedDates == assignments)
-      actual <- invokeDated "verify-dates" datedSave "-"
-      putStr actual
-      let expected = zipWith (\index values -> "EXIF dates " ++ show (index :: Int) ++ ": " ++ intercalate " | " values)
-            [1, 2] extractedDates
-      check "mounted selection matches independent IFD0/ExifIFD dates going forward then backward"
-        (lines actual == expected ++ take 1 expected)
-      check "date inspection leaves mounted card unchanged" . (== datedBefore) =<< B.readFile datedSave
-      check "dated save leaves original card unchanged" . (== before) =<< B.readFile original
-      putStrLn "ExifTool confirmed all recorded dates independently after save and reopen; missing Original stays absent, FAT dates distinct"
+        pure ()
+      verifyAnnotated "dated" assignments
+      _ <- runTool exiftool ["-overwrite_original", "-ExifIFD:ISO=", dated </> filename second]
+      let missingIso = zipWith (\frame values -> if filename frame == filename second then take 5 values ++ ["-"] else values)
+            saveFrames assignments
+      verifyAnnotated "dated-missing-iso" missingIso
+      putStrLn "Missing Original and ISO remain absent; no FAT date or inferred exposure fallback"
