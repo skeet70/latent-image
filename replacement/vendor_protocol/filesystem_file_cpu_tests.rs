@@ -166,6 +166,131 @@ fn fragmented_fat_data_seek_permissions_and_close_are_observable() {
 }
 
 #[test]
+fn cyclic_photo_reads_and_seeks_fail_without_losing_position_or_neighbor() {
+    let drive = Drive::parse(b'A').unwrap();
+    let root = MediaPath::root(drive);
+    let selected = EntryName::parse("PHOTO.JPG").unwrap();
+    for kind in [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32] {
+        for (links, bytes) in [(&[(5, 5)][..], 1024u32),
+            (&[(5, 9), (9, 5)][..], 1536),
+            (&[(5, 9), (9, 11), (11, 9)][..], 2048)] {
+            let (layout, mut image) = browse_image(kind);
+            for &(cluster, next) in links { put_fat(&mut image, &layout, cluster, next); }
+            let root_sector = if kind == FatKind::Fat32 { 10 } else { 9 };
+            image[root_sector * 512 + 28..root_sector * 512 + 32].copy_from_slice(&bytes.to_le_bytes());
+            let original = image.clone();
+            let mut io = HostVolume::adopt(&mut image, 512).unwrap();
+            let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+            let mut files = FileCpu::new(layout, None).unwrap();
+            let mut browse = PlaybackBrowse::open(&mut catalog, root, Some(&selected)).unwrap();
+            let mut output = [0; 2048];
+
+            // Exercise the actual browse reader in both transfer patterns.
+            let mut reader = browse.open_current(&mut catalog, &mut files).unwrap();
+            assert_eq!(reader.read(&mut output), Err(FileError::Read));
+            let closed = reader.close().unwrap();
+            assert_eq!(files.stat(closed.handle), Err(FileError::InvalidHandle));
+            let mut reader = browse.open_current(&mut catalog, &mut files).unwrap();
+            assert_eq!(reader.read(&mut output[..512]), Ok(512));
+            assert_eq!(&output[..512], &[0x31; 512]);
+            let mut rejected = false;
+            for _ in 1..bytes / 512 {
+                match reader.read(&mut output[..512]) {
+                    Ok(512) => (),
+                    Err(FileError::Read) => { rejected = true; break; }
+                    other => panic!("unexpected read: {other:?}"),
+                }
+            }
+            assert!(rejected);
+            reader.close().unwrap();
+
+            // The shared reader exposes the rollback position and seek status.
+            let entry = browse.current(&mut catalog).unwrap().unwrap();
+            let handle = files.open(catalog.io(), entry, OpenMode::Read).unwrap();
+            assert_eq!(files.read(catalog.io(), handle, &mut output), Err(FileError::Read));
+            assert_eq!(files.stat(handle).unwrap().position, 0);
+            assert_eq!(files.read(catalog.io(), handle, &mut output[..512]), Ok(512));
+            assert_eq!(files.read(catalog.io(), handle, &mut output), Err(FileError::Read));
+            assert_eq!(files.stat(handle).unwrap().position, 512);
+            assert_eq!(files.seek(catalog.io(), handle, SeekFrom::End(-1)), Err(FileError::Chain));
+            assert_eq!(files.stat(handle).unwrap().position, 512);
+            assert_eq!(files.seek(catalog.io(), handle, SeekFrom::Start(1)), Ok(1));
+            assert_eq!(files.read(catalog.io(), handle, &mut output[..1]), Ok(1));
+            assert_eq!(output[0], 0x31);
+            let mut previous = 2;
+            let mut rejected = false;
+            for target in (512..u64::from(bytes)).step_by(512) {
+                match files.seek(catalog.io(), handle, SeekFrom::Start(target)) {
+                    Ok(position) => { assert_eq!(position, target); previous = position; }
+                    Err(FileError::Chain) => {
+                        assert_eq!(files.stat(handle).unwrap().position, previous);
+                        rejected = true;
+                        break;
+                    }
+                    other => panic!("unexpected seek: {other:?}"),
+                }
+            }
+            assert!(rejected);
+            files.close(catalog.io(), handle).unwrap();
+            assert_eq!(files.stat(handle), Err(FileError::InvalidHandle));
+
+            browse.step(&mut catalog, Direction::Next).unwrap().unwrap();
+            assert_frame_read(&browse, &mut catalog, &mut files, "ZPHOTO.JPG", 600, [0x52, 0x19]);
+            assert_eq!(catalog.io().bytes(), original);
+        }
+    }
+}
+
+struct CountingVolume<'a> { inner: HostVolume<'a>, layout: Layout, fat_reads: usize }
+impl SectorIo for CountingVolume<'_> {
+    fn sector_bytes(&self) -> u16 { self.inner.sector_bytes() }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        if (self.layout.fat_start.0..self.layout.fat_start.0 + self.layout.fat_sectors.0).contains(&sector.0) {
+            self.fat_reads += 1;
+        }
+        self.inner.read(sector, output)
+    }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> { self.inner.write(sector, bytes) }
+    fn flush(&mut self) -> Result<(), FormatError> { self.inner.flush() }
+}
+
+#[test]
+fn fragmented_sequential_reads_and_forward_seeks_walk_the_fat_linearly() {
+    let (layout, mut image) = fat_image(FatKind::Fat16, false);
+    let count = 128;
+    let clusters: Vec<_> = (0..count).map(|i| 20 + (i * 31) % count).collect();
+    for (i, &cluster) in clusters.iter().enumerate() {
+        put_fat(&mut image, &layout, cluster, clusters.get(i + 1).copied().unwrap_or(0xffff));
+        let start = (layout.data_start.0 + cluster - 2) as usize * 512;
+        image[start..start + 512].fill(i as u8);
+    }
+    image[9 * 512 + 26..9 * 512 + 28].copy_from_slice(&(clusters[0] as u16).to_le_bytes());
+    image[9 * 512 + 28..9 * 512 + 32].copy_from_slice(&(count * 512).to_le_bytes());
+    let mut io = CountingVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(), layout, fat_reads: 0 };
+    let entry = resolve(&mut io, layout);
+    let mut files = FileCpu::new(layout, None).unwrap();
+    let handle = files.open(&mut io, entry, OpenMode::Read).unwrap();
+    let mut output = [0; 512];
+    for i in 0..count {
+        // Alternate forward seeking across the cluster boundary with sequential reads.
+        if i % 2 == 0 {
+            assert_eq!(files.seek(&mut io, handle, SeekFrom::Start(u64::from(i) * 512)), Ok(u64::from(i) * 512));
+            assert_eq!(files.read(&mut io, handle, &mut output[..511]), Ok(511));
+            assert_eq!(&output[..511], &[i as u8; 511]);
+            assert_eq!(files.read(&mut io, handle, &mut output[511..]), Ok(1));
+        } else {
+            assert_eq!(files.read(&mut io, handle, &mut output), Ok(512));
+        }
+        assert_eq!(output, [i as u8; 512]);
+    }
+    assert!(io.fat_reads <= 3 * count as usize, "{} FAT sector reads", io.fat_reads);
+    assert_eq!(files.seek(&mut io, handle, SeekFrom::Start(511)), Ok(511));
+    assert_eq!(files.read(&mut io, handle, &mut output[..2]), Ok(2));
+    assert_eq!(&output[..2], &[0, 1]);
+    files.close(&mut io, handle).unwrap();
+}
+
+#[test]
 fn append_overwrite_and_truncate_publish_bytes_to_a_reopened_catalog() {
     for kind in [FatKind::Fat12, FatKind::Fat16, FatKind::Fat32] {
         let (layout, mut image) = fat_image(kind, false);
@@ -238,7 +363,7 @@ fn fat12_sector_boundary_mutation_preserves_neighbor_and_both_copies() {
     }
 }
 
-fn exfat_image() -> (Layout, Vec<u8>, ExfatAllocation) {
+fn exfat_image(size: u64, contiguous: bool) -> (Layout, Vec<u8>, ExfatAllocation) {
     let layout = layout(FatKind::ExFat);
     let mut image = vec![0; 1024 * 512];
     put_fat(&mut image, &layout, 2, u32::MAX);
@@ -253,26 +378,34 @@ fn exfat_image() -> (Layout, Vec<u8>, ExfatAllocation) {
     image[primary + 4] = 0x20;
     let stream = primary + 32;
     image[stream] = 0xc0;
-    image[stream + 1] = 3;
+    image[stream + 1] = if contiguous { 3 } else { 1 };
     image[stream + 3] = 9;
     image[stream + 8..stream + 16].copy_from_slice(&600u64.to_le_bytes());
     image[stream + 20..stream + 24].copy_from_slice(&4u32.to_le_bytes());
-    image[stream + 24..stream + 32].copy_from_slice(&700u64.to_le_bytes());
+    image[stream + 24..stream + 32].copy_from_slice(&size.to_le_bytes());
     let name = stream + 32;
     image[name] = 0xc1;
     for (index, unit) in "PHOTO.JPG".encode_utf16().enumerate() { image[name + 2 + index * 2..name + 4 + index * 2].copy_from_slice(&unit.to_le_bytes()); }
     let checksum = image[primary..primary + 96].iter().enumerate().filter(|(index, _)| *index != 2 && *index != 3)
         .fold(0u16, |sum, (_, byte)| sum.rotate_right(1).wrapping_add(u16::from(*byte)));
     image[primary + 2..primary + 4].copy_from_slice(&checksum.to_le_bytes());
-    image[11 * 512] = 0x0f;
-    image[12 * 512..13 * 512].fill(0x31);
-    image[13 * 512..14 * 512].fill(0x72);
+    image[11 * 512] = 3; // root directory and allocation bitmap
+    let clusters = if contiguous { [4, 5, 6] } else { [4, 7, 9] };
+    let clusters = &clusters[..size.div_ceil(512) as usize];
+    for (index, &cluster) in clusters.iter().enumerate() {
+        image[11 * 512] |= 1 << (cluster - 2);
+        if !contiguous {
+            put_fat(&mut image, &layout, cluster, clusters.get(index + 1).copied().unwrap_or(u32::MAX));
+        }
+        let start = (layout.data_start.0 + cluster - 2) as usize * 512;
+        image[start..start + 512].fill(if index == 0 { 0x31 } else { 0x72 });
+    }
     (layout, image, ExfatAllocation { bitmap_first: Cluster(3), bitmap_bytes: 50 })
 }
 
 #[test]
 fn exfat_contiguous_tail_zeros_and_extension_survive_reopen() {
-    let (layout, mut image, bitmap) = exfat_image();
+    let (layout, mut image, bitmap) = exfat_image(700, true);
     let mut io = HostVolume::adopt(&mut image, 512).unwrap();
     let entry = resolve(&mut io, layout);
     let mut files = FileCpu::new(layout, Some(bitmap)).unwrap();
@@ -312,6 +445,30 @@ impl SectorIo for FaultVolume<'_> {
         self.inner.write(sector, bytes)
     }
     fn flush(&mut self) -> Result<(), FormatError> { if self.flush_error { Err(FormatError::Flush) } else { self.inner.flush() } }
+}
+
+#[test]
+fn exfat_read_and_seek_zero_fill_without_reading_uninitialized_sectors() {
+    for contiguous in [true, false] {
+        let (layout, mut image, bitmap) = exfat_image(1500, contiguous);
+        let uninitialized = Sector(layout.data_start.0 + if contiguous { 6 - 2 } else { 9 - 2 });
+        let mut io = FaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
+            fail_sector: None, read_error: Some(uninitialized), flush_error: false };
+        let entry = resolve(&mut io, layout);
+        let mut files = FileCpu::new(layout, Some(bitmap)).unwrap();
+        let handle = files.open(&mut io, entry, OpenMode::Read).unwrap();
+        let mut output = [0xff; 1500];
+        assert_eq!(files.read(&mut io, handle, &mut output), Ok(1500));
+        assert_eq!(&output[..512], &[0x31; 512]);
+        assert_eq!(&output[512..600], &[0x72; 88]);
+        assert_eq!(&output[600..], &[0; 900]);
+        assert_eq!(files.seek(&mut io, handle, SeekFrom::Start(1200)), Ok(1200));
+        output[..300].fill(0xff);
+        assert_eq!(files.read(&mut io, handle, &mut output[..300]), Ok(300));
+        assert_eq!(&output[..300], &[0; 300]);
+        assert_eq!(io.read_error, Some(uninitialized));
+        files.close(&mut io, handle).unwrap();
+    }
 }
 
 #[test]
