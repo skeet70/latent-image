@@ -26,6 +26,7 @@ pub enum NumberingError {
     Decision(Status),
     OutstandingSave,
     UnselectedPath,
+    UnsupportedRequest,
 }
 impl From<CatalogError> for NumberingError {
     fn from(error: CatalogError) -> Self { Self::Catalog(error) }
@@ -82,22 +83,22 @@ mod tests;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameNumber { Continuous, Renew }
 
-/// An ordinary JPEG path selected by the numbering owner, not a caller-supplied name.
+/// DCF basename reservation. The facade descriptor decides the extension at Create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SelectedPath {
     pair: Pair,
-    text: [u8; 29],
+    text: [u8; 25],
 }
 impl SelectedPath {
     fn new(drive: Drive, pair: Pair) -> Self {
-        let mut text = *b"A:/DCIM/100_FUJI/DSCF0001.JPG";
+        let mut text = *b"A:/DCIM/100_FUJI/DSCF0001";
         text[0] = drive.byte();
         decimal(&mut text[8..11], pair.directory);
         decimal(&mut text[21..25], pair.file);
         Self { pair, text }
     }
     pub fn pair(&self) -> Pair { self.pair }
-    pub fn as_str(&self) -> &str { core::str::from_utf8(&self.text).unwrap() }
+    pub fn base(&self) -> &str { core::str::from_utf8(&self.text).unwrap() }
 }
 
 fn decimal(bytes: &mut [u8], mut number: u16) {
@@ -125,6 +126,7 @@ struct Inventory {
 /// Only the source-established `_FUJI` / ordinary DSCF naming group is supported.
 /// Refuse other numbered folders (including duplicate numbers), rather than assign
 /// their ownership or choose a maximum based only on files in one directory.
+/// RAF/MPO and mixed-file inventories are intentionally still ambiguous.
 fn inventory<I: SectorIo>(catalog: &mut Catalog<'_, I>) -> Result<Inventory, NumberingError> {
     let dcim = MediaPath::dcim(catalog.current_drive());
     let mut folders = [false; 900];
@@ -227,7 +229,8 @@ impl<'w, 'a, I: SectorIo, P: NumberProfile> NumberedSaveOwner<'w, 'a, I, P> {
     ) -> Result<(SaveSession<'s, FileHandle>, Result<i32, SessionError<SectorSaveError>>), NumberingError> {
         if self.blocked { return Err(NumberingError::OutstandingSave); }
         if self.pending.as_ref() != Some(selected) { return Err(NumberingError::UnselectedPath); }
-        let mut session = SaveSession::new(selected.as_str(), buffers, false);
+        if matches!(kind, SaveRequest::Other(_)) { return Err(NumberingError::UnsupportedRequest); }
+        let mut session = SaveSession::new_numbered(selected.base(), buffers);
         let mut adapter = SectorSaveWorker { worker: self.worker, profile: self.profile,
             known: &mut self.known, selected, opened: None, report };
         let result = develop::save_prepared(context, kind, &mut session, &mut adapter, bank, variant, cached_status);
@@ -260,7 +263,6 @@ impl<I: SectorIo, P: NumberProfile, R: FnMut(MediaReport)> SaveWorker for Sector
     type Error = SectorSaveError;
 
     fn open(&mut self, path: &str, mode: OpenMode) -> Result<FileReply<Option<FileHandle>>, Self::Error> {
-        assert_eq!(path, self.selected.as_str());
         assert_eq!(mode, OpenMode::Create);
         let path = MediaPath::parse(path).map_err(SectorSaveError::Catalog)?;
         let reply = self.worker.create_exclusive(&path);

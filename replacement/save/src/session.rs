@@ -45,7 +45,10 @@ impl<C: SessionContext, W: SaveWorker> FrameAccess for SessionServices<'_, '_, C
     fn subframe_command(&mut self) -> SubframeCommand { self.context.subframe_command() }
     fn extent_preset(&mut self) -> ExtentPreset { self.context.extent_preset() }
     fn extent_layout(&mut self) -> ExtentLayout { self.context.extent_layout() }
-    fn write_save_mode(&mut self, bank: DescriptorBank, mode: SaveMode) { self.context.write_save_mode(bank, mode) }
+    fn write_save_mode(&mut self, bank: DescriptorBank, mode: SaveMode) {
+        self.session.set_descriptor_mode(mode.word());
+        self.context.write_save_mode(bank, mode);
+    }
     fn clear_descriptor_word(&mut self, bank: DescriptorBank) { self.context.clear_descriptor_word(bank) }
 }
 impl<C: SessionContext, W: SaveWorker> SelectorService for SessionServices<'_, '_, C, W> {
