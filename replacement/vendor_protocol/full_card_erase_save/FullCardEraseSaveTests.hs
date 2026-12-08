@@ -6,7 +6,7 @@ import Data.Bits ((.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (sort)
-import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectory, doesFileExist, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>), takeFileName)
@@ -106,6 +106,18 @@ header :: Int -> B.ByteString
 header file = let first = B.pack [fromIntegral file,0,100,0] <> B.replicate 11 0x35
               in first <> B.singleton (negate (B.foldl' (+) 0 first))
 
+-- Encode expected selector outputs independently from observed runtime words.
+-- The fifth word is cluster bytes; the sixth is selector 36's cached
+-- saturated free-byte result (still not Ready without catalog validity).
+le32 :: Int -> B.ByteString
+le32 value = B.pack [fromIntegral (value `div` (256^i)) | i <- [0..3 :: Int]]
+capacityRow :: Geometry -> Int -> B.ByteString
+capacityRow g count =
+  B.concat (map le32 [bytes `mod` 0x100000000, bytes `div` 0x100000000, saturated, count, clusterBytes g, saturated])
+  where
+    bytes = count * clusterBytes g
+    saturated = min bytes 0xffffffff
+
 verifyCopies :: Geometry -> B.ByteString -> IO ()
 verifyCopies g bytes = do
   check "same independent FAT16 BPB geometry" (geometry bytes == g)
@@ -175,8 +187,12 @@ main = do
       let input = root </> (label ++ "-input.img")
           output = root </> (label ++ "-output.img")
           retained = root </> (label ++ "-header")
+          capacity = root </> (label ++ "-capacity")
+          erasedFats = root </> (label ++ "-erased-fats")
       B.writeFile input initial
-      putStr =<< runTool probe [label,input,prepared,backing,output,retained]
+      putStr =<< runTool probe [label,input,prepared,backing,output,retained,capacity,erasedFats]
+      observedCapacity <- B.readFile capacity
+      let initialCount = length (free g initialFat)
       after <- B.readFile output
       verifyCopies g after
       let afterFat = fat g after
@@ -193,10 +209,26 @@ main = do
         check "confirmed data-space delta and complete new size" (entrySize newEntry == B.length newJpeg && length remaining == length oldChain - needed)
         verifyFiles mdir mcopy root output label [("DSCF0001.JPG",survivor),("DSCF0003.JPG",prepared)]
         putStrLn ("confirmed: freed net=" ++ show (length remaining) ++ ", exact new allocation=" ++ show needed ++ ", only former target clusters changed")
+        intermediate <- B.readFile erasedFats
+        let eraseFat = B.take (fatBytes g) intermediate
+            eraseCount = length (free g eraseFat)
+            finalCount = length remaining
+            closeRow = capacityRow g finalCount
+            failedRow = B.take 20 closeRow <> B.replicate 4 0xa5
+        check "actual post-erase FAT mirrors agree independently" (B.length intermediate == 2 * fatBytes g && B.drop (fatBytes g) intermediate == eraseFat)
+        check "post-erase only original target chain freed, all other FAT bytes unchanged"
+          (free g eraseFat == oldChain && and [word initialFat (2*i) == word eraseFat (2*i) | i <- [0..fatBytes g `div` 2 - 1], i `notElem` oldChain])
+        check "independent FAT count/byte sequence fixture: 0,75,46 clusters; 0,38400,23552 bytes; 512 bytes/cluster"
+          (map (\count -> (count,count * clusterBytes g)) [initialCount,eraseCount,finalCount] == [(0,0),(75,38400),(46,23552)] && clusterBytes g == 512)
+        check "actual selector LE bytes 5..9 and cached selector36 match independent scans; after refusal 5..9 stale and 36 sentinel unchanged"
+          (observedCapacity == capacityRow g initialCount <> capacityRow g eraseCount <> closeRow <> failedRow)
+        putStrLn "independent FAT scans and exact selector bytes matched 0 -> 75 -> 46 clusters, 0 -> 38400 -> 23552 bytes; separate failed refresh retained stale device words"
       else do
         check "unconfirmed terminal preflight retains all original FAT bytes and zero-size entry without a chain" (afterFat == initialFat && entrySize newEntry == 0 && firstCluster newEntry == 0)
         verifyFiles mdir mcopy root output label (originals ++ [("DSCF0003.JPG",zero)])
         putStrLn "unconfirmed: free=0, both FATs unchanged; partial catalog slot has zero bytes and no data clusters"
+        check "control published only initial full capacity; no post-failure refresh" (observedCapacity == capacityRow g initialCount)
+        check "control produced no erase snapshot" . not =<< doesFileExist erasedFats
       check (label ++ ": independently retained actual driver header") . (== header (if confirmed then 3 else 2)) =<< B.readFile retained
       check (label ++ ": untouched twin input") . (== initial) =<< B.readFile input
     check "original independently full image unchanged" . (== initial) =<< B.readFile original
