@@ -9,7 +9,7 @@ import qualified Data.ByteString as ByteString
 import qualified Data.ByteString.Char8 as ByteString8
 import Data.Char (isDigit)
 import Data.List (elemIndex, isInfixOf, isPrefixOf)
-import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe)
 import GHC.IO.Encoding (setForeignEncoding)
 import System.Directory (canonicalizePath, createDirectoryIfMissing, doesFileExist, getTemporaryDirectory, listDirectory, makeAbsolute, renameFile)
 import System.Environment (getArgs, getEnvironment, getExecutablePath, lookupEnv)
@@ -22,7 +22,7 @@ import System.Posix.Process (getProcessID)
 import System.Posix.Signals (signalProcess, sigCONT, sigKILL, sigSTOP)
 import System.Posix.Types (FileOffset)
 import System.Posix.User (getEffectiveUserID)
-import System.Process (CreateProcess (..), ProcessHandle, StdStream (CreatePipe, NoStream, UseHandle), createProcess, getPid, proc, waitForProcess)
+import System.Process (CreateProcess (..), ProcessHandle, StdStream (CreatePipe, NoStream, UseHandle), createProcess, getPid, getProcessExitCode, proc, waitForProcess)
 import System.Timeout (timeout)
 import Text.Read (readMaybe)
 
@@ -452,12 +452,23 @@ run binary = do
         externalHolder <- spawnArgs binary root
           (("FAKE_NAME", holderName) : ("FAKE_RELEASE", release holderName) : environment)
           ["--output_base=" ++ argumentBase, "build", "//fake:target"]
-        held <- waitFor (started holderName)
+        held <- isJust <$> awaitWhileRunning [invocationProcess externalHolder] (do
+          runningHolder <- started holderName
+          pure (if runningHolder then Just () else Nothing))
+        owner <- getPid (invocationProcess externalHolder)
         writeFile (release waiterName) ""
         externalWaiter <- spawnLoggedArgs binary root
           (("FAKE_NAME", waiterName) : ("FAKE_RELEASE", release waiterName) : environment)
           ["build", "//fake:target"] diagnosticPath
-        unavailable <- waitFor (fmap ("output_base=unavailable" `isInfixOf`) (readFile' diagnosticPath))
+        decision <- case owner of
+          Nothing -> pure Nothing
+          Just holderOwner -> awaitWhileRunning [invocationProcess externalHolder, invocationProcess externalWaiter] $ do
+            text <- readFile' diagnosticPath
+            early <- started waiterName
+            pure $ if early then Just False else listToMaybe
+              [ "output_base=unavailable" `isInfixOf` line
+              | line <- lines text, reportedPid line == Just (show holderOwner) ]
+        let unavailable = decision == Just True
         writeFile (release holderName) ""
         holderCode <- waitForProcess (invocationProcess externalHolder)
         externalWaiterCode <- waitForProcess (invocationProcess externalWaiter)
@@ -572,6 +583,16 @@ waitFor condition = go (100 :: Int)
     go remaining = do
       satisfied <- condition
       if satisfied then pure True else threadDelay 100_000 >> go (remaining - 1)
+
+awaitWhileRunning :: [ProcessHandle] -> IO (Maybe a) -> IO (Maybe a)
+awaitWhileRunning processes observation = do
+  event <- observation
+  case event of
+    Just _ -> pure event
+    Nothing -> do
+      exits <- mapM getProcessExitCode processes
+      if any isJust exits then pure Nothing
+      else threadDelay 100_000 >> awaitWhileRunning processes observation
 
 readFile' :: FilePath -> IO String
 readFile' path = do

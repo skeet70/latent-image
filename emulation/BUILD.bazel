@@ -148,6 +148,7 @@ haskell_binary(
 haskell_test(
     name = "host-build-tests",
     size = "small",
+    timeout = "moderate",
     srcs = ["HostBuildTests.hs"],
     args = ["$(rootpath :host-build)"],
     data = [":host-build"],
