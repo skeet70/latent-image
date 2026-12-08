@@ -402,6 +402,14 @@ Scope: Host-only recheck and offline audit of previously executed stock/shifted-
 
 <!-- /evidence-record E-DISPLAY-SCANOUT-PHASE-EQUALITY-REFUSED -->
 
+<!-- evidence-record E-DISPLAY-VIRTUAL-PRESENTATION-HOST -->
+
+E-DISPLAY-VIRTUAL-PRESENTATION-HOST: The pinned FujiMod engine package build passed and six named model tests passed: the actual display timing phase-zero and catch-up emissions, repeated RGB and distinct same-tick banks, missing plane versus render refusal, late/multiple/refused/unfinalized dispatch refusal, bounded loss/restore, and checked normal Bus dispatch before a dependent device changes the sampled RGB. The synthetic Bus fixture distinguishes the original RGB digest from later backing bytes, verifies unchanged model fingerprints when arming and when observing versus not observing the same dispatch, and executes zero CPU instructions. The optional journal records a role-local ordinal and a checked model due-now sample of the named composed scanout source's RGB and state digests, not a physical latch. The SDK ran 3 virtual-observation checker, 43 existing scanout-law and 6 existing scanout-route tests, all passed. The checker preserves distinct repeated events, rejects incomplete/missing or mismatched content/epoch observations and missing reset-origin per-bank prefix, reports no rendered output separately and verifies the artifact receipt digest. Its caller admits the same run/ROM and ordered actual input identities independently of guest commit equality (source-reviewed); the synthetic checker exercises refusal of an unadmitted scenario.
+
+Scope: Host-only deterministic model and SDK tests, pinned upstream 3d90035d7d8d651e126f89f94f30765506e6f53f plus local patch. Engine at 5abc9c8ba497ff0f5452798892f102ea8ab7225e; SDK at e12dc19ce2b507c0da52fb039d3ed9e63e12d7f1. The final engine commit changes only the synthetic test fixture (valid released processor but no CPU instruction execution, added fingerprint controls), not SDK or production observation code. Both successful run receipts have null firmware identity. No new stock or shifted-stock guest route, target staging, camera/device work, physical latch/detach acknowledgment, pixel uniqueness, timing-law calibration or guest pending-commit bijection. The distinct historical refusal E-DISPLAY-SCANOUT-PHASE-EQUALITY-REFUSED (326 versus 334 pending commits) remains unchanged.
+
+<!-- /evidence-record E-DISPLAY-VIRTUAL-PRESENTATION-HOST -->
+
 ## Lens transport
 
 [`lens_transport/`](lens_transport/) contains the allocation-free lens wire engine, bounded packet codecs, serial/DMA and timer programming, and firmware publications. Its host scenarios supply wire bytes and timer expirations explicitly. `//replacement/lens_transport:host-tests` covers the public request/completion lifecycle; `//replacement/lens_transport:codec` and `//replacement/lens_transport/native:codec-suite` provide the bounded stock-byte/owned-A32 comparison source.
