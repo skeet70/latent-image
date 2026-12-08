@@ -138,7 +138,10 @@ main = do
            ("post-refused", True, False, False), ("wire-publication", True, False, False),
            ("wire-post-refused", True, False, False), ("output-deferred", True, False, False),
            ("continuation-deferred", True, False, False), ("recording-rejected", True, False, False),
-           ("ack-refused", True, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
+           ("ack-refused", True, False, False),
+           ("barrier-withheld", False, False, False), ("barrier-optional-refused", False, False, False),
+           ("barrier-task8-unready", False, False, False), ("barrier-task8-refused", False, False, False),
+           ("barrier-calendar-refused", False, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
       let cardOut = root </> (scenario ++ "-card.img")
           mediumOut = root </> (scenario ++ "-medium")
           retainedOut = root </> (scenario ++ "-retained-header")

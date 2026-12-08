@@ -5,8 +5,10 @@ use crate::area2::{Area2Lifecycle, FirmwareVersion};
 use crate::mirror::{HeaderBackupDriver, SharedBacking};
 use crate::record_store::{BlockBuffer, Callbacks, Entry, RecordMedium, Service, Staging};
 use crate::recording_continuation::{self, InvalidControllerState, Runtime};
-use crate::shutdown::{KernelStatus, QueueId, RequestId, Shutdown, ShutdownPhase, TransitionToken};
+use crate::shutdown::{CompletionObservation, CompletionSource, KernelStatus, QueueId, RequestId, Shutdown, ShutdownPhase, TransitionToken};
 use crate::shutdown_persistence::{close_and_publish, ClosePublication};
+use crate::shutdown_completion::{CompletionEffect, FollowOnRequest};
+use crate::shutdown_requests::{task8_post_status, Task8Readiness};
 
 /// An exclusive caller scope, not a serialized callback address. Its
 /// nonzero extent distinguishes even simultaneous equal-token owners;
@@ -64,6 +66,89 @@ pub enum ReceiptRefusal { Inactive, WrongOwner, WrongTransition, RequestRefused,
 #[derive(Debug)]
 pub struct RejectedReceipt<'id> { pub reason: ReceiptRefusal, pub receipt: CloseReceipt<'id> }
 
+/// A source-specific producer capability issued by the originating owner,
+/// never from a caller-supplied token. A producer may submit again (including
+/// after an early delivery); the barrier decides duplicate/late accounting.
+#[derive(Debug)]
+pub struct CompletionCapability<'id> {
+    identity: &'id CloseIdentity,
+    token: TransitionToken,
+    source: CompletionSource,
+}
+impl<'id> CompletionCapability<'id> {
+    pub const fn token(&self) -> TransitionToken { self.token }
+    pub const fn source(&self) -> CompletionSource { self.source }
+    pub fn publish(&self, port: &mut impl BarrierCompletionPort<'id>) -> Result<(), KernelStatus> {
+        port.post_completion(BarrierCompletion { identity: self.identity, token: self.token, source: self.source })
+    }
+}
+
+#[derive(Debug)]
+pub struct BarrierCompletion<'id> {
+    identity: &'id CloseIdentity,
+    token: TransitionToken,
+    source: CompletionSource,
+}
+impl BarrierCompletion<'_> {
+    pub const fn token(&self) -> TransitionToken { self.token }
+    pub const fn source(&self) -> CompletionSource { self.source }
+}
+pub trait BarrierCompletionPort<'id> {
+    fn post_completion(&mut self, completion: BarrierCompletion<'id>) -> Result<(), KernelStatus>;
+}
+
+/// Dequeue the requested logical follow-on to obtain its own producer
+/// capability. No callback address, native task or execution is implied.
+#[derive(Debug)]
+pub struct BarrierRequest<'id> {
+    kind: FollowOnRequest,
+    completion: CompletionCapability<'id>,
+}
+impl<'id> BarrierRequest<'id> {
+    pub const fn kind(&self) -> FollowOnRequest { self.kind }
+    pub const fn token(&self) -> TransitionToken { self.completion.token() }
+    pub fn into_completion_source(self) -> CompletionCapability<'id> { self.completion }
+}
+#[derive(Debug)]
+pub struct LateCompletion<'id>(CompletionCapability<'id>);
+impl LateCompletion<'_> {
+    pub const fn source(&self) -> CompletionSource { self.0.source() }
+    pub const fn token(&self) -> TransitionToken { self.0.token() }
+}
+pub trait BarrierRequestPort<'id> {
+    fn task8_readiness(&mut self) -> Task8Readiness;
+    /// Success transfers ownership to the logical queue; refusal delivers no
+    /// request and therefore no completion capability to a producer.
+    fn post_request(&mut self, request: BarrierRequest<'id>) -> Result<(), KernelStatus>;
+    fn post_late(&mut self, notification: LateCompletion<'id>) -> Result<(), KernelStatus>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CompletionRefusal { Inactive, WrongOwner, WrongTransition }
+#[derive(Debug)]
+pub struct RejectedCompletion<'id> { pub reason: CompletionRefusal, pub completion: BarrierCompletion<'id> }
+#[derive(Debug)]
+pub enum BarrierDispatch<'id> {
+    Rejected(RejectedCompletion<'id>),
+    Observed(Result<CompletionObservation, KernelStatus>),
+}
+
+fn initial_source<'id>(identity: &'id CloseIdentity, token: TransitionToken, source: CompletionSource) -> Option<CompletionCapability<'id>> {
+    match source {
+        CompletionSource::Display | CompletionSource::Task7 | CompletionSource::Device |
+        CompletionSource::Auxiliary | CompletionSource::Settings | CompletionSource::Storage =>
+            Some(CompletionCapability { identity, token, source }),
+        // Issued only when the shared completion law posts a follow-on request.
+        CompletionSource::Optional | CompletionSource::Task8 | CompletionSource::Calendar => None,
+    }
+}
+
+fn completion_refusal(identity: &CloseIdentity, token: TransitionToken, completion: &BarrierCompletion<'_>) -> Option<CompletionRefusal> {
+    if !core::ptr::eq(identity, completion.identity) { Some(CompletionRefusal::WrongOwner) }
+    else if token != completion.token { Some(CompletionRefusal::WrongTransition) }
+    else { None }
+}
+
 pub struct ApplicationClose<'id> {
     identity: &'id CloseIdentity,
     shutdown: Shutdown,
@@ -106,7 +191,60 @@ impl<'id> ApplicationClose<'id> {
         Err(RejectedReceipt { reason, receipt })
     }
 
-    pub fn into_barrier(self) -> Result<Shutdown, Self> {
-        if self.phase() == ShutdownPhase::Waiting { Ok(self.shutdown) } else { Err(self) }
+    /// Initial source capabilities are bound to a successfully published
+    /// Close. Their early completions remain unaccepted until barrier handoff.
+    pub fn initial_completion(&self, source: CompletionSource) -> Option<CompletionCapability<'id>> {
+        let (token, Ok(())) = self.published? else { return None; };
+        initial_source(self.identity, token, source)
+    }
+
+    /// A completion received before handing over the acknowledged barrier
+    /// is returned intact. No bit or follow-on can be admitted here.
+    pub fn receive_completion<'message>(&self, completion: BarrierCompletion<'message>) -> RejectedCompletion<'message> {
+        let reason = self.published
+            .and_then(|(token, _)| completion_refusal(self.identity, token, &completion))
+            .unwrap_or(CompletionRefusal::Inactive);
+        RejectedCompletion { reason, completion }
+    }
+
+    pub fn into_barrier(self) -> Result<ApplicationBarrier<'id>, Self> {
+        if self.phase() != ShutdownPhase::Waiting { return Err(self); }
+        let (token, Ok(())) = self.published.expect("acknowledged Close has a publication") else { unreachable!() };
+        Ok(ApplicationBarrier { identity: self.identity, token, shutdown: self.shutdown })
+    }
+}
+
+/// Owner-bound completion of the acknowledged Close. The existing Shutdown
+/// accounts all nine sources and reaches Releasing; release itself is outside
+/// this interface.
+pub struct ApplicationBarrier<'id> {
+    identity: &'id CloseIdentity,
+    token: TransitionToken,
+    shutdown: Shutdown,
+}
+impl<'id> ApplicationBarrier<'id> {
+    pub const fn phase(&self) -> ShutdownPhase { self.shutdown.phase() }
+    pub fn initial_completion(&self, source: CompletionSource) -> Option<CompletionCapability<'id>> {
+        initial_source(self.identity, self.token, source)
+    }
+
+    pub fn receive<'message>(&mut self, completion: BarrierCompletion<'message>, port: &mut impl BarrierRequestPort<'id>) -> BarrierDispatch<'message> {
+        if let Some(reason) = completion_refusal(self.identity, self.token, &completion) {
+            return BarrierDispatch::Rejected(RejectedCompletion { reason, completion });
+        }
+        let identity = self.identity;
+        let token = self.token;
+        let source = completion.source;
+        let observed = self.shutdown.completion_with(token, source, |effect| match effect {
+            CompletionEffect::FollowOn(kind) => {
+                if kind == FollowOnRequest::Task8 { port.task8_readiness().admit()?; }
+                let request = BarrierRequest { kind, completion: CompletionCapability { identity, token, source: kind.source() } };
+                let result = port.post_request(request);
+                if kind == FollowOnRequest::Task8 { task8_post_status(result) } else { result }
+            }
+            CompletionEffect::Late =>
+                port.post_late(LateCompletion(CompletionCapability { identity, token, source })),
+        });
+        BarrierDispatch::Observed(observed)
     }
 }

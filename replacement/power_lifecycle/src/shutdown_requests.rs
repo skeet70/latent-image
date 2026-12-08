@@ -3,6 +3,17 @@ use crate::shutdown::{KernelStatus, QueueId, RequestId, ServiceMessage, Shutdown
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Task8Readiness(pub u32);
+impl Task8Readiness {
+    pub const fn admit(self) -> Result<(), KernelStatus> {
+        if self.0 == 1 { Ok(()) } else { Err(KernelStatus(-255)) }
+    }
+}
+
+/// Both typed and wire request paths normalize a refused Task8 post to -255.
+/// This applies to the actual post, not the retained sender lookup.
+pub fn task8_post_status(result: Result<(), KernelStatus>) -> Result<(), KernelStatus> {
+    result.map_err(|_| KernelStatus(-255))
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OwnedCompletionAddress(CallbackWord);
 impl OwnedCompletionAddress {
@@ -73,11 +84,10 @@ pub fn task8_shutdown(
     completion: OwnedCompletionAddress,
     caller_payload: &mut [u8; 16],
 ) -> Result<(), KernelStatus> {
-    if readiness.0 != 1 { return Err(KernelStatus(-255)); }
+    readiness.admit()?;
     caller_payload[12..16].copy_from_slice(&completion.word().to_le_bytes());
     let sender = rtos.try_current_task()?;
-    rtos.post(ServiceMessage { operation: RequestId(0x1801), sender, destination: QueueId(8), payload: caller_payload })
-        .map_err(|_| KernelStatus(-255))
+    task8_post_status(rtos.post(ServiceMessage { operation: RequestId(0x1801), sender, destination: QueueId(8), payload: caller_payload }))
 }
 
 pub fn calendar_shutdown(

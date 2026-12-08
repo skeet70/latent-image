@@ -1,13 +1,17 @@
 use std::{cell::RefCell, fs, io::Write};
 use xm1_power_lifecycle::{
-    application_close::{ApplicationClose, CloseIdentity, CloseRequest, CloseRequestPort, CloseReceipt, CloseReceiptPort, ReceiptRefusal, RecordingDispatch},
+    application_close::{ApplicationBarrier, ApplicationClose, BarrierCompletion, BarrierCompletionPort, BarrierDispatch, BarrierRequest, BarrierRequestPort,
+        CloseIdentity, CloseRequest, CloseRequestPort, CloseReceipt, CloseReceiptPort, CompletionCapability, CompletionRefusal, LateCompletion,
+        ReceiptRefusal, RecordingDispatch},
     area2::{self, Area2Lifecycle, Area2Record, AppendObservation, FirmwareVersion, HeaderValidation, OrdinaryRead, OrdinaryStartup, SavedCounters, RECORD_BYTES},
     area2_codec::Area2Codec,
     record_store::{self as store, *},
     recording_continuation::{AuxiliaryRequest, CallbackAddress, CaptureRequest, Controller, Field, FinalizeRequest, InvalidControllerState, OutputKind, Runtime, StepRequest},
-    shutdown::{KernelStatus, QueueId, RequestId, ServiceMessage, Shutdown, ShutdownPhase, ShutdownRtos, TaskId, TransitionToken},
+    shutdown::{CompletionDisposition, CompletionObservation, CompletionSource, KernelStatus, QueueId, RequestId, ServiceMessage, Shutdown,
+        ShutdownPhase, ShutdownRtos, TaskId, TransitionToken},
     shutdown_persistence::{close_and_request, ClosePublication},
-    shutdown_requests::OwnedCompletionAddress,
+    shutdown_completion::{FollowOnObservation, FollowOnRequest},
+    shutdown_requests::{OwnedCompletionAddress, Task8Readiness},
 };
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile, NumberedSaveOwner};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, custom::{CustomCodec, CUSTOM_RECORD_BYTES},
@@ -103,6 +107,158 @@ impl<'id> CloseReceiptPort<'id> for OwnedQueue<'id, '_> {
         assert!(self.receipt.replace(receipt).is_none());
         Ok(())
     }
+}
+
+struct BarrierQueue<'id> {
+    readiness: Task8Readiness,
+    refusal: Option<(FollowOnRequest, KernelStatus)>,
+    attempts: Vec<FollowOnRequest>,
+    requests: Vec<BarrierRequest<'id>>,
+    completions: Vec<BarrierCompletion<'id>>,
+    late: Vec<(CompletionSource, TransitionToken)>,
+    late_status: Result<(), KernelStatus>,
+}
+impl BarrierQueue<'_> {
+    fn new(scenario: &str) -> Self {
+        Self {
+            readiness: Task8Readiness(u32::from(scenario != "barrier-task8-unready")),
+            refusal: match scenario {
+                "barrier-optional-refused" => Some((FollowOnRequest::Optional, KernelStatus(-61))),
+                "barrier-task8-refused" => Some((FollowOnRequest::Task8, KernelStatus(-62))),
+                "barrier-calendar-refused" => Some((FollowOnRequest::Calendar, KernelStatus(-63))),
+                _ => None,
+            },
+            attempts: Vec::new(), requests: Vec::new(), completions: Vec::new(),
+            late: Vec::new(), late_status: Ok(()),
+        }
+    }
+}
+impl<'id> BarrierCompletionPort<'id> for BarrierQueue<'id> {
+    fn post_completion(&mut self, completion: BarrierCompletion<'id>) -> Result<(), KernelStatus> {
+        self.completions.push(completion);
+        Ok(())
+    }
+}
+impl<'id> BarrierRequestPort<'id> for BarrierQueue<'id> {
+    fn task8_readiness(&mut self) -> Task8Readiness { self.readiness }
+    fn post_request(&mut self, request: BarrierRequest<'id>) -> Result<(), KernelStatus> {
+        self.attempts.push(request.kind());
+        if let Some((kind, status)) = self.refusal {
+            if request.kind() == kind { return Err(status); }
+        }
+        self.requests.push(request);
+        Ok(())
+    }
+    fn post_late(&mut self, notification: LateCompletion<'id>) -> Result<(), KernelStatus> {
+        self.late.push((notification.source(), notification.token()));
+        self.late_status
+    }
+}
+
+fn published<'id>(capability: &CompletionCapability<'id>, queue: &mut BarrierQueue<'id>) -> BarrierCompletion<'id> {
+    assert!(queue.completions.is_empty());
+    assert_eq!(capability.publish(queue), Ok(()));
+    let completion = queue.completions.pop().unwrap();
+    assert_eq!((completion.source(), completion.token()), (capability.source(), capability.token()));
+    completion
+}
+
+fn delivered<'id>(barrier: &mut ApplicationBarrier<'id>, completion: BarrierCompletion<'id>,
+    queue: &mut BarrierQueue<'id>) -> CompletionObservation {
+    let BarrierDispatch::Observed(Ok(observation)) = barrier.receive(completion, queue) else { panic!("owner completion refused") };
+    observation
+}
+
+fn deliver_initial<'id>(barrier: &mut ApplicationBarrier<'id>, source: CompletionSource,
+    queue: &mut BarrierQueue<'id>) -> CompletionObservation {
+    let capability = barrier.initial_completion(source).unwrap();
+    let phase = barrier.phase();
+    let completion = published(&capability, queue);
+    assert_eq!(barrier.phase(), phase, "publication is not delivery");
+    delivered(barrier, completion, queue)
+}
+
+fn exercise_barrier<'id>(mut barrier: ApplicationBarrier<'id>, initial: BarrierCompletion<'id>, scenario: &str) {
+    use CompletionSource::*;
+    use CompletionDisposition::*;
+    assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
+    let token = initial.token();
+    for source in [Optional, Task8, Calendar] { assert!(barrier.initial_completion(source).is_none()); }
+    let mut queue = BarrierQueue::new(scenario);
+    assert_eq!(initial.source(), Settings);
+    let first = delivered(&mut barrier, initial, &mut queue);
+    assert_eq!(first.disposition, Accepted);
+    let expected_optional = if scenario == "barrier-optional-refused" { Err(KernelStatus(-61)) } else { Ok(()) };
+    let expected_task8 = if matches!(scenario, "barrier-task8-unready" | "barrier-task8-refused") { Err(KernelStatus(-255)) } else { Ok(()) };
+    assert_eq!(first.requests, FollowOnObservation { optional: Some(expected_optional), task8: Some(expected_task8), calendar: None });
+    let mut expected_attempts = vec![FollowOnRequest::Optional];
+    if scenario != "barrier-task8-unready" { expected_attempts.push(FollowOnRequest::Task8); }
+    assert_eq!(queue.attempts, expected_attempts);
+    let expected_requests: Vec<_> = [expected_optional.ok().map(|_| FollowOnRequest::Optional),
+        expected_task8.ok().map(|_| FollowOnRequest::Task8)].into_iter().flatten().collect();
+    assert_eq!(queue.requests.iter().map(BarrierRequest::kind).collect::<Vec<_>>(), expected_requests);
+    assert_eq!(deliver_initial(&mut barrier, Settings, &mut queue),
+        CompletionObservation { disposition: IgnoredDuplicate, requests: FollowOnObservation::NONE });
+    assert_eq!(queue.attempts, expected_attempts);
+    let mut accepted = 1;
+    for source in [Display, Task7, Device, Auxiliary] {
+        assert_eq!(deliver_initial(&mut barrier, source, &mut queue),
+            CompletionObservation { disposition: Accepted, requests: FollowOnObservation::NONE });
+        accepted += 1;
+    }
+    let mut calendar = None;
+    while !queue.requests.is_empty() {
+        let request = queue.requests.remove(0);
+        let kind = request.kind();
+        assert_eq!(request.token(), token);
+        let capability = request.into_completion_source();
+        assert_eq!(capability.source(), kind.source());
+        let completion = published(&capability, &mut queue);
+        assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
+        let observation = delivered(&mut barrier, completion, &mut queue);
+        assert_eq!(observation.disposition, Accepted);
+        accepted += 1;
+        if kind == FollowOnRequest::Optional {
+            let expected = if scenario == "barrier-calendar-refused" { Err(KernelStatus(-63)) } else { Ok(()) };
+            assert_eq!(observation.requests, FollowOnObservation { optional: None, task8: None, calendar: Some(expected) });
+            calendar = Some(expected);
+            expected_attempts.push(FollowOnRequest::Calendar);
+        } else {
+            assert_eq!(observation.requests, FollowOnObservation::NONE);
+        }
+    }
+    assert_eq!(queue.attempts, expected_attempts);
+    assert!(queue.late.is_empty() && queue.completions.is_empty());
+    assert_eq!(barrier.phase(), ShutdownPhase::Waiting, "Storage is independently withheld");
+    let missing = match scenario {
+        "barrier-optional-refused" => 2,
+        "barrier-task8-unready" | "barrier-task8-refused" | "barrier-calendar-refused" => 1,
+        _ => 0,
+    };
+    assert_eq!(accepted, 8 - missing);
+    println!("owned follow-ons: Settings optional={expected_optional:?} task8={expected_task8:?}; Optional calendar={calendar:?}; attempts={expected_attempts:?}; {accepted} distinct deliveries, Storage withheld, Waiting");
+    if scenario == "barrier-withheld" { return; }
+    let final_delivery = deliver_initial(&mut barrier, Storage, &mut queue);
+    if missing != 0 {
+        assert_eq!(final_delivery.disposition, Accepted);
+        assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
+        println!("owned barrier remains Waiting after {} distinct deliveries; refused follow-on supplied no completion", accepted + 1);
+        return;
+    }
+    assert_eq!(final_delivery, CompletionObservation { disposition: Full, requests: FollowOnObservation::NONE });
+    assert_eq!(barrier.phase(), ShutdownPhase::Releasing);
+    assert_eq!(deliver_initial(&mut barrier, Settings, &mut queue),
+        CompletionObservation { disposition: Late, requests: FollowOnObservation::NONE });
+    assert_eq!(queue.late, [(Settings, token)]);
+    assert_eq!(queue.attempts, expected_attempts);
+    queue.late_status = Err(KernelStatus(-64));
+    let capability = barrier.initial_completion(Display).unwrap();
+    let completion = published(&capability, &mut queue);
+    assert!(matches!(barrier.receive(completion, &mut queue), BarrierDispatch::Observed(Err(KernelStatus(-64)))));
+    assert_eq!(queue.late, [(Settings, token), (Display, token)]);
+    assert_eq!(barrier.phase(), ShutdownPhase::Releasing);
+    assert_eq!(queue.attempts, expected_attempts);
+    println!("owned barrier: ninth distinct Storage delivery Full/Releasing; late Settings notification accepted, late Display notification refused, no follow-on replay or release");
 }
 
 struct Recording {
@@ -237,7 +393,8 @@ fn latest(entry: &mut store::Entry<'_, Medium<'_>, Stage>, service: &mut Service
     }
 }
 
-fn reject_foreign_receipt<'id>(receipt: CloseReceipt<'id>, seed_path: &str, medium_path: &str) -> CloseReceipt<'id> {
+fn reject_foreign_receipt<'id>(receipt: CloseReceipt<'id>, completion: BarrierCompletion<'id>,
+    seed_path: &str, medium_path: &str) -> (CloseReceipt<'id>, BarrierCompletion<'id>) {
     let mut identity = CloseIdentity::new();
     let mut other = ApplicationClose::new(&mut identity);
     let rejected = other.receive(receipt).unwrap_err();
@@ -269,22 +426,49 @@ fn reject_foreign_receipt<'id>(receipt: CloseReceipt<'id>, seed_path: &str, medi
     let rejected = other.receive(rejected.receipt).unwrap_err();
     assert_eq!(rejected.reason, ReceiptRefusal::WrongOwner);
     assert_eq!(other.phase(), ShutdownPhase::Saving);
-    assert!(other.into_barrier().is_err());
+    let Err(mut other) = other.into_barrier() else { panic!("foreign receipt armed another barrier") };
     println!("genuine receipt rejected by inactive and distinct pending equal-token owner; same returned receipt remains deliverable to origin");
-    rejected.receipt
+    let request = queue.request.take().unwrap();
+    assert!(matches!(request.receive(&mut Recording::new(0,0), &mut queue), RecordingDispatch::AcknowledgementPublished(Ok(()))));
+    other.receive(queue.receipt.take().unwrap()).unwrap();
+    let Ok(mut other) = other.into_barrier() else { panic!("other owner did not acknowledge") };
+    let mut barrier_queue = BarrierQueue::new("changed");
+    let BarrierDispatch::Rejected(rejection) = other.receive(completion, &mut barrier_queue) else { panic!("foreign completion accepted") };
+    assert_eq!(rejection.reason, CompletionRefusal::WrongOwner);
+    assert_eq!(rejection.completion.token(), rejected.receipt.token());
+    assert_eq!(other.phase(), ShutdownPhase::Waiting);
+    assert!(barrier_queue.attempts.is_empty() && barrier_queue.late.is_empty());
+    assert_eq!(deliver_initial(&mut other, CompletionSource::Settings, &mut barrier_queue).disposition, CompletionDisposition::Accepted);
+    println!("genuine Settings completion rejected by distinct acknowledged equal-token barrier; origin ownership returned, other owner's own Settings accepted");
+    (rejected.receipt, rejection.completion)
 }
 
-fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut OwnedQueue<'id, '_>, scenario: &str, args: &[String]) -> bool {
+fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut OwnedQueue<'id, '_>, scenario: &str, args: &[String]) -> Option<BarrierCompletion<'id>> {
     assert_eq!(application.phase(), ShutdownPhase::Saving);
     assert!(queue.receipt.is_none());
     if scenario == "post-refused" {
         assert!(queue.request.is_none());
+        assert!(application.initial_completion(CompletionSource::Settings).is_none());
         println!("typed initial request publication refused; no recording receipt or barrier");
-        return false;
+        return None;
     }
     let request = queue.request.take().unwrap();
     let token = request.token();
     assert_eq!(request.operation(), RequestId(0x13e7));
+    // Issue the actual source capability from this admitted owner, then
+    // enqueue and deliver it prematurely while the Close is still Saving.
+    let capability = application.initial_completion(CompletionSource::Settings).unwrap();
+    assert_eq!(capability.token(), token);
+    for source in [CompletionSource::Optional, CompletionSource::Task8, CompletionSource::Calendar] {
+        assert!(application.initial_completion(source).is_none());
+    }
+    let mut barrier_queue = BarrierQueue::new(scenario);
+    let completion = published(&capability, &mut barrier_queue);
+    let early = application.receive_completion(completion);
+    assert_eq!(early.reason, CompletionRefusal::Inactive);
+    assert_eq!(application.phase(), ShutdownPhase::Saving);
+    assert!(barrier_queue.attempts.is_empty() && barrier_queue.late.is_empty());
+    println!("early genuine Settings completion refused before acknowledgement; same owned delivery returned uncounted");
     let mut recording = match scenario {
         "output-deferred" => Recording::new(1,0),
         "continuation-deferred" => Recording::new(0,1),
@@ -311,7 +495,7 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
         assert!(queue.receipt.is_none() && recording.channels.is_empty());
         assert_eq!(application.phase(), ShutdownPhase::Saving);
         println!("invalid recording controller rejected same owned request; barrier unadvanced");
-        return false;
+        return None;
     }
     assert!(matches!(result, RecordingDispatch::AcknowledgementPublished(_)));
     assert_eq!(recording.channels, [false,true]);
@@ -328,18 +512,20 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
         assert!(matches!(result, RecordingDispatch::AcknowledgementPublished(Err(KernelStatus(-42)))));
         assert!(queue.receipt.is_none() && queue.request.is_none());
         println!("recording coverage completed but typed 93e7 post refused; no receipt, barrier unadvanced and no work replay");
-        return false;
+        return None;
     }
     assert!(matches!(result, RecordingDispatch::AcknowledgementPublished(Ok(()))));
     let receipt = queue.receipt.take().unwrap();
     assert_eq!((receipt.operation(), receipt.token()), (RequestId(0x93e7), token));
-    let receipt = if scenario == "changed" { reject_foreign_receipt(receipt, &args[4], &args[5]) } else { receipt };
+    let (receipt, early) = if scenario == "changed" {
+        reject_foreign_receipt(receipt, early.completion, &args[4], &args[5])
+    } else { (receipt, early.completion) };
     assert_eq!(application.phase(), ShutdownPhase::Saving);
     application.receive(receipt).unwrap();
     assert_eq!(application.phase(), ShutdownPhase::Waiting);
     assert!(queue.receipt.is_none() && queue.request.is_none());
     println!("typed selector-zero coverage ignores unrelated same-opcode Snapshot; 93e7 publication remained Saving until one consuming delivery, now Waiting; not final shutdown/durability");
-    true
+    Some(early)
 }
 
 fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], jpeg: &[u8], changed: bool) -> Vec<(NumberField,NumberFieldOutcome)> {
@@ -382,7 +568,8 @@ fn close(args: &[String]) {
     let changed = match scenario {
         "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" |
         "output-deferred" | "continuation-deferred" | "recording-rejected" | "ack-refused" => true,
-        "equal" => false,
+        "equal" | "barrier-withheld" | "barrier-optional-refused" | "barrier-task8-unready" |
+        "barrier-task8-refused" | "barrier-calendar-refused" => false,
         _ => panic!("scenario"),
     };
     let refused = scenario == "refused";
@@ -483,8 +670,14 @@ fn close(args: &[String]) {
         let receipt_attempts = events.borrow().iter().filter(|event| matches!(event, Event::ReceiptPublish(..))).count();
         assert_eq!(receipt_attempts, usize::from(!matches!(scenario,"post-refused" | "recording-rejected")));
         match application.into_barrier() {
-            Ok(owner) => { assert!(accepted); assert_eq!(owner.phase(), ShutdownPhase::Waiting); }
-            Err(owner) => { assert!(!accepted); assert_eq!(owner.phase(), ShutdownPhase::Saving); }
+            Ok(owner) => {
+                let early = accepted.expect("acknowledged owner with returned early completion");
+                assert_eq!(owner.phase(), ShutdownPhase::Waiting);
+                if scenario == "changed" || scenario.starts_with("barrier-") {
+                    exercise_barrier(owner, early, scenario);
+                }
+            }
+            Err(owner) => { assert!(accepted.is_none()); assert_eq!(owner.phase(), ShutdownPhase::Saving); }
         }
     }
     assert_eq!(observation.completion.abi(), 0);

@@ -232,20 +232,37 @@ impl Shutdown {
         notification_record: &mut [u8; 76],
         requests: &mut crate::shutdown_completion::CompletionRequests<'_>,
     ) -> Result<CompletionObservation, KernelStatus> {
+        self.completion_with(token, source, |effect| match effect {
+            crate::shutdown_completion::CompletionEffect::FollowOn(request) => requests.submit_request(request, rtos),
+            crate::shutdown_completion::CompletionEffect::Late =>
+                post_transition(rtos, events, RequestId(0x91b), TransitionToken(0), notification_record),
+        })
+    }
+
+    /// Shared completion accounting, independent of the delivery transport.
+    /// In particular a follow-on submission status never supplies its
+    /// completion bit; only a subsequent distinct completion can do that.
+    pub fn completion_with(
+        &mut self,
+        token: TransitionToken,
+        source: CompletionSource,
+        mut deliver: impl FnMut(crate::shutdown_completion::CompletionEffect) -> Result<(), KernelStatus>,
+    ) -> Result<CompletionObservation, KernelStatus> {
+        use crate::shutdown_completion::{self, CompletionEffect};
         let without_requests = |disposition| CompletionObservation {
             disposition,
             requests: crate::shutdown_completion::FollowOnObservation::NONE,
         };
         if token != self.token { return Ok(without_requests(CompletionDisposition::IgnoredToken)); }
         if matches!(self.phase, ShutdownPhase::Releasing | ShutdownPhase::ReleaseFailed | ShutdownPhase::CompletionPosted) {
-            post_transition(rtos, events, RequestId(0x91b), TransitionToken(0), notification_record)?;
+            deliver(CompletionEffect::Late)?;
             return Ok(without_requests(CompletionDisposition::Late));
         }
         if self.phase != ShutdownPhase::Waiting { return Ok(without_requests(CompletionDisposition::Inactive)); }
         let bit = source.bit();
         if self.completed & bit != 0 { return Ok(without_requests(CompletionDisposition::IgnoredDuplicate)); }
         self.completed |= bit;
-        let requests = requests.submit(source, rtos);
+        let requests = shutdown_completion::follow_on(source, |request| deliver(CompletionEffect::FollowOn(request)));
         if self.completed == 0x1ff {
             self.phase = ShutdownPhase::Releasing;
             Ok(CompletionObservation { disposition: CompletionDisposition::Full, requests })
