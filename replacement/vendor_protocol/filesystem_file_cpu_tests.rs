@@ -745,3 +745,39 @@ fn sector_worker_reports_partial_write_and_consumes_failed_close() {
     assert_eq!(worker.stat(handle), Err(FileError::InvalidHandle));
     assert_eq!(worker.close(handle).status.unwrap().report, Some(MediaReport(0x64)));
 }
+
+#[test]
+fn frame_erase_success_is_not_inferred_from_zero_worker_return() {
+    use crate::filesystem_worker::{SectorFileWorker, completion::ClientStatus};
+    let (layout, mut image) = fat_image(FatKind::Fat16, false);
+    let original = image.clone();
+    let drive = Drive::parse(b'A').unwrap();
+    {
+        let mut io = FaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
+            fail_sector: Some(Sector(9)), read_error: None, flush_error: false };
+        let catalog = Catalog::new(&mut io, layout, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let mut browse = PlaybackBrowse::open(worker.catalog(), MediaPath::root(drive), None).unwrap();
+        let selected = browse.current(worker.catalog()).unwrap().unwrap();
+        {
+            let mut frame = browse.enter_frame_erase(&mut worker);
+            let reply = frame.confirm().unwrap();
+            assert_eq!(reply.value, 0);
+            assert_eq!(reply.status.unwrap().status, ClientStatus::FAILED);
+            assert_eq!(frame.current().unwrap(), Some(selected));
+            frame.leave();
+        }
+        assert_eq!(worker.catalog().io().inner.bytes(), &original);
+        worker.catalog().io().fail_sector = None;
+        worker.catalog().io().flush_error = true;
+        let mut frame = browse.enter_frame_erase(&mut worker);
+        let reply = frame.confirm().unwrap();
+        assert_eq!(reply.value, 0);
+        assert_eq!(reply.status.unwrap().status, ClientStatus::FAILED);
+        // A late failure doesn't imply rollback; the old name is retained,
+        // and a missing entry is distinguishable from a cleared cursor.
+        assert_eq!(frame.current(), Err(CatalogError::NotFound));
+        assert_eq!(frame.step(Direction::Next), Err(CatalogError::NotFound));
+        frame.leave();
+    }
+}

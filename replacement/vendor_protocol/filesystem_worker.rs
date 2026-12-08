@@ -135,9 +135,15 @@ impl<'a, I: SectorIo> SectorFileWorker<'a, I> {
 
     /// Ordinary file deletion; do not delete an entry still held by the file CPU.
     pub fn delete(&mut self, path: &str) -> WorkerReply<u32> {
+        match MediaPath::parse(path) {
+            Ok(path) => self.delete_path(&path),
+            Err(error) => WorkerReply::catalog_error(0, error),
+        }
+    }
+
+    pub(crate) fn delete_path(&mut self, path: &MediaPath) -> WorkerReply<u32> {
         let result = (|| {
-            let path = MediaPath::parse(path)?;
-            let entry = self.catalog.resolve(&path)?;
+            let entry = self.catalog.resolve(path)?;
             if entry.attributes.directory() { return Err(CatalogError::InvalidPath); }
             if self.files.is_open(&entry) { return Err(CatalogError::FileInUse); }
             self.catalog.delete_entry(entry)
