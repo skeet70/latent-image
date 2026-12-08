@@ -1,5 +1,6 @@
 //! Host-only consumer of a separately formatted FAT16 image.
 
+use std::cell::Cell;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
@@ -8,7 +9,7 @@ use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileErr
 use xm1_vendor_protocol::filesystem_format::{FormatError, Layout, Sector, SectorCount};
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
-use xm1_vendor_protocol::playback_browse::{Direction, PhotoSource, PlaybackBrowse};
+use xm1_vendor_protocol::playback_browse::{Direction, MountedPhotoPlayback, PhotoSource, PlaybackBrowse};
 use xm1_vendor_protocol::media_parser::{ExifDate, ExifDates, ExifExposure, ExifRational};
 use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
@@ -17,6 +18,7 @@ use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 use xm1_vendor_protocol::filesystem_worker::{
     completion::{translate, RawStatus as FileStatus}, FileCompletion, FileRequest, PlaybackFileService, SectorFileWorker, WorkerReply,
+    PlaybackDispatchOwner, PlaybackDispatchError as DispatchError, PlaybackPostError,
 };
 mod save_fixture_support;
 mod profile_fixture;
@@ -110,7 +112,7 @@ fn read_selected(playback: &mut FixturePlayback<'_, '_, '_>, frame: &Frame) {
         }));
 }
 
-fn typed_requests(image: &mut [u8], layout: Layout, frames: &[Frame], protection: Option<(&MediaPath, bool, bool)>) {
+fn typed_requests(image: &mut [u8], layout: Layout, frames: &[Frame], cancel_protection: Option<&MediaPath>) {
     let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
     let mut volume = HostVolume::adopt(image, 512).unwrap();
     let catalog = Catalog::new(&mut volume, layout, directory.drive()).unwrap();
@@ -121,29 +123,257 @@ fn typed_requests(image: &mut [u8], layout: Layout, frames: &[Frame], protection
         assert_eq!(select(&mut playback, &path).name, frame.name);
         read_selected(&mut playback, frame);
     }
-    if let Some((target_path, protected, cancelled)) = protection {
+    if let Some(target_path) = cancel_protection {
         // The selection command is independently supplied by the test driver.
         // Expected frames only serve as the oracle for the resolved identity.
         let before = select(&mut playback, target_path);
         let target = frames.iter().find(|frame| frame.name == before.name).unwrap();
-        let FileCompletion::Protected(reply) = completed(&mut playback, FileRequest::Protect { protected, cancelled })
+        let FileCompletion::Protected(reply) = completed(&mut playback, FileRequest::Protect { protected: true, cancelled: true })
             else { panic!("protection completion"); };
-        if cancelled {
-            assert_eq!(reply.status, Ok(translate(FileStatus(FileError::Cancelled.status()))));
-            assert_eq!(reply.value, None);
-        } else {
-            assert_eq!(reply.status, Ok(translate(FileStatus(0))));
-            let updated = reply.value.unwrap();
-            assert_eq!(updated.name, target.name);
-            assert_eq!(updated.location, before.location);
-            assert_eq!(updated.attributes.raw(), (before.attributes.raw() & !1) | u16::from(protected));
+        assert_eq!(reply.status, Ok(translate(FileStatus(FileError::Cancelled.status()))));
+        assert_eq!(reply.value, None);
+        // Also put the production deferred command through the independent
+        // whole-image cancellation oracle, without dispatching it.
+        {
+            let owner = PlaybackDispatchOwner::new();
+            let mut slot = playback.dispatch_slot(&owner);
+            let ticket = slot.post(FileRequest::Protect { protected: true, cancelled: false }).unwrap();
+            assert_eq!(slot.receive(ticket).unwrap_err(), DispatchError::PendingDispatch);
+            assert!(matches!(slot.cancel(ticket).unwrap(), FileRequest::Protect { protected: true, cancelled: false }));
+            assert_eq!(slot.dispatch_one(ticket), Err(DispatchError::Empty));
         }
         assert_eq!(playback.selected_path(), Some(target_path));
         read_selected(&mut playback, target);
         drop(playback);
         let after = worker.catalog().resolve(target_path).unwrap();
-        assert_eq!(after.attributes.protected(), if cancelled { before.attributes.protected() } else { protected });
+        assert_eq!(after, before);
+        println!("posted protection cancelled before dispatch; immediate cancellation translation retained; selected record unchanged");
     }
+}
+
+// Sector accounting and direct observation of the actual selected FAT record's
+// attribute byte, without issuing any additional sector reads.
+struct ObservedVolume<'a, 'c> {
+    medium: HostVolume<'a>,
+    activity: &'c Cell<[usize; 3]>,
+    attribute: &'c Cell<u8>,
+    offset: usize,
+}
+impl SectorIo for ObservedVolume<'_, '_> {
+    fn sector_bytes(&self) -> u16 { self.medium.sector_bytes() }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        let [reads, writes, flushes] = self.activity.get();
+        self.activity.set([reads + 1, writes, flushes]);
+        self.medium.read(sector, output)
+    }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        let [reads, writes, flushes] = self.activity.get();
+        self.activity.set([reads, writes + 1, flushes]);
+        self.medium.write(sector, bytes)?;
+        self.attribute.set(self.medium.bytes()[self.offset]);
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        let [reads, writes, flushes] = self.activity.get();
+        self.activity.set([reads, writes, flushes + 1]);
+        self.medium.flush()
+    }
+}
+
+fn posted_requests(image: &mut [u8], layout: Layout, frame: &Frame, other_frame: &Frame, target: &MediaPath, protected: bool) {
+    let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
+    let entry = {
+        let mut volume = HostVolume::adopt(image, 512).unwrap();
+        Catalog::new(&mut volume, layout, directory.drive()).unwrap().resolve(target).unwrap()
+    };
+    let offset = entry.location.sector.0 as usize * 512 + entry.location.offset as usize + 11;
+    let attribute = Cell::new(image[offset]);
+    let initial_attribute = attribute.get();
+    assert_ne!(initial_attribute & 1 != 0, protected);
+    let activity = Cell::new([0; 3]);
+    let mut volume = ObservedVolume { medium: HostVolume::adopt(image, 512).unwrap(), activity: &activity, attribute: &attribute, offset };
+    let catalog = Catalog::new(&mut volume, layout, directory.drive()).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let other_path = directory.join(&other_frame.name).unwrap();
+    let other = {
+        let (catalog, files) = worker.file_context();
+        let entry = catalog.resolve(&other_path).unwrap();
+        let handle = files.open(catalog.io(), entry, OpenMode::Read).unwrap();
+        let mut bytes = [0; 17];
+        assert_eq!(files.read(catalog.io(), handle, &mut bytes), Ok(bytes.len()));
+        assert_eq!(bytes, other_frame.bytes[..17]);
+        handle
+    };
+    let other_stat = worker.stat(other).unwrap();
+    let owner = PlaybackDispatchOwner::new();
+    let foreign_owner = PlaybackDispatchOwner::new();
+    let success = Ok(translate(FileStatus(0)));
+    let changed_entry;
+    {
+        let mut play = MountedPhotoPlayback::open(&mut worker, directory, None).unwrap();
+        while play.current().unwrap() != Some(entry) {
+            play.step(Direction::Previous).unwrap().expect("explicit target in actual cursor");
+        }
+        let foreign_ticket = {
+            let mut file = play.selected_file(|reply| assert_eq!(reply, FileCompletion::Selected(WorkerReply { value: Some(entry), status: success }))).unwrap();
+            let baseline = activity.get();
+            let mut slot = file.dispatch_slot(&foreign_owner);
+            let ticket = slot.post_protect(protected).unwrap();
+            assert!(matches!(slot.cancel(ticket).unwrap(), FileRequest::Protect { protected: requested, cancelled: false } if requested == protected));
+            assert_eq!(activity.get(), baseline);
+            ticket
+        };
+        let stale = {
+            let mut file = play.selected_file(|reply| assert_eq!(reply, FileCompletion::Selected(WorkerReply { value: Some(entry), status: success }))).unwrap();
+            assert_eq!(file.selected_path(), Some(target));
+            let baseline = activity.get();
+            let mut slot = file.dispatch_slot(&owner);
+            let ticket = slot.post_protect(protected).unwrap();
+            // Foreign owner has the same first serial, but no authority here.
+            assert_eq!(slot.dispatch_one(foreign_ticket), Err(DispatchError::WrongOperation));
+            assert_eq!(slot.receive(foreign_ticket).unwrap_err(), DispatchError::WrongOperation);
+            assert_eq!(slot.cancel(foreign_ticket).unwrap_err(), DispatchError::WrongOperation);
+            assert_eq!(slot.receive(ticket).unwrap_err(), DispatchError::PendingDispatch);
+            assert_eq!(activity.get(), baseline);
+            assert_eq!(attribute.get(), initial_attribute);
+            let mut moved_slot = slot;
+            moved_slot.dispatch_one(ticket).unwrap();
+            let dispatched = activity.get();
+            assert!(dispatched[0] > baseline[0]);
+            assert_eq!(dispatched[1..], [baseline[1] + 1, baseline[2] + 1]);
+            assert_eq!(attribute.get(), initial_attribute ^ 1);
+            assert!(matches!(moved_slot.post_protect(!protected), Err(PlaybackPostError::Busy(FileRequest::Protect { protected: requested, cancelled: false })) if requested == !protected));
+            assert_eq!(moved_slot.receive(foreign_ticket).unwrap_err(), DispatchError::WrongOperation);
+            assert_eq!(moved_slot.cancel(ticket).unwrap_err(), DispatchError::TooLate);
+            assert_eq!(moved_slot.dispatch_one(ticket), Err(DispatchError::TooLate));
+            let mut receiving_slot = moved_slot;
+            let receipt = receiving_slot.receive(ticket).unwrap();
+            assert!(receipt.output.is_none());
+            let FileCompletion::Protected(reply) = receipt.completion else { panic!("protection receipt"); };
+            assert_eq!(reply.status, success);
+            let changed = reply.value.unwrap();
+            assert_eq!((changed.name, changed.location, changed.attributes.raw()), (frame.name, entry.location, u16::from(initial_attribute ^ 1)));
+            changed_entry = changed;
+            assert_eq!(receiving_slot.receive(ticket).unwrap_err(), DispatchError::Empty);
+            assert_eq!(activity.get(), dispatched);
+            println!("posted protection: withheld sector I/O {:?}, dispatched delta {:?}, lasting attribute {:02x}->{:02x} before receipt; foreign/duplicate receipt and late cancel no extra I/O",
+                [0; 3], core::array::from_fn::<_, 3, _>(|at| dispatched[at] - baseline[at]), initial_attribute, attribute.get());
+            ticket
+        };
+        // Reborrow the very same cursor identity in a later visit; its old
+        // ticket is stale even though this selected path is unchanged.
+        assert_eq!(play.current().unwrap(), Some(changed_entry));
+        {
+            let mut file = play.selected_file(|reply| assert!(matches!(reply, FileCompletion::Selected(reply) if reply.status == success))).unwrap();
+            let open_ticket = {
+                let mut slot = file.dispatch_slot(&owner);
+                let baseline = activity.get();
+                let ticket = slot.post_open_read().unwrap();
+                assert_eq!(slot.dispatch_one(stale), Err(DispatchError::WrongOperation));
+                assert_eq!(slot.receive(stale).unwrap_err(), DispatchError::WrongOperation);
+                assert_eq!(slot.cancel(stale).unwrap_err(), DispatchError::WrongOperation);
+                assert_eq!(activity.get(), baseline);
+                slot.dispatch_one(ticket).unwrap();
+                assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Opened(WorkerReply { value: (), status: success }));
+                ticket
+            };
+            let mut at = 0;
+            let stream_baseline = activity.get();
+            while at < frame.bytes.len() {
+                let mut backing = [0xa5; 793];
+                let mut incoming = [0x5a; 23];
+                let ptr = backing[7..784].as_ptr();
+                let incoming_ptr = incoming.as_ptr();
+                let mut slot = file.dispatch_slot(&owner);
+                let baseline = activity.get();
+                let cancelled = slot.post_read(&mut backing[7..784]).unwrap();
+                let PlaybackPostError::Busy(FileRequest::Read { output }) = slot.post_read(&mut incoming).unwrap_err() else { panic!("busy lease"); };
+                assert_eq!(output.as_ptr(), incoming_ptr);
+                assert_eq!(output, [0x5a; 23]);
+                let FileRequest::Read { output } = slot.cancel(cancelled).unwrap() else { panic!("cancelled lease"); };
+                assert_eq!(output.as_ptr(), ptr);
+                assert_eq!(output, [0xa5; 777]);
+                let ticket = slot.post_read(output).unwrap();
+                assert_eq!(slot.dispatch_one(cancelled), Err(DispatchError::WrongOperation));
+                assert_eq!(slot.receive(ticket).unwrap_err(), DispatchError::PendingDispatch);
+                assert_eq!(activity.get(), baseline);
+                slot.dispatch_one(ticket).unwrap();
+                let dispatched = activity.get();
+                assert_eq!(dispatched[1..], baseline[1..]);
+                assert_eq!(slot.receive(open_ticket).unwrap_err(), DispatchError::WrongOperation);
+                assert_eq!(slot.receive(foreign_ticket).unwrap_err(), DispatchError::WrongOperation);
+                assert_eq!(slot.cancel(ticket).unwrap_err(), DispatchError::TooLate);
+                assert_eq!(slot.dispatch_one(ticket), Err(DispatchError::TooLate));
+                assert!(matches!(slot.post_close(), Err(PlaybackPostError::Busy(FileRequest::Close))));
+                let receipt = slot.receive(ticket).unwrap();
+                let count = (frame.bytes.len() - at).min(777);
+                assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: count as u32, status: success }));
+                let output = receipt.output.unwrap();
+                assert_eq!(output.as_ptr(), ptr);
+                assert_eq!(&output[..count], &frame.bytes[at..at + count]);
+                assert!(output[count..].iter().all(|&byte| byte == 0xa5));
+                assert_eq!(slot.receive(ticket).unwrap_err(), DispatchError::Empty);
+                assert_eq!(activity.get(), dispatched);
+                drop(slot);
+                assert_eq!(&backing[..7], &[0xa5; 7]);
+                assert_eq!(&backing[784..], &[0xa5; 9]);
+                at += count;
+            }
+            // Some individual reads can hit the existing sector cache.
+            assert!(activity.get()[0] > stream_baseline[0]);
+            let mut eof = [0xa5; 1];
+            let mut retired = [0xa5; 1];
+            {
+                let mut slot = file.dispatch_slot(&owner);
+                let ticket = slot.post_read(&mut eof).unwrap();
+                slot.dispatch_one(ticket).unwrap();
+                let receipt = slot.receive(ticket).unwrap();
+                assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))) }));
+                assert_eq!(receipt.output.unwrap(), [0xa5]);
+                let ticket = slot.post_close().unwrap();
+                slot.dispatch_one(ticket).unwrap();
+                assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Closed(WorkerReply { value: 0, status: success }));
+                let ticket = slot.post_read(&mut retired).unwrap();
+                slot.dispatch_one(ticket).unwrap();
+                let receipt = slot.receive(ticket).unwrap();
+                assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::InvalidHandle.status()))) }));
+                assert_eq!(receipt.output.unwrap(), [0xa5]);
+            }
+            // Discarding an unreceived read does not undo cursor advancement.
+            let mut abandoned = [0xa5; 17];
+            let lost_ticket = {
+                let mut slot = file.dispatch_slot(&owner);
+                let ticket = slot.post_open_read().unwrap();
+                slot.dispatch_one(ticket).unwrap();
+                assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Opened(WorkerReply { value: (), status: success }));
+                let ticket = slot.post_read(&mut abandoned).unwrap();
+                slot.dispatch_one(ticket).unwrap();
+                let dispatched = activity.get();
+                drop(slot);
+                assert_eq!(activity.get(), dispatched);
+                ticket
+            };
+            assert_eq!(abandoned, frame.bytes[..17]);
+            let mut continued = [0xa5; 17];
+            let mut slot = file.dispatch_slot(&owner);
+            let ticket = slot.post_read(&mut continued).unwrap();
+            assert_eq!(slot.receive(lost_ticket).unwrap_err(), DispatchError::WrongOperation);
+            slot.dispatch_one(ticket).unwrap();
+            let receipt = slot.receive(ticket).unwrap();
+            assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 17, status: success }));
+            assert_eq!(receipt.output.unwrap(), &frame.bytes[17..34]);
+            // Remaining clean selected reader is abandoned only by the service.
+        }
+        assert_eq!(play.current().unwrap(), Some(changed_entry));
+    }
+    assert_eq!(worker.stat(other).unwrap(), other_stat);
+    let (catalog, files) = worker.file_context();
+    let mut continued = [0; 17];
+    assert_eq!(files.read(catalog.io(), other, &mut continued), Ok(17));
+    assert_eq!(continued, other_frame.bytes[17..34]);
+    assert_eq!(files.close(catalog.io(), other).unwrap().status, 0);
+    assert_eq!(catalog.resolve(target).unwrap(), changed_entry);
+    println!("posted selected read: {} exact guarded bytes, same returned buffers, busy/pre-cancel untouched, wrong receipts retained, EOF and retired close, discarded read advanced once, unrelated reader intact", frame.bytes.len());
 }
 
 fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], target: &MediaPath, protect: bool) {
@@ -173,7 +403,8 @@ fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], target: &MediaPa
         assert_eq!(selected.attributes.protected(), !protect);
         read_frame(&browse, &mut catalog, &mut files, &frames[selected_index], !protect);
     }
-    typed_requests(image, layout, frames, Some((target, protect, false)));
+    typed_requests(image, layout, frames, None);
+    posted_requests(image, layout, &frames[selected_index], &frames[(selected_index + 1) % frames.len()], target, protect);
     assert_eq!(mounted_layout(image), layout);
     let mut volume = HostVolume::adopt(image, 512).unwrap();
     let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
@@ -453,8 +684,7 @@ fn main() {
         }
         "play-requests" | "cancel-protection-request" => {
             assert!(frames.len() >= 3);
-            typed_requests(&mut image, layout, &frames,
-                selection.as_ref().map(|target| (target, true, true)));
+            typed_requests(&mut image, layout, &frames, selection.as_ref());
             println!("{}: typed selection, open/read/close and completion checked for {} complete JPEG streams", args[0], frames.len());
         }
         "save" => {

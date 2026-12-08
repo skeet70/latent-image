@@ -12,7 +12,7 @@ use xm1_vendor_protocol::{
     filesystem_format::{FormatError, Sector, SectorCount},
     filesystem_mount::mount_fat16,
     filesystem_runtime::{HostVolume, SectorIo},
-    filesystem_worker::{FileCompletion, SectorFileWorker, WorkerReply, completion::{ClientStatus, RawStatus as FileStatus, translate}},
+    filesystem_worker::{FileCompletion, FileRequest, PlaybackDispatchOwner, PlaybackDispatchError, SectorFileWorker, WorkerReply, completion::{ClientStatus, RawStatus as FileStatus, translate}},
     playback_browse::{Direction, PhotoSource, PlaybackBrowse},
 };
 #[path = "../save_fixture_support.rs"]
@@ -326,13 +326,7 @@ fn deliver_frame<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
     application.deliver(admission, &mut profile)
 }
 
-fn typed_completion(call: impl FnOnce(&mut dyn FnMut(FileCompletion))) -> FileCompletion {
-    let mut completion = None;
-    call(&mut |reply| assert!(completion.replace(reply).is_none()));
-    completion.unwrap()
-}
-
-fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, frame: &Frame, protect: bool) {
+fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, issuer: &PlaybackDispatchOwner, frame: &Frame, protect: bool) {
     let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
     let mut play = application.photo_playback(directory, None).unwrap();
     let landing = play.current().unwrap().unwrap();
@@ -350,40 +344,65 @@ fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
         let selected = file.selected_path().unwrap();
         assert_eq!(*selected, selected_path);
         println!("PLAY selected path {}:/{}", selected.drive().byte() as char, String::from_utf16(selected.units()).unwrap());
-        assert_eq!(typed_completion(|complete| file.open_read(complete)),
-            FileCompletion::Opened(WorkerReply { value: (), status: success }));
+        {
+            let mut slot = file.dispatch_slot(issuer);
+            let ticket = slot.post_open_read().unwrap();
+            assert_eq!(slot.receive(ticket).unwrap_err(), PlaybackDispatchError::PendingDispatch);
+            slot.dispatch_one(ticket).unwrap();
+            assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Opened(WorkerReply { value: (), status: success }));
+        }
         let mut at = 0;
         while at < frame.bytes.len() {
             let mut buffer = [0xa5; 777];
+            let ptr = buffer.as_ptr();
             let count = (frame.bytes.len() - at).min(buffer.len());
-            assert_eq!(typed_completion(|complete| file.read(&mut buffer, complete)),
-                FileCompletion::Read(WorkerReply { value: count as u32, status: success }));
-            assert_eq!(&buffer[..count], &frame.bytes[at..at+count]);
-            assert!(buffer[count..].iter().all(|&byte| byte == 0xa5));
+            let mut slot = file.dispatch_slot(issuer);
+            let ticket = slot.post_read(&mut buffer).unwrap();
+            slot.dispatch_one(ticket).unwrap();
+            let receipt = slot.receive(ticket).unwrap();
+            assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: count as u32, status: success }));
+            let output = receipt.output.unwrap();
+            assert_eq!(output.as_ptr(), ptr);
+            assert_eq!(&output[..count], &frame.bytes[at..at+count]);
+            assert!(output[count..].iter().all(|&byte| byte == 0xa5));
             at += count;
         }
-        assert_eq!(typed_completion(|complete| file.read(&mut [0], complete)),
-            FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))) }));
-        assert_eq!(typed_completion(|complete| file.close(complete)),
-            FileCompletion::Closed(WorkerReply { value: 0, status: success }));
-        assert_eq!(typed_completion(|complete| file.read(&mut [0], complete)),
-            FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::InvalidHandle.status()))) }));
+        let mut eof = [0xa5];
+        let mut retired = [0xa5];
+        let mut slot = file.dispatch_slot(issuer);
+        let ticket = slot.post_read(&mut eof).unwrap();
+        slot.dispatch_one(ticket).unwrap();
+        let receipt = slot.receive(ticket).unwrap();
+        assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))) }));
+        assert_eq!(receipt.output.unwrap(), [0xa5]);
+        let ticket = slot.post_close().unwrap();
+        slot.dispatch_one(ticket).unwrap();
+        assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Closed(WorkerReply { value: 0, status: success }));
+        let ticket = slot.post_read(&mut retired).unwrap();
+        slot.dispatch_one(ticket).unwrap();
+        let receipt = slot.receive(ticket).unwrap();
+        assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::InvalidHandle.status()))) }));
+        assert_eq!(receipt.output.unwrap(), [0xa5]);
         if protect {
-            assert_eq!(typed_completion(|complete| file.protect(true, true, complete)),
-                FileCompletion::Protected(WorkerReply { value: None, status: Ok(translate(FileStatus(FileError::Cancelled.status()))) }));
-            let FileCompletion::Protected(protected) = typed_completion(|complete| file.protect(true, false, complete)) else { panic!("protect completion") };
+            let cancelled = slot.post_protect(true).unwrap();
+            assert!(matches!(slot.cancel(cancelled).unwrap(), FileRequest::Protect { protected: true, cancelled: false }));
+            let ticket = slot.post_protect(true).unwrap();
+            slot.dispatch_one(ticket).unwrap();
+            assert_eq!(slot.cancel(ticket).unwrap_err(), PlaybackDispatchError::TooLate);
+            let FileCompletion::Protected(protected) = slot.receive(ticket).unwrap().completion else { panic!("protect completion") };
             assert_eq!(protected.status, success);
             let protected = protected.value.unwrap();
             assert_eq!(protected.name, entry.name);
             assert_eq!(protected.location, entry.location);
             assert!(protected.attributes.protected());
-            assert_eq!(typed_completion(|complete| file.protect(false, false, complete)),
-                FileCompletion::Protected(WorkerReply { value: Some(entry), status: success }));
+            let ticket = slot.post_protect(false).unwrap();
+            slot.dispatch_one(ticket).unwrap();
+            assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Protected(WorkerReply { value: Some(entry), status: success }));
         }
     }
     assert_eq!(play.current().unwrap(), Some(entry));
     assert_eq!(play.step(Direction::Next).unwrap(), Some(landing));
-    println!("PLAY selected stream exact bytes={}, translated close OK, retired reader; protection restored={protect}", frame.bytes.len());
+    println!("PLAY selected stream exact bytes={}, posted/dispatch/received close OK, retired reader; protection restored={protect}", frame.bytes.len());
 }
 
 fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, first: &Frame, second: &Frame,
@@ -395,7 +414,8 @@ fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFi
     settings::assign_frame_value(&mut application, settings, 0, false, Some(Renew));
     assert_eq!(deliver_frame(&mut application, settings, Admission::Rejected, &mut reports), DeliveryOutcome::Rejected(Renew));
     assert_eq!(deliver_frame(&mut application, settings, Admission::Accepted, &mut reports), DeliveryOutcome::NoPending);
-    play_selected(&mut application, first, true);
+    let issuer = PlaybackDispatchOwner::new();
+    play_selected(&mut application, &issuer, first, true);
     assert!(reports.is_empty());
     settings::report_header(settings, &reports, 3);
     let selected = {
@@ -405,7 +425,7 @@ fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFi
         selected
     };
     // A second PLAY borrows the same mount while that reservation is live.
-    play_selected(&mut application, first, false);
+    play_selected(&mut application, &issuer, first, false);
     assert!(reports.is_empty());
     settings::report_header(settings, &reports, 3);
     {
