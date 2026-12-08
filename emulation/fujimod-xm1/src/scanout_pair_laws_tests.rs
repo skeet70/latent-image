@@ -346,6 +346,17 @@ fn sequence(reference: &[Call], subject: &[Call], bound: u64) -> FrameSequence {
     frame_sequence(&clocked(reference), &clocked(subject), &[], &[], bound)
 }
 
+#[test]
+fn a_missing_interrupt_does_not_hide_wall_clock_slip_past_the_bound() {
+    let period = super::super::VSYNC_TICKS;
+    let presented = |tick: u64| Call { ticks: [tick; 2], ..frame(1) };
+    let reference = [presented(period)];
+    let at_bound = frame_sequence(&reference, &[presented(2 * period)], &[], &[], 1);
+    assert!(at_bound.equal());
+    let beyond = frame_sequence(&reference, &[presented(3 * period)], &[], &[], 1);
+    assert_eq!(beyond.frames.findings, [SequenceFinding::BeyondBound { index: 0, slip: 2, bound: 1 }]);
+}
+
 fn content_differs(compared: &FrameSequence) -> bool {
     compared.frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::Content { .. })) || compared.tail.is_some()
 }

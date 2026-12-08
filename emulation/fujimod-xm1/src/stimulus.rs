@@ -555,6 +555,22 @@ mod tests {
     }
 
     #[test]
+    fn a_replay_anchor_must_arrive_by_its_shifted_reference_deadline() {
+        let mut machine = machine_with_code(&[SPIN]);
+        let start = machine.session.board.now();
+        let mut stimuli = Stimuli::guest_events(&machine).with_phase_shift(PhaseShift::new(100, 400).unwrap());
+        let event = || await_event(&mut Countdown { at: 0, steps: 0 }, 0).unwrap();
+        run_to(&mut machine, Deadline::board_tick(start + 399));
+        let deadline = stimuli.replay_event_deadline(&machine, event(), TickOrdinal(300)).unwrap();
+        assert!(stimuli.reach(&machine, "press".to_owned()).is_err());
+        run_to(&mut machine, deadline);
+        stimuli.reach(&machine, "press".into()).unwrap();
+        assert_eq!(ticks(&stimuli), [400]);
+        run_to(&mut machine, Deadline::board_tick(start + 501));
+        assert!(stimuli.replay_event_deadline(&machine, event(), TickOrdinal(400)).is_err());
+    }
+
+    #[test]
     fn a_guest_event_clock_records_its_points_where_they_fire() {
         let mut machine = machine_with_code(&[SPIN]);
         let mut stimuli = Stimuli::guest_events(&machine).with_phase_shift(PhaseShift::new(100, 400).unwrap());
