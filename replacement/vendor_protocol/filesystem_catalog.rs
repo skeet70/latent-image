@@ -456,7 +456,8 @@ impl<I:SectorIo> Catalog<'_,I> {
             raw[20..22].copy_from_slice(&((first.0>>16) as u16).to_le_bytes());raw[26..28].copy_from_slice(&(first.0 as u16).to_le_bytes());
             if kind==CreateKind::Directory {
                 let first_sector=cluster_sector(&self.layout,first)?;let mut buffer=[0u8;2048];
-                for (index,cluster) in [first,directory.cluster.unwrap_or(Cluster(0))].iter().enumerate() {let raw=&mut buffer[index*32..index*32+32];raw[..11].fill(32);raw[0]=46;if index==1 {raw[1]=46;}raw[11]=16;raw[20..22].copy_from_slice(&((cluster.0>>16) as u16).to_le_bytes());raw[26..28].copy_from_slice(&(cluster.0 as u16).to_le_bytes());}
+                let parent_cluster=if parent.length==0 {Cluster(0)}else{directory.cluster.unwrap_or(Cluster(0))};
+                for (index,cluster) in [first,parent_cluster].iter().enumerate() {let raw=&mut buffer[index*32..index*32+32];raw[..11].fill(32);raw[0]=46;if index==1 {raw[1]=46;}raw[11]=16;raw[20..22].copy_from_slice(&((cluster.0>>16) as u16).to_le_bytes());raw[26..28].copy_from_slice(&(cluster.0 as u16).to_le_bytes());}
                 self.io.write(first_sector,&buffer[..usize::from(self.layout.sector_bytes)])?;
             }
         }

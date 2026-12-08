@@ -2,7 +2,7 @@
 //! Source pin: 55436fc85c0560dd252b0410af6f2427fe198cd3.
 
 use crate::filesystem_catalog::{self, Entry};
-use crate::filesystem_format::{Cluster, FatKind, FormatError, Layout, Sector};
+use crate::filesystem_format::{Cluster, Fat32FreeInfo, FatKind, FormatError, Layout, Sector};
 use crate::filesystem_runtime::SectorIo;
 use core::num::NonZeroU32;
 
@@ -114,18 +114,27 @@ pub fn set_fat_entry(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, 
     let (address, width) = fat_address(layout, cluster)?;
     let bytes = u64::from(layout.sector_bytes);
     let copies = if layout.kind == FatKind::ExFat { 1 } else { 2 };
+    let mut allocation_changed = None;
     for copy in 0..copies {
         let mut cache = [0; 2048];
         let mut encoded = [0; 4];
+        let mut loaded = None;
         for index in 0..width {
             let at = address + index as u64;
             let page = u32::try_from(at / bytes).map_err(|_| FileError::Chain)?;
             if page >= layout.fat_sectors.0 { return Err(FileError::Chain); }
             let sector = layout.fat_start.0.checked_add(copy * layout.fat_sectors.0).and_then(|n| n.checked_add(page)).ok_or(FileError::Chain)?;
-            io.read(Sector(sector), &mut cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
+            if loaded != Some(sector) {
+                io.read(Sector(sector), &mut cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
+                loaded = Some(sector);
+            }
             encoded[index] = cache[(at % bytes) as usize];
         }
         let old = u32::from_le_bytes(encoded);
+        if copy == 0 && layout.fat32_fsinfo.is_some() {
+            let allocated = value & 0x0fff_ffff != 0;
+            if allocated != (old & 0x0fff_ffff != 0) { allocation_changed = Some(allocated); }
+        }
         let updated = match layout.kind {
             FatKind::Fat12 if cluster.0 & 1 != 0 => (old & 15) | ((value & 0xfff) << 4),
             FatKind::Fat12 => (old & 0xf000) | (value & 0xfff),
@@ -136,12 +145,26 @@ pub fn set_fat_entry(io: &mut impl SectorIo, layout: &Layout, cluster: Cluster, 
         let last = (address + width as u64 - 1) / bytes;
         for page in first..=last {
             let sector = layout.fat_start.0.checked_add(copy * layout.fat_sectors.0).and_then(|n| n.checked_add(page as u32)).ok_or(FileError::Chain)?;
-            io.read(Sector(sector), &mut cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
+            if loaded != Some(sector) {
+                io.read(Sector(sector), &mut cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
+                loaded = Some(sector);
+            }
             for (index, byte) in updated[..width].iter().enumerate() {
                 let at = address + index as u64;
                 if at / bytes == page { cache[(at % bytes) as usize] = *byte; }
             }
             io.write(Sector(sector), &cache[..bytes as usize]).map_err(|_| FileError::Chain)?;
+        }
+    }
+    if let (Some(sector), Some(allocated)) = (layout.fat32_fsinfo, allocation_changed) {
+        let mut bytes = [0; 512];
+        io.read(sector, &mut bytes).map_err(|_| FileError::Metadata)?;
+        let mut info = Fat32FreeInfo::decode(&bytes, layout.clusters).ok_or(FileError::Metadata)?;
+        let before = info;
+        info.update(layout.clusters, cluster, allocated).ok_or(FileError::Metadata)?;
+        if info != before {
+            info.encode(&mut bytes);
+            io.write(sector, &bytes).map_err(|_| FileError::Metadata)?;
         }
     }
     Ok(())
