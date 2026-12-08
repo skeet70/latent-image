@@ -58,6 +58,7 @@ pub use xm1_power_services::storage_shutdown_native;
 pub mod capture_initialization;
 pub mod capture_initialization_state;
 pub mod capture_initialization_conversions;
+pub mod capture_output_settings;
 pub mod capture_initialization_helpers_a;
 pub mod record_output_route_state_64a0bc;
 pub mod record_driver_handle_allocator_65722c;

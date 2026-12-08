@@ -19,8 +19,13 @@ use menu_value as value;
 use ordinary_picker::{self as controller, picker::{self, PickerAction}};
 use storage::{PreviousUpdate, mirror::{BackingStatus, DeviceStatus, RequestStatus}};
 
+#[path = "capture_output_scenario.rs"]
+mod capture_output_scenario;
+
 const SIZE: value::PropertyId = value::PropertyId::new(0xf6);
 const ASPECT: value::PropertyId = value::PropertyId::new(0xf9);
+const QUALITY: value::PropertyId = value::PropertyId::new(0xfa);
+const FILE_TYPE: value::PropertyId = value::PropertyId::new(0x1d);
 const L: u32 = 1;
 const M: u32 = 5;
 const PAGE: NodeRef = NodeRef::new(0);
@@ -34,9 +39,21 @@ const fn conversion(code: u32) -> value::ConversionRow {
     let code = value::ChoiceCode::new(code);
     value::ConversionRow { stored: code, column1: code, effective: code }
 }
+// The quality table's non-identity effective column is recorded in
+// reports/custom-settings.md §7; the file-type component in
+// reports/settings-byte-map-150.md.
+const fn quality_conversion(stored: u32, effective: u32) -> value::ConversionRow {
+    value::ConversionRow {
+        stored: value::ChoiceCode::new(stored),
+        column1: value::ChoiceCode::new(0x7fff_fffe),
+        effective: value::ChoiceCode::new(effective),
+    }
+}
 static CONVERSIONS: &[(value::PropertyId, &[value::ConversionRow])] = &[
+    (FILE_TYPE, &[conversion(0), conversion(1), conversion(2)]),
     (SIZE, &[conversion(0), conversion(1), conversion(2)]),
     (ASPECT, &[conversion(1), conversion(2), conversion(3)]),
+    (QUALITY, &[quality_conversion(0, 1), quality_conversion(1, 0), quality_conversion(2, 1), quality_conversion(3, 0), quality_conversion(4, 1)]),
 ];
 const TOKENS: [u32; 9] = [1, 2, 3, 5, 6, 7, 9, 10, 11];
 const fn pairs() -> [(value::RowToken, value::ImageSizePair); 9] {
