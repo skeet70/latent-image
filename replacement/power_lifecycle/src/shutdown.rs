@@ -112,6 +112,17 @@ pub trait ShutdownRtos {
     fn set_event_flag(&mut self, flag: u32, bits: u32) -> Result<(), KernelStatus>;
 }
 
+/// Services used by the release continuation after the completion barrier.
+pub trait ShutdownRelease: ShutdownRtos {
+    fn stop_charge(&mut self) -> i32;
+    fn release_output(&mut self) -> i32;
+    fn stop_timers(&mut self) -> i32;
+    fn register_audio_completion(&mut self) -> Result<crate::callback_registry::CallbackWord, KernelStatus>;
+    fn release_audio(&mut self, completion: crate::callback_registry::CallbackWord) -> i32;
+    fn wait_current_task(&mut self, bits: u32, observed: &mut u32) -> Result<(), KernelStatus>;
+    fn release_pins(&mut self);
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LifecycleRequest { Save(TransitionToken), Terminal { argument: u32 } }
 
@@ -248,6 +259,31 @@ impl Shutdown {
         post_transition(rtos, events, RequestId(0x91b), TransitionToken(0), notification_record)
     }
 
+    pub fn finish(
+        &mut self,
+        services: &mut impl ShutdownRelease,
+        events: &mut UiEvents,
+        notification_record: &mut [u8; 76],
+    ) -> Result<(), KernelStatus> {
+        if self.phase != ShutdownPhase::Releasing { return Err(KernelStatus(-41)); }
+        let _ = services.stop_charge();
+        let status = services.release_output();
+        if status != 0 {
+            self.phase = ShutdownPhase::ReleaseFailed;
+            return Err(KernelStatus(status));
+        }
+        let _ = services.stop_timers();
+        let _ = crate::shutdown_pins::transfer_pipeline_noop();
+        let completion = services.register_audio_completion()?;
+        let _ = services.release_audio(completion);
+        // 0xec674c continues without testing 0xec6748's status.
+        let mut observed = 0;
+        let _ = services.wait_current_task(1, &mut observed);
+        services.release_pins();
+        self.phase = ShutdownPhase::CompletionPosted;
+        post_transition(services, events, RequestId(0x816), self.token, notification_record)
+    }
+
     #[cfg(target_arch = "arm")]
     pub unsafe fn receive_barrier_start_native(
         &mut self,
@@ -297,49 +333,53 @@ impl Shutdown {
         events: &mut UiEvents,
         notification_record: &mut [u8; 76],
     ) -> Result<(), KernelStatus> {
-        extern "C" {
-            fn xm1_power_charge_stop() -> i32;
-            fn power_vg_release_output() -> i32;
-            fn xm1_power_timers_stop() -> i32;
-            fn xm1_power_audio_release(completion: u32) -> i32;
-            fn xm1_power_audio_shutdown_callback() -> i32;
-        }
-        if self.phase != ShutdownPhase::Releasing { return Err(KernelStatus(-41)); }
-        let _ = unsafe { xm1_power_charge_stop() };
-        let status = unsafe { power_vg_release_output() };
-        if status != 0 {
-            self.phase = ShutdownPhase::ReleaseFailed;
-            return Err(KernelStatus(status));
-        }
-        let _ = unsafe { xm1_power_timers_stop() };
-        let _ = crate::shutdown_pins::transfer_pipeline_noop();
-        let completion = match crate::shutdown_requests::register_audio_completion(
+        self.finish(&mut crate::shutdown_rtos::NativeShutdownRtos, events, notification_record)
+    }
+}
+impl Default for Shutdown { fn default() -> Self { Self::new() } }
+
+#[cfg(target_arch = "arm")]
+impl ShutdownRelease for crate::shutdown_rtos::NativeShutdownRtos {
+    fn stop_charge(&mut self) -> i32 {
+        extern "C" { fn xm1_power_charge_stop() -> i32; }
+        unsafe { xm1_power_charge_stop() }
+    }
+
+    fn release_output(&mut self) -> i32 {
+        extern "C" { fn power_vg_release_output() -> i32; }
+        unsafe { power_vg_release_output() }
+    }
+
+    fn stop_timers(&mut self) -> i32 {
+        extern "C" { fn xm1_power_timers_stop() -> i32; }
+        unsafe { xm1_power_timers_stop() }
+    }
+
+    fn register_audio_completion(&mut self) -> Result<crate::callback_registry::CallbackWord, KernelStatus> {
+        extern "C" { fn xm1_power_audio_shutdown_callback() -> i32; }
+        crate::shutdown_requests::register_audio_completion(
             crate::callback_registry::registry(),
             xm1_power_audio_shutdown_callback,
-        ) {
-            Ok(completion) => completion,
-            Err(error) => return Err(KernelStatus(crate::callback_registry::refused(error))),
-        };
-        let _ = unsafe { xm1_power_audio_release(completion.0 as u32) };
-        // 0xec674c continues without testing 0xec6748's status.
-        let mut observed = 0;
-        let _ = unsafe { crate::shutdown_rtos::wait_current_task(1, &mut observed) };
+        ).map_err(|error| KernelStatus(crate::callback_registry::refused(error)))
+    }
+
+    fn release_audio(&mut self, completion: crate::callback_registry::CallbackWord) -> i32 {
+        extern "C" { fn xm1_power_audio_release(completion: u32) -> i32; }
+        unsafe { xm1_power_audio_release(completion.0 as u32) }
+    }
+
+    fn wait_current_task(&mut self, bits: u32, observed: &mut u32) -> Result<(), KernelStatus> {
+        unsafe { crate::shutdown_rtos::wait_current_task(bits, observed) }
+    }
+
+    fn release_pins(&mut self) {
         let mut pins = crate::shutdown_pins::PinLifecycle::from_abi(unsafe {
             core::ptr::read_volatile(0x9743e8 as *const u32)
         });
         pins.release(&mut crate::shutdown_pins::NativePins);
         unsafe { core::ptr::write_volatile(0x9743e8 as *mut u32, pins.abi()) };
-        self.phase = ShutdownPhase::CompletionPosted;
-        post_transition(
-            &mut crate::shutdown_rtos::NativeShutdownRtos,
-            events,
-            RequestId(0x816),
-            self.token,
-            notification_record,
-        )
     }
 }
-impl Default for Shutdown { fn default() -> Self { Self::new() } }
 
 // 0xec6748 waits on the current task's flag, bit 1.
 pub fn audio_release_completion(rtos: &mut impl ShutdownRtos) -> Result<(), KernelStatus> {
