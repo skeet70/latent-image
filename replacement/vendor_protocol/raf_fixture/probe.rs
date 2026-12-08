@@ -1,0 +1,190 @@
+//! Host-only verification of ordinary files on independently populated FAT16 media.
+use std::{fs, io::Write, path::Path};
+use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, Drive, EntryName, MediaPath};
+use xm1_vendor_protocol::filesystem_file_cpu::{FileCpu, FileError, FileHandle};
+use xm1_vendor_protocol::filesystem_format::SectorCount;
+use xm1_vendor_protocol::filesystem_mount::mount_fat16;
+use xm1_vendor_protocol::filesystem_runtime::HostVolume;
+use xm1_vendor_protocol::media_parser::{MediaError, MediaFormat, ThumbRange};
+use xm1_vendor_protocol::playback_browse::{Direction, PhotoError, PhotoReader, PhotoSource, PlaybackBrowse, SelectedPhoto};
+
+const RAF_OFFSET: u32 = 525;
+const JPG: &str = "DSCF0002.JPG";
+const RAF: &str = "DSCF0002.RAF";
+const DIRECTORY: &str = "A:/DCIM/100_FUJI";
+
+fn regular_file(path: &Path) -> Vec<u8> {
+    assert!(fs::metadata(path).unwrap().is_file(), "fixture must be a regular file");
+    fs::read(path).unwrap()
+}
+
+fn name(value: &str) -> EntryName { EntryName::parse(value).unwrap() }
+
+fn read_exact(mut reader: PhotoReader<'_, HostVolume<'_>>, expected: &[u8]) -> FileHandle {
+    let mut at = 0;
+    while at < expected.len() {
+        let mut chunk = [0xa5; 777];
+        let n = reader.read(&mut chunk).unwrap();
+        assert_eq!(n, (expected.len() - at).min(chunk.len()));
+        assert_eq!(&chunk[..n], &expected[at..at+n]);
+        assert!(chunk[n..].iter().all(|&byte| byte == 0xa5));
+        at += n;
+    }
+    assert_eq!(reader.read(&mut [0]), Err(FileError::EndOfFile));
+    let closed = reader.close().unwrap();
+    assert_eq!(closed.status, 0);
+    closed.handle
+}
+
+fn source(photo: &mut SelectedPhoto<'_, HostVolume<'_>>, selected: PhotoSource, expected: &[u8]) -> FileHandle {
+    read_exact(photo.open_source(selected).unwrap(), expected)
+}
+
+fn retired(files: &FileCpu, handles: &[FileHandle]) {
+    for &handle in handles { assert_eq!(files.stat(handle), Err(FileError::InvalidHandle)); }
+}
+
+struct Inputs {
+    jpg: Vec<u8>, raf: Vec<u8>, jpeg: Vec<u8>, thumbnail: Vec<u8>,
+}
+impl Inputs {
+    fn load(root: &Path) -> Self {
+        Self { jpg: regular_file(&root.join(JPG)), raf: regular_file(&root.join(RAF)),
+            jpeg: regular_file(&root.join("embedded.jpg")), thumbnail: regular_file(&root.join("thumb.jpg")) }
+    }
+}
+
+fn check_jpg(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
+    inputs: &Inputs, protected: bool) {
+    let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
+    assert_eq!(photo.entry().name, name(JPG));
+    assert_eq!(photo.entry().attributes.protected(), protected);
+    assert_eq!(photo.information().format, MediaFormat::Jpeg);
+    assert_eq!((photo.information().image_width, photo.information().image_height), (352, 256));
+    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(PhotoError::EmbeddedUnavailable)));
+    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::PreviewUnavailable)));
+    let full = source(&mut photo, PhotoSource::Full, &inputs.jpg);
+    drop(photo);
+    retired(files, &[full]);
+}
+
+fn check_raf(browse: &PlaybackBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
+    inputs: &Inputs, protected: bool) {
+    let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
+    assert_eq!(photo.entry().name, name(RAF));
+    assert_eq!(photo.entry().attributes.protected(), protected);
+    let info = photo.information();
+    assert_eq!(info.format, MediaFormat::Raf);
+    assert_eq!((info.image_width, info.image_height), (416, 304));
+    assert_eq!((info.secondary_width, info.secondary_height), (416, 304));
+    assert_eq!((info.primary_width, info.primary_height), (96, 64));
+    assert_eq!(info.embedded_image, Some(ThumbRange { offset: RAF_OFFSET, bytes: inputs.jpeg.len() as u32 }));
+    assert_eq!(info.thumbnail, Some(ThumbRange { offset: RAF_OFFSET + 12 + 80, bytes: inputs.thumbnail.len() as u32 }));
+    let full = source(&mut photo, PhotoSource::Full, &inputs.raf);
+    let embedded = source(&mut photo, PhotoSource::Embedded, &inputs.jpeg);
+    let preview = source(&mut photo, PhotoSource::Preview, &inputs.thumbnail);
+    drop(photo);
+    retired(files, &[full, embedded, preview]);
+}
+
+fn exercise_pair(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu,
+    inputs: &Inputs, before: (bool, bool), after: (bool, bool)) {
+    let dir = MediaPath::parse(DIRECTORY).unwrap();
+    let mut browse = PlaybackBrowse::open(catalog, dir, None).unwrap();
+    // Independently populated physical order: JPG, NOTE.TXT, RAF.
+    check_raf(&browse, catalog, files, inputs, before.1);
+    assert_eq!(browse.step(catalog, Direction::Next).unwrap(), None);
+    assert_eq!(browse.step(catalog, Direction::Previous).unwrap().unwrap().name, name(JPG));
+    check_jpg(&browse, catalog, files, inputs, before.0);
+    assert_eq!(browse.step(catalog, Direction::Previous).unwrap(), None);
+    assert_eq!(browse.select(catalog, &name("NOTE.TXT")), Err(CatalogError::NotFound));
+    assert_eq!(browse.current(catalog).unwrap().unwrap().name, name(JPG));
+    assert_eq!(browse.step(catalog, Direction::Next).unwrap().unwrap().name, name(RAF));
+    assert_eq!(browse.select(catalog, &name("dscf0002.raf")).unwrap().name, name(RAF));
+    if before.1 != after.1 {
+        assert_eq!(browse.protect_current(catalog, after.1).unwrap().attributes.protected(), after.1);
+    }
+    check_raf(&browse, catalog, files, inputs, after.1);
+    assert_eq!(browse.select(catalog, &name("dscf0002.jpg")).unwrap().name, name(JPG));
+    if before.0 != after.0 {
+        assert_eq!(browse.protect_current(catalog, after.0).unwrap().attributes.protected(), after.0);
+    }
+    check_jpg(&browse, catalog, files, inputs, after.0);
+    check_raf(&PlaybackBrowse::open(catalog, dir, Some(&name(RAF))).unwrap(), catalog, files, inputs, after.1);
+}
+
+fn exercise_controls(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu, root: &Path, inputs: &Inputs) {
+    let dir = MediaPath::parse("A:/DCIM/101_FUJI").unwrap();
+    let mut browse = PlaybackBrowse::open(catalog, dir, Some(&name("PARTIAL.RAF"))).unwrap();
+    let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
+    let original = regular_file(&root.join("PARTIAL.RAF"));
+    let range = photo.information().embedded_image.unwrap();
+    assert!(range.offset as usize + range.bytes as usize > original.len());
+    assert_eq!((photo.information().image_width, photo.information().image_height), (416, 304));
+    assert!(matches!(photo.open_source(PhotoSource::Embedded), Err(PhotoError::Media(MediaError::Truncated))));
+    let full = source(&mut photo, PhotoSource::Full, &original);
+    let preview = source(&mut photo, PhotoSource::Preview, &inputs.thumbnail);
+    drop(photo);
+    retired(files, &[full, preview]);
+
+    browse.select(catalog, &name("NOPREV.RAF")).unwrap();
+    let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
+    assert!(photo.information().thumbnail.is_none());
+    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::PreviewUnavailable)));
+    let full = source(&mut photo, PhotoSource::Full, &regular_file(&root.join("NOPREV.RAF")));
+    let embedded = source(&mut photo, PhotoSource::Embedded, &regular_file(&root.join("embedded-base.jpg")));
+    drop(photo);
+    retired(files, &[full, embedded]);
+
+    browse.select(catalog, &name("OUTSIDE.RAF")).unwrap();
+    let mut photo = browse.inspect_current(catalog, files, &mut [0; 64]).unwrap();
+    let jpeg = photo.information().embedded_image.unwrap();
+    let thumbnail = photo.information().thumbnail.unwrap();
+    let original = regular_file(&root.join("OUTSIDE.RAF"));
+    assert!(thumbnail.offset >= jpeg.offset + jpeg.bytes);
+    assert!((thumbnail.offset + thumbnail.bytes) as usize <= original.len());
+    // The shared parser intentionally reports absolute file offsets, even for partial RAF metadata.
+    assert!(matches!(photo.open_source(PhotoSource::Preview), Err(PhotoError::Media(MediaError::Truncated))));
+    let full = source(&mut photo, PhotoSource::Full, &original);
+    let embedded = source(&mut photo, PhotoSource::Embedded, &regular_file(&root.join("outside-embedded.jpg")));
+    drop(photo);
+    retired(files, &[full, embedded]);
+
+    for (filename, expected) in [("OUTFILE.RAF", MediaError::Truncated), ("SHORT.RAF", MediaError::Truncated),
+        ("BADHDR.RAF", MediaError::InvalidSignature), ("BADHDR.JPG", MediaError::InvalidSignature)] {
+        browse.select(catalog, &name(filename)).unwrap();
+        assert!(matches!(browse.inspect_current(catalog, files, &mut [0; 64]), Err(PhotoError::Media(error)) if error == expected));
+        assert_eq!(browse.current(catalog).unwrap().unwrap().name, name(filename));
+        let handle = read_exact(browse.open_current(catalog, files).unwrap(), &regular_file(&root.join(filename)));
+        retired(files, &[handle]);
+    }
+    println!("controls: partial declaration keeps Full/Preview, no thumbnail has no Preview, out-of-embedded thumbnail refused, bad ranges/signatures do not fall back");
+}
+
+fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    assert_eq!(args.len(), 4);
+    let op = args[0].to_str().unwrap();
+    let root = Path::new(&args[3]);
+    let inputs = Inputs::load(root);
+    let mut image = regular_file(Path::new(&args[1]));
+    assert_eq!(image.len(), 16 * 1024 * 1024);
+    let backing = SectorCount(u32::try_from(image.len() / 512).unwrap());
+    let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+    let mut catalog = mount_fat16(&mut volume, backing, Drive::parse(b'A').unwrap()).unwrap();
+    let mut files = FileCpu::new(catalog.layout(), None).unwrap();
+    let (before, after) = match op {
+        "protect-raf" => ((false, false), (false, true)),
+        "protect-jpg" => ((false, true), (true, false)),
+        "restore" => ((true, false), (false, false)),
+        "verify" => ((false, false), (false, false)),
+        _ => panic!("fixture operation"),
+    };
+    exercise_pair(&mut catalog, &mut files, &inputs, before, after);
+    println!("{op}: mounted FAT16, same-stem JPG/RAF navigation both directions; exact original, embedded JPEG and preview bytes/EOF; protection {before:?} -> {after:?}");
+    if op == "verify" {
+        exercise_controls(&mut catalog, &mut files, root, &inputs);
+    } else {
+        fs::OpenOptions::new().write(true).create_new(true).open(&args[2]).unwrap().write_all(&image).unwrap();
+    }
+}

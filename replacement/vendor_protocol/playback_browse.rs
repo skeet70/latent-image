@@ -1,18 +1,21 @@
-//! Portable single-directory JPEG browsing. The caller supplies a catalog directory and may
-//! choose an initial frame; otherwise the final frame in catalog traversal order is selected.
+//! Portable single-directory JPG/RAF file browsing. The caller supplies a catalog directory
+//! and may choose an initial full filename; otherwise the final photo in catalog traversal
+//! order is selected. Same-stem JPG and RAF entries remain distinct.
 //! The queue-4 consumer and source workspace classify and prepare requests for the retained
 //! dispatcher; they do not identify a catalog directory or photo, or publish completion of
 //! a protection write. Those joins, key events and stock DCF ordering are not established here.
 
-use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern};
+use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern, Scan};
 use crate::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, FileHandle, OpenMode, SeekFrom};
 use crate::filesystem_runtime::SectorIo;
-use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata};
+use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata, ThumbRange};
 pub use crate::playback_navigation::Direction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhotoSource {
     Full,
+    /// The complete declared embedded JPEG byte range, when available (RAF).
+    Embedded,
     Preview,
 }
 
@@ -20,6 +23,7 @@ pub enum PhotoSource {
 pub enum PhotoError {
     Catalog(CatalogError),
     Media(MediaError),
+    EmbeddedUnavailable,
     PreviewUnavailable,
 }
 
@@ -35,22 +39,37 @@ impl From<FileError> for PhotoError {
     fn from(error: FileError) -> Self { Self::Media(MediaError::File(error)) }
 }
 
+// The extension chooses the metadata parser, not a proof of format or content.
+fn photo_format(name: &EntryName) -> Option<MediaFormat> {
+    match name.units() {
+        [.., 46, 74 | 106, 80 | 112, 71 | 103] => Some(MediaFormat::Jpeg),
+        [.., 46, 82 | 114, 65 | 97, 70 | 102] => Some(MediaFormat::Raf),
+        _ => None,
+    }
+}
+
+fn next_photo<I: SectorIo>(scan: &mut Scan<'_, '_, I>) -> Result<Option<Entry>, CatalogError> {
+    while let Some(entry) = scan.next()? {
+        if photo_format(&entry.name).is_some() { return Ok(Some(entry)); }
+    }
+    Ok(None)
+}
+
 /// The cursor owns only the selected name, never file metadata or a second catalog.
 pub struct PlaybackBrowse {
     directory: MediaPath,
-    images: Pattern,
     selected: Option<EntryName>,
 }
 
 impl PlaybackBrowse {
     pub fn open<I: SectorIo>(catalog: &mut Catalog<'_, I>, directory: MediaPath,
         initial: Option<&EntryName>) -> Result<Self, CatalogError> {
-        let mut browse = Self { directory, images: Pattern::parse("*.jpg")?, selected: None };
+        let mut browse = Self { directory, selected: None };
         if let Some(name) = initial {
             browse.select(catalog, name)?;
         } else {
-            let mut scan = catalog.scan(&directory, browse.images, EntryFilter::Files)?;
-            while let Some(entry) = scan.next()? {
+            let mut scan = catalog.scan(&directory, Pattern::all(), EntryFilter::Files)?;
+            while let Some(entry) = next_photo(&mut scan)? {
                 browse.selected = Some(entry.name);
             }
         }
@@ -59,7 +78,7 @@ impl PlaybackBrowse {
 
     fn image<I: SectorIo>(&self, catalog: &mut Catalog<'_, I>, name: &EntryName) -> Result<Entry, CatalogError> {
         let entry = catalog.resolve(&self.directory.join(name)?)?;
-        if entry.attributes.directory() || !self.images.matches(&entry.name) {
+        if entry.attributes.directory() || photo_format(&entry.name).is_none() {
             return Err(CatalogError::NotFound);
         }
         Ok(entry)
@@ -80,14 +99,14 @@ impl PlaybackBrowse {
     /// A missing current file is an error, not a boundary.
     pub fn step<I: SectorIo>(&mut self, catalog: &mut Catalog<'_, I>, direction: Direction) -> Result<Option<Entry>, CatalogError> {
         let Some(selected) = self.selected else { return Ok(None); };
-        let mut scan = catalog.scan(&self.directory, self.images, EntryFilter::Files)?;
+        let mut scan = catalog.scan(&self.directory, Pattern::all(), EntryFilter::Files)?;
         let mut previous = None;
         let adjacent = loop {
-            let Some(entry) = scan.next()? else { return Err(CatalogError::NotFound); };
+            let Some(entry) = next_photo(&mut scan)? else { return Err(CatalogError::NotFound); };
             if entry.name == selected {
                 break match direction {
                     Direction::Previous => previous,
-                    Direction::Next => scan.next()?,
+                    Direction::Next => next_photo(&mut scan)?,
                 };
             }
             if direction == Direction::Previous { previous = Some(entry); }
@@ -114,7 +133,8 @@ impl PlaybackBrowse {
     pub fn inspect_current<'a, I: SectorIo>(&'a self, catalog: &'a mut Catalog<'_, I>,
         files: &'a mut FileCpu, scratch: &mut [u8]) -> Result<SelectedPhoto<'a, I>, PhotoError> {
         let entry = self.current(catalog)?.ok_or(CatalogError::NotFound)?;
-        let information = media_parser::metadata(files, catalog, entry, MediaFormat::Jpeg, scratch)?;
+        let format = photo_format(&entry.name).ok_or(CatalogError::NotFound)?;
+        let information = media_parser::metadata(files, catalog, entry, format, scratch)?;
         Ok(SelectedPhoto { entry, information, files, io: catalog.io() })
     }
 }
@@ -127,18 +147,42 @@ pub struct SelectedPhoto<'a, I: SectorIo> {
     io: &'a mut I,
 }
 
+fn range_end(range: ThumbRange) -> Result<u32, MediaError> {
+    if range.bytes == 0 { return Err(MediaError::Malformed); }
+    range.offset.checked_add(range.bytes).ok_or(MediaError::SizeOverflow)
+}
+
 impl<I: SectorIo> SelectedPhoto<'_, I> {
     pub fn entry(&self) -> &Entry { &self.entry }
     pub fn information(&self) -> &MediaMetadata { &self.information }
 
-    /// Preview is available only if the parser validated an embedded thumbnail range.
+    /// The original file is always the full source. Embedded and preview
+    /// sources are available only when their complete declared byte ranges
+    /// fit in initialized file bytes. This does not validate decoded pixels.
     pub fn open_source(&mut self, source: PhotoSource) -> Result<PhotoReader<'_, I>, PhotoError> {
-        let preview = match source {
+        let range = match source {
             PhotoSource::Full => None,
+            PhotoSource::Embedded => Some(self.information.embedded_image.ok_or(PhotoError::EmbeddedUnavailable)?),
             PhotoSource::Preview => Some(self.information.thumbnail.ok_or(PhotoError::PreviewUnavailable)?),
         };
+        if let Some(range) = range {
+            let end = range_end(range)?;
+            if u64::from(end) > self.entry.size.0.min(self.entry.valid_size.0) {
+                return Err(MediaError::Truncated.into());
+            }
+            // The RAF parser deliberately accepts partial input and publishes
+            // declared ranges. A nested thumbnail must also fit inside the
+            // embedded JPEG declaration, even if that declaration is partial.
+            if source == PhotoSource::Preview {
+                if let Some(embedded) = self.information.embedded_image {
+                    if range.offset < embedded.offset || end > range_end(embedded)? {
+                        return Err(MediaError::Truncated.into());
+                    }
+                }
+            }
+        }
         let mut reader = PhotoReader::open(self.files, self.io, self.entry)?;
-        if let Some(range) = preview {
+        if let Some(range) = range {
             reader.files.seek(reader.io, reader.handle.unwrap(), SeekFrom::Start(u64::from(range.offset)))?;
             reader.remaining = Some(range.bytes);
         }
@@ -146,7 +190,7 @@ impl<I: SectorIo> SelectedPhoto<'_, I> {
     }
 }
 
-/// A read-only handle; a preview's EOF is the end of its validated byte range.
+/// A read-only handle; a ranged source's EOF is the end of its validated byte range.
 pub struct PhotoReader<'a, I: SectorIo> {
     files: &'a mut FileCpu,
     io: &'a mut I,
