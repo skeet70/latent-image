@@ -332,7 +332,7 @@ fn a_publication_consumed_one_frame_later_is_refused() {
 /// A display interrupt commit presenting image `image`.
 fn frame(image: u32) -> Call { Call { pending: 1, front: Some(FrontState { front: 1, image_address: image, shadow: 0 }), ..interrupt(Entry::CommitOne) } }
 
-fn vsync() -> Call { interrupt(Entry::CommitOne) }
+fn vsync() -> Call { Call { slots: vec![0; DRAIN_SLOTS], ..interrupt(Entry::CommitOne) } }
 
 fn sequence(reference: &[Call], subject: &[Call], bound: u64) -> FrameSequence { frame_sequence(reference, subject, &[], &[], bound) }
 
@@ -347,6 +347,46 @@ fn the_same_frames_landing_within_the_bound_compare_equal() {
     let compared = sequence(&reference, &subject, 1);
     assert!(compared.equal());
     assert_eq!(compared.frames.slips, [1, 0, 0]);
+}
+
+#[test]
+fn an_unobserved_or_unreturned_commit_is_not_an_idle_vsync() {
+    let unreturned = Call { returned: false, ..vsync() };
+    let unsampled = Call { slots: Vec::new(), ..vsync() };
+    assert!(idle_vsync(&vsync()));
+    for call in [unreturned, unsampled] {
+        assert!(!idle_vsync(&call));
+        let compared = sequence(&[frame(1)], &[frame(1), call], 1);
+        assert!(compared.tail.is_some());
+        assert!(!compared.equal());
+    }
+}
+
+#[test]
+fn identical_presenting_commits_are_still_distinct_events() {
+    let same = frame(1);
+    let compared = sequence(&[same.clone()], &[same.clone(), same], 4);
+    assert!(compared.frames.findings.contains(&SequenceFinding::Count { reference: 1, subject: 2 }));
+    assert!(!compared.equal());
+}
+
+#[test]
+fn input_epoch_requires_a_presenting_commit_wholly_before_or_after_the_input() {
+    let at = |instructions, call: Call| Call { instructions, ..call };
+    let reference = [at([90, 99], frame(1)), at([101, 110], frame(2))];
+    let after = [at([80, 98], frame(1)), at([102, 111], frame(2))];
+    assert!(frame_sequence(&reference, &after, &[100], &[100], 1).equal());
+    for span in [[90, 101], [90, 100], [100, 101]] {
+        let subject = [at(span, frame(1)), at([101, 110], frame(2))];
+        let compared = frame_sequence(&reference, &subject, &[100], &[100], 1);
+        assert!(compared.reference_input_overlaps.is_empty());
+        assert_eq!(compared.subject_input_overlaps, [InputOverlap { frame: 0, input: 0, input_instructions: 100, commit: span }]);
+        assert!(!compared.equal());
+        // Even matching ambiguous receipts cannot prove a common epoch.
+        let both = frame_sequence(&subject, &subject, &[100], &[100], 1);
+        assert_eq!(both.reference_input_overlaps, both.subject_input_overlaps);
+        assert!(!both.equal());
+    }
 }
 
 #[test]

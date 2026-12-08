@@ -359,7 +359,7 @@ fn drive() -> Result<(), String> {
         _ => return Err("observed preparation requires both board-clock schedules".into()),
     };
     let stimuli = match route_phase_shift()? {
-        Some(shift) if stimuli.clock() == StimulusClock::BoardTicks => stimuli.with_phase_shift(shift),
+        Some(shift) if stimuli.clock() == StimulusClock::BoardTicks => stimuli.with_phase_shift(shift)?,
         Some(_) => return Err("a phase shift needs a board-tick schedule".into()),
         None => stimuli,
     };
@@ -409,8 +409,8 @@ fn schedule_from_summary(bytes: &[u8]) -> Result<TickSchedule<Stimulus>, String>
     #[derive(Deserialize)]
     struct Receipt<'a> { #[serde(borrow)] stimuli: &'a serde_json::value::RawValue }
     let receipt: Receipt<'_> = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
-    Ok(TickSchedule::parse(receipt.stimuli.get().as_bytes())?
-        .widened(SCANNED_HOLD_TICKS, |stimulus| matches!(stimulus, Stimulus::Press { .. } | Stimulus::Release { .. })))
+    TickSchedule::parse(receipt.stimuli.get().as_bytes())?
+        .widened(SCANNED_HOLD_TICKS, |stimulus| matches!(stimulus, Stimulus::Press { .. } | Stimulus::Release { .. }))
 }
 fn schedule(input: &Path, output: &Path) -> Result<(), String> {
     let schedule = schedule_from_summary(&read(input)?)?;

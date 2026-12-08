@@ -56,3 +56,19 @@ fn an_input_that_produces_no_frame_stops_at_the_bound() {
     assert_eq!(await_event(&mut display, FRAME_WAIT_LIMIT), Ok(EventWait { waits: FRAME_WAIT_LIMIT, event: None }));
     assert_eq!(display.step, FRAME_WAIT_LIMIT as usize);
 }
+
+#[test]
+fn a_last_poll_event_is_valid_but_a_legacy_last_poll_receipt_is_ambiguous() {
+    let mut frames = vec![Some("old"); FRAME_WAIT_LIMIT as usize - 1];
+    frames.extend([Some("new"), Some("new")]);
+    let mut display = Display::new(Some("old"), &frames);
+    assert_eq!(await_event(&mut display, FRAME_WAIT_LIMIT).unwrap().require(), Ok((FRAME_WAIT_LIMIT, "new".into())));
+    assert!(checkpoint_wait_admitted(RECEIPT_SCHEMA, FRAME_WAIT_LIMIT));
+    assert!(!checkpoint_wait_admitted(LEGACY_RECEIPT_SCHEMA, FRAME_WAIT_LIMIT));
+    assert!(checkpoint_wait_admitted(LEGACY_RECEIPT_SCHEMA, FRAME_WAIT_LIMIT - 1));
+    assert!(!checkpoint_wait_admitted(RECEIPT_SCHEMA, FRAME_WAIT_LIMIT + 1));
+    assert!(!checkpoint_wait_admitted(LEGACY_RECEIPT_SCHEMA, 0));
+    assert!(!checkpoint_wait_admitted(RECEIPT_SCHEMA, 0));
+    let mut timeout = Display::new(Some("old"), &[Some("old"); FRAME_WAIT_LIMIT as usize + 1]);
+    assert!(await_event(&mut timeout, FRAME_WAIT_LIMIT).unwrap().require().is_err());
+}

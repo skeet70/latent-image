@@ -13,9 +13,9 @@ use fujimod_xm1::guest::RouteKey;
 use fujimod_xm1::machine::{Machine, RunOutcome};
 use fujimod_xm1::event_sequence::SequenceFinding;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
-use fujimod_xm1::stimulus::{Deadline, GuestEvent, PhaseShift, ReachedPoint, Stimuli, await_event};
+use fujimod_xm1::stimulus::{Deadline, GuestEvent, PhaseShift, ReachedPoint, Stimuli, StimulusClock, await_event, validate_reached_phases};
 use scanout_pair_laws::*;
-use scanout_pair_route::{FRAME_WAIT_LIMIT, FrameAnchor};
+use scanout_pair_route::{FRAME_WAIT_LIMIT, FrameAnchor, LEGACY_RECEIPT_SCHEMA, RECEIPT_SCHEMA, checkpoint_wait_admitted};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -37,8 +37,6 @@ const KEY_HOLD: u64 = 8_000_000;
 const FRAME_WAIT: u64 = 1_000_000;
 /// Board ticks between display interrupts.
 const VSYNC_TICKS: u64 = 400_000;
-/// Receipts whose route inputs are anchored to presented frames.
-const RECEIPT_SCHEMA: u32 = 4;
 
 fn require(condition: bool, reason: &str) -> Result<(), String> { if condition { Ok(()) } else { Err(reason.into()) } }
 
@@ -477,14 +475,13 @@ impl Run<'_> {
         Ok(FrameAnchor::after(before))
     }
 
-    /// Records a checkpoint once `anchor`'s frame is produced, or as it stands after `FRAME_WAIT_LIMIT` wait steps.
+    /// Records a checkpoint only once `anchor`'s actual frame event occurs.
     fn checkpoint(&mut self, label: String, anchor: FrameAnchor) -> Result<(), String> {
         self.anchor = anchor;
-        let wait = await_event(self, FRAME_WAIT_LIMIT)?;
-        let frame_sha256 = match wait.event { Some(frame) => Some(frame), None => self.presented()? };
+        let (waits, frame) = await_event(self, FRAME_WAIT_LIMIT)?.require().map_err(|error| format!("{label}: {error}"))?;
         let machine = &self.machine;
         let engine = selected_engine([machine.word(u64::from(SELECTION + 0x10))?, machine.word(u64::from(SELECTION + 0x28))?]);
-        let checkpoint = Checkpoint { label, waits: wait.waits, menu: menu(machine)?, frame_sha256, front: front_state(machine, engine)? };
+        let checkpoint = Checkpoint { label, waits, menu: menu(machine)?, frame_sha256: Some(frame), front: front_state(machine, engine)? };
         self.checkpoints.push(checkpoint);
         Ok(())
     }
@@ -540,12 +537,12 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
     machine.traces.stop_labels = [LABEL.into()].into_iter().collect();
     let observer = Observer { body: inputs.body, calls: Vec::new(), open: [Vec::new(), Vec::new()], unattributed: Vec::new(), guard: Guard::default(), armed };
     let stimuli = Stimuli::guest_events(&machine);
-    let stimuli = match inputs.phase_shift { Some(shift) => stimuli.with_phase_shift(shift), None => stimuli };
+    let stimuli = match inputs.phase_shift { Some(shift) => stimuli.with_phase_shift(shift)?, None => stimuli };
     let mut run = Run {
         inputs, machine, observer, watch: None, maps, points: Vec::new(), checkpoints: Vec::new(), stimuli, anchor: FrameAnchor::after(None),
     };
     run.begin()?;
-    let result = run.route();
+    let result = run.route().and_then(|()| run.stimuli.require_complete());
     let drained = run.drain(false);
     let Run { machine, observer, points, checkpoints, stimuli, .. } = run;
     let mut carriers_match = true;
@@ -603,9 +600,20 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     let mut reasons = Vec::new();
     if stock.role != Role::Stock || stock.phase_shift.is_some() { reasons.push("the reference is not the unshifted stock role".to_owned()); }
     if other.role == Role::Stock && other.phase_shift.is_none() { reasons.push("the subject is neither owned nor shifted stock".to_owned()); }
-    if stock.schema != RECEIPT_SCHEMA || other.schema != RECEIPT_SCHEMA { reasons.push("a receipt predates frame-anchored route inputs".to_owned()); }
     for (name, role) in [("reference", stock), ("subject", other)] {
         if !role.complete { reasons.push(format!("{name} role is incomplete: {:?}", role.error)); }
+        if !matches!(role.schema, LEGACY_RECEIPT_SCHEMA | RECEIPT_SCHEMA) {
+            reasons.push(format!("{name} receipt lacks a supported frame-anchored route schema"));
+        }
+        if role.checkpoints.iter().any(|checkpoint| !checkpoint_wait_admitted(role.schema, checkpoint.waits)) {
+            reasons.push(format!("{name} receipt has an absent or ambiguous checkpoint frame event"));
+        }
+        if role.phase_shift.is_some_and(|shift| shift.period() != VSYNC_TICKS) {
+            reasons.push(format!("{name} receipt declares a phase period other than the display clock"));
+        }
+        if let Err(error) = validate_reached_phases(StimulusClock::GuestEvent, role.phase_shift, &role.inputs) {
+            reasons.push(format!("{name} receipt: {error}"));
+        }
     }
     let keys = |role: &Receipt| role.inputs.iter().map(|point| point.stimulus).collect::<Vec<_>>();
     if (stock.run_sha256.as_str(), stock.rom_sha256.as_str()) != (other.run_sha256.as_str(), other.rom_sha256.as_str()) || keys(stock) != keys(other) {
@@ -625,10 +633,13 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
     if !unattributed_equal { reasons.push("retained display-bank writes differ".into()); }
     let sequence = frame_sequence(&reference.calls, &subject.calls, &input_instructions(stock), &input_instructions(other), bound);
     if !sequence.equal() { reasons.push("the presented frame sequences differ".into()); }
+    if !sequence.reference_input_overlaps.is_empty() || !sequence.subject_input_overlaps.is_empty() {
+        reasons.push("a presenting commit crosses or is tied to a route input".into());
+    }
     let (stock_costs, other_costs) = (frame_costs(&reference.calls), frame_costs(&subject.calls));
-    let offsets: Vec<Option<i64>> = stock_costs.iter().zip(&other_costs)
-        .map(|(stock, other)| stock.zip(*other).map(|(stock, other)| other as i64 - stock as i64)).collect();
-    let known: Vec<i64> = offsets.iter().flatten().copied().collect();
+    let offsets: Vec<Option<i128>> = stock_costs.iter().zip(&other_costs)
+        .map(|(stock, other)| stock.zip(*other).map(|(stock, other)| i128::from(other) - i128::from(stock))).collect();
+    let known: Vec<i128> = offsets.iter().flatten().copied().collect();
     let heads = |calls: &[Call]| calls.iter().filter(|call| call.head && call.returned).count();
     let drained = |calls: &[Call]| calls.iter().filter(|call| call.head).map(|call| call.callbacks.len()).sum::<usize>();
     let summary = |role: &Receipt, calls: &[Call], findings: &[Finding], costs: &[Option<u64>]| serde_json::json!({
@@ -644,7 +655,7 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
         "schema": 3, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
         "frame_sequence": sequence, "largest_slip": sequence.largest_slip(),
         "frame_cost_offsets": { "per_frame": offsets, "min": known.iter().min(), "max": known.iter().max(),
-            "mean": if known.is_empty() { None } else { Some(known.iter().sum::<i64>() as f64 / known.len() as f64) } },
+            "mean": if known.is_empty() { None } else { Some(known.iter().sum::<i128>() as f64 / known.len() as f64) } },
         "reference": summary(stock, &reference.calls, &stock_laws, &stock_costs), "subject": summary(other, &subject.calls, &other_laws, &other_costs),
         "checkpoints": stock.checkpoints.len(), "checkpoints_equal": checkpoints_equal, "unattributed_writes_equal": unattributed_equal,
         "stack_excess_bytes": stack_excess(&reference.calls, &subject.calls),
@@ -665,7 +676,8 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
     let (stock_inputs, shifted_inputs) = (input_instructions(&stock.receipt), input_instructions(&shifted.receipt));
     let slips = frame_sequence(&stock.calls, &shifted.calls, &stock_inputs, &shifted_inputs, bound).frames.slips;
     let frame = (slips.len() / 2..slips.len()).find(|frame| slips[*frame] >= 0).ok_or("no frame to hold")?;
-    let held = held_frame(&shifted.calls, frame, bound + 1).ok_or("the held frame is absent")?;
+    let held_vsyncs = bound.checked_add(1).ok_or("held-frame control exceeds the period range")?;
+    let held = held_frame(&shifted.calls, frame, held_vsyncs).ok_or("the held frame is absent")?;
     let held_sequence = frame_sequence(&stock.calls, &held, &stock_inputs, &shifted_inputs, bound);
     let held_detected = held_sequence.frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::BeyondBound { .. }));
     let positive = check(&stock, &observed(Path::new(&arguments[3]))?, bound);
@@ -677,7 +689,7 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
     };
     let controls = serde_json::json!({
         "register-order": control(&arguments[4], "register-sequence")?, "skipped-drain": control(&arguments[5], "drain")?,
-        "held-frame": { "frame": frame, "held_vsyncs": bound + 1, "detected": held_detected, "frame_sequence": held_sequence },
+        "held-frame": { "frame": frame, "held_vsyncs": held_vsyncs, "detected": held_detected, "frame_sequence": held_sequence },
     });
     let qualified = validated && held_detected && positive["verdict"] == "equal"
         && ["register-order", "skipped-drain"].iter().all(|name| controls[name]["returned"] == true && controls[name]["detected"] == true);

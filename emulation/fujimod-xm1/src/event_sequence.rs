@@ -27,18 +27,19 @@ pub enum SequenceFinding<D> {
     Count { reference: usize, subject: usize },
     /// An event followed a different stimulus in the two roles.
     Stimulus { index: usize, reference: usize, subject: usize },
-    BeyondBound { index: usize, slip: i64, bound: u64 },
+    BeyondBound { index: usize, slip: i128, bound: u64 },
     /// The slip rose at two consecutive events.
-    Growing { index: usize, slips: [i64; 3] },
+    Growing { index: usize, slips: [i128; 3] },
 }
 
 /// `slips` are the subject's landing period minus the reference's, per paired event.
+/// A difference between two u64 periods needs the full signed range of i128.
 #[derive(Debug, Eq, PartialEq, Serialize)]
-pub struct SequenceComparison<D> { pub events: usize, pub slips: Vec<i64>, pub findings: Vec<SequenceFinding<D>> }
+pub struct SequenceComparison<D> { pub events: usize, pub slips: Vec<i128>, pub findings: Vec<SequenceFinding<D>> }
 
 impl<D> SequenceComparison<D> {
     pub fn equal(&self) -> bool { self.findings.is_empty() }
-    pub fn largest_slip(&self) -> u64 { self.slips.iter().map(|slip| slip.unsigned_abs()).max().unwrap_or(0) }
+    pub fn largest_slip(&self) -> u64 { self.slips.iter().map(|slip| slip.unsigned_abs() as u64).max().unwrap_or(0) }
 }
 
 pub fn compare<L: EventLaw>(law: &mut L, reference: &[Timed<L::Event>], subject: &[Timed<L::Event>], bound: u64) -> SequenceComparison<L::Difference> {
@@ -48,12 +49,12 @@ pub fn compare<L: EventLaw>(law: &mut L, reference: &[Timed<L::Event>], subject:
         findings.push(SequenceFinding::Content { index, difference });
     }
     if reference.len() != subject.len() { findings.push(SequenceFinding::Count { reference: reference.len(), subject: subject.len() }); }
-    let slips: Vec<i64> = reference.iter().zip(subject).map(|(left, right)| right.landing.period as i64 - left.landing.period as i64).collect();
+    let slips: Vec<i128> = reference.iter().zip(subject).map(|(left, right)| i128::from(right.landing.period) - i128::from(left.landing.period)).collect();
     for (index, (left, right)) in reference.iter().zip(subject).enumerate() {
         if left.landing.stimulus != right.landing.stimulus {
             findings.push(SequenceFinding::Stimulus { index, reference: left.landing.stimulus, subject: right.landing.stimulus });
         }
-        if slips[index].unsigned_abs() > bound { findings.push(SequenceFinding::BeyondBound { index, slip: slips[index], bound }); }
+        if slips[index].unsigned_abs() > u128::from(bound) { findings.push(SequenceFinding::BeyondBound { index, slip: slips[index], bound }); }
     }
     if let Some(index) = (2..slips.len()).find(|index| slips[index - 2] < slips[index - 1] && slips[index - 1] < slips[*index]) {
         findings.push(SequenceFinding::Growing { index, slips: [slips[index - 2], slips[index - 1], slips[index]] });
@@ -133,5 +134,32 @@ mod tests {
     fn an_event_after_a_different_stimulus_is_refused() {
         let comparison = compared(&[('a', 0, 0), ('b', 1, 0)], &[('a', 0, 0), ('b', 0, 1)], 1);
         assert_eq!(comparison.findings, [SequenceFinding::Stimulus { index: 1, reference: 1, subject: 0 }]);
+    }
+
+    #[test]
+    fn full_width_periods_preserve_signed_order_bounds_and_exact_json() {
+        let max = u64::MAX;
+        let exact = i128::from(max);
+        let reference = [('a', 0, max), ('b', 0, max), ('c', 0, 0)];
+        let subject = [('a', 0, 0), ('b', 0, max), ('c', 0, max)];
+        let comparison = compared(&reference, &subject, max - 1);
+        assert_eq!(comparison.slips, [-exact, 0, exact]);
+        assert_eq!(comparison.largest_slip(), max);
+        assert_eq!(comparison.findings, [
+            SequenceFinding::BeyondBound { index: 0, slip: -exact, bound: max - 1 },
+            SequenceFinding::BeyondBound { index: 2, slip: exact, bound: max - 1 },
+            SequenceFinding::Growing { index: 2, slips: [-exact, 0, exact] },
+        ]);
+        let report = serde_json::json!({"sequence": comparison, "largest_slip": comparison.largest_slip()});
+        let parsed: serde_json::Value = serde_json::from_str(&serde_json::to_string(&report).unwrap()).unwrap();
+        assert_eq!(parsed["largest_slip"].as_u64(), Some(max));
+        for (index, expected) in [-exact, 0, exact].into_iter().enumerate() {
+            assert_eq!(parsed["sequence"]["slips"][index].as_number().unwrap().to_string(), expected.to_string());
+            assert_eq!(parsed["sequence"]["findings"][2]["slips"][index].as_number().unwrap().to_string(), expected.to_string());
+        }
+        assert_eq!(parsed["sequence"]["findings"][0]["slip"].as_number().unwrap().to_string(), (-exact).to_string());
+        assert_eq!(parsed["sequence"]["findings"][1]["slip"].as_u64(), Some(max));
+        assert!(compared(&[('a', 0, max)], &[('a', 0, 0)], max).equal());
+        assert_eq!(compared(&[('a', 0, max - 1)], &[('a', 0, max)], 0).slips, [1]);
     }
 }

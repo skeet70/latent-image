@@ -53,6 +53,15 @@ pub trait GuestEvent {
 #[derive(Debug, Eq, PartialEq)]
 pub struct EventWait<E> { pub waits: u32, pub event: Option<E> }
 
+impl<E> EventWait<E> {
+    /// A route that requires a guest event must not substitute a sampled
+    /// fallback state for a timeout. An event on the last poll is success.
+    pub fn require(self) -> Result<(u32, E), String> {
+        self.event.map(|event| (self.waits, event))
+            .ok_or_else(|| format!("guest event not observed after {} wait steps", self.waits))
+    }
+}
+
 /// Waits at most `limit` steps for the role's guest event.
 pub fn await_event<R: GuestEvent>(source: &mut R, limit: u32) -> Result<EventWait<R::Event>, String> {
     let mut waits = 0;
@@ -117,16 +126,22 @@ impl<S> TickSchedule<S> {
 
     /// Delays each point that follows one `opens` matches, and every later point with it, until it
     /// comes at least `gap` ticks after that point.
-    pub fn widened(self, gap: u64, opens: impl Fn(&S) -> bool) -> Self {
-        let mut shift = 0;
-        let mut floor: Option<u64> = None;
-        Self(self.0.into_iter().map(|point| {
-            let scheduled = point.tick.0 + shift;
-            let tick = floor.map_or(scheduled, |floor| scheduled.max(floor));
+    pub fn widened(mut self, gap: u64, opens: impl Fn(&S) -> bool) -> Result<Self, String> {
+        let mut shift = 0u64;
+        let mut previous_open: Option<u64> = None;
+        for point in &mut self.0 {
+            let scheduled = point.tick.0.checked_add(shift).ok_or("widened tick schedule overflows")?;
+            let tick = match previous_open {
+                Some(previous) => scheduled.max(previous.checked_add(gap).ok_or("widened tick schedule overflows")?),
+                None => scheduled,
+            };
+            // scheduled already includes shift, so the new shift is bounded
+            // by this tick even when earlier widening accumulated.
             shift += tick - scheduled;
-            floor = opens(&point.stimulus).then_some(tick + gap);
-            ScheduledPoint { stimulus: point.stimulus, tick: TickOrdinal(tick) }
-        }).collect())
+            previous_open = opens(&point.stimulus).then_some(tick);
+            point.tick = TickOrdinal(tick);
+        }
+        Ok(self)
     }
 }
 
@@ -143,6 +158,32 @@ pub struct ReachedPoint<S> {
     pub stimulus: S,
     pub tick: TickOrdinal,
     pub instructions: u64,
+    /// Role-local due tick before the explicitly applied phase delay. Absent
+    /// for unshifted points and in historical receipts without this evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase_due_tick: Option<TickOrdinal>,
+}
+
+/// Check the realized phase delay independently for a role's recorded
+/// stimuli. A dependent clock arms after its previous point; a board-tick
+/// schedule instead offsets absolute scheduled ordinals.
+pub fn validate_reached_phases<S>(clock: StimulusClock, shift: Option<PhaseShift>, points: &[ReachedPoint<S>]) -> Result<(), String> {
+    let mut previous_tick = TickOrdinal(0);
+    let mut previous_instructions = 0;
+    for (index, point) in points.iter().enumerate() {
+        if point.tick < previous_tick || point.instructions < previous_instructions {
+            return Err(format!("stimulus {index} precedes its predecessor"));
+        }
+        match (shift, point.phase_due_tick) {
+            (None, None) => (),
+            (Some(shift), Some(due)) if due.0.checked_add(shift.ticks()) == Some(point.tick.0)
+                && (clock == StimulusClock::BoardTicks || due >= previous_tick) => (),
+            _ => return Err(format!("stimulus {index} has no valid role-local phase evidence")),
+        }
+        previous_tick = point.tick;
+        previous_instructions = point.instructions;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -199,25 +240,36 @@ pub struct Stimuli<S> {
     origin: Origin,
     reached: Vec<ReachedPoint<S>>,
     phase_shift: Option<PhaseShift>,
+    armed_phase: Option<TickOrdinal>,
 }
 
 impl<S: Clone + Debug + PartialEq> Stimuli<S> {
     /// The instruction clock, counting from the machine's current state.
     pub fn instructions(machine: &Machine) -> Self {
-        Self { timing: Timing::Instructions, origin: origin(machine), reached: Vec::new(), phase_shift: None }
+        Self::new(Timing::Instructions, origin(machine))
     }
 
     /// The board-tick clock, counting from the machine's current state.
     pub fn board_ticks(machine: &Machine, schedule: TickSchedule<S>) -> Self {
-        Self { timing: Timing::BoardTicks(schedule), origin: origin(machine), reached: Vec::new(), phase_shift: None }
+        Self::new(Timing::BoardTicks(schedule), origin(machine))
     }
 
     /// The guest-event clock, counting from the machine's current state.
     pub fn guest_events(machine: &Machine) -> Self {
-        Self { timing: Timing::GuestEvent, origin: origin(machine), reached: Vec::new(), phase_shift: None }
+        Self::new(Timing::GuestEvent, origin(machine))
     }
 
-    pub fn with_phase_shift(self, phase_shift: PhaseShift) -> Self { Self { phase_shift: Some(phase_shift), ..self } }
+    fn new(timing: Timing<S>, origin: Origin) -> Self {
+        Self { timing, origin, reached: Vec::new(), phase_shift: None, armed_phase: None }
+    }
+
+    pub fn with_phase_shift(mut self, phase_shift: PhaseShift) -> Result<Self, String> {
+        if self.phase_shift.is_some() || !self.reached.is_empty() {
+            return Err("phase shift must be declared once before firing any stimulus".into());
+        }
+        self.phase_shift = Some(phase_shift);
+        Ok(self)
+    }
 
     pub fn phase_shift(&self) -> Option<PhaseShift> { self.phase_shift }
 
@@ -236,50 +288,89 @@ impl<S: Clone + Debug + PartialEq> Stimuli<S> {
     /// When the next point is due: `budget` instructions from now on the instruction and
     /// guest-event clocks, its scheduled tick plus any phase shift on the board-tick clock.
     pub fn deadline(&self, machine: &Machine, budget: u64) -> Result<Deadline, String> {
+        self.deadline_at(machine.instructions(), budget)
+    }
+
+    fn deadline_at(&self, instructions: u64, budget: u64) -> Result<Deadline, String> {
         match &self.timing {
-            Timing::Instructions | Timing::GuestEvent => machine.instructions().checked_add(budget).map(Deadline::instructions)
+            Timing::Instructions | Timing::GuestEvent => instructions.checked_add(budget).map(Deadline::instructions)
                 .ok_or_else(|| "instruction deadline overflows".into()),
             Timing::BoardTicks(TickSchedule(points)) => {
                 let point = points.get(self.reached.len()).ok_or("the tick schedule has no point left")?;
-                self.origin.board_tick.checked_add(point.tick.0 + self.shift_ticks()).map(Deadline::board_tick)
+                let tick = self.shifted_tick(point.tick)?;
+                self.origin.board_tick.checked_add(tick.0).map(Deadline::board_tick)
                     .ok_or_else(|| "board tick deadline overflows".into())
             }
         }
     }
 
-    /// On the instruction and guest-event clocks, where a point that is due now fires under the
-    /// phase shift; `None` without a shift and on the board-tick clock, whose deadline carries it.
-    pub fn phase_deadline(&self, machine: &Machine) -> Result<Option<Deadline>, String> {
+    /// Arm the next instruction/guest-event point when its own budget/event
+    /// is due. Reach must realize this exact deadline once. Board-clock
+    /// schedules already carry their shift in the scheduled deadline.
+    pub fn phase_deadline(&mut self, machine: &Machine) -> Result<Option<Deadline>, String> {
+        self.phase_deadline_at(machine.session.board.now())
+    }
+
+    fn phase_deadline_at(&mut self, board_tick: u64) -> Result<Option<Deadline>, String> {
         match (&self.timing, self.phase_shift) {
             (Timing::BoardTicks(_), _) | (_, None) => Ok(None),
-            (_, Some(shift)) => machine.session.board.now().checked_add(shift.ticks).map(|tick| Some(Deadline::board_tick(tick)))
-                .ok_or_else(|| "phase deadline overflows".into()),
+            (_, Some(shift)) => {
+                if self.armed_phase.is_some() { return Err("the next stimulus phase is already armed".into()); }
+                let due = self.relative_tick(board_tick)?;
+                let end = board_tick.checked_add(shift.ticks()).ok_or("phase deadline overflows")?;
+                self.armed_phase = Some(due);
+                Ok(Some(Deadline::board_tick(end)))
+            }
         }
     }
 
     fn shift_ticks(&self) -> u64 { self.phase_shift.map_or(0, PhaseShift::ticks) }
 
-    /// Records the next point at the machine's current state. On the board-tick clock it must be
-    /// the scheduled stimulus at its scheduled tick plus any phase shift.
+    fn shifted_tick(&self, tick: TickOrdinal) -> Result<TickOrdinal, String> {
+        tick.0.checked_add(self.shift_ticks()).map(TickOrdinal).ok_or_else(|| "shifted board tick overflows".into())
+    }
+
+    fn relative_tick(&self, board_tick: u64) -> Result<TickOrdinal, String> {
+        board_tick.checked_sub(self.origin.board_tick).map(TickOrdinal).ok_or_else(|| "board tick precedes the stimulus origin".into())
+    }
+
+    /// Record the next point only at its scheduled or explicitly armed
+    /// shifted tick; unshifted dependent clocks record where they fire.
     pub fn reach(&mut self, machine: &Machine, stimulus: S) -> Result<(), String> {
-        let tick = self.tick(machine);
-        if let Timing::BoardTicks(TickSchedule(points)) = &self.timing {
-            let index = self.reached.len();
-            let point = points.get(index).ok_or_else(|| format!("point {index} ({stimulus:?}) is past the tick schedule"))?;
-            if point.stimulus != stimulus {
-                return Err(format!("point {index}: the schedule fires {:?}, the scenario {stimulus:?}", point.stimulus));
+        self.reach_at(machine.session.board.now(), machine.instructions(), stimulus)
+    }
+
+    fn reach_at(&mut self, board_tick: u64, instructions: u64, stimulus: S) -> Result<(), String> {
+        let tick = self.relative_tick(board_tick)?;
+        let phase_due_tick = match &self.timing {
+            Timing::BoardTicks(TickSchedule(points)) => {
+                let index = self.reached.len();
+                let point = points.get(index).ok_or_else(|| format!("point {index} ({stimulus:?}) is past the tick schedule"))?;
+                if point.stimulus != stimulus {
+                    return Err(format!("point {index}: the schedule fires {:?}, the scenario {stimulus:?}", point.stimulus));
+                }
+                let due = self.shifted_tick(point.tick)?;
+                if due != tick {
+                    return Err(format!("point {index} ({stimulus:?}) is at tick {} instead of {}", tick.0, due.0));
+                }
+                self.phase_shift.map(|_| point.tick)
             }
-            let due = TickOrdinal(point.tick.0 + self.shift_ticks());
-            if due != tick {
-                return Err(format!("point {index} ({stimulus:?}) is at tick {} instead of {}", tick.0, due.0));
+            _ if self.phase_shift.is_some() => {
+                let armed = self.armed_phase.ok_or("stimulus phase is not armed")?;
+                let due = self.shifted_tick(armed)?;
+                if due != tick { return Err(format!("shifted stimulus is at tick {} instead of {}", tick.0, due.0)); }
+                Some(armed)
             }
-        }
-        self.reached.push(ReachedPoint { stimulus, tick, instructions: machine.instructions() });
+            _ => None,
+        };
+        self.armed_phase = None;
+        self.reached.push(ReachedPoint { stimulus, tick, instructions, phase_due_tick });
         Ok(())
     }
 
-    /// Fails when a board-tick run left scheduled points unreached.
+    /// Fails when a run left a scheduled point or an armed phase unfired.
     pub fn require_complete(&self) -> Result<(), String> {
+        if self.armed_phase.is_some() { return Err("the run left one stimulus phase armed but unfired".into()); }
         match &self.timing {
             Timing::BoardTicks(TickSchedule(points)) if points.len() > self.reached.len() => Err(format!(
                 "the run reached {} of {} scheduled points", self.reached.len(), points.len())),
@@ -406,11 +497,85 @@ mod tests {
     #[test]
     fn widening_delays_short_gaps_after_a_release_and_everything_after_them() {
         let plan = [("press", 0), ("release", 1_000), ("press", 1_100), ("release", 3_000), ("press", 4_000), ("release", 5_000), ("end", 5_200)];
-        let widened = schedule(&plan).widened(500, |stimulus| stimulus == "release");
+        let widened = schedule(&plan).widened(500, |stimulus| stimulus == "release").unwrap();
         assert_eq!(widened, schedule(&[("press", 0), ("release", 1_000), ("press", 1_500), ("release", 3_400), ("press", 4_400),
             ("release", 5_400), ("end", 5_900)]));
         assert_eq!(TickSchedule::<String>::parse(&serde_json::to_vec(&widened).unwrap()).unwrap(), widened);
-        assert_eq!(schedule(&plan).widened(0, |_| true), schedule(&plan));
+        assert_eq!(schedule(&plan).widened(0, |_| true).unwrap(), schedule(&plan));
+    }
+
+    #[test]
+    fn widened_and_shifted_schedule_endpoints_never_wrap() {
+        let max = u64::MAX;
+        assert!(schedule(&[("open", max - 1), ("next", max)]).widened(2, |s| s == "open").is_err());
+        assert!(schedule(&[("open", 0), ("next", 1), ("end", max)]).widened(2, |s| s == "open").is_err());
+        // No next point means no required gap, even at the maximum tick.
+        assert_eq!(schedule(&[("end", max)]).widened(1, |_| true).unwrap(), schedule(&[("end", max)]));
+        let origin = Origin { board_tick: 10, instructions: 0 };
+        let shift = PhaseShift::new(2, 3).unwrap();
+        let shifted = Stimuli::new(Timing::BoardTicks(schedule(&[("end", max - 1)])), origin).with_phase_shift(shift).unwrap();
+        assert!(shifted.deadline_at(0, 1).is_err());
+        let mut shifted = shifted;
+        assert!(shifted.reach_at(max, 1, "end".into()).is_err());
+        let absolute_overflow = Stimuli::new(Timing::BoardTicks(schedule(&[("end", max - 2)])), origin).with_phase_shift(shift).unwrap();
+        assert!(absolute_overflow.deadline_at(0, 1).is_err());
+    }
+
+    #[test]
+    fn a_board_schedule_offsets_absolute_due_ticks_without_rearming_or_accumulating() {
+        let origin = Origin { board_tick: 100, instructions: 0 };
+        let shift = PhaseShift::new(15, 40).unwrap();
+        let plan = schedule(&[("first", 0), ("second", 10)]);
+        let mut stimuli = Stimuli::new(Timing::BoardTicks(plan), origin).with_phase_shift(shift).unwrap();
+        assert_eq!(stimuli.phase_deadline_at(100).unwrap(), None);
+        assert_eq!(stimuli.deadline_at(0, 1).unwrap(), Deadline::board_tick(115));
+        assert!(stimuli.reach_at(114, 1, "first".into()).is_err());
+        stimuli.reach_at(115, 2, "first".into()).unwrap();
+        assert_eq!(stimuli.deadline_at(2, 1).unwrap(), Deadline::board_tick(125));
+        stimuli.reach_at(125, 3, "second".into()).unwrap();
+        stimuli.require_complete().unwrap();
+        let points = stimuli.receipt().points;
+        assert_eq!(points.iter().map(|p| p.phase_due_tick).collect::<Vec<_>>(), [Some(TickOrdinal(0)), Some(TickOrdinal(10))]);
+        assert_eq!(points.iter().map(|p| p.tick).collect::<Vec<_>>(), [TickOrdinal(15), TickOrdinal(25)]);
+        validate_reached_phases(StimulusClock::BoardTicks, Some(shift), points).unwrap();
+        assert!(validate_reached_phases(StimulusClock::GuestEvent, Some(shift), points).is_err());
+    }
+
+    #[test]
+    fn a_dependent_phase_must_be_armed_once_and_reached_at_its_own_deadline() {
+        for timing in [Timing::Instructions, Timing::GuestEvent] {
+            let origin = Origin { board_tick: 100, instructions: 0 };
+            let shift = PhaseShift::new(15, 40).unwrap();
+            let mut stimuli = Stimuli::<String>::new(timing, origin).with_phase_shift(shift).unwrap();
+            assert!(stimuli.reach_at(200, 1, "early".into()).is_err());
+            assert_eq!(stimuli.phase_deadline_at(200).unwrap(), Some(Deadline::board_tick(215)));
+            assert!(stimuli.phase_deadline_at(205).is_err());
+            assert!(stimuli.reach_at(214, 2, "early".into()).is_err());
+            assert!(stimuli.require_complete().is_err());
+            stimuli.reach_at(215, 3, "first".into()).unwrap();
+            assert!(stimuli.reach_at(215, 3, "reused".into()).is_err());
+            assert_eq!(stimuli.phase_deadline_at(270).unwrap(), Some(Deadline::board_tick(285)));
+            stimuli.reach_at(285, 4, "second".into()).unwrap();
+            stimuli.require_complete().unwrap();
+            let clock = stimuli.clock();
+            let points = stimuli.receipt().points;
+            assert_eq!(points.iter().map(|p| p.phase_due_tick).collect::<Vec<_>>(), [Some(TickOrdinal(100)), Some(TickOrdinal(170))]);
+            assert_eq!(points.iter().map(|p| p.tick).collect::<Vec<_>>(), [TickOrdinal(115), TickOrdinal(185)]);
+            validate_reached_phases(clock, Some(shift), points).unwrap();
+            let mut invalid = points.to_vec();
+            invalid[1].phase_due_tick = None;
+            assert!(validate_reached_phases(clock, Some(shift), &invalid).is_err());
+            invalid[1].phase_due_tick = Some(TickOrdinal(100));
+            invalid[1].tick = TickOrdinal(115);
+            assert!(validate_reached_phases(clock, Some(shift), &invalid).is_err());
+            assert!(stimuli.phase_deadline_at(u64::MAX).is_err());
+            assert!(stimuli.phase_deadline_at(400).is_ok());
+            assert!(stimuli.reach_at(416, 5, "late".into()).is_err());
+            assert!(stimuli.require_complete().is_err());
+        }
+        let mut unshifted = Stimuli::<String>::new(Timing::GuestEvent, Origin { board_tick: 0, instructions: 0 });
+        unshifted.reach_at(0, 0, "first".into()).unwrap();
+        assert!(unshifted.with_phase_shift(PhaseShift::new(1, 2).unwrap()).is_err());
     }
 
     fn run_to(machine: &mut Machine, deadline: Deadline) {
@@ -431,7 +596,7 @@ mod tests {
     fn a_phase_shift_delays_each_board_tick_point_by_its_ticks() {
         let mut machine = machine_with_code(&[SPIN]);
         let mut stimuli = Stimuli::board_ticks(&machine, schedule(&[("press", 0), ("release", 1_000)]))
-            .with_phase_shift(PhaseShift::new(300, 400).unwrap());
+            .with_phase_shift(PhaseShift::new(300, 400).unwrap()).unwrap();
         assert!(stimuli.reach(&machine, "press".into()).is_err(), "the unshifted tick is refused");
         for stimulus in ["press", "release"] { fire_shifted(&mut machine, &mut stimuli, 0, stimulus); }
         assert_eq!(ticks(&stimuli), [300, 1_300]);
@@ -442,7 +607,7 @@ mod tests {
     #[test]
     fn a_phase_shift_delays_each_instruction_clock_point_after_its_budget() {
         let mut machine = machine_with_code(&[SPIN]);
-        let mut stimuli = Stimuli::instructions(&machine).with_phase_shift(PhaseShift::new(500, 1_000).unwrap());
+        let mut stimuli = Stimuli::instructions(&machine).with_phase_shift(PhaseShift::new(500, 1_000).unwrap()).unwrap();
         for (stimulus, budget) in [("press", 0), ("release", 24_000)] { fire_shifted(&mut machine, &mut stimuli, budget, stimulus); }
         assert_eq!(ticks(&stimuli), [500, 2_000]);
     }
@@ -450,7 +615,7 @@ mod tests {
     #[test]
     fn an_unshifted_run_records_no_phase_shift() {
         let machine = machine_with_code(&[SPIN]);
-        let stimuli = Stimuli::<String>::instructions(&machine);
+        let mut stimuli = Stimuli::<String>::instructions(&machine);
         assert_eq!(stimuli.phase_deadline(&machine).unwrap(), None);
         assert!(serde_json::to_value(stimuli.receipt()).unwrap().get("phase_shift").is_none());
     }
@@ -491,9 +656,17 @@ mod tests {
     }
 
     #[test]
+    fn a_required_guest_event_distinguishes_a_final_poll_from_timeout() {
+        let mut final_poll = Countdown { at: 4, steps: 0 };
+        let mut timeout = Countdown { at: 5, steps: 0 };
+        assert_eq!(await_event(&mut final_poll, 4).unwrap().require(), Ok((4, 4)));
+        assert!(await_event(&mut timeout, 4).unwrap().require().is_err());
+    }
+
+    #[test]
     fn a_guest_event_clock_records_its_points_where_they_fire() {
         let mut machine = machine_with_code(&[SPIN]);
-        let mut stimuli = Stimuli::guest_events(&machine).with_phase_shift(PhaseShift::new(100, 400).unwrap());
+        let mut stimuli = Stimuli::guest_events(&machine).with_phase_shift(PhaseShift::new(100, 400).unwrap()).unwrap();
         for (stimulus, budget) in [("press", 2_400), ("release", 2_400)] { fire_shifted(&mut machine, &mut stimuli, budget, stimulus); }
         assert_eq!(ticks(&stimuli), [200, 400]);
         assert_eq!(serde_json::to_value(stimuli.receipt()).unwrap()["clock"], "guest-event");

@@ -2195,7 +2195,7 @@ fn drive() -> Result<(), String> {
     let anchored_schedule = if anchored { schedule.take() } else { None };
     let phase_shift = route_phase_shift()?;
     let shifted = |stimuli: Stimuli<Stimulus>| match phase_shift {
-        Some(shift) if stimuli.clock() == StimulusClock::BoardTicks => Ok(stimuli.with_phase_shift(shift)),
+        Some(shift) if stimuli.clock() == StimulusClock::BoardTicks => stimuli.with_phase_shift(shift),
         Some(_) => Err("a phase shift needs a board-tick schedule".to_owned()),
         None => Ok(stimuli),
     };
@@ -2383,8 +2383,8 @@ fn schedule_from_receipt(bytes: &[u8]) -> Result<TickSchedule<Stimulus>, String>
         stimuli: &'a serde_json::value::RawValue,
     }
     let receipt: Receipt = serde_json::from_slice(bytes).map_err(|error| format!("census receipt: {error}"))?;
-    Ok(TickSchedule::parse(receipt.stimuli.get().as_bytes())?
-        .widened(SCANNED_HOLD_TICKS, |stimulus| matches!(stimulus, Stimulus::Release { .. })))
+    TickSchedule::parse(receipt.stimuli.get().as_bytes())?
+        .widened(SCANNED_HOLD_TICKS, |stimulus| matches!(stimulus, Stimulus::Release { .. }))
 }
 
 fn write_schedule(census: &Path, output: &Path) -> Result<(), String> {

@@ -437,8 +437,8 @@ pub fn cross_context_order(stock: &[Call], owned: &[Call]) -> Option<usize> {
 /// A display interrupt's commit that presented nothing, drained nothing and changed no record word: a vsync without
 /// a frame.
 pub fn idle_vsync(call: &Call) -> bool {
-    call.head && call.context() == Context::Interrupt && call.pending == 0 && call.bus.is_empty() && call.callbacks.is_empty()
-        && call.changes.is_empty() && call.writes.is_empty() && call.slots.iter().all(|slot| *slot == 0)
+    call.head && call.returned && call.context() == Context::Interrupt && call.pending == 0 && call.bus.is_empty() && call.callbacks.is_empty()
+        && call.changes.is_empty() && call.writes.is_empty() && call.slots.len() == DRAIN_SLOTS && call.slots.iter().all(|slot| *slot == 0)
 }
 
 /// A commit that presented a pending frame.
@@ -456,7 +456,7 @@ pub fn frames(calls: &[Call], inputs: &[u64]) -> (Vec<Timed<Range<usize>>>, Rang
             frames.push(Timed { event: start..index + 1, landing: Landing { stimulus, period } });
             start = index + 1;
         }
-        if call.head && call.context() == Context::Interrupt { period += 1; }
+        if call.head && call.returned && call.context() == Context::Interrupt { period += 1; }
     }
     (frames, start..calls.len())
 }
@@ -486,13 +486,42 @@ impl EventLaw for FrameLaw<'_> {
     }
 }
 
+/// A returned pending transaction spanning an input, or tied to it, has no
+/// proven input epoch: the instruction counters do not identify presentation
+/// visibility or the order of an event tied to the input.
+#[derive(Debug, Eq, PartialEq, Serialize)]
+pub struct InputOverlap {
+    pub frame: usize,
+    pub input: usize,
+    pub input_instructions: u64,
+    pub commit: [u64; 2],
+}
+
+fn input_overlaps(calls: &[Call], inputs: &[u64]) -> Vec<InputOverlap> {
+    calls.iter().filter(|call| call.compared() && presents(call)).enumerate().filter_map(|(frame, call)| {
+        let [entry, returned] = call.instructions;
+        let input = inputs.partition_point(|tick| *tick < entry);
+        let &input_instructions = inputs.get(input).filter(|&&tick| tick <= returned)?;
+        Some(InputOverlap { frame, input, input_instructions, commit: call.instructions })
+    }).collect()
+}
+
 /// The frame-sequence law between a reference role and a subject role. `tail` compares the calls after each role's
 /// last frame when the frames agree in content.
 #[derive(Debug, Eq, PartialEq, Serialize)]
-pub struct FrameSequence { pub frames: SequenceComparison<Difference>, pub tail: Option<Difference> }
+pub struct FrameSequence {
+    pub frames: SequenceComparison<Difference>,
+    pub tail: Option<Difference>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reference_input_overlaps: Vec<InputOverlap>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subject_input_overlaps: Vec<InputOverlap>,
+}
 
 impl FrameSequence {
-    pub fn equal(&self) -> bool { self.frames.equal() && self.tail.is_none() }
+    pub fn equal(&self) -> bool {
+        self.frames.equal() && self.tail.is_none() && self.reference_input_overlaps.is_empty() && self.subject_input_overlaps.is_empty()
+    }
     pub fn largest_slip(&self) -> u64 { self.frames.largest_slip() }
 }
 
@@ -502,7 +531,11 @@ pub fn frame_sequence(reference: &[Call], subject: &[Call], reference_inputs: &[
     let frames = event_sequence::compare(&mut law, &left, &right, bound);
     let content_equal = !frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::Content { .. }));
     let tail = if content_equal && left.len() == right.len() { law.compare(&left_tail, &right_tail) } else { None };
-    FrameSequence { frames, tail }
+    FrameSequence {
+        frames, tail,
+        reference_input_overlaps: input_overlaps(reference, reference_inputs),
+        subject_input_overlaps: input_overlaps(subject, subject_inputs),
+    }
 }
 
 /// `calls` with `vsyncs` idle vsyncs inserted before presented frame `frame`, each a copy of the first idle vsync
