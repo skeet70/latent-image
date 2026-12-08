@@ -219,6 +219,9 @@ impl<'w, 'a, I: SectorIo> SelectedPhotoFile<'w, 'a, I> {
     pub fn read(&mut self, output: &mut [u8], complete: impl FnOnce(FileCompletion)) {
         self.0.submit(FileRequest::Read { output }, complete);
     }
+    pub fn seek(&mut self, from: SeekFrom, complete: impl FnOnce(FileCompletion)) {
+        self.0.submit(FileRequest::Seek(from), complete);
+    }
     pub fn close(&mut self, complete: impl FnOnce(FileCompletion)) {
         self.0.submit(FileRequest::Close, complete);
     }
@@ -235,6 +238,9 @@ impl<'o, 'r, I: SectorIo> SelectedPhotoDispatchSlot<'_, '_, '_, 'o, 'r, I> {
     }
     pub fn post_read(&mut self, output: &'r mut [u8]) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
         self.0.post(FileRequest::Read { output })
+    }
+    pub fn post_seek(&mut self, from: SeekFrom) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
+        self.0.post(FileRequest::Seek(from))
     }
     pub fn post_close(&mut self) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
         self.0.post(FileRequest::Close)

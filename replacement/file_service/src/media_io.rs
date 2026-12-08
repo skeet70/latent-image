@@ -4,6 +4,7 @@
 
 use crate::completion::RawStatus;
 use crate::handles::FileIndex;
+use crate::normal_reader::{Backend, Read, Reply};
 use crate::requests::Callback;
 use crate::workers::Offset;
 
@@ -158,6 +159,17 @@ pub trait Port {
     fn local_position(&mut self, position: u32);
 }
 
+struct RetainedReader<'a, P>(&'a mut P);
+struct RetainedBuffer { word: u32, length: u32 }
+
+impl<P: Port> Backend<Read<FileIndex, RetainedBuffer>> for RetainedReader<'_, P> {
+    type Status = RawStatus;
+    fn execute(&mut self, request: Read<FileIndex, RetainedBuffer>) -> Reply<u32, RawStatus> {
+        let (value, status) = self.0.fs_read(request.reader, request.output.word, request.output.length);
+        Reply { value, status }
+    }
+}
+
 /// The capacity query at 0x715a58: the callback receives the status and the size; the
 /// worker returns 0.
 pub fn capacity<P: Port>(port: &mut P) -> u32 {
@@ -269,12 +281,13 @@ pub fn read<P: Port>(port: &mut P) -> u32 {
         port.complete(callback, status, length);
         return status;
     }
-    let (count, raw) = if port.device().is_some() {
-        port.fs_read(index, port.word(read::BUFFER), port.word(read::LENGTH))
+    let reply = if port.device().is_some() {
+        let request = Read { reader: index, output: RetainedBuffer { word: port.word(read::BUFFER), length: port.word(read::LENGTH) } };
+        RetainedReader(port).execute(request)
     } else {
-        (0, RAW_NO_CONTEXT)
+        Reply { value: 0, status: RAW_NO_CONTEXT }
     };
-    let status = port.translate(raw);
+    let Reply { value: count, status } = reply.translate_status(|raw| port.translate(raw));
     port.complete(callback, status, count);
     if port.word(read::FLAG) != 0 {
         let at = port.word(read::STATUS);

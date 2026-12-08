@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use xm1_vendor_protocol::filesystem_catalog::{Catalog, CatalogError, CreateKind, Drive, Entry, EntryName, MediaPath};
-use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, OpenMode, WriteOutcome};
+use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, OpenMode, SeekFrom, WriteOutcome};
 use xm1_vendor_protocol::filesystem_format::{FormatError, Layout, Sector, SectorCount};
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
@@ -330,6 +330,40 @@ fn posted_requests(image: &mut [u8], layout: Layout, frame: &Frame, other_frame:
                 let receipt = slot.receive(ticket).unwrap();
                 assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))) }));
                 assert_eq!(receipt.output.unwrap(), [0xa5]);
+                // A cancelled seek must leave the EOF cursor and sector activity unchanged.
+                let start = frame.bytes.len() / 2;
+                let baseline = activity.get();
+                let cancelled = slot.post_seek(SeekFrom::Start(0)).unwrap();
+                assert!(matches!(slot.cancel(cancelled).unwrap(), FileRequest::Seek(SeekFrom::Start(0))));
+                assert_eq!(activity.get(), baseline);
+                let mut still_eof = [0xa5; 1];
+                drop(slot);
+                file.read(&mut still_eof, |reply| assert_eq!(reply,
+                    FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))) })));
+                assert_eq!(still_eof, [0xa5]);
+                let mut slot = file.dispatch_slot(&owner);
+                let ticket = slot.post_seek(SeekFrom::Start(start as u64)).unwrap();
+                slot.dispatch_one(ticket).unwrap();
+                let receipt = slot.receive(ticket).unwrap();
+                assert_eq!(receipt.completion, FileCompletion::Sought(WorkerReply { value: Some(start as u64), status: success }));
+                assert!(receipt.output.is_none());
+                let ticket = slot.post_seek(SeekFrom::End(1)).unwrap();
+                slot.dispatch_one(ticket).unwrap();
+                assert_eq!(slot.receive(ticket).unwrap().completion,
+                    FileCompletion::Sought(WorkerReply { value: None, status: Ok(translate(FileStatus(FileError::InvalidSeek.status()))) }));
+                drop(slot);
+                let mut window = [0xa5; 777];
+                let count = window.len().min(frame.bytes.len() - start);
+                file.read(&mut window, |reply| assert_eq!(reply, FileCompletion::Read(WorkerReply { value: count as u32, status: success })));
+                assert_eq!(&window[..count], &frame.bytes[start..start + count]);
+                assert!(window[count..].iter().all(|&byte| byte == 0xa5));
+                file.seek(SeekFrom::Current(-1), |reply| assert_eq!(reply,
+                    FileCompletion::Sought(WorkerReply { value: Some((start + count - 1) as u64), status: success })));
+                let mut one = [0xa5; 1];
+                file.read(&mut one, |reply| assert_eq!(reply, FileCompletion::Read(WorkerReply { value: 1, status: success })));
+                assert_eq!(one[0], frame.bytes[start + count - 1]);
+                let mut slot = file.dispatch_slot(&owner);
+                assert_eq!(activity.get()[1..], baseline[1..]);
                 let ticket = slot.post_close().unwrap();
                 slot.dispatch_one(ticket).unwrap();
                 assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Closed(WorkerReply { value: 0, status: success }));
@@ -374,6 +408,7 @@ fn posted_requests(image: &mut [u8], layout: Layout, frame: &Frame, other_frame:
     assert_eq!(files.close(catalog.io(), other).unwrap().status, 0);
     assert_eq!(catalog.resolve(target).unwrap(), changed_entry);
     println!("posted selected read: {} exact guarded bytes, same returned buffers, busy/pre-cancel untouched, wrong receipts retained, EOF and retired close, discarded read advanced once, unrelated reader intact", frame.bytes.len());
+    println!("normal-reader seek: cancelled request no I/O; valid reverse/relative offsets, invalid end offset preserved cursor, exact selected bytes and no writes");
 }
 
 fn exercise(image: &mut [u8], layout: Layout, frames: &[Frame], target: &MediaPath, protect: bool) {

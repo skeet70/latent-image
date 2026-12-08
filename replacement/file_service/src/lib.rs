@@ -6,6 +6,7 @@ pub mod completion;
 pub mod counts;
 pub mod handles;
 pub mod media_io;
+pub mod normal_reader;
 pub mod paths;
 pub mod requests;
 pub mod routing;
