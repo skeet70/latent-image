@@ -11,7 +11,7 @@ use xm1_sector_save::mounted_application::{BoundPhoto, PhotoRenderError, Surface
 use xm1_selected_jpeg::{decode_admitted_jpeg, decode_admitted_raf_embedded, decode_selected_jpeg, DecodedJpeg, Limits};
 use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_worker::PlaybackDispatchOwner,
     playback_browse::{BrowseError, DcfError, PhotoSource}};
-use render_commands::context::{ContextError, RenderOutputError};
+use render_commands::context::{ContextError, RenderOutputError, SurfaceFrame};
 use xm1_vendor_protocol::playback_navigation::Direction;
 
 struct OrdinaryAdmission;
@@ -55,10 +55,11 @@ pub(super) fn selected<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, file: 
     }).unwrap();
 }
 
-fn photo_path(number: u16, extension: &str) -> MediaPath {
+pub(super) fn photo_path(number: u16, extension: &str) -> MediaPath {
     MediaPath::parse(&format!("A:/DCIM/100_FUJI/DSCF{number:04}.{extension}")).unwrap()
 }
-fn present<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, photo: &BoundPhoto) -> [SurfaceAttachment; 2] {
+pub(super) fn present<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, photo: &BoundPhoto,
+    mut check_pixels: impl FnMut(SurfaceFrame, &[u8])) -> [SurfaceAttachment; 2] {
     let ready = app.ready();
     let request = app.render_request();
     let [Some(panel), Some(wide)] = photo.batch().frames() else { panic!("missing photo surface") };
@@ -70,6 +71,7 @@ fn present<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, photo: &BoundPhoto
             assert_eq!(pixels.len(), member.surface.byte_len());
             assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == 255));
             assert!(pixels.chunks_exact(4).any(|pixel| pixel[..3] != [0,0,0]));
+            check_pixels(member, pixels);
             attachments[index] = Some(attachment);
             Ok::<_, SubmissionError<()>>(())
         }).unwrap().unwrap();
@@ -82,6 +84,19 @@ fn present<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, photo: &BoundPhoto
     assert_eq!(app.acknowledge_photo_member(photo, panel), Err(JoinError::NoPending));
     assert_eq!((app.ready(), app.render_request()), (ready, request));
     [panel, wide]
+}
+
+pub(super) fn retire_photo<'s, 'a, I: SectorIo>(app: App<'s, 'a, '_, '_, '_, I>, attachments: [SurfaceAttachment; 2])
+    -> &'s mut settings::Storage<'a> {
+    let mut retiring = match app.begin_retirement().try_finish() {
+        Err((retiring, RetirementBlocker::GraphicsPending)) => retiring,
+        _ => panic!("retirement returned settings with the photo attached"),
+    };
+    assert_eq!(retiring.acknowledge_detached(SurfaceId::Stage3, attachments[1]), Ok(CloseState::Pending));
+    assert_eq!(retiring.acknowledge_detached(SurfaceId::Osd, attachments[0]), Ok(CloseState::Released));
+    assert!(retiring.reclaim(SurfaceId::Osd).is_ok());
+    assert!(retiring.reclaim(SurfaceId::Stage3).is_ok());
+    retiring.try_finish().unwrap_or_else(|_| panic!("detached photo still blocks handback"))
 }
 fn written(member: &PreparedMemberOutcome<'_>, file: u16, extension: &str) {
     assert_eq!(member.result, Ok(0));
@@ -213,7 +228,7 @@ pub(crate) fn run<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut
     assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&selected_jpg, PhotoSource::Full, mode,
         |_| panic!("pending raster acquired another decode")).unwrap_err(),
         PhotoRenderError::Render(RenderOutputError::Context(ContextError::Busy)));
-    let previous_attachments = present(&mut app, &displayed_jpg);
+    let previous_attachments = present(&mut app, &displayed_jpg, |_, _| {});
     let displayed_raf = app.render_selected_photo(&selected_raf, PhotoSource::Embedded, mode, |member|
         decode_admitted_raf_embedded(member, &issuer, Limits::default(), |_| true)).unwrap();
     let identity = displayed_raf.identity();
@@ -221,7 +236,7 @@ pub(crate) fn run<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut
         (selected_raf, 11, (320,240), PhotoSource::Embedded));
     assert!(identity.embedded.is_some());
     assert_eq!(app.acknowledge_photo_member(&displayed_jpg, previous_attachments[0]), Err(JoinError::BatchMismatch));
-    let attachments = present(&mut app, &displayed_raf);
+    let attachments = present(&mut app, &displayed_raf, |_, _| {});
     println!("mounted quality PLAY raster owner: complete pair 100-0011 retained over incomplete 0012; explicit JPG and RAF embedded reach same owner dual surfaces; stale/wrong/modal ack refuses");
     store(&mut app, QualityRow::Fine, 0, 0);
     release(&mut app, &mut ports, 1, 0);
@@ -240,15 +255,7 @@ pub(crate) fn run<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut
         }
         assert!(play.step(Direction::Previous).unwrap().is_none());
     }).unwrap();
-    let mut retiring = match app.begin_retirement().try_finish() {
-        Err((retiring, RetirementBlocker::GraphicsPending)) => retiring,
-        _ => panic!("retirement returned settings with the photo attached"),
-    };
-    assert_eq!(retiring.acknowledge_detached(SurfaceId::Stage3, attachments[1]), Ok(CloseState::Pending));
-    assert_eq!(retiring.acknowledge_detached(SurfaceId::Osd, attachments[0]), Ok(CloseState::Released));
-    assert!(retiring.reclaim(SurfaceId::Osd).is_ok());
-    assert!(retiring.reclaim(SurfaceId::Stage3).is_ok());
-    let returned = retiring.try_finish().unwrap_or_else(|_| panic!("detached photo still blocks handback"));
+    let returned = retire_photo(app, attachments);
     assert_eq!(returned as *mut _, original);
     println!("prepared quality host: all five rows; missing snapshot/invalid type/missing inputs/invalid required scatter and variant refused before save; partial pair 100-0012 preserves 100-0011 PLAY; 8 objects (including original), 10 files");
 }
