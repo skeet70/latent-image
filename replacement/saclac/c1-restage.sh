@@ -15,7 +15,7 @@ for suffix in "$@"; do
     echo "$suffix: staging failed; previous set kept"; failed=1; continue
   fi
   if [[ -e $inputs/c1$suffix ]]; then
-    mv --exchange "$inputs/c1$suffix.next" "$inputs/c1$suffix" && rm -rf "$inputs/c1$suffix.next"
+    mv -T --exchange "$inputs/c1$suffix.next" "$inputs/c1$suffix" && rm -rf "$inputs/c1$suffix.next"
   else
     mv -T "$inputs/c1$suffix.next" "$inputs/c1$suffix"
   fi || { echo "$suffix: swap failed"; failed=1; continue; }
