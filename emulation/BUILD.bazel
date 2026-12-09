@@ -1661,6 +1661,24 @@ haskell_binary(
     ],
 )
 
+haskell_library(
+    name = "key-press-options",
+    srcs = ["Emulation/KeyPressOptions.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_test(
+    name = "key-press-options-tests",
+    size = "small",
+    srcs = ["KeyPressOptionsTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":key-press-options",
+        "//host:base",
+    ],
+)
+
 # press-key against the bridge's stock input stimulus on the FujiMod RAM-push
 # bridge (reports/key-press-injection.md).
 haskell_binary(
@@ -1671,6 +1689,7 @@ haskell_binary(
     tags = ["manual"],
     visibility = ["//visibility:public"],
     deps = [
+        ":key-press-options",
         ":composed-unit",
         ":emulator-slot-lib",
         ":emulator-usb",
