@@ -1,0 +1,11 @@
+[package]
+name = "fuji-usb-stall"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+fuji-usb = { path = "../usb" }
+
+[profile.release]
+panic = "abort"

@@ -3,8 +3,7 @@
 -- transfer loop every camera operation shares.
 module FujiAF.Transport where
 
-import Control.Concurrent (forkIO, threadDelay)
-import Control.Concurrent.MVar
+import Control.Concurrent (threadDelay)
 import Control.Exception
 import Control.Monad (unless, when)
 import Data.Bits ((.&.))
@@ -20,7 +19,6 @@ import System.Posix.Files
 import System.Posix.IO
 import System.Posix.User (getEffectiveUserID)
 import System.Posix.Unistd (fileSynchronise)
-import System.Timeout (timeout)
 import qualified FujiAF.Broker as P
 
 data Descriptors = Descriptors
@@ -98,10 +96,16 @@ selectDevice devices
 transferTimeoutMs :: Int
 transferTimeoutMs = 5000
 
--- How long past its own timeout the session waits for a provider call before
--- abandoning it.
+-- How long past the milliseconds it was given the native provider's call may
+-- run before the session abandons it. Only the native provider applies it: an
+-- emulated transfer runs on guest time, which host time must not end.
 providerReturnGraceMs :: Int
 providerReturnGraceMs = 1000
+
+-- A provider call still running providerReturnGraceMs after the milliseconds
+-- it was given, and the milliseconds the caller waited.
+newtype ProviderUnreturned = ProviderUnreturned Int deriving (Show)
+instance Exception ProviderUnreturned
 
 -- The native provider refuses a larger budget; one transfer never waits
 -- longer. Only commit-f7's trigger reply uses more than transferTimeoutMs.
@@ -131,9 +135,19 @@ supportedTransfer packet = case packet of
   P.BulkIn _ count -> count >= 1 && count <= bulkInCeilingBytes
 
 -- A provider transfer that ended with a nonzero status or a count outside its
--- packet: the status, the count and the bytes read.
-data ProviderFailure = ProviderFailure Int Int [Word8] deriving (Show)
+-- packet: the status, the count, the bytes read and the provider's trace of
+-- the transfer, empty from a provider that keeps none.
+data ProviderFailure = ProviderFailure Int Int [Word8] String deriving (Show)
 instance Exception ProviderFailure
+
+-- The native status of a transfer the host's USB stack had not given back
+-- 500 ms after its timeout; the request may still be pending.
+providerUnreapedStatus :: Int
+providerUnreapedStatus = -118
+
+-- The journal holds at most this much of one provider trace.
+providerTraceBytes :: Int
+providerTraceBytes = 8192
 
 -- Which provider outcomes a session journals as native-outcome lines. dump-ram
 -- pre-announces its frame sequence and journals one summary line per request,
@@ -258,29 +272,32 @@ note s = recordWithin (sessionJournalCap s) (sessionDirectory s)
 -- call may still hold it, and nothing it does afterwards is observed.
 providerAvailable :: Session -> IO ()
 providerAvailable s = readIORef (sessionUnreturned s) >>= maybe (pure ())
-  (\label -> P.reject ("provider call outstanding since "++label++"; no further provider call"))
+  (\label -> P.reject ("provider call outstanding since "++label++"; no further provider call; "++unreturnedConsequence))
 
--- Runs one provider call given ms milliseconds on its own thread and waits for
--- it at most ms plus providerReturnGraceMs of real time. A call still running
--- then is abandoned: it is journaled as provider-unreturned, every later
--- provider stage of the session is refused, and the session stops. A blocked
--- safe foreign call leaves the waiting thread running only under the threaded
--- RTS, which the native provider requires.
+unreturnedConsequence :: String
+unreturnedConsequence = "the camera's state after that call is unknown; power-cycle the camera before any further session"
+
+abandon :: Session -> String -> String -> IO ()
+abandon s label detail = do
+  writeIORef (sessionUnreturned s) (Just label)
+  note s "provider-unreturned" (label++";"++detail++";"++unreturnedConsequence)
+
+-- The one gate into a provider: refused after an abandoned call, and a call
+-- the provider reports as ProviderUnreturned is abandoned: it is journaled as
+-- provider-unreturned, every later provider stage of the session is refused,
+-- and the session stops.
 providerCall :: Session -> String -> Int -> IO a -> IO a
 providerCall s label ms call = do
   providerAvailable s
-  result <- newEmptyMVar
-  _ <- forkIO (try call >>= putMVar result)
-  let waitedMs = ms + providerReturnGraceMs
-  returned <- timeout (waitedMs*1000) (takeMVar result) `onException` writeIORef (sessionUnreturned s) (Just label)
-  case returned of
-    Just (Left e) -> throwIO (e :: SomeException)
-    Just (Right value) -> pure value
-    Nothing -> do
-      writeIORef (sessionUnreturned s) (Just label)
-      note s "provider-unreturned" (label++";timeout-ms="++show ms++";waited-ms="++show waitedMs)
-      P.reject (label++" did not return "++show providerReturnGraceMs++" ms after its "++show ms
-                ++" ms timeout; abandoned, no further provider call")
+  call `catch` \(ProviderUnreturned waitedMs) -> do
+    abandon s label ("timeout-ms="++show ms++";waited-ms="++show waitedMs)
+    P.reject (label++" did not return "++show (waitedMs - ms)++" ms after its "++show ms
+              ++" ms timeout; abandoned, no further provider call; "++unreturnedConsequence)
+
+-- A host cleanup stage outside the session's deadline, with its own transfer
+-- budget, through the same gate.
+hostStage :: Session -> String -> (Int -> IO a) -> IO a
+hostStage s label action = providerCall s label transferTimeoutMs (action transferTimeoutMs)
 
 -- The intent is durable before the remaining budget is recomputed, so a session
 -- that crosses its deadline while journaling stops before entering the provider.
@@ -309,15 +326,21 @@ tx :: Session -> P.Transfer -> Int -> IO [Word8]
 tx = txWithin transferTimeoutMs
 
 -- The one path from a session into a provider's transfer: the shape refusal,
--- the bound on the provider call and the native-outcome lines live here, not
--- in a provider.
+-- the bound on the provider call and the native-outcome and provider-trace
+-- lines live here, not in a provider.
 dispatchTransfer :: Session -> P.Transfer -> Int -> IO (Int,[Word8])
 dispatchTransfer s packet ms = do
   unless (supportedTransfer packet) (P.reject "unsupported native transfer")
-  outcome <- try (providerCall s ("dispatch "++show packet) ms (usbTransfer (sessionApi s) packet ms))
+  let label = "dispatch "++show packet
+  outcome <- try (providerCall s label ms (usbTransfer (sessionApi s) packet ms))
   case outcome of
-    Left (ProviderFailure result count bytes) -> do
+    Left (ProviderFailure result count bytes trace) -> do
       record result count bytes
+      unless (null trace) (note s "provider-trace" (take providerTraceBytes trace))
+      when (result == providerUnreapedStatus) $ do
+        abandon s label ("native status "++show result)
+        P.reject (label++" was not given back 500 ms after its "++show ms++" ms timeout; no further provider call; "
+                  ++unreturnedConsequence)
       if count < 0 || count > transferLength packet
         then P.reject "invalid native byte count; raw count/status journaled without dereferencing bytes"
         else P.reject ("native transfer status "++show result++"; partial count="++show count++"; no retry")

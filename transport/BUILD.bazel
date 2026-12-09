@@ -182,6 +182,7 @@ haskell_test(
     deps = [
         ":camera-core",
         ":native-provider",
+        ":ram-push-model",
         ":test-scratch",
         "//host:base",
         "//broker:core",

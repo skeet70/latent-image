@@ -86,7 +86,7 @@ runEndSettingCore clock api dir = do
     let cleanup :: String -> (Int -> IO ()) -> IO ()
         cleanup label action = do
           before <- nowNS clock
-          action transferTimeoutMs
+          hostStage s label action
           after <- nowNS clock
           when (after >= before + fromIntegral transferTimeoutMs*1000000) (P.reject (label++" cleanup deadline exceeded"))
           note s "host-cleanup-complete" label

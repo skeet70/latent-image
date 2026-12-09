@@ -394,7 +394,7 @@ runKeyPress key hold clock api directory = do
     pure interval
   stopped <- readIORef progress
   liveForCleanup <- if stopped `elem` [NoWrite, Completed] then readIORef opened else pure Nothing
-  cleanupFailures <- cleanupHost held api liveForCleanup
+  cleanupFailures <- cleanupHost session held liveForCleanup
   let stateAt = case stopped of
         Writing state -> state
         Completed -> PublicationState (keyCodes key) Nothing

@@ -125,7 +125,7 @@ fakeApi f skew = do
               Chunk index bytes -> do
                 when (fakeSlowChunk f == Just index) (modifyIORef' skew (+ 6000000000))
                 case fakeFailChunk f of
-                  Just (failing,status,partial) | failing == index -> throwIO (ProviderFailure status partial (take partial bytes))
+                  Just (failing,status,partial) | failing == index -> throwIO (ProviderFailure status partial (take partial bytes) "")
                   _ -> let sent = take count bytes in pure (length sent, sent)
               _ -> pure (0,[])
           _ -> throwIO (userError "fake: unsupported transfer")

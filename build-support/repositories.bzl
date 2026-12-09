@@ -321,6 +321,7 @@ def _lab_dependencies_impl(_ctx):
             "//transport:usb/Cargo.toml",
             "//transport:usb/src/lib.rs",
             "//transport:usb/src/tests.rs",
+            "//transport:usb/src/trace.rs",
         ],
         repository = "@lab_nixpkgs",
         build_file_content = _FUJI_USB_BUILD,

@@ -1,11 +1,15 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 module FujiAF.Native (nativeApi, nativeApiWith, NativeCalls(..)) where
 
-import Control.Concurrent (rtsSupportsBoundThreads)
-import Control.Exception (throwIO)
+import Control.Concurrent (forkIO, rtsSupportsBoundThreads)
+import Control.Concurrent.MVar
+import Control.Exception (SomeException, throwIO, try)
 import Control.Monad (forM, unless, when)
 import Foreign
 import Foreign.C
+import qualified GHC.Foreign as GHC
+import GHC.IO.Encoding (utf8)
+import System.Timeout (timeout)
 import FujiAF.Transport
 import qualified FujiAF.Broker as P
 
@@ -20,6 +24,7 @@ foreign import ccall safe "fuji_usb_transfer" transferUSB :: CInt -> CInt -> Ptr
 foreign import ccall safe "fuji_usb_release" releaseUSB :: IO CInt
 foreign import ccall safe "fuji_usb_close" closeUSB :: IO CInt
 foreign import ccall safe "fuji_usb_exit" exitUSB :: IO CInt
+foreign import ccall safe "fuji_usb_trace" traceUSB :: Ptr Word8 -> CInt -> IO CInt
 
 -- The transport/usb provider's entry points this module marshals through.
 data NativeCalls = NativeCalls
@@ -28,7 +33,30 @@ data NativeCalls = NativeCalls
   , callOpen :: CString -> IO CInt, callClaim :: IO CInt
   , callTransfer :: CInt -> CInt -> Ptr Word8 -> CInt -> CUInt -> Ptr CInt -> IO CInt
   , callRelease :: IO CInt, callClose :: IO CInt, callExit :: IO CInt
+  , callTrace :: Ptr Word8 -> CInt -> IO CInt
   }
+
+-- The provider's UTF-8 trace of its latest transfer, at most providerTraceBytes.
+providerTrace :: NativeCalls -> IO String
+providerTrace calls = allocaBytes providerTraceBytes $ \buffer -> do
+  size <- callTrace calls buffer (fromIntegral providerTraceBytes)
+  GHC.peekCStringLen utf8 (castPtr buffer, max 0 (min providerTraceBytes (fromIntegral size)))
+
+-- Runs one provider call given ms milliseconds on its own thread and waits for
+-- it at most ms plus providerReturnGraceMs of real time; a call still running
+-- then is left on its thread and reported as ProviderUnreturned. A blocked
+-- safe foreign call leaves the waiting thread running only under the threaded
+-- RTS, which nativeApi requires.
+within :: Int -> IO a -> IO a
+within ms call = do
+  result <- newEmptyMVar
+  _ <- forkIO (try call >>= putMVar result)
+  let waitedMs = ms + providerReturnGraceMs
+  returned <- timeout (waitedMs*1000) (takeMVar result)
+  case returned of
+    Just (Left e) -> throwIO (e :: SomeException)
+    Just (Right value) -> pure value
+    Nothing -> throwIO (ProviderUnreturned waitedMs)
 
 status :: String -> IO CInt -> IO ()
 status label action = do
@@ -37,20 +65,20 @@ status label action = do
 
 -- Constructing this record is inert. Only usbInit touches the provider, and it
 -- refuses before loading it unless the RTS is threaded: a provider call blocks
--- its OS thread, and only the threaded RTS keeps the session's bound on that
--- call running meanwhile.
+-- its OS thread, and only the threaded RTS keeps `within`'s wait running
+-- meanwhile.
 nativeApi :: UsbApi
 nativeApi = api { usbInit = \ms -> do
     unless rtsSupportsBoundThreads (P.reject "the native provider needs the threaded RTS; no provider call made")
     usbInit api ms }
-  where api = nativeApiWith (NativeCalls loadUSB initUSB listUSB pathUSB fieldUSB openUSB claimUSB transferUSB releaseUSB closeUSB exitUSB)
+  where api = nativeApiWith (NativeCalls loadUSB initUSB listUSB pathUSB fieldUSB openUSB claimUSB transferUSB releaseUSB closeUSB exitUSB traceUSB)
 
 nativeApiWith :: NativeCalls -> UsbApi
 nativeApiWith calls = UsbApi
-  { usbInit = \_ -> do
+  { usbInit = \ms -> within ms $ do
       status "load" (callLoad calls)
       status "init" (callInit calls)
-  , usbList = \_ -> do
+  , usbList = \ms -> within ms $ do
       count <- callList calls
       when (count < 0 || count > 64) (P.reject ("native inventory status "++show count))
       forM [0..count-1] $ \i -> do
@@ -64,9 +92,9 @@ nativeApiWith calls = UsbApi
         case values of
           [vendor,productId,config,iface,alt,cls,sub,proto,ein,eout,pin,pout,iin,iout] -> pure (Candidate path vendor productId (Descriptors config iface alt cls sub proto ein eout pin pout iin iout extras))
           _ -> P.reject "native descriptor shape"
-  , usbOpen = \device _ -> status "open" (withCString (physicalPath device) (callOpen calls))
-  , usbClaim = \iface _ -> unless (iface==0) (P.reject "interface not allowed") >> status "claim" (callClaim calls)
-  , usbTransfer = \packet milliseconds -> do
+  , usbOpen = \device ms -> within ms (status "open" (withCString (physicalPath device) (callOpen calls)))
+  , usbClaim = \iface ms -> unless (iface==0) (P.reject "interface not allowed") >> within ms (status "claim" (callClaim calls))
+  , usbTransfer = \packet milliseconds -> within milliseconds $ do
       (kind,endpoint,input,size) <- case packet of
         P.ControlWrite 0x43 0 0 0 bytes -> pure (0::CInt,0,Just bytes,length bytes)
         P.BulkOut ep bytes -> pure (1,ep,Just bytes,length bytes)
@@ -79,9 +107,11 @@ nativeApiWith calls = UsbApi
         count <- fromIntegral <$> peek countPtr
         let validCount = count >= 0 && count <= size
         bytes <- if kind==2 && validCount then peekArray count buffer else pure []
-        unless (validCount && result == 0) (throwIO (ProviderFailure (fromIntegral result) count bytes))
+        unless (validCount && result == 0) $ do
+          trace <- providerTrace calls
+          throwIO (ProviderFailure (fromIntegral result) count bytes trace)
         pure (count,bytes)
-  , usbRelease = \iface _ -> unless (iface==0) (P.reject "interface not allowed") >> status "release" (callRelease calls)
-  , usbClose = \_ -> status "close" (callClose calls)
-  , usbExit = \_ -> status "exit" (callExit calls)
+  , usbRelease = \iface ms -> unless (iface==0) (P.reject "interface not allowed") >> within ms (status "release" (callRelease calls))
+  , usbClose = \ms -> within ms (status "close" (callClose calls))
+  , usbExit = \ms -> within ms (status "exit" (callExit calls))
   }

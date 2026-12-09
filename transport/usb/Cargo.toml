@@ -9,6 +9,7 @@ name = "fuji_usb"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+log = "=0.4.35"
 nusb = "=0.2.9"
 
 [profile.release]
