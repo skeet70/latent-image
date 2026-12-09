@@ -1022,6 +1022,17 @@ haskell_binary(
     ],
 )
 
+_SENSOR_FIXTURE_TEST_DEPS = [
+    "//host:aeson",
+    "//host:base",
+    "//host:bytestring",
+    "//host:directory",
+    "//host:filepath",
+    "//host:process",
+    "//host:text",
+    "//host:vector",
+]
+
 haskell_test(
     name = "fujimod-xm1-sensor-fixture-tests",
     size = "small",
@@ -1029,16 +1040,24 @@ haskell_test(
     args = ["$(rootpath :fujimod-xm1-sensor-fixture)"],
     data = [":fujimod-xm1-sensor-fixture"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//host:directory",
-        "//host:filepath",
-        "//host:process",
-        "//host:text",
-        "//host:vector",
+    deps = _SENSOR_FIXTURE_TEST_DEPS,
+)
+
+haskell_test(
+    name = "fujimod-xm1-sensor-identity-tests",
+    size = "small",
+    srcs = ["FujiModSensorFixtureTests.hs"],
+    args = [
+        "$(rootpath :fujimod-xm1-sensor-fixture)",
+        "$(rootpath @lab_fujimod_xm1_tests//:test-manifest)",
     ],
+    data = [
+        ":fujimod-xm1-sensor-fixture",
+        "@lab_fujimod_xm1_tests//:test-manifest",
+        "@lab_fujimod_xm1_tests//:test-harnesses",
+    ],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = _SENSOR_FIXTURE_TEST_DEPS,
 )
 
 haskell_test(

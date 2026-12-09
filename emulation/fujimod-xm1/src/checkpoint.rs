@@ -161,6 +161,27 @@ pub struct PostBootReceipt {
     pub lookup: CacheLookup,
 }
 
+const POST_BOOT_RECORD: &str = "post-boot.json";
+
+fn post_boot_name(key: &CheckpointKey) -> String { format!("post-boot-{key}") }
+
+fn lookup_post_boot_artifact(
+    directory: &std::path::Path,
+    identity: &BootIdentity,
+) -> Result<Option<(PostBootRecord, Vec<u8>)>, String> {
+    if !directory.exists() { return Ok(None); }
+    let record: PostBootRecord = serde_json::from_slice(&crate::bridge::read(&directory.join(POST_BOOT_RECORD))?)
+        .map_err(|error| format!("post-boot record: {error}"))?;
+    if record.identity != identity.document() {
+        return Err("post-boot checkpoint identity differs".into());
+    }
+    let bytes = crate::bridge::read(&directory.join(crate::bridge::SNAPSHOT))?;
+    if sha256(&bytes) != record.snapshot_sha256 {
+        return Err("post-boot checkpoint snapshot digest differs".into());
+    }
+    Ok(Some((record, bytes)))
+}
+
 /// The producer runs without scenario observers. The receipt binds the bytes restored.
 pub fn post_boot(
     machine: &mut crate::machine::Machine,
@@ -169,13 +190,12 @@ pub fn post_boot(
     produce: impl FnOnce(&mut crate::machine::Machine) -> Result<(), String>,
 ) -> Result<PostBootReceipt, String> {
     use std::os::fd::AsRawFd;
-    const RECORD: &str = "post-boot.json";
     if identity.emulator_binary.is_none() {
         return Err("post-boot checkpoint requires the emulator executable digest".into());
     }
     std::fs::create_dir_all(root).map_err(|error| error.to_string())?;
     let key = identity.key();
-    let name = format!("post-boot-{key}");
+    let name = post_boot_name(&key);
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true)
         .open(root.join(".post-boot.lock")).map_err(|error| error.to_string())?;
     // The descriptor owns the lock until this function returns.
@@ -184,16 +204,7 @@ pub fn post_boot(
     }
     evict_superseded(root, identity)?;
     let directory = root.join(&name);
-    let (record, lookup) = if directory.exists() {
-        let record: PostBootRecord = serde_json::from_slice(&crate::bridge::read(&directory.join(RECORD))?)
-            .map_err(|error| format!("post-boot record: {error}"))?;
-        if record.identity != identity.document() {
-            return Err("post-boot checkpoint identity differs".into());
-        }
-        let bytes = crate::bridge::read(&directory.join(crate::bridge::SNAPSHOT))?;
-        if sha256(&bytes) != record.snapshot_sha256 {
-            return Err("post-boot checkpoint snapshot digest differs".into());
-        }
+    let (record, lookup) = if let Some((record, bytes)) = lookup_post_boot_artifact(&directory, identity)? {
         let snapshot = machine.session.import_snapshot(&bytes)?;
         machine.disarm()?;
         machine.session.restore(&snapshot)?;
@@ -221,8 +232,8 @@ pub fn post_boot(
         std::fs::create_dir(&partial).map_err(|error| error.to_string())?;
         let published = (|| -> Result<(), String> {
             crate::bridge::write(&partial.join(crate::bridge::SNAPSHOT), &snapshot)?;
-            crate::bridge::write(&partial.join(RECORD), &serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?)?;
-            for path in [partial.join(crate::bridge::SNAPSHOT), partial.join(RECORD), partial.clone()] {
+            crate::bridge::write(&partial.join(POST_BOOT_RECORD), &serde_json::to_vec_pretty(&record).map_err(|error| error.to_string())?)?;
+            for path in [partial.join(crate::bridge::SNAPSHOT), partial.join(POST_BOOT_RECORD), partial.clone()] {
                 std::fs::File::open(path).and_then(|file| file.sync_all()).map_err(|error| error.to_string())?;
             }
             std::fs::rename(&partial, &directory).map_err(|error| error.to_string())?;
@@ -269,6 +280,81 @@ fn evict_superseded(root: &std::path::Path, identity: &BootIdentity) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The external Haskell test produces and verifies these exact documents.
+    // This test never parses a run document as machine input or imports the opaque artifact.
+    #[test]
+    #[ignore = "requires synthetic documents from the sensor fixture CLI test"]
+    fn synthetic_sensor_document_compatibility() {
+        let root = std::path::PathBuf::from(std::env::var_os("XM1_SENSOR_IDENTITY_DOCUMENTS").expect("fixture document directory"));
+        let read = |name| std::fs::read(root.join(name)).unwrap();
+        let base = read("base.json");
+        let first = read("derived.json");
+        let repeated = read("repeat.json");
+        let changed = read("changed.json");
+        assert_eq!(first, repeated);
+        assert_ne!(first, base);
+        assert_ne!(first, changed);
+        let identity = |document: &[u8]| {
+            BootIdentity::new(document, b"opaque update identity", b"opaque ROM identity", b"opaque adjustment identity",
+                None, b"synthetic host identity check").with_emulator_binary(b"opaque executable identity")
+        };
+        let first_identity = identity(&first);
+        let repeat_identity = identity(&repeated);
+        let base_identity = identity(&base);
+        let changed_identity = identity(&changed);
+        let check_identity = |name, boot: &BootIdentity, raster: [u32; 2]| {
+            let record: serde_json::Value = serde_json::from_slice(&read(name)).unwrap();
+            assert_eq!(record["run_document_sha256"], boot.document()["run_document"]);
+            assert_eq!(record["base_run_document_sha256"], base_identity.document()["run_document"]);
+            assert_eq!(record["sensor"]["raster"], serde_json::json!(raster));
+        };
+        check_identity("attached-first-receipt.json", &first_identity, [4096, 2]);
+        check_identity("attached-repeat-receipt.json", &repeat_identity, [4096, 2]);
+        check_identity("attached-changed-receipt.json", &changed_identity, [4096, 3]);
+        let first_key = first_identity.key();
+        assert_eq!(first_key, repeat_identity.key());
+        let cache = root.join("opaque-artifacts");
+        std::fs::create_dir(&cache).unwrap();
+        let lookup = |identity: &BootIdentity| lookup_post_boot_artifact(&cache.join(post_boot_name(&identity.key())), identity);
+        let base_key = base_identity.key();
+        assert_ne!(base_key, first_key);
+        let base_directory = cache.join(post_boot_name(&base_key));
+        std::fs::create_dir(&base_directory).unwrap();
+        let base_bytes = b"opaque unattached artifact; not machine state";
+        let base_record = PostBootRecord { identity: base_identity.document(), snapshot_sha256: sha256(base_bytes), instructions: 1 };
+        std::fs::write(base_directory.join(POST_BOOT_RECORD), serde_json::to_vec(&base_record).unwrap()).unwrap();
+        std::fs::write(base_directory.join(crate::bridge::SNAPSHOT), base_bytes).unwrap();
+        let (selected_base, base_payload) = lookup(&base_identity).unwrap().unwrap();
+        assert_eq!(selected_base, base_record);
+        assert_eq!(base_payload, base_bytes);
+        assert!(lookup(&first_identity).unwrap().is_none());
+        std::fs::remove_dir_all(&base_directory).unwrap();
+        let directory = cache.join(post_boot_name(&first_key));
+        std::fs::create_dir(&directory).unwrap();
+        let bytes = b"opaque synthetic artifact; not machine state";
+        let record = PostBootRecord { identity: first_identity.document(), snapshot_sha256: sha256(bytes), instructions: 1 };
+        let record_path = directory.join(POST_BOOT_RECORD);
+        let data_path = directory.join(crate::bridge::SNAPSHOT);
+        let write_record = |record: &PostBootRecord| std::fs::write(&record_path, serde_json::to_vec(record).unwrap()).unwrap();
+        write_record(&record);
+        std::fs::write(&data_path, bytes).unwrap();
+        let (selected, payload) = lookup(&repeat_identity).unwrap().unwrap();
+        assert_eq!(selected, record);
+        assert_eq!(payload, bytes);
+        for other in [&base_identity, &changed_identity] {
+            assert_ne!(other.key(), first_key);
+            assert!(lookup(other).unwrap().is_none());
+        }
+        let mismatched = PostBootRecord { identity: base_identity.document(), ..record.clone() };
+        write_record(&mismatched);
+        assert_eq!(lookup(&repeat_identity).unwrap_err(), "post-boot checkpoint identity differs");
+        write_record(&record);
+        std::fs::write(&data_path, b"different opaque artifact").unwrap();
+        assert_eq!(lookup(&repeat_identity).unwrap_err(), "post-boot checkpoint snapshot digest differs");
+        std::fs::remove_dir_all(&cache).unwrap();
+        println!("synthetic document cache identity: base-only artifact refused for attached input; repeated exact attached artifact selected; unattached and changed source missed; wrong identity and altered bytes refused");
+    }
 
     #[test]
     fn post_boot_reuses_bytes_and_invalidates_changed_inputs() {
