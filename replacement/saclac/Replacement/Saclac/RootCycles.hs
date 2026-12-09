@@ -4,6 +4,8 @@
 module Replacement.Saclac.RootCycles
   ( cyclesBy
   , completedCycles
+  , startedCycles
+  , quietBefore
   , pairedAtEnd
   , wholeCycles
   , fromCycle
@@ -17,6 +19,14 @@ cyclesBy isPost at reached = length . filter isPost . takeWhile ((<= reached) . 
 -- it, so the cycle still running where the stream stops is not counted.
 completedCycles :: (a -> Bool) -> [a] -> Int
 completedCycles isPost rows = max 0 (length (filter isPost rows) - 1)
+
+-- | The cycles a side started in its stream: its cyclic posts.
+startedCycles :: (a -> Bool) -> [a] -> Int
+startedCycles isPost = length . filter isPost
+
+-- | Whether a side's rows all lie at least @margin@ instructions before its @end@.
+quietBefore :: (a -> Integer) -> Integer -> Integer -> [a] -> Bool
+quietBefore at margin end = all ((<= end - margin) . at)
 
 -- | Sides stopped at a shared end, the first being stock: the cycles stock completed, which every
 -- side keeps. @Left (index, completed)@ names the first other side (1-based) that completed fewer.
