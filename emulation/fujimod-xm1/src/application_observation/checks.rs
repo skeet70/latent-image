@@ -224,7 +224,7 @@ pub(crate) fn committed(application: &Application, stock: u32, sample: &Sample, 
 }
 
 /// Samples on task1's core inside its committed stack.
-fn task1_stream<'a>(evidence: &RoleEvidence<'a>, check: ApplicationCheck, keep: impl Fn(&Located) -> bool)
+pub(super) fn task1_stream<'a>(evidence: &RoleEvidence<'a>, check: ApplicationCheck, keep: impl Fn(&Located) -> bool)
     -> Result<Vec<Located<'a>>, ApplicationRefusal> {
     let task1 = evidence.receipt.task1.ok_or_else(|| ApplicationRefusal::new(check, "task1's entry was not observed"))?;
     let entry = sample_at(evidence, task1.entry).ok_or_else(|| ApplicationRefusal::new(check, "task1's entry sample is absent"))?;
@@ -448,8 +448,14 @@ struct Adapter<'a> {
     returned: bool,
 }
 
+struct AdapterLink {
+    entry: SampleIndex,
+    exit: SampleIndex,
+    handback: Option<SampleIndex>,
+}
+
 /// Each task1 receive through the queue1 adapter; the pairs are the inner queue entry and exit.
-fn adapters(stream: &[Located]) -> Result<Vec<(SampleIndex, SampleIndex)>, ApplicationRefusal> {
+fn adapters(stream: &[Located]) -> Result<Vec<AdapterLink>, ApplicationRefusal> {
     let check = ApplicationCheck::QueueProvenance;
     let mut active: Option<Adapter> = None;
     let mut linked = Vec::new();
@@ -494,7 +500,7 @@ fn adapters(stream: &[Located]) -> Result<Vec<(SampleIndex, SampleIndex)>, Appli
             require(adapter.exit.is_none() && registers.r[11].0.checked_add(4) == Some(inner.registers.sp.0), check,
                 "the queue1 exit has another frame")?;
             adapter.exit = Some(sample);
-            linked.push((inner.index, sample.index));
+            linked.push(AdapterLink { entry: inner.index, exit: sample.index, handback: None });
         }
         if matches!(pc, 0xdb515c | ADAPTER_RECEIVE_RETURN) {
             let inner = adapter.inner.ok_or_else(|| ApplicationRefusal::new(check, "the adapter's receive return hides its queue1 entry"))?;
@@ -516,6 +522,10 @@ fn adapters(stream: &[Located]) -> Result<Vec<(SampleIndex, SampleIndex)>, Appli
             require(adapter.returned && pc == adapter.before_stock + 4 && registers.sp == adapter.before.registers.sp
                 && registers.r[4..12] == adapter.before.registers.r[4..12] && adapter.status == Some(registers.r[0].0), check,
                 "task1's receive handback differs from its adapter lifecycle")?;
+            if let Some(link) = linked.last_mut() {
+                require(adapter.inner.is_some_and(|inner| inner.index == link.entry), check, "adapter handback names another receive")?;
+                link.handback = Some(sample.index);
+            }
             active = None;
         }
     }
@@ -536,6 +546,8 @@ struct Receive<'a> {
     status: Option<u32>,
     packet: Option<u32>,
     payload: Vec<u8>,
+    envelope_command: Option<u32>,
+    release_return: Option<SampleIndex>,
     copied: bool,
     release: bool,
     released: bool,
@@ -544,6 +556,21 @@ struct Receive<'a> {
 /// Each queue1 receive's entry, service call, status and, on success, envelope, copy, release and zero exit, linked
 /// to its adapter; at least two successes.
 pub fn queue_provenance(evidence: &RoleEvidence) -> Result<(), ApplicationRefusal> {
+    receive_witnesses(evidence).map(|_| ())
+}
+
+/// A completed queue lifecycle. The envelope word is distinct from the actor's message payload.
+pub(super) struct ReceiveWitness {
+    pub entry: SampleIndex,
+    pub exit: SampleIndex,
+    pub handback: Option<SampleIndex>,
+    pub status: u32,
+    pub envelope_command: Option<u32>,
+    pub payload: Vec<u8>,
+    pub release_return: Option<SampleIndex>,
+}
+
+pub(super) fn receive_witnesses(evidence: &RoleEvidence) -> Result<Vec<ReceiveWitness>, ApplicationRefusal> {
     let check = ApplicationCheck::QueueProvenance;
     let refuse = |detail: &str| ApplicationRefusal::new(check, detail);
     let stream = task1_stream(evidence, check, |located| located.scoped() || matches!(located.kind, Kind::Site(SiteKind::Task1 | SiteKind::Adapter)))?;
@@ -551,6 +578,7 @@ pub fn queue_provenance(evidence: &RoleEvidence) -> Result<(), ApplicationRefusa
     let mut active: Vec<Receive> = Vec::new();
     let mut completed = BTreeSet::new();
     let mut successful = 0usize;
+    let mut witnesses = Vec::new();
     for located in &stream {
         let (pc, sample) = (located.stock, located.sample);
         let registers = &sample.registers;
@@ -560,7 +588,8 @@ pub fn queue_provenance(evidence: &RoleEvidence) -> Result<(), ApplicationRefusa
             let destination = registers.r[1].0;
             require(sample.packet.iter().any(|view| physical(view.address.0) == physical(destination) && view.physical.0.len() == 12), check,
                 "the destination envelope was not viewed at entry")?;
-            active.push(Receive { entry: sample, destination, call: None, status: None, packet: None, payload: Vec::new(), copied: false, release: false, released: false });
+            active.push(Receive { entry: sample, destination, call: None, status: None, packet: None, payload: Vec::new(),
+                envelope_command: None, release_return: None, copied: false, release: false, released: false });
         }
         let Some(index) = active.iter().position(|receive| {
             registers.r[11].0.checked_add(4) == Some(receive.entry.registers.sp.0) || receive.entry.index == sample.index
@@ -625,31 +654,37 @@ pub fn queue_provenance(evidence: &RoleEvidence) -> Result<(), ApplicationRefusa
                 let destination = scalar(&sample.packet, receive.destination.wrapping_add(8))?;
                 require(bytes(&sample.packet, destination, receive.payload.len())? == receive.payload, check,
                     "the copied payload differs before the packet's release")?;
+                receive.envelope_command = Some(command);
                 receive.release = true;
                 receive.call = Some(Call { before: sample, target, continuation: RELEASE_RETURN, entered: false });
             }
             RELEASE_RETURN => {
                 require(receive.release && receive.call.is_none(), check, "the packet release lacks its return")?;
                 receive.released = true;
+                receive.release_return = Some(sample.index);
             }
             QUEUE_EXIT => {
                 require(receive.call.is_none() && receive.status.is_some(), check, "a receive exits with an unfinished service")?;
-                let adapter = linked.iter().find(|(entry, _)| *entry == receive.entry.index)
+                let adapter = linked.iter().find(|link| link.entry == receive.entry.index)
                     .ok_or_else(|| refuse("a queue1 receive is unrelated to an adapter receive"))?;
-                require(adapter.1 == sample.index && completed.insert(receive.entry.index), check, "the adapter names another queue1 exit")?;
+                require(adapter.exit == sample.index && completed.insert(receive.entry.index), check, "the adapter names another queue1 exit")?;
                 if receive.status == Some(0) {
                     require(receive.copied && receive.released && registers.r[0].0 == 0, check, "a successful receive lacks its copy, release or zero return")?;
                     successful += 1;
                 } else {
                     require(!receive.release && Some(registers.r[0].0) == receive.status, check, "an error receive released a packet or changed its status")?;
                 }
-                active.remove(index);
+                let receive = active.remove(index);
+                witnesses.push(ReceiveWitness { entry: receive.entry.index, exit: sample.index, handback: adapter.handback,
+                    status: registers.r[0].0, envelope_command: receive.envelope_command, payload: receive.payload,
+                    release_return: receive.release_return });
             }
             _ => {}
         }
     }
     require(linked.len() == completed.len(), check, "an adapter receive omitted its queue1 lifecycle")?;
-    require(successful >= 2, check, "fewer than two successful queue1 receives")
+    require(successful >= 2, check, "fewer than two successful queue1 receives")?;
+    Ok(witnesses)
 }
 
 struct PendingCall<'a> {
@@ -666,11 +701,23 @@ struct Invocation<'a> {
     call: Option<PendingCall<'a>>,
     result: Option<u32>,
     returned: bool,
+    visits: Vec<SampleIndex>,
 }
 
 /// Per pump call: entry, the three hooks in order, handback with callee saves and the normalizer's result; at least
 /// two complete and two receive-backed pumps; each settled input's pump inside its pressed-to-settled interval.
 pub fn pump_sequences(evidence: &RoleEvidence) -> Result<(), ApplicationRefusal> {
+    pump_witnesses(evidence).map(|_| ())
+}
+
+pub(super) struct PumpWitness {
+    pub entry: SampleIndex,
+    pub handback: SampleIndex,
+    pub visits: Vec<SampleIndex>,
+    pub result: u32,
+}
+
+pub(super) fn pump_witnesses(evidence: &RoleEvidence) -> Result<Vec<PumpWitness>, ApplicationRefusal> {
     use ApplicationCheck::{Handback, HookSequence, Initializer, NormalizerResult, QueueProvenance};
     let pump = &evidence.application.pump;
     let handback = evidence.application.role_pc(Pc(HANDBACK), evidence.role)
@@ -681,6 +728,7 @@ pub fn pump_sequences(evidence: &RoleEvidence) -> Result<(), ApplicationRefusal>
     let mut caller: Option<&Sample> = None;
     let (mut initialized, mut received, mut pending, mut backedge_due) = (false, false, false, false);
     let (mut receive_backed, mut completed) = (0usize, Vec::new());
+    let mut witnesses = Vec::new();
     for located in &stream {
         let (pc, sample) = (located.stock, located.sample);
         let registers = &sample.registers;
@@ -712,7 +760,7 @@ pub fn pump_sequences(evidence: &RoleEvidence) -> Result<(), ApplicationRefusal>
             } else {
                 require(pending, QueueProvenance, "the pump has neither a receive nor pending work")?;
             }
-            invocation = Some(Invocation { entry: sample, phase: 0, call: None, result: None, returned: false });
+            invocation = Some(Invocation { entry: sample, phase: 0, call: None, result: None, returned: false, visits: Vec::new() });
         }
         if let Some(active) = invocation.as_mut() {
             if let Some(call) = active.call.as_mut() {
@@ -720,6 +768,7 @@ pub fn pump_sequences(evidence: &RoleEvidence) -> Result<(), ApplicationRefusal>
                     require(!call.entered && registers.sp == call.before.registers.sp && registers.r == call.before.registers.r
                         && physical(registers.lr.0) == call.continuation, HookSequence, "a hook entry differs from its call")?;
                     call.entered = true;
+                    active.visits.push(sample.index);
                 } else if pc == call.continuation {
                     require(call.entered && registers.sp == call.before.registers.sp && registers.r[4..12] == call.before.registers.r[4..12],
                         HookSequence, "a hook did not restore its caller's context")?;
@@ -747,6 +796,8 @@ pub fn pump_sequences(evidence: &RoleEvidence) -> Result<(), ApplicationRefusal>
                 "the pump's frame, callee saves or return differ")?;
             require(active.result == Some(registers.r[0].0), NormalizerResult, "the handback's r0 is not the normalizer's result")?;
             completed.push((active.entry, sample));
+            witnesses.push(PumpWitness { entry: active.entry.index, handback: sample.index,
+                visits: active.visits, result: registers.r[0].0 });
             backedge_due = true;
         }
     }
@@ -760,7 +811,7 @@ pub fn pump_sequences(evidence: &RoleEvidence) -> Result<(), ApplicationRefusal>
         });
         require(matched, Handback, "a settled input lacks a complete pump inside its pressed-to-settled interval")?;
     }
-    Ok(())
+    Ok(witnesses)
 }
 
 fn settled(probe: Option<Probe>) -> bool { probe.is_some_and(|probe| probe.drained && probe.consumer_finished()) }

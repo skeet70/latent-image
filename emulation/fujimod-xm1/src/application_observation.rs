@@ -16,6 +16,7 @@ mod capture;
 mod checks;
 mod controls;
 mod planes;
+mod input_events;
 mod readiness;
 mod scenarios;
 
@@ -27,6 +28,7 @@ pub use checks::{
     readiness, render_completion, route, stack_context, task_context, ApplicationCheck, ApplicationRefusal, PairField, RoleEvidence,
     RoleSummary,
 };
+pub use input_events::{input_events, witnessed_key_pair, ActorInputEvent, ActorInputObservation, CommandContext, Decision, KeyEdge, KeyStroke, ReceiveOutcome};
 pub use controls::{run_controls, Control, ControlReport, ControlRow, Expected};
 
 const ALIAS: u32 = 0x4000_0000;

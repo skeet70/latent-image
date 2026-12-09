@@ -17,6 +17,8 @@ pub mod composed_receipt;
 pub mod composed_mutations;
 pub mod pool_allocation;
 pub mod event_sequence;
+pub mod publication_sequence;
+pub mod publication_validation;
 pub mod ff80;
 pub mod frame_capture;
 pub mod guest;

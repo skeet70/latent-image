@@ -695,10 +695,13 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
             (stock.complete, stock.points.last().map(|point| point.tick), &ticks(stock)),
             (other.complete, other.points.last().map(|point| point.tick), &ticks(other)))
     };
+    let causal = fujimod_xm1::publication_validation::not_observable();
     serde_json::json!({
         "schema": 3, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
         "frame_sequence": sequence, "largest_slip": sequence.largest_slip(),
         "virtual_presentation_evidence": virtual_presentations,
+        "causal_publication_equal": causal.equal(),
+        "causal_publication_evidence": causal,
         "frame_cost_offsets": { "per_frame": offsets, "min": known.iter().min(), "max": known.iter().max(),
             "mean": if known.is_empty() { None } else { Some(known.iter().sum::<i128>() as f64 / known.len() as f64) } },
         "reference": summary(stock, &reference.calls, &stock_laws, &stock_costs), "subject": summary(other, &subject.calls, &other_laws, &other_costs),
@@ -717,7 +720,8 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
     let shift = shifted.receipt.phase_shift;
     let validation = check(&stock, &shifted, u64::MAX);
     let bound = validation["largest_slip"].as_u64().ok_or("validation reports no slip")?;
-    let validated = validation["verdict"] == "equal" && shifted.receipt.role == Role::Stock && shift.is_some_and(|shift| shift.period() == VSYNC_TICKS);
+    let legacy_validated = validation["verdict"] == "equal" && shifted.receipt.role == Role::Stock && shift.is_some_and(|shift| shift.period() == VSYNC_TICKS);
+    let validated = legacy_validated && validation["causal_publication_equal"] == true;
     let (stock_inputs, shifted_inputs) = (input_instructions(&stock.receipt), input_instructions(&shifted.receipt));
     let slips = frame_sequence(&stock.calls, &shifted.calls, &stock_inputs, &shifted_inputs, bound).frames.slips;
     let frame = (slips.len() / 2..slips.len()).find(|frame| slips[*frame] >= 0).ok_or("no frame to hold")?;
@@ -736,11 +740,11 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
         "register-order": control(&arguments[4], "register-sequence")?, "skipped-drain": control(&arguments[5], "drain")?,
         "held-frame": { "frame": frame, "held_vsyncs": held_vsyncs, "detected": held_detected, "frame_sequence": held_sequence },
     });
-    let qualified = validated && held_detected && positive["verdict"] == "equal"
+    let qualified = validated && held_detected && positive["verdict"] == "equal" && positive["causal_publication_equal"] == true
         && ["register-order", "skipped-drain"].iter().all(|name| controls[name]["returned"] == true && controls[name]["detected"] == true);
     let report = serde_json::json!({
-        "schema": 3, "qualified": qualified, "slip_bound": bound,
-        "validation": { "phase_shift": shift, "validated": validated, "report": validation },
+        "schema": 3, "qualified": qualified, "slip_bound": validated.then_some(bound), "diagnostic_slip_max": bound,
+        "validation": { "phase_shift": shift, "legacy_validated": legacy_validated, "validated": validated, "report": validation },
         "positive": positive, "controls": controls,
     });
     write(Path::new(&arguments[6]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
