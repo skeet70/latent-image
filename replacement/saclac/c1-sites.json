@@ -23,5 +23,7 @@
   {"site": "0x0404", "name": "task 43 stack guard halt", "source": "replacement/saclac/src/task_stack.rs:halt_stack_guard"},
   {"site": "0x0501", "name": "heap extension refused (stock)", "source": "replacement/saclac/src/heap_break.rs:xm1_saclac_heap_extend"},
   {"site": "0x0502", "name": "heap extension at the fixed-image ceiling (halts)", "source": "replacement/saclac/src/heap_break.rs:xm1_saclac_heap_extend"},
-  {"site": "0x0601", "name": "panic", "source": "replacement/record_store/src/guest.rs:panic"}
+  {"site": "0x0601", "name": "panic", "source": "replacement/record_store/src/guest.rs:panic"},
+  {"site": "0x0780", "name": "loading completion ended by its deadline (op = kind << 16 | protocol code, word 1 = request id)", "source": "replacement/executable_loading/src/client.rs:c1_deadline"},
+  {"site": "0x0781", "name": "loading request expired (status -3 to a stock caller)", "source": "replacement/executable_loading/src/native.rs:external_status"}
 ]

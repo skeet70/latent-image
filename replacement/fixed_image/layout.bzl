@@ -8,11 +8,11 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 """
 
 # The body-B candidate C1: its trace block (XM1_TRACE, 0x6140 bytes) and hooks. Measured on the
-# linked `saclac-image-c1`: its image and BSS span 0x12e010 bytes against the 0x127600 the base
-# range holds, so 0x6a10 bytes more, rounded up to 1 KiB (brief §6: at most 32 KiB). Re-measure
-# when the C1 hooks change.
+# linked `saclac-image-c1`: its image and BSS overflowed the 0x6c00-lowered range by 48 bytes, so
+# 0x6c30 bytes more than the 0x127600 the base range holds, rounded up to 1 KiB (brief §6: at
+# most 32 KiB). Re-measure when the C1 hooks change.
 LAYOUT_SHIFTS = {
-    "c1": 0x6c00,
+    "c1": 0x7000,
 }
 
 def _layout_setting_impl(_ctx):

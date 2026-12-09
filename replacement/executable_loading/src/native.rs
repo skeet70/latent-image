@@ -176,7 +176,7 @@ fn external_status(error: ProtocolError) -> i32 {
     match error {
         ProtocolError::NotConfigured => -1,
         ProtocolError::Outstanding | ProtocolError::RetainedOperation => -2,
-        ProtocolError::Expired => -3,
+        ProtocolError::Expired => { #[cfg(xm1_c1)] xm1_trace::completion_timeout(0x0781, 0, 0, 0); -3 }
         ProtocolError::Kernel(code) | ProtocolError::Producer(code) if code != 0 => code,
         _ => -255,
     }
