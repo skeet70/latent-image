@@ -210,14 +210,52 @@ mod lensless {
     pub struct StockLensWords<M>(pub M);
 
     impl<M: Machine> LensPresenceSource for StockLensWords<M> {
+        fn presence(&self) -> LensPresence { s1_gate(&self.0) }
+    }
+
+    fn s1_gate(machine: &impl Machine) -> LensPresence {
+        match LENS_WORDS.map(|address| machine.read_u32(address)) {
+            [0, 0] => LensPresence::Absent,
+            [0 | 1, 0 | 1] => LensPresence::Present,
+            _ => LensPresence::Unknown,
+        }
+    }
+
+    /// The UI's lens-detect flag: bit `0x38` of stock's flag bitmap at `0x00944580 + 4 * 0x2cce`,
+    /// set by notification `0x38` and cleared by `0xb8` (`0x006329c4`/`0x00632a00`, bit index from
+    /// the range table at `0x007748dc`).
+    pub const LENS_DETECT_FLAG: (u32, u32) = (0x0094_f8bc, 1 << 24);
+
+    /// The lens driver's attach word, `0x0095e1d0 + 4`. In the application images only the retained
+    /// lens driver stores it (`0x006c1f00`, `0x006c2460`, `0x006c2868`, `0x006c28c0`, `0x006c2968`,
+    /// `0x006c6288`, `0x006c629c`), with 0 or 1.
+    pub const LENS_ATTACHED_WORD: u32 = 0x0095_e1d4;
+
+    /// [`StockLensWords`] that also requires stock's own detect state: Absent only when both S1-gate
+    /// words, the detect flag and the attach word all read 0; Present when every word holds a value
+    /// stock writes and any of them says attached; otherwise Unknown. Closes the windows where the
+    /// two words read 0 with a lens detected (each `0x38` message, `+0xbf5c`/`+0xbf7c` set).
+    #[derive(Clone, Copy, Debug)]
+    pub struct StockLensDetect<M>(pub M);
+
+    impl<M: Machine> LensPresenceSource for StockLensDetect<M> {
         fn presence(&self) -> LensPresence {
-            match LENS_WORDS.map(|address| self.0.read_u32(address)) {
-                [0, 0] => LensPresence::Absent,
-                [0 | 1, 0 | 1] => LensPresence::Present,
-                _ => LensPresence::Unknown,
+            let words = s1_gate(&self.0);
+            let flag = self.0.read_u32(LENS_DETECT_FLAG.0) & LENS_DETECT_FLAG.1 != 0;
+            match (words, flag, self.0.read_u32(LENS_ATTACHED_WORD)) {
+                (LensPresence::Absent, false, 0) => LensPresence::Absent,
+                (LensPresence::Unknown, _, _) | (_, _, 2..) => LensPresence::Unknown,
+                _ => LensPresence::Present,
             }
         }
     }
+
+    /// The source the C1 bank builds: the two S1-gate words until body evidence admits the detect
+    /// state (`--cfg xm1_c1_lens_detect`), as brief §3.8 requires.
+    #[cfg(not(xm1_c1_lens_detect))]
+    pub type C1LensSource<M> = StockLensWords<M>;
+    #[cfg(xm1_c1_lens_detect)]
+    pub type C1LensSource<M> = StockLensDetect<M>;
 
     /// Posts requests that cannot reach a lens drive, and the others only while the source reports
     /// Absent.
@@ -239,4 +277,7 @@ mod lensless {
 }
 
 #[cfg(any(test, xm1_c1))]
-pub use lensless::{LensPresence, LensPresenceSource, LenslessAccess, StockLensWords, LENS_WORDS};
+pub use lensless::{
+    C1LensSource, LensPresence, LensPresenceSource, LenslessAccess, StockLensDetect, StockLensWords, LENS_ATTACHED_WORD,
+    LENS_DETECT_FLAG, LENS_WORDS,
+};
