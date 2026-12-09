@@ -146,10 +146,24 @@ fn image_size_restore_preserves_stored_alias_and_projects_effective_cells() {
     restored.write_to(&mut settings);
     assert_eq!(settings.take_writes(), vec![(OTHER.get(), 20), (ASPECT.get(), 2)]);
     assert_eq!(restored.image_size, normal.image_size);
+    assert_eq!(alias_tables.image_size_token(restored.image_size.unwrap()), Some(RowToken::new(2)));
     assert_eq!(restored.retained, normal.retained);
     assert!(matches!(resolve_image_size_restore(&alias_tables,
         StoredImageSizePair { size: ChoiceCode::new(99), aspect: ChoiceCode::new(2) }),
         Err(Refusal::NoConversion { property: OTHER, value: 99, mode: ConversionMode::Stored })));
+}
+
+#[test]
+fn chooser_searches_all_pairs_in_table_order_not_just_offered_rows() {
+    for (token, size, aspect) in PAIRS {
+        let pair = ImageSizePair { size: SizeCode::new(size), aspect: AspectCode::new(aspect) };
+        assert_eq!(TABLES.image_size_token(pair), Some(RowToken::new(token)));
+    }
+    const P: ImageSizePair = ImageSizePair { size: SizeCode::new(4), aspect: AspectCode::new(2) };
+    const DUPLICATES: &[(RowToken, ImageSizePair)] = &[(RowToken::new(3), P), (RowToken::new(17), P)];
+    let duplicates = ValueTables::new(&[], DUPLICATES, None);
+    assert_eq!(duplicates.image_size_token(P), Some(RowToken::new(3)));
+    assert_eq!(TABLES.image_size_token(P), None);
 }
 
 #[test]
