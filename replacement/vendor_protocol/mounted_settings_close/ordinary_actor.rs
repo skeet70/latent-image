@@ -19,7 +19,7 @@ use xm1_property_service::{PersistedPropertyWriteResult, PropertyWriteOutcome};
 use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{MountedOrdinaryApplication, MountedPickerPort, PickerEntry}};
 use xm1_settings_storage_core::{BodyOutcome, RequestOutcome, mirror::{NumberField, NumberFieldOutcome}};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
-use super::{settings::{self, Configuration, SIZE, ASPECT, TABLES}, save_fixture_support::{save_one, SavedSelection}};
+use super::{capture_fixture, settings::{self, Configuration, SIZE, ASPECT, TABLES}, save_fixture_support::SavedSelection};
 
 const CLASS: MenuClass = MenuClass::new(0xf6);
 const PAGE: NodeRef = NodeRef::new(0);
@@ -173,7 +173,7 @@ fn acted(iteration: Iteration, expected: PickerAction) {
     assert!(matches!(iteration, Iteration::Pumped { work: Work::Accepted { held: false, controller: Some(ControllerStep { action, result: Ok(picker::Outcome::Result(picker::ActionResult(2))) }), .. }, .. } if action == expected));
 }
 
-pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, jpeg: &[u8], changed: bool)
+pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, capture_input: capture_fixture::Input<'_>, changed: bool)
     -> (Option<SavedSelection>, Vec<(NumberField, NumberFieldOutcome)>) {
     settings::assert_capture(storage, 1);
     settings::frame_mode(storage, FrameNumber::Continuous);
@@ -213,6 +213,7 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     assert_eq!(app.profile_pair(), NumberPair { directory: 100, file: 7 });
     assert!(app.ready().is_some(), "read-only profile projection must preserve readiness");
     if changed {
+        capture_fixture::controls(&mut app, capture_input);
         app.publish_key(publication(0x42));
         assert_eq!(app.last_publication().unwrap().status, Ok(()));
         acted(app.step(&mut ports), PickerAction::Down);
@@ -245,7 +246,7 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     assert!(menu.notifications.contains(&picker::NotifyCode(0x930)));
     let mut reports = Vec::new();
     let saved = if changed {
-        let saved = app.with_numbering(|field, outcome| reports.push((field, outcome)), |numbering| save_one(numbering, jpeg, false));
+        let saved = capture_fixture::save(&mut app, capture_input, |field, outcome| reports.push((field, outcome)));
         assert_eq!(saved.pair(), NumberPair { directory: 100, file: 8 });
         assert_eq!(saved.as_str(), "A:/DCIM/100_FUJI/DSCF0008.JPG");
         assert_eq!(app.profile_pair(), saved.pair());

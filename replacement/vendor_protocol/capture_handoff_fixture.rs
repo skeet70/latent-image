@@ -4,7 +4,7 @@ use xm1_develop_save::still_output::{FinalizedJpeg, JpegPart, OutputError, Outpu
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::RawStatus, session::SessionError};
 use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError, SectorSaveError,
-    capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket},
+    capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket},
     frame_number_delivery::{CaptureInspection, CaptureInspectionOutcome}};
 use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_format::SectorCount,
     filesystem_file_cpu::OpenMode,
@@ -17,9 +17,7 @@ mod producer;
 #[path = "mounted_session/settings.rs"]
 mod settings;
 
-type Identity = CaptureIdentity<u32, u32, u32>;
-const KEY: Identity = CaptureIdentity { frame: 11, permission: 23, operation: 29 };
-const PRIOR: NumberPair = NumberPair { directory: 100, file: 3 };
+use producer::{Identity, KEY, PRIOR};
 
 fn external_completion_control<'owner, 'lease, 'data>(admission: CaptureAdmission<'owner, Identity>, key: Identity)
     -> CaptureTransaction<'owner, 'lease, 'data, Identity> {

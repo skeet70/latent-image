@@ -18,6 +18,7 @@ use xm1_power_lifecycle::{
 mod audio_worker;
 mod audio_release_fixture;
 mod ordinary_actor;
+mod capture_fixture;
 use audio_release_fixture::{ReleaseRig, LogicalReleaseQueue, assert_release_not_ready, drive_release, exercise_release};
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, custom::{CustomCodec, CUSTOM_RECORD_BYTES},
@@ -961,16 +962,16 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
     Some(early)
 }
 
-fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], jpeg: &[u8], changed: bool) -> Vec<(NumberField,NumberFieldOutcome)> {
+fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], capture: capture_fixture::Input<'_>, changed: bool) -> Vec<(NumberField,NumberFieldOutcome)> {
     let drive = Drive::parse(b'A').unwrap();
     let accessible = SectorCount(u32::try_from(image.len() / 512).unwrap());
     let mut volume = HostVolume::adopt(image, 512).unwrap();
     let catalog = mount_fat16(&mut volume, accessible, drive).unwrap();
     let mut worker = SectorFileWorker::new(catalog).unwrap();
-    let (saved, reports) = ordinary_actor::apply(settings, &mut worker, jpeg, changed);
+    let (saved, reports) = ordinary_actor::apply(settings, &mut worker, capture, changed);
     if let Some(saved) = saved {
         let stored = worker.catalog().resolve(&MediaPath::parse(saved.as_str()).unwrap()).unwrap();
-        assert_eq!(stored.size.0, jpeg.len() as u64);
+        assert_eq!(stored.size.0, capture.expected_len() as u64);
         println!("card JPEG close/completion: positive saved path {}; independent of subsequent record program", saved.as_str());
     }
     if changed {
@@ -982,7 +983,7 @@ fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u
 }
 
 fn close(args: &[String]) {
-    assert_eq!(args.len(), 11);
+    assert_eq!(args.len(), 13);
     let scenario = args[1].as_str();
     let changed = match scenario {
         "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" |
@@ -1002,6 +1003,8 @@ fn close(args: &[String]) {
     assert_eq!(image.len(), 16 * 1024 * 1024);
     let jpeg = regular_file(&args[3]);
     assert!(jpeg.len() > 512);
+    let rgb = regular_file(&args[12]);
+    let capture = capture_fixture::Input::new(&args[11], &rgb, &jpeg);
     let mut live: [u8; BACKING_BYTES] = regular_file(&args[4]).try_into().unwrap();
     let retained: [u8; HEADER_BYTES] = live[..HEADER_BYTES].try_into().unwrap();
     let mut shadow = retained;
@@ -1043,7 +1046,7 @@ fn close(args: &[String]) {
     assert_eq!(extra_owner.record()[0x14], 0x4d);
     if changed { extra_owner.edit()[0x14] = 0x93; }
 
-    let reports = change_settings_and_card(&mut settings, &mut image, &jpeg, changed);
+    let reports = change_settings_and_card(&mut settings, &mut image, capture, changed);
     let mut shutdown = Shutdown::new();
     let mut identity = CloseIdentity::new();
     let mut application = ApplicationClose::new(&mut identity);
