@@ -165,12 +165,15 @@ lw1 out hang = do
         let bytes = take (fromIntegral capacity) (map (fromIntegral . fromEnum) unreapedTrace)
         pokeArray buffer bytes
         pure (fromIntegral (length bytes))
-      -- One well-formed line bringing journal.v1 to exactly its cap.
+      -- One well-formed line bringing journal.v1 to its cap less the room of a
+      -- release stage-intent line: too little for the -118 outcome or any
+      -- longer line, enough for cleanup to reach release if the gate let it.
       fillJournal = do
         size <- fromIntegral . fileSize <$> getFileStatus (out </> "journal.v1")
         let filler = journalLine "0" "test-fill"
+            room = length (journalLine widestJournalTick "stage-intent" "release")
         appendFile (out </> "journal.v1")
-          (filler (replicate (readRamJournalCapBytes watch - size - length (filler "")) 'x'))
+          (filler (replicate (readRamJournalCapBytes watch - size - length (filler "") - room) 'x'))
       api = nativeApiWith NativeCalls
         { callLoad = pure 0, callInit = pure 0, callList = pure 1
         , callPath = \_ -> pure path, callField = \_ index -> pure (fromIntegral (field (fromIntegral index)))
@@ -296,14 +299,14 @@ main = do
   let atCapOutcome = either displayException show (runOutcome atCap)
       atCapSeen = runCalls atCap
   check ("UnreapedAtCap: ended within 2000 ms, not "++show (runElapsedMs atCap)) (runElapsedMs atCap < 2000)
+  check ("UnreapedAtCap: no provider call follows the write: "++show (drop (length atCapSeen - 3) atCapSeen))
+    (last atCapSeen == "control "++P.hexBytes (P.control 0xd0 36 sid) && not (any (`elem` ["release","close","exit"]) atCapSeen))
   check "UnreapedAtCap: outgoing.v1 holds exactly the LW1 run's frames"
     (bodies "outgoing-before-dispatch" (runOutgoing atCap) == map outgoingBody lw1Outgoing)
   check "UnreapedAtCap: the full journal holds no line about the unreaped write"
     (null (bodies "provider-unreturned" (runJournal atCap)) && length (bodies "native-outcome" (runJournal atCap)) == length lw1Outgoing - 1 + 4)
   check ("UnreapedAtCap: the cleanup is refused at the gate: "++atCapOutcome)
     (("provider call outstanding since dispatch "++show (last lw1Outgoing)) `isInfixOf` atCapOutcome)
-  check ("UnreapedAtCap: no provider call follows the write: "++show (drop (length atCapSeen - 3) atCapSeen))
-    (last atCapSeen == "control "++P.hexBytes (P.control 0xd0 36 sid) && not (any (`elem` ["release","close","exit"]) atCapSeen))
   camera <- newKeyEventCamera stockKeyCameraState (pure 0)
   checkLockedCleanup "press-key" (dir </> "press-key") (\packet -> usbTransfer (keyCameraApi camera) packet transferTimeoutMs)
     (\api out -> show <$> runKeyPress KeyHalfPress defaultHold realClock api out)
