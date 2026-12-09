@@ -55,7 +55,7 @@ done
   "$CARRIERS" "$first.symbols" "$O/candidate.DAT" > "$XM1_RUN_RESULT/stage-fixed.txt"
 # The persistence lock in the staged DAT (`replacement/persistence_check:guard-check`).
 guards=lock; [[ $suffix == -c1-guard-issuers ]] && guards=issuers
-"$(pick guard-check)" "$B/lz/fflzd" "$O/candidate.DAT" "$image.symbols" "$A/lz/id4-0061c400.bin" "$guards" \
+"$(pick guard-check)" "$B/lz/fflzd" "$O/candidate.DAT" "$image.elf" "$A/lz/id4-0061c400.bin" "$guards" \
   "$XM1_RUN_RESULT/guards.json" > "$XM1_RUN_RESULT/guards.txt"
 cp "$image.elf" "$image.symbols" "$image.bin" "$image.disasm" "$sections" "$first.bin" "$first.symbols" "$O/"
 cp "$O/candidate.DAT.json" "$O/saclac-contract.json" "$O/platform/bank-entries.json" "$XM1_RUN_RESULT/"

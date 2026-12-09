@@ -1,8 +1,16 @@
-//! The published refusers: one A32 trampoline per guard saves r0-r3 and LR, calls
-//! `xm1_c1_guard_refuse(index, frame)` and returns its status to the stock caller. The frame is
-//! `[r0, r1, r2, r3, r12, lr]` with the caller's stack arguments directly above it.
+//! The published refusers: one A32 trampoline per guard. On the stock caller's stack it saves only
+//! r4 and r5 (8 bytes, `CALLER_STACK_BYTES`), then masks IRQ and FIQ and moves to its core's guard
+//! stack, where it calls `xm1_c1_guard_refuse(index, frame)`; it returns that status to the stock
+//! caller with the caller's stack pointer and interrupt mask restored. `frame` is
+//! `[r0, r1, r2, r3, cpsr, caller sp, r12, lr]`; the caller's stack arguments start at caller sp + 8.
+//! Interrupts stay masked throughout, so one guard stack per core is never entered twice.
 
-use crate::{refuse_at, symbol_is, Frame, Memory, Sink};
+use crate::{refuse_at, symbol_is, Frame, Memory, Sink, GUARD_STACK_BYTES};
+
+/// Each core's guard stack: core 0 (CP14 c2,c0,0 reads 0x4003) the first, core 1 the second.
+#[no_mangle]
+#[used]
+static mut XM1_C1_GUARD_STACKS: [[u64; GUARD_STACK_BYTES / 8]; 2] = [[0; GUARD_STACK_BYTES / 8]; 2];
 
 macro_rules! trampolines {
     ($($symbol:literal = $index:literal),* $(,)?) => {
@@ -15,14 +23,32 @@ macro_rules! trampolines {
                 concat!(".type ", $symbol, ",%function"),
                 ".p2align 2",
                 concat!($symbol, ":"),
-                "push {{r0, r1, r2, r3, r12, lr}}",
+                "push {{r4, r5}}",
+                "mrs r4, cpsr",
+                "cpsid if",
+                "mov r5, sp",
+                "mrc p14, 0, r12, c2, c0, 0",
+                "sub r12, r12, #0x4000",
+                "cmp r12, #3",
+                "ldreq r12, 1f",
+                "ldrne r12, 2f",
+                "mov sp, r12",
+                "push {{r4, r5, r12, lr}}",
+                "push {{r0, r1, r2, r3}}",
                 concat!("mov r0, #", stringify!($index)),
                 "mov r1, sp",
                 "bl xm1_c1_guard_refuse",
                 "add sp, sp, #16",
-                "pop {{r12, pc}}",
+                "pop {{r4, r5, r12, lr}}",
+                "mov sp, r5",
+                "msr cpsr_c, r4",
+                "pop {{r4, r5}}",
+                "bx lr",
+                "1: .word XM1_C1_GUARD_STACKS + {stack}",
+                "2: .word XM1_C1_GUARD_STACKS + 2 * {stack}",
                 concat!(".size ", $symbol, ", . - ", $symbol),
             )*
+            stack = const GUARD_STACK_BYTES,
         );
     };
 }
@@ -82,16 +108,20 @@ impl Sink for Trace {
     fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
         xm1_trace::persist_refused(site, 0, op, record_kind, layer, offset, length);
     }
+
+    fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32) {
+        xm1_trace::storage_untrusted(site, command, detail);
+    }
 }
 
 /// # Safety
 ///
-/// Called only by the trampolines above: `index` is one of their literals and `frame` their six
-/// saved words.
+/// Called only by the trampolines above: `index` is one of their literals and `frame` their eight
+/// saved words on the guard stack.
 #[no_mangle]
 pub unsafe extern "C" fn xm1_c1_guard_refuse(index: u32, frame: *const u32) -> i32 {
-    // SAFETY: the trampoline's six saved words.
+    // SAFETY: the trampoline's eight saved words.
     let word = |slot: usize| unsafe { core::ptr::read(frame.add(slot)) };
-    let frame_words = Frame { args: [word(0), word(1), word(2), word(3)], lr: word(5), stack: frame as u32 + 24 };
+    let frame_words = Frame { args: [word(0), word(1), word(2), word(3)], lr: word(7), stack: word(5) + 8 };
     refuse_at(index as usize, &frame_words, &mut Guest, &mut Trace)
 }

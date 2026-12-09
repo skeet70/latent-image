@@ -77,6 +77,12 @@ pub const OPERATION_FAILED: i32 = 11;
 /// `-30`: `0x6a59b8`'s only failure return (`mvn r0, #29` at `0x6a5aa4`).
 pub const BACKUP_REFUSED: i32 = -30;
 
+/// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
+/// core's guard stack. `guard-check` holds every guarded entry's stock frame to at least this.
+pub const CALLER_STACK_BYTES: u32 = 8;
+/// Each core's guard stack, which the refusal itself runs on (the bank stack check bounds it).
+pub const GUARD_STACK_BYTES: usize = 512;
+
 pub const ENTRIES: [Entry; 18] = [
     entry(Guard::WritePhysicalBlocks, "xm1_c1_guard_write_physical_blocks", 0x006f_af5c, Layer::Request, PROGRAM, 0x0384, DEVICE_FAILURE),
     entry(Guard::ErasePhysicalBlocks, "xm1_c1_guard_erase_physical_blocks", 0x006f_b13c, Layer::Request, ERASE, 0x0385, DEVICE_FAILURE),
@@ -147,6 +153,7 @@ pub trait Memory {
 pub trait Sink {
     fn retained_enter(&mut self, site: u16, target: u32, return_address: u32);
     fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32);
+    fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32);
 }
 
 /// The stock words the refusers read for what the stock function would have touched.
@@ -253,7 +260,15 @@ pub fn refuse(guard: Guard, frame: &Frame, memory: &mut dyn Memory, sink: &mut d
     refuse_at(guard.index(), frame, memory, sink)
 }
 
-/// [`refuse`] by `ENTRIES` index, as the trampolines pass it.
+/// The first command byte an issuer packs: program `0x80` (0x6efdb8, 0x6f0484, 0x6f1138), erase
+/// `0x60` (0x6f07b0, 0x6f0e40).
+pub const fn issuer_command(op: u8) -> u32 {
+    if op == PROGRAM { 0x80 } else { 0x60 }
+}
+
+/// [`refuse`] by `ENTRIES` index, as the trampolines pass it. An issuer refusal also marks the
+/// session's storage untrusted (`xm1_trace::storage_untrusted`): a program or erase reached the
+/// device boundary past every request guard.
 pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
     let refusal = REFUSALS[index];
     let (offset, length) = extent(refusal.guard, frame, memory);
@@ -261,6 +276,9 @@ pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mu
     let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
     sink.retained_enter(refusal.site, address, frame.lr);
     sink.persist_refused(refusal.site, refusal.op, RECORD_KIND, refusal.layer, offset, length);
+    if refusal.layer == Layer::Issuer as u8 {
+        sink.storage_untrusted(refusal.site, issuer_command(refusal.op), offset);
+    }
     refusal.status
 }
 

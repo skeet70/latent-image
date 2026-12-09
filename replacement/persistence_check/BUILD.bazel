@@ -47,9 +47,9 @@ haskell_binary(
         "//host:bytestring",
         "//host:directory",
         "//host:filepath",
-        "//host:first-stage",
         "//host:host-support",
         "//host:update-container",
+        "//host/firmware:bank-allowlist",
         "//replacement/saclac:saclac-artifact",
     ],
 )

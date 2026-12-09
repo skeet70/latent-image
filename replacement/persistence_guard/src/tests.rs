@@ -28,6 +28,7 @@ impl Memory for Ram {
 enum Event {
     Enter { site: u16, target: u32, lr: u32 },
     Refused { site: u16, op: u8, kind: u8, layer: u8, offset: u32, length: u32 },
+    Untrusted { site: u16, command: u32, detail: u32 },
 }
 
 #[derive(Default)]
@@ -40,6 +41,10 @@ impl Sink for Records {
 
     fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
         self.0.push(Event::Refused { site, op, kind: record_kind, layer, offset, length });
+    }
+
+    fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32) {
+        self.0.push(Event::Untrusted { site, command, detail });
     }
 }
 
@@ -173,8 +178,24 @@ fn issuers_return_the_status_byte_failure_and_record_page_and_count() {
         assert_eq!(status, 11, "{guard:?}");
         assert_eq!(records[0], Event::Enter { site: guard.entry().site, target: guard.entry().address, lr: LR });
         assert_eq!(records[1], Event::Refused { site: guard.entry().site, op, kind: 0xf, layer: 3, offset, length });
+        let command = if op == PROGRAM { 0x80 } else { 0x60 };
+        assert_eq!(records[2..], [Event::Untrusted { site: guard.entry().site, command, detail: offset }]);
     }
     assert!(ram.writes.is_empty());
+}
+
+#[test]
+fn only_issuer_refusals_mark_storage_untrusted() {
+    let mut ram = Ram::default();
+    request(&mut ram, 0x3000, &[0x29, 0x21, 0x41ac_d800, 0, 0, 7, 0, 1000]);
+    ram.words.insert(TRAILER_COUNT_WORD, 1);
+    ram.words.insert(CONFIGURATION_CACHE_WORD, 0x41ac_d800);
+    ram.words.insert(0x4000_1000, 0);
+    for entry in ENTRIES {
+        let (_, records) = run(entry.guard, [0x3000, 1, 2, 3], &mut ram);
+        let untrusted = records.iter().filter(|event| matches!(event, Event::Untrusted { .. })).count();
+        assert_eq!(untrusted, usize::from(entry.layer == Layer::Issuer), "{}", entry.symbol);
+    }
 }
 
 #[test]
