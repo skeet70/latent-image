@@ -14,6 +14,18 @@ pub struct OutputExtent<'a> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExtentError { Missing, Empty, OutsideBacking }
+
+impl<'a> OutputExtent<'a> {
+    pub fn bounded(self) -> Result<&'a [u8], ExtentError> {
+        let backing = self.storage.ok_or(ExtentError::Missing)?;
+        if self.bytes == 0 { return Err(ExtentError::Empty); }
+        let length = usize::try_from(self.bytes).map_err(|_| ExtentError::OutsideBacking)?;
+        backing.get(..length).ok_or(ExtentError::OutsideBacking)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputError {
     Missing(JpegPart),
     Empty(JpegPart),
@@ -32,11 +44,12 @@ pub struct FinalizedJpeg<'a> {
 
 impl<'a> FinalizedJpeg<'a> {
     pub fn checked(header: OutputExtent<'a>, scan: OutputExtent<'a>, final_part: OutputExtent<'a>) -> Result<Self, OutputError> {
-        fn bound<'a>(extent: OutputExtent<'a>, part: JpegPart) -> Result<&'a [u8], OutputError> {
-            let backing = extent.storage.ok_or(OutputError::Missing(part))?;
-            if extent.bytes == 0 { return Err(OutputError::Empty(part)); }
-            let length = usize::try_from(extent.bytes).map_err(|_| OutputError::OutsideBacking(part))?;
-            backing.get(..length).ok_or(OutputError::OutsideBacking(part))
+        fn bound(extent: OutputExtent<'_>, part: JpegPart) -> Result<&[u8], OutputError> {
+            extent.bounded().map_err(|error| match error {
+                ExtentError::Missing => OutputError::Missing(part),
+                ExtentError::Empty => OutputError::Empty(part),
+                ExtentError::OutsideBacking => OutputError::OutsideBacking(part),
+            })
         }
         let (header, scan, final_part) = (bound(header, JpegPart::Header)?, bound(scan, JpegPart::Scan)?, bound(final_part, JpegPart::Final)?);
         let len = (header.len() as u32).checked_add(scan.len() as u32)
