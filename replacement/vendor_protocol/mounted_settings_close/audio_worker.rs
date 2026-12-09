@@ -173,9 +173,10 @@ impl AudioWorker {
         let task = Domain::A.words().task(TaskSlot::new(2).unwrap());
         sim.set(task.domain(), Domain::A.id().word());
         sim.set_byte(task.priority(), 5);
-        sim.set_byte(task.state(), TaskState::READY.bits());
+        let owner = objects::wake::Release::context(&sim, Domain::A);
+        let _ = objects::wake::Release::insert(&sim, owner, task);
         sim.set_running(Domain::A, task);
-        let out = GuestAddress(4); // synthetic Sim key, not a device or target address
+        let out = GuestAddress(0x100); // synthetic Sim key, not a device or target address
         sim.set(out, 0x7654_3210);
         Self { sim, task, flag, other, out, state: RefCell::new(State { phase: AudioPhase::from_abi(2), completion: None }),
             queue: RefCell::new(QueueState { messages: VecDeque::new(), next: 1,
