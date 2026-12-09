@@ -11,7 +11,7 @@ mod jpeg;
 #[path = "media_parser_raf.rs"]
 mod raf;
 #[path = "media_parser_movie.rs"]
-mod movie;
+pub mod movie;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MediaFormat { Jpeg, ExifJpeg, Raf, FujiRaf, Movie }
