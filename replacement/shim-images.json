@@ -2233,7 +2233,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "b86069ad95d6b56703d8c8841b50056aa55733c88fb58aebf2f1fe543d92a72c"
+      "expected_sha256": "664db2e8fe15f791affa72e6a41c67f8c833d0774d1b9b8737dee4ef6fcd6ff6"
     },
     {
       "id": "//replacement/save:save-owned",

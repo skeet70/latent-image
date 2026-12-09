@@ -1,9 +1,9 @@
 {
-  "body_sha256": "5bd14917739b71cd41746dda5d4d78ccc7e42108408c703d1b5d0a66e9ca686c",
+  "body_sha256": "ba95bba54fbdcc1a66d3cd85cb5112c77d7783d6fbd9751414e987c86b12c644",
   "declared_transfer_rows": 1112,
   "direct_callback_allowance_bytes": 2576,
   "direct_owned_stack_bytes": 19824,
-  "elf_sha256": "b86069ad95d6b56703d8c8841b50056aa55733c88fb58aebf2f1fe543d92a72c",
+  "elf_sha256": "664db2e8fe15f791affa72e6a41c67f8c833d0774d1b9b8737dee4ef6fcd6ff6",
   "escaped_owned_receipt": "task43-escaped-owned.jsonl",
   "finite_producer_provenance": "task43-retained-provenance.jsonl",
   "guard_band_bytes": 4096,
@@ -234,7 +234,7 @@
   },
   "owned_fallback_bytes": null,
   "owned_fallback_refusal": {
-    "cycle": "Recursion 12139588",
+    "cycle": "Recursion 12139596",
     "status": "No strict callback closure",
     "strict_refusals": 102
   },
@@ -251,20 +251,17 @@
       "interrupt_bytes": 64,
       "max_bytes": 668
     },
-    "bank_elf_sha256": "b86069ad95d6b56703d8c8841b50056aa55733c88fb58aebf2f1fe543d92a72c"
+    "bank_elf_sha256": "664db2e8fe15f791affa72e6a41c67f8c833d0774d1b9b8737dee4ef6fcd6ff6"
   },
   "receipts": [
-    "20261206T224359Z-requal-task43-static",
-    "20261206T222855Z-requal-task43-stock-witnesses",
-    "20261206T222856Z-requal-task43-final-inventory",
-    "20261206T222856Z-requal-task43-lto-site-targets",
-    "20261206T223437Z-requal-task43-lto-stock-witnesses",
-    "20261206T223437Z-requal-task43-lto-stock-static",
-    "20261206T223458Z-requal-task43-lto-transfer-table",
-    "20261206T223506Z-requal-task43-bank-bounds-direct",
-    "20261206T223514Z-requal-task43-bank-bounds",
-    "20261206T223747Z-requal-task43-escaped",
-    "20261206T224006Z-requal-task43-retained-direct"
+    "20261209T195450Z-repin-task43-static",
+    "20261209T195531Z-repin-task43-stock-witnesses",
+    "20261209T195532Z-repin-task43-final-inventory",
+    "20261209T195532Z-repin-task43-lto-stock-witnesses",
+    "20261209T195533Z-repin-task43-bank-bounds-direct",
+    "20261209T195543Z-repin-task43-bank-bounds",
+    "20261209T195552Z-repin-task43-escaped",
+    "20261209T195736Z-repin-task43-retained-direct"
   ],
   "schema": 1,
   "status": "refused",
@@ -296,7 +293,7 @@
     {
       "call_symbol": "ImageJob::start",
       "cell": "0x9191b0",
-      "site": "0xb750f0",
+      "site": "0xb750f8",
       "stock_call": [
         "0xf39bd4",
         "0xf39bec",
@@ -310,7 +307,7 @@
     {
       "call_symbol": "controller_layers::Layers::deliver",
       "cell": "selected profile record + 0x2114",
-      "site": "0xb9aaa4",
+      "site": "0xb9aaac",
       "stock_call": [
         "0xf3c024"
       ],
@@ -321,7 +318,7 @@
     {
       "call_symbol": "profile_geometry lifecycle notify_stopped (primary)",
       "cell": "0x1698a58",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xee3844"
       ],
@@ -334,7 +331,7 @@
     {
       "call_symbol": "profile_geometry lifecycle notify_stopped (first)",
       "cell": "0x1698b54",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xee392c"
       ],
@@ -348,7 +345,7 @@
     {
       "call_symbol": "profile_geometry lifecycle notify_stopped (second)",
       "cell": "0x1698d54",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xee39a4"
       ],
@@ -359,7 +356,7 @@
     {
       "call_symbol": "profile_geometry lifecycle notify_stopped (third)",
       "cell": "0x1698f54",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xee3d90"
       ],
@@ -372,7 +369,7 @@
     {
       "call_symbol": "profile_geometry lifecycle notify_stopped (indexed)",
       "cell": "0x169910c",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xee40cc"
       ],
@@ -383,7 +380,7 @@
     {
       "call_symbol": "profile_geometry lifecycle notify_stopped (auxiliary)",
       "cell": "0x16991f8",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xee38b0"
       ],
@@ -396,7 +393,7 @@
       "cell": "0x9191b8 (AT_016C)",
       "site": [
         "0xb16b8c",
-        "0xbbd29c"
+        "0xbbd2a4"
       ],
       "stock_call": [
         "0xf50cc8",
@@ -409,7 +406,7 @@
     {
       "call_symbol": "selection hook (Guest::enter)",
       "cell": "0x9191a4 (AT_0158)",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xf19fa0"
       ],
@@ -420,7 +417,7 @@
     {
       "call_symbol": "lens bounds notifier (Guest::enter)",
       "cell": "0x954dd8",
-      "site": "0xbbd29c",
+      "site": "0xbbd2a4",
       "stock_call": [
         "0xefba3c"
       ],

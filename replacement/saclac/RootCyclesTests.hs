@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Control.Monad (unless)
-import Replacement.Saclac.RootCycles (cyclesBy, fromCycle, wholeCycles)
+import Replacement.Saclac.RootCycles (completedCycles, cyclesBy, fromCycle, pairedAtEnd, wholeCycles)
 import System.Exit (exitFailure)
 
 -- | A row: its instruction and its name; "post" starts a Root cycle.
@@ -24,6 +24,8 @@ main = do
   -- census poll observes the menu after it in stock and before it in the candidate.
   let stock = [(10, "post"), (20, "wake"), (30, "post"), (35, "message"), (36, "store"), (50, "post"), (60, "wake")]
       candidate = [(12, "post"), (22, "wake"), (40, "post"), (52, "message"), (53, "store"), (70, "post"), (80, "wake")]
+      ahead = candidate ++ [(90, "post"), (95, "wake")]
+      short = [(12, "post"), (22, "wake"), (40, "post"), (52, "message")]
       stockReached = 40
       candidateReached = 45
       cycles = cyclesBy isPost fst stockReached stock
@@ -40,5 +42,12 @@ main = do
     , check "from cycle zero keeps every row" (fromCycle isPost 0 stock == stock)
     , check "from cycle two starts at its post" (names (fromCycle isPost 2 stock) == ["post", "message", "store", "post", "wake"])
     , check "from a cycle the side never starts keeps nothing" (null (fromCycle isPost 4 stock))
+    -- A shared window end: stock completed two cycles (its third is cut by the end), the side ahead
+    -- three; both keep stock's two, so from the second each keeps one.
+    , check "the cycle running at the end is not completed" (completedCycles isPost stock == 2)
+    , check "the end pairs on stock's completed cycles" (pairedAtEnd isPost [stock, ahead, stock] == Right 2)
+    , check "each side keeps the same number of whole cycles"
+        (map (length . filter isPost . fromCycle isPost 2 . wholeCycles isPost 2) [stock, ahead] == [1, 1])
+    , check "a side that completed fewer cycles refuses" (pairedAtEnd isPost [stock, stock, short] == Left (2, 1))
     ]
   unless (and results) exitFailure
