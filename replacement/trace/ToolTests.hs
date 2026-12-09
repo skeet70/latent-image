@@ -22,6 +22,7 @@ import qualified FujiAF.FirstStage as F
 import qualified Replacement.FixedImage.Layout as FL
 import Replacement.Trace.Compare
 import Replacement.Trace.Decode
+import Replacement.Trace.Expect
 import Replacement.Trace.Plan
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, getEnv)
@@ -335,6 +336,44 @@ main = do
   fullArea <- decodeBytes "refusal-area-full" (contentWith 0x1500 (setWord 0x68f8 3 bodyTrace)) (const True)
   check "records the full refusal area dropped raise an alert"
     (String "REFUSAL AREA FULL on core 0: 3 refusal record(s) of sites within their budget were not kept" `elem` array (field "alerts" (json fullArea)))
+
+  -- The expected guard set: from the body's decode as if it were the emulator's for route-a stop menu.
+  expected <- either fail pure (expectFrom "route-a" "menu" bj)
+  let siteRows e = [(siteCore s, siteName s, siteExceptions s, siteCount s) | s <- expectedSites e]
+      checked e d = either (const Nothing) Just (checkGuards e (json d))
+      unexpectedOf e d = maybe [] checkUnexpected (checked e d)
+      what v = map (`field` v) ["what", "core", "site", "count", "dropped"]
+  check "expect lists every refusal site that fired, per core, with its count"
+    (siteRows expected == [(0, "0x0385", False, 12), (0, "0x0390", False, 1), (0, "0x0701", False, 1), (1, "0x0000", True, 2)])
+  check "an expected file round-trips, merges by route and stop, and selects by stop"
+    (parseExpected (renderExpected [expected]) == Right [expected]
+      && map expectedRoute (mergeExpected expected { expectedSites = [] } [expected, expected { expectedRoute = "route-b" }]) == ["route-b", "route-a"]
+      && selectExpected "menu" Nothing [expected] == Right expected
+      && isLeft (selectExpected "menu" Nothing [expected, expected { expectedRoute = "route-b" }])
+      && selectExpected "menu" (Just "route-b") [expected, expected { expectedRoute = "route-b" }] == Right expected { expectedRoute = "route-b" }
+      && isLeft (selectExpected "playback" Nothing [expected]))
+  check "a read that fired only the expected sites is clean"
+    (fmap (\c -> (guardUnexpected c, length (checkOver c), length (checkQuiet c))) (checked expected body) == Just (False, 0, 0)
+      && field "verdict" (field "expected_guards" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected body)) bj)) == String "clean")
+  check "a site firing more often than expected is reported with both counts and is not unexpected"
+    (let fewer = expected { expectedSites = [s { siteCount = if siteName s == "0x0385" then 5 else siteCount s } | s <- expectedSites expected] }
+     in fmap (\c -> (guardUnexpected c, [map (`field` o) ["site", "count", "expected_count"] | o <- checkOver c])) (checked fewer body)
+          == Just (False, [[String "0x0385", Number 12, Number 5]]))
+  -- One extra site: core 0's refusal slot 6 holds a persist refusal at 0x0391, committed 7.
+  let slot6 = 0x6900 + 6 * 16
+      extraTrace = foldr (\(at, v) t -> setWord at v t) bodyTrace
+        [(slot6, 0x200), (slot6 + 4, 0x0391 + 5 * 0x10000 + 43 * 0x1000000), (slot6 + 8, 0x10f30002), (slot6 + 12, 0x10000), (0xbc, 7), (0x68f0, 7)]
+  extra <- decodeBytes "expected-extra-site" (contentWith 0x1500 extraTrace) (const True)
+  check "a site outside the expected set is UNEXPECTED with its core, count and first kept records, and raises an alert"
+    (map what (unexpectedOf expected extra) == [[String "site", Number 0, String "0x0391", Number 1, Null]]
+      && [length (array (field "records" u)) | u <- unexpectedOf expected extra] == [1]
+      && maybe False guardUnexpected (checked expected extra)
+      && let out = withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected extra)) (json extra)
+         in field "verdict" (field "expected_guards" out) == String "unexpected"
+              && String "UNEXPECTED at stop menu: site 0x0391 on core 0 fired 1 time(s)" `elem` array (field "alerts" out))
+  check "a full refusal area is UNEXPECTED even when every site is expected"
+    (map what (unexpectedOf expected fullArea) == [[String "refusal-area-full", Number 0, Null, Null, Number 3]]
+      && maybe False guardUnexpected (checked expected fullArea))
   let exceptionCores j = array (field "cores" (field "exceptions" j))
       firstOn j core = field "first" (exceptionCores j !! core)
   check "core 1's first data abort decodes with its fault and the count of both, and raises an alert"
