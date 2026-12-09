@@ -678,15 +678,13 @@ judgeRaw identity current exit raw rawBytes = do
 
 writeResult :: ResultPolicy -> MutableWorkspace -> CurrentCase -> Value -> IO ()
 writeResult policy workspace current judged =
-  when (policy == WriteAllResults || str (get judged "status") == "failed") $ do
-    path <- mutableWorkspaceFile workspace (caseIdText (currentId current) ++ ".native-result.json")
-    B.writeFile path (encodeCanonical judged)
+  when (policy == WriteAllResults || str (get judged "status") == "failed") $
+    writeMutableWorkspaceFile workspace (caseIdText (currentId current) ++ ".native-result.json") (encodeCanonical judged)
 -- The incomplete report is retained beside the batch in the existing CaseReport format; a failed
 -- validation never reaches publishAttempt.
 preserveFailureReport :: MutableWorkspace -> CaseId -> Value -> IO ()
-preserveFailureReport workspace ident value = do
-  path <- mutableWorkspaceFile workspace (caseIdText ident ++ ".native-result.json")
-  B.writeFile path (encodeCanonical value)
+preserveFailureReport workspace ident value =
+  writeMutableWorkspaceFile workspace (caseIdText ident ++ ".native-result.json") (encodeCanonical value)
 
 
 parseManifest :: Value -> IO CacheManifest

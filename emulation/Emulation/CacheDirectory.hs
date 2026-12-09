@@ -9,6 +9,7 @@ module Emulation.CacheDirectory
   , admitMutableWorkspace
   , mutableWorkspacePath
   , mutableWorkspaceFile
+  , writeMutableWorkspaceFile
   , CacheEscape
   , refuseEscape
   , rootPath
@@ -91,17 +92,20 @@ refuseEscape :: String -> IO a
 refuseEscape = throwIO . CacheEscape
 
 withinRoot :: CacheRoot -> FilePath -> Bool
-withinRoot (CacheRoot base) resolved =
+withinRoot (CacheRoot base) = withinPath base
+
+withinPath :: FilePath -> FilePath -> Bool
+withinPath base resolved =
   resolved == base || addTrailingPathSeparator base `isPrefixOf` resolved
 
--- | Mutable batch inputs and results must not live in the immutable cache.
--- Keep the resolved workspace and the cache root together after admission.
+-- | Mutable batch inputs and results must have a root disjoint from the
+-- immutable cache, including ancestor directories that could contain it.
 data MutableWorkspace = MutableWorkspace CacheRoot FilePath
 
 admitMutableWorkspace :: CacheRoot -> FilePath -> IO MutableWorkspace
-admitMutableWorkspace root directory = do
+admitMutableWorkspace root@(CacheRoot cache) directory = do
   resolved <- canonicalizePath directory
-  when (withinRoot root resolved)
+  when (withinRoot root resolved || withinPath resolved cache)
     (refuseEscape ("mutable workspace overlaps the native cache: " ++ resolved))
   pure (MutableWorkspace root resolved)
 
@@ -126,6 +130,22 @@ mutableWorkspaceFile (MutableWorkspace root directory) name = do
   when (withinRoot root resolved)
     (refuseEscape ("mutable workspace file overlaps the native cache: " ++ resolved))
   pure path
+
+-- | Replace a result's directory entry, rather than truncating an existing
+-- inode that might also have a hard link elsewhere. Keep partial writes out
+-- of the visible result path.
+writeMutableWorkspaceFile :: MutableWorkspace -> FilePath -> B.ByteString -> IO ()
+writeMutableWorkspaceFile workspace name bytes = do
+  destination <- mutableWorkspaceFile workspace name
+  bracketOnError
+    (openBinaryTempFile (mutableWorkspacePath workspace) ".native-result-")
+    (\(path, handle) -> do
+      hClose handle `catch` \(_ :: IOException) -> pure ()
+      removeFile path `catch` \(_ :: IOException) -> pure ())
+    (\(path, handle) -> do
+      B.hPut handle bytes
+      hClose handle
+      renameFile path destination)
 
 -- | Check every existing component for a symbolic link. A missing component
 -- ends the walk because nothing below it can exist.

@@ -12,7 +12,7 @@ import FujiAF.Host (ensure, withTemporary)
 import FujiAF.StorageBudget (StorageBytes (..))
 import System.Directory (canonicalizePath, createDirectory, doesDirectoryExist, doesFileExist, getFileSize, listDirectory)
 import System.FilePath ((</>), takeFileName)
-import System.Posix.Files (createSymbolicLink, getSymbolicLinkStatus, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
+import System.Posix.Files (createLink, createSymbolicLink, getSymbolicLinkStatus, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
 import System.Timeout (timeout)
 
 main :: IO ()
@@ -266,7 +266,7 @@ main = withTemporary "cache-directory-tests" $ \directory -> do
   createDirectory sibling
   createSymbolicLink isolated alias
   B.writeFile protected sentinelBytes
-  forM_ [isolated, nested, alias] $ \overlap -> do
+  forM_ [isolated, nested, alias, directory] $ \overlap -> do
     assertWorkspaceRefused (admitMutableWorkspace cache overlap)
     assertWorkspaceRefused (cachedObservedBatch isolated runner (overlap </> "batch.json"))
   assertWorkspaceRefused (admitMutableWorkspace cache (alias </> "not-created"))
@@ -277,11 +277,18 @@ main = withTemporary "cache-directory-tests" $ \directory -> do
   ensure (path == canonicalSibling </> "batch.json") "independent workspace was relocated"
   createSymbolicLink protected output
   assertWorkspaceRefused (mutableWorkspaceFile workspace "case.native-result.json")
+  assertWorkspaceRefused (writeMutableWorkspaceFile workspace "case.native-result.json" (BC.pack "new result"))
   createSymbolicLink protected (sibling </> "linked-batch.json")
   assertWorkspaceRefused (cachedObservedBatch isolated runner (sibling </> "linked-batch.json"))
+  let hardLinked = sibling </> "hard-linked.native-result.json"
+      judgment = BC.pack "new judgment"
+  createLink protected hardLinked
+  writeMutableWorkspaceFile workspace "hard-linked.native-result.json" judgment
+  actual <- B.readFile hardLinked
+  ensure (actual == judgment) "mutable judgment did not replace its own directory entry"
   after <- B.readFile protected
   ensure (after == sentinelBytes) "overlapping workspace altered immutable cache contents"
-  putStrLn "mutable cache boundary: direct, nested and aliased workspaces and linked results refused; independent sibling admitted"
+  putStrLn "mutable cache boundary: overlapping roots and linked paths refused; independent sibling admitted and hard-linked result replaced without touching the original"
   where
     assertWorkspaceRefused action = do
       attempted <- try (action >> pure ()) :: IO (Either CacheEscape ())
