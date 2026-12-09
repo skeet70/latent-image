@@ -160,6 +160,11 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         if StageKind::parse(entry.open.kind) != Some(StageKind::Open) || StageKind::parse(entry.push.kind) != Some(StageKind::Push) {
             return Err(EntryRefusal::WrongStage);
         }
+        let rule = entry.tables.image_size_rule().ok_or(EntryRefusal::WrongPicker)?;
+        if entry.picker.property.0 != rule.size_property.get()
+            || [rule.size_property, rule.aspect_property].into_iter().any(|id| property::PropertyId::decode(u32::from(id.get())).is_none()) {
+            return Err(EntryRefusal::WrongPicker);
+        }
         let frames = FrameNumberApplication::open(worker, storage, configuration, entry.tables).ok_or(EntryRefusal::MissingFrameProjection)?;
         let mut services = MountedMenuServices { mount: MountState { storage, frames, configuration, tables: entry.tables }, port };
         let mut engine = EngineState::EMPTY;
@@ -169,9 +174,8 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
                 .map_err(EntryRefusal::Navigation)?;
             if result != EngineResult::Accepted { return Err(EntryRefusal::Rejected(kind)); }
         }
-        let size = entry.tables.image_size_rule().ok_or(EntryRefusal::WrongPicker)?.size_property;
-        if entry.picker.property.0 != size.get() || controller::current_selection(entry.tree, &engine)
-            .is_none_or(|selection| selection.class.get() != u32::from(size.get())) {
+        if controller::current_selection(entry.tree, &engine)
+            .is_none_or(|selection| selection.class.get() != u32::from(rule.size_property.get())) {
             return Err(EntryRefusal::WrongPicker);
         }
         let actor = OrdinaryApplication::from_initialized(history, dispatcher, transport, services,

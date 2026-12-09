@@ -106,6 +106,7 @@ pub(crate) fn assert_retained_unwritten(backing: &SharedBacking<'_, RetainedDriv
     assert!(backing.driver().writes.is_empty());
     assert!(!backing.driver().held);
 }
+pub(crate) fn retained_requests(settings: &Storage<'_>) -> usize { settings.backend_ref().driver().requests }
 
 pub(crate) fn open_storage<'a>(backing: SharedBacking<'a, RetainedDriver>, banks: &'a mut [u8; BANK_WINDOW],
     previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {

@@ -69,12 +69,17 @@ struct Menu {
     writes: Vec<(value::PropertyId, value::ChoiceCode, PersistedPropertyWriteResult)>,
     notifications: Vec<picker::NotifyCode>,
     effects: usize,
+    reject_stage: bool,
 }
 impl EngineServices for Menu {
     fn perform(&mut self, _: &EngineState, effect: Effect) {
+        assert!(!self.reject_stage, "refused metadata must not enter the menu engine");
         assert!(!matches!(effect, Effect::PropertyWrite { .. } | Effect::StoreBeyondBlock { .. }));
     }
-    fn availability(&mut self, _: &EngineState, _: MenuClass, _: RowToken) -> RowState { RowState::OFFERED }
+    fn availability(&mut self, _: &EngineState, _: MenuClass, _: RowToken) -> RowState {
+        assert!(!self.reject_stage);
+        RowState::OFFERED
+    }
     fn initial_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, _: MenuClass) -> Option<RowToken> { None }
     fn memory_word(&mut self, address: u32) -> u32 { panic!("unexpected external word {address:#x}") }
     fn open_node(&mut self, record: RecordAddress) -> OpenNode { OpenNode::Record(record) }
@@ -118,7 +123,10 @@ impl MountedPickerPort for Menu {
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
         selection.class == CLASS && mode == controller::ValueMode::Three
     }
-    fn post_value(&mut self, post: controller::ValuePost) { self.posts.push(post); }
+    fn post_value(&mut self, post: controller::ValuePost) {
+        assert!(!self.reject_stage);
+        self.posts.push(post);
+    }
     fn property_written(&mut self, id: value::PropertyId, choice: value::ChoiceCode, report: PersistedPropertyWriteResult) {
         assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
         assert_eq!(report.property.mirror, None);
@@ -172,11 +180,31 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     let mut history = [[0x5a; 76]; 64];
     let mut count = BufferedCount(0);
     let mut ports = Ports::default();
-    let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration,
-        PickerEntry { tree: &TREE, tables: &TABLES, picker: PICKER, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) },
+    let dispatcher = || ApplicationDispatcher { callback: InstalledCallback::Default, routing: UiRouting::Other, first_request_task: TaskId(0),
+        gate: ApplicationGate { issued: SequenceNumber(0), consumed: SequenceNumber(0) } };
+    fn entry(tables: &value::ValueTables, picker: picker::PickerNode) -> PickerEntry<'_> {
+        PickerEntry { tree: &TREE, tables, picker, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) }
+    }
+    let bad_size = value::PropertyId::new(u16::MAX);
+    let invalid_size = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: bad_size, aspect_property: ASPECT }));
+    let invalid_aspect = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: SIZE, aspect_property: bad_size }));
+    let missing_rule = value::ValueTables::new(&[], &[], None);
+    let backing = *storage.backend_ref().live();
+    let requests = settings::retained_requests(storage);
+    for (tables, node) in [(&TABLES, picker::PickerNode { property: picker::PropertyId(1), ..PICKER }),
+        (&invalid_size, picker::PickerNode { property: picker::PropertyId(bad_size.get()), ..PICKER }),
+        (&invalid_aspect, PICKER), (&missing_rule, PICKER)] {
+        let refused = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(tables, node),
+            Menu { reject_stage: true, ..Menu::default() }, EarlyApplicationBuffer { slots: &mut history, count: &mut count },
+            dispatcher(), Transport::default(), &mut ports);
+        assert!(matches!(refused, Err(xm1_sector_save::mounted_application::EntryRefusal::WrongPicker)));
+    }
+    assert_eq!(storage.backend_ref().live(), &backing);
+    assert_eq!(settings::retained_requests(storage), requests);
+    assert!(ports.renderer.is_empty());
+    let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
         Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count },
-        ApplicationDispatcher { callback: InstalledCallback::Default, routing: UiRouting::Other, first_request_task: TaskId(0),
-            gate: ApplicationGate { issued: SequenceNumber(0), consumed: SequenceNumber(0) } }, Transport::default(), &mut ports).unwrap();
+        dispatcher(), Transport::default(), &mut ports).unwrap();
     app.install_default();
     assert_eq!(app.selection().unwrap().token, RowToken::new(1));
     assert!(app.acknowledge_render(ports.finish_next()));
