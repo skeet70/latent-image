@@ -13321,5 +13321,49 @@
         "expected": 4
       }
     ]
+  },
+  {
+    "id": "E-PORTABLE-MOUNTED-MENU-RGBA",
+    "claim": "The final composed mounted ordinary source gate passed on {{targets}} uncached host targets. The actual mounted menu publisher no longer uses a marker painter: its catalog-selected label/value commands are resolved through CatalogSet and FontEngine, then rasterized by the existing RGBA software painter. Independent literal complete scanline checks verify picker L3:2/L16:9 and parent IMAGE SIZE/current value, normal and selected glyph pixels, selection band and opaque background across every 720×480 pixel. Explicitly supplied secondary commands draw a 960×544 opaque base and 23×21 state-colored fill at (933,515) beyond the panel extent; every wide scanline is independently checked. The same dual-output lifecycle retains partial, stale, uncertain, foreign and wrong-surface acknowledgement and exact detach controls. Mounted capture, photo and selected MOV consumers, chooser and eligibility, and the static evidence contract gate pass on the identical integrated source.",
+    "scope": "Host-only actual initialized mounted application and shared text/fill/clip painter at {{source_commit}}. Font, catalog, palette, layout and secondary commands are explicit synthetic fixture resources; no stock layout or input-source mapping is inferred.",
+    "notes": "The host retains actual external input/routing, applied/release facts, physical capture/metadata, resource initialization, presentation and detach receipts. Submission is not physical presentation, and this record establishes neither full-system phase timing nor a linked camera artifact.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PortableOwnershipIntegration/runs/20261209T084006Z-portable-mounted-menu-final/result/check.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T084006Z-portable-mounted-menu-final/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T084006Z-portable-mounted-menu-final/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T084006Z-portable-mounted-menu-final/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "84b9ce9e6546e3a72d4867c662aa566c9ef9656d"
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T084006Z-portable-mounted-menu-final/result/check.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 14 tests: 14 tests pass.",
+        "expected": 14
+      }
+    ]
   }
 ]
