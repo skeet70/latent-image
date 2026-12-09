@@ -92,6 +92,7 @@ haskell_library(
         "-XGHC2021",
     ],
     src_strip_prefix = ".",
+    visibility = ["//replacement/trace:__pkg__"],
     deps = [
         ":firmware-components",
         ":firmware-reader",
