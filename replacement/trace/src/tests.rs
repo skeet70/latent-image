@@ -336,3 +336,14 @@ fn storage_untrusted_rings_only_its_budget() {
     let placed = (0..10).filter(|&i| trace.storage_untrusted(0, i, 0x0390, 0x81, 0x80, i).is_some()).count();
     assert_eq!((placed, trace.storage_untrusted_count(0)), (SITE_BUDGET as usize, 10));
 }
+
+#[test]
+fn an_svc_caller_on_the_atcm_irq_stack_is_in_irq_context() {
+    use target::context_of;
+    assert_eq!(context_of(0x6000_0153, 0x7000_1fd0), context::IRQ);
+    assert_eq!(context_of(0x6000_0153, 0x7000_0000), context::IRQ);
+    assert_eq!(context_of(0x6000_0153, 0x7000_2000), context::UNKNOWN);
+    assert_eq!(context_of(0x6000_0153, 0x00a8_6128), context::UNKNOWN);
+    assert_eq!(context_of(0x6000_00d2, 0x00a8_6128), context::IRQ);
+    assert_eq!(context_of(0x6000_00d7, 0x7000_0c00), context::ABORT);
+}
