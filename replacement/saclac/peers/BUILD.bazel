@@ -16,6 +16,7 @@ xm1_rust_rlib(
         "xm1_kernel": "//replacement/kernel:arm",
         "xm1_saclac_interface": "//replacement/saclac_interface:saclac-interface",
     },
+    c1_rlib_deps = {"xm1_saclac_shared": "//replacement/saclac/shared:shared"},
 )
 
 xm1_rust_host_rlib(
