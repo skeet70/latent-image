@@ -213,8 +213,8 @@ impl Machine for Guest {
                 _ => panic!("no retained entry takes {} arguments", arguments.len()),
             }
         };
-        #[cfg(xm1_c1)]
-        c1_returned(address, result);
+        // C1 records only the entry (`c1_entered`): a return record here would turn the base
+        // bank's tail calls into calls.
         result
     }
 }
@@ -571,19 +571,14 @@ impl<M: Machine> Display for Stock<M> {
     }
 }
 
-/// The enter record of a retained entry through `Guest`, out of line so `enter` keeps the base
-/// bank's shape: each caller inlines it as before, with its own indirect call to the stock word,
-/// and only calls this. The caller's return address is this call's link register.
+/// The enter record of a retained entry through `Guest` (enter-only: a return record after the
+/// call would turn the base bank's tail calls into calls and change which callers inline
+/// `enter`), out of line so `enter` keeps the base bank's shape: each caller inlines it as
+/// before, with its own indirect call to the stock word, and only calls this. The caller's return
+/// address is this call's link register.
 #[cfg(xm1_c1)]
 #[inline(never)]
 fn c1_entered(address: u32) {
     let (_, caller) = xm1_trace::registers();
     xm1_trace::retained_enter(GUEST_ENTER, 0, address, caller);
-}
-
-/// The return record of a retained entry through `Guest`, out of line as `c1_entered`.
-#[cfg(xm1_c1)]
-#[inline(never)]
-fn c1_returned(address: u32, result: u32) {
-    xm1_trace::retained_return(GUEST_ENTER, 0, address, result);
 }
