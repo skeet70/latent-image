@@ -629,7 +629,7 @@ pub(super) fn cpu_jpeg<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
     let normal = capture_fixture::cpu::save(&mut app, source, 8);
     selected(&mut app, 8, 1);
     let normal_path = photo_path(8, "JPG");
-    let normal_photo = app.render_selected_photo(&normal_path, PhotoSource::Full, OutputMode::PanelAndWide, |member|
+    let normal_photo = app.render_selected_photo(&normal_path, PhotoSource::Full, OutputMode::PanelAndWide, render_commands::raster::OrientationPolicy::Encoded, |member|
         decode_admitted_jpeg(member, &issuer, Limits::default(), |_| true)).unwrap();
     assert_eq!((normal_photo.identity().path, normal_photo.identity().object.file(), normal_photo.identity().dimensions),
         (normal_path, 8, (1664, 1664)));
@@ -639,7 +639,7 @@ pub(super) fn cpu_jpeg<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
     let fine = capture_fixture::cpu::save(&mut app, source, 9);
     selected(&mut app, 9, 1);
     let fine_path = photo_path(9, "JPG");
-    let fine_photo = app.render_selected_photo(&fine_path, PhotoSource::Full, OutputMode::PanelAndWide, |member|
+    let fine_photo = app.render_selected_photo(&fine_path, PhotoSource::Full, OutputMode::PanelAndWide, render_commands::raster::OrientationPolicy::Encoded, |member|
         decode_admitted_jpeg(member, &issuer, Limits::default(), |_| true)).unwrap();
     assert_eq!((fine_photo.identity().path, fine_photo.identity().object.file(), fine_photo.identity().dimensions),
         (fine_path, 9, (1664, 1664)));

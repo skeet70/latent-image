@@ -5,6 +5,7 @@ use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_for
     media_parser::{MediaError, PlaybackReadError, ThumbRange}, playback_browse::{BrowseError, DcfError, DcfObjectKey, Direction, MountedPhotoPlayback, PhotoReadOperation}};
 use render_commands::{PANEL_BYTES, SurfaceId, context::{ContextError, GraphicsContext, OutputMode, RenderOutputError},
     publisher::{CloseState, ContextId, Publisher, SubmissionError}};
+use render_commands::raster::{OrientationPolicy, RasterError};
 #[path = "../../render_commands/src/test_buffers.rs"]
 mod test_buffers;
 use test_buffers::StaticBuffers;
@@ -80,11 +81,14 @@ fn main() {
     static WIDE: StaticBuffers<{960 * 544 * 4}> = StaticBuffers::new(0x8d);
     install_surface(&mut graphics, SurfaceId::Osd, 11, PANEL.take());
     assert_eq!(queue_selected_jpeg(&mut play,&jpg(1),&issuer,Limits::default(), |_| panic!("missing surface read"),
-        &mut graphics,OutputMode::PanelAndWide).unwrap_err(),QueueError::Render(RenderOutputError::Context(ContextError::MissingSurface)));
+        &mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded).unwrap_err(),QueueError::Render(RenderOutputError::Context(ContextError::MissingSurface)));
     install_surface(&mut graphics, SurfaceId::Stage3, 12, WIDE.take());
-    let first = queue_selected_jpeg(&mut play,&jpg(1),&issuer,Limits::default(), |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap();
+    let first = queue_selected_jpeg(&mut play,&jpg(1),&issuer,Limits::default(), |_| true,&mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded).unwrap();
     assert_eq!((first.path(),first.object(),first.dimensions()),(&jpg(1),key(1),(16,16)));
     present(&mut graphics,&first,&a,16);
+    assert_eq!(first.identity().metadata_orientation, None);
+    assert_eq!(queue_selected_jpeg(&mut play,&jpg(1),&issuer,Limits::default(), |_| true,&mut graphics,
+        OutputMode::PanelAndWide,OrientationPolicy::Metadata).unwrap_err(), QueueError::Raster(RasterError::OrientationUnavailable));
     assert!(matches!(decode_selected_jpeg(&mut play,&jpg(2),&issuer,Limits::default(), |_| panic!("foreign member opened")),Err(Error::Selection(DcfError::NotPhotoMember))));
     assert_eq!(play.step(Direction::Next).unwrap().unwrap().key, key(2));
     assert_eq!(decode_selected_jpeg(&mut play,&path("DSCF0002.RAF"),&issuer,Limits::default(), |_| panic!("RAF member opened")).unwrap_err(), Error::NotJpeg);
@@ -92,17 +96,20 @@ fn main() {
     let decode = |play: &mut MountedPhotoPlayback<'_, '_, Volume<'_, '_>>, limits| decode_selected_jpeg(play,&path("dscf0002.jpg"),&issuer,limits, |_| true);
     let frame = decode(&mut play,exact).unwrap();
     assert_eq!((frame.path(),frame.object(),frame.dimensions(),frame.rgb8()), (&jpg(2),key(2),(32,32),&b[..]));
-    let second = queue_selected_jpeg(&mut play,&path("dscf0002.jpg"),&issuer,exact, |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap();
+    let second = queue_selected_jpeg(&mut play,&path("dscf0002.jpg"),&issuer,exact, |_| true,&mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded).unwrap();
     assert_eq!((second.path(),second.object(),second.dimensions()),(&jpg(2),key(2),(32,32)));
     present(&mut graphics,&second,&b,32);
+    assert_eq!(second.identity().metadata_orientation, Some(9));
+    assert_eq!(queue_selected_jpeg(&mut play,&jpg(2),&issuer,exact, |_| true,&mut graphics,
+        OutputMode::PanelAndWide,OrientationPolicy::Metadata).unwrap_err(), QueueError::Raster(RasterError::OrientationUnavailable));
     let saved_states = [SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states());
     let mut queue_reads = 0;
     let refused = queue_selected_jpeg(&mut play,&jpg(2),&issuer,exact, |op| {
         if op == PhotoReadOperation::Read { queue_reads += 1; } queue_reads < 2
-    },&mut graphics,OutputMode::PanelAndWide);
+    },&mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded);
     assert_eq!(refused.unwrap_err(),QueueError::Decode(Error::Read(MediaError::Playback(PlaybackReadError::Cancelled))));
     probe.refuse_close.set(true);
-    let refused = queue_selected_jpeg(&mut play,&jpg(2),&issuer,exact, |_| true,&mut graphics,OutputMode::PanelAndWide);
+    let refused = queue_selected_jpeg(&mut play,&jpg(2),&issuer,exact, |_| true,&mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded);
     assert!(matches!(refused,Err(QueueError::Decode(Error::Read(MediaError::Playback(PlaybackReadError::Status{read_count:None,..}))))));
     assert_eq!([SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states()),saved_states);
     assert_eq!(graphics.take_output_presented(),None);
@@ -125,7 +132,7 @@ fn main() {
     for (n,error) in [(3, Error::Malformed),(4, Error::Malformed),(5, Error::Unsupported),(6, Error::Limit)] {
         assert_eq!(play.step(Direction::Next).unwrap().unwrap().key,key(n));
         assert_eq!(decode_selected_jpeg(&mut play,&jpg(n),&issuer,Limits::default(), |_| true).unwrap_err(),error);
-        assert_eq!(queue_selected_jpeg(&mut play,&jpg(n),&issuer,Limits::default(), |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap_err(),QueueError::Decode(error));
+        assert_eq!(queue_selected_jpeg(&mut play,&jpg(n),&issuer,Limits::default(), |_| true,&mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded).unwrap_err(),QueueError::Decode(error));
         assert_eq!([SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states()),saved_states);
     }
     let raf = |n| path(&format!("DSCF{n:04}.RAF"));
@@ -151,7 +158,7 @@ fn main() {
     assert_eq!(embedded.range(),range);
     assert_eq!(embedded.into_identity(),(raf(7),key(7),range,(16,16)));
     let embedded_photo = queue_selected_raf_embedded(&mut play,&requested,&issuer,embedded_limits,
-        |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap();
+        |_| true,&mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded).unwrap();
     let identity = embedded_photo.identity();
     assert_eq!((identity.path,identity.object,identity.embedded,identity.dimensions),(raf(7),key(7),Some(range),(16,16)));
     present(&mut graphics,&embedded_photo,&a,16);
@@ -160,7 +167,7 @@ fn main() {
         source(BrowseError::EmbeddedUnavailable));
     assert_eq!(decode_selected_raf_embedded(&mut play,&requested,&issuer,Limits { compressed_bytes:range.bytes as usize-1,..embedded_limits }, |_| true).unwrap_err(), EmbeddedError::Jpeg(Error::Limit));
     assert_eq!(queue_selected_raf_embedded(&mut play,&requested,&issuer,
-        Limits { compressed_bytes:range.bytes as usize-1,..embedded_limits }, |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap_err(),
+        Limits { compressed_bytes:range.bytes as usize-1,..embedded_limits }, |_| true,&mut graphics,OutputMode::PanelAndWide,OrientationPolicy::Encoded).unwrap_err(),
         QueueError::Embedded(EmbeddedError::Jpeg(Error::Limit)));
     assert_eq!([SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states()),embedded_states);
     let mut attempts = 0;

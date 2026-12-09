@@ -18,7 +18,7 @@ use ordinary_application::{ApplicationTransport, ExternalServiceAccess, Iteratio
 use ordinary_picker::{self as controller, picker::{self, PickerAction, PickerNode}};
 use ordinary_render::{BoundOutput, JoinError, OrdinaryRenderer, RenderError, ViewSource};
 use render_commands::{DrawCommand, SurfaceId, context::{ContextError, DrawBackend, OutputBatch, OutputMode, RenderOutputError, SurfaceFrame},
-    producer::RowView, publisher::{CloseState, DrainState, SubmissionError}, raster::{RasterError, RgbRaster}};
+    producer::RowView, publisher::{CloseState, DrainState, SubmissionError}, raster::{Orientation, OrientationPolicy, RasterError, RgbRaster}};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::KeyPublicationSink};
 use xm1_power_lifecycle::record_task43_application::{ApplicationDispatcher, ApplicationGate, ApplicationMarker,
     EarlyApplicationBuffer, HistoryReplay, InvalidHistoryCount};
@@ -251,7 +251,7 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     /// A trusted software decoder receives only the admitted member, not the
     /// mount's mutable PLAY cursor. Its explicit raster is separate from menu readiness.
     pub fn render_selected_photo<F: DecodedPhotoRaster, E>(
-        &mut self, path: &MediaPath, source: PhotoSource, mode: OutputMode,
+        &mut self, path: &MediaPath, source: PhotoSource, mode: OutputMode, policy: OrientationPolicy,
         decode: impl for<'op> FnOnce(SelectedPhotoMember<'op, 'm, I>) -> Result<F, E>,
     ) -> Result<BoundPhoto, PhotoRenderError<E>> {
         self.renderer.require_raster(mode).map_err(|error| PhotoRenderError::Render(RenderOutputError::Context(error)))?;
@@ -275,9 +275,10 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
             Ok((frame, identity))
         }).map_err(|error| PhotoRenderError::Selection(error.into()))??;
         let (width, height) = identity.dimensions;
-        let raster = RgbRaster::new(u32::from(width), u32::from(height), frame.rgb8()).map_err(PhotoRenderError::Raster)?;
+        let orientation = policy.resolve(identity.metadata_orientation).map_err(PhotoRenderError::Raster)?;
+        let raster = RgbRaster::new(u32::from(width), u32::from(height), frame.rgb8()).map_err(PhotoRenderError::Raster)?.oriented(orientation);
         let batch = self.renderer.render_raster(mode, raster).map_err(PhotoRenderError::Render)?;
-        Ok(BoundPhoto { owner: self.actor.render_owner(), identity, batch })
+        Ok(BoundPhoto { owner: self.actor.render_owner(), identity, orientation, batch })
     }
 
     pub fn submit_photo_member<E>(&mut self, photo: &BoundPhoto, member: SurfaceFrame,
@@ -293,7 +294,7 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         let owner = self.actor.render_owner();
         if photo.owner != owner || attachment.owner != owner { return Err(JoinError::ForeignOwner); }
         self.renderer.acknowledge_raster_member(photo.batch, attachment.member)
-            .map(|presented| presented.map(|output| PresentedPhoto { identity: photo.identity, batch: output.batch }))
+            .map(|presented| presented.map(|output| PresentedPhoto { identity: photo.identity, orientation: photo.orientation, batch: output.batch }))
     }
 
     pub fn cancel_photo(&mut self, photo: &BoundPhoto) -> Result<(), JoinError> {
@@ -336,16 +337,24 @@ pub enum PhotoRenderError<E> {
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub struct BoundPhoto { owner: RenderOwner, identity: PhotoRasterIdentity, batch: OutputBatch }
+pub struct BoundPhoto { owner: RenderOwner, identity: PhotoRasterIdentity, orientation: Orientation, batch: OutputBatch }
 impl BoundPhoto {
     pub const fn identity(&self) -> PhotoRasterIdentity { self.identity }
+    pub const fn orientation(&self) -> Orientation { self.orientation }
+    pub const fn rendered_dimensions(&self) -> (u32, u32) {
+        self.orientation.dimensions(self.identity.dimensions.0 as u32, self.identity.dimensions.1 as u32)
+    }
     pub const fn batch(&self) -> OutputBatch { self.batch }
 }
 
 #[derive(Debug, Eq, PartialEq)]
-pub struct PresentedPhoto { identity: PhotoRasterIdentity, batch: OutputBatch }
+pub struct PresentedPhoto { identity: PhotoRasterIdentity, orientation: Orientation, batch: OutputBatch }
 impl PresentedPhoto {
     pub const fn identity(&self) -> PhotoRasterIdentity { self.identity }
+    pub const fn orientation(&self) -> Orientation { self.orientation }
+    pub const fn rendered_dimensions(&self) -> (u32, u32) {
+        self.orientation.dimensions(self.identity.dimensions.0 as u32, self.identity.dimensions.1 as u32)
+    }
     pub const fn batch(&self) -> OutputBatch { self.batch }
 }
 
