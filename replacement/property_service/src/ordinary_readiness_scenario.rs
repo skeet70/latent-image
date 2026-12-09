@@ -1,6 +1,7 @@
 use super::*;
 use ordinary_application::{ApplicationTransport, Command, ControllerStep, Iteration, IterationPorts,
-    OrdinaryApplication, PublicationResult, QueueReceive, ReceivedInput, RenderRequest, RendererRequestId, Work, WorkEpoch};
+    OrdinaryApplication, PublicationResult, QueueReceive, ReceivedInput, RenderEpoch, RenderRequest,
+    RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
 use std::{cell::Cell, collections::VecDeque};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::{KeyEvent, KeyPublicationSink}};
 use xm1_power_lifecycle::{
@@ -97,6 +98,29 @@ impl ApplicationTransport for Transport<'_> {
     }
 }
 
+#[derive(Default)]
+struct Renderer {
+    outstanding: VecDeque<RenderRequest>,
+    acknowledgements: VecDeque<RendererAcknowledgement>,
+}
+impl Renderer {
+    fn request(&mut self, epoch: RenderEpoch) -> RendererRequestId {
+        self.outstanding.push_back(RenderRequest { owner: epoch.owner, epoch: epoch.epoch, id: RENDER_ID });
+        RENDER_ID
+    }
+    fn finish_next(&mut self) {
+        let request = self.outstanding.pop_front().expect("renderer has outstanding work");
+        self.acknowledgements.push_back(RendererAcknowledgement { owner: request.owner, epoch: request.epoch, id: request.id });
+    }
+    fn deliver(&mut self) -> RendererAcknowledgement {
+        self.acknowledgements.pop_front().expect("renderer has completed work")
+    }
+    fn complete_next(&mut self) -> RendererAcknowledgement {
+        self.finish_next();
+        self.deliver()
+    }
+}
+
 struct Ports {
     held: bool,
     release_due: bool,
@@ -106,14 +130,18 @@ struct Ports {
     accepted: Vec<(Command, bool, [u8; 68])>,
     normalized: Vec<Command>,
     pumped: Vec<(WorkEpoch, Work)>,
+    renderer: Renderer,
 }
 impl Ports {
     fn new() -> Self {
         Self { held: false, release_due: false, admit: true, request_render: true, pending_scans: 0,
-            accepted: Vec::new(), normalized: Vec::new(), pumped: Vec::new() }
+            accepted: Vec::new(), normalized: Vec::new(), pumped: Vec::new(), renderer: Renderer::default() }
     }
 }
 impl IterationPorts<Services<'_, '_>> for Ports {
+    fn initial_render(&mut self, _: &mut Services<'_, '_>, epoch: RenderEpoch) -> Option<RendererRequestId> {
+        self.request_render.then(|| self.renderer.request(epoch))
+    }
     fn held(&mut self) -> bool { self.held }
     fn service_pending(&mut self, settings: &mut Services<'_, '_>) -> bool {
         self.pending_scans += 1;
@@ -135,14 +163,15 @@ impl IterationPorts<Services<'_, '_>> for Ports {
             _ => None,
         }
     }
-    fn pump(&mut self, _: &mut Services<'_, '_>, epoch: WorkEpoch, work: Work) -> Option<RendererRequestId> {
-        self.pumped.push((epoch, work));
-        self.request_render.then_some(RENDER_ID)
+    fn pump(&mut self, _: &mut Services<'_, '_>, epoch: RenderEpoch, work: Work) -> Option<RendererRequestId> {
+        self.pumped.push((epoch.epoch, work));
+        self.request_render.then(|| self.renderer.request(epoch))
     }
 }
 
 fn initialized<'h, 'q, 's, 'b>(history: &'h mut [[u8; 76]; 64], count: &'h mut BufferedCount,
-    inputs: &'q TransportInputs, storage: &'s mut SettingsStorage<'b, Backing>, routing: UiRouting, gate: ApplicationGate)
+    inputs: &'q TransportInputs, storage: &'s mut SettingsStorage<'b, Backing>, routing: UiRouting, gate: ApplicationGate,
+    ports: &mut Ports)
     -> OrdinaryApplication<'h, Transport<'q>, Services<'s, 'b>> {
     let mut services = Services::new(storage);
     let mut state = EngineState::EMPTY;
@@ -150,7 +179,7 @@ fn initialized<'h, 'q, 's, 'b>(history: &'h mut [[u8; 76]; 64], count: &'h mut B
     open(&mut services, &mut state, &mut visit);
     OrdinaryApplication::from_initialized(EarlyApplicationBuffer { slots: history, count },
         ApplicationDispatcher { callback: InstalledCallback::Default, routing, first_request_task: TaskId(0), gate },
-        Transport::new(inputs), services, &TREE, &TABLES, PICKER_NODE, state, visit, Some(RENDER_ID))
+        Transport::new(inputs), services, &TREE, &TABLES, PICKER_NODE, state, visit, ports)
 }
 fn gate(issued: u32, consumed: u32) -> ApplicationGate {
     ApplicationGate { issued: SequenceNumber(issued), consumed: SequenceNumber(consumed) }
@@ -166,8 +195,14 @@ fn accepted(raw: u32, base: u32, modifiers: u16, action: Option<PickerAction>) -
 fn pumped(iteration: Iteration, expected: Work) -> RenderRequest {
     let Iteration::Pumped { epoch, work, render: Some(request) } = iteration else { panic!("expected pumped render request: {iteration:?}"); };
     assert_eq!(work, expected);
-    assert_eq!(request, RenderRequest { epoch, id: RENDER_ID });
+    assert_eq!((request.epoch, request.id), (epoch, RENDER_ID));
     request
+}
+fn completed_pump(iteration: Iteration, expected: Work, ports: &mut Ports) -> RendererAcknowledgement {
+    let request = pumped(iteration, expected);
+    let ack = ports.renderer.complete_next();
+    assert_eq!((ack.owner, ack.epoch, ack.id), (request.owner, request.epoch, request.id));
+    ack
 }
 fn posted<Q: ApplicationTransport, S: controller::Services>(app: &mut OrdinaryApplication<'_, Q, S>, input: KeyPublication) {
     app.publish_key(input);
@@ -182,10 +217,10 @@ fn ordinary_input_drains_pending_work_and_restores_picker_before_current_render_
     let mut history = [[0x5a; 76]; 64];
     let mut count = BufferedCount(0);
     let inputs = TransportInputs::default();
-    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0));
     let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0), &mut ports);
     app.install_default();
-    let initial = app.render_request().unwrap();
+    let initial = ports.renderer.complete_next();
     assert!(app.acknowledge_render(initial));
     assert_eq!(app.ready(), None);
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
@@ -198,7 +233,7 @@ fn ordinary_input_drains_pending_work_and_restores_picker_before_current_render_
     assert_eq!(app.ready(), None);
     assert_eq!(app.transport().main[0].record, down.notification_payload());
     assert_eq!(app.transport().main[0].header, ReceivedHeader { operation: RequestId(0), sender: TaskId(99), destination: QueueId(1) });
-    let changed = pumped(app.step(&mut ports), accepted(0x42, 2, 0x40, Some(PickerAction::Down)));
+    let changed = completed_pump(app.step(&mut ports), accepted(0x42, 2, 0x40, Some(PickerAction::Down)), &mut ports);
     assert_eq!(ports.pending_scans, 1, "resume the already blocked receive, not a new pending scan");
     assert_eq!(ports.accepted, [(command(0x42, 2, 0x40), false, [0xa1; 68])]);
     assert_eq!(app.selection(), Some(selected(CLASS, 2)));
@@ -212,17 +247,17 @@ fn ordinary_input_drains_pending_work_and_restores_picker_before_current_render_
     assert!(!app.acknowledge_render(changed));
     posted(&mut app, publication(0x43, 0xc3));
     ports.release_due = true;
-    let drained = pumped(app.step(&mut ports), Work::Pending);
+    let drained = completed_pump(app.step(&mut ports), Work::Pending, &mut ports);
     assert_eq!((app.transport().receives, app.transport().releases, app.transport().main.len()), (1, 1, 2));
     assert_eq!(ports.normalized, [command(0x42, 2, 0x40)]);
     assert!(!app.settings().pending);
     assert_eq!(app.selection(), Some(selected(CLASS, 2)));
     assert!(!app.acknowledge_render(changed));
 
-    let released = pumped(app.step(&mut ports), accepted(0x82, 2, 0x80, None));
+    let released = completed_pump(app.step(&mut ports), accepted(0x82, 2, 0x80, None), &mut ports);
     assert_eq!(ports.accepted[1], (command(0x82, 2, 0x80), false, [0xb2; 68]));
     assert_eq!(app.selection(), Some(selected(CLASS, 2)));
-    let back = pumped(app.step(&mut ports), accepted(0x43, 3, 0x40, Some(PickerAction::Back)));
+    let back = completed_pump(app.step(&mut ports), accepted(0x43, 3, 0x40, Some(PickerAction::Back)), &mut ports);
     assert_eq!(ports.accepted[2], (command(0x43, 3, 0x40), false, [0xc3; 68]));
     assert_eq!(app.selection(), Some(selected(MenuClass::new(5), 0xf6)));
     assert_choice(app.settings().storage, 0, 1);
@@ -233,15 +268,15 @@ fn ordinary_input_drains_pending_work_and_restores_picker_before_current_render_
     assert_eq!(app.ready(), None, "the picker still has unserviced work");
     posted(&mut app, publication(0x83, 0xd4));
     ports.release_due = true;
-    let back_released = pumped(app.step(&mut ports), accepted(0x83, 3, 0x80, None));
+    let back_released = completed_pump(app.step(&mut ports), accepted(0x83, 3, 0x80, None), &mut ports);
     assert!(ports.release_due && app.settings().pending);
-    let last = pumped(app.step(&mut ports), Work::Pending);
+    let last = completed_pump(app.step(&mut ports), Work::Pending, &mut ports);
     assert_eq!((app.transport().receives, app.transport().releases, app.transport().main.len()), (4, 4, 0));
     assert_eq!(ports.normalized, [command(0x42, 2, 0x40), command(0x82, 2, 0x80), command(0x43, 3, 0x40), command(0x83, 3, 0x80)]);
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
     assert_eq!(ports.pumped.len(), 6);
     for stale in [initial, changed, drained, released, back, back_released] { assert!(!app.acknowledge_render(stale)); }
-    assert!(!app.acknowledge_render(RenderRequest { id: RendererRequestId(18), ..last }));
+    assert!(!app.acknowledge_render(RendererAcknowledgement { id: RendererRequestId(18), ..last }));
     assert_eq!(app.ready(), None);
     assert!(app.acknowledge_render(last));
     assert_eq!(app.ready(), Some(last.epoch));
@@ -278,7 +313,8 @@ fn early_history_replay_is_explicit_ordered_and_stops_without_resetting_history(
         record
     });
     {
-        let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0));
+        let mut ports = Ports::new();
+        let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0), &mut ports);
         for input in inputs_in_order { posted(&mut app, input); }
         assert_eq!(app.transport().post_attempts, 0);
         app.install_default();
@@ -288,7 +324,6 @@ fn early_history_replay_is_explicit_ordered_and_stops_without_resetting_history(
         assert_eq!(stopped, HistoryReplay { attempted: 2, first_failure: Some(KernelStatus(-50)) });
         assert_eq!(stopped.source_status(), KernelStatus(0));
         assert_eq!(app.transport().main.iter().map(|packet| packet.record).collect::<Vec<_>>(), [expected[0]]);
-        let mut ports = Ports::new();
         pumped(app.step(&mut ports), accepted(0x42, 2, 0x40, Some(PickerAction::Down)));
         assert_eq!(app.selection(), Some(selected(CLASS, 2)));
         ports.release_due = true;
@@ -329,15 +364,16 @@ fn failed_receive_copies_stale_notification_accounting_but_never_accepts_or_repl
     let mut history = [[0x5a; 76]; 64];
     let mut count = BufferedCount(0);
     let inputs = TransportInputs::default();
-    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(u32::MAX, u32::MAX));
     let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(u32::MAX, u32::MAX), &mut ports);
     app.install_default();
     posted(&mut app, publication(0x82e, 0xb2));
     assert_eq!(app.gate(), gate(0, u32::MAX));
     app.publish_key(publication(0x82e, 0xc3));
     assert_eq!(app.last_publication(), Some(PublicationResult { status: Ok(()), marker: Some(ApplicationMarker::GateOccupied) }));
     assert_eq!(app.transport().main.len(), 1);
-    let notification = pumped(app.step(&mut ports), accepted(0x82e, 0x82e, 0, None));
+    assert!(!app.acknowledge_render(ports.renderer.complete_next()));
+    let notification = completed_pump(app.step(&mut ports), accepted(0x82e, 0x82e, 0, None), &mut ports);
     assert_eq!(app.gate(), gate(0, 0));
     let previous = app.transport().retained;
     let descriptor = app.transport().descriptor;
@@ -349,7 +385,7 @@ fn failed_receive_copies_stale_notification_accounting_but_never_accepts_or_repl
     let input = publication(0x42, 0xd4);
     posted(&mut app, input);
     inputs.fail_receive.set(Some(KernelStatus(-18)));
-    let failed = pumped(app.step(&mut ports), Work::ReceiveFailed((-18i32) as u32));
+    let failed = completed_pump(app.step(&mut ports), Work::ReceiveFailed((-18i32) as u32), &mut ports);
     assert_eq!(app.transport().report, Some(KernelStatus(-18)));
     assert_eq!(app.transport().retained, previous);
     assert_eq!(app.transport().descriptor, descriptor);
@@ -364,12 +400,12 @@ fn failed_receive_copies_stale_notification_accounting_but_never_accepts_or_repl
     assert!(!app.acknowledge_render(failed));
     assert_eq!(app.ready(), None);
 
-    let recovered = pumped(app.step(&mut ports), accepted(0x42, 2, 0x40, Some(PickerAction::Down)));
+    let recovered = completed_pump(app.step(&mut ports), accepted(0x42, 2, 0x40, Some(PickerAction::Down)), &mut ports);
     assert_eq!(ports.accepted[1], (command(0x42, 2, 0x40), false, [0xd4; 68]));
     assert_eq!(app.selection(), Some(selected(CLASS, 2)));
     assert_choice(app.settings().storage, 0, 2);
     ports.release_due = true;
-    let current = pumped(app.step(&mut ports), Work::Pending);
+    let current = completed_pump(app.step(&mut ports), Work::Pending, &mut ports);
     assert!(!app.acknowledge_render(recovered));
     assert!(app.acknowledge_render(current));
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
@@ -384,7 +420,8 @@ fn queue_seven_bypasses_occupied_notification_gate() {
     let mut history = [[0x5a; 76]; 64];
     let mut count = BufferedCount(0);
     let inputs = TransportInputs::default();
-    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Primary, gate(5, 4));
+    let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Primary, gate(5, 4), &mut ports);
     app.install_default();
     let notice = publication(0x82e, 0xa1);
     posted(&mut app, notice);
@@ -402,16 +439,17 @@ fn held_receive_skips_real_pending_work_and_never_selects_ordinary_picker() {
     let mut history = [[0x5a; 76]; 64];
     let mut count = BufferedCount(0);
     let inputs = TransportInputs::default();
-    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0));
     let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0), &mut ports);
     app.install_default();
     posted(&mut app, publication(0x42, 0xa1));
-    let changed = pumped(app.step(&mut ports), accepted(0x42, 2, 0x40, Some(PickerAction::Down)));
+    assert!(!app.acknowledge_render(ports.renderer.complete_next()));
+    let changed = completed_pump(app.step(&mut ports), accepted(0x42, 2, 0x40, Some(PickerAction::Down)), &mut ports);
     assert!(app.settings().pending);
     ports.held = true;
     ports.release_due = true;
     posted(&mut app, publication(0x43, 0xb2));
-    let rejected = pumped(app.step(&mut ports), Work::Rejected);
+    let rejected = completed_pump(app.step(&mut ports), Work::Rejected, &mut ports);
     assert_eq!(ports.pending_scans, 1);
     assert_eq!(ports.accepted[1], (command(0x43, 3, 0x40), true, [0xb2; 68]));
     assert_eq!(ports.normalized, [command(0x42, 2, 0x40)]);
@@ -424,13 +462,13 @@ fn held_receive_skips_real_pending_work_and_never_selects_ordinary_picker() {
     assert_eq!(app.ready(), None);
     ports.held = false;
     posted(&mut app, publication(0x837, 0xc3));
-    let held = pumped(app.step(&mut ports), Work::Accepted { command: command(0x837, 0x837, 0), held: true, controller: None });
+    let held = completed_pump(app.step(&mut ports), Work::Accepted { command: command(0x837, 0x837, 0), held: true, controller: None }, &mut ports);
     assert_eq!(ports.pending_scans, 1, "the blocked receive retains its held admission");
     assert_eq!(ports.accepted[2], (command(0x837, 0x837, 0), true, [0xc3; 68]));
     assert_eq!(ports.normalized, [command(0x42, 2, 0x40)]);
     assert!(!app.acknowledge_render(held));
     assert!(app.settings().pending);
-    let current = pumped(app.step(&mut ports), Work::Pending);
+    let current = completed_pump(app.step(&mut ports), Work::Pending, &mut ports);
     assert!(!app.settings().pending);
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
     assert_eq!(ports.pending_scans, 3);
@@ -439,11 +477,82 @@ fn held_receive_skips_real_pending_work_and_never_selects_ordinary_picker() {
     assert_eq!(app.ready(), Some(current.epoch));
     ports.admit = false;
     posted(&mut app, publication(0x43, 0xd4));
-    let refused = pumped(app.step(&mut ports), Work::Rejected);
+    let refused = completed_pump(app.step(&mut ports), Work::Rejected, &mut ports);
     assert!(!app.acknowledge_render(current));
     assert!(!app.acknowledge_render(refused));
     assert_eq!(ports.normalized, [command(0x42, 2, 0x40)]);
     assert_eq!(app.selection(), Some(selected(CLASS, 2)));
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
     assert_eq!(app.ready(), None);
+}
+
+#[test]
+fn renderer_acknowledgements_are_bound_to_each_live_owner_and_reinitialization() {
+    let mut banks_a = [0xa5; BANK_WINDOW];
+    let mut previous_a = [0x5a; PREVIOUS_WINDOW];
+    let mut storage_a = boot(&mut banks_a, &mut previous_a, seed());
+    let mut history_a = [[0x5a; 76]; 64];
+    let mut count_a = BufferedCount(0);
+    let inputs_a = TransportInputs::default();
+    let mut ports_a = Ports::new();
+    let mut app_a = initialized(&mut history_a, &mut count_a, &inputs_a, &mut storage_a, UiRouting::Other, gate(0, 0), &mut ports_a);
+    let mut banks_b = [0xb5; BANK_WINDOW];
+    let mut previous_b = [0x6a; PREVIOUS_WINDOW];
+    let mut storage_b = boot(&mut banks_b, &mut previous_b, seed());
+    let mut history_b = [[0x6a; 76]; 64];
+    let mut count_b = BufferedCount(0);
+    let inputs_b = TransportInputs::default();
+    let mut ports_b = Ports::new();
+    let mut app_b = initialized(&mut history_b, &mut count_b, &inputs_b, &mut storage_b, UiRouting::Other, gate(0, 0), &mut ports_b);
+    app_a.install_default();
+    app_b.install_default();
+    assert_eq!(app_a.step(&mut ports_a), Iteration::Blocked { held: false });
+    assert_eq!(app_b.step(&mut ports_b), Iteration::Blocked { held: false });
+    ports_a.renderer.finish_next();
+    ports_b.renderer.finish_next();
+    let initial_a = ports_a.renderer.deliver();
+    let initial_b = ports_b.renderer.deliver();
+    assert_eq!((initial_a.epoch, initial_a.id), (initial_b.epoch, initial_b.id));
+    assert_ne!(initial_a.owner, initial_b.owner);
+    assert!(!app_a.acknowledge_render(initial_b));
+    assert!(!app_b.acknowledge_render(initial_a));
+    assert_eq!((app_a.ready(), app_b.ready()), (None, None));
+    assert!(app_a.acknowledge_render(initial_a));
+    assert!(app_b.acknowledge_render(initial_b));
+    assert_eq!((app_a.ready(), app_b.ready()), (Some(initial_a.epoch), Some(initial_b.epoch)));
+
+    posted(&mut app_a, publication(0x82, 0xa1));
+    posted(&mut app_b, publication(0x82, 0xb2));
+    let work_a = pumped(app_a.step(&mut ports_a), accepted(0x82, 2, 0x80, None));
+    let work_b = pumped(app_b.step(&mut ports_b), accepted(0x82, 2, 0x80, None));
+    assert_eq!((work_a.epoch, work_a.id), (work_b.epoch, work_b.id));
+    assert_ne!(work_a.owner, work_b.owner);
+    assert_eq!(app_a.step(&mut ports_a), Iteration::Blocked { held: false });
+    assert_eq!(app_b.step(&mut ports_b), Iteration::Blocked { held: false });
+    ports_a.renderer.finish_next();
+    ports_b.renderer.finish_next();
+    let completed_a = ports_a.renderer.deliver();
+    let completed_b = ports_b.renderer.deliver();
+    assert!(!app_a.acknowledge_render(completed_b));
+    assert!(!app_b.acknowledge_render(completed_a));
+    assert_eq!((app_a.ready(), app_b.ready()), (None, None));
+    assert!(app_a.acknowledge_render(completed_a));
+    assert!(app_b.acknowledge_render(completed_b));
+    assert_eq!((app_a.ready(), app_b.ready()), (Some(work_a.epoch), Some(work_b.epoch)));
+
+    drop(app_a);
+    let mut ports_replacement = Ports::new();
+    let mut replacement = initialized(&mut history_a, &mut count_a, &inputs_a, &mut storage_a, UiRouting::Other, gate(0, 0), &mut ports_replacement);
+    replacement.install_default();
+    assert_eq!(replacement.step(&mut ports_replacement), Iteration::Blocked { held: false });
+    ports_replacement.renderer.finish_next();
+    let restarted = ports_replacement.renderer.deliver();
+    assert_eq!((restarted.epoch, restarted.id), (initial_a.epoch, initial_a.id));
+    assert_ne!(restarted.owner, initial_a.owner);
+    assert_ne!(restarted.owner, initial_b.owner);
+    assert!(!replacement.acknowledge_render(initial_a));
+    assert!(!replacement.acknowledge_render(initial_b));
+    assert_eq!(replacement.ready(), None);
+    assert!(replacement.acknowledge_render(restarted));
+    assert_eq!(replacement.ready(), Some(restarted.epoch));
 }

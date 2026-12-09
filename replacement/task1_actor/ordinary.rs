@@ -3,6 +3,7 @@
 //! This joins the existing producer ingress, actor decision and picker; it
 //! does not establish cold startup, raw key mappings or a device transport.
 #![no_std]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 use menu_engine::{state::EngineState, tree::Tree};
 use menu_value::ValueTables;
@@ -65,10 +66,36 @@ impl Work {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WorkEpoch(u64);
+
+/// Process-local rendering owner, never recycled by another initialized app.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderOwner(u64);
+static NEXT_RENDER_OWNER: AtomicU64 = AtomicU64::new(1);
+impl RenderOwner {
+    fn next() -> Self {
+        Self(NEXT_RENDER_OWNER.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| value.checked_add(1))
+            .expect("render owner identity exhausted"))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RenderEpoch {
+    pub owner: RenderOwner,
+    pub epoch: WorkEpoch,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RendererRequestId(pub u64);
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RenderRequest {
+    pub owner: RenderOwner,
+    pub epoch: WorkEpoch,
+    pub id: RendererRequestId,
+}
+
+/// A renderer completion is an external receipt, not a request value.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RendererAcknowledgement {
+    pub owner: RenderOwner,
     pub epoch: WorkEpoch,
     pub id: RendererRequestId,
 }
@@ -77,11 +104,12 @@ pub struct RenderRequest {
 /// normalizer selects on the received command; the pump returns a renderer
 /// request identity only for an actual request, with acknowledgement separate.
 pub trait IterationPorts<S> {
+    fn initial_render(&mut self, settings: &mut S, epoch: RenderEpoch) -> Option<RendererRequestId>;
     fn held(&mut self) -> bool;
     fn service_pending(&mut self, settings: &mut S) -> bool;
     fn accept_received(&mut self, input: &ReceivedInput<'_>, held: bool) -> bool;
     fn normalize(&mut self, input: &ReceivedInput<'_>) -> Option<PickerAction>;
-    fn pump(&mut self, settings: &mut S, epoch: WorkEpoch, work: Work) -> Option<RendererRequestId>;
+    fn pump(&mut self, settings: &mut S, epoch: RenderEpoch, work: Work) -> Option<RendererRequestId>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -113,6 +141,7 @@ pub struct OrdinaryApplication<'a, Q, S> {
     // must not repeat the pending scan or consume a second input.
     waiting: Option<bool>,
     blocked_unheld: bool,
+    render_owner: RenderOwner,
     epoch: WorkEpoch,
     render: Option<RenderRequest>,
     acknowledged: bool,
@@ -120,14 +149,16 @@ pub struct OrdinaryApplication<'a, Q, S> {
     last_publication: Option<PublicationResult>,
 }
 impl<'a, Q: ApplicationTransport, S: controller::Services> OrdinaryApplication<'a, Q, S> {
-    pub fn from_initialized(history: EarlyApplicationBuffer<'a>, dispatcher: ApplicationDispatcher, transport: Q, settings: S,
+    pub fn from_initialized(history: EarlyApplicationBuffer<'a>, dispatcher: ApplicationDispatcher, transport: Q, mut settings: S,
         tree: &'a Tree, tables: &'a ValueTables, picker: PickerNode, engine: EngineState,
-        visit: controller::ImageSizeVisit, initial_render: Option<RendererRequestId>) -> Self {
+        visit: controller::ImageSizeVisit, ports: &mut impl IterationPorts<S>) -> Self {
         let epoch = WorkEpoch(0);
+        let render_owner = RenderOwner::next();
+        let render = ports.initial_render(&mut settings, RenderEpoch { owner: render_owner, epoch })
+            .map(|id| RenderRequest { owner: render_owner, epoch, id });
         Self { ingress: ApplicationIngress::new(history, dispatcher), transport, settings, tree, tables, picker, engine, visit,
             record: EventRecord { command: 0, argument: 0, payload: [0; 68] }, modifiers: 0,
-            waiting: None, blocked_unheld: false, epoch,
-            render: initial_render.map(|id| RenderRequest { epoch, id }), acknowledged: false,
+            waiting: None, blocked_unheld: false, render_owner, epoch, render, acknowledged: false,
             eligible: true, last_publication: None }
     }
 
@@ -166,8 +197,9 @@ impl<'a, Q: ApplicationTransport, S: controller::Services> OrdinaryApplication<'
     pub fn selection(&self) -> Option<controller::Selection> { controller::current_selection(self.tree, &self.engine) }
     pub fn render_request(&self) -> Option<RenderRequest> { self.render }
 
-    pub fn acknowledge_render(&mut self, request: RenderRequest) -> bool {
-        if self.eligible && self.render == Some(request) {
+    pub fn acknowledge_render(&mut self, acknowledgement: RendererAcknowledgement) -> bool {
+        if self.eligible && self.render.is_some_and(|request| request.owner == acknowledgement.owner
+            && request.epoch == acknowledgement.epoch && request.id == acknowledgement.id) {
             self.acknowledged = true;
             true
         } else { false }
@@ -238,8 +270,8 @@ impl<'a, Q: ApplicationTransport, S: controller::Services> OrdinaryApplication<'
         owner.epoch = WorkEpoch(owner.epoch.0.checked_add(1).expect("application work epoch exhausted"));
         owner.eligible = work.eligible();
         owner.acknowledged = false;
-        owner.render = ports.pump(&mut owner.settings, owner.epoch, work)
-            .map(|id| RenderRequest { epoch: owner.epoch, id });
+        owner.render = ports.pump(&mut owner.settings, RenderEpoch { owner: owner.render_owner, epoch: owner.epoch }, work)
+            .map(|id| RenderRequest { owner: owner.render_owner, epoch: owner.epoch, id });
         Iteration::Pumped { epoch: owner.epoch, work, render: owner.render }
     }
 }
