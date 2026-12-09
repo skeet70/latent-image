@@ -239,9 +239,10 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         self.renderer.submit_member(&MountedRenderSession(&mut self.actor), member,
             |member, bytes| submit(SurfaceAttachment { owner, member }, bytes))
     }
-    pub fn acknowledge_render_member(&mut self, member: SurfaceFrame)
+    pub fn acknowledge_render_member(&mut self, attachment: SurfaceAttachment)
         -> Result<Option<RendererAcknowledgement>, JoinError> {
-        self.renderer.acknowledge(&mut MountedRenderSession(&mut self.actor), member)
+        if attachment.owner != self.actor.render_owner() { return Err(JoinError::ForeignOwner); }
+        self.renderer.acknowledge(&mut MountedRenderSession(&mut self.actor), attachment.member)
     }
     pub fn cancel_render(&mut self) -> Result<(), JoinError> {
         self.renderer.cancel(&mut MountedRenderSession(&mut self.actor))

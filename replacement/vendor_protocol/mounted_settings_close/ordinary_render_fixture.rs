@@ -117,11 +117,11 @@ impl Presenter {
         assert!(self.queued[index].replace(attachment).is_none(), "replayed submission");
         Ok(())
     }
-    fn latch(&mut self, surface: SurfaceId) -> SurfaceFrame {
+    fn latch(&mut self, surface: SurfaceId) -> SurfaceAttachment {
         let index = lane(surface);
         let frame = self.queued[index].take().expect("independent presentation requires submitted member");
         self.displayed[index] = Some(frame);
-        frame.member()
+        frame
     }
     fn attached(&self, surface: SurfaceId) -> SurfaceAttachment {
         let index = lane(surface);
@@ -144,9 +144,15 @@ pub(super) struct RenderFixture {
 impl RenderFixture {
     pub(super) fn new() -> (Self, OrdinaryRenderer) {
         static PANEL: StaticBuffers = StaticBuffers::new(0);
+        Self::dual(PANEL.take(), Self::wide_buffers())
+    }
+    pub(super) fn wide_buffers() -> [&'static mut [u8]; 2] {
         static WIDE: StaticBuffers<{960 * 544 * 4}> = StaticBuffers::new(0);
+        WIDE.take()
+    }
+    pub(super) fn dual(panel: [&'static mut [u8]; 2], wide: [&'static mut [u8]; 2]) -> (Self, OrdinaryRenderer) {
         let mut context = GraphicsContext::new();
-        for (surface, id, buffers) in [(SurfaceId::Osd, 101, PANEL.take()), (SurfaceId::Stage3, 102, WIDE.take())] {
+        for (surface, id, buffers) in [(SurfaceId::Osd, 101, panel), (SurfaceId::Stage3, 102, wide)] {
             let [first, second] = buffers;
             assert!(context.install(Publisher::new(ContextId::new(id).unwrap(), surface, first, second).unwrap()).is_ok());
         }
@@ -188,8 +194,7 @@ impl RenderFixture {
     pub(super) fn draw<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode) -> BoundOutput {
         let output = app.render_output(mode, &mut Catalog, &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
         assert_eq!(app.render_request(), Some(output.request()));
-        let first = output.batch().frames()[0].unwrap();
-        assert!(app.acknowledge_render_member(first).is_err(), "draw is not presentation");
+        assert_eq!(app.ready(), None, "draw is not presentation");
         output
     }
     pub(super) fn submit_panel_control<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, result: SubmissionError<()>) -> SurfaceAttachment {
@@ -214,7 +219,7 @@ impl RenderFixture {
     }
     pub(super) fn attached(&self, surface: SurfaceId) -> SurfaceAttachment { self.presenter.attached(surface) }
     pub(super) fn detach(&mut self, surface: SurfaceId) -> SurfaceAttachment { self.presenter.detach(surface) }
-    pub(super) fn late_latch(&mut self, surface: SurfaceId) -> SurfaceFrame { self.presenter.latch(surface) }
+    pub(super) fn late_latch(&mut self, surface: SurfaceId) -> SurfaceAttachment { self.presenter.latch(surface) }
 
     pub(super) fn detach_all<'s, 'a, 'w, 'm, 't, I: SectorIo>(
         &mut self, mut retiring: Retiring<'s, 'a, 'w, 'm, 't, I>,

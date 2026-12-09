@@ -11,7 +11,7 @@ use ordinary_application::{ApplicationTransport, Command, ControllerStep, Iterat
     ReceivedInput, RenderEpoch, RendererRequestId, Work};
 use ordinary_picker::{self as controller, picker::{self, PickerAction}};
 use ordinary_render::{Invalidation, JoinError, OrdinaryRenderer};
-use render_commands::{SurfaceId, context::{GraphicsContext, OutputMode, SurfaceFrame}, publisher::{CloseState, SubmissionError}};
+use render_commands::{SurfaceId, context::{GraphicsContext, OutputMode}, publisher::{CloseState, SubmissionError}};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::{KeyEvent, KeyPublicationSink}};
 use xm1_power_lifecycle::{
     record_task43_application::{ApplicationDispatcher, ApplicationGate, BufferedCount, EarlyApplicationBuffer, InstalledCallback, SequenceNumber},
@@ -184,7 +184,8 @@ fn entry(tables: &value::ValueTables, picker: picker::PickerNode) -> PickerEntry
     PickerEntry { tree: &TREE, tables, picker, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) }
 }
 
-fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>) {
+fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>)
+    -> ([&'static mut [u8]; 2], [&'static mut [u8]; 2]) {
     use ordinary_render_fixture::blocked;
     let original = storage as *mut _;
     {
@@ -284,7 +285,7 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
                 retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
                 // A late latch event is distinct from detachment. The
                 // retired owner has no frame-acknowledgement operation.
-                assert_eq!(render.late_latch(SurfaceId::Osd), attachment.member());
+                assert_eq!(render.late_latch(SurfaceId::Osd), attachment);
                 retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
             }
             let genuine = render.detach(SurfaceId::Osd);
@@ -334,7 +335,54 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
         assert_eq!(returned as *mut _, original);
         println!("mounted retirement overlap: delayed F1 scanning detach refused with newer {} F2; only actual F2 detach released", if newer_uncertain {"uncertain"} else {"submitted"});
     }
+    // Reuse the exact two surfaces and numeric context/sequence values for
+    // a fresh mounted owner, while the first presenter's receipts survive.
+    let mut wide_buffers = RenderFixture::wide_buffers();
+    let mut old_attachments: Option<[xm1_sector_save::mounted_application::SurfaceAttachment; 2]> = None;
+    for _ in 0..2 {
+        let mut history = [[0; 76]; 64];
+        let mut count = BufferedCount(0);
+        let mut ports = Ports::default();
+        let (mut render, renderer) = RenderFixture::dual(buffers, wide_buffers);
+        let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
+            Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+            renderer, &mut ports).unwrap();
+        app.install_default();
+        let output = render.queue(&mut app, OutputMode::PanelAndWide, 1);
+        let panel = render.attached(SurfaceId::Osd);
+        let wide = render.attached(SurfaceId::Stage3);
+        assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+        if let Some([old_panel, old_wide]) = old_attachments {
+            assert_eq!(panel.member(), old_panel.member());
+            assert_eq!(wide.member(), old_wide.member());
+            assert_ne!(panel, old_panel);
+            assert_ne!(wide, old_wide);
+            assert_eq!(app.acknowledge_render_member(old_panel), Err(JoinError::ForeignOwner));
+            assert_eq!(app.ready(), None);
+            assert_eq!(render.latch(&mut app, SurfaceId::Osd), Ok(None));
+            assert_eq!(app.acknowledge_render_member(old_wide), Err(JoinError::ForeignOwner));
+            assert_eq!(app.ready(), None);
+        } else {
+            assert_eq!(render.latch(&mut app, SurfaceId::Osd), Ok(None));
+        }
+        let receipt = render.latch(&mut app, SurfaceId::Stage3).unwrap().unwrap();
+        assert_eq!(receipt.owner, output.request().owner);
+        assert_eq!(receipt.epoch, output.request().epoch);
+        assert_eq!(receipt.id, output.request().id);
+        assert_eq!(app.ready(), Some(receipt.epoch));
+        assert_eq!(app.acknowledge_render_member(wide), Err(JoinError::NoPending));
+        old_attachments = Some([panel, wide]);
+        let mut retiring = blocked(app.begin_retirement(), RetirementBlocker::GraphicsPending);
+        assert_eq!(retiring.acknowledge_detached(SurfaceId::Osd, render.detach(SurfaceId::Osd)), Ok(CloseState::Pending));
+        assert_eq!(retiring.acknowledge_detached(SurfaceId::Stage3, render.detach(SurfaceId::Stage3)), Ok(CloseState::Released));
+        buffers = retiring.reclaim(SurfaceId::Osd).unwrap();
+        wide_buffers = retiring.reclaim(SurfaceId::Stage3).unwrap();
+        let returned = retiring.try_finish().unwrap_or_else(|_| panic!("both actual surfaces retired"));
+        assert_eq!(returned as *mut _, original);
+    }
+    println!("mounted render latch identity: previous-owner equal numeric panel and wide receipts refused before readiness; actual both member latches complete once");
     println!("mounted retirement controls: actual empty and unrendered installed admission, one-output detach, first rejected free, first uncertain withheld then matching detach; late latch and foreign equal context+sequence cannot retire");
+    (buffers, wide_buffers)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,7 +400,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
     let mut count = BufferedCount(0);
     let mut ports = Ports::default();
     let original = storage as *mut _;
-    if check_retirement_controls { retirement_controls(storage, worker); }
+    let reused = check_retirement_controls.then(|| retirement_controls(storage, worker));
     let bad_size = value::PropertyId::new(u16::MAX);
     let invalid_size = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: bad_size, aspect_property: ASPECT }));
     let invalid_aspect = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: SIZE, aspect_property: bad_size }));
@@ -370,24 +418,26 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
     assert_eq!(storage.backend_ref().live(), &backing);
     assert_eq!(settings::retained_requests(storage), requests);
     assert_eq!(ports.requested, 0);
-    let (mut render, renderer) = RenderFixture::new();
+    let (mut render, renderer) = match reused {
+        Some((panel, wide)) => RenderFixture::dual(panel, wide),
+        None => RenderFixture::new(),
+    };
     let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
         Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count },
         dispatcher(), Transport::default(), renderer, &mut ports).unwrap();
     app.install_default();
     assert_eq!(app.selection().unwrap().token, RowToken::new(1));
     let initial = render.queue(&mut app, OutputMode::PanelAndWide, 1);
-    let [Some(panel), Some(wide)] = initial.batch().frames() else { panic!("missing initial paired output"); };
+    assert!(initial.batch().frames().iter().all(Option::is_some));
     let stale = render.attached(SurfaceId::Osd);
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
     assert_eq!(app.ready(), None);
     assert_eq!(render.latch(&mut app, SurfaceId::Stage3), Ok(None));
     assert_eq!(app.ready(), None);
-    assert_eq!(app.acknowledge_render_member(SurfaceFrame { surface: SurfaceId::Osd, frame: wide.frame }), Err(JoinError::UnknownMember));
     let receipt = render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap();
     assert_eq!((receipt.owner, receipt.epoch, receipt.id), (initial.request().owner, initial.request().epoch, initial.request().id));
     assert_eq!(app.ready(), Some(receipt.epoch));
-    assert_eq!(app.acknowledge_render_member(panel), Err(JoinError::NoPending));
+    assert_eq!(app.acknowledge_render_member(stale), Err(JoinError::NoPending));
     assert_eq!(app.profile_pair(), NumberPair { directory: 100, file: 7 });
     assert!(app.ready().is_some(), "read-only profile projection must preserve readiness");
     assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
@@ -445,6 +495,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
     assert_eq!(app.selection().unwrap().class, MenuClass::new(5));
     let parent_marker = if changed { 0x12 } else { 0x11 };
     let parent = render.queue(&mut app, OutputMode::PanelAndWide, parent_marker);
+    assert_eq!(app.acknowledge_render_member(stale), Err(JoinError::UnknownMember));
     assert_eq!(render.latch(&mut app, SurfaceId::Osd), Ok(None));
     assert_eq!(app.ready(), None);
     let receipt = render.latch(&mut app, SurfaceId::Stage3).unwrap().unwrap();
