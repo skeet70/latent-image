@@ -342,5 +342,12 @@
       "change": "C1Writers' FIFO-control guard control: every FIFO-control store at 0x64c5e0 takes the masked path. Never ships.",
       "expected": "The guard stores 0x3311 where stock stores 0x7731 (SPI0 store log), counter 435 counts every call and site 0x0397's records carry the local; -c1 writes stock's values call by call."
     }
+  ],
+  "frozen": "agent/C1Variant 70910a600",
+  "fixes": [
+    {
+      "change": "Core 1's handler-stack mark is raised from every 16th task-context current-task query on core 1 (`kernel/src/slot_table.rs` `c1_refresh_marks`), in place of domain B's blocking waits.",
+      "reason": "Final pass: core 1's mark read 4 B against the emulator's 92 B paint. Its tasks made one domain-B wait per session, so the mark was scanned once, before core 1's handlers ran."
+    }
   ]
 }
