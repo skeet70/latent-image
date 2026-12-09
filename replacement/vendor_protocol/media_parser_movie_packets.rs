@@ -269,17 +269,24 @@ impl<'a, I: SectorIo> MoviePackets<'a, I> {
     /// Seek to a zero-based packet ordinal in one track. A missing ordinal
     /// leaves both cursors unchanged. Uses a bounded table scan, not a sample index.
     pub fn seek_packet(&mut self, track: MovieCodec, ordinal: u32) -> Result<bool, MediaError> {
+        let Some((cursor, _)) = self.locate(track, ordinal)? else { return Ok(false); };
+        self.cursors[Self::index(track)] = cursor;
+        Ok(true)
+    }
+    /// Sample-table identity without reading the payload or advancing either cursor.
+    pub fn packet_at(&mut self, track: MovieCodec, ordinal: u32) -> Result<Option<MoviePacket>, MediaError> {
+        Ok(self.locate(track, ordinal)?.map(|(_, packet)| packet))
+    }
+    fn locate(&mut self, track: MovieCodec, ordinal: u32) -> Result<Option<(Cursor, MoviePacket)>, MediaError> {
         let index = Self::index(track);
         let mut cursor = Cursor::default();
         let mut scratch = [0; 512];
         let mut source = FileSource { reader: &mut self.reader, length: self.length, scratch: &mut scratch, window_start: 0, window_bytes: 0 };
         for _ in 0..ordinal {
-            if cursor.next(&mut source, self.tracks[index], self.mdat)?.is_none() { return Ok(false); }
+            if cursor.next(&mut source, self.tracks[index], self.mdat)?.is_none() { return Ok(None); }
         }
         let mut probe = cursor;
-        if probe.next(&mut source, self.tracks[index], self.mdat)?.is_none() { return Ok(false); }
-        self.cursors[index] = cursor;
-        Ok(true)
+        Ok(probe.next(&mut source, self.tracks[index], self.mdat)?.map(|packet| (cursor, packet)))
     }
     fn index(track: MovieCodec) -> usize { usize::from(track == MovieCodec::PcmS16Le) }
     /// Read exactly one packet into caller storage. Too-small storage is retryable;

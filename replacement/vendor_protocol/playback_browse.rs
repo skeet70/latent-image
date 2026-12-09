@@ -500,7 +500,8 @@ impl MovieBrowse {
     pub fn inspect_current<'a, I: SectorIo>(&'a self, catalog: &'a mut Catalog<'_, I>,
         files: &'a mut FileCpu, scratch: &mut [u8]) -> Result<SelectedMovie<'a, I>, BrowseError> {
         let entry = self.current(catalog)?.ok_or(CatalogError::NotFound)?;
-        SelectedEntry::inspect(catalog, files, entry, MediaFormat::Movie, scratch).map(SelectedMovie)
+        let path = self.0.directory.join(&entry.name)?;
+        Ok(SelectedMovie(SelectedEntry::inspect(catalog, files, entry, MediaFormat::Movie, scratch)?, path))
     }
 }
 
@@ -562,8 +563,9 @@ impl<'a, I: SectorIo> SelectedEntry<'a, I> {
 pub struct SelectedPhoto<'a, I: SectorIo>(SelectedEntry<'a, I>);
 
 /// An inspected movie with access to its complete original file or supported packet stream.
-pub struct SelectedMovie<'a, I: SectorIo>(SelectedEntry<'a, I>);
+pub struct SelectedMovie<'a, I: SectorIo>(SelectedEntry<'a, I>, MediaPath);
 impl<I: SectorIo> SelectedMovie<'_, I> {
+    pub fn path(&self) -> &MediaPath { &self.1 }
     pub fn entry(&self) -> &Entry { &self.0.entry }
     pub fn information(&self) -> &MediaMetadata { &self.0.information }
     pub fn open_source(&mut self) -> Result<MediaReader<'_, I>, BrowseError> {

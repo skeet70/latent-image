@@ -75,7 +75,7 @@ probeFields ffprobe file movie = do
 
 main :: IO ()
 main = do
-  [probe, mformat, mmd, mcopy, mdir, ffmpeg, ffprobe] <- getArgs >>= mapM makeAbsolute
+  [probe, mounted, mformat, mmd, mcopy, mdir, ffmpeg, ffprobe] <- getArgs >>= mapM makeAbsolute
   withScratch $ \root -> do
     let image = root </> "movies.img"
         extracted = root </> "extracted"
@@ -132,5 +132,6 @@ main = do
         "-c:a", "pcm_s16le", "-f", "s16le", file ++ ".pcm"]
       probeFields ffprobe file movie) movies
     putStr =<< run probe (image : concat fields)
+    putStr =<< run mounted ("movie-frame" : image : [extracted </> filename movie | movie <- movies])
     check "read-only mounted browsing leaves the entire image unchanged" . (== before) =<< B.readFile image
     putStrLn "mtools and ffprobe independently verified both H.264/stereo PCM MOVs; mounted selection/readback left the full image unchanged"

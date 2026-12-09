@@ -202,7 +202,7 @@ _SAVE_EXTERN = _SAVE_LIB_EXTERN + " --extern xm1_sector_save=$(location :sector-
 
 genrule(
     name = "sector-save-host",
-    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "capture_cpu_jpeg.rs", "mounted_application.rs", "mounted_application/capture.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
+    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "capture_cpu_jpeg.rs", "mounted_application.rs", "mounted_application/capture.rs", "mounted_application/movie.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
     outs = ["host/libxm1_sector_save.rlib"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_sector_save --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
@@ -210,7 +210,7 @@ genrule(
 
 genrule(
     name = "sector-save-test-binary",
-    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "capture_cpu_jpeg.rs", "mounted_application.rs", "mounted_application/capture.rs", "sector_save_tests.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
+    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "capture_cpu_jpeg.rs", "mounted_application.rs", "mounted_application/capture.rs", "mounted_application/movie.rs", "sector_save_tests.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
     outs = ["sector-save-tests-bin"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=xm1_sector_save -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
@@ -377,6 +377,7 @@ genrule(
 
 _MOVIE_FIXTURE_TOOLS = [
     ":movie-fixture-check",
+    ":mounted-settings-close-check",
     "@lab_mtools//:bin/mformat",
     "@lab_mtools//:bin/mmd",
     "@lab_mtools//:bin/mcopy",
@@ -631,9 +632,10 @@ genrule(
         "mounted_settings_close/ordinary_render_fixture.rs",
         "mounted_settings_close/quality_prepared_fixture.rs",
         "mounted_settings_close/cpu_jpeg_fixture.rs",
+        "mounted_settings_close/movie_frame_fixture.rs", ":selected-movie-host", ":movie-avc-decoder-host",
         "//replacement/render_commands:module", ":selected-jpeg-host"] + _ZUNE + _DEPS + _SAVE_DEPS,
     outs = ["mounted-settings-close-check-bin"],
-    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib)) --extern xm1_selected_jpeg=$(location :selected-jpeg-host) -L dependency=$$(dirname $(location :selected-jpeg-host))" + _EXTERN + _SAVE_EXTERN + _JPEG_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib)) --extern xm1_selected_jpeg=$(location :selected-jpeg-host) -L dependency=$$(dirname $(location :selected-jpeg-host)) --extern xm1_selected_movie=$(location :selected-movie-host) -L dependency=$$(dirname $(location :movie-avc-decoder-host))" + _EXTERN + _SAVE_EXTERN + _JPEG_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
     executable = True,
 )

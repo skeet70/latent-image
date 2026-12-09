@@ -1392,6 +1392,7 @@ fn cpu_jpeg(args: &[String]) {
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args[0].as_str() { "close" => close(&args), "readback" => readback(&args),
+        "movie-frame" => ordinary_actor::movie_frame_fixture::run(&args[1..]),
         "prepared-quality" | "prepared-quality-unresolved" => prepared_quality(&args),
         "cpu-jpeg" => cpu_jpeg(&args), _ => panic!("operation") }
 }
