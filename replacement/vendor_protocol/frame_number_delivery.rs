@@ -10,9 +10,9 @@ use xm1_settings_storage_core::{ProfileSelection, SettingsBackend, SettingsBank,
 use xm1_develop_save::Services;
 use xm1_save_file_machine::machine::WorkerCompletion;
 use xm1_save_portable::{contract::RawStatus, session::SessionContext};
-use xm1_vendor_protocol::{filesystem_catalog::{CatalogError, EntryName, MediaPath}, filesystem_runtime::SectorIo,
+use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::SectorIo,
     filesystem_worker::{completion::MediaReport, PlaybackDispatchOwner, SectorFileWorker},
-    playback_browse::{BrowseError, ConsumedPhoto, MountedPhotoPlayback, PhotoReadOperation, PhotoSource}};
+    playback_browse::{self, BrowseError, ConsumedPhoto, DcfError, DcfObjectKey, MountedPhotoPlayback, PhotoReadOperation, PhotoSource}};
 
 #[path = "frame_number_picker.rs"]
 mod ui;
@@ -105,13 +105,14 @@ pub struct FrameNumberApplication<'w, 'a, I: SectorIo> {
     numbering: NumberedSaveState,
     pending: Option<PendingRequest>,
     picker: FrameNumberPicker,
+    playback_key: Option<DcfObjectKey>,
 }
 impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
     /// Cold construction from the already loaded ordinary setting; read-only.
     pub fn open<B, C: SettingsConfiguration>(worker: &'w mut SectorFileWorker<'a, I>, settings: &SettingsStorage<'_, B>,
         configuration: &C, tables: &ValueTables) -> Option<Self> {
         Some(Self { worker, numbering: NumberedSaveState::new(FrameNumber::from_settings(settings, configuration, tables)?),
-            pending: None, picker: FrameNumberPicker::new() })
+            pending: None, picker: FrameNumberPicker::new(), playback_key: None })
     }
 
     pub fn open_picker<B, C: SettingsConfiguration>(&mut self, settings: &SettingsStorage<'_, B>, configuration: &C,
@@ -164,8 +165,21 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
     pub(crate) fn has_outstanding_numbered_save(&self) -> bool { self.worker.has_outstanding_numbered_save() }
 
     /// PLAY borrows the same mount without rebuilding the numbered save owner.
-    pub fn photo_playback(&mut self, directory: MediaPath, initial: Option<&EntryName>) -> Result<MountedPhotoPlayback<'_, 'a, I>, CatalogError> {
-        MountedPhotoPlayback::open(self.worker, directory, initial)
+    pub fn photo_playback(&mut self) -> Result<MountedPhotoPlayback<'_, 'a, I>, DcfError> {
+        MountedPhotoPlayback::open(self.worker, &mut self.playback_key)
+    }
+
+    pub(crate) fn save_capture<K: PartialEq, P: NumberProfile, C: Services + SessionContext, R: FnMut(MediaReport)>(
+        &mut self, transaction: &mut CaptureTransaction<'_, '_, '_, K>, profile: &mut P,
+        context: &mut C, report: R, cached_status: RawStatus,
+    ) -> Result<CaptureSaveObservation, CaptureError> {
+        let capture = transaction.save(&mut self.numbering_owner(profile), context, report, cached_status)?;
+        if let Some(saved) = Self::completed_path(&capture) {
+            // The numbered save constructs its closed path from the validated reserve.
+            let path = MediaPath::parse(saved.as_str()).expect("numbered saved path");
+            self.playback_key = Some(DcfObjectKey::from_photo_path(&path).expect("numbered DCF photo path"));
+        }
+        Ok(capture)
     }
 
     /// Explicit post-save inspection on this mount. A reader refusal is not a
@@ -175,27 +189,27 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
         &mut self, transaction: &mut CaptureTransaction<'_, '_, '_, K>, profile: &mut P,
         context: &mut C, report: R, cached_status: RawStatus, inspection: CaptureInspection<'_, A, F>,
     ) -> Result<CapturePlaybackObservation, CaptureError> {
-        let capture = transaction.save(&mut self.numbering_owner(profile), context, report, cached_status)?;
+        let capture = self.save_capture(transaction, profile, context, report, cached_status)?;
         let inspection = self.inspect_completed_capture(&capture, inspection);
         Ok(CapturePlaybackObservation { capture, inspection })
+    }
+
+    fn completed_path(capture: &CaptureSaveObservation) -> Option<&super::capture_save::SavedPath> {
+        if capture.result != Ok(0) || capture.completion != Some(0)
+            || !matches!(capture.last_completion, Some(WorkerCompletion::Closed(reply)) if reply.status == 0)
+            || capture.registered || capture.handle.is_some() || capture.cancel_finished {
+            return None;
+        }
+        capture.saved_path.as_ref()
     }
 
     fn inspect_completed_capture(&mut self, capture: &CaptureSaveObservation,
         inspection: CaptureInspection<'_, impl FnMut(PhotoReadOperation) -> bool, impl FnMut(&[u8])>,
     ) -> CaptureInspectionOutcome {
-        if capture.result != Ok(0) || capture.completion != Some(0)
-            || !matches!(capture.last_completion, Some(WorkerCompletion::Closed(reply)) if reply.status == 0)
-            || capture.registered || capture.handle.is_some() || capture.cancel_finished {
-            return CaptureInspectionOutcome::NotAttempted;
-        }
-        let Some(saved) = capture.saved_path.as_ref() else { return CaptureInspectionOutcome::NotAttempted; };
-        let result = (|| {
-            let (directory, name) = saved.as_str().rsplit_once('/').ok_or(CatalogError::InvalidPath)?;
-            let directory = MediaPath::parse(directory)?;
-            let name = EntryName::parse(name)?;
-            self.photo_playback(directory, Some(&name))?.consume_current(
-                inspection.issuer, inspection.source, inspection.scratch, inspection.admit, inspection.consume)
-        })();
+        let Some(saved) = Self::completed_path(capture) else { return CaptureInspectionOutcome::NotAttempted; };
+        let result = MediaPath::parse(saved.as_str()).map_err(BrowseError::Catalog).and_then(|path|
+            playback_browse::consume_photo_path(self.worker, &path, inspection.issuer, inspection.source,
+                inspection.scratch, inspection.admit, inspection.consume));
         CaptureInspectionOutcome::Inspected(result)
     }
 }

@@ -682,7 +682,7 @@ fn abandoning_selected_source_releases_only_its_reader_without_provider_io() {
 #[test]
 fn selected_receipt_consumer_bounds_bytes_and_retires_reader_on_every_outcome() {
     use crate::filesystem_worker::{completion::{translate, RawStatus}, PlaybackDispatchOwner, SectorFileWorker};
-    use crate::playback_browse::{MountedPhotoPlayback, PhotoReadOperation};
+    use crate::playback_browse::{consume_photo_path, PhotoReadOperation};
     let large = exif(false);
     let preview = jpeg(160, 120);
     let sibling = jpeg(3456, 2304);
@@ -698,7 +698,7 @@ fn selected_receipt_consumer_bounds_bytes_and_retires_reader_on_every_outcome() 
             read_failure: &read_failure, flush_failure: &flush_failure, flushes: &flushes, accesses: &Cell::new([0; 2]) };
         let catalog = Catalog::new(&mut io, layout, drive).unwrap();
         let mut worker = SectorFileWorker::new(catalog).unwrap();
-        let frame = EntryName::parse("FRAME.JPG").unwrap();
+        let frame = MediaPath::parse("A:/FRAME.JPG").unwrap();
         let sibling = MediaPath::parse("A:/FRAME.RAF").unwrap();
         let handles = {
             let (catalog, files) = worker.file_context();
@@ -708,10 +708,9 @@ fn selected_receipt_consumer_bounds_bytes_and_retires_reader_on_every_outcome() 
         let issuer = PlaybackDispatchOwner::new();
         let mut scratch = [0xcc; 64];
         let ptr = scratch.as_ptr();
-        let mut play = MountedPhotoPlayback::open(&mut worker, MediaPath::root(drive), Some(&frame)).unwrap();
-        let entry = play.current().unwrap().unwrap();
+        let entry = worker.catalog().resolve(&frame).unwrap();
         let mut output = Vec::new();
-        let consumed = play.consume_current(&issuer, PhotoSource::Preview, &mut scratch, |_| true, |bytes| {
+        let consumed = consume_photo_path(&mut worker, &frame, &issuer, PhotoSource::Preview, &mut scratch, |_| true, |bytes| {
             assert_eq!(bytes.as_ptr(), ptr);
             output.extend_from_slice(bytes);
         }).unwrap();
@@ -723,25 +722,25 @@ fn selected_receipt_consumer_bounds_bytes_and_retires_reader_on_every_outcome() 
 
         let cancelled = Err(BrowseError::Media(MediaError::Playback(PlaybackReadError::Cancelled)));
         output.clear();
-        assert_eq!(play.consume_current(&issuer, PhotoSource::Full, &mut scratch,
+        assert_eq!(consume_photo_path(&mut worker, &frame, &issuer, PhotoSource::Full, &mut scratch,
             |op| op != PhotoReadOperation::Open, |_| panic!("cancelled open cannot stream")), cancelled);
         assert_eq!(flushes.get(), 1);
         // Refuse a pending read; cleanup failure cannot overwrite the primary failure.
         flush_failure.set(true);
-        assert_eq!(play.consume_current(&issuer, PhotoSource::Full, &mut scratch,
+        assert_eq!(consume_photo_path(&mut worker, &frame, &issuer, PhotoSource::Full, &mut scratch,
             |op| op != PhotoReadOperation::Read, |_| panic!("cancelled read cannot stream")), cancelled);
         assert_eq!(flushes.get(), 2);
         flush_failure.set(false);
 
         // A real failure in a dispatched read reports its count and translated status.
         read_failure.set(Some(Sector(13)));
-        assert_eq!(play.consume_current(&issuer, PhotoSource::Full, &mut scratch, |_| true,
+        assert_eq!(consume_photo_path(&mut worker, &frame, &issuer, PhotoSource::Full, &mut scratch, |_| true,
             |_| panic!("failed read cannot stream")), Err(BrowseError::Media(MediaError::Playback(
                 PlaybackReadError::Status { status: Ok(translate(RawStatus(FileError::Read.status()))), read_count: Some(0) }))));
         assert_eq!(flushes.get(), 3);
         read_failure.set(None);
         let streamed = Cell::new(false);
-        assert_eq!(play.consume_current(&issuer, PhotoSource::Full, &mut scratch,
+        assert_eq!(consume_photo_path(&mut worker, &frame, &issuer, PhotoSource::Full, &mut scratch,
             |op| op != PhotoReadOperation::Read || !streamed.get(), |bytes| {
                 output.extend_from_slice(bytes);
                 streamed.set(true);
@@ -750,32 +749,28 @@ fn selected_receipt_consumer_bounds_bytes_and_retires_reader_on_every_outcome() 
         assert_eq!(flushes.get(), 4);
         output.clear();
 
-        play.select(&EntryName::parse("SHORT.JPG").unwrap()).unwrap();
-        assert_eq!(play.consume_current(&issuer, PhotoSource::Full, &mut scratch, |_| true,
+        let short = MediaPath::parse("A:/SHORT.JPG").unwrap();
+        assert_eq!(consume_photo_path(&mut worker, &short, &issuer, PhotoSource::Full, &mut scratch, |_| true,
             |_| panic!("truncated file cannot stream")), Err(BrowseError::Media(MediaError::Truncated)));
         assert_eq!(flushes.get(), 5);
-        play.select(&frame).unwrap();
         flush_failure.set(true);
-        assert_eq!(play.consume_current(&issuer, PhotoSource::Full, &mut scratch, |_| true,
+        assert_eq!(consume_photo_path(&mut worker, &frame, &issuer, PhotoSource::Full, &mut scratch, |_| true,
             |bytes| output.extend_from_slice(bytes)), Err(BrowseError::Media(MediaError::Playback(
                 PlaybackReadError::Status { status: Ok(translate(RawStatus(FileError::Flush.status()))), read_count: None }))));
         assert_eq!(output, large);
         assert_eq!(flushes.get(), 6);
         flush_failure.set(false);
-        assert_eq!(play.current().unwrap(), Some(entry));
-        drop(play);
+        assert_eq!(worker.catalog().resolve(&frame).unwrap(), entry);
 
         // Exactly one slot remained throughout the above calls, including faults.
         let (catalog, files) = worker.file_context();
         let sibling = catalog.resolve(&sibling).unwrap();
         let remaining = files.open(catalog.io(), sibling, OpenMode::Read).unwrap();
         let before = flushes.get();
-        let mut play = MountedPhotoPlayback::open(&mut worker, MediaPath::root(drive), Some(&frame)).unwrap();
-        assert_eq!(play.consume_current(&issuer, PhotoSource::Full, &mut scratch, |_| true,
+        assert_eq!(consume_photo_path(&mut worker, &frame, &issuer, PhotoSource::Full, &mut scratch, |_| true,
             |_| panic!("refused open cannot stream")), Err(BrowseError::Media(MediaError::Playback(
                 PlaybackReadError::Status { status: Ok(translate(RawStatus(FileError::TooManyOpenFiles.status()))), read_count: None }))));
         assert_eq!(flushes.get(), before);
-        drop(play);
         let (catalog, files) = worker.file_context();
         for handle in handles.into_iter().chain([remaining]) {
             assert_eq!(files.stat(handle).unwrap().position, 0);

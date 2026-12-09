@@ -1,10 +1,6 @@
-//! Portable single-directory media views. Photos admit JPG and RAF; Movies
-//! separately admits MOV for read-only inspection and streaming. The caller
-//! supplies a directory and optional full filename; otherwise the final
-//! admitted entry in catalog order is selected. Same-stem entries remain distinct.
-//! The queue-4 consumer and source workspace classify and prepare requests for the retained
-//! dispatcher; they do not identify a catalog directory or photo, or publish completion of
-//! a protection write. Those joins, key events and stock DCF ordering are not established here.
+//! Portable single-file media operations and mounted DCF photo traversal.
+//! MovieBrowse and single-file FRAME erase retain their independent cursors.
+//! DCF object identity does not choose a decoded source or model key routing.
 
 use crate::filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern, Scan};
 use crate::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, FileHandle, OpenMode, SeekFrom};
@@ -13,6 +9,9 @@ use crate::filesystem_worker::{completion::ClientStatus, FileCompletion, FileReq
     PlaybackDispatchOwner, PlaybackDispatchSlot, PlaybackTicket, PlaybackPostError, PlaybackDispatchError, PlaybackReceipt};
 use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata, PlaybackReadError, ReadSeek, ThumbRange};
 pub use crate::playback_navigation::Direction;
+#[path = "dcf_playback.rs"]
+mod dcf;
+pub use dcf::{DcfError, DcfObjectKey, ObjectProtection, PhotoObject, ProtectionOutcome};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PhotoSource {
@@ -25,6 +24,7 @@ pub enum PhotoSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowseError {
     Catalog(CatalogError),
+    Dcf(DcfError),
     Media(MediaError),
     EmbeddedUnavailable,
     PreviewUnavailable,
@@ -32,6 +32,9 @@ pub enum BrowseError {
 
 impl From<CatalogError> for BrowseError {
     fn from(error: CatalogError) -> Self { Self::Catalog(error) }
+}
+impl From<DcfError> for BrowseError {
+    fn from(error: DcfError) -> Self { Self::Dcf(error) }
 }
 
 impl From<MediaError> for BrowseError {
@@ -187,79 +190,87 @@ pub struct ConsumedPhoto {
     pub bytes: u32,
 }
 
-/// A mounted PLAY borrow: navigation uses the ordinary cursor, and its selected
-/// identity alone can enter the typed file service.
+/// PLAY borrows the real mounted worker and the application's retained object key.
 pub struct MountedPhotoPlayback<'w, 'a, I: SectorIo> {
     worker: &'w mut SectorFileWorker<'a, I>,
-    browse: PlaybackBrowse,
+    selected: &'w mut Option<DcfObjectKey>,
 }
 impl<'w, 'a, I: SectorIo> MountedPhotoPlayback<'w, 'a, I> {
-    pub fn open(worker: &'w mut SectorFileWorker<'a, I>, directory: MediaPath,
-        initial: Option<&EntryName>) -> Result<Self, CatalogError> {
-        let browse = PlaybackBrowse::open(worker.catalog(), directory, initial)?;
-        Ok(Self { worker, browse })
+    pub fn open(worker: &'w mut SectorFileWorker<'a, I>, selected: &'w mut Option<DcfObjectKey>) -> Result<Self, DcfError> {
+        dcf::begin(worker.catalog(), selected)?;
+        Ok(Self { worker, selected })
     }
-    pub fn current(&mut self) -> Result<Option<Entry>, CatalogError> {
-        self.browse.current(self.worker.catalog())
+    pub fn current(&mut self) -> Result<Option<PhotoObject>, DcfError> {
+        dcf::current(self.worker.catalog(), *self.selected)
     }
-    pub fn select(&mut self, name: &EntryName) -> Result<Entry, CatalogError> {
-        self.browse.select(self.worker.catalog(), name)
+    pub fn step(&mut self, direction: Direction) -> Result<Option<PhotoObject>, DcfError> {
+        dcf::step(self.worker.catalog(), self.selected, direction)
     }
-    pub fn step(&mut self, direction: Direction) -> Result<Option<Entry>, CatalogError> {
-        self.browse.step(self.worker.catalog(), direction)
+    pub fn visit_members(&mut self, visit: impl FnMut(MediaPath, &Entry, Option<MediaFormat>)) -> Result<(), DcfError> {
+        dcf::visit_members(self.worker.catalog(), *self.selected, visit)
     }
-
-    pub fn selected_file(&mut self, complete: impl FnOnce(FileCompletion)) -> Result<SelectedPhotoFile<'_, 'a, I>, CatalogError> {
-        let path = self.browse.selected_path()?;
-        let mut service = self.worker.playback();
-        service.submit(FileRequest::Select(&path), complete);
-        Ok(SelectedPhotoFile(service))
+    pub fn protect_current(&mut self, protected: bool, cancelled: bool) -> Result<ProtectionOutcome, DcfError> {
+        dcf::protect(self.worker, *self.selected, protected, cancelled)
     }
-
-    /// Parse and consume the selected source on the same reader. The consumer
-    /// receives only successful, bounded chunks, not an undelivered or cancelled
-    /// lease. An error means the streamed prefix does not constitute a complete source.
-    pub fn consume_current(&mut self, issuer: &PlaybackDispatchOwner, source: PhotoSource,
-        scratch: &mut [u8], admit: impl FnMut(PhotoReadOperation) -> bool,
-        mut consume: impl FnMut(&[u8])) -> Result<ConsumedPhoto, BrowseError> {
-        if scratch.len() < 32 { return Err(MediaError::ScratchTooSmall.into()); }
-        let mut selection = None;
-        let mut file = self.selected_file(|completion| selection = Some(completion))?;
-        let Some(FileCompletion::Selected(reply)) = selection else {
-            return Err(MediaError::from(PlaybackReadError::UnexpectedReceipt).into());
-        };
-        let entry = received_value(reply, None)?.ok_or(CatalogError::NotFound)?;
-        let format = BrowseKind::Photos.format(&entry.name).ok_or(CatalogError::NotFound)?;
-        let size = u32::try_from(entry.size.0).map_err(|_| MediaError::SizeOverflow)?;
-        let mut reader = ReceiptReader { file: &mut file, issuer, admit };
-        reader.open()?;
-        let result = (|| {
-            let information = media_parser::metadata_from_reader(&mut reader, size, format, scratch)?;
-            let range = source_range(&entry, &information, source)?;
-            let (offset, bytes) = range.map_or((0, size), |range| (range.offset, range.bytes));
-            reader.seek(offset)?;
-            let mut consumed = 0;
-            while consumed < bytes {
-                let expected = scratch.len().min((bytes - consumed) as usize);
-                let count = reader.read(&mut scratch[..expected])?;
-                if count != expected { return Err(MediaError::Truncated.into()); }
-                consume(&scratch[..count]);
-                consumed += count as u32;
-            }
-            Ok(ConsumedPhoto { entry, information, bytes: consumed })
-        })();
-        let close = reader.close();
-        match result {
-            Err(error) => Err(error),
-            Ok(photo) => { close?; Ok(photo) }
-        }
+    pub fn selected_file(&mut self, path: &MediaPath, complete: impl FnOnce(FileCompletion)) -> Result<SelectedPhotoFile<'_, 'a, I>, DcfError> {
+        let path = dcf::photo_member_path(self.worker.catalog(), *self.selected, path)?;
+        Ok(SelectedPhotoFile::select_path(self.worker, &path, complete))
+    }
+    pub fn consume_member(&mut self, path: &MediaPath, issuer: &PlaybackDispatchOwner, source: PhotoSource,
+        scratch: &mut [u8], admit: impl FnMut(PhotoReadOperation) -> bool, consume: impl FnMut(&[u8])) -> Result<ConsumedPhoto, BrowseError> {
+        let path = dcf::photo_member_path(self.worker.catalog(), *self.selected, path)?;
+        consume_photo_path(self.worker, &path, issuer, source, scratch, admit, consume)
     }
 }
 
-/// Only the cursor's current file admits reads and protection; no arbitrary
-/// path selection, file creation or deletion is available through this borrow.
+/// Explicit per-file inspection. In particular a completed capture inspects
+/// its actual saved path without choosing a member of a DCF pair implicitly.
+pub fn consume_photo_path<I: SectorIo>(worker: &mut SectorFileWorker<'_, I>, path: &MediaPath,
+    issuer: &PlaybackDispatchOwner, source: PhotoSource, scratch: &mut [u8],
+    admit: impl FnMut(PhotoReadOperation) -> bool, mut consume: impl FnMut(&[u8])) -> Result<ConsumedPhoto, BrowseError> {
+    if scratch.len() < 32 { return Err(MediaError::ScratchTooSmall.into()); }
+    let mut selection = None;
+    let mut file = SelectedPhotoFile::select_path(worker, path, |completion| selection = Some(completion));
+    let Some(FileCompletion::Selected(reply)) = selection else {
+        return Err(MediaError::from(PlaybackReadError::UnexpectedReceipt).into());
+    };
+    let entry = received_value(reply, None)?.ok_or(CatalogError::NotFound)?;
+    let format = BrowseKind::Photos.format(&entry.name).ok_or(CatalogError::NotFound)?;
+    let size = u32::try_from(entry.size.0).map_err(|_| MediaError::SizeOverflow)?;
+    let mut reader = ReceiptReader { file: &mut file, issuer, admit };
+    reader.open()?;
+    let result = (|| {
+        let information = media_parser::metadata_from_reader(&mut reader, size, format, scratch)?;
+        let range = source_range(&entry, &information, source)?;
+        let (offset, bytes) = range.map_or((0, size), |range| (range.offset, range.bytes));
+        reader.seek(offset)?;
+        let mut consumed = 0;
+        while consumed < bytes {
+            let expected = scratch.len().min((bytes - consumed) as usize);
+            let count = reader.read(&mut scratch[..expected])?;
+            if count != expected { return Err(MediaError::Truncated.into()); }
+            consume(&scratch[..count]);
+            consumed += count as u32;
+        }
+        Ok(ConsumedPhoto { entry, information, bytes: consumed })
+    })();
+    let close = reader.close();
+    match result {
+        Err(error) => Err(error),
+        Ok(photo) => { close?; Ok(photo) }
+    }
+}
+
+/// One explicit read-only file selection. Object protection belongs to the
+/// mounted object owner, not an arbitrary one of its image members.
 pub struct SelectedPhotoFile<'w, 'a, I: SectorIo>(PlaybackFileService<'w, 'a, I>);
 impl<'w, 'a, I: SectorIo> SelectedPhotoFile<'w, 'a, I> {
+    fn select_path(worker: &'w mut SectorFileWorker<'a, I>, path: &MediaPath,
+        complete: impl FnOnce(FileCompletion)) -> Self {
+        let mut service = worker.playback();
+        service.submit(FileRequest::Select(path), complete);
+        Self(service)
+    }
     pub fn selected_path(&self) -> Option<&MediaPath> { self.0.selected_path() }
     pub fn dispatch_slot<'s, 'o, 'r>(&'s mut self, owner: &'o PlaybackDispatchOwner)
         -> SelectedPhotoDispatchSlot<'s, 'w, 'a, 'o, 'r, I> {
@@ -277,9 +288,6 @@ impl<'w, 'a, I: SectorIo> SelectedPhotoFile<'w, 'a, I> {
     pub fn close(&mut self, complete: impl FnOnce(FileCompletion)) {
         self.0.submit(FileRequest::Close, complete);
     }
-    pub fn protect(&mut self, protected: bool, cancelled: bool, complete: impl FnOnce(FileCompletion)) {
-        self.0.submit(FileRequest::Protect { protected, cancelled }, complete);
-    }
 }
 
 /// The cursor-bound slot accepts only commands for its selected file.
@@ -296,9 +304,6 @@ impl<'o, 'r, I: SectorIo> SelectedPhotoDispatchSlot<'_, '_, '_, 'o, 'r, I> {
     }
     pub fn post_close(&mut self) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
         self.0.post(FileRequest::Close)
-    }
-    pub fn post_protect(&mut self, protected: bool) -> Result<PlaybackTicket<'o>, PlaybackPostError<'r>> {
-        self.0.post(FileRequest::Protect { protected, cancelled: false })
     }
     pub fn dispatch_one(&mut self, ticket: PlaybackTicket<'_>) -> Result<(), PlaybackDispatchError> {
         self.0.dispatch_one(ticket)

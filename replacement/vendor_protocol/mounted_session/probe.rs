@@ -14,9 +14,9 @@ use xm1_vendor_protocol::{
     filesystem_format::{FormatError, Sector, SectorCount},
     filesystem_mount::mount_fat16,
     filesystem_runtime::{HostVolume, SectorIo},
-    filesystem_worker::{FileCompletion, FileRequest, PlaybackDispatchOwner, PlaybackDispatchError, SectorFileWorker, WorkerReply, completion::{ClientStatus, RawStatus as FileStatus, translate}},
+    filesystem_worker::{FileCompletion, PlaybackDispatchOwner, SectorFileWorker, WorkerReply, completion::{ClientStatus, RawStatus as FileStatus, translate}},
     media_parser::{MediaError, PlaybackReadError},
-    playback_browse::{BrowseError, Direction, PhotoReadOperation, PhotoSource, PlaybackBrowse},
+    playback_browse::{BrowseError, DcfObjectKey, Direction, ObjectProtection, PhotoReadOperation, PhotoSource, PlaybackBrowse, ProtectionOutcome},
 };
 #[path = "../save_fixture_support.rs"]
 mod save_fixture_support;
@@ -342,20 +342,30 @@ fn deliver_frame<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
 }
 
 fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, issuer: &PlaybackDispatchOwner, frame: &Frame, protect: bool) {
-    let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
-    let mut play = application.photo_playback(directory, None).unwrap();
+    let mut play = application.photo_playback().unwrap();
     let landing = play.current().unwrap().unwrap();
-    let entry = play.step(Direction::Previous).unwrap().unwrap();
-    assert_ne!(entry.name, landing.name);
+    let selected = if protect {
+        let entry = play.step(Direction::Previous).unwrap().unwrap();
+        assert_ne!(entry.key, landing.key);
+        entry
+    } else {
+        assert_eq!(landing.key, DcfObjectKey::new(100, 1).unwrap(), "PLAY re-entry retained actual previous key");
+        landing
+    };
+    assert_eq!(selected.key, DcfObjectKey::new(100, 1).unwrap());
     assert_eq!(play.step(Direction::Previous).unwrap(), None);
-    assert_eq!(play.current().unwrap(), Some(entry));
-    let selected_path = directory.join(&entry.name).unwrap();
+    assert_eq!(play.current().unwrap(), Some(selected));
+    let mut member = None;
+    play.visit_members(|path, entry, format| {
+        assert!(format.is_some() && member.replace((path, *entry)).is_none(), "singleton selected object");
+    }).unwrap();
+    let (selected_path, entry) = member.unwrap();
     assert_eq!(entry.size.0, frame.bytes.len() as u64);
     let success = Ok(translate(FileStatus(0)));
     let mut at = 0;
     let mut buffer = [0xa5; 777];
     let ptr = buffer.as_ptr();
-    let consumed = play.consume_current(issuer, PhotoSource::Full, &mut buffer, |_| true, |bytes| {
+    let consumed = play.consume_member(&selected_path, issuer, PhotoSource::Full, &mut buffer, |_| true, |bytes| {
         assert_eq!(bytes.as_ptr(), ptr);
         assert_eq!(bytes, &frame.bytes[at..at + bytes.len()]);
         at += bytes.len();
@@ -364,31 +374,20 @@ fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
     assert_eq!((consumed.information.image_width, consumed.information.image_height), frame.dimensions);
     let mut selection = None;
     {
-        let mut file = play.selected_file(|completion| selection = Some(completion)).unwrap();
+        let file = play.selected_file(&selected_path, |completion| selection = Some(completion)).unwrap();
         assert_eq!(selection, Some(FileCompletion::Selected(WorkerReply { value: Some(entry), status: success })));
         let selected = file.selected_path().unwrap();
         assert_eq!(*selected, selected_path);
         println!("PLAY selected path {}:/{}", selected.drive().byte() as char, String::from_utf16(selected.units()).unwrap());
-        if protect {
-            let mut slot = file.dispatch_slot(issuer);
-            let cancelled = slot.post_protect(true).unwrap();
-            assert!(matches!(slot.cancel(cancelled).unwrap(), FileRequest::Protect { protected: true, cancelled: false }));
-            let ticket = slot.post_protect(true).unwrap();
-            slot.dispatch_one(ticket).unwrap();
-            assert_eq!(slot.cancel(ticket).unwrap_err(), PlaybackDispatchError::TooLate);
-            let FileCompletion::Protected(protected) = slot.receive(ticket).unwrap().completion else { panic!("protect completion") };
-            assert_eq!(protected.status, success);
-            let protected = protected.value.unwrap();
-            assert_eq!(protected.name, entry.name);
-            assert_eq!(protected.location, entry.location);
-            assert!(protected.attributes.protected());
-            let ticket = slot.post_protect(false).unwrap();
-            slot.dispatch_one(ticket).unwrap();
-            assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Protected(WorkerReply { value: Some(entry), status: success }));
-        }
     }
-    assert_eq!(play.current().unwrap(), Some(entry));
-    assert_eq!(play.step(Direction::Next).unwrap(), Some(landing));
+    if protect {
+        assert_eq!(play.protect_current(true, true), Ok(ProtectionOutcome::Cancelled));
+        assert_eq!(play.current().unwrap(), Some(selected));
+        assert_eq!(play.protect_current(true, false), Ok(ProtectionOutcome::Complete { confirmed: 1, protection: ObjectProtection::ReadOnly }));
+        assert_eq!(play.current().unwrap().unwrap().protection, ObjectProtection::ReadOnly);
+        assert_eq!(play.protect_current(false, false), Ok(ProtectionOutcome::Complete { confirmed: 1, protection: ObjectProtection::Writable }));
+    }
+    assert_eq!(play.current().unwrap(), Some(selected));
     println!("PLAY selected parser and stream exact bytes={at}, one received close OK; protection restored={protect}");
 }
 
@@ -491,13 +490,12 @@ fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFi
 }
 
 fn capture_inspection<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, frame: &Frame) {
-    // The first free directory record lies before the two surviving photos;
-    // selecting the default final catalog entry would read the wrong JPEG.
+    // Start with a reusable earlier directory record and retain a prior
+    // object across actual successful, refused-reader and interrupted saves.
     let removed = worker.delete("A:/DCIM/100_FUJI/DSCF0001.JPG");
     assert_eq!(removed.status, Ok(translate(FileStatus(0))));
     settings::frame_mode(settings, FrameNumber::Continuous);
     let mut application = settings::frame_application(worker, settings);
-    let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
     let issuer = PlaybackDispatchOwner::new();
     let admissions = CaptureAdmissionOwner::new();
     let guarded = Guarded::new(&frame.bytes);
@@ -564,10 +562,20 @@ fn capture_inspection<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut Sect
                 assert_eq!(photo.entry.name, identity.name);
                 assert_eq!((photo.bytes as usize, at), (frame.bytes.len(), frame.bytes.len()));
                 assert_eq!((photo.information.image_width, photo.information.image_height), frame.dimensions);
-                let mut default = application.photo_playback(directory, None).unwrap();
-                assert_eq!(default.current().unwrap().unwrap().name, EntryName::parse("DSCF0003.JPG").unwrap());
-                println!("capture inspection exact path {} bytes={at}; default is DSCF0003.JPG", path.as_str());
+                println!("capture inspection exact path {} bytes={at}; numeric PLAY seed comes from closed path", path.as_str());
             }
+        }
+        let mut play = application.photo_playback().unwrap();
+        let expected = if interrupted { 5 } else { number };
+        assert_eq!(play.current().unwrap().unwrap().key, DcfObjectKey::new(100, expected).unwrap());
+        if number == 4 {
+            assert_eq!(play.step(Direction::Previous).unwrap().unwrap().key, DcfObjectKey::new(100, 3).unwrap());
+            drop(play);
+            let mut reentered = application.photo_playback().unwrap();
+            assert_eq!(reentered.current().unwrap().unwrap().key, DcfObjectKey::new(100, 3).unwrap());
+            println!("capture PLAY seed: saved 100-0004, navigated 100-0003, retained on no-shot re-entry");
+        } else {
+            println!("capture PLAY seed: {} retains 100-{expected:04}", if interrupted {"interrupted save"} else {"successful save despite reader cancellation"});
         }
         drop(transaction);
         assert_eq!(lease.disposition(), LeaseDisposition::Returnable);

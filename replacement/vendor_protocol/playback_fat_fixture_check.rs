@@ -9,7 +9,7 @@ use xm1_vendor_protocol::filesystem_file_cpu::{CloseCompletion, FileCpu, FileErr
 use xm1_vendor_protocol::filesystem_format::{FormatError, Layout, Sector, SectorCount};
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
-use xm1_vendor_protocol::playback_browse::{Direction, MountedPhotoPlayback, PhotoSource, PlaybackBrowse};
+use xm1_vendor_protocol::playback_browse::{Direction, MountedPhotoPlayback, DcfObjectKey, PhotoSource, PlaybackBrowse};
 use xm1_vendor_protocol::media_parser::{ExifDate, ExifDates, ExifExposure, ExifRational};
 use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
@@ -24,6 +24,7 @@ mod save_fixture_support;
 mod profile_fixture;
 mod profile_fixture_support;
 mod capture_handoff_fixture;
+mod dcf_playback_fixture;
 use save_fixture_support::{FailingVolume, PreparedFrame, Profile, save_one};
 
 struct Frame {
@@ -212,25 +213,24 @@ fn posted_requests(image: &mut [u8], layout: Layout, frame: &Frame, other_frame:
     let success = Ok(translate(FileStatus(0)));
     let changed_entry;
     {
-        let mut play = MountedPhotoPlayback::open(&mut worker, directory, None).unwrap();
-        while play.current().unwrap() != Some(entry) {
-            play.step(Direction::Previous).unwrap().expect("explicit target in actual cursor");
-        }
+        // Lower per-file request/receipt protection remains independent of grouped PLAY.
         let foreign_ticket = {
-            let mut file = play.selected_file(|reply| assert_eq!(reply, FileCompletion::Selected(WorkerReply { value: Some(entry), status: success }))).unwrap();
+            let mut file = worker.playback();
+            file.submit(FileRequest::Select(target), |reply| assert_eq!(reply, FileCompletion::Selected(WorkerReply { value: Some(entry), status: success })));
             let baseline = activity.get();
             let mut slot = file.dispatch_slot(&foreign_owner);
-            let ticket = slot.post_protect(protected).unwrap();
+            let ticket = slot.post(FileRequest::Protect { protected, cancelled: false }).unwrap();
             assert!(matches!(slot.cancel(ticket).unwrap(), FileRequest::Protect { protected: requested, cancelled: false } if requested == protected));
             assert_eq!(activity.get(), baseline);
             ticket
         };
         let stale = {
-            let mut file = play.selected_file(|reply| assert_eq!(reply, FileCompletion::Selected(WorkerReply { value: Some(entry), status: success }))).unwrap();
+            let mut file = worker.playback();
+            file.submit(FileRequest::Select(target), |reply| assert_eq!(reply, FileCompletion::Selected(WorkerReply { value: Some(entry), status: success })));
             assert_eq!(file.selected_path(), Some(target));
             let baseline = activity.get();
             let mut slot = file.dispatch_slot(&owner);
-            let ticket = slot.post_protect(protected).unwrap();
+            let ticket = slot.post(FileRequest::Protect { protected, cancelled: false }).unwrap();
             // Foreign owner has the same first serial, but no authority here.
             assert_eq!(slot.dispatch_one(foreign_ticket), Err(DispatchError::WrongOperation));
             assert_eq!(slot.receive(foreign_ticket).unwrap_err(), DispatchError::WrongOperation);
@@ -244,7 +244,7 @@ fn posted_requests(image: &mut [u8], layout: Layout, frame: &Frame, other_frame:
             assert!(dispatched[0] > baseline[0]);
             assert_eq!(dispatched[1..], [baseline[1] + 1, baseline[2] + 1]);
             assert_eq!(attribute.get(), initial_attribute ^ 1);
-            assert!(matches!(moved_slot.post_protect(!protected), Err(PlaybackPostError::Busy(FileRequest::Protect { protected: requested, cancelled: false })) if requested == !protected));
+            assert!(matches!(moved_slot.post(FileRequest::Protect { protected: !protected, cancelled: false }), Err(PlaybackPostError::Busy(FileRequest::Protect { protected: requested, cancelled: false })) if requested == !protected));
             assert_eq!(moved_slot.receive(foreign_ticket).unwrap_err(), DispatchError::WrongOperation);
             assert_eq!(moved_slot.cancel(ticket).unwrap_err(), DispatchError::TooLate);
             assert_eq!(moved_slot.dispatch_one(ticket), Err(DispatchError::TooLate));
@@ -264,9 +264,11 @@ fn posted_requests(image: &mut [u8], layout: Layout, frame: &Frame, other_frame:
         };
         // Reborrow the very same cursor identity in a later visit; its old
         // ticket is stale even though this selected path is unchanged.
-        assert_eq!(play.current().unwrap(), Some(changed_entry));
+        let mut key = Some(DcfObjectKey::from_photo_path(target).unwrap());
+        let mut play = MountedPhotoPlayback::open(&mut worker, &mut key).unwrap();
+        assert_eq!(play.current().unwrap().unwrap().members, 1);
         {
-            let mut file = play.selected_file(|reply| assert!(matches!(reply, FileCompletion::Selected(reply) if reply.status == success))).unwrap();
+            let mut file = play.selected_file(target, |reply| assert_eq!(reply, FileCompletion::Selected(WorkerReply { value: Some(changed_entry), status: success }))).unwrap();
             let open_ticket = {
                 let mut slot = file.dispatch_slot(&owner);
                 let baseline = activity.get();
@@ -400,7 +402,7 @@ fn posted_requests(image: &mut [u8], layout: Layout, frame: &Frame, other_frame:
             assert_eq!(receipt.output.unwrap(), &frame.bytes[17..34]);
             // Remaining clean selected reader is abandoned only by the service.
         }
-        assert_eq!(play.current().unwrap(), Some(changed_entry));
+        assert_eq!(play.current().unwrap().unwrap().protection, if protected { xm1_vendor_protocol::playback_browse::ObjectProtection::ReadOnly } else { xm1_vendor_protocol::playback_browse::ObjectProtection::Writable });
     }
     assert_eq!(worker.stat(other).unwrap(), other_stat);
     let (catalog, files) = worker.file_context();
@@ -664,6 +666,14 @@ fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     assert!(args.len() >= 3);
     let mut image = regular_file(&args[1]);
+    if args[0].starts_with("dcf-") {
+        let expected_args = if matches!(args[0].as_str(), "dcf-protect" | "dcf-unprotect") { 7 } else { 3 };
+        assert_eq!(args.len(), expected_args);
+        let layout = mounted_layout(&mut image);
+        dcf_playback_fixture::run(&args[0], &mut image, layout, &args[3..]);
+        OpenOptions::new().write(true).create_new(true).open(&args[2]).unwrap().write_all(&image).unwrap();
+        return;
+    }
     if args[0].starts_with("profile-") {
         assert_eq!(args.len(), 6);
         profile_fixture::exercise(&args[0], &mut image, &args[3], &args[4], &regular_file(&args[5]));
@@ -711,7 +721,7 @@ fn main() {
             save_sessions(&mut image, layout, &frames, &args[0]);
             println!("{}: {} numbered JPEG develop/save-facade sessions, actual worker completions", args[0], frames.len());
         }
-        "capture-save" | "capture-interrupted" | "capture-controls" | "capture-short-write" | "capture-close-failed" => {
+        "capture-save" | "capture-save-only" | "capture-interrupted" | "capture-controls" | "capture-short-write" | "capture-close-failed" => {
             assert_eq!(frames.len(), 2);
             capture_handoff_fixture::run(&mut image, layout, &frames, &args[0], &args[3]);
             if matches!(args[0].as_str(), "capture-short-write" | "capture-close-failed") { return; }
