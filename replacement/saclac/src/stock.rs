@@ -111,7 +111,14 @@ pub extern "C" fn xm1_saclac_driver() -> ! {
     #[cfg(xm1_c1)]
     xm1_trace::prepare();
     #[cfg(xm1_c1)]
+    xm1_trace::install_exception_hooks();
+    #[cfg(xm1_c1)]
     xm1_trace::milestone(xm1_trace::milestone::BANK_ENTRY, 0);
+    // The exception-record demonstration (`-c1-fault`, never shipped): an undefined instruction in
+    // owned code once the hooks are installed.
+    #[cfg(xm1_c1_fault_control)]
+    // SAFETY: deliberately undefined; stock's dispatcher takes it.
+    unsafe { core::arch::asm!("udf #0xc1") };
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
     let kernel = xm1_kernel::Kernel::new(xm1_kernel::SlotTable);
     let queue = xm1_kernel::MessageQueue::stock(xm1_kernel::QueueId::new(43).unwrap());
