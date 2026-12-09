@@ -26,6 +26,7 @@ const APPEND: u32 = 0x14c;
 
 const NAME_BYTES: u32 = 48;
 const ENTRY_COUNT: u32 = 16;
+pub const MAX_SCATTER_SEGMENTS: usize = ENTRY_COUNT as usize - 1;
 const LAST_CUT: u32 = if cfg!(sfm_control_name_cut_44) { 44 } else { 43 };
 const LAST_APPEND_SLOT: u32 = if cfg!(sfm_control_append_full_at_14) { 13 } else { 14 };
 
@@ -841,7 +842,7 @@ impl<'a, H: Copy> SaveSession<'a, H> {
         if self.started {
             return Err(SaveSessionError::AlreadyStarted);
         }
-        if self.buffers.is_empty() || self.buffers.len() >= ENTRY_COUNT as usize {
+        if self.buffers.is_empty() || self.buffers.len() > MAX_SCATTER_SEGMENTS {
             return Err(SaveSessionError::InvalidScatter);
         }
         if matches!(self.path, SessionPath::Numbered { .. })

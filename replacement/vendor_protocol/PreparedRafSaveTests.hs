@@ -131,6 +131,62 @@ main = do
     verifyFolder "final-b" b5 "100_FUJI" [("DSCF0001.RAF", raf), ("DSCF0002.JPG", jpg)]
     verifyFolder "final-b" b5 "116_FUJI" [("DSCF6067.JPG", jpg), ("DSCF6068.RAF", raf), ("DSCF6069.JPG", jpg)]
     putStrLn "mtools verified seven fresh-mount mixed JPEG/RAF saved paths and complete inventories, with one retained-header seed and three accepted mode changes"
+    let pairPrimary = root </> "pair-primary.jpg"
+        primaryDecoded = root </> "pair-primary.rgb"
+        previewDecoded = root </> "pair-preview.rgb"
+        pairCard = root </> "pair-input.img"
+        pairHeader = root </> "pair-input.header"
+        neighbors = [("DSCF0001.JPG", jpg), ("DSCF0002.RAF", raf)]
+        pairMembers = [("DSCF0003.JPG", pairPrimary), ("DSCF0003.RAF", raf)]
+    _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "smptebars=size=416x304:rate=1",
+           "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-threads", "1", pairPrimary]
+    forM_ [(pairPrimary, primaryDecoded), (jpg, previewDecoded)] $ \(input, output) -> do
+      _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-i", input, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", output]
+      pure ()
+    primaryPixels <- B.readFile primaryDecoded
+    previewPixels <- B.readFile previewDecoded
+    check "pair primary is independently encoded and visibly distinct from RAF embedded preview"
+      (B.length primaryPixels == 416 * 304 * 3 && B.length previewPixels == B.length primaryPixels && primaryPixels /= previewPixels)
+    B.writeFile pairCard before
+    forM_ neighbors $ \(name, input) -> do
+      _ <- runTool mcopy ["-i", pairCard, input, "::/DCIM/100_FUJI/" ++ name]
+      pure ()
+    B.writeFile pairHeader (headerFor 100 2)
+    pairBefore <- B.readFile pairCard
+    forM_ ["pair-complete", "pair-first-bypass", "pair-first-interrupted", "pair-second-bypass", "pair-second-short-write", "pair-second-close-refused"] $ \operation -> do
+      let output = root </> (operation ++ ".img")
+          retained = root </> (operation ++ ".header")
+          expectedFile = if operation == "pair-first-bypass" then 2 else 3
+          jpgOnly = neighbors ++ take 1 pairMembers
+      putStr =<< runTool probe [operation, pairCard, output, raf, pairPrimary, "CONT", "CONT", pairHeader, retained, "100", "3"]
+      check (operation ++ ": complete retained header independently matches actual written advancement")
+        . (== headerFor 100 expectedFile) =<< B.readFile retained
+      case operation of
+        "pair-complete" -> do
+          verifyFolder operation output "100_FUJI" (neighbors ++ pairMembers)
+          (next, _) <- numbered "primary" "pair-complete-next" output "CONT" "CONT" retained (100, 4)
+          verifyFolder "pair-complete-next" next "100_FUJI" (neighbors ++ pairMembers ++ [("DSCF0004.JPG", jpg)])
+        "pair-first-bypass" -> do
+          check "first bypass preserves full input card" . (== pairBefore) =<< B.readFile output
+          verifyFolder operation output "100_FUJI" neighbors
+        "pair-first-interrupted" -> verifyFolder operation output "100_FUJI" neighbors
+        "pair-second-bypass" -> do
+          verifyFolder operation output "100_FUJI" jpgOnly
+          (next, _) <- numbered "primary" "pair-incomplete-next" output "CONT" "CONT" retained (100, 4)
+          verifyFolder "pair-incomplete-next" next "100_FUJI" (jpgOnly ++ [("DSCF0004.JPG", jpg)])
+        secondFailure | secondFailure `elem` ["pair-second-short-write", "pair-second-close-refused"] -> do
+          listing <- runTool mdir ["-i", output, "-b", "::/DCIM/100_FUJI"]
+          check "second failure leaves old neighbors, successful primary and observed RAF directory entry"
+            (sort (map takeFileName (lines listing)) == sort (map fst (neighbors ++ pairMembers)))
+          forM_ jpgOnly $ \(name, supplied) -> do
+            let extracted = root </> (operation ++ "-" ++ name)
+            _ <- runTool mcopy ["-i", output, "::/DCIM/100_FUJI/" ++ name, extracted]
+            check "second failure preserved independently extracted committed primary/neighbor bytes"
+              =<< ((==) <$> B.readFile supplied <*> B.readFile extracted)
+        _ -> error "prepared pair fixture operation"
+      check (operation ++ ": source pair card unchanged") . (== pairBefore) =<< B.readFile pairCard
+      check (operation ++ ": source retained header unchanged") . (== headerFor 100 2) =<< B.readFile pairHeader
+    putStrLn "mtools verified distinct primary/embedded preview, common pair exact bytes, clean incomplete next basename, first suppressed/deleted, and second write/close failures retained primary"
     forM_ ["not-admitted", "bypass", "unsupported"] $ \operation -> do
       let output = root </> (operation ++ ".img")
       runTool probe [operation, card, output, raf, jpg] >>= putStr

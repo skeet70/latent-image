@@ -4,7 +4,7 @@ use core::borrow::BorrowMut;
 use menu_value::{convert, Column, ConversionMode, PropertyId, ValueTables};
 use xm1_dcf_numbering::numbering::{advance_written_pair, allocate_pair, first_group_pair, merge_profile, scanned_pair, Pair, Status, WrittenPairPort};
 use xm1_develop_save::{self as develop, SaveRequest, Services};
-use xm1_save_file_machine::machine::{FileReply, OpenMode, SaveSession, SaveWorker};
+use xm1_save_file_machine::machine::{FileReply, OpenMode, SaveSession, SaveWorker, WorkerCompletion, MAX_SCATTER_SEGMENTS};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::{SessionContext, SessionError}};
 use xm1_property_service::{self as property, ReadMode};
 use xm1_settings_storage_core::{ProfileSelection, SettingsBank, SettingsConfiguration, SettingsStorage};
@@ -36,6 +36,8 @@ pub enum NumberingError {
     OutstandingSave,
     UnselectedPath,
     UnsupportedRequest,
+    InvalidScatter,
+    UnsupportedVariant,
 }
 impl From<CatalogError> for NumberingError {
     fn from(error: CatalogError) -> Self { Self::Catalog(error) }
@@ -134,6 +136,12 @@ impl SelectedPath {
     }
     pub fn pair(&self) -> Pair { self.pair }
     pub fn base(&self) -> &str { core::str::from_utf8(&self.text).unwrap() }
+    fn member_name(&self, extension: &[u8; 4]) -> [u8; 29] {
+        let mut text = [0; 29];
+        text[..25].copy_from_slice(&self.text);
+        text[25..].copy_from_slice(extension);
+        text
+    }
 }
 
 fn decimal(bytes: &mut [u8], mut number: u16) {
@@ -150,6 +158,38 @@ fn number(units: &[u16]) -> Option<u16> {
 fn ascii_matches(units: &[u16], text: &[u8]) -> bool {
     units.len() == text.len() && units.iter().zip(text).all(|(&unit, &byte)|
         u8::try_from(unit).is_ok_and(|ch| ch.eq_ignore_ascii_case(&byte)))
+}
+
+fn numbered_file(name: &[u16]) -> Option<u16> {
+    if name.len() < 8 || (name.len() > 8 && name[8] != u16::from(b'.')) { return None; }
+    number(&name[4..8])
+}
+
+fn preflight_group<I: SectorIo>(catalog: &mut Catalog<'_, I>, selected: &SelectedPath) -> Result<(), NumberingError> {
+    let dcim = MediaPath::dcim(catalog.current_drive());
+    let folder = &selected.text[8..16];
+    let mut present = false;
+    {
+        let mut scan = catalog.scan(&dcim, Pattern::all(), EntryFilter::All)?;
+        while let Some(entry) = scan.next()? {
+            let name = entry.name.units();
+            if name.len() != 8 || number(&name[..3]) != Some(selected.pair.directory) { continue; }
+            if present || !entry.attributes.directory() || !ascii_matches(name, folder) {
+                return Err(NumberingError::AmbiguousInventory);
+            }
+            present = true;
+        }
+    }
+    if present {
+        let path = dcim.join(&EntryName::parse(core::str::from_utf8(folder).unwrap())?)?;
+        let mut scan = catalog.scan(&path, Pattern::all(), EntryFilter::All)?;
+        while let Some(entry) = scan.next()? {
+            if numbered_file(entry.name.units()) == Some(selected.pair.file) {
+                return Err(NumberingError::Catalog(CatalogError::AlreadyExists));
+            }
+        }
+    }
+    Ok(())
 }
 
 struct Inventory {
@@ -189,9 +229,7 @@ fn inventory<I: SectorIo>(catalog: &mut Catalog<'_, I>) -> Result<Inventory, Num
         let mut highest = 0;
         while let Some(entry) = scan.next()? {
             let name = entry.name.units();
-            if name.len() < 8 { continue; }
-            let Some(file) = number(&name[4..8]) else { continue; };
-            if name.len() > 8 && name[8] != u16::from(b'.') { continue; }
+            let Some(file) = numbered_file(name) else { continue; };
             let extension = &name[8..];
             if entry.attributes.directory() || !ascii_matches(&name[..4], b"DSCF")
                 || !(ascii_matches(extension, b".JPG") || ascii_matches(extension, b".RAF")) {
@@ -221,6 +259,60 @@ impl NumberedSaveState {
         profile: &'w mut P) -> NumberedSaveOwner<'w, 'a, I, P, &'w mut Self> {
         NumberedSaveOwner { worker, profile, state: self }
     }
+}
+
+fn valid_member_scatter(mut lengths: impl ExactSizeIterator<Item = usize>) -> bool {
+    (1..=MAX_SCATTER_SEGMENTS).contains(&lengths.len()) && lengths.try_fold(0u32, |total, len| {
+        let len = u32::try_from(len).ok().filter(|&len| len != 0)?;
+        total.checked_add(len)
+    }).is_some()
+}
+
+pub struct PreparedMember<'data, 'context, C> {
+    pub buffers: &'data [&'data [u8]],
+    pub context: &'context mut C,
+    pub variant: StorageVariant,
+    pub cached_status: RawStatus,
+}
+impl<C> PreparedMember<'_, '_, C> {
+    fn validate(&self) -> Result<(), NumberingError> {
+        if !valid_member_scatter(self.buffers.iter().map(|buffer| buffer.len())) {
+            return Err(NumberingError::InvalidScatter);
+        }
+        if self.variant != StorageVariant::Direct { return Err(NumberingError::UnsupportedVariant); }
+        Ok(())
+    }
+}
+
+pub struct PreparedMemberOutcome<'data> {
+    pub session: SaveSession<'data, FileHandle>,
+    pub result: Result<i32, SessionError<SectorSaveError>>,
+}
+impl PreparedMemberOutcome<'_> {
+    fn written(&self, expected: &[u8; 29]) -> bool {
+        self.result == Ok(0) && self.session.result() == Some(0)
+            && self.session.saved_path().map(str::as_bytes) == Some(expected.as_slice())
+            && matches!(self.session.last_completion(), Some(WorkerCompletion::Closed(reply)) if reply.status == 0)
+            && !self.session.cancel_finished() && self.session.fault().is_none()
+            && !self.session.registered() && self.session.handle().is_none()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreparedPairState {
+    Complete,
+    /// Incomplete operation with no retained registration or handle.
+    /// The actual member outcomes describe any written path; no rollback is implied.
+    Incomplete,
+    /// At least one member has unresolved ownership on this mounted worker.
+    Outstanding,
+}
+
+pub struct PreparedPairOutcome<'data> {
+    pub pair: NumberPair,
+    pub primary: PreparedMemberOutcome<'data>,
+    pub raw: Option<PreparedMemberOutcome<'data>>,
+    pub state: PreparedPairState,
 }
 
 /// A numbered save facade. The original stand-alone constructor owns its
@@ -302,20 +394,64 @@ impl<I: SectorIo, P: NumberProfile, S: BorrowMut<NumberedSaveState>> NumberedSav
         &mut self, selected: &'s SelectedPath, buffers: &'s [&'s [u8]], context: &mut C,
         report: R, kind: SaveRequest, bank: DescriptorBank, variant: StorageVariant, cached_status: RawStatus,
     ) -> Result<(SaveSession<'s, FileHandle>, Result<i32, SessionError<SectorSaveError>>), NumberingError> {
-        if self.worker.has_outstanding_numbered_save() { return Err(NumberingError::OutstandingSave); }
-        let state = self.state.borrow_mut();
-        if state.pending.as_ref() != Some(selected) { return Err(NumberingError::UnselectedPath); }
+        self.check_selected(selected)?;
         if matches!(kind, SaveRequest::Other(_)) { return Err(NumberingError::UnsupportedRequest); }
-        let mut session = SaveSession::new_numbered(selected.base(), buffers);
+        let mut report = report;
+        let member = PreparedMember { buffers, context, variant, cached_status };
+        let outcome = self.run_member(selected, member, &mut report, kind, bank);
+        self.finish_reservation();
+        Ok((outcome.session, outcome.result))
+    }
+
+    /// Explicit host Primary then Raw sequence, not a stock ordering or atomicity law.
+    /// Both members use the one selected basename and exclusively borrowed worker.
+    pub fn save_prepared_pair<'s, C1: Services + SessionContext, C2: Services + SessionContext, R: FnMut(MediaReport)>(
+        &mut self, selected: &'s SelectedPath, primary: PreparedMember<'s, '_, C1>,
+        raw: PreparedMember<'s, '_, C2>, mut report: R,
+    ) -> Result<PreparedPairOutcome<'s>, NumberingError> {
+        self.check_selected(selected)?;
+        let validated = primary.validate().and_then(|()| raw.validate())
+            .and_then(|()| preflight_group(self.worker.catalog(), selected));
+        if let Err(error) = validated {
+            self.finish_reservation();
+            return Err(error);
+        }
+        let jpg = selected.member_name(b".JPG");
+        let raf = selected.member_name(b".RAF");
+        let primary = self.run_member(selected, primary, &mut report, SaveRequest::Primary, DescriptorBank::BANK0);
+        let raw = if primary.written(&jpg) {
+            Some(self.run_member(selected, raw, &mut report, SaveRequest::Raw, DescriptorBank::BANK2))
+        } else { None };
+        let state = if self.worker.has_outstanding_numbered_save() { PreparedPairState::Outstanding }
+            else if raw.as_ref().is_some_and(|outcome| outcome.written(&raf)) { PreparedPairState::Complete }
+            else { PreparedPairState::Incomplete };
+        self.finish_reservation();
+        Ok(PreparedPairOutcome { pair: selected.pair(), primary, raw, state })
+    }
+
+    fn check_selected(&self, selected: &SelectedPath) -> Result<(), NumberingError> {
+        if self.worker.has_outstanding_numbered_save() { return Err(NumberingError::OutstandingSave); }
+        if self.state.borrow().pending.as_ref() != Some(selected) { return Err(NumberingError::UnselectedPath); }
+        Ok(())
+    }
+
+    fn finish_reservation(&mut self) {
+        if !self.worker.has_outstanding_numbered_save() { self.state.borrow_mut().pending = None; }
+    }
+
+    fn run_member<'s, C: Services + SessionContext, R: FnMut(MediaReport)>(
+        &mut self, selected: &'s SelectedPath, member: PreparedMember<'s, '_, C>,
+        report: &mut R, kind: SaveRequest, bank: DescriptorBank,
+    ) -> PreparedMemberOutcome<'s> {
+        let state = self.state.borrow_mut();
+        let mut session = SaveSession::new_numbered(selected.base(), member.buffers);
         let mut adapter = SectorSaveWorker { worker: self.worker, profile: self.profile,
             known: &mut state.known, selected, opened: None, report };
-        let result = develop::save_prepared(context, kind, &mut session, &mut adapter, bank, variant, cached_status);
+        let result = develop::save_prepared(member.context, kind, &mut session, &mut adapter, bank, member.variant, member.cached_status);
         if session.registered() || session.handle().is_some() {
             self.worker.retain_outstanding_numbered_save();
-        } else {
-            state.pending = None;
         }
-        Ok((session, result))
+        PreparedMemberOutcome { session, result }
     }
 }
 

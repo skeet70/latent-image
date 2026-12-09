@@ -5,6 +5,8 @@ use self::std::{vec, vec::Vec};
 use core::num::NonZeroU16;
 use xm1_settings_storage_core::mirror::*;
 use xm1_vendor_protocol::{filesystem_catalog::CreateKind, filesystem_format::{Cluster, FormatClass, Geometry, Layout, MetadataStatus, SectorCount, VolumeDescriptor, WriteState}, filesystem_runtime::HostVolume};
+use xm1_save_portable::{contract::*, ports::*};
+use xm1_vendor_protocol::filesystem_file_cpu::OpenMode as FileOpenMode;
 
 #[test]
 fn ordinary_jpeg_dimensions_follow_effective_size_aspect_codes() {
@@ -298,4 +300,192 @@ fn renew_clears_file_even_when_accepted_directory_backup_write_fails() {
     let mut expected = header(100, 0);
     expected[2] = 101;
     assert_eq!(backing.driver().retained, expected);
+}
+
+#[derive(Default)]
+struct AdmissionProbe { bypass: bool, attempts: usize }
+impl Services for AdmissionProbe {
+    fn admitted(&mut self, kind: SaveRequest) -> bool {
+        assert!(self.bypass && kind == SaveRequest::Primary, "preflight must refuse before member admission");
+        self.attempts += 1;
+        true
+    }
+    fn advance(&mut self) { unreachable!() }
+    fn initialize_status(&mut self) { assert!(self.bypass); }
+    fn begin(&mut self) -> i32 { assert!(self.bypass); 0 }
+    fn bypass_storage(&mut self) -> bool { self.bypass }
+    fn storage_ready(&mut self) -> bool { unreachable!() }
+    fn trace_end(&mut self, _: SaveRequest) { unreachable!() }
+    fn complete(&mut self, completed: bool) -> i32 { assert!(self.bypass && completed); 0 }
+}
+impl FrameAccess for AdmissionProbe {
+    fn frame_state(&mut self) -> FrameState { unreachable!() }
+    fn subframe_command(&mut self) -> SubframeCommand { unreachable!() }
+    fn extent_preset(&mut self) -> ExtentPreset { unreachable!() }
+    fn extent_layout(&mut self) -> ExtentLayout { unreachable!() }
+    fn write_save_mode(&mut self, _: DescriptorBank, _: SaveMode) { unreachable!() }
+    fn clear_descriptor_word(&mut self, _: DescriptorBank) { unreachable!() }
+}
+impl SelectorService for AdmissionProbe {
+    fn present(&mut self) -> bool { unreachable!() }
+    fn save_dispatch(&mut self) -> SaveDispatch { unreachable!() }
+    fn profile(&mut self) -> ServiceProfile { unreachable!() }
+}
+impl MetadataService for AdmissionProbe {
+    fn prepare_metadata(&mut self, _: MetadataPass) { unreachable!() }
+}
+impl ExtentService for AdmissionProbe {
+    fn set_extent_preset(&mut self, _: ExtentPreset) { unreachable!() }
+    fn name_extent(&mut self, _: DescriptorBank) { unreachable!() }
+    fn copy_extent_name(&mut self, _: DescriptorBank) { unreachable!() }
+}
+impl SessionContext for AdmissionProbe {
+    fn sample_cached_state(&mut self) { unreachable!() }
+    fn stage(&mut self, _: StagePoint) { unreachable!() }
+    fn current_task(&mut self) -> Option<TaskId> { unreachable!() }
+    fn set_save_task(&mut self, _: SaveTaskSlot, _: Option<TaskId>) { unreachable!() }
+    fn interrupted(&mut self) -> bool { unreachable!() }
+}
+
+fn pair_layout() -> Layout {
+    Layout::select(&VolumeDescriptor {
+        sectors: SectorCount(32768), geometry: Geometry { cylinders: 32, heads: NonZeroU16::new(16).unwrap(), sectors_per_track: NonZeroU16::new(32).unwrap() },
+        format: FormatClass::Tables, write_state: WriteState(0), metadata_status: MetadataStatus(0), sector_bytes: 512, layout: None, next_free: Cluster(2), free_count: 0,
+    }).unwrap()
+}
+
+#[test]
+fn prepared_pair_member_scatter_respects_file_cpu_total_byte_limit() {
+    let max = u32::MAX as usize;
+    assert!(valid_member_scatter([max].into_iter()));
+    assert!(valid_member_scatter([max - 1, 1].into_iter()));
+    assert!(!valid_member_scatter([max, 1].into_iter()));
+    assert!(!valid_member_scatter([max / 2 + 1, max / 2 + 1].into_iter()));
+    if let Ok(too_large) = usize::try_from(u64::from(u32::MAX) + 1) {
+        assert!(!valid_member_scatter([too_large].into_iter()));
+    }
+}
+
+#[test]
+fn prepared_pair_invalid_second_member_refuses_before_primary_admission() {
+    let layout = pair_layout();
+    let mut image = vec![0; 32768 * 512];
+    let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+    let drive = drive(b'A');
+    let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+    catalog.create(&MediaPath::root(drive), EntryName::parse("DCIM").unwrap(), CreateKind::Directory).unwrap();
+    let mut worker = SectorFileWorker::new(catalog).unwrap();
+    let original = header(100, 0);
+    let mut live = live_from(original);
+    let mut shadow = original;
+    let mut backing = SharedBacking::without_export_residue(&mut live, &mut shadow, &KEYS, Driver::new(original));
+    let mut reports = Vec::new();
+    let valid: &[&[u8]] = &[b"new primary"];
+    let excessive = [b"x".as_slice(); MAX_SCATTER_SEGMENTS + 1];
+    let empty_tail: &[&[u8]] = &[b"valid first segment", b""];
+    {
+        let mut profile = HeaderNumberProfile::new(&mut backing, |field, outcome| reports.push((field, outcome)));
+        let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Continuous);
+        let before = owner.worker.catalog().io().bytes().to_vec();
+        for (buffers, variant, error) in [
+            (&[][..], StorageVariant::Direct, NumberingError::InvalidScatter),
+            (excessive.as_slice(), StorageVariant::Direct, NumberingError::InvalidScatter),
+            (empty_tail, StorageVariant::Direct, NumberingError::InvalidScatter),
+            (valid, StorageVariant::KindThree, NumberingError::UnsupportedVariant),
+        ] {
+            let selected = owner.select().unwrap();
+            assert_eq!(selected.base(), "A:/DCIM/100_FUJI/DSCF0001");
+            let mut primary = AdmissionProbe::default();
+            let mut raw = AdmissionProbe::default();
+            let result = owner.save_prepared_pair(&selected,
+                PreparedMember { buffers: valid, context: &mut primary, variant: StorageVariant::Direct, cached_status: RawStatus(2) },
+                PreparedMember { buffers, context: &mut raw, variant, cached_status: RawStatus(2) },
+                |_| panic!("static preflight did not submit"));
+            assert!(matches!(result, Err(actual) if actual == error));
+            assert_eq!((primary.attempts, raw.attempts), (0, 0));
+            assert!(!owner.worker.has_outstanding_numbered_save());
+            assert!(owner.worker.catalog().io().bytes() == before.as_slice(), "invalid member mutated the medium");
+        }
+        assert_eq!(owner.select().unwrap().base(), "A:/DCIM/100_FUJI/DSCF0001");
+    }
+    assert!(reports.is_empty());
+    assert_eq!(backing.driver().retained, original);
+    assert_eq!(*backing.live(), live_from(original));
+    std::println!("paired static preflight: zero/excessive/empty-tail second scatter and unsupported variant refused with both admissions=0, full medium/header unchanged");
+}
+
+#[test]
+fn prepared_pair_rechecks_late_numbered_group_and_folder_collisions() {
+    for (occupied_path, alias_folder, expected, next_file) in [
+        ("A:/DCIM/100_FUJI/DSCF0001.RAF", false, Some(NumberingError::Catalog(CatalogError::AlreadyExists)), Some(2)),
+        ("A:/DCIM/100_FUJI/ALT_0001.JPG", false, Some(NumberingError::Catalog(CatalogError::AlreadyExists)), None),
+        ("A:/DCIM/100_FUJI/SND_0001.WAV", false, Some(NumberingError::Catalog(CatalogError::AlreadyExists)), None),
+        ("A:/DCIM/100ABCDE/ALT_0001.JPG", true, Some(NumberingError::AmbiguousInventory), None),
+        ("A:/DCIM/100_FUJI/ALT_0002.JPG", false, None, None),
+        ("A:/DCIM/100_FUJI/DSCF0002.RAF", false, None, Some(3)),
+    ] {
+        let layout = pair_layout();
+        let mut image = vec![0; 32768 * 512];
+        let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+        let drive = drive(b'A');
+        let mut catalog = Catalog::new(&mut volume, layout, drive).unwrap();
+        catalog.create(&MediaPath::root(drive), EntryName::parse("DCIM").unwrap(), CreateKind::Directory).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        let original = header(100, 0);
+        let mut live = live_from(original);
+        let mut shadow = original;
+        let mut backing = SharedBacking::without_export_residue(&mut live, &mut shadow, &KEYS, Driver::new(original));
+        let mut reports = Vec::new();
+        let occupied = MediaPath::parse(occupied_path).unwrap();
+        let retained = b"independently created occupied member";
+        {
+            let mut profile = HeaderNumberProfile::new(&mut backing, |field, outcome| reports.push((field, outcome)));
+            let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, FrameNumber::Continuous);
+            let selected = owner.select().unwrap();
+            assert_eq!(selected.base(), "A:/DCIM/100_FUJI/DSCF0001");
+            if alias_folder {
+                owner.worker.catalog().create(&MediaPath::dcim(drive), EntryName::parse("100ABCDE").unwrap(), CreateKind::Directory).unwrap();
+            }
+            let opened = owner.worker.create_exclusive(&occupied);
+            assert_eq!(opened.status.unwrap().status.0, 0);
+            let written = owner.worker.write(opened.value.unwrap(), retained);
+            assert_eq!((written.status.unwrap().status.0, written.value), (0, retained.len() as u32));
+            assert_eq!(owner.worker.close(opened.value.unwrap()).status.unwrap().status.0, 0);
+            let before = owner.worker.catalog().io().bytes().to_vec();
+            let mut primary = AdmissionProbe { bypass: expected.is_none(), ..Default::default() };
+            let mut raw = AdmissionProbe::default();
+            let result = owner.save_prepared_pair(&selected,
+                PreparedMember { buffers: &[b"new primary"], context: &mut primary, variant: StorageVariant::Direct, cached_status: RawStatus(2) },
+                PreparedMember { buffers: &[b"new raw"], context: &mut raw, variant: StorageVariant::Direct, cached_status: RawStatus(2) },
+                |_| panic!("preflight or bypass did not submit"));
+            if let Some(error) = expected {
+                assert!(matches!(result, Err(actual) if actual == error));
+                assert_eq!(primary.attempts, 0);
+            } else {
+                let outcome = result.unwrap();
+                assert_eq!(outcome.state, PreparedPairState::Incomplete);
+                assert!(outcome.primary.session.saved_path().is_none() && outcome.raw.is_none());
+                assert_eq!(primary.attempts, 1);
+            }
+            assert_eq!(raw.attempts, 0);
+            assert!(!owner.worker.has_outstanding_numbered_save());
+            assert!(owner.worker.catalog().io().bytes() == before.as_slice(), "preflight or bypass mutated the medium");
+            match next_file {
+                Some(file) => assert_eq!(owner.select().unwrap().pair(), NumberPair { directory: 100, file }),
+                None => assert_eq!(owner.select(), Err(NumberingError::AmbiguousInventory)),
+            }
+        }
+        assert!(reports.is_empty());
+        assert_eq!(backing.driver().retained, original);
+        assert_eq!(*backing.live(), live_from(original));
+        let (catalog, files) = worker.file_context();
+        assert_eq!(catalog.resolve(&MediaPath::parse("A:/DCIM/100_FUJI/DSCF0001.JPG").unwrap()), Err(CatalogError::NotFound));
+        let entry = catalog.resolve(&occupied).unwrap();
+        let handle = files.open(catalog.io(), entry, FileOpenMode::Read).unwrap();
+        let mut bytes = [0; 64];
+        assert_eq!(files.read(catalog.io(), handle, &mut bytes), Ok(retained.len()));
+        assert_eq!(&bytes[..retained.len()], retained);
+        assert_eq!(files.close(catalog.io(), handle).unwrap().status, 0);
+    }
+    std::println!("paired stale group preflight: canonical RAF, alternate JPG/WAV and same-number folder refused; different number reaches actual Primary bypass; original bytes/header unchanged");
 }
