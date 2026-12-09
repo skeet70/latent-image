@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "1DPtf6JOZVOF1GuBXsyKe1uxBt9S2jrkvHrHVIYtMhw=",
+        "bzlTransitiveDigest": "T3GxaeDGc8X+Tv1bVScip4NbDJIN956yx2arJhuD2AQ=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -585,7 +585,7 @@
               "nix_license_path": "",
               "repository": "@@_main~lab_dependencies~lab_nixpkgs//:lab_nixpkgs",
               "repositories": {},
-              "build_file_content": "exports_files([\"bin/playback-jpeg-stages\"], visibility = [\"//visibility:public\"])",
+              "build_file_content": "exports_files([\"bin/playback-jpeg-stages\", \"lib/libzune_core.rlib\", \"lib/libzune_jpeg.rlib\"], visibility = [\"//visibility:public\"])",
               "nixopts": [
                 "--max-jobs",
                 "1",

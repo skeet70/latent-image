@@ -242,6 +242,40 @@ haskell_test(
     ],
 )
 
+# Host-only software playback; the core mounted reader has no codec dependency.
+_ZUNE = ["@lab_playback_jpeg_stages//:lib/libzune_" + name + ".rlib" for name in ["core", "jpeg"]]
+_JPEG_EXTERN = " --extern zune_core=$(location %s) --extern zune_jpeg=$(location %s) -L dependency=$$(dirname $(location %s))" % (_ZUNE[0], _ZUNE[1], _ZUNE[0])
+_JPEG_MOUNT = " --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))"
+
+genrule(
+    name = "selected-jpeg-host",
+    srcs = ["selected_jpeg/lib.rs", "selected_jpeg/scan.rs", ":core-host"] + _ZUNE + _DEPS,
+    outs = ["host/libxm1_selected_jpeg.rlib"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_selected_jpeg" + _EXTERN + _JPEG_EXTERN + _JPEG_MOUNT + " $(location selected_jpeg/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
+)
+
+genrule(
+    name = "selected-jpeg-fixture",
+    srcs = ["selected_jpeg/fixture.rs", ":selected-jpeg-host", ":core-host"] + _ZUNE + _DEPS,
+    outs = ["selected-jpeg-fixture-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 -C linker=$(location @lab_clang//:bin/clang) --extern xm1_selected_jpeg=$(location :selected-jpeg-host)" + _EXTERN + _JPEG_EXTERN + _JPEG_MOUNT + " $(location selected_jpeg/fixture.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+    executable = True,
+)
+
+_JPEG_FIXTURE_TOOLS = [":selected-jpeg-fixture", "@lab_mtools//:bin/mformat", "@lab_mtools//:bin/mmd", "@lab_mtools//:bin/mcopy"]
+haskell_test(
+    name = "selected-jpeg-tests",
+    size = "small",
+    srcs = ["selected_jpeg/SelectedJpegTests.hs"],
+    main_file = "selected_jpeg/SelectedJpegTests.hs",
+    args = ["$(rootpath %s)" % tool for tool in _JPEG_FIXTURE_TOOLS],
+    data = _JPEG_FIXTURE_TOOLS,
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//emulation:jpeg-coefficient-fixture", "//host:JuicyPixels", "//host:base", "//host:bytestring", "//host:filepath", "//host:process", "//host:host-support"],
+)
+
 genrule(
     name = "exfat-fixture-check",
     srcs = ["exfat_fixture/probe.rs", "save_fixture_support.rs", ":core-host"] + _DEPS + _SAVE_DEPS,

@@ -8,8 +8,10 @@ let
   version = name: (builtins.head (builtins.filter (p: p.name == name) lock.package)).version;
   source = name: "${fujimod.cargoDeps}/source-registry-0/${name}-${version name}/src/lib.rs";
   decoder = "${fujimod.src}/crates/emulator-exr2-codecs/src/jpeg/decoder.rs";
-in pkgs.runCommand "playback-jpeg-stages" { nativeBuildInputs = [ fujimod.toolchain ]; } ''
-  mkdir -p "$out/bin"
+# Use the repository host rustc so the mounted reader can link the same
+# safe decoder in-process. The diagnostic alone includes the packing stage.
+in pkgs.runCommand "playback-jpeg-stages" { nativeBuildInputs = [ pkgs.rustc pkgs.stdenv.cc ]; } ''
+  mkdir -p "$out/bin" "$out/lib"
   rustc --edition=2021 --crate-type=rlib --crate-name=zune_core --cfg 'feature="std"' -O ${source "zune-core"}
   rustc --edition=2021 --crate-type=rlib --crate-name=zune_jpeg --cfg 'feature="std"' -O \
     --extern zune_core=libzune_core.rlib -L . ${source "zune-jpeg"}
@@ -24,4 +26,5 @@ in pkgs.runCommand "playback-jpeg-stages" { nativeBuildInputs = [ fujimod.toolch
   echo 'Ok(pixels) }' >> decoder_pixels.rs
   cp ${../emulation/PlaybackJpegStages.rs} main.rs
   rustc --edition=2021 -O --extern zune_core=libzune_core.rlib --extern zune_jpeg=libzune_jpeg.rlib -L . -o "$out/bin/playback-jpeg-stages" main.rs
+  mv libzune_core.rlib libzune_jpeg.rlib "$out/lib/"
 ''
