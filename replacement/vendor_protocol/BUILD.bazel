@@ -351,6 +351,22 @@ genrule(
 )
 
 genrule(
+    name = "selected-movie-colour-tests-build",
+    srcs = ["selected_movie/lib.rs", ":movie-avc-decoder-host", ":core-host"] + _DEPS,
+    outs = ["selected-movie-colour-tests-bin"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=xm1_selected_movie -C linker=$(location @lab_clang//:bin/clang) --extern rust_h264=$(location :movie-avc-decoder-host) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location selected_movie/lib.rs) -o $@",
+    executable = True,
+    testonly = True,
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
+)
+
+sh_test(
+    name = "selected-movie-colour-tests",
+    srcs = [":selected-movie-colour-tests-build"],
+    size = "small",
+)
+
+genrule(
     name = "movie-fixture-check",
     srcs = ["movie_fixture/probe.rs", ":selected-movie-host", ":movie-avc-decoder-host", ":core-host"] + _DEPS,
     outs = ["movie-fixture-check-bin"],

@@ -6,6 +6,9 @@ pub use packets::{MoviePackets, MovieTrack, MoviePacket, MovieCodec, AvcDescript
 #[path = "media_parser_movie_pcm.rs"]
 mod pcm;
 pub use pcm::{PcmFrame, PcmPacket};
+#[path = "media_parser_movie_frame.rs"]
+mod frame;
+pub use frame::{DecodedMovieRaster, MovieColourPolicy, MovieFrameIdentity};
 
 #[derive(Default)]
 struct Movie {
