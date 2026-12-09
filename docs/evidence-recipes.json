@@ -12757,5 +12757,21 @@
         "expected": 8
       }
     ]
+  },
+  {
+    "id": "E-PORTABLE-MOUNTED-PHOTO-RENDER-OWNER",
+    "claim": "The combined mounted quality, selected decode, rendering and evidence gate {{verdict}} on {{targets}} uncached host targets. After the actual prepared same-basename JPG+RAF pair 100-0011 closed, the incomplete newer object 100-0012 did not replace the selected object. Explicit 416x304 original JPG and 320x240 RAF embedded source then decoded and queued through the same OrdinaryRenderer graphics owner as menu output. Both logical surfaces required their respective exact receipts before photo presentation; a stale object, wrong member kind, prior batch and busy decode were refused. Photo presentation did not acknowledge a menu request. Retirement withheld the settings borrow until both attached surfaces detached and were reclaimed. Separately the complete original JPG and declared RAF RGB rasters matched independent decoded pixels on both logical output surfaces, and mtools confirmed {{files}} exact files and {{objects}} objects in the composed quality fixture.",
+    "scope": "Host-only mounted ordinary application at {{source_commit}} with a restricted selected-member reader, trusted software codec and one shared logical publisher. Caller explicitly chooses the member and source; frame identity binds canonical path, DCF object, source, dimensions and declared embedded extent. The synthetic FAT16 fixture inputs are externally prepared FFmpeg JPEGs and a synthetic RAF container; the independent coefficient fixture checks all output pixels, not merely metadata.",
+    "notes": "This does not establish stock member-choice policy, orientation, UI input routing, actual camera surface format, scanout timing, physical attachment/detachment or replacement firmware linkage. The trusted decoder is responsible for checking the declared embedded range; the mounted owner independently checks selection, source and initialized member extent.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/photo-owner.log"],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"source_commit","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/run.json","pointer":["commit"],"expected":"6b4a6bdb95ac3ddf79f469d32c6ed708cb57c9d0"},
+      {"name":"targets","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/photo-owner.log","operation":"decimal-between","prefix":"Executed ","suffix":" out of 9 tests: 9 tests pass.","expected":9},
+      {"name":"files","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/photo-owner.log","operation":"decimal-between","prefix":"independent prepared quality mtools: ","suffix":" exact files, ","expected":10},
+      {"name":"objects","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/photo-owner.log","operation":"decimal-between","prefix":"independent prepared quality mtools: 10 exact files, ","suffix":" numeric objects;","expected":8}
+    ]
   }
 ]
