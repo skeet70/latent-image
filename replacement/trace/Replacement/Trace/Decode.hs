@@ -16,7 +16,7 @@ import Control.Monad (forM, forM_, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
-import Data.Bits (complement, shiftR, testBit, (.&.))
+import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import Data.Functor ((<&>))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
@@ -465,11 +465,20 @@ decodeSources resolution symbols image windows pass sources = do
         control <- whole BootLogControl
         logBytes <- whole BootLog
         bootStamps control logBytes
+      exceptionBytes = whole Exceptions
+      exceptions = maybe [] parseExceptions exceptionBytes
       rest =
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
             , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
-        , "alerts" .= [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
+        , "alerts" .= ([ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
+            ++ [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
+                 ++ " (" ++ show (exceptionCount e) ++ " in all)"
+               | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ])
+        , "exceptions" .= object
+            [ "read" .= isJust exceptionBytes
+            , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]
+            , "meaning" .= ("each core's first CPU exception that reached stock's dispatcher 0x40cac/0xd0cac, after the overlay loader's paging and the lazy VFP switch, which never reach it; count is every one, and stock then resumes, reports or spins as it would have" :: String) ]
         , "budgeted_sites" .= budgetedSites
         , "site_budget" .= siteBudget
         , "trace_symbol" .= hex8 base
@@ -646,6 +655,55 @@ panicJson resolution p = object
   [ "core" .= panicCore p, "count" .= panicCount p, "clock" .= panicClock p, "task" .= panicTask p
   , "pc" .= code resolution (panicPc p), "lr" .= code resolution (panicLr p), "location" .= hex8 (panicLocation p) ]
 
+-- | One core's exception record and its hook's state.
+exceptionJson :: Resolution -> Int -> ExceptionRecord -> Value
+exceptionJson resolution core e = object
+  [ "core" .= core
+  , "installed" .= (exceptionInstalled e == 1)
+  , "stock_hook" .= code resolution (exceptionHook e)
+  , "count" .= exceptionCount e
+  , "skipped_inside_hook" .= exceptionSkipped e
+  , "recorded" .= recorded
+  , "first" .= if not recorded then Nothing else Just (object
+      [ "type" .= exceptionTypeName (exceptionType e), "clock" .= exceptionClock e
+      , "pc" .= code resolution (exceptionPc e)
+      , "lr" .= code resolution (exceptionLr e), "sp" .= hex8 (exceptionSp e)
+      , "interrupted_mode" .= modeName (exceptionSpsr e), "exception_mode" .= modeName (exceptionCpsr e)
+      , "lr_sp_are" .= (if exceptionSpsr e .&. 0x1f == exceptionCpsr e .&. 0x1f
+          then "the exception mode's own: the interrupted mode is the exception mode, whose LR the exception replaced" :: String
+          else "the interrupted mode's")
+      , "spsr" .= hex8 (exceptionSpsr e), "thumb" .= testBit (exceptionSpsr e) 5
+      , "fsr" .= hex8 (exceptionFsr e), "far" .= hex8 (exceptionFar e)
+      , "fault_status" .= (if exceptionType e `elem` [3, 4] then Just (faultStatus (exceptionFsr e)) else Nothing)
+      , "write" .= (if exceptionType e == 4 then Just (testBit (exceptionFsr e) 11) else Nothing)
+      , "instruction" .= (if exceptionType e `elem` [1, 2] then Just (hex8 (exceptionInstruction e)) else Nothing) ]) ]
+  where recorded = exceptionMagicWord e == exceptionMagic
+
+-- | The PMSA fault status FS[4:0] = FSR bit 10 and bits 3..0 (ARM DDI 0406C, PMSA fault status
+-- encodings).
+faultStatus :: Word32 -> String
+faultStatus fsr = case (fsr `shiftR` 6) .&. 0x10 .|. fsr .&. 0xf of
+  0x00 -> "background"
+  0x01 -> "alignment"
+  0x02 -> "debug event"
+  0x08 -> "synchronous external abort"
+  0x0d -> "permission"
+  0x16 -> "asynchronous external abort"
+  0x18 -> "asynchronous parity error"
+  0x19 -> "synchronous parity error"
+  other -> "status " ++ hex8 other
+
+modeName :: Word32 -> String
+modeName psr = case psr .&. 0x1f of
+  0x10 -> "user"
+  0x11 -> "fiq"
+  0x12 -> "irq"
+  0x13 -> "svc"
+  0x17 -> "abort"
+  0x1b -> "undefined"
+  0x1f -> "system"
+  other -> "mode " ++ hex8 other
+
 -- | An address with the stock function containing it and the shim rows naming it.
 code :: Resolution -> Word32 -> Value
 code resolution address = object
@@ -702,3 +760,5 @@ typedEvent resolution core ring index trusted record =
       Panic -> ("panic", Nothing, ["pc" .= code resolution a, "lr" .= code resolution b])
       CompletionTimeout -> ("completion op=" ++ show a, Just ("timed out after " ++ show b), [])
       Milestone -> ("milestone " ++ milestoneName a, Nothing, ["argument" .= hex8 b])
+      Exception -> ( "exception " ++ exceptionTypeName (b `shiftR` 24), Nothing
+                   , ["pc" .= code resolution a, "fault_status_bits" .= hex8 (b .&. 0x00ffffff)] )

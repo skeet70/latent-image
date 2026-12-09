@@ -21,8 +21,8 @@
 | Callback core | `//replacement/callback_core:arm` | `xm1_callback_core` (4) | none |
 | Lens transport | `//replacement/lens_transport` | `xm1_lens_transport` (6) | none |
 | Vendor protocol (settings core) | `//replacement/vendor_protocol:core-arm, settings-core-arm` | `xm1_vendor_protocol` (1) | none |
-| C1 trace | `//replacement/trace:arm` | `xm1_trace` (27) | none |
-| C1 persistence lock (device-write guards and refusers) | `//replacement/persistence_guard:arm` | `xm1_persistence_guard` (4) | 19: `xm1_c1_guard_write_physical_blocks`, `xm1_c1_guard_erase_physical_blocks`, `xm1_c1_guard_write_mapped_blocks`, `xm1_c1_guard_erase_mapped_blocks`, `xm1_c1_guard_write_mapped_blocks_default`, `xm1_c1_guard_write_mapped_bytes`, ... |
+| C1 trace (records, counters, dispatch census, CPU exception hook) | `//replacement/trace:arm` | `xm1_trace` (28) | 2: `xm1_trace_exception_hook`, `xm1_trace_exception` |
+| C1 persistence lock (device-write guards and refusers) | `//replacement/persistence_guard:arm` | `xm1_persistence_guard` (4) | 20: `xm1_c1_guard_write_physical_blocks`, `xm1_c1_guard_erase_physical_blocks`, `xm1_c1_guard_write_mapped_blocks`, `xm1_c1_guard_erase_mapped_blocks`, `xm1_c1_guard_write_mapped_blocks_default`, `xm1_c1_guard_write_mapped_bytes`, ... |
 
 ## Landed owned subsystems with no code or data in the image
 

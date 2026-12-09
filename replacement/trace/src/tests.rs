@@ -225,7 +225,8 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
     assert_eq!([COUNTER_OFFSET, CORE_STRIDE], [offset_of!(Core, counters) as u32, size_of::<Core>() as u32]);
     assert_eq!([offset_of!(Header, init_clock), offset_of!(Header, census_offset), offset_of!(Xm1Trace, census)], [0x74, 0x78, CENSUS_OFFSET as usize]);
-    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6840, 0x24, 0x2800));
+    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x68c0, 0x24, 0x2800));
+    assert_eq!([offset_of!(Xm1Trace, exception), offset_of!(ExceptionRecord, hook), size_of::<ExceptionRecord>()], [0x6830, 0x30, 0x40]);
 
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     trace.initialize(&setup());
@@ -237,10 +238,18 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     trace.dispatched(1, CensusSet::SaclacAction, 0, 0);
     trace.dispatched(1, CensusSet::Modal, 173, 14);
     trace.dispatched(1, CensusSet::Modal, 173, 15);
+    trace.exception(1, 11, context::ABORT, &Exception { kind: exception::DATA_ABORT, pc: 0xac2000, fsr: 0x805, far: 0x4, ..Exception::default() });
+    trace.set_exception_hook(1, 0x0069_cc6c);
     let mut bytes = vec![0u8; XM1_TRACE_BYTES];
     assert_eq!(trace.serialize(&mut bytes), XM1_TRACE_BYTES);
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6840, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
+    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x68c0, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
+    let exception1 = (EXCEPTION_OFFSET + EXCEPTION_STRIDE) as usize;
+    assert_eq!(
+        [word(exception1), word(exception1 + 4), word(exception1 + 8), word(exception1 + 12), word(exception1 + 16), word(exception1 + 0x20), word(exception1 + 0x24), word(exception1 + 0x30), word(exception1 + 0x3c)],
+        [EXCEPTION_MAGIC, 1, 11, exception::DATA_ABORT, 0xac2000, 0x805, 4, 0x0069_cc6c, 1]
+    );
+    assert_eq!(word(EXCEPTION_OFFSET as usize), 0);
     assert_eq!([word(0x78), word(0x7c)], [CENSUS_OFFSET, CENSUS_BITS as u32]);
     let census1 = CENSUS_OFFSET as usize + CENSUS_WORDS * 4;
     assert_eq!([word(census1), word(census1 + 4 * 221)], [1, 1 << 31]);
@@ -250,7 +259,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     let panic1 = (PANIC_OFFSET + PANIC_STRIDE) as usize;
     assert_eq!([word(panic1), word(panic1 + 16), word(panic1 + 28)], [PANIC_MAGIC, 0x10, 1]);
     let status1 = (STATUS_OFFSET + STATUS_STRIDE) as usize;
-    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20), word(status1 + 0x24)], [3, 3, 1, 1, 2, 1]);
+    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20), word(status1 + 0x24)], [4, 4, 1, 1, 2, 1]);
     assert_eq!((trace.unmasked_calls(0), trace.unmasked_calls(1)), (0, 2));
 }
 
@@ -335,4 +344,53 @@ fn storage_untrusted_rings_only_its_budget() {
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     let placed = (0..10).filter(|&i| trace.storage_untrusted(0, i, 0x0390, 0x81, 0x80, i).is_some()).count();
     assert_eq!((placed, trace.storage_untrusted_count(0)), (SITE_BUDGET as usize, 10));
+}
+
+fn abort(pc: u32) -> Exception {
+    Exception { kind: exception::DATA_ABORT, pc, lr: 0xac1000, sp: 0xa86100, spsr: 0x6000_0013, fsr: 0x0000_0805, far: 0x10, instruction: 0, cpsr: 0x6000_01d7 }
+}
+
+#[test]
+fn the_first_exception_stays_and_every_one_is_counted_with_the_first_eight_in_the_ring() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.initialize(&setup());
+    for i in 0..10 {
+        trace.exception(0, 100 + i, context::ABORT, &abort(0xac2000 + 4 * i));
+    }
+    assert_eq!(trace.exception_record(0), (10, Some((100, abort(0xac2000)))));
+    assert_eq!(trace.exception_record(1), (0, None));
+    let ringed: Vec<[u32; 2]> = entries(&*trace, 0).into_iter().filter(|e| e.record.kind == Kind::Exception as u8).map(|e| e.record.words).collect();
+    assert_eq!(ringed.len(), SITE_BUDGET as usize);
+    assert_eq!(ringed[1], [0xac2004, exception::DATA_ABORT << 24 | 0x805]);
+}
+
+#[test]
+fn an_exception_before_the_header_keeps_its_record_but_writes_no_ring_record() {
+    let trace: Trace<2, 2, 8> = Trace::new();
+    assert_eq!(trace.exception(1, 5, context::UNDEFINED, &abort(0x40)), None);
+    assert_eq!(trace.exception_record(1).1.map(|(clock, e)| (clock, e.pc)), Some((5, 0x40)));
+    assert!(entries(&trace, 1).is_empty());
+}
+
+#[test]
+fn an_exception_inside_the_hook_is_counted_and_skipped_and_the_chain_is_kept() {
+    let trace: Trace<2, 2, 8> = Trace::new();
+    trace.set_exception_hook(1, 0x0069_cc6c);
+    assert!(trace.enter_exception(1));
+    assert!(!trace.enter_exception(1));
+    trace.leave_exception(1);
+    assert!(trace.enter_exception(1));
+    assert_eq!((trace.exception_record(1), trace.exception_hook(1), trace.exception_installed(1), trace.exception_installed(0)), ((1, None), 0x0069_cc6c, true, false));
+    assert_eq!(trace.exception[1].skipped.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn an_svc_caller_on_the_atcm_irq_stack_is_in_irq_context() {
+    use target::context_of;
+    assert_eq!(context_of(0x6000_0153, 0x7000_1fd0), context::IRQ);
+    assert_eq!(context_of(0x6000_0153, 0x7000_0000), context::IRQ);
+    assert_eq!(context_of(0x6000_0153, 0x7000_2000), context::UNKNOWN);
+    assert_eq!(context_of(0x6000_0153, 0x00a8_6128), context::UNKNOWN);
+    assert_eq!(context_of(0x6000_00d2, 0x00a8_6128), context::IRQ);
+    assert_eq!(context_of(0x6000_00d7, 0x7000_0c00), context::ABORT);
 }

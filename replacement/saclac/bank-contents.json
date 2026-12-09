@@ -243,13 +243,15 @@
     "symbols": []
   },
   {
-    "subsystem": "C1 trace",
+    "subsystem": "C1 trace (records, counters, dispatch census, CPU exception hook)",
     "landed": "//replacement/trace:arm",
     "crates": [
       "xm1_trace"
     ],
     "symbols": [
-      "XM1_TRACE"
+      "XM1_TRACE",
+      "xm1_trace_exception",
+      "xm1_trace_exception_hook"
     ]
   },
   {

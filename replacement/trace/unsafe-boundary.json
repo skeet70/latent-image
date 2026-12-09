@@ -1,7 +1,7 @@
 {
   "source_roots": ["src"],
   "boundary_files": [
-    {"path": "src/target.rs", "reason": "Exports XM1_TRACE and the C entries, reaches it through the bit-30 uncached alias, reads CP14 and CPSR, cleans the data cache by address and calls the bank's link-time configuration."}
+    {"path": "src/target.rs", "reason": "Exports XM1_TRACE and the C entries, reaches it through the bit-30 uncached alias, reads CP14, CPSR, SPSR, the banked LR/SP of an interrupted mode and the CP15 fault registers, cleans the data cache by address, calls the bank's link-time configuration, stores the exception hook in the loaders' hook words and reads the faulting instruction."}
   ],
   "boundary_items": [],
   "known_exceptions": []
