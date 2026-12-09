@@ -72,26 +72,35 @@ main = do
       expected <- B.readFile supplied
       actual <- B.readFile extracted
       check ("independent byte extraction of " ++ name) (actual == expected)
-    -- Reproduce the ordinary Session B card sequence with independent synthetic
-    -- JPEG/RAF bytes and fresh processes. The profile pair is an explicit host
-    -- input; this does not assert the camera's internal retained-counter state.
+    -- Seed the retained profile once. Each fresh process consumes the actual
+    -- driver bytes emitted by the preceding save (not the expected next pair).
+    -- Mode choices and prepared image bytes remain explicit host inputs.
     let cardA = root </> "populated-a.img"
         priorA = [("DSCF6063.JPG", jpg), ("DSCF6064.JPG", jpg), ("DSCF6064.RAF", raf),
                   ("DSCF6065.JPG", jpg), ("DSCF6065.RAF", raf)]
-        numbered :: String -> String -> FilePath -> String -> (Int, Int) -> (Int, Int) -> IO FilePath
-        numbered operation label input mode (priorDirectory, priorFile) (directory, file) = do
+        headerFor :: Int -> Int -> B.ByteString
+        headerFor directory file =
+          let prefix = L.toStrict (BB.toLazyByteString (BB.word16LE (fromIntegral file) <> BB.word16LE (fromIntegral directory))) <> B.replicate 11 0x5a
+          in prefix <> B.singleton (negate (B.foldl' (+) 0 prefix))
+        initialHeader = root </> "initial.header"
+        numbered :: String -> String -> FilePath -> String -> String -> FilePath -> (Int, Int) -> IO (FilePath, FilePath)
+        numbered operation label input priorMode mode retainedInput (directory, file) = do
           let output = root </> (label ++ ".img")
+              retained = root </> (label ++ ".header")
               folder = show directory ++ "_FUJI"
               numberText = show file
               name = "DSCF" ++ replicate (4 - length numberText) '0' ++ numberText ++ if operation == "raw" then ".RAF" else ".JPG"
               supplied = if operation == "raw" then raf else jpg
               extracted = root </> (label ++ "-" ++ name)
           inputBytes <- B.readFile input
-          runTool probe ([operation, input, output, raf, jpg, mode] ++ map show [priorDirectory, priorFile, directory, file]) >>= putStr
+          inputHeader <- B.readFile retainedInput
+          runTool probe ([operation, input, output, raf, jpg, priorMode, mode, retainedInput, retained] ++ map show [directory, file]) >>= putStr
           _ <- runTool mcopy ["-i", output, "::/DCIM/" ++ folder ++ "/" ++ name, extracted]
           check (label ++ ": exact independently extracted bytes") =<< ((==) <$> B.readFile supplied <*> B.readFile extracted)
           check (label ++ ": input card is unchanged") . (== inputBytes) =<< B.readFile input
-          pure output
+          check (label ++ ": input header is unchanged") . (== inputHeader) =<< B.readFile retainedInput
+          check (label ++ ": exact retained header bytes and checksum") . (== headerFor directory file) =<< B.readFile retained
+          pure (output, retained)
         verifyFolder label image folder entries = do
           let directory = "::/DCIM/" ++ folder ++ "/"
           listing <- runTool mdir ["-i", image, "-b", directory]
@@ -106,13 +115,14 @@ main = do
     forM_ priorA $ \(name, supplied) -> do
       _ <- runTool mcopy ["-i", cardA, supplied, "::/DCIM/116_FUJI/" ++ name]
       pure ()
-    b1 <- numbered "raw" "b-renew-raw" card "RENEW" (116, 6065) (100, 1)
-    b2 <- numbered "primary" "b-renew-jpeg" b1 "RENEW" (100, 1) (100, 2)
-    a1 <- numbered "primary" "a-cont" cardA "CONT" (100, 2) (116, 6066)
-    b3 <- numbered "primary" "b-cont" b2 "CONT" (116, 6066) (116, 6067)
-    b4 <- numbered "raw" "b-renew-high-raw" b3 "RENEW" (116, 6067) (116, 6068)
-    a2 <- numbered "primary" "a-renew" a1 "RENEW" (116, 6068) (116, 6067)
-    b5 <- numbered "primary" "b-renew-after-high-raw" b4 "RENEW" (116, 6067) (116, 6069)
+    B.writeFile initialHeader (headerFor 116 6065)
+    (b1, h1) <- numbered "raw" "b-renew-raw" card "CONT" "RENEW" initialHeader (100, 1)
+    (b2, h2) <- numbered "primary" "b-renew-jpeg" b1 "RENEW" "RENEW" h1 (100, 2)
+    (a1, h3) <- numbered "primary" "a-cont" cardA "RENEW" "CONT" h2 (116, 6066)
+    (b3, h4) <- numbered "primary" "b-cont" b2 "CONT" "CONT" h3 (116, 6067)
+    (b4, h5) <- numbered "raw" "b-renew-high-raw" b3 "CONT" "RENEW" h4 (116, 6068)
+    (a2, h6) <- numbered "primary" "a-renew" a1 "RENEW" "RENEW" h5 (116, 6067)
+    (b5, _) <- numbered "primary" "b-renew-after-high-raw" b4 "RENEW" "RENEW" h6 (116, 6069)
     aFolders <- runTool mdir ["-i", a2, "-b", "::/DCIM"]
     bFolders <- runTool mdir ["-i", b5, "-b", "::/DCIM"]
     check "card A retains only its original numbered folder" (map (takeFileName . dropTrailingPathSeparator) (lines aFolders) == ["116_FUJI"])
@@ -120,7 +130,7 @@ main = do
     verifyFolder "final-a" a2 "116_FUJI" (priorA ++ [("DSCF6066.JPG", jpg), ("DSCF6067.JPG", jpg)])
     verifyFolder "final-b" b5 "100_FUJI" [("DSCF0001.RAF", raf), ("DSCF0002.JPG", jpg)]
     verifyFolder "final-b" b5 "116_FUJI" [("DSCF6067.JPG", jpg), ("DSCF6068.RAF", raf), ("DSCF6069.JPG", jpg)]
-    putStrLn "mtools verified the seven fresh-mount mixed JPEG/RAF CONT/RENEW saved paths, exact final inventories and every file's bytes"
+    putStrLn "mtools verified seven fresh-mount mixed JPEG/RAF saved paths and complete inventories, with one retained-header seed and three accepted mode changes"
     forM_ ["not-admitted", "bypass", "unsupported"] $ \operation -> do
       let output = root </> (operation ++ ".img")
       runTool probe [operation, card, output, raf, jpg] >>= putStr

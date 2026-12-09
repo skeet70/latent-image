@@ -22,6 +22,7 @@ use xm1_vendor_protocol::filesystem_worker::{
 };
 mod save_fixture_support;
 mod profile_fixture;
+mod profile_fixture_support;
 mod capture_handoff_fixture;
 use save_fixture_support::{PreparedFrame, Profile, save_one};
 
