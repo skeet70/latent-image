@@ -5,9 +5,11 @@ module Replacement.Trace.Layout
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
   , exceptionOffset, exceptionStride, marksOffset, markStride, handlerStackBytes, handlerAlertBytes
+  , refusalCountsOffset, refusalOffset, refusalSlots, refusalStride, refusalBudget, refusalRegionBytes
   , siteBudget
-  , Header (..), Status (..), PanicRecord (..), ExceptionRecord (..), StackMark (..), Record (..)
-  , parseHeader, parseStatuses, parsePanics, parseExceptions, parseMarks, markName, parseRecord
+  , Header (..), Status (..), PanicRecord (..), ExceptionRecord (..), StackMark (..), Record (..), RefusalCounts (..)
+  , parseHeader, parseStatuses, parsePanics, parseExceptions, parseMarks, markName, parseRecord, parseRefusalCounts
+  , isRefusalClass
   , Kind (..), kindFromByte, kindName, exceptionTypeName
   , lapOf, wrappingAccepted, counterName
   , word32At, word16At
@@ -24,7 +26,7 @@ exceptionMagic = 0x58454d58
 traceSchema = 1
 
 traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase :: Int
-traceBytes = 0x6900
+traceBytes = 0x6f00
 recordBytes = 16
 coreCount = 2
 keepCapacity = 384
@@ -86,10 +88,34 @@ markName i = case i of
   1 -> "handler-core1"
   2 -> "task43"
   _ -> "menu-engine"
-
 -- | Records per budgeted site, core and boot that reach the rings (`SITE_BUDGET`).
 siteBudget :: Word32
 siteBudget = 8
+
+-- | The refusal area (`keep_refusals` in lib.rs): at `refusalCountsOffset` each core's claimed
+-- count then each core's dropped count, at `refusalOffset` per core `refusalSlots` records; the
+-- committed count is the status block's word +0x3c. It keeps the first `refusalBudget` records of
+-- each refusal site per core and boot.
+refusalCountsOffset, refusalOffset, refusalSlots, refusalStride, refusalRegionBytes :: Int
+refusalCountsOffset = 0x68f0
+refusalOffset = 0x6900
+refusalSlots = 48
+refusalStride = refusalSlots * recordBytes
+refusalRegionBytes = refusalOffset - refusalCountsOffset + coreCount * refusalStride
+
+refusalBudget :: Int
+refusalBudget = 4
+
+data RefusalCounts = RefusalCounts { refusalClaimed, refusalDropped :: Word32 } deriving (Eq, Show)
+
+-- | Both cores' claimed and dropped counts from the area's first 16 bytes.
+parseRefusalCounts :: B.ByteString -> [RefusalCounts]
+parseRefusalCounts bytes = [RefusalCounts (word32At bytes (4 * core)) (word32At bytes (4 * (coreCount + core))) | core <- [0 .. coreCount - 1]]
+
+-- | Kinds the crate copies to the refusal area (`refusal_class`); a budgeted site's records of any
+-- kind go there too.
+isRefusalClass :: Kind -> Bool
+isRefusalClass kind = kind `elem` [PeerRefused, PersistRefused, Halt, HeapRefusal, CompletionTimeout, StorageUntrusted, Exception]
 
 -- | The bit-30 view the crate writes through (MPU region 1 on both cores:
 -- E-XM1-MPU-BOOT-RECORD-150, E-XM1-MPU-CORE1-REGION1-150).
@@ -131,13 +157,13 @@ parseHeader bytes = do
 
 data Status = Status
   { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls, censusRejected
-  , storageUntrusted, storageSite, storageCommand, storageDetail, storageClock :: Word32 }
+  , storageUntrusted, storageSite, storageCommand, storageDetail, storageClock, refusalCommitted :: Word32 }
   deriving (Eq, Show)
 
 -- | Both cores' status blocks from 0x80 bytes.
 parseStatuses :: B.ByteString -> [Status]
 parseStatuses bytes =
-  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14)
+  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14) (w 15)
   | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * statusStride + 4 * i) ]
 
 data PanicRecord = PanicRecord

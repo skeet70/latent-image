@@ -111,7 +111,7 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
     join run rest = run : rest
 
 data Role
-  = Flag | TraceHead | Exceptions | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
+  = Flag | TraceHead | Refusals | Exceptions | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
 
@@ -161,6 +161,7 @@ regions scope symbols = do
   pure $
     [ Region Flag flagAddress 4 "0x61c008 preloaded flag: 1 = SD RAM image running, 0 = NAND boot; read by 0x657184 (bytes, reports/replacement-inventory-baseline.md), set by recovery/SdRamImage.hs"
     , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias)
+    , Region Refusals (at refusalCountsOffset) refusalRegionBytes ("XM1_TRACE refusal area: claimed and dropped counts, then per core 48 slots of each refusal site's first 4 records" ++ viaAlias)
     , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride + 4 * markStride) ("XM1_TRACE per-core CPU exception records and the stack marks (handler stacks, task 43, menu engine)" ++ viaAlias) ]
     ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
@@ -203,15 +204,15 @@ hex8 :: Word32 -> String
 hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = showHex value ""
 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
--- preceded by the trace header group, the exception records, the first keep-first window of each
--- core (the initialisation records) and the boot log, which bracket this capture's rings and tie it
--- to the earlier boot. Windows keep their indices in the full plan; `renderPlan` numbers them by
--- position.
+-- preceded by the trace header group, the refusal area, the exception records, the first keep-first
+-- window of each core (the initialisation records) and the boot log, which bracket this capture's
+-- rings and tie it to the earlier boot. Windows keep their indices in the full plan; `renderPlan`
+-- numbers them by position.
 resumePlan :: Int -> [Window] -> Either String [Window]
 resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
-      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Exceptions]] ++ firstOf BootLog
+      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions]] ++ firstOf BootLog
         ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
 
