@@ -343,9 +343,6 @@ BANK_VARIANTS = dict(
         ("-c1-fault", _c1(cfgs = ["xm1_c1_fault_control"])),
         # C1 with peers' StockLensDetect lens source (both S1 lens words) in place of the two-word one.
         ("-c1-lens-detect", _c1(flavour = "-c1-lens-detect")),
-        # C1 with the counting stubs on direct linker-script stock calls (`C1_WRAPPED`); ships only
-        # if its stack check and the emulator equality with base pass.
-        ("-c1-stubs", _c1(wrapped = C1_WRAPPED)),
         # The persistence lock's issuer layer alone (`writers.md`, guard list): the power-off route's
         # settings programs refused at the NAND command issuers.
         ("-c1-guard-issuers", _c1(issuers_only = True)),
