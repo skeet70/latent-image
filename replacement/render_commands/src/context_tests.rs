@@ -1,7 +1,8 @@
-use super::context::{ContextError, GraphicsContext, OutputMode, OutputPlan};
-use super::publisher::{CloseState, ContextId, DrainState, Publisher, SubmissionError};
+use super::context::{ContextError, DrawBackend, GraphicsContext, OutputMode, OutputPlan, RenderOutputError, SurfaceFrame};
+use super::publisher::{BufferState, CloseState, ContextId, DrainState, Publisher, SubmissionError};
 use super::test_buffers::StaticBuffers;
-use super::SurfaceId;
+use super::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, RowIndex, SurfaceId, TextRef};
+use super::producer::{CommandBuffer, MenuLayout, MenuStyle, MenuView, ResourceContent, RowState, RowView};
 
 fn publisher(surface: SurfaceId, identity: u64, buffers: [&'static mut [u8]; 2]) -> Publisher {
     let [first, second] = buffers;
@@ -42,10 +43,10 @@ fn context_close_keeps_uncertain_transport_until_corresponding_detach() {
     static BUFFERS: StaticBuffers = StaticBuffers::new(0);
     let mut context = GraphicsContext::new();
     assert!(context.install(publisher(SurfaceId::Osd, 7, BUFFERS.take())).is_ok());
-    let surface = context.surface(SurfaceId::Osd).unwrap();
-    let frame = surface.begin().unwrap();
-    surface.publish(frame).unwrap();
-    assert_eq!(surface.submit(frame, |_, _, _| Err(SubmissionError::Uncertain(17))), Ok(Err(SubmissionError::Uncertain(17))));
+    let batch = context.begin_output(OutputMode::Panel).unwrap();
+    let frame = batch.frames()[0].unwrap();
+    context.publish_output(batch).unwrap();
+    assert_eq!(context.submit_member(batch, frame, |_, _| Err(SubmissionError::Uncertain(17))), Ok(Err(SubmissionError::Uncertain(17))));
     assert_eq!(context.close(), CloseState::Pending);
     assert!(context.release(SurfaceId::Osd).is_err());
     assert_eq!(context.close_state(), CloseState::Pending);
@@ -67,7 +68,7 @@ fn dual_output_waits_for_both_actual_acknowledgments_and_repeats_after_completio
     assert_eq!(context.begin_output(OutputMode::PanelAndWide), Err(ContextError::Busy));
     context.publish_output(batch).unwrap();
     for frame in [first, second] {
-        context.surface(frame.surface).unwrap().submit(frame.frame, |_, _, _| Ok::<_, SubmissionError<()>> (())).unwrap().unwrap();
+        context.submit_member(batch, frame, |_, _| Ok::<_, SubmissionError<()>> (())).unwrap().unwrap();
     }
     assert_eq!(context.take_output_presented(), None);
     context.acknowledge(second.surface, second.frame).unwrap();
@@ -83,20 +84,216 @@ fn dual_output_waits_for_both_actual_acknowledgments_and_repeats_after_completio
 }
 
 #[test]
-fn partial_batch_preflight_refuses_without_queuing_first_surface() {
+fn only_fresh_publishers_and_exact_live_batch_members_are_admitted() {
     static PANEL: StaticBuffers = StaticBuffers::new(0);
     static STANDARD: StaticBuffers<{ 640 * 480 * 4 }> = StaticBuffers::new(0);
     let mut context = GraphicsContext::new();
     assert!(context.install(publisher(SurfaceId::Osd, 10, PANEL.take())).is_ok());
-    assert!(context.install(publisher(SurfaceId::Stage5, 11, STANDARD.take())).is_ok());
-    let older = context.surface(SurfaceId::Stage5).unwrap().begin().unwrap();
+    let mut used = publisher(SurfaceId::Stage5, 11, STANDARD.take());
+    let old = used.begin().unwrap();
+    used.cancel(old).unwrap();
+    let (error, mut used) = context.install(used).err().unwrap();
+    assert_eq!(error, ContextError::PublisherNotFresh);
+    assert_eq!(used.close(), CloseState::Released);
+    let buffers = used.release().ok().unwrap();
+    let mut closed = publisher(SurfaceId::Stage5, 12, buffers);
+    closed.close();
+    let (error, closed) = context.install(closed).err().unwrap();
+    assert_eq!(error, ContextError::PublisherNotFresh);
+    assert!(context.install(publisher(SurfaceId::Stage5, 13, closed.release().ok().unwrap())).is_ok());
     let batch = context.begin_output(OutputMode::PanelAndStandard).unwrap();
     let [Some(first), Some(second)] = batch.frames() else { panic!("dual output omitted a surface") };
-    assert!(context.publish_output(batch).is_err());
-    assert!(context.surface(first.surface).unwrap().drawing_pixels(first.frame).is_ok());
-    assert!(context.surface(second.surface).unwrap().drawing_pixels(second.frame).is_ok());
-    context.surface(SurfaceId::Stage5).unwrap().cancel(older).unwrap();
+    let wrong = SurfaceFrame { surface: first.surface, frame: second.frame };
+    assert_eq!(context.drawing_pixels(batch, wrong), Err(ContextError::UnknownMember));
+    assert_eq!(context.submit_member::<()>(batch, wrong, |_, _| panic!("wrong member reached backend")), Err(ContextError::UnknownMember));
+    context.drawing_pixels(batch, first).unwrap()[0] = 19;
+    context.drawing_pixels(batch, second).unwrap()[0] = 23;
     context.publish_output(batch).unwrap();
+    assert!(context.drawing_pixels(batch, first).is_err());
     context.cancel_output(batch).unwrap();
+    let next = context.begin_output(OutputMode::PanelAndStandard).unwrap();
+    assert_eq!(context.drawing_pixels(batch, first), Err(ContextError::UnknownBatch));
+    assert!(context.publish_output(batch).is_err());
+    context.cancel_output(next).unwrap();
     assert_eq!(context.drain_state(), DrainState::Drained);
+}
+
+fn colour(index: u32) -> Colour { Colour { palette: PaletteIndex(index), alpha: Alpha::OPAQUE } }
+fn rect(x: u16, y: u16, width: u16, height: u16) -> PanelRect {
+    PanelRect::new(PanelPoint::new(x, y).unwrap(), width, height).unwrap()
+}
+
+struct ExternalDraw<'a> {
+    expected: [&'a [DrawCommand<'a>]; 2],
+    calls: [usize; 2],
+    fail: Option<SurfaceId>,
+}
+fn lane(surface: SurfaceId) -> usize {
+    match surface { SurfaceId::Osd => 0, SurfaceId::Stage3 => 1, _ => panic!("unexpected output") }
+}
+fn payload(member: SurfaceFrame) -> (u8, [u8; 4], [u8; 4]) {
+    let n = lane(member.surface) as u8;
+    let sequence = member.frame.sequence() as u8;
+    (0x41 + n, [1, 2, n, sequence], [sequence, n, 0xfe, 0xfd])
+}
+fn assert_payload(member: SurfaceFrame, pixels: &[u8]) {
+    let (fill, first, last) = payload(member);
+    assert_eq!(pixels.len(), member.surface.byte_len());
+    assert_eq!(&pixels[..4], &first);
+    assert_eq!(&pixels[pixels.len()-4..], &last);
+    assert!(pixels[4..pixels.len()-4].iter().all(|&byte| byte == fill));
+}
+impl DrawBackend for ExternalDraw<'_> {
+    type Error = u8;
+    fn draw(&mut self, member: SurfaceFrame, list: DrawList<'_>, pixels: &mut [u8]) -> Result<(), u8> {
+        let index = lane(member.surface);
+        self.calls[index] += 1;
+        assert_eq!(list.surface(), member.surface);
+        assert_eq!(list.commands(), self.expected[index]);
+        assert_eq!(pixels.len(), member.surface.byte_len());
+        let (fill, first, last) = payload(member);
+        pixels.fill(fill);
+        pixels[..4].copy_from_slice(&first);
+        let end = pixels.len();
+        pixels[end-4..].copy_from_slice(&last);
+        if self.fail == Some(member.surface) { Err(17) } else { Ok(()) }
+    }
+}
+
+#[test]
+fn produced_menu_renders_into_exact_dual_buffers_and_partial_submission_never_replays() {
+    static PANEL: StaticBuffers = StaticBuffers::new(0xa3);
+    static WIDE: StaticBuffers<{ 960 * 544 * 4 }> = StaticBuffers::new(0xb7);
+    let mut context = GraphicsContext::new();
+    assert!(context.install(publisher(SurfaceId::Osd, 20, PANEL.take())).is_ok());
+    assert!(context.install(publisher(SurfaceId::Stage3, 21, WIDE.take())).is_ok());
+    let style = MenuStyle { font: FontId(4), background: colour(1), normal: colour(2),
+        selected: colour(3), disabled: colour(4), selection_background: colour(5) };
+    let bounds = rect(30, 40, 240, 40);
+    let mut storage = [DrawCommand::ResetClip; 8];
+    let mut commands = CommandBuffer::new(&mut storage);
+    let rows = [RowView { label: ResourceContent::Text(TextRef::Inline("ISO")),
+        value: Some(ResourceContent::Text(TextRef::Inline("400"))), state: RowState::Enabled }];
+    commands.compose_menu(MenuView { rows: &rows, cursor: Some(RowIndex(0)), scroll_top: RowIndex(0),
+        layout: MenuLayout { bounds, row_height: core::num::NonZeroU16::new(20).unwrap(), label_inset: 4, value_inset: 160 }, style }).unwrap();
+    let expected = [
+        DrawCommand::ResetClip, DrawCommand::Fill { rect: rect(0, 0, 720, 480), colour: colour(1) },
+        DrawCommand::Clip(bounds), DrawCommand::Fill { rect: rect(30, 40, 240, 20), colour: colour(5) },
+        DrawCommand::Text { origin: PanelPoint::new(34, 40).unwrap(), text: TextRef::Inline("ISO"), font: FontId(4), colour: colour(3) },
+        DrawCommand::Text { origin: PanelPoint::new(190, 40).unwrap(), text: TextRef::Inline("400"), font: FontId(4), colour: colour(3) },
+        DrawCommand::ResetClip,
+    ];
+    let wide = [DrawCommand::ResetClip, DrawCommand::Fill { rect: rect(0, 0, 120, 60), colour: colour(9) }];
+    let first = commands.draw_list();
+    let second = DrawList::new(SurfaceId::Stage3, &wide);
+    let mut draw = ExternalDraw { expected: [&expected, &wide], calls: [0; 2], fail: Some(SurfaceId::Stage3) };
+    assert_eq!(context.render_output(OutputMode::PanelAndWide, first, None, &mut draw),
+        Err(RenderOutputError::Context(ContextError::UnexpectedDrawList)));
+    assert_eq!(draw.calls, [0, 0]);
+    let error = context.render_output(OutputMode::PanelAndWide, first, Some(second), &mut draw).unwrap_err();
+    let RenderOutputError::Draw { member, error: 17 } = error else { panic!("second draw refusal missing") };
+    assert_eq!(member.surface, SurfaceId::Stage3);
+    assert_eq!(draw.calls, [1, 1]);
+    for surface in [SurfaceId::Osd, SurfaceId::Stage3] {
+        assert_eq!(context.surface(surface).unwrap().states(), [BufferState::Free; 2]);
+        assert_eq!(context.surface(surface).unwrap().queued(), None);
+    }
+    assert_eq!(context.take_output_presented(), None);
+    draw.fail = None;
+    let batch = context.render_output(OutputMode::PanelAndWide, first, Some(second), &mut draw).unwrap();
+    assert_eq!(draw.calls, [2, 2]);
+    let [Some(panel), Some(wide)] = batch.frames() else { panic!("missing paired output") };
+    assert_eq!(panel.frame.sequence(), 2);
+    assert_eq!(wide.frame.sequence(), 2);
+    let mut submitted = [0; 2];
+    let mut submit = |member: SurfaceFrame, pixels: &[u8]| {
+        assert_payload(member, pixels);
+        let index = lane(member.surface);
+        submitted[index] += 1;
+        match (index, submitted[index]) {
+            (0, 1) => Ok(()),
+            (1, 1) => Err(SubmissionError::Rejected(8)),
+            (1, 2) => Err(SubmissionError::Uncertain(9)),
+            _ => panic!("transport replay"),
+        }
+    };
+    assert_eq!(context.submit_member(batch, panel, &mut submit), Ok(Ok(())));
+    assert_eq!(context.submit_member(batch, wide, &mut submit), Ok(Err(SubmissionError::Rejected(8))));
+    assert!(context.submit_member(batch, panel, &mut submit).is_err());
+    assert!(context.cancel_output(batch).is_err());
+    assert!(context.acknowledge(wide.surface, wide.frame).is_err());
+    context.acknowledge(panel.surface, panel.frame).unwrap();
+    assert_eq!(context.take_output_presented(), None);
+    assert_eq!(context.begin_output(OutputMode::PanelAndWide), Err(ContextError::Busy));
+    assert_eq!(context.submit_member(batch, wide, &mut submit), Ok(Err(SubmissionError::Uncertain(9))));
+    assert!(context.submit_member(batch, wide, &mut submit).is_err());
+    assert_eq!(submitted, [1, 2]);
+    assert!(context.acknowledge(wide.surface, panel.frame).is_err());
+    assert_eq!(context.take_output_presented(), None);
+    assert_eq!(context.close(), CloseState::Pending);
+    assert_eq!(context.drain_state(), DrainState::Pending);
+    assert_eq!(context.submit_member::<()>(batch, wide, |_, _| panic!("closed replay")), Err(ContextError::Closed));
+    assert!(context.release(panel.surface).is_err());
+    assert!(context.release(wide.surface).is_err());
+    assert!(context.acknowledge_detached(wide.surface, panel.frame.context()).is_err());
+    assert!(context.release(wide.surface).is_err());
+    assert_eq!(context.acknowledge_detached(wide.surface, wide.frame.context()), Ok(CloseState::Released));
+    let wide_buffers = context.release(wide.surface).unwrap();
+    assert_payload(wide, wide_buffers[0]);
+    assert_eq!(context.close_state(), CloseState::Pending);
+    assert_eq!(context.acknowledge_detached(panel.surface, panel.frame.context()), Ok(CloseState::Released));
+    let panel_buffers = context.release(panel.surface).unwrap();
+    assert_payload(panel, panel_buffers[0]);
+    assert_eq!(context.close_state(), CloseState::Released);
+    assert_eq!(context.take_output_presented(), None);
+    let mut reopened = GraphicsContext::new();
+    assert!(reopened.install(publisher(panel.surface, 22, panel_buffers)).is_ok());
+    assert!(reopened.install(publisher(wide.surface, 23, wide_buffers)).is_ok());
+    let skipped = reopened.begin_output(OutputMode::PanelAndWide).unwrap();
+    reopened.cancel_output(skipped).unwrap();
+    let fresh = reopened.render_output(OutputMode::PanelAndWide, first, Some(second), &mut draw).unwrap();
+    let next_panel = fresh.frames()[0].unwrap();
+    assert_eq!(next_panel.frame.sequence(), panel.frame.sequence());
+    assert_eq!(reopened.submit_member::<()>(batch, panel, |_, _| panic!("stale batch replayed")), Err(ContextError::UnknownBatch));
+    assert!(reopened.acknowledge(panel.surface, panel.frame).is_err());
+    assert_eq!(reopened.take_output_presented(), None);
+    reopened.cancel_output(fresh).unwrap();
+}
+
+#[test]
+fn partial_definite_rejection_is_cancelled_by_close_but_accepted_member_stays_pinned() {
+    static PANEL: StaticBuffers = StaticBuffers::new(0);
+    static STANDARD: StaticBuffers<{ 640 * 480 * 4 }> = StaticBuffers::new(0);
+    let mut context = GraphicsContext::new();
+    assert!(context.install(publisher(SurfaceId::Osd, 30, PANEL.take())).is_ok());
+    assert!(context.install(publisher(SurfaceId::Stage5, 31, STANDARD.take())).is_ok());
+    let batch = context.begin_output(OutputMode::PanelAndStandard).unwrap();
+    let [Some(first), Some(second)] = batch.frames() else { panic!("missing paired output") };
+    context.drawing_pixels(batch, first).unwrap()[0] = 19;
+    context.drawing_pixels(batch, second).unwrap()[0] = 23;
+    context.publish_output(batch).unwrap();
+    assert_eq!(context.submit_member(batch, first, |member, pixels| {
+        assert_eq!(member, first);
+        assert_eq!(pixels[0], 19);
+        Ok::<_, SubmissionError<u8>>(())
+    }), Ok(Ok(())));
+    assert_eq!(context.submit_member(batch, second, |member, pixels| {
+        assert_eq!(member, second);
+        assert_eq!(pixels[0], 23);
+        Err(SubmissionError::Rejected(7))
+    }), Ok(Err(SubmissionError::Rejected(7))));
+    assert!(context.cancel_output(batch).is_err());
+    assert_eq!(context.close(), CloseState::Pending);
+    let rejected = context.release(second.surface).unwrap();
+    assert_eq!(rejected[0][0], 23);
+    assert!(context.release(first.surface).is_err());
+    assert!(context.acknowledge(second.surface, second.frame).is_err());
+    context.acknowledge(first.surface, first.frame).unwrap();
+    assert_eq!(context.take_output_presented(), None);
+    assert_eq!(context.drain_state(), DrainState::Drained);
+    assert!(context.release(first.surface).is_err());
+    assert_eq!(context.acknowledge_detached(first.surface, first.frame.context()), Ok(CloseState::Released));
+    let accepted = context.release(first.surface).unwrap();
+    assert_eq!(accepted[0][0], 19);
+    assert_eq!(context.close_state(), CloseState::Released);
 }

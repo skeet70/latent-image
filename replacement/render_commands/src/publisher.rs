@@ -178,6 +178,7 @@ impl Publisher {
     }
 
     pub fn states(&self) -> [BufferState; 2] { [self.buffers[0].state, self.buffers[1].state] }
+    pub(crate) fn is_fresh(&self) -> bool { !self.closed && self.next_sequence == 1 }
     pub const fn surface(&self) -> SurfaceId { self.surface }
     pub const fn context(&self) -> ContextId { self.context }
 }

@@ -1,5 +1,6 @@
-use super::publisher::{CloseState, ContextId, DrainState, FrameId, FramePresented, Publisher, PublisherError};
+use super::publisher::{CloseState, ContextId, DrainState, FrameId, FramePresented, Publisher, PublisherError, SubmissionError};
 use super::SurfaceId;
+use super::DrawList;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OutputMode { Panel, PanelAlternate, HalfPanel, Wide544, Hd720, Standard480, PanelAndWide, PanelAndStandard }
@@ -32,7 +33,7 @@ impl OutputMode {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputPlan { pub first: SurfaceId, pub second: Option<SurfaceId> }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ContextError { Closed, Busy, UnknownBatch, SurfaceAlreadyOwned, DuplicateIdentity, MissingSurface, Publisher(PublisherError) }
+pub enum ContextError { Closed, Busy, UnknownBatch, UnknownMember, SurfaceAlreadyOwned, DuplicateIdentity, MissingSurface, PublisherNotFresh, UnexpectedDrawList, Publisher(PublisherError) }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SurfaceFrame { pub surface: SurfaceId, pub frame: FrameId }
@@ -43,22 +44,39 @@ impl OutputBatch {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OutputPresented { pub batch: OutputBatch }
+
+pub trait DrawBackend {
+    type Error;
+    /// Successful drawing supplies the complete surface in the provided RGBA storage.
+    /// Drawing alone does not submit work or acknowledge presentation.
+    fn draw(&mut self, member: SurfaceFrame, list: DrawList<'_>, pixels: &mut [u8]) -> Result<(), Self::Error>;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RenderOutputError<E> { Context(ContextError), Draw { member: SurfaceFrame, error: E } }
+
 struct PendingOutput { batch: OutputBatch, acknowledged: [bool; 2] }
 
 pub struct GraphicsContext { surfaces: [Option<Publisher>; 6], closed: bool, pending: Option<PendingOutput> }
 impl GraphicsContext {
     pub const fn new() -> Self { Self { surfaces: [None, None, None, None, None, None], closed: false, pending: None } }
 
+    /// Context identities belong to the external issuer and must not be reused while any older event may arrive.
     pub fn install(&mut self, publisher: Publisher) -> Result<(), (ContextError, Publisher)> {
         if self.closed { return Err((ContextError::Closed, publisher)); }
         let index = slot(publisher.surface());
         if self.surfaces[index].is_some() { return Err((ContextError::SurfaceAlreadyOwned, publisher)); }
+        if !publisher.is_fresh() { return Err((ContextError::PublisherNotFresh, publisher)); }
         if self.surfaces.iter().flatten().any(|other| other.context() == publisher.context()) { return Err((ContextError::DuplicateIdentity, publisher)); }
         self.surfaces[index] = Some(publisher);
         Ok(())
     }
 
-    pub fn surface(&mut self, surface: SurfaceId) -> Result<&mut Publisher, ContextError> {
+    pub fn surface(&self, surface: SurfaceId) -> Result<&Publisher, ContextError> {
+        self.surfaces[slot(surface)].as_ref().ok_or(ContextError::MissingSurface)
+    }
+
+    fn surface_mut(&mut self, surface: SurfaceId) -> Result<&mut Publisher, ContextError> {
         self.surfaces[slot(surface)].as_mut().ok_or(ContextError::MissingSurface)
     }
 
@@ -72,12 +90,12 @@ impl GraphicsContext {
     pub fn begin_output(&mut self, mode: OutputMode) -> Result<OutputBatch, ContextError> {
         if self.pending.is_some() { return Err(ContextError::Busy); }
         let plan = self.require_output(mode)?;
-        let first = self.surface(plan.first)?.begin().map_err(ContextError::Publisher)?;
+        let first = self.surface_mut(plan.first)?.begin().map_err(ContextError::Publisher)?;
         let second = if let Some(surface) = plan.second {
-            match self.surface(surface)?.begin() {
+            match self.surface_mut(surface)?.begin() {
                 Ok(frame) => Some(SurfaceFrame { surface, frame }),
                 Err(error) => {
-                    self.surface(plan.first)?.cancel(first).map_err(ContextError::Publisher)?;
+                    self.surface_mut(plan.first)?.cancel(first).map_err(ContextError::Publisher)?;
                     return Err(ContextError::Publisher(error));
                 }
             }
@@ -87,13 +105,35 @@ impl GraphicsContext {
         Ok(batch)
     }
 
+    pub fn drawing_pixels(&mut self, batch: OutputBatch, member: SurfaceFrame) -> Result<&mut [u8], ContextError> {
+        self.validate_member(batch, member)?;
+        self.surface_mut(member.surface)?.drawing_pixels(member.frame).map_err(ContextError::Publisher)
+    }
+
+    /// On draw refusal neither member is published. Recycled bytes and external draw effects are not rolled back.
+    pub fn render_output<B: DrawBackend>(&mut self, mode: OutputMode, first: DrawList<'_>, second: Option<DrawList<'_>>, backend: &mut B) -> Result<OutputBatch, RenderOutputError<B::Error>> {
+        let plan = self.require_output(mode).map_err(RenderOutputError::Context)?;
+        if first.surface() != plan.first || second.map(DrawList::surface) != plan.second {
+            return Err(RenderOutputError::Context(ContextError::UnexpectedDrawList));
+        }
+        let batch = self.begin_output(mode).map_err(RenderOutputError::Context)?;
+        for (member, list) in batch.frames().into_iter().flatten().zip(core::iter::once(first).chain(second)) {
+            let pixels = self.drawing_pixels(batch, member).map_err(RenderOutputError::Context)?;
+            if let Err(error) = backend.draw(member, list, pixels) {
+                self.cancel_output(batch).map_err(RenderOutputError::Context)?;
+                return Err(RenderOutputError::Draw { member, error });
+            }
+        }
+        self.publish_output(batch).map_err(RenderOutputError::Context)
+    }
+
     pub fn publish_output(&mut self, batch: OutputBatch) -> Result<OutputBatch, ContextError> {
         self.validate_batch(batch)?;
         for frame in batch.frames().into_iter().flatten() {
             self.surface(frame.surface)?.validate_publish(frame.frame).map_err(ContextError::Publisher)?;
         }
         for frame in batch.frames().into_iter().flatten() {
-            self.surface(frame.surface)?.publish(frame.frame).map_err(ContextError::Publisher)?;
+            self.surface_mut(frame.surface)?.publish(frame.frame).map_err(ContextError::Publisher)?;
         }
         Ok(batch)
     }
@@ -104,10 +144,15 @@ impl GraphicsContext {
             self.surface(frame.surface)?.validate_cancel(frame.frame).map_err(ContextError::Publisher)?;
         }
         for frame in batch.frames().into_iter().flatten() {
-            self.surface(frame.surface)?.cancel(frame.frame).map_err(ContextError::Publisher)?;
+            self.surface_mut(frame.surface)?.cancel(frame.frame).map_err(ContextError::Publisher)?;
         }
         self.pending = None;
         Ok(())
+    }
+
+    pub fn submit_member<E>(&mut self, batch: OutputBatch, member: SurfaceFrame, submit: impl FnOnce(SurfaceFrame, &[u8]) -> Result<(), SubmissionError<E>>) -> Result<Result<(), SubmissionError<E>>, ContextError> {
+        self.validate_member(batch, member)?;
+        self.surface_mut(member.surface)?.submit(member.frame, |_, _, pixels| submit(member, pixels)).map_err(ContextError::Publisher)
     }
 
     pub fn take_output_presented(&mut self) -> Option<OutputPresented> {
@@ -122,8 +167,14 @@ impl GraphicsContext {
         Ok(())
     }
 
+    fn validate_member(&self, batch: OutputBatch, member: SurfaceFrame) -> Result<(), ContextError> {
+        self.validate_batch(batch)?;
+        if !batch.frames().contains(&Some(member)) { return Err(ContextError::UnknownMember); }
+        Ok(())
+    }
+
     pub fn acknowledge(&mut self, surface: SurfaceId, frame: FrameId) -> Result<FramePresented, ContextError> {
-        let presented = self.surface(surface)?.acknowledge(frame).map_err(ContextError::Publisher)?;
+        let presented = self.surface_mut(surface)?.acknowledge(frame).map_err(ContextError::Publisher)?;
         if let Some(pending) = &mut self.pending {
             for (index, expected) in pending.batch.frames().into_iter().enumerate() {
                 if expected == Some(SurfaceFrame { surface, frame }) { pending.acknowledged[index] = true; }
@@ -133,7 +184,7 @@ impl GraphicsContext {
     }
 
     pub fn acknowledge_detached(&mut self, surface: SurfaceId, context: ContextId) -> Result<CloseState, ContextError> {
-        self.surface(surface)?.acknowledge_detached(context).map_err(ContextError::Publisher)
+        self.surface_mut(surface)?.acknowledge_detached(context).map_err(ContextError::Publisher)
     }
 
     pub fn drain_state(&self) -> DrainState {
