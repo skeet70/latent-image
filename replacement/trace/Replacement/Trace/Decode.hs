@@ -150,12 +150,20 @@ emptyResolution = Resolution M.empty M.empty M.empty M.empty []
 
 -- | The decomp index's function-range rows (`//build-support:xm1-decomp-index` TSV), every
 -- `replacement/*/shims.json` under a repository root, and optionally the variant's site table
--- (`replacement/saclac/c1-sites.json`: `{"sites": [...], "counters": [...]}`).
-loadResolution :: FilePath -> FilePath -> Maybe FilePath -> IO Resolution
-loadResolution rangesPath root sitesPath = do
+-- (`replacement/saclac/c1-sites.json`: `{"sites": [...], "counters": [...]}`). A counter target is
+-- a `0x` address or an owned symbol's name, resolved in `symbols` (exactly one row).
+loadResolution :: [F.Symbol] -> FilePath -> FilePath -> Maybe FilePath -> IO Resolution
+loadResolution symbols rangesPath root sitesPath = do
   ranges <- B.readFile rangesPath >>= either fail pure . R.parseFunctionRanges
   units <- SC.loadUnits root
   SiteTable siteRows counterRows <- maybe (pure (SiteTable [] [])) SC.readJson sitesPath
+  counters <- either fail pure $ forM counterRows $ \(CounterRow index name target site) -> case target of
+    Just (Left symbol) -> case [F.symbolAddress s | s <- symbols, F.symbolName s == symbol] of
+      [address] -> Right (index, name, Just address, site)
+      [] -> Left ("counter " ++ show index ++ " target " ++ symbol ++ " is not in the symbols")
+      _ -> Left ("counter " ++ show index ++ " target " ++ symbol ++ " has more than one symbol row")
+    Just (Right address) -> Right (index, name, Just address, site)
+    Nothing -> Right (index, name, Nothing, site)
   pure Resolution
     { resolutionFunctions = M.fromList [(R.rangeAddress r, (R.rangeBytes r, R.rangeName r)) | r <- ranges]
     , resolutionShims = M.fromListWith (++)
@@ -163,8 +171,8 @@ loadResolution rangesPath root sitesPath = do
         | unit <- units, row <- SC.unitRows unit, let SC.ShimId shim = SC.rowId row
         , evidence <- SC.rowEvidence row, SC.GuestAddress address <- SC.evidenceTargets evidence ++ SC.evidenceAddresses evidence ]
     , resolutionSites = M.fromList [(site, name) | SiteRow site name <- siteRows]
-    , resolutionCounters = M.fromList [(index, (name, target)) | CounterRow index name target _ <- counterRows]
-    , resolutionBudgets = [(site, index, name) | CounterRow index name _ (Just site) <- counterRows]
+    , resolutionCounters = M.fromList [(index, (name, target)) | (index, name, target, _) <- counters]
+    , resolutionBudgets = [(site, index, name) | (index, name, _, Just site) <- counters]
     }
 
 data SiteTable = SiteTable [SiteRow] [CounterRow]
@@ -180,9 +188,9 @@ instance FromJSON SiteRow where
       Just n | n <= 0xffff -> pure (SiteRow (fromIntegral n) name)
       _ -> fail ("site is not a 16-bit 0x number: " ++ text)
 
--- | One counter of the variant's map: index (0..511), name, the stock function a direct-call stub
--- wraps, and for a budgeted site the record site it counts.
-data CounterRow = CounterRow Int String (Maybe Word32) (Maybe Word16)
+-- | One counter of the variant's map: index (0..511), name, the function a direct-call stub wraps
+-- (a `0x` address, or an owned symbol's name), and for a budgeted site the record site it counts.
+data CounterRow = CounterRow Int String (Maybe (Either String Word32)) (Maybe Word16)
 instance FromJSON CounterRow where
   parseJSON = withObject "counter" $ \o -> do
     index <- o .: "counter"
@@ -192,8 +200,10 @@ instance FromJSON CounterRow where
     when (index < 0 || index >= counterCapacity) (fail ("counter outside 0.." ++ show (counterCapacity - 1) ++ ": " ++ show index))
     target <- case targetText of
       Nothing -> pure Nothing
-      Just text | Just n <- hexNumber text, n <= 0xffffffff -> pure (Just (fromIntegral n))
-      Just text -> fail ("counter target is not a 32-bit 0x number: " ++ text)
+      Just text | Just n <- hexNumber text, n <= 0xffffffff -> pure (Just (Right (fromIntegral n)))
+      Just text@('0' : 'x' : _) -> fail ("counter target is not a 32-bit 0x number: " ++ text)
+      Just "" -> fail "counter target is empty"
+      Just symbol -> pure (Just (Left symbol))
     site <- case siteText of
       Nothing -> pure Nothing
       Just text | Just n <- hexNumber text, n <= 0xffff -> pure (Just (fromIntegral n))

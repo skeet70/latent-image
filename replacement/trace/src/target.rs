@@ -430,8 +430,7 @@ fn paint_handler_stack(core: usize) {
 /// Raises the executing core's handler mark from a scan of its painted handler stack; nothing
 /// before it is painted.
 #[cfg(target_arch = "arm")]
-#[inline(always)]
-pub(crate) fn refresh_handler_mark(core: usize, now: u32) {
+fn refresh_handler_mark(core: usize, now: u32) {
     let trace = trace();
     let painted = trace.handler_painted(core);
     if painted == 0 {
