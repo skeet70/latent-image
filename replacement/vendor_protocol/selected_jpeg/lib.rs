@@ -1,4 +1,7 @@
 //! Explicit selected-file decoding in encoded order, with caller-chosen render orientation.
+#![no_std]
+extern crate alloc;
+use alloc::vec::Vec;
 use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::SectorIo,
     filesystem_worker::PlaybackDispatchOwner,
     media_parser::{MediaError, MediaFormat, ThumbRange}, playback_browse::{BrowseError, DecodedPhotoRaster, DcfError, DcfObjectKey,

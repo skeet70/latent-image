@@ -178,7 +178,7 @@ genrule(
     cmd = """
 set -eu
 source=$$(nix-build --no-out-link --max-jobs 1 --cores 2 $(location //build-support:jpeg-encoder-source.nix))
-$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=jpeg_encoder --cfg 'feature="std"' -C opt-level=2 "$$source/src/lib.rs" -o $@
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=jpeg_encoder -C opt-level=2 "$$source/src/lib.rs" -o $@
 """,
     tools = ["@lab_xm1_rust//:bin/rustc"],
     local = True,
@@ -336,7 +336,7 @@ genrule(
     cmd = """
 set -eu
 source=$$(nix-build --no-out-link --max-jobs 1 --cores 2 $(location selected_movie/rust-h264-source.nix))
-$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=rust_h264 --cfg 'feature="std"' --cfg 'feature="dev-internals"' -C opt-level=2 "$$source/src/lib.rs" -o $@
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=rust_h264 --cfg 'feature="dev-internals"' -C opt-level=2 "$$source/src/lib.rs" -o $@
 """,
     tools = ["@lab_xm1_rust//:bin/rustc"],
     local = True,
