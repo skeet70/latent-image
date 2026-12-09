@@ -141,10 +141,12 @@ data Resolution = Resolution
   , resolutionShims :: M.Map Word32 [String]
   , resolutionSites :: M.Map Word16 String
   , resolutionCounters :: M.Map Int (String, Maybe Word32)
+  -- | Budgeted sites (`xm1_trace::Budgeted`): the counter each one counts in.
+  , resolutionBudgets :: [(Word16, Int, String)]
   }
 
 emptyResolution :: Resolution
-emptyResolution = Resolution M.empty M.empty M.empty M.empty
+emptyResolution = Resolution M.empty M.empty M.empty M.empty []
 
 -- | The decomp index's function-range rows (`//build-support:xm1-decomp-index` TSV), every
 -- `replacement/*/shims.json` under a repository root, and optionally the variant's site table
@@ -161,7 +163,8 @@ loadResolution rangesPath root sitesPath = do
         | unit <- units, row <- SC.unitRows unit, let SC.ShimId shim = SC.rowId row
         , evidence <- SC.rowEvidence row, SC.GuestAddress address <- SC.evidenceTargets evidence ++ SC.evidenceAddresses evidence ]
     , resolutionSites = M.fromList [(site, name) | SiteRow site name <- siteRows]
-    , resolutionCounters = M.fromList [(index, (name, target)) | CounterRow index name target <- counterRows]
+    , resolutionCounters = M.fromList [(index, (name, target)) | CounterRow index name target _ <- counterRows]
+    , resolutionBudgets = [(site, index, name) | CounterRow index name _ (Just site) <- counterRows]
     }
 
 data SiteTable = SiteTable [SiteRow] [CounterRow]
@@ -177,20 +180,25 @@ instance FromJSON SiteRow where
       Just n | n <= 0xffff -> pure (SiteRow (fromIntegral n) name)
       _ -> fail ("site is not a 16-bit 0x number: " ++ text)
 
--- | One counter of the variant's map: index (0..511), name, and the stock function a direct-call
--- stub wraps.
-data CounterRow = CounterRow Int String (Maybe Word32)
+-- | One counter of the variant's map: index (0..511), name, the stock function a direct-call stub
+-- wraps, and for a budgeted site the record site it counts.
+data CounterRow = CounterRow Int String (Maybe Word32) (Maybe Word16)
 instance FromJSON CounterRow where
   parseJSON = withObject "counter" $ \o -> do
     index <- o .: "counter"
     name <- o .: "name"
     targetText <- o .:? "target"
+    siteText <- o .:? "budget_site"
     when (index < 0 || index >= counterCapacity) (fail ("counter outside 0.." ++ show (counterCapacity - 1) ++ ": " ++ show index))
     target <- case targetText of
       Nothing -> pure Nothing
       Just text | Just n <- hexNumber text, n <= 0xffffffff -> pure (Just (fromIntegral n))
       Just text -> fail ("counter target is not a 32-bit 0x number: " ++ text)
-    pure (CounterRow index name target)
+    site <- case siteText of
+      Nothing -> pure Nothing
+      Just text | Just n <- hexNumber text, n <= 0xffff -> pure (Just (fromIntegral n))
+      Just text -> fail ("budget site is not a 16-bit 0x number: " ++ text)
+    pure (CounterRow index name target site)
 
 hexNumber :: String -> Maybe Integer
 hexNumber ('0' : 'x' : digits) | [(n, "")] <- readHex digits = Just n
@@ -436,11 +444,23 @@ decodeSources resolution symbols image windows pass sources = do
       storageCores =
         [ object
             [ "core" .= core, "count" .= storageUntrusted st, "first_guard_site" .= hex4 (fromIntegral (storageSite st))
-            , "first_command" .= hex8 (storageCommand st), "first_detail" .= hex8 (storageDetail st), "first_clock" .= storageClock st ]
+            , "first_command" .= hex8 (storageCommand st), "first_detail" .= hex8 (storageDetail st), "first_clock" .= storageClock st
+            , "ring_records" .= length [() | e <- allEvents, eventCore e == core, eventKind e == "storage-untrusted"]
+            , "budget_hit" .= (storageUntrusted st > siteBudget) ]
         | core <- [0 .. coreCount - 1]
         , st : _ <- [reverse (sortOn storageUntrusted [all' !! core | (_, s, _, _) <- views', Just all' <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])]
         , storageUntrusted st > 0 ]
       views' = [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]]
+      allEvents = concatMap fst eventsAndGaps
+      budgetedSites =
+        [ object
+            [ "site" .= hex4 site, "name" .= name, "counter" .= index
+            , "cores" .= [ object [ "core" .= core, "count" .= count, "ring_records" .= rings, "budget_hit" .= (count > fromIntegral siteBudget) ]
+                         | core <- [0 .. coreCount - 1]
+                         , let count = sum [counterValue c | c <- counters, counterCore c == core, counterIndex c == index]
+                               rings = length [() | e <- allEvents, eventCore e == core, eventSite e == site]
+                         , count > 0 || rings > 0 ] ]
+        | (site, index, name) <- resolutionBudgets resolution ]
       stamps = do
         control <- whole BootLogControl
         logBytes <- whole BootLog
@@ -450,6 +470,8 @@ decodeSources resolution symbols image windows pass sources = do
             [ "set" .= not (null storageCores), "cores" .= storageCores
             , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
         , "alerts" .= [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
+        , "budgeted_sites" .= budgetedSites
+        , "site_budget" .= siteBudget
         , "trace_symbol" .= hex8 base
         , "pass" .= pass
         , "captures" .= [ object

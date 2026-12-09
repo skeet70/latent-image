@@ -26,7 +26,7 @@
 //! `unmasked_calls`. [`Trace`]'s methods require that no other writer of the same core runs during
 //! the call.
 
-use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, Ordering};
 
 #[cfg(test)]
 mod tests;
@@ -264,7 +264,7 @@ pub struct HaltRecord {
     pub bytes: u32,
 }
 
-/// What the initialisation writes besides the clock provider.
+/// What the initialisation writes into the header.
 #[derive(Clone, Copy, Debug)]
 pub struct Setup<'a> {
     /// The plain-view address of the structure.
@@ -595,8 +595,9 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     pub fn census_rejected(&self, core: usize) -> u32 { self.status[core % CORES].census_rejected.load(Ordering::Relaxed) }
 
     /// Records a NAND issuer-level refusal on `core`: the first one's site, words and clock go to the
-    /// status block (count last), every one to the ring as a `StorageUntrusted` record.
-    pub fn storage_untrusted(&self, core: usize, clock: u32, site: u16, context: u8, command: u32, detail: u32) -> Placement {
+    /// status block (count last); the first `SITE_BUDGET` of the boot go to the ring as
+    /// `StorageUntrusted` records, the status count keeps counting.
+    pub fn storage_untrusted(&self, core: usize, clock: u32, site: u16, context: u8, command: u32, detail: u32) -> Option<Placement> {
         let status = &self.status[core % CORES];
         if status.storage_untrusted.load(Ordering::Relaxed) == 0 {
             status.storage_site.store(site as u32, Ordering::Relaxed);
@@ -606,10 +607,21 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             fence(Ordering::Release);
         }
         saturating_increment(&status.storage_untrusted);
-        self.write(core, Record { clock, site, kind: Kind::StorageUntrusted as u8, context, words: [command, detail] })
+        (status.storage_untrusted.load(Ordering::Relaxed) <= SITE_BUDGET)
+            .then(|| self.write(core, Record { clock, site, kind: Kind::StorageUntrusted as u8, context, words: [command, detail] }))
     }
 
     pub fn storage_untrusted_count(&self, core: usize) -> u32 { self.status[core % CORES].storage_untrusted.load(Ordering::Relaxed) }
+
+    /// Counts `budget`'s site on `core` once and writes `records` to the rings only while the site's
+    /// count is within `SITE_BUDGET`; returns the last placement.
+    pub fn budgeted(&self, core: usize, budget: Budgeted, records: &[Record]) -> Option<Placement> {
+        self.count(core, budget.counter);
+        if self.counter(core, budget.counter).unwrap_or(u32::MAX) > SITE_BUDGET {
+            return None;
+        }
+        records.iter().fold(None, |_, record| Some(self.write(core, *record)))
+    }
 
     /// Records milestone `id` and sets its bit in the core's milestone word.
     pub fn milestone(&self, core: usize, clock: u32, context: u8, id: u32, argument: u32) -> Placement {
@@ -750,14 +762,13 @@ pub use target::{prepare, registers};
 pub use target::{current_core, mode_context, XM1_TRACE};
 use target::{clock, masked, ready, trace};
 
-/// What the bank supplies, at link time, through `xm1_trace_config`.
+/// What the bank supplies, at link time, through `xm1_trace_config`; the clock itself is the bank's
+/// `xm1_trace_read_clock`.
 #[derive(Clone, Copy, Debug)]
 pub struct Config<'a> {
     /// The fixed record's build id, record word 4 at `imageBase + 0x10`.
     pub build_id: u32,
     pub clock: ClockProvenance,
-    /// The owned clock read; interrupt-safe and free of side effects.
-    pub read_clock: fn() -> u32,
     pub halt_records: &'a [HaltRecord],
 }
 
@@ -766,6 +777,67 @@ fn resolve(context: u8) -> u8 { if context == 0 { mode_context() } else { contex
 /// One record on the executing core; `context` 0 is replaced by the CPSR mode's interrupt code.
 pub fn record(site: u16, kind: Kind, context: u8, a: u32, b: u32) {
     record_raw(site, kind as u8, context, a, b);
+}
+
+/// Records per site and boot that reach the rings through a `Budgeted` site; every call is counted.
+pub const SITE_BUDGET: u32 = 8;
+/// Owned counters 32..63 belong to budgeted sites (`Budgeted::new`); 0..31 stay for other owned uses.
+pub const BUDGET_OWNED_FIRST: u16 = 32;
+pub const BUDGET_OWNED_END: u16 = 64;
+
+/// A record site that can fire in a loop (persistence refusals, guards): its first `SITE_BUDGET`
+/// records per core and boot go to the rings with full detail, and every call raises the site's
+/// counter, owned counter `owned` (`BUDGET_OWNED_FIRST..BUDGET_OWNED_END`), which the decoder reports
+/// with the site (name it in the site table's `counters` with `"budget_site"`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Budgeted {
+    pub site: u16,
+    counter: u16,
+}
+
+impl Budgeted {
+    /// Refuses at compile time, in a `const`, an owned counter outside the budget range.
+    pub const fn new(site: u16, owned: u16) -> Self {
+        assert!(owned >= BUDGET_OWNED_FIRST && owned < BUDGET_OWNED_END, "budgeted sites use owned counters 32..63");
+        Self { site, counter: OWNED_BASE + owned }
+    }
+
+    /// The site's counter index in the counter table.
+    pub const fn counter(self) -> u16 { self.counter }
+
+    pub fn record(self, kind: Kind, context: u8, a: u32, b: u32) {
+        let context = resolve(context);
+        on_core(|core| {
+            trace().budgeted(core, self, &[Record { clock: clock(), site: self.site, kind: kind as u8, context, words: [a, b] }]);
+        });
+    }
+
+    pub fn persist_refused(self, context: u8, operation: u8, record_kind: u8, bank: u8, offset: u32, length: u32) {
+        self.record(Kind::PersistRefused, context, persist_word(operation, record_kind, bank, length), offset);
+    }
+
+    /// One refusal as two records under one budget slot: `RetainedEnter(target, return_address)`
+    /// then `PersistRefused`; the site is counted once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn persist_refused_from(
+        self, context: u8, return_address: u32, target: u32, operation: u8, record_kind: u8, bank: u8, offset: u32, length: u32,
+    ) {
+        let context = resolve(context);
+        on_core(|core| {
+            let now = clock();
+            let entry = Record { clock: now, site: self.site, kind: Kind::RetainedEnter as u8, context, words: [target, return_address] };
+            let refusal = Record {
+                clock: now,
+                site: self.site,
+                kind: Kind::PersistRefused as u8,
+                context,
+                words: [persist_word(operation, record_kind, bank, length), offset],
+            };
+            trace().budgeted(core, self, &[entry, refusal]);
+        });
+    }
+
+    pub fn halt(self, context: u8, class: u32, argument: u32) { self.record(Kind::Halt, context, class, argument); }
 }
 
 fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {

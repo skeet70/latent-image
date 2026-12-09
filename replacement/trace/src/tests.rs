@@ -297,3 +297,42 @@ fn storage_untrusted_keeps_the_first_refusal_and_records_each() {
     let kinds: Vec<(u8, u16)> = entries(&trace, 1).into_iter().map(|e| (e.record.kind, e.record.site)).collect();
     assert_eq!(&kinds[1..], [(Kind::StorageUntrusted as u8, 0x0390), (Kind::StorageUntrusted as u8, 0x0391)]);
 }
+
+#[test]
+fn a_budgeted_site_rings_its_first_eight_records_per_core_and_counts_every_one() {
+    const REFUSAL: Budgeted = Budgeted::new(0x0390, 32);
+    const GUARD: Budgeted = Budgeted::new(0x0391, 33);
+    assert_eq!((REFUSAL.counter(), GUARD.counter()), (OWNED_BASE + 32, OWNED_BASE + 33));
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    let placed: Vec<bool> =
+        (0..12).map(|i| trace.budgeted(0, REFUSAL, &[record(i, REFUSAL.site, Kind::PersistRefused, 43, i)]).is_some()).collect();
+    assert_eq!(placed, [[true; 8].as_slice(), &[false; 4]].concat());
+    trace.budgeted(0, GUARD, &[record(20, GUARD.site, Kind::Halt, 43, 1)]);
+    trace.budgeted(1, REFUSAL, &[record(21, REFUSAL.site, Kind::PersistRefused, 43, 99)]);
+    assert_eq!(
+        [trace.counter(0, REFUSAL.counter()), trace.counter(0, GUARD.counter()), trace.counter(1, REFUSAL.counter())],
+        [Some(12), Some(1), Some(1)]
+    );
+    let sites: Vec<(u16, u32)> = entries(&trace, 0).into_iter().map(|e| (e.record.site, e.record.words[0])).collect();
+    assert_eq!(sites, (0..8).map(|i| (0x0390, i)).chain([(0x0391, 1)]).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_budgeted_pair_takes_one_slot_and_one_count() {
+    const REFUSAL: Budgeted = Budgeted::new(0x0390, 40);
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    for i in 0..10 {
+        let pair = [record(i, REFUSAL.site, Kind::RetainedEnter, 43, 0x6efbac), record(i, REFUSAL.site, Kind::PersistRefused, 43, i)];
+        trace.budgeted(0, REFUSAL, &pair);
+    }
+    let kinds: Vec<u8> = entries(&trace, 0).into_iter().map(|e| e.record.kind).collect();
+    assert_eq!((kinds.len(), trace.counter(0, REFUSAL.counter())), (16, Some(10)));
+    assert!(kinds.chunks(2).all(|pair| pair == [Kind::RetainedEnter as u8, Kind::PersistRefused as u8]));
+}
+
+#[test]
+fn storage_untrusted_rings_only_its_budget() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    let placed = (0..10).filter(|&i| trace.storage_untrusted(0, i, 0x0390, 0x81, 0x80, i).is_some()).count();
+    assert_eq!((placed, trace.storage_untrusted_count(0)), (SITE_BUDGET as usize, 10));
+}
