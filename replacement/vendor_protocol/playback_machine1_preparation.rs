@@ -41,6 +41,10 @@ impl<'a> Machine1Request<'a> {
         let request = PreparationRequest::from_parts(action.preparation(), code, opaque, fields)?;
         Ok(Self { action, request })
     }
+
+    pub(crate) fn check_prior_kind(&self, kind: u32) -> Result<(), RequestError> {
+        self.request.check_stable_kind(kind)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,7 +136,7 @@ impl Machine1Receiver {
     pub fn set_prior_mode_kind(&mut self, kind: u32) { self.state.prior_mode_kind = kind; }
 
     pub fn receive(&mut self, request: Machine1Request<'_>, effects: &mut impl ReceiverEffects) -> Result<i32, RequestError> {
-        request.request.check_stable_kind(self.state.prior_mode_kind)?;
+        request.check_prior_kind(self.state.prior_mode_kind)?;
         self.state.code = request.request.code();
         let mut services = PreparedServices {
             workspace: ReceiverWorkspace { receiver: self, effects },
