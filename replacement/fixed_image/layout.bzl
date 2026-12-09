@@ -13,8 +13,9 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 # flash charger guard and the exception records: `-c1-stubs` overflowed by 0x310 bytes, so 0xaa00,
 # rounded to 1 KiB. The architect's bound (no 32 KiB cap): every route outside the Q-menu exclusions keeps
 # its 16 KiB heap margin, which holds up to 0x293e0 (the highest such peak, 0xa9d000, is
-# `oracle-push-classifier`, `oracle-push-same-parent` and body-b `shooting-menu-ok-iso`). Every C1
-# variant links under this one shift. Re-measure when the C1 hooks change.
+# `oracle-push-classifier`, `oracle-push-same-parent` and body-b `shooting-menu-ok-iso`). Every staged C1
+# variant links under this one shift; `-c1-stubs` no longer fits it (0x290 over with the trace's
+# painted-stack marks) and is out of the staged set. Re-measure when the C1 hooks change.
 LAYOUT_SHIFTS = {
     "c1": 0xaa00,
 }

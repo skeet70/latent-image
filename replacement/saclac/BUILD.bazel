@@ -10,7 +10,9 @@ _SOURCES = ["src/c1.rs", "src/driver.rs", "src/engine.rs", "src/heap_break.rs", 
 
 _ARM_DEPS = BANK_ARM_DEPS
 
-C1_SUFFIXES = [suffix for suffix, variant in BANK_VARIANTS.items() if variant.layout == "c1"]
+# The staged C1 banks. `-c1-stubs` (the counting stubs, `wrapped`) is left out: it no longer fits
+# OWNED_FIXED under the c1 shift and does not ship.
+C1_SUFFIXES = [suffix for suffix, variant in BANK_VARIANTS.items() if variant.layout == "c1" and not variant.wrapped]
 
 # The scripts the generated bank script INCLUDEs: the file service's retired extents.
 _BANK_LINK_INCLUDES = [
