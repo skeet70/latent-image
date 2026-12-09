@@ -4,7 +4,7 @@
 # base bank is staged (stage-saclac, stage-platform with its own loader pair, stage-fixed-image),
 # using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
 # layout, after the base bank's stack gates over the C1 image (bank entries in bank-stack.txt;
-# the menu engine, task 1, task 43 and the interrupt overhead in stack-gates.txt). Run from the
+# the menu engine and task 1 in stack-gates.txt; task 43 runs in c1-task43-gate.sh). Run from the
 # checkout root under run-output exec; the staged files are kept in $XM1_RUN_WORK/c1$SUFFIX and
 # the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
@@ -34,14 +34,10 @@ TEST_TMPDIR="$O/scratch" TEST_UNDECLARED_OUTPUTS_DIR="$XM1_RUN_RESULT" replaceme
   "$image.elf" "$image.bin" "$image.symbols" "$image.disasm" "$sections" > "$XM1_RUN_RESULT/bank-stack.txt" 2>&1
 platform_stack=$(pick "task43-platform-stack$suffix.json")
 {
-  echo "== menu engine stack (engine-stack-gate-tests)"
+  echo "== menu engine stack with the interrupt overhead (engine-stack-gate-tests)"
   "$(pick engine-stack-gate)" "$image.elf" replacement/saclac/engine-stack.json "$platform_stack"
   echo "== task 1 and the render unit's rows (render-unit-stack-tests)"
   "$(pick render-unit-stack)" "$image.elf"
-  echo "== task 43 table-mode bound and the interrupt overhead (task43-stack-allowance-tests)"
-  replacement/saclac/task43-budget-test.sh "$(pick saclac-extents)" jq "$image.elf" "$platform_stack" \
-    "$(pick "task43-escaped-owned$suffix.generated.jsonl")"
-  echo "task 43 receipts admitted"
 } > "$XM1_RUN_RESULT/stack-gates.txt" 2>&1
 cp "$platform_stack" "$XM1_RUN_RESULT/"
 rm -rf "$O/scratch"; mkdir -p "$O/scratch"
