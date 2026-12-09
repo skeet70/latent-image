@@ -10,6 +10,8 @@ use xm1_vendor_protocol::{filesystem_catalog::EntryName, filesystem_runtime::Sec
 use xm1_sector_save::SectorSaveError;
 #[path = "../capture_producer_fixture.rs"]
 mod producer;
+#[path = "cpu_jpeg_fixture.rs"]
+pub(super) mod cpu;
 
 #[derive(Clone, Copy)]
 pub(super) struct Input<'a> { source: producer::Source<'a>, expected: &'a [u8] }

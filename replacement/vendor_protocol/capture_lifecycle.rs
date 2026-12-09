@@ -8,6 +8,9 @@ use xm1_power_lifecycle::capture_output_settings::OrdinaryJpegOutput;
 use xm1_save_portable::{contract::RawStatus, session::SessionContext};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::completion::MediaReport};
 
+#[path = "capture_cpu_jpeg.rs"]
+pub mod cpu_jpeg;
+
 struct Slot<'data> {
     storage: &'data mut [u8],
     bytes: u32,

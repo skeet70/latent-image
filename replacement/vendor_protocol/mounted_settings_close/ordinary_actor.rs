@@ -35,17 +35,20 @@ const PAGE: NodeRef = NodeRef::new(0);
 const CHILD: NodeRef = NodeRef::new(1);
 static PAGE_ROWS: [Row; 1] = [Row { token: RowToken::new(0xf6), child: RowChild::Node(CHILD) }];
 static SIZE_ROWS: [Row; 2] = [Row { token: RowToken::new(1), child: RowChild::Leaf }, Row { token: RowToken::new(2), child: RowChild::Leaf }];
+static CPU_SIZE_ROWS: [Row; 1] = [Row { token: RowToken::new(11), child: RowChild::Leaf }];
 const fn node(class: MenuClass, parent: Option<NodeRef>, rows: &'static [Row]) -> Node {
     Node { id: NodeId::new(1), node_type: NodeType::new(0), class, rows_per_page: RowsPerPage::new(7), wrap: Wrap::Wraps,
         availability: Availability::Queried, remember: Remember::On, parent, word10: NodeWord10::new(0), values: Values::Rows(rows) }
 }
 static NODES: [Node; 2] = [node(MenuClass::new(5), None, &PAGE_ROWS), node(CLASS, Some(PAGE), &SIZE_ROWS)];
+static CPU_NODES: [Node; 2] = [node(MenuClass::new(5), None, &PAGE_ROWS), node(CLASS, Some(PAGE), &CPU_SIZE_ROWS)];
 const fn registry() -> [Option<NodeRef>; REGISTRY_SLOTS] {
     let mut registry = [None; REGISTRY_SLOTS];
     registry[1] = Some(PAGE);
     registry
 }
 static TREE: Tree = Tree { nodes: &NODES, registry: registry(), identity: TreeIdentity([0; 32]) };
+static CPU_TREE: Tree = Tree { nodes: &CPU_NODES, registry: registry(), identity: TreeIdentity([1; 32]) };
 const PICKER: picker::PickerNode = picker::PickerNode { node: picker::NodeAddress(0x1040), property: picker::PropertyId(0xf6) };
 fn event(kind: StageKind, id: u32) -> StageEvent { StageEvent { kind: kind.raw(), node: 1, id, extra: 0 } }
 
@@ -88,6 +91,7 @@ struct Menu {
     applied: Option<value::ImageSizePair>,
     pending: Option<value::ImageSizePair>,
     quality: QualityLane,
+    size_rows: Option<&'static [Row]>,
     posts: Vec<controller::ValuePost>,
     writes: Vec<(value::PropertyId, value::ChoiceCode, PersistedPropertyWriteResult)>,
     notifications: Vec<picker::NotifyCode>,
@@ -135,7 +139,7 @@ impl controller::ImageConfigurationPort for Menu {
 impl MountedPickerPort for Menu {
     fn initial_image_size_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, opening: value::StoredImageSizePair) -> Option<RowToken> {
         assert!(self.applied.is_none());
-        SIZE_ROWS.iter().find_map(|row| {
+        self.size_rows.unwrap_or(&SIZE_ROWS).iter().find_map(|row| {
             let commit = value::resolve(&TABLES, TABLES.target(SIZE, value::RowToken::new(row.token.get()))).unwrap();
             let mut writes = commit.writes.iter();
             let matched = writes.next().unwrap().value == opening.size && writes.next().unwrap().value == opening.aspect;
@@ -588,4 +592,45 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
     settings::assert_capture(storage, expected_token);
     println!("ordinary mounted actor: landed posts={tokens:?}, {} retained applied selection, independent configuration release/render receipt, same loaded settings/profile transferred for Close", if restore {"BACK"} else {"OK"});
     Some((storage, saved, reports))
+}
+
+pub(super) fn cpu_jpeg<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, rgb: &[u8]) -> [Vec<u8>; 2] {
+    use ordinary_picker::quality::QualityRow;
+    use xm1_sector_save::capture_save::ordinary::cpu_jpeg::Rgb8;
+    use quality_prepared_fixture::{store, release, selected};
+    let source = Rgb8::checked(rgb, 1664, 1664).unwrap();
+    let original = storage as *mut _;
+    assert_eq!([settings::read(storage, SIZE), settings::read(storage, ASPECT),
+        settings::read(storage, QUALITY), settings::read(storage, FILE_TYPE)], [2,3,1,0]);
+    settings::frame_mode(storage, FrameNumber::Continuous);
+    let before = *storage.backend_ref().live();
+    capture_fixture::cpu::refuse_external(&mut settings::frame_application(worker, storage), source);
+    assert_eq!(storage.backend_ref().live(), &before);
+    let mut history = [[0; 76]; 64];
+    let mut count = BufferedCount(0);
+    let mut ports = Ports::default();
+    let entry = PickerEntry { tree: &CPU_TREE, ..entry(&TABLES, PICKER) };
+    let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry,
+        Menu { size_rows: Some(&CPU_SIZE_ROWS), ..Menu::default() },
+        EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+        OrdinaryRenderer::new(GraphicsContext::new()), &mut ports).unwrap();
+    app.install_default();
+    assert_eq!(app.selection().unwrap().token, RowToken::new(11));
+    assert_eq!(app.configured_output().unwrap().dimensions(), (1664, 1664));
+    selected(&mut app, 7, 1);
+    capture_fixture::cpu::controls(&mut app, source);
+    selected(&mut app, 7, 1);
+    store(&mut app, QualityRow::Fine, 0, 0);
+    assert_eq!(app.configured_output().unwrap().input().output.quality, EffectiveCode(0));
+    let normal = capture_fixture::cpu::save(&mut app, source, 8);
+    selected(&mut app, 8, 1);
+    release(&mut app, &mut ports, 1, 0);
+    assert_eq!(app.configured_output().unwrap().input().output.quality, EffectiveCode(1));
+    let fine = capture_fixture::cpu::save(&mut app, source, 9);
+    selected(&mut app, 9, 1);
+    assert_ne!(normal, fine);
+    let returned = app.begin_retirement().try_finish().unwrap_or_else(|_| panic!("no numbered save or graphics outstanding"));
+    assert_eq!(returned as *mut _, original);
+    println!("CPU JPEG configured quality: stored F before release still software N75; matched release software F90 on identical exact-size RGB8");
+    [normal, fine]
 }

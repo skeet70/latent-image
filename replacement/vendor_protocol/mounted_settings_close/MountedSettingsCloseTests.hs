@@ -172,6 +172,82 @@ verifyPreparedQuality probe mdir mcopy root original seed jpeg old = do
   check "original FAT image unchanged" . (== before) =<< B.readFile original
   putStrLn "independent prepared quality mtools: 10 exact files, 8 numeric objects; original card unchanged and retained header 100-0014"
 
+cpuSide :: Int
+cpuSide = 1664
+cpuColors :: [[Word8]]
+cpuColors = [[24,80,200], [200,64,24], [32,192,80], [176,48,168]]
+cpuRaster :: B.ByteString
+cpuRaster = B.concat [B.concat (replicate half (row (take 2 cpuColors))),
+                      B.concat (replicate half (row (drop 2 cpuColors)))]
+  where
+    half = cpuSide `div` 2
+    row = B.concat . map (B.concat . replicate half . B.pack)
+
+-- Independent length-bearing JPEG header walk, ending at the first SOS.
+jpegHeaderSegments :: B.ByteString -> Maybe [(Word8, B.ByteString)]
+jpegHeaderSegments bytes
+  | B.take 2 bytes /= B.pack [255,216] || B.drop (B.length bytes - 2) bytes /= B.pack [255,217] = Nothing
+  | otherwise = walk (B.drop 2 bytes)
+  where
+    walk remaining
+      | B.length remaining < 4 || B.head remaining /= 255 = Nothing
+      | size < 2 || B.length remaining < size + 2 = Nothing
+      | marker == 0xda = Just []
+      | otherwise = ((marker, B.take (size - 2) (B.drop 4 remaining)) :) <$> walk (B.drop (size + 2) remaining)
+      where
+        marker = B.index remaining 1
+        size = 256 * fromIntegral (B.index remaining 2) + fromIntegral (B.index remaining 3)
+
+verifyCpuJpeg :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+verifyCpuJpeg probe mdir mcopy ffmpeg ffprobe root original old = do
+  let rgb = root </> "cpu-source.rgb"
+      seed = root </> "cpu-s-square-backing"
+      saved = root </> "cpu-jpeg.img"
+      retained = root </> "cpu-jpeg.header"
+      normal = root </> "cpu-normal-produced.jpg"
+      fine = root </> "cpu-fine-produced.jpg"
+      -- Independent stored S=2, aspect 1:1=3, ordinary N/JPEG seed.
+      smallSeed = R.replace 0x6f (B.singleton 0x55) (R.replace 0x7d (B.singleton 0x75) seedBacking)
+  B.writeFile seed smallSeed
+  B.writeFile rgb cpuRaster
+  before <- B.readFile original
+  runTool probe ["cpu-jpeg", original, rgb, seed, saved, retained, normal, fine] >>= putStr
+  listing <- runTool mdir ["-i", saved, "-b", "::/DCIM/100_FUJI"]
+  check "CPU codec success and all refusals: exact JPEG-only inventory" (sort (map takeFileName (lines listing)) == ["DSCF0007.JPG", "DSCF0008.JPG", "DSCF0009.JPG"])
+  _ <- runTool mcopy ["-i", saved, "::/DCIM/100_FUJI/DSCF0007.JPG", root </> "cpu-old.jpg"]
+  check "old CPU fixture frame retained exactly" =<< ((==) <$> B.readFile old <*> B.readFile (root </> "cpu-old.jpg"))
+  forM_ [("N75", "DSCF0008.JPG", normal, 8), ("F90", "DSCF0009.JPG", fine, 3)] $ \(profile, name, produced, expectedDc) -> do
+    let extracted = root </> ("cpu-extracted-" ++ name)
+    _ <- runTool mcopy ["-i", saved, "::/DCIM/100_FUJI/" ++ name, extracted]
+    actual <- B.readFile extracted
+    check (profile ++ ": independent extraction equals actual returned producer extent") . (== actual) =<< B.readFile produced
+    segments <- maybe (putStrLn "FAIL: CPU JPEG header segment layout" >> exitFailure) pure (jpegHeaderSegments actual)
+    check (profile ++ ": literal baseline SOF, both axes and fixed 4:2:0 sampling")
+      (maybe False (\sof -> B.length sof == 15 && B.take 6 sof == B.pack [8,6,128,6,128,3] &&
+          map (B.index sof) [7,10,13] == [34,17,17]) (lookup 0xc0 segments))
+    -- Annex K luminance DC 16 at software quality 75 / 90 scales to 8 / 3.
+    check (profile ++ ": independent DQT luminance DC distinguishes profile")
+      ((B.take 2 <$> lookup 0xdb segments) == Just (B.pack [0, expectedDc]))
+    dimensions <- runTool ffprobe ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                                    "-of", "csv=p=0:s=x", extracted]
+    check (profile ++ ": independently parsed dimensions") (words dimensions == ["1664x1664"])
+    decoded <- decodeRgb ffmpeg extracted
+    check (profile ++ ": full decoded RGB raster shape") (B.length decoded == cpuSide * cpuSide * 3)
+    let centres = [(416,416), (1248,416), (416,1248), (1248,1248)]
+        differences = [abs (fromIntegral (B.index decoded ((y + dy) * cpuSide * 3 + (x + dx) * 3 + channel)) - fromIntegral expected) :: Int
+                       | ((x,y), color) <- zip centres cpuColors, dx <- [-8..7], dy <- [-8..7], (channel, expected) <- zip [0..2] color]
+        maxError = maximum differences
+    -- Preset loss-aware bound for flat interior blocks, allowing ordinary
+    -- RGB/YCbCr rounding, DC quantization and independent decoder rounding.
+    check (profile ++ ": all four interior 16x16 RGB patches, each channel") (maxError <= 6)
+    putStrLn ("independent CPU JPEG " ++ profile ++ ": exact extracted " ++ show (B.length actual) ++
+              " bytes; DQT luma DC " ++ show expectedDc ++ "; full decode 1664x1664; 4 interior RGB patches, max channel error " ++ show maxError)
+  check "software profiles produce distinct bytes" =<< ((/=) <$> B.readFile normal <*> B.readFile fine)
+  check "CPU JPEG exact retained header 100-0009" . (== header 9) =<< B.readFile retained
+  check "original CPU source RGB unchanged" . (== cpuRaster) =<< B.readFile rgb
+  check "original card unchanged" . (== before) =<< B.readFile original
+  putStrLn "independent CPU JPEG mtools: 3 exact files including original, retained header 100-0009"
+
 data Diagnostics = Off | On | Overflow deriving (Eq)
 
 diagnosticModes :: String -> [Diagnostics]
@@ -257,6 +333,7 @@ main = do
     B.writeFile prior (mediumBytes priorMedium)
     B.writeFile extraIn priorExtra
     verifyPreparedQuality probe mdir mcopy root original seed jpeg oldJpeg
+    verifyCpuJpeg probe mdir mcopy ffmpeg ffprobe root original oldJpeg
     let cases = [("changed", True, False, False), ("equal", False, False, False),
            ("geometry-back", False, False, False),
            ("refused", True, True, False), ("extra-refused", True, False, True),

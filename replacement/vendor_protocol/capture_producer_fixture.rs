@@ -3,9 +3,10 @@ use std::{collections::VecDeque, io::{Read, Write}, process::{Command, Stdio}};
 use xm1_develop_save::still_output::{JpegPart, OutputError};
 use xm1_save_portable::contract::RawStatus;
 use xm1_sector_save::{NumberPair, capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, LeaseDisposition,
-    ordinary::{CodecResult, DevelopReply, Finalization, HeaderRequest, OrdinaryDevelopPort, OutputRequest, PartRange, PrimaryNotice, PrimaryRequest,
-        ReturnedOutput, Scatter, Stage, Submission}}, frame_number_delivery::FrameNumberApplication};
+    ordinary::{CodecResult, DevelopReply, Finalization, HeaderRequest, OrdinaryDevelopPort, OutputRequest, PrimaryNotice, PrimaryRequest,
+        ReturnedOutput, Submission, cpu_jpeg::scatter}}, frame_number_delivery::FrameNumberApplication};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, media_parser::{self, MediaFormat}};
+pub(super) use xm1_sector_save::capture_save::ordinary::cpu_jpeg::scan_start;
 
 pub(super) type Identity = CaptureIdentity<u32, u32, u32>;
 pub(super) const KEY: Identity = CaptureIdentity { frame: 11, permission: 23, operation: 29 };
@@ -51,33 +52,6 @@ impl Source<'_> {
     }
 }
 
-// FFmpeg emits a baseline JPEG. Walk length-bearing marker segments to the
-// end of its actual SOS header; never infer the header by fixed offsets.
-pub(super) fn scan_start(jpeg: &[u8]) -> Option<usize> {
-    if !jpeg.starts_with(&[0xff, 0xd8]) || !jpeg.ends_with(&[0xff, 0xd9]) { return None; }
-    let mut cursor = 2;
-    loop {
-        if *jpeg.get(cursor)? != 0xff { return None; }
-        while *jpeg.get(cursor)? == 0xff { cursor += 1; }
-        let marker = *jpeg.get(cursor)?;
-        if matches!(marker, 0 | 1 | 0xd0..=0xd9) { return None; }
-        cursor += 1;
-        let size = usize::from(u16::from_be_bytes(jpeg.get(cursor..cursor + 2)?.try_into().ok()?));
-        if size < 2 { return None; }
-        cursor = cursor.checked_add(size)?;
-        if cursor >= jpeg.len() - 2 { return None; }
-        if marker == 0xda { return Some(cursor); }
-    }
-}
-
-fn scatter(primary: &[u8], header: &[u8]) -> Scatter {
-    let scan = scan_start(primary).unwrap();
-    assert_eq!(header, &primary[..scan]);
-    let eoi = primary.len() - 2;
-    Scatter { header: PartRange { stage: Stage::Header, offset: 0, bytes: header.len().try_into().unwrap() },
-        scan: PartRange { stage: Stage::Primary, offset: scan.try_into().unwrap(), bytes: (eoi - scan).try_into().unwrap() },
-        final_part: PartRange { stage: Stage::Primary, offset: eoi.try_into().unwrap(), bytes: 2 } }
-}
 
 pub(super) enum Delivery<'owner, 'data> {
     Wait, Primary, Header, PartialPrimary, InvalidPrimary, PrimaryFailure, HeaderFailure, DuplicatePrimary, DuplicateHeader,
@@ -218,9 +192,9 @@ impl<'owner, 'data> OrdinaryDevelopPort<'owner, 'data, Identity> for Port<'owner
         assert_eq!(*identity, self.identity);
         self.finalizations += 1;
         match self.finish {
-            Finish::Complete => Finalization::Complete(scatter(primary, header)),
+            Finish::Complete => Finalization::Complete(scatter(primary, header).unwrap()),
             Finish::OutsideBacking => {
-                let mut bad = scatter(primary, header);
+                let mut bad = scatter(primary, header).unwrap();
                 bad.final_part.offset = primary.len().try_into().unwrap();
                 Finalization::Complete(bad)
             }
@@ -234,10 +208,14 @@ pub(super) struct Storage { primary: Vec<u8>, header: Vec<u8> }
 #[derive(Clone, Copy)]
 pub(super) struct SlotIds([(*const u8, usize); 2]);
 impl SlotIds {
-    pub(super) fn verify_unproduced(self, output: ReturnedOutput<'_>) {
-        assert!(output.primary().is_none() && output.header().is_none() && output.finalized().is_none());
+    pub(super) fn slots<'data>(self, output: ReturnedOutput<'data>) -> (&'data mut [u8], &'data mut [u8]) {
         let (primary, header) = output.into_slots();
         assert_eq!([(primary.as_ptr(), primary.len()), (header.as_ptr(), header.len())], self.0);
+        (primary, header)
+    }
+    pub(super) fn verify_unproduced(self, output: ReturnedOutput<'_>) {
+        assert!(output.primary().is_none() && output.header().is_none() && output.finalized().is_none());
+        let (primary, header) = self.slots(output);
         assert!(primary.iter().chain(header.iter()).all(|&byte| byte == 0xa5));
     }
 }
@@ -246,8 +224,9 @@ impl Storage {
         // Fixture capacity, not a codec maximum. The producer reports failure on overflow.
         Self::sized(source.rgb.len())
     }
-    pub(super) fn sized(size: usize) -> Self {
-        Self { primary: vec![0xa5; size + 20], header: vec![0xa5; size + 20] }
+    pub(super) fn sized(size: usize) -> Self { Self::capacities(size, size) }
+    pub(super) fn capacities(primary: usize, header: usize) -> Self {
+        Self { primary: vec![0xa5; primary + 20], header: vec![0xa5; header + 20] }
     }
     pub(super) fn reserve<'owner, 'data>(&'data mut self, admission: &CaptureAdmission<'owner, Identity>)
         -> (CaptureOutputLease<'owner, 'data, Identity>, SlotIds) {
@@ -281,9 +260,8 @@ pub(super) fn verify_returned(expected: &[u8], ids: SlotIds, output: ReturnedOut
     }
     assert_eq!(offset, expected.len());
     let lengths = [primary.len(), header.len()];
-    let (primary, header) = output.into_slots();
+    let (primary, header) = ids.slots(output);
     for (i, slot) in [primary, header].into_iter().enumerate() {
-        assert_eq!((slot.as_ptr(), slot.len()), ids.0[i]);
         assert!(slot[lengths[i]..].iter().all(|&byte| byte == 0xa5));
         slot[0] = 0; // Writable only after handback.
     }

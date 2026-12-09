@@ -129,13 +129,14 @@ const fn row(stored: u32, column1: u32, effective: u32) -> value::ConversionRow 
 static CONVERSIONS: &[(value::PropertyId, &[value::ConversionRow])] = &[
     // FRAME NO ordinals: token 0 / RENEW stores 1; token 1 / CONT stores 0.
     (FrameNumber::PROPERTY, &[row(1,0,0x7fff_fffe), row(0,1,0x7fff_fffe)]),
-    (FILE_TYPE, &[row(0,0,0), row(1,1,1), row(2,2,2)]), (SIZE, &[row(0,0,0)]),
-    (ASPECT, &[row(1,1,1), row(2,2,2)]),
+    (FILE_TYPE, &[row(0,0,0), row(1,1,1), row(2,2,2)]), (SIZE, &[row(0,0,0), row(2,2,2)]),
+    (ASPECT, &[row(1,1,1), row(2,2,2), row(3,3,3)]),
     (QUALITY, &[row(0,0x7fff_fffe,1), row(1,0x7fff_fffe,0), row(2,0x7fff_fffe,1), row(3,0x7fff_fffe,0), row(4,0x7fff_fffe,1)]),
 ];
 static PAIRS: &[(value::RowToken, value::ImageSizePair)] = &[
     (value::RowToken::new(1), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
     (value::RowToken::new(2), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(2) }),
+    (value::RowToken::new(11), value::ImageSizePair { size: value::SizeCode::new(2), aspect: value::AspectCode::new(3) }),
 ];
 pub(crate) static TABLES: value::ValueTables = value::ValueTables::new(CONVERSIONS, PAIRS, Some(value::ImageSizeRule { size_property: SIZE, aspect_property: ASPECT }));
 fn write(settings: &mut Storage<'_>, id: value::PropertyId, stored: u32) -> PersistedPropertyWriteResult {

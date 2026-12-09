@@ -25,7 +25,7 @@ impl quality::Availability for OrdinaryAdmission {
 type App<'s, 'a, 'w, 'm, 't, I> = MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't,
     Transport, I, settings::RetainedDriver, Configuration, Menu>;
 
-fn store<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, row: QualityRow, stored_quality: u32, stored_type: u32) {
+pub(super) fn store<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, row: QualityRow, stored_quality: u32, stored_type: u32) {
     let old = app.retained_port().quality.applied;
     let before = app.retained_port().writes.len();
     let admitted = quality::admit(ModeCode(0x21), RowState::OFFERED,
@@ -38,7 +38,7 @@ fn store<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, row: QualityRow, sto
     assert_eq!(app.retained_port().quality.applied, old);
     assert!(app.retained_port().quality.pending.is_some());
 }
-fn release<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, ports: &mut Ports, expected_quality: u32, expected_type: u32) {
+pub(super) fn release<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, ports: &mut Ports, expected_quality: u32, expected_type: u32) {
     ports.release_due = true;
     assert!(matches!(app.step(ports), Iteration::Pumped { work: Work::Pending, .. }));
     assert_eq!(app.retained_port().quality.applied,
@@ -48,7 +48,7 @@ fn release<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, ports: &mut Ports,
 fn member<'d, 'c>(buffers: &'d [&'d [u8]], context: &'c mut PreparedFrame, variant: StorageVariant) -> PreparedMember<'d, 'c, PreparedFrame> {
     PreparedMember { buffers, context, variant, cached_status: RawStatus(2) }
 }
-fn selected<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, file: u16, members: u32) {
+pub(super) fn selected<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, file: u16, members: u32) {
     app.with_photo_playback(|play| {
         let current = play.current().unwrap().unwrap();
         assert_eq!((current.key.directory(), current.key.file(), current.members, current.readable_members), (100, file, members, members));

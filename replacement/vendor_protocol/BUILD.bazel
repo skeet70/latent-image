@@ -10,7 +10,7 @@ _POWER_APPLICATION_SOURCES = [
     "debug_runtime_tests.rs",
 ]
 
-_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs", "dcf_playback_fixture.rs", "sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "mounted_application.rs", "capture_handoff_fixture.rs", "capture_producer_fixture.rs", "save_fixture_support.rs", "sector_save_tests.rs", "profile_fixture.rs", "profile_fixture_support.rs", "prepared_raf_fixture.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs", "//replacement/playback_actor:src/machine1.rs", "//replacement/playback_actor:src/request.rs", "//replacement/file_service:src/completion.rs", "//replacement/file_service:src/normal_reader.rs"]
+_CORE_SOURCES = glob(["*.rs"], exclude = ["lib.rs", "model_runner.rs", "playback_fat_fixture_check.rs", "dcf_playback_fixture.rs", "sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "capture_cpu_jpeg.rs", "mounted_application.rs", "capture_handoff_fixture.rs", "capture_producer_fixture.rs", "save_fixture_support.rs", "sector_save_tests.rs", "profile_fixture.rs", "profile_fixture_support.rs", "prepared_raf_fixture.rs"] + _POWER_APPLICATION_SOURCES) + ["//replacement/application_nand:sources", "//replacement/playback_actor:src/navigation.rs", "//replacement/playback_actor:src/machine1.rs", "//replacement/playback_actor:src/request.rs", "//replacement/file_service:src/completion.rs", "//replacement/file_service:src/normal_reader.rs"]
 _SETTINGS_SOURCES = [
     "//replacement/settings_storage:src/" + name + ".rs"
     for name in ["lib", "projection", "field", "defaults", "default_bytes", "memory", "mirror", "custom"]
@@ -171,6 +171,19 @@ genrule(
 )
 sh_test(name = "tests", srcs = [":rust-test-binary"])
 
+genrule(
+    name = "jpeg-encoder-host",
+    srcs = ["//build-support:jpeg-encoder-source.nix", "//build-support:nixpkgs.nix", "//:devenv.lock"],
+    outs = ["host/libjpeg_encoder.rlib"],
+    cmd = """
+set -eu
+source=$$(nix-build --no-out-link --max-jobs 1 --cores 2 $(location //build-support:jpeg-encoder-source.nix))
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=jpeg_encoder --cfg 'feature="std"' -C opt-level=2 "$$source/src/lib.rs" -o $@
+""",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    local = True,
+)
+
 _SAVE_MACHINE = "//replacement/save_file_machine:portable-host"
 _SAVE_FACADE = "//replacement/save:portable-host"
 _DEVELOP_SAVE = "//replacement/develop:portable-save-host"
@@ -180,15 +193,16 @@ _FRAME_SETTING_EXTERN = " --extern xm1_property_service=$(location :property-ser
 _MOUNTED_APPLICATION = "//replacement/task1_actor:ordinary-readiness-host-mounted"
 _MOUNTED_RENDER = "//replacement/task1_actor:ordinary-render-host-mounted"
 _RENDER_COMMANDS = "//replacement/render_commands:host-library"
+_JPEG_ENCODER = ":jpeg-encoder-host"
 _SAVE_LIBS = [_SAVE_MACHINE, _SAVE_FACADE, _DEVELOP_SAVE, _DCF_NUMBERING, _MOUNTED_APPLICATION,
-    _MOUNTED_RENDER, _RENDER_COMMANDS, "//replacement/render_commands:libm-host"] + _FRAME_SETTING_LIBS
-_SAVE_LIB_EXTERN = " --extern xm1_save_file_machine=$(location " + _SAVE_MACHINE + ") --extern xm1_save_portable=$(location " + _SAVE_FACADE + ") --extern xm1_develop_save=$(location " + _DEVELOP_SAVE + ") --extern xm1_dcf_numbering=$(location " + _DCF_NUMBERING + ") --extern ordinary_application=$(location " + _MOUNTED_APPLICATION + ") --extern ordinary_render=$(location " + _MOUNTED_RENDER + ") --extern render_commands=$(location " + _RENDER_COMMANDS + ")" + _FRAME_SETTING_EXTERN + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _SAVE_LIBS])
+    _MOUNTED_RENDER, _RENDER_COMMANDS, _JPEG_ENCODER, "//replacement/render_commands:libm-host"] + _FRAME_SETTING_LIBS
+_SAVE_LIB_EXTERN = " --extern xm1_save_file_machine=$(location " + _SAVE_MACHINE + ") --extern xm1_save_portable=$(location " + _SAVE_FACADE + ") --extern xm1_develop_save=$(location " + _DEVELOP_SAVE + ") --extern xm1_dcf_numbering=$(location " + _DCF_NUMBERING + ") --extern ordinary_application=$(location " + _MOUNTED_APPLICATION + ") --extern ordinary_render=$(location " + _MOUNTED_RENDER + ") --extern render_commands=$(location " + _RENDER_COMMANDS + ") --extern jpeg_encoder=$(location " + _JPEG_ENCODER + ")" + _FRAME_SETTING_EXTERN + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _SAVE_LIBS])
 _SAVE_DEPS = _SAVE_LIBS + [":sector-save-host"]
 _SAVE_EXTERN = _SAVE_LIB_EXTERN + " --extern xm1_sector_save=$(location :sector-save-host) -L dependency=$$(dirname $(location :sector-save-host))"
 
 genrule(
     name = "sector-save-host",
-    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "mounted_application.rs", "mounted_application/capture.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
+    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "capture_cpu_jpeg.rs", "mounted_application.rs", "mounted_application/capture.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
     outs = ["host/libxm1_sector_save.rlib"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_sector_save --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
@@ -196,7 +210,7 @@ genrule(
 
 genrule(
     name = "sector-save-test-binary",
-    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "mounted_application.rs", "mounted_application/capture.rs", "sector_save_tests.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
+    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "capture_cpu_jpeg.rs", "mounted_application.rs", "mounted_application/capture.rs", "sector_save_tests.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
     outs = ["sector-save-tests-bin"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=xm1_sector_save -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
@@ -579,6 +593,7 @@ genrule(
         "//replacement/rtos_objects:objects-host-rlib", "//replacement/rtos_scheduler:scheduler-host-rlib",
         "mounted_settings_close/ordinary_render_fixture.rs",
         "mounted_settings_close/quality_prepared_fixture.rs",
+        "mounted_settings_close/cpu_jpeg_fixture.rs",
         "//replacement/render_commands:module", ":selected-jpeg-host"] + _ZUNE + _DEPS + _SAVE_DEPS,
     outs = ["mounted-settings-close-check-bin"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib)) --extern xm1_selected_jpeg=$(location :selected-jpeg-host) -L dependency=$$(dirname $(location :selected-jpeg-host))" + _EXTERN + _SAVE_EXTERN + _JPEG_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
