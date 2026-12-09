@@ -111,7 +111,7 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
     join run rest = run : rest
 
 data Role
-  = Flag | TraceHead | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
+  = Flag | TraceHead | Exceptions | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
 
@@ -160,10 +160,11 @@ regions scope symbols = do
       viaAlias = " through the bit-30 uncached alias (E-XM1-MPU-BOOT-RECORD-150; replacement/trace/src/lib.rs)"
   pure $
     [ Region Flag flagAddress 4 "0x61c008 preloaded flag: 1 = SD RAM image running, 0 = NAND boot; read by 0x657184 (bytes, reports/replacement-inventory-baseline.md), set by recovery/SdRamImage.hs"
-    , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias) ]
+    , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias)
+    , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride) ("XM1_TRACE per-core CPU exception records: first exception at stock's dispatcher, count, hook state" ++ viaAlias) ]
+    ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
-    ++ halts
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]
     ++ perCore Counters counterOffset (counterCapacity * 4) "counter table: direct-call stubs 0..191, bank service bodies 192..383, owned 384..511"
     ++ [Region Census (at censusOffset) (coreCount * censusWords * 4) ("XM1_TRACE dispatch census, core 0 then core 1, 7104 bits each: saclac and modal table entries owned dispatchers entered" ++ viaAlias)]
@@ -202,14 +203,15 @@ hex8 :: Word32 -> String
 hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = showHex value ""
 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
--- preceded by the trace header group, the first keep-first window of each core (the initialisation
--- records) and the boot log, which bracket this capture's rings and tie it to the earlier boot.
--- Windows keep their indices in the full plan; `renderPlan` numbers them by position.
+-- preceded by the trace header group, the exception records, the first keep-first window of each
+-- core (the initialisation records) and the boot log, which bracket this capture's rings and tie it
+-- to the earlier boot. Windows keep their indices in the full plan; `renderPlan` numbers them by
+-- position.
 resumePlan :: Int -> [Window] -> Either String [Window]
 resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
-      identity = [windowIndex w | w <- full, windowRole w == TraceHead] ++ firstOf BootLog
+      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Exceptions]] ++ firstOf BootLog
         ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
 

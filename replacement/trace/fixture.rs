@@ -78,13 +78,16 @@ fn main() {
     emulator.trace.dispatched(0, CensusSet::SaclacAction, 0, 5);
     emulator.trace.dispatched(0, CensusSet::SaclacAction, 3, 15);
     emulator.trace.dispatched(0, CensusSet::Modal, 0, 3);
+    for core in 0..CORES {
+        emulator.trace.set_exception_hook(core, 0x0069_cc6c);
+    }
     emulator.save(&out.join("fixture-emulator.bin"));
 
     // The body's run of the same route: the post comes first and answers NoBlock, 0x72b110 is used
     // only here, 0xf01bc8 never returns, a completion times out, the kernel post is missing, service
     // body 9 is counted only here, saclac machine 6's second entry 1 and modal controller 74's
-    // action 500 are dispatched only here, a NAND issuer refuses (storage untrusted), and core 0
-    // panics.
+    // action 500 are dispatched only here, a NAND issuer refuses (storage untrusted), core 0
+    // panics, and core 1 takes a data abort writing 0x10 from owned code, then a second one.
     let mut body = Writer::new(2);
     body.milestone(0, milestone::BANK_ENTRY);
     body.post(2);
@@ -116,6 +119,24 @@ fn main() {
     body.trace.storage_untrusted(0, body.clock, 0x0390, 43, 0x80, 0x0001_2340);
     body.clock += 1;
     body.trace.panic(0, body.clock, 43, 0x00ac_c000, 0x00ac_b204, 0xbeef);
+    for core in 0..CORES {
+        body.trace.set_exception_hook(core, 0x0069_cc6c);
+    }
+    for pc in [0x00ac_d000, 0x00ac_d010] {
+        body.clock += 1;
+        let abort = Exception {
+            kind: exception::DATA_ABORT,
+            pc,
+            lr: 0x00ac_b208,
+            sp: 0x00a8_6100,
+            spsr: 0x6000_0013,
+            fsr: 0x0000_080d,
+            far: 0x0000_0010,
+            instruction: 0,
+            cpsr: 0x6000_01d7,
+        };
+        body.trace.exception(1, body.clock, context::ABORT, &abort);
+    }
     body.save(&out.join("fixture-body.bin"));
 
     // Core 1 past both rings: the initialisation record and 383 kept, 301 more into a 256-slot ring,
