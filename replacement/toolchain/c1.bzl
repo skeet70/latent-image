@@ -33,6 +33,8 @@ C1_RLIBS = [
     "//replacement/power_lifecycle:services-arm",
     "//replacement/property_service:property-service-fixed-bank",
     "//replacement/render_adapter:arm-frame-fixed-bank",
+    "//replacement/rtos_objects:objects-bank-a",
+    "//replacement/rtos_objects:objects-bank-b",
     "//replacement/saclac/calc:calc",
     "//replacement/saclac/config:config",
     "//replacement/saclac/controllers:controllers",
