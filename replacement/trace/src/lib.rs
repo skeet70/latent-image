@@ -3,8 +3,9 @@
 
 //! Interface telemetry for the C1 bank (schema 1): one fixed structure, `XM1_TRACE`, with a header,
 //! per-core status words, per-core panic records, per core a keep-first ring, a wrapping ring and a
-//! saturating counter table, per core a dispatch census bitmap, and per-core CPU exception records.
-//! Records are 16 bytes; a reader drops a slot whose kind is zero.
+//! saturating counter table, per core a dispatch census bitmap, per-core CPU exception records,
+//! stack marks, and per core a refusal area that keeps each refusal site's first records whatever
+//! the rings hold. Records are 16 bytes; a reader drops a slot whose kind is zero.
 //! No locks and no allocation; every entry point is callable from interrupt context.
 //!
 //! The two cores' L1 data caches are not coherent (`replacement/embassy_platform/src/platform.rs`),
@@ -138,11 +139,22 @@ pub const EXCEPTION_STRIDE: u32 = 0x40;
 /// Byte offset of the stack marks ([`mark`]), 16 bytes each.
 pub const MARKS_OFFSET: u32 = 0x68b0;
 pub const MARK_STRIDE: u32 = 0x10;
-pub const XM1_TRACE_BYTES: usize = 0x6900;
+/// Byte offset of the refusal area's words: each core's claimed count, then each core's dropped
+/// count. Its committed count is the status block's word `+0x3c`.
+pub const REFUSAL_COUNTS_OFFSET: u32 = 0x68f0;
+/// Byte offset of core 0's refusal-area slots; core 1's follow.
+pub const REFUSAL_OFFSET: u32 = 0x6900;
+/// Refusal-area slots per core, and the records it keeps per site, core and boot.
+pub const REFUSAL_SLOTS: usize = 48;
+pub const REFUSAL_STRIDE: u32 = (REFUSAL_SLOTS * RECORD_BYTES as usize) as u32;
+pub const REFUSAL_BUDGET: u32 = 4;
+pub const XM1_TRACE_BYTES: usize = 0x6f00;
 const _: () = assert!(core::mem::size_of::<Xm1Trace>() == XM1_TRACE_BYTES);
 const _: () = assert!(core::mem::offset_of!(Xm1Trace, exception) == EXCEPTION_OFFSET as usize);
 const _: () = assert!(core::mem::size_of::<ExceptionRecord>() == EXCEPTION_STRIDE as usize);
 const _: () = assert!(core::mem::offset_of!(Xm1Trace, marks) == MARKS_OFFSET as usize);
+const _: () = assert!(core::mem::offset_of!(Xm1Trace, refusal_claimed) == REFUSAL_COUNTS_OFFSET as usize);
+const _: () = assert!(core::mem::offset_of!(Xm1Trace, refusals) == REFUSAL_OFFSET as usize);
 
 /// Each core's IRQ handler stack in its own ATCM: the loaders' first-level IRQ entry moves to the
 /// top, `0x70002000` (loader literal `+0x370`, load at `+0x250`), and stores the interrupted SP at
@@ -218,6 +230,18 @@ impl Kind {
         })
     }
 }
+
+/// Kinds whose records also go to the refusal area ([`Trace::keep_refusals`]); every record of a
+/// [`Budgeted`] site does too, whatever its kind.
+pub const fn refusal_class(kind: u8) -> bool {
+    matches!(
+        Kind::from_byte(kind & 0x7f),
+        Some(Kind::PeerRefused | Kind::PersistRefused | Kind::Halt | Kind::HeapRefusal | Kind::CompletionTimeout | Kind::StorageUntrusted | Kind::Exception)
+    )
+}
+
+/// The refusal area's budget key: the site, with exception records (all site 0) apart.
+fn refusal_key(site: u16, kind: u8) -> (u16, bool) { (site, kind & 0x7f == Kind::Exception as u8) }
 
 /// Context bytes: `1..=0x7f` a task id, these otherwise.
 pub mod context {
@@ -420,6 +444,18 @@ impl Slot {
             words: [self.words[0].load(Ordering::Relaxed), self.words[1].load(Ordering::Relaxed)],
         }
     }
+
+    /// The slot's 16 bytes as they lie in memory, little-endian.
+    fn bytes(&self) -> [u8; 16] {
+        let mut out = [0; 16];
+        out[0..4].copy_from_slice(&self.clock.load(Ordering::Relaxed).to_le_bytes());
+        out[4..6].copy_from_slice(&self.site.load(Ordering::Relaxed).to_le_bytes());
+        out[6] = self.kind.load(Ordering::Relaxed);
+        out[7] = self.context.load(Ordering::Relaxed);
+        out[8..12].copy_from_slice(&self.words[0].load(Ordering::Relaxed).to_le_bytes());
+        out[12..16].copy_from_slice(&self.words[1].load(Ordering::Relaxed).to_le_bytes());
+        out
+    }
 }
 
 const fn zeros<const N: usize>() -> [AtomicU32; N] {
@@ -480,7 +516,8 @@ struct Status {
     storage_command: AtomicU32,
     storage_detail: AtomicU32,
     storage_clock: AtomicU32,
-    reserved: [AtomicU32; 1],
+    /// Refusal-area slots committed on this core ([`Trace::keep_refusals`]).
+    refusal_committed: AtomicU32,
 }
 
 #[repr(C)]
@@ -579,6 +616,11 @@ pub struct Trace<const K: usize, const W: usize, const C: usize> {
     census: [[AtomicU32; CENSUS_WORDS]; CORES],
     exception: [ExceptionRecord; CORES],
     marks: [StackMark; mark::COUNT],
+    /// Per core, refusal-area slots claimed (raised before a slot is written).
+    refusal_claimed: [AtomicU32; CORES],
+    /// Per core, refusal-class records within their site's budget that found the area full.
+    refusal_dropped: [AtomicU32; CORES],
+    refusals: [[Slot; REFUSAL_SLOTS]; CORES],
 }
 
 /// A saturating increment by plain load and store; the caller is the cell's only writer.
@@ -610,7 +652,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             storage_command: AtomicU32::new(0),
             storage_detail: AtomicU32::new(0),
             storage_clock: AtomicU32::new(0),
-            reserved: zeros(),
+            refusal_committed: AtomicU32::new(0),
         };
         const PANIC: PanicRecord = PanicRecord {
             magic: AtomicU32::new(0),
@@ -652,6 +694,9 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             census: [const { zeros() }; CORES],
             exception: [const { ExceptionRecord::new() }; CORES],
             marks: [const { StackMark { used: AtomicU32::new(0), scans: AtomicU32::new(0), clock: AtomicU32::new(0), state: AtomicU32::new(0) } }; mark::COUNT],
+            refusal_claimed: zeros(),
+            refusal_dropped: zeros(),
+            refusals: [const { [const { Slot::new() }; REFUSAL_SLOTS] }; CORES],
         }
     }
 
@@ -758,8 +803,9 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     pub fn census_rejected(&self, core: usize) -> u32 { self.status[core % CORES].census_rejected.load(Ordering::Relaxed) }
 
     /// Records a NAND issuer-level refusal on `core`: the first one's site, words and clock go to the
-    /// status block (count last); the first `SITE_BUDGET` of the boot go to the ring as
-    /// `StorageUntrusted` records, the status count keeps counting.
+    /// status block (count last); each goes to the refusal area within its site's budget, the first
+    /// `SITE_BUDGET` of the boot to the ring as `StorageUntrusted` records; the status count keeps
+    /// counting.
     pub fn storage_untrusted(&self, core: usize, clock: u32, site: u16, context: u8, command: u32, detail: u32) -> Option<Placement> {
         let status = &self.status[core % CORES];
         if status.storage_untrusted.load(Ordering::Relaxed) == 0 {
@@ -770,20 +816,97 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             fence(Ordering::Release);
         }
         saturating_increment(&status.storage_untrusted);
-        (status.storage_untrusted.load(Ordering::Relaxed) <= SITE_BUDGET)
-            .then(|| self.write(core, Record { clock, site, kind: Kind::StorageUntrusted as u8, context, words: [command, detail] }))
+        let record = Record { clock, site, kind: Kind::StorageUntrusted as u8, context, words: [command, detail] };
+        self.keep_refusals(core, core::slice::from_ref(&record));
+        (status.storage_untrusted.load(Ordering::Relaxed) <= SITE_BUDGET).then(|| self.write(core, record))
     }
 
     pub fn storage_untrusted_count(&self, core: usize) -> u32 { self.status[core % CORES].storage_untrusted.load(Ordering::Relaxed) }
 
-    /// Counts `budget`'s site on `core` once and writes `records` to the rings only while the site's
-    /// count is within `SITE_BUDGET`; returns the last placement.
+    /// Counts `budget`'s site on `core` once; within its first `REFUSAL_BUDGET` calls offers
+    /// `records` to the refusal area, and within its first `SITE_BUDGET` writes them to the rings.
+    /// Returns the last ring placement.
     pub fn budgeted(&self, core: usize, budget: Budgeted, records: &[Record]) -> Option<Placement> {
         self.count(core, budget.counter);
-        if self.counter(core, budget.counter).unwrap_or(u32::MAX) > SITE_BUDGET {
+        let calls = self.counter(core, budget.counter).unwrap_or(u32::MAX);
+        // Each earlier call kept at least one record unless the area was full, which it stays: past
+        // `REFUSAL_BUDGET` calls the site's area budget is spent.
+        if calls <= REFUSAL_BUDGET {
+            self.keep_refusals(core, records);
+        }
+        if calls > SITE_BUDGET {
             return None;
         }
         records.iter().fold(None, |_, record| Some(self.write(core, *record)))
+    }
+
+    /// Writes one record to `core`'s rings and, when its kind is refusal class, to its refusal area.
+    pub fn record(&self, core: usize, record: Record) -> Placement {
+        if refusal_class(record.kind) {
+            self.keep_refusals(core, core::slice::from_ref(&record));
+        }
+        self.write(core, record)
+    }
+
+    /// Keeps `records` in `core`'s refusal area, keep-first: each while its site (exception records
+    /// apart) holds fewer than `REFUSAL_BUDGET` records there and a slot is free. A record within its
+    /// site's budget that finds the area full is counted in the core's dropped count. Returns the
+    /// records kept.
+    pub fn keep_refusals(&self, core: usize, records: &[Record]) -> usize {
+        let core = core % CORES;
+        let area = &self.refusals[core];
+        let claimed_cell = &self.refusal_claimed[core];
+        let mut kept = 0;
+        for record in records {
+            let claimed = claimed_cell.load(Ordering::Relaxed).min(REFUSAL_SLOTS as u32);
+            let key = refusal_key(record.site, record.kind);
+            // A plain loop: on the exception path, iterator adapters would add frames.
+            let mut held = 0;
+            let mut index = 0;
+            while index < claimed as usize {
+                let slot = &area[index];
+                let kind = slot.kind.load(Ordering::Relaxed);
+                if kind != 0 && refusal_key(slot.site.load(Ordering::Relaxed), kind) == key {
+                    held += 1;
+                }
+                index += 1;
+            }
+            if held >= REFUSAL_BUDGET as usize {
+                continue;
+            }
+            if claimed as usize == REFUSAL_SLOTS {
+                saturating_increment(&self.refusal_dropped[core]);
+                continue;
+            }
+            claimed_cell.store(claimed + 1, Ordering::Relaxed);
+            fence(Ordering::Release);
+            let slot = &area[claimed as usize];
+            slot.fill(record);
+            fence(Ordering::Release);
+            slot.kind.store(record.kind & 0x7f, Ordering::Relaxed);
+            self.status[core].refusal_committed.store(claimed + 1, Ordering::Release);
+            kept += 1;
+        }
+        kept
+    }
+
+    /// Calls `accept` with each of `core`'s refusal-area records below its committed count, in
+    /// write order, with its slot index.
+    pub fn read_refusals(&self, core: usize, mut accept: impl FnMut(u32, Record)) {
+        let core = core % CORES;
+        let committed = self.status[core].refusal_committed.load(Ordering::Acquire).min(REFUSAL_SLOTS as u32);
+        for (index, slot) in self.refusals[core][..committed as usize].iter().enumerate() {
+            let kind = slot.kind.load(Ordering::Relaxed);
+            if kind != 0 {
+                accept(index as u32, slot.load(kind));
+            }
+        }
+    }
+
+    /// `core`'s refusal area as (committed slots, dropped records).
+    pub fn refusal_counts(&self, core: usize) -> (u32, u32) {
+        let core = core % CORES;
+        (self.status[core].refusal_committed.load(Ordering::Relaxed), self.refusal_dropped[core].load(Ordering::Relaxed))
     }
 
     /// Records milestone `id` and sets its bit in the core's milestone word.
@@ -866,8 +989,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     pub fn leave_exception(&self, core: usize) { self.exception[core % CORES].active.store(0, Ordering::Release); }
 
     /// Counts an exception on `core`. The first fills the record (magic last), later ones only
-    /// count; the first `SITE_BUDGET` of the boot also go to the ring as `Exception` records once
-    /// the header exists.
+    /// count; once the header exists, each also goes to the refusal area within its budget, and the
+    /// first `SITE_BUDGET` of the boot to the ring as `Exception` records.
     pub fn exception(&self, core: usize, clock: u32, context: u8, exception: &Exception) -> Option<Placement> {
         let core = core % CORES;
         let record = &self.exception[core];
@@ -886,11 +1009,13 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             record.magic.store(EXCEPTION_MAGIC, Ordering::Relaxed);
         }
         saturating_increment(&record.count);
-        if record.count.load(Ordering::Relaxed) > SITE_BUDGET || self.header.magic.load(Ordering::Acquire) != MAGIC {
+        if self.header.magic.load(Ordering::Acquire) != MAGIC {
             return None;
         }
         let words = [exception.pc, exception.kind << 24 | exception.fsr & 0x00ff_ffff];
-        Some(self.write(core, Record { clock, site: 0, kind: Kind::Exception as u8, context, words }))
+        let entry = Record { clock, site: 0, kind: Kind::Exception as u8, context, words };
+        self.keep_refusals(core, core::slice::from_ref(&entry));
+        (record.count.load(Ordering::Relaxed) <= SITE_BUDGET).then(|| self.write(core, entry))
     }
 
     /// `core`'s exception count and, once one was recorded, the first one with its clock.
@@ -973,11 +1098,10 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             for cell in [
                 &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.milestones,
                 &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.census_rejected, &s.storage_untrusted,
-                &s.storage_site, &s.storage_command, &s.storage_detail, &s.storage_clock,
+                &s.storage_site, &s.storage_command, &s.storage_detail, &s.storage_clock, &s.refusal_committed,
             ] {
                 put(&word(cell));
             }
-            s.reserved.iter().for_each(|cell| put(&word(cell)));
         }
         for p in &self.panic {
             for cell in [&p.magic, &p.count, &p.clock, &p.task, &p.pc, &p.lr, &p.location, &p.core] {
@@ -985,13 +1109,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             }
         }
         for rings in &self.cores {
-            for slot in rings.keep.iter().chain(&rings.wrap) {
-                put(&word(&slot.clock));
-                put(&slot.site.load(Ordering::Relaxed).to_le_bytes());
-                put(&[slot.kind.load(Ordering::Relaxed), slot.context.load(Ordering::Relaxed)]);
-                put(&word(&slot.words[0]));
-                put(&word(&slot.words[1]));
-            }
+            rings.keep.iter().chain(&rings.wrap).for_each(|slot| put(&slot.bytes()));
             rings.counters.iter().for_each(|cell| put(&word(cell)));
             let padding = core::mem::size_of::<Rings<K, W, C>>() - (K + W) * 16 - C * 4;
             put(&[0; 32][..padding]);
@@ -999,7 +1117,9 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         self.census.iter().flatten().for_each(|cell| put(&word(cell)));
         self.exception.iter().flat_map(ExceptionRecord::words).for_each(|cell| put(&word(cell)));
         self.marks.iter().flat_map(|m| [&m.used, &m.scans, &m.clock, &m.state]).for_each(|cell| put(&word(cell)));
-        let padding = core::mem::size_of::<Self>() - core::mem::offset_of!(Self, marks) - core::mem::size_of_val(&self.marks);
+        self.refusal_claimed.iter().chain(&self.refusal_dropped).for_each(|cell| put(&word(cell)));
+        self.refusals.iter().flatten().for_each(|slot| put(&slot.bytes()));
+        let padding = core::mem::size_of::<Self>() - core::mem::offset_of!(Self, refusals) - core::mem::size_of_val(&self.refusals);
         put(&[0; 32][..padding]);
         at
     }
@@ -1070,9 +1190,10 @@ pub const BUDGET_OWNED_FIRST: u16 = 32;
 pub const BUDGET_OWNED_END: u16 = 64;
 
 /// A record site that can fire in a loop (persistence refusals, guards): its first `SITE_BUDGET`
-/// records per core and boot go to the rings with full detail, and every call raises the site's
-/// counter, owned counter `owned` (`BUDGET_OWNED_FIRST..BUDGET_OWNED_END`), which the decoder reports
-/// with the site (name it in the site table's `counters` with `"budget_site"`).
+/// calls per core and boot go to the rings with full detail, the records of its first
+/// `REFUSAL_BUDGET` calls to the refusal area (at most `REFUSAL_BUDGET` records), and every call
+/// raises the site's counter, owned counter `owned` (`BUDGET_OWNED_FIRST..BUDGET_OWNED_END`), which
+/// the decoder reports with the site (name it in the site table's `counters` with `"budget_site"`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Budgeted {
     pub site: u16,
@@ -1131,7 +1252,7 @@ impl Budgeted {
 fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {
     let context = resolve(context);
     on_core(|core| {
-        trace().write(core, Record { clock: clock(), site, kind, context, words: [a, b] });
+        trace().record(core, Record { clock: clock(), site, kind, context, words: [a, b] });
     });
 }
 

@@ -22,6 +22,7 @@ import qualified FujiAF.FirstStage as F
 import qualified Replacement.FixedImage.Layout as FL
 import Replacement.Trace.Compare
 import Replacement.Trace.Decode
+import Replacement.Trace.Expect
 import Replacement.Trace.Plan
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, getEnv)
@@ -35,7 +36,7 @@ symbolsText rows = C.unlines [C.pack (hex address ++ " " ++ hex size ++ " D " ++
 imageSymbols :: [(Word32, Word32, String)]
 imageSymbols =
   [ (0x00aca420, 0, "__fixed_body_start"), (0x00bdf8c0, 0x14, "rb_unit_halt_record"), (0x00bdf8d4, 0x0c, "rb_heap_halt_record")
-  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x6900, "XM1_TRACE") ]
+  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x6f00, "XM1_TRACE") ]
 
 parsed :: [(Word32, Word32, String)] -> [F.Symbol]
 parsed rows = either error id (F.parseSymbols (symbolsText rows))
@@ -163,17 +164,20 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 898 windows and the minimal plan 130" (length full == 898 && length header == 130)
+  check "the full plan is 905 windows and the minimal plan 137" (length full == 905 && length header == 137)
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
-  check "the flag word comes first, then the trace header and the exception records through the alias, the halt records, then the lens state"
-    (take 9 [(windowRole w, windowAddress w) | w <- full] ==
-      [ (Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8), (Exceptions, 0x40bf6830)
-      , (HaltRecord "rb_unit_halt_record", 0x00bdf8c0), (HaltRecord "rb_heap_halt_record", 0x00bdf8d4)
-      , (HaltRecord "XM1_SACLAC_SELECTION_HALT", 0x00be6638), (HaltRecord "rb_render_frame_record", 0x00bdfdd8), (Lens "bf54", 0x009504d4) ]
+  check "the flag word comes first, then the trace header, the refusal area and the exception records through the alias, the halt records, then the lens state"
+    (take 15 [(windowRole w, windowAddress w) | w <- full] ==
+      [(Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8)]
+      ++ [(Refusals, a) | a <- [0x40bf68f0, 0x40bf69e8 .. 0x40bf6ec0]]
+      ++ [ (Exceptions, 0x40bf6830)
+         , (HaltRecord "rb_unit_halt_record", 0x00bdf8c0), (HaltRecord "rb_heap_halt_record", 0x00bdf8d4)
+         , (HaltRecord "XM1_SACLAC_SELECTION_HALT", 0x00be6638), (HaltRecord "rb_render_frame_record", 0x00bdfdd8) ]
+      && sum [windowBytes w | w <- full, windowRole w == Refusals] == 0x610
       && [windowBytes w | w <- full, windowRole w == Exceptions] == [0xc0]
-      && header !! 3 == full !! 3)
+      && take 11 header == take 11 full)
   check "halt records, counters, census, keep-first, wrapping, then the dispatch tables and the log store, in that order"
     (firstOf (HaltRecord "rb_unit_halt_record") < firstOf (Counters 0) && firstOf (Counters 1) < firstOf Census && firstOf Census < firstOf (KeepFirst 0)
       && firstOf (KeepFirst 1) < firstOf (Wrapping 0) && firstOf (Wrapping 1) < firstOf StatusAgain
@@ -192,7 +196,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 130
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 137
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -200,8 +204,8 @@ main = do
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
   resume <- either fail pure (resumePlan 50 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 50]
-  check "a resume plan re-reads the trace header, the exception records, both cores' first keep-first windows and the boot log, then window 50 on"
-    (identity == filter (< 50) [1, 2, 3, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog]
+  check "a resume plan re-reads the trace header, the refusal area, the exception records, both cores' first keep-first windows and the boot log, then window 50 on"
+    (identity == filter (< 50) ([1 .. 10] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
       && [windowIndex w | w <- resume, windowIndex w >= 50] == [50 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 50))
@@ -304,7 +308,7 @@ main = do
       heap = [toJSON e | e <- decodedEvents body, eventKind e == "retained-enter", fst (eventWords e) == 0x0072b110]
   check "a retained target resolves to its shim row" (map (field "shim_rows" . field "target") heap == [Array (V.fromList [String "fixture-01"])])
   check "the panic record decodes with its location"
-    ([field "location" p | c <- array (field "captures" (field "trace" bj)), p <- array (field "panic" c)] == [String "0x0000beef"])
+    ([field "location" p | c <- array (field "stops" bj), p <- array (field "panic" c)] == [String "0x0000beef"])
   check "storage untrusted is reported with the first refusal and an alert"
     (field "set" (field "storage_untrusted" bj) == Bool True
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
@@ -316,6 +320,60 @@ main = do
     ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
      | s <- array (field "budgeted_sites" bj), field "site" s == String "0x0385", c <- array (field "cores" s) ]
         == [[Number 0, Number 12, Number 16, Bool True]])
+  let refusalCores j = array (field "cores" (field "refusals" j))
+      refusalSite j site = [ map (`field` c) ["core", "records", "count", "budget_hit"]
+                           | s <- array (field "sites" (field "refusals" j)), field "site" s == String site, c <- array (field "cores" s) ]
+  check "the refusal area keeps each refusal site's first four records, with the budget hit and every call counted"
+    (map (\c -> map (`field` c) ["committed", "claimed", "dropped"]) (refusalCores bj) == [map Number [6, 6, 0], map Number [2, 2, 0]]
+      && [(field "kind" e, field "site" e) | c <- take 1 (refusalCores bj), e <- array (field "records" c)]
+           == [(String "completion-timeout", String "0x0701")] ++ concat (replicate 2 [(String "retained-enter", String "0x0385"), (String "persist-refused", String "0x0385")])
+              ++ [(String "storage-untrusted", String "0x0390")]
+      && refusalSite bj "0x0385" == [[Number 0, Number 4, Number 12, Bool True]]
+      && refusalSite bj "0x0390" == [[Number 0, Number 1, Null, Bool False]]
+      && [(field "exceptions" s, map (`field` c) ["core", "records", "count", "budget_hit"]) | s <- array (field "sites" (field "refusals" bj)), field "site" s == String "0x0000", c <- array (field "cores" s)]
+           == [(Bool True, [Number 1, Number 2, Number 2, Bool False])]
+      && all (\c -> null (array (field "records" c))) (refusalCores (json emulator)))
+  fullArea <- decodeBytes "refusal-area-full" (contentWith 0x1500 (setWord 0x68f8 3 bodyTrace)) (const True)
+  check "records the full refusal area dropped raise an alert"
+    (String "REFUSAL AREA FULL on core 0: 3 refusal record(s) of sites within their budget were not kept" `elem` array (field "alerts" (json fullArea)))
+
+  -- The expected guard set: from the body's decode as if it were the emulator's for route-a stop menu.
+  expected <- either fail pure (expectFrom "route-a" "menu" bj)
+  let siteRows e = [(siteCore s, siteName s, siteExceptions s, siteCount s) | s <- expectedSites e]
+      checked e d = either (const Nothing) Just (checkGuards e (json d))
+      unexpectedOf e d = maybe [] checkUnexpected (checked e d)
+      what v = map (`field` v) ["what", "core", "site", "count", "dropped"]
+  check "expect lists every refusal site that fired, per core, with its count"
+    (siteRows expected == [(0, "0x0385", False, 12), (0, "0x0390", False, 1), (0, "0x0701", False, 1), (1, "0x0000", True, 2)])
+  check "an expected file round-trips, merges by route and stop, and selects by stop"
+    (parseExpected (renderExpected [expected]) == Right [expected]
+      && map expectedRoute (mergeExpected expected { expectedSites = [] } [expected, expected { expectedRoute = "route-b" }]) == ["route-b", "route-a"]
+      && selectExpected "menu" Nothing [expected] == Right expected
+      && isLeft (selectExpected "menu" Nothing [expected, expected { expectedRoute = "route-b" }])
+      && selectExpected "menu" (Just "route-b") [expected, expected { expectedRoute = "route-b" }] == Right expected { expectedRoute = "route-b" }
+      && isLeft (selectExpected "playback" Nothing [expected]))
+  check "a read that fired only the expected sites is clean"
+    (fmap (\c -> (guardUnexpected c, length (checkOver c), length (checkQuiet c))) (checked expected body) == Just (False, 0, 0)
+      && field "verdict" (field "expected_guards" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected body)) bj)) == String "clean")
+  check "a site firing more often than expected is reported with both counts and is not unexpected"
+    (let fewer = expected { expectedSites = [s { siteCount = if siteName s == "0x0385" then 5 else siteCount s } | s <- expectedSites expected] }
+     in fmap (\c -> (guardUnexpected c, [map (`field` o) ["site", "count", "expected_count"] | o <- checkOver c])) (checked fewer body)
+          == Just (False, [[String "0x0385", Number 12, Number 5]]))
+  -- One extra site: core 0's refusal slot 6 holds a persist refusal at 0x0391, committed 7.
+  let slot6 = 0x6900 + 6 * 16
+      extraTrace = foldr (\(at, v) t -> setWord at v t) bodyTrace
+        [(slot6, 0x200), (slot6 + 4, 0x0391 + 5 * 0x10000 + 43 * 0x1000000), (slot6 + 8, 0x10f30002), (slot6 + 12, 0x10000), (0xbc, 7), (0x68f0, 7)]
+  extra <- decodeBytes "expected-extra-site" (contentWith 0x1500 extraTrace) (const True)
+  check "a site outside the expected set is UNEXPECTED with its core, count and first kept records, and raises an alert"
+    (map what (unexpectedOf expected extra) == [[String "site", Number 0, String "0x0391", Number 1, Null]]
+      && [length (array (field "records" u)) | u <- unexpectedOf expected extra] == [1]
+      && maybe False guardUnexpected (checked expected extra)
+      && let out = withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected extra)) (json extra)
+         in field "verdict" (field "expected_guards" out) == String "unexpected"
+              && String "UNEXPECTED at stop menu: site 0x0391 on core 0 fired 1 time(s)" `elem` array (field "alerts" out))
+  check "a full refusal area is UNEXPECTED even when every site is expected"
+    (map what (unexpectedOf expected fullArea) == [[String "refusal-area-full", Number 0, Null, Null, Number 3]]
+      && maybe False guardUnexpected (checked expected fullArea))
   let exceptionCores j = array (field "cores" (field "exceptions" j))
       firstOn j core = field "first" (exceptionCores j !! core)
   check "core 1's first data abort decodes with its fault and the count of both, and raises an alert"
@@ -376,8 +434,8 @@ main = do
     Right mergedDecode -> do
       check "two attaches of one boot merge into the whole capture's records"
         (null (decodedMissing mergedDecode) && strip mergedDecode == strip overflow)
-      check "each window names the capture it came from"
-        (M.toList (decodedSources mergedDecode) == [(i, if i < 50 then 0 else 1) | i <- [0 .. length full - 1]])
+      check "each window names the latest capture that read it"
+        (M.toList (decodedSources mergedDecode) == [(i, if i < 50 && i `notElem` identity then 0 else 1) | i <- [0 .. length full - 1]])
       check "the merge states what tied the captures to one boot"
         (any (("initialisation record" `isInfixOf`) . show) (array (field "same_boot" (json mergedDecode))))
   otherBoot <- source "attach-other-boot" resume [(0, content emulatorTrace, const True)]
@@ -386,6 +444,26 @@ main = do
   headless <- source "attach-headless" resume [(0, content overflowTrace, (/= TraceHead) . windowRole)]
   check "a capture without the trace header cannot be merged"
     (either ("cannot be tied" `isInfixOf`) (const False) (decodeWith [first, headless]))
+
+  -- Two stops of one boot, the second with core 0's counter 5 raised from 3 to 7.
+  let raised = setWord (0x140 + 0x2800 + 4 * 5) 7 emulatorTrace
+  stop1 <- source "stop-1" full [(0, content emulatorTrace, const True)]
+  stop2 <- source "stop-2" full [(0, content raised, const True)]
+  case decodeWith [stop1, stop2] of
+    Left e -> check ("two stops of one boot decode: " ++ e) False
+    Right stops -> do
+      let sj = json stops
+          counterIn s = [field "value" c | c <- array (field "counters" s), field "core" c == Number 0, field "index" c == Number 5]
+      check "each stop decodes its own counters, status, exception records and stack marks"
+        (map counterIn (array (field "stops" sj)) == [[Number 3], [Number 7]]
+          && all (\s -> field "status" s /= Null && field "exceptions" s /= Null && field "stack_marks" s /= Null) (array (field "stops" sj)))
+      check "a stop reports its counters' change since the stop before"
+        ([map (`field` d) ["core", "index", "previous", "value", "delta"] | s <- drop 1 (array (field "stops" sj)), d <- array (field "counter_deltas" s)]
+           == [map Number [0, 5, 3, 7, 4]]
+          && all (null . array . field "counter_deltas") (take 1 (array (field "stops" sj))))
+      check "the merged counter is the latest stop's, and every window names that stop"
+        ([counterValue c | c <- decodedCounters stops, counterCore c == 0, counterIndex c == 5] == [7]
+          && [field "stop" w | w <- array (field "window_sources" sj)] == [toJSON (scratch </> "stop-2")])
 
   -- Compare, through the decoded JSON documents.
   let roundTrip d = either error id (eitherDecodeStrict' (L.toStrict (encode (json d)))) :: Run

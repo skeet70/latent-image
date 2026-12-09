@@ -35,6 +35,7 @@ pub enum Layer {
     Issuer = 3,
     Backup = 4,
     Charger = 5,
+    Spi = 6,
 }
 
 /// One guarded stock entry.
@@ -59,6 +60,7 @@ pub enum Guard {
     EraseRepeated,
     BackupWrite,
     FlashStartOutput,
+    FifoControl,
 }
 
 /// Static facts of a guard; `status` is the stock function's own failure return.
@@ -88,13 +90,29 @@ pub const BACKUP_ACCEPTED: i32 = 0;
 /// duty-out-of-range path at 0x6b5b54..0x6b5b64).
 pub const CHARGER_RETURN: i32 = 0;
 
+/// `driver_write_output_word_1c` 0x64c4e0 (x70view c44204c8c1 `output_route_initialization.c`,
+/// exact) ORs 0x3311 into a local it never initialises (`[r11, #-0x10]`, 0x64c554..0x64c598) and
+/// stores `(FIFO_CONTROL & 0xffff0000) | local` at 0x64c5e4. An interrupt taken just before the
+/// function's prologue leaves a nonzero upper half in that slot, and it reaches the SPI0 FIFO
+/// control register (SpiExclusion; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150). The C1 trampoline
+/// replaces the `orr r3, r3, r1` at 0x64c5e0. With the local's upper half zero it stores exactly
+/// what stock computes. Otherwise the whole local is treated as contaminated and the store gets
+/// stock's value from a clean local, which is this.
+pub const fn fifo_control_value(register_high: u32) -> u32 {
+    (register_high & 0xffff_0000) | FIFO_CONTROL_CLEAN_LOCAL
+}
+
+/// The bits the function ORs into its local (0x64c558..0x64c594): 1, 0x10, 0x100, 0x200, 0x1000,
+/// 0x2000.
+pub const FIFO_CONTROL_CLEAN_LOCAL: u32 = 0x3311;
+
 /// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
 /// core's guard stack. `guard-check` holds every guarded entry's stock frame to at least this.
 pub const CALLER_STACK_BYTES: u32 = 8;
 /// Each core's guard stack, which the refusal itself runs on (the bank stack check bounds it).
 pub const GUARD_STACK_BYTES: usize = 512;
 
-pub const ENTRIES: [Entry; 19] = [
+pub const ENTRIES: [Entry; 20] = [
     entry(Guard::WritePhysicalBlocks, "xm1_c1_guard_write_physical_blocks", 0x006f_af5c, Layer::Request, PROGRAM, 0x0384, DEVICE_FAILURE),
     entry(Guard::ErasePhysicalBlocks, "xm1_c1_guard_erase_physical_blocks", 0x006f_b13c, Layer::Request, ERASE, 0x0385, DEVICE_FAILURE),
     entry(Guard::WriteMappedBlocks, "xm1_c1_guard_write_mapped_blocks", 0x006f_b38c, Layer::Request, PROGRAM, 0x0386, DEVICE_FAILURE),
@@ -114,6 +132,7 @@ pub const ENTRIES: [Entry; 19] = [
     entry(Guard::EraseRepeated, "xm1_c1_guard_erase_repeated", 0x006f_0e18, Layer::Issuer, ERASE, 0x0394, OPERATION_FAILED),
     entry(Guard::BackupWrite, "xm1_c1_guard_backup_write", 0x006a_59b8, Layer::Backup, PROGRAM, 0x0395, BACKUP_ACCEPTED),
     entry(Guard::FlashStartOutput, "xm1_c1_guard_flash_start_output", 0x006b_5b40, Layer::Charger, CHARGE, 0x0396, CHARGER_RETURN),
+    entry(Guard::FifoControl, "xm1_c1_guard_fifo_control", 0x0064_c5e0, Layer::Spi, 0, 0x0397, 0),
 ];
 
 impl Guard {
@@ -169,6 +188,8 @@ pub trait Sink {
     /// `RetainedEnter` (entry, caller LR) alone: a stock write a backup admission lets through.
     fn admitted(&mut self, site: u16, return_address: u32, target: u32);
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32);
+    /// `RetainedEnter` (site address, contaminated local): a masked FIFO-control store.
+    fn masked(&mut self, site: u16, target: u32, local: u32);
 }
 
 /// The backup writes the guard lets stock perform, as (field key, value, mode, caller LR); every
@@ -272,6 +293,8 @@ fn extent(guard: Guard, frame: &Frame, memory: &mut dyn Memory) -> (u32, u32) {
         // (0x1e from `flash_restart_trickle_charge`). The refusal stores nothing: the charger GPIO,
         // its timer and the driver state (0x4089ea84, 0x8e1f30) stay as they were.
         Guard::FlashStartOutput => (r0, r1),
+        // `orr r3, r3, r1` at 0x64c5e0: r1 is the function's local, r3 FIFO_CONTROL's upper half.
+        Guard::FifoControl => (r1, 0),
     }
 }
 
@@ -327,6 +350,10 @@ pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mu
     let refusal = REFUSALS[index];
     // Loaded from the table at run time, so no code literal pool holds a writer entry.
     let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
+    if refusal.guard == Guard::FifoControl {
+        sink.masked(refusal.site, address, frame.args[1]);
+        return fifo_control_value(frame.args[3]) as i32;
+    }
     let status = if refusal.guard == Guard::BackupWrite {
         backup_decision(frame.args[0], frame.args[1], frame.args[2], frame.lr)
     } else {

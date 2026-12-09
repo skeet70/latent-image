@@ -166,6 +166,7 @@ pub struct Machine {
     pub render_provenance: Option<crate::render_provenance::Collector>,
     pub render_stack_diagnostic: Option<crate::render_stack::Collector>,
     heap_log: Option<crate::heap_log::Collector>,
+    spi0_log: Option<crate::spi0_log::Collector>,
     pub stack_observation: Option<crate::stack_observation::Collector>,
     pub guard: Guard,
     pub key_release_observations: Vec<KeyReleaseObservation>,
@@ -184,11 +185,13 @@ impl Machine {
         let mut guard = Guard::for_staged_run()?;
         guard.arm(&session.board)?;
         let heap_log = crate::heap_log::Collector::from_environment(&session)?;
+        let spi0_log = crate::spi0_log::Collector::from_environment(&session)?;
         Ok(Self {
             document, session, failure: None, traces: TraceSites::default(), guard,
             render_provenance: None,
             render_stack_diagnostic: None,
             heap_log,
+            spi0_log,
             stack_observation: None,
             key_release_observations: Vec::new(),
             release_context: ReleaseContext {
@@ -280,6 +283,7 @@ impl Machine {
         if let Some(collector) = &mut self.render_stack_diagnostic { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.render_provenance { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.heap_log { collector.disarm(&self.session)?; }
+        if let Some(collector) = &mut self.spi0_log { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.stack_observation { collector.disarm(&self.session)?; }
         self.traces.teardown(&self.session)?;
         self.guard.disarm(&self.session.board)
@@ -289,6 +293,7 @@ impl Machine {
         self.guard.arm(&self.session.board)?;
         if let Some(collector) = &mut self.render_provenance { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.heap_log { collector.rearm(&self.session)?; }
+        if let Some(collector) = &mut self.spi0_log { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.stack_observation { collector.rearm(&self.session)?; }
         self.traces.reinstall(&self.session)
     }
@@ -394,12 +399,14 @@ impl Machine {
                     return RunOutcome::Failed;
                 }
             }
+            if let Some(collector) = &mut self.spi0_log { collector.begin_advance(&self.session); }
             self.traces.begin_advance();
             let result = self.session.board.run_window(window, self.document.execution.quantum, None, until);
             let stack_result = self.render_stack_diagnostic.as_mut()
                 .map(|collector| collector.after_advance(&self.session)).unwrap_or(Ok(()));
             let refused = self.guard.scan(&self.session.board);
-            if let Err(error) = refused.and(result).and(stack_result) {
+            let spi0_result = self.spi0_log.as_mut().map(|collector| collector.collect(&self.session)).unwrap_or(Ok(()));
+            if let Err(error) = refused.and(result).and(stack_result).and(spi0_result) {
                 self.failure = Some(error);
                 return RunOutcome::Failed;
             }

@@ -31,7 +31,7 @@ impl Writer {
 
     fn put(&mut self, core: usize, site: u16, kind: Kind, context: u8, words: [u32; 2]) {
         self.clock += 1;
-        self.trace.write(core, Record { clock: self.clock, site, kind: kind as u8, context, words });
+        self.trace.record(core, Record { clock: self.clock, site, kind: kind as u8, context, words });
     }
 
     fn call(&mut self, core: usize, site: u16, target: u32, back: u32, result: Option<u32>) {

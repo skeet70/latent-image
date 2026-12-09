@@ -49,6 +49,7 @@ haskell_library(
     srcs = [
         "Replacement/Trace/Compare.hs",
         "Replacement/Trace/Decode.hs",
+        "Replacement/Trace/Expect.hs",
         "Replacement/Trace/Layout.hs",
         "Replacement/Trace/Plan.hs",
     ],
@@ -64,6 +65,7 @@ haskell_library(
         "//host:filepath",
         "//host:first-stage",
         "//recovery:sd-ram-image",
+        "//host:vector",
         "//replacement/fixed_image:contract",
         "//replacement/shim_check:shim-catalog",
     ],
@@ -80,6 +82,7 @@ haskell_binary(
         "//host:base",
         "//host:bytestring",
         "//host:first-stage",
+        "//host:directory",
     ],
 )
 

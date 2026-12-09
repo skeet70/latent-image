@@ -1,0 +1,75 @@
+{
+  "selector": {
+    "address": "0x00951564",
+    "image0_when": "0x00000003",
+    "source": "0x6439e0: ldr [0x951480 + 0xe4]; subs #3; movne #1 (image 0 when the word is 3, else image 1); ui_setting_get_current_profile_value 0x624620 passes it to ui_profile_setting_read 0x61e110 as the image index"
+  },
+  "images": {
+    "base": "0x0096cc64",
+    "stride": "0x000001c2",
+    "source": "ui_profile_setting_read cases: movw/movt 0x96cc64, mla with 0x1c2 by the image index (e.g. 0x61f480..0x61f48c); x70view c44204c8c1c87e00ed15a7d33572968afadd1b29 xm1_backup_images"
+  },
+  "settings": [
+    {
+      "id": "0xa3",
+      "name": "SHOOT WITHOUT LENS",
+      "byte": "0x5f",
+      "shift": 7,
+      "width": 1,
+      "values": [
+        {"value": 0, "name": "ON", "state": "on"},
+        {"value": 1, "name": "OFF", "state": "off"}
+      ],
+      "required": "off",
+      "mapping": "confirmed",
+      "bytes": "getter case 0x62162c (table 0x61e12c + 0xa2*4): byte 0x5f >> 7, default 1 (x70view c44204c8 profile_setting_read.c:1718); the S1 gate 0xd25144..0xd2517c refuses (2) when it is 1 and both lens words are zero (C1Writers writers.md, SHOOT WITHOUT LENS)",
+      "source": "ScenarioV2 inputs/c1-scenario-v3/provenance.md; frames under private-data/scratch/ScenarioV2/runs/: 1 = OFF in 20261209T204458Z-scenv3-mapping-throwaway/result/m15-tab3.png (0xcf) and 20261209T205550Z-scenv3-screen-check/result/key-26-down.png (0xcf); 0 = ON in 20261209T204458Z-scenv3-mapping-throwaway/result/m18-swl-set-on.png (0x4f)"
+    },
+    {
+      "id": "0x36",
+      "name": "AUTO POWER OFF",
+      "byte": "0x73",
+      "shift": 5,
+      "width": 2,
+      "values": [
+        {"value": 0, "name": "2 MIN", "state": "on"},
+        {"value": 1, "name": "5 MIN", "state": "on"},
+        {"value": 2, "name": "OFF", "state": "off"}
+      ],
+      "required": "off",
+      "mapping": "confirmed",
+      "bytes": "getter case 0x61f474: ubfx byte 0x73 bits 5..6, default 0 (x70view c44204c8 profile_setting_read.c:970); FUN_00d0bf78 arms 0x96b4fe s for 0, 0x96b4fc s for 1, nothing otherwise (C1Writers writers.md, AUTO POWER OFF)",
+      "source": "frames under private-data/scratch/ScenarioV2/runs/ (bytes read in the same boot, active image 1): 0 = 2 MIN in 20261209T201736Z-scenv2-set-apo/result/key-7-ok.png (0x09) and 20261209T204458Z-scenv3-mapping-throwaway/result/m07-apo-sub.png (0x09); 1 = 5 MIN in 20261209T204458Z-scenv3-mapping-throwaway/result/m09-apo-set-5min.png (0x29); 2 = OFF in 20261209T201736Z-scenv2-set-apo/result/key-10-ok.png (0x49) and 20261209T205550Z-scenv3-screen-check/result/key-13-ok.png (0x49) (ScenarioV2 inputs/c1-scenario-v3/provenance.md)"
+    },
+    {
+      "id": "0xd1",
+      "name": "SENSOR CLEANING WHEN SWITCHED ON",
+      "byte": "0x9e",
+      "shift": 7,
+      "width": 1,
+      "values": [
+        {"value": 0, "name": "ON", "state": "on"},
+        {"value": 1, "name": "OFF", "state": "off"}
+      ],
+      "required": "off",
+      "mapping": "confirmed",
+      "bytes": "getter case 0x61f024: byte 0x9e >> 7, default 1",
+      "source": "ScenarioV2 inputs/c1-scenario-v3/provenance.md; frames under private-data/scratch/ScenarioV2/runs/: 1 = OFF in 20261209T204458Z-scenv3-mapping-throwaway/result/m02-sc-sub.png (0xc0) and 20261209T205550Z-scenv3-screen-check/result/key-8-ok.png (0xc0); 0 = ON in 20261209T204458Z-scenv3-mapping-throwaway/result/m04-d1-set-on.png (0x40)"
+    },
+    {
+      "id": "0xd2",
+      "name": "SENSOR CLEANING WHEN SWITCHED OFF",
+      "byte": "0x9f",
+      "shift": 0,
+      "width": 1,
+      "values": [
+        {"value": 0, "name": "ON", "state": "on"},
+        {"value": 1, "name": "OFF", "state": "off"}
+      ],
+      "required": "off",
+      "mapping": "confirmed",
+      "bytes": "getter case 0x61f04c (table 0x61e12c + 0xd1*4 = 0x61e470): byte 0x9f & 1, default 0",
+      "source": "ScenarioV2 inputs/c1-scenario-v3/provenance.md; frames under private-data/scratch/ScenarioV2/runs/: 0 = ON in 20261209T204458Z-scenv3-mapping-throwaway/result/m02-sc-sub.png (0x12); 1 = OFF in 20261209T204458Z-scenv3-mapping-throwaway/result/m06-d2-set-off.png (0x13) and 20261209T205550Z-scenv3-screen-check/result/key-8-ok.png (0x13)"
+    }
+  ]
+}

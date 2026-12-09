@@ -1,0 +1,50 @@
+-- | session-conditions plan TABLE OUT_PLAN
+--   session-conditions check TABLE READ_RAM_DIR
+--
+-- `plan` writes the stock pre-read's read-ram plan for the settings of TABLE (`conditions.json`):
+-- the profile image selector and each image's span over the settings' bytes. `check` decodes every
+-- pass of a `camera read-ram` output directory taken with that plan, prints each setting's byte,
+-- value, name and on/off in the active image (the other image's value alongside), and exits 0 only
+-- when every pass shows every setting at its required state under a confirmed mapping.
+module Main (main) where
+
+import qualified Data.ByteString.Lazy as BL
+import Data.Word (Word8)
+import Numeric (showHex)
+import Replacement.SessionConditions
+import System.Environment (getArgs)
+import System.Exit (exitFailure, exitWith, ExitCode (..))
+import System.IO (hPutStrLn, stderr)
+
+main :: IO ()
+main = do
+  arguments <- getArgs
+  case arguments of
+    ["plan", tablePath, out] -> readTable tablePath >>= BL.writeFile out . planJson
+    ["check", tablePath, dir] -> do
+      table <- readTable tablePath
+      passes <- loadPasses table dir
+      results <- mapM (report table) passes
+      let met = and results
+      putStrLn ("session-1 conditions: " ++ (if met then "MET" else "NOT MET") ++ " (" ++ show (length passes) ++ " pass(es))")
+      putStrLn bootEndReminder
+      if met then pure () else exitWith (ExitFailure 1)
+    _ -> hPutStrLn stderr "usage: session-conditions plan TABLE OUT_PLAN | check TABLE READ_RAM_DIR" >> exitFailure
+
+report :: Table -> (Int, Pass) -> IO Bool
+report table (n, pass) = do
+  let outcome = decodePass table pass
+  putStrLn ("pass " ++ show n ++ ": selector 0x" ++ showHex (outcomeSelector outcome) "" ++ " -> image " ++ show (outcomeImage outcome))
+  mapM_ row (outcomeRows outcome)
+  pure (passMet outcome)
+  where
+    row (s, b, value, other, named, ok) =
+      putStrLn
+        ( "  0x" ++ showHex (settingId s) "" ++ " " ++ settingName s ++ ": byte 0x" ++ showHex (settingByte s) "" ++ " = " ++ byteHex b
+            ++ ", value " ++ show value ++ " = " ++ either id (\v -> valueName v ++ " (" ++ valueState v ++ ")") named
+            ++ (if settingConfirmed s then "" else " [mapping pending]")
+            ++ "; required " ++ settingRequired s ++ ": " ++ (if ok then "ok" else "FAIL")
+            ++ " (other image value " ++ show other ++ ")\n    source: " ++ settingSource s )
+
+byteHex :: Word8 -> String
+byteHex b = "0x" ++ (if b < 16 then "0" else "") ++ showHex b ""

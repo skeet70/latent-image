@@ -34,6 +34,39 @@
   {
    "direction": "outgoing",
    "queue": 3,
+   "operation": 5052,
+   "bytes": 0,
+   "fields": [],
+   "padding": []
+  },
+  {
+   "direction": "incoming",
+   "queue": 3,
+   "operation": 15145,
+   "bytes": 8,
+   "fields": [
+    {
+     "name": "callback",
+     "offset": 0,
+     "bytes": 4,
+     "sources": [
+      "0x00ef98f0 stores the first argument at r11-0xc; 0x00ef98f8..0x00ef9904 posts operation 41 with 8 bytes from r11-12 through 0x00ef9a94; 0x00df71c0..0x00df71c8 passes 0x00def650, which posts 0x13bc with no payload"
+     ]
+    },
+    {
+     "name": "value",
+     "offset": 4,
+     "bytes": 4,
+     "sources": [
+      "0x00ef98f4 stores the second argument at r11-8; 0x00df7180..0x00df71bc selects 0, 1, 2 or 3"
+     ]
+    }
+   ],
+   "padding": []
+  },
+  {
+   "direction": "outgoing",
+   "queue": 3,
    "operation": 5013,
    "bytes": 0,
    "fields": [],
