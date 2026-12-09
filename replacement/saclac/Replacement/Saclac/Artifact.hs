@@ -143,7 +143,8 @@ issuerGuards =
   ]
 
 -- | The NAND driver's write and erase request entries, the named firmware, raw and
--- adjustment-area writers, and the backup-register writer.
+-- adjustment-area writers, the backup-register writer, and the built-in flash charger's start
+-- (`flash_start_output`, the only code that turns the charger on; C1 does not charge the flash).
 lockGuards :: [(Word32, String)]
 lockGuards =
   [ (0x6faf5c, "xm1_c1_guard_write_physical_blocks")
@@ -159,6 +160,7 @@ lockGuards =
   , (0x69fea8, "xm1_c1_guard_configuration_flush_all")
   , (0x6a9fdc, "xm1_c1_guard_configuration_flush")
   , (0x6a59b8, "xm1_c1_guard_backup_write")
+  , (0x6b5b40, "xm1_c1_guard_flash_start_output")
   ]
 
 -- | The guard rows a bank links: each layer whole or absent, and the other guards only with the
@@ -176,9 +178,11 @@ linkedGuards symbols = do
       [] -> Right rows
       missing -> Left ("partial " ++ what ++ " guard layer, missing: " ++ unwords missing)
 
--- | Owned stack bytes a guard may use on its stock caller's stack.
+-- | Stack `xm1_c1_guard_refuse` may use: a guard stack (`GUARD_STACK_BYTES`, 512 per core) less
+-- the trampoline's 32 bytes on it. The trampolines themselves put 8 bytes on the stock caller's
+-- stack (`guard-check` compares that with the stock function's frame).
 guardStackBudget :: Word32
-guardStackBudget = 512
+guardStackBudget = 512 - 32
 
 -- | The receiver task's stock-created stack (`0x725dd8` descriptor word 3).
 loadingTaskStackBytes :: Int
@@ -747,7 +751,7 @@ bankStackEntries union admitted = do
     ++ [(name, unitStackBudget) | Scanout.Entry name _ <- Scanout.entries]
     ++ [(name, unitStackBudget) | (_, name) <- heapEntries]
     ++ fileService
-    ++ [(name, guardStackBudget) | (_, name) <- issuerGuards ++ lockGuards, Right _ <- [F.lookupSymbol symbols name]]
+    ++ [("xm1_c1_guard_refuse", guardStackBudget) | Right _ <- [F.lookupSymbol symbols "xm1_c1_guard_refuse"]]
   where
     symbols = admittedSymbols admitted
 

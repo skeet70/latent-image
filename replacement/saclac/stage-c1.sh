@@ -3,7 +3,8 @@
 # the issuer-only persistence-lock control -c1-guard-issuers) as the
 # base bank is staged (stage-saclac, stage-platform with its own loader pair, stage-fixed-image),
 # using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
-# layout, after the base bank's stack check (bank-stack-test.sh) over the C1 image. Run from the
+# layout, after the base bank's stack gates over the C1 image (bank entries in bank-stack.txt;
+# the menu engine and task 1 in stack-gates.txt; task 43 runs in c1-task43-gate.sh). Run from the
 # checkout root under run-output exec; the staged files are kept in $XM1_RUN_WORK/c1$SUFFIX and
 # the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
@@ -31,6 +32,14 @@ mkdir -p "$O/scratch" "$O/platform-inputs"
 TEST_TMPDIR="$O/scratch" TEST_UNDECLARED_OUTPUTS_DIR="$XM1_RUN_RESULT" replacement/saclac/bank-stack-test.sh \
   "$(pick saclac-extents)" "$(pick check-fixed-image)" "$(pick file-service-stage)" "$(pick bank-allowlist.json)" "$CARRIERS" \
   "$image.elf" "$image.bin" "$image.symbols" "$image.disasm" "$sections" > "$XM1_RUN_RESULT/bank-stack.txt" 2>&1
+platform_stack=$(pick "task43-platform-stack$suffix.json")
+{
+  echo "== menu engine stack with the interrupt overhead (engine-stack-gate-tests)"
+  "$(pick engine-stack-gate)" "$image.elf" "$(pick "engine-stack$suffix.json")" "$platform_stack"
+  echo "== task 1 and the render unit's rows (render-unit-stack-tests)"
+  "$(pick render-unit-stack)" "$image.elf"
+} > "$XM1_RUN_RESULT/stack-gates.txt" 2>&1
+cp "$platform_stack" "$XM1_RUN_RESULT/"
 rm -rf "$O/scratch"; mkdir -p "$O/scratch"
 "$B/host/firmware/build-first-stage" "$F" "$first.bin" "$first.symbols" "$XM1_RUN_WORK/first-stage.DAT" \
   --load-offset 0x6000 --entry 0x6000 \
@@ -55,7 +64,7 @@ done
   "$CARRIERS" "$first.symbols" "$O/candidate.DAT" > "$XM1_RUN_RESULT/stage-fixed.txt"
 # The persistence lock in the staged DAT (`replacement/persistence_check:guard-check`).
 guards=lock; [[ $suffix == -c1-guard-issuers ]] && guards=issuers
-"$(pick guard-check)" "$B/lz/fflzd" "$O/candidate.DAT" "$image.symbols" "$A/lz/id4-0061c400.bin" "$guards" \
+"$(pick guard-check)" "$B/lz/fflzd" "$O/candidate.DAT" "$image.elf" "$A/lz/id4-0061c400.bin" "$guards" \
   "$XM1_RUN_RESULT/guards.json" > "$XM1_RUN_RESULT/guards.txt"
 cp "$image.elf" "$image.symbols" "$image.bin" "$image.disasm" "$sections" "$first.bin" "$first.symbols" "$O/"
 cp "$O/candidate.DAT.json" "$O/saclac-contract.json" "$O/platform/bank-entries.json" "$XM1_RUN_RESULT/"

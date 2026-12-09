@@ -10,6 +10,8 @@ _SOURCES = ["src/c1.rs", "src/driver.rs", "src/engine.rs", "src/heap_break.rs", 
 
 _ARM_DEPS = BANK_ARM_DEPS
 
+C1_SUFFIXES = [suffix for suffix, variant in BANK_VARIANTS.items() if variant.layout == "c1"]
+
 # The scripts the generated bank script INCLUDEs: the file service's retired extents.
 _BANK_LINK_INCLUDES = [
     "//replacement/file_service:retired.ld",
@@ -122,15 +124,15 @@ genrule(
 ]
 
 # Everything that stages a C1 image and reads the fixed-image layout, built under the `c1`
-# layout: the C1 bank and its completeness control with their sections and loader pairs, the
-# stagers, the first stage, and the bank stack check's tools. `replacement/saclac/stage-c1.sh`
-# stages and checks from these.
+# layout: the C1 banks with their sections, loader pairs and task-43 platform receipts, the
+# stagers, the first stage, and the stack gates' tools (bank entries, the menu engine with the
+# interrupt overhead, task 1). `replacement/saclac/stage-c1.sh` stages and checks from these.
 layout_files(
     name = "c1-stage-inputs",
     layout = "c1",
     srcs = [
         target
-        for suffix in ["-c1", "-c1-control", "-c1-lens-detect", "-c1-stubs", "-c1-guard-issuers"]
+        for suffix in C1_SUFFIXES
         for target in [
             ":saclac-image" + suffix,
             ":saclac-image%s-sections" % suffix,
@@ -138,6 +140,8 @@ layout_files(
             "//replacement/rtos_platform:platform-b" + suffix,
             "//replacement/rtos_platform:placement-a%s.json" % suffix,
             "//replacement/rtos_platform:placement-b%s.json" % suffix,
+            "//replacement/rtos_platform:task43-platform-stack" + suffix,
+            ":engine-stack" + suffix,
         ]
     ] + [
         ":stage-saclac",
@@ -149,7 +153,27 @@ layout_files(
         "//replacement/fixed_image:check-fixed-image",
         "//replacement/file_service:file-service-stage",
         "//replacement/persistence_check:guard-check",
+        ":engine-stack-gate",
+        ":render-unit-stack",
     ],
+)
+
+# Task 43's stack gate for each C1 bank (`replacement/saclac/c1-task43-gate.sh`): its transfer
+# table generated from the base table (`task43-transfer-map`), its escaped-entry receipt and
+# platform receipt, under the c1 layout.
+layout_files(
+    name = "c1-task43-inputs",
+    layout = "c1",
+    srcs = [
+        target
+        for suffix in C1_SUFFIXES
+        for target in [
+            ":saclac-image" + suffix,
+            ":task43-transfer-table" + suffix,
+            ":task43-escaped-owned" + suffix,
+            "//replacement/rtos_platform:task43-platform-stack" + suffix,
+        ]
+    ] + [":saclac-extents"],
 )
 
 haskell_binary(
@@ -316,6 +340,34 @@ haskell_test(
     ],
 )
 
+# The two gates above as binaries, for the C1 banks (`stage-c1.sh`, under the c1 layout).
+haskell_binary(
+    name = "engine-stack-gate",
+    srcs = ["EngineStackGateMain.hs"],
+    main_file = "EngineStackGateMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+haskell_binary(
+    name = "render-unit-stack",
+    srcs = ["RenderUnitStackMain.hs"],
+    main_file = "RenderUnitStackMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [
+        ":saclac-render-unit",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
 haskell_binary(
     name = "composed-dat",
     srcs = ["ComposedDatMain.hs"],
@@ -394,6 +446,69 @@ genrule(
     cmd = "bash $(location task43-escaped-owned.sh) " + " ".join(["$(location %s)" % label for label in _TASK43_ESCAPED_OWNED_TOOLS + _TASK43_ESCAPED_OWNED_DATA]) + " $@",
     tools = ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS,
 )
+
+haskell_binary(
+    name = "task43-transfer-map",
+    srcs = ["Task43TransferMapMain.hs"],
+    main_file = "Task43TransferMapMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:scientific",
+        "//host:text",
+        "//host:vector",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+# Each link's symbol names with their demangled paths, for `task43-transfer-map`.
+[
+    genrule(
+        name = "saclac-image%s-demangled" % suffix,
+        srcs = [":saclac-image%s.elf" % suffix],
+        outs = ["saclac-image%s.demangled" % suffix],
+        cmd = "$(location @lab_llvm//:bin/llvm-nm) --defined-only --numeric-sort --just-symbol-name $< > $@.names && $(location @lab_llvm//:bin/llvm-nm) --defined-only --numeric-sort --just-symbol-name --demangle $< > $@.paths && paste $@.names $@.paths > $@ && rm $@.names $@.paths",
+        tools = ["@lab_llvm//:bin/llvm-nm"],
+    )
+    for suffix in [""] + C1_SUFFIXES
+]
+
+# Each C1 bank's menu-engine transfer declarations, task-43 transfer table and escaped-entry
+# receipt, generated from the base declarations and both links (the base bank built under the
+# same layout).
+[
+    [
+        genrule(
+            name = "engine-stack" + suffix,
+            srcs = ["engine-stack.json", "c1-transfer-aliases.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
+            outs = ["engine-stack%s.json" % suffix],
+            cmd = "$(location :task43-transfer-map) $(location engine-stack.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $(location c1-transfer-aliases.json) $@" % (suffix, suffix),
+            tools = [":task43-transfer-map"],
+        ),
+        genrule(
+            name = "task43-transfer-table" + suffix,
+            srcs = ["task43-transfer-table.json", "c1-transfer-aliases.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
+            outs = ["task43-transfer-table%s.json" % suffix],
+            cmd = "$(location //replacement/fixed_image:check-fixed-image) --stack-inventory $(location :saclac-image%s.elf) xm1_saclac_driver $@.inventory > /dev/null && " % suffix +
+                  "$(location :task43-transfer-map) $(location task43-transfer-table.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $(location c1-transfer-aliases.json) $@ $@.inventory && rm $@.inventory" % (suffix, suffix),
+            tools = [":task43-transfer-map", "//replacement/fixed_image:check-fixed-image"],
+        ),
+        genrule(
+            name = "task43-escaped-owned" + suffix,
+            srcs = [":saclac-image%s.elf" % suffix, ":saclac-image%s.symbols" % suffix, "task43-callback-fields.tsv", ":task43-transfer-table" + suffix],
+            outs = ["task43-escaped-owned%s.generated.jsonl" % suffix],
+            cmd = "bash $(location task43-escaped-owned.sh) " + " ".join(
+                ["$(location %s)" % label for label in _TASK43_ESCAPED_OWNED_TOOLS] +
+                ["$(location :saclac-image%s.elf)" % suffix, "$(location :saclac-image%s.symbols)" % suffix, "$(location task43-callback-fields.tsv)", "$(location :task43-transfer-table%s)" % suffix],
+            ) + " $@",
+            tools = ["task43-escaped-owned.sh"] + _TASK43_ESCAPED_OWNED_TOOLS,
+        ),
+    ]
+    for suffix in C1_SUFFIXES
+]
 
 sh_test(
     name = "task43-escaped-owned-tests",

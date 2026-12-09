@@ -95,6 +95,7 @@ C1_GUARD_LOCK = [
     "xm1_c1_guard_configuration_flush_all",
     "xm1_c1_guard_configuration_flush",
     "xm1_c1_guard_backup_write",
+    "xm1_c1_guard_flash_start_output",
 ]
 
 # The linker-script stock functions whose direct calls `-c1-stubs` counts (counters 0..142, in this

@@ -21,6 +21,8 @@ module Replacement.PersistenceCheck
   , checkImage
   , reportFailed
   , missingGuards
+  , backupAdmitted
+  , backupAdmissionsExact
   ) where
 
 import ArmElf
@@ -31,7 +33,7 @@ import Data.List (nub, sortOn)
 import qualified Data.Set as S
 import Data.Word (Word32)
 
-data WriterClass = SerialBackup | Nand | DcfNumbering deriving (Eq, Show)
+data WriterClass = SerialBackup | Nand | DcfNumbering | FlashCharger deriving (Eq, Show)
 
 -- | A retained entry whose call ends in a persistent write.
 data Writer = Writer
@@ -52,6 +54,7 @@ writers =
   , Writer 0x006a7ea4 "profile_set_counter" SerialBackup "bl 0x6a6ddc at 0x6a7ef0 (bytes)"
   , Writer 0x006a5ed0 "power_write_clock_counter" SerialBackup "fields 0xd, 9..0xc, 0xd, 0xe through bl 0x6a59b8 at 0x6a5f6c..0x6a5fcc (bytes)"
   , Writer 0x006a5c08 "power_pin_write_f0" SerialBackup "bl 0x6a59b8 at 0x6a5c34..0x6a5c8c (bytes)"
+  , Writer 0x006a59bc "power_pin_write_field past its first instruction" SerialBackup "the backup guard's admission continuation (persistence_guard, cfg guard_backup_admit*)"
   , Writer 0x006a86c4 "metadata_refresh_if_changed" Nand ("custom-block refresh, record_append_request (" ++ decomp ++ ", tu_006a7974.c:518)")
   , Writer 0x006ac7d4 "record_append_request" Nand "stock record store append entry (record_store_carrier .entry_append)"
   , Writer 0x006ac984 "record_wrapper_rotate_all" Nand "stock record store erase-all entry (record_store_carrier .entry_erase_all)"
@@ -70,7 +73,7 @@ writers =
   , Writer 0x0071141c "storage_file_update_numbering_after_step" DcfNumbering "file_service_after_written_close -> 0x715a2c -> profile_set_counter"
   , Writer 0x00715a2c "storage_set_timing_options" DcfNumbering ("DCF persisted pair write (" ++ decomp ++ ", storage_reserved_pages.c:17)")
   ]
-  ++ [Writer entry ("guarded " ++ name) Nand "persistence guard entry (writers.md, guard list)" | (entry, name) <- issuerGuards ++ lockGuards, entry /= 0x006a59b8]
+  ++ [Writer entry ("guarded " ++ name) (if entry == 0x006b5b40 then FlashCharger else Nand) "persistence guard entry (writers.md, guard list)" | (entry, name) <- issuerGuards ++ lockGuards, entry /= 0x006a59b8]
 
 -- | A boundary stub that holds a writer reference; admitted only while nothing references it.
 data Stub = Stub {stubSymbol :: String, stubSource :: String} deriving (Eq, Show)
@@ -82,6 +85,11 @@ stubs = [Stub "xm1_storage_write" "replacement/property_service/storage-boundary
 -- words name writers as data the refusers record, never as a call target.
 guardTable :: String
 guardTable = "XM1_C1_GUARD_ADDRESSES"
+
+-- | The backup guard's admission continuation: under an admission cfg its trampoline replays the
+-- displaced `push` and loads pc from a literal 0x6a59bc. Admitted only in that trampoline.
+backupPassThrough :: (Word32, String)
+backupPassThrough = (0x006a59bc, "xm1_c1_guard_backup_write")
 
 data ReferenceKind = Relocated | Branch | MovPair | LiteralWord deriving (Eq, Ord, Show)
 
@@ -102,7 +110,20 @@ data Report = Report
   { reportFindings :: [Finding]
   , reportLiveStubs :: [(String, [Reference])]  -- ^ declared stubs something references, and the references
   , reportGuards :: [(Word32, String, Maybe Word32)]  -- ^ guarded entry, refuser, the refuser's linked address
+  , reportBackupAdmitted :: Maybe [(Word32, Word32, Word32, Word32)]  -- ^ the backup guard's admitted (key, value, mode, caller LR)
   } deriving (Eq, Show)
+
+-- | The only backup writes C1 performs (architect's rule, `writers.md`), as (key, value, mode,
+-- caller LR): boot's register 0x68 = 0x00 (key 0x22 from the call at 0x69d20c), power-off's
+-- register 0x60 = 0xf0 (key 0x05 from `power_pin_write_f0`'s call at 0x6a5c8c), and boot's masked
+-- clear of register 0x60 bit 2 (key 0x07, mode 1, from the calls returning to 0x6a5b34 and
+-- 0x69d0c0).
+backupAdmitted :: [(Word32, Word32, Word32, Word32)]
+backupAdmitted = [(0x22, 0x00, 0, 0x0069d210), (0x05, 0xf0, 0, 0x006a5c90), (0x07, 0x00, 1, 0x006a5b34), (0x07, 0x00, 1, 0x0069d0c0)]
+
+-- | The image's `XM1_C1_GUARD_BACKUP_ADMITTED` (when it links one) holds exactly `backupAdmitted`.
+backupAdmissionsExact :: Report -> Bool
+backupAdmissionsExact report = maybe True (== backupAdmitted) (reportBackupAdmitted report)
 
 -- | Guards the image does not link as an aligned function.
 missingGuards :: Report -> [String]
@@ -127,15 +148,23 @@ checkImage elf = do
                   , let incoming = filter (\r -> not (low <= referenceSite r && referenceSite r < high)) (referencesTo (\target -> low <= target && target < high))
                   , not (null incoming) ]
       deadStubs = S.fromList [name | (name, _, _) <- stubSpans, name `notElem` map fst liveStubs]
-      admitted r = maybe False (`S.member` deadStubs) (referenceHolder r)
+      admitted writer r = maybe False (`S.member` deadStubs) (referenceHolder r)
         || (referenceKind r == LiteralWord && referenceHolder r == Just guardTable)
+        || (writerEntry writer == fst backupPassThrough && referenceKind r == LiteralWord && referenceHolder r == Just (snd backupPassThrough))
       finding writer =
         let refs = referencesTo (== writerEntry writer)
         in Finding writer
              [symbolName s | s <- elfSymbols elf, symbolValue s .&. 0xfffffffe == writerEntry writer, symbolSection s /= Undefined, not (null (symbolName s))]
-             (filter admitted refs) (filter (not . admitted) refs)
-  pure (Report (map finding writers) liveStubs guards)
+             (filter (admitted writer) refs) (filter (not . admitted writer) refs)
+  pure (Report (map finding writers) liveStubs guards admittedTable)
  where
+  admittedTable = case [s | s <- elfSymbols elf, symbolName s == "XM1_C1_GUARD_BACKUP_ADMITTED", symbolSection s `notElem` [Undefined, Absolute]] of
+    s : _ ->
+      let ws = [w | (address, w) <- sectionWords (const True), symbolValue s <= address, address < symbolValue s + symbolSize s]
+          rows (a : b : c : d : rest) = (a, b, c, d) : rows rest
+          rows _ = []
+      in Just (rows ws)
+    [] -> Nothing
   guards = [ (entry, name, case [symbolValue s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
                value : _ -> Just value
                [] -> Nothing)

@@ -28,18 +28,25 @@ impl Memory for Ram {
 enum Event {
     Enter { site: u16, target: u32, lr: u32 },
     Refused { site: u16, op: u8, kind: u8, layer: u8, offset: u32, length: u32 },
+    Untrusted { site: u16, command: u32, detail: u32 },
+    Admitted { site: u16, target: u32, lr: u32 },
 }
 
 #[derive(Default)]
 struct Records(Vec<Event>);
 
 impl Sink for Records {
-    fn retained_enter(&mut self, site: u16, target: u32, return_address: u32) {
+    fn persist_refused_from(&mut self, site: u16, return_address: u32, target: u32, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
         self.0.push(Event::Enter { site, target, lr: return_address });
+        self.0.push(Event::Refused { site, op, kind: record_kind, layer, offset, length });
     }
 
-    fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
-        self.0.push(Event::Refused { site, op, kind: record_kind, layer, offset, length });
+    fn admitted(&mut self, site: u16, return_address: u32, target: u32) {
+        self.0.push(Event::Admitted { site, target, lr: return_address });
+    }
+
+    fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32) {
+        self.0.push(Event::Untrusted { site, command, detail });
     }
 }
 
@@ -65,6 +72,7 @@ fn request(ram: &mut Ram, base: u32, words: &[u32]) {
 fn table_is_indexed_by_guard_with_distinct_sites_and_entries() {
     for (index, entry) in ENTRIES.iter().enumerate() {
         assert_eq!(entry.guard.index(), index);
+        assert_eq!(usize::from(entry.site - ENTRIES[0].site), index, "budgeted counters follow the sites");
         assert!(symbol_is(index, entry.symbol));
         assert_eq!(entry.address % 4, 0, "{}", entry.symbol);
     }
@@ -82,12 +90,12 @@ fn read_only_request_entry_is_not_guarded() {
 }
 
 #[test]
-fn every_layer_returns_its_stock_failure_status() {
+fn nand_layers_fail_and_the_backup_guard_reports_success() {
     for entry in ENTRIES {
         let expected = match entry.layer {
             Layer::Request | Layer::Named => -255,
             Layer::Issuer => 11,
-            Layer::Backup => -30,
+            Layer::Backup | Layer::Charger => 0,
         };
         assert_eq!(entry.status, expected, "{}", entry.symbol);
     }
@@ -173,8 +181,24 @@ fn issuers_return_the_status_byte_failure_and_record_page_and_count() {
         assert_eq!(status, 11, "{guard:?}");
         assert_eq!(records[0], Event::Enter { site: guard.entry().site, target: guard.entry().address, lr: LR });
         assert_eq!(records[1], Event::Refused { site: guard.entry().site, op, kind: 0xf, layer: 3, offset, length });
+        let command = if op == PROGRAM { 0x80 } else { 0x60 };
+        assert_eq!(records[2..], [Event::Untrusted { site: guard.entry().site, command, detail: offset }]);
     }
     assert!(ram.writes.is_empty());
+}
+
+#[test]
+fn only_issuer_refusals_mark_storage_untrusted() {
+    let mut ram = Ram::default();
+    request(&mut ram, 0x3000, &[0x29, 0x21, 0x41ac_d800, 0, 0, 7, 0, 1000]);
+    ram.words.insert(TRAILER_COUNT_WORD, 1);
+    ram.words.insert(CONFIGURATION_CACHE_WORD, 0x41ac_d800);
+    ram.words.insert(0x4000_1000, 0);
+    for entry in ENTRIES {
+        let (_, records) = run(entry.guard, [0x3000, 1, 2, 3], &mut ram);
+        let untrusted = records.iter().filter(|event| matches!(event, Event::Untrusted { .. })).count();
+        assert_eq!(untrusted, usize::from(entry.layer == Layer::Issuer), "{}", entry.symbol);
+    }
 }
 
 #[test]
@@ -188,11 +212,68 @@ fn vector_write_refusal_clears_the_error_byte_as_stock_does_first() {
     assert_eq!(records[1], Event::Refused { site: 0x0391, op: PROGRAM, kind: 0xf, layer: 3, offset: 0x1_0000, length: 2 });
 }
 
-#[test]
-fn backup_refusal_returns_minus_thirty_with_key_and_value() {
+fn backup(key: u32, value: u32, mode: u32, lr: u32) -> (i32, Vec<Event>) {
+    let mut records = Records::default();
     let mut ram = Ram::default();
-    let (status, records) = run(Guard::BackupWrite, [0x05, 0xf0, 0, 0], &mut ram);
-    assert_eq!(status, -30);
-    assert_eq!(records[1], Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: 0x05f0, length: 1 });
+    let frame = Frame { args: [key, value, mode, 0], lr, stack: 0 };
+    let status = refuse(Guard::BackupWrite, &frame, &mut ram, &mut records);
     assert!(ram.writes.is_empty());
+    (status, records.0)
+}
+
+#[test]
+fn header_and_clock_writes_are_accepted_without_being_performed() {
+    // Power-off's header byte and checksum (C1Lens: (0x15, 0x00) and (0x1e, 0x95) from 0x6a6e50),
+    // and a clock counter field.
+    for (key, value) in [(0x15, 0x00), (0x1e, 0x95), (0x09, 0x80)] {
+        let (status, records) = backup(key, value, 0, 0x006a_6e50);
+        assert_eq!(status, 0, "{key:#x}");
+        assert_eq!(
+            records,
+            vec![
+                Event::Enter { site: 0x0395, target: 0x006a_59b8, lr: 0x006a_6e50 },
+                Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: key << 8 | value, length: 1 },
+            ]
+        );
+    }
+}
+
+#[test]
+fn exactly_the_three_admitted_writes_reach_stock() {
+    for (key, value, mode, lr) in
+        [(0x22, 0x00, 0, 0x0069_d210), (0x05, 0xf0, 0, 0x006a_5c90), (0x07, 0x00, 1, 0x006a_5b34), (0x07, 0x00, 1, 0x0069_d0c0)]
+    {
+        let (status, records) = backup(key, value, mode, lr);
+        assert_eq!(status, ADMIT);
+        assert_eq!(records, vec![Event::Admitted { site: 0x0395, target: 0x006a_59b8, lr }]);
+    }
+    // The same registers with another value, mode or caller are accepted, not performed: the
+    // shutdown branch's 0x68 = 0x00 at 0x69d238 and 0x68 = 0x01 at 0x69d268, 0x60 = 0xf1, bit 2 set,
+    // the bit-2 clear in mode 0, and from another caller.
+    for (key, value, mode, lr) in [
+        (0x22, 0x00, 0, 0x0069_d23c),
+        (0x22, 0x01, 0, 0x0069_d26c),
+        (0x05, 0xf1, 0, 0x006a_5c90),
+        (0x07, 0x01, 1, 0x006a_5b34),
+        (0x07, 0x00, 0, 0x006a_5b34),
+        (0x07, 0x00, 1, 0x006a_5b38),
+    ] {
+        assert_eq!(backup(key, value, mode, lr).0, 0, "{key:#x} {value:#x} {mode} {lr:#x}");
+    }
+}
+
+#[test]
+fn flash_charger_start_is_refused_with_its_only_return_and_touches_nothing() {
+    // `flash_restart_trickle_charge`'s call: the flash descriptor and duty 0x1e.
+    let mut ram = Ram::default();
+    let (status, records) = run(Guard::FlashStartOutput, [0x4089_ea5c, 0x1e, 0, 0], &mut ram);
+    assert_eq!(status, 0);
+    assert!(ram.writes.is_empty());
+    assert_eq!(
+        records,
+        vec![
+            Event::Enter { site: 0x0396, target: 0x006b_5b40, lr: LR },
+            Event::Refused { site: 0x0396, op: CHARGE, kind: 0xf, layer: 5, offset: 0x4089_ea5c, length: 0x1e },
+        ]
+    );
 }

@@ -25,10 +25,12 @@ main = do
       check "C1 image references a device writer outside a refusing binding" (not (reportFailed report))
       check "C1 image keeps the backup-write stub referenced" (null (reportLiveStubs report))
       check ("C1 image lacks persistence guards: " ++ unwords (missingGuards report)) (null (missingGuards report))
+      check ("C1 backup admissions differ from " ++ show backupAdmitted ++ ": " ++ show (reportBackupAdmitted report))
+        (reportBackupAdmitted report == Just backupAdmitted)
     ["controls", base, refused, stubCall, linkerSymbol, literal, veneer] -> do
       baseReport <- load base
       check "base bank: the live backup-write path is refused" (reportFailed baseReport)
-      check "base bank links no persistence guard" (all (\(_, _, linked) -> linked == Nothing) (reportGuards baseReport))
+      check "base bank links no persistence guard" (all (\(_, _, linked) -> linked == Nothing) (reportGuards baseReport) && reportBackupAdmitted baseReport == Nothing)
       check "base bank: the boundary stub reaches 0x6a59b8 and the file service's close reaches 0x71141c, nothing else"
         (all (\f -> null (findingRefused f) || expectedBase (writerEntry (findingWriter f)) (findingRefused f)) (reportFindings baseReport)
           && all (\entry -> refusedAt entry (const True) baseReport) [0x006a59b8, 0x0071141c])
