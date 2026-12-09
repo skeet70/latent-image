@@ -9,7 +9,7 @@ import Data.Word (Word8, Word16)
 import qualified Replacement.PowerLifecycle.Area2Oracle as A
 import qualified Replacement.RecordStore.Model as R
 import Replacement.RecordStore.Hardware (hardware)
-import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectory, doesPathExist, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>), takeFileName)
@@ -139,6 +139,63 @@ verifyCard mdir mcopy ffmpeg ffprobe card old jpeg expectedRgb (width, height) d
   check "independent ffprobe extracted JPEG both axes" (words dimensions == [show width ++ "x" ++ show height])
   putStrLn ("independent mtools retained DSCF0007.JPG and extracted DSCF0008.JPG exactly; FFmpeg decoded RGB matches; ffprobe " ++ show width ++ "x" ++ show height)
 
+data Diagnostics = Off | On | Overflow deriving (Eq)
+
+diagnosticModes :: String -> [Diagnostics]
+diagnosticModes scenario
+  | scenario `elem` ["output-deferred", "ack-refused"] = [Off, On, Overflow]
+  | otherwise = [Off]
+
+diagnosticSuffix :: Diagnostics -> String
+diagnosticSuffix Off = ""
+diagnosticSuffix On = "-diagnostics"
+diagnosticSuffix Overflow = "-overflow"
+
+diagnosticArgs :: Diagnostics -> FilePath -> [String]
+diagnosticArgs Off _ = []
+diagnosticArgs On path = ["--diagnostics", "4", path]
+diagnosticArgs Overflow path = ["--diagnostics", "1", path]
+
+completeTrace :: [String] -> [String] -> Bool
+completeTrace expected actual =
+  actual == ("clock=none retained=" ++ show (length expected) ++ " dropped=0 complete=true") : expected
+
+verifyDiagnostics :: FilePath -> String -> Diagnostics -> [FilePath] -> IO ()
+verifyDiagnostics root scenario mode endpoints = do
+  let stem selected = root </> (scenario ++ diagnosticSuffix selected)
+      tracePath = stem mode ++ "-close-trace"
+      expected = case scenario of
+        "output-deferred" ->
+          [ "owner=1 operation=1 seq=1 begin Published Saving"
+          , "owner=1 operation=1 seq=2 dispatch Deferred Saving"
+          , "owner=1 operation=1 seq=3 dispatch Published Saving"
+          , "owner=1 operation=1 seq=4 delivery Consumed Waiting"
+          ]
+        "ack-refused" ->
+          [ "owner=1 operation=1 seq=1 begin Published Saving"
+          , "owner=1 operation=1 seq=2 dispatch PublicationRefused Saving"
+          ]
+        _ -> []
+  case mode of
+    Off -> check (scenario ++ ": OFF creates no diagnostic sidecar") . not =<< doesPathExist tracePath
+    _ -> do
+      forM_ endpoints $ \suffix -> do
+        baseline <- B.readFile (stem Off ++ suffix)
+        actual <- B.readFile (stem mode ++ suffix)
+        check (scenario ++ diagnosticSuffix mode ++ ": OFF-equal complete endpoint " ++ suffix) (actual == baseline)
+      trace <- lines <$> readFile tracePath
+      if mode == On then do
+        check (scenario ++ ": complete diagnostic chronology") (completeTrace expected trace)
+        putStrLn (scenario ++ ": diagnostics complete; all six endpoints OFF-equal; clock=none; events=" ++ show (length expected))
+      else do
+        full <- lines <$> readFile (stem On ++ "-close-trace")
+        let dropped = length expected - 1
+        check (scenario ++ ": overflow preserves exact ON prefix and dropped count")
+          (trace == ["clock=none retained=1 dropped=" ++ show dropped ++ " complete=false"] ++ take 1 (drop 1 full))
+        check (scenario ++ ": incomplete trace cannot establish chronology") (not (completeTrace expected trace))
+        putStrLn (scenario ++ ": diagnostics overflow; all six endpoints OFF-equal; retained=1 dropped=" ++ show dropped ++ "; chronology refused")
+      mapM_ putStrLn trace
+
 main :: IO ()
 main = do
   [probe, mformat, mmd, mcopy, mdir, ffmpeg, ffprobe] <- getArgs >>= mapM makeAbsolute
@@ -166,7 +223,7 @@ main = do
     B.writeFile seed seedBacking
     B.writeFile prior (mediumBytes priorMedium)
     B.writeFile extraIn priorExtra
-    forM_ [("changed", True, False, False), ("equal", False, False, False),
+    let cases = [("changed", True, False, False), ("equal", False, False, False),
            ("geometry-back", False, False, False),
            ("refused", True, True, False), ("extra-refused", True, False, True),
            ("post-refused", True, False, False), ("wire-publication", True, False, False),
@@ -184,18 +241,21 @@ main = do
            ("barrier-calendar-refused", False, False, False),
            ("release-output-refused", False, False, False), ("release-registration-refused", False, False, False),
            ("release-post-refused", False, False, False), ("release-ignored-statuses", False, False, False),
-           ("release-audio-destroy-refused", False, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
+           ("release-audio-destroy-refused", False, False, False)]
+    forM_ [(entry, mode) | entry@(scenario, _, _, _) <- cases, mode <- diagnosticModes scenario] $ \((scenario, changed, refused, extraRefused), mode) -> do
       let configured = scenario == "changed"
           selectedJpeg = if configured then fullJpeg else jpeg
-      let cardOut = root </> (scenario ++ "-card.img")
-          mediumOut = root </> (scenario ++ "-medium")
-          retainedOut = root </> (scenario ++ "-retained-header")
-          readbackOut = root </> (scenario ++ "-fresh-record")
-          extraOut = root </> (scenario ++ "-extra-medium")
-          coldOut = root </> (scenario ++ "-cold-backing")
+      let runLabel = scenario ++ diagnosticSuffix mode
+          cardOut = root </> (runLabel ++ "-card.img")
+          mediumOut = root </> (runLabel ++ "-medium")
+          retainedOut = root </> (runLabel ++ "-retained-header")
+          readbackOut = root </> (runLabel ++ "-fresh-record")
+          extraOut = root </> (runLabel ++ "-extra-medium")
+          coldOut = root </> (runLabel ++ "-cold-backing")
+          tracePath = root </> (runLabel ++ "-close-trace")
           expected = oracle changed refused
           expectedBytes = mediumBytes (A.observedMedium expected)
-      putStr =<< runTool probe ["close", scenario, original, selectedJpeg, seed, prior, cardOut, mediumOut, retainedOut, extraIn, extraOut, ffmpeg, rgb]
+      putStr =<< runTool probe (["close", scenario, original, selectedJpeg, seed, prior, cardOut, mediumOut, retainedOut, extraIn, extraOut, ffmpeg, rgb] ++ diagnosticArgs mode tracePath)
       actualMedium <- B.readFile mediumOut
       check (scenario ++ ": complete actual medium matches independent Area2Oracle prior+expected effects") (actualMedium == expectedBytes)
       check (scenario ++ ": independent oracle predicts closure and legacy completion")
@@ -228,9 +288,25 @@ main = do
       if changed then do
         referenceRgb <- if configured then decodeRgb ffmpeg fullJpeg else pure expectedRgb
         let dimensions = if configured then (4896, 2760) else (416, 304)
-        verifyCard mdir mcopy ffmpeg ffprobe cardOut oldJpeg selectedJpeg referenceRgb dimensions (root </> (scenario ++ "-extracted.jpg"))
+        verifyCard mdir mcopy ffmpeg ffprobe cardOut oldJpeg selectedJpeg referenceRgb dimensions (root </> (runLabel ++ "-extracted.jpg"))
       else check "equal control creates no new card file or modification" . (== initialCard) =<< B.readFile cardOut
       putStrLn (scenario ++ ": independent ordered-close medium/record, extra page, body, sequence, DCF pair and JPEG evidence matched")
+      verifyDiagnostics root scenario mode ["-card.img", "-medium", "-extra-medium", "-retained-header", "-fresh-record", "-cold-backing"]
+    let unresolvedCard = root </> "unresolved-card.img"
+        unresolvedMedium = root </> "unresolved-medium"
+        unresolvedHeader = root </> "unresolved-header"
+        unresolvedExtra = root </> "unresolved-extra"
+        unresolvedArgs = ["close", "retirement-unresolved", original, fullJpeg, seed, prior, unresolvedCard, unresolvedMedium,
+                          unresolvedHeader, extraIn, unresolvedExtra, ffmpeg, rgb]
+        unresolvedOutputs = [unresolvedCard, unresolvedMedium, unresolvedHeader, unresolvedExtra]
+        unsupportedTrace = root </> "unresolved-close-trace"
+    putStr =<< runTool probe unresolvedArgs
+    forM_ unresolvedOutputs $ \output ->
+      check "unresolved mounted retirement does not produce a Close output" . not =<< doesPathExist output
+    (unsupported, _, _) <- readCreateProcessWithExitCode (proc probe (unresolvedArgs ++ diagnosticArgs On unsupportedTrace)) ""
+    check "diagnostics outside admitted Close cases explicitly refuses" (unsupported /= ExitSuccess)
+    forM_ (unsupportedTrace : unresolvedOutputs) $ \output ->
+      check "refused diagnostic admission publishes no output" . not =<< doesPathExist output
     let emptyMedium = root </> "empty-area2-medium"
         validHeader = header 7
         badMarker = checksumHeader (R.replace 14 (B.singleton 0x55) (B.take 15 validHeader))

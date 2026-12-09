@@ -1,12 +1,13 @@
 use super::save_fixture_support::{PreparedFrame, SavedSelection};
 use ordinary_application::ApplicationTransport;
-use xm1_save_file_machine::machine::WorkerCompletion;
-use xm1_save_portable::contract::RawStatus;
+use xm1_save_file_machine::machine::{WorkerCompletion, SaveSessionError};
+use xm1_save_portable::{contract::RawStatus, session::SessionError};
 use xm1_sector_save::{capture_save::{CaptureAdmissionOwner, CaptureError, CapturePhase, LeaseDisposition},
     frame_number_delivery::{CaptureInspection, CaptureInspectionOutcome}, mounted_application::{MountedOrdinaryApplication, MountedPickerPort}};
 use xm1_settings_storage_core::{SettingsConfiguration, mirror::{BackupDriver, NumberField, NumberFieldOutcome}};
 use xm1_vendor_protocol::{filesystem_catalog::EntryName, filesystem_runtime::SectorIo,
     filesystem_worker::PlaybackDispatchOwner, playback_browse::{PhotoReadOperation, PhotoSource}};
+use xm1_sector_save::SectorSaveError;
 #[path = "../capture_producer_fixture.rs"]
 mod producer;
 
@@ -156,4 +157,38 @@ pub(super) fn save<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: Set
     storage.verify_guards();
     println!("mounted configured capture: admitted L16:9 4896x2760; external FFmpeg resampled supplied RGB and encoded into writable slots; actual same-mount saved path {path}, {at} exact bytes and parsed SOF 4896x2760, guards and one handback");
     SavedSelection::from_capture(&observation)
+}
+
+pub(super) fn unresolved<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort>(
+    app: &mut MountedOrdinaryApplication<'_, '_, '_, '_, '_, Q, I, D, C, P>, input: Input<'_>,
+) {
+    let owner = CaptureAdmissionOwner::new();
+    let admission = owner.admit(producer::KEY).unwrap();
+    let mut storage = producer::Storage::sized(input.expected.len() + 64);
+    let (mut lease, _) = storage.reserve(&admission);
+    let mut port = producer::Port::ready(input.source, producer::KEY);
+    let issuer = PlaybackDispatchOwner::new();
+    let mut context = PreparedFrame::new(false);
+    let scan_start = producer::scan_start(input.expected).unwrap();
+    assert!(scan_start < 512 && input.expected.len() > 1024);
+    let before = *app.settings().backend_ref().live();
+    app.with_capture(admission, &mut lease, &mut port, |_, _| panic!("unresolved write must not update header"), |capture| {
+        assert!(capture.poll().unwrap() && capture.poll().unwrap());
+        let joined = capture.save_and_consume(&mut context, |_| panic!("unexpected media report"), RawStatus(2),
+            forbid_read(&issuer, &mut [0; 64])).unwrap();
+        assert_eq!(joined.inspection, CaptureInspectionOutcome::NotAttempted);
+        let observation = joined.capture;
+        assert_eq!(observation.result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
+        assert!(matches!(observation.last_completion, Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == (512 - scan_start) as u32));
+        assert!(observation.registered && observation.handle.is_some() && observation.saved_path.is_none() && observation.completion.is_none());
+        assert_eq!(capture.phase(), CapturePhase::Unresolved);
+        assert_eq!(capture.cancel(), Err(CaptureError::WrongPhase));
+    }).unwrap();
+    assert!(context.completed.is_none() && !context.advanced);
+    port.verify_configured_output((4896, 2760));
+    port.verify_finalized();
+    assert_eq!(app.settings().backend_ref().live(), &before);
+    assert_eq!(lease.disposition(), LeaseDisposition::Unresolved);
+    assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+    println!("mounted retirement unresolved control: actual configured JPEG short write after 512 transferred bytes; no save completion, reader, header update or producer handback");
 }

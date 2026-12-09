@@ -130,6 +130,7 @@ struct Binding { output: BoundOutput, claim: RenderClaim, invalidated: Option<In
 pub struct OrdinaryRenderer { graphics: GraphicsContext, pending: Option<Binding> }
 impl OrdinaryRenderer {
     pub fn new(graphics: GraphicsContext) -> Self { Self { graphics, pending: None } }
+    pub fn is_fresh(&self) -> bool { self.pending.is_none() && self.graphics.is_fresh() }
     pub fn pending(&self) -> Option<BoundOutput> { self.pending.as_ref().map(|binding| binding.output) }
 
     pub fn render<'assets, A: RenderSession, V: ViewSource<'assets, A::RenderSettings>, B: DrawBackend>(
@@ -246,6 +247,19 @@ impl OrdinaryRenderer {
     pub fn acknowledge_detached(&mut self, surface: SurfaceId, context: ContextId) -> Result<CloseState, ContextError> {
         self.graphics.acknowledge_detached(surface, context)?;
         Ok(self.graphics.close_state())
+    }
+    /// A detach must cover the most recent potentially acquired frame on
+    /// this surface. After close, queued frames are all submitted (possibly
+    /// uncertain), and an older scanning frame cannot release newer work.
+    pub fn acknowledge_detached_member(&mut self, member: SurfaceFrame) -> Result<CloseState, ContextError> {
+        use render_commands::publisher::BufferState;
+        let publisher = self.graphics.surface(member.surface)?;
+        let latest = publisher.states().into_iter().filter_map(|state| match state {
+            BufferState::Queued(frame) | BufferState::Scanning(frame) => Some(frame),
+            _ => None,
+        }).max();
+        if latest != Some(member.frame) { return Err(ContextError::UnknownMember); }
+        self.acknowledge_detached(member.surface, member.frame.context())
     }
     pub fn release(&mut self, surface: SurfaceId) -> Result<[&'static mut [u8]; 2], ContextError> { self.graphics.release(surface) }
 }

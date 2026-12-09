@@ -17,7 +17,8 @@ use ordinary_application::{ApplicationTransport, ExternalServiceAccess, Iteratio
     RenderSession, RenderTarget, RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
 use ordinary_picker::{self as controller, picker::{self, PickerAction, PickerNode}};
 use ordinary_render::{BoundOutput, JoinError, OrdinaryRenderer, RenderError, ViewSource};
-use render_commands::{DrawCommand, context::{DrawBackend, OutputMode, SurfaceFrame}, producer::RowView, publisher::SubmissionError};
+use render_commands::{DrawCommand, SurfaceId, context::{ContextError, DrawBackend, OutputMode, SurfaceFrame},
+    producer::RowView, publisher::{CloseState, DrainState, SubmissionError}};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::KeyPublicationSink};
 use xm1_power_lifecycle::record_task43_application::{ApplicationDispatcher, ApplicationGate, ApplicationMarker,
     EarlyApplicationBuffer, HistoryReplay, InvalidHistoryCount};
@@ -57,6 +58,16 @@ pub enum EntryRefusal {
     Navigation(controller::Fault),
     Rejected(StageKind),
     WrongPicker,
+    RendererNotFresh,
+}
+
+/// A refused entry returns the caller's exact graphics resource owner,
+/// including any pre-existing work; it has not been silently adopted.
+pub struct RejectedEntry { pub reason: EntryRefusal, pub renderer: OrdinaryRenderer }
+impl core::fmt::Debug for RejectedEntry {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RejectedEntry").field("reason", &self.reason).finish_non_exhaustive()
+    }
 }
 
 struct MountState<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C> {
@@ -155,6 +166,7 @@ impl<I: SectorIo, D, C, P, T: IterationPorts<P>> IterationPorts<MountedMenuServi
 /// slots. Ports receive only retained services, not the mounted service bundle.
 pub struct MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I: SectorIo, D, C, P> {
     actor: OrdinaryApplication<'t, Q, MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P>>,
+    renderer: OrdinaryRenderer,
 }
 impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort>
     MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I, D, C, P> {
@@ -162,7 +174,18 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     /// loaded storage and explicit stage identities; no cold boot is inferred.
     pub fn open_picker(storage: &'s mut MountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
         configuration: &'t C, entry: PickerEntry<'t>, port: P, history: EarlyApplicationBuffer<'t>,
-        dispatcher: ApplicationDispatcher, transport: Q, iteration: &mut impl IterationPorts<P>) -> Result<Self, EntryRefusal> {
+        dispatcher: ApplicationDispatcher, transport: Q, renderer: OrdinaryRenderer, iteration: &mut impl IterationPorts<P>) -> Result<Self, RejectedEntry> {
+        if !renderer.is_fresh() { return Err(RejectedEntry { reason: EntryRefusal::RendererNotFresh, renderer }); }
+        match Self::initialize_actor(storage, worker, configuration, entry, port, history, dispatcher, transport, iteration) {
+            Ok(actor) => Ok(Self { actor, renderer }),
+            Err(reason) => Err(RejectedEntry { reason, renderer }),
+        }
+    }
+
+    fn initialize_actor(storage: &'s mut MountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
+        configuration: &'t C, entry: PickerEntry<'t>, port: P, history: EarlyApplicationBuffer<'t>,
+        dispatcher: ApplicationDispatcher, transport: Q, iteration: &mut impl IterationPorts<P>)
+        -> Result<OrdinaryApplication<'t, Q, MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P>>, EntryRefusal> {
         if StageKind::parse(entry.open.kind) != Some(StageKind::Open) || StageKind::parse(entry.push.kind) != Some(StageKind::Push) {
             return Err(EntryRefusal::WrongStage);
         }
@@ -184,9 +207,8 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
             .is_none_or(|selection| selection.class.get() != u32::from(rule.size_property.get())) {
             return Err(EntryRefusal::WrongPicker);
         }
-        let actor = OrdinaryApplication::from_initialized(history, dispatcher, transport, services,
-            entry.tree, entry.tables, entry.picker, engine, visit, &mut IterationBridge(iteration));
-        Ok(Self { actor })
+        Ok(OrdinaryApplication::from_initialized(history, dispatcher, transport, services,
+            entry.tree, entry.tables, entry.picker, engine, visit, &mut IterationBridge(iteration)))
     }
 
     pub fn install_default(&mut self) { self.actor.install_default(); }
@@ -205,47 +227,93 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     pub fn profile_pair(&self) -> NumberPair { read_header_pair(self.settings().backend_ref()) }
 
     pub fn render_output<'assets, V: ViewSource<'assets, MountedSettings<'a, D>>, B: DrawBackend>(
-        &mut self, renderer: &mut OrdinaryRenderer, mode: OutputMode, view: &mut V,
+        &mut self, mode: OutputMode, view: &mut V,
         rows: &mut [RowView<'assets>], commands: &mut [DrawCommand<'assets>], backend: &mut B,
     ) -> Result<BoundOutput, RenderError<V::Error, B::Error>> {
-        renderer.render(&mut MountedRenderSession(self), mode, view, rows, commands, backend)
+        self.renderer.render(&mut MountedRenderSession(&mut self.actor), mode, view, rows, commands, backend)
     }
-    pub fn submit_render_member<E>(&mut self, renderer: &mut OrdinaryRenderer, member: SurfaceFrame,
-        submit: impl FnOnce(SurfaceFrame, &[u8]) -> Result<(), SubmissionError<E>>,
+    pub fn submit_render_member<E>(&mut self, member: SurfaceFrame,
+        submit: impl FnOnce(SurfaceAttachment, &[u8]) -> Result<(), SubmissionError<E>>,
     ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
-        renderer.submit_member(&MountedRenderSession(self), member, submit)
+        let owner = self.actor.render_owner();
+        self.renderer.submit_member(&MountedRenderSession(&mut self.actor), member,
+            |member, bytes| submit(SurfaceAttachment { owner, member }, bytes))
     }
-    pub fn acknowledge_render_member(&mut self, renderer: &mut OrdinaryRenderer, member: SurfaceFrame)
+    pub fn acknowledge_render_member(&mut self, member: SurfaceFrame)
         -> Result<Option<RendererAcknowledgement>, JoinError> {
-        renderer.acknowledge(&mut MountedRenderSession(self), member)
+        self.renderer.acknowledge(&mut MountedRenderSession(&mut self.actor), member)
     }
-    pub fn cancel_render(&mut self, renderer: &mut OrdinaryRenderer) -> Result<(), JoinError> {
-        renderer.cancel(&mut MountedRenderSession(self))
+    pub fn cancel_render(&mut self) -> Result<(), JoinError> {
+        self.renderer.cancel(&mut MountedRenderSession(&mut self.actor))
     }
-    /// Terminal handoff of the original storage borrow. This proves neither
-    /// media/display drain nor Close completion; the caller runs that owner.
-    pub fn into_storage(self) -> &'s mut MountedSettings<'a, D> {
+    /// Consume normal work access and close the exact bound graphics owner.
+    /// This is not the independent settings Close barrier or a physical Off.
+    pub fn begin_retirement(mut self) -> RetiringMountedApplication<'s, 'a, 'w, 'm, 't, Q, I, D, C, P> {
+        self.renderer.close();
+        RetiringMountedApplication { actor: self.actor, renderer: self.renderer }
+    }
+}
+
+/// Identity issued only in the actual validated presentation callback. The
+/// external presenter retains it if scanout may have acquired the frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SurfaceAttachment { owner: RenderOwner, member: SurfaceFrame }
+impl SurfaceAttachment {
+    pub const fn member(self) -> SurfaceFrame { self.member }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetirementBlocker { GraphicsPending, NumberedSaveOutstanding }
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DetachmentError { ForeignOwner, WrongSurface, Graphics(ContextError) }
+
+/// Only the actual renderer's matching detachment/retained buffers remain
+/// accessible; normal actor, capture, render and numbering access is fenced.
+#[must_use]
+pub struct RetiringMountedApplication<'s, 'a, 'w, 'm, 't, Q, I: SectorIo, D, C, P> {
+    actor: OrdinaryApplication<'t, Q, MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P>>,
+    renderer: OrdinaryRenderer,
+}
+
+impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort>
+    RetiringMountedApplication<'s, 'a, 'w, 'm, 't, Q, I, D, C, P> {
+    pub fn close_state(&self) -> CloseState { self.renderer.close_state() }
+    pub fn drain_state(&self) -> DrainState { self.renderer.drain_state() }
+    /// The external presenter reports actual detachment of this whole surface,
+    /// including pending submissions, with its retained attachment identity.
+    pub fn acknowledge_detached(&mut self, surface: SurfaceId, attachment: SurfaceAttachment) -> Result<CloseState, DetachmentError> {
+        if attachment.owner != self.actor.render_owner() { return Err(DetachmentError::ForeignOwner); }
+        if attachment.member.surface != surface { return Err(DetachmentError::WrongSurface); }
+        self.renderer.acknowledge_detached_member(attachment.member).map_err(DetachmentError::Graphics)
+    }
+    pub fn reclaim(&mut self, surface: SurfaceId) -> Result<[&'static mut [u8]; 2], ContextError> { self.renderer.release(surface) }
+    /// Refusal returns the same owner, including its unresolved worker borrow.
+    pub fn try_finish(self) -> Result<&'s mut MountedSettings<'a, D>, (Self, RetirementBlocker)> {
+        if self.renderer.close_state() != CloseState::Released { return Err((self, RetirementBlocker::GraphicsPending)); }
+        if self.actor.settings().mount.frames.has_outstanding_numbered_save() {
+            return Err((self, RetirementBlocker::NumberedSaveOutstanding));
+        }
         let MountedMenuServices { mount, .. } = self.actor.into_services();
         let MountState { storage, frames, .. } = mount;
         drop(frames);
-        storage
+        Ok(storage)
     }
 }
 
 struct MountedRenderSession<'r, 's, 'a, 'w, 'm, 't, Q, I: SectorIo, D, C, P>(
-    &'r mut MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I, D, C, P>);
+    &'r mut OrdinaryApplication<'t, Q, MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P>>);
 
 impl<'a, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> RenderSession
     for MountedRenderSession<'_, '_, 'a, '_, '_, '_, Q, I, D, C, P> {
     type RenderSettings = MountedSettings<'a, D>;
-    fn render_owner(&self) -> RenderOwner { self.0.actor.render_owner() }
+    fn render_owner(&self) -> RenderOwner { self.0.render_owner() }
     fn render_target(&self) -> Option<RenderTarget<'_, Self::RenderSettings>> {
-        self.0.actor.render_target().map(|target| target.map_settings(|services| &*services.mount.storage))
+        self.0.render_target().map(|target| target.map_settings(|services| &*services.mount.storage))
     }
-    fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim> { self.0.actor.claim_render(request) }
-    fn release_render_claim(&mut self, claim: RenderClaim) -> bool { self.0.actor.release_render_claim(claim) }
+    fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim> { self.0.claim_render(request) }
+    fn release_render_claim(&mut self, claim: RenderClaim) -> bool { self.0.release_render_claim(claim) }
     fn acknowledge_claimed_render(&mut self, claim: RenderClaim) -> Option<RendererAcknowledgement> {
-        self.0.actor.acknowledge_claimed_render(claim)
+        self.0.acknowledge_claimed_render(claim)
     }
 }
 impl<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> KeyPublicationSink

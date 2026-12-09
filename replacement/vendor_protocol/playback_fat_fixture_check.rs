@@ -24,7 +24,7 @@ mod save_fixture_support;
 mod profile_fixture;
 mod profile_fixture_support;
 mod capture_handoff_fixture;
-use save_fixture_support::{PreparedFrame, Profile, save_one};
+use save_fixture_support::{FailingVolume, PreparedFrame, Profile, save_one};
 
 struct Frame {
     name: EntryName,
@@ -570,31 +570,6 @@ fn numbering_controls(image: &mut [u8], layout: Layout, operation: &str) {
             assert_eq!(worker.catalog().resolve(&path).unwrap(), original);
         }
         _ => unreachable!(),
-    }
-}
-
-struct FailingVolume<'a> {
-    medium: HostVolume<'a>,
-    first_data: &'a [u8],
-    fail_write: Option<&'a [u8]>,
-    seen_first: bool,
-    fail_flush: bool,
-    refused: bool,
-}
-impl SectorIo for FailingVolume<'_> {
-    fn sector_bytes(&self) -> u16 { self.medium.sector_bytes() }
-    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> { self.medium.read(sector, output) }
-    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
-        if self.seen_first && self.fail_write == Some(bytes) {
-            self.refused = true;
-            return Err(FormatError::Write);
-        }
-        if bytes == self.first_data { self.seen_first = true; }
-        self.medium.write(sector, bytes)
-    }
-    fn flush(&mut self) -> Result<(), FormatError> {
-        if self.fail_flush && self.seen_first { self.refused = true; return Err(FormatError::Flush); }
-        self.medium.flush()
     }
 }
 
