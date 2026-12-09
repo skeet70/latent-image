@@ -1,13 +1,14 @@
 -- | The schema-1 `XM1_TRACE` structure of `replacement/trace/src/lib.rs`, as bytes.
 module Replacement.Trace.Layout
-  ( traceMagic, panicMagic, traceSchema, traceBytes, recordBytes, coreCount
+  ( traceMagic, panicMagic, exceptionMagic, traceSchema, traceBytes, recordBytes, coreCount
   , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
+  , exceptionOffset, exceptionStride
   , siteBudget
-  , Header (..), Status (..), PanicRecord (..), Record (..)
-  , parseHeader, parseStatuses, parsePanics, parseRecord
-  , Kind (..), kindFromByte, kindName
+  , Header (..), Status (..), PanicRecord (..), ExceptionRecord (..), Record (..)
+  , parseHeader, parseStatuses, parsePanics, parseExceptions, parseRecord
+  , Kind (..), kindFromByte, kindName, exceptionTypeName
   , lapOf, wrappingAccepted, counterName
   , word32At, word16At
   ) where
@@ -16,13 +17,14 @@ import Data.Bits (shiftL, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Word (Word8, Word16, Word32)
 
-traceMagic, panicMagic, traceSchema :: Word32
+traceMagic, panicMagic, exceptionMagic, traceSchema :: Word32
 traceMagic = 0x52544d58
 panicMagic = 0x4e504d58
+exceptionMagic = 0x58454d58
 traceSchema = 1
 
 traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase :: Int
-traceBytes = 0x6840
+traceBytes = 0x68c0
 recordBytes = 16
 coreCount = 2
 keepCapacity = 384
@@ -57,6 +59,11 @@ censusSecondBase = 887
 censusModalBase = 961
 censusBits = 7104
 censusWords = (censusBits + 31) `div` 32
+
+-- | Per-core CPU exception records (`ExceptionRecord`), core 0 first.
+exceptionOffset, exceptionStride :: Int
+exceptionOffset = 0x6830
+exceptionStride = 0x40
 
 -- | Records per budgeted site, core and boot that reach the rings (`SITE_BUDGET`).
 siteBudget :: Word32
@@ -120,6 +127,29 @@ parsePanics bytes =
   [ PanicRecord (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7)
   | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * panicStride + 4 * i) ]
 
+-- | A core's first CPU exception that reached stock's dispatcher, the count of every one, and the
+-- hook's state (`ExceptionRecord` in replacement/trace/src/lib.rs).
+data ExceptionRecord = ExceptionRecord
+  { exceptionMagicWord, exceptionCount, exceptionClock, exceptionType, exceptionPc, exceptionLr, exceptionSp
+  , exceptionSpsr, exceptionFsr, exceptionFar, exceptionInstruction, exceptionCpsr, exceptionHook, exceptionActive
+  , exceptionSkipped, exceptionInstalled :: Word32 }
+  deriving (Eq, Show)
+
+parseExceptions :: B.ByteString -> [ExceptionRecord]
+parseExceptions bytes =
+  [ ExceptionRecord (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14) (w 15)
+  | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * exceptionStride + 4 * i) ]
+
+-- | The `type` stock's exception dispatcher was entered with (`exception` in lib.rs).
+exceptionTypeName :: Word32 -> String
+exceptionTypeName kind = case kind of
+  1 -> "undefined-instruction"
+  2 -> "svc-report"
+  3 -> "prefetch-abort"
+  4 -> "data-abort"
+  5 -> "reserved-vector"
+  _ -> "type " ++ show kind
+
 data Record = Record
   { recordClock :: Word32, recordSite :: Word16, recordKindByte :: Word8, recordContext :: Word8
   , recordWord0, recordWord1 :: Word32
@@ -130,12 +160,12 @@ parseRecord bytes = Record (word32At bytes 0) (word16At bytes 4) (B.index bytes 
 
 data Kind
   = RetainedEnter | RetainedReturn | PeerPost | PeerRefused | PersistRefused | Halt | HeapRefusal | Panic
-  | CompletionTimeout | Milestone | KernelPost | StorageUntrusted
+  | CompletionTimeout | Milestone | KernelPost | StorageUntrusted | Exception
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 kindFromByte :: Word8 -> Maybe Kind
 kindFromByte byte
-  | byte >= 1 && byte <= 12 = Just (toEnum (fromIntegral byte - 1))
+  | byte >= 1 && byte <= 13 = Just (toEnum (fromIntegral byte - 1))
   | otherwise = Nothing
 
 kindName :: Kind -> String
@@ -152,6 +182,7 @@ kindName kind = case kind of
   Milestone -> "milestone"
   KernelPost -> "kernel-post"
   StorageUntrusted -> "storage-untrusted"
+  Exception -> "exception"
 
 lapOf :: Integer -> Word8
 lapOf index = fromIntegral ((index `div` fromIntegral wrapCapacity) .&. 1)

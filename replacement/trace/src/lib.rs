@@ -3,8 +3,8 @@
 
 //! Interface telemetry for the C1 bank (schema 1): one fixed structure, `XM1_TRACE`, with a header,
 //! per-core status words, per-core panic records, per core a keep-first ring, a wrapping ring and a
-//! saturating counter table, and per core a dispatch census bitmap. Records are 16 bytes; a reader
-//! drops a slot whose kind is zero.
+//! saturating counter table, per core a dispatch census bitmap, and per-core CPU exception records.
+//! Records are 16 bytes; a reader drops a slot whose kind is zero.
 //! No locks and no allocation; every entry point is callable from interrupt context.
 //!
 //! The two cores' L1 data caches are not coherent (`replacement/embassy_platform/src/platform.rs`),
@@ -34,6 +34,8 @@ mod tests;
 pub const MAGIC: u32 = u32::from_le_bytes(*b"XMTR");
 /// Written last, after the panic record's other words.
 pub const PANIC_MAGIC: u32 = u32::from_le_bytes(*b"XMPN");
+/// Written last, after the exception record's other words.
+pub const EXCEPTION_MAGIC: u32 = u32::from_le_bytes(*b"XMEX");
 pub const SCHEMA: u32 = 1;
 pub const RECORD_BYTES: u32 = 16;
 pub const CORES: usize = 2;
@@ -130,8 +132,13 @@ pub const fn census_bit(set: CensusSet, table: u16, index: u16) -> Option<u16> {
 
 /// Byte offset of core 0's census words; core 1's follow.
 pub const CENSUS_OFFSET: u32 = 0x6140;
-pub const XM1_TRACE_BYTES: usize = 0x6840;
+/// Byte offset of core 0's exception record; core 1's follows.
+pub const EXCEPTION_OFFSET: u32 = 0x6830;
+pub const EXCEPTION_STRIDE: u32 = 0x40;
+pub const XM1_TRACE_BYTES: usize = 0x68c0;
 const _: () = assert!(core::mem::size_of::<Xm1Trace>() == XM1_TRACE_BYTES);
+const _: () = assert!(core::mem::offset_of!(Xm1Trace, exception) == EXCEPTION_OFFSET as usize);
+const _: () = assert!(core::mem::size_of::<ExceptionRecord>() == EXCEPTION_STRIDE as usize);
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -149,6 +156,8 @@ pub enum Kind {
     KernelPost = 11,
     /// A NAND command issuer refused a request the request layer did not stop: (command, detail).
     StorageUntrusted = 12,
+    /// A CPU exception reached stock's dispatcher: (pc, type << 24 | fault status bits 0..23).
+    Exception = 13,
 }
 
 impl Kind {
@@ -166,6 +175,7 @@ impl Kind {
             10 => Kind::Milestone,
             11 => Kind::KernelPost,
             12 => Kind::StorageUntrusted,
+            13 => Kind::Exception,
             _ => return None,
         })
     }
@@ -195,6 +205,50 @@ pub mod milestone {
 pub mod persist {
     pub const PROGRAM: u8 = 1;
     pub const ERASE: u8 = 2;
+}
+
+/// The `type` stock's exception dispatcher `kernel_exception_dispatch` (loader A `0x40cac`, loader
+/// B `0xd0cac`; x70view c44204c8c1 kernel0/src/irq/exception_dispatch.c:39-58, exact) is entered
+/// with: `mov r0, #n` in each loader's vector bodies (loader-40000 bytes `0x40110`, `0x401ec`,
+/// `0x4013c`, `0x4015c`, `0x40178`) and in image 4's abort handlers (`0x61c784` 3, `0x61c838` 4).
+pub mod exception {
+    /// Undefined instruction that is not a lazy VFP switch: vector `+0x100` through
+    /// `vfp_switch_owner` `0x42420`, which returns without the dispatcher for a VFP switch.
+    pub const UNDEFINED: u32 = 1;
+    /// `svc` with a nonzero comment (vector `+0x1b4`), stock's fatal report, e.g. `svc #0x1010`
+    /// from `__aeabi_uidiv`'s division by zero (`0x4d978`).
+    pub const SVC_REPORT: u32 = 2;
+    /// Prefetch abort: vector `+0x128`, or image 4's `0x61c73c` for any fault that is not a
+    /// permission fault in a loaded overlay segment (those it pages in and retries).
+    pub const PREFETCH_ABORT: u32 = 3;
+    /// Data abort: vector `+0x148`, or image 4's `0x61c7f0`, with the same overlay exclusion.
+    pub const DATA_ABORT: u32 = 4;
+    /// The reserved vector `0x14` (`+0x168`).
+    pub const RESERVED: u32 = 5;
+}
+
+/// One CPU exception as the hook on stock's dispatcher saw it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Exception {
+    /// The dispatcher's `type` ([`exception`]).
+    pub kind: u32,
+    /// The frame's return address as the dispatcher passed it: the faulting instruction for an
+    /// undefined instruction and an ARM-state abort, the instruction after the `svc` for type 2.
+    pub pc: u32,
+    /// LR and SP of the interrupted mode (System for User); the exception mode's own when the
+    /// interrupted mode is the same mode (`spsr & 0x1f == cpsr & 0x1f`), 0 for an invalid mode.
+    pub lr: u32,
+    pub sp: u32,
+    /// The interrupted status word.
+    pub spsr: u32,
+    /// DFSR and DFAR for a data abort, IFSR and IFAR for a prefetch abort, else 0.
+    pub fsr: u32,
+    pub far: u32,
+    /// The undefined instruction at `pc`, or the `svc` before it; 0 otherwise. A Thumb 32-bit
+    /// instruction is first halfword << 16 | second.
+    pub instruction: u32,
+    /// CPSR in the hook: the exception mode.
+    pub cpsr: u32,
 }
 
 /// Word 0 of `PeerPost` and `PeerRefused`.
@@ -403,6 +457,63 @@ struct PanicRecord {
     core: AtomicU32,
 }
 
+impl ExceptionRecord {
+    const fn new() -> Self {
+        const ZERO: AtomicU32 = AtomicU32::new(0);
+        Self {
+            magic: ZERO,
+            count: ZERO,
+            clock: ZERO,
+            kind: ZERO,
+            pc: ZERO,
+            lr: ZERO,
+            sp: ZERO,
+            spsr: ZERO,
+            fsr: ZERO,
+            far: ZERO,
+            instruction: ZERO,
+            cpsr: ZERO,
+            hook: ZERO,
+            active: ZERO,
+            skipped: ZERO,
+            installed: ZERO,
+        }
+    }
+
+    fn words(&self) -> [&AtomicU32; 16] {
+        [
+            &self.magic, &self.count, &self.clock, &self.kind, &self.pc, &self.lr, &self.sp, &self.spsr, &self.fsr, &self.far,
+            &self.instruction, &self.cpsr, &self.hook, &self.active, &self.skipped, &self.installed,
+        ]
+    }
+}
+
+/// A core's first CPU exception (magic last), the count of every one, and the exception hook's state.
+#[repr(C)]
+struct ExceptionRecord {
+    magic: AtomicU32,
+    /// Every hook call on this core, saturating.
+    count: AtomicU32,
+    clock: AtomicU32,
+    kind: AtomicU32,
+    pc: AtomicU32,
+    lr: AtomicU32,
+    sp: AtomicU32,
+    spsr: AtomicU32,
+    fsr: AtomicU32,
+    far: AtomicU32,
+    instruction: AtomicU32,
+    cpsr: AtomicU32,
+    /// The stock hook the installation found in this core's loader word and the hook chains to.
+    hook: AtomicU32,
+    /// 1 while this core's hook records; a call that finds it set records nothing.
+    active: AtomicU32,
+    /// Calls that found `active` set (an exception inside the hook).
+    skipped: AtomicU32,
+    /// 1 once the hook is installed for this core.
+    installed: AtomicU32,
+}
+
 #[repr(C, align(32))]
 struct Rings<const K: usize, const W: usize, const C: usize> {
     keep: [Slot; K],
@@ -418,6 +529,7 @@ pub struct Trace<const K: usize, const W: usize, const C: usize> {
     panic: [PanicRecord; CORES],
     cores: [Rings<K, W, C>; CORES],
     census: [[AtomicU32; CENSUS_WORDS]; CORES],
+    exception: [ExceptionRecord; CORES],
 }
 
 /// A saturating increment by plain load and store; the caller is the cell's only writer.
@@ -489,6 +601,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             panic: [PANIC, PANIC],
             cores: [const { Rings { keep: [const { Slot::new() }; K], wrap: [const { Slot::new() }; W], counters: zeros() } }; CORES],
             census: [const { zeros() }; CORES],
+            exception: [const { ExceptionRecord::new() }; CORES],
         }
     }
 
@@ -651,6 +764,83 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         self.write(core, Record { clock, site: 0, kind: Kind::Panic as u8, context: task, words: [pc, lr] });
     }
 
+    /// Records that `core`'s loader word now names the exception hook, which chains to `previous`.
+    pub fn set_exception_hook(&self, core: usize, previous: u32) {
+        let record = &self.exception[core % CORES];
+        record.hook.store(previous, Ordering::Relaxed);
+        record.installed.store(1, Ordering::Release);
+    }
+
+    /// The stock hook `core`'s exception hook chains to; 0 when there is none.
+    pub fn exception_hook(&self, core: usize) -> u32 { self.exception[core % CORES].hook.load(Ordering::Acquire) }
+
+    pub fn exception_installed(&self, core: usize) -> bool { self.exception[core % CORES].installed.load(Ordering::Acquire) != 0 }
+
+    /// Starts recording an exception on `core`; false when a recording is in progress there (an
+    /// exception inside the hook), which is counted and skipped.
+    pub fn enter_exception(&self, core: usize) -> bool {
+        let record = &self.exception[core % CORES];
+        if record.active.load(Ordering::Relaxed) != 0 {
+            saturating_increment(&record.count);
+            saturating_increment(&record.skipped);
+            return false;
+        }
+        record.active.store(1, Ordering::Relaxed);
+        true
+    }
+
+    pub fn leave_exception(&self, core: usize) { self.exception[core % CORES].active.store(0, Ordering::Release); }
+
+    /// Counts an exception on `core`. The first fills the record (magic last), later ones only
+    /// count; the first `SITE_BUDGET` of the boot also go to the ring as `Exception` records once
+    /// the header exists.
+    pub fn exception(&self, core: usize, clock: u32, context: u8, exception: &Exception) -> Option<Placement> {
+        let core = core % CORES;
+        let record = &self.exception[core];
+        if record.magic.load(Ordering::Relaxed) != EXCEPTION_MAGIC {
+            record.clock.store(clock, Ordering::Relaxed);
+            record.kind.store(exception.kind, Ordering::Relaxed);
+            record.pc.store(exception.pc, Ordering::Relaxed);
+            record.lr.store(exception.lr, Ordering::Relaxed);
+            record.sp.store(exception.sp, Ordering::Relaxed);
+            record.spsr.store(exception.spsr, Ordering::Relaxed);
+            record.fsr.store(exception.fsr, Ordering::Relaxed);
+            record.far.store(exception.far, Ordering::Relaxed);
+            record.instruction.store(exception.instruction, Ordering::Relaxed);
+            record.cpsr.store(exception.cpsr, Ordering::Relaxed);
+            fence(Ordering::Release);
+            record.magic.store(EXCEPTION_MAGIC, Ordering::Relaxed);
+        }
+        saturating_increment(&record.count);
+        if record.count.load(Ordering::Relaxed) > SITE_BUDGET || self.header.magic.load(Ordering::Acquire) != MAGIC {
+            return None;
+        }
+        let words = [exception.pc, exception.kind << 24 | exception.fsr & 0x00ff_ffff];
+        Some(self.write(core, Record { clock, site: 0, kind: Kind::Exception as u8, context, words }))
+    }
+
+    /// `core`'s exception count and, once one was recorded, the first one with its clock.
+    pub fn exception_record(&self, core: usize) -> (u32, Option<(u32, Exception)>) {
+        let record = &self.exception[core % CORES];
+        let count = record.count.load(Ordering::Relaxed);
+        if record.magic.load(Ordering::Acquire) != EXCEPTION_MAGIC {
+            return (count, None);
+        }
+        let word = |cell: &AtomicU32| cell.load(Ordering::Relaxed);
+        let exception = Exception {
+            kind: word(&record.kind),
+            pc: word(&record.pc),
+            lr: word(&record.lr),
+            sp: word(&record.sp),
+            spsr: word(&record.spsr),
+            fsr: word(&record.fsr),
+            far: word(&record.far),
+            instruction: word(&record.instruction),
+            cpsr: word(&record.cpsr),
+        };
+        (count, Some((word(&record.clock), exception)))
+    }
+
     /// Calls `accept` with every record of `core` a reader on another core may trust: keep-first
     /// slots below the committed count read first, in index order, then the wrapping ring by absolute
     /// index. A wrapping slot is accepted only when its write finished before the first read of the
@@ -733,7 +923,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             put(&[0; 32][..padding]);
         }
         self.census.iter().flatten().for_each(|cell| put(&word(cell)));
-        let padding = core::mem::size_of::<Self>() - core::mem::offset_of!(Self, census) - core::mem::size_of_val(&self.census);
+        self.exception.iter().flat_map(ExceptionRecord::words).for_each(|cell| put(&word(cell)));
+        let padding = core::mem::size_of::<Self>() - core::mem::offset_of!(Self, exception) - core::mem::size_of_val(&self.exception);
         put(&[0; 32][..padding]);
         at
     }
@@ -758,7 +949,7 @@ pub fn wrapping_accepted(before: u32, reached: u32, capacity: u32) -> core::ops:
 
 mod target;
 #[cfg(target_arch = "arm")]
-pub use target::{prepare, registers};
+pub use target::{install_exception_hooks, prepare, registers};
 pub use target::{current_core, mode_context, XM1_TRACE};
 use target::{clock, masked, ready, trace};
 
