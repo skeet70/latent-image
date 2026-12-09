@@ -760,7 +760,10 @@ admit union elfBytes bin symbolsBytes disasm sectionsBytes = do
     require (A.decode (entryAddress entry) (wordAt admitted (entryAddress entry))
              == A.Branch (A.Cond 14) False (F.symbolAddress body))
       (EntryBranchMismatch (entryVeneer entry) (entryAddress entry) (F.symbolAddress body))
-  marker <- either (const (Left SafetyMarkerInvalid)) Right (F.lookupSymbol symbols "XM1_REQUIRES_LENS_SAFETY_CONTRACT")
+  -- Root builds its lens admission from exactly one linked marker: the emulator bank's, or C1's.
+  marker <- case [marker | name <- ["XM1_REQUIRES_LENS_SAFETY_CONTRACT", "XM1_LENS_ABSENT_ONLY"], Right marker <- [F.lookupSymbol symbols name]] of
+    [marker] -> Right marker
+    _ -> Left SafetyMarkerInvalid
   require (F.symbolSize marker == 4 && wordAt admitted (F.symbolAddress marker) == 1) SafetyMarkerInvalid
   forM_ (zip [0 :: Int ..] machineLengths) $ \(index, lengths) -> do
     let wordOf array =
