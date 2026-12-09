@@ -14,13 +14,14 @@ import Data.Word (Word32, Word8)
 import Replacement.SessionConditions
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
 import System.Environment (getArgs)
-import System.Exit (exitFailure)
+import System.Exit (ExitCode (..), exitFailure)
+import System.Process (readProcessWithExitCode)
 import System.FilePath (takeDirectory, (</>))
 import System.Posix.Process (getProcessID)
 
 main :: IO ()
 main = do
-  [tablePath, planPath] <- getArgs
+  [tablePath, planPath, binary] <- getArgs
   table <- readTable tablePath
   failures <- newIORef (0 :: Int)
   let check name ok = unless ok (putStrLn ("FAIL " ++ name) >> modifyIORef' failures (+ 1))
@@ -68,6 +69,9 @@ main = do
   forM_ [0, 1] $ \n -> writePass root n (synthetic confirmed 0 1 offValue onValue)
   loaded <- loadPasses confirmed root
   check "two passes load" (map fst loaded == [0, 1] && all (passMet . decodePass confirmed . snd) loaded)
+  (code, out, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+  check "check exits 0 on all-off captures" (code == ExitSuccess)
+  check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
   B.writeFile (root </> captureName 1 (windowAddress (windows !! 1))) (B.replicate 3 0)
   short <- try (loadPasses confirmed root) :: IO (Either SomeException [(Int, Pass)])
   check "a capture shorter than its window stops" (either (const True) (const False) short)

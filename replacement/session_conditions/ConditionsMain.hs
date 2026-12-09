@@ -27,6 +27,7 @@ main = do
       results <- mapM (report table) passes
       let met = and results
       putStrLn ("session-1 conditions: " ++ (if met then "MET" else "NOT MET") ++ " (" ++ show (length passes) ++ " pass(es))")
+      putStrLn bootEndReminder
       if met then pure () else exitWith (ExitFailure 1)
     _ -> hPutStrLn stderr "usage: session-conditions plan TABLE OUT_PLAN | check TABLE READ_RAM_DIR" >> exitFailure
 

@@ -20,6 +20,7 @@ module Replacement.SessionConditions
   , loadPasses
   , decodePass
   , passMet
+  , bootEndReminder
   ) where
 
 import Data.Aeson (FromJSON (..), Value, object, withObject, (.:), (.=))
@@ -187,3 +188,12 @@ decodePass table (Pass windows) = Outcome selector active (map row (tableSetting
 
 passMet :: Outcome -> Bool
 passMet = all (\(_, _, _, _, _, ok) -> ok) . outcomeRows
+
+-- | How the stock pre-read boot must end. A battery pull during stock's power-off write leaves a
+-- block the C1 map build repairs with an erase and programs the lock refuses, which ends the
+-- session at the first read (C1Writers writers.md, boot repair).
+bootEndReminder :: String
+bootEndReminder =
+  "End this stock boot by removing the battery at the idle shooting screen, or by a power-off that has fully completed; \
+  \never pull the battery while the camera is powering off (a cut power-off write leaves a block C1 cannot repair, \
+  \and the session would end at the first read)."

@@ -39,8 +39,8 @@ haskell_test(
     size = "small",
     srcs = ["ConditionsTests.hs"],
     main_file = "ConditionsTests.hs",
-    args = ["$(rootpath conditions.json)", "$(rootpath preread-plan.json)"],
-    data = ["conditions.json", "preread-plan.json"],
+    args = ["$(rootpath conditions.json)", "$(rootpath preread-plan.json)", "$(rootpath :session-conditions)"],
+    data = ["conditions.json", "preread-plan.json", ":session-conditions"],
     ghcopts = _GHCOPTS,
     deps = [
         ":session-conditions-lib",
@@ -49,6 +49,7 @@ haskell_test(
         "//host:bytestring",
         "//host:directory",
         "//host:filepath",
+        "//host:process",
         "//host:unix",
     ],
 )
