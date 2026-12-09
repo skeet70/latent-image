@@ -4,9 +4,13 @@ use xm1_develop_save::still_output::{FinalizedJpeg, JpegPart, OutputError, Outpu
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::RawStatus, session::SessionError};
 use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError, SectorSaveError,
-    capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket}};
+    capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket},
+    frame_number_delivery::{CaptureInspection, CaptureInspectionOutcome}};
 use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_format::SectorCount,
-    filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo}, filesystem_worker::SectorFileWorker};
+    filesystem_file_cpu::OpenMode,
+    filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo},
+    filesystem_worker::{PlaybackDispatchOwner, SectorFileWorker}, media_parser::{MediaError, PlaybackReadError},
+    playback_browse::{BrowseError, PhotoReadOperation, PhotoSource}};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, HEADER_BYTES}};
 #[path = "capture_producer_fixture.rs"]
 mod producer;
@@ -156,6 +160,7 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
     let backing = SectorCount(u32::try_from(image.len()/512).unwrap());
     let drive = Drive::parse(b'A').unwrap();
     let admissions = CaptureAdmissionOwner::new();
+    let issuer = PlaybackDispatchOwner::new();
     let mut live = settings::backing_bytes(None);
     let mut shadow = live[..HEADER_BYTES].try_into().unwrap();
     let keys = core::array::from_fn(|index| BackupKey(index as u16));
@@ -185,7 +190,12 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             assert!(transaction.poll().unwrap() && transaction.poll().unwrap());
             assert_eq!(transaction.phase(), CapturePhase::Ready);
             let mut context = PreparedFrame::new(false);
-            let observation = transaction.save(&mut profile, &mut context, |_| panic!("unexpected media report"), RawStatus(2)).unwrap();
+            let joined = transaction.save_and_consume(&mut profile, &mut context, |_| panic!("unexpected media report"), RawStatus(2),
+                CaptureInspection { issuer: &issuer, source: PhotoSource::Full, scratch: &mut [0; 64],
+                    admit: |_| panic!("failed write or close must not start a reader"),
+                    consume: |_: &[u8]| panic!("failed write or close must not stream") }).unwrap();
+            assert_eq!(joined.inspection, CaptureInspectionOutcome::NotAttempted);
+            let observation = joined.capture;
             assert!(observation.saved_path.is_none() && context.completed.is_none());
             assert_eq!(transaction.cancel(), Err(CaptureError::WrongPhase));
             if fail_flush {
@@ -220,7 +230,10 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
                 assert!(transaction.poll().unwrap() && transaction.poll().unwrap());
                 assert_eq!(transaction.phase(), CapturePhase::Ready);
                 let mut context = PreparedFrame::new(false);
-                assert!(matches!(transaction.save(&mut profile, &mut context, |_| panic!("unexpected media report"), RawStatus(2)),
+                assert!(matches!(transaction.save_and_consume(&mut profile, &mut context, |_| panic!("unexpected media report"), RawStatus(2),
+                    CaptureInspection { issuer: &issuer, source: PhotoSource::Full, scratch: &mut [0; 64],
+                        admit: |_| panic!("outstanding save must not start a reader"),
+                        consume: |_: &[u8]| panic!("outstanding save must not stream") }),
                     Err(CaptureError::Numbering(NumberingError::OutstandingSave))));
                 assert!(context.completed.is_none() && !context.advanced);
             }
@@ -230,14 +243,14 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             drop((other, other_port));
             other_storage.verify_guards();
             assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
-            println!("capture short write: {sector} bytes transferred, unavailable Release keeps producer lease unresolved after transaction/facade destruction; repeated reclaim denied and handle still live; new unsubmitted lease returned separately");
+            println!("capture short write: {sector} bytes transferred, no reader attempted, unavailable Release keeps producer lease unresolved after transaction/facade destruction; repeated reclaim denied and handle still live; new unsubmitted lease returned separately");
         } else {
             assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
             producer::verify_returned(&frames[0].bytes, ids, lease.handback_ordinary().unwrap());
             assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
             drop((lease, port));
             storage.verify_guards();
-            println!("capture close refusal: actual retired failed completion, no saved path, producer lease returned exactly once");
+            println!("capture close refusal: actual retired failed completion, no saved path or reader attempt, producer lease returned exactly once");
         }
         drop(application);
         assert!(worker.catalog().io().refused);
@@ -279,7 +292,28 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             assert_eq!(transaction.phase(), CapturePhase::Ready);
             assert_eq!(profile.pair.file, expected.file - 1);
             assert_eq!((profile.writes.len(), profile.reads), (index, index));
-            let observation = transaction.save(&mut profile, &mut context, no_report, RawStatus(2)).unwrap();
+            let cancel_read = !interrupted && index == 1;
+            let mut scratch = [0xa5; 97];
+            let reader = &mut scratch[7..84];
+            let ptr = reader.as_ptr();
+            let (mut at, mut read_ops) = (0, 0);
+            let joined = transaction.save_and_consume(&mut profile, &mut context, no_report, RawStatus(2),
+                CaptureInspection { issuer: &issuer, source: PhotoSource::Full, scratch: reader,
+                    admit: |op| {
+                        assert!(!interrupted);
+                        read_ops += 1;
+                        !cancel_read || op != PhotoReadOperation::Read
+                    },
+                    consume: |bytes: &[u8]| {
+                        assert!(!interrupted && !cancel_read);
+                        assert_eq!(bytes.as_ptr(), ptr);
+                        assert_eq!(bytes, &frame.bytes[at..at + bytes.len()]);
+                        at += bytes.len();
+                    },
+                }).unwrap();
+            let observation = joined.capture;
+            assert_eq!(&scratch[..7], &[0xa5; 7]);
+            assert_eq!(&scratch[84..], &[0xa5; 13]);
             assert_eq!(observation.selected.pair(), expected);
             assert_eq!(observation.result, Ok(0));
             assert_eq!(observation.completion, Some(0));
@@ -289,10 +323,28 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             if interrupted {
                 assert!(observation.saved_path.is_none());
                 assert!(matches!(observation.last_completion, Some(WorkerCompletion::Deleted(reply)) if reply.status == 0));
+                assert_eq!(joined.inspection, CaptureInspectionOutcome::NotAttempted);
+                assert_eq!((read_ops, at), (0, 0));
             } else {
                 let path = observation.saved_path.unwrap();
                 assert_eq!(path.as_str(), format!("A:/DCIM/100_FUJI/DSCF{:04}.JPG", expected.file));
                 assert!(matches!(observation.last_completion, Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+                if cancel_read {
+                    assert_eq!(joined.inspection, CaptureInspectionOutcome::Inspected(Err(
+                        BrowseError::Media(MediaError::Playback(PlaybackReadError::Cancelled)))));
+                    assert!(read_ops > 0);
+                    assert_eq!(at, 0);
+                    println!("ordinary capture saved path {} preserved after reader cancellation", path.as_str());
+                } else {
+                    let CaptureInspectionOutcome::Inspected(Ok(photo)) = joined.inspection else {
+                        panic!("closed ordinary capture must be inspected");
+                    };
+                    assert_eq!(photo.entry.name, frame.name);
+                    assert_eq!((photo.information.image_width, photo.information.image_height), frame.dimensions);
+                    assert_eq!((photo.bytes as usize, at), (frame.bytes.len(), frame.bytes.len()));
+                    assert!(read_ops > 0);
+                    println!("ordinary capture same-mount exact path {} bytes={at} dimensions={:?}", path.as_str(), frame.dimensions);
+                }
             }
             assert_eq!(transaction.phase(), CapturePhase::Finished);
             assert!(matches!(transaction.save(&mut profile, &mut context, no_report, RawStatus(2)), Err(CaptureError::WrongPhase)));
@@ -313,5 +365,12 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
     for index in 0..frames.len() {
         let path = MediaPath::parse(&format!("A:/DCIM/100_FUJI/DSCF{:04}.JPG", 4 + index)).unwrap();
         assert_eq!(worker.catalog().resolve(&path).is_ok(), !interrupted);
+    }
+    if !interrupted {
+        let path = MediaPath::parse(&format!("A:/DCIM/100_FUJI/DSCF{:04}.JPG", 3 + frames.len())).unwrap();
+        let (catalog, files) = worker.file_context();
+        let entry = catalog.resolve(&path).unwrap();
+        let readers: Vec<_> = (0..16).map(|_| files.open(catalog.io(), entry, OpenMode::Read).unwrap()).collect();
+        for reader in readers { files.close(catalog.io(), reader).unwrap(); }
     }
 }
