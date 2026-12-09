@@ -141,6 +141,12 @@ main = do
            ("ack-refused", True, False, False),
            ("barrier-withheld", False, False, False), ("barrier-optional-refused", False, False, False),
            ("barrier-task8-unready", False, False, False), ("barrier-task8-refused", False, False, False),
+           ("barrier-task8-consumer-unready", False, False, False),
+           ("barrier-task8-unregister-refused", False, False, False),
+           ("barrier-task8-callback-refused", False, False, False),
+           ("barrier-task8-queue-failed", False, False, False),
+           ("barrier-task8-stop-failed", False, False, False),
+           ("barrier-task8-receipt-withheld", False, False, False),
            ("barrier-calendar-refused", False, False, False),
            ("release-output-refused", False, False, False), ("release-registration-refused", False, False, False),
            ("release-post-refused", False, False, False), ("release-ignored-statuses", False, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
