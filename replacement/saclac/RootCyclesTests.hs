@@ -1,7 +1,7 @@
 module Main (main) where
 
 import Control.Monad (unless)
-import Replacement.Saclac.RootCycles (completedCycles, cyclesBy, fromCycle, pairedAtEnd, wholeCycles)
+import Replacement.Saclac.RootCycles (completedCycles, cyclesBy, fromCycle, pairedAtEnd, quietBefore, startedCycles, wholeCycles)
 import System.Exit (exitFailure)
 
 -- | A row: its instruction and its name; "post" starts a Root cycle.
@@ -49,5 +49,12 @@ main = do
     , check "each side keeps the same number of whole cycles"
         (map (length . filter isPost . fromCycle isPost 2 . wholeCycles isPost 2) [stock, ahead] == [1, 1])
     , check "a side that completed fewer cycles refuses" (pairedAtEnd isPost [stock, stock, short] == Left (2, 1))
+    -- To the end: a side whose Root stopped (its last row at 60) is quiet before an end at 100 with
+    -- a margin of 40 but not of 41; a side that started two cycles cannot start from its third.
+    , check "a side quiet for the margin before its end is admitted" (quietBefore fst 40 100 stock)
+    , check "a row inside the margin refuses" (not (quietBefore fst 41 100 stock))
+    , check "the start cycle needs that many posts" (startedCycles isPost short == 2 && startedCycles isPost stock == 3)
+    , check "to the end keeps the stopped side's tail after its last post"
+        (names (fromCycle isPost 3 stock) == ["post", "wake"])
     ]
   unless (and results) exitFailure
