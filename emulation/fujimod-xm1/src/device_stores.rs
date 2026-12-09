@@ -113,6 +113,8 @@ pub struct Plan {
     /// Base of the gpio node's register file, the lowest of its windows.
     pub gpio_base: Option<u32>,
     pub gpio_initial: Vec<((u32, u32), bool)>,
+    /// Inclusive processor RAM ranges; a page block inside one is labelled `ram`.
+    pub ram: Vec<(u32, u32)>,
 }
 
 impl Plan {
@@ -148,7 +150,7 @@ impl Plan {
                 _ => hooked.push((begin, end)),
             }
         }
-        Ok(Self { windows, hooked, gpio_base, gpio_initial })
+        Ok(Self { windows, hooked, gpio_base, gpio_initial, ram: Vec::new() })
     }
 
     /// The plan window holding ADDRESS.
@@ -366,7 +368,10 @@ impl Census {
                     let window = &self.plan.windows[index];
                     (Some(window.node.as_str()), Some(window.kind.as_str()), window.base, window.size)
                 }
-                BlockKey::Page(page) => (None, None, page, 0x1000),
+                BlockKey::Page(page) => {
+                    let ram = self.plan.ram.iter().any(|&(begin, end)| (begin..=end).contains(&page));
+                    (None, ram.then_some("ram"), page, 0x1000)
+                }
             };
             let end = u64::from(base) + u64::from(size);
             let registers: Vec<Value> = self.registers.range(base..)
@@ -490,7 +495,11 @@ impl Collector {
             raw.map(|ranges| (stem.with_extension("raw.jsonl"), ranges))).map(Some)
     }
 
-    pub(crate) fn begin(session: &Session, plan: Plan, path: PathBuf, raw: Option<(PathBuf, Vec<(u32, u32)>)>) -> Result<Self, String> {
+    pub(crate) fn begin(session: &Session, mut plan: Plan, path: PathBuf, raw: Option<(PathBuf, Vec<(u32, u32)>)>) -> Result<Self, String> {
+        plan.ram = session.board.mappings().iter().filter_map(|map| {
+            let end = map.address.checked_add(u64::try_from(map.size).ok()?)?.checked_sub(1)?;
+            Some((u32::try_from(map.address).ok()?, u32::try_from(end).ok()?))
+        }).collect();
         if let Some((raw_path, _)) = &raw {
             std::fs::File::create(raw_path).map_err(|error| format!("{}: {error}", raw_path.display()))?;
         }
