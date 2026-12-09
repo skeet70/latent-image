@@ -82,7 +82,9 @@ integer _ = Nothing
 
 remapRow :: Link -> Map.Map String String -> Link -> Value -> Either String Value
 remapRow base baseDemangled c1 (Object row) = do
-  String symbol <- field "symbol"
+  symbol <- field "symbol" >>= \value -> case value of
+    String text -> Right text
+    _ -> Left "row symbol"
   word <- field "word" >>= maybe (Left "row word") (Right . fromIntegral) . integer
   occurrence <- field "occurrence" >>= maybe (Left "row occurrence") Right . integer
   let name = T.unpack symbol
