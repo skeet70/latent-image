@@ -561,13 +561,16 @@ impl<'a, I: SectorIo> SelectedEntry<'a, I> {
 /// An inspected photo with access to its original or validated image ranges.
 pub struct SelectedPhoto<'a, I: SectorIo>(SelectedEntry<'a, I>);
 
-/// An inspected movie with access only to its complete original file.
+/// An inspected movie with access to its complete original file or supported packet stream.
 pub struct SelectedMovie<'a, I: SectorIo>(SelectedEntry<'a, I>);
 impl<I: SectorIo> SelectedMovie<'_, I> {
     pub fn entry(&self) -> &Entry { &self.0.entry }
     pub fn information(&self) -> &MediaMetadata { &self.0.information }
     pub fn open_source(&mut self) -> Result<MediaReader<'_, I>, BrowseError> {
         self.0.open_full()
+    }
+    pub fn open_packets(&mut self) -> Result<media_parser::movie::MoviePackets<'_, I>, BrowseError> {
+        Ok(media_parser::movie::MoviePackets::open(self.0.open_full()?)?)
     }
 }
 
@@ -645,6 +648,17 @@ impl<I: SectorIo> MediaReader<'_, I> {
     /// Explicit close reports flush errors; abandoning the read-only handle performs no I/O.
     pub fn close(mut self) -> Result<CloseCompletion, FileError> {
         self.files.close(self.io, self.handle.take().unwrap())
+    }
+}
+
+impl<I: SectorIo> ReadSeek for MediaReader<'_, I> {
+    fn seek(&mut self, offset: u32) -> Result<(), MediaError> {
+        if self.remaining.is_some() { return Err(MediaError::UnsupportedFormat); }
+        self.files.seek(self.io, self.handle.unwrap(), SeekFrom::Start(u64::from(offset)))?;
+        Ok(())
+    }
+    fn read(&mut self, output: &mut [u8]) -> Result<usize, MediaError> {
+        Ok(MediaReader::read(self, output)?)
     }
 }
 

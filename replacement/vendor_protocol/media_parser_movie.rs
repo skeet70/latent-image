@@ -1,5 +1,9 @@
 use super::{add, be32, bytes, jpeg, range, ImageDimensions, MediaError, MediaFormat, MediaMetadata, Source};
 
+#[path = "media_parser_movie_packets.rs"]
+mod packets;
+pub use packets::{MoviePackets, MovieTrack, MoviePacket, MovieCodec};
+
 #[derive(Default)]
 struct Movie {
     width: Option<u32>, height: Option<u32>, precision: Option<u16>,
