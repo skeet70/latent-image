@@ -12252,5 +12252,23 @@
       {"name":"record_refusal","path":"private-data/scratch/StockApplicationSource/runs/20261209T024203Z-mounted-application-composed/result/session.log","operation":"decimal-between","prefix":"persisted: ProgramFailed(MediumError(-","suffix":"))","expected":63},
       {"name":"prior_sequence","path":"private-data/scratch/StockApplicationSource/runs/20261209T024203Z-mounted-application-composed/result/session.log","operation":"decimal-between","prefix":"persisted: ProgramFailed(MediumError(-63)) }), program requests=1, erase requests=0, legacy completion=0, registrations area2=false area3=false; independent of recording acknowledgement\ncommitted settings consumer: stored aspect=1, effective output=OutputTuple { size: EffectiveCode(0), quality: EffectiveCode(0), aspect: EffectiveCode(1) }, file-type=EffectiveCode(0)\nfresh startup accepted: Candidate { bank: Zero, position: Position(0), sequence: Sequence(","suffix":"), skipped: 0","expected":49}
     ]
+  },
+  {
+    "id": "E-PORTABLE-SELECTED-MEDIA-READER-ABANDONMENT",
+    "claim": "The host media gate {{verdict}}: {{parser_tests}} filtered media parser cases passed, including counted-provider abandonment of real selected full and preview sources; FAT playback, prepared RAF, movie and mounted-session fixtures passed. Abandonment releases only the owned clean read slot without additional provider reads, writes or flushes. Partial reads across more than the file table's capacity do not leak slots; an unrelated reader still delivers its own bytes. Explicit close still reports the injected provider flush failure exactly once and consumes its handle. Media bytes are unchanged.",
+    "scope": "Reviewed host source {{source_commit}}, using synthetic regular media and existing selected-file parser, bounded read handles, shared FileCpu and faulting SectorIo. Movie and photo readers share this destructor. The explicit parser and receipt-backed close paths retain their existing fallible completion behavior. No stock/device delivery, physical storage drain, power-off, or camera playback qualification.",
+    "notes": "Abandonment does not publish a successful explicit close completion. The counted control begins after a real source read, so it distinguishes an erroneous implicit flush from legitimate prior metadata inspection. Writer and per-file selection/protection behavior are unchanged.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/MediaReaderRetirement/runs/20261209T050440Z-media-reader-retirement-final/result/media-parser.log",
+      "private-data/scratch/MediaReaderRetirement/runs/20261209T050440Z-media-reader-retirement-final/result/fixtures.log",
+      "private-data/scratch/MediaReaderRetirement/runs/20261209T050440Z-media-reader-retirement-final/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/MediaReaderRetirement/runs/20261209T050440Z-media-reader-retirement-final/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/MediaReaderRetirement/runs/20261209T050440Z-media-reader-retirement-final/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"source_commit","path":"private-data/scratch/MediaReaderRetirement/runs/20261209T050440Z-media-reader-retirement-final/run.json","pointer":["commit"],"expected":"f0a1e0222581c48f63868d89200c05e64594cfd9"},
+      {"name":"parser_tests","path":"private-data/scratch/MediaReaderRetirement/runs/20261209T050440Z-media-reader-retirement-final/result/media-parser.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":18}
+    ]
   }
 ]
