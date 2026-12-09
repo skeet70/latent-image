@@ -12327,6 +12327,22 @@
     ]
   },
   {
+    "id": "E-PORTABLE-SELECTED-RAF-EMBEDDED-RGB",
+    "claim": "The explicit mounted RAF-embedded JPEG gate {{verdict}} on {{targets}} host targets. On the current paired object one selected file open and close delivered the canonical RAF path, DCF object and declared {{bytes}}-byte extent at offset {{offset}}, with the complete 16×16 RGB8 raster equal to the independent decoder. A cap exactly equal to the embedded extent admitted the frame despite a 2 MiB unrelated suffix; one byte less refused it. Neither the nested 8×8 thumbnail nor the paired 32×32 JPG was substituted. A declared range past EOF, zero-length range, premature EOI, a provider refusal on the final payload read and a failed close yielded no frame.",
+    "scope": "Source {{source_commit}} on synthetic regular FAT16. Existing RAF metadata parsing and initialized-byte bounds select the embedded range before compressed allocation. The explicit operation reuses the single-scan software JPEG decoder only after successful close. No sensor data decoding, automatic member selection, orientation, graphics, stock decision, firmware or camera.",
+    "notes": "Metadata inspection uses bounded read-ahead. The compressed-input cap limits the allocated payload, not every metadata sector read or the length of the outer file.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/SelectedRafEmbedded/runs/20261209T071948Z-selected-raf-final/result/selected.log"],
+    "facts": [
+      {"name": "firmware_sha256", "path": "private-data/scratch/SelectedRafEmbedded/runs/20261209T071948Z-selected-raf-final/result/verdict.json", "pointer": ["firmware_sha256"], "expected": null},
+      {"name": "verdict", "path": "private-data/scratch/SelectedRafEmbedded/runs/20261209T071948Z-selected-raf-final/result/verdict.json", "pointer": ["verdict"], "expected": "passed"},
+      {"name": "source_commit", "path": "private-data/scratch/SelectedRafEmbedded/runs/20261209T071948Z-selected-raf-final/run.json", "pointer": ["commit"], "expected": "4cfade28682135f922ae57577af957ee7d225b01"},
+      {"name": "targets", "path": "private-data/scratch/SelectedRafEmbedded/runs/20261209T071948Z-selected-raf-final/result/check.log", "operation": "decimal-between", "prefix": "Executed ", "suffix": " out of 3 tests: 3 tests pass.", "expected": 3},
+      {"name": "offset", "path": "private-data/scratch/SelectedRafEmbedded/runs/20261209T071948Z-selected-raf-final/result/selected.log", "operation": "decimal-between", "prefix": "exact stored range at ", "suffix": "+", "expected": 525},
+      {"name": "bytes", "path": "private-data/scratch/SelectedRafEmbedded/runs/20261209T071948Z-selected-raf-final/result/selected.log", "operation": "decimal-between", "prefix": "exact stored range at 525+", "suffix": ",", "expected": 5572}
+    ]
+  },
+  {
     "id": "E-PORTABLE-SELECTED-MEDIA-READER-ABANDONMENT",
     "claim": "The host media gate {{verdict}}: {{parser_tests}} filtered media parser cases passed, including counted-provider abandonment of real selected full and preview sources; FAT playback, prepared RAF, movie and mounted-session fixtures passed. Abandonment releases only the owned clean read slot without additional provider reads, writes or flushes. Partial reads across more than the file table's capacity do not leak slots; an unrelated reader still delivers its own bytes. Explicit close still reports the injected provider flush failure exactly once and consumes its handle. Media bytes are unchanged.",
     "scope": "Reviewed host source {{source_commit}}, using synthetic regular media and existing selected-file parser, bounded read handles, shared FileCpu and faulting SectorIo. Movie and photo readers share this destructor. The explicit parser and receipt-backed close paths retain their existing fallible completion behavior. No stock/device delivery, physical storage drain, power-off, or camera playback qualification.",
