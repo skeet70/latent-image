@@ -2,9 +2,11 @@
 -- | The C1 read plan, also the freeze plan: one `read-ram` window list from an image's `llvm-nm`
 -- symbols (the fixed-image stager's input), ordered by value because a body read can stop partway.
 module Replacement.Trace.Plan
-  ( Role (..), Window (..), LogStore (..)
+  ( Role (..), Window (..), PlanScope (..)
   , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress
   , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, lensWindows
+  , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
+  , modalActionPointers, modalActionTables
   , planWindows, resumePlan, renderPlan, parsePlan
   ) where
 
@@ -13,6 +15,7 @@ import Data.Aeson (Value, eitherDecodeStrict', encode, object, withObject, (.:),
 import Data.Aeson.Types (parseEither)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
+import Data.List (sortOn)
 import Data.Char (isHexDigit)
 import Data.Word (Word32)
 import qualified FujiAF.FirstStage as F
@@ -38,9 +41,78 @@ bootLogBytes = 0xa0
 logStoreHeaderBytes = 0x34
 logStoreBytes = 0x1fff4
 
+-- | saclac's 37 machines: machine m's action table base is the word at `actionTableBases + 4m`, its
+-- two-word second table's at `secondTableBases + 4m` (replacement/saclac/src/stock.rs on
+-- agent/C1Variant cc558ab04; PowerBoundaryCensus saclac-machines.md section 0). The bases and all
+-- 74 tables lie in [0xf10808, 0xf14668) of image 5 (id5-00bf1a00.bin sha256 3cd501c0..., read here).
+actionTableBases, secondTableBases, dispatchTablesAddress :: Word32
+actionTableBases = 0x00f133ec
+secondTableBases = 0x00f12074
+dispatchTablesAddress = 0x00f10808
+
+dispatchTablesBytes :: Int
+dispatchTablesBytes = 0xf14668 - 0xf10808
+
+-- | Each machine's action-table word count, `SACLAC_ACTION_COUNTS` (stock.rs:177 on agent/C1Variant
+-- cc558ab04, from the tables' bytes); census entry `(m, i)` is their sum below m plus i, second
+-- entry `(m, j)` is 887 + 2m + j.
+saclacActionCounts :: [Int]
+saclacActionCounts =
+  [ 46, 26, 13, 35, 8, 12, 11, 15, 45, 24, 12, 57, 95, 25, 13, 9, 14, 49, 17, 13, 8, 7, 33, 43, 16, 8, 55
+  , 24, 33, 13, 13, 14, 19, 16, 27, 11, 8 ]
+
+-- | The modal dispatcher's action pointers (`rb_modal_dispatch`, replacement/modal_runtime/src/lib.rs
+-- ACTION_POINTERS): controller c's action table base is the word at 0xcfe2a8 + 4c, 174 words.
+modalActionPointers :: Word32
+modalActionPointers = 0x00cfe2a8
+
+-- | Each modal controller's action table (base, words), read from image 5 (id5-00bf1a00.bin sha256
+-- 3cd501c0...): the base is word c of `modalActionPointers`, the extent runs to the next
+-- dispatcher-table, root or width anchor (the fence rule of ControllerManifestMain.hs on
+-- agent/C1Variant); for every controller it equals one more than the largest action slot its
+-- cells name. Census entry `(c, i)` is 961 plus the counts below c plus i.
+modalActionTables :: [(Word32, Int)]
+modalActionTables =
+  [ (0x00cd730c, 106), (0x00cd7ccc, 5), (0x00cfe21c, 6), (0x00cd85fc, 5), (0x00cdcbe0, 6), (0x00ce06d0, 7)
+  , (0x00d00e74, 5), (0x00d07538, 5), (0x00cd0c88, 10), (0x00cf4ef8, 5), (0x00cf4ed0, 10), (0x00cd7f7c, 12)
+  , (0x00cf57e8, 46), (0x00d02e18, 6), (0x00cd5e48, 12), (0x00cdc81c, 10), (0x00d090d8, 8), (0x00cdcb44, 9)
+  , (0x00d00ef8, 16), (0x00cf6ba0, 40), (0x00cea17c, 8), (0x00cd7c58, 9), (0x00d04ce0, 10), (0x00ce4cb4, 69)
+  , (0x00cf6c40, 21), (0x00cfe16c, 10), (0x00d03db8, 19), (0x00ce6040, 20), (0x00cf4ac0, 9), (0x00d04034, 9)
+  , (0x00d01034, 205), (0x00ce02b4, 152), (0x00cf3e38, 15), (0x00d04bb0, 4), (0x00ce5f60, 7), (0x00cf67c8, 6)
+  , (0x00cd761c, 5), (0x00ce5cd0, 4), (0x00d045dc, 4), (0x00ce7eb8, 3), (0x00cf4c78, 3), (0x00d04748, 9)
+  , (0x00ce7ec4, 5), (0x00ce63c4, 4), (0x00cf504c, 4), (0x00ce6198, 4), (0x00cd5e30, 6), (0x00cd7c84, 4)
+  , (0x00ce4c34, 4), (0x00cfe234, 29), (0x00d09050, 27), (0x00ce4b94, 38), (0x00cfea40, 43), (0x00cfe960, 15)
+  , (0x00cea158, 9), (0x00cd5fd4, 6), (0x00cf3c48, 8), (0x00cd5698, 404), (0x00cdc844, 42), (0x00cea638, 42)
+  , (0x00cf6950, 73), (0x00d048e4, 52), (0x00cd7bd4, 31), (0x00cf4e3c, 25), (0x00d01380, 95), (0x00cfe0bc, 44)
+  , (0x00ce7d14, 41), (0x00cf662c, 32), (0x00d03e54, 42), (0x00cd74b4, 80), (0x00ce4df0, 33), (0x00cf4938, 88)
+  , (0x00d01010, 3), (0x00cf4eb0, 4), (0x00d0150c, 501), (0x00d04080, 299), (0x00cd7ff8, 218), (0x00d073c4, 27)
+  , (0x00cd83f0, 69), (0x00cf3dbc, 7), (0x00cdc3a8, 174), (0x00cf6a98, 64), (0x00d049fc, 58), (0x00ce4b24, 26)
+  , (0x00cf4630, 52), (0x00cfe65c, 39), (0x00d074e4, 21), (0x00cdc2d8, 50), (0x00cdcb70, 26), (0x00cf4be4, 37)
+  , (0x00cd7630, 71), (0x00d04c10, 24), (0x00cd7ce0, 23), (0x00cfe9a4, 28), (0x00cf4c8c, 14), (0x00d01ce8, 17)
+  , (0x00cd5cf8, 25), (0x00cd5d6c, 45), (0x00cd7f34, 16), (0x00cf48f8, 6), (0x00cd7894, 63), (0x00cf4d38, 56)
+  , (0x00cdf944, 16), (0x00ce6098, 14), (0x00cd7754, 55), (0x00cf4584, 37), (0x00ce5b70, 80), (0x00cfe070, 17)
+  , (0x00cf6f30, 5), (0x00d04c78, 7), (0x00d03e1c, 12), (0x00ce051c, 109), (0x00d07438, 43), (0x00cf4aec, 51)
+  , (0x00cd8504, 14), (0x00cfe570, 59), (0x00cd7b88, 17), (0x00d09014, 11), (0x00d04ca4, 11), (0x00d045f4, 83)
+  , (0x00ce60d8, 46), (0x00cf5070, 61), (0x00d090bc, 5), (0x00cf4484, 30), (0x00cfe19c, 32), (0x00cf4cc4, 29)
+  , (0x00cdca10, 9), (0x00ce5f08, 22), (0x00cdca34, 53), (0x00cf6a7c, 7), (0x00d04b7c, 13), (0x00cd72a8, 25)
+  , (0x00cf4ec0, 4), (0x00cf3dd8, 24), (0x00ce5cb0, 8), (0x00cf4bb8, 11), (0x00ce5f84, 47), (0x00ce7ed8, 64)
+  , (0x00ce63d4, 6), (0x00cf505c, 5), (0x00cf4e28, 5), (0x00d03f04, 6), (0x00cd63c4, 21), (0x00cfea1c, 9)
+  , (0x00cfe710, 50), (0x00cdc6b0, 21), (0x00d0331c, 9), (0x00d03f2c, 48), (0x00d03e04, 6), (0x00cf68f0, 9)
+  , (0x00d01000, 4), (0x00cea138, 4), (0x00cfe6f8, 6), (0x00cd1a94, 16), (0x00cf48a0, 14), (0x00cea19c, 7)
+  , (0x00cfe7d8, 98), (0x00d0452c, 44), (0x00cdcd58, 27), (0x00d07584, 37), (0x00cd4430, 9), (0x00cdcb08, 15)
+  , (0x00cf68a0, 4), (0x00cdc8ec, 73), (0x00cf68b8, 14), (0x00cd50bc, 5), (0x00ce4c54, 21), (0x00d0400c, 10)
+  , (0x00d04060, 4), (0x00cd7874, 4), (0x00ce5d88, 4), (0x00cf4524, 22), (0x00cf3c68, 37), (0x00cd7fac, 15) ]
+
+-- | The modal pointers and tables as contiguous runs, in address order.
+modalRuns :: [(Word32, Int)]
+modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalActionTables) : [(base, 4 * n) | (base, n) <- modalActionTables]))
+  where
+    join (a, n) ((b, m) : rest) | a + fromIntegral n == b = (a, n + m) : rest
+    join run rest = run : rest
+
 data Role
-  = Flag | TraceHead | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | KeepFirst Int
-  | Wrapping Int | StatusAgain | BootLogControl | BootLog | LogHeader | Tick | LogSlots
+  = Flag | TraceHead | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
+  | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
 
 -- | What the S1 lens interlock and its inputs saw (C1Lens lens-predicate.md; x70view c44204c8c1):
@@ -57,8 +129,10 @@ data Window = Window
   { windowIndex :: Int, windowAddress :: Word32, windowBytes :: Int, windowPurpose :: String, windowRole :: Role }
   deriving (Eq, Show)
 
--- | The whole stock log store, or only its header and tick cell.
-data LogStore = LogStoreFull | LogStoreHeader deriving (Eq, Show)
+-- | `PlanMinimal` reads only what the host cannot know from the booted image: no stock tables, and
+-- of the log store only its header and tick. `PlanFull` adds the census tables, so the decoder can
+-- check them against the image, and the whole log store.
+data PlanScope = PlanMinimal | PlanFull deriving (Eq, Show)
 
 -- | The bank's existing halt and frame records and their evidence.
 haltSymbols :: [(String, String)]
@@ -70,8 +144,8 @@ haltSymbols =
 
 data Region = Region Role Word32 Int String
 
-regions :: LogStore -> [F.Symbol] -> Either String [Region]
-regions store symbols = do
+regions :: PlanScope -> [F.Symbol] -> Either String [Region]
+regions scope symbols = do
   trace <- F.lookupSymbol symbols "XM1_TRACE"
   unless (F.symbolSize trace == fromIntegral traceBytes)
     (Left ("XM1_TRACE is " ++ show (F.symbolSize trace) ++ " bytes, not schema 1's " ++ show traceBytes))
@@ -92,20 +166,25 @@ regions store symbols = do
     ++ halts
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]
     ++ perCore Counters counterOffset (counterCapacity * 4) "counter table: direct-call stubs 0..191, bank service bodies 192..383, owned 384..511"
+    ++ [Region Census (at censusOffset) (coreCount * censusWords * 4) ("XM1_TRACE dispatch census, core 0 then core 1, 7104 bits each: saclac and modal table entries owned dispatchers entered" ++ viaAlias)]
     ++ perCore KeepFirst keepOffset (keepCapacity * recordBytes) "keep-first ring"
     ++ perCore Wrapping wrapOffset (wrapCapacity * recordBytes) "wrapping ring"
     ++ [ Region StatusAgain (at statusOffset) (coreCount * statusStride) ("XM1_TRACE per-core status again, after the rings, to bound wrapping writes made during the read" ++ viaAlias)
        , Region BootLogControl bootLogControlAddress 12 "stock boot record 1 logger cells: buffer, first and second index (setter 0x4090, logger 0x40b0, buffer set at 0x1e6c; boot-40048 bytes)"
-       , Region BootLog bootLogAddress bootLogBytes "boot log 0x400a0040: on the SD route stock boot record 1 (patched) logs counter 0xfff91000 and code pairs here (boot-40048 0x40b0; calls 0x1d40..0x1fbc unpatched); other routes' writers not established"
-       , Region LogHeader logStoreAddress logStoreHeaderBytes "syslog Ver 2.3 store header: capacity +0x1c, next index +0x1e (reports/console-trace-instrument.md, E-LOG-STORE-150)"
+       , Region BootLog bootLogAddress bootLogBytes "boot log 0x400a0040: on the SD route stock boot record 1 (patched) logs counter 0xfff91000 and code pairs here (boot-40048 0x40b0; calls 0x1d40..0x1fbc unpatched); other routes' writers not established" ]
+    ++ [ Region DispatchTables dispatchTablesAddress dispatchTablesBytes "saclac table bases 0xf133ec/0xf12074 and the 37 action and 37 second tables (replacement/saclac/src/stock.rs; image 5 bytes), checked against the booted image"
+       | scope == PlanFull ]
+    ++ [ Region ModalTables address bytes "modal action pointers 0xcfe2a8 and the 174 controllers' action tables (rb_modal_dispatch; image 5 bytes), checked against the booted image"
+       | scope == PlanFull, (address, bytes) <- modalRuns ]
+    ++ [ Region LogHeader logStoreAddress logStoreHeaderBytes "syslog Ver 2.3 store header: capacity +0x1c, next index +0x1e (reports/console-trace-instrument.md, E-LOG-STORE-150)"
        , Region Tick tickAddress 4 "loader tick cell 0x400c0800, the log store's tick (reports/firmware-extraction.md, E-LOG-TICK-SOURCE-150)" ]
     ++ [ Region LogSlots (logStoreAddress + fromIntegral logStoreHeaderBytes) (logStoreBytes - logStoreHeaderBytes) "syslog store slots, 8188 x 16 B to 0x400c07f4 (reports/console-trace-instrument.md, E-LOG-STORE-150)"
-       | store == LogStoreFull ]
+       | scope == PlanFull ]
 
 -- | The plan's windows, at most 248 bytes each; refuses a plan over 2,032 requests.
-planWindows :: LogStore -> [F.Symbol] -> Either String [Window]
-planWindows store symbols = do
-  parts <- regions store symbols
+planWindows :: PlanScope -> [F.Symbol] -> Either String [Window]
+planWindows scope symbols = do
+  parts <- regions scope symbols
   let chunks = concat [ [ (role, address + fromIntegral offset, min maxWindowBytes (bytes - offset), purpose ++ suffix n count)
                         | (n, offset) <- zip [1 :: Int ..] offsets ]
                       | Region role address bytes purpose <- parts

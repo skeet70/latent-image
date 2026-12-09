@@ -1,26 +1,29 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Two decoded captures of the same route, the emulator's and the body's: per interface what one
--- side used that the other did not, where order or results differ, what never completed, and the
--- stock boot record's stage intervals on each.
+-- side used that the other did not, where order or results differ, what never completed, the stock
+-- boot record's stage intervals on each, and the dispatch-census entries only one side entered.
 module Replacement.Trace.Compare (Run (..), Incomplete (..), incomplete, compareRuns) where
 
 import Data.Aeson (FromJSON (..), Value, object, withObject, (.:), (.:?), (.=))
 import Data.Aeson.Types (Pair, Parser)
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (fromMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, isNothing, mapMaybe)
 import qualified Data.Set as S
 import Data.Word (Word8, Word32)
 import Replacement.Trace.Decode
 
-data Run = Run { runEvents :: [Event], runCounters :: [CounterValue], runGaps :: [Gap], runMissing :: Int, runBootStamps :: [BootStamp] }
+data Run = Run
+  { runEvents :: [Event], runCounters :: [CounterValue], runGaps :: [Gap], runMissing :: Int, runBootStamps :: [BootStamp]
+  , runCensus :: Maybe [CensusEntry] }
 
 instance FromJSON Run where
   parseJSON = withObject "decoded capture" $ \o -> do
     missing <- o .: "missing_windows" :: Parser [Value]
     bootLog <- o .:? "boot_log"
     stamps <- maybe (pure Nothing) (withObject "boot log" (.:? "stamps")) bootLog
-    Run <$> o .: "events" <*> o .: "counters" <*> o .: "gaps" <*> pure (length missing) <*> pure (fromMaybe [] stamps)
+    census <- o .:? "census"
+    Run <$> o .: "events" <*> o .: "counters" <*> o .: "gaps" <*> pure (length missing) <*> pure (fromMaybe [] stamps) <*> pure census
 
 -- | A retained entry with no return, or a completion that timed out.
 data Incomplete = Incomplete { incompleteCore :: Int, incompleteInterface :: String, incompleteIndex :: Integer, incompleteStatus :: String }
@@ -75,8 +78,16 @@ compareRuns emulator body = object
   , "boot_stages" .= paired (bootStages . runBootStamps) (\(h, s) -> ["half" .= h, "stage" .= hex8 s])
   , "boot_steps" .= paired (bootSteps . runBootStamps) (\(h, a, b) -> ["half" .= h, "from" .= hex8 a, "to" .= hex8 b])
   , "boot_counter" .= ("raw counts of the counter at 0xfff91000 that stock boot record 1's logger stamps; its rate is not established" :: String)
+  , "census" .= case (runCensus emulator, runCensus body) of
+      (Just e, Just b) -> object ["only_body" .= censusOnly b e, "only_emulator" .= censusOnly e b]
+      (e, b) -> object ["unread" .= ([ "emulator" :: String | isNothing e] ++ ["body" | isNothing b])]
   ]
   where
+    censusOnly side other =
+      let seen = S.fromList (map censusEntry other)
+      in [ object [ "entry" .= censusEntry c, "set" .= censusSet c, "table" .= censusTable c, "index" .= censusIndex c
+                  , "word" .= (hex8 <$> censusWord c), "function" .= censusFunction c, "cores" .= map censusCore cs ]
+         | cs@(c : _) <- M.elems (M.fromListWith (flip (++)) [(censusEntry x, [x]) | x <- side]), not (S.member (censusEntry c) seen) ]
     paired :: Ord k => (Run -> [(k, Word32)]) -> (k -> [Pair]) -> [Value]
     paired rows label =
       let e = M.fromList (rows emulator); b = M.fromList (rows body)
