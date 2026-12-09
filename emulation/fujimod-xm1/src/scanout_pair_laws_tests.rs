@@ -357,6 +357,16 @@ fn a_missing_interrupt_does_not_hide_wall_clock_slip_past_the_bound() {
     assert_eq!(beyond.frames.findings, [SequenceFinding::BeyondBound { index: 0, slip: 2, bound: 1 }]);
 }
 
+#[test]
+fn identical_frames_with_reversed_role_time_are_not_an_admitted_comparison() {
+    let at = |tick| Call { ticks: [tick; 2], ..frame(1) };
+    let calls = [at(200), at(100)];
+    let compared = frame_sequence(&calls, &calls, &[], &[], 1);
+    assert!(!compared.equal() && !compared.frames.timing_admitted());
+    assert!(compared.tail.is_none());
+    assert!(compared.frames.slips.is_empty());
+}
+
 fn content_differs(compared: &FrameSequence) -> bool {
     compared.frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::Content { .. })) || compared.tail.is_some()
 }

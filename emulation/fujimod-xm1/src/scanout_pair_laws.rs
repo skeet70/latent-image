@@ -452,8 +452,7 @@ pub fn frames(calls: &[Call], inputs: &[(u64, u64)]) -> (Vec<Timed<Range<usize>>
     for (index, call) in calls.iter().enumerate().filter(|(_, call)| call.compared() && presents(call)) {
         let stimulus = inputs.partition_point(|input| *input <= (call.instructions[0], call.ticks[0]));
         let elapsed_ticks = call.ticks[0] - stimulus.checked_sub(1).map_or(0, |i| inputs[i].1);
-        let period = elapsed_ticks / super::VSYNC_TICKS;
-        frames.push(Timed { event: start..index + 1, landing: Landing { stimulus, period, elapsed_ticks } });
+        frames.push(Timed { event: start..index + 1, landing: Landing { stimulus, elapsed_ticks } });
         start = index + 1;
     }
     (frames, start..calls.len())
@@ -499,7 +498,7 @@ pub fn frame_sequence(reference: &[Call], subject: &[Call], reference_inputs: &[
     let mut law = FrameLaw { reference, subject, calls: CallLaw::default() };
     let frames = event_sequence::compare(&mut law, &left, &right, bound, super::VSYNC_TICKS);
     let content_equal = !frames.findings.iter().any(|finding| matches!(finding, SequenceFinding::Content { .. }));
-    let tail = if content_equal && left.len() == right.len() { law.compare(&left_tail, &right_tail) } else { None };
+    let tail = if frames.timing_admitted() && content_equal && left.len() == right.len() { law.compare(&left_tail, &right_tail) } else { None };
     FrameSequence { frames, tail }
 }
 
