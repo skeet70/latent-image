@@ -148,7 +148,11 @@ fn controls<I: SectorIo>(worker: &mut SectorFileWorker<'_, I>, guarded: &Guarded
     println!("capture controls: mismatched operation/frame/permission, withheld header/finalization, failed primary/header/finalization, omitted/empty/oversized extents, late and cancelled completion; no number reservation or save, exact once return");
 }
 
-pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation: &str) {
+fn source<'a>(frame: &'a Frame, ffmpeg: &'a str) -> producer::Source<'a> {
+    producer::Source { ffmpeg, rgb: frame.capture_rgb.as_ref().unwrap(), dimensions: frame.dimensions }
+}
+
+pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation: &str, ffmpeg: &str) {
     let backing = SectorCount(u32::try_from(image.len()/512).unwrap());
     let drive = Drive::parse(b'A').unwrap();
     let admissions = CaptureAdmissionOwner::new();
@@ -161,8 +165,11 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
     settings::frame_mode(&settings, FrameNumber::Continuous);
     if matches!(operation, "capture-short-write" | "capture-close-failed") {
         let fail_flush = operation == "capture-close-failed";
-        let guarded = Guarded::new(&frames[0].bytes);
+        let source_first = source(&frames[0], ffmpeg);
+        let mut storage = producer::Storage::new(source_first);
         let sector = usize::from(layout.sector_bytes);
+        let scan_start = producer::scan_start(&frames[0].bytes).unwrap();
+        assert!(scan_start < sector && frames[0].bytes.len() > 2 * sector);
         let mut volume = FailingVolume { medium: HostVolume::adopt(image, layout.sector_bytes).unwrap(),
             first_data: &frames[0].bytes[..sector], fail_write: (!fail_flush).then_some(&frames[0].bytes[sector..2*sector]),
             seen_first: false, fail_flush, refused: false };
@@ -171,8 +178,8 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
         let mut application = settings::frame_application(&mut worker, &settings);
         let mut profile = Profile::new(PRIOR);
         let admission = admissions.admit(KEY).unwrap();
-        let mut lease = producer::reserve(&admission, &guarded);
-        let mut port = producer::Port::ready(&guarded, KEY);
+        let (mut lease, ids) = storage.reserve(&admission);
+        let mut port = producer::Port::ready(source_first, KEY);
         let handle = {
             let mut transaction = application.begin_capture(admission, &mut lease, &mut port).unwrap();
             assert!(transaction.poll().unwrap() && transaction.poll().unwrap());
@@ -190,7 +197,7 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
                 None
             } else {
                 assert_eq!(observation.result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
-                assert!(matches!(observation.last_completion, Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == sector as u32));
+                assert!(matches!(observation.last_completion, Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == (sector - scan_start) as u32));
                 assert!(observation.registered && observation.completion.is_none() && !context.advanced);
                 assert_eq!(transaction.phase(), CapturePhase::Unresolved);
                 Some(observation.handle.unwrap())
@@ -202,11 +209,12 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
             assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
             assert_eq!(application.numbering_owner(&mut profile).select(), Err(NumberingError::OutstandingSave));
-            let other_guarded = Guarded::new(&frames[1].bytes);
+            let source_other = source(&frames[1], ffmpeg);
+            let mut other_storage = producer::Storage::new(source_other);
             let other_key = Identity { operation: KEY.operation + 1, ..KEY };
             let admission = admissions.admit(other_key).unwrap();
-            let mut other = producer::reserve(&admission, &other_guarded);
-            let mut other_port = producer::Port::ready(&other_guarded, other_key);
+            let (mut other, other_ids) = other_storage.reserve(&admission);
+            let mut other_port = producer::Port::ready(source_other, other_key);
             {
                 let mut transaction = application.begin_capture(admission, &mut other, &mut other_port).unwrap();
                 assert!(transaction.poll().unwrap() && transaction.poll().unwrap());
@@ -218,13 +226,17 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             }
             other_port.verify_finalized();
             assert_eq!(other.disposition(), LeaseDisposition::Returnable);
-            producer::verify_returned(&other_guarded, other.handback_ordinary().unwrap());
+            producer::verify_returned(&frames[1].bytes, other_ids, other.handback_ordinary().unwrap());
+            drop((other, other_port));
+            other_storage.verify_guards();
             assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
             println!("capture short write: {sector} bytes transferred, unavailable Release keeps producer lease unresolved after transaction/facade destruction; repeated reclaim denied and handle still live; new unsubmitted lease returned separately");
         } else {
             assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
-            producer::verify_returned(&guarded, lease.handback_ordinary().unwrap());
+            producer::verify_returned(&frames[0].bytes, ids, lease.handback_ordinary().unwrap());
             assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+            drop((lease, port));
+            storage.verify_guards();
             println!("capture close refusal: actual retired failed completion, no saved path, producer lease returned exactly once");
         }
         drop(application);
@@ -240,18 +252,19 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
     if operation == "capture-controls" {
         controls(&mut worker, &Guarded::new(&frames[0].bytes));
         let mut application = settings::frame_application(&mut worker, &settings);
-        producer::controls(&mut application, &frames[0].bytes);
+        producer::controls(&mut application, source(&frames[0], ffmpeg), &frames[0].bytes);
         return;
     }
     let interrupted = operation == "capture-interrupted";
     let mut profile = Profile::new(PRIOR);
     let mut application = settings::frame_application(&mut worker, &settings);
     for (index, frame) in frames.iter().enumerate() {
-        let guarded = Guarded::new(&frame.bytes);
+        let input = source(frame, ffmpeg);
+        let mut storage = producer::Storage::new(input);
         let key = Identity { operation: KEY.operation + index as u32, ..KEY };
         let admission = admissions.admit(key).unwrap();
-        let mut lease = producer::reserve(&admission, &guarded);
-        let mut port = producer::Port::ready(&guarded, key);
+        let (mut lease, ids) = storage.reserve(&admission);
+        let mut port = producer::Port::ready(input, key);
         let expected = NumberPair { directory: 100, file: 4 + index as u16 };
         {
             let mut transaction = application.begin_capture(admission, &mut lease, &mut port).unwrap();
@@ -287,8 +300,10 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
         port.verify_finalized();
         assert_eq!(profile.pair, expected);
         assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
-        producer::verify_returned(&guarded, lease.handback_ordinary().unwrap());
+        producer::verify_returned(&frame.bytes, ids, lease.handback_ordinary().unwrap());
         assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+        drop((lease, port));
+        storage.verify_guards();
         println!("ordinary capture operation {}: matched primary and header output, explicit finalized scatter, retired {} and once-only producer handback", key.operation, if interrupted { "interrupted delete" } else { "numbered close" });
     }
     drop(application);
