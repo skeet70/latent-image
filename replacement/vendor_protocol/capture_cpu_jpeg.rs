@@ -6,7 +6,7 @@
 
 use super::{CodecResult, DevelopReply, Finalization, HeaderRequest, OrdinaryDevelopPort, OutputRequest,
     PartRange, PrimaryRequest, Scatter, Stage, Submission};
-use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
+use jpeg_encoder::{ColorType, Encoder, EncodingError, JfifWrite, SamplingFactor};
 use xm1_vendor_protocol::media_parser::{self, MediaFormat};
 
 /// Explicit capture metadata, independent of the pixel source and settings.
@@ -135,19 +135,29 @@ pub fn scatter(primary: &[u8], header: &[u8]) -> Option<Scatter> {
         final_part: PartRange { stage: Stage::Primary, offset: u32::try_from(eoi).ok()?, bytes: 2 } })
 }
 
-/// The pinned scalar library writes baseline JFIF directly into the admitted
-/// slice (std::io::Write for &mut [u8]); no encoded-vector allocation or copy.
+struct BoundedJfif<'a> { remaining: &'a mut [u8] }
+impl JfifWrite for BoundedJfif<'_> {
+    fn write_all(&mut self, bytes: &[u8]) -> Result<(), EncodingError> {
+        if bytes.len() > self.remaining.len() { return Err(EncodingError::Write(Default::default())); }
+        let (write, rest) = core::mem::take(&mut self.remaining).split_at_mut(bytes.len());
+        write.copy_from_slice(bytes);
+        self.remaining = rest;
+        Ok(())
+    }
+}
+
+/// Write directly into the admitted slot with no encoded-vector allocation.
 /// Software profile: F=90, N=75, identical explicitly selected 4:2:0 sampling.
 fn encode(source: Rgb8<'_>, storage: &mut [u8], quality: u8, metadata: CaptureMetadata) -> Option<u32> {
     let capacity = storage.len().min(u32::MAX as usize);
-    let mut remaining = &mut storage[..capacity];
-    let mut encoder = Encoder::new(&mut remaining, quality);
+    let mut writer = BoundedJfif { remaining: &mut storage[..capacity] };
+    let mut encoder = Encoder::new(&mut writer, quality);
     encoder.set_sampling_factor(SamplingFactor::F_2_2);
     if let CaptureMetadata::Recorded(record) = metadata {
         encoder.add_app_segment(1, record.app1(&mut [0; 134])).ok()?;
     }
     encoder.encode(source.pixels, source.width, source.height, ColorType::Rgb).ok()?;
-    let written = capacity - remaining.len();
+    let written = capacity - writer.remaining.len();
     let jpeg = &storage[..written];
     scan_start(jpeg)?;
     let metadata = media_parser::parse(jpeg, MediaFormat::Jpeg).ok()?;
@@ -241,6 +251,18 @@ mod tests {
         assert!(Rgb8::checked(&rgb, 2, 2).is_none());
         assert!(Rgb8::checked(&[], 0, 1).is_none());
         assert!(Rgb8::checked(&rgb, 65536, 1).is_none());
+    }
+
+    #[test]
+    fn bounded_jfif_write_refusal_does_not_consume_or_mutate_the_remaining_extent() {
+        let mut bytes = [0xa5; 8];
+        let mut writer = BoundedJfif { remaining: &mut bytes[1..7] };
+        writer.write_all(&[1,2,3]).unwrap();
+        assert!(matches!(writer.write_all(&[4,5,6,7]), Err(EncodingError::Write(_))));
+        assert_eq!(writer.remaining, [0xa5;3]);
+        writer.write_all(&[4,5,6]).unwrap();
+        assert!(writer.remaining.is_empty());
+        assert_eq!(bytes, [0xa5,1,2,3,4,5,6,0xa5]);
     }
 }
 

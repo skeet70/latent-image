@@ -1,4 +1,7 @@
-//! Host-only progressive 8-bit 4:2:0 AVC decoding from selected MOV packets.
+//! Progressive 8-bit 4:2:0 AVC software decoding from selected MOV packets.
+#![no_std]
+extern crate alloc;
+use alloc::{vec, vec::Vec};
 use rust_h264::{decoder::{ChromaFormat, Decoder, Frame}, nal::{parse_avcc, parse_avcc_config, NalUnitType}, sps::parse_sps, pps::parse_pps, slice::{parse_slice_header, SliceType}};
 use core::ops::ControlFlow;
 use xm1_vendor_protocol::{media_parser::{MediaError, movie::{DecodedMovieRaster, MovieCodec, MovieColourPolicy,

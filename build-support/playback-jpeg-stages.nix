@@ -8,12 +8,11 @@ let
   version = name: (builtins.head (builtins.filter (p: p.name == name) lock.package)).version;
   source = name: "${fujimod.cargoDeps}/source-registry-0/${name}-${version name}/src/lib.rs";
   decoder = "${fujimod.src}/crates/emulator-exr2-codecs/src/jpeg/decoder.rs";
-# Use the repository host rustc so the mounted reader can link the same
-# safe decoder in-process. The diagnostic alone includes the packing stage.
+# The actual selected decoder and diagnostic share alloc-only pinned rlibs.
 in pkgs.runCommand "playback-jpeg-stages" { nativeBuildInputs = [ pkgs.rustc pkgs.stdenv.cc ]; } ''
   mkdir -p "$out/bin" "$out/lib"
-  rustc --edition=2021 --crate-type=rlib --crate-name=zune_core --cfg 'feature="std"' -O ${source "zune-core"}
-  rustc --edition=2021 --crate-type=rlib --crate-name=zune_jpeg --cfg 'feature="std"' -O \
+  rustc --edition=2021 --crate-type=rlib --crate-name=zune_core -O ${source "zune-core"}
+  rustc --edition=2021 --crate-type=rlib --crate-name=zune_jpeg -O \
     --extern zune_core=libzune_core.rlib -L . ${source "zune-jpeg"}
   # Extract the unchanged pure stage, not an independent reimplementation of
   # it. This diagnostic is tied to the source pin; a structural change must
