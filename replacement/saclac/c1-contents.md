@@ -21,7 +21,7 @@
 | Callback core | `//replacement/callback_core:arm` | `xm1_callback_core` (4) | none |
 | Lens transport | `//replacement/lens_transport` | `xm1_lens_transport` (6) | none |
 | Vendor protocol (settings core) | `//replacement/vendor_protocol:core-arm, settings-core-arm` | `xm1_vendor_protocol` (1) | none |
-| C1 trace | `//replacement/trace:arm` | `xm1_trace` (18) | none |
+| C1 trace | `//replacement/trace:arm` | `xm1_trace` (19) | none |
 
 ## Landed owned subsystems with no code or data in the image
 
