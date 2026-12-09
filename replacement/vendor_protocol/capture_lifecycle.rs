@@ -242,4 +242,12 @@ impl<'owner, 'data, I: SectorIo, K: PartialEq, B: OrdinaryDevelopPort<'owner, 'd
     ) -> Result<CaptureSaveObservation, CaptureError> {
         self.transaction.save(&mut self.application.numbering_owner(profile), context, report, cached_status)
     }
+
+    pub fn save_and_consume<P: NumberProfile, C: Services + SessionContext, R: FnMut(MediaReport),
+        A: FnMut(xm1_vendor_protocol::playback_browse::PhotoReadOperation) -> bool, F: FnMut(&[u8])>(
+        &mut self, profile: &mut P, context: &mut C, report: R, cached_status: RawStatus,
+        inspection: crate::frame_number_delivery::CaptureInspection<'_, A, F>,
+    ) -> Result<crate::frame_number_delivery::CapturePlaybackObservation, CaptureError> {
+        self.application.save_and_consume_capture(&mut self.transaction, profile, context, report, cached_status, inspection)
+    }
 }

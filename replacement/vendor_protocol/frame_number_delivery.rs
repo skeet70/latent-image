@@ -2,12 +2,17 @@
 //! admission. Stock menu eligibility and transport remain separate.
 
 use super::{FrameNumber, ModeChange, NumberedSaveOwner, NumberedSaveState, NumberingError, NumberProfile};
+use super::capture_save::{CaptureError, CaptureSaveObservation, CaptureTransaction};
 use menu_value::{self as value, ChoiceCode, PropertyId, RowToken, ValueTables};
 use ordinary_picker::{self as controller, picker, ImageConfigurationPort, ValuePost};
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ValueBits};
 use xm1_settings_storage_core::{ProfileSelection, SettingsBackend, SettingsBank, SettingsConfiguration, SettingsStorage, WriteValue};
-use xm1_vendor_protocol::{filesystem_catalog::{CatalogError, EntryName, MediaPath}, filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker,
-    playback_browse::MountedPhotoPlayback};
+use xm1_develop_save::Services;
+use xm1_save_file_machine::machine::WorkerCompletion;
+use xm1_save_portable::{contract::RawStatus, session::SessionContext};
+use xm1_vendor_protocol::{filesystem_catalog::{CatalogError, EntryName, MediaPath}, filesystem_runtime::SectorIo,
+    filesystem_worker::{completion::MediaReport, PlaybackDispatchOwner, SectorFileWorker},
+    playback_browse::{BrowseError, ConsumedPhoto, MountedPhotoPlayback, PhotoReadOperation, PhotoSource}};
 
 #[path = "frame_number_picker.rs"]
 mod ui;
@@ -71,6 +76,26 @@ impl<B: SettingsBackend, C: SettingsConfiguration> ImageConfigurationPort for As
                 .filter(|mode| *mode != self.applied);
         }
     }
+}
+
+pub struct CaptureInspection<'r, A, C> {
+    pub issuer: &'r PlaybackDispatchOwner,
+    pub source: PhotoSource,
+    pub scratch: &'r mut [u8],
+    pub admit: A,
+    pub consume: C,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureInspectionOutcome {
+    NotAttempted,
+    Inspected(Result<ConsumedPhoto, BrowseError>),
+}
+
+#[derive(Debug)]
+pub struct CapturePlaybackObservation {
+    pub capture: CaptureSaveObservation,
+    pub inspection: CaptureInspectionOutcome,
 }
 
 /// One mounted application's numbering lifetime. The worker borrow prevents
@@ -139,5 +164,36 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
     /// PLAY borrows the same mount without rebuilding the numbered save owner.
     pub fn photo_playback(&mut self, directory: MediaPath, initial: Option<&EntryName>) -> Result<MountedPhotoPlayback<'_, 'a, I>, CatalogError> {
         MountedPhotoPlayback::open(self.worker, directory, initial)
+    }
+
+    /// Explicit post-save inspection on this mount. A reader refusal is not a
+    /// save refusal and does not make the written capture retryable.
+    pub fn save_and_consume_capture<K: PartialEq, P: NumberProfile, C: Services + SessionContext, R: FnMut(MediaReport),
+        A: FnMut(PhotoReadOperation) -> bool, F: FnMut(&[u8])>(
+        &mut self, transaction: &mut CaptureTransaction<'_, '_, '_, K>, profile: &mut P,
+        context: &mut C, report: R, cached_status: RawStatus, inspection: CaptureInspection<'_, A, F>,
+    ) -> Result<CapturePlaybackObservation, CaptureError> {
+        let capture = transaction.save(&mut self.numbering_owner(profile), context, report, cached_status)?;
+        let inspection = self.inspect_completed_capture(&capture, inspection);
+        Ok(CapturePlaybackObservation { capture, inspection })
+    }
+
+    fn inspect_completed_capture(&mut self, capture: &CaptureSaveObservation,
+        inspection: CaptureInspection<'_, impl FnMut(PhotoReadOperation) -> bool, impl FnMut(&[u8])>,
+    ) -> CaptureInspectionOutcome {
+        if capture.result != Ok(0) || capture.completion != Some(0)
+            || !matches!(capture.last_completion, Some(WorkerCompletion::Closed(reply)) if reply.status == 0)
+            || capture.registered || capture.handle.is_some() || capture.cancel_finished {
+            return CaptureInspectionOutcome::NotAttempted;
+        }
+        let Some(saved) = capture.saved_path.as_ref() else { return CaptureInspectionOutcome::NotAttempted; };
+        let result = (|| {
+            let (directory, name) = saved.as_str().rsplit_once('/').ok_or(CatalogError::InvalidPath)?;
+            let directory = MediaPath::parse(directory)?;
+            let name = EntryName::parse(name)?;
+            self.photo_playback(directory, Some(&name))?.consume_current(
+                inspection.issuer, inspection.source, inspection.scratch, inspection.admit, inspection.consume)
+        })();
+        CaptureInspectionOutcome::Inspected(result)
     }
 }
