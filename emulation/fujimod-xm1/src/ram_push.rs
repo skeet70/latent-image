@@ -4,7 +4,7 @@
 //! `cardless-ram-push-bridge` (without), with attach and install checkpoints
 //! saved as FujiMod session snapshots.
 use fujimod_xm1::adjustment::AdjustmentNand;
-use fujimod_xm1::attach_boot::{Attachment, attach};
+use fujimod_xm1::attach_boot::{Attachment, FirstStart, attach};
 use fujimod_xm1::checkpoint::{BootIdentity, CheckpointKey, initialized_reset};
 use fujimod_xm1::record_medium::RecordMedium;
 use fujimod_xm1::bridge::{self, Inputs, SNAPSHOT, emit, load_card, menu_value, read, restore, sha256, write};
@@ -33,6 +33,7 @@ use fujimod_emulator_devices::exr2::clock::Clocks;
 use fujimod_emulator_exr2_codecs::lz::{ClockGate, Decompressor};
 use fujimod_emulator_exr2_isp_input::ImageInput;
 use fujimod_emulator_exr2_isp_output::OutputChannel;
+use fujimod_emulator_exr2_serial::spi::SpiController;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -44,7 +45,7 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--first-start-keys KEYS.json] [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -148,6 +149,8 @@ struct Arguments {
     fresh_boot: bool,
     /// The committed NAND holds programmed settings, so no first-start screen comes up and attach answers none.
     programmed_settings: bool,
+    /// Keys answering the first-start screen in place of the default answer: a JSON array of key names.
+    first_start_keys: Option<Vec<RouteKey>>,
     af_reset: AfResetMode,
     ram_capture: RamCapture,
     presentation_sites: Option<OwnedSites>,
@@ -163,6 +166,7 @@ fn arguments() -> Result<Arguments, String> {
     let mut values: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut fresh_boot = false;
     let mut programmed_settings = false;
+    let mut first_start_keys = None;
     let mut attach_hold = None;
     let mut af_reset = AfResetMode::Disabled;
     let mut ram_capture = RamCapture::Disabled;
@@ -180,6 +184,13 @@ fn arguments() -> Result<Arguments, String> {
         if flag == "--programmed-settings" {
             if programmed_settings { return Err(USAGE.into()); }
             programmed_settings = true;
+            continue;
+        }
+        if flag == "--first-start-keys" {
+            let path = args.next().map(PathBuf::from).ok_or(USAGE)?;
+            let keys: Vec<RouteKey> = serde_json::from_slice(&read(&path)?)
+                .map_err(|error| format!("--first-start-keys {}: {error}", path.display()))?;
+            if keys.is_empty() || first_start_keys.replace(keys).is_some() { return Err(USAGE.into()); }
             continue;
         }
         if flag == "--fresh-boot" {
@@ -255,6 +266,9 @@ fn arguments() -> Result<Arguments, String> {
     if programmed_settings && committed_nand.is_none() {
         return Err("--programmed-settings requires --committed-nand".into());
     }
+    if programmed_settings && first_start_keys.is_some() {
+        return Err("--first-start-keys answers a first-start screen that programmed settings do not show".into());
+    }
     let reset_observation = values.remove("--reset-observation");
     let sd_ram_image = values.remove("--sd-ram-image");
     if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
@@ -279,6 +293,7 @@ fn arguments() -> Result<Arguments, String> {
         attach_hold,
         fresh_boot,
         programmed_settings,
+        first_start_keys,
         af_reset,
         ram_capture,
         presentation_sites: sites,
@@ -320,6 +335,9 @@ fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: 
         "save": "release-rendezvous-disarm-checkpoint-rearm-v1",
         "first_start_answers": !arguments.programmed_settings,
     });
+    if let Some(keys) = &arguments.first_start_keys {
+        procedure["first_start_keys"] = json!(keys);
+    }
     if let Some(image) = sd_image {
         procedure["sd_ram_image"] = json!(image.sha256());
     }
@@ -432,6 +450,8 @@ enum DisplayCompletion { AvailablePlane, AcknowledgedFrame }
 enum Request {
     List,
     NandExport { label: NandArtifactLabel },
+    /// The backup companion's registers and clock counter, as `backup-LABEL.json` in the output directory.
+    BackupExport { label: NandArtifactLabel },
     Transfer(Transfer),
     Cable { connected: bool },
     Enumerate { budget: GuestInstructions },
@@ -508,6 +528,7 @@ enum Request {
 enum RequestKind {
     List,
     NandExport,
+    BackupExport,
     Transfer,
     Cable,
     Enumerate,
@@ -569,6 +590,7 @@ impl Request {
         match self {
             Request::List => RequestKind::List,
             Request::NandExport { .. } => RequestKind::NandExport,
+            Request::BackupExport { .. } => RequestKind::BackupExport,
             Request::Transfer(_) => RequestKind::Transfer,
             Request::Cable { .. } => RequestKind::Cable,
             Request::Enumerate { .. } => RequestKind::Enumerate,
@@ -842,6 +864,13 @@ enum NandExport {
     },
     Refused { reason: NandExportRefusal },
 }
+
+/// The backup companion: the register file behind `serial_spi1`'s clocked route.
+const BACKUP_NODE: &str = "serial_spi1";
+
+/// `ClockOptions` of FujiMod's serial register file, as its fingerprint carries it.
+#[derive(Deserialize)]
+struct BackupClock { registers: [u8; 4], initial_seconds: u32, ticks_per_second: u64, maximum_seconds: u32, started: u64 }
 #[derive(Clone, Deserialize)]
 #[serde(try_from = "String")]
 struct PressName {
@@ -1145,6 +1174,39 @@ impl Server {
         let batch = self.bridge.machine.session.board.transaction_watch_end()?;
         self.jpeg_observation = None;
         Ok(JpegObservationBatch { active: false, batch })
+    }
+
+    /// The backup companion's registers and the counter its clock reads now, written as `backup-LABEL.json` in the
+    /// shape a run document's register endpoint takes.
+    fn export_backup(&self, label: NandArtifactLabel) -> Result<Value, String> {
+        if self.pending_capture.is_some() || self.bridge.rendezvous_active() {
+            return Err("backup export requires a guest with no capture or rendezvous in flight".into());
+        }
+        let machine = &self.bridge.machine;
+        let node = machine.session.node(BACKUP_NODE)?;
+        let state = machine.session.board.inspect_device::<SpiController, _>(node, |device| device.fingerprint())?;
+        let now = machine.session.board.now();
+        let clocked: Vec<&Value> = state["channels"].as_array().ok_or("SPI fingerprint lacks channels")?
+            .iter().map(|channel| &channel["part"]).filter(|part| !part["clock"].is_null()).collect();
+        let [part] = clocked.as_slice() else {
+            return Err(format!("{BACKUP_NODE} has no single clocked register file"));
+        };
+        let decode = |field: &str| part[field].clone();
+        let clock: BackupClock = serde_json::from_value(decode("clock")).map_err(|e| e.to_string())?;
+        let values: Vec<u8> = serde_json::from_value(decode("values")).map_err(|e| e.to_string())?;
+        let present: Vec<bool> = serde_json::from_value(decode("present")).map_err(|e| e.to_string())?;
+        let registers: Vec<(usize, u8)> = values.iter().zip(&present).enumerate()
+            .filter(|(_, (_, present))| **present).map(|(address, (value, _))| (address, *value)).collect();
+        let seconds = (u64::from(clock.initial_seconds) + now.saturating_sub(clock.started) / clock.ticks_per_second)
+            .min(u64::from(clock.maximum_seconds));
+        let export = json!({"node": BACKUP_NODE, "registers": registers,
+            "clock": {"registers": clock.registers, "seconds": seconds},
+            "board_ticks": now, "instructions": machine.instructions(), "inputs": self.key.inputs});
+        let bytes = serde_json::to_vec(&export).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&self.output).map_err(|e| e.to_string())?;
+        let path = self.output.join(format!("backup-{}.json", label.0.0));
+        write(&path, &bytes)?;
+        Ok(json!({"path": path, "sha256": sha256(&bytes), "backup": export}))
     }
 
     fn export_nand(&self, label: NandArtifactLabel) -> Result<Value, String> {
@@ -1477,14 +1539,15 @@ impl Server {
         }
         let read_only = tail_request || matches!(&request, Request::List | Request::TraceHits { .. }
             | Request::ImageInputFingerprint { .. } | Request::ReadMemory { .. } | Request::MediaRead { .. } | Request::NandRead { .. }
-            | Request::WatchState | Request::PreservationState | Request::MediaState | Request::NandExport { .. } | Request::UiState);
+            | Request::WatchState | Request::PreservationState | Request::MediaState | Request::NandExport { .. }
+            | Request::BackupExport { .. } | Request::UiState);
         let read_only = read_only || matches!(request, Request::JpegObservationBegin(_) | Request::JpegObservationDrain(_));
         if (self.pending_key.is_some() || self.bridge.machine.traces.paused) && !read_only
             && !matches!(request, Request::TraceResume { .. }) {
             return Err("trace continuation must resume before mutation".into());
         }
         if self.powered_off && !read_only && !matches!(request, Request::WatchEnd) {
-            return Err("the guest is at the stock POWER OFF terminal; only reads, watch-end, nand-export and finish remain".into());
+            return Err("the guest is at the stock POWER OFF terminal; only reads, watch-end, nand-export, backup-export and finish remain".into());
         }
         if self.bridge.machine.traces.pauses_active() && !read_only
             && !matches!(request, Request::TraceSites { .. } | Request::TraceResume { .. } | Request::Key { .. }
@@ -1551,6 +1614,7 @@ impl Server {
             Request::JpegObservationEnd(_) => serde_json::to_value(self.end_jpeg_observation()?)
                 .map_err(|error| error.to_string())?,
             Request::NandExport { label } => self.export_nand(label)?,
+            Request::BackupExport { label } => self.export_backup(label)?,
             Request::PowerOff { budget_instructions } => {
                 if !(1..=MAX_POWER_OFF).contains(&budget_instructions) {
                     return Err(format!("power-off budget must be 1..{MAX_POWER_OFF} instructions"));
@@ -2447,7 +2511,12 @@ fn drive() -> Result<(), String> {
                 None => ResetObserver::begin(&mut machine, spec),
             }).transpose()?;
             let mut pre_attach = Value::Null;
-            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, !arguments.programmed_settings,
+            let first_start = match &arguments.first_start_keys {
+                _ if arguments.programmed_settings => FirstStart::Programmed,
+                Some(keys) => FirstStart::Declared(keys),
+                None => FirstStart::Default,
+            };
+            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, first_start,
                 observer.as_mut(), &mut pre_attach) {
                 Ok(result) => result,
                 Err(error) => {
@@ -4472,6 +4541,7 @@ mod tests {
             attach_hold: None,
             fresh_boot: false,
             programmed_settings: false,
+            first_start_keys: None,
             af_reset: AfResetMode::Disabled,
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,
