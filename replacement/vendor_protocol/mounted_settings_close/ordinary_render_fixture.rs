@@ -1,8 +1,9 @@
-use super::{settings, CLASS, PAGE, CHILD, SIZE, ASPECT, Menu, Transport, Configuration};
-use menu_engine::{frame::MenuClass, tree::RowChild};
+use super::{settings, CLASS, PAGE, CHILD, SIZE, ASPECT, TREE, Menu, Transport, Configuration};
+use menu_engine::{frame::MenuClass, tree::{Label, RowChild, StringId}};
 use ordinary_application::{RenderTarget, RendererAcknowledgement};
-use ordinary_render::{BoundOutput, JoinError, MenuIdentity, MenuRow, OrdinaryRenderer, RowContent, ViewSource};
-use render_commands::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, SurfaceId, TextRef, PANEL_BYTES,
+use ordinary_render::{BoundOutput, JoinError, MenuIdentity, MenuRow, OrdinaryRenderer, RowContent, ViewSource,
+    picker_labels::{ImageSizePickerView, LabelTable}};
+use render_commands::{Alpha, CatalogTextId, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, SurfaceId, TextRef, PANEL_BYTES,
     context::{DrawBackend, GraphicsContext, OutputMode, SurfaceFrame},
     producer::{MenuLayout, MenuStyle, ResourceContent, RowState, RowView, SemanticPrerequisite},
     publisher::{CloseState, ContextId, DrainState, Publisher, SubmissionError}};
@@ -25,14 +26,37 @@ const WIDE_ONE: [DrawCommand<'static>; 2] = [DrawCommand::ResetClip, DrawCommand
 const WIDE_TWO: [DrawCommand<'static>; 2] = [DrawCommand::ResetClip, DrawCommand::Fill { rect: WIDE_RECT, colour: colour(0x82) }];
 const EMPTY_ROW: RowView<'static> = RowView { label: ResourceContent::Unavailable(SemanticPrerequisite::MenuData), value: None, state: RowState::Hidden };
 
-fn size_label(size: u32, aspect: u32) -> Option<&'static str> {
-    match (size, aspect) { (0, 1) => Some("L 3:2"), (0, 2) => Some("L 16:9"), _ => None }
+// Independent resource IDs for this invented two-row tree. The picker itself
+// must take the Main/List field, not one of the other three words or the token.
+const L32: u32 = 0x61;
+const L169: u32 = 0x79;
+const IMAGE_SIZE: u32 = 0x93;
+const fn label(main: u32) -> Label {
+    Label { preview_icon: StringId::new(main + 1), list_icon: StringId::new(main), help: StringId::new(main + 2), name: StringId::new(main + 3) }
 }
-fn live_label(storage: &settings::Storage<'_>) -> Option<&'static str> { size_label(settings::read(storage, SIZE), settings::read(storage, ASPECT)) }
-fn text(value: &'static str) -> ResourceContent<'static> { ResourceContent::Text(TextRef::Inline(value)) }
+static SIZE_LABELS: [Label; 2] = [label(L32), label(L169)];
+const LABELS: LabelTable<'static> = LabelTable { tree: TREE.identity, by_node: &[None, Some(&SIZE_LABELS)] };
+fn live_label(storage: &settings::Storage<'_>) -> Option<u32> {
+    match (settings::read(storage, SIZE), settings::read(storage, ASPECT)) {
+        (0, 1) => Some(L32), (0, 2) => Some(L169), _ => None,
+    }
+}
+fn text(id: u32) -> ResourceContent<'static> { ResourceContent::Text(TextRef::Catalog(CatalogTextId::new(id).unwrap())) }
+fn layout() -> (MenuLayout, MenuStyle) {
+    (MenuLayout { bounds: PanelRect::new(PanelPoint::new(10, 20).unwrap(), 300, 140).unwrap(),
+        row_height: NonZeroU16::new(20).unwrap(), label_inset: 4, value_inset: 160 },
+        MenuStyle { font: FontId(4), background: colour(1), normal: colour(2), selected: colour(3), disabled: colour(4), selection_background: colour(5) })
+}
 
-// Independent synthetic semantic resources for the mounted fixture's two actual tree nodes.
-struct Catalog;
+// Parent value and wide-surface semantics remain explicit fixture ports; the
+// actual picker uses the shared row/catalog resolver.
+struct Catalog { picker: ImageSizePickerView<'static> }
+impl Catalog {
+    fn new() -> Self {
+        let (layout, style) = layout();
+        Self { picker: ImageSizePickerView::new(LABELS.bind(&TREE, CHILD).unwrap(), layout, style) }
+    }
+}
 impl<'a> ViewSource<'static, settings::Storage<'a>> for Catalog {
     type Error = (MenuClass, u32);
     fn menu_layout(&mut self, target: &RenderTarget<'_, settings::Storage<'a>>, menu: MenuIdentity) -> Result<(MenuLayout, MenuStyle), Self::Error> {
@@ -40,27 +64,25 @@ impl<'a> ViewSource<'static, settings::Storage<'a>> for Catalog {
             assert_eq!(target.tree().node(CHILD).unwrap().class, CLASS);
             let pair = menu.opening.expect("opened IMAGE SIZE visit");
             assert_eq!((pair.size.get(), pair.aspect.get()), (0, 1));
+            return self.picker.menu_layout(target, menu).map_err(|_| (menu.class, 0));
         } else if menu.node == PAGE && menu.class == MenuClass::new(5) {
             assert_eq!(menu.opening, None);
         } else { return Err((menu.class, 0)); }
-        Ok((MenuLayout { bounds: PanelRect::new(PanelPoint::new(10, 20).unwrap(), 300, 140).unwrap(),
-            row_height: NonZeroU16::new(20).unwrap(), label_inset: 4, value_inset: 160 },
-            MenuStyle { font: FontId(4), background: colour(1), normal: colour(2), selected: colour(3), disabled: colour(4), selection_background: colour(5) }))
+        Ok(layout())
     }
     fn row_content(&mut self, target: &RenderTarget<'_, settings::Storage<'a>>, menu: MenuIdentity, row: MenuRow) -> Result<RowContent<'static>, Self::Error> {
         let error = (menu.class, row.token.get());
-        let (label, value) = match (menu.node, row.token.get(), row.child) {
-            (CHILD, token @ (1 | 2), RowChild::Leaf) => (size_label(0, token).ok_or(error)?, None),
-            (PAGE, 0xf6, RowChild::Node(CHILD)) => ("IMAGE SIZE", Some(text(live_label(target.settings()).ok_or(error)?))),
-            _ => return Err(error),
-        };
-        Ok(RowContent { label: text(label), value })
+        match (menu.node, row.token.get(), row.child) {
+            (CHILD, _, _) => self.picker.row_content(target, menu, row).map_err(|_| error),
+            (PAGE, 0xf6, RowChild::Node(CHILD)) => Ok(RowContent { label: text(IMAGE_SIZE), value: Some(text(live_label(target.settings()).ok_or(error)?)) }),
+            _ => Err(error),
+        }
     }
     fn secondary(&mut self, target: &RenderTarget<'_, settings::Storage<'a>>, surface: SurfaceId) -> Result<DrawList<'static>, Self::Error> {
         if surface != SurfaceId::Stage3 { return Err((CLASS, 0)); }
         let commands = match live_label(target.settings()) {
-            Some("L 3:2") => &WIDE_ONE,
-            Some("L 16:9") => &WIDE_TWO,
+            Some(L32) => &WIDE_ONE,
+            Some(L169) => &WIDE_TWO,
             _ => return Err((CLASS, 0)),
         };
         Ok(DrawList::new(surface, commands))
@@ -76,14 +98,14 @@ impl DrawBackend for Draw {
         let marker = match member.surface {
             SurfaceId::Osd => {
                 let mut selected = list.commands().iter().filter_map(|command| match command {
-                    DrawCommand::Text { text: TextRef::Inline(label), colour: ink, .. } if *ink == colour(3) => Some(*label),
+                    DrawCommand::Text { text: TextRef::Catalog(id), colour: ink, .. } if *ink == colour(3) => Some(id.value()),
                     _ => None,
                 });
                 match (selected.next(), selected.next(), selected.next()) {
-                    (Some("L 3:2"), None, None) => 1,
-                    (Some("L 16:9"), None, None) => 2,
-                    (Some("IMAGE SIZE"), Some("L 3:2"), None) => 0x11,
-                    (Some("IMAGE SIZE"), Some("L 16:9"), None) => 0x12,
+                    (Some(L32), None, None) => 1,
+                    (Some(L169), None, None) => 2,
+                    (Some(IMAGE_SIZE), Some(L32), None) => 0x11,
+                    (Some(IMAGE_SIZE), Some(L169), None) => 0x12,
                     _ => return Err(()),
                 }
             }
@@ -192,7 +214,7 @@ impl RenderFixture {
         PANEL.take()
     }
     pub(super) fn draw<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode) -> BoundOutput {
-        let output = app.render_output(mode, &mut Catalog, &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
+        let output = app.render_output(mode, &mut Catalog::new(), &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
         assert_eq!(app.render_request(), Some(output.request()));
         assert_eq!(app.ready(), None, "draw is not presentation");
         output

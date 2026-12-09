@@ -1,6 +1,8 @@
-//! Portable initialized-application render join. Tree state supplies navigation;
-//! labels, values, layout and additional surface content remain external semantic inputs.
+//! Portable initialized-application render join. See `picker_labels` for the
+//! host IMAGE SIZE row source; other menu views remain caller-supplied.
 #![no_std]
+
+pub mod picker_labels;
 
 use menu_engine::{frame::{MenuClass, NodeId, RowIndex as EngineRowIndex, RowToken}, state::{EngineState, MenuOpen, OpenNode, RowState as EngineRowState}, tree::{Availability, Node, NodeRef, Row, RowChild, TreeIdentity, Values}};
 use menu_value::StoredImageSizePair;

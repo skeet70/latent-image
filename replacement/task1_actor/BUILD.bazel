@@ -1,4 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
@@ -134,7 +135,7 @@ filegroup(
 
 genrule(
     name = "ordinary-render-host",
-    srcs = ["ordinary_render.rs"] + _ORDINARY_RENDER_LINK_DEPS,
+    srcs = ["ordinary_render.rs", "picker_labels.rs"] + _ORDINARY_RENDER_LINK_DEPS,
     tools = ["@lab_xm1_rust//:bin/rustc"],
     outs = ["libordinary_render.rlib"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=ordinary_render --crate-type=rlib" +
@@ -154,7 +155,7 @@ _ORDINARY_RENDER_MOUNTED_LINK_DEPS = _ORDINARY_MOUNTED_LINK_DEPS + [
 
 genrule(
     name = "ordinary-render-host-mounted",
-    srcs = ["ordinary_render.rs"] + _ORDINARY_RENDER_MOUNTED_LINK_DEPS,
+    srcs = ["ordinary_render.rs", "picker_labels.rs"] + _ORDINARY_RENDER_MOUNTED_LINK_DEPS,
     tools = ["@lab_xm1_rust//:bin/rustc"],
     outs = ["mounted-host/libordinary_render.rlib"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=ordinary_render --crate-type=rlib -C metadata=mounted" +
@@ -164,4 +165,30 @@ genrule(
           " --extern render_commands=$(location //replacement/render_commands:host-library)" +
           " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _ORDINARY_RENDER_MOUNTED_LINK_DEPS]) +
           " $(location ordinary_render.rs) -o $@",
+)
+
+genrule(
+    name = "stock-picker-label-tests-build",
+    srcs = [
+        "stock_picker_label_tests.rs",
+        ":ordinary-render-host",
+        "//replacement/bank/tables:stock/menu-tree.rs",
+        "//replacement/bank/tables:stock/menu-labels.rs",
+    ] + _ORDINARY_RENDER_LINK_DEPS,
+    outs = ["stock-picker-label-tests-bin"],
+    cmd = "RB_STOCK_PICKER_TREE=$$PWD/$(location //replacement/bank/tables:stock/menu-tree.rs)" +
+          " RB_STOCK_PICKER_LABELS=$$PWD/$(location //replacement/bank/tables:stock/menu-labels.rs)" +
+          " $(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test -C linker=$(location @lab_clang//:bin/clang)" +
+          " --extern ordinary_render=$(location :ordinary-render-host) --extern menu_engine=$(location //replacement/menu_engine:host-library)" +
+          " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _ORDINARY_RENDER_LINK_DEPS]) +
+          " $(location stock_picker_label_tests.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_clang//:bin/clang"],
+    executable = True,
+    testonly = True,
+)
+
+sh_test(
+    name = "stock-picker-label-tests",
+    srcs = [":stock-picker-label-tests-build"],
+    size = "small",
 )

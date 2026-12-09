@@ -237,11 +237,10 @@ generateWith linked digest tablesSha document = do
           ++ "), help: StringId::new(" ++ hex (labelHelp label) ++ "), name: StringId::new(" ++ hex (labelName label) ++ ") }"
       labels = unlines
         ( header
-            ++ ["// Labels by NodeRef of the tree " ++ identity ++ "."]
-            ++ ["static LABELS: [Option<&[Label]>; " ++ show (length nodes) ++ "] = ["]
+            ++ ["static LABELS: LabelTable<'static> = LabelTable { tree: " ++ identityBytes identity ++ ", by_node: &["]
             ++ ["    " ++ maybe "None" (\items -> "Some(&[" ++ intercalate ", " (map labelText items) ++ "])") (nodeLabels node) ++ ", // " ++ hex at
                | node@TableNode {nodeAddress = Address at} <- nodes]
-            ++ ["];"] )
+            ++ ["] };"] )
   pure (Generated tree records labels identity)
 
 -- | A values array the bank image links and the tree names by symbol.

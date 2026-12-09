@@ -87,7 +87,8 @@ const fn node(class: MenuClass, parent: Option<NodeRef>, rows: &'static [Row]) -
     Node { id: NodeId::new(1), node_type: NodeType::new(0), class, rows_per_page: RowsPerPage::new(7), wrap: Wrap::Wraps,
         availability: Availability::Queried, remember: Remember::On, parent, word10: NodeWord10::new(0), values: Values::Rows(rows) }
 }
-static NODES: [Node; 2] = [node(MenuClass::new(5), None, &PAGE_ROWS), node(CLASS, Some(PAGE), &PICKER_ROWS)];
+static NODES: [Node; 3] = [node(MenuClass::new(5), None, &PAGE_ROWS), node(CLASS, Some(PAGE), &PICKER_ROWS),
+    node(CLASS, Some(PAGE), &PICKER_ROWS)];
 const fn registry() -> [Option<NodeRef>; REGISTRY_SLOTS] {
     let mut registry = [None; REGISTRY_SLOTS];
     registry[1] = Some(PAGE);

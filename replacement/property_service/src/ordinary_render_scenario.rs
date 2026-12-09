@@ -1,6 +1,8 @@
 use super::*;
 use ordinary_application::RenderSession;
 use ordinary_render::{BoundOutput, Invalidation, JoinError, MenuIdentity, MenuProjection, MenuRow, OrdinaryRenderer, RenderError, RowContent, ViewSource};
+use ordinary_render::picker_labels::{Column, ImageSizePickerView, LabelError, LabelTable};
+use menu_engine::tree::{Label, StringId};
 use render_commands::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, SurfaceId, TextRef,
     context::{ContextError, DrawBackend, GraphicsContext, OutputMode, OutputPresented, RenderOutputError, SurfaceFrame},
     producer::{MenuLayout, MenuStyle, ProducerError, ResourceContent, RowState as DrawRowState, RowView, SemanticPrerequisite},
@@ -345,6 +347,30 @@ fn determinate_refusal_cancels_and_uncertain_submission_never_qualifies_readines
     assert!(renderer.release(wide.surface).is_ok());
 }
 
+// Synthetic catalog IDs deliberately unrelated to token, ordinal and language.
+const fn label(main: u32) -> Label {
+    Label { list_icon: StringId::new(main), preview_icon: StringId::new(0x100 + main),
+        help: StringId::new(0x200 + main), name: StringId::new(0x300 + main) }
+}
+static MAIN: [Label; 9] = [label(31), label(58), label(22), label(19), label(103), label(84), label(13), label(97), label(44)];
+static OTHER: [Label; 9] = [label(68); 9];
+
+#[derive(Default)]
+struct CatalogCommands(Vec<(u32, Colour)>);
+impl DrawBackend for CatalogCommands {
+    type Error = ();
+    fn draw(&mut self, _: SurfaceFrame, list: DrawList<'_>, pixels: &mut [u8]) -> Result<(), ()> {
+        for command in list.commands() {
+            if let DrawCommand::Text { text, colour, .. } = command {
+                let TextRef::Catalog(id) = text else { panic!("picker substituted non-catalog text: {text:?}"); };
+                self.0.push((id.value(), *colour));
+            }
+        }
+        pixels.fill(0);
+        Ok(())
+    }
+}
+
 #[test]
 fn queried_hidden_disabled_and_variant_rows_keep_actual_visible_scroll() {
     let mut banks = [0xa5; BANK_WINDOW];
@@ -380,13 +406,36 @@ fn queried_hidden_disabled_and_variant_rows_keep_actual_visible_scroll() {
     assert_eq!(disabled.state, DrawRowState::Disabled);
     let variant = menu.row(menu_engine::frame::RowIndex::new(3)).unwrap();
     assert_eq!((variant.state, variant.availability), (DrawRowState::Enabled, RowState::VARIANT));
+    let labels = LabelTable { tree: TREE.identity, by_node: &[None, Some(&MAIN), Some(&OTHER)] };
+    let other = NodeRef::new(2);
+    let raw = menu_engine::frame::RowIndex::new(8);
+    let last = PICKER_ROWS[8];
+    let current = labels.bind(&TREE, PICKER).unwrap();
+    assert_eq!([Column::PreviewIcon, Column::ListIcon, Column::Help, Column::Name].map(|c| current.field(raw,last,c).unwrap().get()),
+        [0x12c,44,0x22c,0x32c]);
+    assert_eq!(current.field(raw,PICKER_ROWS[7],Column::ListIcon), Err(LabelError::WrongRow));
+    assert_eq!(current.field(raw,Row { child: RowChild::Node(PAGE), ..last },Column::ListIcon), Err(LabelError::WrongRow));
+    assert!(matches!(LabelTable { tree: TreeIdentity([19;32]), ..labels }.bind(&TREE,PICKER), Err(LabelError::WrongTree)));
+    assert!(matches!(labels.bind(&TREE,PAGE), Err(LabelError::MissingLabels)));
+    assert!(matches!(LabelTable { by_node: &[None,Some(&MAIN[..8]),Some(&OTHER)], ..labels }.bind(&TREE,PICKER), Err(LabelError::CountMismatch)));
+    let alternate = labels.bind(&TREE,other).unwrap();
+    assert_eq!(alternate.field(raw,last,Column::ListIcon).unwrap().get(),68);
+    let (layout,style) = Catalog::default().menu_layout(&target,identity).unwrap();
+    let mut wrong = ImageSizePickerView::new(alternate,layout,style);
+    assert_eq!(wrong.menu_layout(&target,identity), Err(LabelError::WrongVisit));
+    for id in [0,0x83c,0xff000123] {
+        let mut entries = MAIN;
+        entries[8].list_icon = StringId::new(id);
+        let unavailable = LabelTable { by_node: &[None,Some(&entries),Some(&OTHER)], ..labels };
+        let mut view = ImageSizePickerView::new(unavailable.bind(&TREE,PICKER).unwrap(),layout,style);
+        assert_eq!(view.row_content(&target,identity,menu.row(raw).unwrap()),Err(LabelError::NotCatalogText(StringId::new(id))));
+    }
+    let mut view = ImageSizePickerView::new(current,layout,style);
     let mut renderer = OrdinaryRenderer::new(context(500, 4));
-    let mut catalog = Catalog::default();
-    let mut draw = Draw::default();
-    let output = render(&mut renderer, &mut app, OutputMode::Panel, &mut catalog, &mut draw).unwrap();
-    assert_eq!(catalog.observations.iter().map(|(_, row)| row.token.get()).collect::<Vec<_>>(), TOKENS[2..]);
-    assert_eq!(draw.selected, [LABELS[8]]);
+    let mut draw = CatalogCommands::default();
+    let output = renderer.render(&mut app,OutputMode::Panel,&mut view,&mut [EMPTY_ROW;9],&mut [DrawCommand::ResetClip;32],&mut draw).unwrap();
+    assert_eq!(draw.0, [(22,colour(4)), (19,colour(2)), (103,colour(2)), (84,colour(2)), (13,colour(2)), (97,colour(2)), (44,colour(3))]);
     let frame = output.batch().frames()[0].unwrap();
-    submitted(&mut renderer, &app, frame, 9);
+    submitted(&mut renderer, &app, frame, 0);
     assert_eq!(renderer.acknowledge(&mut app, frame).unwrap().unwrap().epoch, output.request().epoch);
 }

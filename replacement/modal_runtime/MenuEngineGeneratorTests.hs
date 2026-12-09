@@ -71,6 +71,10 @@ treeGeneration = do
   check "picker node names its parent and flags"
     ("wrap: Wrap::Wraps, availability: Availability::Queried, remember: Remember::On, parent: Some(NodeRef::new(0))" `isInfixOf` tree)
   check "labels move to their own output" ("list_icon: StringId::new(0x780140)" `isInfixOf` T.generatedLabels generated && not ("StringId" `isInfixOf` tree))
+  check "labels are bound to the same tree identity and node order"
+    (("static LABELS: LabelTable<'static> = LabelTable { tree: TreeIdentity([" ++ concat (replicate 31 "0xaa, ") ++ "0xaa]), by_node: &[")
+      `isInfixOf` T.generatedLabels generated
+       && all (`isInfixOf` T.generatedLabels generated) ["// 0x78ea98", "// 0x789ea4"])
   check "tree data sits in the engine section" ("#[link_section = \".menu_engine.rodata\"]\nstatic TREE: Tree" `isInfixOf` tree)
   check "registry slot 1 is the page" ("        Some(NodeRef::new(0)), // 0x1" `isInfixOf` tree)
   check "tree carries the identity" (("identity: TreeIdentity([" ++ concat (replicate 31 "0xaa, ") ++ "0xaa])") `isInfixOf` tree)
