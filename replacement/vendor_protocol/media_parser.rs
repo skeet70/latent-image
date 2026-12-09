@@ -3,6 +3,8 @@
 use crate::filesystem_catalog::{Catalog, Entry};
 use crate::filesystem_file_cpu::{FileCpu, FileError, FileHandle, OpenMode, SeekFrom};
 use crate::filesystem_runtime::SectorIo;
+use crate::filesystem_catalog::CatalogError;
+use crate::filesystem_worker::{completion::Translation, PlaybackDispatchError};
 
 #[path = "media_parser_jpeg.rs"]
 mod jpeg;
@@ -30,8 +32,21 @@ impl MediaFormat {
 pub enum MediaError {
     UnsupportedFormat, InvalidSignature, Malformed, Truncated, MissingDimensions,
     SizeOverflow, ScratchTooSmall, File(FileError),
+    Playback(PlaybackReadError),
 }
 impl From<FileError> for MediaError { fn from(error: FileError) -> Self { Self::File(error) } }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlaybackReadError {
+    Status { status: Result<Translation, CatalogError>, read_count: Option<u32> },
+    PostRefused,
+    Dispatch(PlaybackDispatchError),
+    Cancelled,
+    UnexpectedReceipt,
+}
+impl From<PlaybackReadError> for MediaError {
+    fn from(error: PlaybackReadError) -> Self { Self::Playback(error) }
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ThumbRange { pub offset: u32, pub bytes: u32 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -171,21 +186,40 @@ pub fn parse_thumbnail(input: &[u8]) -> Result<ImageDimensions, MediaError> {
     jpeg::dimensions(&mut Bytes(input), 0, length, false)
 }
 
-struct FileSource<'a, I> {
-    files: &'a mut FileCpu, io: &'a mut I, handle: FileHandle, length: u32,
+pub(crate) trait ReadSeek {
+    fn seek(&mut self, offset: u32) -> Result<(), MediaError>;
+    fn read(&mut self, output: &mut [u8]) -> Result<usize, MediaError>;
+}
+
+struct FileReader<'a, I> {
+    files: &'a mut FileCpu, io: &'a mut I, handle: FileHandle,
+}
+impl<I: SectorIo> ReadSeek for FileReader<'_, I> {
+    fn seek(&mut self, offset: u32) -> Result<(), MediaError> {
+        self.files.seek(self.io, self.handle, SeekFrom::Start(u64::from(offset)))?;
+        Ok(())
+    }
+    fn read(&mut self, output: &mut [u8]) -> Result<usize, MediaError> {
+        Ok(self.files.read(self.io, self.handle, output)?)
+    }
+}
+
+struct FileSource<'a, R> {
+    reader: &'a mut R, length: u32,
     scratch: &'a mut [u8], window_start: u32, window_bytes: usize,
 }
-impl<I: SectorIo> Source for FileSource<'_, I> {
+impl<R: ReadSeek> Source for FileSource<'_, R> {
     fn len(&self) -> u32 { self.length }
     fn read(&mut self, offset: u32, output: &mut [u8]) -> Result<(), MediaError> {
         let end = range(self, offset, u32::try_from(output.len()).map_err(|_| MediaError::SizeOverflow)?)?;
         let mut at = offset;
         while at < end {
             if at < self.window_start || u64::from(at) >= u64::from(self.window_start) + self.window_bytes as u64 {
-                self.files.seek(self.io, self.handle, SeekFrom::Start(u64::from(at)))?;
+                self.reader.seek(at)?;
+                let expected = self.scratch.len().min((self.length - at) as usize);
                 self.window_start = at;
-                self.window_bytes = self.files.read(self.io, self.handle, self.scratch)?;
-                if self.window_bytes == 0 { return Err(MediaError::Truncated); }
+                self.window_bytes = self.reader.read(self.scratch)?;
+                if self.window_bytes != expected { return Err(MediaError::Truncated); }
             }
             let start = (at - self.window_start) as usize;
             let count = (end - at) as usize;
@@ -197,15 +231,21 @@ impl<I: SectorIo> Source for FileSource<'_, I> {
         Ok(())
     }
 }
+
+pub(crate) fn metadata_from_reader(reader: &mut impl ReadSeek, length: u32,
+    format: MediaFormat, scratch: &mut [u8]) -> Result<MediaMetadata, MediaError> {
+    if scratch.len() < 32 { return Err(MediaError::ScratchTooSmall); }
+    let mut source = FileSource { reader, length, scratch, window_start: 0, window_bytes: 0 };
+    parse_source(&mut source, format)
+}
 pub fn metadata<I: SectorIo>(files: &mut FileCpu, catalog: &mut Catalog<I>, entry: Entry,
     format: MediaFormat, scratch: &mut [u8]) -> Result<MediaMetadata, MediaError> {
     if scratch.len() < 32 { return Err(MediaError::ScratchTooSmall); }
     let handle = files.open(catalog.io(), entry, OpenMode::Read)?;
     let result = (|| {
         let length = u32::try_from(files.stat(handle)?.bytes).map_err(|_| MediaError::SizeOverflow)?;
-        let mut source = FileSource { files, io: catalog.io(), handle, length,
-            scratch, window_start: 0, window_bytes: 0 };
-        parse_source(&mut source, format)
+        let mut reader = FileReader { files, io: catalog.io(), handle };
+        metadata_from_reader(&mut reader, length, format, scratch)
     })();
     let closed = files.close(catalog.io(), handle);
     match result { Err(error) => Err(error), Ok(value) => { closed?; Ok(value) } }
