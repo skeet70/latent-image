@@ -76,7 +76,13 @@ impl<M: Machine + Clone, R: Memory, E: StockEntries, P: StatisticsPeer> Pipeline
             }).is_ok(), "mode-six statistics enqueue failed");
         }
     }
-    fn take_window_refresh(&mut self) -> bool { boundary::take_window_refresh(&self.machine) }
+    /// 0xf3a6cc..0xf3a6d8: 0xfaa790 reads the request another task sets through 0xef9930 and
+    /// 0xfaa770(0) clears it.
+    fn take_window_refresh(&mut self) -> bool {
+        let requested = configuration::shared::request(self);
+        configuration::shared::store_request(self, 0);
+        requested != 0
+    }
     fn history_statistics(&mut self, cell: GridCell) -> HistoryStatistics { boundary::history_statistics(&self.machine, cell) }
 }
 

@@ -1480,7 +1480,7 @@ runBoundedAllocation request clock api directory = do
         pure path
       isActive <- readIORef active
       liveForCleanup <- if isActive then pure Nothing else readIORef opened
-      cleanupFailures <- cleanupHost held api liveForCleanup
+      cleanupFailures <- cleanupHost session held liveForCleanup
       case (result,cleanupFailures) of
         (_, failure:_) -> pure (RamAllocUncertain ("cleanup uncertain: "++failure))
         (Right path,[]) -> pure (RamAllocated path)
@@ -1779,7 +1779,7 @@ runRamPushWith availability observer allocation manifest clock api directory
         pure statePath
       isActive <- readIORef active
       liveForCleanup <- if isActive then pure Nothing else readIORef opened
-      cleanupFailures <- cleanupHost held api liveForCleanup
+      cleanupFailures <- cleanupHost session held liveForCleanup
       case (result,cleanupFailures) of
         (_, failure:_) -> do
           let message = "cleanup uncertain: "++failure
@@ -1797,13 +1797,15 @@ closeLive (Live session device sid) = do
   _ <- tx session (P.BulkIn (inputEndpoint (descriptors device)) 2) 2
   pure ()
 
-cleanupHost :: Held -> UsbApi -> Maybe Live -> IO [String]
-cleanupHost held api live = do
+-- Host cleanup outside the session's deadline, through the session's provider
+-- gate, so nothing enters the provider after an abandoned call.
+cleanupHost :: Session -> Held -> Maybe Live -> IO [String]
+cleanupHost session held live = do
   failures <- newIORef []
   let attempt label action = action `catch` \(failure::SomeException) ->
         modifyIORef' failures (++[label++": "++displayException failure])
   forM_ live (attempt "protocol close" . closeLive)
-  releaseHeld held api (\label action -> attempt label (action transferTimeoutMs))
+  releaseHeld held (sessionApi session) (\label action -> attempt label (hostStage session label action))
   readIORef failures
 
 runRamFree :: RetainedAllocation -> Clock -> UsbApi -> FilePath -> IO RamFreeOutcome
@@ -1858,7 +1860,7 @@ runRamFreeWith availability allocation clock api directory
         writeIORef active False
       isActive <- readIORef active
       liveForCleanup <- if isActive then pure Nothing else readIORef opened
-      cleanupFailures <- cleanupHost held api liveForCleanup
+      cleanupFailures <- cleanupHost session held liveForCleanup
       case (result,cleanupFailures) of
         (_, failure:_) -> pure (RamFreeUncertain ("cleanup uncertain: "++failure))
         (Right (),[]) -> pure RamFreed
@@ -1908,7 +1910,7 @@ runRamUnloadWith availability state clock api directory
         writeIORef active False
       isActive <- readIORef active
       liveForCleanup <- if isActive then pure Nothing else readIORef opened
-      cleanupFailures <- cleanupHost held api liveForCleanup
+      cleanupFailures <- cleanupHost session held liveForCleanup
       case (result,cleanupFailures) of
         (_, failure:_) -> do
           let message = "cleanup uncertain: "++failure

@@ -986,7 +986,7 @@
     },
     {
       "id": "saclac_root-root-29",
-      "shim": "saclac_root: Capture/pipeline calls: `0xfea79c(slot)`, `0xfeaacc(0)`; snapshot copies, S1 sample copy, pipeline counter/pending flag, interval projection, mode-six request, pipeline reference and capture-profile offsets are owned",
+      "shim": "saclac_root: Capture/pipeline calls: `0xfea79c(slot)`, `0xfeaacc(0)`; snapshot copies, S1 sample copy, pipeline counter, window refresh request, interval projection, mode-six request, pipeline reference and capture-profile offsets are owned",
       "kind": "trampoline into retained stock",
       "other_side": "imaging capture and S1 preparation",
       "owned": "no",

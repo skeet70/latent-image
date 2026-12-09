@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "FdCMnAjGuZlI8B1qBQCN6FP8t5SAgofR1rFRDahzCQc=",
+        "bzlTransitiveDigest": "AvyM3sI9v6OPxogiUeAs45xFZQ8V/iaDtXjp5wndKnY=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -297,7 +297,8 @@
                 "@@//transport:usb/Cargo.lock": "//transport:usb/Cargo.lock",
                 "@@//transport:usb/Cargo.toml": "//transport:usb/Cargo.toml",
                 "@@//transport:usb/src/lib.rs": "//transport:usb/src/lib.rs",
-                "@@//transport:usb/src/tests.rs": "//transport:usb/src/tests.rs"
+                "@@//transport:usb/src/tests.rs": "//transport:usb/src/tests.rs",
+                "@@//transport:usb/src/trace.rs": "//transport:usb/src/trace.rs"
               },
               "nix_file_content": "",
               "nix_license_path": "",
