@@ -42,8 +42,8 @@ impl ReleaseCommand {
     pub const fn word(self) -> u16 { match self { Self::Request => 0x3900, Self::SequenceFinished => 0x3906 } }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ReleaseMessage { pub command: ReleaseCommand, pub completion: Option<CompletionAddress> }
-impl ReleaseMessage {
+pub struct ReleaseMessage<C = CompletionAddress> { pub command: ReleaseCommand, pub completion: Option<C> }
+impl ReleaseMessage<CompletionAddress> {
     pub fn decode(command: u16, payload: &[u8]) -> Result<Option<Self>, ServiceStatus> {
         let Some(command) = ReleaseCommand::from_abi(command) else { return Ok(None); };
         let Ok(payload) = <&[u8; 4]>::try_from(payload) else { return Err(ServiceStatus(-255)); };
@@ -53,20 +53,20 @@ impl ReleaseMessage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PendingAudioShutdown(());
 
-pub trait AudioState {
+pub trait AudioState<C = CompletionAddress> {
     fn phase(&self) -> AudioPhase;
     fn set_phase(&mut self, phase: AudioPhase);
-    fn completion(&self) -> Option<CompletionAddress>;
-    fn set_completion(&mut self, completion: Option<CompletionAddress>);
+    fn completion(&self) -> Option<C>;
+    fn set_completion(&mut self, completion: Option<C>);
 }
-pub trait AudioQueue {
-    fn send(&mut self, message: ReleaseMessage) -> ServiceStatus;
+pub trait AudioQueue<C = CompletionAddress> {
+    fn send(&mut self, message: ReleaseMessage<C>) -> ServiceStatus;
 }
 pub trait AudioOperations {
     fn schedule_release(&mut self) -> ServiceStatus;
 }
-pub trait AudioCallbacks {
-    fn invoke(&mut self, completion: CompletionAddress);
+pub trait AudioCallbacks<C = CompletionAddress> {
+    fn invoke(&mut self, completion: C);
     fn retire_task41(&mut self) -> ServiceStatus;
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -93,7 +93,7 @@ pub trait AudioDevice {
     fn unlock_codec(&mut self) -> ServiceStatus;
 }
 
-pub fn request_release(state: &impl AudioState, queue: &mut impl AudioQueue, completion: Option<CompletionAddress>) -> Result<PendingAudioShutdown, ServiceStatus> {
+pub fn request_release<C>(state: &impl AudioState<C>, queue: &mut impl AudioQueue<C>, completion: Option<C>) -> Result<PendingAudioShutdown, ServiceStatus> {
     if state.phase().word() == 0 { return Err(ServiceStatus(-255)); }
     if queue.send(ReleaseMessage { command: ReleaseCommand::Request, completion }).0 == 0 {
         Ok(PendingAudioShutdown(()))
@@ -115,7 +115,7 @@ pub fn write_codec(device: &mut impl AudioDevice, value: CodecWord) {
     let _ = device.close(handle);
 }
 
-pub fn run_release_action(device: &mut impl AudioDevice, queue: &mut impl AudioQueue, action: executor::Action) -> Result<(), executor::Action> {
+pub fn run_release_action<C>(device: &mut impl AudioDevice, queue: &mut impl AudioQueue<C>, action: executor::Action) -> Result<(), executor::Action> {
     match action {
         executor::Action::None | executor::Action::Noop => (),
         executor::Action::OutputOff => {
@@ -139,13 +139,13 @@ pub fn run_release_action(device: &mut impl AudioDevice, queue: &mut impl AudioQ
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReleaseDispatch { NotSelected, SequenceScheduled(ServiceStatus), TaskRetired }
 
-pub fn consume_release(
-    state: &mut impl AudioState,
+pub fn consume_release<C>(
+    state: &mut impl AudioState<C>,
     operations: &mut impl AudioOperations,
-    callbacks: &mut impl AudioCallbacks,
+    callbacks: &mut impl AudioCallbacks<C>,
     rtos: &mut impl QueueRtos,
     storage: &mut impl QueueStorage,
-    message: ReleaseMessage,
+    message: ReleaseMessage<C>,
 ) -> ReleaseDispatch {
     match (message.command, state.phase().word()) {
         (ReleaseCommand::Request, 2 | 8) => {
@@ -158,14 +158,14 @@ pub fn consume_release(
     }
 }
 
-pub fn schedule_received(state: &mut impl AudioState, operations: &mut impl AudioOperations, completion: Option<CompletionAddress>) -> ServiceStatus {
+pub fn schedule_received<C>(state: &mut impl AudioState<C>, operations: &mut impl AudioOperations, completion: Option<C>) -> ServiceStatus {
     state.set_completion(completion);
     let status = operations.schedule_release();
     state.set_phase(AudioPhase(6));
     status
 }
 
-pub fn finish_received(state: &mut impl AudioState, callbacks: &mut impl AudioCallbacks, rtos: &mut impl QueueRtos, storage: &mut impl QueueStorage) -> ReleaseDispatch {
+pub fn finish_received<C>(state: &mut impl AudioState<C>, callbacks: &mut impl AudioCallbacks<C>, rtos: &mut impl QueueRtos, storage: &mut impl QueueStorage) -> ReleaseDispatch {
     let _ = destroy_queue(rtos, storage, 41);
     state.set_phase(AudioPhase(0));
     if let Some(completion) = state.completion() {
@@ -176,8 +176,16 @@ pub fn finish_received(state: &mut impl AudioState, callbacks: &mut impl AudioCa
     ReleaseDispatch::TaskRetired
 }
 
-pub fn signal_shutdown_complete(rtos: &mut impl crate::shutdown::ShutdownRtos) -> ServiceStatus {
-    match rtos.set_event_flag(2, 1) { Ok(()) => ServiceStatus(0), Err(status) => ServiceStatus(status.0) }
+pub trait CompletionFlag {
+    fn set_completion_flag(&mut self, task: u32, bits: u32) -> Result<(), crate::shutdown::KernelStatus>;
+}
+impl<T: crate::shutdown::ShutdownRtos> CompletionFlag for T {
+    fn set_completion_flag(&mut self, task: u32, bits: u32) -> Result<(), crate::shutdown::KernelStatus> {
+        self.set_event_flag(task, bits)
+    }
+}
+pub fn signal_shutdown_complete(rtos: &mut impl CompletionFlag) -> ServiceStatus {
+    match rtos.set_completion_flag(2, 1) { Ok(()) => ServiceStatus(0), Err(status) => ServiceStatus(status.0) }
 }
 
 /// Enters the release completion word as `extern "C" fn() -> i32`, whose status stock discards.

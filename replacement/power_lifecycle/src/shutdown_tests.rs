@@ -296,6 +296,48 @@ impl ReleaseTest {
 }
 
 #[test]
+fn dropping_pending_release_quarantines_prefix_and_never_replays_follow_on() {
+    struct Port<'a> { wait: &'a core::cell::Cell<AudioWaitPending>, effects: Vec<&'static str> }
+    impl ReleaseEffects<ReleaseWait> for Port<'_> {
+        type AudioRegistration = ();
+        fn stop_charge(&mut self) -> i32 { self.effects.push("charge"); -7 }
+        fn release_output(&mut self) -> i32 { self.effects.push("output"); 0 }
+        fn stop_timers(&mut self) -> i32 { self.effects.push("timers"); -20 }
+        fn register_audio_completion(&mut self) -> Result<(), KernelStatus> { self.effects.push("register"); Ok(()) }
+        fn release_audio(&mut self, _: ()) -> i32 { self.effects.push("audio"); -255 }
+        fn wait_audio_completion(&mut self, observed: &mut u32) -> ReleaseWait {
+            self.effects.push("wait");
+            assert_eq!(*observed, 0);
+            ReleaseWait::Pending(self.wait.get())
+        }
+        fn release_pins(&mut self) { panic!("pending wait released pins") }
+    }
+    let mut test = ReleaseTest::new();
+    test.complete_all();
+    let pending = core::cell::Cell::new(AudioWaitPending::Retry);
+    let mut port = Port { wait: &pending, effects: Vec::new() };
+    let publish = |_: &mut Port<'_>, _| panic!("pending wait published a receipt");
+    let ReleaseStep::Pending { reason: AudioWaitPending::Retry, session } =
+        test.shutdown.advance_release_with(&mut port, publish).unwrap() else { panic!("wait retry returned") };
+    pending.set(AudioWaitPending::Waiting);
+    let ReleaseStep::Pending { reason: AudioWaitPending::Waiting, session } = session.resume(publish) else {
+        panic!("blocked wait returned")
+    };
+    pending.set(AudioWaitPending::Corrupt);
+    let ReleaseStep::Pending { reason: AudioWaitPending::Corrupt, session } = session.resume(publish) else {
+        panic!("corrupt wait returned")
+    };
+    drop(session);
+    assert_eq!(test.shutdown.phase(), ShutdownPhase::AwaitingAudio);
+    assert_eq!(port.effects, ["charge", "output", "timers", "register", "audio", "wait", "wait", "wait"]);
+    assert!(test.shutdown.advance_release_with(&mut port, publish).is_err());
+    assert_eq!(port.effects.len(), 8);
+    assert_eq!(test.complete(LIVE_TRANSITION, CompletionSource::Settings), CompletionDisposition::Late);
+    assert_eq!(test.notifications().map(|message| message.3[..4].try_into().unwrap()).collect::<Vec<[u8; 4]>>(),
+        [0x91bu32.to_le_bytes()]);
+}
+
+#[test]
 fn release_continuation_requires_the_full_matching_barrier_then_posts_after_services() {
     let mut test = ReleaseTest::new();
     for source in RELEASE_SOURCES[..8].iter().copied() {
