@@ -30,7 +30,7 @@ module Emulation.InterfaceJudge
 
 import Control.Applicative ((<|>))
 import Control.Monad (foldM, unless)
-import Data.Aeson (FromJSON (..), Value (..), eitherDecodeStrict', object, toJSON, withObject, withText, (.:), (.:?), (.!=), (.=))
+import Data.Aeson (FromJSON (..), Value (..), eitherDecodeStrict', toJSON, withObject, withText, (.:), (.:?), (.!=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.Aeson.Types as J
@@ -124,20 +124,26 @@ data InterfaceReport = InterfaceReport
   , timingPolicy :: Maybe TimingPolicy
   } deriving (Eq, Show)
 
--- | The first failure of the channel relation: a differing event on the first
--- differing channel, or an event a declared causal pair does not explain.
-data StreamDifference
-  = DifferingEvent ChannelName Occurrence (Maybe Value) (Maybe Value)
-  | UncausedEvent CausalViolation
-  deriving (Eq, Show)
-
--- | A candidate run judged against the stock run: the first failure of the
--- relation, and the tolerance each channel was judged under.
+-- | Independent findings from a comparable pair. A measured timing failure
+-- ends the comparison before the channel and causal relations are evaluated.
 data Comparison = Comparison
-  { comparisonDifference :: Maybe StreamDifference
+  { comparisonChannelDifference :: Maybe ChannelDifference
+  , comparisonCausalViolation :: Maybe CausalViolation
+  , comparisonNewCausalViolation :: Bool
+  , comparisonTimingDifference :: Maybe String
   , comparisonTolerances :: [ChannelTolerance]
   , comparisonTiming :: [String]
   }
+
+comparisonDifferent :: Comparison -> Bool
+comparisonDifferent compared = isJust (comparisonChannelDifference compared)
+  || isJust (comparisonCausalViolation compared) || isJust (comparisonTimingDifference compared)
+
+-- | A wrong role must demonstrate a defect relative to stock. A pair both
+-- violate cannot detect an otherwise identical wrong role.
+candidateDifferent :: Comparison -> Bool
+candidateDifferent compared = isJust (comparisonChannelDifference compared)
+  || comparisonNewCausalViolation compared || isJust (comparisonTimingDifference compared)
 
 name :: String -> (T.Text -> a) -> Value -> J.Parser a
 name label make = withText label $ \text -> do
@@ -305,15 +311,15 @@ allowanceOf (Just _) channel = case channelTailAllowance channel of
 -- sequence must be a prefix of the longer, which may carry at most
 -- @allowance@ more events. Past the shorter sequence, the event named is the
 -- first beyond the allowance.
-tailDifference :: (Value -> Value -> Bool) -> ChannelName -> Int -> [Value] -> [Value] -> Maybe StreamDifference
+tailDifference :: (Value -> Value -> Bool) -> ChannelName -> Int -> [Value] -> [Value] -> Maybe ChannelDifference
 tailDifference same label allowance = go 0
   where
     go occurrence (expected : expecteds) (actual : actuals)
       | same expected actual = go (occurrence + 1) expecteds actuals
-      | otherwise = Just (DifferingEvent label (Occurrence occurrence) (Just expected) (Just actual))
+      | otherwise = Just (ChannelDifference label (Occurrence occurrence) (Just expected) (Just actual))
     go occurrence expecteds actuals = case (drop allowance expecteds, drop allowance actuals) of
-      (extra : _, _) -> Just (DifferingEvent label (Occurrence (occurrence + allowance)) (Just extra) Nothing)
-      (_, extra : _) -> Just (DifferingEvent label (Occurrence (occurrence + allowance)) Nothing (Just extra))
+      (extra : _, _) -> Just (ChannelDifference label (Occurrence (occurrence + allowance)) (Just extra) Nothing)
+      (_, extra : _) -> Just (ChannelDifference label (Occurrence (occurrence + allowance)) Nothing (Just extra))
       ([], []) -> Nothing
 
 -- | The first event matching @then@ without an earlier, not yet consumed
@@ -334,14 +340,19 @@ causalViolation side (Causal first then_ _) run =
 boardCount :: BoardTicks -> Integer
 boardCount (BoardTicks ticks) = toInteger ticks
 
-clockWindow :: StreamRun -> Either String ClockWindow
-clockWindow run = maybe (Left "missing independent board-clock window") Right (runClock run)
-
-clockAdmission :: InterfaceReport -> TimingPolicy -> String -> StreamRun -> Either String String
-clockAdmission report policy side run = do
-  window <- clockWindow run
+-- | Missing or malformed clock evidence is not a measured timing violation.
+clockWindow :: String -> StreamRun -> Either String ClockWindow
+clockWindow side run = do
+  window <- maybe (Left (side ++ ": missing independent board-clock window")) Right (runClock run)
   let origin = boardCount (clockOrigin window)
       first = boardCount (clockFirstTick window)
+      end = boardCount (clockEnd window)
+  unless (origin <= first && first <= end) (Left (side ++ " has a nonmonotonic board-clock window"))
+  pure window
+
+clockAdmission :: InterfaceReport -> TimingPolicy -> String -> ClockWindow -> StreamRun -> Either String String
+clockAdmission report policy side window run = do
+  let first = boardCount (clockFirstTick window)
       end = boardCount (clockEnd window)
       period = boardCount (timingPeriod policy)
       ServiceTicks boundary = timingBoundaryError policy
@@ -352,19 +363,19 @@ clockAdmission report policy side run = do
       high = expected + toInteger boundary
       detail = side ++ " serviced ticks " ++ show observed ++ ", independent board-time range "
         ++ show low ++ ".." ++ show high ++ ", first " ++ show first ++ ", end " ++ show end ++ ", period " ++ show period
-  unless (origin <= first && first <= end) (Left (side ++ " has a nonmonotonic board-clock window"))
+  -- The window is structurally valid; refusal here is an actual measured rate.
   unless (low <= observed && observed <= high) (Left detail)
   pure detail
 
-clockAlignment :: TimingPolicy -> StreamRun -> StreamRun -> Either String ()
-clockAlignment policy stock candidate = do
-  left <- clockWindow stock
-  right <- clockWindow candidate
+-- | Different observation spans cannot judge the same timing experiment.
+-- A same-span skew outside the declared bound is measured behavior.
+clockAlignment :: TimingPolicy -> ClockWindow -> ClockWindow -> Either String (Maybe String)
+clockAlignment policy left right = do
   let spanOf window = boardCount (clockEnd window) - boardCount (clockOrigin window)
       firstOf window = boardCount (clockFirstTick window) - boardCount (clockOrigin window)
   unless (spanOf left == spanOf right) (Left "stock and candidate board-time spans differ")
-  unless (abs (firstOf left - firstOf right) <= boardCount (timingStartSkew policy))
-    (Left "first serviced tick exceeds the independent board-time start-skew bound")
+  pure (if abs (firstOf left - firstOf right) > boardCount (timingStartSkew policy)
+    then Just "first serviced tick exceeds the independent board-time start-skew bound" else Nothing)
 
 data TimingState = TimingState
   { servicedPosition :: Word64
@@ -426,33 +437,40 @@ sameTimedEvent (Just policy) left@(Object expected) right@(Object actual)
       KM.delete "cadence_ticks" expected == KM.delete "cadence_ticks" actual
 sameTimedEvent _ left right = left == right
 
-prepareTiming :: InterfaceReport -> String -> StreamRun -> Either String (StreamRun, [String])
-prepareTiming report side run = case timingPolicy report of
-  Nothing -> Right (run, [])
+prepareTiming :: InterfaceReport -> String -> StreamRun
+  -> Either String (StreamRun, StreamRun, [String], Maybe String)
+prepareTiming report side candidate = case timingPolicy report of
+  Nothing -> Right (stock, candidate, [], Nothing)
   Just policy -> do
-    clock <- clockAdmission report policy side run
-    (measured, detail) <- timedRun report policy side run
-    pure (measured, [clock, detail])
+    stockClock <- clockWindow "stock" stock
+    stockRate <- clockAdmission report policy "stock" stockClock stock
+    (measuredStock, stockDetail) <- timedRun report policy "stock" stock
+    candidateClock <- clockWindow side candidate
+    skew <- clockAlignment policy stockClock candidateClock
+    (measuredCandidate, candidateDetail) <- timedRun report policy side candidate
+    let rate = clockAdmission report policy side candidateClock candidate
+    pure (measuredStock, measuredCandidate, [stockRate, stockDetail, either id id rate, candidateDetail],
+      skew <|> either Just (const Nothing) rate)
+  where stock = stockRun report
 -- | Judge a candidate run against the stock run under the report's
 -- declarations, or say why the declarations cannot judge them.
 compareRuns :: InterfaceReport -> String -> StreamRun -> Either String Comparison
 compareRuns report candidateLabel candidate = do
-  (measuredStock, stockTiming) <- prepareTiming report "stock" stock
-  let prepared = do
-        case timingPolicy report of
-          Nothing -> Right ()
-          Just policy -> clockAlignment policy stock candidate
-        prepareTiming report candidateLabel candidate
-  case prepared of
-    Left reason -> pure Comparison
-      { comparisonDifference = Just (DifferingEvent (ChannelName "timing admission") (Occurrence 0)
-          (Just (object ["admitted" .= True])) (Just (object ["admitted" .= False, "reason" .= reason])))
+  (measuredStock, measuredCandidate, timingDetails, timingFailure) <- prepareTiming report candidateLabel candidate
+  -- Both projections must be structurally admissible before a measured timing
+  -- failure or an unreached milestone can count as a detected control.
+  stockTable <- partition "stock" end declared measuredStock
+  candidateTable <- partition candidateLabel end declared measuredCandidate
+  case timingFailure of
+    Just reason -> pure Comparison
+      { comparisonChannelDifference = Nothing
+      , comparisonCausalViolation = Nothing
+      , comparisonNewCausalViolation = False
+      , comparisonTimingDifference = Just reason
       , comparisonTolerances = []
-      , comparisonTiming = stockTiming ++ [candidateLabel ++ ": " ++ reason]
+      , comparisonTiming = timingDetails
       }
-    Right (measuredCandidate, candidateTiming) -> do
-      stockTable <- partition "stock" end declared measuredStock
-      candidateTable <- partition candidateLabel end declared measuredCandidate
+    Nothing -> do
       let judged channel =
             let (allowance, basis) = allowanceOf end channel
                 stockEvents = M.findWithDefault [] (channelName channel) stockTable
@@ -461,12 +479,15 @@ compareRuns report candidateLabel candidate = do
                 , ChannelTolerance (channelName channel) (channelTimeDriven channel) allowance basis
                     (length stockEvents) (length candidateEvents) )
           results = map judged (judgedChannels declared)
-          pairDifference side run = firstJust [UncausedEvent <$> causalViolation side pair run | pair <- causalPairs report]
+          causalResults = [(causalViolation "stock" pair stock, causalViolation candidateLabel pair candidate)
+            | pair <- causalPairs report]
       pure Comparison
-        { comparisonDifference = firstJust (map fst results)
-            <|> pairDifference "stock" stock <|> pairDifference candidateLabel candidate
+        { comparisonChannelDifference = firstJust (map fst results)
+        , comparisonCausalViolation = firstJust (map fst causalResults) <|> firstJust (map snd causalResults)
+        , comparisonNewCausalViolation = any (\(left, right) -> isNothing left && isJust right) causalResults
+        , comparisonTimingDifference = Nothing
         , comparisonTolerances = map snd results
-        , comparisonTiming = stockTiming ++ candidateTiming
+        , comparisonTiming = timingDetails
         }
   where
     end = milestone report
@@ -480,8 +501,11 @@ judgeInterfaceReport :: Maybe Firmware -> ReportDigest -> InterfaceReport -> Ver
 judgeInterfaceReport firmware (ReportDigest reportDigest) report = base
   { verdictStatus = status
   , verdictDifferentCases = [scenarioName | status == VerdictDifferent]
-  , verdictChannelDifference = channelFailure
-  , verdictCausalViolation = causalFailure
+  , verdictChannelDifference = either (const Nothing) comparisonChannelDifference compared
+  , verdictCausalViolation = either (const Nothing) comparisonCausalViolation compared
+  , verdictTimingDifference = either (const Nothing) comparisonTimingDifference compared
+  , verdictInterfaceEvaluation = Just (either RelationsNotEvaluated
+      (maybe RelationsEvaluated RelationsNotEvaluated . comparisonTimingDifference) compared)
   , verdictChannelTolerances = either (const []) comparisonTolerances compared
   , verdictReasons = reasons
   }
@@ -492,15 +516,7 @@ judgeInterfaceReport firmware (ReportDigest reportDigest) report = base
     stock = stockRun report
     owned = ownedRun report
     compared = compareRuns report "owned" owned
-    streamDifference = either (const Nothing) comparisonDifference compared
     channelReasons = either (: []) (const []) compared
-    channelFailure = case streamDifference of
-      Just (DifferingEvent label occurrence left right) ->
-        Just (ChannelDifference label occurrence left right)
-      _ -> Nothing
-    causalFailure = case streamDifference of
-      Just (UncausedEvent violation) -> Just violation
-      _ -> Nothing
     missingMilestone = case milestone report of
       Just marker ->
         [ side ++ " does not reach milestone " ++ milestoneName marker
@@ -509,16 +525,20 @@ judgeInterfaceReport firmware (ReportDigest reportDigest) report = base
         ]
       Nothing -> []
     controlEvidence = all (\(WrongRun _ run) -> executed (ownedExtents report) run) (wrongRuns report)
-    detected (WrongRun _ run) =
-      not (all (`reached` run) (milestone report))
-        || either (const False) (isJust . comparisonDifference) (compareRuns report "control" run)
-    controls = wrongRuns report
-    survivors = sort [T.unpack label | wrong@(WrongRun (Variant label) _) <- controls, not (detected wrong)]
+    controlComparisons = [(label, run, compareRuns report ("control " ++ T.unpack label) run)
+      | WrongRun (Variant label) run <- wrongRuns report]
+    detected (_, run, result) = executed (retiredExtents report) stock
+      && executed (ownedExtents report) run
+      && either (const False) (\comparison -> candidateDifferent comparison
+          || any (\marker -> reached marker stock && not (reached marker run)) (milestone report)) result
+    survivors = sort [T.unpack label | wrong@(label, _, _) <- controlComparisons, not (detected wrong)]
+    controlDiagnostics = [ "control " ++ T.unpack label ++ " not evaluated: " ++ reason
+      | (label, _, Left reason) <- controlComparisons ]
     evidence = executed (retiredExtents report) stock && executed (ownedExtents report) owned && controlEvidence
     named = maybe False ((== digestText (runDigest stock)) . firmwareDigest) firmware
     conditions =
       [ Condition InterfaceExecution evidence "complete stock, owned and control fetch receipts inside declared subsystem extents"
-      , Condition DetectedWrongVariant (any detected controls) "at least one executed wrong variant differs from the stock stream"
+      , Condition DetectedWrongVariant (any detected controlComparisons) "at least one executed wrong variant differs from the stock stream"
       , Condition NamedDigests named "supplied firmware matches the stock run image digest"
       ]
     unmet = [conditionDetail condition | condition <- conditions, not (conditionMet condition)]
@@ -529,7 +549,7 @@ judgeInterfaceReport firmware (ReportDigest reportDigest) report = base
       | not (null unmet) = VerdictNoVerdict
       | not (null channelReasons) = VerdictNoVerdict
       | not (null missingMilestone) = VerdictDifferent
-      | isJust streamDifference = VerdictDifferent
+      | either (const False) comparisonDifferent compared = VerdictDifferent
       | isNothing (milestone report) = VerdictEqual
       | otherwise = VerdictEqualUpToMilestone
     base = Verdict
@@ -542,11 +562,13 @@ judgeInterfaceReport firmware (ReportDigest reportDigest) report = base
       , verdictUnmet = unmet
       , verdictDifferentCases = []
       , verdictSurvivors = survivors
-      , verdictDiagnostics = either (const []) comparisonTiming compared
+      , verdictDiagnostics = either (const []) comparisonTiming compared ++ controlDiagnostics
       , verdictReasons = []
       , verdictMilestone = milestone report
       , verdictChannelDifference = Nothing
       , verdictCausalViolation = Nothing
+      , verdictTimingDifference = Nothing
+      , verdictInterfaceEvaluation = Nothing
       , verdictChannelTolerances = []
       }
 
