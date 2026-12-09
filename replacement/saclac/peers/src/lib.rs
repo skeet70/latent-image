@@ -88,6 +88,7 @@ impl<M: Machine> LensPresenceSource for StockLensWords<M> {
 
 /// Posts requests that cannot reach a lens drive, and the others only while the source reports
 /// Absent.
+#[derive(Clone, Copy, Debug)]
 pub struct LenslessAccess<S> { source: S }
 impl<S: LensPresenceSource> LenslessAccess<S> {
     /// `marker` is the image's `XM1_LENS_ABSENT_ONLY`, from which the fixed-image stager marks
