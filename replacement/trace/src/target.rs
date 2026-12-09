@@ -75,17 +75,34 @@ pub fn registers() -> (u32, u32) {
     (pc, lr)
 }
 
+/// Runs `f` with IRQ and FIQ masked on the executing core and restores the saved CPSR control
+/// bits. Owned code runs in privileged modes; in user mode `cpsid` would have no effect.
+#[cfg(target_arch = "arm")]
+pub(crate) fn masked<R>(f: impl FnOnce() -> R) -> R {
+    let saved: u32;
+    // SAFETY: saving CPSR and masking interrupts on this core; no memory is touched, and the asm is
+    // not marked `nomem`, so it orders the compiler's accesses like a barrier.
+    unsafe { core::arch::asm!("mrs {0}, cpsr", "cpsid if", out(reg) saved, options(nostack, preserves_flags)) };
+    let result = f();
+    // SAFETY: restores the mode and mask bits saved above, in the same mode.
+    unsafe { core::arch::asm!("msr cpsr_c, {0}", in(reg) saved, options(nostack)) };
+    result
+}
+
+#[cfg(not(target_arch = "arm"))]
+pub(crate) fn masked<R>(f: impl FnOnce() -> R) -> R { f() }
+
 #[cfg(target_arch = "arm")]
 extern "Rust" {
     /// Defined `#[no_mangle]` by the C1 bank; cheap and never records.
     fn xm1_trace_config() -> Config<'static>;
 }
 
-/// Whether the executing core may record. The first core-0 entry point to find no header cleans and
-/// invalidates core 0's data-cache lines over the structure and the clock provider (the first stage
-/// zero-fills BSS through the cached view, so dirty lines could later be evicted over alias writes),
-/// then writes the provider and the header, magic last; a nested core-0 writer that also finds no
-/// header repeats the same writes. Core 1 drops until the header exists.
+/// Whether the executing core may record; called with interrupts masked. The first core-0 entry
+/// point to find no header cleans and invalidates core 0's data-cache lines over the structure and the
+/// clock provider (the first stage zero-fills BSS through the cached view, so dirty lines could later
+/// be evicted over alias writes), then writes the provider, the header and both cores' initialisation
+/// records, magic last. Core 1 drops until the header exists.
 pub(crate) fn ready(core: usize) -> bool {
     let trace = trace();
     if trace.header.magic.load(Ordering::Acquire) == MAGIC {
@@ -106,6 +123,7 @@ pub(crate) fn ready(core: usize) -> bool {
             base: core::ptr::addr_of!(XM1_TRACE) as usize as u32,
             build_id: config.build_id,
             clock: config.clock,
+            now: (config.read_clock)(),
             halt_records: config.halt_records,
         });
     }

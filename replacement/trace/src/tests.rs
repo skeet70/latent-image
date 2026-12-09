@@ -21,74 +21,76 @@ fn entries<const K: usize, const W: usize, const C: usize>(trace: &Trace<K, W, C
     out
 }
 
+fn setup() -> Setup<'static> {
+    Setup {
+        base: 0x00bf_0000,
+        build_id: 0x1122_3344,
+        clock: ClockProvenance { source: u32::from_le_bytes(*b"TK0W"), hz: 100, modulus: 0 },
+        now: 7,
+        halt_records: &[HaltRecord { address: 0xbdf8c0, bytes: 20 }],
+    }
+}
+
 #[test]
-fn concurrent_writers_never_tear_a_record_the_reader_accepts() {
-    // Small rings so the wrapping ring laps constantly; two writers per core contend for it.
+fn readers_on_other_cores_never_accept_a_torn_record() {
+    // One writer per core, as masking gives on the camera; small rings so the wrapping ring laps
+    // constantly while two readers copy both cores.
     let trace: Arc<Trace<32, 16, 8>> = Arc::new(Trace::new());
     let stop = Arc::new(AtomicBool::new(false));
-    const WRITES: u32 = 60_000;
-    let writers: Vec<_> = (0..4u32)
-        .map(|thread| {
+    const WRITES: u32 = 100_000;
+    let writers: Vec<_> = (0..CORES as u32)
+        .map(|core| {
             let trace = trace.clone();
             std::thread::spawn(move || {
-                let mut placed = [0u32; 4];
                 for seq in 0..WRITES {
                     let kind = Kind::from_byte((seq % 11 + 1) as u8).unwrap();
-                    let r = record(seq.wrapping_mul(7) ^ thread, (seq & 0xffff) as u16, kind, thread as u8 + 1, thread << 24 | seq);
-                    match trace.write(thread as usize % CORES, r) {
-                        Placement::KeepFirst(_) => placed[0] += 1,
-                        Placement::Wrapping(_) => placed[1] += 1,
-                        Placement::Contended => placed[2] += 1,
-                        Placement::Lost => placed[3] += 1,
-                    }
+                    trace.write(core as usize, record(seq.wrapping_mul(7) ^ core, (seq & 0xffff) as u16, kind, core as u8 + 1, core << 24 | seq));
                 }
-                placed
             })
         })
         .collect();
-    let reader = {
-        let trace = trace.clone();
-        let stop = stop.clone();
-        std::thread::spawn(move || {
-            let mut accepted = 0u64;
-            loop {
-                let done = stop.load(Ordering::Relaxed);
-                for core in 0..CORES {
-                    let mut last_wrapping = None;
-                    trace.read(core, |entry| {
-                        let r = entry.record;
-                        assert_eq!(r.words[1], check(r.clock, r.site, r.kind, r.context, r.words[0]), "torn record {entry:?}");
-                        assert!(Kind::from_byte(r.kind).is_some());
-                        if entry.ring == Ring::Wrapping {
-                            assert!(last_wrapping.map_or(true, |last| entry.index > last));
-                            last_wrapping = Some(entry.index);
-                        }
-                        accepted += 1;
-                    });
+    let readers: Vec<_> = (0..2)
+        .map(|_| {
+            let trace = trace.clone();
+            let stop = stop.clone();
+            std::thread::spawn(move || {
+                let mut accepted = 0u64;
+                loop {
+                    let done = stop.load(Ordering::Relaxed);
+                    for core in 0..CORES {
+                        let mut last = None;
+                        trace.read(core, |entry| {
+                            let r = entry.record;
+                            assert_eq!(r.words[1], check(r.clock, r.site, r.kind, r.context, r.words[0]), "torn record {entry:?}");
+                            assert_eq!(r.words[0] >> 24, core as u32);
+                            if entry.ring == Ring::Wrapping {
+                                assert!(last.map_or(true, |l| entry.index > l));
+                                last = Some(entry.index);
+                            }
+                            accepted += 1;
+                        });
+                    }
+                    if done {
+                        break accepted;
+                    }
                 }
-                if done {
-                    break accepted;
-                }
-            }
+            })
         })
-    };
-    let placed: Vec<[u32; 4]> = writers.into_iter().map(|w| w.join().unwrap()).collect();
+        .collect();
+    writers.into_iter().for_each(|w| w.join().unwrap());
     stop.store(true, Ordering::Relaxed);
-    assert!(reader.join().unwrap() > 0);
+    for reader in readers {
+        assert!(reader.join().unwrap() > 0);
+    }
     for core in 0..CORES {
         let status = &trace.status[core];
-        let ours = placed.iter().enumerate().filter(|(t, _)| t % CORES == core).map(|(_, p)| *p);
-        let sum = ours.fold([0u32; 4], |a, p| [a[0] + p[0], a[1] + p[1], a[2] + p[2], a[3] + p[3]]);
-        assert_eq!(sum.iter().sum::<u32>(), 2 * WRITES);
-        assert_eq!(sum[0], 32);
-        assert_eq!(status.wrap_written.load(Ordering::Relaxed), sum[1]);
-        // Increments of these two may themselves exhaust their exclusive attempts.
-        assert!(status.wrap_contended.load(Ordering::Relaxed) <= sum[2]);
-        assert!(status.claim_lost.load(Ordering::Relaxed) <= sum[3]);
-        // Quiescent: every keep-first slot and the newest 16 wrapping records read back.
+        assert_eq!(status.keep_committed.load(Ordering::Relaxed), 32);
+        assert_eq!(status.keep_dropped.load(Ordering::Relaxed), WRITES - 32);
+        assert_eq!(status.wrap_written.load(Ordering::Relaxed), WRITES - 32);
         let read = entries(&*trace, core);
+        let wrapping: Vec<u32> = read.iter().filter(|e| e.ring == Ring::Wrapping).map(|e| e.record.words[0] & 0xff_ffff).collect();
         assert_eq!(read.iter().filter(|e| e.ring == Ring::KeepFirst).count(), 32);
-        assert_eq!(read.iter().filter(|e| e.ring == Ring::Wrapping).count(), sum[1].min(16) as usize);
+        assert_eq!(wrapping, (WRITES - 16..WRITES).collect::<Vec<_>>());
     }
 }
 
@@ -99,10 +101,19 @@ fn keep_first_stops_when_full_and_counts_the_diverted_records() {
     assert_eq!(placements[..4], [0, 1, 2, 3].map(Placement::KeepFirst));
     assert_eq!(placements[4..], [Placement::Wrapping(0), Placement::Wrapping(1)]);
     assert_eq!(trace.status[0].keep_dropped.load(Ordering::Relaxed), 2);
-    let read = entries(&trace, 0);
-    let keep: Vec<u32> = read.iter().filter(|e| e.ring == Ring::KeepFirst).map(|e| e.record.words[0]).collect();
+    let keep: Vec<u32> = entries(&trace, 0).iter().filter(|e| e.ring == Ring::KeepFirst).map(|e| e.record.words[0]).collect();
     assert_eq!(keep, [0, 1, 2, 3]);
     assert!(entries(&trace, 1).is_empty());
+}
+
+#[test]
+fn a_keep_first_slot_above_the_committed_count_is_not_accepted() {
+    let trace: Trace<4, 4, 8> = Trace::new();
+    trace.write(0, record(0, 1, Kind::Halt, 1, 0));
+    trace.write(0, record(1, 1, Kind::Halt, 1, 1));
+    // The second write as another core sees it mid-way: claimed, kind stored, count not yet raised.
+    trace.status[0].keep_committed.store(1, Ordering::Relaxed);
+    assert_eq!(entries(&trace, 0).iter().map(|e| e.index).collect::<Vec<_>>(), [0]);
 }
 
 #[test]
@@ -132,8 +143,8 @@ fn an_in_flight_wrapping_write_is_not_accepted() {
     for i in 0..6 {
         trace.write(0, record(i, 2, Kind::Halt, 1, i));
     }
-    // Wrapping indices 0..=4 hold records 1..=5. A writer of index 5 holds the ring and has stored a word
-    // into slot 1, whose kind still names index 1: only the held flag tells the reader.
+    // Wrapping indices 0..=4 hold records 1..=5. A writer of index 5 has raised `wrap_active` and
+    // stored a word into slot 1, whose kind still names index 1: only the flag tells the reader.
     trace.status[0].wrap_active.store(1, Ordering::Relaxed);
     trace.cores[0].wrap[5 % 4].words[0].store(0xdead, Ordering::Relaxed);
     let wrapping: Vec<u32> = entries(&trace, 0).into_iter().filter(|e| e.ring == Ring::Wrapping).map(|e| e.index).collect();
@@ -142,15 +153,6 @@ fn an_in_flight_wrapping_write_is_not_accepted() {
     trace.cores[0].wrap[5 % 4].words[0].store(2, Ordering::Relaxed);
     let wrapping: Vec<u32> = entries(&trace, 0).into_iter().filter(|e| e.ring == Ring::Wrapping).map(|e| e.index).collect();
     assert_eq!(wrapping, [1, 2, 3, 4]);
-}
-
-#[test]
-fn a_nested_writer_finding_the_wrapping_ring_held_drops_and_counts() {
-    let trace: Trace<1, 4, 8> = Trace::new();
-    trace.write(0, record(0, 1, Kind::Halt, 1, 0));
-    trace.status[0].wrap_active.store(1, Ordering::Relaxed);
-    assert_eq!(trace.write(0, record(1, 1, Kind::Halt, 1, 1)), Placement::Contended);
-    assert_eq!(trace.status[0].wrap_contended.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -165,7 +167,6 @@ fn counters_saturate_and_stay_per_core() {
     assert_eq!(trace.counter(0, 3), Some(u32::MAX));
     assert_eq!(trace.counter(1, 3), Some(1));
     assert_eq!(trace.counter(0, 8), None);
-    assert_eq!(trace.status[0].counter_lost.load(Ordering::Relaxed), 0);
 }
 
 #[test]
@@ -176,6 +177,17 @@ fn counter_indices_follow_the_published_table() {
     assert_eq!(owned_counter(0), Some(384));
     assert_eq!(owned_counter(127), Some(511));
     assert_eq!(owned_counter(128), None);
+}
+
+#[test]
+fn initialisation_leaves_one_record_in_each_core_ring() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.write(0, record(1, 9, Kind::Halt, 1, 0));
+    trace.initialize(&setup());
+    let first = |core| entries(&*trace, core).iter().map(|e| (e.record.kind, e.record.words)).collect::<Vec<_>>();
+    assert_eq!(first(0), [(Kind::Halt as u8, [0, check(1, 9, Kind::Halt as u8, 1, 0)]), (Kind::Milestone as u8, [milestone::TRACE_INIT, 0])]);
+    assert_eq!(first(1), [(Kind::Milestone as u8, [milestone::TRACE_INIT, 1])]);
+    assert_eq!(trace.status[1].milestones.load(Ordering::Relaxed), 1);
 }
 
 #[test]
@@ -192,15 +204,6 @@ fn panic_fills_the_record_magic_last_and_writes_a_panic_record() {
 }
 
 #[test]
-fn milestones_set_their_bit_even_when_the_rings_are_full() {
-    let trace: Trace<1, 1, 8> = Trace::new();
-    trace.write(0, record(0, 1, Kind::Halt, 1, 0));
-    trace.status[0].wrap_active.store(1, Ordering::Relaxed);
-    assert_eq!(trace.milestone(0, 5, 0, milestone::FIRST_IDLE, 0), Placement::Contended);
-    assert_eq!(trace.status[0].milestones.load(Ordering::Relaxed), 1 << milestone::FIRST_IDLE);
-}
-
-#[test]
 fn the_serialized_bytes_follow_the_structure_layout() {
     use core::mem::{offset_of, size_of};
     type Core = Rings<KEEP_FIRST, WRAPPING, COUNTERS>;
@@ -208,17 +211,12 @@ fn the_serialized_bytes_follow_the_structure_layout() {
         [offset_of!(Xm1Trace, status), offset_of!(Xm1Trace, panic), offset_of!(Xm1Trace, cores), size_of::<Core>()],
         [STATUS_OFFSET, PANIC_OFFSET, CORE_OFFSET, 0x3000].map(|v| v as usize)
     );
-    assert_eq!([offset_of!(Header, halts), offset_of!(Status, pre_init_dropped), size_of::<Status>(), size_of::<PanicRecord>()], [0x44, 0x28, 0x40, 0x20]);
+    assert_eq!([offset_of!(Header, halts), offset_of!(Status, pre_init_dropped), size_of::<Status>(), size_of::<PanicRecord>()], [0x44, 0x1c, 0x40, 0x20]);
     assert_eq!([offset_of!(Slot, site), offset_of!(Slot, kind), offset_of!(Slot, context), offset_of!(Slot, words), size_of::<Slot>()], [4, 6, 7, 8, 16]);
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
 
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
-    trace.initialize(&Setup {
-        base: 0x00bf_0000,
-        build_id: 0x1122_3344,
-        clock: ClockProvenance { source: u32::from_le_bytes(*b"TK0W"), hz: 100, modulus: 0 },
-        halt_records: &[HaltRecord { address: 0xbdf8c0, bytes: 20 }],
-    });
+    trace.initialize(&setup());
     trace.write(1, record(9, 0x0102, Kind::RetainedEnter, 5, 0x0072_b110));
     trace.count(0, 400);
     trace.panic(1, 3, 7, 0x10, 0x20, 0x30);
@@ -226,10 +224,11 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     assert_eq!(trace.serialize(&mut bytes), XM1_TRACE_BYTES);
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
     assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6140, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
-    let core1 = (CORE_OFFSET + 0x3000) as usize;
-    assert_eq!((word(core1), word(core1 + 8), bytes[core1 + 6], bytes[core1 + 7]), (9, 0x0072_b110, Kind::RetainedEnter as u8, 5));
+    let slot1 = (CORE_OFFSET + 0x3000) as usize + 16;
+    assert_eq!((word(slot1), word(slot1 + 8), bytes[slot1 + 6], bytes[slot1 + 7]), (9, 0x0072_b110, Kind::RetainedEnter as u8, 5));
     assert_eq!(word(CORE_OFFSET as usize + (KEEP_FIRST + WRAPPING) * 16 + 400 * 4), 1);
     let panic1 = (PANIC_OFFSET + PANIC_STRIDE) as usize;
     assert_eq!([word(panic1), word(panic1 + 16), word(panic1 + 28)], [PANIC_MAGIC, 0x10, 1]);
-    assert_eq!(word((STATUS_OFFSET + STATUS_STRIDE) as usize), 2);
+    let status1 = (STATUS_OFFSET + STATUS_STRIDE) as usize;
+    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18)], [3, 3, 1, 1]);
 }

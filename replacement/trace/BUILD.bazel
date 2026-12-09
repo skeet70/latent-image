@@ -100,6 +100,7 @@ haskell_test(
         "//emulation:case-sha256",
         "//host:aeson",
         "//host:base",
+        "//host:containers",
         "//host:bytestring",
         "//host:directory",
         "//host:filepath",
