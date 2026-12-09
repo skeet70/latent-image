@@ -630,6 +630,7 @@ genrule(
     srcs = ["mounted_settings_close/probe.rs", "mounted_settings_close/ordinary_actor.rs", "mounted_settings_close/capture_fixture.rs", "capture_producer_fixture.rs", "mounted_settings_close/audio_release_fixture.rs", "mounted_settings_close/audio_worker.rs", "mounted_session/settings.rs", "save_fixture_support.rs", ":core-host",
         "//replacement/rtos_objects:objects-host-rlib", "//replacement/rtos_scheduler:scheduler-host-rlib",
         "mounted_settings_close/ordinary_render_fixture.rs",
+        "mounted_settings_close/menu_pixels.rs",
         "mounted_settings_close/quality_prepared_fixture.rs",
         "mounted_settings_close/cpu_jpeg_fixture.rs",
         "mounted_settings_close/movie_frame_fixture.rs", ":selected-movie-host", ":movie-avc-decoder-host",

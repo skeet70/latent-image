@@ -1,10 +1,11 @@
 use super::{settings, CLASS, PAGE, CHILD, SIZE, ASPECT, TREE, Menu, Transport, Configuration};
+use super::menu_pixels::{with_painter, ExpectedMenu};
 use menu_engine::{frame::MenuClass, tree::{Label, RowChild, StringId}};
 use ordinary_application::{RenderTarget, RendererAcknowledgement};
 use ordinary_render::{BoundOutput, JoinError, MenuIdentity, MenuRow, OrdinaryRenderer, RowContent, ViewSource,
     picker_labels::{ImageSizePickerView, LabelTable}};
 use render_commands::{Alpha, CatalogTextId, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, SurfaceId, TextRef, PANEL_BYTES,
-    context::{DrawBackend, GraphicsContext, OutputMode, SurfaceFrame},
+    context::{GraphicsContext, OutputMode, SurfaceFrame},
     producer::{MenuLayout, MenuStyle, ResourceContent, RowState, RowView, SemanticPrerequisite},
     publisher::{CloseState, ContextId, DrainState, Publisher, SubmissionError}};
 use std::num::NonZeroU16;
@@ -21,16 +22,22 @@ mod test_buffers;
 use test_buffers::StaticBuffers;
 
 const fn colour(index: u32) -> Colour { Colour { palette: PaletteIndex(index), alpha: Alpha(255) } }
-const WIDE_RECT: PanelRect = PanelRect::new(PanelPoint::new(0, 0).unwrap(), 100, 60).unwrap();
-const WIDE_ONE: [DrawCommand<'static>; 2] = [DrawCommand::ResetClip, DrawCommand::Fill { rect: WIDE_RECT, colour: colour(0x81) }];
-const WIDE_TWO: [DrawCommand<'static>; 2] = [DrawCommand::ResetClip, DrawCommand::Fill { rect: WIDE_RECT, colour: colour(0x82) }];
+// Explicit Stage3 semantics: an opaque base and a swatch beyond the OSD extent.
+const fn wide_commands(index: u32) -> [DrawCommand<'static>; 3] {
+    let wide = SurfaceId::Stage3;
+    let base = PanelRect::new_for(wide, PanelPoint::new_for(wide, 0, 0).unwrap(), 960, 544).unwrap();
+    let swatch = PanelRect::new_for(wide, PanelPoint::new_for(wide, 933, 515).unwrap(), 23, 21).unwrap();
+    [DrawCommand::ResetClip, DrawCommand::Fill { rect: base, colour: colour(0) }, DrawCommand::Fill { rect: swatch, colour: colour(index) }]
+}
+const WIDE_ONE: [DrawCommand<'static>; 3] = wide_commands(6);
+const WIDE_TWO: [DrawCommand<'static>; 3] = wide_commands(7);
 const EMPTY_ROW: RowView<'static> = RowView { label: ResourceContent::Unavailable(SemanticPrerequisite::MenuData), value: None, state: RowState::Hidden };
 
 // Independent resource IDs for this invented two-row tree. The picker itself
 // must take the Main/List field, not one of the other three words or the token.
-const L32: u32 = 0x61;
-const L169: u32 = 0x79;
-const IMAGE_SIZE: u32 = 0x93;
+pub(super) const L32: u32 = 0x61;
+pub(super) const L169: u32 = 0x79;
+pub(super) const IMAGE_SIZE: u32 = 0x93;
 const fn label(main: u32) -> Label {
     Label { preview_icon: StringId::new(main + 1), list_icon: StringId::new(main), help: StringId::new(main + 2), name: StringId::new(main + 3) }
 }
@@ -89,38 +96,6 @@ impl<'a> ViewSource<'static, settings::Storage<'a>> for Catalog {
     }
 }
 
-struct Draw;
-impl DrawBackend for Draw {
-    type Error = ();
-    fn draw(&mut self, member: SurfaceFrame, list: DrawList<'_>, pixels: &mut [u8]) -> Result<(), ()> {
-        assert_eq!(list.surface(), member.surface);
-        assert_eq!(pixels.len(), member.surface.byte_len());
-        let marker = match member.surface {
-            SurfaceId::Osd => {
-                let mut selected = list.commands().iter().filter_map(|command| match command {
-                    DrawCommand::Text { text: TextRef::Catalog(id), colour: ink, .. } if *ink == colour(3) => Some(id.value()),
-                    _ => None,
-                });
-                match (selected.next(), selected.next(), selected.next()) {
-                    (Some(L32), None, None) => 1,
-                    (Some(L169), None, None) => 2,
-                    (Some(IMAGE_SIZE), Some(L32), None) => 0x11,
-                    (Some(IMAGE_SIZE), Some(L169), None) => 0x12,
-                    _ => return Err(()),
-                }
-            }
-            SurfaceId::Stage3 => match list.commands() {
-                [DrawCommand::ResetClip, DrawCommand::Fill { rect, colour: ink }] if *rect == WIDE_RECT && *ink == colour(0x81) => 0x81,
-                [DrawCommand::ResetClip, DrawCommand::Fill { rect, colour: ink }] if *rect == WIDE_RECT && *ink == colour(0x82) => 0x82,
-                _ => return Err(()),
-            },
-            _ => return Err(()),
-        };
-        pixels.fill(marker);
-        Ok(())
-    }
-}
-
 fn lane(surface: SurfaceId) -> usize {
     match surface { SurfaceId::Osd => 0, SurfaceId::Stage3 => 1, _ => panic!("unexpected fixture surface") }
 }
@@ -130,12 +105,10 @@ struct Presenter {
     displayed: [Option<SurfaceAttachment>; 2],
 }
 impl Presenter {
-    fn submit(&mut self, attachment: SurfaceAttachment, pixels: &[u8], expected_panel: u8) -> Result<(), SubmissionError<()>> {
-        let member = attachment.member();
-        let index = lane(member.surface);
-        let expected = if index == 0 { expected_panel } else { 0x80 | (expected_panel & 0xf) };
-        assert_eq!(pixels.len(), member.surface.byte_len());
-        assert!(pixels.iter().all(|&pixel| pixel == expected), "presentation payload differs from expected view");
+    fn submit(&mut self, attachment: SurfaceAttachment, pixels: &[u8], expected: ExpectedMenu) -> Result<(), SubmissionError<()>> {
+        let surface = attachment.member().surface;
+        expected.check(surface, pixels);
+        let index = lane(surface);
         assert!(self.queued[index].replace(attachment).is_none(), "replayed submission");
         Ok(())
     }
@@ -214,7 +187,7 @@ impl RenderFixture {
         PANEL.take()
     }
     pub(super) fn draw<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode) -> BoundOutput {
-        let output = app.render_output(mode, &mut Catalog::new(), &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
+        let output = with_painter(|draw| app.render_output(mode, &mut Catalog::new(), &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], draw)).unwrap();
         assert_eq!(app.render_request(), Some(output.request()));
         assert_eq!(app.ready(), None, "draw is not presentation");
         output
@@ -224,15 +197,16 @@ impl RenderFixture {
         let mut issued = None;
         assert_eq!(app.submit_render_member(member, |attachment, pixels| {
             issued = Some(attachment);
-            if result == SubmissionError::Uncertain(()) { self.presenter.submit(attachment, pixels, 1).unwrap(); }
+            if result == SubmissionError::Uncertain(()) { self.presenter.submit(attachment, pixels, ExpectedMenu::Picker32).unwrap(); }
+            else { ExpectedMenu::Picker32.check(member.surface, pixels); }
             Err(result)
         }), Ok(Err(result)));
         issued.unwrap()
     }
-    pub(super) fn queue<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode, expected_panel: u8) -> BoundOutput {
+    pub(super) fn queue<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode, expected: ExpectedMenu) -> BoundOutput {
         let output = self.draw(app, mode);
         for member in output.batch().frames().into_iter().flatten() {
-            assert_eq!(app.submit_render_member(member, |attachment, pixels| self.presenter.submit(attachment, pixels, expected_panel)), Ok(Ok(())));
+            assert_eq!(app.submit_render_member(member, |attachment, pixels| self.presenter.submit(attachment, pixels, expected)), Ok(Ok(())));
         }
         output
     }
