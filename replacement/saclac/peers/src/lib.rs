@@ -53,6 +53,20 @@ pub trait LensAccess: sealed::Sealed {
 #[derive(Clone, Copy, Debug)]
 pub struct LensDriveRefused;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LensPresence { Absent, Present, Unknown }
+
+pub trait LensPresenceSource {
+    /// Absent requires established absence, stable through the admitted post.
+    /// An unavailable or stale observation must return Unknown.
+    fn presence(&self) -> LensPresence;
+}
+
+pub struct LenslessAccess<S> { source: S }
+impl<S: LensPresenceSource> LenslessAccess<S> {
+    pub const fn new(source: S) -> Self { Self { source } }
+}
+
 /// Posts every request, lens-reaching ones included.
 #[derive(Clone, Copy, Debug)]
 pub struct EmulatorOnly(());
@@ -65,9 +79,16 @@ impl EmulatorOnly {
 
 impl sealed::Sealed for LensDriveRefused {}
 impl sealed::Sealed for EmulatorOnly {}
+impl<S: LensPresenceSource> sealed::Sealed for LenslessAccess<S> {}
 
 impl LensAccess for LensDriveRefused {
     fn admits(&self, effect: LensEffect) -> bool { !effect.requires_lens_safety_contract() }
+}
+
+impl<S: LensPresenceSource> LensAccess for LenslessAccess<S> {
+    fn admits(&self, effect: LensEffect) -> bool {
+        !effect.requires_lens_safety_contract() || self.source.presence() == LensPresence::Absent
+    }
 }
 
 impl LensAccess for EmulatorOnly {
@@ -76,7 +97,7 @@ impl LensAccess for EmulatorOnly {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PeerError {
-    /// Not posted: the request can reach a lens drive and the port is `LensDriveRefused`.
+    /// Not posted: the policy refuses the request's lens effect.
     LensSafetyContract(LensEffect),
     /// The kernel refused the post and reported it as 0x72503c does.
     Refused(PostError),

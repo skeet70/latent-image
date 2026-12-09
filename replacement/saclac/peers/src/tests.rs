@@ -13,7 +13,7 @@ use xm1_saclac_interface::{
     LensDcOperation, LensDcRequest, LensEffect, ParameterValue, Statistics, StatisticsRequest,
 };
 
-use super::{EmulatorOnly, LensDriveRefused, PeerError, PeerPorts};
+use super::{EmulatorOnly, LensDriveRefused, LensPresence, LensPresenceSource, LenslessAccess, PeerError, PeerPorts};
 
 static MARKER: u32 = 1;
 static UNMARKED: u32 = 0;
@@ -136,6 +136,66 @@ fn lens_reaching_requests_are_not_posted_without_the_emulator_marker() {
     let flash = FlashRequest { operation: FlashOperation::Request0d, parameters: stock::parameters(&[0; 8]), completions: &[] };
     assert_eq!(Flash::request(&mut ports, flash), Err(PeerError::LensSafetyContract(LensEffect::Unclassified)));
     assert_eq!(posts(&kernel), []);
+}
+
+#[test]
+fn lensless_policy_resamples_and_refuses_present_or_unknown_lens_effects() {
+    use core::cell::Cell;
+    struct Presence { value: Cell<LensPresence>, samples: Cell<usize> }
+    impl LensPresenceSource for &Presence {
+        fn presence(&self) -> LensPresence {
+            self.samples.set(self.samples.get() + 1);
+            self.value.get()
+        }
+    }
+    let presence = Presence { value: Cell::new(LensPresence::Unknown), samples: Cell::new(0) };
+    let kernel = saclac_task();
+    let cx = kernel.task().unwrap();
+    let mut ports = PeerPorts::new(&cx, LenslessAccess::new(&presence));
+    for (index, state) in [LensPresence::Unknown, LensPresence::Absent, LensPresence::Present,
+        LensPresence::Unknown, LensPresence::Absent].into_iter().enumerate() {
+        presence.value.set(state);
+        let before = posts(&kernel).len();
+        Statistics::request(&mut ports, StatisticsRequest {
+            operation: xm1_saclac_interface::StatisticsOperation::Request0c,
+            parameters: stock::parameters(&[]), completions: &[],
+        }).unwrap();
+        let direct = LensDc::request(&mut ports, LensDcRequest {
+            operation: LensDcOperation::Request07, parameters: stock::parameters(&[0; 24]), completions: &[],
+        });
+        let bridge = ImgDc::request(&mut ports, ImgDcRequest {
+            operation: ImgDcOperation::Request2e, parameters: stock::parameters(&[0; 44]), completions: &[],
+        });
+        let unclassified = Flash::request(&mut ports, FlashRequest {
+            operation: FlashOperation::Request0d, parameters: stock::parameters(&[0; 8]), completions: &[],
+        });
+        assert_eq!(presence.samples.get(), (index + 1) * 3);
+        if state == LensPresence::Absent {
+            assert_eq!([direct, bridge, unclassified], [Ok(()); 3]);
+            let reference = saclac_task();
+            let reference_context = reference.task().unwrap();
+            let mut base = PeerPorts::new(&reference_context, emulator_only());
+            Statistics::request(&mut base, StatisticsRequest {
+                operation: xm1_saclac_interface::StatisticsOperation::Request0c,
+                parameters: stock::parameters(&[]), completions: &[],
+            }).unwrap();
+            LensDc::request(&mut base, LensDcRequest {
+                operation: LensDcOperation::Request07, parameters: stock::parameters(&[0; 24]), completions: &[],
+            }).unwrap();
+            ImgDc::request(&mut base, ImgDcRequest {
+                operation: ImgDcOperation::Request2e, parameters: stock::parameters(&[0; 44]), completions: &[],
+            }).unwrap();
+            Flash::request(&mut base, FlashRequest {
+                operation: FlashOperation::Request0d, parameters: stock::parameters(&[0; 8]), completions: &[],
+            }).unwrap();
+            assert_eq!(&posts(&kernel)[before..], &posts(&reference));
+        } else {
+            assert_eq!(direct, Err(PeerError::LensSafetyContract(LensEffect::DirectDrive)));
+            assert_eq!(bridge, Err(PeerError::LensSafetyContract(LensEffect::DriveThroughImageBridge)));
+            assert_eq!(unclassified, Err(PeerError::LensSafetyContract(LensEffect::Unclassified)));
+            assert_eq!(posts(&kernel).len(), before + 1);
+        }
+    }
 }
 
 #[test]
