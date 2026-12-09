@@ -12773,5 +12773,166 @@
       {"name":"files","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/photo-owner.log","operation":"decimal-between","prefix":"independent prepared quality mtools: ","suffix":" exact files, ","expected":10},
       {"name":"objects","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073052Z-portable-photo-owner-final/result/photo-owner.log","operation":"decimal-between","prefix":"independent prepared quality mtools: 10 exact files, ","suffix":" numeric objects;","expected":8}
     ]
+  },
+  {
+    "id": "E-PORTABLE-MOUNTED-CPU-JPEG-PRODUCER",
+    "claim": "The reviewed exact-source uncached host gate {{verdict}} across {{targets}} focused targets, including {{property_tests}} property-service and {{sector_tests}} sector-save tests. The non-test CPU JPEG producer implements the existing OrdinaryDevelopPort over an immutable exact tightly packed RGB8 extent and an independently admitted released configured JPEG output. It refuses a wrong operation identity, External output request or mismatched extent dimensions before writing, encodes scalar baseline 4:2:0 directly into the original bounded primary slot using explicit software N=75/F=90, returns the actual receipt, copies the actual SOS prefix into the admitted header slot, and finalizes that header, original encoded scan and EOI ranges. A synthetic marker case distinguishes false SOS inside a length-bearing APP payload and malformed lengths/empty entropy/EOI, and exact RGB extent construction rejects missing/trailing bytes and invalid dimensions. On one actual mounted S1:1 fixture with retained CONT header 100-0007, an admitted stored F write before the independent release still resulted in old applied N75 saving 100-0008.JPG; the matched release then F90 saved 100-0009.JPG from the identical prepared RGB8 source. Both actual with_capture operations poll primary then header to Ready, complete the existing numbered save and same-mount selected reader, return matched finalized extents and original slot identities, and seed the actual PLAY key. Independent mtools extraction matches exactly {{normal_bytes}} and {{fine_bytes}} bytes respectively; the baseline SOF has literal 1664x1664 and 4:2:0, and independently parsed DQT luminance DC coefficients are {{normal_dc}} and {{fine_dc}}. FFmpeg/ffprobe independently decode the entire raster shape 1664x1664 and compare all channels in four distinct 16x16 interior patches per profile against the supplied RGB input, with measured maxima {{normal_error}} and {{fine_error}} against a preset flat-patch bound of 6. Wrong identity, External or mismatched shape, bounded primary and header exhaustion, Ready cancellation and cancellation before the pending primary receipt cannot advance numbering/profile/PLAY; the latter late receipt is rejected and cannot be redelivered or authorize handback. Independent mtools lists exactly {{files}} files (including the original), retains original bytes and finds retained header 100-0009. Both software profiles produce distinct JPEG bytes.",
+    "scope": "Host-only actual mounted configured CPU JPEG producer, separate stage receipts, bounded writable slots, saved-path close and selected-reader consumption at independently reviewed source {{source_commit}}. Public jpeg-encoder {{encoder_version}} from crates.io (https://crates.io/crates/jpeg-encoder/0.6.1), verified archive SHA-256 {{encoder_sha256}}, upstream VCS {{encoder_commit}}, license {{encoder_license}}; the independent pinned source fetch retains upstream notices, the scalar host rlib uses the ordinary std writer without SIMD, no FujiMod encoder code or global SDK identity change. The MIT license and original IJG notice are retained in replacement/vendor_protocol/jpeg-encoder.LICENSE-MIT and replacement/vendor_protocol/jpeg-encoder.NOTICE-IJG. This software is based in part on the work of the Independent JPEG Group. The tested 1664x1664 S1:1 shape was selected through the existing mounted applied-output projection, and the independent Haskell raster is synthetic. No camera, firmware input, target/ABI, guest, deployment, sensor, ISP, resize, EXIF, or stock quantizer qualification.",
+    "notes": "Explicit N75/F90 and 4:2:0 are software policies, not recovered stock quantization or compression ratios. The actual encoder consumes already prepared RGB8 of exact configured dimensions; no sensor or RAW producer, resize or stock image pipeline is supplied. The independent decode checks complete raster geometry and only specified flat interior RGB patches, not every decoded pixel against the input or edges/chroma transitions, arbitrary photographs, all supported dimensions, quality perception, or physical fidelity. Primary slot exhaustion may write a bounded incomplete prefix but does not produce a successful receipt. Header exhaustion returns the genuine primary extent without a finalized descriptor. Pending cancellation retains unresolved logical producer ownership, not physical handback; no recovery or durability claim is made. Host executable redistribution must accompany the unmodified MIT notice and IJG attribution; the pinned source retains the original licensing text.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+      "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/verdict.json",
+      "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/encoder.json",
+      "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/encoder-vcs.json",
+      "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/encoder-Cargo.toml"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "d619aebf3efff4d158ca8acf8119833f036e9043"
+      },
+      {
+        "name": "exit_status",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/run.json",
+        "pointer": [
+          "exit_status"
+        ],
+        "expected": 0
+      },
+      {
+        "name": "encoder_version",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/encoder.json",
+        "pointer": [
+          "version"
+        ],
+        "expected": "0.6.1"
+      },
+      {
+        "name": "encoder_sha256",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/encoder.json",
+        "pointer": [
+          "archive_sha256"
+        ],
+        "expected": "b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f"
+      },
+      {
+        "name": "encoder_license",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/encoder.json",
+        "pointer": [
+          "license"
+        ],
+        "expected": "(MIT OR Apache-2.0) AND IJG"
+      },
+      {
+        "name": "encoder_commit",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/encoder-vcs.json",
+        "pointer": [
+          "git",
+          "sha1"
+        ],
+        "expected": "d85bc4c329b1d9060e1c87ac8fff79a48cc4c734"
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 6 tests: 6 tests pass.",
+        "expected": 6
+      },
+      {
+        "name": "property_tests",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "test tests::image_size_scenario::ordinary_readiness_scenario::ordinary_render_scenario::real_open_picker_moves_drawn_selection_and_dual_output_waits_for_each_latch ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 38
+      },
+      {
+        "name": "sector_tests",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "test tests::prepared_pair_rechecks_late_numbered_group_and_folder_collisions ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 12
+      },
+      {
+        "name": "normal_bytes",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent CPU JPEG N75: exact extracted ",
+        "suffix": " bytes; DQT luma DC ",
+        "expected": 44643
+      },
+      {
+        "name": "fine_bytes",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent CPU JPEG F90: exact extracted ",
+        "suffix": " bytes; DQT luma DC ",
+        "expected": 44929
+      },
+      {
+        "name": "normal_dc",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent CPU JPEG N75: exact extracted 44643 bytes; DQT luma DC ",
+        "suffix": "; full decode 1664x1664",
+        "expected": 8
+      },
+      {
+        "name": "fine_dc",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent CPU JPEG F90: exact extracted 44929 bytes; DQT luma DC ",
+        "suffix": "; full decode 1664x1664",
+        "expected": 3
+      },
+      {
+        "name": "normal_error",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent CPU JPEG N75: exact extracted 44643 bytes; DQT luma DC 8; full decode 1664x1664; 4 interior RGB patches, max channel error ",
+        "suffix": "\n",
+        "expected": 2
+      },
+      {
+        "name": "fine_error",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent CPU JPEG F90: exact extracted 44929 bytes; DQT luma DC 3; full decode 1664x1664; 4 interior RGB patches, max channel error ",
+        "suffix": "\n",
+        "expected": 2
+      },
+      {
+        "name": "files",
+        "path": "private-data/scratch/CpuJpegProducer/runs/20261209T073214Z-mounted-cpu-jpeg-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent CPU JPEG mtools: ",
+        "suffix": " exact files including original",
+        "expected": 3
+      }
+    ]
   }
 ]
