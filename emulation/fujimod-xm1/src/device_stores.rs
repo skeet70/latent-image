@@ -823,6 +823,76 @@ pub fn compare(stock: &Value, candidate: &Value) -> Result<Value, String> {
         "blocks": blocks, "pins": pin_rows}))
 }
 
+/// The shortest edit script (Myers) turning `stock` into `candidate`, at most `limit` edits: `('-', stock index)`
+/// for a stock-only element, `('+', candidate index)` for a candidate-only one, in sequence order; `None` past the limit.
+pub fn edits<T: PartialEq>(stock: &[T], candidate: &[T], limit: usize) -> Option<Vec<(char, usize)>> {
+    let (n, m) = (stock.len() as isize, candidate.len() as isize);
+    let offset = limit as isize + 1;
+    let mut v = vec![0isize; 2 * offset as usize + 1];
+    let mut trace = Vec::new();
+    for d in 0..=limit as isize {
+        trace.push(v.clone());
+        for k in (-d..=d).step_by(2) {
+            let at = |k: isize| (k + offset) as usize;
+            let mut x = if k == -d || k != d && v[at(k - 1)] < v[at(k + 1)] { v[at(k + 1)] } else { v[at(k - 1)] + 1 };
+            let mut y = x - k;
+            while x < n && y < m && stock[x as usize] == candidate[y as usize] { x += 1; y += 1; }
+            v[at(k)] = x;
+            if x >= n && y >= m {
+                let mut script = Vec::new();
+                let (mut x, mut y) = (n, m);
+                for d in (1..=d).rev() {
+                    let v = &trace[d as usize];
+                    let k = x - y;
+                    let down = k == -d || k != d && v[at(k - 1)] < v[at(k + 1)];
+                    let previous = if down { k + 1 } else { k - 1 };
+                    let px = v[at(previous)];
+                    let py = px - previous;
+                    script.push(if down { ('+', py as usize) } else { ('-', px as usize) });
+                    (x, y) = (px, py);
+                }
+                script.reverse();
+                return Some(script);
+            }
+        }
+    }
+    None
+}
+
+/// The ordered stores to the inclusive address ranges `within` in two raw logs (`XM1_DEVICE_STORE_RAW` rows), each cut
+/// to the rows whose window starts before tick `until`, compared store by store (address, width, value), interleaving
+/// across registers included: the edit script as hunks of stock-only and candidate-only rows.
+pub fn stream(stock: &[Value], candidate: &[Value], within: &[(u32, u32)], until: u64, limit: usize) -> Value {
+    let inside = |row: &Value| number(&row["address"]).ok().and_then(|address| u32::try_from(address).ok())
+        .is_some_and(|address| within.iter().any(|&(begin, end)| (begin..=end).contains(&address)));
+    let select = |rows: &[Value]| -> Vec<Value> {
+        rows.iter().filter(|row| inside(row) && tick(&row["window"], 2).is_some_and(|start| start < until)).cloned().collect()
+    };
+    let (left, right) = (select(stock), select(candidate));
+    let values = |rows: &[Value]| rows.iter().map(|row| (row["address"].clone(), row["value"].clone(), row["size"].clone())).collect::<Vec<_>>();
+    let row = |row: &Value| json!({"address": row["address"], "value": row["value"], "pc": row["pc"], "lr": row["lr"], "task": row["task"],
+        "mode": row["mode"], "window": row["window"]});
+    let within: Vec<[String; 2]> = within.iter().map(|(begin, end)| [hex((*begin).into()), hex((*end).into())]).collect();
+    let Some(script) = edits(&values(&left), &values(&right), limit) else {
+        return json!({"within": within, "until_tick": until, "stores": [left.len(), right.len()], "status": "beyond-edit-limit", "limit": limit});
+    };
+    let mut hunks: Vec<Value> = Vec::new();
+    let mut last: Option<(char, usize)> = None;
+    for (kind, index) in script {
+        let contiguous = last.is_some_and(|(previous, at)| previous == kind && at + 1 == index || previous == '-' && kind == '+');
+        if !contiguous { hunks.push(json!({"stock_only": [], "candidate_only": []})); }
+        let hunk = hunks.last_mut().expect("a hunk");
+        if kind == '-' {
+            hunk["stock_only"].as_array_mut().expect("array").push(json!({"index": index, "row": row(&left[index])}));
+        } else {
+            hunk["candidate_only"].as_array_mut().expect("array").push(json!({"index": index, "row": row(&right[index])}));
+        }
+        last = Some((kind, index));
+    }
+    json!({"within": within, "until_tick": until, "stores": [left.len(), right.len()],
+        "status": if hunks.is_empty() { "equal" } else { "different" }, "hunks": hunks})
+}
+
 /// One Markdown row per block and per GPIO pin field of a comparison.
 pub fn table(comparison: &Value) -> String {
     let text = |value: &Value| match value { Value::String(text) => text.clone(), Value::Null => "-".into(), other => other.to_string() };
@@ -1010,6 +1080,26 @@ mod tests {
         let runs = register(&compare(&census(3, None, 10), &census(5, None, 10)).unwrap());
         assert_eq!(runs["status"], "equal-over-shared");
         assert_eq!(runs["relation"]["agree_through"], 3);
+    }
+
+    #[test]
+    fn the_word_stream_names_exactly_the_words_one_side_omits_or_adds_within_the_shared_ticks() {
+        let row = |value: u64, tick: u64| json!({"address": "0xfff8405c", "value": hex(value), "size": 4, "pc": "0x64c4e0",
+            "lr": "0x6a5754", "task": 1, "mode": "svc", "window": [tick, tick + 1, tick, tick + 1]});
+        let stock: Vec<Value> = [0x23, 0xd556, 0x10, 0xdf12, 0xe0f0, 0x11].iter().enumerate().map(|(tick, value)| row(*value, tick as u64)).collect();
+        let mut candidate: Vec<Value> = [0x23, 0x10, 0xe0f0, 0x77, 0x11, 0x99].iter().enumerate().map(|(tick, value)| row(*value, tick as u64)).collect();
+        candidate.push(json!({"address": "0xfff84000", "value": "0x1", "size": 4, "window": [0, 1, 0, 1]}));
+        let tx = [(0xfff8_405c, 0xfff8_405f)];
+        let report = stream(&stock, &candidate, &tx, 6, 100);
+        assert_eq!(report["stores"], json!([6, 6]));
+        let words = |side: &str| -> Vec<Value> { report["hunks"].as_array().unwrap().iter()
+            .flat_map(|hunk| hunk[side].as_array().unwrap().iter().map(|word| word["row"]["value"].clone())).collect() };
+        assert_eq!(words("stock_only"), [json!("0xd556"), json!("0xdf12")]);
+        assert_eq!(words("candidate_only"), [json!("0x77"), json!("0x99")]);
+        assert_eq!(stream(&stock, &candidate, &tx, 5, 100)["stores"], json!([5, 5]));
+        assert_eq!(stream(&stock, &stock, &tx, 10, 100)["status"], "equal");
+        assert_eq!(stream(&stock, &candidate, &[(0xfff8_4000, 0xfff8_405f)], 6, 100)["stores"], json!([6, 7]));
+        assert_eq!(edits(&[1, 2, 3], &[4, 5, 6], 2), None);
     }
 
     #[test]
