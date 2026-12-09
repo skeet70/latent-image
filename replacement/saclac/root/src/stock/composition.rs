@@ -5,7 +5,7 @@ use xm1_kernel::{Context, SlotTable};
 use xm1_saclac_calc::{adjust::motion::state::MotionState, scene_recognition::SceneRecognition};
 use xm1_saclac_imaging::stock::StockIsp;
 use xm1_saclac_interface::{calc::SharedAddress, stock::{self as wire, StockCallbackWord}, Completed, Message};
-#[cfg(not(xm1_c1))] use xm1_saclac_peers::EmulatorOnly; #[cfg(xm1_c1)] use xm1_saclac_peers::{LenslessAccess, StockLensWords};
+#[cfg(not(xm1_c1))] use xm1_saclac_peers::EmulatorOnly; #[cfg(xm1_c1)] use xm1_saclac_peers::{C1LensSource, LenslessAccess};
 use xm1_saclac_profile_geometry::{controller::ProfileGeometry, stock::StockTables};
 use xm1_saclac_profile_records::stock::{Stock, StockMemory};
 use xm1_saclac_search_bindings::RecordBinding;
@@ -14,7 +14,7 @@ use xm1_shot_sequence::shot_ports::ShotPorts;
 use crate::{command_source::CommandSource, exposure_memory::ExposurePlacement, exposure_services::ExposureState, geometry::GeometryBindings, peer_context::Poster, peer_services::Peers, runtime::Runtime, services::Services, shot_services::{self, Libraries}, stages::KernelExclusion};
 use super::{callbacks as cb, geometry::Memory as GeometryMemory, stages::StageMemory, statistics::NativeDelivery};
 
-#[cfg(not(xm1_c1))] type Peer = Peers<'static, Guest, SlotTable, EmulatorOnly>; #[cfg(xm1_c1)] type Peer = Peers<'static, Guest, SlotTable, LenslessAccess<StockLensWords<Guest>>>;
+#[cfg(not(xm1_c1))] type Peer = Peers<'static, Guest, SlotTable, EmulatorOnly>; #[cfg(xm1_c1)] type Peer = Peers<'static, Guest, SlotTable, LenslessAccess<C1LensSource<Guest>>>;
 type Isp = StockIsp<KernelExclusion<'static, SlotTable>>;
 type Geometry = ProfileGeometry<GeometryMemory<Guest>, GeometryBindings<Guest, Peer, Isp>, StockTables>;
 type Placement = ExposurePlacement<'static>;
@@ -148,7 +148,7 @@ unsafe fn initialize(marker: &'static u32) -> &'static Root {
         macro_rules! field {
             ($name:ident) => { project(addr_of_mut!((*owner).$name)) };
         } #[cfg(not(xm1_c1))]
-        let lens = EmulatorOnly::new(marker).expect("root image requires emulator lens admission"); #[cfg(xm1_c1)] let lens = LenslessAccess::new(marker, StockLensWords(Guest)).expect("c1 root image requires lens-absent admission");
+        let lens = EmulatorOnly::new(marker).expect("root image requires emulator lens admission"); #[cfg(xm1_c1)] let lens = LenslessAccess::new(marker, C1LensSource(Guest)).expect("c1 root image requires lens-absent admission");
         field!(poster).write(Poster::new(SlotTable));
         let poster = &*addr_of!((*owner).poster);
         let peers = |slot: &mut MaybeUninit<Peer>| Peers::initialize(slot, poster, Guest, lens,
