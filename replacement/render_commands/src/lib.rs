@@ -15,6 +15,7 @@ pub mod producer;
 pub mod publisher;
 pub mod context;
 pub mod raster;
+pub mod ordinary_menu_draw;
 pub mod resources;
 pub use commands::{Alpha, CatalogTextId, Colour, CustomTextId, ImageId, StrokeWidth, TextRef, DrawCommand, DrawList, TextPenOp, TextX, TextY, TextAdvance, TextCoordinate, Rgba, ShapePaint, ShapePalette, ShapeSecondarySource};
 pub mod stock_objects;

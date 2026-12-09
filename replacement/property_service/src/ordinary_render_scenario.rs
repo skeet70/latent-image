@@ -355,19 +355,17 @@ const fn label(main: u32) -> Label {
 static MAIN: [Label; 9] = [label(31), label(58), label(22), label(19), label(103), label(84), label(13), label(97), label(44)];
 static OTHER: [Label; 9] = [label(68); 9];
 
-#[derive(Default)]
-struct CatalogCommands(Vec<(u32, Colour)>);
-impl DrawBackend for CatalogCommands {
-    type Error = ();
-    fn draw(&mut self, _: SurfaceFrame, list: DrawList<'_>, pixels: &mut [u8]) -> Result<(), ()> {
+struct CatalogCommands<'a, B> { seen: Vec<(u32, Colour)>, painter: &'a mut B }
+impl<B: DrawBackend> DrawBackend for CatalogCommands<'_, B> {
+    type Error = B::Error;
+    fn draw(&mut self, member: SurfaceFrame, list: DrawList<'_>, pixels: &mut [u8]) -> Result<(), Self::Error> {
         for command in list.commands() {
             if let DrawCommand::Text { text, colour, .. } = command {
                 let TextRef::Catalog(id) = text else { panic!("picker substituted non-catalog text: {text:?}"); };
-                self.0.push((id.value(), *colour));
+                self.seen.push((id.value(), *colour));
             }
         }
-        pixels.fill(0);
-        Ok(())
+        self.painter.draw(member, list, pixels)
     }
 }
 
@@ -432,10 +430,45 @@ fn queried_hidden_disabled_and_variant_rows_keep_actual_visible_scroll() {
     }
     let mut view = ImageSizePickerView::new(current,layout,style);
     let mut renderer = OrdinaryRenderer::new(context(500, 4));
-    let mut draw = CatalogCommands::default();
+    use render_commands::{font_core::{CoverageEncoding, FontAsset, FontConfig, FontEngine, FontSize, FontWorkspace, PixelExtent, WritingMode},
+        ordinary_menu_draw::OrdinaryMenuDraw, resources::{CatalogSet, DataAddress, DataRegion, LanguageCatalog, LanguageId, ResourceMemory, TextVariant}};
+    const FONT: &[u8] = b"STARTFONT 2.1\r\nFONT synthetic-picker\r\nSIZE 2 75 75\r\nFONTBOUNDINGBOX 2 2 0 0\r\nCHARS 2\r\nSTARTCHAR A\r\nENCODING 65\r\nSWIDTH 500 0\r\nDWIDTH 2 0\r\nBBX 2 2 0 0\r\nBITMAP\r\n80\r\n40\r\nENDCHAR\r\nSTARTCHAR B\r\nENCODING 66\r\nSWIDTH 500 0\r\nDWIDTH 2 0\r\nBBX 2 2 0 0\r\nBITMAP\r\n40\r\n80\r\nENDCHAR\r\nENDFONT\r\n";
+    const PALETTE: [[u8;3];6] = [[0,0,0], [10,20,30], [201,0,0], [0,202,0], [0,0,203], [40,50,60]];
+    let mut bytes = [0u8;2048];
+    for (index, (id, glyph)) in [(22, b'A'), (19, b'B'), (103, b'A'), (84, b'B'), (13, b'A'), (97, b'B'), (44, b'A')].into_iter().enumerate() {
+        let metrics = 0x400 + index * 12;
+        let text = 0x500 + index * 4;
+        bytes[id * 8 + 2] = 1;
+        bytes[id * 8 + 4..id * 8 + 8].copy_from_slice(&(0x1000 + metrics as u32).to_le_bytes());
+        bytes[metrics..metrics+4].copy_from_slice(&(0x1000 + text as u32).to_le_bytes());
+        bytes[text] = glyph;
+    }
+    let regions = [DataRegion { base: DataAddress(0x1000), bytes: &bytes }];
+    let languages = [LanguageCatalog { language: LanguageId::new(1), records: DataAddress(0x1000) }];
+    let catalog = CatalogSet { memory: ResourceMemory::new(&regions).unwrap(), catalogs: &languages };
+    let mut glyph_storage = [0u8; 2];
+    let mut font = FontEngine::new(FontAsset::parse(FONT).unwrap(), FontConfig {
+        size: FontSize { width: PixelExtent::new(2), height: PixelExtent::new(2) },
+        coverage: CoverageEncoding::PackedMsb1, writing: WritingMode::Horizontal,
+    }, FontWorkspace::bitmap(&mut glyph_storage)).unwrap();
+    let mut text_storage = [0u8; 8];
+    let mut painter = OrdinaryMenuDraw::new(&catalog, LanguageId::new(1), TextVariant(0), FontId(4), &mut font, 2, &PALETTE, &mut text_storage);
+    let mut draw = CatalogCommands { seen: Vec::new(), painter: &mut painter };
     let output = renderer.render(&mut app,OutputMode::Panel,&mut view,&mut [EMPTY_ROW;9],&mut [DrawCommand::ResetClip;32],&mut draw).unwrap();
-    assert_eq!(draw.0, [(22,colour(4)), (19,colour(2)), (103,colour(2)), (84,colour(2)), (13,colour(2)), (97,colour(2)), (44,colour(3))]);
+    assert_eq!(draw.seen, [(22,colour(4)), (19,colour(2)), (103,colour(2)), (84,colour(2)), (13,colour(2)), (97,colour(2)), (44,colour(3))]);
     let frame = output.batch().frames()[0].unwrap();
-    submitted(&mut renderer, &app, frame, 0);
+    assert_eq!(renderer.submit_member(&app,frame,|actual,pixels| {
+        assert_eq!(actual,frame);
+        for (i,pixel) in pixels.chunks_exact(4).enumerate() {
+            let xy = (i%720,i/720);
+            let expected = if [(14,20),(15,21)].contains(&xy) { [0,0,203,255] }
+                else if [(15,40),(14,41),(14,60),(15,61),(15,80),(14,81),(14,100),(15,101),(15,120),(14,121)].contains(&xy) { [201,0,0,255] }
+                else if [(14,140),(15,141)].contains(&xy) { [0,202,0,255] }
+                else if (10..310).contains(&xy.0) && (140..160).contains(&xy.1) { [40,50,60,255] }
+                else { [10,20,30,255] };
+            assert_eq!(pixel,expected,"pixel {xy:?}");
+        }
+        Ok::<_,SubmissionError<()>>(())
+    }), Ok(Ok(())));
     assert_eq!(renderer.acknowledge(&mut app, frame).unwrap().unwrap().epoch, output.request().epoch);
 }
