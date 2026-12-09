@@ -18,6 +18,7 @@ use fujimod_xm1::presentation::{OwnedPublication, OwnedSites, OWNED_FRONT_STORE,
 use fujimod_xm1::render::MAX_SETTLE;
 use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
+use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use fujimod_emulator::board::bus::TransactionBatch;
 use fujimod_emulator::board::preservation::{
@@ -43,7 +44,7 @@ use std::{
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
 (--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
-[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
+[--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
 #[derive(Clone, Copy, Default, Serialize)]
@@ -141,6 +142,8 @@ struct Arguments {
     checkpoints: PathBuf,
     sd_card_image: Option<PathBuf>,
     reset_observation: Option<PathBuf>,
+    /// An `ffboot.bin` swapped in at the ROM handoff (`sd_ram_image`); `--installed-dat` then supplies only the NAND.
+    sd_ram_image: Option<PathBuf>,
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
     af_reset: AfResetMode,
@@ -225,6 +228,7 @@ fn arguments() -> Result<Arguments, String> {
             "--ram-push-checkpoints",
             "--sd-card-image",
             "--reset-observation",
+            "--sd-ram-image",
         ]
         .contains(&flag.as_str())
         {
@@ -241,11 +245,12 @@ fn arguments() -> Result<Arguments, String> {
     let committed_nand = values.remove("--committed-nand");
     validate_sources(adjustment_nand.is_some(), record_nand.is_some(), committed_nand.is_some(), fresh_boot)?;
     let reset_observation = values.remove("--reset-observation");
-    if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some()) && !fresh_boot {
+    let sd_ram_image = values.remove("--sd-ram-image");
+    if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
         return Err(USAGE.into());
     }
-    if af_reset.active() && (reset_observation.is_some() || attach_hold.is_some()) {
-        return Err("AF reset proof does not admit a reset observer or held input".into());
+    if af_reset.active() && (reset_observation.is_some() || attach_hold.is_some() || sd_ram_image.is_some()) {
+        return Err("AF reset proof does not admit a reset observer, held input or SD RAM image".into());
     }
     let mut take = |name: &str| values.remove(name).ok_or_else(|| USAGE.to_owned());
     Ok(Arguments {
@@ -259,6 +264,7 @@ fn arguments() -> Result<Arguments, String> {
         checkpoints: take("--ram-push-checkpoints")?,
         sd_card_image,
         reset_observation,
+        sd_ram_image,
         attach_hold,
         fresh_boot,
         af_reset,
@@ -293,13 +299,18 @@ enum StartKind {
     Installed,
 }
 
-fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: Option<&[u8]>, committed: Option<&[u8]>) -> Result<BootKey, String> {
-    let procedure = serde_json::to_vec(&json!({
+fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: Option<&[u8]>, committed: Option<&[u8]>,
+    sd_image: Option<&RamImage>) -> Result<BootKey, String> {
+    let mut procedure = json!({
         "source": include_str!("attach_boot.rs"),
         "attach_hold_key": arguments.attach_hold,
         "rendezvous": if inputs.card.is_some() { "dial-push-write-protect" } else { "dial-push" },
         "save": "release-rendezvous-disarm-checkpoint-rearm-v1",
-    })).map_err(|error| error.to_string())?;
+    });
+    if let Some(image) = sd_image {
+        procedure["sd_ram_image"] = json!(image.sha256());
+    }
+    let procedure = serde_json::to_vec(&procedure).map_err(|error| error.to_string())?;
     let identity = BootIdentity::new(
         &inputs.document_bytes, &inputs.update, &inputs.boot_rom, adjustment,
         inputs.card.as_ref().map(|card| card.image.sha256.as_str()), &procedure,
@@ -663,6 +674,9 @@ struct Server {
     /// The guest reached the stock POWER OFF terminal.
     powered_off: bool,
     released_hits: Option<ReleasedHits>,
+    /// The NAND command watch of an SD RAM image boot, drained after every request; its receipt is
+    /// `sd-ram-image.json` beside the session receipt.
+    sd_boot: Option<Substitution>,
 }
 
 const RELEASED_HITS: &str = "trace-hits-released.jsonl";
@@ -1097,6 +1111,9 @@ struct CaptureProgress<'a> {
 
 impl Server {
     fn begin_jpeg_observation(&mut self) -> Result<(), String> {
+        if self.sd_boot.is_some() {
+            return Err("the SD RAM image boot's NAND command watch holds the transaction watch".into());
+        }
         if self.jpeg_observation.is_some() {
             return Err("a JPEG observation is already armed".into());
         }
@@ -2129,7 +2146,11 @@ impl Server {
                             }
                         })
                     } else {
-                        self.handle(request).map(Reply::Value)
+                        let handled = self.handle(request).map(Reply::Value);
+                        if let Some(open) = &mut self.sd_boot {
+                            open.stop(&self.bridge.machine);
+                        }
+                        handled
                     };
                     let profile = self.requests.kinds.entry(kind).or_default();
                     profile.requests += 1;
@@ -2184,6 +2205,12 @@ impl Server {
         if self.jpeg_observation.is_some() {
             error.get_or_insert_with(|| "producer ended with an active JPEG observation".into());
             self.jpeg_observation_tail = Some(self.end_jpeg_observation()?);
+        }
+        if let Some(open) = self.sd_boot.take() {
+            let receipt = self.output.join("sd-ram-image.json");
+            if let Err(failure) = open.finish(&self.bridge.machine, &receipt) {
+                error.get_or_insert(format!("SD RAM image receipt: {failure}"));
+            }
         }
         self.write_receipt(error.as_deref())
     }
@@ -2283,7 +2310,8 @@ fn drive() -> Result<(), String> {
     };
     std::fs::create_dir_all(&arguments.output).map_err(|e| format!("{}: {e}", arguments.output.display()))?;
     let observation = arguments.reset_observation.as_deref().map(|path| ResetObservationSpec::parse(&read(path)?)).transpose()?;
-    let key = boot_key(&arguments, &inputs, &adjustment_bytes, record_bytes.as_deref(), committed_bytes.as_deref())?;
+    let sd_image = arguments.sd_ram_image.as_deref().map(RamImage::read).transpose()?;
+    let key = boot_key(&arguments, &inputs, &adjustment_bytes, record_bytes.as_deref(), committed_bytes.as_deref(), sd_image.as_ref())?;
     let nand_source = if committed_bytes.is_some() { NandSourceKind::FullCommitted } else { NandSourceKind::InitialSeeded };
     let key_seconds = started.elapsed().as_secs_f64();
     let root = arguments.checkpoints.clone();
@@ -2324,6 +2352,7 @@ fn drive() -> Result<(), String> {
     let restore_started = Instant::now();
     let mut initialized_template = None;
     let mut installed_observation = None;
+    let mut substitution = None;
     let (bridge, attachment, checkpoint) = match start.installed {
         Some(_) if observation.is_some() || arguments.af_reset.active() => return Err("reset proofs start from no install checkpoint".into()),
         Some(directory) => {
@@ -2399,7 +2428,11 @@ fn drive() -> Result<(), String> {
                 machine.begin_stack_observation(request)?;
             }
             apply_lz_diagnostics(&mut machine, arguments.lz)?;
-            let mut observer = observation.as_ref().map(|spec| ResetObserver::begin(&mut machine, spec)).transpose()?;
+            substitution = sd_image.as_ref().map(|image| Substitution::begin(&mut machine, image)).transpose()?;
+            let mut observer = observation.as_ref().map(|spec| match substitution {
+                Some(_) => ResetObserver::begin_at_handoff(&mut machine, spec),
+                None => ResetObserver::begin(&mut machine, spec),
+            }).transpose()?;
             let mut pre_attach = Value::Null;
             let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, observer.as_mut(), &mut pre_attach) {
                 Ok(result) => result,
@@ -2449,6 +2482,9 @@ fn drive() -> Result<(), String> {
         checkpoint["r4f_substitution"] = substitution;
     }
     checkpoint["lz_diagnostics"] = json!(arguments.lz);
+    if let Some(open) = &substitution {
+        checkpoint["sd_ram_image"] = serde_json::to_value(open.swap()).map_err(|error| error.to_string())?;
+    }
     let mut server = Server {
         bridge,
         attachment,
@@ -2476,6 +2512,7 @@ fn drive() -> Result<(), String> {
         presentation_sites: arguments.presentation_sites,
         powered_off: false,
         released_hits: None,
+        sd_boot: substitution,
     };
     server.arm_sites(observation.as_ref().map_or(&BTreeMap::new(), ResetObservationSpec::sites), None)?;
     server.serve()
@@ -2946,6 +2983,7 @@ mod tests {
             presentation_sites: None,
             powered_off: false,
             released_hits: None,
+            sd_boot: None,
         }
     }
 
@@ -4416,6 +4454,7 @@ mod tests {
             checkpoints: "checkpoints".into(),
             sd_card_image: None,
             reset_observation: None,
+            sd_ram_image: None,
             attach_hold: None,
             fresh_boot: false,
             af_reset: AfResetMode::Disabled,
@@ -4424,10 +4463,13 @@ mod tests {
             stack_observation: None,
             lz: LzDiagnostics::default(),
         };
-        let without = boot_key(&arguments(None), &inputs, &adjustment, None, None).unwrap();
-        let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();
-        let moved = boot_key(&arguments(Some("b.nand")), &inputs, &adjustment, Some(b"first"), None).unwrap();
-        let second = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"second"), None).unwrap();
+        let without = boot_key(&arguments(None), &inputs, &adjustment, None, None, None).unwrap();
+        let first = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"first"), None, None).unwrap();
+        let moved = boot_key(&arguments(Some("b.nand")), &inputs, &adjustment, Some(b"first"), None, None).unwrap();
+        let second = boot_key(&arguments(Some("a.nand")), &inputs, &adjustment, Some(b"second"), None, None).unwrap();
+        let image = RamImage::new(vec![0; 4]).unwrap();
+        let sd = boot_key(&arguments(None), &inputs, &adjustment, None, None, Some(&image)).unwrap();
+        assert_ne!(sd.key, without.key, "an SD-booted attach checkpoint must not be restored for a NAND boot");
         assert!(without.inputs["record_nand"].is_null());
         assert_eq!(first.inputs["record_nand"], sha256(b"first"));
         assert_eq!(first.key, moved.key);

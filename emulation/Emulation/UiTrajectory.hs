@@ -682,7 +682,9 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- recorded after the last key, and `film_row` is the row whose stored film code the segment
 -- requires after its last key. `key_pulse` gives every key of the segment an explicit hold and
 -- release cap instead of the bridge's per-class default. After the last key, `shutter` runs the bridge's
--- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input.
+-- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input, then
+-- `power_off` switches POWER OFF and runs to the stock terminal within that many instructions; after it the bridge
+-- admits only reads, so it ends the route.
 data Segment = Segment
   { segmentPhase :: T.Text
   , segmentModeDial :: Maybe ModeDial
@@ -701,6 +703,7 @@ data Segment = Segment
   , segmentAfOwnership :: Maybe AfOwnershipAction
   , segmentShutter :: Bool
   , segmentIdleAfter :: Maybe Integer
+  , segmentPowerOff :: Maybe Integer
   }
 
 instance FromJSON Segment where
@@ -723,7 +726,9 @@ instance FromJSON Segment where
       <*> segment .:? "af_ownership"
       <*> segment .:? "shutter" .!= False
       <*> segment .:? "idle_after"
+      <*> segment .:? "power_off"
     unless (all (> 0) (segmentIdleAfter result)) (fail "idle_after must be positive")
+    unless (all (\budget -> budget >= 1 && budget <= 4000000000) (segmentPowerOff result)) (fail "power_off must be 1..4000000000 instructions")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
       (fail "presented-frame cannot combine with a segment key pulse")
     let expectations = segmentReadExpectations result

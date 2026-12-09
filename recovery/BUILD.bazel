@@ -238,6 +238,8 @@ haskell_test(
         "//host:bytestring",
         "//host:filepath",
         "//host:host-support",
+        "//host:unix",
+        "//host/firmware:boot-card",
     ],
 )
 

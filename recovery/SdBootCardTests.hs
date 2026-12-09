@@ -1,15 +1,35 @@
 -- | The SD-boot card on image files: the layout mkfs.fat 4.2 makes for the 8 GB reader card, the read-back of the
--- written files, refusals of damaged cards and the device guards.
+-- written files, the boot ROM model's FAT mount and file reads (`BootCard.mountRom`) over the whole card, refusals of
+-- damaged cards and the device guards.
 module Main where
 
-import Control.Monad (unless)
+import BootCard (BootFile (..), mountRom, readRomFile)
+import Control.Monad (unless, when)
 import Data.Bits (complement)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Unsafe as BU
+import Foreign.C.Types (CInt (..), CSize (..))
+import Foreign.Ptr (Ptr, castPtr, intPtrToPtr, nullPtr)
 import qualified FujiAF.Host as H
 import SdBootCard
 import System.Environment (getEnv)
 import System.FilePath ((</>))
-import System.IO (IOMode (ReadMode, ReadWriteMode), hSetFileSize, withBinaryFile)
+import System.IO (IOMode (ReadWriteMode), hSetFileSize, withBinaryFile)
+import System.Posix.IO (OpenMode (ReadOnly), closeFd, defaultFileFlags, openFd)
+import System.Posix.Types (COff (..), Fd (..))
+
+foreign import ccall unsafe "sys/mman.h mmap"
+  c_mmap :: Ptr () -> CSize -> CInt -> CInt -> CInt -> COff -> IO (Ptr ())
+
+-- | The whole file as one read-only private mapping, never unmapped: the sparse 7.7 GB card costs only the pages
+-- read.
+mapped :: FilePath -> Int -> IO B.ByteString
+mapped path bytes = do
+  Fd descriptor <- openFd path ReadOnly defaultFileFlags
+  base <- c_mmap nullPtr (fromIntegral bytes) 1 2 descriptor 0
+  closeFd (Fd descriptor)
+  when (base == intPtrToPtr (-1)) (ioError (userError ("mmap " ++ path)))
+  BU.unsafePackCStringLen (castPtr base, bytes)
 
 expect :: String -> Bool -> IO ()
 expect name ok = unless ok (ioError (userError ("failed: " ++ name)))
@@ -47,8 +67,12 @@ main = do
   let path = directory </> "card.img"
   B.writeFile path card
   withBinaryFile path ReadWriteMode (`hSetFileSize` (readerCard * 512))
-  whole <- withBinaryFile path ReadMode (`B.hGet` (64 * 1024 * 1024))
+  whole <- mapped path (fromIntegral readerCard * 512)
   expect "a whole-card image file reads back the same files" (readCard whole == Right expected)
+  let rom = do
+        volume <- mountRom whole
+        (,) <$> readRomFile whole volume SystemConfig <*> readRomFile whole volume BootPayload
+  expect "the boot ROM model mounts the whole card and reads both files" (rom == Right (system, boot))
   let partition = 2048 * 512
       fat = partition + 32 * 512
       secondFat = fat + 14744 * 512
