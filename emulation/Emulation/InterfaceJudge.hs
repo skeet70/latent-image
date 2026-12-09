@@ -401,10 +401,8 @@ timedRun report policy side run = do
           channel <- maybe (Left (side ++ " timed observation matches no channel")) (Right . channelName) (claim (channels report) value)
           let now = servicedPosition state + fromIntegral (fromEnum (matchesSelector (timingTick policy) value))
               epoch = cadenceEpoch state + fromEnum (any (`matchesSelector` value) (timingBarriers policy))
-              starts = foldl' (\table (index, rule) ->
-                if matchesSelector (durationBegin rule) value then M.insert (index, channel) now table else table)
-                (durationStarts state) rules
-              ends = [(index, rule) | (index, rule) <- rules, matchesSelector (durationEnd rule) value]
+          starts <- foldM (startDuration channel now value) (durationStarts state) rules
+          let ends = [(index, rule) | (index, rule) <- rules, matchesSelector (durationEnd rule) value]
           (elapsed, remaining, measured) <- case ends of
             [] -> Right (value, starts, 0)
             [(index, _)] -> do
@@ -427,6 +425,15 @@ timedRun report policy side run = do
           Right state { servicedPosition = now, cadenceEpoch = epoch, durationStarts = remaining
             , callbackStarts = previous, timedEvents = Observation annotated : timedEvents state
             , durationCount = durationCount state + measured, cadenceCount = cadenceCount state + stable }
+    -- A channel/rule key identifies at most one open duration. A second
+    -- begin before its matching end needs occurrence identity; replacing the
+    -- first start would fabricate a measured duration from ambiguous evidence.
+    startDuration channel now value table (index, rule)
+      | not (matchesSelector (durationBegin rule) value) = Right table
+      | M.member (index, channel) table =
+          Left (side ++ " overlapping duration starts lack occurrence identity (rule "
+            ++ show index ++ ", channel " ++ show channel ++ ")")
+      | otherwise = Right (M.insert (index, channel) now table)
     addField key field (Object row) = Right (Object (KM.insert key field row))
     addField _ _ _ = Left "a timed boundary observation is not an object"
 
