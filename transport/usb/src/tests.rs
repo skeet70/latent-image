@@ -223,3 +223,79 @@ fn size_gate_admits_one_chunk_in_and_292_bytes_otherwise() {
         assert_eq!(size_admitted(kind, size), admitted, "kind {kind}, {size} bytes");
     }
 }
+
+/// The LW1 control write: a request the host's USB stack never gives back.
+#[test]
+fn a_transfer_never_given_back_is_left_pending_at_the_deadline() {
+    static TRACE: Trace = Trace::new();
+    let trace = &TRACE;
+    trace.begin();
+    let start = Instant::now();
+    let outcome = wait_until(std::future::pending::<()>(), start + Duration::from_millis(50), trace);
+    let waited = start.elapsed();
+    assert_eq!(outcome, None);
+    assert!(waited >= Duration::from_millis(50) && waited < Duration::from_secs(2), "waited {waited:?}");
+    assert!(trace.text().contains("still pending at the provider's deadline"), "{}", trace.text());
+}
+
+/// Given back on nusb's event thread, as a completion is.
+#[test]
+fn a_transfer_given_back_on_the_event_thread_wakes_the_waiter() {
+    struct GivenBack(Arc<Mutex<(bool, Option<Waker>)>>);
+    impl Future for GivenBack {
+        type Output = u8;
+        fn poll(self: std::pin::Pin<&mut Self>, context: &mut Context<'_>) -> Poll<u8> {
+            let mut state = self.0.lock().unwrap();
+            if state.0 {
+                Poll::Ready(7)
+            } else {
+                state.1 = Some(context.waker().clone());
+                Poll::Pending
+            }
+        }
+    }
+    static TRACE: Trace = Trace::new();
+    let trace = &TRACE;
+    trace.begin();
+    let state = Arc::new(Mutex::new((false, None::<Waker>)));
+    let events = {
+        let state = state.clone();
+        std::thread::Builder::new()
+            .name("nusb-events".into())
+            .spawn(move || loop {
+                let waker = {
+                    let mut state = state.lock().unwrap();
+                    let waker = state.1.take();
+                    state.0 = waker.is_some();
+                    waker
+                };
+                match waker {
+                    Some(waker) => break waker.wake(),
+                    None => std::thread::sleep(Duration::from_millis(5)),
+                }
+            })
+            .unwrap()
+    };
+    let outcome = wait_until(GivenBack(state), Instant::now() + Duration::from_secs(5), trace);
+    events.join().unwrap();
+    assert_eq!(outcome, Some(7));
+    assert!(trace.text().contains("nusb-events: woken"), "{}", trace.text());
+}
+
+#[test]
+fn a_trace_keeps_48_lines_of_at_most_160_bytes_and_counts_the_rest() {
+    let trace = Trace::new();
+    trace.note(format_args!("before any transfer"));
+    assert_eq!(trace.text(), "");
+    trace.begin();
+    for index in 0..50 {
+        trace.note(format_args!("{index} {}", "é".repeat(200)));
+    }
+    let text = trace.text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 49);
+    assert!(lines[..48].iter().all(|line| line.len() <= 160 && line.starts_with('+')), "{text}");
+    assert_eq!(lines[48], "2 later lines dropped");
+    trace.begin();
+    assert_eq!(trace.text(), "");
+}

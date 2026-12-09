@@ -55,7 +55,7 @@ pressWith root cost disconnectInHold state key hold = do
   let api = keyCameraApi camera
       timed = api { usbTransfer = \transfer timeout -> do
         vanished <- readIORef gone
-        when vanished (throwIO (ProviderFailure (-4) 0 []))
+        when vanished (throwIO (ProviderFailure (-4) 0 [] ""))
         modifyIORef' tick (+cost)
         usbTransfer api transfer timeout }
   outcome <- runKeyPress key hold clock timed directory

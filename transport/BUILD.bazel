@@ -158,16 +158,37 @@ haskell_library(
 # The one test that runs the provider: repeated enumeration of the host bus,
 # needing no camera, and the provider's transfer size gate. Every other test
 # injects its own UsbApi or NativeCalls and cannot fail on the provider.
+# Threaded like :camera, which nativeApi requires.
 haskell_test(
     name = "native-usb-tests",
     srcs = ["NativeUsbTest.hs"],
-    ghcopts = _GHCOPTS,
+    ghcopts = _GHCOPTS + ["-threaded"],
     deps = [
         ":camera-core",
         ":native-provider",
         "@lab_fuji_usb//:fuji-usb",
         "//host:base",
         "//broker:core",
+    ],
+)
+
+# A control write whose provider call outlives its timeout, through the native
+# provider's marshalling against a scripted body. Threaded like :camera, so the
+# session can abandon a blocked safe foreign call.
+haskell_test(
+    name = "unreturned-transfer-tests",
+    srcs = ["UnreturnedTransferTest.hs"],
+    ghcopts = _GHCOPTS + ["-threaded"],
+    deps = [
+        ":camera-core",
+        ":native-provider",
+        ":ram-push-model",
+        ":test-scratch",
+        "//host:base",
+        "//host:unix",
+        "//broker:core",
+        "//host:directory",
+        "//host:filepath",
     ],
 )
 
@@ -180,7 +201,8 @@ haskell_binary(
         "//host/firmware:build-recipe-bank",
         "//host/firmware:build-usb-toggle-ram",
     ],
-    ghcopts = _GHCOPTS,
+    # Threaded, so a session can abandon a provider call that does not return.
+    ghcopts = _GHCOPTS + ["-threaded"],
     visibility = ["//visibility:public"],
     deps = [
         ":camera-core",

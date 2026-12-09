@@ -217,20 +217,55 @@ projectionInputs receipt = case inputBindings receipt of
   run : _firmware : rest -> Just (run : rest)
   _ -> Nothing
 
+-- | How a census milestone closes each side. 'AtInstruction' drops every event after the instruction
+-- at which the census first observed the milestone's menu state. That instruction is a poll of the
+-- UI task, not a point in Root's input stream, so an input another stock task sends Root right
+-- after the UI change lands on either side of it with the poll's phase. 'WholeRootCycles' closes
+-- every side after the same number of whole Root cycles from its own start: the cycles stock started
+-- by its milestone.
+data Close = AtInstruction | WholeRootCycles Int
+
+-- | The start of a Root cycle: the cyclic post 0x3b4b from sender 47 (channel `cyclic-post` of the
+-- payload declaration).
+cyclePost :: Event -> Bool
+cyclePost (QueueIn 0x3b4b 47 _) = True
+cyclePost _ = False
+
+reachedTick :: String -> Receipt -> Maybe Integer
+reachedTick phase receipt = reachedAt =<< find ((== phase) . reachedPhase) (milestones receipt)
+
+-- | The Root cycles a side started by its milestone.
+cyclesBy :: String -> Receipt -> Maybe Int
+cyclesBy phase receipt = do
+  tick <- reachedTick phase receipt
+  pure (length (filter (cyclePost . observedEvent) (takeWhile ((<= tick) . observedInstructions) (timedEvents receipt))))
+
+-- | The events before a side's cycle after its first @cycles@.
+wholeCycles :: Int -> [Observed] -> [Observed]
+wholeCycles cycles = go 0
+  where
+    go _ [] = []
+    go started (row : rest)
+      | cyclePost (observedEvent row) = if started == cycles then [] else row : go (started + 1) rest
+      | otherwise = row : go started rest
+
 -- | A side's stream, closed by the milestone marker, and the marker's index. @window-end@ closes a
 -- side after its last event when it is a route resumed at the saved post-boot checkpoint, or a
 -- continuous board-clock route that stopped exactly at its schedule's `end` stimulus; the caller
 -- requires every side's end at the same board tick. A census milestone the side reached closes it
--- at that instruction and drops later events. A side that reaches neither carries no marker.
-project :: Maybe String -> Receipt -> ([Value], Int)
-project Nothing receipt = (map toJSON (events receipt), length (events receipt))
-project (Just phase) receipt
+-- as 'Close' says and drops later events. A side that reaches neither carries no marker.
+project :: Close -> Maybe String -> Receipt -> ([Value], Int)
+project _ Nothing receipt = (map toJSON (events receipt), length (events receipt))
+project close (Just phase) receipt
   | phase == "window-end", Just tick <- checkpointAt receipt, tick > 0, tick == observationStart receipt =
       (map toJSON (events receipt) ++ [marker], length (events receipt))
   | phase == "window-end", checkpointAt receipt == Nothing, Just _ <- scheduleEnd receipt =
       (map toJSON (events receipt) ++ [marker], length (events receipt))
-  | Just tick <- reachedAt =<< find ((== phase) . reachedPhase) (milestones receipt) =
-      let left = concatMap (normalize . observedEvent) (takeWhile ((<= tick) . observedInstructions) (timedEvents receipt))
+  | Just tick <- reachedTick phase receipt =
+      let rows = case close of
+            AtInstruction -> takeWhile ((<= tick) . observedInstructions) (timedEvents receipt)
+            WholeRootCycles cycles -> wholeCycles cycles (timedEvents receipt)
+          left = concatMap (normalize . observedEvent) rows
        in (map toJSON left ++ [marker], length left)
   | otherwise = (map toJSON (events receipt), length (events receipt))
   where marker = object ["milestone" .= phase]
@@ -247,12 +282,12 @@ fetchReceipts extents receipt =
   , any (\extent -> Artifact.extentLow extent == low && Artifact.extentHigh extent == high) extents
   ]
 
-runValue :: Bool -> [Artifact.Extent] -> Maybe String -> Receipt -> IO Value
-runValue compatible extents phase receipt = do
+runValue :: Bool -> [Artifact.Extent] -> Close -> Maybe String -> Receipt -> IO Value
+runValue compatible extents close phase receipt = do
   digest <- case inputBindings receipt of
     _ : Binding (Digest image) : _ -> pure image
     _ -> H.failH "census receipt has no firmware binding"
-  let (observations, _) = project phase receipt
+  let (observations, _) = project close phase receipt
   pure (object
     [ "image_sha256" .= digest
     , "complete" .= (compatible && healthy receipt)
@@ -264,14 +299,14 @@ runValue compatible extents phase receipt = do
 options :: [String] -> IO [(String, String)]
 options [] = pure []
 options (key : value : rest)
-  | key `elem` ["--milestone", "--control", "--candidate-image", "--control-image"] = ((key, value) :) <$> options rest
+  | key `elem` ["--milestone", "--close", "--control", "--candidate-image", "--control-image"] = ((key, value) :) <$> options rest
   | otherwise = H.failH ("unknown option " ++ key)
 options _ = H.failH "an option needs a value"
 
 main :: IO ()
 main = do
   arguments <- getArgs
-  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE] [--control NAME]"
+  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE [--close instruction|whole-root-cycles]] [--control NAME]"
   (stockPath, candidatePath, controlPath, projectionPath, output) <- case take 5 arguments of
     [stock, candidate, control, fields, target] -> pure (stock, candidate, control, fields, target)
     _ -> H.failH usage
@@ -303,11 +338,20 @@ main = do
         [Just left, Just middle, Just right] -> left == middle && left == right
         _ -> False
       compatible = sameScenario && sameInputs
-      (_, mark) = project phase stock
-      milestone = fmap (\name -> object ["name" .= name, "observation" .= mark]) phase
-  stockRun <- runValue compatible Artifact.extents phase stock
-  ownedRun <- runValue compatible [Artifact.fixedExtent] phase candidate
-  wrongRun <- runValue compatible [Artifact.fixedExtent] phase control
+  close <- case (lookup "--close" given, phase) of
+    (Nothing, _) -> pure AtInstruction
+    (Just "instruction", _) -> pure AtInstruction
+    (Just "whole-root-cycles", Just name) | name /= "window-end", Just cycles <- cyclesBy name stock -> pure (WholeRootCycles cycles)
+    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs a census milestone stock reached"
+    (Just other, _) -> H.failH ("unknown close " ++ other)
+  let (_, mark) = project close phase stock
+      closing = case close of
+        AtInstruction -> []
+        WholeRootCycles cycles -> ["close" .= ("whole-root-cycles" :: String), "root_cycles" .= cycles]
+      milestone = fmap (\name -> object (["name" .= name, "observation" .= mark] ++ closing)) phase
+  stockRun <- runValue compatible Artifact.extents close phase stock
+  ownedRun <- runValue compatible [Artifact.fixedExtent] close phase candidate
+  wrongRun <- runValue compatible [Artifact.fixedExtent] close phase control
   L.writeFile output (encode (object
     [ "schema" .= (1 :: Int)
     , "mode" .= ("interface-stream" :: String)

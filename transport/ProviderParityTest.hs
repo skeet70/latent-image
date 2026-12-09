@@ -77,7 +77,7 @@ nativeProvider candidate device = do
     { callLoad = pure 0, callInit = pure 0, callList = pure 1
     , callPath = \_ -> pure path, callField = \_ index -> pure (fromIntegral (field (fromIntegral index)))
     , callOpen = \_ -> pure 0, callClaim = pure 0, callTransfer = transfer
-    , callRelease = pure 0, callClose = pure 0, callExit = pure 0 })
+    , callRelease = pure 0, callClose = pure 0, callExit = pure 0, callTrace = \_ _ -> pure 0 })
 
 -- The RAM-push bridge's command loop as the device sees it, refusing a control
 -- payload that is not twelve bytes as the bridge does.

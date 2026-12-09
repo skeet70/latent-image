@@ -8,12 +8,19 @@
 compile_error!("fuji-usb supports Linux and macOS hosts");
 
 use std::ffi::{c_char, c_int, c_uint, CStr};
-use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::future::{Future, IntoFuture};
+use std::pin::pin;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Context, Poll, Wake, Waker};
+use std::thread::Thread;
+use std::time::{Duration, Instant};
 
 use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, TransferType};
-use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, In, Out, Recipient, TransferError};
-use nusb::{Device, DeviceInfo, ErrorKind, Interface, MaybeFuture};
+use nusb::transfer::{Buffer, Bulk, Completion, ControlOut, ControlType, EndpointDirection, In, Out, Recipient, TransferError};
+use nusb::{Device, DeviceInfo, Endpoint, ErrorKind, Interface, MaybeFuture};
+
+mod trace;
+use trace::{Trace, TRACE};
 
 const VENDOR: u16 = 0x04cb;
 const PRODUCT: u16 = 0xff80;
@@ -28,6 +35,9 @@ const TIMEOUT_CEILING_MS: c_uint = 33_000;
 const BULK_IN_CEILING: c_int = 0x10_0000;
 const TRANSFER_CEILING: c_int = 292;
 const CONTROL_BYTES: c_int = 12;
+/// How long past its timeout a transfer may take to be given back before the
+/// provider stops waiting for it; below the session's own 1000 ms grace.
+const UNREAPED_GRACE: Duration = Duration::from_millis(500);
 
 #[cfg(target_os = "linux")]
 const ENOMEM: u32 = 12;
@@ -69,6 +79,10 @@ mod refusal {
     pub const CONTROL_SIZE: c_int = -115;
     pub const KIND: c_int = -116;
     pub const DEVICE_CHANGED: c_int = -117;
+    /// The host's USB stack had not given the transfer back `UNREAPED_GRACE`
+    /// after its timeout; the request may still be pending, and every later
+    /// transfer is refused with this status.
+    pub const UNREAPED: c_int = -118;
 }
 
 /// One listed device. Fields 0 and 1 are the vendor and product ids; the rest
@@ -100,6 +114,7 @@ struct Session {
     paths: [[u8; PATH_BYTES]; MAX_DEVICES],
     opened: Option<(DeviceInfo, Device)>,
     claimed: Option<Interface>,
+    unreaped: bool,
 }
 
 static SESSION: Mutex<Session> = Mutex::new(Session {
@@ -109,6 +124,7 @@ static SESSION: Mutex<Session> = Mutex::new(Session {
     paths: [[0; PATH_BYTES]; MAX_DEVICES],
     opened: None,
     claimed: None,
+    unreaped: false,
 });
 
 fn session() -> MutexGuard<'static, Session> {
@@ -128,6 +144,7 @@ pub extern "C" fn fuji_usb_load() -> c_int {
         return refusal::LOADED;
     }
     session.loaded = true;
+    trace::install();
     0
 }
 
@@ -289,7 +306,10 @@ pub unsafe extern "C" fn fuji_usb_transfer(
 ) -> c_int {
     // SAFETY: the caller passes a writable count.
     unsafe { *transferred = 0 };
-    let session = session();
+    let mut session = session();
+    if session.unreaped {
+        return refusal::UNREAPED;
+    }
     let Some(interface) = session.claimed.as_ref() else {
         return refusal::TRANSFER;
     };
@@ -299,6 +319,8 @@ pub unsafe extern "C" fn fuji_usb_transfer(
     // SAFETY: the caller passes `size` bytes, and `size` is positive.
     let bytes = unsafe { std::slice::from_raw_parts_mut(bytes, size as usize) };
     let timeout = Duration::from_millis(timeout.into());
+    TRACE.begin();
+    TRACE.note(format_args!("transfer kind {kind} endpoint {endpoint:#04x} size {size} timeout {} ms", timeout.as_millis()));
     let (status, count) = match kind {
         0 if size != CONTROL_BYTES => return refusal::CONTROL_SIZE,
         0 => control(interface, bytes, timeout),
@@ -306,9 +328,66 @@ pub unsafe extern "C" fn fuji_usb_transfer(
         2 => bulk_in(interface, endpoint as u8, bytes, timeout),
         _ => return refusal::KIND,
     };
+    TRACE.note(format_args!("returning status {status} count {count}"));
+    session.unreaped = status == refusal::UNREAPED;
     // SAFETY: as above.
     unsafe { *transferred = count as c_int };
     status
+}
+
+/// Copies the latest transfer's trace into `buffer` and returns its length, at
+/// most `capacity` bytes of UTF-8. It takes only the trace's lock, so it
+/// answers while a transfer is still running.
+///
+/// # Safety
+/// `buffer` holds `capacity` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn fuji_usb_trace(buffer: *mut u8, capacity: c_int) -> c_int {
+    let Ok(capacity) = usize::try_from(capacity) else {
+        return 0;
+    };
+    let text = TRACE.text();
+    let mut length = text.len().min(capacity);
+    while !text.is_char_boundary(length) {
+        length -= 1;
+    }
+    // SAFETY: the caller passes `capacity` writable bytes and `length` <= `capacity`.
+    unsafe { std::ptr::copy_nonoverlapping(text.as_ptr(), buffer, length) };
+    length as c_int
+}
+
+/// Unparks the waiting thread and records that nusb woke it.
+struct ThreadWaker(Thread, &'static Trace);
+
+impl Wake for ThreadWaker {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.1.note(format_args!("woken"));
+        self.0.unpark();
+    }
+}
+
+/// Polls `future` on this thread until it is ready or `deadline` passes; `None`
+/// leaves it pending. nusb's own `wait` has no bound: it returns only once
+/// the event thread gives the request back.
+fn wait_until<F: IntoFuture>(future: F, deadline: Instant, trace: &'static Trace) -> Option<F::Output> {
+    let mut future = pin!(future.into_future());
+    let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current(), trace)));
+    let mut context = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut context) {
+            return Some(output);
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            trace.note(format_args!("still pending at the provider's deadline"));
+            return None;
+        }
+        std::thread::park_timeout(deadline - now);
+    }
 }
 
 fn control(interface: &Interface, bytes: &[u8], timeout: Duration) -> (c_int, usize) {
@@ -321,10 +400,28 @@ fn control(interface: &Interface, bytes: &[u8], timeout: Duration) -> (c_int, us
         index: 0,
         data: bytes,
     };
-    match interface.control_out(request, timeout).wait() {
-        Ok(()) => (0, bytes.len()),
-        Err(error) => (transfer_status(error), 0),
+    let deadline = Instant::now() + timeout + UNREAPED_GRACE;
+    match wait_until(interface.control_out(request, timeout), deadline, &TRACE) {
+        Some(Ok(())) => (0, bytes.len()),
+        Some(Err(error)) => (transfer_status(error), 0),
+        None => (refusal::UNREAPED, 0),
     }
+}
+
+/// `Endpoint::transfer_blocking` with an end: the transfer is cancelled at its
+/// timeout, and one not given back `UNREAPED_GRACE` later is left pending.
+fn transfer_bounded<D: EndpointDirection>(endpoint: &mut Endpoint<Bulk, D>, buffer: Buffer, timeout: Duration) -> Option<Completion> {
+    endpoint.submit(buffer);
+    if let Some(completion) = endpoint.wait_next_complete(timeout) {
+        return Some(completion);
+    }
+    TRACE.note(format_args!("timed out; cancelling"));
+    endpoint.cancel_all();
+    let completion = endpoint.wait_next_complete(UNREAPED_GRACE);
+    if completion.is_none() {
+        TRACE.note(format_args!("still pending at the provider's deadline"));
+    }
+    completion
 }
 
 fn bulk_out(interface: &Interface, address: u8, bytes: &[u8], timeout: Duration) -> (c_int, usize) {
@@ -332,8 +429,10 @@ fn bulk_out(interface: &Interface, address: u8, bytes: &[u8], timeout: Duration)
         Ok(endpoint) => endpoint,
         Err(error) => return (error_status(&error), 0),
     };
-    let completion = endpoint.transfer_blocking(Buffer::from(&*bytes), timeout);
-    completion_outcome(completion.status, completion.actual_len, bytes.len())
+    match transfer_bounded(&mut endpoint, Buffer::from(&*bytes), timeout) {
+        Some(completion) => completion_outcome(completion.status, completion.actual_len, bytes.len()),
+        None => (refusal::UNREAPED, 0),
+    }
 }
 
 /// nusb requests whole packets, so a reply longer than `bytes` arrives whole and
@@ -344,7 +443,11 @@ fn bulk_in(interface: &Interface, address: u8, bytes: &mut [u8], timeout: Durati
         Err(error) => return (error_status(&error), 0),
     };
     let requested = bytes.len().next_multiple_of(endpoint.max_packet_size().max(1));
-    finish_bulk_in(endpoint.transfer_blocking(endpoint.allocate(requested), timeout), bytes)
+    let buffer = endpoint.allocate(requested);
+    match transfer_bounded(&mut endpoint, buffer, timeout) {
+        Some(completion) => finish_bulk_in(completion, bytes),
+        None => (refusal::UNREAPED, 0),
+    }
 }
 
 fn finish_bulk_in(completion: Completion, bytes: &mut [u8]) -> (c_int, usize) {
