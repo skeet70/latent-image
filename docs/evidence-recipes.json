@@ -12540,5 +12540,74 @@
       {"name":"selected_pair","path":"private-data/scratch/MountedPairPlayback/runs/20261209T055912Z-mounted-pair-playback-evidence/result/test.log","operation":"decimal-between","prefix":"PLAY retained complete pair 100-","suffix":" rather than old cursor 100-0001 or newer incomplete 100-0005; both full members and RAF embedded preview exact","expected":4},
       {"name":"partial_bytes","path":"private-data/scratch/MountedPairPlayback/runs/20261209T055912Z-mounted-pair-playback-evidence/result/test.log","operation":"decimal-between","prefix":"PLAY retained 100-0004 across invalid preflight and newer 100-0006 RAW short write; ","suffix":"-byte live handle, registration, allocation refusal","expected":512}
     ]
+  },
+  {
+    "id": "E-PORTABLE-MOUNTED-ACTIVE-LATCH-IDENTITY",
+    "claim": "Exact reviewed host gate {{verdict}} across {{targets}} focused targets, including {{render_tests}} render-command, {{property_tests}} property-service and {{sector_tests}} sector cases plus the mounted Close fixture. The existing mounted active acknowledgement accepts the presenter-issued attachment with its owner identity; foreign owner refuses before any underlying acknowledgement. The real mounted fixture presents two outputs on owner A, detaches and reclaims their actual buffers, then creates owner B with the same numeric surface/context/sequence pairs. A's prior panel receipt before B's first latch and A's prior wide receipt after B's actual panel latch both refuse as ForeignOwner and leave B not ready. B's own wide latch completes its request exactly once. A real earlier member of the same owner against a new batch is rejected; an already completed duplicate remains rejected. Genuine retirement, reused buffers, settings Close and independent cold restore still work.",
+    "scope": "Host-only active logical presenter receipt integrity at reviewed source {{source_commit}}; actual configured mounted actor and graphics context with trusted independent host receipt fixture and existing typed attachment. The lower renderer/context APIs and context issuer contract are unchanged. This does not establish stock presentation timing, physical panel behavior, robustness to a dishonest external presenter, linked firmware or candidate acceptance.",
+    "notes": "The opaque attachment is issued only by the actual submission callback. A draw alone or a caller-constructed numeric surface/frame pair is not an admissible mounted acknowledgement; the prior forged numeric wrong-member probe is replaced by an actual stale same-owner attachment. Receipt integrity is separate from physical completion.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/test.log",
+      "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/verdict.json"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "dac794f5bd89b228e49eac961646ee8b904bbd9f"
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 4 tests: 4 tests pass.",
+        "expected": 4
+      },
+      {
+        "name": "property_tests",
+        "path": "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "test tests::image_size_scenario::ordinary_readiness_scenario::ordinary_render_scenario::real_open_picker_moves_drawn_selection_and_dual_output_waits_for_each_latch ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 38
+      },
+      {
+        "name": "render_tests",
+        "path": "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "test vglib_scene::tests::the_floor_compare_is_the_f32_greater_than_zero_with_denormals_over_every_word ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 97
+      },
+      {
+        "name": "sector_tests",
+        "path": "private-data/scratch/MountedLatchIdentity/runs/20261209T055845Z-mounted-latch-identity-final/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "test tests::prepared_pair_rechecks_late_numbered_group_and_folder_collisions ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 10
+      }
+    ]
   }
 ]
