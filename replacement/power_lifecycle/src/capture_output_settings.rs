@@ -40,7 +40,44 @@ pub struct OutputInput {
     pub file_type: EffectiveCode,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnsupportedOutput {
+    FileType(EffectiveCode),
+    Quality(EffectiveCode),
+    Size(EffectiveCode),
+    Aspect(EffectiveCode),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrdinaryJpegOutput {
+    input: OutputInput,
+    dimensions: (u32, u32),
+}
+impl OrdinaryJpegOutput {
+    pub fn input(self) -> OutputInput { self.input }
+    pub fn dimensions(self) -> (u32, u32) { self.dimensions }
+}
+
 impl OutputInput {
+    /// Final JPEG dimensions: FUJIFILM X-M1 Owner's Manual BL03801-100,
+    /// Specifications (PDF p.139). Effective size/aspect codes, not sensor
+    /// or intermediate geometry, determine the ordinary JPEG contract.
+    pub fn ordinary_jpeg(self) -> Result<OrdinaryJpegOutput, UnsupportedOutput> {
+        if self.file_type != EffectiveCode(0) { return Err(UnsupportedOutput::FileType(self.file_type)); }
+        if !matches!(self.output.quality.0, 0 | 1) { return Err(UnsupportedOutput::Quality(self.output.quality)); }
+        let sizes = match self.output.size.0 {
+            0 => [(4896, 3264), (4896, 2760), (3264, 3264)],
+            1 => [(3456, 2304), (3456, 1944), (2304, 2304)],
+            2 => [(2496, 1664), (2496, 1408), (1664, 1664)],
+            _ => return Err(UnsupportedOutput::Size(self.output.size)),
+        };
+        let aspect = match self.output.aspect.0 {
+            1..=3 => self.output.aspect.0 as usize - 1,
+            _ => return Err(UnsupportedOutput::Aspect(self.output.aspect)),
+        };
+        Ok(OrdinaryJpegOutput { input: self, dimensions: sizes[aspect] })
+    }
+
     fn write(&mut self, property: OutputProperty, code: EffectiveCode) {
         match property {
             OutputProperty::Size => self.output.size = code,

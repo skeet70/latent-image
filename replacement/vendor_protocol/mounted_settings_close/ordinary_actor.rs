@@ -126,6 +126,7 @@ impl MountedPickerPort for Menu {
             matched.then_some(row.token)
         })
     }
+    fn applied_image_size(&self) -> Option<value::ImageSizePair> { self.applied }
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
         selection.class == CLASS && mode == controller::ValueMode::Three
     }
@@ -165,7 +166,8 @@ impl IterationPorts<Menu> for Ports {
     fn normalize(&mut self, input: &ReceivedInput<'_>) -> Option<PickerAction> {
         // Fixture normalizer input; no recovered raw key mapping.
         match input.command { Command { raw: 0x42, argument: 77, .. } => Some(PickerAction::Down),
-            Command { raw: 0x43, argument: 77, .. } => Some(PickerAction::Ok), _ => None }
+            Command { raw: 0x43, argument: 77, .. } => Some(PickerAction::Ok),
+            Command { raw: 0x44, argument: 77, .. } => Some(PickerAction::Back), _ => None }
     }
     fn pump(&mut self, _: &mut Menu, _: RenderEpoch, _: Work) -> Option<RendererRequestId> { Some(self.request()) }
 }
@@ -174,8 +176,14 @@ fn acted(iteration: Iteration, expected: PickerAction) {
     assert!(matches!(iteration, Iteration::Pumped { work: Work::Accepted { held: false, controller: Some(ControllerStep { action, result: Ok(picker::Outcome::Result(picker::ActionResult(2))) }), .. }, .. } if action == expected));
 }
 
-pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, capture_input: capture_fixture::Input<'_>, changed: bool)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CaptureCase { Configured, PreparedClose, Equal, BackRestore }
+
+pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, capture_input: capture_fixture::Input<'_>, case: CaptureCase)
     -> (Option<SavedSelection>, Vec<(NumberField, NumberFieldOutcome)>) {
+    let changed = matches!(case, CaptureCase::Configured | CaptureCase::PreparedClose);
+    let restore = case == CaptureCase::BackRestore;
+    let edited = changed || restore;
     settings::assert_capture(storage, 1);
     settings::frame_mode(storage, FrameNumber::Continuous);
     let mut history = [[0x5a; 76]; 64];
@@ -222,7 +230,8 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     assert_eq!(app.acknowledge_render_member(&mut render.renderer, panel), Err(JoinError::NoPending));
     assert_eq!(app.profile_pair(), NumberPair { directory: 100, file: 7 });
     assert!(app.ready().is_some(), "read-only profile projection must preserve readiness");
-    if changed {
+    assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
+    if edited {
         capture_fixture::controls(&mut app, capture_input);
         app.publish_key(publication(0x42));
         assert_eq!(app.last_publication().unwrap().status, Ok(()));
@@ -230,28 +239,49 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
         assert_eq!(app.selection().unwrap().token, RowToken::new(2));
         settings::assert_capture(app.settings(), 2);
         assert!(app.retained_port().pending.is_some());
+        assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
         let changed_output = render.queue(&mut app, OutputMode::Panel, 2);
         assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
         assert!(app.retained_port().pending.is_some());
         assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, changed_output.request().epoch);
         assert_eq!(app.ready(), None, "render receipt does not release configuration");
+        assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
         app.publish_key(publication(0x82));
         assert_eq!(app.last_publication().unwrap().status, Ok(()));
         assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Accepted { held: false, controller: None, .. }, .. }));
         assert!(app.retained_port().pending.is_some());
+        assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
         let resumed = render.queue(&mut app, OutputMode::Panel, 2);
         assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, resumed.request().epoch);
+        capture_fixture::refused_projection(&mut app, capture_input, (4896, 3264));
+        assert!(app.retained_port().pending.is_some());
         ports.release_due = true;
         assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Pending, .. }));
         assert!(app.retained_port().pending.is_none());
+        assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 2760));
+        println!("mounted output projection: pending L16:9 primary admission saw applied L3:2 4896x3264; matched configuration release applied L16:9 4896x2760");
         let released = render.queue(&mut app, OutputMode::Panel, 2);
         assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, released.request().epoch);
         assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
         assert_eq!(app.ready(), Some(released.request().epoch));
     }
-    app.publish_key(publication(0x43));
-    assert_eq!(app.last_publication().unwrap().status, Ok(()));
-    acted(app.step(&mut ports), PickerAction::Ok);
+    if restore {
+        app.publish_key(publication(0x44));
+        assert_eq!(app.last_publication().unwrap().status, Ok(()));
+        acted(app.step(&mut ports), PickerAction::Back);
+        settings::assert_capture(app.settings(), 1);
+        assert!(app.retained_port().pending.is_some());
+        assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 2760));
+        capture_fixture::refused_projection(&mut app, capture_input, (4896, 2760));
+        ports.release_due = true;
+        assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Pending, .. }));
+        assert!(app.retained_port().pending.is_none());
+        assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
+    } else {
+        app.publish_key(publication(0x43));
+        assert_eq!(app.last_publication().unwrap().status, Ok(()));
+        acted(app.step(&mut ports), PickerAction::Ok);
+    }
     assert_eq!(app.selection().unwrap().class, MenuClass::new(5));
     let parent_marker = if changed { 0x12 } else { 0x11 };
     let parent = render.queue(&mut app, OutputMode::PanelAndWide, parent_marker);
@@ -261,17 +291,22 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     assert_eq!(receipt.epoch, parent.request().epoch);
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
     assert_eq!(app.ready(), Some(receipt.epoch));
+    if restore {
+        capture_fixture::refused_projection(&mut app, capture_input, (4896, 3264));
+        println!("mounted BACK restore: primary admission after stored restore still saw L16:9 4896x2760; matched release admitted L3:2 4896x3264");
+    }
     let expected_token = if changed { 2 } else { 1 };
     settings::assert_capture(app.settings(), expected_token);
     let menu = app.retained_port();
     let tokens: Vec<_> = menu.posts.iter().map(|post| post.token.get()).collect();
-    assert_eq!(tokens, if changed { vec![1, 2] } else { vec![1] });
+    assert_eq!(tokens, if edited { vec![1, 2] } else { vec![1] });
     let writes: Vec<_> = menu.writes.iter().map(|&(id, choice, _)| (id, choice.get())).collect();
-    assert_eq!(writes, if changed { vec![(SIZE, 0), (ASPECT, 1), (SIZE, 0), (ASPECT, 2)] } else { vec![(SIZE, 0), (ASPECT, 1)] });
-    assert_eq!(menu.effects, tokens.len());
-    assert!(menu.notifications.contains(&picker::NotifyCode(0x930)));
+    assert_eq!(writes, if restore { vec![(SIZE, 0), (ASPECT, 1), (SIZE, 0), (ASPECT, 2), (SIZE, 0), (ASPECT, 1)] }
+        else if changed { vec![(SIZE, 0), (ASPECT, 1), (SIZE, 0), (ASPECT, 2)] } else { vec![(SIZE, 0), (ASPECT, 1)] });
+    assert_eq!(menu.effects, tokens.len() + usize::from(restore));
+    if !restore { assert!(menu.notifications.contains(&picker::NotifyCode(0x930))); }
     let mut reports = Vec::new();
-    let saved = if changed {
+    let saved = if case == CaptureCase::Configured {
         app.publish_key(publication(0x83));
         assert_eq!(app.last_publication().unwrap().status, Ok(()));
         assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Accepted { held: false, controller: None, .. }, .. }));
@@ -287,9 +322,9 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
         Some(saved)
     } else { None };
     render.detach_all();
-    println!("mounted render: separately latched initial dual output; picker and parent presented actual projected menu/value; aggregate detachment drained both surfaces, stale numbering receipt={}", if changed { "refused" } else { "not-attempted" });
+    println!("mounted render: separately latched initial dual output; picker and parent presented actual projected menu/value; aggregate detachment drained both surfaces, stale numbering receipt={}", if case == CaptureCase::Configured { "refused" } else { "not-attempted" });
     let storage = app.into_storage();
     settings::assert_capture(storage, expected_token);
-    println!("ordinary mounted actor: landed posts={tokens:?}, OK retained current selection, independent configuration release/render receipt, same loaded settings/profile transferred for Close");
+    println!("ordinary mounted actor: landed posts={tokens:?}, {} retained applied selection, independent configuration release/render receipt, same loaded settings/profile transferred for Close", if restore {"BACK"} else {"OK"});
     (saved, reports)
 }

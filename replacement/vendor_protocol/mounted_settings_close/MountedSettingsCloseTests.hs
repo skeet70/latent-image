@@ -40,14 +40,15 @@ makeOldFrame ffmpeg path = do
          "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-threads", "1", path]
   pure ()
 
-makeCaptureInput :: FilePath -> FilePath -> FilePath -> IO ()
-makeCaptureInput ffmpeg rgb reference = do
+makeCaptureInput :: FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+makeCaptureInput ffmpeg rgb compact full = do
   _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=416x304:rate=1",
          "-frames:v", "1", "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", rgb]
-  _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
-         "-video_size", "416x304", "-framerate", "1", "-i", rgb, "-vf", "setsar=1",
-         "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-threads", "1", "-f", "image2pipe", reference]
-  pure ()
+  forM_ [(compact, "setsar=1"), (full, "scale=4896:2760,setsar=1")] $ \(reference, transform) -> do
+    _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+           "-video_size", "416x304", "-framerate", "1", "-i", rgb, "-vf", transform,
+           "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-threads", "1", "-f", "image2pipe", reference]
+    pure ()
 
 decodeRgb :: FilePath -> FilePath -> IO B.ByteString
 decodeRgb ffmpeg path = do
@@ -118,8 +119,8 @@ readHalf bytes offset = fromIntegral (B.index bytes offset) + 256 * fromIntegral
 body :: B.ByteString -> B.ByteString
 body = B.take 0x118 . B.drop 0x28
 
-verifyCard :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> B.ByteString -> FilePath -> IO ()
-verifyCard mdir mcopy ffmpeg card old jpeg expectedRgb destination = do
+verifyCard :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> B.ByteString -> (Int, Int) -> FilePath -> IO ()
+verifyCard mdir mcopy ffmpeg ffprobe card old jpeg expectedRgb (width, height) destination = do
   listing <- runTool mdir ["-i", card, "-b", "::/DCIM/100_FUJI"]
   check "independent mtools lists exactly the retained old and successfully closed new JPEG"
     (sort (map takeFileName (lines listing)) == ["DSCF0007.JPG", "DSCF0008.JPG"])
@@ -132,15 +133,19 @@ verifyCard mdir mcopy ffmpeg card old jpeg expectedRgb destination = do
   actual <- B.readFile destination
   check "independent mtools output equals separately encoded reference JPEG" (actual == expected)
   actualRgb <- decodeRgb ffmpeg destination
-  check "independent decoded output pixels and dimensions match" (actualRgb == expectedRgb && B.length actualRgb == 416 * 304 * 3)
-  putStrLn "independent mtools retained DSCF0007.JPG and extracted DSCF0008.JPG exactly; FFmpeg reference/extracted RGB decoded bytes match"
+  check "independent decoded output pixels and dimensions match" (actualRgb == expectedRgb && B.length actualRgb == width * height * 3)
+  dimensions <- runTool ffprobe ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
+                                  "-of", "csv=p=0:s=x", destination]
+  check "independent ffprobe extracted JPEG both axes" (words dimensions == [show width ++ "x" ++ show height])
+  putStrLn ("independent mtools retained DSCF0007.JPG and extracted DSCF0008.JPG exactly; FFmpeg decoded RGB matches; ffprobe " ++ show width ++ "x" ++ show height)
 
 main :: IO ()
 main = do
-  [probe, mformat, mmd, mcopy, mdir, ffmpeg] <- getArgs >>= mapM makeAbsolute
+  [probe, mformat, mmd, mcopy, mdir, ffmpeg, ffprobe] <- getArgs >>= mapM makeAbsolute
   withScratch $ \root -> do
     let original = root </> "original.img"
         jpeg = root </> "reference.jpg"
+        fullJpeg = root </> "reference-full.jpg"
         rgb = root </> "capture.rgb"
         oldJpeg = root </> "DSCF0007.JPG"
         seed = root </> "initial-backing"
@@ -148,7 +153,7 @@ main = do
         extraIn = root </> "prior-extra-medium"
         A.Record priorBytes = priorRecord
     makeOldFrame ffmpeg oldJpeg
-    makeCaptureInput ffmpeg rgb jpeg
+    makeCaptureInput ffmpeg rgb jpeg fullJpeg
     expectedRgb <- decodeRgb ffmpeg jpeg
     _ <- runTool mformat ["-i", original, "-C", "-t", "256", "-h", "4", "-n", "32", "-c", "1", "::"]
     _ <- runTool mmd ["-i", original, "::/DCIM"]
@@ -162,6 +167,7 @@ main = do
     B.writeFile prior (mediumBytes priorMedium)
     B.writeFile extraIn priorExtra
     forM_ [("changed", True, False, False), ("equal", False, False, False),
+           ("geometry-back", False, False, False),
            ("refused", True, True, False), ("extra-refused", True, False, True),
            ("post-refused", True, False, False), ("wire-publication", True, False, False),
            ("wire-post-refused", True, False, False), ("output-deferred", True, False, False),
@@ -179,6 +185,8 @@ main = do
            ("release-output-refused", False, False, False), ("release-registration-refused", False, False, False),
            ("release-post-refused", False, False, False), ("release-ignored-statuses", False, False, False),
            ("release-audio-destroy-refused", False, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
+      let configured = scenario == "changed"
+          selectedJpeg = if configured then fullJpeg else jpeg
       let cardOut = root </> (scenario ++ "-card.img")
           mediumOut = root </> (scenario ++ "-medium")
           retainedOut = root </> (scenario ++ "-retained-header")
@@ -187,7 +195,7 @@ main = do
           coldOut = root </> (scenario ++ "-cold-backing")
           expected = oracle changed refused
           expectedBytes = mediumBytes (A.observedMedium expected)
-      putStr =<< runTool probe ["close", scenario, original, jpeg, seed, prior, cardOut, mediumOut, retainedOut, extraIn, extraOut, ffmpeg, rgb]
+      putStr =<< runTool probe ["close", scenario, original, selectedJpeg, seed, prior, cardOut, mediumOut, retainedOut, extraIn, extraOut, ffmpeg, rgb]
       actualMedium <- B.readFile mediumOut
       check (scenario ++ ": complete actual medium matches independent Area2Oracle prior+expected effects") (actualMedium == expectedBytes)
       check (scenario ++ ": independent oracle predicts closure and legacy completion")
@@ -217,7 +225,10 @@ main = do
       retained <- B.readFile retainedOut
       check (scenario ++ ": actual driver-retained header independently accepted; record refusal cannot roll it back")
         (retained == expectedHeader)
-      if changed then verifyCard mdir mcopy ffmpeg cardOut oldJpeg jpeg expectedRgb (root </> (scenario ++ "-extracted.jpg"))
+      if changed then do
+        referenceRgb <- if configured then decodeRgb ffmpeg fullJpeg else pure expectedRgb
+        let dimensions = if configured then (4896, 2760) else (416, 304)
+        verifyCard mdir mcopy ffmpeg ffprobe cardOut oldJpeg selectedJpeg referenceRgb dimensions (root </> (scenario ++ "-extracted.jpg"))
       else check "equal control creates no new card file or modification" . (== initialCard) =<< B.readFile cardOut
       putStrLn (scenario ++ ": independent ordered-close medium/record, extra page, body, sequence, DCF pair and JPEG evidence matched")
     let emptyMedium = root </> "empty-area2-medium"

@@ -36,6 +36,7 @@ pub type MountedSettings<'a, D> = SettingsStorage<'a, SharedBacking<'a, D>>;
 pub trait MountedPickerPort: controller::NavigationServices + controller::ImageConfigurationPort {
     fn initial_image_size_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode,
         opening: StoredImageSizePair) -> Option<RowToken>;
+    fn applied_image_size(&self) -> Option<value::ImageSizePair>;
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool;
     fn post_value(&mut self, post: controller::ValuePost);
     fn property_written(&mut self, property: PropertyId, choice: ChoiceCode, report: PersistedPropertyWriteResult);

@@ -19,6 +19,7 @@ mod audio_worker;
 mod audio_release_fixture;
 mod ordinary_actor;
 mod capture_fixture;
+use ordinary_actor::CaptureCase;
 use audio_release_fixture::{ReleaseRig, LogicalReleaseQueue, assert_release_not_ready, drive_release, exercise_release};
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, custom::{CustomCodec, CUSTOM_RECORD_BYTES},
@@ -962,19 +963,29 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
     Some(early)
 }
 
-fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], capture: capture_fixture::Input<'_>, changed: bool) -> Vec<(NumberField,NumberFieldOutcome)> {
+fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], capture: capture_fixture::Input<'_>, case: CaptureCase) -> Vec<(NumberField,NumberFieldOutcome)> {
     let drive = Drive::parse(b'A').unwrap();
     let accessible = SectorCount(u32::try_from(image.len() / 512).unwrap());
     let mut volume = HostVolume::adopt(image, 512).unwrap();
     let catalog = mount_fat16(&mut volume, accessible, drive).unwrap();
     let mut worker = SectorFileWorker::new(catalog).unwrap();
-    let (saved, reports) = ordinary_actor::apply(settings, &mut worker, capture, changed);
+    let (mut saved, mut reports) = ordinary_actor::apply(settings, &mut worker, capture, case);
+    if case == CaptureCase::PreparedClose {
+        assert!(saved.is_none() && reports.is_empty());
+        let mut frames = settings::frame_application(&mut worker, settings);
+        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+        let prepared = save_fixture_support::save_one(&mut frames.numbering_owner(&mut profile), capture.expected(), false);
+        assert_eq!(prepared.pair(), NumberPair { directory: 100, file: 8 });
+        assert_eq!(prepared.as_str(), "A:/DCIM/100_FUJI/DSCF0008.JPG");
+        println!("Close-only compact prepared-file setup: actual numbered close {}, not configured root capture", prepared.as_str());
+        saved = Some(prepared);
+    }
     if let Some(saved) = saved {
         let stored = worker.catalog().resolve(&MediaPath::parse(saved.as_str()).unwrap()).unwrap();
         assert_eq!(stored.size.0, capture.expected_len() as u64);
         println!("card JPEG close/completion: positive saved path {}; independent of subsequent record program", saved.as_str());
     }
-    if changed {
+    if matches!(case, CaptureCase::Configured | CaptureCase::PreparedClose) {
         let fields: Vec<_> = reports.iter().map(|&(field, _)| field).collect();
         assert_eq!(fields, [NumberField::Directory(100), NumberField::File(8)]);
         assert!(reports.iter().all(|&(_, outcome)| outcome.accepted()));
@@ -988,13 +999,15 @@ fn close(args: &[String]) {
     let changed = match scenario {
         "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" |
         "output-deferred" | "continuation-deferred" | "recording-rejected" | "ack-refused" => true,
-        "equal" | "barrier-withheld" | "barrier-optional-refused" | "barrier-task8-unready" |
+        "equal" | "geometry-back" | "barrier-withheld" | "barrier-optional-refused" | "barrier-task8-unready" |
         "barrier-task8-refused" | "barrier-calendar-refused" | "barrier-task8-consumer-unready" |
         "barrier-task8-unregister-refused" | "barrier-task8-callback-refused" |
         "barrier-task8-queue-failed" | "barrier-task8-stop-failed" | "barrier-task8-receipt-withheld" |
         "release-output-refused" | "release-registration-refused" | "release-post-refused" | "release-ignored-statuses" | "release-audio-destroy-refused" => false,
         _ => panic!("scenario"),
     };
+    let case = if scenario == "changed" { CaptureCase::Configured } else if changed { CaptureCase::PreparedClose }
+        else if scenario == "geometry-back" { CaptureCase::BackRestore } else { CaptureCase::Equal };
     let refused = scenario == "refused";
     let extra_refused = scenario == "extra-refused";
     let post_refused = matches!(scenario, "post-refused" | "wire-post-refused");
@@ -1046,7 +1059,7 @@ fn close(args: &[String]) {
     assert_eq!(extra_owner.record()[0x14], 0x4d);
     if changed { extra_owner.edit()[0x14] = 0x93; }
 
-    let reports = change_settings_and_card(&mut settings, &mut image, capture, changed);
+    let reports = change_settings_and_card(&mut settings, &mut image, capture, case);
     let mut shutdown = Shutdown::new();
     let mut identity = CloseIdentity::new();
     let mut application = ApplicationClose::new(&mut identity);

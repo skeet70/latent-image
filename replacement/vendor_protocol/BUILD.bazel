@@ -549,7 +549,7 @@ genrule(
     executable = True,
 )
 
-_MOUNTED_CLOSE_TOOLS = [":mounted-settings-close-check"] + _MOUNTED_SESSION_TOOLS[1:]
+_MOUNTED_CLOSE_TOOLS = [":mounted-settings-close-check"] + _MOUNTED_SESSION_TOOLS[1:] + ["@lab_ffmpeg//:bin/ffprobe"]
 haskell_test(
     name = "mounted-settings-close-tests",
     size = "small",

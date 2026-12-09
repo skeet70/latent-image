@@ -4,6 +4,7 @@ use super::{CaptureAdmission, CaptureError, CaptureOutputLease, CapturePhase, Ca
 use crate::{NumberProfile, frame_number_delivery::FrameNumberApplication};
 use core::ptr;
 use xm1_develop_save::{Services, still_output::{FinalizedJpeg, JpegPart, OutputError, OutputExtent}};
+use xm1_power_lifecycle::capture_output_settings::OrdinaryJpegOutput;
 use xm1_save_portable::{contract::RawStatus, session::SessionContext};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::completion::MediaReport};
 
@@ -75,13 +76,21 @@ pub struct PrimaryNotice<'owner>(ProducerTicket<'owner>);
 #[derive(Clone, Copy)]
 pub struct HeaderNotice<'owner>(ProducerTicket<'owner>);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputRequest {
+    External,
+    Configured(OrdinaryJpegOutput),
+}
+
 /// A producer may retain a request across polls, but cannot clone the writable
 /// backing or return a completed result without surrendering the request.
 pub struct PrimaryRequest<'owner, 'data> {
     ticket: ProducerTicket<'owner>,
     slot: Slot<'data>,
+    output: OutputRequest,
 }
 impl<'owner, 'data> PrimaryRequest<'owner, 'data> {
+    pub fn output(&self) -> OutputRequest { self.output }
     pub fn storage(&mut self) -> &mut [u8] { self.slot.storage }
     pub fn notice(&self) -> PrimaryNotice<'owner> { PrimaryNotice(self.ticket) }
     pub fn complete(self, result: CodecResult) -> DevelopReply<'owner, 'data> { DevelopReply::Primary(self, result) }
@@ -145,7 +154,7 @@ pub struct OrdinaryCapture<'app, 'w, 'a, 'owner, 'lease, 'data, I: SectorIo, K, 
 impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
     pub fn begin_capture<'app, 'owner, 'lease, 'data, K: PartialEq, B: OrdinaryDevelopPort<'owner, 'data, K>>(
         &'app mut self, admission: CaptureAdmission<'owner, K>,
-        lease: &'lease mut CaptureOutputLease<'owner, 'data, K>, backend: &'app mut B,
+        lease: &'lease mut CaptureOutputLease<'owner, 'data, K>, backend: &'app mut B, output: OutputRequest,
     ) -> Result<OrdinaryCapture<'app, 'w, 'a, 'owner, 'lease, 'data, I, K, B>, CaptureError> {
         let mut transaction = CaptureTransaction::from_admitted(admission);
         transaction.check(lease.ticket, &lease.identity, CapturePhase::Primary)?;
@@ -158,7 +167,7 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
         let ticket = capture.transaction.ticket;
         let outputs = capture.outputs();
         outputs.pending = true;
-        let request = PrimaryRequest { ticket, slot: outputs.primary.take().unwrap() };
+        let request = PrimaryRequest { ticket, slot: outputs.primary.take().unwrap(), output };
         match capture.backend.submit_primary(&capture.transaction.identity, request) {
             Submission::Accepted => Ok(capture),
             Submission::Uncertain => Err(capture.uncertain()),

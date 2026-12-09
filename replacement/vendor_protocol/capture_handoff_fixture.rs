@@ -4,7 +4,7 @@ use xm1_develop_save::still_output::{FinalizedJpeg, JpegPart, OutputError, Outpu
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::RawStatus, session::SessionError};
 use xm1_sector_save::{FrameNumber, NumberPair, NumberedSaveOwner, NumberingError, SectorSaveError,
-    capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket},
+    capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket, ordinary::OutputRequest},
     frame_number_delivery::{CaptureInspection, CaptureInspectionOutcome}};
 use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_format::SectorCount,
     filesystem_file_cpu::OpenMode,
@@ -184,7 +184,7 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
         let (mut lease, ids) = storage.reserve(&admission);
         let mut port = producer::Port::ready(source_first, KEY);
         let handle = {
-            let mut transaction = application.begin_capture(admission, &mut lease, &mut port).unwrap();
+            let mut transaction = application.begin_capture(admission, &mut lease, &mut port, OutputRequest::External).unwrap();
             assert!(transaction.poll().unwrap() && transaction.poll().unwrap());
             assert_eq!(transaction.phase(), CapturePhase::Ready);
             let mut context = PreparedFrame::new(false);
@@ -224,7 +224,7 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
             let (mut other, other_ids) = other_storage.reserve(&admission);
             let mut other_port = producer::Port::ready(source_other, other_key);
             {
-                let mut transaction = application.begin_capture(admission, &mut other, &mut other_port).unwrap();
+                let mut transaction = application.begin_capture(admission, &mut other, &mut other_port, OutputRequest::External).unwrap();
                 assert!(transaction.poll().unwrap() && transaction.poll().unwrap());
                 assert_eq!(transaction.phase(), CapturePhase::Ready);
                 let mut context = PreparedFrame::new(false);
@@ -278,7 +278,7 @@ pub(super) fn run(image: &mut [u8], layout: Layout, frames: &[Frame], operation:
         let mut port = producer::Port::ready(input, key);
         let expected = NumberPair { directory: 100, file: 4 + index as u16 };
         {
-            let mut transaction = application.begin_capture(admission, &mut lease, &mut port).unwrap();
+            let mut transaction = application.begin_capture(admission, &mut lease, &mut port, OutputRequest::External).unwrap();
             assert_eq!(transaction.phase(), CapturePhase::Primary);
             let mut context = PreparedFrame::new(interrupted);
             let no_report = |_| panic!("unexpected media report");

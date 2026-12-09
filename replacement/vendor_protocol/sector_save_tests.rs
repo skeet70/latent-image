@@ -6,6 +6,41 @@ use core::num::NonZeroU16;
 use xm1_settings_storage_core::mirror::*;
 use xm1_vendor_protocol::{filesystem_catalog::CreateKind, filesystem_format::{Cluster, FormatClass, Geometry, Layout, MetadataStatus, SectorCount, VolumeDescriptor, WriteState}, filesystem_runtime::HostVolume};
 
+#[test]
+fn ordinary_jpeg_dimensions_follow_effective_size_aspect_codes() {
+    use xm1_power_lifecycle::capture_output_settings::{EffectiveCode as Code, OutputInput, OutputTuple};
+    for (size, aspect, dimensions) in [
+        (0, 1, (4896, 3264)), (0, 2, (4896, 2760)), (0, 3, (3264, 3264)),
+        (1, 1, (3456, 2304)), (1, 2, (3456, 1944)), (1, 3, (2304, 2304)),
+        (2, 1, (2496, 1664)), (2, 2, (2496, 1408)), (2, 3, (1664, 1664)),
+    ] {
+        for quality in [0, 1] {
+            let input = OutputInput { output: OutputTuple { size: Code(size), quality: Code(quality), aspect: Code(aspect) }, file_type: Code(0) };
+            let output = input.ordinary_jpeg().unwrap();
+            assert_eq!(output.dimensions(), dimensions);
+            assert_eq!(output.input(), input);
+        }
+    }
+}
+
+#[test]
+fn ordinary_jpeg_refuses_non_jpeg_and_unknown_effective_values() {
+    use xm1_power_lifecycle::capture_output_settings::{EffectiveCode as Code, OutputInput, OutputTuple, UnsupportedOutput};
+    let base = OutputInput { output: OutputTuple { size: Code(0), quality: Code(0), aspect: Code(1) }, file_type: Code(0) };
+    for file_type in [1, 2, 99, u32::MAX] {
+        assert_eq!(OutputInput { file_type: Code(file_type), ..base }.ordinary_jpeg(), Err(UnsupportedOutput::FileType(Code(file_type))));
+    }
+    for size in [3, u32::MAX] {
+        assert_eq!(OutputInput { output: OutputTuple { size: Code(size), ..base.output }, ..base }.ordinary_jpeg(), Err(UnsupportedOutput::Size(Code(size))));
+    }
+    for aspect in [0, 4, u32::MAX] {
+        assert_eq!(OutputInput { output: OutputTuple { aspect: Code(aspect), ..base.output }, ..base }.ordinary_jpeg(), Err(UnsupportedOutput::Aspect(Code(aspect))));
+    }
+    for quality in [2, u32::MAX] {
+        assert_eq!(OutputInput { output: OutputTuple { quality: Code(quality), ..base.output }, ..base }.ordinary_jpeg(), Err(UnsupportedOutput::Quality(Code(quality))));
+    }
+}
+
 const KEYS: [BackupKey; HEADER_BYTES] = [BackupKey(41), BackupKey(23), BackupKey(52), BackupKey(11), BackupKey(30), BackupKey(9), BackupKey(28), BackupKey(18), BackupKey(62), BackupKey(29), BackupKey(14), BackupKey(19), BackupKey(42), BackupKey(22), BackupKey(81), BackupKey(4)];
 
 #[derive(Debug, PartialEq, Eq)]

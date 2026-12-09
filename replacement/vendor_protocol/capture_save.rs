@@ -4,6 +4,7 @@
 use core::{cell::Cell, ptr};
 use super::{NumberProfile, NumberedSaveOwner, NumberingError, SectorSaveError, SelectedPath};
 use xm1_develop_save::{SaveRequest, Services, still_output::{FinalizedJpeg, OutputError}};
+use xm1_power_lifecycle::capture_output_settings::{MissingProjection, UnsupportedOutput};
 use xm1_save_file_machine::machine::WorkerCompletion;
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::{SessionContext, SessionError}};
 use xm1_vendor_protocol::{filesystem_file_cpu::FileHandle, filesystem_runtime::SectorIo, filesystem_worker::completion::MediaReport};
@@ -66,6 +67,7 @@ pub enum LeaseDisposition { Offered, Held, Returnable, Unresolved, Returned }
 pub enum CaptureError {
     WrongIdentity, WrongPhase, LeaseUnavailable, Numbering(NumberingError),
     SubmissionRefused, SubmissionUncertain, ProducerFailed, IncompleteOutput, Finalization(OutputError),
+    MissingAppliedOutput, OutputProjection(MissingProjection), UnsupportedOutput(UnsupportedOutput),
 }
 
 /// The producer keeps this slot across facade and transaction lifetimes. It
