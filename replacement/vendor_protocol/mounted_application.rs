@@ -13,9 +13,11 @@ use menu_engine::{
 };
 use menu_value::{self as value, ChoiceCode, PropertyId, StoredImageSizePair, ValueTables};
 use ordinary_application::{ApplicationTransport, ExternalServiceAccess, Iteration, IterationPorts,
-    OrdinaryApplication, PublicationResult, ReceivedInput, RenderEpoch, RenderRequest,
-    RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
+    OrdinaryApplication, PublicationResult, ReceivedInput, RenderClaim, RenderEpoch, RenderOwner, RenderRequest,
+    RenderSession, RenderTarget, RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
 use ordinary_picker::{self as controller, picker::{self, PickerAction, PickerNode}};
+use ordinary_render::{BoundOutput, JoinError, OrdinaryRenderer, RenderError, ViewSource};
+use render_commands::{DrawCommand, context::{DrawBackend, OutputMode, SurfaceFrame}, producer::RowView, publisher::SubmissionError};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::KeyPublicationSink};
 use xm1_power_lifecycle::record_task43_application::{ApplicationDispatcher, ApplicationGate, ApplicationMarker,
     EarlyApplicationBuffer, HistoryReplay, InvalidHistoryCount};
@@ -191,7 +193,6 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         self.actor.replay_history(marker)
     }
     pub fn step(&mut self, iteration: &mut impl IterationPorts<P>) -> Iteration { self.actor.step(&mut IterationBridge(iteration)) }
-    pub fn acknowledge_render(&mut self, acknowledgement: RendererAcknowledgement) -> bool { self.actor.acknowledge_render(acknowledgement) }
     pub fn ready(&self) -> Option<WorkEpoch> { self.actor.ready() }
     pub fn selection(&self) -> Option<controller::Selection> { self.actor.selection() }
     pub fn render_request(&self) -> Option<RenderRequest> { self.actor.render_request() }
@@ -202,6 +203,24 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     pub fn settings(&self) -> &MountedSettings<'a, D> { self.actor.settings().mount.storage }
     pub fn profile_pair(&self) -> NumberPair { read_header_pair(self.settings().backend_ref()) }
 
+    pub fn render_output<'assets, V: ViewSource<'assets, MountedSettings<'a, D>>, B: DrawBackend>(
+        &mut self, renderer: &mut OrdinaryRenderer, mode: OutputMode, view: &mut V,
+        rows: &mut [RowView<'assets>], commands: &mut [DrawCommand<'assets>], backend: &mut B,
+    ) -> Result<BoundOutput, RenderError<V::Error, B::Error>> {
+        renderer.render(&mut MountedRenderSession(self), mode, view, rows, commands, backend)
+    }
+    pub fn submit_render_member<E>(&mut self, renderer: &mut OrdinaryRenderer, member: SurfaceFrame,
+        submit: impl FnOnce(SurfaceFrame, &[u8]) -> Result<(), SubmissionError<E>>,
+    ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
+        renderer.submit_member(&MountedRenderSession(self), member, submit)
+    }
+    pub fn acknowledge_render_member(&mut self, renderer: &mut OrdinaryRenderer, member: SurfaceFrame)
+        -> Result<Option<RendererAcknowledgement>, JoinError> {
+        renderer.acknowledge(&mut MountedRenderSession(self), member)
+    }
+    pub fn cancel_render(&mut self, renderer: &mut OrdinaryRenderer) -> Result<(), JoinError> {
+        renderer.cancel(&mut MountedRenderSession(self))
+    }
     /// Terminal handoff of the original storage borrow. This proves neither
     /// media/display drain nor Close completion; the caller runs that owner.
     pub fn into_storage(self) -> &'s mut MountedSettings<'a, D> {
@@ -209,6 +228,23 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         let MountState { storage, frames, .. } = mount;
         drop(frames);
         storage
+    }
+}
+
+struct MountedRenderSession<'r, 's, 'a, 'w, 'm, 't, Q, I: SectorIo, D, C, P>(
+    &'r mut MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I, D, C, P>);
+
+impl<'a, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> RenderSession
+    for MountedRenderSession<'_, '_, 'a, '_, '_, '_, Q, I, D, C, P> {
+    type RenderSettings = MountedSettings<'a, D>;
+    fn render_owner(&self) -> RenderOwner { self.0.actor.render_owner() }
+    fn render_target(&self) -> Option<RenderTarget<'_, Self::RenderSettings>> {
+        self.0.actor.render_target().map(|target| target.map_settings(|services| &*services.mount.storage))
+    }
+    fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim> { self.0.actor.claim_render(request) }
+    fn release_render_claim(&mut self, claim: RenderClaim) -> bool { self.0.actor.release_render_claim(claim) }
+    fn acknowledge_claimed_render(&mut self, claim: RenderClaim) -> Option<RendererAcknowledgement> {
+        self.0.actor.acknowledge_claimed_render(claim)
     }
 }
 impl<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> KeyPublicationSink

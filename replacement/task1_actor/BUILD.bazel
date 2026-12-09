@@ -139,10 +139,29 @@ genrule(
     outs = ["libordinary_render.rlib"],
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=ordinary_render --crate-type=rlib" +
           " --extern ordinary_application=$(location :ordinary-readiness-host)" +
-          " --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library)" +
           " --extern menu_engine=$(location //replacement/menu_engine:host-library)" +
           " --extern menu_value=$(location //replacement/menu_value:host-library)" +
           " --extern render_commands=$(location //replacement/render_commands:host-library)" +
           " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _ORDINARY_RENDER_LINK_DEPS]) +
+          " $(location ordinary_render.rs) -o $@",
+)
+
+_ORDINARY_RENDER_MOUNTED_LINK_DEPS = _ORDINARY_MOUNTED_LINK_DEPS + [
+    ":ordinary-readiness-host-mounted",
+    "//replacement/render_commands:host-library",
+    "//replacement/render_commands:libm-host",
+]
+
+genrule(
+    name = "ordinary-render-host-mounted",
+    srcs = ["ordinary_render.rs"] + _ORDINARY_RENDER_MOUNTED_LINK_DEPS,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    outs = ["mounted-host/libordinary_render.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=ordinary_render --crate-type=rlib -C metadata=mounted" +
+          " --extern ordinary_application=$(location :ordinary-readiness-host-mounted)" +
+          " --extern menu_engine=$(location //replacement/menu_engine:host-library)" +
+          " --extern menu_value=$(location //replacement/menu_value:host-library)" +
+          " --extern render_commands=$(location //replacement/render_commands:host-library)" +
+          " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _ORDINARY_RENDER_MOUNTED_LINK_DEPS]) +
           " $(location ordinary_render.rs) -o $@",
 )
