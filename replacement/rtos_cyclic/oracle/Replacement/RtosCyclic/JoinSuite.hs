@@ -30,6 +30,7 @@ import qualified Data.ByteString as B
 import qualified Data.Map.Strict as M
 import Data.String (fromString)
 import Data.Word (Word32)
+import Emulation.CacheDirectory (MutableWorkspace, admitMutableWorkspace, canonicalRoot, mutableWorkspacePath)
 import Emulation.CachedNativeBatch (BatchReuse, cachedObservedBatch)
 import Emulation.NativeObservation
 import Emulation.OwnedCase
@@ -1136,20 +1137,24 @@ payloadHolds inputs observation = all unchanged
   where
     unchanged (name, bytes) = lookup (RegionId (fromString name)) (nativeMemory observation) == Just bytes
 
-newtype JoinWorkspace = JoinWorkspace { workspaceRoot :: FilePath }
+newtype JoinWorkspace = JoinWorkspace MutableWorkspace
+
+workspaceRoot :: JoinWorkspace -> FilePath
+workspaceRoot (JoinWorkspace workspace) = mutableWorkspacePath workspace
 
 data JoinStage
   = RegisterPhase30 | TickAt0 | TickAt10 | TickAt20 | TickAt30
   | UnregisterPhase30 | TickAfterUnregister | FaultStage Variant
 
-newWorkspace :: FilePath -> IO JoinWorkspace
-newWorkspace resultsDirectory = do
-  let directory = resultsDirectory </> "stages"
-  createDirectory directory
-  pure (JoinWorkspace directory)
+newWorkspace :: FilePath -> FilePath -> IO JoinWorkspace
+newWorkspace cacheRoot resultsDirectory = do
+  cache <- canonicalRoot cacheRoot
+  workspace <- admitMutableWorkspace cache (resultsDirectory </> "stages")
+  createDirectory (mutableWorkspacePath workspace)
+  pure (JoinWorkspace workspace)
 
 stageDirectory :: JoinWorkspace -> JoinStage -> FilePath
-stageDirectory (JoinWorkspace root) stage = root </> case stage of
+stageDirectory workspace stage = workspaceRoot workspace </> case stage of
   RegisterPhase30 -> "register-30"
   TickAt0 -> "tick-0"
   TickAt10 -> "tick-10"
@@ -1203,7 +1208,7 @@ runOneStage runner cacheRoot workspace inputs stage (stockState, ownedState) = d
 
 runJoin :: Scope -> FilePath -> FilePath -> FilePath -> Inputs -> IO ([CaseRun], [ControlRun])
 runJoin scope runner resultsDirectory cacheRoot inputs = do
-  workspace <- newWorkspace resultsDirectory
+  workspace <- newWorkspace cacheRoot resultsDirectory
   let rootSpec = rootPrepCase layoutA (inLoaderA inputs)
   (rootReuse, rootPairs) <- runBatch runner cacheRoot (workspaceRoot workspace </> "prep-root") [rootSpec]
   let rootObservation = observationOf "prep-root" rootPairs

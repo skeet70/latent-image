@@ -91,7 +91,7 @@ import System.Directory
   )
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..))
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.Posix.Process (getProcessID)
 
@@ -246,12 +246,14 @@ cachedObservedBatchWithBinding = cachedObservedBatchWithBindingSince defaultMain
 cachedObservedBatchWithBindingSince :: MaintenanceInterval -> ResultPolicy -> FilePath -> FilePath -> FilePath -> IO (BatchReuse, [(CaseId, NativeObservation)], Maybe CacheBinding)
 cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath = do
   root <- canonicalRoot cacheRoot
-  (batchSha256, cases) <- prepareCurrent batchPath
+  workspace <- admitMutableWorkspace root (takeDirectory batchPath)
+  admittedBatch <- mutableWorkspaceFile workspace (takeFileName batchPath)
+  (batchSha256, cases) <- prepareCurrent admittedBatch
   identity <- runnerIdentity runner
   let key = cacheKey identity cases
       executed = do
         checkStorageBudget cacheRoot
-        checkStorageBudget (takeDirectory batchPath)
+        checkStorageBudget (mutableWorkspacePath workspace)
         createDirectoryIfMissing True cacheRoot
         limit <-
           if identityImmutable identity
@@ -263,7 +265,7 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
             else pure Nothing
         let cleanup = maybe (pure ()) removeAttempt temporary
         (observed, manifests) <-
-          executeValidated policy identity batchSha256 batchPath cases temporary `onException` cleanup
+          executeValidated policy identity batchSha256 workspace admittedBatch cases temporary `onException` cleanup
         if identityImmutable identity
           then case (temporary, limit) of
             (Just directory, Just budget) -> do
@@ -287,7 +289,7 @@ cachedObservedBatchWithBindingSince interval policy cacheRoot runner batchPath =
       (reuse, observed) <- executed
       pure (reuse, observed, Nothing)
     else withCacheFlight root (cacheKeyText key) $ do
-      cached <- readCache (PersistResults policy batchPath) root identity key cases
+      cached <- readCache (PersistResults policy workspace) root identity key cases
       (reuse, observed, binding) <- case cached of
         CacheHit manifestSha items ->
           pure
@@ -317,7 +319,9 @@ cacheOnlyRunner path digest = do
 cachedObservedBatchOnly :: ResultPolicy -> FilePath -> CacheOnlyRunner -> FilePath -> IO (BatchReuse, [(CaseId, NativeObservation)], Maybe CacheBinding)
 cachedObservedBatchOnly policy cacheRoot (CacheOnlyRunner identity) batchPath = do
   root <- CacheRoot <$> canonicalizePath cacheRoot
-  (_, cases) <- prepareCurrent batchPath
+  workspace <- admitMutableWorkspace root (takeDirectory batchPath)
+  admittedBatch <- mutableWorkspaceFile workspace (takeFileName batchPath)
+  (_, cases) <- prepareCurrent admittedBatch
   let key = cacheKey identity cases
       entry = cacheRoot </> "v1" </> cacheKeyText key
   present <- admitDirectory (rootPath root) ["v1", cacheKeyText key]
@@ -325,7 +329,7 @@ cachedObservedBatchOnly policy cacheRoot (CacheOnlyRunner identity) batchPath = 
     Nothing -> failH ("cache-only runner observation missing: " ++ entry)
     Just _ -> pure ()
   withCacheFlight root (cacheKeyText key) $ do
-    cached <- readCache (PersistResults policy batchPath) root identity key cases
+    cached <- readCache (PersistResults policy workspace) root identity key cases
     case cached of
       CacheHit manifestSha items ->
         pure
@@ -361,7 +365,7 @@ inspectCachedBatch cacheRoot runner batchPath = do
 
 data ValidationDestination
   = SkipResults
-  | PersistResults ResultPolicy FilePath
+  | PersistResults ResultPolicy MutableWorkspace
 
 readCache :: ValidationDestination -> CacheRoot -> RunnerIdentity -> CacheKey -> [CurrentCase] -> IO CacheRead
 readCache destination root identity key cases = do
@@ -422,7 +426,7 @@ validateCachedWith destination identity key cases entry = do
     (observation, judged) <- judgeRaw identity current exit raw rawBytes
     case destination of
       SkipResults -> pure ()
-      PersistResults policy batchPath -> writeResult policy batchPath current judged
+      PersistResults policy workspace -> writeResult policy workspace current judged
     pure (currentId current, observation, verdictFromJudged judged)
   pure (sha256 encodedManifest, validated)
 
@@ -529,8 +533,8 @@ cacheKey identity cases =
     [cacheVersion, identityPath identity, digestHex (identitySha256 identity)]
       ++ map (digestHex . currentWireSha256) cases
 
-executeValidated :: ResultPolicy -> RunnerIdentity -> DigestHex -> FilePath -> [CurrentCase] -> Maybe OwnedPath -> IO ([(CaseId, NativeObservation)], [ManifestCase])
-executeValidated policy identity batchSha256 batchPath cases temporary = do
+executeValidated :: ResultPolicy -> RunnerIdentity -> DigestHex -> MutableWorkspace -> FilePath -> [CurrentCase] -> Maybe OwnedPath -> IO ([(CaseId, NativeObservation)], [ManifestCase])
+executeValidated policy identity batchSha256 workspace batchPath cases temporary = do
   observations <- newIORef []
   manifests <- newIORef []
   remaining <- newIORef cases
@@ -564,12 +568,12 @@ executeValidated policy identity batchSha256 batchPath cases temporary = do
         validated <- try validate
         case validated of
           Left (problem :: IOException) -> do
-            preserveFailureReport batchPath (currentId current) value
+            preserveFailureReport workspace (currentId current) value
               `catch` \(_ :: IOException) -> pure ()
             throwIO problem
           Right (observation, judged, exit, rawBytes) -> do
-            checkStorageBudget (takeDirectory batchPath)
-            writeResult policy batchPath current judged
+            checkStorageBudget (mutableWorkspacePath workspace)
+            writeResult policy workspace current judged
             modifyIORef' observations ((currentId current, observation) :)
             case temporary of
               Nothing -> pure ()
@@ -672,20 +676,15 @@ judgeRaw identity current exit raw rawBytes = do
     nonEmpty "" = Nothing
     nonEmpty text = Just text
 
-writeResult :: ResultPolicy -> FilePath -> CurrentCase -> Value -> IO ()
-writeResult policy batchPath current judged =
-  when
-    (policy == WriteAllResults || str (get judged "status") == "failed")
-    (B.writeFile
-      (takeDirectory batchPath </> (caseIdText (currentId current) ++ ".native-result.json"))
-      (encodeCanonical judged))
+writeResult :: ResultPolicy -> MutableWorkspace -> CurrentCase -> Value -> IO ()
+writeResult policy workspace current judged =
+  when (policy == WriteAllResults || str (get judged "status") == "failed") $
+    writeMutableWorkspaceFile workspace (caseIdText (currentId current) ++ ".native-result.json") (encodeCanonical judged)
 -- The incomplete report is retained beside the batch in the existing CaseReport format; a failed
 -- validation never reaches publishAttempt.
-preserveFailureReport :: FilePath -> CaseId -> Value -> IO ()
-preserveFailureReport batchPath ident value =
-  B.writeFile
-    (takeDirectory batchPath </> (caseIdText ident ++ ".native-result.json"))
-    (encodeCanonical value)
+preserveFailureReport :: MutableWorkspace -> CaseId -> Value -> IO ()
+preserveFailureReport workspace ident value =
+  writeMutableWorkspaceFile workspace (caseIdText ident ++ ".native-result.json") (encodeCanonical value)
 
 
 parseManifest :: Value -> IO CacheManifest
