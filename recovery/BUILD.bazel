@@ -1,5 +1,6 @@
 load("@rules_cc//cc:defs.bzl", "cc_binary")
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/fixed_image:layout.bzl", "layout_files")
 
 haskell_binary(
     name = "prepare-card",
@@ -131,6 +132,13 @@ haskell_binary(
         "//host:host-support",
         "//host/firmware:boot-card",
     ],
+)
+
+# The builder compiled against the c1 layout, whose bank record sits at that layout's imageBase.
+layout_files(
+    name = "build-sd-ram-image-c1",
+    layout = "c1",
+    srcs = [":build-sd-ram-image"],
 )
 
 haskell_test(

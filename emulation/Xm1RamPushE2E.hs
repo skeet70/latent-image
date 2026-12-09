@@ -2536,7 +2536,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
       noInstall _ = pure (Nothing, ())
       limit = either error id (watchLimit 65536)
       guarded = maybe [] composedGuarded composed
-      writers = maybe stockSettingsWriters composedSettingsWriters composed
+      writers = stockPlaybackSettingsWriters ++ maybe stockSettingsWriters composedSettingsWriters composed
       watchedBodies = guarded ++ [modalStockBody]
       watchedFetches = watchedBodies ++ concatMap reloadSiteRanges stockSettingsReloads
       resolveName name = case composed of
