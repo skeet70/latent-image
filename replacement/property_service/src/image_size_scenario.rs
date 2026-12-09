@@ -398,6 +398,39 @@ fn image_size_changed_down_and_pending_ok_or_back() {
 }
 
 #[test]
+fn image_size_complete_cycle_wraps_in_both_directions() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    let mut services = Services::new(&mut storage);
+    let mut state = EngineState::EMPTY;
+    let mut visit = controller::ImageSizeVisit::default();
+    open(&mut services, &mut state, &mut visit);
+    assert_eq!(highlight(&state), L);
+
+    // L 3:2 -> S 1:1, then one complete descending cycle back to L 3:2.
+    let steps = [
+        (PickerAction::Up, 11, 2, 3),
+        (PickerAction::Down, 1, 0, 1),
+        (PickerAction::Down, 2, 0, 2),
+        (PickerAction::Down, 3, 0, 3),
+        (PickerAction::Down, 5, 1, 1),
+        (PickerAction::Down, 6, 1, 2),
+        (PickerAction::Down, 7, 1, 3),
+        (PickerAction::Down, 9, 2, 1),
+        (PickerAction::Down, 10, 2, 2),
+        (PickerAction::Down, 11, 2, 3),
+        (PickerAction::Down, 1, 0, 1),
+    ];
+    for (action, token, size, aspect) in steps {
+        assert_eq!(key(&mut services, &mut state, &mut visit, action), ACTED);
+        assert_eq!(highlight(&state), token);
+        assert_choice(services.storage, size, aspect);
+        release(&mut services);
+    }
+}
+
+#[test]
 fn image_size_visit_back_or_ok_reopens_only_its_pair_and_preserves_unrelated_edit() {
     for (action, expected_size, expected_token) in [(PickerAction::Back, 0, L), (PickerAction::Ok, 1, M), (PickerAction::Left, 1, M)] {
         let mut banks = [0xa5; BANK_WINDOW];
