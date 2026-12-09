@@ -29,6 +29,7 @@ use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::Secto
 
 mod capture;
 pub use capture::MountedCapture;
+pub use capture::{AppliedQuality, PreparedOutputError, PreparedOutputOutcome};
 
 pub type MountedSettings<'a, D> = SettingsStorage<'a, SharedBacking<'a, D>>;
 
@@ -38,6 +39,9 @@ pub trait MountedPickerPort: controller::NavigationServices + controller::ImageC
     fn initial_image_size_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode,
         opening: StoredImageSizePair) -> Option<RowToken>;
     fn applied_image_size(&self) -> Option<value::ImageSizePair>;
+    /// Independently released effective quality and file type for this owner.
+    /// Stored property assignment is not a release.
+    fn applied_quality(&self) -> Option<AppliedQuality>;
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool;
     fn post_value(&mut self, post: controller::ValuePost);
     fn property_written(&mut self, property: PropertyId, choice: ChoiceCode, report: PersistedPropertyWriteResult);
@@ -142,8 +146,8 @@ impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPor
 }
 impl<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C, P> ExternalServiceAccess
     for MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P> {
-    type Access = MountState<'s, 'a, 'w, 'm, 't, I, D, C>;
-    fn external_access(&mut self) -> &mut Self::Access { &mut self.mount }
+    type Access = Self;
+    fn external_access(&mut self) -> &mut Self::Access { self }
 }
 
 struct IterationBridge<'p, T>(&'p mut T);
@@ -225,6 +229,23 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     pub fn retained_port(&self) -> &P { &self.actor.settings().port }
     pub fn settings(&self) -> &MountedSettings<'a, D> { self.actor.settings().mount.storage }
     pub fn profile_pair(&self) -> NumberPair { read_header_pair(self.settings().backend_ref()) }
+
+    /// Consume the ordinary admission's two direct stored assignments in
+    /// order. Applied configuration remains the retained port's decision.
+    pub fn store_quality(&mut self, admitted: controller::quality::AdmittedPost) -> Result<(), value::Refusal> {
+        self.actor.with_external_access(|services| {
+            controller::quality::resolve_direct(services.mount.tables, admitted)?.write_to(services);
+            Ok(())
+        })
+    }
+
+    /// PLAY borrows the same worker and completed-save selection.
+    pub fn with_photo_playback<R>(&mut self, operation: impl for<'op> FnOnce(&mut xm1_vendor_protocol::playback_browse::MountedPhotoPlayback<'op, 'm, I>) -> R)
+        -> Result<R, xm1_vendor_protocol::playback_browse::DcfError> {
+        self.actor.with_external_access(|services| {
+            Ok(operation(&mut services.mount.frames.photo_playback()?))
+        })
+    }
 
     pub fn render_output<'assets, V: ViewSource<'assets, MountedSettings<'a, D>>, B: DrawBackend>(
         &mut self, mode: OutputMode, view: &mut V,

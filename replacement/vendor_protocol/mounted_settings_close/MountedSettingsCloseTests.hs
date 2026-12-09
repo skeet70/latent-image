@@ -3,6 +3,8 @@ module Main (main) where
 import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Lazy as L
 import qualified Data.Map.Strict as M
 import Data.List (sort)
 import Data.Word (Word8, Word16)
@@ -12,7 +14,7 @@ import Replacement.RecordStore.Hardware (hardware)
 import System.Directory (createDirectory, doesPathExist, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
-import System.FilePath ((</>), takeFileName)
+import System.FilePath ((</>), dropTrailingPathSeparator, takeFileName)
 import System.IO (hClose, openTempFile)
 import System.Process (proc, readCreateProcessWithExitCode)
 
@@ -139,6 +141,37 @@ verifyCard mdir mcopy ffmpeg ffprobe card old jpeg expectedRgb (width, height) d
   check "independent ffprobe extracted JPEG both axes" (words dimensions == [show width ++ "x" ++ show height])
   putStrLn ("independent mtools retained DSCF0007.JPG and extracted DSCF0008.JPG exactly; FFmpeg decoded RGB matches; ffprobe " ++ show width ++ "x" ++ show height)
 
+-- Independent synthetic RAF container with an embedded different JPEG, not
+-- sensor data or a camera encoder. Both supplied members are immutable.
+verifyPreparedQuality :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+verifyPreparedQuality probe mdir mcopy root original seed jpeg old = do
+  let raf = root </> "prepared-quality.raf"
+      saved = root </> "prepared-quality.img"
+      retained = root </> "prepared-quality.header"
+      expected = [("DSCF0007.JPG", old), ("DSCF0008.JPG", jpeg), ("DSCF0009.JPG", jpeg),
+                  ("DSCF0010.RAF", raf), ("DSCF0011.JPG", jpeg), ("DSCF0011.RAF", raf),
+                  ("DSCF0012.JPG", jpeg), ("DSCF0013.JPG", jpeg), ("DSCF0014.JPG", jpeg), ("DSCF0014.RAF", raf)]
+  oldJpeg <- B.readFile old
+  B.writeFile raf (B.concat
+    [ B.pack [70,85,74,73,70,73,76,77,67,67,68,45,82,65,87,32]
+    , B.replicate (0x54 - 16) 0
+    , L.toStrict (BB.toLazyByteString (BB.word32BE 525 <> BB.word32BE (fromIntegral (B.length oldJpeg))))
+    , B.replicate (525 - 0x5c) 0xd3, oldJpeg, B.pack [0x31,0x55,0x72,0xcc] ])
+  before <- B.readFile original
+  runTool probe ["prepared-quality", original, jpeg, raf, seed, saved, retained] >>= putStr
+  folders <- runTool mdir ["-i", saved, "-b", "::/DCIM"]
+  check "only original numbered directory" (map (takeFileName . dropTrailingPathSeparator) (lines folders) == ["100_FUJI"])
+  listing <- runTool mdir ["-i", saved, "-b", "::/DCIM/100_FUJI"]
+  check "exact applied quality membership inventory (includes partial primary only)" (sort (map takeFileName (lines listing)) == sort (map fst expected))
+  forM_ expected $ \(name, supplied) -> do
+    let extracted = root </> ("prepared-quality-" ++ name)
+    _ <- runTool mcopy ["-i", saved, "::/DCIM/100_FUJI/" ++ name, extracted]
+    check ("independent exact prepared member " ++ name) =<< ((==) <$> B.readFile supplied <*> B.readFile extracted)
+  check "independently retained exact numbered header" . (== header 14) =<< B.readFile retained
+  runTool probe ["prepared-quality-unresolved", original, jpeg, raf, seed] >>= putStr
+  check "original FAT image unchanged" . (== before) =<< B.readFile original
+  putStrLn "independent prepared quality mtools: 10 exact files, 8 numeric objects; original card unchanged and retained header 100-0014"
+
 data Diagnostics = Off | On | Overflow deriving (Eq)
 
 diagnosticModes :: String -> [Diagnostics]
@@ -223,6 +256,7 @@ main = do
     B.writeFile seed seedBacking
     B.writeFile prior (mediumBytes priorMedium)
     B.writeFile extraIn priorExtra
+    verifyPreparedQuality probe mdir mcopy root original seed jpeg oldJpeg
     let cases = [("changed", True, False, False), ("equal", False, False, False),
            ("geometry-back", False, False, False),
            ("refused", True, True, False), ("extra-refused", True, False, True),

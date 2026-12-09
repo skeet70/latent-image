@@ -1330,7 +1330,44 @@ fn readback(args: &[String]) {
     }
     write_new(&args[3], &snapshot.0);
 }
+
+fn prepared_quality(args: &[String]) {
+    let unresolved = args[0] == "prepared-quality-unresolved";
+    assert_eq!(args.len(), if unresolved { 5 } else { 7 });
+    let mut image = regular_file(&args[1]);
+    let jpeg = regular_file(&args[2]);
+    let raf = regular_file(&args[3]);
+    let mut live: [u8; BACKING_BYTES] = regular_file(&args[4]).try_into().unwrap();
+    let mut shadow = live[..HEADER_BYTES].try_into().unwrap();
+    let keys = core::array::from_fn(|index| BackupKey(index as u16));
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut settings = settings::open(&mut live, &mut shadow, &keys, &mut banks, &mut previous);
+    if unresolved {
+        let sectors = SectorCount(u32::try_from(image.len() / 512).unwrap());
+        let mut volume = save_fixture_support::FailingVolume {
+            medium: HostVolume::adopt(&mut image, 512).unwrap(), first_data: &raf[..512], fail_write: Some(&raf[512..1024]),
+            seen_first: false, fail_flush: false, refused: false,
+        };
+        let catalog = mount_fat16(&mut volume, sectors, Drive::parse(b'A').unwrap()).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        ordinary_actor::quality_prepared_fixture::unresolved(&mut settings, &mut worker, &jpeg, &raf);
+        assert!(worker.has_outstanding_numbered_save());
+        assert!(worker.catalog().io().refused);
+        return;
+    }
+    {
+        let sectors = SectorCount(u32::try_from(image.len() / 512).unwrap());
+        let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+        let catalog = mount_fat16(&mut volume, sectors, Drive::parse(b'A').unwrap()).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        ordinary_actor::quality_prepared_fixture::run(&mut settings, &mut worker, &jpeg, &raf);
+    }
+    write_new(&args[5], &image);
+    write_new(&args[6], settings::retained_header(&mut settings));
+}
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    match args[0].as_str() { "close" => close(&args), "readback" => readback(&args), _ => panic!("operation") }
+    match args[0].as_str() { "close" => close(&args), "readback" => readback(&args),
+        "prepared-quality" | "prepared-quality-unresolved" => prepared_quality(&args), _ => panic!("operation") }
 }
