@@ -467,6 +467,8 @@ decodeSources resolution symbols image windows pass sources = do
         bootStamps control logBytes
       exceptionBytes = whole Exceptions
       exceptions = maybe [] parseExceptions exceptionBytes
+      marks = maybe [] (parseMarks . B.drop (marksOffset - exceptionOffset)) exceptionBytes
+      handlerOver = [(core, markUsed m) | (core, m) <- zip [0 :: Int ..] (take coreCount marks), fromIntegral (markUsed m) > handlerAlertBytes]
       rest =
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
@@ -474,7 +476,19 @@ decodeSources resolution symbols image windows pass sources = do
         , "alerts" .= ([ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
             ++ [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
                  ++ " (" ++ show (exceptionCount e) ++ " in all)"
-               | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ])
+               | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
+            ++ [ "HANDLER STACK on core " ++ show core ++ ": " ++ show used ++ " B used of 4096, over the " ++ show handlerAlertBytes ++ " B stop; the session ends"
+               | (core, used) <- handlerOver ])
+        , "stack_marks" .= object
+            [ "read" .= isJust exceptionBytes
+            , "stacks" .= [ object
+                [ "stack" .= markName i, "used_bytes" .= markUsed m, "scans" .= markScans m, "clock" .= markClock m
+                , "capacity_bytes" .= (if i < coreCount then Just handlerStackBytes else Nothing)
+                , "painted" .= (markState m /= 0)
+                , "state" .= hex8 (markState m) ]
+              | (i, m) <- zip [0 ..] marks ]
+            , "handler_stop_bytes" .= handlerAlertBytes
+            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context; state is the handler's painted bytes or the stack's base, 0 before either" :: String) ]
         , "exceptions" .= object
             [ "read" .= isJust exceptionBytes
             , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]

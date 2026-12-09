@@ -197,16 +197,14 @@ fn initialisation_leaves_one_record_in_each_core_ring() {
 }
 
 #[test]
-fn panic_fills_the_record_magic_last_and_writes_a_panic_record() {
+fn panic_fills_the_record_magic_last_and_writes_no_ring_record() {
     let trace: Trace<2, 2, 8> = Trace::new();
     trace.panic(1, 77, 43, 0xabc0, 0xabd4, 0x1234);
     let p = &trace.panic[1];
     let words = [&p.magic, &p.count, &p.clock, &p.task, &p.pc, &p.lr, &p.location, &p.core].map(|c| c.load(Ordering::Relaxed));
     assert_eq!(words, [PANIC_MAGIC, 1, 77, 43, 0xabc0, 0xabd4, 0x1234, 1]);
-    let read = entries(&trace, 1);
-    assert_eq!(read.len(), 1);
-    assert_eq!(read[0].record, Record { clock: 77, site: 0, kind: Kind::Panic as u8, context: 43, words: [0xabc0, 0xabd4] });
-    assert_eq!(trace.panic[0].magic.load(Ordering::Relaxed), 0);
+    assert!(entries(&trace, 1).is_empty());
+    assert_eq!((trace.status[1].panics.load(Ordering::Relaxed), trace.panic[0].magic.load(Ordering::Relaxed)), (1, 0));
 }
 
 #[test]
@@ -225,14 +223,16 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
     assert_eq!([COUNTER_OFFSET, CORE_STRIDE], [offset_of!(Core, counters) as u32, size_of::<Core>() as u32]);
     assert_eq!([offset_of!(Header, init_clock), offset_of!(Header, census_offset), offset_of!(Xm1Trace, census)], [0x74, 0x78, CENSUS_OFFSET as usize]);
-    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x68c0, 0x24, 0x2800));
+    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6900, 0x24, 0x2800));
     assert_eq!([offset_of!(Xm1Trace, exception), offset_of!(ExceptionRecord, hook), size_of::<ExceptionRecord>()], [0x6830, 0x30, 0x40]);
+    assert_eq!([offset_of!(Xm1Trace, marks), size_of::<StackMark>()], [0x68b0, 0x10]);
 
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     trace.initialize(&setup());
     trace.write(1, record(9, 0x0102, Kind::RetainedEnter, 5, 0x0072_b110));
     trace.count(0, 400);
     trace.panic(1, 3, 7, 0x10, 0x20, 0x30);
+    trace.raise_mark(mark::HANDLER_CORE1, 300, 9, 0xffc);
     trace.note_unmasked(1);
     trace.note_unmasked(1);
     trace.dispatched(1, CensusSet::SaclacAction, 0, 0);
@@ -243,7 +243,9 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     let mut bytes = vec![0u8; XM1_TRACE_BYTES];
     assert_eq!(trace.serialize(&mut bytes), XM1_TRACE_BYTES);
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x68c0, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
+    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6900, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
+    let mark1 = (MARKS_OFFSET + MARK_STRIDE) as usize;
+    assert_eq!([word(mark1), word(mark1 + 4), word(mark1 + 8), word(mark1 + 12)], [300, 1, 9, 0xffc]);
     let exception1 = (EXCEPTION_OFFSET + EXCEPTION_STRIDE) as usize;
     assert_eq!(
         [word(exception1), word(exception1 + 4), word(exception1 + 8), word(exception1 + 12), word(exception1 + 16), word(exception1 + 0x20), word(exception1 + 0x24), word(exception1 + 0x30), word(exception1 + 0x3c)],
@@ -259,7 +261,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     let panic1 = (PANIC_OFFSET + PANIC_STRIDE) as usize;
     assert_eq!([word(panic1), word(panic1 + 16), word(panic1 + 28)], [PANIC_MAGIC, 0x10, 1]);
     let status1 = (STATUS_OFFSET + STATUS_STRIDE) as usize;
-    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20), word(status1 + 0x24)], [4, 4, 1, 1, 2, 1]);
+    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20), word(status1 + 0x24)], [3, 3, 1, 1, 2, 1]);
     assert_eq!((trace.unmasked_calls(0), trace.unmasked_calls(1)), (0, 2));
 }
 
@@ -393,4 +395,25 @@ fn an_svc_caller_on_the_atcm_irq_stack_is_in_irq_context() {
     assert_eq!(context_of(0x6000_0153, 0x00a8_6128), context::UNKNOWN);
     assert_eq!(context_of(0x6000_00d2, 0x00a8_6128), context::IRQ);
     assert_eq!(context_of(0x6000_00d7, 0x7000_0c00), context::ABORT);
+}
+
+#[test]
+fn painted_use_counts_from_the_lowest_overwritten_word_to_the_top() {
+    let top = HANDLER_STACK_TOP;
+    let deepest = top - 0x234;
+    let read = |at: u32| if at >= deepest { 0x1234 } else { HANDLER_PAINT };
+    assert_eq!(painted_use(HANDLER_STACK_BOTTOM, HANDLER_PAINT_END, top, HANDLER_PAINT, read), 0x234);
+    assert_eq!(painted_use(HANDLER_STACK_BOTTOM, HANDLER_PAINT_END, top, HANDLER_PAINT, |_| HANDLER_PAINT), 4);
+    assert_eq!(painted_use(HANDLER_STACK_BOTTOM, HANDLER_PAINT_END, top, HANDLER_PAINT, |_| 0), 0x1000);
+}
+
+#[test]
+fn a_mark_keeps_the_deepest_use_and_counts_every_scan() {
+    let trace: Trace<2, 2, 8> = Trace::new();
+    trace.raise_mark(mark::TASK43, 0x900, 5, 0xa71a00);
+    trace.raise_mark(mark::TASK43, 0x400, 6, 0xa71a00);
+    assert_eq!(trace.mark(mark::TASK43), (0x900, 2, 6, 0xa71a00));
+    assert_eq!(trace.handler_painted(1), 0);
+    trace.set_handler_painted(1, 0xffc);
+    assert_eq!(trace.handler_painted(1), 0xffc);
 }

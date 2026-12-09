@@ -4,10 +4,10 @@ module Replacement.Trace.Layout
   , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
-  , exceptionOffset, exceptionStride
+  , exceptionOffset, exceptionStride, marksOffset, markStride, handlerStackBytes, handlerAlertBytes
   , siteBudget
-  , Header (..), Status (..), PanicRecord (..), ExceptionRecord (..), Record (..)
-  , parseHeader, parseStatuses, parsePanics, parseExceptions, parseRecord
+  , Header (..), Status (..), PanicRecord (..), ExceptionRecord (..), StackMark (..), Record (..)
+  , parseHeader, parseStatuses, parsePanics, parseExceptions, parseMarks, markName, parseRecord
   , Kind (..), kindFromByte, kindName, exceptionTypeName
   , lapOf, wrappingAccepted, counterName
   , word32At, word16At
@@ -24,7 +24,7 @@ exceptionMagic = 0x58454d58
 traceSchema = 1
 
 traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase :: Int
-traceBytes = 0x68c0
+traceBytes = 0x6900
 recordBytes = 16
 coreCount = 2
 keepCapacity = 384
@@ -64,6 +64,28 @@ censusWords = (censusBits + 31) `div` 32
 exceptionOffset, exceptionStride :: Int
 exceptionOffset = 0x6830
 exceptionStride = 0x40
+
+-- | Stack marks (`mark` in lib.rs), 16 bytes each: core 0's and core 1's IRQ handler stacks, task
+-- 43's stack, the menu engine's.
+marksOffset, markStride, handlerStackBytes, handlerAlertBytes :: Int
+marksOffset = 0x68b0
+markStride = 0x10
+-- | `[0x70001000, 0x70002000)` per core.
+handlerStackBytes = 0x1000
+-- | The checklist's stop: a handler high-water above this at any read ends the session.
+handlerAlertBytes = 3072
+
+data StackMark = StackMark { markUsed, markScans, markClock, markState :: Word32 } deriving (Eq, Show)
+
+parseMarks :: B.ByteString -> [StackMark]
+parseMarks bytes = [StackMark (w 0) (w 1) (w 2) (w 3) | i <- [0 .. 3], let w k = word32At bytes (i * markStride + 4 * k)]
+
+markName :: Int -> String
+markName i = case i of
+  0 -> "handler-core0"
+  1 -> "handler-core1"
+  2 -> "task43"
+  _ -> "menu-engine"
 
 -- | Records per budgeted site, core and boot that reach the rings (`SITE_BUDGET`).
 siteBudget :: Word32

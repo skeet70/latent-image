@@ -135,10 +135,48 @@ pub const CENSUS_OFFSET: u32 = 0x6140;
 /// Byte offset of core 0's exception record; core 1's follows.
 pub const EXCEPTION_OFFSET: u32 = 0x6830;
 pub const EXCEPTION_STRIDE: u32 = 0x40;
-pub const XM1_TRACE_BYTES: usize = 0x68c0;
+/// Byte offset of the stack marks ([`mark`]), 16 bytes each.
+pub const MARKS_OFFSET: u32 = 0x68b0;
+pub const MARK_STRIDE: u32 = 0x10;
+pub const XM1_TRACE_BYTES: usize = 0x6900;
 const _: () = assert!(core::mem::size_of::<Xm1Trace>() == XM1_TRACE_BYTES);
 const _: () = assert!(core::mem::offset_of!(Xm1Trace, exception) == EXCEPTION_OFFSET as usize);
 const _: () = assert!(core::mem::size_of::<ExceptionRecord>() == EXCEPTION_STRIDE as usize);
+const _: () = assert!(core::mem::offset_of!(Xm1Trace, marks) == MARKS_OFFSET as usize);
+
+/// Each core's IRQ handler stack in its own ATCM: the loaders' first-level IRQ entry moves to the
+/// top, `0x70002000` (loader literal `+0x370`, load at `+0x250`), and stores the interrupted SP at
+/// `0x70001ffc`; the FIQ stack's top, `0x70001000`, bounds it below (boot records 1/2 at
+/// `0x1950`/`0x11950`; local://c1-mode-stacks.md).
+pub const HANDLER_STACK_BOTTOM: u32 = 0x7000_1000;
+pub const HANDLER_STACK_TOP: u32 = 0x7000_2000;
+/// The painted span ends below the saved-SP word, which every first-level entry writes.
+pub const HANDLER_PAINT_END: u32 = 0x7000_1ffc;
+/// The emulator's ATCM paint byte (213, `emulation`'s trajectory `paint`), so both measures agree.
+pub const HANDLER_PAINT: u32 = 0xd5d5_d5d5;
+/// Words painted per masked span.
+pub const PAINT_CHUNK_WORDS: u32 = 256;
+
+/// Stack marks: the deepest use seen of a painted stack, in bytes below its top.
+pub mod mark {
+    /// Core 0's and core 1's IRQ handler stacks (`HANDLER_STACK_BOTTOM..HANDLER_STACK_TOP`).
+    pub const HANDLER_CORE0: usize = 0;
+    pub const HANDLER_CORE1: usize = 1;
+    /// Task 43's stack and the menu engine's, as the bank's `Config` describes them.
+    pub const TASK43: usize = 2;
+    pub const MENU_ENGINE: usize = 3;
+    pub const COUNT: usize = 4;
+}
+
+/// Bytes used of a stack painted with `paint` over `[bottom, end)` whose top is `top`: `top` minus
+/// the lowest word that no longer holds the paint, or minus `end` when every word does.
+pub fn painted_use(bottom: u32, end: u32, top: u32, paint: u32, read: impl Fn(u32) -> u32) -> u32 {
+    let mut at = bottom;
+    while at < end && read(at) == paint {
+        at += 4;
+    }
+    top - at
+}
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -488,6 +526,16 @@ impl ExceptionRecord {
     }
 }
 
+/// One stack's mark: the deepest use seen, in bytes below its top, the scans that measured it, the
+/// last scan's clock and the stack's state (`Trace::raise_mark`).
+#[repr(C)]
+struct StackMark {
+    used: AtomicU32,
+    scans: AtomicU32,
+    clock: AtomicU32,
+    state: AtomicU32,
+}
+
 /// A core's first CPU exception (magic last), the count of every one, and the exception hook's state.
 #[repr(C)]
 struct ExceptionRecord {
@@ -530,6 +578,7 @@ pub struct Trace<const K: usize, const W: usize, const C: usize> {
     cores: [Rings<K, W, C>; CORES],
     census: [[AtomicU32; CENSUS_WORDS]; CORES],
     exception: [ExceptionRecord; CORES],
+    marks: [StackMark; mark::COUNT],
 }
 
 /// A saturating increment by plain load and store; the caller is the cell's only writer.
@@ -602,6 +651,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             cores: [const { Rings { keep: [const { Slot::new() }; K], wrap: [const { Slot::new() }; W], counters: zeros() } }; CORES],
             census: [const { zeros() }; CORES],
             exception: [const { ExceptionRecord::new() }; CORES],
+            marks: [const { StackMark { used: AtomicU32::new(0), scans: AtomicU32::new(0), clock: AtomicU32::new(0), state: AtomicU32::new(0) } }; mark::COUNT],
         }
     }
 
@@ -745,7 +795,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         self.write(core, Record { clock, site: 0, kind: Kind::Milestone as u8, context, words: [id, argument] })
     }
 
-    /// Fills `core`'s panic record (magic last) and writes a `Panic` record.
+    /// Fills `core`'s panic record (magic last) and counts it. No ring record: the panic path runs
+    /// in handler context too, where the ring's frames would deepen the handler stack.
     pub fn panic(&self, core: usize, clock: u32, task: u8, pc: u32, lr: u32, location: u32) {
         let core = core % CORES;
         let record = &self.panic[core];
@@ -761,8 +812,31 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         fence(Ordering::Release);
         record.magic.store(PANIC_MAGIC, Ordering::Relaxed);
         saturating_increment(&self.status[core].panics);
-        self.write(core, Record { clock, site: 0, kind: Kind::Panic as u8, context: task, words: [pc, lr] });
     }
+
+    /// Raises mark `id` ([`mark`]) to `used` bytes when deeper, counts the scan, stamps its clock and
+    /// stores `state` (a handler stack's painted bytes, a painted stack's base). Only one core writes
+    /// each mark: a handler mark its own core, the others core 0.
+    pub fn raise_mark(&self, id: usize, used: u32, clock: u32, state: u32) {
+        let Some(mark) = self.marks.get(id) else { return };
+        if used > mark.used.load(Ordering::Relaxed) {
+            mark.used.store(used, Ordering::Relaxed);
+        }
+        mark.clock.store(clock, Ordering::Relaxed);
+        mark.state.store(state, Ordering::Relaxed);
+        saturating_increment(&mark.scans);
+    }
+
+    /// Mark `id` as (used bytes, scans, clock, state).
+    pub fn mark(&self, id: usize) -> (u32, u32, u32, u32) {
+        let m = &self.marks[id % mark::COUNT];
+        [&m.used, &m.scans, &m.clock, &m.state].map(|cell| cell.load(Ordering::Relaxed)).into()
+    }
+
+    /// The bytes painted on `core`'s handler stack; 0 until painted.
+    pub fn handler_painted(&self, core: usize) -> u32 { self.marks[core % CORES].state.load(Ordering::Relaxed) }
+
+    pub fn set_handler_painted(&self, core: usize, bytes: u32) { self.marks[core % CORES].state.store(bytes, Ordering::Relaxed); }
 
     /// Records that `core`'s loader word now names the exception hook, which chains to `previous`.
     pub fn set_exception_hook(&self, core: usize, previous: u32) {
@@ -924,7 +998,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         }
         self.census.iter().flatten().for_each(|cell| put(&word(cell)));
         self.exception.iter().flat_map(ExceptionRecord::words).for_each(|cell| put(&word(cell)));
-        let padding = core::mem::size_of::<Self>() - core::mem::offset_of!(Self, exception) - core::mem::size_of_val(&self.exception);
+        self.marks.iter().flat_map(|m| [&m.used, &m.scans, &m.clock, &m.state]).for_each(|cell| put(&word(cell)));
+        let padding = core::mem::size_of::<Self>() - core::mem::offset_of!(Self, marks) - core::mem::size_of_val(&self.marks);
         put(&[0; 32][..padding]);
         at
     }
@@ -949,7 +1024,7 @@ pub fn wrapping_accepted(before: u32, reached: u32, capacity: u32) -> core::ops:
 
 mod target;
 #[cfg(target_arch = "arm")]
-pub use target::{install_exception_hooks, prepare, registers};
+pub use target::{install_exception_hooks, prepare, refresh_stack_marks, registers};
 pub use target::{current_core, mode_context, XM1_TRACE};
 use target::{clock, masked, ready, trace};
 
@@ -961,6 +1036,23 @@ pub struct Config<'a> {
     pub build_id: u32,
     pub clock: ClockProvenance,
     pub halt_records: &'a [HaltRecord],
+    /// Task 43's stack and the menu engine's, scanned on core 0 for their marks.
+    pub task43_stack: PaintedStack,
+    pub menu_engine_stack: PaintedStack,
+}
+
+/// A stack its owner paints when it creates it: `bytes` from its lowest address, each word `paint`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PaintedStack {
+    /// The lowest address, or with `indirect` the address of a word holding it (0 until allocated).
+    pub base: u32,
+    pub indirect: bool,
+    pub bytes: u32,
+    pub paint: u32,
+}
+
+impl PaintedStack {
+    pub const NONE: Self = Self { base: 0, indirect: false, bytes: 0, paint: 0 };
 }
 
 fn resolve(context: u8) -> u8 { if context == 0 { mode_context() } else { context } }
@@ -1102,8 +1194,12 @@ pub fn completion_timeout(site: u16, context: u8, operation: u32, waited: u32) {
     record(site, Kind::CompletionTimeout, context, operation, waited);
 }
 
+/// Records milestone `id`; on the camera it first paints the executing core's handler stack if
+/// due and refreshes the stack marks (`refresh_stack_marks`).
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub fn milestone(id: u32, argument: u32) {
+    #[cfg(target_arch = "arm")]
+    target::refresh_stack_marks();
     let context = mode_context();
     on_core(|core| {
         trace().milestone(core, clock(), context, id, argument);
@@ -1128,9 +1224,16 @@ pub fn storage_untrusted(site: u16, command: u32, detail: u32) {
     });
 }
 
-/// Fills the executing core's panic record and writes a `Panic` record; the caller then spins.
+/// Fills the executing core's panic record and raises its handler mark; the caller then spins. It
+/// needs no header: the record sits at a fixed offset, and the lazy initialisation keeps it.
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
     let task = resolve(task as u8);
-    on_core(|core| trace().panic(core, clock(), task, pc, lr, location));
+    masked(|_| {
+        let core = current_core();
+        let now = clock();
+        trace().panic(core, now, task, pc, lr, location);
+        #[cfg(target_arch = "arm")]
+        target::refresh_handler_mark(core, now);
+    });
 }
