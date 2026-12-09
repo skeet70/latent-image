@@ -59,3 +59,14 @@ pub fn xm1_trace_config() -> xm1_trace::Config<'static> {
         halt_records: halts,
     }
 }
+
+/// The panic record for the bank's panic handler, which lives in `record_store` (a `no_builtins`
+/// crate, kept out of fat LTO, so it can reach only exported symbols): pc and lr of this call and
+/// the panic's location as `file_id(file) ^ line`; context 0 takes the CPSR mode's.
+#[no_mangle]
+#[inline(never)]
+pub fn xm1_c1_panic_record(info: &core::panic::PanicInfo<'_>) {
+    let (pc, lr) = xm1_trace::registers();
+    let location = info.location().map_or(0, |location| xm1_trace::file_id(location.file()) ^ location.line());
+    xm1_trace::panic_record(pc, lr, 0, location);
+}
