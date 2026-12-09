@@ -1,25 +1,40 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | The task-43 transfer table for a C1 bank, generated from the base table and both links.
+-- | A C1 bank's indirect-transfer declarations (the task-43 transfer table, the menu engine's
+-- `engine-stack.json`), generated from the base declarations and both links.
+--
 -- Each base row's function is found in the C1 link by its identity: the demangled path with the
 -- Root peer type (`EmulatorOnly` in the base bank, a `LenslessAccess<...>` in C1) read as one
--- type, never by the mangled hash. The row's indirect transfer is the same position among the
--- function's indirect transfers (`blx`/`bx` through a register other than `bx lr`, in address
--- order) in both links, so the C1 word, register and occurrence are re-derived from the C1 bytes;
--- an owned target maps the same way. Fails on a base row whose function or transfer has no C1
--- counterpart, on a function whose two links hold different numbers of indirect transfers, and on
--- an identity that names more than one function.
+-- type, never by the mangled hash. A function's indirect transfers are its `blx`/`bx` words
+-- through a register other than `bx lr`, in address order.
+--
+-- * When the C1 function holds as many indirect transfers as the base one, each row keeps its
+--   position: the C1 word, register and occurrence (or offset) are re-derived from the C1 bytes.
+-- * Otherwise C1's hooks moved some or all of its transfers into the funnels it now calls (the
+--   traced retained-entry paths): the functions with indirect transfers it reaches through
+--   direct `bl`/`b` (through functions without any, up to four calls deep). Every transfer left
+--   in the C1 function and every funnel transfer gets the union of the function's rows' targets,
+--   which bounds whatever each can enter; the evidence names the moved rows.
+--
+-- Owned targets map by identity too. With C1's stack inventory (`check-fixed-image
+-- --stack-inventory`, the indirect sites task 43's walk reaches), the table keeps exactly the
+-- rows on those sites and fails on any of them with no row. Fails also on a base row whose
+-- function or transfer has no C1 counterpart, on moved transfers with no transfer left and no
+-- funnel, and on an identity that names more than one function.
 module Main (main) where
 
 import qualified ArmElf as ELF
+import Control.Monad (foldM, unless)
 import Data.Aeson (Value (..), eitherDecodeFileStrict, encode)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
-import Data.Bits ((.&.))
+import Data.Bits (shiftL, (.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.List (isPrefixOf)
+import Data.Int (Int32)
+import Data.List (isPrefixOf, nub)
 import qualified Data.Map.Strict as Map
+import qualified Data.Set as Set
 import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
 import qualified Data.Vector as V
@@ -27,7 +42,7 @@ import Data.Word (Word32)
 import System.Environment (getArgs)
 import System.Exit (die)
 
--- | `mangled<TAB>demangled` per line, from `llvm-cxxfilt` over the link's symbol names.
+-- | `mangled<TAB>demangled` per line.
 readDemangled :: FilePath -> IO (Map.Map String String)
 readDemangled path = Map.fromList . map split . lines <$> readFile path
   where
@@ -37,36 +52,222 @@ readDemangled path = Map.fromList . map split . lines <$> readFile path
 identity :: String -> String
 identity [] = []
 identity text@(c : rest)
-  | "xm1_saclac_peers::EmulatorOnly" `isPrefixOf` text = "PEERS" ++ identity (drop (length ("xm1_saclac_peers::EmulatorOnly" :: String)) text)
-  | "xm1_saclac_peers::lensless::LenslessAccess<" `isPrefixOf` text = "PEERS" ++ identity (closing 1 (drop (length ("xm1_saclac_peers::lensless::LenslessAccess<" :: String)) text))
+  | base `isPrefixOf` text = "PEERS" ++ identity (drop (length base) text)
+  | lensless `isPrefixOf` text = "PEERS" ++ identity (closing (1 :: Int) (drop (length lensless) text))
   | otherwise = c : identity rest
   where
-    closing :: Int -> String -> String
+    base = "xm1_saclac_peers::EmulatorOnly" :: String
+    lensless = "xm1_saclac_peers::lensless::LenslessAccess<" :: String
     closing 0 remaining = remaining
     closing _ [] = []
     closing depth ('<' : remaining) = closing (depth + 1) remaining
     closing depth ('>' : remaining) = closing (depth - 1) remaining
     closing depth (_ : remaining) = closing depth remaining
 
-data Link = Link {linkElf :: ELF.Elf, linkFunctions :: Map.Map String ELF.Symbol, linkByIdentity :: Map.Map String [String]}
+data Link = Link
+  { linkElf :: ELF.Elf
+  , linkFunctions :: Map.Map String ELF.Symbol
+  , linkAt :: Map.Map Word32 String
+  , linkByIdentity :: Map.Map String [String]
+  }
 
 load :: FilePath -> FilePath -> IO Link
 load elfPath demangledPath = do
   elf <- B.readFile elfPath >>= either die pure . ELF.parseElf
   demangled <- readDemangled demangledPath
   let functions = Map.fromList [(ELF.symbolName symbol, symbol) | symbol <- ELF.elfSymbols elf, ELF.symbolKind symbol == ELF.FunctionSymbol, ELF.symbolSize symbol > 0]
-      byIdentity = Map.fromListWith (++) [(identity (Map.findWithDefault name name demangled), [name]) | name <- Map.keys functions]
-  pure (Link elf functions byIdentity)
+  pure
+    Link
+      { linkElf = elf
+      , linkFunctions = functions
+      , linkAt = Map.fromList [(ELF.symbolValue symbol .&. 0xfffffffe, name) | (name, symbol) <- Map.toList functions]
+      , linkByIdentity = Map.fromListWith (++) [(identity (Map.findWithDefault name name demangled), [name]) | name <- Map.keys functions]
+      }
 
--- | The function's indirect transfers in address order.
-transfers :: Link -> String -> Maybe [Word32]
-transfers link name = do
+-- | The function's words as (offset in the function, word).
+body :: Link -> String -> Maybe (Word32, [(Word32, Word32)])
+body link name = do
   symbol <- Map.lookup name (linkFunctions link)
   let start = ELF.symbolValue symbol .&. 0xfffffffe
-  words' <- mapM (ELF.wordAt (linkElf link)) [start, start + 4 .. start + ELF.symbolSize symbol - 4]
-  pure (filter indirect words')
+      offsets = [0, 4 .. ELF.symbolSize symbol - 4]
+  words' <- mapM (ELF.wordAt (linkElf link) . (start +)) offsets
+  pure (start, zip offsets words')
+
+-- | The function's indirect transfers in address order.
+transfers :: Link -> String -> Maybe [(Word32, Word32)]
+transfers link name = filter (indirect . snd) . snd <$> body link name
   where
     indirect word = (word .&. 0xfffffff0 == 0xe12fff30) || (word .&. 0xfffffff0 == 0xe12fff10 && word /= 0xe12fff1e)
+
+-- | The functions the function enters through direct A32 `bl`/`b`.
+callees :: Link -> String -> [String]
+callees link name = case body link name of
+  Nothing -> []
+  Just (start, words') ->
+    nub
+      [ callee
+      | (offset, word) <- words'
+      , word `div` 0x10000000 /= 0xf
+      , word .&. 0x0e000000 == 0x0a000000
+      , let displacement = fromIntegral (fromIntegral ((word .&. 0x00ffffff) `shiftL` 8) `div` (256 :: Int32) * 4 :: Int32) :: Word32
+      , Just callee <- [Map.lookup (start + offset + 8 + displacement) (linkAt link)]
+      , callee /= name
+      ]
+
+-- | The functions with indirect transfers the function reaches through functions without any.
+funnels :: Link -> String -> [String]
+funnels link start = go (4 :: Int) Set.empty [start]
+  where
+    go 0 _ _ = []
+    go depth seen frontier =
+      let next = [callee | name <- frontier, callee <- callees link name, not (Set.member callee seen)]
+          seen' = foldr Set.insert seen next
+          (found, pass) = foldr (\name (f, p) -> if maybe False (not . null) (transfers link name) then (name : f, p) else (f, name : p)) ([], []) (nub next)
+       in found ++ go (depth - 1) seen' pass
+
+integer :: Value -> Maybe Int
+integer (Number n) = toBoundedInteger n
+integer _ = Nothing
+
+data Row = Row {rowTargets :: [Value], rowLoads :: Bool, rowEvidence :: [T.Text], rowWord :: Word32, rowOccurrence :: Int}
+
+-- | Two rows on one C1 transfer: the union of their targets. Target indices then no longer name
+-- one row's targets, so the evidence's placeholders (`{target:N}`, `{slot:N}`, `{site}`, ...)
+-- are quoted as text, and the row no longer claims that its site loads one of its targets.
+merge :: Row -> Row -> Row
+merge a b = Row (nub (rowTargets a ++ rowTargets b)) False (nub (map quote (rowEvidence a ++ rowEvidence b))) (rowWord a) (rowOccurrence a)
+  where
+    quote = T.replace "}" ">" . T.replace "{" "<"
+
+-- | A row's evidence: its sources' texts, or for a funnel row that many sources share, how many
+-- base rows' targets it unites (the table must stay under the stack tools' 1 MiB input cap).
+evidenceOf :: [T.Text] -> T.Text
+evidenceOf texts
+  | length texts <= 3 = T.intercalate " | " texts
+  | otherwise = T.pack ("C1's hooks moved the indirect transfers of " ++ show (length texts) ++ " base table sources to this funnel; its targets are their union (task43-transfer-map).")
+
+data Base = Base {baseSymbol :: String, basePosition :: Int, baseTotal :: Int, baseRow :: Row}
+
+main :: IO ()
+main = do
+  arguments <- getArgs
+  case arguments of
+    tablePath : baseElf : baseDemangledPath : c1Elf : c1DemangledPath : aliasesPath : output : inventory -> do
+      table <- eitherDecodeFileStrict tablePath >>= either die pure
+      baseDemangled <- readDemangled baseDemangledPath
+      base <- load baseElf baseDemangledPath
+      c1 <- load c1Elf c1DemangledPath
+      aliases <- eitherDecodeFileStrict aliasesPath >>= either die pure >>= either die pure . aliasesOf
+      (top, sites) <- case table of
+        Object top | Just (Array sites) <- KM.lookup (K.fromString "sites") top -> pure (top, V.toList sites)
+        _ -> die "declarations lack sites"
+      let byOffset = any (\site -> case site of Object row -> KM.member "offset" row; _ -> False) sites
+      rows <- either die pure (traverse (baseOf base baseDemangled c1) sites)
+      placed0 <- either die pure (foldM (place c1 baseDemangled) Map.empty (groups rows))
+      placed <- either die pure (foldM (alias c1 rows) placed0 aliases)
+      kept <- case inventory of
+        [] -> pure placed
+        [inventoryPath] -> do
+          present <- eitherDecodeFileStrict inventoryPath >>= either die pure >>= either die pure . inventorySites
+          let missing = [site | site <- Set.toList present, not (Map.member site placed)]
+          unless (null missing) (die ("C1 indirect sites with no row: " ++ show missing))
+          pure (Map.filterWithKey (\site _ -> Set.member site present) placed)
+        _ -> die usage
+      let render ((symbol, offset), row) =
+            Object
+              ( KM.fromList
+                  ( [ ("symbol", String (T.pack symbol))
+                    , ("targets", Array (V.fromList (rowTargets row)))
+                    , ("evidence", String (evidenceOf (rowEvidence row)))
+                    ]
+                      ++ ( if byOffset
+                             then [("offset", Number (fromIntegral offset))]
+                             else [("word", Number (fromIntegral (rowWord row))), ("occurrence", Number (fromIntegral (rowOccurrence row))), ("loads_target", Bool (rowLoads row))]
+                         )
+                  )
+              )
+      BL.writeFile output (encode (Object (KM.insert "sites" (Array (V.fromList (map render (Map.toList kept)))) top)))
+    _ -> die usage
+  where
+    usage = "usage: task43-transfer-map BASE_DECLARATIONS BASE_ELF BASE_DEMANGLED C1_ELF C1_DEMANGLED ALIASES OUT [C1_STACK_INVENTORY]"
+    groups rows = Map.toList (Map.fromListWith (flip (++)) [(baseSymbol row, [row]) | row <- rows])
+
+-- | The indirect sites a `check-fixed-image --stack-inventory` walk found, as (function, offset).
+inventorySites :: Value -> Either String (Set.Set (String, Word32))
+inventorySites (Object top) | Just (Array sites) <- KM.lookup "sites" top = Set.fromList <$> traverse site (V.toList sites)
+  where
+    site (Object row) | Just (String symbol) <- KM.lookup "symbol" row, Just offset <- KM.lookup "offset" row >>= integer = Right (T.unpack symbol, fromIntegral offset)
+    site _ = Left "inventory site"
+inventorySites _ = Left "inventory lacks sites"
+
+-- | A C1-only function that enters what a base function enters (`c1-transfer-aliases.json`):
+-- the C1 function, the base function, the evidence.
+data Alias = Alias String String T.Text
+
+aliasesOf :: Value -> Either String [Alias]
+aliasesOf (Array entries) = traverse entry (V.toList entries)
+  where
+    entry (Object row)
+      | Just (String c1) <- KM.lookup "c1" row
+      , Just (String base) <- KM.lookup "base" row
+      , Just (String evidence) <- KM.lookup "evidence" row =
+          Right (Alias (T.unpack c1) (T.unpack base) evidence)
+    entry _ = Left "alias row"
+aliasesOf _ = Left "aliases are not a list"
+
+-- | Every indirect transfer of the alias's C1 function gets the union of its base function's rows
+-- (an alias whose base function has no rows in these declarations adds none).
+alias :: Link -> [Base] -> Map.Map (String, Word32) Row -> Alias -> Either String (Map.Map (String, Word32) Row)
+alias c1 rows placed (Alias c1Name baseName evidence) = case [baseRow row | row <- rows, baseSymbol row == baseName] of
+  [] -> Right placed
+  sources -> do
+    list <- maybe (Left ("C1 link has no alias function " ++ c1Name)) Right (transfers c1 c1Name)
+    unless (not (null list)) (Left ("alias function " ++ c1Name ++ " holds no indirect transfer"))
+    let united = (foldr1 merge sources) {rowEvidence = [evidence], rowLoads = False}
+    pure
+      ( foldr
+          (\(index, (offset, word)) -> Map.insertWith merge (c1Name, offset) united {rowWord = word, rowOccurrence = length (filter ((== word) . snd) (take index list))})
+          placed
+          (zip [0 ..] list)
+      )
+
+-- | A base row: its function, its transfer's position there, and its targets mapped to C1.
+baseOf :: Link -> Map.Map String String -> Link -> Value -> Either String Base
+baseOf base baseDemangled c1 (Object row) = do
+  name <- case KM.lookup "symbol" row of
+    Just (String text) -> Right (T.unpack text)
+    _ -> Left "row symbol"
+  baseList <- maybe (Left ("base link has no function " ++ name)) Right (transfers base name)
+  position <- case KM.lookup "offset" row of
+    Just value -> do
+      offset <- maybe (Left "row offset") (Right . fromIntegral) (integer value)
+      case [index | (index, (at, _)) <- zip [0 :: Int ..] baseList, at == offset] of
+        [index] -> Right index
+        _ -> Left ("base function " ++ name ++ " has no indirect transfer at offset " ++ show offset)
+    Nothing -> do
+      word <- maybe (Left "row word") (Right . fromIntegral) (KM.lookup "word" row >>= integer)
+      occurrence <- maybe (Left "row occurrence") Right (KM.lookup "occurrence" row >>= integer)
+      case [index | (index, (_, w)) <- zip [0 :: Int ..] baseList, w == (word :: Word32)] of
+        matches | occurrence < length matches -> Right (matches !! occurrence)
+        _ -> Left ("base function " ++ name ++ " has no transfer word " ++ show word ++ " occurrence " ++ show occurrence)
+  targets <- case KM.lookup "targets" row of
+    Just (Array targets) -> traverse target (V.toList targets)
+    _ -> Left "row targets"
+  let loads = case KM.lookup "loads_target" row of
+        Just (Bool flag) -> flag
+        _ -> True
+      evidence = case KM.lookup "evidence" row of
+        Just (String text) -> [text]
+        _ -> []
+  Right (Base name position (length baseList) (Row targets loads evidence 0 0))
+  where
+    target (Object value) = case KM.lookup "owned" value of
+      Just (String owned) -> do
+        mapped <- counterpart c1 baseDemangled (T.unpack owned)
+        Right (Object (KM.insert "owned" (String (T.pack mapped)) value))
+      _ -> Right (Object value)
+    target _ = Left "row target"
+baseOf _ _ _ _ = Left "row is not an object"
 
 counterpart :: Link -> Map.Map String String -> String -> Either String String
 counterpart c1 baseDemangled name = case Map.lookup key (linkByIdentity c1) of
@@ -76,56 +277,32 @@ counterpart c1 baseDemangled name = case Map.lookup key (linkByIdentity c1) of
   where
     key = identity (Map.findWithDefault name name baseDemangled)
 
-integer :: Value -> Maybe Int
-integer (Number n) = toBoundedInteger n
-integer _ = Nothing
-
-remapRow :: Link -> Map.Map String String -> Link -> Value -> Either String Value
-remapRow base baseDemangled c1 (Object row) = do
-  symbol <- field "symbol" >>= \value -> case value of
-    String text -> Right text
-    _ -> Left "row symbol"
-  word <- field "word" >>= maybe (Left "row word") (Right . fromIntegral) . integer
-  occurrence <- field "occurrence" >>= maybe (Left "row occurrence") Right . integer
-  let name = T.unpack symbol
-  baseList <- maybe (Left ("base link has no function " ++ name)) Right (transfers base name)
-  position <- case [index | (index, w) <- zip [0 :: Int ..] baseList, w == word] of
-    matches | occurrence < length matches -> Right (matches !! occurrence)
-    _ -> Left ("base function " ++ name ++ " has no transfer word " ++ show word ++ " occurrence " ++ show occurrence)
+-- | One base function's rows placed on C1 transfers, keyed by (C1 function, offset).
+place :: Link -> Map.Map String String -> Map.Map (String, Word32) Row -> (String, [Base]) -> Either String (Map.Map (String, Word32) Row)
+place c1 baseDemangled placed (name, rows) = do
   c1Name <- counterpart c1 baseDemangled name
   c1List <- maybe (Left ("C1 link has no function " ++ c1Name)) Right (transfers c1 c1Name)
-  if length c1List /= length baseList
-    then Left (c1Name ++ " holds " ++ show (length c1List) ++ " indirect transfers, its base function " ++ show (length baseList))
-    else Right ()
-  let c1Word = c1List !! position
-      c1Occurrence = length (filter (== c1Word) (take position c1List))
-  targets <- field "targets" >>= remapTargets
-  Right (Object (KM.insert "symbol" (String (T.pack c1Name)) (KM.insert "word" (Number (fromIntegral c1Word)) (KM.insert "occurrence" (Number (fromIntegral c1Occurrence)) (KM.insert "targets" targets row)))))
-  where
-    field key = maybe (Left ("row lacks " ++ show key)) Right (KM.lookup key row)
-    remapTargets (Array targets) = Array <$> traverse remapTarget targets
-    remapTargets _ = Left "row targets"
-    remapTarget (Object target) = case KM.lookup "owned" target of
-      Just (String owned) -> do
-        mapped <- counterpart c1 baseDemangled (T.unpack owned)
-        Right (Object (KM.insert "owned" (String (T.pack mapped)) target))
-      _ -> Right (Object target)
-    remapTarget _ = Left "row target"
-remapRow _ _ _ _ = Left "row is not an object"
-
-main :: IO ()
-main = do
-  arguments <- getArgs
-  case arguments of
-    [tablePath, baseElf, baseDemangledPath, c1Elf, c1DemangledPath, output] -> do
-      table <- eitherDecodeFileStrict tablePath >>= either die pure
-      baseDemangled <- readDemangled baseDemangledPath
-      base <- load baseElf baseDemangledPath
-      c1 <- load c1Elf c1DemangledPath
-      case table of
-        Object top | Just (Array sites) <- KM.lookup (K.fromString "sites") top ->
-          case traverse (remapRow base baseDemangled c1) (V.toList sites) of
-            Left failure -> die failure
-            Right rows -> BL.writeFile output (encode (Object (KM.insert "sites" (Array (V.fromList rows)) top)))
-        _ -> die "transfer table lacks sites"
-    _ -> die "usage: task43-transfer-map BASE_TABLE BASE_ELF BASE_DEMANGLED C1_ELF C1_DEMANGLED OUT"
+  let baseCount = maximum (map baseTotal rows)
+  if length c1List == baseCount
+    then
+      pure
+        ( foldr
+            ( \row -> do
+                let (offset, word) = c1List !! basePosition row
+                    occurrence = length (filter ((== word) . snd) (take (basePosition row) c1List))
+                Map.insertWith merge (c1Name, offset) (baseRow row) {rowWord = word, rowOccurrence = occurrence}
+            )
+            placed
+            rows
+        )
+    else do
+      let found = c1Name : funnels c1 c1Name
+          moved = (foldr1 merge [(baseRow row) {rowEvidence = [T.pack ("C1's hooks moved transfers of " ++ name ++ " here")]} | row <- rows]) {rowLoads = False}
+          sites =
+            [ (function, transfer, length (filter ((== snd transfer) . snd) (take index list)))
+            | function <- found
+            , Just list <- [transfers c1 function]
+            , (index, transfer) <- zip [0 ..] list
+            ]
+      unless (not (null sites)) (Left (c1Name ++ " holds no indirect transfer and reaches no funnel"))
+      pure (foldr (\(function, (offset, word), occurrence) -> Map.insertWith merge (function, offset) moved {rowWord = word, rowOccurrence = occurrence}) placed sites)

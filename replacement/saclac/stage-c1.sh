@@ -35,7 +35,7 @@ TEST_TMPDIR="$O/scratch" TEST_UNDECLARED_OUTPUTS_DIR="$XM1_RUN_RESULT" replaceme
 platform_stack=$(pick "task43-platform-stack$suffix.json")
 {
   echo "== menu engine stack with the interrupt overhead (engine-stack-gate-tests)"
-  "$(pick engine-stack-gate)" "$image.elf" replacement/saclac/engine-stack.json "$platform_stack"
+  "$(pick engine-stack-gate)" "$image.elf" "$(pick "engine-stack$suffix.json")" "$platform_stack"
   echo "== task 1 and the render unit's rows (render-unit-stack-tests)"
   "$(pick render-unit-stack)" "$image.elf"
 } > "$XM1_RUN_RESULT/stack-gates.txt" 2>&1
