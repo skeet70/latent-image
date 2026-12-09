@@ -1366,8 +1366,32 @@ fn prepared_quality(args: &[String]) {
     write_new(&args[5], &image);
     write_new(&args[6], settings::retained_header(&mut settings));
 }
+
+fn cpu_jpeg(args: &[String]) {
+    assert_eq!(args.len(), 8);
+    let mut image = regular_file(&args[1]);
+    let rgb = regular_file(&args[2]);
+    let mut live: [u8; BACKING_BYTES] = regular_file(&args[3]).try_into().unwrap();
+    let mut shadow = live[..HEADER_BYTES].try_into().unwrap();
+    let keys = core::array::from_fn(|index| BackupKey(index as u16));
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut settings = settings::open(&mut live, &mut shadow, &keys, &mut banks, &mut previous);
+    let [normal, fine] = {
+        let sectors = SectorCount(u32::try_from(image.len() / 512).unwrap());
+        let mut volume = HostVolume::adopt(&mut image, 512).unwrap();
+        let catalog = mount_fat16(&mut volume, sectors, Drive::parse(b'A').unwrap()).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        ordinary_actor::cpu_jpeg(&mut settings, &mut worker, &rgb)
+    };
+    write_new(&args[4], &image);
+    write_new(&args[5], settings::retained_header(&mut settings));
+    write_new(&args[6], &normal);
+    write_new(&args[7], &fine);
+}
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args[0].as_str() { "close" => close(&args), "readback" => readback(&args),
-        "prepared-quality" | "prepared-quality-unresolved" => prepared_quality(&args), _ => panic!("operation") }
+        "prepared-quality" | "prepared-quality-unresolved" => prepared_quality(&args),
+        "cpu-jpeg" => cpu_jpeg(&args), _ => panic!("operation") }
 }
