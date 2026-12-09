@@ -28,6 +28,7 @@ struct Movie {
     channels: u16,
     oracle: [String; 2],
     frames: Vec<u8>,
+    pcm: Vec<u8>,
     avcc: Vec<u8>,
 }
 impl Movie {
@@ -39,6 +40,7 @@ impl Movie {
             rate: args[3].parse().unwrap(), channels: args[4].parse().unwrap(),
             oracle: [".video", ".audio"].map(|suffix| fs::read_to_string(format!("{}{suffix}", args[0])).unwrap()),
             frames: read_file(&format!("{}.yuv", args[0])),
+            pcm: read_file(&format!("{}.pcm", args[0])),
             avcc: fs::read_to_string(format!("{}.avcc", args[0])).unwrap().lines().filter_map(|line| {
                 let (_, dump) = line.split_once(": ")?;
                 let (hex, _) = dump.split_once("  ")?;
@@ -148,6 +150,45 @@ fn verify(browse: &MovieBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files
     assert_eq!(count * stride, movie.frames.len());
     assert_ne!(&movie.frames[..stride], &movie.frames[stride..2 * stride]);
     println!("{label}: {count} Rust-decoded frames matched independent FFmpeg YUV420p");
+    assert!(packets.seek_packet(MovieCodec::PcmS16Le, 0).unwrap());
+    assert!(matches!(packets.next_pcm(&mut []), Err(MediaError::ScratchTooSmall)));
+    let expected_track = packets.tracks()[1];
+    let mut frames = 0usize;
+    let mut samples = 0usize;
+    let mut positive = false;
+    let mut negative = false;
+    let mut distinct_channels = false;
+    loop {
+        output.fill(0xa5);
+        let Some(decoded) = packets.next_pcm(&mut output).unwrap() else { break; };
+        let packet = decoded.packet();
+        assert_eq!(packet.track, expected_track);
+        assert_eq!((decoded.channels().get(), decoded.sample_rate()), (movie.channels, movie.rate));
+        assert_eq!((packet.dts, packet.pts, packet.duration), (frames as u64, frames as u64, decoded.frames().len() as u64));
+        assert_eq!(decoded.samples().len(), decoded.frames().len() * usize::from(movie.channels));
+        for frame in decoded.frames() {
+            let mut values = frame.samples();
+            assert_eq!(values.len(), 2);
+            let [left, right] = [values.next().unwrap(), values.next().unwrap()];
+            distinct_channels |= left != right;
+            for value in [left,right] {
+                positive |= value > 0;
+                negative |= value < 0;
+                let at = samples * 2;
+                let expected = i16::from_le_bytes(movie.pcm[at..at+2].try_into().unwrap());
+                assert_eq!(value, expected);
+                samples += 1;
+            }
+            frames += 1;
+        }
+        let first_sample = (frames - packet.duration as usize) * usize::from(movie.channels);
+        assert!(decoded.samples().zip(movie.pcm[first_sample * 2..samples * 2].chunks_exact(2))
+            .all(|(actual, expected)| actual == i16::from_le_bytes(expected.try_into().unwrap())));
+        assert!(output[packet.size as usize..].iter().all(|&byte| byte == 0xa5));
+    }
+    assert_eq!(samples * 2, movie.pcm.len());
+    assert!(positive && negative && distinct_channels);
+    println!("{label}: {frames} signed PCM frames, {samples} ordered channel samples matched independent FFmpeg");
     let packet_closed = packets.close().unwrap();
     assert_eq!(packet_closed.status, 0);
     drop(selected);

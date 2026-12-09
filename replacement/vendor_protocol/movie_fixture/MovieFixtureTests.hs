@@ -46,7 +46,7 @@ member name = "::/DCIM/100_FUJI/" ++ name
 makeMovie :: FilePath -> FilePath -> Movie -> [String] -> IO ()
 makeMovie ffmpeg root movie timeline = do
   let size = show (width movie) ++ "x" ++ show (height movie)
-      tone = "sine=frequency=" ++ show (frequency movie) ++ ":sample_rate=" ++ show (rate movie)
+      tone = "aevalsrc=0.1*sin(2*PI*" ++ show (frequency movie) ++ "*t)|0.2*sin(2*PI*" ++ show (frequency movie + 137) ++ "*t):s=" ++ show (rate movie) ++ ":c=stereo"
   _ <- run ffmpeg (["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=" ++ size ++ ":rate=15",
         "-f", "lavfi", "-i", tone, "-t", "1", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-threads", "1",
         "-vf", "select=not(eq(n\\,4))", "-fps_mode", "vfr",
@@ -128,6 +128,8 @@ main = do
       check "independently extracted MOV bytes match original" =<< ((==) <$> B.readFile file <*> B.readFile input)
       _ <- run ffmpeg ["-hide_banner", "-loglevel", "error", "-i", file, "-map", "0:v:0", "-fps_mode", "passthrough",
         "-pix_fmt", "yuv420p", "-f", "rawvideo", file ++ ".yuv"]
+      _ <- run ffmpeg ["-hide_banner", "-loglevel", "error", "-i", file, "-map", "0:a:0",
+        "-c:a", "pcm_s16le", "-f", "s16le", file ++ ".pcm"]
       probeFields ffprobe file movie) movies
     putStr =<< run probe (image : concat fields)
     check "read-only mounted browsing leaves the entire image unchanged" . (== before) =<< B.readFile image
