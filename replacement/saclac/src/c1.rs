@@ -44,7 +44,8 @@ pub static XM1_C1_WRAP_COUNTERS: [CounterArray; 2] = [
 /// E-LOG-TICK-SOURCE-150). It wraps at 2^32.
 const TICK: u32 = 0x400c_0800;
 
-fn read_clock() -> u32 { unsafe { read_volatile(TICK as *const u32) } }
+#[no_mangle]
+pub fn xm1_trace_read_clock() -> u32 { unsafe { read_volatile(TICK as *const u32) } }
 
 extern "C" {
     static rb_unit_halt_record: [u32; 5];
@@ -71,7 +72,6 @@ pub fn xm1_trace_config() -> xm1_trace::Config<'static> {
         // The fixed record's build id, record word 4.
         build_id: unsafe { read_volatile((xm1_fixed_image_layout::IMAGE_BASE + 0x10) as *const u32) },
         clock: xm1_trace::ClockProvenance { source: u32::from_le_bytes(*b"TK0W"), hz: 100, modulus: 0 },
-        read_clock,
         halt_records: halts,
     }
 }
