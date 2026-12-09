@@ -88,17 +88,27 @@ impl Default for QualityLane {
     }
 }
 
-#[derive(Default)]
 struct Menu {
+    working: Option<value::ImageSizePair>,
     applied: Option<value::ImageSizePair>,
     pending: Option<value::ImageSizePair>,
     quality: QualityLane,
-    size_rows: Option<&'static [Row]>,
     posts: Vec<controller::ValuePost>,
     writes: Vec<(value::PropertyId, value::ChoiceCode, PersistedPropertyWriteResult)>,
     notifications: Vec<picker::NotifyCode>,
     effects: usize,
     reject_stage: bool,
+}
+fn size_pair(size: u32, aspect: u32) -> value::ImageSizePair {
+    value::ImageSizePair { size: value::SizeCode::new(size), aspect: value::AspectCode::new(aspect) }
+}
+impl Default for Menu {
+    fn default() -> Self {
+        // Explicit initialized fixture inputs; neither comes from a settings read or cursor lookup.
+        Self { working: Some(size_pair(0, 1)), applied: Some(size_pair(0, 1)), pending: None,
+            quality: QualityLane::default(), posts: Vec::new(), writes: Vec::new(), notifications: Vec::new(),
+            effects: 0, reject_stage: false }
+    }
 }
 impl EngineServices for Menu {
     fn perform(&mut self, _: &EngineState, effect: Effect) {
@@ -133,22 +143,14 @@ impl controller::ImageConfigurationPort for Menu {
     fn value_effects(&mut self, commit: &value::Commit) {
         self.effects += 1;
         let new = commit.image_size.unwrap();
+        self.working = Some(new);
         if self.applied != Some(new) {
             assert!(self.pending.replace(new).is_none());
         }
     }
 }
 impl MountedPickerPort for Menu {
-    fn initial_image_size_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, opening: value::StoredImageSizePair) -> Option<RowToken> {
-        assert!(self.applied.is_none());
-        self.size_rows.unwrap_or(&SIZE_ROWS).iter().find_map(|row| {
-            let commit = value::resolve(&TABLES, TABLES.target(SIZE, value::RowToken::new(row.token.get()))).unwrap();
-            let mut writes = commit.writes.iter();
-            let matched = writes.next().unwrap().value == opening.size && writes.next().unwrap().value == opening.aspect;
-            if matched { self.applied = commit.image_size; }
-            matched.then_some(row.token)
-        })
-    }
+    fn image_size_chooser_pair(&self) -> Option<value::ImageSizePair> { self.working }
     fn applied_image_size(&self) -> Option<value::ImageSizePair> { self.applied }
     fn applied_quality(&self) -> Option<AppliedQuality> { self.quality.applied }
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
@@ -223,10 +225,40 @@ fn entry(tables: &value::ValueTables, picker: picker::PickerNode) -> PickerEntry
     PickerEntry { tree: &TREE, tables, picker, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) }
 }
 
+fn chooser_control<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>) {
+    settings::assert_capture(storage, 1);
+    let chosen = size_pair(0, 2);
+    let applied = size_pair(2, 3);
+    let menu = Menu { working: Some(chosen), applied: Some(applied), ..Menu::default() };
+    let mut history = [[0; 76]; 64];
+    let mut count = BufferedCount(0);
+    let mut ports = Ports::default();
+    let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
+        menu, EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+        OrdinaryRenderer::new(GraphicsContext::new()), &mut ports).unwrap();
+    app.install_default();
+    assert_eq!(app.selection().unwrap().token, RowToken::new(2));
+    settings::assert_capture(app.settings(), 2); // The landed post writes, but is not a release.
+    assert_eq!(app.retained_port().pending, Some(chosen));
+    assert_eq!(app.retained_port().applied, Some(applied));
+    ports.release_due = true;
+    assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Pending, .. }));
+    app.publish_key(publication(0x44));
+    acted(app.step(&mut ports), PickerAction::Back);
+    settings::assert_capture(app.settings(), 1); // BACK restores stored, not chosen or applied.
+    assert_eq!(app.retained_port().pending, Some(size_pair(0, 1)));
+    assert_eq!(app.retained_port().applied, Some(chosen));
+    ports.release_due = true;
+    assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Pending, .. }));
+    assert_eq!(app.retained_port().applied, Some(size_pair(0, 1)));
+    app.begin_retirement().try_finish().unwrap_or_else(|_| panic!("empty chooser control must retire"));
+}
+
 fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>)
     -> ([&'static mut [u8]; 2], [&'static mut [u8]; 2]) {
     use ordinary_render_fixture::blocked;
     let original = storage as *mut _;
+    chooser_control(storage, worker);
     {
         let mut history = [[0; 76]; 64];
         let mut count = BufferedCount(0);
@@ -617,7 +649,7 @@ pub(super) fn cpu_jpeg<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
     let issuer = PlaybackDispatchOwner::new();
     let entry = PickerEntry { tree: &CPU_TREE, ..entry(&TABLES, PICKER) };
     let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry,
-        Menu { size_rows: Some(&CPU_SIZE_ROWS), ..Menu::default() },
+        Menu { working: Some(size_pair(2, 3)), applied: Some(size_pair(2, 3)), ..Menu::default() },
         EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
         renderer, &mut ports).unwrap();
     app.install_default();

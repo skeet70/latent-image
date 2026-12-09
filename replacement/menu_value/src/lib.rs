@@ -168,6 +168,12 @@ impl ValueTables {
             .map(|index| self.image_sizes[index].1)
     }
 
+    /// First matching raw token, including tokens not offered by the current menu.
+    /// The engine, not the pair table, resolves the candidate to a selectable row.
+    pub fn image_size_token(&self, pair: ImageSizePair) -> Option<RowToken> {
+        self.image_sizes.iter().find(|(_, candidate)| *candidate == pair).map(|&(token, _)| token)
+    }
+
     pub fn image_size_rule(&self) -> Option<ImageSizeRule> {
         self.image_size
     }

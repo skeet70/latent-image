@@ -11,7 +11,7 @@ use menu_engine::{
     state::{EngineState, OpenNode, RowState},
     tree::Tree,
 };
-use menu_value::{self as value, ChoiceCode, PropertyId, StoredImageSizePair, ValueTables};
+use menu_value::{self as value, ChoiceCode, PropertyId, ValueTables};
 use ordinary_application::{ApplicationTransport, ExternalServiceAccess, Iteration, IterationPorts,
     OrdinaryApplication, PublicationResult, ReceivedInput, RenderClaim, RenderEpoch, RenderOwner, RenderRequest,
     RenderSession, RenderTarget, RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
@@ -36,11 +36,11 @@ pub use capture::{AppliedQuality, PreparedOutputError, PreparedOutputOutcome};
 
 pub type MountedSettings<'a, D> = SettingsStorage<'a, SharedBacking<'a, D>>;
 
-/// Initial-row selection and admission are retained policy, but the opening
-/// pair and assignment results come from the actual mounted property service.
+/// The retained provider supplies configuration data and value-post admission;
+/// it does not choose a row or own the stored pair retained for BACK.
 pub trait MountedPickerPort: controller::NavigationServices + controller::ImageConfigurationPort {
-    fn initial_image_size_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode,
-        opening: StoredImageSizePair) -> Option<RowToken>;
+    /// Current working chooser cells, sampled at each IMAGE SIZE opening.
+    fn image_size_chooser_pair(&self) -> Option<value::ImageSizePair>;
     fn applied_image_size(&self) -> Option<value::ImageSizePair>;
     /// Independently released effective quality and file type for this owner.
     /// Stored property assignment is not a release.
@@ -101,9 +101,9 @@ impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPor
         self.port.availability(state, class, token)
     }
     fn initial_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode, class: MenuClass) -> Option<RowToken> {
-        if let Some(rule) = self.mount.tables.image_size_rule().filter(|rule| class.get() == u32::from(rule.size_property.get())) {
-            let opening = StoredImageSizePair { size: self.read(rule.size_property), aspect: self.read(rule.aspect_property) };
-            self.port.initial_image_size_row(state, kind, node, opening)
+        if self.mount.tables.image_size_rule().is_some_and(|rule| class.get() == u32::from(rule.size_property.get())) {
+            self.port.image_size_chooser_pair().and_then(|pair| self.mount.tables.image_size_token(pair))
+                .map(|token| RowToken::new(token.get()))
         } else { self.port.initial_row(state, kind, node, class) }
     }
     fn memory_word(&mut self, address: u32) -> u32 { self.port.memory_word(address) }

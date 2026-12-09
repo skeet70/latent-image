@@ -59,17 +59,17 @@ static CONVERSIONS: &[(value::PropertyId, &[value::ConversionRow])] = &[
     (QUALITY, &[quality_conversion(0, 1), quality_conversion(1, 0), quality_conversion(2, 1), quality_conversion(3, 0), quality_conversion(4, 1)]),
 ];
 const TOKENS: [u32; 9] = [1, 2, 3, 5, 6, 7, 9, 10, 11];
-const fn pairs() -> [(value::RowToken, value::ImageSizePair); 9] {
-    let mut out = [(value::RowToken::new(0), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(0) }); 9];
+const fn pairs() -> [(value::RowToken, value::ImageSizePair); 12] {
+    let mut out = [(value::RowToken::new(0), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(0) }); 12];
     let mut i = 0;
-    while i < TOKENS.len() {
-        let token = TOKENS[i];
+    while i < out.len() {
+        let token = i as u32;
         out[i] = (value::RowToken::new(token), value::ImageSizePair { size: value::SizeCode::new(token / 4), aspect: value::AspectCode::new(token % 4) });
         i += 1;
     }
     out
 }
-static PAIRS: [(value::RowToken, value::ImageSizePair); 9] = pairs();
+static PAIRS: [(value::RowToken, value::ImageSizePair); 12] = pairs();
 static TABLES: value::ValueTables = value::ValueTables::new(CONVERSIONS, &PAIRS, Some(value::ImageSizeRule { size_property: SIZE, aspect_property: ASPECT }));
 
 const fn rows() -> [Row; 9] {
@@ -98,9 +98,6 @@ static TREE: Tree = Tree { nodes: &NODES, registry: registry(), identity: TreeId
 
 fn live(storage: &SettingsStorage<'_, Backing>, property: value::PropertyId) -> u32 {
     read_property(storage, &configuration(), id(property.get() as u32), SettingsBank::Active, ReadMode::Live, ProfileSelection::Current).get()
-}
-fn resolved(token: u32) -> value::Commit {
-    value::resolve(&TABLES, TABLES.target(SIZE, value::RowToken::new(token))).unwrap()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,7 +133,12 @@ struct Services<'s, 'a> {
 }
 impl<'s, 'a> Services<'s, 'a> {
     fn new(storage: &'s mut SettingsStorage<'a, Backing>) -> Self {
-        let cells = [value::ChoiceCode::new(live(storage, SIZE)), value::ChoiceCode::new(live(storage, ASPECT)), value::ChoiceCode::new(0)];
+        Self::with_initial_configuration(storage, 0, 1)
+    }
+
+    // Synthetic initialized working/applied samples, not inferred from stored codes.
+    fn with_initial_configuration(storage: &'s mut SettingsStorage<'a, Backing>, size: u32, aspect: u32) -> Self {
+        let cells = [value::ChoiceCode::new(size), value::ChoiceCode::new(aspect), value::ChoiceCode::new(0)];
         Self { storage, events: Vec::new(), reports: Vec::new(), working: cells, applied: cells,
             pending: false, rows: RowState::OFFERED, row_overrides: &[], allowed: Some(controller::ValueMode::Three), router: picker::RouterResult(2) }
     }
@@ -169,7 +171,8 @@ impl EngineServices for Services<'_, '_> {
     }
     fn initial_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, class: MenuClass) -> Option<RowToken> {
         if class != CLASS { return None; }
-        TOKENS.iter().copied().find(|&token| resolved(token).writes.iter().all(|write| live(self.storage, write.property) == write.value.get())).map(RowToken::new)
+        let pair = value::ImageSizePair { size: value::SizeCode::new(self.working[0].get()), aspect: value::AspectCode::new(self.working[1].get()) };
+        TABLES.image_size_token(pair).map(|token| RowToken::new(token.get()))
     }
     fn memory_word(&mut self, address: u32) -> u32 { panic!("unexpected external word {address:#x}") }
     fn open_node(&mut self, record: RecordAddress) -> OpenNode { OpenNode::Record(record) }
@@ -490,7 +493,7 @@ fn image_size_visit_back_or_ok_reopens_only_its_pair_and_preserves_unrelated_edi
         assert_eq!(live(&storage, QUALITY), 1);
         let mut state = EngineState::EMPTY;
         let mut visit = controller::ImageSizeVisit::default();
-        open(&mut Services::new(&mut storage), &mut state, &mut visit);
+        open(&mut Services::with_initial_configuration(&mut storage, expected_size, 1), &mut state, &mut visit);
         assert_eq!(highlight(&state), expected_token);
     }
 }
@@ -576,7 +579,7 @@ fn refused_backing_restore_restores_live_pair_but_cold_reopens_changed_pair() {
     assert_choice(&storage, 0, 2);
     let mut state = EngineState::EMPTY;
     let mut visit = controller::ImageSizeVisit::default();
-    open(&mut Services::new(&mut storage), &mut state, &mut visit);
+    open(&mut Services::with_initial_configuration(&mut storage, 0, 2), &mut state, &mut visit);
     assert_eq!(highlight(&state), 2);
 }
 
@@ -619,6 +622,31 @@ fn refused_picker_or_direct_stage_exit_never_restores_a_previous_visit() {
         assert_choice(services.storage, 0, 2);
         release(&mut services);
     }
+}
+
+#[test]
+fn each_visit_uses_current_chooser_cells_and_leaves_unoffered_tokens_to_the_engine() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    let mut services = Services::new(&mut storage);
+    services.allowed = None; // No landed value post: stored and applied stay fixed across visits.
+    let mut state = EngineState::EMPTY;
+    let mut visit = controller::ImageSizeVisit::default();
+    assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Open, 0), Ok(EngineResult::Accepted));
+    for (size, aspect, expected) in [(2, 3, 11), (2, 0, L), (1, 1, M)] {
+        services.working[0] = value::ChoiceCode::new(size);
+        services.working[1] = value::ChoiceCode::new(aspect);
+        assert_eq!(stage(&mut services, &mut state, &mut visit, StageKind::Push, 0x1d), Ok(EngineResult::Accepted));
+        assert_eq!(highlight(&state), expected); // Token 8 exists, but is absent from this nine-row menu.
+        assert_eq!(state.live.scroll.get() > 0, expected == 11);
+        assert_eq!(visit.opening_pair(&TREE, &state, &TABLES), Some(value::StoredImageSizePair {
+            size: value::ChoiceCode::new(0), aspect: value::ChoiceCode::new(1),
+        }));
+        assert_eq!(key(&mut services, &mut state, &mut visit, PickerAction::Back), ACTED);
+    }
+    assert_choice(services.storage, 0, 1);
+    assert!(services.reports.is_empty() && !services.pending);
 }
 
 #[test]
@@ -682,7 +710,7 @@ fn unresolved_opening_pair_refuses_back_before_renderer_notification() {
     // an offered IMAGE SIZE row and must not be fabricated into a commit.
     storage.write(SettingsBank::Active, Field::<PropertyValue<0xf6>>::property().unwrap(), PropertyValue::new(3), PreviousUpdate::None);
     assert_eq!(live(&storage, SIZE), 3);
-    let mut services = Services::new(&mut storage);
+    let mut services = Services::with_initial_configuration(&mut storage, 3, 1);
     let mut state = EngineState::EMPTY;
     let mut visit = controller::ImageSizeVisit::default();
     open(&mut services, &mut state, &mut visit);
