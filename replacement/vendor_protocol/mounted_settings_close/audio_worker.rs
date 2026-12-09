@@ -1,8 +1,8 @@
 use std::{cell::RefCell, collections::VecDeque};
 use xm1_power_lifecycle::{audio_release::{self as audio, AudioCallbacks, AudioDevice, AudioOperations, AudioPhase, AudioQueue, AudioState,
-    CodecRegister, CodecStatus, CodecWord, CompletionFlag, ReleaseCommand, ReleaseDispatch, ReleaseMessage, SerialHandle},
+    CodecRegister, CodecStatus, CodecWord, ReleaseCommand, ReleaseDispatch, ReleaseMessage, SerialHandle},
     primitives::{PoolBlock, QueueDiagnostic, QueueId, QueueRtos, QueueStorage, ReceivePoll, ServiceStatus, StorageSlot},
-    shutdown::KernelStatus};
+    shutdown::{CompletionFlag, KernelStatus}};
 use xm1_rtos_objects::{self as objects, block::FlagWaitSession, layout::{GuestAddress, Task, TaskState}, sim::Sim,
     Domain, EntryDomain, FlagAttributes, FlagCreate, FlagId, FlagSlot, MatchMode, OutWord, Pattern, TaskSlot, Timeout, WantedMask};
 use audio::executor::{self, Action, DelayTicks, ExecutorDiagnostic, ExecutorIo, ExecutorMemory, ExecutorMode, NodeAddress, OperationHandle, OperationNode, OperationSlot, SlotState};

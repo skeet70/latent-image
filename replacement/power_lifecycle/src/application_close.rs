@@ -6,7 +6,7 @@ use crate::mirror::{HeaderBackupDriver, SharedBacking};
 use crate::primitives::{QueueRtos, QueueStorage, ServiceStatus};
 use crate::record_store::{BlockBuffer, Callbacks, Entry, RecordMedium, Service, Staging};
 use crate::recording_continuation::{self, InvalidControllerState, Runtime};
-use crate::shutdown::{AudioWaitPending, CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseEffects, ReleaseObservation, ReleaseSession, ReleaseStep, ReleaseWait, RequestId, Shutdown, ShutdownPhase, TransitionToken};
+use crate::shutdown::{AudioWaitPending, CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseEffects, ReleaseObservation, ReleaseSession, ReleaseStep, RequestId, Shutdown, ShutdownPhase, TransitionToken};
 use crate::shutdown_persistence::{close_and_publish, ClosePublication};
 use crate::shutdown_completion::{CompletionEffect, FollowOnRequest};
 use crate::shutdown_requests::{task8_post_status, Task8Readiness};
@@ -282,7 +282,7 @@ impl ReleaseReceipt<'_> {
 
 /// Successful posting transfers the one notification into the logical
 /// queue. Err means not enqueued; no in-place consumer or implicit replay.
-pub trait ApplicationReleasePort<'id, W = Result<(), KernelStatus>>: ReleaseEffects<W> {
+pub trait ApplicationReleasePort<'id>: ReleaseEffects {
     fn post_release(&mut self, receipt: ReleaseReceipt<'id>) -> Result<(), KernelStatus>;
 }
 
@@ -295,19 +295,19 @@ pub enum ReleaseReceiptRefusal { WrongOwner, WrongTransition, NotPublished, Dupl
 #[derive(Debug)]
 pub struct RejectedReleaseReceipt<'id> { pub reason: ReleaseReceiptRefusal, pub receipt: ReleaseReceipt<'id> }
 
-pub enum ApplicationReleaseStep<'a, 'id, R, W> {
-    Pending { reason: AudioWaitPending, session: ApplicationReleaseSession<'a, 'id, R, W> },
+pub enum ApplicationReleaseStep<'a, 'id, R> {
+    Pending { reason: AudioWaitPending, session: ApplicationReleaseSession<'a, 'id, R> },
     Returned(ReleaseObservation),
 }
 
-pub struct ApplicationReleaseSession<'a, 'id, R, W> {
+pub struct ApplicationReleaseSession<'a, 'id, R> {
     identity: &'id CloseIdentity,
     delivery: &'a mut ReleaseDelivery,
-    inner: ReleaseSession<'a, R, W>,
+    inner: ReleaseSession<'a, R>,
 }
 
-impl<'a, 'id, R: ApplicationReleasePort<'id, W>, W: Into<ReleaseWait>> ApplicationReleaseSession<'a, 'id, R, W> {
-    fn wrap(identity: &'id CloseIdentity, delivery: &'a mut ReleaseDelivery, step: ReleaseStep<'a, R, W>) -> ApplicationReleaseStep<'a, 'id, R, W> {
+impl<'a, 'id, R: ApplicationReleasePort<'id>> ApplicationReleaseSession<'a, 'id, R> {
+    fn wrap(identity: &'id CloseIdentity, delivery: &'a mut ReleaseDelivery, step: ReleaseStep<'a, R>) -> ApplicationReleaseStep<'a, 'id, R> {
         match step {
             ReleaseStep::Pending { reason, session } => {
                 *delivery = ReleaseDelivery::AwaitingAudio;
@@ -323,7 +323,7 @@ impl<'a, 'id, R: ApplicationReleasePort<'id, W>, W: Into<ReleaseWait>> Applicati
         }
     }
 
-    pub fn resume(self) -> ApplicationReleaseStep<'a, 'id, R, W> {
+    pub fn resume(self) -> ApplicationReleaseStep<'a, 'id, R> {
         let identity = self.identity;
         let step = self.inner.resume(|port, token| port.post_release(ReleaseReceipt { identity, token }));
         Self::wrap(identity, self.delivery, step)
@@ -354,9 +354,9 @@ impl<'id> ApplicationBarrier<'id> {
 
     /// A partial or failed attempt is not replayable by this owner, even
     /// where the retained interface leaves the phase Releasing.
-    pub fn release<'a, R: ApplicationReleasePort<'id, W>, W: Into<ReleaseWait>>(
+    pub fn release<'a, R: ApplicationReleasePort<'id>>(
         &'a mut self, port: &'a mut R,
-    ) -> Result<ApplicationReleaseStep<'a, 'id, R, W>, ReleaseStartRefusal> {
+    ) -> Result<ApplicationReleaseStep<'a, 'id, R>, ReleaseStartRefusal> {
         if self.release_delivery != ReleaseDelivery::NotAttempted {
             return Err(ReleaseStartRefusal::AlreadyAttempted);
         }

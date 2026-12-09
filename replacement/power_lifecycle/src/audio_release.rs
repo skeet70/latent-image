@@ -176,16 +176,8 @@ pub fn finish_received<C>(state: &mut impl AudioState<C>, callbacks: &mut impl A
     ReleaseDispatch::TaskRetired
 }
 
-pub trait CompletionFlag {
-    fn set_completion_flag(&mut self, task: u32, bits: u32) -> Result<(), crate::shutdown::KernelStatus>;
-}
-impl<T: crate::shutdown::ShutdownRtos> CompletionFlag for T {
-    fn set_completion_flag(&mut self, task: u32, bits: u32) -> Result<(), crate::shutdown::KernelStatus> {
-        self.set_event_flag(task, bits)
-    }
-}
-pub fn signal_shutdown_complete(rtos: &mut impl CompletionFlag) -> ServiceStatus {
-    match rtos.set_completion_flag(2, 1) { Ok(()) => ServiceStatus(0), Err(status) => ServiceStatus(status.0) }
+pub fn signal_shutdown_complete(rtos: &mut impl crate::shutdown::CompletionFlag) -> ServiceStatus {
+    match crate::shutdown::audio_release_completion(rtos) { Ok(()) => ServiceStatus(0), Err(status) => ServiceStatus(status.0) }
 }
 
 /// Enters the release completion word as `extern "C" fn() -> i32`, whose status stock discards.

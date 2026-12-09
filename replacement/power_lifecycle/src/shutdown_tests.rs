@@ -298,7 +298,7 @@ impl ReleaseTest {
 #[test]
 fn dropping_pending_release_quarantines_prefix_and_never_replays_follow_on() {
     struct Port<'a> { wait: &'a core::cell::Cell<AudioWaitPending>, effects: Vec<&'static str> }
-    impl ReleaseEffects<ReleaseWait> for Port<'_> {
+    impl ReleaseEffects for Port<'_> {
         type AudioRegistration = ();
         fn stop_charge(&mut self) -> i32 { self.effects.push("charge"); -7 }
         fn release_output(&mut self) -> i32 { self.effects.push("output"); 0 }
