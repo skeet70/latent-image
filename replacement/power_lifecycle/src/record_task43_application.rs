@@ -38,6 +38,7 @@ pub struct ApplicationIngress<'a> {
     history: EarlyApplicationBuffer<'a>,
     dispatcher: ApplicationDispatcher,
     active: bool,
+    replayed: Option<BufferedCount>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,7 +56,7 @@ pub struct InvalidHistoryCount(pub BufferedCount);
 
 impl<'a> ApplicationIngress<'a> {
     pub fn new(history: EarlyApplicationBuffer<'a>, dispatcher: ApplicationDispatcher) -> Self {
-        Self { history, dispatcher, active: false }
+        Self { history, dispatcher, active: false, replayed: Some(BufferedCount(0)) }
     }
 
     pub fn install(&mut self, callback: InstalledCallback) {
@@ -64,6 +65,9 @@ impl<'a> ApplicationIngress<'a> {
     }
 
     pub fn active(&self) -> bool { self.active }
+    /// Readiness requires the current history's successful source replay.
+    /// Installation alone does not replay it, and later buffered input grows it.
+    pub fn history_complete(&self) -> bool { self.replayed == Some(*self.history.count) }
     pub fn gate(&self) -> ApplicationGate { self.dispatcher.gate }
 
     pub fn dispatch(&mut self, rtos: &mut impl ShutdownRtos, record: &[u8; 76], marker: impl FnOnce(ApplicationMarker)) -> Result<(), KernelStatus> {
@@ -76,6 +80,7 @@ impl<'a> ApplicationIngress<'a> {
     /// history count is changed by replay, including a failed prefix.
     pub fn replay_history(&mut self, rtos: &mut impl ShutdownRtos, mut marker: impl FnMut(ApplicationMarker))
         -> Result<HistoryReplay, InvalidHistoryCount> {
+        self.replayed = None;
         let slots = self.history.slots.get(..self.history.count.0 as usize)
             .ok_or(InvalidHistoryCount(*self.history.count))?;
         let mut replay = HistoryReplay { attempted: 0, first_failure: None };
@@ -86,6 +91,7 @@ impl<'a> ApplicationIngress<'a> {
                 break;
             }
         }
+        if replay.first_failure.is_none() { self.replayed = Some(*self.history.count); }
         Ok(replay)
     }
 
