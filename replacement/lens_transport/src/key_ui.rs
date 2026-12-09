@@ -37,10 +37,18 @@ impl NotificationMessage {
     pub const PAYLOAD_LENGTH: usize = 76;
 
     pub fn payload(&self) -> [u8; Self::PAYLOAD_LENGTH] {
-        let mut bytes = [0; Self::PAYLOAD_LENGTH];
-        bytes[..4].copy_from_slice(&self.publication.key.0.to_le_bytes());
-        bytes[4..8].copy_from_slice(&self.publication.argument.to_le_bytes());
-        bytes[8..].copy_from_slice(&self.publication.data);
+        self.publication.notification_payload()
+    }
+}
+
+impl KeyPublication {
+    /// The existing UI notification record; routing/notification accounting
+    /// belongs to the selected ingress, not to the record serializer.
+    pub fn notification_payload(&self) -> [u8; NotificationMessage::PAYLOAD_LENGTH] {
+        let mut bytes = [0; NotificationMessage::PAYLOAD_LENGTH];
+        bytes[..4].copy_from_slice(&self.key.0.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.argument.to_le_bytes());
+        bytes[8..].copy_from_slice(&self.data);
         bytes
     }
 }
