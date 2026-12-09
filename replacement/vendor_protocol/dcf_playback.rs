@@ -1,6 +1,6 @@
-//! DCF object identity and ordinary photo traversal (JEITA CP-3461B §§2.3,
-//! 4.2 and 4.3.2). The live catalog remains authoritative; no media index is
-//! retained across worker borrows. Only JPG/RAF members admit photo parsing.
+//! DCF object identity and photo traversal (JEITA CP-3461B §§2.1, 2.3,
+//! 4.2 and 4.3.2). An eight-character extensionless basename is admitted
+//! as an opaque host-policy member; only JPG/RAF admit photo parsing.
 use super::BrowseKind;
 use crate::{filesystem_catalog::{Catalog, CatalogError, Entry, EntryFilter, EntryName, MediaPath, Pattern},
     filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker, media_parser::MediaFormat,
@@ -64,8 +64,8 @@ fn folder_name(name: &EntryName) -> Option<([u8; 8], u16)> {
 fn file_number(name: &EntryName) -> Option<u16> {
     let units = name.units();
     if units.len() < 8 || !units[..4].iter().all(|&unit| allowed(unit)) { return None; }
-    // Other extensions remain DCF members even when opaque to the parser.
-    if units.len() > 8 && (units[8] != u16::from(b'.') || units.len() == 9 || !units[9..].iter().all(|&unit| allowed(unit))) { return None; }
+    // DCF extensions are exactly three identifying characters.
+    if units.len() != 8 && (units.len() != 12 || units[8] != u16::from(b'.') || !units[9..].iter().all(|&unit| allowed(unit))) { return None; }
     let file = decimal(&units[4..8])?;
     (file != 0).then_some(file)
 }
@@ -86,11 +86,11 @@ impl Folders {
             dcim.ok_or(CatalogError::NotFound)?
         };
         let mut names = [[0; 8]; 900];
-        let mut scan = catalog.scan(&dcim, Pattern::all(), EntryFilter::All)?;
+        let mut scan = catalog.scan(&dcim, Pattern::all(), EntryFilter::Directories)?;
         while let Some(entry) = scan.next()? {
             let Some((name, directory)) = folder_name(&entry.name) else { continue; };
             let slot = &mut names[usize::from(directory - 100)];
-            if slot[0] != 0 || !entry.attributes.directory() { return Err(DcfError::AmbiguousDirectory(directory)); }
+            if slot[0] != 0 { return Err(DcfError::AmbiguousDirectory(directory)); }
             *slot = name;
         }
         Ok(Self { dcim, names })
@@ -110,15 +110,19 @@ fn member_number(entry: &Entry) -> Option<u16> {
 fn summarize<I: SectorIo>(catalog: &mut Catalog<'_, I>, directory: MediaPath, key: DcfObjectKey,
     mut visit: impl FnMut(MediaPath, &Entry, Option<MediaFormat>) -> Result<(), DcfError>) -> Result<PhotoObject, DcfError> {
     let mut scan = catalog.scan(&directory, Pattern::all(), EntryFilter::Files)?;
-    let (mut members, mut readable, mut readonly, mut jpeg) = (0, 0, 0, false);
+    let (mut members, mut readable, mut readonly, mut jpeg, mut thumbnail) = (0, 0, 0, false, false);
     while let Some(entry) = scan.next()? {
         if member_number(&entry) != Some(key.file) { continue; }
         let path = directory.join(&entry.name)?;
         if scan.resolve(&path)?.location != entry.location { return Err(DcfError::AmbiguousObject(key)); }
         let format = BrowseKind::Photos.format(&entry.name);
         if format == Some(MediaFormat::Jpeg) {
-            if jpeg { return Err(DcfError::AmbiguousObject(key)); }
+            if jpeg || thumbnail { return Err(DcfError::AmbiguousObject(key)); }
             jpeg = true;
+        }
+        if matches!(entry.name.units(), [.., 46, 84 | 116, 72 | 104, 77 | 109]) {
+            if jpeg || thumbnail { return Err(DcfError::AmbiguousObject(key)); }
+            thumbnail = true;
         }
         members += 1;
         readable += u32::from(format.is_some());
@@ -193,13 +197,12 @@ pub(super) fn visit_members<I: SectorIo>(catalog: &mut Catalog<'_, I>, selected:
     object(catalog, &folders, key, |path, entry, format| { visit(path, entry, format); Ok(()) })?;
     Ok(())
 }
-pub(super) fn check_photo_member<I: SectorIo>(catalog: &mut Catalog<'_, I>, selected: Option<DcfObjectKey>, requested: &MediaPath) -> Result<(), DcfError> {
-    let mut found = false;
+pub(super) fn photo_member_path<I: SectorIo>(catalog: &mut Catalog<'_, I>, selected: Option<DcfObjectKey>, requested: &MediaPath) -> Result<MediaPath, DcfError> {
+    let mut found = None;
     visit_members(catalog, selected, |path, _, format| {
-        if format.is_some() && path.drive() == requested.drive() && path.units() == requested.units() { found = true; }
+        if format.is_some() && path.equivalent(requested) { found = Some(path); }
     })?;
-    if !found { return Err(DcfError::NotPhotoMember); }
-    Ok(())
+    found.ok_or(DcfError::NotPhotoMember)
 }
 
 pub(super) fn protect<I: SectorIo>(worker: &mut SectorFileWorker<'_, I>, selected: Option<DcfObjectKey>,

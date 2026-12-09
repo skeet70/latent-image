@@ -4,15 +4,18 @@ use xm1_sector_save::{FrameNumber, frame_number_delivery::FrameNumberApplication
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, HEADER_BYTES}};
 use xm1_vendor_protocol::{filesystem_catalog::{Catalog, CatalogError, Drive, EntryLocation, MediaPath},
     filesystem_file_cpu::OpenMode, filesystem_format::{FormatError, Sector, SectorCount},
-    filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo}, filesystem_worker::{PlaybackDispatchOwner, SectorFileWorker, completion::{translate, RawStatus}},
+    filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo}, filesystem_worker::{FileCompletion, PlaybackDispatchOwner, SectorFileWorker, completion::{translate, RawStatus}},
     media_parser::MediaFormat, playback_browse::{BrowseError, DcfError, DcfObjectKey, Direction, MountedPhotoPlayback,
         ObjectProtection, PhotoSource, ProtectionOutcome}};
 
 const PAIR_JPG: &str = "A:/DCIM/116_FUJI/DSCF6070.JPG";
 const PAIR_RAF: &str = "A:/DCIM/116_FUJI/ALT_6070.RAF";
 const PAIR_OPAQUE: &str = "A:/DCIM/116_FUJI/SND_6070.WAV";
+const EXTENSIONLESS: &str = "A:/DCIM/116_FUJI/SND_6070";
+const BACKUP: &str = "A:/DCIM/116_FUJI/SND_6070.BACKUP";
 const RAW: &str = "A:/DCIM/116_FUJI/DSCF6069.RAF";
 const SAME_NUMBER: &str = "A:/DCIM/100_MISC/DSCF6070.JPG";
+const SAME_NUMBER_STORED: &str = "A:/DCIM/100_miSc/dScf6070.jpg";
 
 fn key(directory: u16, file: u16) -> DcfObjectKey { DcfObjectKey::new(directory, file).unwrap() }
 fn path(value: &str) -> MediaPath { MediaPath::parse(value).unwrap() }
@@ -90,15 +93,17 @@ fn pair<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, issuer
     assert_eq!(play.step(Direction::Next).unwrap(), None);
     previous(&mut play, key(116, 6070));
     let object = play.current().unwrap().unwrap();
-    assert_eq!((object.members, object.readable_members, object.protection), (3, 2,
+    assert_eq!((object.members, object.readable_members, object.protection), (4, 2,
         if protected { ObjectProtection::Writable } else { ObjectProtection::ReadOnly }));
     let mut membership = Vec::new();
     play.visit_members(|path, entry, format| membership.push((path, entry.attributes.readonly(), format))).unwrap();
     assert_eq!(membership, [(path(PAIR_JPG), !protected, Some(MediaFormat::Jpeg)),
-        (path(PAIR_OPAQUE), !protected, None), (path(PAIR_RAF), !protected, Some(MediaFormat::Raf))]);
+        (path(PAIR_OPAQUE), !protected, None), (path(PAIR_RAF), !protected, Some(MediaFormat::Raf)),
+        (path(EXTENSIONLESS), !protected, None)]);
     consume(&mut play, issuer, PAIR_JPG, &images[0], MediaFormat::Jpeg, (320, 240));
     consume(&mut play, issuer, PAIR_RAF, &images[1], MediaFormat::Raf, (352, 256));
-    for invalid in [PAIR_OPAQUE, SAME_NUMBER, RAW, "A:/DCIM/116_FUJI/BAD-6070.JPG", "A:/DCIM/116_FUJI/DSCF0000.JPG"] {
+    for invalid in [PAIR_OPAQUE, EXTENSIONLESS, BACKUP, SAME_NUMBER, RAW, "B:/DCIM/116_FUJI/DSCF6070.JPG",
+        "A:/DCIM/116_FUJI/BAD-6070.JPG", "A:/DCIM/116_FUJI/DSCF0000.JPG"] {
         assert_eq!(play.consume_member(&path(invalid), issuer, PhotoSource::Full, &mut [0; 64],
             |_| panic!("nonmember or opaque path cannot open"), |_| panic!("nonmember cannot stream")), Err(BrowseError::Dcf(DcfError::NotPhotoMember)));
     }
@@ -106,7 +111,7 @@ fn pair<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, issuer
     assert_eq!(play.protect_current(protected, true), Ok(ProtectionOutcome::Cancelled));
     assert_eq!(activity.get(), before);
     let target = if protected { ObjectProtection::ReadOnly } else { ObjectProtection::Writable };
-    assert_eq!(play.protect_current(protected, false), Ok(ProtectionOutcome::Complete { confirmed: 3, protection: target }));
+    assert_eq!(play.protect_current(protected, false), Ok(ProtectionOutcome::Complete { confirmed: 4, protection: target }));
     assert_eq!(play.current().unwrap().unwrap().protection, target);
     previous(&mut play, key(116, 6069));
     consume(&mut play, issuer, RAW, &images[2], MediaFormat::Raf, (384, 288));
@@ -116,12 +121,18 @@ fn pair<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, issuer
 
     let mut play = application.photo_playback().unwrap();
     assert_eq!(selected(&mut play), key(116, 6069));
-    println!("DCF no-shot PLAY re-entry retained 116-6069; paired 116-6070 was one visit, exact JPG/alternate RAF reads and opaque member attr; protection={target:?}");
+    println!("DCF no-shot PLAY re-entry retained 116-6069; paired 116-6070 was one visit, exact JPG/alternate RAF reads and WAV/extensionless opaque member attrs; protection={target:?}");
     for expected in [key(116,6068), key(116,6067), key(100,6070), key(100,2), key(100,1)] {
         previous(&mut play, expected);
         if expected == key(100,6070) {
-            assert_eq!(play.current().unwrap().unwrap().directory, path("A:/DCIM/100_MISC"));
+            assert_eq!(play.current().unwrap().unwrap().directory, path("A:/DCIM/100_miSc"));
+            let requested = path(SAME_NUMBER);
+            let file = play.selected_file(&requested, |completion| assert!(matches!(completion,
+                FileCompletion::Selected(reply) if reply.status == Ok(translate(RawStatus(0)))))).unwrap();
+            assert_eq!(file.selected_path(), Some(&path(SAME_NUMBER_STORED)));
+            drop(file);
             consume(&mut play, issuer, SAME_NUMBER, &images[3], MediaFormat::Jpeg, (384, 288));
+            println!("DCF case-equivalent full path read retained actual 100_miSc/dScf6070.jpg; same-number other directory remains distinct");
         }
     }
     assert_eq!(play.step(Direction::Previous).unwrap(), None);
@@ -170,11 +181,16 @@ pub(super) fn run(operation: &str, image: &mut [u8], layout: Layout, inputs: &[S
             assert!(matches!(application.photo_playback(), Err(DcfError::AmbiguousDirectory(116))));
             assert_eq!(activity.get()[1..], [0, 0]);
         }
-        "dcf-ambiguous-object" => {
+        "dcf-ambiguous-object" | "dcf-jpg-thm" | "dcf-double-thm" => {
             let mut play = application.photo_playback().unwrap();
-            assert_eq!(play.step(Direction::Previous), Err(DcfError::AmbiguousObject(key(116,6070))));
-            assert_eq!(selected(&mut play), key(116,6071));
+            let (invalid, prior) = if operation == "dcf-double-thm" {
+                previous(&mut play, key(116,6070));
+                (key(116,6069), key(116,6070))
+            } else { (key(116,6070), key(116,6071)) };
+            assert_eq!(play.step(Direction::Previous), Err(DcfError::AmbiguousObject(invalid)));
+            assert_eq!(selected(&mut play), prior);
             assert_eq!(activity.get()[1..], [0, 0]);
+            println!("DCF object composition refused {operation} with zero member writes/flushes; prior selection retained");
         }
         "dcf-writer" => {
             let mut play = application.photo_playback().unwrap();
@@ -208,10 +224,11 @@ pub(super) fn run(operation: &str, image: &mut [u8], layout: Layout, inputs: &[S
     drop(application);
     if let Some(writer) = writer { assert_eq!(worker.close(writer).status, Ok(translate(RawStatus(0)))); }
     if matches!(operation, "dcf-partial" | "dcf-flush" | "dcf-traversal" | "dcf-unknown") { assert!(worker.catalog().io().refused); }
-    if operation == "dcf-ambiguous-object" {
-        let mut selected = Some(key(116,6070));
-        assert!(matches!(MountedPhotoPlayback::open(&mut worker, &mut selected), Err(DcfError::AmbiguousObject(_))));
-        assert_eq!(selected, Some(key(116,6070)));
+    if matches!(operation, "dcf-ambiguous-object" | "dcf-jpg-thm" | "dcf-double-thm") {
+        let invalid = key(116, if operation == "dcf-double-thm" {6069} else {6070});
+        let mut selected = Some(invalid);
+        assert!(matches!(MountedPhotoPlayback::open(&mut worker, &mut selected), Err(DcfError::AmbiguousObject(key)) if key == invalid));
+        assert_eq!(selected, Some(invalid));
     }
     if operation == "dcf-writer" {
         let mut selected = Some(key(116,9999));

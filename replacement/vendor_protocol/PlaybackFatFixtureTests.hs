@@ -179,6 +179,7 @@ dcfFixture probe mformat mmd mcopy mdir mattrib root = do
       pairRaf = root </> "dcf-pair.raf"
       rawOnly = root </> "dcf-raw.raf"
       opaque = root </> "dcf-opaque.bin"
+      base "" name = "::/DCIM/" ++ name
       base directory name = "::/DCIM/" ++ directory ++ "/" ++ name
       -- Synthetic RAF with one bounded embedded JPEG and distinguishing tail.
       be32 :: Int -> B.ByteString
@@ -189,14 +190,15 @@ dcfFixture probe mformat mmd mcopy mdir mattrib root = do
                ("116_FUJI", "DSCF6071.JPG", jpg3), ("116_FUJI", "DSCF6067.JPG", jpg2),
                ("116_FUJI", "SND_6070.WAV", opaque), ("116_FUJI", "DSCF6068.JPG", jpg1),
                ("116_FUJI", "ALT_6070.RAF", pairRaf), ("116_FUJI", "BAD-6070.JPG", jpg2),
+               ("116_FUJI", "SND_6070", opaque), ("116_FUJI", "SND_6070.BACKUP", opaque),
                ("116_FUJI", "DSCF0000.JPG", jpg3), ("116_FUJI", "SND_7000.WAV", opaque),
-               ("100_MISC", "DSCF0002.JPG", jpg2), ("100_MISC", "DSCF6070.JPG", jpg3),
-               ("100_MISC", "DSCF0001.JPG", jpg1), ("115_MISC", "SND_4321.WAV", opaque),
-               ("NOTDCF", "DSCF9999.JPG", jpg3)]
+               ("100_miSc", "DSCF0002.JPG", jpg2), ("100_miSc", "dScf6070.jpg", jpg3),
+               ("100_miSc", "DSCF0001.JPG", jpg1), ("115_MISC", "SND_4321.WAV", opaque),
+               ("NOTDCF", "DSCF9999.JPG", jpg3), ("", "222NOTES", opaque)]
       paths = [base directory name | (directory, name, _) <- files]
-      directories = ["116_FUJI", "100_MISC", "115_MISC", "NOTDCF"]
+      directories = ["116_FUJI", "100_miSc", "115_MISC", "NOTDCF"]
       changed = map (uncurry base) [("116_FUJI","DSCF6069.RAF"),("116_FUJI","DSCF6070.JPG"),
-                                  ("116_FUJI","ALT_6070.RAF"),("116_FUJI","SND_6070.WAV")]
+                                  ("116_FUJI","ALT_6070.RAF"),("116_FUJI","SND_6070.WAV"),("116_FUJI","SND_6070")]
       inspect phase card = do
         forM_ directories $ \directory -> do
           listing <- runTool mdir ["-i", card, "-b", "::/DCIM/" ++ directory]
@@ -225,13 +227,13 @@ dcfFixture probe mformat mmd mcopy mdir mattrib root = do
   check "initial object members writable" (all ('R' `notElem`) flags)
   putStr =<< runTool probe ["dcf-protect", original, protected, jpg1, pairRaf, rawOnly, jpg3]
   protectedFlags <- inspect "dcf-protected" protected
-  check "mtools sees only all three paired members plus RAW-only protected"
+  check "mtools sees only four paired members plus RAW-only protected, excluding long backup and root file"
     (protectedFlags == [if p `elem` changed then sort ('R':f) else f | (p,f) <- zip paths flags])
   after <- B.readFile protected
   let onlyProtectionBits count actual = let differences = [(old,new) | (old,new) <- B.zip before actual, old /= new]
         in B.length before == B.length actual && length differences == count &&
            all (\(old,new) -> old .&. 1 == 0 && new == old .|. 1) differences
-  check "only four read-only metadata bits changed" (onlyProtectionBits 4 after)
+  check "only five read-only metadata bits changed" (onlyProtectionBits 5 after)
   putStr =<< runTool probe ["dcf-unprotect", protected, restored, jpg1, pairRaf, rawOnly, jpg3]
   restoredFlags <- inspect "dcf-restored" restored
   check "fresh independent reopening restored all exact baseline attributes" (restoredFlags == flags)
@@ -260,21 +262,25 @@ dcfFixture probe mformat mmd mcopy mdir mattrib root = do
   putStr =<< runTool probe ["dcf-unknown", original, unknownCard]
   check "unavailable refresh does not undo earlier confirmed write" . (== partial) =<< B.readFile unknownCard
   let collision = root </> "dcf-collision.img"
-      duplicate = root </> "dcf-duplicate.img"
       refused = root </> "dcf-collision-refused.img"
-      duplicateRefused = root </> "dcf-duplicate-refused.img"
   copyFile original collision
   _ <- runTool mmd ["-i", collision, "::/DCIM/116_MISC"]
   putStr =<< runTool probe ["dcf-ambiguous-directory", collision, refused]
   collisionBefore <- B.readFile collision
   check "numeric directory collision refused without writes" . (== collisionBefore) =<< B.readFile refused
-  copyFile original duplicate
-  _ <- runTool mcopy ["-i", duplicate, jpg3, base "116_FUJI" "ALT_6070.JPG"]
-  putStr =<< runTool probe ["dcf-ambiguous-object", duplicate, duplicateRefused]
-  duplicateBefore <- B.readFile duplicate
-  check "duplicate JPG identity refused without writes" . (== duplicateBefore) =<< B.readFile duplicateRefused
+  forM_ [("dcf-ambiguous-object", ["ALT_6070.JPG"]), ("dcf-jpg-thm", ["ABCD6070.THM"]),
+         ("dcf-double-thm", ["ABCD6069.THM", "EFGH6069.THM"])] $ \(operation, additions) -> do
+    let invalid = root </> (operation ++ "-input.img")
+        invalidRefused = root </> (operation ++ "-refused.img")
+    copyFile original invalid
+    forM_ additions $ \name -> do
+      _ <- runTool mcopy ["-i", invalid, jpg3, base "116_FUJI" name]
+      pure ()
+    putStr =<< runTool probe [operation, invalid, invalidRefused]
+    invalidBefore <- B.readFile invalid
+    check "duplicate JPG or invalid THM composition refused without writes" . (== invalidBefore) =<< B.readFile invalidRefused
   check "independent DCF source card remains unchanged" . (== before) =<< B.readFile original
-  putStrLn "independent DCF mtools: all 15 paths, lengths and complete bytes match; four exact metadata bits protected/restored, write/traversal partial one bit, flush-refused two bits, writer and ambiguity zero writes"
+  putStrLn "independent DCF mtools: all 18 paths, lengths and complete bytes match; 5 exact metadata bits protected/restored, long backup/root file untouched, write/traversal partial one bit, flush-refused two bits, writer and ambiguity/THM zero writes"
 
 main :: IO ()
 main = do

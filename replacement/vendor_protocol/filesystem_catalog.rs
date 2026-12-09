@@ -43,6 +43,9 @@ impl MediaPath {
     pub fn dcim(drive: Drive) -> Self { let mut path = Self::root(drive); path.units[..4].copy_from_slice(&[68,67,73,77]); path.length=4; path }
     pub fn drive(&self) -> Drive { self.drive }
     pub fn units(&self) -> &[u16] { &self.units[..usize::from(self.length)] }
+    pub(crate) fn equivalent(&self, other: &Self) -> bool {
+        self.drive == other.drive && self.length == other.length && self.units().iter().zip(other.units()).all(|(&a,&b)| fold(a) == fold(b))
+    }
     pub fn join(&self, name: &EntryName) -> Result<Self, CatalogError> {
         let mut path = *self; let mut start=usize::from(path.length);
         if start != 0 { if start == 260 { return Err(CatalogError::InvalidPath); } path.units[start]=47; start+=1; }

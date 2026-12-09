@@ -213,13 +213,13 @@ impl<'w, 'a, I: SectorIo> MountedPhotoPlayback<'w, 'a, I> {
         dcf::protect(self.worker, *self.selected, protected, cancelled)
     }
     pub fn selected_file(&mut self, path: &MediaPath, complete: impl FnOnce(FileCompletion)) -> Result<SelectedPhotoFile<'_, 'a, I>, DcfError> {
-        dcf::check_photo_member(self.worker.catalog(), *self.selected, path)?;
-        Ok(SelectedPhotoFile::select_path(self.worker, path, complete))
+        let path = dcf::photo_member_path(self.worker.catalog(), *self.selected, path)?;
+        Ok(SelectedPhotoFile::select_path(self.worker, &path, complete))
     }
     pub fn consume_member(&mut self, path: &MediaPath, issuer: &PlaybackDispatchOwner, source: PhotoSource,
         scratch: &mut [u8], admit: impl FnMut(PhotoReadOperation) -> bool, consume: impl FnMut(&[u8])) -> Result<ConsumedPhoto, BrowseError> {
-        dcf::check_photo_member(self.worker.catalog(), *self.selected, path)?;
-        consume_photo_path(self.worker, path, issuer, source, scratch, admit, consume)
+        let path = dcf::photo_member_path(self.worker.catalog(), *self.selected, path)?;
+        consume_photo_path(self.worker, &path, issuer, source, scratch, admit, consume)
     }
 }
 
