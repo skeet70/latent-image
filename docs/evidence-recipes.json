@@ -12609,5 +12609,90 @@
         "expected": 10
       }
     ]
+  },
+  {
+    "id": "E-PORTABLE-MOUNTED-PREPARED-QUALITY",
+    "claim": "The reviewed exact-source uncached host gate {{verdict}} across {{targets}} focused targets, including {{property_tests}} property-service and {{sector_tests}} sector-save tests. MountedOrdinaryApplication consumes actual ordinary admitted IMAGE QUALITY direct assignments to its own settings storage, quality then file type, and separately reads the retained port’s independently released effective quality and file type. The same prepared-output operation derives single JPEG for F/N, single RAF for RAW and one same-basename JPEG+RAF group for RAW+F/RAW+N; no caller selects the request, descriptor bank, basename or single/pair operation. In the actual CONT FAT16 fixture starting at 100-0007, N closes JPEG 0008. Stored RAW before release still closes JPEG 0009; after matched separate release the exact same immutable supplied members close RAF-only 0010. Released RAW+F closes both 0011 members, released F closes JPEG-only 0013, and released RAW+N closes both 0014 members. Missing applied snapshot, invalid effective file type or JPEG-required quality, missing required member, invalid required scatter or unsupported storage variant refuse before reservation, with no member admission, profile change or new PLAY key. An unrequested malformed RAF input is ignored in JPEG-only mode. Each complete output selects its actual saved numeric DCF object; a second-member RAW bypass at 0012 leaves only its primary and retains the earlier 0011 PLAY key, though primary close advances the numbering header. Independent mtools lists and extracts {{files}} exact files (including the original) matching their independently supplied bytes; actual PLAY traverses {{objects}} numeric objects including both complete pairs once each, without wrap. The independently verified retained header is 100-0014. A separate actual second-member RAW short write after a successful primary leaves Outstanding ownership, preserves the old PLAY key and refuses subsequent numbered save and mounted retirement.",
+    "scope": "Host-only ordinary mounted prepared-data member decision with independently released same-owner effective quality/file-type snapshot, actual stored property assignments, prepared save worker, retained settings header and grouped PLAY at independently reviewed source {{source_commit}}. The five ordinary quality rows follow FUJIFILM X-M1 Owner’s Manual BL03801-100, printed p.62 IMAGE QUALITY (https://dl.fujifilm-x.com/support/manual/x/fujifilm_xm1_manual_en.pdf). Separate owner-approved stock Session D E-BODY-B-STOCK-DCF-OBJECT-PLAYBACK-150 observed 116-6069 RAW-only, 116-6070 RAW+F same-stem JPG+RAF and 116-6071 F lone JPG, each one PLAY visit; E-BODY-B-STOCK-DCF-NUMBERING-150 separately observed lone RAW numbering. NORMAL and RAW+N are manual-scoped host cases, not Session D observations. The fixture reuses independently supplied FFmpeg JPEG and synthetic RAF container embedding a distinct JPEG on regular FAT16 media; configured JPEG geometry now consumes the same applied values instead of stored quality/file type. No firmware input, device, guest, target/ABI, sensor capture, RAW encoder or linked-image qualification.",
+    "notes": "Effective file type, not a quality-only inference, determines member obligation; JPEG-required effective quality must be F or N, and RAW-only ignores the cached JPEG quality. Validation covers required scatter lengths/count and supported Direct storage variant, not decode or quality/compression of externally prepared member bytes. Stored assignment and retained release remain separate; the trusted host configuration port supplies the release, not a recovered full IMAGE QUALITY menu dispatcher or stock timing. Neither primary-then-RAW ordering nor atomic pair durability, rollback, physical buffer handback or recovery is established. Partial primary close retains actual numbering/profile advance, independent of completed-group PLAY seed.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/test.log",
+      "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/verdict.json"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "88b8d6eef74187d7347054d78ef6bb91d8aa3b8c"
+      },
+      {
+        "name": "exit_status",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/run.json",
+        "pointer": [
+          "exit_status"
+        ],
+        "expected": 0
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 6 tests: 6 tests pass.",
+        "expected": 6
+      },
+      {
+        "name": "property_tests",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "test tests::image_size_scenario::ordinary_readiness_scenario::ordinary_render_scenario::real_open_picker_moves_drawn_selection_and_dual_output_waits_for_each_latch ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 38
+      },
+      {
+        "name": "sector_tests",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "test tests::prepared_pair_rechecks_late_numbered_group_and_folder_collisions ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 10
+      },
+      {
+        "name": "files",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": "independent prepared quality mtools: ",
+        "suffix": " exact files, ",
+        "expected": 10
+      },
+      {
+        "name": "objects",
+        "path": "private-data/scratch/QualityPreparedMembers/runs/20261209T071045Z-mounted-prepared-quality-evidence/result/test.log",
+        "operation": "decimal-between",
+        "prefix": " exact files, ",
+        "suffix": " numeric objects; original card unchanged and retained header 100-0014",
+        "expected": 8
+      }
+    ]
   }
 ]
