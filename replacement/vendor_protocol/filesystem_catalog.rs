@@ -274,6 +274,9 @@ impl<'a,I:SectorIo> Catalog<'a,I> {
 pub struct Scan<'s,'a,I:SectorIo> {catalog:&'s mut Catalog<'a,I>,cursor:Cursor,pattern:Pattern,filter:EntryFilter}
 impl<I:SectorIo> Scan<'_,'_,I> {
     pub fn next(&mut self)->Result<Option<Entry>,CatalogError> {while let Some(entry)=read_entry(self.catalog.io,&self.catalog.layout,&mut self.cursor)? {if self.filter.accepts(entry.attributes) && self.pattern.matches(&entry.name) {return Ok(Some(entry));}}Ok(None)}
+    // Metadata-only writes preserve directory order and the scan cursor.
+    pub(crate) fn protect_entry(&mut self, entry: Entry, protected: bool) -> Result<Entry, CatalogError> { self.catalog.protect_entry(entry, protected) }
+    pub(crate) fn resolve(&mut self, path: &MediaPath) -> Result<Entry, CatalogError> { self.catalog.resolve(path) }
     pub fn close(self) {}
     pub fn cancel(self) {}
 }

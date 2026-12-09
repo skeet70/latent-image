@@ -3,7 +3,7 @@ module Main (main) where
 
 import BootCard (FatKind (..), Volume (..), mountRom)
 import Control.Exception (bracket)
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Bits ((.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Char (isDigit, isSpace, toUpper)
@@ -90,13 +90,14 @@ geometryFields volume = map show
   [firstFat volume, rootLocation volume, dataStart volume, clusterSectors volume, clusterLimit volume, rootEntries volume]
 
 attributes :: FilePath -> FilePath -> [FilePath] -> IO [String]
-attributes mattrib card names = mapM one names
-  where
-    one name = do
-      output <- runTool mattrib ["-i", card, "-X", member name]
-      let flags = sort (map toUpper (filter (not . isSpace) output))
-      check ("mattrib returns attribute letters for " ++ name ++ ": " ++ output) (all (`elem` ("AHRS" :: String)) flags)
-      pure flags
+attributes mattrib card names = attributesAt mattrib card (map member names)
+
+attributesAt :: FilePath -> FilePath -> [FilePath] -> IO [String]
+attributesAt mattrib card paths = forM paths $ \path -> do
+  output <- runTool mattrib ["-i", card, "-X", path]
+  let flags = sort (map toUpper (filter (not . isSpace) output))
+  check ("mattrib returns attribute letters for " ++ path ++ ": " ++ output) (all (`elem` ("AHRS" :: String)) flags)
+  pure flags
 
 extractAll :: FilePath -> FilePath -> FilePath -> String -> [FilePath] -> IO ()
 extractAll mcopy root card phase names = forM_ names $ \name -> do
@@ -167,6 +168,114 @@ oneProtectionBit before after = do
   check "all other image bytes match" (B.drop (offset + 1) before == B.drop (offset + 1) after)
   pure offset
 
+dcfFixture :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
+dcfFixture probe mformat mmd mcopy mdir mattrib root = do
+  let original = root </> "dcf-original.img"
+      protected = root </> "dcf-protected.img"
+      restored = root </> "dcf-restored.img"
+      jpg1 = root </> "DSCF0001.JPG"
+      jpg2 = root </> "DSCF0002.JPG"
+      jpg3 = root </> "DSCF0003.JPG"
+      pairRaf = root </> "dcf-pair.raf"
+      rawOnly = root </> "dcf-raw.raf"
+      opaque = root </> "dcf-opaque.bin"
+      base directory name = "::/DCIM/" ++ directory ++ "/" ++ name
+      -- Synthetic RAF with one bounded embedded JPEG and distinguishing tail.
+      be32 :: Int -> B.ByteString
+      be32 value = B.pack [fromIntegral (value `div` (256 ^ (shift :: Int))) | shift <- [3,2,1,0]]
+      makeRaf jpeg tailByte = B.concat ["FUJIFILMCCD-RAW ", B.replicate (0x54 - 16) 0,
+        be32 160, be32 (B.length jpeg), B.replicate (160 - 0x5c) 0x67, jpeg, B.replicate 19 tailByte]
+      files = [("116_FUJI", "DSCF6069.RAF", rawOnly), ("116_FUJI", "DSCF6070.JPG", jpg1),
+               ("116_FUJI", "DSCF6071.JPG", jpg3), ("116_FUJI", "DSCF6067.JPG", jpg2),
+               ("116_FUJI", "SND_6070.WAV", opaque), ("116_FUJI", "DSCF6068.JPG", jpg1),
+               ("116_FUJI", "ALT_6070.RAF", pairRaf), ("116_FUJI", "BAD-6070.JPG", jpg2),
+               ("116_FUJI", "DSCF0000.JPG", jpg3), ("116_FUJI", "SND_7000.WAV", opaque),
+               ("100_MISC", "DSCF0002.JPG", jpg2), ("100_MISC", "DSCF6070.JPG", jpg3),
+               ("100_MISC", "DSCF0001.JPG", jpg1), ("115_MISC", "SND_4321.WAV", opaque),
+               ("NOTDCF", "DSCF9999.JPG", jpg3)]
+      paths = [base directory name | (directory, name, _) <- files]
+      directories = ["116_FUJI", "100_MISC", "115_MISC", "NOTDCF"]
+      changed = map (uncurry base) [("116_FUJI","DSCF6069.RAF"),("116_FUJI","DSCF6070.JPG"),
+                                  ("116_FUJI","ALT_6070.RAF"),("116_FUJI","SND_6070.WAV")]
+      inspect phase card = do
+        forM_ directories $ \directory -> do
+          listing <- runTool mdir ["-i", card, "-b", "::/DCIM/" ++ directory]
+          check "independent DCF directory listing retains every intended member"
+            (sort (map takeFileName (lines listing)) == sort [name | (d,name,_) <- files, d == directory])
+        forM_ files $ \(directory, name, source) -> do
+          let destination = root </> (phase ++ "-" ++ directory ++ "-" ++ name)
+          _ <- runTool mcopy ["-i", card, base directory name, destination]
+          expected <- B.readFile source
+          actual <- B.readFile destination
+          check ("independent exact DCF bytes " ++ phase ++ " " ++ directory ++ "/" ++ name) (actual == expected)
+        attributesAt mattrib card paths
+  B.writeFile pairRaf . (`makeRaf` 0x91) =<< B.readFile jpg2
+  B.writeFile rawOnly . (`makeRaf` 0x32) =<< B.readFile jpg3
+  B.writeFile opaque "ordinary opaque companion fixture, not a photo\n"
+  _ <- runTool mformat ["-i", original, "-C", "-t", "256", "-h", "4", "-n", "32", "-c", "1", "::"]
+  _ <- runTool mmd ["-i", original, "::/DCIM"]
+  forM_ directories $ \directory -> do
+    _ <- runTool mmd ["-i", original, "::/DCIM/" ++ directory]
+    pure ()
+  forM_ files $ \(directory, name, source) -> do
+    _ <- runTool mcopy ["-i", original, source, base directory name]
+    pure ()
+  before <- B.readFile original
+  flags <- inspect "dcf-initial" original
+  check "initial object members writable" (all ('R' `notElem`) flags)
+  putStr =<< runTool probe ["dcf-protect", original, protected, jpg1, pairRaf, rawOnly, jpg3]
+  protectedFlags <- inspect "dcf-protected" protected
+  check "mtools sees only all three paired members plus RAW-only protected"
+    (protectedFlags == [if p `elem` changed then sort ('R':f) else f | (p,f) <- zip paths flags])
+  after <- B.readFile protected
+  let onlyProtectionBits count actual = let differences = [(old,new) | (old,new) <- B.zip before actual, old /= new]
+        in B.length before == B.length actual && length differences == count &&
+           all (\(old,new) -> old .&. 1 == 0 && new == old .|. 1) differences
+  check "only four read-only metadata bits changed" (onlyProtectionBits 4 after)
+  putStr =<< runTool probe ["dcf-unprotect", protected, restored, jpg1, pairRaf, rawOnly, jpg3]
+  restoredFlags <- inspect "dcf-restored" restored
+  check "fresh independent reopening restored all exact baseline attributes" (restoredFlags == flags)
+  check "entire DCF card byte-exact after grouped unprotect" . (== before) =<< B.readFile restored
+  let writerCard = root </> "dcf-writer.img"
+      partialCard = root </> "dcf-partial.img"
+      flushCard = root </> "dcf-flush.img"
+      traversalCard = root </> "dcf-traversal.img"
+      unknownCard = root </> "dcf-unknown.img"
+  putStr =<< runTool probe ["dcf-writer", original, writerCard]
+  check "later member writer preflight leaves entire card unchanged" . (== before) =<< B.readFile writerCard
+  putStr =<< runTool probe ["dcf-partial", original, partialCard]
+  partial <- B.readFile partialCard
+  _ <- oneProtectionBit before partial
+  partialFlags <- inspect "dcf-partial" partialCard
+  check "partial failure truthfully leaves only actual first member readonly"
+    (partialFlags == [if p == base "116_FUJI" "DSCF6070.JPG" then sort ('R':f) else f | (p,f) <- zip paths flags])
+  putStr =<< runTool probe ["dcf-flush", original, flushCard]
+  flushBytes <- B.readFile flushCard
+  check "failed flush does not assert rollback of second metadata write" (onlyProtectionBits 2 flushBytes)
+  flushFlags <- inspect "dcf-flush" flushCard
+  check "failed flush leaves two actual members readonly, only one confirmed"
+    (flushFlags == [if p `elem` map (base "116_FUJI") ["DSCF6070.JPG", "SND_6070.WAV"] then sort ('R':f) else f | (p,f) <- zip paths flags])
+  putStr =<< runTool probe ["dcf-traversal", original, traversalCard]
+  check "second-scan read failure retains exact partial earlier write" . (== partial) =<< B.readFile traversalCard
+  putStr =<< runTool probe ["dcf-unknown", original, unknownCard]
+  check "unavailable refresh does not undo earlier confirmed write" . (== partial) =<< B.readFile unknownCard
+  let collision = root </> "dcf-collision.img"
+      duplicate = root </> "dcf-duplicate.img"
+      refused = root </> "dcf-collision-refused.img"
+      duplicateRefused = root </> "dcf-duplicate-refused.img"
+  copyFile original collision
+  _ <- runTool mmd ["-i", collision, "::/DCIM/116_MISC"]
+  putStr =<< runTool probe ["dcf-ambiguous-directory", collision, refused]
+  collisionBefore <- B.readFile collision
+  check "numeric directory collision refused without writes" . (== collisionBefore) =<< B.readFile refused
+  copyFile original duplicate
+  _ <- runTool mcopy ["-i", duplicate, jpg3, base "116_FUJI" "ALT_6070.JPG"]
+  putStr =<< runTool probe ["dcf-ambiguous-object", duplicate, duplicateRefused]
+  duplicateBefore <- B.readFile duplicate
+  check "duplicate JPG identity refused without writes" . (== duplicateBefore) =<< B.readFile duplicateRefused
+  check "independent DCF source card remains unchanged" . (== before) =<< B.readFile original
+  putStrLn "independent DCF mtools: all 15 paths, lengths and complete bytes match; four exact metadata bits protected/restored, write/traversal partial one bit, flush-refused two bits, writer and ambiguity zero writes"
+
 main :: IO ()
 main = do
   [probe, mformat, mmd, mcopy, mdir, mattrib, ffmpeg, exiftool] <- getArgs >>= mapM makeAbsolute
@@ -188,6 +297,7 @@ main = do
         invokeSelected operation input output target selected =
           runTool probe ([operation, input, output, "A:/DCIM/100_FUJI/" ++ target] ++ concatMap frameArgs selected)
     forM_ frames (makeFrame ffmpeg root)
+    when (expectedSpc == 1) $ dcfFixture probe mformat mmd mcopy mdir mattrib root
     forM_ saveFrames (makeCaptureFrame ffmpeg root)
     B.writeFile (root </> "NOTE.TXT") "independent non-JPEG marker\n"
     _ <- runTool mformat (["-i", original, "-C"] ++ formatArgs ++ ["::"])
@@ -237,7 +347,7 @@ main = do
     let added = map filename saveFrames
         savedNames = names ++ added
         verifySaved operation image phase = do
-          putStr =<< (if operation == "capture-save" then invokeCapture else invoke) operation original image saveFrames
+          putStr =<< (if operation `elem` ["capture-save", "capture-save-only"] then invokeCapture else invoke) operation original image saveFrames
           (savedBytes, savedVolume) <- mountFixture probe image
           check "saved media keeps the same parsed geometry" (savedVolume == volume)
           checkFatCopies savedBytes savedVolume
@@ -255,6 +365,7 @@ main = do
         captureControls = root </> "capture-controls.img"
         captureInterrupted = root </> "capture-interrupted.img"
     verifySaved "capture-save" captured "captured-by-output-lease"
+    when (expectedSpc == 1) $ verifySaved "capture-save-only" (root </> "capture-save-only.img") "capture-save-only"
     forM_ saveFrames $ \frame -> do
       let name = filename frame
           expected = root </> name

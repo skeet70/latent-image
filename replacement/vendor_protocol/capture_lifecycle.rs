@@ -309,7 +309,7 @@ impl<'owner, 'data, I: SectorIo, K: PartialEq, B: OrdinaryDevelopPort<'owner, 'd
     pub fn save<P: NumberProfile, C: Services + SessionContext, R: FnMut(MediaReport)>(
         &mut self, profile: &mut P, context: &mut C, report: R, cached_status: RawStatus,
     ) -> Result<CaptureSaveObservation, CaptureError> {
-        self.transaction.save(&mut self.application.numbering_owner(profile), context, report, cached_status)
+        self.application.save_capture(&mut self.transaction, profile, context, report, cached_status)
     }
 
     pub fn save_and_consume<P: NumberProfile, C: Services + SessionContext, R: FnMut(MediaReport),
