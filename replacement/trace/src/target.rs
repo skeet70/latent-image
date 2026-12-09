@@ -42,14 +42,32 @@ pub fn current_core() -> usize {
 #[cfg(not(target_arch = "arm"))]
 pub fn current_core() -> usize { 0 }
 
-/// The context of a caller that knows no task: the CPSR mode's interrupt code, else 0.
+/// Each core's ATCM, `[0x70000000, 0x70002000)`: record 1/2 program it at `0x18c4`/`0x118c4`
+/// (literal `0x70000000` at `0x1acc`/`0x11acc`, size 8 KiB) and load the mode SPs below the
+/// literal `0x70002000` at `0x1ad0`/`0x11ad0`. The loaders' IRQ entry (`0x40204`/`0xd0204`) runs
+/// handlers in SVC mode and moves the first level onto `0x70002000` (literal `0x40370`/`0xd0370`,
+/// load at `+0x250`), so an SVC caller on this window is in IRQ context; tasks run on RAM stacks.
+#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+const ATCM: core::ops::Range<u32> = 0x7000_0000..0x7000_2000;
+
+/// The context of a caller that knows no task: the CPSR mode's interrupt code (SVC on the ATCM
+/// IRQ stack counts as IRQ), else 0.
 #[cfg(target_arch = "arm")]
 pub fn mode_context() -> u8 {
     let cpsr: u32;
-    // SAFETY: reading CPSR has no side effects.
-    unsafe { core::arch::asm!("mrs {0}, cpsr", out(reg) cpsr, options(nomem, nostack, preserves_flags)) };
+    let sp: u32;
+    // SAFETY: reading CPSR and SP has no side effects.
+    unsafe {
+        core::arch::asm!("mrs {0}, cpsr", "mov {1}, sp", out(reg) cpsr, out(reg) sp, options(nomem, nostack, preserves_flags))
+    };
+    context_of(cpsr, sp)
+}
+
+#[cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+pub(crate) fn context_of(cpsr: u32, sp: u32) -> u8 {
     match cpsr & 0x1f {
         0x12 => context::IRQ,
+        0x13 if ATCM.contains(&sp) => context::IRQ,
         0x11 => context::FIQ,
         0x17 => context::ABORT,
         0x1b => context::UNDEFINED,
