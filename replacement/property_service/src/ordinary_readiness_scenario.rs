@@ -360,6 +360,93 @@ fn early_history_replay_is_explicit_ordered_and_stops_without_resetting_history(
 }
 
 #[test]
+fn readiness_requires_successful_current_history_replay_even_after_other_work_completes() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    let mut history = [[0x5a; 76]; 64];
+    let early = publication(0x82, 1);
+    history[0][..8].copy_from_slice(&early.notification_payload()[..8]);
+    let mut count = BufferedCount(1);
+    let inputs = TransportInputs::default();
+    let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0), &mut ports);
+    app.install_default();
+    assert!(app.acknowledge_render(ports.renderer.complete_next()));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), None, "installed callback and rendered view do not consume early history");
+
+    assert_eq!(app.replay_history(|_| unreachable!()).unwrap(), HistoryReplay { attempted: 1, first_failure: None });
+    let replay = completed_pump(app.step(&mut ports), accepted(0x82, 2, 0x80, None), &mut ports);
+    assert!(app.acknowledge_render(replay));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), Some(replay.epoch));
+
+    inputs.fail_post_at.set(Some(app.transport().post_attempts + 1));
+    assert_eq!(app.replay_history(|_| unreachable!()).unwrap(), HistoryReplay { attempted: 1, first_failure: Some(KernelStatus(-50)) });
+    posted(&mut app, publication(0x82, 2));
+    let later = completed_pump(app.step(&mut ports), accepted(0x82, 2, 0x80, None), &mut ports);
+    assert!(app.acknowledge_render(later));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), None, "unrelated work cannot erase an unresolved replay failure");
+
+    assert_eq!(app.replay_history(|_| unreachable!()).unwrap(), HistoryReplay { attempted: 1, first_failure: None });
+    let recovered = completed_pump(app.step(&mut ports), accepted(0x82, 2, 0x80, None), &mut ports);
+    assert!(app.acknowledge_render(recovered));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), Some(recovered.epoch));
+}
+
+#[test]
+fn early_input_after_replay_before_install_requires_replaying_the_enlarged_history() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    let mut history = [[0x5a; 76]; 64];
+    let mut count = BufferedCount(0);
+    let inputs = TransportInputs::default();
+    let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0), &mut ports);
+    posted(&mut app, publication(0x82, 1));
+    assert!(!app.acknowledge_render(ports.renderer.complete_next()));
+    assert_eq!(app.replay_history(|_| unreachable!()).unwrap(), HistoryReplay { attempted: 1, first_failure: None });
+    posted(&mut app, publication(0x82, 2));
+    app.install_default();
+    let first = completed_pump(app.step(&mut ports), accepted(0x82, 2, 0x80, None), &mut ports);
+    assert!(app.acknowledge_render(first));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), None);
+    assert_eq!(app.replay_history(|_| unreachable!()).unwrap(), HistoryReplay { attempted: 2, first_failure: None });
+    let replayed_first = completed_pump(app.step(&mut ports), accepted(0x82, 2, 0x80, None), &mut ports);
+    let replayed_second = completed_pump(app.step(&mut ports), accepted(0x82, 2, 0x80, None), &mut ports);
+    assert!(!app.acknowledge_render(replayed_first));
+    assert!(app.acknowledge_render(replayed_second));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), Some(replayed_second.epoch));
+    assert_eq!(app.transport().releases, 3, "preserve explicit source replay; do not deduplicate or auto-retry");
+}
+
+#[test]
+fn malformed_early_history_count_cannot_admit_readiness() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    let mut history = [[0x5a; 76]; 64];
+    let mut count = BufferedCount(65);
+    let inputs = TransportInputs::default();
+    let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0), &mut ports);
+    app.install_default();
+    assert!(app.acknowledge_render(ports.renderer.complete_next()));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), None);
+    assert_eq!(app.replay_history(|_| unreachable!()), Err(xm1_power_lifecycle::record_task43_application::InvalidHistoryCount(BufferedCount(65))));
+    assert_eq!(app.transport().post_attempts, 0);
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert_eq!(app.ready(), None);
+}
+
+#[test]
 fn failed_receive_copies_stale_notification_accounting_but_never_accepts_or_replays_it() {
     let mut banks = [0xa5; BANK_WINDOW];
     let mut previous = [0x5a; PREVIOUS_WINDOW];

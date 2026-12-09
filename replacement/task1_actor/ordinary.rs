@@ -266,12 +266,12 @@ impl<'a, Q: ApplicationTransport, S: controller::Services> OrdinaryApplication<'
         } else { false }
     }
 
-    /// An observed unheld block after the real pending scan, matched with
-    /// independent acknowledgement of this work epoch's renderer request.
+    /// Current initialization history replayed, pending work scanned and
+    /// unheld receive blocked, with the independent current render receipt.
     pub fn ready(&self) -> Option<WorkEpoch> {
         let gate = self.ingress.gate();
-        (self.ingress.active() && self.blocked_unheld && self.eligible && self.acknowledged
-            && gate.issued == gate.consumed).then_some(self.epoch)
+        (self.ingress.active() && self.ingress.history_complete() && self.blocked_unheld && self.eligible
+            && self.acknowledged && gate.issued == gate.consumed).then_some(self.epoch)
     }
 
     fn input(&self) -> ReceivedInput<'_> {
