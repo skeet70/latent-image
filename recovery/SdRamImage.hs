@@ -7,7 +7,7 @@ module SdRamImage
   ( OfficialDat, officialFirmware, readOfficialDat, officialDatSha256
   , Component (..), Refusal (..), refusalText, Admitted (..), admitInput
   , MarkerStub, readMarkerStub, Mechanism (..)
-  , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), SdRamImage (..)
+  , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), bankRecord, SdRamImage (..)
   , composeSdRamImage, renderImage, powerHoldSystemConfig, byteDifferences
   , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, codeDifferences
   ) where
@@ -51,8 +51,11 @@ readOfficialDat path = do
   H.ensure (digest == officialDatSha256) "official DAT is not the pinned X-M1 1.50 FWUP0002.DAT"
   pure (OfficialDat firmware)
 
--- | The media windows an input may change.
-data Component = BootRecords | LoaderA | LoaderB | Image4 | Image5 | BankRecordWindow
+-- | The media windows an input may change; the image places each from the input except the boot records, since (a0)
+-- runs the stock record. The plain image runs from its placement: image 4's plain-image loader `0x6a9844` reads
+-- segment 6 from NAND only when the preloaded-flag getter `0x657184` returns 0, and otherwise (`0x6a98b8`) only
+-- advances its load cursor (image-4 bytes, `lz/id4.dis`).
+data Component = BootRecords | LoaderA | LoaderB | Image4 | Image5 | PlainImageWindow | BankRecordWindow
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 data Refusal
@@ -69,7 +72,7 @@ refusalText refusal = case refusal of
   RestoreListsDiffer -> "input DAT restore lists differ from the official DAT"
   MainLengthDiffers -> "input DAT main range length differs from the official DAT"
   MissingWindow component -> "official section table lacks the " ++ show component ++ " window"
-  MediaOutsideComponents offset -> "input DAT differs from the official DAT at media " ++ hex offset ++ ", outside the boot records, loaders A and B, images 4 and 5 and the bank record"
+  MediaOutsideComponents offset -> "input DAT differs from the official DAT at media " ++ hex offset ++ ", outside the boot records, loaders A and B, images 4 and 5, the plain image and the bank record"
   where hex = U.showHexWord . fromIntegral
 
 data Admitted = Admitted
@@ -89,6 +92,7 @@ componentWindow firmware component = case component of
   LoaderB -> segmentWindow firmware CompanionKernel
   Image4 -> segmentWindow firmware Application4
   Image5 -> segmentWindow firmware Application5
+  PlainImageWindow -> segmentWindow firmware PlainImage
   BankRecordWindow -> Just (fromIntegral L.recordFlash, fromIntegral (L.recordFlash + L.recordBlocks*L.blockBytes))
 
 firstDifference :: B.ByteString -> B.ByteString -> Maybe Int

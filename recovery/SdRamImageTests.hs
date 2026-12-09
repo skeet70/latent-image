@@ -1,14 +1,18 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Admission of an input DAT against a reference, on synthetic containers whose section tables
--- place every component in its own 128 KiB window, and the RAM-dump code comparison.
+-- place every component in its own 128 KiB window, the bank record checks at the layout's
+-- reservation, and the RAM-dump code comparison.
 module Main where
 
+import Control.Exception (IOException, try)
 import Control.Monad (unless)
 import Data.Bits (complement)
 import qualified Data.ByteString as B
+import Data.Maybe (isNothing)
 import Data.Word (Word32)
 import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.Layout as L
+import qualified Replacement.FixedImage.Record as R
 import RecoveryFirmware (Firmware, readFirmware)
 import SdRamImage
 import System.Environment (getEnv)
@@ -68,7 +72,7 @@ main = do
   resource <- admitted "resource-2.DAT" (flip' 0xc0010 media)
   expect "a resource-2 difference is refused" (changed resource == Left (MediaOutsideComponents 0xc0010))
   plain <- admitted "plain.DAT" (flip' 0x1a0004 (flip' 0x160010 media))
-  expect "a plain-image difference is refused beside an admitted one" (changed plain == Left (MediaOutsideComponents 0x1a0004))
+  expect "a plain-image difference is admitted beside an image difference" (changed plain == Right [Image4,PlainImageWindow])
   table <- admitted "table.DAT" (flip' 0x140300 media)
   expect "a section-table difference is refused" (changed table == Left (MediaOutsideComponents 0x140300))
   config <- admitted "config.DAT" (flip' 0x100 media)
@@ -77,8 +81,30 @@ main = do
   expect "a difference after the bank window is refused" (changed beyond == Left (MediaOutsideComponents 0xa60000))
   identity <- admitInput reference <$> load directory "identity.DAT" (put 0x10 (B.singleton 1) (container media))
   expect "a container identity difference is refused" (changed identity == Left (ContainerHeaderDiffers 0x10))
+  bankRecords
   codeComparison
   putStrLn "sd-ram-image tests passed"
+
+-- | A 256-byte body under a record header in an otherwise erased window.
+bankRecords :: IO ()
+bankRecords = do
+  let body = B.pack (map fromIntegral [0 .. 255 :: Int])
+      size = L.headerBytes + fromIntegral (B.length body)
+      record base end bytes = B.concat (map U.putWord32 [L.recordMagic, base, size, R.crc32 bytes, 7, base + size, end, 0]) <> bytes
+      erased = B.replicate 4096 0xff
+      accepted = record L.imageBase L.imageLimit body
+      refused name window = do
+        result <- try (bankRecord window) :: IO (Either IOException (Maybe BankRecord))
+        expect name (either (const True) (const False) result)
+  found <- bankRecord (accepted <> erased)
+  expect "a record at the layout's base with BSS to its limit is read"
+    (fmap bankLoad found == Just L.imageBase && fmap bankBssEnd found == Just L.imageLimit && fmap bankLength found == Just size)
+  none <- bankRecord erased
+  expect "an erased window holds no record" (isNothing none)
+  refused "a record loading at the superseded base 0xa9b880 is refused" (record 0xa9b880 (0xa9b880 + size) body <> erased)
+  refused "BSS past the layout's limit is refused" (record L.imageBase (L.imageLimit + 4) body <> erased)
+  refused "a body that differs from its CRC is refused" (B.init accepted <> B.singleton 0 <> erased)
+  refused "a byte after the record is refused" (accepted <> B.singleton 0 <> erased)
 
 -- | An image with a bank record of 0x40 bytes at `imageBase` and two decomp function rows.
 codeComparison :: IO ()
