@@ -45,6 +45,81 @@ fn write_new(path: &str, bytes: &[u8]) {
     fs::OpenOptions::new().create_new(true).write(true).open(path).unwrap().write_all(bytes).unwrap();
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CloseObservation {
+    Begin(BeginOutcome),
+    Dispatch(DispatchOutcome),
+    Delivery(DeliveryOutcome),
+}
+#[derive(Clone, Copy, Debug)]
+enum BeginOutcome { Refused, Published, PublicationRefused }
+#[derive(Clone, Copy, Debug)]
+enum DispatchOutcome { Deferred, Rejected, Published, PublicationRefused }
+#[derive(Clone, Copy, Debug)]
+enum DeliveryOutcome { Consumed, Refused(ReceiptRefusal) }
+#[derive(Clone, Copy)]
+struct CloseEvent { observation: CloseObservation, phase: ShutdownPhase }
+
+struct CloseDiagnostics {
+    events: [Option<CloseEvent>; 4],
+    capacity: usize,
+    retained: usize,
+    dropped: usize,
+}
+impl CloseDiagnostics {
+    fn new(capacity: usize) -> Self {
+        assert!((1..=4).contains(&capacity));
+        Self { events: [None; 4], capacity, retained: 0, dropped: 0 }
+    }
+    fn record(&mut self, observation: CloseObservation, phase: ShutdownPhase) {
+        if self.retained < self.capacity {
+            self.events[self.retained] = Some(CloseEvent { observation, phase });
+            self.retained += 1;
+        } else {
+            self.dropped += 1;
+        }
+    }
+    fn begin<E>(&mut self, result: &Option<ClosePublication<E>>, phase: ShutdownPhase) {
+        let outcome = match result {
+            None => BeginOutcome::Refused,
+            Some(publication) if publication.continuation.is_ok() => BeginOutcome::Published,
+            Some(_) => BeginOutcome::PublicationRefused,
+        };
+        self.record(CloseObservation::Begin(outcome), phase);
+    }
+    fn dispatch(&mut self, result: &RecordingDispatch<'_>, phase: ShutdownPhase) {
+        let outcome = match result {
+            RecordingDispatch::Deferred(_) => DispatchOutcome::Deferred,
+            RecordingDispatch::Rejected { .. } => DispatchOutcome::Rejected,
+            RecordingDispatch::AcknowledgementPublished(Ok(())) => DispatchOutcome::Published,
+            RecordingDispatch::AcknowledgementPublished(Err(_)) => DispatchOutcome::PublicationRefused,
+        };
+        self.record(CloseObservation::Dispatch(outcome), phase);
+    }
+    fn delivery(&mut self, result: &Result<(), xm1_power_lifecycle::application_close::RejectedReceipt<'_>>, phase: ShutdownPhase) {
+        let outcome = match result {
+            Ok(()) => DeliveryOutcome::Consumed,
+            Err(refused) => DeliveryOutcome::Refused(refused.reason),
+        };
+        self.record(CloseObservation::Delivery(outcome), phase);
+    }
+    fn write(&self, path: &str) {
+        let mut output = fs::OpenOptions::new().create_new(true).write(true).open(path).unwrap();
+        writeln!(output, "clock=none retained={} dropped={} complete={}", self.retained, self.dropped, self.dropped == 0).unwrap();
+        for (index, event) in self.events[..self.retained].iter().enumerate() {
+            let event = event.unwrap();
+            write!(output, "owner=1 operation={} ", index + 1).unwrap();
+            match event.observation {
+                CloseObservation::Begin(outcome) => write!(output, "begin {outcome:?}").unwrap(),
+                CloseObservation::Dispatch(outcome) => write!(output, "dispatch {outcome:?}").unwrap(),
+                CloseObservation::Delivery(DeliveryOutcome::Consumed) => write!(output, "delivery Consumed").unwrap(),
+                CloseObservation::Delivery(DeliveryOutcome::Refused(reason)) => write!(output, "delivery Refused({reason:?})").unwrap(),
+            }
+            writeln!(output, " {:?}", event.phase).unwrap();
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Event {
     SettingsRead,
@@ -878,7 +953,8 @@ fn reject_foreign_release<'id>(receipt: ReleaseReceipt<'id>, seed_path: &str, me
 }
 
 
-fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut OwnedQueue<'id, '_>, scenario: &str, args: &[String]) -> Option<BarrierCompletion<'id>> {
+fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut OwnedQueue<'id, '_>, scenario: &str, args: &[String],
+    diagnostics: &mut Option<CloseDiagnostics>) -> Option<BarrierCompletion<'id>> {
     assert_eq!(application.phase(), ShutdownPhase::Saving);
     assert!(queue.receipt.is_none());
     if scenario == "post-refused" {
@@ -911,6 +987,7 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
         _ => Recording::new(0,0),
     };
     let mut result = request.receive(&mut recording, queue);
+    if let Some(sink) = diagnostics { sink.dispatch(&result, application.phase()); }
     if matches!(scenario, "output-deferred" | "continuation-deferred") {
         let RecordingDispatch::Deferred(request) = result else { panic!("busy continuation did not defer") };
         assert_eq!(request.token(), token);
@@ -922,6 +999,7 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
         recording.set_state(Controller::Output, 0);
         recording.set_state(Controller::Continuation, 0);
         result = request.receive(&mut recording, queue);
+        if let Some(sink) = diagnostics { sink.dispatch(&result, application.phase()); }
     }
     if scenario == "recording-rejected" {
         let RecordingDispatch::Rejected { request, error } = result else { panic!("invalid controller not rejected") };
@@ -956,7 +1034,9 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
         reject_foreign_receipt(receipt, early.completion, &args[4], &args[5])
     } else { (receipt, early.completion) };
     assert_eq!(application.phase(), ShutdownPhase::Saving);
-    application.receive(receipt).unwrap();
+    let delivered = application.receive(receipt);
+    if let Some(sink) = diagnostics { sink.delivery(&delivered, application.phase()); }
+    delivered.unwrap();
     assert_eq!(application.phase(), ShutdownPhase::Waiting);
     assert!(queue.receipt.is_none() && queue.request.is_none());
     println!("typed selector-zero coverage ignores unrelated same-opcode Snapshot; 93e7 publication remained Saving until one consuming delivery, now Waiting; not final shutdown/durability");
@@ -1009,7 +1089,11 @@ fn change_settings_and_card<'s, 'a>(settings: &'s mut settings::Storage<'a>, ima
 }
 
 fn close(args: &[String]) {
-    assert_eq!(args.len(), 13);
+    assert!(matches!(args.len(), 13 | 16));
+    let mut diagnostics = if args.len() == 16 {
+        assert_eq!(args[13], "--diagnostics");
+        Some(CloseDiagnostics::new(args[14].parse().unwrap()))
+    } else { None };
     let scenario = args[1].as_str();
     let changed = match scenario {
         "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" | "retirement-unresolved" |
@@ -1027,6 +1111,7 @@ fn close(args: &[String]) {
     let extra_refused = scenario == "extra-refused";
     let post_refused = matches!(scenario, "post-refused" | "wire-post-refused");
     let wire = scenario.starts_with("wire-");
+    assert!(diagnostics.is_none() || !wire);
     let mut image = regular_file(&args[2]);
     assert_eq!(image.len(), 16 * 1024 * 1024);
     let jpeg = regular_file(&args[3]);
@@ -1098,8 +1183,10 @@ fn close(args: &[String]) {
         close_and_request(&mut shutdown, TransitionToken(1), &mut area2_owner, settings.backend(), VERSION,
             &mut service, &mut entry, commit_extra, &mut port, completion)
     } else {
-        application.begin(TransitionToken(1), &mut area2_owner, settings.backend(), VERSION,
-            &mut service, &mut entry, commit_extra, &mut queue)
+        let result = application.begin(TransitionToken(1), &mut area2_owner, settings.backend(), VERSION,
+            &mut service, &mut entry, commit_extra, &mut queue);
+        if let Some(sink) = &mut diagnostics { sink.begin(&result, application.phase()); }
+        result
     }.unwrap();
     let event_count = events.borrow().len();
     let duplicate = || -> CommitOutcome { panic!("duplicate close reached extra commit") };
@@ -1133,7 +1220,7 @@ fn close(args: &[String]) {
     if wire {
         assert_eq!(shutdown.phase(), ShutdownPhase::Saving);
     } else {
-        let accepted = receive_close(&mut application, &mut queue, scenario, args);
+        let accepted = receive_close(&mut application, &mut queue, scenario, args, &mut diagnostics);
         let receipt_attempts = events.borrow().iter().filter(|event| matches!(event, Event::ReceiptPublish(..))).count();
         assert_eq!(receipt_attempts, usize::from(!matches!(scenario,"post-refused" | "recording-rejected")));
         match application.into_barrier() {
@@ -1165,6 +1252,7 @@ fn close(args: &[String]) {
     write_new(&args[7], &medium.banks);
     write_new(&args[8], settings::retained_header(settings));
     write_new(&args[10], extra_banks.as_flattened());
+    if let Some(sink) = diagnostics { sink.write(&args[15]); }
 }
 
 fn readback(args: &[String]) {
