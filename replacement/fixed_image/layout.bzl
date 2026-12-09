@@ -8,13 +8,14 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 """
 
 # The body-B candidate C1: its trace block (XM1_TRACE, 0x6140 bytes), hooks, the `-c1-stubs`
-# counting stubs and the persistence lock (`replacement/persistence_guard`). Measured on the linked
-# `saclac-image-c1` at 0x7000: 0xb0 bytes left below the image-5 base; the 143 stubs (20 bytes
-# each) and their counting routine need 0xb6c more, so 0x7c00; the lock overflowed that by 0xd90
-# on `-c1-stubs`, so 0x8c00, rounded to 1 KiB. Every C1 variant links under this one shift.
-# Re-measure when the C1 hooks change.
+# counting stubs and the persistence lock (`replacement/persistence_guard`, with two 512-byte guard
+# stacks). Measured on the linked `saclac-image-c1` at 0x7000: 0xb0 bytes left below the image-5
+# base; the 143 stubs (20 bytes each) and their counting routine need 0xb6c more, so 0x7c00; the
+# lock overflowed that by 0xd90 on `-c1-stubs`, so 0x8c00; its guard stacks overflowed that by
+# 0x510, so 0x9400, rounded to 1 KiB. Every C1 variant links under this one shift. Re-measure when
+# the C1 hooks change.
 LAYOUT_SHIFTS = {
-    "c1": 0x8c00,
+    "c1": 0x9400,
 }
 
 def _layout_setting_impl(_ctx):
