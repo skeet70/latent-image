@@ -13,7 +13,12 @@ use xm1_saclac_interface::{
     LensDcOperation, LensDcRequest, LensEffect, ParameterValue, Statistics, StatisticsRequest,
 };
 
-use super::{EmulatorOnly, LensDriveRefused, PeerError, PeerPorts};
+use xm1_saclac_shared::stock::{Guest, Machine};
+
+use super::{
+    EmulatorOnly, LensDriveRefused, LensPresence, LensPresenceSource, LenslessAccess, PeerError, PeerPorts, StockLensWords,
+    LENS_WORDS,
+};
 
 static MARKER: u32 = 1;
 static UNMARKED: u32 = 0;
@@ -139,8 +144,119 @@ fn lens_reaching_requests_are_not_posted_without_the_emulator_marker() {
 }
 
 #[test]
+fn lensless_policy_resamples_and_refuses_present_or_unknown_lens_effects() {
+    use core::cell::Cell;
+    struct Presence { value: Cell<LensPresence>, samples: Cell<usize> }
+    impl LensPresenceSource for &Presence {
+        fn presence(&self) -> LensPresence {
+            self.samples.set(self.samples.get() + 1);
+            self.value.get()
+        }
+    }
+    let presence = Presence { value: Cell::new(LensPresence::Unknown), samples: Cell::new(0) };
+    let kernel = saclac_task();
+    let cx = kernel.task().unwrap();
+    let mut ports = PeerPorts::new(&cx, LenslessAccess::new(&MARKER, &presence).unwrap());
+    for (index, state) in [LensPresence::Unknown, LensPresence::Absent, LensPresence::Present,
+        LensPresence::Unknown, LensPresence::Absent].into_iter().enumerate() {
+        presence.value.set(state);
+        let before = posts(&kernel).len();
+        Statistics::request(&mut ports, StatisticsRequest {
+            operation: xm1_saclac_interface::StatisticsOperation::Request0c,
+            parameters: stock::parameters(&[]), completions: &[],
+        }).unwrap();
+        let direct = LensDc::request(&mut ports, LensDcRequest {
+            operation: LensDcOperation::Request07, parameters: stock::parameters(&[0; 24]), completions: &[],
+        });
+        let bridge = ImgDc::request(&mut ports, ImgDcRequest {
+            operation: ImgDcOperation::Request2e, parameters: stock::parameters(&[0; 44]), completions: &[],
+        });
+        let unclassified = Flash::request(&mut ports, FlashRequest {
+            operation: FlashOperation::Request0d, parameters: stock::parameters(&[0; 8]), completions: &[],
+        });
+        assert_eq!(presence.samples.get(), (index + 1) * 3);
+        if state == LensPresence::Absent {
+            assert_eq!([direct, bridge, unclassified], [Ok(()); 3]);
+            let reference = saclac_task();
+            let reference_context = reference.task().unwrap();
+            let mut base = PeerPorts::new(&reference_context, emulator_only());
+            Statistics::request(&mut base, StatisticsRequest {
+                operation: xm1_saclac_interface::StatisticsOperation::Request0c,
+                parameters: stock::parameters(&[]), completions: &[],
+            }).unwrap();
+            LensDc::request(&mut base, LensDcRequest {
+                operation: LensDcOperation::Request07, parameters: stock::parameters(&[0; 24]), completions: &[],
+            }).unwrap();
+            ImgDc::request(&mut base, ImgDcRequest {
+                operation: ImgDcOperation::Request2e, parameters: stock::parameters(&[0; 44]), completions: &[],
+            }).unwrap();
+            Flash::request(&mut base, FlashRequest {
+                operation: FlashOperation::Request0d, parameters: stock::parameters(&[0; 8]), completions: &[],
+            }).unwrap();
+            assert_eq!(&posts(&kernel)[before..], &posts(&reference));
+        } else {
+            assert_eq!(direct, Err(PeerError::LensSafetyContract(LensEffect::DirectDrive)));
+            assert_eq!(bridge, Err(PeerError::LensSafetyContract(LensEffect::DriveThroughImageBridge)));
+            assert_eq!(unclassified, Err(PeerError::LensSafetyContract(LensEffect::Unclassified)));
+            assert_eq!(posts(&kernel).len(), before + 1);
+        }
+    }
+}
+
+#[test]
 fn only_a_marker_of_one_grants_lens_access() {
+    struct Absent;
+    impl LensPresenceSource for Absent {
+        fn presence(&self) -> LensPresence { LensPresence::Absent }
+    }
     assert!(EmulatorOnly::new(&UNMARKED).is_none());
+    assert!(LenslessAccess::new(&UNMARKED, Absent).is_none());
+}
+
+/// Synthetic guest memory holding only the two S1-gate lens words; any other access fails.
+struct LensWordMemory { words: [u32; 2], reads: core::cell::Cell<[usize; 2]> }
+
+impl Machine for LensWordMemory {
+    fn read_u8(&self, address: u32) -> u8 { panic!("byte read at {address:#x}") }
+    fn read_u16(&self, address: u32) -> u16 { panic!("halfword read at {address:#x}") }
+    fn read_u32(&self, address: u32) -> u32 {
+        let index = LENS_WORDS.iter().position(|&word| word == address).unwrap_or_else(|| panic!("word read at {address:#x}"));
+        let mut reads = self.reads.get();
+        reads[index] += 1;
+        self.reads.set(reads);
+        self.words[index]
+    }
+    fn write_u8(&mut self, address: u32, _: u8) { panic!("write at {address:#x}") }
+    fn write_u32(&mut self, address: u32, _: u32) { panic!("write at {address:#x}") }
+    fn enter(&self, address: u32, _: &[usize]) -> u32 { panic!("entry {address:#x}") }
+}
+
+#[test]
+fn stock_lens_words_are_absent_only_when_both_read_zero() {
+    assert_eq!(LENS_WORDS, [0x0094_4580 + 0xbf54, 0x0094_4580 + 0xbf88]);
+    for (words, expected) in [
+        ([0, 0], LensPresence::Absent),
+        // The Viltrox-mounted Run-3 body capture.
+        ([1, 0], LensPresence::Present),
+        ([0, 1], LensPresence::Present),
+        ([1, 1], LensPresence::Present),
+        ([2, 0], LensPresence::Unknown),
+        ([0, 2], LensPresence::Unknown),
+        ([1, u32::MAX], LensPresence::Unknown),
+        ([u32::MAX, 0], LensPresence::Unknown),
+    ] {
+        let source = StockLensWords(LensWordMemory { words, reads: Default::default() });
+        assert_eq!(source.presence(), expected, "{words:x?}");
+        assert_eq!(source.0.reads.get(), [1, 1], "{words:x?}: each sample reads both words once");
+        assert_eq!(source.presence(), expected, "{words:x?}");
+        assert_eq!(source.0.reads.get(), [2, 2], "{words:x?}: each sample rereads both words");
+    }
+}
+
+#[test]
+fn the_stock_source_and_its_policy_add_no_state_over_guest() {
+    assert_eq!(core::mem::size_of::<StockLensWords<Guest>>(), 0);
+    assert_eq!(core::mem::size_of::<LenslessAccess<StockLensWords<Guest>>>(), 0);
 }
 
 #[test]

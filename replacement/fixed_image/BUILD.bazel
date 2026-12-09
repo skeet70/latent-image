@@ -20,7 +20,7 @@ genrule(
 
 haskell_library(
     name = "contract",
-    srcs = ["Replacement/FixedImage/Layout.hs", "Replacement/FixedImage/Record.hs", ":layout-values"],
+    srcs = ["Replacement/FixedImage/Layout.hs", "Replacement/FixedImage/LensPolicy.hs", "Replacement/FixedImage/Record.hs", ":layout-values"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = ["//host:base", "//host:bytestring", "//host:update-container"],
