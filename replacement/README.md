@@ -863,6 +863,14 @@ Scope: Host-only ordinary logical menu resource selection at fea17ab54c3330641e7
 
 <!-- /evidence-record E-PORTABLE-ORDINARY-PICKER-CATALOG -->
 
+<!-- evidence-record E-PORTABLE-ORDINARY-MENU-CPU-DRAW -->
+
+E-PORTABLE-ORDINARY-MENU-CPU-DRAW: The combined portable gate passed on 13 uncached host targets, including 102 render-command tests. The text-only ordinary panel backend consumes actual composed menu commands using typed catalog text, explicit language/variant and the owned Rust font engine, paints clipped glyph masks and palette alpha into an opaque RGBA panel, and feeds the existing exact publisher. An independently constructed CRLF bitmap font and two catalogs check every 720x480 output pixel, nonzero bearing/advance, clipped glyph, alpha blending, disabled and selected styling and failure nonpublication. The real ordinary IMAGE SIZE actor across sparse/hidden/disabled/scrolled rows emits the expected catalog IDs, renders actual distinct glyphs, submits independently expected complete panel pixels and receives the exact readiness acknowledgement.
+
+Scope: Host-only ordinary text/fill/clip command execution at ada89ab0bb296725daa2443d05f69487d3d251aa with caller-provided compatible font, baseline, layout, palette, language, variant and bounded scratch.
+
+<!-- /evidence-record E-PORTABLE-ORDINARY-MENU-CPU-DRAW -->
+
 <!-- evidence-record E-PORTABLE-CAPTURE-OUTPUT-SETTINGS -->
 
 E-PORTABLE-CAPTURE-OUTPUT-SETTINGS: The 18 portable property-service tests and 10 menu-value tests passed, including four capture-output scenarios; the Power host core build passed. The ordinary IMAGE SIZE consumer changed the offered pair from size/aspect (0,1) to (0,2), an aspect-only change, and a fresh settings backing reopened the persisted pair. Stored property reads flowed through the reverse Stored-to-Effective conversion using the same first-match table API as the menu consumer; the seeded NORMAL quality stored code 1 projected to effective code 0, and the file type was preserved. The ordinary output refresh queried availability in aspect, quality, file type, size order. In the non-RAW-only case the working size/quality/aspect tuple was (0,0,2); in RAW-only mode the cached tuple (2,1,3) replaced the working tuple before the size availability query, which considered the cached size 2. Snapshots copied the actual working size, quality and aspect in that order, not menu cells; repeating the refresh preserved the tuple. When size availability refused the candidate, both modes used preferred size 1 if provided; when unavailable with no preference, the non-RAW-only size remained its previous working code 8 and RAW-only retained cached size 2. The other tuple members stayed respectively (0,2) and (1,3), and persisted size/aspect remained (0,2). An unchanged IMAGE SIZE choice and an unoffered row left the body bytes unchanged, with rejection making no body write; a fresh backing produced (0,0,1). The body-write refusal scenario reported both assignments accepted live at (0,2) and both storage requests failed with the modeled refused status, leaving retained body bytes unchanged. Cold reopen read the old pair (0,1), yielding (0,0,1), not the rejected new aspect.
@@ -1179,6 +1187,22 @@ E-PORTABLE-MOUNTED-PHOTO-RENDER-OWNER: The combined mounted quality, selected de
 Scope: Host-only mounted ordinary application at 6b4a6bdb95ac3ddf79f469d32c6ed708cb57c9d0 with a restricted selected-member reader, trusted software codec and one shared logical publisher. Caller explicitly chooses the member and source; frame identity binds canonical path, DCF object, source, dimensions and declared embedded extent. The synthetic FAT16 fixture inputs are externally prepared FFmpeg JPEGs and a synthetic RAF container; the independent coefficient fixture checks all output pixels, not merely metadata.
 
 <!-- /evidence-record E-PORTABLE-MOUNTED-PHOTO-RENDER-OWNER -->
+
+<!-- evidence-record E-PORTABLE-EXPLICIT-PHOTO-ORIENTATION -->
+
+E-PORTABLE-EXPLICIT-PHOTO-ORIENTATION: The combined portable gate passed on 13 uncached host targets. Explicit encoded-order or metadata orientation is now part of selected original JPG and RAF embedded rendering. Independent nonsquare pixel grids check all eight EXIF transforms; the actual mounted application decodes EXIF-6 JPG and EXIF-8 embedded RAF and presents exact transformed pixels on both logical surfaces, with encoded dimensions, canonical selected identity and distinct rendered geometry/orientation in each exact receipt. Missing, invalid or unreadable orientation is refused in metadata mode; encoded order remains independently available.
+
+Scope: Host-only selected media and logical renderer at ada89ab0bb296725daa2443d05f69487d3d251aa. The transform is an allocation-free view over the exact decoded RGB8 buffer; trusted selected codec obtains the metadata from the already admitted encoded member.
+
+<!-- /evidence-record E-PORTABLE-EXPLICIT-PHOTO-ORIENTATION -->
+
+<!-- evidence-record E-PORTABLE-SELECTED-MOV-PACKETS -->
+
+E-PORTABLE-SELECTED-MOV-PACKETS: The combined portable gate passed on 13 uncached host targets. The selected movie reader admits checked self-contained sample tables and delivers independent track packet cursors, exact bytes and decode/presentation times in each track timescale. Independent ffprobe and mtools compare 14 and 14 AVC packets and 44 and 47 PCM packets in two distinct mounted MOVs, with exact offsets, sizes, durations and sync flags; explicit re-selection repeats the first stream. Invalid extents, unsupported edit/composition records, truncated files and wrong selections refuse rather than synthesize a packet; the full FAT medium remains unchanged.
+
+Scope: Read-only ordinary host MOV packet delivery at ada89ab0bb296725daa2443d05f69487d3d251aa for unfragmented self-contained avc1 H.264 and version-0 sowt signed 16-bit PCM, with 32-bit chunk offsets, fixed scratch and at most one million entries per sample table.
+
+<!-- /evidence-record E-PORTABLE-SELECTED-MOV-PACKETS -->
 
 <!-- evidence-record E-PORTABLE-CAPTURE-SAVED-PHOTO-INSPECTION -->
 

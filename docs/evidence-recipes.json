@@ -12964,5 +12964,178 @@
       {"name":"source_commit","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T074506Z-portable-picker-composed-final/run.json","pointer":["commit"],"expected":"fea17ab54c3330641e78bea31995273c7789e7f3"},
       {"name":"targets","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T074506Z-portable-picker-composed-final/result/picker.log","operation":"decimal-between","prefix":"Executed ","suffix":" out of 9 tests: 9 tests pass.","expected":9}
     ]
+  },
+  {
+    "id": "E-PORTABLE-EXPLICIT-PHOTO-ORIENTATION",
+    "claim": "The combined portable gate {{verdict}} on {{targets}} uncached host targets. Explicit encoded-order or metadata orientation is now part of selected original JPG and RAF embedded rendering. Independent nonsquare pixel grids check all eight EXIF transforms; the actual mounted application decodes EXIF-6 JPG and EXIF-8 embedded RAF and presents exact transformed pixels on both logical surfaces, with encoded dimensions, canonical selected identity and distinct rendered geometry/orientation in each exact receipt. Missing, invalid or unreadable orientation is refused in metadata mode; encoded order remains independently available.",
+    "scope": "Host-only selected media and logical renderer at {{source_commit}}. The transform is an allocation-free view over the exact decoded RGB8 buffer; trusted selected codec obtains the metadata from the already admitted encoded member.",
+    "notes": "This is an explicit caller-selected standard orientation policy, not a recovered automatic camera member choice/rotation, physical presentation or stock timing.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/composed.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "ada89ab0bb296725daa2443d05f69487d3d251aa"
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/composed.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 13 tests: 13 tests pass.",
+        "expected": 13
+      }
+    ]
+  },
+  {
+    "id": "E-PORTABLE-SELECTED-MOV-PACKETS",
+    "claim": "The combined portable gate {{verdict}} on {{targets}} uncached host targets. The selected movie reader admits checked self-contained sample tables and delivers independent track packet cursors, exact bytes and decode/presentation times in each track timescale. Independent ffprobe and mtools compare {{v1}} and {{v2}} AVC packets and {{a1}} and {{a2}} PCM packets in two distinct mounted MOVs, with exact offsets, sizes, durations and sync flags; explicit re-selection repeats the first stream. Invalid extents, unsupported edit/composition records, truncated files and wrong selections refuse rather than synthesize a packet; the full FAT medium remains unchanged.",
+    "scope": "Read-only ordinary host MOV packet delivery at {{source_commit}} for unfragmented self-contained avc1 H.264 and version-0 sowt signed 16-bit PCM, with 32-bit chunk offsets, fixed scratch and at most one million entries per sample table.",
+    "notes": "Packet ordering is decode order, PTS equals DTS in this admitted subset; no B-frame/edit-list support, video/audio decoding, cross-track presentation scheduling, actual camera transport or hardware ownership.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/composed.log",
+      "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/check.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "ada89ab0bb296725daa2443d05f69487d3d251aa"
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/composed.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 13 tests: 13 tests pass.",
+        "expected": 13
+      },
+      {
+        "name": "v1",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/check.log",
+        "operation": "decimal-between",
+        "prefix": "first MOV (same stem as photos): H264 ",
+        "suffix": " independently verified packets",
+        "expected": 14
+      },
+      {
+        "name": "v2",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/check.log",
+        "operation": "decimal-between",
+        "prefix": "second MOV (mixed case): H264 ",
+        "suffix": " independently verified packets",
+        "expected": 14
+      },
+      {
+        "name": "a1",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/check.log",
+        "operation": "decimal-between",
+        "prefix": "first MOV (same stem as photos): PcmS16Le ",
+        "suffix": " independently verified packets",
+        "expected": 44
+      },
+      {
+        "name": "a2",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/check.log",
+        "operation": "decimal-between",
+        "prefix": "second MOV (mixed case): PcmS16Le ",
+        "suffix": " independently verified packets",
+        "expected": 47
+      }
+    ]
+  },
+  {
+    "id": "E-PORTABLE-ORDINARY-MENU-CPU-DRAW",
+    "claim": "The combined portable gate {{verdict}} on {{targets}} uncached host targets, including {{render_tests}} render-command tests. The text-only ordinary panel backend consumes actual composed menu commands using typed catalog text, explicit language/variant and the owned Rust font engine, paints clipped glyph masks and palette alpha into an opaque RGBA panel, and feeds the existing exact publisher. An independently constructed CRLF bitmap font and two catalogs check every 720x480 output pixel, nonzero bearing/advance, clipped glyph, alpha blending, disabled and selected styling and failure nonpublication. The real ordinary IMAGE SIZE actor across sparse/hidden/disabled/scrolled rows emits the expected catalog IDs, renders actual distinct glyphs, submits independently expected complete panel pixels and receives the exact readiness acknowledgement.",
+    "scope": "Host-only ordinary text/fill/clip command execution at {{source_commit}} with caller-provided compatible font, baseline, layout, palette, language, variant and bounded scratch.",
+    "notes": "Initial supported backend is an opaque logical ASCII horizontal text panel, not full Unicode shaping, image/shape/other-surface rendering, real resource font/layout delivery, camera glyph fidelity or physical scanout. Unknown glyphs, unavailable catalog and unsupported shaping/commands refuse rather than publish a placeholder.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/composed.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "ada89ab0bb296725daa2443d05f69487d3d251aa"
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/composed.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 13 tests: 13 tests pass.",
+        "expected": 13
+      },
+      {
+        "name": "render_tests",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T075747Z-portable-playback-menu-composed/result/check.log",
+        "operation": "decimal-between",
+        "prefix": "test vglib_scene::tests::the_floor_compare_is_the_f32_greater_than_zero_with_denormals_over_every_word ... ok\n\ntest result: ok. ",
+        "suffix": " passed; 0 failed",
+        "expected": 102
+      }
+    ]
   }
 ]
