@@ -410,7 +410,8 @@ decodeSources resolution symbols windows pass sources = do
             , "ui_flag_0x38" .= ((\w -> w .&. 0x01000000 /= 0) <$> lensWord "ui-flags")
             , "driver_attach_word" .= (lookup "lens-driver" lens >>= fmap (`word32At` 4))
             , "detect_debounced" .= (lookup "detect-input" lens >>= fmap (`B.index` 1))
-            , "detect_latest_sample" .= (lookup "detect-input" lens >>= fmap (`B.index` 2)) ]
+            , "detect_latest_sample" .= (lookup "detect-input" lens >>= fmap (`B.index` 2))
+            , "presence_signal" .= ("detect_debounced (+0x15) only; detect_latest_sample (+0x16) is not a presence signal: on the default emulator route it returns to 0 after detection while +0x15 stays 1" :: String) ]
         , "bank_record" .= (bank >>= \b -> let w i = word32At b (4 * i) in Just (object
             [ "magic_ok" .= (w 0 == FL.recordMagic), "load_address" .= hex8 (w 1), "bytes" .= w 2
             , "crc32" .= hex8 (w 3), "build_id" .= hex8 (w 4), "bss" .= [hex8 (w 5), hex8 (w 6)] ]))
