@@ -800,7 +800,11 @@ pub fn compare(stock: &Value, candidate: &Value) -> Result<Value, String> {
                 let agreed = left.iter().zip(&right).take_while(|(x, y)| x == y).count();
                 let complete = |pin: &Value, changes: &Vec<(Value, Value)>| pin["changes_total"].as_u64() == Some(changes.len() as u64);
                 if left == right && a["changes_total"] == b["changes_total"] { "equal" }
-                else if agreed == left.len().min(right.len()) && complete(a, &left) && complete(b, &right) { "equal-over-shared" }
+                else if agreed == left.len().min(right.len()) && complete(a, &left) && complete(b, &right) && {
+                    // The longer side's next change must come after the shorter side stopped observing.
+                    let (longer, end) = if left.len() > right.len() { (a, ends[1]) } else { (b, ends[0]) };
+                    tick(&longer["changes"][agreed]["window"], 2).zip(end).is_some_and(|(next, end)| next > end)
+                } { "equal-over-shared" }
                 else {
                     divergence = json!({"change": agreed, "stock": a["changes"].get(agreed), "candidate": b["changes"].get(agreed)});
                     "different"
@@ -1100,6 +1104,24 @@ mod tests {
         assert_eq!(stream(&stock, &stock, &tx, 10, 100)["status"], "equal");
         assert_eq!(stream(&stock, &candidate, &[(0xfff8_4000, 0xfff8_405f)], 6, 100)["stores"], json!([6, 7]));
         assert_eq!(edits(&[1, 2, 3], &[4, 5, 6], 2), None);
+    }
+
+    #[test]
+    fn a_pin_change_the_other_side_lacks_is_shared_only_past_that_sides_last_tick() {
+        let plan = Plan::parse(DEVICES).unwrap();
+        let latch = 0xfff8_9000 + 11 * 0x40;
+        let mut stock = Census::new(plan.clone());
+        stock.add(&store(latch, 0x0001_0001, 0x10), at(1));
+        stock.add(&store(latch, 0x0001_0000, 0x10), at(5));
+        let candidate = |end: u64| {
+            let mut census = Census::new(plan.clone());
+            census.add(&store(latch, 0x0001_0001, 0x10), at(1));
+            census.add(&store(0xfff8_941c, 0, 0x10), at(end));
+            census.json()
+        };
+        let status = |end: u64| compare(&stock.json(), &candidate(end)).unwrap()["pins"][0]["status"].clone();
+        assert_eq!(status(2), "equal-over-shared");
+        assert_eq!(status(9), "different");
     }
 
     #[test]
