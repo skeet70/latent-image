@@ -18,6 +18,6 @@ table=$(pick "task43-transfer-table$suffix.json")
 escapes=$(pick "task43-escaped-owned$suffix.generated.jsonl")
 platform=$(pick "task43-platform-stack$suffix.json")
 cp "$table" "$escapes" "$platform" "$XM1_RUN_RESULT/"
-replacement/saclac/task43-budget-test.sh "$(pick saclac-extents)" jq "$(pick "saclac-image$suffix.elf")" "$platform" "$escapes" \
+replacement/saclac/task43-budget-test.sh "$(pick saclac-extents)" jq "$(pick "saclac-image$suffix.elf")" "$platform" "$escapes" c1 \
   > "$XM1_RUN_RESULT/task43-gate.txt" 2>&1
 git rev-parse HEAD > "$XM1_RUN_RESULT/head"

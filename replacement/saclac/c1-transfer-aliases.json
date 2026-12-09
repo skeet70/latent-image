@@ -1,7 +1,0 @@
-[
-  {
-    "c1": "xm1_kernel_enter_slot_untraced",
-    "base": "xm1_kernel_enter_slot",
-    "evidence": "kernel/src/slot_table.rs: C1's untraced copy of xm1_kernel_enter_slot (counted state slots, the trace's task context) enters the same slot words."
-  }
-]

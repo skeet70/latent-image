@@ -712,13 +712,19 @@ symbolKinds bytes =
 
 -- | Task43 receives the linked stack contract before its retained creation call.
 -- The linked gate counts direct owned frames. The other allowances are charged outside it.
-ownedStackBudget :: Word32
-ownedStackBudget = taskStackBytes - guardBand - 4096 - callbackAllowance - kernelFrames - interruptFrames
+-- The argument says whether the link is a C1 bank (`XM1_TRACE` linked).
+ownedStackBudget :: Bool -> Word32
+ownedStackBudget c1 = taskStackBytes - guardBand - 4096 - callbackAllowance - kernelFrames - interruptFrames
   where
-    (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances
+    (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances c1
 
-task43StackAllowances :: (Word32, Word32, Word32)
-task43StackAllowances = (2576, 668, 64)
+-- | Escaped-callback, kernel and interrupt allowances of task 43's stack. A C1 bank's callbacks
+-- carry its trace records' out-of-line frames: its deepest, `xm1_saclac_root_pipeline_statistics_progress`,
+-- takes 2784 direct bytes against the base bank's 2576, so C1 allows 2816 and its owned budget
+-- gives up the same 240 bytes (21028, above C1's 20048-byte driver entry); the stack and its
+-- guard band are unchanged.
+task43StackAllowances :: Bool -> (Word32, Word32, Word32)
+task43StackAllowances c1 = (if c1 then 2816 else 2576, 668, 64)
 
 guardBand :: Word32
 guardBand = 4096
@@ -741,9 +747,9 @@ bankStackEntries union admitted = do
             Right (body, unitStackBudget)
       _ -> Left (EntryNotOwned (F.symbolName veneer) at)
   pure $
-    [(entryBody entry, ownedStackBudget) | entry <- entries]
-    ++ [(name, ownedStackBudget) | (_, name) <- decoderEntries ++ loadingEntries]
-    ++ [ (Agg.carrierEntrySymbol entry, ownedStackBudget)
+    [(entryBody entry, owned) | entry <- entries]
+    ++ [(name, owned) | (_, name) <- decoderEntries ++ loadingEntries]
+    ++ [ (Agg.carrierEntrySymbol entry, owned)
        | entry <- Agg.carrierEntriesA union ++ Agg.carrierEntriesB union, Agg.carrierEntryBody entry == Agg.BankBody ]
     ++ [("xm1_saclac_create_task", fromIntegral constructorOwnedStackBudget), ("xm1_loading_task", fromIntegral loadingTaskStackBytes)]
     ++ [(name, unitStackBudget) | Scanout.Entry name _ <- Scanout.entries]
@@ -752,6 +758,7 @@ bankStackEntries union admitted = do
     ++ [("xm1_c1_guard_refuse", guardStackBudget) | Right _ <- [F.lookupSymbol symbols "xm1_c1_guard_refuse"]]
   where
     symbols = admittedSymbols admitted
+    owned = ownedStackBudget (either (const False) (const True) (F.lookupSymbol symbols "XM1_TRACE"))
 
 -- | Admit layout and direct control-flow targets.
 admit :: Agg.CarrierUnion -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> B.ByteString -> Either PlacementError Admitted

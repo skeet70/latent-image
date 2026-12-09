@@ -39,6 +39,7 @@ import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Data.Word (Word32)
+import Replacement.Saclac.Task43Transfers (Code, Produced (..), codeFrom, produce)
 import System.Environment (getArgs)
 import System.Exit (die)
 
@@ -157,7 +158,7 @@ main = do
       baseDemangled <- readDemangled baseDemangledPath
       base <- load baseElf baseDemangledPath
       c1 <- load c1Elf c1DemangledPath
-      aliases <- eitherDecodeFileStrict aliasesPath >>= either die pure >>= either die pure . aliasesOf
+      (aliases, counterexample) <- eitherDecodeFileStrict aliasesPath >>= either die pure >>= either die pure . adjustmentsOf
       (top, sites) <- case table of
         Object top | Just (Array sites) <- KM.lookup (K.fromString "sites") top -> pure (top, V.toList sites)
         _ -> die "declarations lack sites"
@@ -169,9 +170,7 @@ main = do
         [] -> pure placed
         [inventoryPath] -> do
           present <- eitherDecodeFileStrict inventoryPath >>= either die pure >>= either die pure . inventorySites
-          let missing = [site | site <- Set.toList present, not (Map.member site placed)]
-          unless (null missing) (die ("C1 indirect sites with no row: " ++ show missing))
-          pure (Map.filterWithKey (\site _ -> Set.member site present) placed)
+          either die pure (fromInventory c1 placed present)
         _ -> die usage
       let render ((symbol, offset), row) =
             Object
@@ -186,34 +185,90 @@ main = do
                          )
                   )
               )
-      BL.writeFile output (encode (Object (KM.insert "sites" (Array (V.fromList (map render (Map.toList kept)))) top)))
+      let top' = case counterexample of
+            Just value | KM.member "counterexample" top -> KM.insert "counterexample" value top
+            _ -> top
+      BL.writeFile output (encode (Object (KM.insert "sites" (Array (V.fromList (map render (Map.toList kept)))) top')))
     _ -> die usage
   where
     usage = "usage: task43-transfer-map BASE_DECLARATIONS BASE_ELF BASE_DEMANGLED C1_ELF C1_DEMANGLED ALIASES OUT [C1_STACK_INVENTORY]"
     groups rows = Map.toList (Map.fromListWith (flip (++)) [(baseSymbol row, [row]) | row <- rows])
 
--- | The indirect sites a `check-fixed-image --stack-inventory` walk found, as (function, offset).
-inventorySites :: Value -> Either String (Set.Set (String, Word32))
-inventorySites (Object top) | Just (Array sites) <- KM.lookup "sites" top = Set.fromList <$> traverse site (V.toList sites)
+-- | An indirect site a `check-fixed-image --stack-inventory` walk found: function, offset in it,
+-- address, register, word.
+data InventorySite = InventorySite String Word32 Word32 Int Word32
+
+inventorySites :: Value -> Either String [InventorySite]
+inventorySites (Object top) | Just (Array sites) <- KM.lookup "sites" top = traverse site (V.toList sites)
   where
-    site (Object row) | Just (String symbol) <- KM.lookup "symbol" row, Just offset <- KM.lookup "offset" row >>= integer = Right (T.unpack symbol, fromIntegral offset)
+    site (Object row)
+      | Just (String symbol) <- KM.lookup "symbol" row
+      , Just offset <- KM.lookup "offset" row >>= integer
+      , Just address <- KM.lookup "address" row >>= integer
+      , Just (String registerName) <- KM.lookup "register" row
+      , 'r' : digits <- T.unpack registerName
+      , [(register, "")] <- reads digits
+      , Just word <- KM.lookup "word" row >>= integer =
+          Right (InventorySite (T.unpack symbol) (fromIntegral offset) (fromIntegral address) register (fromIntegral word))
     site _ = Left "inventory site"
 inventorySites _ = Left "inventory lacks sites"
 
--- | A C1-only function that enters what a base function enters (`c1-transfer-aliases.json`):
--- the C1 function, the base function, the evidence.
+-- | One row per inventory site, keyed by (function, offset), its occurrence counted among the
+-- inventory's sites of that function and word. A site whose every path loads a value the link
+-- names (the stack tools' `produce`) takes exactly those targets; any other site takes its row
+-- placed from the base declarations, and a site with neither fails.
+fromInventory :: Link -> Map.Map (String, Word32) Row -> [InventorySite] -> Either String (Map.Map (String, Word32) Row)
+fromInventory c1 placed sites = Map.fromList <$> traverse row sites
+  where
+    row (InventorySite symbol offset address register word) = do
+      let occurrence = length [() | InventorySite other at _ _ w <- sites, other == symbol, w == word, at < offset]
+          loaded = do
+            owner <- Map.lookup symbol (linkFunctions c1)
+            values <- produce (ELF.wordAt (linkElf c1)) (codeOf (linkElf c1) owner) address register
+            if null values then Nothing else Just (nub (map producedValue values))
+      base <- case (loaded, Map.lookup (symbol, offset) placed) of
+        (Just values, _) -> Right (Row (map target values) True ["C1 link: every path to {site} loads one of these targets (stack tools' produce)."] word occurrence)
+        (Nothing, Just placedRow) -> Right placedRow {rowWord = word, rowOccurrence = occurrence}
+        (Nothing, Nothing) -> Left ("C1 indirect site with no row and no value its paths load: " ++ symbol ++ " +" ++ show offset)
+      Right ((symbol, offset), base)
+    target value = case Map.lookup (value .&. 0xfffffffe) (linkAt c1) of
+      Just name -> Object (KM.singleton "owned" (String (T.pack name)))
+      Nothing -> Object (KM.singleton "retained" (Number (fromIntegral value)))
+
+-- | A function's instructions as the stack tools read them (`$d` data runs skipped).
+codeOf :: ELF.Elf -> ELF.Symbol -> Code
+codeOf elf owner =
+  codeFrom
+    start
+    [ (address, word)
+    | address <- [start, start + 4 .. start + ELF.symbolSize owner - 4]
+    , not (maybe False snd (Map.lookupLE address mapping))
+    , Just word <- [ELF.wordAt elf address]
+    ]
+  where
+    start = ELF.symbolValue owner
+    mapping = Map.fromList [(ELF.symbolValue s, "$d" `isPrefixOf` ELF.symbolName s) | s <- ELF.elfSymbols elf, take 2 (ELF.symbolName s) `elem` ["$a", "$d"]]
+
+-- | `c1-transfer-adjustments.json`: the aliases, and the recursion counterexample (`target` and
+-- `sites` patterns, read by `task43-escaped-owned.sh`) when C1's inlining moves the base one's
+-- sites off the counterexample target's paths.
+adjustmentsOf :: Value -> Either String ([Alias], Maybe Value)
+adjustmentsOf (Object top) | Just (Array entries) <- KM.lookup "aliases" top = do
+  aliases <- traverse aliasOf (V.toList entries)
+  Right (aliases, KM.lookup "counterexample" top)
+adjustmentsOf _ = Left "adjustments lack aliases"
+
+-- | A C1-only function that enters what a base function enters: the C1 function, the base
+-- function, the evidence.
 data Alias = Alias String String T.Text
 
-aliasesOf :: Value -> Either String [Alias]
-aliasesOf (Array entries) = traverse entry (V.toList entries)
-  where
-    entry (Object row)
-      | Just (String c1) <- KM.lookup "c1" row
-      , Just (String base) <- KM.lookup "base" row
-      , Just (String evidence) <- KM.lookup "evidence" row =
-          Right (Alias (T.unpack c1) (T.unpack base) evidence)
-    entry _ = Left "alias row"
-aliasesOf _ = Left "aliases are not a list"
+aliasOf :: Value -> Either String Alias
+aliasOf (Object row)
+  | Just (String c1) <- KM.lookup "c1" row
+  , Just (String base) <- KM.lookup "base" row
+  , Just (String evidence) <- KM.lookup "evidence" row =
+      Right (Alias (T.unpack c1) (T.unpack base) evidence)
+aliasOf _ = Left "alias row"
 
 -- | Every indirect transfer of the alias's C1 function gets the union of its base function's rows
 -- (an alias whose base function has no rows in these declarations adds none).

@@ -101,7 +101,7 @@ pub mod c1 {
 
     /// `xm1_kernel_enter_slot` without its records, for the counted state slots and the trace's
     /// own task context: one named function holds this indirect call, so C1's stack declarations
-    /// can give it `xm1_kernel_enter_slot`'s targets (`replacement/saclac/c1-transfer-aliases.json`).
+    /// can give it `xm1_kernel_enter_slot`'s targets (`replacement/saclac/c1-transfer-adjustments.json`).
     #[no_mangle]
     #[inline(never)]
     pub unsafe extern "C" fn xm1_kernel_enter_slot_untraced(address: u32, first: u32, second: u32, third: u32) -> u32 {
