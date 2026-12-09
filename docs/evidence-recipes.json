@@ -12950,5 +12950,19 @@
       {"name":"normal_bytes","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073817Z-portable-cpu-photo-join-final/result/join.log","operation":"decimal-between","prefix":"independent CPU JPEG N75: exact extracted ","suffix":" bytes; DQT luma DC 8;","expected":44643},
       {"name":"fine_bytes","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T073817Z-portable-cpu-photo-join-final/result/join.log","operation":"decimal-between","prefix":"independent CPU JPEG F90: exact extracted ","suffix":" bytes; DQT luma DC 3;","expected":44929}
     ]
+  },
+  {
+    "id": "E-PORTABLE-ORDINARY-PICKER-CATALOG",
+    "claim": "The composed ordinary picker catalog, mounted capture/PLAY/render and evidence gate {{verdict}} across {{targets}} uncached host targets. Generated menu labels now carry the same tree identity as the node/row table. The actual ordinary IMAGE SIZE view resolves the Main/List column by raw row index, token and child on the open picker visit and emits typed catalog text through the real command producer, rather than mapping tokens or visible ordinals to English strings. The focused stock-sidecar host test compares all nine ordinary generated resource IDs against the independently inspected table values. A synthetic fixture exercises sparse tokens, a hidden and disabled row, nonzero scroll, selected and disabled command styling, alternate same-class node, wrong tree/row and missing, truncated or special label refusals. The mounted settings actor fixture uses the same typed view for its two independently supplied resource IDs.",
+    "scope": "Host-only ordinary logical menu resource selection at {{source_commit}}. The label sidecar is generated from the existing pinned table input. Caller-supplied layout/style and retained page/secondary content remain explicit. This establishes resource identity and ordinary row selection prior to rendering; it does not establish natural stock entry, localized text, glyph/pixel fidelity or device output.",
+    "notes": "TreeIdentity establishes node/row compatibility; it is not a digest of label-only overlays or of consumed font/catalog content. The stock-only generated test is a host check of the pinned table values, not stock runtime execution or linked qualification.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/PortableOwnershipIntegration/runs/20261209T074506Z-portable-picker-composed-final/result/picker.log"],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T074506Z-portable-picker-composed-final/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T074506Z-portable-picker-composed-final/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"source_commit","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T074506Z-portable-picker-composed-final/run.json","pointer":["commit"],"expected":"fea17ab54c3330641e78bea31995273c7789e7f3"},
+      {"name":"targets","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T074506Z-portable-picker-composed-final/result/picker.log","operation":"decimal-between","prefix":"Executed ","suffix":" out of 9 tests: 9 tests pass.","expected":9}
+    ]
   }
 ]
