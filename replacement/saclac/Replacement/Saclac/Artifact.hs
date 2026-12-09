@@ -143,7 +143,8 @@ issuerGuards =
   ]
 
 -- | The NAND driver's write and erase request entries, the named firmware, raw and
--- adjustment-area writers, and the backup-register writer.
+-- adjustment-area writers, the backup-register writer, and the built-in flash charger's start
+-- (`flash_start_output`, the only code that turns the charger on; C1 does not charge the flash).
 lockGuards :: [(Word32, String)]
 lockGuards =
   [ (0x6faf5c, "xm1_c1_guard_write_physical_blocks")
@@ -159,6 +160,7 @@ lockGuards =
   , (0x69fea8, "xm1_c1_guard_configuration_flush_all")
   , (0x6a9fdc, "xm1_c1_guard_configuration_flush")
   , (0x6a59b8, "xm1_c1_guard_backup_write")
+  , (0x6b5b40, "xm1_c1_guard_flash_start_output")
   ]
 
 -- | The guard rows a bank links: each layer whole or absent, and the other guards only with the
