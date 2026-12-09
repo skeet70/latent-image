@@ -118,7 +118,7 @@ impl Machine for Guest {
         }
     }
 
-    fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
+    #[cfg_attr(xm1_c1, inline)] fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
         let entry = address as usize; #[cfg(xm1_c1)] c1_entered(address);
         let result = unsafe {
             match arguments {
