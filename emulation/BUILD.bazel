@@ -321,6 +321,52 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "body-scenario-lib",
+    srcs = ["Emulation/BodyScenario.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":lens-detect-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:scientific",
+        "//host:vector",
+    ],
+)
+
+haskell_test(
+    name = "body-scenario-tests",
+    size = "small",
+    srcs = ["BodyScenarioTests.hs"],
+    args = ["$(rootpath fujimod-xm1/data/xm1-150.json)"],
+    data = ["fujimod-xm1/data/xm1-150.json"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":body-scenario-lib",
+        ":lens-detect-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:vector",
+    ],
+)
+
+haskell_binary(
+    name = "c1-body-scenario",
+    srcs = ["C1BodyScenarioMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":body-scenario-lib",
+        ":fujimod-paths",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+    ],
+)
+
 haskell_binary(
     name = "flash-boot-check",
     srcs = ["FlashBootCheck.hs"],

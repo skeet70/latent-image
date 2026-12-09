@@ -1,0 +1,178 @@
+{-# LANGUAGE OverloadedStrings #-}
+-- | C1's declared body-state scenario: the state body B is in when C1 boots, as emulator inputs only (run-document
+-- device state, NAND image, card image), with each element's source. Stock makes the settings and backup state: its
+-- first start on the adjustment NAND with a language and a date entered on its own screens, then POWER OFF, exported
+-- by the RAM-push bridge's @nand-export@ and @backup-export@.
+--
+-- Stock 1.50 reads the backup device (the companion on @serial_spi1@, transmit port @0xfff8405c@) through field
+-- table @0x7c9b54@: header byte i is register @0x50 + i@ (key table @0x7cb7d4@), the clock counter is registers
+-- @0x41..0x44@, and @0x60@ is the boot status. @power_profiles_startup@ @0x6a75a4@ accepts the header only when byte
+-- 14 is @0xaa@ and the 16 bytes sum to 0 mod 256; otherwise it installs defaults (@0x7cb7f4@).
+-- @calendar_validate_fields@ @0x6b10c4@ replaces a counter whose year exceeds 50 with 2000-01-01 and rewrites it.
+-- Header byte 11 bit 0 is the date-set flag: the current-profile record at @0x0096cc64@ carries the header, and
+-- setting 2's getter (@0x61e110@ case 2, @0x6242dc@) returns bit 0 of its byte 11, which gates machine 76's
+-- date-not-set prompt.
+module Emulation.BodyScenario
+  ( Provenance (..)
+  , Element (..)
+  , Backup (..)
+  , parseBackup
+  , backupHeader
+  , bodyBHeader
+  , bodyBBootStatus
+  , scenarioElements
+  , withBackup
+  , c1BodyRunDocument
+  , headerValid
+  , dateSet
+  , clockYear
+  ) where
+
+import Data.Aeson (Value (..))
+import qualified Data.Aeson.KeyMap as KM
+import Data.Bits (testBit)
+import Data.List (sort)
+import Data.Scientific (toBoundedInteger)
+import qualified Data.Vector as V
+import Data.Word (Word8)
+import Emulation.LensDetect (lensDetectDeasserted)
+
+-- | Where a scenario element's value comes from.
+data Provenance
+  = BodyRead String
+  -- ^ read from body B; the evidence record
+  | EmulatorDerived String
+  -- ^ produced by stock in the emulator from declared inputs; how
+  | Assumption String
+  -- ^ no body read; why this value
+  deriving (Eq, Show)
+
+data Element = Element
+  { elementName :: String
+  , elementValue :: String
+  , elementProvenance :: Provenance
+  } deriving (Eq, Show)
+
+-- | The backup companion as the bridge's @backup-export@ left it: every register and the clock counter.
+data Backup = Backup
+  { backupRegisters :: [(Int, Word8)]
+  , backupSeconds :: Integer
+  } deriving (Eq, Show)
+
+parseBackup :: Value -> Either String Backup
+parseBackup (Object export) = do
+  registers <- case KM.lookup "registers" export of
+    Just (Array items) -> traverse pair (V.toList items)
+    _ -> Left "backup export lacks registers"
+  seconds <- case KM.lookup "clock" export of
+    Just (Object clock) | Just (Number value) <- KM.lookup "seconds" clock, Just whole <- toBoundedInteger value ->
+      Right (toInteger (whole :: Int))
+    _ -> Left "backup export lacks clock seconds"
+  Right (Backup registers seconds)
+  where
+    pair (Array entry) | [Number address, Number value] <- V.toList entry
+                       , Just a <- toBoundedInteger address, Just v <- toBoundedInteger value, a < 128 = Right (a, v)
+    pair _ = Left "backup export registers must be [address, byte] pairs"
+parseBackup _ = Left "backup export is not an object"
+
+backupHeader :: Backup -> [Word8]
+backupHeader backup = [value | address <- [0x50 .. 0x5f], (a, value) <- backupRegisters backup, a == address]
+
+-- | Body B's backup-device header as stock's boot copy at @0x400a00d0@ held it in an ordinary cardless boot after a
+-- power-switch off (E-BODY-B-FIDELITY-BOOT-INPUTS-150): the comparison for the stock-made header.
+bodyBHeader :: [Word8]
+bodyBHeader = [0xa4, 0x17, 0x74, 0x00, 0xd0, 0x07, 0x01, 0xff, 0x00, 0x80, 0x01, 0x07, 0x00, 0x00, 0xaa, 0xc8]
+
+-- | The companion boot status the same boot read at @0x400a00c0@: @0x12@ after an ordinary power-off.
+bodyBBootStatus :: Word8
+bodyBBootStatus = 0x12
+
+headerValid :: [Word8] -> Bool
+headerValid header = length header == 16 && header !! 14 == 0xaa && sum (map fromIntegral header :: [Int]) `mod` 256 == 0
+
+dateSet :: [Word8] -> Bool
+dateSet header = length header == 16 && testBit (header !! 11) 0
+
+-- | Years since 2000 of a clock counter in seconds, with stock's four-year cycle of 1461 days (table @0x7c9c28@).
+clockYear :: Integer -> Integer
+clockYear seconds = let days = seconds `div` 86400 in 4 * (days `div` 1461) + min 3 (yearInCycle (days `mod` 1461))
+  where
+    yearInCycle day | day < 366 = 0 | otherwise = 1 + (day - 366) `div` 365
+
+scenarioElements :: Backup -> [Element]
+scenarioElements backup =
+  [ Element "settings NAND" "stock 1.50 first start on the stored-f7=1 adjustment NAND, committed at POWER OFF (nand-export)"
+      (EmulatorDerived "stock writes its own settings; body B's settings area was not imaged, so values other than language and date are stock's first-start defaults")
+  , Element "language" "ENGLISH, picked on stock's START MENU (Up x12 from 日本語, OK)"
+      (Assumption "body B's language setting is unread")
+  , Element "backup header (companion 0x50..0x5f)" (hexBytes (backupHeader backup) ++ "; body B: " ++ hexBytes bodyBHeader)
+      (EmulatorDerived "stock's own header writes through first start, the date entry and POWER OFF (backup-export); body B's read (E-BODY-B-FIDELITY-BOOT-INPUTS-150) is the comparison")
+  , Element "date-set flag (header byte 11 bit 0; profile setting 2, 0x0096cc6f bit 0)" (if dateSet (backupHeader backup) then "set" else "clear")
+      (EmulatorDerived "stock sets it when its date screen is answered")
+  , Element "clock counter (companion 0x41..0x44)" (show (backupSeconds backup) ++ " s from 2000-01-01, year " ++ show (2000 + clockYear (backupSeconds backup)) ++ ", advancing at the run document's tick rate")
+      (EmulatorDerived "2026-12-09 00:00 entered on stock's date screen, counted by the companion clock to POWER OFF; body B's counter is unread")
+  , Element "companion boot status (0x60)" (hexBytes [bodyBBootStatus])
+      (BodyRead "E-BODY-B-FIDELITY-BOOT-INPUTS-150 (0x400a00c0); 0x12 follows an ordinary power-off (E-BOOT-REASON-CORRELATION-150)")
+  , Element "lens detect (GPIO port 0 bit 4)" "deasserted (port-0 input 0xe7c)"
+      (Assumption "the C1 run condition is no lens mounted; LW1 read 0x009504d4 = 0 once with no lens, and the line's level with no lens is unread (widened LW1 reads 0x00828230)")
+  , Element "SD card" "issue-117 fixture DSCF3095-DCIM.img with DSCF3095.JPG copied to DCIM/963_FUJI/DSCF3096.JPG"
+      (Assumption "C1 runs on the prepared expendable card, not this one; a FAT card with two stock JPEGs and no firmware-update file stands in")
+  ]
+  where
+    hexBytes = unwords . map hexByte
+    hexByte byte = let (high, low) = byte `divMod` 16 in [digit high, digit low]
+    digit value = "0123456789abcdef" !! fromIntegral value
+
+-- | The run document with @serial_spi1@'s clocked register endpoint holding the backup: every register the export
+-- carries, boot status @0x60@ replaced, and the clock started at the exported counter. Refuses a backup whose
+-- register set differs from the endpoint's, an invalid header, or a counter @calendar_validate_fields@ would reset.
+withBackup :: Backup -> Word8 -> Value -> Either String Value
+withBackup backup status document
+  | not (headerValid (backupHeader backup)) = Left "backup header must be 16 bytes with byte 14 0xaa and a zero sum"
+  | clockYear (backupSeconds backup) > 50 = Left "backup clock counter is past year 50"
+  | otherwise = editNode document
+  where
+    exported = [(a, if a == 0x60 then status else v) | (a, v) <- backupRegisters backup]
+    editNode (Object fields) = do
+      devices <- objectField "devices" fields
+      nodes <- arrayField "nodes" devices
+      let matches = [index | (index, Object node) <- zip [0 ..] (V.toList nodes), KM.lookup "name" node == Just (String "serial_spi1")]
+      index <- case matches of
+        [single] -> Right single
+        _ -> Left "run document needs exactly one serial_spi1 node"
+      node <- asObject (nodes V.! index)
+      model <- objectField "model" node
+      routes <- arrayField "routes" model
+      let clocked = [i | (i, Object route) <- zip [0 ..] (V.toList routes), clockOf route /= Nothing]
+      routeIndex <- case clocked of
+        [single] -> Right single
+        _ -> Left "serial_spi1 needs exactly one register endpoint with a clock"
+      route <- asObject (routes V.! routeIndex)
+      endpoint <- objectField "endpoint" route
+      options <- objectField "options" endpoint
+      clock <- objectField "clock" options
+      registers <- arrayField "registers" options
+      let declared = [address | Array entry <- V.toList registers, Just (Number a) <- [entry V.!? 0], Just address <- [toBoundedInteger a :: Maybe Int]]
+      if sort declared == sort (map fst exported) then Right () else Left "backup registers differ from serial_spi1's declared registers"
+      let registers' = Array (V.fromList [Array (V.fromList [Number (fromIntegral a), Number (fromIntegral v)]) | (a, v) <- exported])
+          clock' = KM.insert "initial_seconds" (Number (fromInteger (backupSeconds backup))) clock
+          options' = KM.insert "clock" (Object clock') (KM.insert "registers" registers' options)
+          route' = KM.insert "endpoint" (Object (KM.insert "options" (Object options') endpoint)) route
+          model' = KM.insert "routes" (Array (routes V.// [(routeIndex, Object route')])) model
+          node' = KM.insert "model" (Object model') node
+          devices' = KM.insert "nodes" (Array (nodes V.// [(index, Object node')])) devices
+      Right (Object (KM.insert "devices" (Object devices') fields))
+    editNode _ = Left "run document is not an object"
+    clockOf route = case KM.lookup "endpoint" route of
+      Just (Object endpoint) | Just (Object options) <- KM.lookup "options" endpoint, Just (Object clock) <- KM.lookup "clock" options -> Just clock
+      _ -> Nothing
+    asObject (Object value) = Right value
+    asObject _ = Left "run document entry is not an object"
+    objectField key value = maybe (Left ("run document lacks " ++ show key)) asObject (KM.lookup key value)
+    arrayField key value = case KM.lookup key value of
+      Just (Array items) -> Right items
+      _ -> Left ("run document lacks array " ++ show key)
+
+-- | C1's scenario run document: lens detect deasserted, the stock-made backup, and body B's boot status.
+c1BodyRunDocument :: Backup -> Value -> Either String Value
+c1BodyRunDocument backup document = lensDetectDeasserted document >>= withBackup backup bodyBBootStatus

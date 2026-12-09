@@ -8,6 +8,20 @@ use serde_json::{Value, json};
 
 const FIRST_START_SCREEN: u64 = 100_000_000;
 const FIRST_START_PULSE: KeyPulse = KeyPulse::instructions(8_000_000, 8_000_000);
+/// One step per press on stock's first-start lists and date fields: a longer hold repeats, and a press without the
+/// settle can be lost.
+const DECLARED_PULSE: KeyPulse = KeyPulse::instructions(3_000_000, 8_000_000);
+const DECLARED_SETTLE: u64 = 10_000_000;
+
+/// How attach meets the first-start screen.
+pub enum FirstStart<'a> {
+    /// A NAND with programmed settings shows none, and answering keys would reach the shooting screen.
+    Programmed,
+    /// Up×12, OK, OK: a language, then stock's default date accepted.
+    Default,
+    /// Keys a scenario declares: a language and a date entered on stock's own screens.
+    Declared(&'a [RouteKey]),
+}
 const LIVE_VIEW_SETTLE: u64 = 40_000_000;
 const ATTACH_HOLD_PULSE: u64 = 8_000_000;
 
@@ -17,9 +31,7 @@ pub struct Attachment {
     pub configuration: Vec<u8>,
 }
 
-/// `first_start` answers the first-start screen; a NAND with programmed settings shows none, and the same keys would
-/// reach the shooting screen.
-pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<RouteKey>, first_start: bool,
+pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<RouteKey>, first_start: FirstStart<'_>,
     mut observer: Option<&mut ResetObserver>, pre_attach: &mut Value)
     -> Result<(Ff80, Attachment), String> {
     let mut bridge = Ff80::new(machine, rendezvous);
@@ -29,10 +41,15 @@ pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<Route
     if rendezvous == RendezvousInputs::DialPushAndWriteProtect && !bridge.machine.card_present()? {
         return Err("the SD host does not read the inserted card as present".into());
     }
-    if first_start {
-        for key in [RouteKey::Up; 12].into_iter().chain([RouteKey::Ok, RouteKey::Ok]) {
+    match first_start {
+        FirstStart::Programmed => (),
+        FirstStart::Default => for key in [RouteKey::Up; 12].into_iter().chain([RouteKey::Ok, RouteKey::Ok]) {
             bridge.key(key, FIRST_START_PULSE)?;
-        }
+        },
+        FirstStart::Declared(keys) => for &key in keys {
+            bridge.key(key, DECLARED_PULSE)?;
+            bridge.advance(DECLARED_SETTLE)?;
+        },
     }
     bridge.advance(LIVE_VIEW_SETTLE)?;
     boundary(&bridge, AttachPhase::LiveView)?;

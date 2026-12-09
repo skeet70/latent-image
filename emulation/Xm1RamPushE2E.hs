@@ -510,23 +510,32 @@ d3HookSite = "d3-hook"
 hexBytes :: B.ByteString -> String
 hexBytes = concatMap (\byte -> let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits) . B.unpack
 
-menuState :: Value -> IO MenuState
+-- | The guest's current menu node, or Nothing when it has none (the bridge's all-null menu: playback, the shooting
+-- screen before any menu opened).
+menuState :: Value -> IO (Maybe MenuState)
 menuState value = either (ioError . userError . ("invalid menu response: " ++)) pure $ parseEither parser value
   where
     parser = withObject "response" $ \response ->
-      response .: "menu" >>= withObject "menu" (\current ->
-        MenuState <$> current .: "menu_id" <*> current .: "setting_id" <*> current .: "cursor")
+      response .: "menu" >>= withObject "menu" (\current -> do
+        identifier <- current .: "menu_id"
+        case identifier of
+          Just menu -> Just <$> (MenuState menu <$> current .: "setting_id" <*> current .: "cursor")
+          Nothing -> do
+            setting <- current .: "setting_id" :: Parser (Maybe Int)
+            cursor <- current .: "cursor" :: Parser (Maybe Int)
+            if setting == Nothing && cursor == Nothing then pure Nothing else fail "a menu state without a menu id")
 -- | A step key of four colon-separated fields (seek or cursor, a key, a target, a press limit) presses
 -- the key until the setting id (seek) or the cursor (cursor) equals the target, at most limit times;
 -- any other key is pressed once. Returns the key presses made and the final state.
-pressStep :: Emulator -> KeyTiming -> String -> IO ([String], MenuState)
+pressStep :: Emulator -> KeyTiming -> String -> IO ([String], Maybe MenuState)
 pressStep emulator timing key = case splitOn ':' key of
   [kind, seekKey, targetText, limit]
     | kind `elem` ["seek", "cursor"], [(target, "")] <- reads targetText, [(bound, "")] <- reads limit ->
     let field (MenuState _ setting cursor) = if kind == "seek" then setting else cursor
         go count pressed = do
           actual <- emulatorKey emulator timing seekKey >>= menuState
-          if field actual == target || count + 1 >= (bound :: Int)
+          reached <- maybe (ioError (userError (key ++ " reached no menu"))) (pure . (== target) . field) actual
+          if reached || count + 1 >= (bound :: Int)
             then pure (reverse (seekKey : pressed), actual)
             else go (count + 1) (seekKey : pressed)
      in go 0 []
@@ -541,20 +550,20 @@ stepKeyTiming :: Maybe KeyPulse -> Step -> KeyTiming
 stepKeyTiming segmentPulse step = KeyTiming (keyTimingPulse timing <|> segmentPulse) (keyTimingSettle timing)
   where timing = stepTiming step
 
-completeStep :: Emulator -> Maybe KeyPulse -> Step -> IO ([String], MenuState)
+completeStep :: Emulator -> Maybe KeyPulse -> Step -> IO ([String], Maybe MenuState)
 completeStep emulator pulse step = case stepCompletion step of
   PacketCompletion -> pressStep emulator (stepKeyTiming pulse step) (stepKey step)
   PresentedFrameCompletion key -> do
     require (pulse == Nothing) "presented-frame cannot override the display-key pulse"
     reply <- emulatorDisplayKey emulator key
     actual <- either (ioError . userError) pure (presentedFrameMenu reply)
-    pure ([Crawl.crawlKeyWire key], actual)
+    pure ([Crawl.crawlKeyWire key], Just actual)
 
 press :: Emulator -> Maybe KeyPulse -> Step -> IO ()
 press emulator pulse step = do
   beforePress emulator step
   (_, actual) <- completeStep emulator pulse step
-  require (actual == stepExpected step)
+  require (actual == Just (stepExpected step))
     ("menu trajectory after " ++ stepKey step ++ ": expected " ++ show (stepExpected step) ++ ", got " ++ show actual)
 
 presses :: Emulator -> Maybe KeyPulse -> [Step] -> IO ()
@@ -572,11 +581,11 @@ observe emulator pulse = mapM $ \step -> do
   let MenuState em es ec = stepExpected step
   beforePress emulator step
   started <- getMonotonicTime
-  (pressed, MenuState am as ac) <- completeStep emulator pulse step
+  (pressed, actual) <- completeStep emulator pulse step
   ended <- getMonotonicTime
   pure (object [ "key" .= stepKey step, "pressed" .= length pressed
-               , "expected" .= [em, es, ec], "actual" .= [am, as, ac]
-               , "matched" .= (MenuState am as ac == stepExpected step), "seconds" .= (ended - started) ])
+               , "expected" .= [em, es, ec], "actual" .= fmap (\(MenuState am as ac) -> [am, as, ac]) actual
+               , "matched" .= (actual == Just (stepExpected step)), "seconds" .= (ended - started) ])
 
 data LensPreparation = FindLensRow | OpenLensSetting | SelectLensOn | CommitLensSetting | CloseLensMenu
   deriving (Show)
@@ -591,7 +600,8 @@ prepareLifecycleCapture output emulator =
             SelectLensOn -> "up"
             CommitLensSetting -> "ok"
             CloseLensMenu -> "back"
-      (pressed,actual@(MenuState menu setting cursor)) <- pressStep emulator defaultKeyTiming key
+      (pressed,found) <- pressStep emulator defaultKeyTiming key
+      actual@(MenuState menu setting cursor) <- maybe (ioError (userError (show step ++ " reached no menu"))) pure found
       let record = object ["step" .= show step,"pressed" .= pressed,"menu" .= [menu,setting,cursor]]
       CaptureJournal.note journal "menu-step" record
       CaptureJournal.synchronizeJournal journal
