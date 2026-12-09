@@ -204,7 +204,7 @@ write_trajectories() {
       check_end "$name" "$output"
     done
   done
-  [ -z "$composed_dat" ] || printf 'composed routes dropped for opening a bank page: %s\n' "$(tr '\n' ' ' < "$dropped")"
+  [ -z "$composed_dat" ] || [ "$#" -gt 0 ] || printf 'composed routes dropped for opening a bank page: %s\n' "$(tr '\n' ' ' < "$dropped")"
 }
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
