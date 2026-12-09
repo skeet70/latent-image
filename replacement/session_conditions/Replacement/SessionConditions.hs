@@ -1,7 +1,8 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Session-1 conditions read on the day: the stock pre-read's settings windows, decoded with the
--- mapping table `conditions.json`. Each setting is a bit field of the stock profile image (two
+-- mapping table `conditions.json`. A row is confirmed only by a stock menu frame showing the value
+-- beside the byte read in the same boot (its `source`); `bytes` holds the code facts. Each setting is a bit field of the stock profile image (two
 -- images at `imagesBase + imagesStride * n`); the selector word picks the active one as
 -- `ui_profile_setting_read` does (0x6439e0: image 0 when the word equals `selectorImage0`, else
 -- image 1).
@@ -44,6 +45,7 @@ data Setting = Setting
   , settingValues :: [ValueName]
   , settingRequired :: String
   , settingConfirmed :: Bool
+  , settingBytes :: String
   , settingSource :: String
   } deriving (Eq, Show)
 
@@ -77,7 +79,7 @@ instance FromJSON Setting where
       "pending" -> pure False
       _ -> fail ("mapping is confirmed or pending, not " ++ mapping)
     Setting (fromIntegral ident) <$> o .: "name" <*> pure (fromIntegral byte) <*> o .: "shift" <*> o .: "width"
-      <*> o .: "values" <*> o .: "required" <*> pure confirmed <*> o .: "source"
+      <*> o .: "values" <*> o .: "required" <*> pure confirmed <*> o .: "bytes" <*> o .: "source"
 
 instance FromJSON Table where
   parseJSON = withObject "table" $ \o -> do

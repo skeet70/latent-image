@@ -43,7 +43,7 @@ report table (n, pass) = do
             ++ ", value " ++ show value ++ " = " ++ either id (\v -> valueName v ++ " (" ++ valueState v ++ ")") named
             ++ (if settingConfirmed s then "" else " [mapping pending]")
             ++ "; required " ++ settingRequired s ++ ": " ++ (if ok then "ok" else "FAIL")
-            ++ " (other image value " ++ show other ++ ")" )
+            ++ " (other image value " ++ show other ++ ")\n    source: " ++ settingSource s )
 
 byteHex :: Word8 -> String
 byteHex b = "0x" ++ (if b < 16 then "0" else "") ++ showHex b ""
