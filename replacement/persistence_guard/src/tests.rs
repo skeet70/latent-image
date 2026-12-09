@@ -95,7 +95,7 @@ fn nand_layers_fail_and_the_backup_guard_reports_success() {
         let expected = match entry.layer {
             Layer::Request | Layer::Named => -255,
             Layer::Issuer => 11,
-            Layer::Backup => 0,
+            Layer::Backup | Layer::Charger => 0,
         };
         assert_eq!(entry.status, expected, "{}", entry.symbol);
     }
@@ -260,4 +260,20 @@ fn exactly_the_three_admitted_writes_reach_stock() {
     ] {
         assert_eq!(backup(key, value, mode, lr).0, 0, "{key:#x} {value:#x} {mode} {lr:#x}");
     }
+}
+
+#[test]
+fn flash_charger_start_is_refused_with_its_only_return_and_touches_nothing() {
+    // `flash_restart_trickle_charge`'s call: the flash descriptor and duty 0x1e.
+    let mut ram = Ram::default();
+    let (status, records) = run(Guard::FlashStartOutput, [0x4089_ea5c, 0x1e, 0, 0], &mut ram);
+    assert_eq!(status, 0);
+    assert!(ram.writes.is_empty());
+    assert_eq!(
+        records,
+        vec![
+            Event::Enter { site: 0x0396, target: 0x006b_5b40, lr: LR },
+            Event::Refused { site: 0x0396, op: CHARGE, kind: 0xf, layer: 5, offset: 0x4089_ea5c, length: 0x1e },
+        ]
+    );
 }

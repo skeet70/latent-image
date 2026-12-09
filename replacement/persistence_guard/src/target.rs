@@ -69,6 +69,10 @@ trampolines!(
     "xm1_c1_guard_configuration_flush" = 11,
 );
 
+// The flash charger guard: refuses every `flash_start_output` call.
+#[cfg(not(guard_issuers_only))]
+trampolines!("xm1_c1_guard_flash_start_output" = 18);
+
 // The backup guard: on `ADMIT` (an admitted triple, `XM1_C1_GUARD_BACKUP_ADMITTED`) it restores the caller's registers, stack and
 // interrupt mask, replays the entry's displaced `push {r4, r5, r11, lr}` (0xe92d4830) and continues
 // at 0x6a59bc, so stock writes exactly as if unguarded.
