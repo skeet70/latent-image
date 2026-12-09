@@ -268,7 +268,7 @@ _JPEG_FIXTURE_TOOLS = [":selected-jpeg-fixture", "@lab_mtools//:bin/mformat", "@
 haskell_test(
     name = "selected-jpeg-tests",
     size = "small",
-    srcs = ["selected_jpeg/SelectedJpegTests.hs"],
+    srcs = ["selected_jpeg/SelectedJpegTests.hs", "RafFixtureBytes.hs"],
     main_file = "selected_jpeg/SelectedJpegTests.hs",
     args = ["$(rootpath %s)" % tool for tool in _JPEG_FIXTURE_TOOLS],
     data = _JPEG_FIXTURE_TOOLS,
@@ -487,7 +487,7 @@ _RAF_FIXTURE_TOOLS = [
 haskell_test(
     name = "raf-fixture-tests",
     size = "small",
-    srcs = ["raf_fixture/RafFixtureTests.hs"],
+    srcs = ["raf_fixture/RafFixtureTests.hs", "RafFixtureBytes.hs"],
     main_file = "raf_fixture/RafFixtureTests.hs",
     args = ["$(rootpath %s)" % tool for tool in _RAF_FIXTURE_TOOLS],
     data = _RAF_FIXTURE_TOOLS,

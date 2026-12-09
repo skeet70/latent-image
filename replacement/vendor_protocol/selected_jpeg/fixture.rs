@@ -1,8 +1,8 @@
 use std::{cell::Cell, env, fs};
-use xm1_selected_jpeg::{decode_selected_jpeg, Error, Limits};
+use xm1_selected_jpeg::{decode_selected_jpeg, decode_selected_raf_embedded, EmbeddedError, Error, Limits};
 use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_format::{FormatError, Sector, SectorCount},
     filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo}, filesystem_worker::{PlaybackDispatchOwner, SectorFileWorker},
-    media_parser::{MediaError, PlaybackReadError}, playback_browse::{DcfError, DcfObjectKey, Direction, MountedPhotoPlayback, PhotoReadOperation}};
+    media_parser::{MediaError, PlaybackReadError, ThumbRange}, playback_browse::{BrowseError, DcfError, DcfObjectKey, Direction, MountedPhotoPlayback, PhotoReadOperation}};
 
 #[derive(Default)]
 struct Probe { refuse_read: Cell<bool>, refuse_close: Cell<bool>, flushes: Cell<usize>, refused: Cell<usize> }
@@ -65,5 +65,53 @@ fn main() {
         assert_eq!(play.step(Direction::Next).unwrap().unwrap().key,key(n));
         assert_eq!(decode_selected_jpeg(&mut play,&jpg(n),&issuer,Limits::default(), |_| true).unwrap_err(),error);
     }
+    let raf = |n| path(&format!("DSCF{n:04}.RAF"));
+    let range = ThumbRange { offset: args[5].parse().unwrap(), bytes: args[6].parse().unwrap() };
+    let embedded_limits = Limits { compressed_bytes: range.bytes as usize, rgb_bytes: a.len() };
+    let source = EmbeddedError::Source;
+    assert_eq!(decode_selected_raf_embedded(&mut play,&raf(7),&issuer,embedded_limits, |_| panic!("foreign RAF opened")).unwrap_err(),
+        source(BrowseError::Dcf(DcfError::NotPhotoMember)));
+    assert_eq!(play.step(Direction::Next).unwrap().unwrap().key,key(7));
+    let requested = path("dscf0007.raf");
+    let mut opens = 0;
+    let mut reads = 0;
+    let before = probe.flushes.get();
+    let embedded = decode_selected_raf_embedded(&mut play,&requested,&issuer,embedded_limits, |op| {
+        opens += usize::from(op == PhotoReadOperation::Open);
+        reads += usize::from(op == PhotoReadOperation::Read);
+        true
+    }).unwrap();
+    assert_eq!((opens,probe.flushes.get()-before),(1,1));
+    assert_eq!((embedded.frame().dimensions(),embedded.frame().rgb8()),((16,16),&a[..]));
+    assert_ne!(embedded.frame().rgb8(), fs::read(&args[4]).unwrap()); // nested 8×8 thumbnail
+    assert_ne!(embedded.frame().rgb8(), decode_selected_jpeg(&mut play,&jpg(7),&issuer,Limits::default(), |_| true).unwrap().rgb8());
+    assert_eq!(embedded.range(),range);
+    assert_eq!(embedded.into_identity(),(raf(7),key(7),range,(16,16)));
+    assert_eq!(decode_selected_raf_embedded(&mut play,&jpg(7),&issuer,embedded_limits, |_| panic!("paired JPG opened")).unwrap_err(),
+        source(BrowseError::EmbeddedUnavailable));
+    assert_eq!(decode_selected_raf_embedded(&mut play,&requested,&issuer,Limits { compressed_bytes:range.bytes as usize-1,..embedded_limits }, |_| true).unwrap_err(), EmbeddedError::Jpeg(Error::Limit));
+    let mut attempts = 0;
+    let before = probe.flushes.get();
+    let failed = decode_selected_raf_embedded(&mut play,&requested,&issuer,embedded_limits, |op| {
+        if op == PhotoReadOperation::Read { attempts+=1; if attempts == reads { probe.refuse_read.set(true); } }
+        true
+    });
+    assert!(matches!(failed,Err(EmbeddedError::Source(BrowseError::Media(MediaError::Playback(PlaybackReadError::Status{..}))))),
+        "last data read: calls={attempts}/{reads}, refusals={}, err={:?}",probe.refused.get(),failed.err());
+    assert_eq!((attempts,probe.refused.get(),probe.flushes.get()-before),(reads,2,1));
+    probe.refuse_close.set(true);
+    let failed = decode_selected_raf_embedded(&mut play,&requested,&issuer,embedded_limits, |_| true);
+    assert!(matches!(failed,Err(EmbeddedError::Source(BrowseError::Media(MediaError::Playback(PlaybackReadError::Status{read_count:None,..}))))));
+    assert_eq!(decode_selected_raf_embedded(&mut play,&requested,&issuer,embedded_limits, |_| true).unwrap().frame().rgb8(), &a[..]);
+    for n in [8,9,10] {
+        assert_eq!(play.step(Direction::Next).unwrap().unwrap().key,key(n));
+        let err = decode_selected_raf_embedded(&mut play,&raf(n),&issuer,Limits::default(), |_| true).unwrap_err();
+        match n {
+            8 => assert_eq!(err,source(BrowseError::Media(MediaError::Truncated))),
+            9 => assert!(matches!(err, EmbeddedError::Source(BrowseError::Media(_)))),
+            _ => assert_eq!(err,EmbeddedError::Jpeg(Error::Malformed)),
+        }
+    }
+    println!("explicit RAF Embedded: exact stored range at {}+{}, independent complete RGB, distinct JPG and nested thumbnail; one open/close, compressed cap applies to embedded only; missing/overrun, early EOI, last data read and close refused",range.offset,range.bytes);
     println!("selected full JPG: two exact independent RGB rasters; grouped member identity; byte/geometry caps; early EOI, missing EOI, progressive, cancelled read, provider read and final close refusals");
 }
