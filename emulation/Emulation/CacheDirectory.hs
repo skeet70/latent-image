@@ -5,6 +5,10 @@
 module Emulation.CacheDirectory
   ( CacheRoot (..)
   , OwnedPath
+  , MutableWorkspace
+  , admitMutableWorkspace
+  , mutableWorkspacePath
+  , mutableWorkspaceFile
   , CacheEscape
   , refuseEscape
   , rootPath
@@ -76,9 +80,8 @@ ownedChild (OwnedPath root components) extra = OwnedPath root (components ++ ext
 rootPath :: CacheRoot -> OwnedPath
 rootPath root = OwnedPath root []
 
--- | A cache-owned path that would resolve outside the canonical root. The call
--- refuses rather than following the link, so no outside path is read, written,
--- renamed or quarantined.
+-- | A path violates ownership: a cache path escapes, or a mutable workspace
+-- overlaps the cache. Refuse rather than following the path.
 newtype CacheEscape = CacheEscape String
   deriving (Show)
 
@@ -90,6 +93,39 @@ refuseEscape = throwIO . CacheEscape
 withinRoot :: CacheRoot -> FilePath -> Bool
 withinRoot (CacheRoot base) resolved =
   resolved == base || addTrailingPathSeparator base `isPrefixOf` resolved
+
+-- | Mutable batch inputs and results must not live in the immutable cache.
+-- Keep the resolved workspace and the cache root together after admission.
+data MutableWorkspace = MutableWorkspace CacheRoot FilePath
+
+admitMutableWorkspace :: CacheRoot -> FilePath -> IO MutableWorkspace
+admitMutableWorkspace root directory = do
+  resolved <- canonicalizePath directory
+  when (withinRoot root resolved)
+    (refuseEscape ("mutable workspace overlaps the native cache: " ++ resolved))
+  pure (MutableWorkspace root resolved)
+
+mutableWorkspacePath :: MutableWorkspace -> FilePath
+mutableWorkspacePath (MutableWorkspace _ directory) = directory
+
+-- | Batch inputs and generated result files are ordinary files directly in
+-- the admitted workspace. A pre-existing symbolic link is not a workspace
+-- file, including a dangling link whose target may be part of the cache.
+mutableWorkspaceFile :: MutableWorkspace -> FilePath -> IO FilePath
+mutableWorkspaceFile (MutableWorkspace root directory) name = do
+  ensure (isValid name && name == takeFileName name && name `notElem` ["", ".", ".."])
+    "mutable workspace file is not a single name"
+  let path = directory </> name
+  status <- tryIOError (getSymbolicLinkStatus path)
+  case status of
+    Left problem | isDoesNotExistError problem -> pure ()
+    Left problem -> throwIO problem
+    Right entry -> when (not (isRegularFile entry))
+      (refuseEscape ("mutable workspace path is not an ordinary file: " ++ path))
+  resolved <- canonicalizePath path
+  when (withinRoot root resolved)
+    (refuseEscape ("mutable workspace file overlaps the native cache: " ++ resolved))
+  pure path
 
 -- | Check every existing component for a symbolic link. A missing component
 -- ends the walk because nothing below it can exist.

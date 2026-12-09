@@ -107,6 +107,7 @@ Output under `private-data/scratch/` and `private-data/verify-candidate/` is dis
 `build-support/scratch-keep.txt` lists workspace-relative paths whose content tracked code reads as input, one per line with blank lines and `#` comments ignored.
 
 Native test caches belong in `private-data/cache/native` and are bounded by `XM1_NATIVE_CACHE_MAX`.
+Shared cache admission refuses a mutable batch workspace at or below the resolved cache root, including a directory alias. Batch inputs and generated judgments must be ordinary files in that workspace, not symbolic links. The join qualifier admits its workspace before creating stage directories; cache-only and execution-based judgment use the same mutable-workspace check.
 
 `//build-support:scratch-expiry` applies the contract. `--workspace` may be any absolute path to a checkout whose `private-data` is a real directory; it is canonicalised before use, so a symlinked path such as `/home/...` is accepted while a linked worktree's symlinked `private-data` is refused. Without `--apply` it changes nothing and reports what would go; with `--apply` it unlinks expired entries, removes directories left empty, bottom-up, never a sweep root, and closes abandoned runs. It prints one JSON object with file and byte counts, expired work runs, closed abandoned runs, owned and removed directories, and failures; a failed removal exits 1 and a usage error exits 2.
 

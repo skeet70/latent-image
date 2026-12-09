@@ -7,9 +7,10 @@ import Control.Monad (forM_)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
 import Emulation.CacheDirectory
+import Emulation.CachedNativeBatch (cachedObservedBatch)
 import FujiAF.Host (ensure, withTemporary)
 import FujiAF.StorageBudget (StorageBytes (..))
-import System.Directory (doesDirectoryExist, doesFileExist, getFileSize, listDirectory)
+import System.Directory (canonicalizePath, createDirectory, doesDirectoryExist, doesFileExist, getFileSize, listDirectory)
 import System.FilePath ((</>), takeFileName)
 import System.Posix.Files (createSymbolicLink, getSymbolicLinkStatus, isSymbolicLink, modificationTimeHiRes, setFileTimesHiRes)
 import System.Timeout (timeout)
@@ -249,7 +250,44 @@ main = withTemporary "cache-directory-tests" $ \directory -> do
   forM_ [key 'a', key 'b', key 'c', key 'd', "notes"] $ \name ->
     assertAbsent (directory </> "target" </> "v1" </> name)
   putStrLn "cache publication ownership: cross-root, outside-tmp, non-digest and marker/destination mismatch refused before rename"
+
+  -- Check the actual mutable boundary before a batch can be read, executed
+  -- or judged. A sibling with the same textual prefix remains independent.
+  let isolated = directory </> "workspace-cache"
+      sibling = directory </> "workspace-cache-results"
+      alias = directory </> "workspace-cache-alias"
+      nested = isolated </> "v1"
+      runner = directory </> "not-a-runner"
+      protected = isolated </> "sentinel"
+      output = sibling </> "case.native-result.json"
+      sentinelBytes = BC.pack "immutable sentinel"
+  cache <- canonicalRoot isolated
+  createDirectory nested
+  createDirectory sibling
+  createSymbolicLink isolated alias
+  B.writeFile protected sentinelBytes
+  forM_ [isolated, nested, alias] $ \overlap -> do
+    assertWorkspaceRefused (admitMutableWorkspace cache overlap)
+    assertWorkspaceRefused (cachedObservedBatch isolated runner (overlap </> "batch.json"))
+  assertWorkspaceRefused (admitMutableWorkspace cache (alias </> "not-created"))
+  workspace <- admitMutableWorkspace cache sibling
+  path <- mutableWorkspaceFile workspace "batch.json"
+  B.writeFile path (BC.pack "batch fixture")
+  canonicalSibling <- canonicalizePath sibling
+  ensure (path == canonicalSibling </> "batch.json") "independent workspace was relocated"
+  createSymbolicLink protected output
+  assertWorkspaceRefused (mutableWorkspaceFile workspace "case.native-result.json")
+  createSymbolicLink protected (sibling </> "linked-batch.json")
+  assertWorkspaceRefused (cachedObservedBatch isolated runner (sibling </> "linked-batch.json"))
+  after <- B.readFile protected
+  ensure (after == sentinelBytes) "overlapping workspace altered immutable cache contents"
+  putStrLn "mutable cache boundary: direct, nested and aliased workspaces and linked results refused; independent sibling admitted"
   where
+    assertWorkspaceRefused action = do
+      attempted <- try (action >> pure ()) :: IO (Either CacheEscape ())
+      case attempted of
+        Left _ -> pure ()
+        Right _ -> fail "mutable workspace overlapped cache ownership"
     entry root key count = do
       owned <- ownedDirectory (rootPath root) ["v1", replicate 64 key]
       populate owned (replicate 64 key) count

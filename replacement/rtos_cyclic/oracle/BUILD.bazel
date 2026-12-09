@@ -110,6 +110,7 @@ haskell_library(
     deps = [
         ":app-suite",
         ":cyclic-oracle-lib",
+        "//emulation:cache-directory",
         "//emulation:cached-native-batch",
         "//emulation:native-adapter",
         "//emulation:native-observation",
