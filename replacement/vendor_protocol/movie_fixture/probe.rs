@@ -1,4 +1,5 @@
-//! Regular host image consumer; movie selection and source bytes, not decoding.
+//! Regular host image consumer; selected movie source bytes and software-decoded frames.
+use xm1_selected_movie as decoder;
 use std::{fs, path::Path};
 use xm1_vendor_protocol::{
     filesystem_catalog::{Catalog, CatalogError, Drive, EntryName, MediaPath},
@@ -26,6 +27,8 @@ struct Movie {
     rate: u32,
     channels: u16,
     oracle: [String; 2],
+    frames: Vec<u8>,
+    avcc: Vec<u8>,
 }
 impl Movie {
     fn from_args(args: &[String]) -> Self {
@@ -35,6 +38,13 @@ impl Movie {
             width: args[1].parse().unwrap(), height: args[2].parse().unwrap(),
             rate: args[3].parse().unwrap(), channels: args[4].parse().unwrap(),
             oracle: [".video", ".audio"].map(|suffix| fs::read_to_string(format!("{}{suffix}", args[0])).unwrap()),
+            frames: read_file(&format!("{}.yuv", args[0])),
+            avcc: fs::read_to_string(format!("{}.avcc", args[0])).unwrap().lines().filter_map(|line| {
+                let (_, dump) = line.split_once(": ")?;
+                let (hex, _) = dump.split_once("  ")?;
+                Some(hex.split_whitespace().flat_map(|group| group.as_bytes().chunks_exact(2))
+                    .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()).collect::<Vec<_>>())
+            }).flatten().collect(),
         }
     }
 }
@@ -110,6 +120,34 @@ fn verify(browse: &MovieBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files
         println!("{label}: {:?} {} independently verified packets", track.codec, sizes.len());
     }
     assert_eq!(packets.next(MovieCodec::H264, &mut []).unwrap_err(), MediaError::ScratchTooSmall);
+    assert_eq!(packets.pcm_channels(), movie.channels);
+    let description = packets.avc_description();
+    assert_eq!((u32::from(description.width), u32::from(description.height)), (movie.width, movie.height));
+    assert_eq!(description.configuration_bytes as usize, movie.avcc.len());
+    assert_eq!(packets.avc_configuration(&mut []), Err(MediaError::ScratchTooSmall));
+    assert_eq!(packets.avc_configuration(&mut [0; 4096]).unwrap(), movie.avcc);
+    let area = (movie.width * movie.height) as usize;
+    let stride = area * 3 / 2;
+    let mut count = 0;
+    let mut timeline = movie.oracle[0].lines().skip(2);
+    decoder::decode(&mut packets, |decoded| {
+        assert_eq!(decoded.ordinal as usize, count);
+        let fields: Vec<_> = timeline.next().unwrap().split(',').collect();
+        assert_eq!(decoded.packet.pts, fields[0].parse::<u64>().unwrap());
+        assert_eq!(decoded.packet.dts, fields[1].parse::<u64>().unwrap());
+        assert_eq!(decoded.packet.duration, fields[2].parse::<u64>().unwrap());
+        let expected = &movie.frames[count * stride..(count + 1) * stride];
+        let frame = decoded.frame;
+        assert_eq!(frame.y, expected[..area]);
+        assert_eq!(frame.u, expected[area..area + area / 4]);
+        assert_eq!(frame.v, expected[area + area / 4..]);
+        count += 1;
+        Ok(())
+    }).unwrap();
+    assert!(count > 2 && timeline.next().is_none());
+    assert_eq!(count * stride, movie.frames.len());
+    assert_ne!(&movie.frames[..stride], &movie.frames[stride..2 * stride]);
+    println!("{label}: {count} Rust-decoded frames matched independent FFmpeg YUV420p");
     let packet_closed = packets.close().unwrap();
     assert_eq!(packet_closed.status, 0);
     drop(selected);
@@ -177,6 +215,15 @@ fn main() {
             let mut selected = corrupt.inspect_current(catalog, files, &mut [0; 64]).unwrap();
             assert!(matches!(selected.open_packets(), Err(BrowseError::Media(actual)) if actual == error));
         }
+        corrupt.select(catalog, &name("AVCC.MOV")).unwrap();
+        let mut selected = corrupt.inspect_current(catalog, files, &mut [0; 64]).unwrap();
+        let mut packets = selected.open_packets().unwrap();
+        assert_eq!(decoder::decode(&mut packets, |_| panic!("invalid avcC emitted a frame")), Err(MediaError::UnsupportedFormat));
+        let completion = packets.close().unwrap();
+        assert_eq!(completion.status, 0);
+        drop(selected);
+        assert_eq!(files.stat(completion.handle), Err(FileError::InvalidHandle));
+        println!("unsupported three-byte AVC sample length refused before frame output; selected packet lease closed");
         println!("invalid sample extent, edit lists and composition offsets refused");
     }
     assert_eq!(image, read_file(&args[0]));

@@ -62,6 +62,9 @@ probeFields ffprobe file movie = do
   audio <- stream "a:0" "codec_name,sample_rate,channels"
   check "independent ffprobe H.264 dimensions" (video == ["h264", show (width movie), show (height movie)])
   check "independent ffprobe stereo PCM rate" (audio == ["pcm_s16le", show (rate movie), "2"])
+  config <- run ffprobe ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=extradata",
+    "-show_data", "-of", "default=noprint_wrappers=1:nokey=1", file]
+  writeFile (file ++ ".avcc") config
   forM_ [("v:0", ".video"), ("a:0", ".audio")] $ \(selector, suffix) -> do
     timebase <- stream selector "time_base"
     ident <- stream selector "id"
@@ -103,6 +106,11 @@ main = do
     B.writeFile (root </> "OFFSET.MOV") corrupt
     _ <- run mmd ["-i", image, member "BADPACK"]
     _ <- run mcopy ["-i", image, root </> "OFFSET.MOV", member "BADPACK/OFFSET.MOV"]
+    let (configPrefix, configRecord) = B.breakSubstring "avcC" complete
+    check "fixture contains AVC configuration with four-byte lengths"
+      (B.length configRecord >= 9 && B.index configRecord 8 == 0xff)
+    B.writeFile (root </> "AVCC.MOV") (configPrefix <> B.take 8 configRecord <> B.singleton 0xfe <> B.drop 9 configRecord)
+    _ <- run mcopy ["-i", image, root </> "AVCC.MOV", member "BADPACK/AVCC.MOV"]
     makeMovie ffmpeg root (firstMovie {filename = "EDITS.MOV"}) ["-bf", "0", "-use_editlist", "1"]
     makeMovie ffmpeg root (firstMovie {filename = "REORDER.MOV"}) ["-bf", "2", "-use_editlist", "0"]
     forM_ ["EDITS.MOV", "REORDER.MOV"] $ \name -> do
@@ -118,6 +126,8 @@ main = do
           file = extracted </> filename movie
       _ <- run mcopy ["-i", image, member (filename movie), file]
       check "independently extracted MOV bytes match original" =<< ((==) <$> B.readFile file <*> B.readFile input)
+      _ <- run ffmpeg ["-hide_banner", "-loglevel", "error", "-i", file, "-map", "0:v:0", "-fps_mode", "passthrough",
+        "-pix_fmt", "yuv420p", "-f", "rawvideo", file ++ ".yuv"]
       probeFields ffprobe file movie) movies
     putStr =<< run probe (image : concat fields)
     check "read-only mounted browsing leaves the entire image unchanged" . (== before) =<< B.readFile image

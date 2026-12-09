@@ -9,6 +9,10 @@ pub enum MovieCodec { H264, PcmS16Le }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MovieTrack { pub id: u32, pub codec: MovieCodec, pub timescale: u32 }
 
+/// Exact selected AVC sample-entry dimensions and decoder configuration size.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AvcDescription { pub width: u16, pub height: u16, pub configuration_bytes: u32 }
+
 /// Times are in the track's media timescale. PCM packets group contiguous frames
 /// within a chunk, at most 1024 frames, without crossing a timing run.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -60,6 +64,7 @@ impl Table {
 struct Track {
     info: MovieTrack, duration: u32, uniform: u32, sizes: Table, chunks: Table,
     mapping: Table, timing: Table, sync: Option<Table>,
+    avc: Option<(Atom, AvcDescription)>, channels: u16,
 }
 impl Track {
     fn parse(source: &mut impl Source, trak: Atom) -> Result<Self, MediaError> {
@@ -93,13 +98,26 @@ impl Track {
         let desc = atom(source, add(stsd.payload, 8)?, stsd.end)?;
         if desc.end != stsd.end || desc.end - desc.payload < 8 ||
             field(source, desc, 4)? != 1 { return unsupported(); }
+        let mut avc = None;
+        let mut channel_count = 0;
         let (codec, frame_size) = match (&handler, &desc.tag) {
-            (b"vide", b"avc1") => (MovieCodec::H264, 0),
+            (b"vide", b"avc1") => {
+                if desc.end - desc.payload < 78 { return malformed(); }
+                let dimensions = field(source, desc, 24)?;
+                let width = (dimensions >> 16) as u16;
+                let height = dimensions as u16;
+                let config = required(source, Atom { payload: add(desc.payload, 78)?, ..desc }, b"avcC")?;
+                let configuration_bytes = config.end - config.payload;
+                if width == 0 || height == 0 || !(7..=4096).contains(&configuration_bytes) { return unsupported(); }
+                avc = Some((config, AvcDescription { width, height, configuration_bytes }));
+                (MovieCodec::H264, 0)
+            }
             (b"soun", b"sowt") => {
                 if desc.end - desc.payload < 28 || field(source, desc, 8)? != 0 { return unsupported(); }
                 let format = field(source, desc, 16)?;
                 let channels = format >> 16;
                 if channels == 0 || format & 0xffff != 16 || u64::from(field(source, desc, 24)?) != u64::from(timescale) << 16 { return unsupported(); }
+                channel_count = channels as u16;
                 (MovieCodec::PcmS16Le, mul(channels, 2)?)
             }
             _ => return unsupported(),
@@ -116,7 +134,7 @@ impl Track {
         let timing = Table::new(source, stts, 8, 8)?;
         let sync = child(source, stbl, b"stss")?.map(|a| Table::new(source, a, 8, 4)).transpose()?;
         if codec == MovieCodec::PcmS16Le && sync.is_some() { return unsupported(); }
-        Ok(Self { info: MovieTrack { id, codec, timescale }, duration, uniform, sizes, chunks, mapping, timing, sync })
+        Ok(Self { info: MovieTrack { id, codec, timescale }, duration, uniform, sizes, chunks, mapping, timing, sync, avc, channels: channel_count })
     }
 }
 #[derive(Clone, Copy, Default)]
@@ -238,6 +256,16 @@ impl<'a, I: SectorIo> MoviePackets<'a, I> {
     }
     /// Video then PCM, independent of their order in the file.
     pub fn tracks(&self) -> [MovieTrack; 2] { self.tracks.map(|track| track.info) }
+    pub fn avc_description(&self) -> AvcDescription { self.tracks[0].avc.unwrap().1 }
+    pub fn pcm_channels(&self) -> u16 { self.tracks[1].channels }
+    /// Read the exact AVCDecoderConfigurationRecord payload from the selected lease.
+    pub fn avc_configuration<'b>(&mut self, output: &'b mut [u8]) -> Result<&'b [u8], MediaError> {
+        let (config, description) = self.tracks[0].avc.unwrap();
+        let storage = output.get_mut(..description.configuration_bytes as usize).ok_or(MediaError::ScratchTooSmall)?;
+        ReadSeek::seek(&mut self.reader, config.payload)?;
+        if self.reader.read(storage)? != storage.len() { return Err(MediaError::Truncated); }
+        Ok(storage)
+    }
     /// Seek to a zero-based packet ordinal in one track. A missing ordinal
     /// leaves both cursors unchanged. Uses a bounded table scan, not a sample index.
     pub fn seek_packet(&mut self, track: MovieCodec, ordinal: u32) -> Result<bool, MediaError> {
