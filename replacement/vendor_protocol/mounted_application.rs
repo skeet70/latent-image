@@ -29,6 +29,8 @@ use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::Sec
     media_parser::MediaFormat, playback_browse::{BrowseError, DecodedPhotoRaster, PhotoRasterIdentity, PhotoSource, SelectedPhotoMember}};
 
 mod capture;
+mod movie;
+pub use movie::{BoundMovieFrame, MovieRenderError, PresentedMovieFrame, SelectedMovieFrameIdentity};
 pub use capture::MountedCapture;
 pub use capture::{AppliedQuality, PreparedOutputError, PreparedOutputOutcome};
 
@@ -284,22 +286,33 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     pub fn submit_photo_member<E>(&mut self, photo: &BoundPhoto, member: SurfaceFrame,
         submit: impl FnOnce(SurfaceAttachment, &[u8]) -> Result<(), SubmissionError<E>>,
     ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
-        let owner = self.actor.render_owner();
-        if photo.owner != owner { return Err(JoinError::ForeignOwner); }
-        self.renderer.submit_raster_member(photo.batch, member, |member, bytes| submit(SurfaceAttachment { owner, member }, bytes))
+        self.submit_media_member(photo.owner, photo.batch, member, submit)
     }
 
     pub fn acknowledge_photo_member(&mut self, photo: &BoundPhoto, attachment: SurfaceAttachment)
         -> Result<Option<PresentedPhoto>, JoinError> {
-        let owner = self.actor.render_owner();
-        if photo.owner != owner || attachment.owner != owner { return Err(JoinError::ForeignOwner); }
-        self.renderer.acknowledge_raster_member(photo.batch, attachment.member)
-            .map(|presented| presented.map(|output| PresentedPhoto { identity: photo.identity, orientation: photo.orientation, batch: output.batch }))
+        Ok(self.acknowledge_media_member(photo.owner, photo.batch, attachment)?
+            .map(|output| PresentedPhoto { identity: photo.identity, orientation: photo.orientation, batch: output.batch }))
     }
 
     pub fn cancel_photo(&mut self, photo: &BoundPhoto) -> Result<(), JoinError> {
-        if photo.owner != self.actor.render_owner() { return Err(JoinError::ForeignOwner); }
-        self.renderer.cancel_raster(photo.batch)
+        self.cancel_media(photo.owner, photo.batch)
+    }
+
+    fn submit_media_member<E>(&mut self, owner: RenderOwner, batch: OutputBatch, member: SurfaceFrame,
+        submit: impl FnOnce(SurfaceAttachment, &[u8]) -> Result<(), SubmissionError<E>>,
+    ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
+        if owner != self.actor.render_owner() { return Err(JoinError::ForeignOwner); }
+        self.renderer.submit_raster_member(batch, member, |member, bytes| submit(SurfaceAttachment { owner, member }, bytes))
+    }
+    fn acknowledge_media_member(&mut self, owner: RenderOwner, batch: OutputBatch, attachment: SurfaceAttachment)
+        -> Result<Option<render_commands::context::OutputPresented>, JoinError> {
+        if owner != self.actor.render_owner() || attachment.owner != owner { return Err(JoinError::ForeignOwner); }
+        self.renderer.acknowledge_raster_member(batch, attachment.member)
+    }
+    fn cancel_media(&mut self, owner: RenderOwner, batch: OutputBatch) -> Result<(), JoinError> {
+        if owner != self.actor.render_owner() { return Err(JoinError::ForeignOwner); }
+        self.renderer.cancel_raster(batch)
     }
 
     pub fn render_output<'assets, V: ViewSource<'assets, MountedSettings<'a, D>>, B: DrawBackend>(

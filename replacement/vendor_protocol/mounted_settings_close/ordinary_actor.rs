@@ -29,6 +29,8 @@ mod ordinary_render_fixture;
 use ordinary_render_fixture::RenderFixture;
 #[path = "quality_prepared_fixture.rs"]
 pub(super) mod quality_prepared_fixture;
+#[path = "movie_frame_fixture.rs"]
+pub(super) mod movie_frame_fixture;
 
 const CLASS: MenuClass = MenuClass::new(0xf6);
 const PAGE: NodeRef = NodeRef::new(0);

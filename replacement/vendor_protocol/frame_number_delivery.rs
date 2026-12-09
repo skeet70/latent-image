@@ -170,6 +170,12 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
         MountedPhotoPlayback::open(self.worker, &mut self.playback_key)
     }
 
+    pub(crate) fn inspect_movie<'op>(&'op mut self, browse: &'op playback_browse::MovieBrowse)
+        -> Result<playback_browse::SelectedMovie<'op, I>, BrowseError> {
+        let (catalog, files) = self.worker.file_context();
+        browse.inspect_current(catalog, files, &mut [0; 64])
+    }
+
     pub(crate) fn save_capture<K: PartialEq, P: NumberProfile, C: Services + SessionContext, R: FnMut(MediaReport)>(
         &mut self, transaction: &mut CaptureTransaction<'_, '_, '_, K>, profile: &mut P,
         context: &mut C, report: R, cached_status: RawStatus,
