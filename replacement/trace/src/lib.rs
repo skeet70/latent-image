@@ -12,13 +12,13 @@
 //! `0x40000000`, 1 GiB, access `0x30c`, normal non-cacheable shareable. Core 0 programs it in boot
 //! record 1 (`boot-40048.bin`, E-XM1-MPU-BOOT-RECORD-150; `0x19fc..0x1a0c` through the region
 //! writer `0x1a84`), core 1 in boot record 2 (`boot-50048.bin` at `0x10000`, its entry `0x11800`;
-//! the same setter at `0x119e4`, writer `0x11a84`). E-XM1-MPU-CORE1-REGION1-150 observes both in a
-//! stock emulated cold boot: core 0 writes region 1 with base `0x40000000` and DRACR `0x30c` at
-//! instruction 67,689, core 1 at 69,917; the size field (58, 1 GiB) is read from the bytes. On the
-//! SD route record 1 runs patched, and no patch word of `recovery/SdRamImage.hs` (`0x1cb8`,
-//! `0x1d4c`, `0x1d58`, `0x1d5c`, `0x1f5c`; `0x20` in the FujiMod comparison only) falls in its
-//! setter or literals `0x19e4..0x1ae7`; none touches record 2, but core 1's path on the SD route is
-//! not observed. Body B's region registers have never been read.
+//! the same setter at `0x119e4`, writer `0x11a84`). E-XM1-MPU-CORE1-REGION1-150 observes both in
+//! emulated cold boots, a stock NAND boot and an SD RAM-image boot of the -c1 image: core 0
+//! writes region 1 with base `0x40000000` and DRACR `0x30c` at instruction 67,689, core 1 at 69,917;
+//! the size field (58, 1 GiB) is read from the bytes. On the SD route record 1 runs patched, and no
+//! patch word of `recovery/SdRamImage.hs` (`0x1cb8`, `0x1d4c`, `0x1d58`, `0x1d5c`, `0x1f5c`; `0x20` in
+//! the FujiMod comparison only) falls in its setter or literals `0x19e4..0x1ae7`; record 2 is
+//! unpatched. Body B's region registers have never been read.
 //!
 //! Rings and counters are per core, so only same-core atomicity is needed: the entry points mask IRQ
 //! and FIQ around each write and use plain loads and stores, no exclusives (architect brief §5.2).
