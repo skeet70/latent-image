@@ -20,20 +20,20 @@ pub fn traced(site: u16, address: u32, call: impl FnOnce() -> u32) -> u32 {
     result
 }
 
-/// Each core's direct-call counter array, through the bit-30 alias, for the `-c1-stubs` counting
-/// stubs (`c1-wrap.S`): counter `index` of core `c` is word `index` from entry `c`. Their counter
-/// index is the direct-call counter itself.
+/// Each core's direct-call counter array for the `-c1-stubs` counting stubs (`c1-wrap.S`), which
+/// add the bit-30 alias themselves (a stored alias address would be a reference outside the
+/// image): counter `index` of core `c` is word `index` from entry `c`. Their counter index is the
+/// direct-call counter itself.
 #[repr(transparent)]
 pub struct CounterArray(*const u32);
 unsafe impl Sync for CounterArray {}
-const ALIAS: usize = 0x4000_0000;
 const _: () = assert!(matches!(xm1_trace::direct_call_counter(0), Some(0)));
 #[no_mangle]
 pub static XM1_C1_WRAP_COUNTERS: [CounterArray; 2] = [
     CounterArray((core::ptr::addr_of!(xm1_trace::XM1_TRACE) as *const u8)
-        .wrapping_add(ALIAS + (xm1_trace::CORE_OFFSET + xm1_trace::COUNTER_OFFSET) as usize) as *const u32),
+        .wrapping_add((xm1_trace::CORE_OFFSET + xm1_trace::COUNTER_OFFSET) as usize) as *const u32),
     CounterArray((core::ptr::addr_of!(xm1_trace::XM1_TRACE) as *const u8)
-        .wrapping_add(ALIAS + (xm1_trace::CORE_OFFSET + xm1_trace::CORE_STRIDE + xm1_trace::COUNTER_OFFSET) as usize) as *const u32),
+        .wrapping_add((xm1_trace::CORE_OFFSET + xm1_trace::CORE_STRIDE + xm1_trace::COUNTER_OFFSET) as usize) as *const u32),
 ];
 
 /// The clock: the core-0 kernel tick word that loader A's root publishes at `root + 0x174`

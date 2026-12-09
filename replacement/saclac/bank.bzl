@@ -265,8 +265,8 @@ def c1_wrap_source(symbols):
     stock address becomes `__c1_stock_<symbol>`): each saves r0 and r1, loads its counter index
     and its stock target and branches to `xm1_c1_wrap_count`, which adds one to the running
     core's direct-call counter (core 0 when CP14 c2,c0,0 reads 0x4003) at
-    `XM1_C1_WRAP_COUNTERS[core] + 4 * index` (the alias addresses the bank root derives from the
-    trace crate's layout), restores r0 and r1 and branches to the target. It clobbers ip and the
+    `XM1_C1_WRAP_COUNTERS[core] + 4 * index` through the bit-30 alias (the arrays the bank root
+    derives from the trace crate's layout), restores r0 and r1 and branches to the target. It clobbers ip and the
     flags and uses 8 bytes of stack; plain load, add and store, no masking. Each stub keeps its
     target in its own section, so an unreferenced stub and its target word are collected."""
     stubs = [
@@ -298,6 +298,7 @@ def c1_wrap_source(symbols):
         "    ldreq r1, [r1]",
         "    ldrne r1, [r1, #4]",
         "    add r1, r1, r0, lsl #2",
+        "    orr r1, r1, #0x40000000",
         "    ldr r0, [r1]",
         "    add r0, r0, #1",
         "    str r0, [r1]",

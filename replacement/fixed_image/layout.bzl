@@ -7,15 +7,16 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 `Replacement.FixedImage.Layout` contract the linker script, stagers and first stage use.
 """
 
-# The body-B candidate C1: its trace block (XM1_TRACE, 0x6140 bytes), hooks, the `-c1-stubs`
-# counting stubs and the persistence lock (`replacement/persistence_guard`, with two 512-byte guard
-# stacks). Measured on the linked `saclac-image-c1` at 0x7000: 0xb0 bytes left below the image-5
-# base; the 143 stubs (20 bytes each) and their counting routine need 0xb6c more, so 0x7c00; the
-# lock overflowed that by 0xd90 on `-c1-stubs`, so 0x8c00; its guard stacks overflowed that by
-# 0x510, so 0x9400, rounded to 1 KiB. Every C1 variant links under this one shift. Re-measure when
-# the C1 hooks change.
+# The body-B candidate C1: its trace block (XM1_TRACE 0x6840 bytes with the dispatch census),
+# hooks, the persistence lock (`replacement/persistence_guard`, with two 512-byte guard stacks) and
+# the `-c1-stubs` counting stubs. Measured at 0x9000 before the lock: `-c1-stubs` had 0x890 bytes
+# left; the lock's code and tables need about 0xd90 and its guard stacks 0x400, so 0x9a00, rounded
+# to 1 KiB. The architect's bound (no 32 KiB cap): every route outside the Q-menu exclusions keeps
+# its 16 KiB heap margin, which holds up to 0x293e0 (the highest such peak, 0xa9d000, is
+# `oracle-push-classifier`, `oracle-push-same-parent` and body-b `shooting-menu-ok-iso`). Every C1
+# variant links under this one shift. Re-measure when the C1 hooks change.
 LAYOUT_SHIFTS = {
-    "c1": 0x9400,
+    "c1": 0x9a00,
 }
 
 def _layout_setting_impl(_ctx):

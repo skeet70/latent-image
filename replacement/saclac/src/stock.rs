@@ -105,6 +105,11 @@ impl crate::driver::Ports for DriverPorts {
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn xm1_saclac_driver() -> ! {
+    // The SD route delivers BSS as zeros in the RAM image; `prepare` cleans and invalidates core
+    // 0's lines over XM1_TRACE before the first record, so a later clean writes none of them back
+    // over records or stub counts.
+    #[cfg(xm1_c1)]
+    xm1_trace::prepare();
     #[cfg(xm1_c1)]
     xm1_trace::milestone(xm1_trace::milestone::BANK_ENTRY, 0);
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
