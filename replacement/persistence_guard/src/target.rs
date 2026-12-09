@@ -2,7 +2,7 @@
 //! `xm1_c1_guard_refuse(index, frame)` and returns its status to the stock caller. The frame is
 //! `[r0, r1, r2, r3, r12, lr]` with the caller's stack arguments directly above it.
 
-use crate::{refuse, symbol_is, Frame, Memory, Sink, ENTRIES};
+use crate::{refuse_at, symbol_is, Frame, Memory, Sink};
 
 macro_rules! trampolines {
     ($($symbol:literal = $index:literal),* $(,)?) => {
@@ -93,5 +93,5 @@ pub unsafe extern "C" fn xm1_c1_guard_refuse(index: u32, frame: *const u32) -> i
     // SAFETY: the trampoline's six saved words.
     let word = |slot: usize| unsafe { core::ptr::read(frame.add(slot)) };
     let frame_words = Frame { args: [word(0), word(1), word(2), word(3)], lr: word(5), stack: frame as u32 + 24 };
-    refuse(ENTRIES[index as usize].guard, &frame_words, &mut Guest, &mut Trace)
+    refuse_at(index as usize, &frame_words, &mut Guest, &mut Trace)
 }

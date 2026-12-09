@@ -214,13 +214,54 @@ fn extent(guard: Guard, frame: &Frame, memory: &mut dyn Memory) -> (u32, u32) {
     }
 }
 
+/// The guarded entries in `ENTRIES` order: the one place the image holds their addresses, which
+/// `//replacement/persistence_check` admits by this name.
+#[no_mangle]
+pub static XM1_C1_GUARD_ADDRESSES: [u32; ENTRIES.len()] = {
+    let mut addresses = [0; ENTRIES.len()];
+    let mut index = 0;
+    while index < ENTRIES.len() {
+        addresses[index] = ENTRIES[index].address;
+        index += 1;
+    }
+    addresses
+};
+
+/// What a refusal records and returns, without the entry address.
+#[derive(Clone, Copy)]
+struct Refusal {
+    guard: Guard,
+    site: u16,
+    op: u8,
+    layer: u8,
+    status: i32,
+}
+
+static REFUSALS: [Refusal; ENTRIES.len()] = {
+    let mut refusals = [Refusal { guard: Guard::WritePages, site: 0, op: 0, layer: 0, status: 0 }; ENTRIES.len()];
+    let mut index = 0;
+    while index < ENTRIES.len() {
+        let entry = ENTRIES[index];
+        refusals[index] = Refusal { guard: entry.guard, site: entry.site, op: entry.op, layer: entry.layer as u8, status: entry.status };
+        index += 1;
+    }
+    refusals
+};
+
 /// Refuses one call: records it and returns the stock function's failure status.
 pub fn refuse(guard: Guard, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
-    let entry = guard.entry();
-    let (offset, length) = extent(guard, frame, memory);
-    sink.retained_enter(entry.site, entry.address, frame.lr);
-    sink.persist_refused(entry.site, entry.op, RECORD_KIND, entry.layer as u8, offset, length);
-    entry.status
+    refuse_at(guard.index(), frame, memory, sink)
+}
+
+/// [`refuse`] by `ENTRIES` index, as the trampolines pass it.
+pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
+    let refusal = REFUSALS[index];
+    let (offset, length) = extent(refusal.guard, frame, memory);
+    // Loaded from the table at run time, so no code literal pool holds a writer entry.
+    let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
+    sink.retained_enter(refusal.site, address, frame.lr);
+    sink.persist_refused(refusal.site, refusal.op, RECORD_KIND, refusal.layer, offset, length);
+    refusal.status
 }
 
 #[cfg(target_arch = "arm")]

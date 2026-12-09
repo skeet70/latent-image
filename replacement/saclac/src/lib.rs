@@ -44,4 +44,6 @@ mod c1;
 mod tests;
 #[cfg(test)]
 mod driver_tests;
+#[cfg(all(target_arch = "arm", xm1_c1))]
+extern crate xm1_persistence_guard;
 

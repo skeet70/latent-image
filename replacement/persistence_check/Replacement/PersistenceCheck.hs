@@ -78,6 +78,11 @@ data Stub = Stub {stubSymbol :: String, stubSource :: String} deriving (Eq, Show
 stubs :: [Stub]
 stubs = [Stub "xm1_storage_write" "replacement/property_service/storage-boundary.S: retained_call xm1_storage_write, xm1_backup_write6a59b8"]
 
+-- | The persistence lock's table of the entries it refuses (`replacement/persistence_guard`): its
+-- words name writers as data the refusers record, never as a call target.
+guardTable :: String
+guardTable = "XM1_C1_GUARD_ADDRESSES"
+
 data ReferenceKind = Relocated | Branch | MovPair | LiteralWord deriving (Eq, Ord, Show)
 
 data Reference = Reference
@@ -123,6 +128,7 @@ checkImage elf = do
                   , not (null incoming) ]
       deadStubs = S.fromList [name | (name, _, _) <- stubSpans, name `notElem` map fst liveStubs]
       admitted r = maybe False (`S.member` deadStubs) (referenceHolder r)
+        || (referenceKind r == LiteralWord && referenceHolder r == Just guardTable)
       finding writer =
         let refs = referencesTo (== writerEntry writer)
         in Finding writer
