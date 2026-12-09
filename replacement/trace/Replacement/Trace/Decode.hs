@@ -7,7 +7,7 @@ module Replacement.Trace.Decode
   ( Capture (..), Source (..), readSource, captureName
   , PlanMatch (..), matchPlan
   , Resolution (..), loadResolution, emptyResolution
-  , Event (..), CounterValue (..), Gap (..), Decoded (..)
+  , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
   , BootStamp (..), bootStamps, bootStages, bootSteps
   , decodeSources, decodedJson, hex8
   ) where
@@ -16,7 +16,8 @@ import Control.Monad (forM, forM_, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
-import Data.Bits (shiftR, (.&.))
+import Data.Bits (complement, shiftR, testBit, (.&.))
+import Data.Functor ((<&>))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.List (isPrefixOf, nub, sort, stripPrefix)
@@ -245,7 +246,7 @@ instance FromJSON Gap where
   parseJSON = withObject "gap" $ \o -> Gap <$> o .: "core" <*> o .: "keep_first_full" <*> o .: "wrapping_lost" <*> o .: "bracketed"
 
 data Decoded = Decoded
-  { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap]
+  { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
   , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedRest :: [Pair] }
 
 decodedJson :: Decoded -> Value
@@ -253,7 +254,8 @@ decodedJson d = object $
   [ "schema" .= (1 :: Int)
   , "missing_windows" .= [object ["index" .= windowIndex w, "address" .= hex8 (windowAddress w), "length" .= windowBytes w, "purpose" .= windowPurpose w] | w <- decodedMissing d]
   , "window_sources" .= [object ["capture" .= k, "first" .= a, "last" .= b] | (k, a, b) <- runs (M.toAscList (decodedSources d))]
-  , "events" .= decodedEvents d, "counters" .= decodedCounters d, "gaps" .= decodedGaps d ]
+  , "events" .= decodedEvents d, "counters" .= decodedCounters d, "gaps" .= decodedGaps d
+  , "census" .= decodedCensus d ]
   ++ decodedRest d
   where
     runs ((i, k) : rest) = go k i i rest
@@ -420,9 +422,14 @@ decodeSources resolution symbols windows pass sources = do
           , "unmasked_calls" .= unmasked
           , "unmasked_note" .= (if any (> 0) unmasked
               then Just ("entry-point calls arrived where interrupt masking may not have taken (User mode); their writes can race that core's interrupt handlers, so its rings may hold torn records" :: String)
+              else Nothing)
+          , "census_rejected" .= latest censusRejected
+          , "census_rejected_note" .= (if any (> 0) (latest censusRejected)
+              then Just ("census calls named a table entry outside the published counts; those dispatches have no bit" :: String)
               else Nothing) ]
-      unmasked = [ maximum (0 : [unmaskedCalls (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
-                 | core <- [0 .. coreCount - 1] ]
+      latest field = [ maximum (0 : [field (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
+                     | core <- [0 .. coreCount - 1] ]
+      unmasked = latest unmaskedCalls
       views' = [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]]
       stamps = do
         control <- whole BootLogControl
@@ -469,10 +476,49 @@ decodeSources resolution symbols windows pass sources = do
             , "slots_read" .= length (slots (captured LogSlots))
             , "nonzero_slots" .= length (filter (B.any (/= 0)) (slots (captured LogSlots))) ]))
         ]
-  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) missing (M.map fst windowSource) rest)
+  let tableWord address = flip word32At 0 <$> bytesOf (captured DispatchTables ++ captured ModalTables) address 4
+      census = whole Census <&> \bytes ->
+        [ CensusEntry core entry set table index tableBase address word (word >>= \w -> (\(_, _, name) -> name) <$> functionAt resolution (w .&. complement 1))
+        | core <- [0 .. coreCount - 1], entry <- [0 .. censusBits - 1]
+        , testBit (word32At bytes (4 * (core * censusWords + entry `div` 32))) (entry `mod` 32)
+        , let (set, table, index, bases) = censusSlot entry
+              tableBase = tableWord (bases + 4 * fromIntegral table)
+              address = (+ 4 * fromIntegral index) <$> tableBase
+              word = address >>= tableWord ]
+  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) rest)
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
+
+-- | A census bit's set, table (saclac machine or modal controller), index in that table and the
+-- base-pointer array naming the table.
+censusSlot :: Int -> (String, Int, Int, Word32)
+censusSlot entry
+  | entry < censusSecondBase = let (table, index) = locate entry 0 saclacActionCounts in ("saclac-action", table, index, actionTableBases)
+  | entry < censusModalBase = let k = entry - censusSecondBase in ("saclac-second", k `div` 2, k `mod` 2, secondTableBases)
+  | otherwise = let (table, index) = locate (entry - censusModalBase) 0 (map snd modalActionTables) in ("modal-action", table, index, modalActionPointers)
+  where
+    locate e m (c : cs) | e >= c = locate (e - c) (m + 1) cs
+    locate e m _ = (m, e)
+
+-- | One census bit that was set: the stock table entry an owned dispatcher entered on `core`, its
+-- table base and entry address as read from RAM, the entry's stock word and its function. `set` is
+-- saclac-action, saclac-second or modal-action; `table` the saclac machine or modal controller.
+data CensusEntry = CensusEntry
+  { censusCore, censusEntry :: Int, censusSet :: String, censusTable, censusIndex :: Int
+  , censusBase, censusAddress, censusWord :: Maybe Word32, censusFunction :: Maybe String }
+
+instance ToJSON CensusEntry where
+  toJSON c = object
+    [ "core" .= censusCore c, "entry" .= censusEntry c, "set" .= censusSet c, "table" .= censusTable c, "index" .= censusIndex c
+    , "table_base" .= (hex8 <$> censusBase c), "entry_address" .= (hex8 <$> censusAddress c), "word" .= (hex8 <$> censusWord c)
+    , "function" .= censusFunction c ]
+
+instance FromJSON CensusEntry where
+  parseJSON = withObject "census entry" $ \o -> do
+    let hexOf name = o .:? name >>= traverse (\text -> maybe (fail ("not a hex word: " ++ text)) (pure . fromIntegral) (hexNumber text))
+    CensusEntry <$> o .: "core" <*> o .: "entry" <*> o .: "set" <*> o .: "table" <*> o .: "index"
+      <*> hexOf "table_base" <*> hexOf "entry_address" <*> hexOf "word" <*> o .:? "function"
 
 fourcc :: Word32 -> String
 fourcc value = [toEnum (fromIntegral ((value `shiftR` (8 * i)) .&. 0xff)) | i <- [0 .. 3]]
@@ -481,7 +527,7 @@ statusJson :: Status -> Value
 statusJson s = object
   [ "keep_claimed" .= keepClaimed s, "keep_committed" .= keepCommitted s, "keep_dropped" .= keepDropped s
   , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
-  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s ]
+  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s ]
 
 -- | One boot-log entry of stock boot record 1's logger `0x40b0` (boot-40048): the counter at
 -- `0xfff91000` and the caller's code, stored at `buffer[index]` and `buffer[index + 1]` with the

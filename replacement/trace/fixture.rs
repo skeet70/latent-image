@@ -75,11 +75,15 @@ fn main() {
     for _ in 0..10 {
         emulator.trace.count(0, owned_counter(0).unwrap());
     }
+    emulator.trace.dispatched(0, CensusSet::SaclacAction, 0, 5);
+    emulator.trace.dispatched(0, CensusSet::SaclacAction, 3, 15);
+    emulator.trace.dispatched(0, CensusSet::Modal, 0, 3);
     emulator.save(&out.join("fixture-emulator.bin"));
 
     // The body's run of the same route: the post comes first and answers NoBlock, 0x72b110 is used
     // only here, 0xf01bc8 never returns, a completion times out, the kernel post is missing, service
-    // body 9 is counted only here, and core 0 panics.
+    // body 9 is counted only here, saclac machine 6's second entry 1 and modal controller 74's
+    // action 500 are dispatched only here, and core 0 panics.
     let mut body = Writer::new(2);
     body.milestone(0, milestone::BANK_ENTRY);
     body.post(2);
@@ -97,11 +101,14 @@ fn main() {
     for _ in 0..10 {
         body.trace.count(0, owned_counter(0).unwrap());
     }
+    body.trace.dispatched(0, CensusSet::SaclacAction, 0, 5);
+    body.trace.dispatched(0, CensusSet::SaclacSecond, 6, 1);
+    body.trace.dispatched(0, CensusSet::Modal, 74, 500);
     body.clock += 1;
     body.trace.panic(0, body.clock, 43, 0x00ac_c000, 0x00ac_b204, 0xbeef);
     body.save(&out.join("fixture-body.bin"));
 
-    // Core 1 past both rings: the initialisation record and 383 kept, 301 more into a 256-slot ring,
+    // Core 1 past both rings: the initialisation record and 327 kept, 301 more into a 256-slot ring,
     // so 45 are overwritten.
     let mut overflow = Writer::new(3);
     for index in 0..(KEEP_FIRST as u32 + 300) {

@@ -2,8 +2,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 //! Interface telemetry for the C1 bank (schema 1): one fixed structure, `XM1_TRACE`, with a header,
-//! per-core status words, per-core panic records, and per core a keep-first ring, a wrapping ring
-//! and a saturating counter table. Records are 16 bytes; a reader drops a slot whose kind is zero.
+//! per-core status words, per-core panic records, per core a keep-first ring, a wrapping ring and a
+//! saturating counter table, and per core a dispatch census bitmap. Records are 16 bytes; a reader
+//! drops a slot whose kind is zero.
 //! No locks and no allocation; every entry point is callable from interrupt context.
 //!
 //! The two cores' L1 data caches are not coherent (`replacement/embassy_platform/src/platform.rs`),
@@ -36,7 +37,8 @@ pub const PANIC_MAGIC: u32 = u32::from_le_bytes(*b"XMPN");
 pub const SCHEMA: u32 = 1;
 pub const RECORD_BYTES: u32 = 16;
 pub const CORES: usize = 2;
-pub const KEEP_FIRST: usize = 384;
+/// Sized so that the rings, counters and census fit the C1 image's 0x6140-byte trace budget.
+pub const KEEP_FIRST: usize = 328;
 pub const WRAPPING: usize = 256;
 pub const COUNTERS: usize = 512;
 pub const HALT_RECORDS: usize = 6;
@@ -55,12 +57,80 @@ pub const STATUS_STRIDE: u32 = 0x40;
 pub const PANIC_OFFSET: u32 = 0x100;
 pub const PANIC_STRIDE: u32 = 0x20;
 pub const CORE_OFFSET: u32 = 0x140;
-pub const CORE_STRIDE: u32 = 0x3000;
+pub const CORE_STRIDE: u32 = 0x2c80;
 /// A core's counter table within its block: word `index` of core `c` is at
 /// `CORE_OFFSET + c * CORE_STRIDE + COUNTER_OFFSET + 4 * index`.
 pub const COUNTER_OFFSET: u32 = ((KEEP_FIRST + WRAPPING) * RECORD_BYTES as usize) as u32;
 
 pub type Xm1Trace = Trace<KEEP_FIRST, WRAPPING, COUNTERS>;
+/// The dispatch census: per core, one bit per stock table entry an owned dispatcher entered.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CensusSet {
+    /// saclac machine `table`'s action table (`replacement/saclac`; bases at 0xf133ec + 4m).
+    SaclacAction = 0,
+    /// saclac machine `table`'s two-word second table (bases at 0xf12074 + 4m).
+    SaclacSecond = 1,
+    /// Modal UI controller `table`'s action table (`rb_modal_dispatch`; bases at 0xcfe2a8 + 4c).
+    Modal = 2,
+}
+
+/// Each saclac machine's action-table word count (`SACLAC_ACTION_COUNTS`, replacement/saclac
+/// src/stock.rs, from the tables' bytes).
+pub const SACLAC_ACTION_COUNTS: [u16; 37] = [
+    46, 26, 13, 35, 8, 12, 11, 15, 45, 24, 12, 57, 95, 25, 13, 9, 14, 49, 17, 13, 8, 7, 33, 43, 16, 8, 55, 24, 33, 13,
+    13, 14, 19, 16, 27, 11, 8,
+];
+
+/// Each modal controller's action-table word count, from image 5 (`id5-00bf1a00.bin`, sha256
+/// 3cd501c0…): the table runs from its base word at 0xcfe2a8 + 4c to the next dispatcher-table,
+/// root or width anchor (the fence rule of `replacement/modal_runtime/ControllerManifestMain.hs`);
+/// for every controller that extent equals one more than the largest action slot its cells name.
+pub const MODAL_ACTION_COUNTS: [u16; 174] = [
+    106, 5, 6, 5, 6, 7, 5, 5, 10, 5, 10, 12, 46, 6, 12, 10, 8, 9, 16, 40,
+    8, 9, 10, 69, 21, 10, 19, 20, 9, 9, 205, 152, 15, 4, 7, 6, 5, 4, 4, 3,
+    3, 9, 5, 4, 4, 4, 6, 4, 4, 29, 27, 38, 43, 15, 9, 6, 8, 404, 42, 42,
+    73, 52, 31, 25, 95, 44, 41, 32, 42, 80, 33, 88, 3, 4, 501, 299, 218, 27, 69, 7,
+    174, 64, 58, 26, 52, 39, 21, 50, 26, 37, 71, 24, 23, 28, 14, 17, 25, 45, 16, 6,
+    63, 56, 16, 14, 55, 37, 80, 17, 5, 7, 12, 109, 43, 51, 14, 59, 17, 11, 11, 83,
+    46, 61, 5, 30, 32, 29, 9, 22, 53, 7, 13, 25, 4, 24, 8, 11, 47, 64, 6, 5,
+    5, 6, 21, 9, 50, 21, 9, 48, 6, 9, 4, 4, 6, 16, 14, 7, 98, 44, 27, 37,
+    9, 15, 4, 73, 14, 5, 21, 10, 4, 4, 4, 22, 37, 15,
+];
+
+const fn starts<const N: usize>(counts: &[u16; N]) -> ([u16; N], u16) {
+    let mut out = [0; N];
+    let (mut at, mut sum) = (0, 0);
+    while at < N {
+        out[at] = sum;
+        sum += counts[at];
+        at += 1;
+    }
+    (out, sum)
+}
+
+const SACLAC_STARTS: ([u16; 37], u16) = starts(&SACLAC_ACTION_COUNTS);
+const MODAL_STARTS: ([u16; 174], u16) = starts(&MODAL_ACTION_COUNTS);
+/// First bit of each set: saclac actions 0..887, saclac seconds 887..961, modal 961..7104.
+pub const CENSUS_SECOND_BASE: u16 = SACLAC_STARTS.1;
+pub const CENSUS_MODAL_BASE: u16 = CENSUS_SECOND_BASE + 2 * SACLAC_ACTION_COUNTS.len() as u16;
+pub const CENSUS_BITS: u16 = CENSUS_MODAL_BASE + MODAL_STARTS.1;
+pub const CENSUS_WORDS: usize = (CENSUS_BITS as usize).div_ceil(32);
+const _: () = assert!(CENSUS_SECOND_BASE == 887 && CENSUS_MODAL_BASE == 961 && CENSUS_BITS == 7104);
+
+/// The census bit of entry `index` of table `table` in `set`, if the table has that entry.
+pub const fn census_bit(set: CensusSet, table: u16, index: u16) -> Option<u16> {
+    let t = table as usize;
+    match set {
+        CensusSet::SaclacAction if t < SACLAC_ACTION_COUNTS.len() && index < SACLAC_ACTION_COUNTS[t] => Some(SACLAC_STARTS.0[t] + index),
+        CensusSet::SaclacSecond if t < SACLAC_ACTION_COUNTS.len() && index < 2 => Some(CENSUS_SECOND_BASE + 2 * table + index),
+        CensusSet::Modal if t < MODAL_ACTION_COUNTS.len() && index < MODAL_ACTION_COUNTS[t] => Some(CENSUS_MODAL_BASE + MODAL_STARTS.0[t] + index),
+        _ => None,
+    }
+}
+
+/// Byte offset of core 0's census words; core 1's follow.
+pub const CENSUS_OFFSET: u32 = 0x5a40;
 pub const XM1_TRACE_BYTES: usize = 0x6140;
 const _: () = assert!(core::mem::size_of::<Xm1Trace>() == XM1_TRACE_BYTES);
 
@@ -284,7 +354,9 @@ struct Header {
     halts: [[AtomicU32; 2]; HALT_RECORDS],
     /// The clock at initialisation: with the initialisation records, what ties captures to one boot.
     init_clock: AtomicU32,
-    reserved: [AtomicU32; 2],
+    /// Byte offset of the dispatch census and its bit count per core.
+    census_offset: AtomicU32,
+    census_bits: AtomicU32,
 }
 
 #[repr(C)]
@@ -305,7 +377,9 @@ struct Status {
     /// Entry-point calls whose interrupt masking may not have taken (User mode); their writes can
     /// race this core's interrupt handlers.
     unmasked_calls: AtomicU32,
-    reserved: [AtomicU32; 7],
+    /// Census calls naming no table entry (`census_bit` refused them).
+    census_rejected: AtomicU32,
+    reserved: [AtomicU32; 6],
 }
 
 #[repr(C)]
@@ -334,6 +408,7 @@ pub struct Trace<const K: usize, const W: usize, const C: usize> {
     status: [Status; CORES],
     panic: [PanicRecord; CORES],
     cores: [Rings<K, W, C>; CORES],
+    census: [[AtomicU32; CENSUS_WORDS]; CORES],
 }
 
 /// A saturating increment by plain load and store; the caller is the cell's only writer.
@@ -359,6 +434,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             panics: AtomicU32::new(0),
             pre_init_dropped: AtomicU32::new(0),
             unmasked_calls: AtomicU32::new(0),
+            census_rejected: AtomicU32::new(0),
             reserved: zeros(),
         };
         const PANIC: PanicRecord = PanicRecord {
@@ -392,11 +468,13 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
                 halt_count: AtomicU32::new(0),
                 halts: [const { [AtomicU32::new(0), AtomicU32::new(0)] }; HALT_RECORDS],
                 init_clock: AtomicU32::new(0),
-                reserved: zeros(),
+                census_offset: AtomicU32::new(0),
+                census_bits: AtomicU32::new(0),
             },
             status: [STATUS, STATUS],
             panic: [PANIC, PANIC],
             cores: [const { Rings { keep: [const { Slot::new() }; K], wrap: [const { Slot::new() }; W], counters: zeros() } }; CORES],
+            census: [const { zeros() }; CORES],
         }
     }
 
@@ -422,6 +500,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         let halts = &setup.halt_records[..setup.halt_records.len().min(HALT_RECORDS)];
         header.halt_count.store(halts.len() as u32, Ordering::Relaxed);
         header.init_clock.store(setup.now, Ordering::Relaxed);
+        header.census_offset.store(core::mem::offset_of!(Self, census) as u32, Ordering::Relaxed);
+        header.census_bits.store(CENSUS_BITS as u32, Ordering::Relaxed);
         for (cell, halt) in header.halts.iter().zip(halts) {
             cell[0].store(halt.address, Ordering::Relaxed);
             cell[1].store(halt.bytes, Ordering::Relaxed);
@@ -480,6 +560,25 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     pub fn note_unmasked(&self, core: usize) { saturating_increment(&self.status[core % CORES].unmasked_calls); }
 
     pub fn unmasked_calls(&self, core: usize) -> u32 { self.status[core % CORES].unmasked_calls.load(Ordering::Relaxed) }
+
+    /// Sets `core`'s census bit for entry `index` of `table` in `set`; an entry the table does not
+    /// have is counted in `census_rejected` instead.
+    pub fn dispatched(&self, core: usize, set: CensusSet, table: u16, index: u16) {
+        let core = core % CORES;
+        match census_bit(set, table, index) {
+            Some(bit) => {
+                let cell = &self.census[core][bit as usize / 32];
+                cell.store(cell.load(Ordering::Relaxed) | 1 << (bit % 32), Ordering::Relaxed);
+            }
+            None => saturating_increment(&self.status[core].census_rejected),
+        }
+    }
+
+    pub fn censused(&self, core: usize, bit: u16) -> bool {
+        bit < CENSUS_BITS && self.census[core % CORES][bit as usize / 32].load(Ordering::Relaxed) & 1 << (bit % 32) != 0
+    }
+
+    pub fn census_rejected(&self, core: usize) -> u32 { self.status[core % CORES].census_rejected.load(Ordering::Relaxed) }
 
     /// Records milestone `id` and sets its bit in the core's milestone word.
     pub fn milestone(&self, core: usize, clock: u32, context: u8, id: u32, argument: u32) -> Placement {
@@ -562,11 +661,11 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         ] {
             put(&word(cell));
         }
-        h.halts.iter().flatten().chain([&h.init_clock]).chain(&h.reserved).for_each(|cell| put(&word(cell)));
+        h.halts.iter().flatten().chain([&h.init_clock, &h.census_offset, &h.census_bits]).for_each(|cell| put(&word(cell)));
         for s in &self.status {
             for cell in [
                 &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.milestones,
-                &s.panics, &s.pre_init_dropped, &s.unmasked_calls,
+                &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.census_rejected,
             ] {
                 put(&word(cell));
             }
@@ -589,6 +688,9 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             let padding = core::mem::size_of::<Rings<K, W, C>>() - (K + W) * 16 - C * 4;
             put(&[0; 32][..padding]);
         }
+        self.census.iter().flatten().for_each(|cell| put(&word(cell)));
+        let padding = core::mem::size_of::<Self>() - core::mem::offset_of!(Self, census) - core::mem::size_of_val(&self.census);
+        put(&[0; 32][..padding]);
         at
     }
 }
@@ -699,6 +801,10 @@ pub fn milestone(id: u32, argument: u32) {
 }
 
 pub fn count(counter: u16) { on_core(|core| trace().count(core, counter)); }
+
+/// Sets the executing core's census bit for entry `index` of `table` in `set`; an owned dispatcher
+/// calls it just before entering that entry's nonzero stock word.
+pub fn dispatched(set: CensusSet, table: u16, index: u16) { on_core(|core| trace().dispatched(core, set, table, index)); }
 
 /// Fills the executing core's panic record and writes a `Panic` record; the caller then spins.
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {

@@ -62,6 +62,8 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       HeapBreak -> (heapBreakAddress, le32 0x00a00000)
       BootLogControl -> (bootLogControlAddress, B.concat (map le32 [bootLogAddress, 8, 20]))
       BootLog -> (bootLogAddress, B.concat (map le32 (bootWords lastEnd)))
+      DispatchTables -> (dispatchTablesAddress, dispatchRegion)
+      ModalTables -> (windowAddress w, B.concat [le32 (modalWord a) | a <- [windowAddress w, windowAddress w + 4 .. windowAddress w + fromIntegral (windowBytes w) - 4]])
       LogHeader -> (logStoreAddress, C.pack "syslog Ver 2.3" <> B.replicate 14 0 <> B.pack [0xfc, 0x1f, 0x33, 0x03] <> B.replicate 20 0)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
@@ -88,6 +90,28 @@ bootWords lastEnd = take 40 (half0 ++ replicate (16 - length half0) 0 ++ half1 +
   where
     half0 = [0x1000, 0x01000200, 0x1100, 0x11000200, 0x1200, 0x01000100, 0x1300, 0x11000100, 0x53544544]
     half1 = [0x1400, 0x01000000, lastEnd, 0x11000000, 0x53544544]
+
+-- | Synthetic saclac tables: action tables back to back from 0xf10808 (entry e holds 0xf01c48 +
+-- 0x10e), second tables from 0xf11800 (machine m's at + 8m, words 0xf20000 + 8m + 4j), and the
+-- two base arrays naming them.
+dispatchRegion :: B.ByteString
+dispatchRegion = B.concat [le32 (at a) | a <- [dispatchTablesAddress, dispatchTablesAddress + 4 .. dispatchTablesAddress + fromIntegral dispatchTablesBytes - 4]]
+  where
+    actions = fromIntegral (sum saclacActionCounts) :: Word32
+    starts = scanl (+) 0 (map fromIntegral saclacActionCounts) :: [Word32]
+    at a
+      | a >= actionTableBases && a < actionTableBases + 148 = 0xf10808 + 4 * (starts !! fromIntegral ((a - actionTableBases) `div` 4))
+      | a >= secondTableBases && a < secondTableBases + 148 = 0xf11800 + 8 * ((a - secondTableBases) `div` 4)
+      | a >= 0xf10808 && a < 0xf10808 + 4 * actions = 0x00f01c48 + 0x10 * ((a - 0xf10808) `div` 4)
+      | a >= 0xf11800 && a < 0xf11800 + 8 * 37 = 0x00f20000 + (a - 0xf11800)
+      | otherwise = 0
+
+-- | Synthetic modal tables: the pointer array names the real bases, every table word is
+-- 0xe00000 + (address - 0xcd0000).
+modalWord :: Word32 -> Word32
+modalWord a
+  | a >= modalActionPointers && a < modalActionPointers + 4 * 174 = fst (modalActionTables !! fromIntegral ((a - modalActionPointers) `div` 4))
+  | otherwise = 0x00e00000 + (a - 0x00cd0000)
 
 -- | A trace image with the word at `at` replaced.
 setWord :: Int -> Word32 -> B.ByteString -> B.ByteString
@@ -123,39 +147,48 @@ main = do
   header <- either fail pure (planWindows LogStoreHeader symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 650 windows and the header-only plan 121" (length full == 650 && length header == 121)
+  check "the full plan is 891 windows and the header-only plan 362" (length full == 891 && length header == 362)
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
   check "the flag word comes first, then the trace header through the alias, then the lens state"
     (take 8 [(windowRole w, windowAddress w) | w <- full] ==
       [ (Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8), (Lens "bf54", 0x009504d4), (Lens "bf88", 0x00950508)
       , (Lens "ui-flags", 0x0094f8bc), (Lens "lens-driver", 0x0095e1d0), (Lens "detect-input", 0x00828230) ])
-  check "halt records, counters, keep-first, wrapping, then the log store, in that order"
-    (firstOf (HaltRecord "rb_unit_halt_record") < firstOf (Counters 0) && firstOf (Counters 1) < firstOf (KeepFirst 0)
+  check "halt records, counters, census, keep-first, wrapping, then the dispatch tables and the log store, in that order"
+    (firstOf (HaltRecord "rb_unit_halt_record") < firstOf (Counters 0) && firstOf (Counters 1) < firstOf Census && firstOf Census < firstOf (KeepFirst 0)
       && firstOf (KeepFirst 1) < firstOf (Wrapping 0) && firstOf (Wrapping 1) < firstOf StatusAgain
-      && firstOf StatusAgain < firstOf BootLogControl && firstOf BootLog < firstOf LogHeader && last roles == LogSlots)
+      && firstOf StatusAgain < firstOf BootLogControl && firstOf BootLog < firstOf DispatchTables && firstOf DispatchTables < firstOf ModalTables
+      && firstOf ModalTables < firstOf LogHeader
+      && last roles == LogSlots)
+  check "the census is 8 windows through the alias, the saclac tables 65 from 0xf10808, the modal tables 174 in 115 runs"
+    ([windowAddress w | w <- full, windowRole w == Census] == [0x40bf5a40, 0x40bf5b38 .. 0x40bf6108]
+      && sum [windowBytes w | w <- full, windowRole w == Census] == 2 * 222 * 4
+      && [windowAddress w | w <- full, windowRole w == DispatchTables] == [0x00f10808, 0x00f10900 .. 0x00f14608]
+      && sum [windowBytes w | w <- full, windowRole w == DispatchTables] == 0x3e60
+      && length [() | w <- full, windowRole w == ModalTables] == 174
+      && sum [windowBytes w | w <- full, windowRole w == ModalTables] == 4 * (174 + sum (map snd modalActionTables)))
   check "the bank record is the 32 bytes below __fixed_body_start"
     ([(windowAddress w, windowBytes w) | w <- full, windowRole w == BankRecord] == [(0x00aca400, 32)])
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 121
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 362
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows LogStoreFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
   check "a missing halt record is refused" (refuses (filter (\(_, _, n) -> n /= "rb_heap_halt_record") imageSymbols))
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
-  resume <- either fail pure (resumePlan 40 full)
-  let identity = [windowIndex w | w <- resume, windowIndex w < 40]
-  check "a resume plan re-reads the trace header, both cores' first keep-first windows and the boot log, then window 40 on"
-    (identity == filter (< 40) [1, 2, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog]
-      && [windowIndex w | w <- resume, windowIndex w >= 40] == [40 .. length full - 1])
+  resume <- either fail pure (resumePlan 50 full)
+  let identity = [windowIndex w | w <- resume, windowIndex w < 50]
+  check "a resume plan re-reads the trace header, both cores' first keep-first windows and the boot log, then window 50 on"
+    (identity == filter (< 50) [1, 2, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog]
+      && [windowIndex w | w <- resume, windowIndex w >= 50] == [50 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
-    (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 40))
+    (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 50))
   check "a resume plan outside the plan is refused" (isLeft (resumePlan (length full) full))
 
   -- Resolution data: one function-range row per synthetic target and one shim row.
   let ranges = C.unlines [C.intercalate "\t" ["range", "kernel0", "text", C.pack (hex8 start), "0", C.pack (show size), "00", C.pack name] | (start, size, name) <-
-        [(0x0004d300, 0x200 :: Int, "kernel_task_create"), (0x0072b110, 0x40, "runtime_extend_heap_break"), (0x00f01b00, 0x100, "af_task_entry")]]
+        [(0x0004d300, 0x200 :: Int, "kernel_task_create"), (0x0072b110, 0x40, "runtime_extend_heap_break"), (0x00f01b00, 0x100, "af_task_entry"), (0x00f01c98, 0x10, "saclac_m0_action_5")]]
       rangesPath = scratch </> "ranges.tsv"
       root = scratch </> "root"
   B.writeFile rangesPath ranges
@@ -210,6 +243,13 @@ main = do
     (rows "stamps" ["half", "site", "counter"] emulator ==
       [ [Number 0, String "0x1d40", Number 0x1000], [Number 0, String "0x1d70", Number 0x1100], [Number 0, String "0x1f30", Number 0x1200]
       , [Number 0, String "0x1f48", Number 0x1300], [Number 1, String "0x1e7c", Number 0x1400], [Number 1, String "0x1fbc", Number 0x1480] ])
+  let censusRows d = [map (`field` r) ["core", "entry", "set", "table", "index", "entry_address", "word", "function"] | r <- array (field "census" (json d))]
+  check "the census lists the entries the dispatchers entered, resolved through the tables read from RAM"
+    (censusRows emulator ==
+      [ [Number 0, Number 5, String "saclac-action", Number 0, Number 5, String "0x00f1081c", String "0x00f01c98", String "saclac_m0_action_5"]
+      , [Number 0, Number 100, String "saclac-action", Number 3, Number 15, String "0x00f10998", String "0x00f02288", Null]
+      , [Number 0, Number 964, String "modal-action", Number 0, Number 3, String "0x00cd7318", String "0x00e07318", Null] ])
+  check "no census call was refused" (field "census_rejected" (field "trace" ej) == toJSON [0, 0 :: Int])
   check "each stage runs from its 0x01 code to its 0x11 code"
     (rows "stages" ["half", "stage", "counts"] emulator ==
       [[Number 0, String "0x00000200", Number 0x100], [Number 0, String "0x00000100", Number 0x100], [Number 1, String "0x00000000", Number 0x80]])
@@ -254,12 +294,12 @@ main = do
   overflow <- decodeIn "overflow" overflowTrace (const True)
   let wrapping = [(eventIndex e, fst (eventWords e)) | e <- decodedEvents overflow, eventRing e == "wrapping"]
       kept = [fst (eventWords e) | e <- decodedEvents overflow, eventCore e == 1, eventRing e == "keep-first"]
-  check "keep-first keeps the initialisation record and the first 383 records" (kept == 0 : [0 .. 382])
-  check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 383 + fromIntegral i) | i <- [46 .. 300]])
+  check "keep-first keeps the initialisation record and the first 327 records" (kept == 0 : [0 .. 326])
+  check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 327 + fromIntegral i) | i <- [46 .. 300]])
   check "the gap counts the wrapping records lost" ([(gapCore g, gapKeepFull g, gapWrappingLost g) | g <- decodedGaps overflow, gapCore g == 1] == [(1, True, 46)])
 
-  -- Two attaches of one boot: the first stops at window 40, the second reads the resume plan.
-  first <- source "attach-1" full [(0, content overflowTrace, (< 40) . windowIndex)]
+  -- Two attaches of one boot: the first stops at window 50, the second reads the resume plan.
+  first <- source "attach-1" full [(0, content overflowTrace, (< 50) . windowIndex)]
   second <- source "attach-2" resume [(0, content overflowTrace, const True)]
   let strip d = [(eventCore e, eventRing e, eventIndex e, eventWords e, eventTrusted e) | e <- decodedEvents d]
   case decodeWith [first, second] of
@@ -268,7 +308,7 @@ main = do
       check "two attaches of one boot merge into the whole capture's records"
         (null (decodedMissing mergedDecode) && strip mergedDecode == strip overflow)
       check "each window names the capture it came from"
-        (M.toList (decodedSources mergedDecode) == [(i, if i < 40 then 0 else 1) | i <- [0 .. length full - 1]])
+        (M.toList (decodedSources mergedDecode) == [(i, if i < 50 then 0 else 1) | i <- [0 .. length full - 1]])
       check "the merge states what tied the captures to one boot"
         (any (("initialisation record" `isInfixOf`) . show) (array (field "same_boot" (json mergedDecode))))
   otherBoot <- source "attach-other-boot" resume [(0, content emulatorTrace, const True)]
@@ -295,6 +335,11 @@ main = do
   check "the boot stages compare body against emulator"
     ([(field "half" r, field "stage" r, field "body_minus_emulator" r) | r <- array (field "boot_stages" result)] ==
       [(Number 0, String "0x00000100", Number 0), (Number 0, String "0x00000200", Number 0), (Number 1, String "0x00000000", Number 0x80)])
+  check "the census compares body against emulator across the saclac and modal sets"
+    ([[field "entry" r, field "set" r, field "table" r, field "index" r, field "word" r] | r <- array (field "only_body" (field "census" result))]
+        == [ [Number 900, String "saclac-second", Number 6, Number 1, String "0x00f20034"]
+           , [Number 3728, String "modal-action", Number 74, Number 500, String "0x00e31cdc"] ]
+      && map (field "entry") (array (field "only_emulator" (field "census" result))) == [Number 100, Number 964])
 
   count <- readIORef failures
   when (count > 0) exitFailure
