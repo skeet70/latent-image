@@ -86,6 +86,11 @@ pub const OPERATION_FAILED: i32 = 11;
 pub const BACKUP_ACCEPTED: i32 = 0;
 /// `0`: `flash_start_output`'s only return (`mov r0, #0` at 0x6b5cb4, every path, including its
 /// duty-out-of-range path at 0x6b5b54..0x6b5b64).
+///
+/// The one charger write C1 lets through is stock's stop path: `flash_stop_trickle_charge`
+/// 0x6b4fa8, reached on entering playback, writes the charger output pin off at 0xfff891c0
+/// (0x6b4fc0/0x6b4fd0). It is in the safe direction and expected in traces. Under the refusal
+/// the strobe state stays at 9 (polling) for the whole session.
 pub const CHARGER_RETURN: i32 = 0;
 
 /// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
