@@ -150,7 +150,7 @@ evidenceOf texts
   | length texts <= 3 = T.intercalate " | " texts
   | otherwise = T.pack ("C1's hooks moved the indirect transfers of " ++ show (length texts) ++ " base table sources to this funnel; its targets are their union (task43-transfer-map).")
 
-data Base = Base {baseSymbol :: String, basePosition :: Int, baseTotal :: Int, baseRow :: Row}
+data Base = Base {baseSymbol :: String, baseTotal :: Int, baseRow :: Row}
 
 main :: IO ()
 main = do
@@ -296,7 +296,8 @@ baseOf base baseDemangled c1 (Object row) = do
     Just (String text) -> Right (T.unpack text)
     _ -> Left "row symbol"
   baseList <- maybe (Left ("base link has no function " ++ name)) Right (transfers base name)
-  position <- case KM.lookup "offset" row of
+  -- The row must name one of the base function's transfers.
+  _ <- case KM.lookup "offset" row of
     Just value -> do
       offset <- maybe (Left "row offset") (Right . fromIntegral) (integer value)
       case [index | (index, (at, _)) <- zip [0 :: Int ..] baseList, at == offset] of
@@ -317,7 +318,7 @@ baseOf base baseDemangled c1 (Object row) = do
       evidence = case KM.lookup "evidence" row of
         Just (String text) -> [text]
         _ -> []
-  Right (Base name position (length baseList) (Row targets loads evidence 0 0))
+  Right (Base name (length baseList) (Row targets loads evidence 0 0))
   where
     target (Object value) = case KM.lookup "owned" value of
       Just (String owned) -> do
