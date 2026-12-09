@@ -272,6 +272,19 @@ impl<'w, 'a, I: SectorIo> SelectedPhotoFile<'w, 'a, I> {
         Self(service)
     }
     pub fn selected_path(&self) -> Option<&MediaPath> { self.0.selected_path() }
+
+    /// Fill an original member's declared extent directly in the caller's
+    /// buffer. No bytes are a successful read result until the close receipt.
+    pub fn read_from_start(&mut self, issuer: &PlaybackDispatchOwner, output: &mut [u8],
+        admit: impl FnMut(PhotoReadOperation) -> bool) -> Result<(), MediaError> {
+        let mut reader = ReceiptReader { file: self, issuer, admit };
+        reader.open()?;
+        let result = output.chunks_mut(4096).try_for_each(|chunk| {
+            if reader.read(chunk)? == chunk.len() { Ok(()) } else { Err(MediaError::Truncated) }
+        });
+        let close = reader.close();
+        result.and(close)
+    }
     pub fn dispatch_slot<'s, 'o, 'r>(&'s mut self, owner: &'o PlaybackDispatchOwner)
         -> SelectedPhotoDispatchSlot<'s, 'w, 'a, 'o, 'r, I> {
         SelectedPhotoDispatchSlot(self.0.dispatch_slot(owner))

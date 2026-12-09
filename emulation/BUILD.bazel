@@ -3822,6 +3822,14 @@ haskell_test(
 
 exports_files(["PlaybackJpegStages.rs"])
 
+haskell_library(
+    name = "jpeg-coefficient-fixture",
+    srcs = ["Emulation/JpegCoefficientFixture.hs"],
+    src_strip_prefix = ".",
+    visibility = ["//replacement/vendor_protocol:__pkg__"],
+    deps = ["//host:base", "//host:bytestring"],
+)
+
 haskell_test(
     name = "playback-jpeg-stage-tests",
     size = "small",
@@ -3831,6 +3839,7 @@ haskell_test(
     data = ["@lab_playback_jpeg_stages//:bin/playback-jpeg-stages"],
     deps = [
         ":playback-decode-lib",
+        ":jpeg-coefficient-fixture",
         "//host:JuicyPixels",
         "//host:aeson",
         "//host:base",
