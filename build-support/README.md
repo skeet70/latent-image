@@ -143,6 +143,8 @@ devenv shell -- run-output exec --label evidence-record -- systemd-run --user --
 devenv shell -- host-build test //tests:research-contracts //build-support:evidence-record-tests
 ```
 
+Use `//tests:research-evidence-contracts` for record-only changes and host evidence/schema/citation checks without building linked firmware images. The full `//tests:research-contracts` suite requires both the evidence checks and the separate linked-artifact admission check; a passing evidence-only test is not linked-image qualification.
+
 The optional final README argument refreshes each recipe's unique `<!-- evidence-record ID -->` / `<!-- /evidence-record ID -->` marker pair with the generated claim and scope. `check` performs the same generation without writing and fails on ledger or README drift, missing files, missing selectors, orphaned generated records/README blocks or duplicate recipe/record/fact names. The schema's `commands` field is regenerated as shell-quoted `run-output exec --label LABEL -- COMMAND...` invocations from the cited runs' original argument arrays. `check-available`, used by research-contracts, reports an entirely missing private artifact set as unavailable; a partially present set must regenerate successfully. Absence is not reproduction. Use strict `check` when accepting a record, and keep selectors and result artifacts together when extending the worked examples. Synthetic tests exercise input and committed-record drift, closed-run provenance, partial absence and README text.
 
 ### Run output
