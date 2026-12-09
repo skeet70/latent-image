@@ -7,13 +7,15 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 `Replacement.FixedImage.Layout` contract the linker script, stagers and first stage use.
 """
 
-# The body-B candidate C1: its trace block (XM1_TRACE, 0x6140 bytes), hooks and the `-c1-stubs`
-# counting stubs. Measured on the linked `saclac-image-c1` at 0x7000: 0xb0 bytes left below the
-# image-5 base; the 143 stubs (20 bytes each) and their counting routine need 0xb6c more, so
-# 0x7c00, rounded to 1 KiB (brief §6: at most 32 KiB). Every C1 variant links under this one
-# shift. Re-measure when the C1 hooks change.
+# The body-B candidate C1: its trace block (XM1_TRACE 0x6840 bytes with the dispatch census),
+# hooks, the device-write guards and the `-c1-stubs` counting stubs. Measured on the linked
+# `saclac-image-c1-stubs` at 0x7c00: 0x5d0 bytes over; with the guards' refusers still to land,
+# 0x9000. The architect's bound (no 32 KiB cap): every route outside the Q-menu exclusions
+# keeps its 16 KiB heap margin, which holds up to 0x293e0 (the highest such peak, 0xa9d000, is
+# `oracle-push-classifier`, `oracle-push-same-parent` and body-b `shooting-menu-ok-iso`). Every
+# C1 variant links under this one shift. Re-measure when the C1 hooks change.
 LAYOUT_SHIFTS = {
-    "c1": 0x7c00,
+    "c1": 0x9000,
 }
 
 def _layout_setting_impl(_ctx):
