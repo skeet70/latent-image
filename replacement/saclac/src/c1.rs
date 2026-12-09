@@ -8,6 +8,7 @@ pub const SACLAC_CALL3: u16 = 0x0180;
 pub const STACK_GUARD: u16 = 0x0404;
 pub const HEAP_REFUSED: u16 = 0x0501;
 pub const HEAP_CEILING: u16 = 0x0502;
+const LINKED_STOCK_CALL: u16 = 0x0189;
 
 /// `address` entered as a retained function: an enter record before, a return record with r0
 /// after.
@@ -19,6 +20,13 @@ pub fn traced(site: u16, address: u32, call: impl FnOnce() -> u32) -> u32 {
     xm1_trace::retained_return(site, 0, address, result);
     result
 }
+
+/// The enter record of a linker-script stock function the bank calls directly: each
+/// `__wrap_<symbol>` stub (`c1-wrap.S`, generated from `C1_WRAPPED` in `bank.bzl`) passes the stock
+/// address and its caller's return address, then branches to the stock function with every
+/// argument register and the stack as the caller left them.
+#[no_mangle]
+pub extern "C" fn xm1_c1_wrap_enter(target: u32, caller: u32) { xm1_trace::retained_enter(LINKED_STOCK_CALL, 0, target, caller) }
 
 /// The clock: the core-0 kernel tick word that loader A's root publishes at `root + 0x174`
 /// (`replacement/rtos_kernel_init/src/interfaces_b.rs` `TICK`, and loader A's

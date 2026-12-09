@@ -7,12 +7,12 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 `Replacement.FixedImage.Layout` contract the linker script, stagers and first stage use.
 """
 
-# The body-B candidate C1: its trace block (XM1_TRACE, 0x6140 bytes) and hooks. Measured on the
-# linked `saclac-image-c1`: its image and BSS span 0x12e010 bytes against the 0x127600 the base
-# range holds, so 0x6a10 bytes more, rounded up to 1 KiB (brief §6: at most 32 KiB). Re-measure
-# when the C1 hooks change.
+# The body-B candidate C1: its trace block (XM1_TRACE, 0x6140 bytes), hooks and stock-call stubs.
+# Measured on the linked `saclac-image-c1`: its image and BSS span MEASURED bytes against the
+# 0x127600 the base range holds, so DELTA bytes more, rounded up to 1 KiB (brief §6: at most
+# 32 KiB). Re-measure when the C1 hooks change.
 LAYOUT_SHIFTS = {
-    "c1": 0x6c00,
+    "c1": 0x8000,
 }
 
 def _layout_setting_impl(_ctx):
