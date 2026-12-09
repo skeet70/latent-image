@@ -2,7 +2,7 @@ use super::{add, be32, bytes, jpeg, range, ImageDimensions, MediaError, MediaFor
 
 #[path = "media_parser_movie_packets.rs"]
 mod packets;
-pub use packets::{MoviePackets, MovieTrack, MoviePacket, MovieCodec};
+pub use packets::{MoviePackets, MovieTrack, MoviePacket, MovieCodec, AvcDescription};
 
 #[derive(Default)]
 struct Movie {

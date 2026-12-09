@@ -330,10 +330,31 @@ haskell_test(
 )
 
 genrule(
+    name = "movie-avc-decoder-host",
+    srcs = ["selected_movie/rust-h264-source.nix", "//build-support:nixpkgs.nix", "//:devenv.lock"],
+    outs = ["host/librust_h264.rlib"],
+    cmd = """
+set -eu
+source=$$(nix-build --no-out-link --max-jobs 1 --cores 2 $(location selected_movie/rust-h264-source.nix))
+$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=rust_h264 --cfg 'feature="std"' --cfg 'feature="dev-internals"' -C opt-level=2 "$$source/src/lib.rs" -o $@
+""",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    local = True,
+)
+
+genrule(
+    name = "selected-movie-host",
+    srcs = ["selected_movie/lib.rs", ":movie-avc-decoder-host", ":core-host"] + _DEPS,
+    outs = ["host/libxm1_selected_movie.rlib"],
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_selected_movie --extern rust_h264=$(location :movie-avc-decoder-host) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location selected_movie/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
+)
+
+genrule(
     name = "movie-fixture-check",
-    srcs = ["movie_fixture/probe.rs", ":core-host"] + _DEPS,
+    srcs = ["movie_fixture/probe.rs", ":selected-movie-host", ":movie-avc-decoder-host", ":core-host"] + _DEPS,
     outs = ["movie-fixture-check-bin"],
-    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=movie_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location movie_fixture/probe.rs) -o $@",
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=movie_fixture_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_selected_movie=$(location :selected-movie-host) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + " $(location movie_fixture/probe.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
     executable = True,
 )
