@@ -40,7 +40,8 @@ const EP0_STALL: c_ulong = io(12);
 const EVENT_CONTROL: u32 = 2;
 const SPEED_HIGH: u8 = 3;
 
-const DEVICE: [u8; 18] = [18, 1, 0x00, 0x02, 0, 0, 0, 64, 0xcb, 0x04, 0x80, 0xff, 0x00, 0x01, 0, 0, 0, 1];
+/// bcdDevice 0x5a11, which `stall-probe` requires; the camera reports 0x0100.
+const DEVICE: [u8; 18] = [18, 1, 0x00, 0x02, 0, 0, 0, 64, 0xcb, 0x04, 0x80, 0xff, 0x11, 0x5a, 0, 0, 0, 1];
 const BULK_IN: [u8; 9] = [7, 5, 0x82, 2, 0x00, 0x02, 0, 0, 0];
 const BULK_OUT: [u8; 9] = [7, 5, 0x01, 2, 0x00, 0x02, 0, 0, 0];
 
