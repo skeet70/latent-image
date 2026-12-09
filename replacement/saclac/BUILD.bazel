@@ -176,6 +176,14 @@ layout_files(
     ] + [":saclac-extents"],
 )
 
+# Judging a C1 bank's Root stream: its census sites and the interface compare, both reading the
+# fixed extent of the c1 layout.
+layout_files(
+    name = "c1-root-compare",
+    layout = "c1",
+    srcs = [":saclac-census-sites-c1", ":saclac-interface-compare"],
+)
+
 haskell_binary(
     name = "bank-contents",
     srcs = ["BankContentsMain.hs"],
@@ -550,6 +558,19 @@ genrule(
     outs = ["saclac-census-sites.json"],
     cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _CENSUS_IMAGE_FILES]),
     tools = [":saclac-extents"],
+)
+
+# The census sites bound from the C1 bank's link instead (owned posts, callbacks and client calls at
+# their C1 addresses); built through `c1-root-compare` under the c1 layout.
+_C1_CENSUS_IMAGE_FILES = [":saclac-image-c1" + suffix for suffix in [".elf", ".bin", ".symbols", ".disasm", ".sections"]]
+
+genrule(
+    name = "saclac-census-sites-c1",
+    srcs = ["//emulation:saclac-census-sites", "payload-fields.json", "//replacement/rtos_platform:carriers.json"] + _C1_CENSUS_IMAGE_FILES,
+    outs = ["saclac-census-sites-c1.json"],
+    cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _C1_CENSUS_IMAGE_FILES]),
+    tools = [":saclac-extents"],
+    target_compatible_with = layout_compatible("c1"),
 )
 
 haskell_library(
