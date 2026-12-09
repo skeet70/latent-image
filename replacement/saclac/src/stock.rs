@@ -29,10 +29,19 @@ const PLAYBACK_AFTER: u32 = 110;
 #[cfg(saclac_wrong_driver_playback)]
 static mut RECEIVED: u32 = 0;
 
+#[cfg(not(xm1_c1))]
 #[used]
 #[no_mangle]
 #[link_section = ".rodata.XM1_REQUIRES_LENS_SAFETY_CONTRACT"]
 pub static XM1_REQUIRES_LENS_SAFETY_CONTRACT: u32 = 1;
+
+/// C1 admits lens-reaching posts only while stock's lens words read "no lens"; the stager marks
+/// an image linking this word `lens_absent_only`.
+#[cfg(xm1_c1)]
+#[used]
+#[no_mangle]
+#[link_section = ".rodata.XM1_LENS_ABSENT_ONLY"]
+pub static XM1_LENS_ABSENT_ONLY: u32 = 1;
 
 #[cfg(target_arch = "arm")]
 #[used]
@@ -96,6 +105,8 @@ impl crate::driver::Ports for DriverPorts {
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn xm1_saclac_driver() -> ! {
+    #[cfg(xm1_c1)]
+    xm1_trace::milestone(xm1_trace::milestone::BANK_ENTRY, 0);
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
     let kernel = xm1_kernel::Kernel::new(xm1_kernel::SlotTable);
     let queue = xm1_kernel::MessageQueue::stock(xm1_kernel::QueueId::new(43).unwrap());
@@ -126,6 +137,8 @@ fn write_half(address: u32, value: u16) {
 fn call3(word: u32, a: u32, b: u32, c: u32) -> i32 {
     let entry: extern "C" fn(u32, u32, u32) -> i32 =
         unsafe { core::mem::transmute(word as usize as *const ()) };
+    #[cfg(xm1_c1)]
+    return crate::c1::traced(crate::c1::SACLAC_CALL3, word, || entry(a, b, c) as u32) as i32;
     entry(a, b, c)
 }
 
@@ -272,6 +285,9 @@ impl Ports for StockPorts {
 fn enter_word(a1: u32, a2: u32, table: u32, word: u32) -> i32 {
     let entry: extern "C" fn(u32, u32, u32, u32) -> i32 =
         unsafe { core::mem::transmute(word as usize as *const ()) };
+    // The completeness control (`-c1-control`) leaves this one hook out.
+    #[cfg(all(xm1_c1, not(xm1_c1_control_no_enter_word)))]
+    return crate::c1::traced(crate::c1::SACLAC_ENTER_WORD, word, || entry(a1, a2, table, word) as u32) as i32;
     entry(a1, a2, table, word)
 }
 
@@ -297,7 +313,11 @@ pub extern "C" fn xm1_saclac_router(event: u32, _record: u32) -> i32 {
     {
         let length = read_word(RECEIVE.0 + 4) as usize;
         let parameters = unsafe { core::slice::from_raw_parts(RECEIVE_PAYLOAD.0 as *const u8, length) };
-        xm1_saclac_root::stock::composition::dispatch(event, parameters, &XM1_REQUIRES_LENS_SAFETY_CONTRACT)
+        #[cfg(not(xm1_c1))]
+        let marker = &XM1_REQUIRES_LENS_SAFETY_CONTRACT;
+        #[cfg(xm1_c1)]
+        let marker = &XM1_LENS_ABSENT_ONLY;
+        xm1_saclac_root::stock::composition::dispatch(event, parameters, marker)
     }
     #[cfg(not(target_arch = "arm"))]
     { let _ = event; panic!("native saclac router requires ARM"); }

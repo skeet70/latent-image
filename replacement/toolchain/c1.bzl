@@ -1,0 +1,57 @@
+"""The body-B candidate C1's cfg-compiled rlibs (`--cfg xm1_c1`).
+
+Each label here has a `<label>-c1` twin: the same sources compiled with `--cfg xm1_c1`, the trace
+crate as `xm1_trace`, and every dependency in this list replaced by its twin. The list is the
+crates whose source changes under the cfg plus every bank crate that depends on one, so no twin
+links against a base rlib of a changed crate. `xm1_rust_rlib` makes the twin of a listed target
+itself; the hand-written rlib genrules in the list declare theirs beside the base rule.
+"""
+
+C1_CFG = "xm1_c1"
+
+C1_TRACE = "//replacement/trace:arm"
+
+C1_RLIBS = [
+    "//replacement/callback_core:arm",
+    "//replacement/display_scanout:fixed-bank-owned",
+    "//replacement/executable_loading:arm-root",
+    "//replacement/executable_loading:policy-fujimod-root",
+    "//replacement/file_service:arm",
+    "//replacement/focus_measurement/round:round",
+    "//replacement/kernel:arm",
+    "//replacement/lens_transport:libxm1_lens_transport",
+    "//replacement/menu_engine:adapter-fixed-bank",
+    "//replacement/menu_engine:arm",
+    "//replacement/menu_widgets:arm",
+    "//replacement/modal_runtime:arm-modal75-fixed-bank",
+    "//replacement/owned_menu:arm",
+    "//replacement/power_lifecycle:arm-core",
+    "//replacement/power_lifecycle:services-arm",
+    "//replacement/property_service:property-service-fixed-bank",
+    "//replacement/render_adapter:arm-frame-fixed-bank",
+    "//replacement/saclac/calc:calc",
+    "//replacement/saclac/config:config",
+    "//replacement/saclac/controllers:controllers",
+    "//replacement/saclac/focus_search:focus-search",
+    "//replacement/saclac/imaging:imaging",
+    "//replacement/saclac/lens_drive:lens-drive",
+    "//replacement/saclac/peers:peers",
+    "//replacement/saclac/profile_geometry:profile_geometry",
+    "//replacement/saclac/profile_records:profile_records",
+    "//replacement/saclac/root/search_bindings:bindings",
+    "//replacement/saclac/root:root",
+    "//replacement/saclac/shared:shared",
+    "//replacement/settings_storage:property-core",
+    "//replacement/settings_storage:record-store-guest-rlib",
+    "//replacement/shot_sequence:shot-sequence",
+    "//replacement/vendor_protocol:core-arm",
+    "//replacement/vendor_protocol:settings-core-arm",
+]
+
+def c1_label(label, package = None):
+    """The twin of `label` when it is a C1 rlib, else `label`. `package` resolves `:name` labels."""
+    absolute = "//%s%s" % (package, label) if package != None and label.startswith(":") else label
+    return label + "-c1" if absolute in C1_RLIBS else label
+
+def c1_out(out):
+    return "c1/" + out

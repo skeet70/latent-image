@@ -1,6 +1,7 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load(":layout.bzl", "LAYOUT_SHIFTS", "layout_setting")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -10,12 +11,45 @@ _ABOVE_FIXTURES = ["above-" + fixture for fixture in _PUBLISHED_FIXTURES]
 
 exports_files(["layout.json", "probe-allowlist.json"])
 
+# The layout variant targets are built with; "" is layout.json itself.
+layout_setting(
+    name = "layout_variant",
+    build_setting_default = "",
+)
+
+[
+    config_setting(
+        name = "layout-" + layout,
+        flag_values = {":layout_variant": layout},
+    )
+    for layout in LAYOUT_SHIFTS
+]
+
+[
+    genrule(
+        name = "layout-%s-json" % layout,
+        srcs = ["layout.json"],
+        outs = ["layout-%s.json" % layout],
+        tools = ["@lab_jq//:bin/jq"],
+        cmd = "$(location @lab_jq//:bin/jq) '.imageBase -= %d' $(location layout.json) > $@" % shift,
+    )
+    for layout, shift in LAYOUT_SHIFTS.items()
+]
+
+_LAYOUT_VALUES = "$(location @lab_jq//:bin/jq) -r '\"module Replacement.FixedImage.Values where\\nimport Data.Word (Word32)\\n\" + (to_entries | map(.key + \" :: Word32\\n\" + .key + \" = \" + (.value|tostring)) | join(\"\\n\"))' $(location %s) > $@"
+
 genrule(
     name = "layout-values",
-    srcs = ["layout.json"],
+    srcs = select(dict(
+        [(":layout-" + layout, [":layout-%s-json" % layout]) for layout in LAYOUT_SHIFTS] +
+        [("//conditions:default", ["layout.json"])],
+    )),
     outs = ["Replacement/FixedImage/Values.hs"],
     tools = ["@lab_jq//:bin/jq"],
-    cmd = "$(location @lab_jq//:bin/jq) -r '\"module Replacement.FixedImage.Values where\\nimport Data.Word (Word32)\\n\" + (to_entries | map(.key + \" :: Word32\\n\" + .key + \" = \" + (.value|tostring)) | join(\"\\n\"))' $(location layout.json) > $@",
+    cmd = select(dict(
+        [(":layout-" + layout, _LAYOUT_VALUES % (":layout-%s-json" % layout)) for layout in LAYOUT_SHIFTS] +
+        [("//conditions:default", _LAYOUT_VALUES % "layout.json")],
+    )),
 )
 
 haskell_library(

@@ -5,6 +5,8 @@ struct StockTaskEntry(u32);
 impl StockTaskEntry {
     unsafe fn call(self, argument: u32) -> i32 {
         let entry: unsafe extern "C" fn(u32) -> i32 = unsafe { core::mem::transmute(self.0 as usize) };
+        #[cfg(xm1_c1)]
+        return super::c1::traced(super::c1::TASK_ENTRY, self.0, || unsafe { entry(argument) } as u32) as i32;
         unsafe { entry(argument) }
     }
 }

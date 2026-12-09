@@ -143,6 +143,8 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
     fn post(&self, operation: PeerOperation, parameters: Parameters<'_>) -> Result<(), PeerError> {
         let effect = lens_effect(operation);
         if !self.lens.admits(effect) {
+            #[cfg(xm1_c1)]
+            c1::refused(self.poster.running_task(), operation, effect);
             return Err(PeerError::LensSafetyContract(effect));
         }
         let route = peers::route(operation);
@@ -151,7 +153,34 @@ impl<'c, P: Poster, L: LensAccess> PeerPorts<'c, P, L> {
             sender: route.sender.byte(self.poster.running_task()),
             destination: route.queue.number(),
         };
+        #[cfg(xm1_c1)]
+        return c1::posted(self.poster.running_task(), header, self.poster.post(kernel_queue(operation), header, parameters.bytes())).map_err(PeerError::Refused);
         self.poster.post(kernel_queue(operation), header, parameters.bytes()).map_err(PeerError::Refused)
+    }
+}
+
+/// C1 telemetry of the peer ports; the site table is `replacement/saclac/c1-sites.json`.
+#[cfg(xm1_c1)]
+pub mod c1 {
+    use super::{peers, Header, LensEffect, NonZeroU8, PeerOperation, PostError};
+
+    pub const PEER_POST: u16 = 0x0201;
+
+    pub fn effect_word(effect: LensEffect) -> u32 {
+        match effect { LensEffect::NoLensDrive => 0, LensEffect::DirectDrive => 1, LensEffect::DriveThroughImageBridge => 2, LensEffect::Unclassified => 3 }
+    }
+
+    fn context(task: Option<NonZeroU8>) -> u8 { task.map_or(0, NonZeroU8::get) }
+
+    /// A refused lens-reaching request: its route and operation code, and the effect.
+    pub fn refused(task: Option<NonZeroU8>, operation: PeerOperation, effect: LensEffect) {
+        let route = peers::route(operation);
+        xm1_trace::peer_refused(PEER_POST, context(task), route.sender.byte(task), route.queue.number(), peers::operation_code(operation), effect_word(effect));
+    }
+
+    pub fn posted(task: Option<NonZeroU8>, header: Header, result: Result<(), PostError>) -> Result<(), PostError> {
+        xm1_trace::peer_post(PEER_POST, context(task), header.sender, header.destination, header.operation, xm1_kernel::slot_table::c1::post_result(&result));
+        result
     }
 }
 

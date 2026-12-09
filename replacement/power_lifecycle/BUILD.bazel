@@ -1,6 +1,6 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_elf")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_elf", "xm1_rust_rlib_genrule")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -56,12 +56,13 @@ sh_test(
     data = [":services-host-test-binary"],
 )
 
-genrule(
+xm1_rust_rlib_genrule(
     name = "services-arm",
     srcs = _SERVICES_SOURCE + _SERVICES_ARM_DEPS,
     tools = [_RUSTC],
     outs = ["arm/libxm1_power_services.rlib"],
-    cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_services --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _SERVICES_ARM_EXTERNS + " $(location src/services.rs) -o $@"),
+    cmd = "$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_services --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _SERVICES_ARM_EXTERNS + " $(location src/services.rs) -o $@",
+    debuginfo = True,
 )
 
 genrule(
@@ -89,12 +90,13 @@ sh_test(
     data = [":host-tests-binary"],
 )
 
-genrule(
+xm1_rust_rlib_genrule(
     name = "arm-core",
     srcs = _RUST_SOURCE + _ARM_DEPS,
     tools = [_RUSTC],
     outs = ["arm/libxm1_power_lifecycle.rlib"],
-    cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_lifecycle --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _ARM_EXTERNS + " $(location src/lib.rs) -o $@"),
+    cmd = "$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_lifecycle --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _ARM_EXTERNS + " $(location src/lib.rs) -o $@",
+    debuginfo = True,
 )
 
 genrule(
