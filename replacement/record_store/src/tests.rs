@@ -54,6 +54,45 @@ fn rsc_6ad460_sequence_uses_rejected_physical_predecessor() { let mut f = Fixtur
 fn rsc_6ac978_failed_program_is_typed_but_append_succeeds() { let mut f = Fixture::new(); f.medium.fail_program = true; assert_eq!(f.append(0).unwrap().persisted, Persisted::ProgramFailed(MediumError(-7))); assert!(f.medium.banks[0].iter().all(|b| *b == 0xff)); }
 #[test]
 fn rsc_6ac978_failed_erase_leaves_destination_full() { let mut f = Fixture::new(); for bank in [Bank::Zero, Bank::One] { for p in 0..3 { f.medium.put(bank, p, p as u16 + if bank == Bank::One {3} else {0}, 1); } } f.medium.fail_erase = true; assert_eq!(f.append(0), Err(NotAppended::DestinationFull { erase: Some(MediumError(-8)) })); }
+
+#[test]
+fn read_only_medium_preserves_records_and_reports_refusals_through_store_operations() {
+    let refusal = MediumError(-7);
+    for full in [false, true] {
+        let mut f = Fixture::new();
+        if full {
+            for bank in [Bank::Zero, Bank::One] {
+                for position in 0..3 {
+                    f.medium.put(bank, position, position as u16 + 3 * bank as u16, 1);
+                }
+            }
+        } else {
+            f.medium.put(Bank::Zero, 0, 0, 1);
+        }
+        let before = f.medium.banks.clone();
+        {
+            let mut medium = ReadOnlyMedium::new(&mut f.medium, refusal);
+            let mut entry = Entry::new(&mut medium, &mut f.staging, &mut f.block, &mut f.cache);
+            let expected = Sequence(if full { 5 } else { 0 });
+            let Latest::Found { candidate, record } = entry.read_latest(&mut f.area, &mut f.checks, None)
+                else { panic!("read-only access lost the persisted record") };
+            assert_eq!(candidate.sequence, expected);
+            assert_eq!(&record[..3], &[expected.0 as u8, 0, 1]);
+            let append = entry.append(&mut f.area, &mut f.checks, Seed(0), &[0xa5; 0x60]);
+            if full {
+                assert_eq!(append, Err(NotAppended::DestinationFull { erase: Some(refusal) }));
+            } else {
+                assert_eq!(append.unwrap().persisted, Persisted::ProgramFailed(refusal));
+            }
+            assert_eq!(entry.erase_all(&mut f.area).errors, [Some(refusal); 2]);
+            let Latest::Found { candidate, .. } = entry.read_latest(&mut f.area, &mut f.checks, None)
+                else { panic!("mutation refusal lost the persisted record") };
+            assert_eq!(candidate.sequence, expected);
+        }
+        assert!(f.medium.programs.is_empty() && f.medium.erases.is_empty());
+        assert_eq!(f.medium.banks, before);
+    }
+}
 #[test]
 fn rsc_6acc38_collect_sorts_unsigned_and_preserves_unused_payload() { let mut f = Fixture::new(); f.medium.put(Bank::Zero, 0, 0x7fff, 1); f.medium.put(Bank::One, 0, 0, 1); let mut output = [0x71; 0x60 * 6]; let count = Entry::new(&mut f.medium, &mut f.staging, &mut f.block, &mut f.cache).collect(&mut f.area, &mut output); assert_eq!(count, 0xc0); assert_eq!(&output[..2], &[0, 0]); assert_eq!(&output[0x60..0x62], &[0xff, 0x7f]); assert_eq!(output[0xc0 + 2], 0x71); }
 #[test]

@@ -69,6 +69,29 @@ pub trait RecordMedium {
     fn program(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, bytes: &[u8]) -> Result<(), MediumError>;
     fn erase(&mut self, kind: RecordKind, bank: Bank) -> Result<(), MediumError>;
 }
+
+/// A scoped medium capability that forwards reads but never calls the
+/// wrapped medium's mutation operations. The caller supplies its refusal code.
+pub struct ReadOnlyMedium<'a, M> {
+    medium: &'a mut M,
+    refusal: MediumError,
+}
+impl<'a, M: RecordMedium> ReadOnlyMedium<'a, M> {
+    pub const fn new(medium: &'a mut M, refusal: MediumError) -> Self {
+        Self { medium, refusal }
+    }
+}
+impl<M: RecordMedium> RecordMedium for ReadOnlyMedium<'_, M> {
+    fn read(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, output: &mut [u8]) -> Result<(), MediumError> {
+        self.medium.read(kind, bank, offset, output)
+    }
+    fn program(&mut self, _: RecordKind, _: Bank, _: BytePosition, _: &[u8]) -> Result<(), MediumError> {
+        Err(self.refusal)
+    }
+    fn erase(&mut self, _: RecordKind, _: Bank) -> Result<(), MediumError> {
+        Err(self.refusal)
+    }
+}
 pub trait Staging {
     fn bytes(&mut self, kind: RecordKind) -> &mut [u8];
     fn read_bytes(&mut self, kind: RecordKind, length: usize) -> &mut [u8] { part_mut(self.bytes(kind), 0, length) }
