@@ -13137,5 +13137,21 @@
         "expected": 102
       }
     ]
+  },
+  {
+    "id": "E-PORTABLE-CPU-CAPTURE-RECORDED-EXIF",
+    "claim": "The composed actual CPU JPEG capture/selected readback gate {{verdict}} across {{targets}} uncached host targets. A typed capture record admits an explicit valid civil DateTimeOriginal, orientation 1–8, optional exact positive exposure and aperture rationals, and optional positive SHORT ISO. The actual bounded primary encoder writes a standard TIFF EXIF APP1 before header/scatter completion. Two mounted assigned records independently verify their exact different date, orientation, rational numerators/denominators and ISO in extracted JPEGs {{normal_bytes}} and {{fine_bytes}} bytes, alongside actual selected-reader metadata, full decode and logical rendering. Invalid date/metadata, absent optional fields, no-metadata mode, nontrivial orientation, bounds/cancellation and lease/numbering controls pass.",
+    "scope": "Host-only actual ordinary configured CPU JPEG producer at {{source_commit}}. Metadata is explicitly supplied by the fixture; no real RTC, sensor, lens, exposure metering, camera stock EXIF/MakerNote, calibration or physical device timing is inferred.",
+    "notes": "NoMetadata remains an explicit no-EXIF mode. Output profile dimensions and N75/F90 policy are the same as the earlier software producer; additional standard APP1 bytes are not a stock compression or capability claim.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/PortableOwnershipIntegration/runs/20261209T080445Z-portable-cpu-exif-composed/result/exif.log"],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T080445Z-portable-cpu-exif-composed/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T080445Z-portable-cpu-exif-composed/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"source_commit","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T080445Z-portable-cpu-exif-composed/run.json","pointer":["commit"],"expected":"46f999f20caf3d3df56dfb7b551a86267d463a47"},
+      {"name":"targets","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T080445Z-portable-cpu-exif-composed/result/exif.log","operation":"decimal-between","prefix":"Executed ","suffix":" out of 6 tests: 6 tests pass.","expected":6},
+      {"name":"normal_bytes","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T080445Z-portable-cpu-exif-composed/result/exif.log","operation":"decimal-between","prefix":"independent CPU JPEG N75: exact extracted ","suffix":" bytes; DQT luma DC 8;","expected":44781},
+      {"name":"fine_bytes","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T080445Z-portable-cpu-exif-composed/result/exif.log","operation":"decimal-between","prefix":"independent CPU JPEG F90: exact extracted ","suffix":" bytes; DQT luma DC 3;","expected":45067}
+    ]
   }
 ]
