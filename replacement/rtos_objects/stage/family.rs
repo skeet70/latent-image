@@ -576,7 +576,7 @@ pub extern "C" fn xm1_rtos_objects_family_flag_clear(id: i32, keep: u32) -> i32 
 #[link_section = ".text.family_flag_wait"]
 pub extern "C" fn xm1_rtos_objects_family_flag_wait(id: i32, pattern: u32, mode: u32, result: u32) -> i32 {
     #[cfg(xm1_c1)]
-    { c1_count(0x94); c1_refresh(); }
+    c1_count(0x94);
     flag_router(FlagInvocation::Wait { id, pattern, mode, result })
 }
 
@@ -588,7 +588,7 @@ pub extern "C" fn xm1_rtos_objects_family_flag_wait(id: i32, pattern: u32, mode:
 #[link_section = ".text.family_flag_timed_wait"]
 pub extern "C" fn xm1_rtos_objects_family_flag_timed_wait(id: i32, pattern: u32, mode: u32, result: u32, timeout: i32) -> i32 {
     #[cfg(xm1_c1)]
-    { c1_count(0x9c); c1_refresh(); }
+    c1_count(0x9c);
     flag_router(FlagInvocation::TimedWait { id, pattern, mode, result, timeout })
 }
 
@@ -657,7 +657,7 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_send(id: i32, message: u32) ->
 #[link_section = ".text.family_mailbox_receive"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_receive(id: i32, message_out: u32) -> i32 {
     #[cfg(xm1_c1)]
-    { c1_count(0xd8); c1_refresh(); }
+    c1_count(0xd8);
     mailbox_router(MailboxInvocation::Receive { id, message_out })
 }
 
@@ -669,7 +669,7 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_receive(id: i32, message_out: 
 #[link_section = ".text.family_mailbox_timed_receive"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_timed_receive(id: i32, message_out: u32, timeout: i32) -> i32 {
     #[cfg(xm1_c1)]
-    { c1_count(0xe0); c1_refresh(); }
+    c1_count(0xe0);
     mailbox_router(MailboxInvocation::TimedReceive { id, message_out, timeout })
 }
 
@@ -692,17 +692,4 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_poll(id: i32, message_out: u32
 fn c1_count(slot: u16) {
     let domain: u16 = if cfg!(feature = "domain-b") { 1 } else { 0 };
     if let Some(index) = xm1_trace::service_counter(domain * 96 + slot / 4) { xm1_trace::count(index) }
-}
-
-/// Body-B candidate C1: core 1's stack marks raised in task context. Domain B's blocking waits
-/// (which no handler may call) are owned code core 1's tasks run, so the first wait and every
-/// 64th after paint and read its handler stack. Core 0 refreshes once per Root cycle in the
-/// bank's driver.
-#[cfg(xm1_c1)]
-fn c1_refresh() {
-    use core::sync::atomic::{AtomicU32, Ordering};
-    static WAITS: AtomicU32 = AtomicU32::new(0);
-    if cfg!(feature = "domain-b") && WAITS.fetch_add(1, Ordering::Relaxed) % 64 == 0 {
-        xm1_trace::refresh_stack_marks();
-    }
 }
