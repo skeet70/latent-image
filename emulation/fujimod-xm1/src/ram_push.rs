@@ -4377,6 +4377,40 @@ mod tests {
     }
 
     #[test]
+    fn reset_paint_fills_the_core_view_once_at_the_first_entry_before_its_instruction() {
+        // ldr r1, =0x900000; mov r2, #42; bl store; mov r3, #7; str r3, [r1]; bl store; b .
+        // store: str r2, [r1, #4]; add r2, r2, #1; bx lr
+        let code = [0xe59f1024, 0xe3a0202a, 0xeb000004, 0xe3a03007, 0xe5813000, 0xeb000001, 0xeafffffe, 0,
+            0xe5812004, 0xe2822001, 0xe12fff1e, 0x00900000];
+        let mut painting = server(&code);
+        painting.bridge.machine.session.board.write_physical(0x00900000, &[0; 16]).unwrap();
+        let spec = ResetObservationSpec::parse(br#"{"schema": 1, "sites": {"0x20": "store"},
+            "paints": [{"site": "0x20", "core": 0, "range": [9437184, 9437200], "value": 213}],
+            "hit_limit": 64, "write_ranges": [[9437184, 9437200]], "watch_limit": 64}"#).unwrap();
+        let mut observer = ResetObserver::begin(&mut painting.bridge.machine, &spec).unwrap();
+        assert_eq!(painting.bridge.machine.run(40), RunOutcome::Completed);
+        let stores: Vec<_> = painting.bridge.machine.traces.hits.iter().filter(|hit| hit.core == 0).map(|hit| hit.instructions).collect();
+        assert_eq!(stores.len(), 2);
+        let mut bytes = [0; 16];
+        painting.bridge.machine.session.board.read_memory(0, 0x00900000, &mut bytes).unwrap();
+        assert_eq!(bytes[..8], [7, 0, 0, 0, 43, 0, 0, 0], "the second entry does not repaint; each store follows the paint");
+        assert_eq!(bytes[8..], [0xd5; 8]);
+        observer.boundary(&painting.bridge.machine, AttachPhase::Attached).unwrap();
+        let record = serde_json::to_value(observer.finish().unwrap()).unwrap();
+        assert_eq!(record["paints"], json!([{"site": "store", "address": "0x20", "core": 0, "instructions": stores[0],
+            "start": "0x900000", "end": "0x900010", "value": 213, "sp": record["paints"][0]["sp"],
+            "cpsr": record["paints"][0]["cpsr"]}]));
+
+        let mut unentered = server(&code);
+        let spec = ResetObservationSpec::parse(br#"{"schema": 1, "sites": {"0x1c": "never"},
+            "paints": [{"site": "0x1c", "core": 0, "range": [9437184, 9437200], "value": 213}],
+            "hit_limit": 64, "write_ranges": [[9437184, 9437200]], "watch_limit": 64}"#).unwrap();
+        let mut observer = ResetObserver::begin(&mut unentered.bridge.machine, &spec).unwrap();
+        assert_eq!(unentered.bridge.machine.run(40), RunOutcome::Completed);
+        assert!(observer.boundary(&unentered.bridge.machine, AttachPhase::Attached).unwrap_err().contains("never made"));
+    }
+
+    #[test]
     fn trace_sites_beyond_one_engine_point_set_record_hits() {
         let mut server = server(&[0xe2800001, 0xeafffffd]);
         let sites: BTreeMap<String, String> = std::iter::once(("0x00000004".to_owned(), "loop".to_owned()))

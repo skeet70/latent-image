@@ -4,7 +4,7 @@ use crate::bridge::sha256;
 use crate::ff80::encode_hex;
 use crate::machine::Machine;
 use crate::run;
-use crate::trace::{RegisterCapture, SiteRead, TaskCapture, parse_site_reads};
+use crate::trace::{HitPaint, Painted, RegisterCapture, SiteRead, TaskCapture, parse_site_reads};
 use fujimod_emulator::board::factory::MemoryMap;
 use fujimod_emulator::board::observation::{MemoryWatch, ViewPolicy, WatchKinds, WatchRange};
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ use crate::trace::calls::{Calls, Capture};
 const SCHEMA: u32 = 1;
 const WATCH_LIMIT: usize = 1 << 20;
 const WRITE_RANGE_LIMIT: usize = 8;
+const PAINT_LIMIT: usize = 8;
+const PAINT_BYTES: u32 = 1 << 16;
 
 /// The `--reset-observation` document. Sites map `0x`-prefixed hexadecimal guest addresses to labels;
 /// write ranges are half-open physical ranges.
@@ -39,6 +41,18 @@ struct RawSpec {
     fetch_ranges: Vec<[u32; 2]>,
     #[serde(default)]
     captures: BTreeMap<String, Capture>,
+    #[serde(default)]
+    paints: Vec<RawPaint>,
+}
+
+/// Fills the half-open `range` in core `core`'s view with `value` at that core's first entry into the armed `site`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPaint {
+    site: String,
+    core: usize,
+    range: [u32; 2],
+    value: u8,
 }
 
 pub struct Spec {
@@ -52,6 +66,7 @@ pub struct Spec {
     read_ranges: Vec<[u32; 2]>,
     fetch_ranges: Vec<[u32; 2]>,
     captures: BTreeMap<u32, Capture>,
+    paints: Vec<HitPaint>,
 }
 
 impl Spec {
@@ -86,9 +101,22 @@ impl Spec {
             Ok((address, capture))
         }).collect::<Result<BTreeMap<_, _>, _>>()?;
         Calls::validate(&captures)?;
+        if raw.paints.len() > PAINT_LIMIT {
+            return Err(format!("reset observation takes at most {PAINT_LIMIT} paints"));
+        }
+        let paints = raw.paints.into_iter().map(|paint| {
+            let site = paint.site.strip_prefix("0x").and_then(|digits| u32::from_str_radix(digits, 16).ok())
+                .ok_or("paint site is not a 0x-prefixed hexadecimal address")?;
+            if !sites.contains_key(&site) { return Err("paint site is not armed"); }
+            let [start, end] = paint.range;
+            if paint.core > 1 || start >= end || end - start > PAINT_BYTES {
+                return Err("a paint takes core 0 or 1 and an increasing range of at most 64 KiB");
+            }
+            Ok(HitPaint { site, core: paint.core, start, end, value: paint.value })
+        }).collect::<Result<Vec<_>, _>>()?;
         Ok(Self { sites, site_reads, registers: raw.registers, task: raw.task, hit_limit: raw.hit_limit,
             write_ranges: raw.write_ranges, watch_limit: raw.watch_limit,
-            read_ranges: raw.read_ranges, fetch_ranges: raw.fetch_ranges, captures })
+            read_ranges: raw.read_ranges, fetch_ranges: raw.fetch_ranges, captures, paints })
     }
 
     pub fn sites(&self) -> &BTreeMap<u32, String> {
@@ -136,6 +164,9 @@ pub struct Record {
     reset: Reset,
     regions_at_reset: Vec<Region>,
     segments: Vec<Segment>,
+    /// The spec's paints as made, in order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    paints: Vec<Painted>,
 }
 
 pub struct ResetObserver {
@@ -191,6 +222,7 @@ impl ResetObserver {
         machine.traces.arm_with_task_capture(&machine.session, spec.sites.clone(), spec.task)?;
         machine.traces.site_reads = spec.site_reads.clone();
         machine.traces.calls.captures = spec.captures.clone();
+        machine.traces.paint_at_first_hits(spec.paints.clone())?;
         let region_ranges: Vec<_> = spec.write_ranges.iter().map(|range| WatchRange {
             start: u64::from(range[0]), end: u64::from(range[1]), kinds: WatchKinds::WRITES,
         }).collect();
@@ -210,6 +242,7 @@ impl ResetObserver {
                 reset: Reset { instructions: machine.instructions(), snapshot_sha256: sha256(&bytes), snapshot_bytes: bytes.len() },
                 regions_at_reset: regions(machine, &region_ranges)?,
                 segments: Vec::new(),
+                paints: Vec::new(),
             },
             ranges,
             region_ranges,
@@ -224,7 +257,8 @@ impl ResetObserver {
         Ok(())
     }
 
-    /// Ends the current watch segment at `phase`; every phase before `Attached` starts the next one.
+    /// Ends the current watch segment at `phase`; every phase before `Attached` starts the next one. `Attached`
+    /// refuses a paint whose site its core never entered.
     pub fn boundary(&mut self, machine: &Machine, phase: AttachPhase) -> Result<(), String> {
         let mut watch = self.watch.take().ok_or("reset observation watch is not armed")?;
         let state = watch.records.borrow().state();
@@ -238,6 +272,10 @@ impl ResetObserver {
         });
         if phase != AttachPhase::Attached {
             self.start_watch(machine)?;
+        } else if let Some(paint) = machine.traces.pending_paints().first() {
+            return Err(format!("reset observation paint at {:#x} was never made: core {} never entered it", paint.site, paint.core));
+        } else {
+            self.record.paints = machine.traces.painted().to_vec();
         }
         Ok(())
     }
@@ -277,6 +315,20 @@ mod tests {
         ] {
             let document = serde_json::json!({"schema": 1, "sites": {"0x4": "loop"},
                 "reads": reads, "hit_limit": 4, "write_ranges": [[0, 16]], "watch_limit": 8});
+            assert!(Spec::parse(&serde_json::to_vec(&document).unwrap()).is_err());
+        }
+        for paints in [
+            serde_json::json!([{"site": "0x8", "core": 0, "range": [0, 16], "value": 213}]),
+            serde_json::json!([{"site": "4", "core": 0, "range": [0, 16], "value": 213}]),
+            serde_json::json!([{"site": "0x4", "core": 2, "range": [0, 16], "value": 213}]),
+            serde_json::json!([{"site": "0x4", "core": 0, "range": [16, 16], "value": 213}]),
+            serde_json::json!([{"site": "0x4", "core": 0, "range": [0, 0x10001], "value": 213}]),
+            serde_json::json!([{"site": "0x4", "core": 0, "range": [0, 16], "value": 256}]),
+            serde_json::json!([{"site": "0x4", "core": 0, "range": [0, 16], "value": 213, "extra": 1}]),
+            serde_json::json!(vec![serde_json::json!({"site": "0x4", "core": 0, "range": [0, 16], "value": 213}); 9]),
+        ] {
+            let document = serde_json::json!({"schema": 1, "sites": {"0x4": "loop"},
+                "paints": paints, "hit_limit": 4, "write_ranges": [[0, 16]], "watch_limit": 8});
             assert!(Spec::parse(&serde_json::to_vec(&document).unwrap()).is_err());
         }
     }

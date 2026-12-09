@@ -132,6 +132,31 @@ pub fn parse_site_reads(
     }).collect()
 }
 
+/// A fill of `[start, end)` in core `core`'s view (its TCMs included) with `value`, made once, at that core's
+/// first entry into `site`, before the site's instruction executes.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HitPaint {
+    pub site: u32,
+    pub core: usize,
+    pub start: u32,
+    pub end: u32,
+    pub value: u8,
+}
+
+/// A [`HitPaint`] as made: the entry's instruction count, stack pointer and CPSR.
+#[derive(Clone, Debug, Serialize)]
+pub struct Painted {
+    pub site: String,
+    pub address: String,
+    pub core: usize,
+    pub instructions: u64,
+    pub start: String,
+    pub end: String,
+    pub value: u8,
+    pub sp: String,
+    pub cpsr: u32,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct CodeWord {
     pub guest: u32,
@@ -1079,6 +1104,9 @@ pub struct TraceSites {
     presentation: Option<crate::presentation::Tracker>,
     task_context: Option<task_context::Observer>,
     pub(crate) render_object_provenance_sequence: Option<u64>,
+    /// Paints still waiting for their site's first entry on their core.
+    hit_paints: Vec<HitPaint>,
+    painted: Vec<Painted>,
 }
 
 /// The engine's address bound for one instruction point set.
@@ -1162,6 +1190,24 @@ impl TraceSites {
 
     pub fn bound_hits(&mut self, limit: std::num::NonZeroUsize) {
         self.hit_limit = Some(limit);
+    }
+
+    /// Replaces the pending first-entry paints; each `site` must be armed.
+    pub fn paint_at_first_hits(&mut self, paints: Vec<HitPaint>) -> Result<(), String> {
+        if paints.iter().any(|paint| !self.sites.contains_key(&paint.site)) {
+            return Err("a first-entry paint names an unarmed site".into());
+        }
+        self.hit_paints = paints;
+        Ok(())
+    }
+
+    /// Paints whose site was not yet entered on their core.
+    pub fn pending_paints(&self) -> &[HitPaint] {
+        &self.hit_paints
+    }
+
+    pub fn painted(&self) -> &[Painted] {
+        &self.painted
     }
 
     /// Hits recorded since the last capture observation began, released ones included.
@@ -2019,6 +2065,16 @@ impl TraceSites {
                         }),
                     }
                 }
+                let cpsr = register(session, *core, arm::Register::Cpsr)?;
+                if let Some(index) = self.hit_paints.iter().position(|paint| paint.site == address && paint.core == *core) {
+                    let paint = self.hit_paints.remove(index);
+                    session.board.write_memory(*core, u64::from(paint.start), &vec![paint.value; (paint.end - paint.start) as usize])?;
+                    self.painted.push(Painted {
+                        site: site.clone(), address: format!("{address:#x}"), core: *core, instructions,
+                        start: format!("{:#x}", paint.start), end: format!("{:#x}", paint.end), value: paint.value,
+                        sp: format!("{sp:#x}"), cpsr,
+                    });
+                }
                 self.hits.push(Hit {
                     site,
                     address: format!("{address:#x}"),
@@ -2029,7 +2085,7 @@ impl TraceSites {
                     registers,
                     sp: format!("{sp:#x}"),
                     lr: format!("{:#x}", register(session, *core, arm::Register::R(14))?),
-                    cpsr: register(session, *core, arm::Register::Cpsr)?,
+                    cpsr,
                     code_word: self.code_binding.as_ref().map(|binding| binding.sample(session, *core, address)).transpose()?.flatten(),
                     memory,
                     stack_memory,
