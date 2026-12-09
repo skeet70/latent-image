@@ -5,7 +5,6 @@ fuji_af_schema_checker="$1"
 fuji_af_jq="$2"
 fuji_af_git="$3"
 fuji_af_evidence_record="$4"
-fuji_af_shim_checker="$5"
 
 "$fuji_af_schema_checker" --check-metaschema schemas/*.schema.json
 
@@ -223,6 +222,3 @@ if (( ${#fuji_af_output_root_errors[@]} > 0 )); then
   fuji_af_output_root_failed=1
 fi
 [[ -z "$fuji_af_output_root_failed" ]] || exit 1
-
-"$fuji_af_shim_checker" --catalog "$PWD" --build-root "$fuji_af_checkout" --images replacement/shim-images.json \
-  --receipt-output "$TEST_TMPDIR/shim-admission.json" --check-render replacement/shims.md

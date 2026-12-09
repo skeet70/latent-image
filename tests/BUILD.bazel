@@ -1,7 +1,7 @@
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 sh_test(
-    name = "research-contracts",
+    name = "research-evidence-contracts",
     size = "medium",
     srcs = ["research-contracts.sh"],
     args = [
@@ -9,7 +9,6 @@ sh_test(
         "$(location @lab_jq//:bin/jq)",
         "$(location @lab_git//:bin/git)",
         "$(location //build-support:evidence-record)",
-        "$(location //replacement/shim_check:shim-check)",
     ],
     data = [
         "//docs:evidence.jsonl",
@@ -17,8 +16,7 @@ sh_test(
         "//docs:evidence-recipes.json",
         "//manifests:initial",
         "//replacement/startup_artifact:qualifications.json",
-        "//replacement/shim_check:shim-check",
-        "//replacement/shim_check:catalog-data",
+        "//replacement:README.md",
         "//schemas:all",
         "output-root-allowlist.txt",
         "@lab_git//:bin/git",
@@ -29,6 +27,30 @@ sh_test(
     tags = [
         "external",
         "local",
+    ],
+)
+
+sh_test(
+    name = "research-linked-contracts",
+    size = "medium",
+    srcs = ["research-linked-contracts.sh"],
+    args = ["$(location //replacement/shim_check:shim-check)"],
+    data = [
+        "//docs:evidence.jsonl",
+        "//replacement/shim_check:shim-check",
+        "//replacement/shim_check:catalog-data",
+    ],
+    tags = [
+        "external",
+        "local",
+    ],
+)
+
+test_suite(
+    name = "research-contracts",
+    tests = [
+        ":research-evidence-contracts",
+        ":research-linked-contracts",
     ],
 )
 
