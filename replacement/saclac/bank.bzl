@@ -7,7 +7,7 @@ and the fixed-image layout variant (`replacement/fixed_image/layout.bzl`) the im
 """
 
 load("//replacement/file_service:controls.bzl", "FILE_SERVICE_CONTROLS")
-load("//replacement/toolchain:c1.bzl", "C1_CFG", "C1_TRACE", "c1_label")
+load("//replacement/toolchain:c1.bzl", "C1_CFG", "C1_FLAVOURS", "C1_TRACE", "c1_label")
 
 _DISPATCH = "xm1_saclac_dispatch_entry"
 _DRIVER = "xm1_saclac_driver_entry"
@@ -71,12 +71,12 @@ def _variant(cfgs = [], deps = {}, search = {}, entry = _DISPATCH, testonly = Fa
     return struct(cfgs = cfgs, deps = deps, search = search, entry = entry, testonly = testonly, layout = layout)
 
 # Body-B candidate C1: every changed crate and its dependents cfg-compiled with `xm1_c1` (lens-absent
-# admission, the refusing record medium, telemetry), linked under the lowered `c1` layout.
-_C1_DEPS = dict([(crate, c1_label(label)) for crate, label in BANK_ARM_DEPS.items() if c1_label(label) != label] + [("xm1_trace", C1_TRACE)])
-_C1_SEARCH = {label: c1_label(label) for label in BANK_ARM_SEARCH_DEPS if c1_label(label) != label}
-
-def _c1(cfgs = []):
-    return _variant(cfgs = [C1_CFG] + cfgs, deps = _C1_DEPS, search = _C1_SEARCH, layout = "c1")
+# admission, the refusing record medium, telemetry), linked under the lowered `c1` layout. A flavour
+# (`toolchain/c1.bzl`) swaps the twins it lists.
+def _c1(cfgs = [], flavour = "-c1"):
+    deps = [(crate, c1_label(label, None, flavour)) for crate, label in BANK_ARM_DEPS.items() if c1_label(label, None, flavour) != label]
+    search = {label: c1_label(label, None, flavour) for label in BANK_ARM_SEARCH_DEPS if c1_label(label, None, flavour) != label}
+    return _variant(cfgs = [C1_CFG] + C1_FLAVOURS[flavour].cfgs + cfgs, deps = dict(deps + [("xm1_trace", C1_TRACE)]), search = search, layout = "c1")
 
 BANK_VARIANTS = dict(
     [
@@ -106,6 +106,8 @@ BANK_VARIANTS = dict(
         # C1's telemetry completeness control (brief §5.5): the dispatcher's retained-entry hook
         # (`StockPorts::enter`, site 0x0102) removed, every other hook in place.
         ("-c1-control", _c1(cfgs = ["xm1_c1_control_no_enter_word"])),
+        # C1 with peers' StockLensDetect lens source (both S1 lens words) in place of the two-word one.
+        ("-c1-lens-detect", _c1(flavour = "-c1-lens-detect")),
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(
             deps = {"xm1_file_service": "//replacement/file_service:arm-control-" + control.replace("_", "-")},

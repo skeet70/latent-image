@@ -17,15 +17,16 @@ struct Writer {
 }
 
 impl Writer {
-    fn new() -> Self {
+    fn new(now: u32) -> Self {
         let trace = Box::new(Xm1Trace::new());
         trace.initialize(&Setup {
             base: 0x00bf_0000,
             build_id: 0x5ca1_ab1e,
             clock: ClockProvenance { source: u32::from_le_bytes(*b"TK0W"), hz: 100, modulus: 0 },
+            now,
             halt_records: &HALTS,
         });
-        Self { trace, clock: 0 }
+        Self { trace, clock: now }
     }
 
     fn put(&mut self, core: usize, site: u16, kind: Kind, context: u8, words: [u32; 2]) {
@@ -59,7 +60,7 @@ fn main() {
     let out = Path::new(&out);
 
     // The emulator's route.
-    let mut emulator = Writer::new();
+    let mut emulator = Writer::new(1);
     emulator.milestone(0, milestone::BANK_ENTRY);
     emulator.call(0, 0x0101, 0x0004_d39c, 0x00ac_b100, Some(0));
     emulator.post(0);
@@ -79,7 +80,7 @@ fn main() {
     // The body's run of the same route: the post comes first and answers NoBlock, 0x72b110 is used
     // only here, 0xf01bc8 never returns, a completion times out, the kernel post is missing, kernel
     // entry 9 is counted only here, and core 0 panics.
-    let mut body = Writer::new();
+    let mut body = Writer::new(2);
     body.milestone(0, milestone::BANK_ENTRY);
     body.post(2);
     body.call(0, 0x0101, 0x0004_d39c, 0x00ac_b100, Some(0));
@@ -100,8 +101,9 @@ fn main() {
     body.trace.panic(0, body.clock, 43, 0x00ac_c000, 0x00ac_b204, 0xbeef);
     body.save(&out.join("fixture-body.bin"));
 
-    // Core 1 past both rings: 384 kept, 300 more into a 256-slot ring, so 44 are overwritten.
-    let mut overflow = Writer::new();
+    // Core 1 past both rings: the initialisation record and 383 kept, 301 more into a 256-slot ring,
+    // so 45 are overwritten.
+    let mut overflow = Writer::new(3);
     for index in 0..(KEEP_FIRST as u32 + 300) {
         overflow.put(1, 0x0101, Kind::RetainedEnter, 0x81, [index, 0]);
     }

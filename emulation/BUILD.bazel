@@ -294,6 +294,33 @@ haskell_test(
     ],
 )
 
+haskell_library(
+    name = "lens-detect-lib",
+    srcs = ["Emulation/LensDetect.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:vector",
+    ],
+)
+
+haskell_test(
+    name = "lens-detect-tests",
+    size = "small",
+    srcs = ["LensDetectTests.hs"],
+    args = ["$(rootpath fujimod-xm1/data/xm1-150.json)"],
+    data = ["fujimod-xm1/data/xm1-150.json"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":lens-detect-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:vector",
+    ],
+)
+
 haskell_binary(
     name = "flash-boot-check",
     srcs = ["FlashBootCheck.hs"],
@@ -403,6 +430,7 @@ haskell_binary(
         ":emulator-slot-lib",
         ":flash-boot-route-lib",
         ":fujimod-paths",
+        ":lens-detect-lib",
         ":viewer-runtime-lib",
         "//host:aeson",
         "//host:base",

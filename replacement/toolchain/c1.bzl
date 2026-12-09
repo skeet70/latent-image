@@ -4,7 +4,11 @@ Each label here has a `<label>-c1` twin: the same sources compiled with `--cfg x
 crate as `xm1_trace`, and every dependency in this list replaced by its twin. The list is the
 crates whose source changes under the cfg plus every bank crate that depends on one, so no twin
 links against a base rlib of a changed crate. `xm1_rust_rlib` makes the twin of a listed target
-itself; the hand-written rlib genrules in the list declare theirs beside the base rule.
+itself; the hand-written rlib genrules in the list declare theirs through `xm1_rust_rlib_genrule`.
+
+A flavour adds cfgs to the twins of the crates it lists and of nothing else; every other crate
+keeps its `-c1` twin. `-c1-lens-detect` selects peers' `StockLensDetect` lens source
+(`C1LensSource`), so peers and Root, its one dependent among the twins, carry the cfg.
 """
 
 C1_CFG = "xm1_c1"
@@ -48,10 +52,35 @@ C1_RLIBS = [
     "//replacement/vendor_protocol:settings-core-arm",
 ]
 
-def c1_label(label, package = None):
-    """The twin of `label` when it is a C1 rlib, else `label`. `package` resolves `:name` labels."""
-    absolute = "//%s%s" % (package, label) if package != None and label.startswith(":") else label
-    return label + "-c1" if absolute in C1_RLIBS else label
+def _absolute(label, package):
+    if package != None and label.startswith(":"):
+        return "//%s%s" % (package, label)
+    if label.startswith("//") and ":" not in label:
+        return "%s:%s" % (label, label.split("/")[-1])
+    return label
 
-def c1_out(out):
-    return "c1/" + out
+_LENS_DETECT_RLIBS = [
+    "//replacement/saclac/peers:peers",
+    "//replacement/saclac/root:root",
+]
+
+C1_FLAVOURS = {
+    "-c1": struct(cfgs = [], rlibs = C1_RLIBS),
+    "-c1-lens-detect": struct(cfgs = ["xm1_c1_lens_detect"], rlibs = _LENS_DETECT_RLIBS),
+}
+
+def c1_flavours(label):
+    """The flavour suffixes whose twin `label` has."""
+    return [suffix for suffix, flavour in C1_FLAVOURS.items() if label in flavour.rlibs]
+
+def c1_label(label, package = None, flavour = "-c1"):
+    """The `flavour` twin of `label` when it has one, else its `-c1` twin when it is a C1 rlib, else
+    `label`. `package` resolves `:name` labels."""
+    absolute = _absolute(label, package)
+    for suffix in [flavour, "-c1"]:
+        if absolute in C1_FLAVOURS[suffix].rlibs:
+            return (_absolute(label, None) if label.startswith("//") else label) + suffix
+    return label
+
+def c1_out(out, flavour = "-c1"):
+    return flavour[1:] + "/" + out

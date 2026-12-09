@@ -1,23 +1,26 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | A `read-ram` capture of the C1 read plan, with the image's symbols, to typed records. Retained
+-- | `read-ram` captures of the C1 read plan, with the image's symbols, to typed records. Retained
 -- targets resolve to x70view function ranges and shim-register rows. A capture that ends early
--- decodes as far as it goes and names the windows it lacks.
+-- decodes as far as it goes and names the windows it lacks; the captures of several attaches of one
+-- boot (a full plan, then resume plans) merge window by window.
 module Replacement.Trace.Decode
-  ( Capture (..), readCapture, captureName
+  ( Capture (..), Source (..), readSource, captureName
+  , PlanMatch (..), matchPlan
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..)
-  , matchPlan, decodeCapture, decodedJson, hex8
+  , decodeSources, decodedJson, hex8
   ) where
 
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, forM_, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), object, withObject, (.:), (.:?), (.=))
+import qualified Data.Aeson.Key as K
 import Data.Aeson.Types (Pair)
 import Data.Bits (shiftR, (.&.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isPrefixOf, stripPrefix)
+import Data.List (isPrefixOf, nub, sort, stripPrefix)
 import qualified Data.Map.Strict as M
-import Data.Maybe (catMaybes, fromMaybe, isJust, mapMaybe)
+import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Word (Word8, Word16, Word32)
 import qualified Emulation.Sha256 as S
 import qualified FujiAF.FirstStage as F
@@ -41,49 +44,71 @@ captureName :: Int -> Word32 -> FilePath
 captureName pass address = "ram" </> (pad 3 (show pass) ++ "-" ++ pad 8 (showHex address "") ++ ".bin")
   where pad n s = replicate (n - length s) '0' ++ s
 
--- | The plan generated from these symbols that equals the given plan document.
-matchPlan :: [F.Symbol] -> B.ByteString -> Either String [Window]
+-- | A plan document matched to the plan generated from the symbols: the full window list, the
+-- document's windows (full-plan indices, in document order) and, for a resume plan, its start.
+data PlanMatch = PlanMatch { matchFull :: [Window], matchGiven :: [Window], matchResumeFrom :: Maybe Int }
+
+matchPlan :: [F.Symbol] -> B.ByteString -> Either String PlanMatch
 matchPlan symbols document = do
   given <- parsePlan document
-  candidates <- mapM (`planWindows` symbols) [LogStoreFull, LogStoreHeader]
-  let shape windows = [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- windows]
-  case filter ((== given) . shape) candidates of
-    windows : _ -> Right windows
-    [] -> Left "the plan is not the one generated from these symbols"
+  fulls <- mapM (`planWindows` symbols) [LogStoreFull, LogStoreHeader]
+  let shape ws = [(i, windowAddress w, windowBytes w, windowPurpose w) | (i, w) <- zip [0 ..] ws]
+      options = [PlanMatch full full Nothing | full <- fulls, shape full == given]
+        ++ [ PlanMatch full sub (Just from)
+           | full <- fulls, length given < length full, from <- [1 .. length full - 1]
+           , Right sub <- [resumePlan from full], length sub == length given, shape sub == given ]
+  case options of
+    found : _ -> Right found
+    [] -> Left "the plan is neither the plan generated from these symbols nor one of its resume plans"
 
+-- | One pass of one capture directory: the windows it holds, keyed by full-plan index.
 data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureJournal :: Bool, captureNotes :: [String] }
 
--- | One pass of a `read-ram` output directory. With `journal.v1`, a window counts only when its
--- `ram-read` record names this plan's address and length and the file matches its SHA-256; without
--- one (an emulator capture written without the transport), a file of the window's length counts.
-readCapture :: FilePath -> Int -> [Window] -> IO Capture
-readCapture directory pass windows = do
+emptyCapture :: Capture
+emptyCapture = Capture M.empty False []
+
+-- | One attach's `read-ram` output directory and its plan.
+data Source = Source { sourceDirectory :: FilePath, sourceMatch :: PlanMatch, sourcePasses :: M.Map Int Capture }
+
+-- | Every pass of a directory. With `journal.v1`, a window counts only when its `ram-read` record
+-- names this plan's position, address and length and the file matches its SHA-256; without one (an
+-- emulator capture written without the transport), a file of the window's length counts.
+readSource :: FilePath -> PlanMatch -> IO Source
+readSource directory match = do
   let journalPath = directory </> "journal.v1"
-      byIndex = M.fromList [(windowIndex w, w) | w <- windows]
+      given = matchGiven match
+      byPosition = M.fromList (zip [0 ..] given)
   journal <- doesFileExist journalPath
-  if journal
+  passes <- if journal
     then do
-      text <- B.readFile journalPath
-      let records = [r | line <- C.lines text, Just r <- [ramRead (C.unpack line)], ramPass r == pass]
-      found <- forM records $ \r -> case M.lookup (ramIndex r) byIndex of
-        Just w | windowAddress w == ramAddress r && windowBytes w == ramLength r -> do
-          let path = directory </> captureName pass (windowAddress w)
-          exists <- doesFileExist path
-          if not exists then pure (Left ("journaled window " ++ show (ramIndex r) ++ " has no file")) else do
-            bytes <- B.readFile path
-            pure $ if B.length bytes == windowBytes w && S.sha256Hex (S.sha256 bytes) == ramSha r
-              then Right (windowIndex w, bytes)
-              else Left ("window " ++ show (ramIndex r) ++ " differs from its journal record")
-        _ -> pure (Left ("journal record " ++ show (ramIndex r) ++ " is not a window of this plan"))
-      pure (Capture (M.fromList [x | Right x <- found]) True [e | Left e <- found])
-    else do
-      found <- forM windows $ \w -> do
-        let path = directory </> captureName pass (windowAddress w)
-        exists <- doesFileExist path
-        if not exists then pure Nothing else do
-          bytes <- B.readFile path
-          pure (if B.length bytes == windowBytes w then Just (windowIndex w, bytes) else Nothing)
-      pure (Capture (M.fromList (catMaybes found)) False ["no journal.v1: windows taken from files by name and length"])
+      records <- mapMaybe (ramRead . C.unpack) . C.lines <$> B.readFile journalPath
+      forM (sort (nub (map ramPass records))) $ \pass -> do
+        found <- forM [r | r <- records, ramPass r == pass] $ \r -> case M.lookup (ramIndex r) byPosition of
+          Just w | windowAddress w == ramAddress r && windowBytes w == ramLength r -> do
+            let path = directory </> captureName pass (windowAddress w)
+            exists <- doesFileExist path
+            if not exists then pure (Left ("journaled window " ++ show (ramIndex r) ++ " has no file")) else do
+              bytes <- B.readFile path
+              pure $ if B.length bytes == windowBytes w && S.sha256Hex (S.sha256 bytes) == ramSha r
+                then Right (windowIndex w, bytes)
+                else Left ("window " ++ show (ramIndex r) ++ " differs from its journal record")
+          _ -> pure (Left ("journal record " ++ show (ramIndex r) ++ " is not a window of this plan"))
+        pure (pass, Capture (M.fromList [x | Right x <- found]) True [e | Left e <- found])
+    else probe given 0
+  pure (Source directory match (M.fromList passes))
+  where
+    probe given pass
+      | pass >= 600 = pure []
+      | otherwise = do
+          found <- forM given $ \w -> do
+            let path = directory </> captureName pass (windowAddress w)
+            exists <- doesFileExist path
+            if not exists then pure Nothing else do
+              bytes <- B.readFile path
+              pure (if B.length bytes == windowBytes w then Just (windowIndex w, bytes) else Nothing)
+          case catMaybes found of
+            [] -> pure []
+            windows -> ((pass, Capture (M.fromList windows) False ["no journal.v1: windows taken from files by name and length"]) :) <$> probe given (pass + 1)
 
 data RamRead = RamRead { ramPass, ramIndex :: Int, ramAddress :: Word32, ramLength :: Int, ramSha :: String }
 
@@ -185,8 +210,8 @@ instance ToJSON CounterValue where
 instance FromJSON CounterValue where
   parseJSON = withObject "counter" $ \o -> CounterValue <$> o .: "core" <*> o .: "index" <*> o .: "name" <*> o .: "value"
 
--- | Per core: wrapping records lost to overwriting or to writes during the read, and whether the
--- wrapping ring's records are bracketed by the status re-read.
+-- | Per core: whether keep-first filled, the wrapping records lost to overwriting or to writes during
+-- a read, and whether every capture that supplied wrapping records bracketed them.
 data Gap = Gap { gapCore :: Int, gapKeepFull :: Bool, gapWrappingLost :: Integer, gapBracketed :: Bool }
 
 instance ToJSON Gap where
@@ -197,16 +222,23 @@ instance FromJSON Gap where
 
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap]
-  , decodedMissing :: [Window], decodedRest :: [Pair] }
+  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedRest :: [Pair] }
 
 decodedJson :: Decoded -> Value
 decodedJson d = object $
   [ "schema" .= (1 :: Int)
   , "missing_windows" .= [object ["index" .= windowIndex w, "address" .= hex8 (windowAddress w), "length" .= windowBytes w, "purpose" .= windowPurpose w] | w <- decodedMissing d]
+  , "window_sources" .= [object ["capture" .= k, "first" .= a, "last" .= b] | (k, a, b) <- runs (M.toAscList (decodedSources d))]
   , "events" .= decodedEvents d, "counters" .= decodedCounters d, "gaps" .= decodedGaps d ]
   ++ decodedRest d
+  where
+    runs ((i, k) : rest) = go k i i rest
+    runs [] = []
+    go k a b ((i, k') : rest) | k' == k && i == b + 1 = go k a i rest
+                              | otherwise = (k, a, b) : go k' i i rest
+    go k a b [] = [(k, a, b)]
 
--- | Bytes of `[address, address + size)` from the captured windows of one role, when all captured.
+-- | Bytes of `[address, address + size)` from captured windows, when all captured.
 bytesOf :: [(Word32, B.ByteString)] -> Word32 -> Int -> Maybe B.ByteString
 bytesOf windows address size = go address size
   where
@@ -219,94 +251,188 @@ bytesOf windows address size = go address size
         pure (piece <> rest)
       [] -> Nothing
 
-decodeCapture :: Resolution -> [F.Symbol] -> [Window] -> Capture -> Either String Decoded
-decodeCapture resolution symbols windows capture = do
+capturedIn :: [Window] -> Capture -> Role -> [(Word32, B.ByteString)]
+capturedIn windows capture role =
+  [(windowAddress w, bytes) | w <- windows, windowRole w == role, Just bytes <- [M.lookup (windowIndex w) (captureWindows capture)]]
+
+wholeIn :: [Window] -> Capture -> Role -> Maybe B.ByteString
+wholeIn windows capture role = case [w | w <- windows, windowRole w == role] of
+  [] -> Nothing
+  ws@(first : _) -> bytesOf (capturedIn windows capture role) (windowAddress first) (sum (map windowBytes ws))
+
+-- | Pass `pass` of each capture, merged in the order given (the attach order of one boot): each window
+-- comes from the first capture that holds it. Ring records are judged against the trace header and
+-- status re-read of the capture they come from: a keep-first slot counts when its index is below the
+-- committed count that capture read before its ring windows, or when a later pass of the same capture
+-- confirms it; otherwise it is reported unconfirmed. Captures that disagree on the image or boot, or
+-- that cannot be tied to one boot, are refused.
+decodeSources :: Resolution -> [F.Symbol] -> [Window] -> Int -> [Source] -> Either String Decoded
+decodeSources resolution symbols windows pass sources = do
+  when (null sources) (Left "no capture")
+  when (null windows) (Left "empty plan")
   traceSymbol <- F.lookupSymbol symbols "XM1_TRACE"
-  let captured role = [(windowAddress w, bytes) | w <- windows, windowRole w == role, Just bytes <- [M.lookup (windowIndex w) (captureWindows capture)]]
-      whole role = case [w | w <- windows, windowRole w == role] of
-        [] -> Nothing
-        ws@(first : _) -> bytesOf (captured role) (windowAddress first) (sum (map windowBytes ws))
-      missing = [w | w <- windows, not (M.member (windowIndex w) (captureWindows capture))]
+  let numbered = zip [0 :: Int ..] sources
+      chosen s = M.findWithDefault emptyCapture pass (sourcePasses s)
+      laterOf s = [(p, c) | (p, c) <- M.toAscList (sourcePasses s), p > pass]
+      windowSource = M.fromList
+        [ (windowIndex w, found)
+        | w <- windows, Just found <- [listToMaybe [(k, b) | (k, s) <- numbered, Just b <- [M.lookup (windowIndex w) (captureWindows (chosen s))]]] ]
+      merged = Capture (M.map snd windowSource) True []
+      captured = capturedIn windows merged
+      whole = wholeIn windows merged
+      missing = [w | w <- windows, not (M.member (windowIndex w) windowSource)]
       base = F.symbolAddress traceSymbol
       alias = uncachedAlias base
-      head' = whole TraceHead >>= \bytes -> either (const Nothing) (\h -> Just (h, bytes)) (parseHeader bytes)
-      headError = whole TraceHead >>= either Just (const Nothing) . parseHeader
-      statusHead = parseStatuses . B.take (coreCount * statusStride) . B.drop statusOffset . snd <$> head'
-      statusAgain = parseStatuses <$> whole StatusAgain
-      bank = whole BankRecord
-      bankWord i = flip word32At (4 * i) <$> bank
-  case head' of
-    Just (header, _) | headerBase header /= base -> Left ("trace header base " ++ hex8 (headerBase header) ++ " is not XM1_TRACE " ++ hex8 base)
-    _ -> pure ()
-  let coreEvents core = case statusHead of
-        Nothing -> ([], Nothing)
-        Just statuses ->
-          let status = statuses !! core
-              keepRegion = captured (KeepFirst core)
-              claimed = toInteger (keepClaimed status)
-              keep = [ event core "keep-first" (toInteger i) (i < fromIntegral claimed) record
-                     | i <- [0 .. keepCapacity - 1]
-                     , Just bytes <- [bytesOf keepRegion (alias + fromIntegral (keepOffset core + recordBytes * i)) recordBytes]
-                     , let record = parseRecord bytes, recordKindByte record /= 0, recordKindByte record < 0x80
-                     , isJust (kindFromByte (recordKindByte record)) ]
-              before = toInteger (wrapWritten status)
-              bracket = (statusAgain >>= \again -> Just (toInteger (wrapWritten (again !! core)) + 1))
-              accepted = case bracket of
-                Just reached -> wrappingAccepted before reached
-                Nothing -> wrappingAccepted before before
-              wrapRegion = captured (Wrapping core)
-              wrapping = [ event core "wrapping" index (isJust bracket) record { recordKindByte = kindByte .&. 0x7f }
-                         | index <- accepted
-                         , Just bytes <- [bytesOf wrapRegion (alias + fromIntegral (wrapOffset core + recordBytes * fromIntegral (index `mod` fromIntegral wrapCapacity))) recordBytes]
-                         , let record = parseRecord bytes; kindByte = recordKindByte record
-                         , kindByte .&. 0x7f /= 0, kindByte `shiftR` 7 == lapOf index
-                         , isJust (kindFromByte (kindByte .&. 0x7f)) ]
-              lost = case accepted of (first : _) -> first; [] -> before
-          in (keep ++ wrapping, Just (Gap core (claimed >= toInteger keepCapacity) lost (isJust bracket)))
+      headerOf c = wholeIn windows c TraceHead >>= \bytes -> either (const Nothing) (\h -> Just (h, bytes)) (parseHeader bytes)
+      statusesOf c = parseStatuses . B.take (coreCount * statusStride) . B.drop statusOffset . snd <$> headerOf c
+      againOf c = parseStatuses <$> wholeIn windows c StatusAgain
+      headError = listToMaybe [e | (_, s) <- numbered, Just bytes <- [wholeIn windows (chosen s) TraceHead], Left e <- [parseHeader bytes]]
+      keepSlot core c i = do
+        bytes <- bytesOf (capturedIn windows c (KeepFirst core)) (alias + fromIntegral (keepOffset core + recordBytes * i)) recordBytes
+        let record = parseRecord bytes
+        if recordKindByte record /= 0 && isJust (kindFromByte (recordKindByte record)) then Just record else Nothing
+      committedIn core c = (\ss -> min keepCapacity (fromIntegral (keepCommitted (ss !! core)))) <$> statusesOf c
+      heads = [(k, h) | (k, s) <- numbered, Just (h, _) <- [headerOf (chosen s)]]
+  forM_ heads $ \(k, h) -> when (headerBase h /= base)
+    (Left ("capture " ++ show k ++ ": trace header base " ++ hex8 (headerBase h) ++ " is not XM1_TRACE " ++ hex8 base))
+  sameBoot <- if length sources < 2 then pure [] else do
+    let label k = "capture " ++ show k ++ " (" ++ sourceDirectory (snd (numbered !! k)) ++ ")"
+        identity h = (headerBuildId h, headerClockSource h, headerClockHz h, headerClockModulus h, headerInitClock h)
+        agree name values = case nub [v | (_, v) <- values] of
+          _ : _ : _ -> Left ("captures come from different images or boots: " ++ name ++ " differs between " ++ unwords [label k | (k, _) <- values])
+          _ -> Right [name ++ " equal in " ++ show (length values) ++ " captures" | length values > 1]
+    forM_ numbered $ \(k, s) -> when (isNothing (headerOf (chosen s)))
+      (Left (label k ++ " lacks the trace header, so it cannot be tied to the other captures' boot"))
+    a <- agree "trace build id, clock provenance and initialisation clock" [(k, identity h) | (k, h) <- heads]
+    b <- agree "bank record header" [(k, bytes) | (k, s) <- numbered, Just bytes <- [wholeIn windows (chosen s) BankRecord]]
+    c <- fmap concat $ forM [0 .. coreCount - 1] $ \core ->
+      agree ("core " ++ show core ++ " initialisation record") [(k, r) | (k, s) <- numbered, Just r <- [keepSlot core (chosen s) 0]]
+    d <- agree "boot log" [(k, bytes) | (k, s) <- numbered, Just bytes <- [wholeIn windows (chosen s) BootLog]]
+    forM_ [0 .. coreCount - 1] $ \core -> forM_ [0 .. keepCapacity - 1] $ \i ->
+      agree ("core " ++ show core ++ " committed keep-first slot " ++ show i)
+        [(k, r) | (k, s) <- numbered, Just n <- [committedIn core (chosen s)], i < n, Just r <- [keepSlot core (chosen s) i]]
+    let statuses = [(k, ss) | (k, s) <- numbered, Just ss <- [statusesOf (chosen s)]]
+        progress = [ (k, core) | ((_, older), (k, newer)) <- zip statuses (drop 1 statuses), core <- [0 .. coreCount - 1]
+                   , let o = older !! core; n = newer !! core
+                   , not (keepCommitted o <= keepCommitted n && wrapWritten o <= wrapWritten n && panics o <= panics n
+                          && milestones o .&. milestones n == milestones o) ]
+    case progress of
+      (k, core) : _ -> Left (label k ++ ": core " ++ show core ++ "'s status is behind the capture before it, so the captures are not one boot's attaches in order")
+      [] -> pure ()
+    pure (a ++ b ++ c ++ d ++ ["status counters non-decreasing in capture order"])
+  let coreEvents core =
+        let perSource = [(k, s, c, ss !! core) | (k, s) <- numbered, let c = chosen s, Just ss <- [statusesOf c]]
+            keepEvent i = listToMaybe (catMaybes
+                [ case keepSlot core c i of
+                    Just record | i < min keepCapacity (fromIntegral (keepCommitted status)) -> Just (event core "keep-first" (toInteger i) True record ["capture" .= k])
+                    Just _ -> case [ (p, r) | (p, later) <- laterOf s, Just n <- [committedIn core later], i < n, Just r <- [keepSlot core later i] ] of
+                      (p, r) : _ -> Just (event core "keep-first" (toInteger i) True r ["capture" .= k, "confirmed_in_pass" .= p])
+                      [] -> Nothing
+                    Nothing -> Nothing
+                | (k, s, c, status) <- perSource ])
+              `orElse` listToMaybe [ event core "keep-first" (toInteger i) False record ["capture" .= k, "unconfirmed" .= True]
+                                   | (k, _, c, _) <- perSource, Just record <- [keepSlot core c i] ]
+            keep = mapMaybe keepEvent [0 .. keepCapacity - 1]
+            wrapOf (k, _, c, status) =
+              let before = toInteger (wrapWritten status)
+                  bracket = (\again -> toInteger (wrapWritten (again !! core)) + 1) <$> againOf c
+                  accepted = maybe (wrappingAccepted before before) (wrappingAccepted before) bracket
+                  records = [ (index, event core "wrapping" index (isJust bracket) record { recordKindByte = kindByte .&. 0x7f } ["capture" .= k])
+                            | index <- accepted
+                            , Just bytes <- [bytesOf (capturedIn windows c (Wrapping core)) (alias + fromIntegral (wrapOffset core + recordBytes * fromIntegral (index `mod` fromIntegral wrapCapacity))) recordBytes]
+                            , let record = parseRecord bytes; kindByte = recordKindByte record
+                            , kindByte .&. 0x7f /= 0, kindByte `shiftR` 7 == lapOf index
+                            , isJust (kindFromByte (kindByte .&. 0x7f)) ]
+              in (records, case accepted of (first : _) -> first; [] -> before, isJust bracket)
+            wraps = map wrapOf perSource
+            wrapping = M.elems (M.fromListWith (\_ earlier -> earlier) (concat [r | (r, _, _) <- wraps]))
+            contributing = [(lost, bracketed) | (r, lost, bracketed) <- wraps, not (null r)]
+            gap = if null perSource then Nothing else Just (Gap core
+              (or [toInteger (keepClaimed status) >= toInteger keepCapacity | (_, _, _, status) <- perSource])
+              (minimum (map (\(_, lost, _) -> lost) wraps))
+              (all snd contributing))
+        in (keep ++ wrapping, gap)
       eventsAndGaps = map coreEvents [0 .. coreCount - 1]
       counters = [ CounterValue core index (counterName index) value
                  | core <- [0 .. coreCount - 1]
                  , index <- [0 .. counterCapacity - 1]
                  , Just bytes <- [bytesOf (captured (Counters core)) (alias + fromIntegral (counterOffset core + 4 * index)) 4]
                  , let value = word32At bytes 0, value /= 0 ]
-      event core ring index trusted record = typedEvent resolution core ring index trusted record
+      event core ring index trusted record extra =
+        let e = typedEvent resolution core ring index trusted record in e { eventDetail = eventDetail e ++ extra }
       haltWords name = do
         symbol <- either (const Nothing) Just (F.lookupSymbol symbols name)
         bytes <- whole (HaltRecord name)
-        pure (object ["symbol" .= name, "address" .= hex8 (F.symbolAddress symbol), "words" .= [hex8 (word32At bytes i) | i <- [0, 4 .. B.length bytes - 4]]])
+        pure (object ["symbol" .= name, "address" .= hex8 (F.symbolAddress symbol), "words" .= wordsOf bytes])
+      wordsOf b = [hex8 (word32At b i) | i <- [0, 4 .. B.length b - 4]]
+      lens = [(name, whole (Lens name)) | (name, _, _, _) <- lensWindows]
+      lensWord name = lookup name lens >>= fmap (`word32At` 0)
+      flag = flip word32At 0 <$> whole Flag
+      route = case flag of
+        Just 1 -> "sd"
+        Just 0 -> "nand"
+        _ -> "unknown" :: String
+      bank = whole BankRecord
       logHeader = whole LogHeader
+      slots region = [ bytes | i <- [0 .. (logStoreBytes - logStoreHeaderBytes) `div` 16 - 1]
+                     , Just bytes <- [bytesOf region (logStoreAddress + fromIntegral logStoreHeaderBytes + fromIntegral (16 * i)) 16] ]
+      traceJson = case [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]] of
+        [] -> object ["readable" .= False, "refusal" .= fromMaybe "no capture holds the trace header" headError]
+        views@((_, _, first, _) : _) -> object
+          [ "readable" .= True
+          , "build_id" .= hex8 (headerBuildId first)
+          , "build_id_matches_bank_record" .= ((== headerBuildId first) . flip word32At 16 <$> bank)
+          , "init_clock" .= headerInitClock first
+          , "clock" .= object ["source" .= fourcc (headerClockSource first), "hz" .= headerClockHz first, "modulus" .= headerClockModulus first]
+          , "halt_records" .= [object ["address" .= hex8 a, "bytes" .= n] | (a, n) <- headerHalts first]
+          , "captures" .= [ object
+              [ "capture" .= k
+              , "status" .= maybe [] (map statusJson) (statusesOf (chosen s))
+              , "status_again" .= fmap (map statusJson) (againOf (chosen s))
+              , "panic" .= [panicJson resolution p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic] ]
+              | (k, s, _, bytes) <- views ]
+          , "pre_init_dropped" .= ("core 1's count is best effort: core 0's cache clean at initialisation can overwrite it" :: String) ]
       rest =
         [ "trace_symbol" .= hex8 base
-        , "capture" .= object ["journal" .= captureJournal capture, "notes" .= captureNotes capture, "windows" .= length windows, "captured" .= M.size (captureWindows capture)]
-        , "preloaded_flag" .= (flip word32At 0 <$> whole Flag)
+        , "pass" .= pass
+        , "captures" .= [ object
+            [ "capture" .= k, "directory" .= sourceDirectory s, "resume_from" .= matchResumeFrom (sourceMatch s)
+            , "plan_windows" .= length (matchGiven (sourceMatch s)), "passes" .= M.keys (sourcePasses s)
+            , "journal" .= captureJournal (chosen s), "notes" .= captureNotes (chosen s), "captured" .= M.size (captureWindows (chosen s)) ]
+            | (k, s) <- numbered ]
+        , "same_boot" .= sameBoot
+        , "ordering" .= ("records of one core are in write order; across cores only the clock orders them, to one tick of its source" :: String)
+        , "preloaded_flag" .= flag
+        , "route" .= route
+        , "lens" .= object
+            [ "words" .= object [K.fromString name .= fmap wordsOf bytes | (name, bytes) <- lens]
+            , "bf54" .= lensWord "bf54", "bf88" .= lensWord "bf88"
+            , "ui_flag_0x38" .= ((\w -> w .&. 0x01000000 /= 0) <$> lensWord "ui-flags")
+            , "driver_attach_word" .= (lookup "lens-driver" lens >>= fmap (`word32At` 4))
+            , "detect_debounced" .= (lookup "detect-input" lens >>= fmap (`B.index` 1))
+            , "detect_latest_sample" .= (lookup "detect-input" lens >>= fmap (`B.index` 2))
+            , "presence_signal" .= ("detect_debounced (+0x15) only; detect_latest_sample (+0x16) is not a presence signal: on the default emulator route it returns to 0 after detection while +0x15 stays 1" :: String) ]
         , "bank_record" .= (bank >>= \b -> let w i = word32At b (4 * i) in Just (object
             [ "magic_ok" .= (w 0 == FL.recordMagic), "load_address" .= hex8 (w 1), "bytes" .= w 2
             , "crc32" .= hex8 (w 3), "build_id" .= hex8 (w 4), "bss" .= [hex8 (w 5), hex8 (w 6)] ]))
         , "heap_break" .= (hex8 . flip word32At 0 <$> whole HeapBreak)
         , "halt_records" .= mapMaybe (haltWords . fst) haltSymbols
-        , "trace" .= (case head' of
-            Nothing -> object ["readable" .= False, "refusal" .= fromMaybe "header window not captured" headError]
-            Just (header, bytes) -> object
-              [ "readable" .= True
-              , "build_id" .= hex8 (headerBuildId header)
-              , "build_id_matches_bank_record" .= ((== headerBuildId header) <$> bankWord 4)
-              , "clock" .= object ["source" .= fourcc (headerClockSource header), "hz" .= headerClockHz header, "modulus" .= headerClockModulus header]
-              , "halt_records" .= [object ["address" .= hex8 a, "bytes" .= n] | (a, n) <- headerHalts header]
-              , "status" .= maybe [] (map statusJson) statusHead
-              , "status_again" .= fmap (map statusJson) statusAgain
-              , "panic" .= [ panicJson resolution p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic ] ])
-        , "boot_log" .= (fmap (\b -> [hex8 (word32At b i) | i <- [0, 4 .. B.length b - 4]]) (whole BootLog))
+        , "trace" .= traceJson
+        , "boot_log" .= object
+            [ "route" .= route
+            , "writer" .= (if route == "sd" then Just ("stock boot record 1 (boot-40048), patched: logger 0x40b0, buffer cell 0x400042e4" :: String) else Nothing)
+            , "control" .= (wordsOf <$> whole BootLogControl)
+            , "words" .= (wordsOf <$> whole BootLog) ]
         , "log_store" .= (logHeader >>= \h -> Just (object
             [ "text" .= C.unpack (C.takeWhile (/= '\0') (B.take 0x1c h)), "capacity" .= word16At h 0x1c, "next_index" .= word16At h 0x1e
             , "tick" .= (flip word32At 0 <$> whole Tick)
             , "slots_read" .= length (slots (captured LogSlots))
             , "nonzero_slots" .= length (filter (B.any (/= 0)) (slots (captured LogSlots))) ]))
         ]
-      slots region = [ bytes | i <- [0 .. (logStoreBytes - logStoreHeaderBytes) `div` 16 - 1]
-                     , Just bytes <- [bytesOf region (logStoreAddress + fromIntegral logStoreHeaderBytes + fromIntegral (16 * i)) 16] ]
-  when (null windows) (Left "empty plan")
-  unless (M.size (captureWindows capture) <= length windows) (Left "more windows than the plan")
-  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) missing rest)
+  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) missing (M.map fst windowSource) rest)
+  where
+    orElse (Just x) _ = Just x
+    orElse Nothing y = y
 
 fourcc :: Word32 -> String
 fourcc value = [toEnum (fromIntegral ((value `shiftR` (8 * i)) .&. 0xff)) | i <- [0 .. 3]]
@@ -314,9 +440,8 @@ fourcc value = [toEnum (fromIntegral ((value `shiftR` (8 * i)) .&. 0xff)) | i <-
 statusJson :: Status -> Value
 statusJson s = object
   [ "keep_claimed" .= keepClaimed s, "keep_committed" .= keepCommitted s, "keep_dropped" .= keepDropped s
-  , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "wrap_contended" .= wrapContended s
-  , "claim_lost" .= claimLost s, "counter_lost" .= counterLost s, "milestones" .= hex8 (milestones s), "panics" .= panics s
-  , "pre_init_dropped" .= preInitDropped s ]
+  , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
+  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s ]
 
 panicJson :: Resolution -> PanicRecord -> Value
 panicJson resolution p = object
@@ -348,6 +473,7 @@ lensEffect word = case word of
 
 milestoneName :: Word32 -> String
 milestoneName word = case word of
+  0 -> "trace-init"
   1 -> "bank-entry"
   2 -> "root-enable"
   3 -> "first-frame-submitted"

@@ -22,6 +22,9 @@ pub struct StockFloatLog;
 impl FloatLog for StockFloatLog {
     fn ln(&mut self, value: f32) -> f32 {
         let entry: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(LOG_FLOAT as *const ()) };
+        // C1: site 0x0187.
+        #[cfg(xm1_c1)]
+        { let (_, caller) = xm1_trace::registers(); xm1_trace::retained_enter(0x0187, 0, LOG_FLOAT as u32, caller); }
         f32::from_bits(entry(value.to_bits()))
     }
 }

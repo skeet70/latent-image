@@ -244,7 +244,7 @@ fn signed(value: i16) -> Argument { Argument::Word(value as i32 as u32) }
 
 fn word(value: u32) -> Argument { Argument::Word(value) }
 
-fn enter(machine: &impl Machine, address: u32, arguments: &[Argument]) -> u32 { machine.enter_with(address, arguments, &mut []) }
+#[cfg(not(xm1_c1))] fn enter(machine: &impl Machine, address: u32, arguments: &[Argument]) -> u32 { machine.enter_with(address, arguments, &mut []) } #[cfg(xm1_c1)] fn enter(machine: &impl Machine, address: u32, arguments: &[Argument]) -> u32 { let (_, caller) = xm1_trace::registers(); xm1_trace::retained_enter(0x0103, 0, address, caller); let result = machine.enter_with(address, arguments, &mut []); xm1_trace::retained_return(0x0103, 0, address, result); result }
 
 #[inline(never)] // task 43 stack bound under fat LTO
 fn read_bytes<const N: usize>(machine: &impl Machine, address: u32) -> [u8; N] {

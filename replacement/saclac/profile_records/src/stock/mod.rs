@@ -115,14 +115,24 @@ const fn grant_table(grants: Grants) -> usize {
     }
 }
 
+/// C1: the retained entry about to be called (site 0x0186).
+#[cfg(xm1_c1)]
+#[inline(always)]
+fn c1_entered(address: u32) {
+    let (_, caller) = xm1_trace::registers();
+    xm1_trace::retained_enter(0x0186, 0, address, caller);
+}
+
 impl StockEntries for Stock {
     fn measurement_selection(&mut self, handle: RecordHandle) -> MeasurementSelection {
         let entry: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(MEASUREMENT_SELECTION as *const ()) };
+        #[cfg(xm1_c1)] c1_entered(MEASUREMENT_SELECTION as u32);
         MeasurementSelection::from_byte(entry(record_handle_word(handle)) as u8)
     }
 
     fn header_byte(&mut self, handle: RecordHandle, byte: SharedHeaderByte) -> u8 {
         let entry: extern "C" fn(u32) -> u32 = unsafe { core::mem::transmute(header_byte_entry(byte) as *const ()) };
+        #[cfg(xm1_c1)] c1_entered(header_byte_entry(byte) as u32);
         entry(record_handle_word(handle)) as u8
     }
 
@@ -131,6 +141,7 @@ impl StockEntries for Stock {
         #[repr(C, align(4))]
         struct Designation([u8; 28]);
         let entry: extern "C" fn(u32, *mut Designation) = unsafe { core::mem::transmute(LENS_DESIGNATION as *const ()) };
+        #[cfg(xm1_c1)] c1_entered(LENS_DESIGNATION as u32);
         let mut designation = Designation([0; 28]);
         entry(record_handle_word(handle), &mut designation);
         designation.0
@@ -138,21 +149,25 @@ impl StockEntries for Stock {
 
     fn replace_header(&mut self, handle: RecordHandle, staged: Header<'_>) {
         let entry: extern "C" fn(u32, *const u8) = unsafe { core::mem::transmute(REPLACE_HEADER as *const ()) };
+        #[cfg(xm1_c1)] c1_entered(REPLACE_HEADER as u32);
         entry(record_handle_word(handle), staged.bytes().as_ptr());
     }
 
     fn open(&mut self, mode: OpenMode, grants: Grants) -> RecordHandle {
         let entry: extern "C" fn(u32, *const u8) -> u32 = unsafe { core::mem::transmute(OPEN as *const ()) };
+        #[cfg(xm1_c1)] c1_entered(OPEN as u32);
         record_handle_from_a2(entry(open_mode(mode), grant_table(grants) as *const u8))
     }
 
     fn close(&mut self, handle: RecordHandle) {
         let entry: extern "C" fn(u32) = unsafe { core::mem::transmute(CLOSE as *const ()) };
+        #[cfg(xm1_c1)] c1_entered(CLOSE as u32);
         entry(record_handle_word(handle));
     }
 
     fn initialize(&mut self) {
         let entry: extern "C" fn() = unsafe { core::mem::transmute(INITIALIZE as *const ()) };
+        #[cfg(xm1_c1)] c1_entered(INITIALIZE as u32);
         entry();
     }
 }
