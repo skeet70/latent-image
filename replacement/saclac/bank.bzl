@@ -255,10 +255,10 @@ C1_WRAPPED = [
 # admission, the refusing record medium, telemetry), linked under the lowered `c1` layout with the
 # persistence lock (its issuer layer alone when `issuers_only`). A flavour (`toolchain/c1.bzl`) swaps the twins it lists; `wrapped`
 # stock functions get counting stubs.
-def _c1(cfgs = [], flavour = "-c1", wrapped = [], issuers_only = False, entry = _DISPATCH):
+def _c1(cfgs = [], flavour = "-c1", wrapped = [], issuers_only = False, entry = _DISPATCH, guard_variant = ""):
     deps = [(crate, c1_label(label, None, flavour)) for crate, label in BANK_ARM_DEPS.items() if c1_label(label, None, flavour) != label]
     search = {label: c1_label(label, None, flavour) for label in BANK_ARM_SEARCH_DEPS if c1_label(label, None, flavour) != label}
-    guard = "//replacement/persistence_guard:arm" + ("-issuers-only" if issuers_only else "")
+    guard = "//replacement/persistence_guard:arm" + ("-issuers-only" if issuers_only else guard_variant)
     roots = C1_GUARD_ISSUERS + ([] if issuers_only else C1_GUARD_LOCK)
     return _variant(cfgs = [C1_CFG] + C1_FLAVOURS[flavour].cfgs + cfgs, deps = dict(deps + [("xm1_trace", C1_TRACE), ("xm1_persistence_guard", guard)]), search = search, entry = entry, layout = "c1", wrapped = wrapped, roots = roots)
 
@@ -347,6 +347,10 @@ BANK_VARIANTS = dict(
         # The persistence lock's issuer layer alone (`writers.md`, guard list): the power-off route's
         # settings programs refused at the NAND command issuers.
         ("-c1-guard-issuers", _c1(issuers_only = True)),
+        # The FIFO-control mask's forced control: every driver_write_output_word_1c call takes the
+        # masked path (the local's bit 16 set), so each FIFO_CONTROL store at 0x64c5e4 shows the masked
+        # value. Never ships.
+        ("-c1-fifo-forced", _c1(guard_variant = "-fifo-forced")),
         # The Root judge's control for C1, as `-wrong-driver-store` is base's: the driver's
         # store defect on top of -c1. Never ships.
         ("-c1-wrong-driver-store", _c1(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
