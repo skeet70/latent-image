@@ -1,35 +1,56 @@
-//! Ordinary Develop submission and received-output boundary. The codec and
-//! finalizer are external producers; only their matched results advance the
-//! existing capture transaction.
+//! External ordinary Develop producer boundary.
 use super::{CaptureAdmission, CaptureError, CaptureOutputLease, CapturePhase, CaptureSaveObservation,
     CaptureTransaction, LeaseDisposition, ProducerCompletion, ProducerTicket};
 use crate::{NumberProfile, frame_number_delivery::FrameNumberApplication};
 use core::ptr;
-use xm1_develop_save::{Services, still_output::{FinalizedJpeg, OutputExtent}};
+use xm1_develop_save::{Services, still_output::{FinalizedJpeg, JpegPart, OutputError, OutputExtent}};
 use xm1_save_portable::{contract::RawStatus, session::SessionContext};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::completion::MediaReport};
 
-pub(super) struct StageOutputs<'data> {
-    pub(super) pending: bool,
-    primary_slot: &'data [u8],
-    header_slot: &'data [u8],
-    primary: Option<&'data [u8]>,
-    header: Option<&'data [u8]>,
+struct Slot<'data> {
+    storage: &'data mut [u8],
+    bytes: u32,
+}
+impl<'data> Slot<'data> {
+    fn new(storage: &'data mut [u8]) -> Self { Self { storage, bytes: 0 } }
+    fn id(&self) -> *const [u8] { ptr::from_ref(&*self.storage) }
+    fn data(&self) -> &[u8] { &self.storage[..self.bytes as usize] }
+    fn valid(&self, bytes: u32) -> bool {
+        bytes != 0 && usize::try_from(bytes).is_ok_and(|length| length <= self.storage.len())
+    }
 }
 
-pub struct ReturnedOutput<'data> {
-    pub primary_slot: &'data [u8],
-    pub header_slot: &'data [u8],
-    pub primary: Option<&'data [u8]>,
-    pub header: Option<&'data [u8]>,
-    pub finalized: Option<FinalizedJpeg<'data>>,
+pub(super) struct StageOutputs<'data> {
+    pub(super) pending: bool,
+    primary_id: *const [u8],
+    header_id: *const [u8],
+    primary: Option<Slot<'data>>,
+    header: Option<Slot<'data>>,
+    scatter: Option<Scatter>,
+}
+impl StageOutputs<'_> {
+    pub(super) fn descriptor(&self) -> FinalizedJpeg<'_> {
+        self.scatter.unwrap().checked(self.primary.as_ref().unwrap().data(), self.header.as_ref().unwrap().data()).unwrap()
+    }
+}
+
+pub struct ReturnedOutput<'data>(StageOutputs<'data>);
+impl<'data> ReturnedOutput<'data> {
+    pub fn primary(&self) -> Option<&[u8]> { self.0.primary.as_ref().filter(|slot| slot.bytes != 0).map(Slot::data) }
+    pub fn header(&self) -> Option<&[u8]> { self.0.header.as_ref().filter(|slot| slot.bytes != 0).map(Slot::data) }
+    pub fn finalized(&self) -> Option<FinalizedJpeg<'_>> { self.0.scatter.map(|_| self.0.descriptor()) }
+    pub fn into_slots(self) -> (&'data mut [u8], &'data mut [u8]) {
+        (self.0.primary.unwrap().storage, self.0.header.unwrap().storage)
+    }
 }
 
 impl<'owner, K: Clone> CaptureAdmission<'owner, K> {
-    pub fn reserve_output<'data>(&self, primary_slot: &'data [u8], header_slot: &'data [u8]) -> CaptureOutputLease<'owner, 'data, K> {
+    pub fn reserve_output<'data>(&self, primary: &'data mut [u8], header: &'data mut [u8]) -> CaptureOutputLease<'owner, 'data, K> {
+        let (primary, header) = (Slot::new(primary), Slot::new(header));
         CaptureOutputLease { ticket: self.ticket, identity: self.identity.clone(), output: None,
             disposition: LeaseDisposition::Offered, ordinary: Some(StageOutputs {
-                pending: false, primary_slot, header_slot, primary: None, header: None,
+                pending: false, primary_id: primary.id(), header_id: header.id(),
+                primary: Some(primary), header: Some(header), scatter: None,
             }) }
     }
 }
@@ -41,66 +62,78 @@ impl<'data, K> CaptureOutputLease<'_, 'data, K> {
         }
         let outputs = self.ordinary.take().ok_or(CaptureError::LeaseUnavailable)?;
         self.disposition = LeaseDisposition::Returned;
-        Ok(ReturnedOutput { primary_slot: outputs.primary_slot, header_slot: outputs.header_slot,
-            primary: outputs.primary, header: outputs.header, finalized: self.output.take() })
+        Ok(ReturnedOutput(outputs))
     }
+}
+
+pub enum Submission<R> { Accepted, Refused(R), Uncertain }
+#[derive(Clone, Copy)]
+pub enum CodecResult { Produced(u32), Failed }
+
+#[derive(Clone, Copy)]
+pub struct PrimaryNotice<'owner>(ProducerTicket<'owner>);
+#[derive(Clone, Copy)]
+pub struct HeaderNotice<'owner>(ProducerTicket<'owner>);
+
+/// A producer may retain a request across polls, but cannot clone the writable
+/// backing or return a completed result without surrendering the request.
+pub struct PrimaryRequest<'owner, 'data> {
+    ticket: ProducerTicket<'owner>,
+    slot: Slot<'data>,
+}
+impl<'owner, 'data> PrimaryRequest<'owner, 'data> {
+    pub fn storage(&mut self) -> &mut [u8] { self.slot.storage }
+    pub fn notice(&self) -> PrimaryNotice<'owner> { PrimaryNotice(self.ticket) }
+    pub fn complete(self, result: CodecResult) -> DevelopReply<'owner, 'data> { DevelopReply::Primary(self, result) }
+}
+
+pub struct HeaderRequest<'owner, 'data> {
+    ticket: ProducerTicket<'owner>,
+    primary: Slot<'data>,
+    header: Slot<'data>,
+}
+impl<'owner, 'data> HeaderRequest<'owner, 'data> {
+    pub fn buffers(&mut self) -> (&[u8], &mut [u8]) { (self.primary.data(), self.header.storage) }
+    pub fn notice(&self) -> HeaderNotice<'owner> { HeaderNotice(self.ticket) }
+    pub fn complete(self, result: CodecResult) -> DevelopReply<'owner, 'data> { DevelopReply::Header(self, result) }
+}
+
+pub enum DevelopReply<'owner, 'data> {
+    Primary(PrimaryRequest<'owner, 'data>, CodecResult),
+    Header(HeaderRequest<'owner, 'data>, CodecResult),
+    PrimaryPartial(PrimaryNotice<'owner>),
+    HeaderPartial(HeaderNotice<'owner>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Submission { Accepted, Refused, Uncertain }
-
-pub enum CodecResult<'data> {
-    Produced(OutputExtent<'data>),
-    Failed,
-    Partial,
-}
-
+pub enum Stage { Primary, Header }
 #[derive(Clone, Copy)]
-struct ReplyKey<'owner> {
-    ticket: ProducerTicket<'owner>,
-    slot: *const (),
-}
-
-// Distinct capabilities bind replies to the actual admitted submission and
-// its held lease slot. A transport can deliver a duplicate, but cannot mint
-// a capability for another stage or admission.
+pub struct PartRange { pub stage: Stage, pub offset: u32, pub bytes: u32 }
 #[derive(Clone, Copy)]
-pub struct PrimaryCapability<'owner>(ReplyKey<'owner>);
-#[derive(Clone, Copy)]
-pub struct HeaderCapability<'owner>(ReplyKey<'owner>);
-
-pub struct PrimaryReply<'owner, 'data>(ReplyKey<'owner>, CodecResult<'data>);
-pub struct HeaderReply<'owner, 'data>(ReplyKey<'owner>, CodecResult<'data>);
-pub enum DevelopReply<'owner, 'data> {
-    Primary(PrimaryReply<'owner, 'data>),
-    Header(HeaderReply<'owner, 'data>),
-}
-impl<'owner> PrimaryCapability<'owner> {
-    pub fn reply<'data>(self, result: CodecResult<'data>) -> DevelopReply<'owner, 'data> {
-        DevelopReply::Primary(PrimaryReply(self.0, result))
-    }
-}
-impl<'owner> HeaderCapability<'owner> {
-    pub fn reply<'data>(self, result: CodecResult<'data>) -> DevelopReply<'owner, 'data> {
-        DevelopReply::Header(HeaderReply(self.0, result))
+pub struct Scatter { pub header: PartRange, pub scan: PartRange, pub final_part: PartRange }
+impl Scatter {
+    fn checked<'a>(self, primary: &'a [u8], header: &'a [u8]) -> Result<FinalizedJpeg<'a>, OutputError> {
+        let extent = |range: PartRange, part| {
+            let bytes = match range.stage { Stage::Primary => primary, Stage::Header => header };
+            let offset = usize::try_from(range.offset).map_err(|_| OutputError::OutsideBacking(part))?;
+            let storage = bytes.get(offset..).ok_or(OutputError::OutsideBacking(part))?;
+            Ok(OutputExtent { storage: Some(storage), bytes: range.bytes })
+        };
+        FinalizedJpeg::checked(extent(self.header, JpegPart::Header)?, extent(self.scan, JpegPart::Scan)?, extent(self.final_part, JpegPart::Final)?)
     }
 }
 
-pub enum Finalization<'data> {
-    Complete { header: OutputExtent<'data>, scan: OutputExtent<'data>, final_part: OutputExtent<'data> },
-    Failed,
-    Uncertain,
-}
+pub enum Finalization { Complete(Scatter), Failed, Uncertain }
 
-/// The producer retains backing until the same capture lease is handed back.
-/// `Failed` is a retired result; partial or uncertain delivery does not
-/// establish producer retirement. Finalization supplies its actual scatter
-/// descriptor, rather than assuming that compression outputs concatenate.
+/// Refusal must return the original request; acceptance or uncertainty may
+/// retain it. `reject` returns a nonmatching or malformed delivery to its
+/// producer, never to the current capture's backing owner.
 pub trait OrdinaryDevelopPort<'owner, 'data, K> {
-    fn submit_primary(&mut self, identity: &K, slot: &'data [u8], reply: PrimaryCapability<'owner>) -> Submission;
-    fn submit_header(&mut self, identity: &K, primary: &'data [u8], slot: &'data [u8], reply: HeaderCapability<'owner>) -> Submission;
+    fn submit_primary(&mut self, identity: &K, request: PrimaryRequest<'owner, 'data>) -> Submission<PrimaryRequest<'owner, 'data>>;
+    fn submit_header(&mut self, identity: &K, request: HeaderRequest<'owner, 'data>) -> Submission<HeaderRequest<'owner, 'data>>;
     fn receive(&mut self) -> Option<DevelopReply<'owner, 'data>>;
-    fn finalize(&mut self, identity: &K, primary: &'data [u8], header: &'data [u8]) -> Finalization<'data>;
+    fn reject(&mut self, reply: DevelopReply<'owner, 'data>);
+    fn finalize(&mut self, identity: &K, primary: &[u8], header: &[u8]) -> Finalization;
 }
 
 pub struct OrdinaryCapture<'app, 'w, 'a, 'owner, 'lease, 'data, I: SectorIo, K, B> {
@@ -122,11 +155,18 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
         lease.disposition = LeaseDisposition::Held;
         transaction.lease = Some(lease);
         let mut capture = OrdinaryCapture { application: self, backend, transaction };
-        let reply = PrimaryCapability(capture.pending());
-        let slot = capture.outputs().primary_slot;
-        let submission = capture.backend.submit_primary(&capture.transaction.identity, slot, reply);
-        capture.submitted(submission)?;
-        Ok(capture)
+        let ticket = capture.transaction.ticket;
+        let outputs = capture.outputs();
+        outputs.pending = true;
+        let request = PrimaryRequest { ticket, slot: outputs.primary.take().unwrap() };
+        match capture.backend.submit_primary(&capture.transaction.identity, request) {
+            Submission::Accepted => Ok(capture),
+            Submission::Uncertain => Err(capture.uncertain()),
+            Submission::Refused(request) => {
+                capture.receive_primary(request, CodecResult::Failed, CaptureError::SubmissionRefused)?;
+                unreachable!()
+            }
+        }
     }
 }
 
@@ -138,98 +178,118 @@ impl<'owner, 'data, I: SectorIo, K: PartialEq, B: OrdinaryDevelopPort<'owner, 'd
         self.transaction.lease.as_deref_mut().unwrap().ordinary.as_mut().unwrap()
     }
 
-    fn pending(&mut self) -> ReplyKey<'owner> {
-        let lease = self.transaction.lease.as_deref_mut().unwrap();
-        lease.ordinary.as_mut().unwrap().pending = true;
-        ReplyKey { ticket: self.transaction.ticket, slot: ptr::from_ref(&*lease).cast() }
+    fn uncertain(&mut self) -> CaptureError {
+        self.transaction.phase = CapturePhase::Unresolved;
+        CaptureError::SubmissionUncertain
     }
 
-    fn submitted(&mut self, submission: Submission) -> Result<(), CaptureError> {
-        match submission {
-            Submission::Accepted => Ok(()),
-            Submission::Refused => {
-                self.outputs().pending = false;
-                self.transaction.complete_stage(ProducerCompletion::Failed);
-                Err(CaptureError::SubmissionRefused)
-            }
-            Submission::Uncertain => {
-                self.transaction.phase = CapturePhase::Unresolved;
-                Err(CaptureError::SubmissionUncertain)
-            }
-        }
-    }
-
-    fn accept(&mut self, key: ReplyKey<'_>, phase: CapturePhase, result: CodecResult<'data>) -> Result<&'data [u8], CaptureError> {
-        self.transaction.check_ticket(key.ticket, phase)?;
-        let lease = self.transaction.lease.as_deref().unwrap();
-        if !ptr::eq(key.slot, ptr::from_ref(lease).cast()) { return Err(CaptureError::WrongIdentity); }
+    fn check_primary(&mut self, request: &PrimaryRequest<'_, '_>, result: CodecResult) -> Result<(), CaptureError> {
+        self.transaction.check_ticket(request.ticket, CapturePhase::Primary)?;
         let outputs = self.outputs();
-        if !outputs.pending { return Err(CaptureError::WrongPhase); }
-        let bytes = match result {
-            CodecResult::Partial => return Err(CaptureError::IncompleteOutput),
-            CodecResult::Failed => {
-                outputs.pending = false;
-                self.transaction.complete_stage(ProducerCompletion::Failed);
-                return Err(CaptureError::ProducerFailed);
-            }
-            CodecResult::Produced(extent) => {
-                let slot = match phase {
-                    CapturePhase::Primary => outputs.primary_slot,
-                    CapturePhase::Header => outputs.header_slot,
-                    _ => unreachable!(),
-                };
-                let bytes = extent.bounded().map_err(|_| CaptureError::IncompleteOutput)?;
-                if !ptr::eq(extent.storage.unwrap(), slot) { return Err(CaptureError::WrongIdentity); }
-                bytes
-            }
-        };
-        outputs.pending = false;
-        match phase {
-            CapturePhase::Primary => outputs.primary = Some(bytes),
-            CapturePhase::Header => outputs.header = Some(bytes),
-            _ => unreachable!(),
+        if !ptr::eq(outputs.primary_id, request.slot.id()) { return Err(CaptureError::WrongIdentity); }
+        if let CodecResult::Produced(bytes) = result {
+            if !request.slot.valid(bytes) { return Err(CaptureError::IncompleteOutput); }
         }
-        self.transaction.complete_stage(ProducerCompletion::Succeeded);
-        Ok(bytes)
+        Ok(())
+    }
+
+    fn check_header(&mut self, request: &HeaderRequest<'_, '_>, result: CodecResult) -> Result<(), CaptureError> {
+        self.transaction.check_ticket(request.ticket, CapturePhase::Header)?;
+        let outputs = self.outputs();
+        if !ptr::eq(outputs.primary_id, request.primary.id()) || !ptr::eq(outputs.header_id, request.header.id()) {
+            return Err(CaptureError::WrongIdentity);
+        }
+        if let CodecResult::Produced(bytes) = result {
+            if !request.header.valid(bytes) { return Err(CaptureError::IncompleteOutput); }
+        }
+        Ok(())
+    }
+
+    fn receive_primary(&mut self, mut request: PrimaryRequest<'owner, 'data>, result: CodecResult, failure: CaptureError) -> Result<(), CaptureError> {
+        if let Err(error) = self.check_primary(&request, result) {
+            self.backend.reject(request.complete(result));
+            return Err(error);
+        }
+        let outputs = self.outputs();
+        outputs.pending = false;
+        match result {
+            CodecResult::Failed => {
+                outputs.primary = Some(request.slot);
+                self.transaction.complete_stage(ProducerCompletion::Failed);
+                Err(failure)
+            }
+            CodecResult::Produced(bytes) => {
+                request.slot.bytes = bytes;
+                outputs.pending = true;
+                let header = HeaderRequest { ticket: request.ticket, primary: request.slot, header: outputs.header.take().unwrap() };
+                self.transaction.complete_stage(ProducerCompletion::Succeeded);
+                match self.backend.submit_header(&self.transaction.identity, header) {
+                    Submission::Accepted => Ok(()),
+                    Submission::Refused(request) => self.receive_header(request, CodecResult::Failed, CaptureError::SubmissionRefused),
+                    Submission::Uncertain => Err(self.uncertain()),
+                }
+            }
+        }
+    }
+
+    fn receive_header(&mut self, mut request: HeaderRequest<'owner, 'data>, result: CodecResult, failure: CaptureError) -> Result<(), CaptureError> {
+        if let Err(error) = self.check_header(&request, result) {
+            self.backend.reject(request.complete(result));
+            return Err(error);
+        }
+        let outputs = self.outputs();
+        outputs.pending = false;
+        match result {
+            CodecResult::Failed => {
+                outputs.primary = Some(request.primary);
+                outputs.header = Some(request.header);
+                self.transaction.complete_stage(ProducerCompletion::Failed);
+                Err(failure)
+            }
+            CodecResult::Produced(bytes) => {
+                request.header.bytes = bytes;
+                self.transaction.complete_stage(ProducerCompletion::Succeeded);
+                let outputs = self.outputs();
+                outputs.primary = Some(request.primary);
+                outputs.header = Some(request.header);
+                outputs.pending = true;
+                let outputs = self.transaction.lease.as_deref_mut().unwrap().ordinary.as_mut().unwrap();
+                let primary = outputs.primary.as_ref().unwrap().data();
+                let header = outputs.header.as_ref().unwrap().data();
+                match self.backend.finalize(&self.transaction.identity, primary, header) {
+                    Finalization::Complete(scatter) => {
+                        if let Err(error) = scatter.checked(primary, header) {
+                            self.transaction.phase = CapturePhase::Unresolved;
+                            return Err(CaptureError::Finalization(error));
+                        }
+                        outputs.scatter = Some(scatter);
+                        outputs.pending = false;
+                        self.transaction.phase = CapturePhase::Ready;
+                        Ok(())
+                    }
+                    Finalization::Failed => {
+                        outputs.pending = false;
+                        self.transaction.phase = CapturePhase::Failed;
+                        Err(CaptureError::ProducerFailed)
+                    }
+                    Finalization::Uncertain => Err(self.uncertain()),
+                }
+            }
+        }
     }
 
     pub fn poll(&mut self) -> Result<bool, CaptureError> {
         let Some(reply) = self.backend.receive() else { return Ok(false); };
         match reply {
-            DevelopReply::Primary(PrimaryReply(key, result)) => {
-                let primary = self.accept(key, CapturePhase::Primary, result)?;
-                let capability = HeaderCapability(self.pending());
-                let slot = self.outputs().header_slot;
-                let submission = self.backend.submit_header(&self.transaction.identity, primary, slot, capability);
-                self.submitted(submission)?;
+            DevelopReply::Primary(request, result) => self.receive_primary(request, result, CaptureError::ProducerFailed)?,
+            DevelopReply::Header(request, result) => self.receive_header(request, result, CaptureError::ProducerFailed)?,
+            DevelopReply::PrimaryPartial(notice) => {
+                self.transaction.check_ticket(notice.0, CapturePhase::Primary)?;
+                return Err(CaptureError::IncompleteOutput);
             }
-            DevelopReply::Header(HeaderReply(key, result)) => {
-                let header = self.accept(key, CapturePhase::Header, result)?;
-                let primary = self.outputs().primary.unwrap();
-                self.outputs().pending = true;
-                match self.backend.finalize(&self.transaction.identity, primary, header) {
-                    Finalization::Complete { header, scan, final_part } => {
-                        let output = match FinalizedJpeg::checked(header, scan, final_part) {
-                            Ok(output) => output,
-                            Err(error) => {
-                                self.transaction.phase = CapturePhase::Unresolved;
-                                return Err(CaptureError::Finalization(error));
-                            }
-                        };
-                        self.outputs().pending = false;
-                        self.transaction.lease.as_deref_mut().unwrap().output = Some(output);
-                        self.transaction.phase = CapturePhase::Ready;
-                    }
-                    Finalization::Failed => {
-                        self.outputs().pending = false;
-                        self.transaction.phase = CapturePhase::Failed;
-                        return Err(CaptureError::ProducerFailed);
-                    }
-                    Finalization::Uncertain => {
-                        self.transaction.phase = CapturePhase::Unresolved;
-                        return Err(CaptureError::SubmissionUncertain);
-                    }
-                }
+            DevelopReply::HeaderPartial(notice) => {
+                self.transaction.check_ticket(notice.0, CapturePhase::Header)?;
+                return Err(CaptureError::IncompleteOutput);
             }
         }
         Ok(true)

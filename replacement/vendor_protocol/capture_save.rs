@@ -205,7 +205,14 @@ impl<'owner, 'lease, 'data, K: PartialEq> CaptureTransaction<'owner, 'lease, 'da
                 return Err(CaptureError::Numbering(error));
             }
         };
-        let (session, result) = match owner.save_prepared(&selected, lease.output.as_ref().unwrap().buffers(), context,
+        let ordinary_output;
+        let output = if let Some(stages) = &lease.ordinary {
+            ordinary_output = stages.descriptor();
+            &ordinary_output
+        } else {
+            lease.output.as_ref().unwrap()
+        };
+        let (session, result) = match owner.save_prepared(&selected, output.buffers(), context,
             report, SaveRequest::Primary, DescriptorBank::BANK0, StorageVariant::Direct, cached_status) {
             Ok(value) => value,
             Err(error) => {

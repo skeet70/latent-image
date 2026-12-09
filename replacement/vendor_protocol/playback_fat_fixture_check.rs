@@ -29,6 +29,7 @@ struct Frame {
     name: EntryName,
     dimensions: (u32, u32),
     bytes: Vec<u8>,
+    capture_rgb: Option<Vec<u8>>,
 }
 
 fn regular_file(path: &str) -> Vec<u8> {
@@ -694,7 +695,8 @@ fn main() {
         return;
     }
     let has_selection = matches!(args[0].as_str(), "protect" | "unprotect" | "cancel-protection-request");
-    let first_frame = if has_selection { 4 } else { 3 };
+    let capture = args[0].starts_with("capture-");
+    let first_frame = if has_selection || capture { 4 } else { 3 };
     assert!(args.len() >= first_frame);
     assert_eq!((args.len() - first_frame) % 3, 0);
     let selection = has_selection.then(|| MediaPath::parse(&args[3]).unwrap());
@@ -708,7 +710,8 @@ fn main() {
         let name = EntryName::parse(Path::new(&fields[0]).file_name().unwrap().to_str().unwrap()).unwrap();
         let bytes = regular_file(&fields[0]);
         assert!(bytes.len() > usize::from(layout.cluster_sectors) * usize::from(layout.sector_bytes));
-        Frame { name, dimensions: (number(&fields[1]), number(&fields[2])), bytes }
+        let capture_rgb = capture.then(|| regular_file(&format!("{}.rgb", fields[0])));
+        Frame { name, dimensions: (number(&fields[1]), number(&fields[2])), bytes, capture_rgb }
     }).collect();
     match args[0].as_str() {
         "protect" | "unprotect" => {
@@ -734,7 +737,7 @@ fn main() {
         }
         "capture-save" | "capture-interrupted" | "capture-controls" | "capture-short-write" | "capture-close-failed" => {
             assert_eq!(frames.len(), 2);
-            capture_handoff_fixture::run(&mut image, layout, &frames, &args[0]);
+            capture_handoff_fixture::run(&mut image, layout, &frames, &args[0], &args[3]);
             if matches!(args[0].as_str(), "capture-short-write" | "capture-close-failed") { return; }
         }
         "save-refused" | "save-close-failed" => {

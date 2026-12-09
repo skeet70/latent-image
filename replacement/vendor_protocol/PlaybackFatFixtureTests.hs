@@ -56,6 +56,22 @@ makeFrame ffmpeg root frame = do
   bytes <- B.readFile path
   putStrLn (filename frame ++ ": " ++ show (width frame, height frame) ++ ", " ++ show (B.length bytes) ++ " encoded bytes")
 
+-- Independently encode supplied RGB, not the bytes handed to the production
+-- producer. That producer receives only the raw input and launches FFmpeg at submit.
+makeCaptureFrame :: FilePath -> FilePath -> Frame -> IO ()
+makeCaptureFrame ffmpeg root frame = do
+  let path = root </> filename frame
+      rgb = path ++ ".rgb"
+      size = show (width frame) ++ "x" ++ show (height frame)
+      scene = "testsrc2=size=" ++ size ++ ":rate=1"
+  _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", scene,
+         "-frames:v", "1", "-pix_fmt", "rgb24", "-threads", "1", "-f", "rawvideo", rgb]
+  _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-f", "rawvideo", "-pixel_format", "rgb24",
+         "-video_size", size, "-framerate", "1", "-i", rgb,
+         "-vf", "setsar=1", "-frames:v", "1", "-c:v", "mjpeg", "-q:v", "3", "-pix_fmt", "yuvj420p", "-threads", "1",
+         "-f", "image2pipe", path]
+  pure ()
+
 mountFixture :: FilePath -> FilePath -> IO (B.ByteString, Volume)
 mountFixture probe path = do
   bytes <- B.readFile path
@@ -167,9 +183,12 @@ main = do
         frameArgs frame = [root </> filename frame, show (width frame), show (height frame)]
         invoke operation input output selected =
           runTool probe ([operation, input, output] ++ concatMap frameArgs selected)
+        invokeCapture operation input output selected =
+          runTool probe ([operation, input, output, ffmpeg] ++ concatMap frameArgs selected)
         invokeSelected operation input output target selected =
           runTool probe ([operation, input, output, "A:/DCIM/100_FUJI/" ++ target] ++ concatMap frameArgs selected)
-    forM_ (frames ++ saveFrames) (makeFrame ffmpeg root)
+    forM_ frames (makeFrame ffmpeg root)
+    forM_ saveFrames (makeCaptureFrame ffmpeg root)
     B.writeFile (root </> "NOTE.TXT") "independent non-JPEG marker\n"
     _ <- runTool mformat (["-i", original, "-C"] ++ formatArgs ++ ["::"])
     _ <- runTool mmd ["-i", original, "::/DCIM"]
@@ -218,7 +237,7 @@ main = do
     let added = map filename saveFrames
         savedNames = names ++ added
         verifySaved operation image phase = do
-          putStr =<< invoke operation original image saveFrames
+          putStr =<< (if operation == "capture-save" then invokeCapture else invoke) operation original image saveFrames
           (savedBytes, savedVolume) <- mountFixture probe image
           check "saved media keeps the same parsed geometry" (savedVolume == volume)
           checkFatCopies savedBytes savedVolume
@@ -236,19 +255,26 @@ main = do
         captureControls = root </> "capture-controls.img"
         captureInterrupted = root </> "capture-interrupted.img"
     verifySaved "capture-save" captured "captured-by-output-lease"
-    forM_ added $ \name -> do
-      _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-i", root </> ("captured-by-output-lease-" ++ name), "-frames:v", "1", "-f", "null", "-"]
-      pure ()
-    putStr =<< invoke "capture-controls" original captureControls saveFrames
+    forM_ saveFrames $ \frame -> do
+      let name = filename frame
+          expected = root </> name
+          actual = root </> ("captured-by-output-lease-" ++ name)
+          decode path = do
+            _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-i", path, "-frames:v", "1", "-pix_fmt", "rgb24", "-f", "rawvideo", path ++ ".decoded"]
+            B.readFile (path ++ ".decoded")
+      left <- decode expected
+      right <- decode actual
+      check "independent decode of admitted output matches reference RGB and dimensions" (left == right && B.length right == width frame * height frame * 3)
+    putStr =<< invokeCapture "capture-controls" original captureControls saveFrames
     check "refused and cancelled producer events leave full card unchanged" . (== before) =<< B.readFile captureControls
-    putStr =<< invoke "capture-interrupted" original captureInterrupted saveFrames
+    putStr =<< invokeCapture "capture-interrupted" original captureInterrupted saveFrames
     (captureInterruptedBytes, captureInterruptedVolume) <- mountFixture probe captureInterrupted
     check "retired interrupted capture output keeps geometry" (captureInterruptedVolume == volume)
     checkFatCopies captureInterruptedBytes captureInterruptedVolume
     checkListing mdir root captureInterrupted names
     extractAll mcopy root captureInterrupted "capture-interrupted" names
-    putStr =<< invoke "capture-short-write" original "-" saveFrames
-    putStr =<< invoke "capture-close-failed" original "-" saveFrames
+    putStr =<< invokeCapture "capture-short-write" original "-" saveFrames
+    putStr =<< invokeCapture "capture-close-failed" original "-" saveFrames
     check "capture handoff controls never mutate input card" . (== before) =<< B.readFile original
 
     -- Protect a newly numbered JPEG, then reopen and restore it in a fresh process.
