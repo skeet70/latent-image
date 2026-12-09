@@ -11,7 +11,7 @@ import Data.Aeson.Types (parseJSON, parseMaybe)
 import qualified Data.ByteString.Lazy.Char8 as BLC
 import Data.Either (isLeft)
 import Data.Word (Word32)
-import Emulation.BridgeBoot (BridgeBoot (..))
+import Emulation.BridgeBoot (BootNand (..), BridgeBoot (..))
 import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
 import FujiModPaths (fujimodRamPushBridge)
 import Replacement.FileService.ObserveSession
@@ -20,8 +20,8 @@ import System.Exit (exitFailure)
 boot :: Maybe FilePath -> BridgeBoot
 boot card = BridgeBoot
   { bootRunDocument = "/sdk/xm1-150.json", bootRom = "/inputs/bootrom.bin", bootDat = "/stage/candidate.DAT"
-  , bootNand = "/inputs/f7-1.nand", bootOutput = "/work/owned", bootCheckpoints = "/work/owned/unused-checkpoints"
-  , bootFresh = False, bootCard = card, bootPresentation = Nothing }
+  , bootNand = AdjustmentNand "/inputs/f7-1.nand", bootOutput = "/work/owned", bootCheckpoints = "/work/owned/unused-checkpoints"
+  , bootFresh = False, bootCard = card, bootPresentation = Nothing, bootSdRamImage = Nothing }
 
 sites :: PresentationSites
 sites = PresentationSites 0xea4cd0c6

@@ -103,6 +103,10 @@ impl RamImage {
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
     }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
