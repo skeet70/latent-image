@@ -8,8 +8,10 @@
 -- type, never by the mangled hash. A function's indirect transfers are its `blx`/`bx` words
 -- through a register other than `bx lr`, in address order.
 --
--- * When the C1 function holds as many indirect transfers as the base one, each row keeps its
---   position: the C1 word, register and occurrence (or offset) are re-derived from the C1 bytes.
+-- Rows never map by position (inlining can move a site without changing the count):
+--
+-- * When the C1 function holds as many indirect transfers as the base one, each of them gets the
+--   union of the function's rows' targets.
 -- * Otherwise C1's hooks moved some or all of its transfers into the funnels it now calls (the
 --   traced retained-entry paths): the functions with indirect transfers it reaches through
 --   direct `bl`/`b` (through functions without any, up to four calls deep). Every transfer left
@@ -18,9 +20,10 @@
 --
 -- Owned targets map by identity too. With C1's stack inventory (`check-fixed-image
 -- --stack-inventory`, the indirect sites task 43's walk reaches), the table keeps exactly the
--- rows on those sites and fails on any of them with no row. Fails also on a base row whose
--- function or transfer has no C1 counterpart, on moved transfers with no transfer left and no
--- funnel, and on an identity that names more than one function.
+-- inventory's sites: a site whose every path loads a value the link names (the stack tools'
+-- `produce`) takes exactly those targets, any other its union row, and a site with neither fails.
+-- Fails also on a base row whose function or transfer has no C1 counterpart, on moved transfers
+-- with no transfer left and no funnel, and on an identity that names more than one function.
 module Main (main) where
 
 import qualified ArmElf as ELF
@@ -332,32 +335,27 @@ counterpart c1 baseDemangled name = case Map.lookup key (linkByIdentity c1) of
   where
     key = identity (Map.findWithDefault name name baseDemangled)
 
--- | One base function's rows placed on C1 transfers, keyed by (C1 function, offset).
+-- | One base function's rows placed on C1 transfers, keyed by (C1 function, offset). Never by
+-- position: inlining can move a site without changing the count. With as many C1 transfers as
+-- base ones, every C1 transfer of the function gets the union of its rows; otherwise C1's hooks
+-- moved some into the funnels it now calls, and every transfer left in the function and every
+-- funnel transfer gets that union.
 place :: Link -> Map.Map String String -> Map.Map (String, Word32) Row -> (String, [Base]) -> Either String (Map.Map (String, Word32) Row)
 place c1 baseDemangled placed (name, rows) = do
   c1Name <- counterpart c1 baseDemangled name
   c1List <- maybe (Left ("C1 link has no function " ++ c1Name)) Right (transfers c1 c1Name)
   let baseCount = maximum (map baseTotal rows)
-  if length c1List == baseCount
-    then
-      pure
-        ( foldr
-            ( \row -> do
-                let (offset, word) = c1List !! basePosition row
-                    occurrence = length (filter ((== word) . snd) (take (basePosition row) c1List))
-                Map.insertWith merge (c1Name, offset) (baseRow row) {rowWord = word, rowOccurrence = occurrence}
-            )
-            placed
-            rows
-        )
-    else do
-      let found = c1Name : funnels c1 c1Name
-          moved = (foldr1 merge [(baseRow row) {rowEvidence = [T.pack ("C1's hooks moved transfers of " ++ name ++ " here")]} | row <- rows]) {rowLoads = False}
-          sites =
-            [ (function, transfer, length (filter ((== snd transfer) . snd) (take index list)))
-            | function <- found
-            , Just list <- [transfers c1 function]
-            , (index, transfer) <- zip [0 ..] list
-            ]
-      unless (not (null sites)) (Left (c1Name ++ " holds no indirect transfer and reaches no funnel"))
-      pure (foldr (\(function, (offset, word), occurrence) -> Map.insertWith merge (function, offset) moved {rowWord = word, rowOccurrence = occurrence}) placed sites)
+      same = length c1List == baseCount
+      found = if same then [c1Name] else c1Name : funnels c1 c1Name
+      evidence
+        | same = "the union of " ++ name ++ "'s base rows (C1 holds as many transfers there)"
+        | otherwise = "C1's hooks moved transfers of " ++ name ++ " here"
+      united = (foldr1 merge [(baseRow row) {rowEvidence = [T.pack evidence]} | row <- rows]) {rowLoads = False}
+      sites =
+        [ (function, transfer, length (filter ((== snd transfer) . snd) (take index list)))
+        | function <- found
+        , Just list <- [transfers c1 function]
+        , (index, transfer) <- zip [0 ..] list
+        ]
+  unless (not (null sites)) (Left (c1Name ++ " holds no indirect transfer and reaches no funnel"))
+  pure (foldr (\(function, (offset, word), occurrence) -> Map.insertWith merge (function, offset) united {rowWord = word, rowOccurrence = occurrence}) placed sites)
