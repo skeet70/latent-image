@@ -9,7 +9,7 @@ use xm1_vendor_protocol::{
     filesystem_runtime::HostVolume,
     filesystem_worker::SectorFileWorker,
     media_parser::{MediaError, MediaFormat},
-    media_parser::movie::MovieCodec,
+    media_parser::movie::{DecodedMovieRaster, MovieCodec, MovieColourPolicy},
     playback_browse::{BrowseError, Direction, MovieBrowse, PlaybackBrowse},
 };
 
@@ -150,6 +150,42 @@ fn verify(browse: &MovieBrowse, catalog: &mut Catalog<'_, HostVolume<'_>>, files
     assert_eq!(count * stride, movie.frames.len());
     assert_ne!(&movie.frames[..stride], &movie.frames[stride..2 * stride]);
     println!("{label}: {count} Rust-decoded frames matched independent FFmpeg YUV420p");
+    let colour = MovieColourPolicy::Bt601Limited420Nearest;
+    for ordinal in [1, count-1] {
+        let raster = decoder::decode_frame(&mut packets, ordinal as u32, colour).unwrap().unwrap();
+        let identity = raster.identity();
+        let fields: Vec<_> = movie.oracle[0].lines().nth(ordinal+2).unwrap().split(',').collect();
+        let value = |index:usize| fields[index].parse::<u64>().unwrap();
+        assert_eq!((identity.ordinal, identity.packet.pts, identity.packet.dts, identity.packet.duration,
+            u64::from(identity.packet.size), u64::from(identity.packet.offset), identity.packet.keyframe,
+            identity.dimensions, identity.colour),
+            (ordinal as u32, value(0), value(1), value(2), value(3), value(4), fields[5].starts_with('K'),
+            (movie.width as u16,movie.height as u16), colour));
+        let expected = &movie.frames[ordinal * stride..(ordinal+1) * stride];
+        let (width, height) = (movie.width as usize, movie.height as usize);
+        assert_eq!(raster.rgb8().len(), width*height*3);
+        for (index, rgb) in raster.rgb8().chunks_exact(3).enumerate() {
+            let chroma = (index/width/2)*(width/2) + index%width/2;
+            let luma = (f64::from(expected[index])-16.0)*(255.0/219.0);
+            let cb = (f64::from(expected[area+chroma])-128.0)*(255.0/224.0);
+            let cr = (f64::from(expected[area+area/4+chroma])-128.0)*(255.0/224.0);
+            let kr = 0.299;
+            let kb = 0.114;
+            let kg = 1.0-kr-kb;
+            let red = luma+2.0*(1.0-kr)*cr;
+            let blue = luma+2.0*(1.0-kb)*cb;
+            let green = (luma-kr*red-kb*blue)/kg;
+            let reference = [red,green,blue].map(|v| v.round().clamp(0.0,255.0) as u8);
+            assert!(rgb.iter().zip(reference).all(|(a,b)| a.abs_diff(b)<=1),
+                "frame {ordinal} pixel {index}: {rgb:?} vs {reference:?}");
+        }
+        if ordinal == 1 {
+            assert!(!identity.packet.keyframe);
+            assert!(packets.next(MovieCodec::H264, &mut output).unwrap().unwrap().dts > identity.packet.dts);
+        }
+    }
+    assert!(decoder::decode_frame(&mut packets,count as u32,colour).unwrap().is_none());
+    println!("{label}: emitted ordinal 1 and final drained ordinal {} match independent BT.601 RGB (one-level bound); missing ordinal refused",count-1);
     assert!(packets.seek_packet(MovieCodec::PcmS16Le, 0).unwrap());
     assert!(matches!(packets.next_pcm(&mut []), Err(MediaError::ScratchTooSmall)));
     let expected_track = packets.tracks()[1];

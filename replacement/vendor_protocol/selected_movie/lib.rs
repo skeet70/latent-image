@@ -1,8 +1,58 @@
 //! Host-only progressive 8-bit 4:2:0 AVC decoding from selected MOV packets.
 use rust_h264::{decoder::{ChromaFormat, Decoder, Frame}, nal::{parse_avcc, parse_avcc_config, NalUnitType}, sps::parse_sps, pps::parse_pps, slice::{parse_slice_header, SliceType}};
-use xm1_vendor_protocol::{media_parser::{MediaError, movie::{MovieCodec, MoviePackets, MoviePacket}}, filesystem_runtime::SectorIo};
+use core::ops::ControlFlow;
+use xm1_vendor_protocol::{media_parser::{MediaError, movie::{DecodedMovieRaster, MovieCodec, MovieColourPolicy,
+    MovieFrameIdentity, MoviePackets, MoviePacket}}, filesystem_runtime::SectorIo};
 
 pub struct DecodedFrame { pub ordinal: u32, pub packet: MoviePacket, pub frame: Frame }
+
+pub struct OwnedMovieRaster { identity: MovieFrameIdentity, rgb: Vec<u8> }
+impl DecodedMovieRaster for OwnedMovieRaster {
+    fn identity(&self) -> MovieFrameIdentity { self.identity }
+    fn rgb8(&self) -> &[u8] { &self.rgb }
+}
+
+/// Return only the requested *emitted* frame. The decoder still consumes its
+/// required preceding reference frames and the caller closes the selected lease.
+pub fn decode_frame<I: SectorIo>(packets: &mut MoviePackets<'_, I>, ordinal: u32,
+    colour: MovieColourPolicy) -> Result<Option<OwnedMovieRaster>, MediaError> {
+    let mut selected = None;
+    decode_until(packets, |decoded| {
+        if decoded.ordinal != ordinal { return Ok(ControlFlow::Continue(())); }
+        selected = Some(rgb_raster(decoded, colour)?);
+        Ok(ControlFlow::Break(()))
+    })?;
+    Ok(selected)
+}
+
+fn rgb_raster(decoded: DecodedFrame, colour: MovieColourPolicy) -> Result<OwnedMovieRaster, MediaError> {
+    let DecodedFrame { ordinal, packet, frame } = decoded;
+    let (width, height) = (frame.width as usize, frame.height as usize);
+    if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 { return Err(MediaError::UnsupportedFormat); }
+    let area = width.checked_mul(height).ok_or(MediaError::SizeOverflow)?;
+    let mut rgb = Vec::new();
+    rgb.try_reserve_exact(area.checked_mul(3).ok_or(MediaError::SizeOverflow)?).map_err(|_| MediaError::ScratchTooSmall)?;
+    match colour {
+        MovieColourPolicy::Bt601Limited420Nearest => {
+            for y in 0..height {
+                let uv = y / 2 * (width / 2);
+                for x in 0..width {
+                    rgb.extend_from_slice(&bt601_limited(frame.y[y*width+x], frame.u[uv+x/2], frame.v[uv+x/2]));
+                }
+            }
+        }
+    }
+    Ok(OwnedMovieRaster { identity: MovieFrameIdentity { ordinal, packet, dimensions: (frame.width as u16, frame.height as u16), colour }, rgb })
+}
+
+fn bt601_limited(y: u8, cb: u8, cr: u8) -> [u8; 3] {
+    let y = i32::from(y) - 16;
+    let cb = i32::from(cb) - 128;
+    let cr = i32::from(cr) - 128;
+    let luma = 298 * y;
+    let channel = |value: i32| ((value + 128) >> 8).clamp(0,255) as u8;
+    [channel(luma + 409 * cr), channel(luma - 100 * cb - 208 * cr), channel(luma + 516 * cb)]
+}
 
 // The backend config parser intentionally ignores extension bytes. Admit only
 // the ordinary one-SPS/one-PPS record and optional High-profile 8-bit 4:2:0 extension.
@@ -27,6 +77,11 @@ fn validate_config(config: &[u8]) -> Result<(), MediaError> {
 /// Consume the video track from its start; the caller retains and explicitly closes the selected lease.
 /// The sink receives one frame per admitted sample, including the final drained frame.
 pub fn decode<I: SectorIo>(packets: &mut MoviePackets<'_, I>, mut sink: impl FnMut(DecodedFrame) -> Result<(), MediaError>) -> Result<(), MediaError> {
+    decode_until(packets, |frame| { sink(frame)?; Ok(ControlFlow::Continue(())) })
+}
+
+fn decode_until<I: SectorIo>(packets: &mut MoviePackets<'_, I>,
+    mut sink: impl FnMut(DecodedFrame) -> Result<ControlFlow<()>, MediaError>) -> Result<(), MediaError> {
     let unsupported = MediaError::UnsupportedFormat;
     let description = packets.avc_description();
     if description.width > 640 || description.height > 480 { return Err(unsupported); }
@@ -75,7 +130,9 @@ pub fn decode<I: SectorIo>(packets: &mut MoviePackets<'_, I>, mut sink: impl FnM
                     if header.first_mb_in_slice != 0 || header.pic_parameter_set_id != pps.pic_parameter_set_id || !matches!(header.slice_type, SliceType::I | SliceType::P) { return Err(unsupported); }
                     saw_slice = true;
                     match (pending.take(), decoder.decode_nal(nal).map_err(|_| MediaError::Malformed)?) {
-                        (Some(identity), Some(frame)) => emit(identity, frame)?,
+                        (Some(identity), Some(frame)) => {
+                            if emit(identity, frame)?.is_break() { return Ok(()); }
+                        }
                         (None, None) => {},
                         _ => return Err(unsupported),
                     }
@@ -90,7 +147,23 @@ pub fn decode<I: SectorIo>(packets: &mut MoviePackets<'_, I>, mut sink: impl FnM
         ordinal += 1;
     }
     match (pending, decoder.flush()) {
-        (Some(identity), Some(frame)) => emit(identity, frame),
+        (Some(identity), Some(frame)) => emit(identity, frame).map(|_| ()),
         _ => Err(unsupported),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bt601_limited;
+    #[test]
+    fn limited_range_neutral_and_asymmetric_chroma() {
+        for (input, expected) in [
+            ([16,128,128], [0,0,0]), ([235,128,128], [255,255,255]),
+            ([0,128,128], [0,0,0]), ([255,128,128], [255,255,255]),
+            ([81,90,240], [255,0,0]), ([145,54,34], [0,255,1]),
+            ([41,240,110], [0,0,255]),
+        ] {
+            assert_eq!(bt601_limited(input[0],input[1],input[2]),expected);
+        }
     }
 }
