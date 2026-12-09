@@ -1,0 +1,224 @@
+//! One mounted initialized ordinary UI owner. The actor retains its engine
+//! and visit, the mount retains its numbering lifetime, and both borrow the
+//! same already loaded settings storage. Retained UI and rendering services
+//! remain explicit ports.
+
+use super::{HeaderNumberProfile, NumberPair, NumberedSaveOwner, NumberedSaveState, read_header_pair, frame_number_delivery::FrameNumberApplication};
+use menu_engine::{
+    block::RecordAddress,
+    engine::{Effect, EngineResult, EngineServices, StageEvent, StageKind, StageNode, UiStateWord},
+    frame::{MenuClass, MenuFrameSnapshot, RowToken},
+    state::{EngineState, OpenNode, RowState},
+    tree::Tree,
+};
+use menu_value::{self as value, ChoiceCode, PropertyId, StoredImageSizePair, ValueTables};
+use ordinary_application::{ApplicationTransport, ExternalServiceAccess, Iteration, IterationPorts,
+    OrdinaryApplication, PublicationResult, ReceivedInput, RenderEpoch, RenderRequest,
+    RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
+use ordinary_picker::{self as controller, picker::{self, PickerAction, PickerNode}};
+use xm1_lens_transport::{control_device::KeyPublication, control_types::KeyPublicationSink};
+use xm1_power_lifecycle::record_task43_application::{ApplicationDispatcher, ApplicationGate, ApplicationMarker,
+    EarlyApplicationBuffer, HistoryReplay, InvalidHistoryCount};
+use xm1_property_service::{self as property, PersistedPropertyWriteResult, ReadMode, ValueBits};
+use xm1_settings_storage_core::{ProfileSelection, SettingsBank, SettingsConfiguration, SettingsStorage, WriteValue,
+    mirror::{BackupDriver, NumberField, NumberFieldOutcome, SharedBacking}};
+use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
+
+pub type MountedSettings<'a, D> = SettingsStorage<'a, SharedBacking<'a, D>>;
+
+/// Initial-row selection and admission are retained policy, but the opening
+/// pair and assignment results come from the actual mounted property service.
+pub trait MountedPickerPort: controller::NavigationServices + controller::ImageConfigurationPort {
+    fn initial_image_size_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode,
+        opening: StoredImageSizePair) -> Option<RowToken>;
+    fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool;
+    fn post_value(&mut self, post: controller::ValuePost);
+    fn property_written(&mut self, property: PropertyId, choice: ChoiceCode, report: PersistedPropertyWriteResult);
+}
+
+pub struct PickerEntry<'t> {
+    pub tree: &'t Tree,
+    pub tables: &'t ValueTables,
+    pub picker: PickerNode,
+    pub open: StageEvent,
+    pub push: StageEvent,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EntryRefusal {
+    MissingFrameProjection,
+    WrongStage,
+    Navigation(controller::Fault),
+    Rejected(StageKind),
+    WrongPicker,
+}
+
+struct MountState<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C> {
+    storage: &'s mut MountedSettings<'a, D>,
+    frames: FrameNumberApplication<'w, 'm, I>,
+    configuration: &'t C,
+    tables: &'t ValueTables,
+}
+struct MountedMenuServices<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C, P> {
+    mount: MountState<'s, 'a, 'w, 'm, 't, I, D, C>,
+    port: P,
+}
+impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P> MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
+    fn read(&self, id: PropertyId) -> ChoiceCode {
+        ChoiceCode::new(property::read_property(self.mount.storage, self.mount.configuration,
+            property::PropertyId::decode(u32::from(id.get())).unwrap(), SettingsBank::Active, ReadMode::Live,
+            ProfileSelection::Current).get())
+    }
+}
+impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> EngineServices
+    for MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
+    fn perform(&mut self, state: &EngineState, effect: Effect) { self.port.perform(state, effect); }
+    fn availability(&mut self, state: &EngineState, class: MenuClass, token: RowToken) -> RowState {
+        self.port.availability(state, class, token)
+    }
+    fn initial_row(&mut self, state: &EngineState, kind: StageKind, node: StageNode, class: MenuClass) -> Option<RowToken> {
+        if let Some(rule) = self.mount.tables.image_size_rule().filter(|rule| class.get() == u32::from(rule.size_property.get())) {
+            let opening = StoredImageSizePair { size: self.read(rule.size_property), aspect: self.read(rule.aspect_property) };
+            self.port.initial_image_size_row(state, kind, node, opening)
+        } else { self.port.initial_row(state, kind, node, class) }
+    }
+    fn memory_word(&mut self, address: u32) -> u32 { self.port.memory_word(address) }
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode { self.port.open_node(record) }
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress { self.port.record_address(node) }
+    fn live_snapshot(&mut self, state: &EngineState) -> MenuFrameSnapshot { self.port.live_snapshot(state) }
+    fn ui_state(&mut self) -> UiStateWord { self.port.ui_state() }
+}
+impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> value::Settings
+    for MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
+    fn write(&mut self, id: PropertyId, choice: ChoiceCode) {
+        let report = property::write_persisted_property(self.mount.storage, self.mount.configuration,
+            property::PropertyId::decode(u32::from(id.get())).unwrap(), WriteValue::Value(ValueBits::new(choice.get())),
+            SettingsBank::Active, ProfileSelection::Current);
+        self.port.property_written(id, choice, report);
+    }
+}
+impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> controller::ImageConfigurationPort
+    for MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
+    fn value_effects(&mut self, commit: &value::Commit) { self.port.value_effects(commit); }
+}
+impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> controller::NavigationServices
+    for MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
+    fn special_post(&mut self, event: StageEvent, previous: Option<controller::Selection>, state: &EngineState) {
+        self.port.special_post(event, previous, state);
+    }
+    fn busy(&mut self) -> bool { self.port.busy() }
+    fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult { self.port.router_continuation(result) }
+    fn notify(&mut self, code: picker::NotifyCode) { self.port.notify(code); }
+    fn read_word(&mut self, cell: picker::WordCell) -> u32 { self.port.read_word(cell) }
+    fn write_word(&mut self, cell: picker::WordCell, word: u32) { self.port.write_word(cell, word); }
+}
+impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> controller::Services
+    for MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
+    fn read_live(&mut self, property: PropertyId) -> ChoiceCode { self.read(property) }
+    fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
+        self.port.value_allowed(mode, selection)
+    }
+    fn post_value(&mut self, post: controller::ValuePost) { self.port.post_value(post); }
+    fn dispatch_value(&mut self, post: controller::ValuePost) -> Result<(), value::Refusal> {
+        controller::consume_value(self.mount.tables, post, self)
+    }
+}
+impl<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C, P> ExternalServiceAccess
+    for MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P> {
+    type Access = MountState<'s, 'a, 'w, 'm, 't, I, D, C>;
+    fn external_access(&mut self) -> &mut Self::Access { &mut self.mount }
+}
+
+struct IterationBridge<'p, T>(&'p mut T);
+impl<I: SectorIo, D, C, P, T: IterationPorts<P>> IterationPorts<MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P>> for IterationBridge<'_, T> {
+    fn initial_render(&mut self, settings: &mut MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P>, epoch: RenderEpoch) -> Option<RendererRequestId> {
+        self.0.initial_render(&mut settings.port, epoch)
+    }
+    fn held(&mut self) -> bool { self.0.held() }
+    fn service_pending(&mut self, settings: &mut MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P>) -> bool {
+        self.0.service_pending(&mut settings.port)
+    }
+    fn accept_received(&mut self, input: &ReceivedInput<'_>, held: bool) -> bool { self.0.accept_received(input, held) }
+    fn normalize(&mut self, input: &ReceivedInput<'_>) -> Option<PickerAction> { self.0.normalize(input) }
+    fn pump(&mut self, settings: &mut MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P>, epoch: RenderEpoch, work: Work) -> Option<RendererRequestId> {
+        self.0.pump(&mut settings.port, epoch, work)
+    }
+}
+
+/// The public owner never lends its replaceable actor, numbering or storage
+/// slots. Ports receive only retained services, not the mounted service bundle.
+pub struct MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I: SectorIo, D, C, P> {
+    actor: OrdinaryApplication<'t, Q, MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P>>,
+}
+impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort>
+    MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I, D, C, P> {
+    /// Admit one initialized IMAGE SIZE entry using the caller's already
+    /// loaded storage and explicit stage identities; no cold boot is inferred.
+    pub fn open_picker(storage: &'s mut MountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
+        configuration: &'t C, entry: PickerEntry<'t>, port: P, history: EarlyApplicationBuffer<'t>,
+        dispatcher: ApplicationDispatcher, transport: Q, iteration: &mut impl IterationPorts<P>) -> Result<Self, EntryRefusal> {
+        if StageKind::parse(entry.open.kind) != Some(StageKind::Open) || StageKind::parse(entry.push.kind) != Some(StageKind::Push) {
+            return Err(EntryRefusal::WrongStage);
+        }
+        let rule = entry.tables.image_size_rule().ok_or(EntryRefusal::WrongPicker)?;
+        if entry.picker.property.0 != rule.size_property.get()
+            || [rule.size_property, rule.aspect_property].into_iter().any(|id| property::PropertyId::decode(u32::from(id.get())).is_none()) {
+            return Err(EntryRefusal::WrongPicker);
+        }
+        let frames = FrameNumberApplication::open(worker, storage, configuration, entry.tables).ok_or(EntryRefusal::MissingFrameProjection)?;
+        let mut services = MountedMenuServices { mount: MountState { storage, frames, configuration, tables: entry.tables }, port };
+        let mut engine = EngineState::EMPTY;
+        let mut visit = controller::ImageSizeVisit::default();
+        for (kind, event) in [(StageKind::Open, entry.open), (StageKind::Push, entry.push)] {
+            let result = controller::consume_stage(entry.tree, &mut engine, &mut visit, event, entry.tables, &mut services)
+                .map_err(EntryRefusal::Navigation)?;
+            if result != EngineResult::Accepted { return Err(EntryRefusal::Rejected(kind)); }
+        }
+        if controller::current_selection(entry.tree, &engine)
+            .is_none_or(|selection| selection.class.get() != u32::from(rule.size_property.get())) {
+            return Err(EntryRefusal::WrongPicker);
+        }
+        let actor = OrdinaryApplication::from_initialized(history, dispatcher, transport, services,
+            entry.tree, entry.tables, entry.picker, engine, visit, &mut IterationBridge(iteration));
+        Ok(Self { actor })
+    }
+
+    pub fn install_default(&mut self) { self.actor.install_default(); }
+    pub fn replay_history(&mut self, marker: impl FnMut(ApplicationMarker)) -> Result<HistoryReplay, InvalidHistoryCount> {
+        self.actor.replay_history(marker)
+    }
+    pub fn step(&mut self, iteration: &mut impl IterationPorts<P>) -> Iteration { self.actor.step(&mut IterationBridge(iteration)) }
+    pub fn acknowledge_render(&mut self, acknowledgement: RendererAcknowledgement) -> bool { self.actor.acknowledge_render(acknowledgement) }
+    pub fn ready(&self) -> Option<WorkEpoch> { self.actor.ready() }
+    pub fn selection(&self) -> Option<controller::Selection> { self.actor.selection() }
+    pub fn render_request(&self) -> Option<RenderRequest> { self.actor.render_request() }
+    pub fn gate(&self) -> ApplicationGate { self.actor.gate() }
+    pub fn last_publication(&self) -> Option<PublicationResult> { self.actor.last_publication() }
+    pub fn transport(&self) -> &Q { self.actor.transport() }
+    pub fn retained_port(&self) -> &P { &self.actor.settings().port }
+    pub fn settings(&self) -> &MountedSettings<'a, D> { self.actor.settings().mount.storage }
+    pub fn profile_pair(&self) -> NumberPair { read_header_pair(self.settings().backend_ref()) }
+
+    pub fn with_numbering<R, Report>(&mut self, report: Report,
+        operation: impl for<'b, 'p> FnOnce(&mut NumberedSaveOwner<'b, 'm, I, HeaderNumberProfile<'p, 'a, D, Report>, &'b mut NumberedSaveState>) -> R) -> R
+        where Report: FnMut(NumberField, NumberFieldOutcome) {
+        self.actor.with_external_access(|mount| {
+            let mut profile = HeaderNumberProfile::new(mount.storage.backend(), report);
+            let mut numbering = mount.frames.numbering_owner(&mut profile);
+            operation(&mut numbering)
+        })
+    }
+
+    /// Terminal handoff of the original storage borrow. This proves neither
+    /// media/display drain nor Close completion; the caller runs that owner.
+    pub fn into_storage(self) -> &'s mut MountedSettings<'a, D> {
+        let MountedMenuServices { mount, .. } = self.actor.into_services();
+        let MountState { storage, frames, .. } = mount;
+        drop(frames);
+        storage
+    }
+}
+impl<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> KeyPublicationSink
+    for MountedOrdinaryApplication<'_, '_, '_, '_, '_, Q, I, D, C, P> {
+    fn publish_key(&mut self, publication: KeyPublication) { self.actor.publish_key(publication); }
+}

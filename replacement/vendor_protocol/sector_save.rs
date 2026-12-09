@@ -15,6 +15,7 @@ use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 use xm1_vendor_protocol::filesystem_worker::{SectorFileWorker, WorkerReply, completion::MediaReport};
 
 pub mod frame_number_delivery;
+pub mod mounted_application;
 
 pub use xm1_dcf_numbering::numbering::Pair as NumberPair;
 
@@ -66,10 +67,14 @@ impl<'b, 'a, D: HeaderBackupDriver, R: FnMut(NumberField, NumberFieldOutcome)> H
         outcome.accepted()
     }
 }
+
+fn read_header_pair<D: HeaderBackupDriver>(backing: &SharedBacking<'_, D>) -> Pair {
+    let numbers = backing.read_numbers();
+    Pair { directory: numbers.directory, file: numbers.file }
+}
 impl<D: HeaderBackupDriver, R: FnMut(NumberField, NumberFieldOutcome)> NumberProfile for HeaderNumberProfile<'_, '_, D, R> {
     fn read(&mut self, _: Drive) -> Pair {
-        let numbers = self.backing.read_numbers();
-        Pair { directory: numbers.directory, file: numbers.file }
+        read_header_pair(self.backing)
     }
 
     fn write(&mut self, _: Drive, pair: Pair) {
