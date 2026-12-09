@@ -219,6 +219,7 @@ _FUJIMOD_XM1_CRATE = [
     "//emulation:fujimod-xm1/src/sd_host.rs",
     "//emulation:fujimod-xm1/src/sd_ram_image.rs",
     "//emulation:fujimod-xm1/src/second_filter.rs",
+    "//emulation:fujimod-xm1/src/spi0_log.rs",
     "//emulation:fujimod-xm1/src/stack_observation.rs",
     "//emulation:fujimod-xm1/src/startup_callers.rs",
     "//emulation:fujimod-xm1/src/startup_consumers.rs",
