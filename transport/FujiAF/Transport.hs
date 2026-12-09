@@ -3,7 +3,8 @@
 -- transfer loop every camera operation shares.
 module FujiAF.Transport where
 
-import Control.Concurrent (threadDelay)
+import Control.Concurrent (forkIO, threadDelay)
+import Control.Concurrent.MVar
 import Control.Exception
 import Control.Monad (unless, when)
 import Data.Bits ((.&.))
@@ -19,6 +20,7 @@ import System.Posix.Files
 import System.Posix.IO
 import System.Posix.User (getEffectiveUserID)
 import System.Posix.Unistd (fileSynchronise)
+import System.Timeout (timeout)
 import qualified FujiAF.Broker as P
 
 data Descriptors = Descriptors
@@ -95,6 +97,11 @@ selectDevice devices
 -- The budget of every transfer but a held reply.
 transferTimeoutMs :: Int
 transferTimeoutMs = 5000
+
+-- How long past its own timeout the session waits for a provider call before
+-- abandoning it.
+providerReturnGraceMs :: Int
+providerReturnGraceMs = 1000
 
 -- The native provider refuses a larger budget; one transfer never waits
 -- longer. Only commit-f7's trigger reply uses more than transferTimeoutMs.
@@ -224,6 +231,8 @@ safeIdentifier s = not (null s) && length s <= 80 && all (`elem` (['a'..'z']++['
 hexDigest :: String -> Bool
 hexDigest s = length s == 64 && all (`elem` ("0123456789abcdef" :: String)) s
 
+-- sessionUnreturned names a provider call the session abandoned while it was
+-- still running; record updates of a session share it.
 data Session = Session
   { sessionClock :: Clock
   , sessionApi :: UsbApi
@@ -231,6 +240,7 @@ data Session = Session
   , sessionJournalCap :: Int
   , sessionDeadline :: Word64
   , sessionOutcomes :: OutcomeJournal
+  , sessionUnreturned :: IORef (Maybe String)
   }
 
 newSession :: Clock -> UsbApi -> FilePath -> Int -> Int -> IO Session
@@ -239,19 +249,52 @@ newSession = newSessionJournaling EveryOutcome
 newSessionJournaling :: OutcomeJournal -> Clock -> UsbApi -> FilePath -> Int -> Int -> IO Session
 newSessionJournaling outcomes clock api dir cap aggregateMs = do
   start <- nowNS clock
-  pure (Session clock api dir cap (start + fromIntegral aggregateMs*1000000) outcomes)
+  Session clock api dir cap (start + fromIntegral aggregateMs*1000000) outcomes <$> newIORef Nothing
 
 note :: Session -> String -> String -> IO ()
 note s = recordWithin (sessionJournalCap s) (sessionDirectory s)
 
+-- After an abandoned provider call nothing enters the provider again: the
+-- call may still hold it, and nothing it does afterwards is observed.
+providerAvailable :: Session -> IO ()
+providerAvailable s = readIORef (sessionUnreturned s) >>= maybe (pure ())
+  (\label -> P.reject ("provider call outstanding since "++label++"; no further provider call"))
+
+-- Runs one provider call given ms milliseconds on its own thread and waits for
+-- it at most ms plus providerReturnGraceMs of real time. A call still running
+-- then is abandoned: it is journaled as provider-unreturned, every later
+-- provider stage of the session is refused, and the session stops. A blocked
+-- safe foreign call leaves the waiting thread running only under the threaded
+-- RTS, which the native provider requires.
+providerCall :: Session -> String -> Int -> IO a -> IO a
+providerCall s label ms call = do
+  providerAvailable s
+  result <- newEmptyMVar
+  _ <- forkIO (try call >>= putMVar result)
+  let waitedMs = ms + providerReturnGraceMs
+  returned <- timeout (waitedMs*1000) (takeMVar result) `onException` writeIORef (sessionUnreturned s) (Just label)
+  case returned of
+    Just (Left e) -> throwIO (e :: SomeException)
+    Just (Right value) -> pure value
+    Nothing -> do
+      writeIORef (sessionUnreturned s) (Just label)
+      note s "provider-unreturned" (label++";timeout-ms="++show ms++";waited-ms="++show waitedMs)
+      P.reject (label++" did not return "++show providerReturnGraceMs++" ms after its "++show ms
+                ++" ms timeout; abandoned, no further provider call")
+
 -- The intent is durable before the remaining budget is recomputed, so a session
 -- that crosses its deadline while journaling stops before entering the provider.
+-- The provider stage itself runs under providerCall.
 bounded :: Session -> String -> (Int -> IO a) -> IO a
 bounded = boundedWithin transferTimeoutMs
 
 boundedWithin :: Int -> Session -> String -> (Int -> IO a) -> IO a
-boundedWithin budget s label action = do
+boundedWithin budget s label action = stageWithin budget s label (\ms -> providerCall s label ms (action ms))
+
+stageWithin :: Int -> Session -> String -> (Int -> IO a) -> IO a
+stageWithin budget s label action = do
   unless (budget >= 1 && budget <= transferCeilingMs) (P.reject (label++" budget outside the transfer ceiling"))
+  providerAvailable s
   _ <- remaining (sessionClock s) (sessionDeadline s)
   note s "stage-intent" label
   before <- nowNS (sessionClock s)
@@ -265,12 +308,13 @@ boundedWithin budget s label action = do
 tx :: Session -> P.Transfer -> Int -> IO [Word8]
 tx = txWithin transferTimeoutMs
 
--- The one path from a session into a provider's transfer: the shape refusal and
--- the native-outcome lines live here, not in a provider.
+-- The one path from a session into a provider's transfer: the shape refusal,
+-- the bound on the provider call and the native-outcome lines live here, not
+-- in a provider.
 dispatchTransfer :: Session -> P.Transfer -> Int -> IO (Int,[Word8])
 dispatchTransfer s packet ms = do
   unless (supportedTransfer packet) (P.reject "unsupported native transfer")
-  outcome <- try (usbTransfer (sessionApi s) packet ms)
+  outcome <- try (providerCall s ("dispatch "++show packet) ms (usbTransfer (sessionApi s) packet ms))
   case outcome of
     Left (ProviderFailure result count bytes) -> do
       record result count bytes
@@ -286,13 +330,14 @@ dispatchTransfer s packet ms = do
 -- dispatchTransfer directly; through here it is refused before the provider.
 txWithin :: Int -> Session -> P.Transfer -> Int -> IO [Word8]
 txWithin budget s packet count = do
+  providerAvailable s
   case packet of
     P.ControlWrite _ _ _ _ bytes -> note s "outgoing-before-dispatch" (show packet++";bytes="++P.hexBytes bytes)
     P.BulkOut _ bytes -> note s "outgoing-before-dispatch" (show packet++";bytes="++P.hexBytes bytes)
     P.BulkIn _ n | n > transferCeilingBytes ->
       P.reject ("bulk IN of "++show n++" bytes above "++show transferCeilingBytes++" outside the read-bulk chunk path")
     _ -> pure ()
-  (n,bytes) <- boundedWithin budget s ("dispatch "++show packet) $ \ms -> do
+  (n,bytes) <- stageWithin budget s ("dispatch "++show packet) $ \ms -> do
     outcome <- dispatchTransfer s packet ms
     note s "reply-before-deadline-check" (show (fst outcome,P.hexBytes (snd outcome)))
     pure outcome

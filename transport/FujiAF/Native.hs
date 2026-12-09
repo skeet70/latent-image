@@ -1,6 +1,7 @@
 {-# LANGUAGE ForeignFunctionInterface #-}
 module FujiAF.Native (nativeApi, nativeApiWith, NativeCalls(..)) where
 
+import Control.Concurrent (rtsSupportsBoundThreads)
 import Control.Exception (throwIO)
 import Control.Monad (forM, unless, when)
 import Foreign
@@ -34,9 +35,15 @@ status label action = do
   result <- action
   unless (result == 0) (P.reject (label++" native status "++show result))
 
--- Constructing this record is inert. Only usbInit touches the provider.
+-- Constructing this record is inert. Only usbInit touches the provider, and it
+-- refuses before loading it unless the RTS is threaded: a provider call blocks
+-- its OS thread, and only the threaded RTS keeps the session's bound on that
+-- call running meanwhile.
 nativeApi :: UsbApi
-nativeApi = nativeApiWith (NativeCalls loadUSB initUSB listUSB pathUSB fieldUSB openUSB claimUSB transferUSB releaseUSB closeUSB exitUSB)
+nativeApi = api { usbInit = \ms -> do
+    unless rtsSupportsBoundThreads (P.reject "the native provider needs the threaded RTS; no provider call made")
+    usbInit api ms }
+  where api = nativeApiWith (NativeCalls loadUSB initUSB listUSB pathUSB fieldUSB openUSB claimUSB transferUSB releaseUSB closeUSB exitUSB)
 
 nativeApiWith :: NativeCalls -> UsbApi
 nativeApiWith calls = UsbApi
