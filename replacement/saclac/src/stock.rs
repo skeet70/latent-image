@@ -114,13 +114,32 @@ pub extern "C" fn xm1_saclac_driver() -> ! {
     xm1_trace::install_exception_hooks();
     #[cfg(xm1_c1)]
     xm1_trace::milestone(xm1_trace::milestone::BANK_ENTRY, 0);
-    // The exception-record demonstration (`-c1-fault`, never shipped): a CPU exception in owned
-    // code once the hooks are installed. The emulator stops on an undefined instruction
-    // (UC_ERR_INSN_INVALID) instead of taking the undefined vector and raises no alignment fault,
-    // so this is an `svc` with a nonzero comment, stock's fatal report (dispatcher type 2).
+    // The exception-record demonstration (`-c1-fault`, never shipped). The emulator stops on an
+    // undefined instruction (UC_ERR_INSN_INVALID) and raises no alignment fault, and the stagers'
+    // walkers refuse `udf`, `bkpt`, `svc` and coprocessor 6, so this enters a prefetch abort the
+    // way the core does: IFSR = 2 (debug event) and IFAR = the spinning instruction below, Abort
+    // mode with the task's CPSR in SPSR and that address + 4 in LR, then image 4's prefetch-abort
+    // handler `0x61c73c` (vector slot 0x2c). Stock's handler, dispatcher, the trace hook and stock's
+    // report then run unchanged.
     #[cfg(xm1_c1_fault_control)]
-    // SAFETY: deliberately reporting; stock's dispatcher takes it.
-    unsafe { core::arch::asm!("svc #0xc1") };
+    // SAFETY: deliberately faulting; stock's dispatcher takes it and does not return here.
+    unsafe {
+        core::arch::asm!(
+            "mov r0, #2",
+            "mcr p15, 0, r0, c5, c0, 1",
+            "adr r1, 2f",
+            "mcr p15, 0, r1, c6, c0, 2",
+            "mrs r0, cpsr",
+            "mov r2, #0xd7",
+            "msr cpsr_c, r2",
+            "msr spsr_fsxc, r0",
+            "add lr, r1, #4",
+            "ldr pc, 1f",
+            "1: .word 0x0061c73c",
+            "2: b 2b",
+            out("r0") _, out("r1") _, out("r2") _, out("lr") _,
+        )
+    };
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
     let kernel = xm1_kernel::Kernel::new(xm1_kernel::SlotTable);
     let queue = xm1_kernel::MessageQueue::stock(xm1_kernel::QueueId::new(43).unwrap());
