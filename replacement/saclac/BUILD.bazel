@@ -467,10 +467,10 @@ haskell_binary(
 [
     genrule(
         name = "saclac-image%s-demangled" % suffix,
-        srcs = [":saclac-image%s.symbols" % suffix],
+        srcs = [":saclac-image%s.elf" % suffix],
         outs = ["saclac-image%s.demangled" % suffix],
-        cmd = "awk '{print $$NF}' $< > $@.names && $(location @lab_llvm//:bin/llvm-cxxfilt) < $@.names > $@.paths && paste $@.names $@.paths > $@ && rm $@.names $@.paths",
-        tools = ["@lab_llvm//:bin/llvm-cxxfilt"],
+        cmd = "$(location @lab_llvm//:bin/llvm-nm) --defined-only --numeric-sort --just-symbol-name $< > $@.names && $(location @lab_llvm//:bin/llvm-nm) --defined-only --numeric-sort --just-symbol-name --demangle $< > $@.paths && paste $@.names $@.paths > $@ && rm $@.names $@.paths",
+        tools = ["@lab_llvm//:bin/llvm-nm"],
     )
     for suffix in [""] + C1_SUFFIXES
 ]
