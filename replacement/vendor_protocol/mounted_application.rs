@@ -36,8 +36,10 @@ pub use capture::{AppliedQuality, PreparedOutputError, PreparedOutputOutcome};
 
 pub type MountedSettings<'a, D> = SettingsStorage<'a, SharedBacking<'a, D>>;
 
-/// The retained provider supplies configuration data and value-post admission;
-/// it does not choose a row or own the stored pair retained for BACK.
+const IMAGE_SIZE: PropertyId = PropertyId::new(0xf6);
+
+/// Supplies configuration samples and receives admitted posts and assignments.
+/// Navigation availability and configuration release remain independent of value posting.
 pub trait MountedPickerPort: controller::NavigationServices + controller::ImageConfigurationPort {
     /// Current working chooser cells, sampled at each IMAGE SIZE opening.
     fn image_size_chooser_pair(&self) -> Option<value::ImageSizePair>;
@@ -45,7 +47,6 @@ pub trait MountedPickerPort: controller::NavigationServices + controller::ImageC
     /// Independently released effective quality and file type for this owner.
     /// Stored property assignment is not a release.
     fn applied_quality(&self) -> Option<AppliedQuality>;
-    fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool;
     fn post_value(&mut self, post: controller::ValuePost);
     fn property_written(&mut self, property: PropertyId, choice: ChoiceCode, report: PersistedPropertyWriteResult);
 }
@@ -140,7 +141,9 @@ impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPor
     for MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
     fn read_live(&mut self, property: PropertyId) -> ChoiceCode { self.read(property) }
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
-        self.port.value_allowed(mode, selection)
+        // On the X-M1 IMAGE SIZE route the first (mode 3) query succeeds
+        // without inspecting the token. No later query decides this post.
+        mode == controller::ValueMode::Three && selection.class.get() == u32::from(IMAGE_SIZE.get())
     }
     fn post_value(&mut self, post: controller::ValuePost) { self.port.post_value(post); }
     fn dispatch_value(&mut self, post: controller::ValuePost) -> Result<(), value::Refusal> {
@@ -197,8 +200,8 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
             return Err(EntryRefusal::WrongStage);
         }
         let rule = entry.tables.image_size_rule().ok_or(EntryRefusal::WrongPicker)?;
-        if entry.picker.property.0 != rule.size_property.get()
-            || [rule.size_property, rule.aspect_property].into_iter().any(|id| property::PropertyId::decode(u32::from(id.get())).is_none()) {
+        if rule.size_property != IMAGE_SIZE || entry.picker.property.0 != IMAGE_SIZE.get()
+            || property::PropertyId::decode(u32::from(rule.aspect_property.get())).is_none() {
             return Err(EntryRefusal::WrongPicker);
         }
         let frames = FrameNumberApplication::open(worker, storage, configuration, entry.tables).ok_or(EntryRefusal::MissingFrameProjection)?;
