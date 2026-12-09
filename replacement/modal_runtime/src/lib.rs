@@ -417,6 +417,8 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
     #[cfg(not(rb_modal75_owned))]
     let (carried_first, carried_second, result) = match action {
         Some(target) => {
+            #[cfg(xm1_c1)]
+            xm1_trace::dispatched(xm1_trace::CensusSet::Modal, controller.word() as u16, cell.action_index().0);
             // The retained prehook returns with r2 still holding the event.
             let action_residue = residue(unsafe {
                 rb_modal_call(
@@ -446,6 +448,8 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
     let (carried_first, carried_second, result) = match (owned_result, action) {
         (Some(result), _) => (result, prehook.second, result),
         (None, Some(target)) => {
+            #[cfg(xm1_c1)]
+            xm1_trace::dispatched(xm1_trace::CensusSet::Modal, controller.word() as u16, cell.action_index().0);
             let action_residue = residue(unsafe {
                 rb_modal_call(
                     target.word(),
