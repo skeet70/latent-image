@@ -118,8 +118,8 @@ impl Machine for Guest {
         }
     }
 
-    #[cfg_attr(xm1_c1, inline(always))] fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
-        let entry = address as usize; #[cfg(xm1_c1)] let (c1_site, _) = xm1_trace::registers(); #[cfg(xm1_c1)] xm1_trace::retained_enter(GUEST_ENTER, 0, address, c1_site);
+    fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
+        let entry = address as usize; #[cfg(xm1_c1)] let (_, c1_caller) = xm1_trace::registers(); #[cfg(xm1_c1)] xm1_trace::retained_enter(GUEST_ENTER, 0, address, c1_caller);
         let result = unsafe {
             match arguments {
                 [] => core::mem::transmute::<usize, extern "C" fn() -> u32>(entry)(),
