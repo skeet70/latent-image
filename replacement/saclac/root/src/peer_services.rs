@@ -72,11 +72,7 @@ impl<M: Machine, B: Backend, L: LensAccess + Copy> Peers<'_, M, B, L> {
         let context = match self.poster.kernel().context() { Context::Task(context) => context, _ => return Err(Error::Context) };
         if kind == Rendezvous::Lens {
             let effect = lens_effect(PeerOperation::LensDc(LensDcOperation::Request17));
-            if !self.lens.admits(effect) {
-                #[cfg(xm1_c1)]
-                xm1_saclac_peers::c1::refused(core::num::NonZeroU8::new(context.id().get()), PeerOperation::LensDc(LensDcOperation::Request17), effect);
-                return Err(Error::Peer(PeerError::LensSafetyContract(effect)));
-            }
+            if !self.lens.admits(effect) { #[cfg(xm1_c1)] xm1_saclac_peers::c1::refused(core::num::NonZeroU8::new(context.id().get()), PeerOperation::LensDc(LensDcOperation::Request17), effect); return Err(Error::Peer(PeerError::LensSafetyContract(effect))); }
         }
         self.machine.write_u32(crate::stock::RENDEZVOUS_WAITERS + kind.offset(), u32::from(context.id().get()));
         match kind {
