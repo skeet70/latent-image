@@ -12414,5 +12414,46 @@
       {"name":"sector_tests","path":"private-data/scratch/LogicalMountedRetirement/runs/20261209T050839Z-mounted-retirement-reviewed-clean/result/test.log","operation":"decimal-between","prefix":"test tests::continuous_setting_on_empty_inventory_refuses_zero_directory_but_clears_file ... ok\n\ntest result: ok. ","suffix":" passed; 0 failed","expected":7},
       {"name":"short_write_bytes","path":"private-data/scratch/LogicalMountedRetirement/runs/20261209T050839Z-mounted-retirement-reviewed-clean/result/test.log","operation":"decimal-between","prefix":"mounted retirement unresolved control: actual configured JPEG short write after ","suffix":" transferred bytes; no save completion, reader, header update or producer handback","expected":512}
     ]
+  },
+  {
+    "id": "E-BODY-B-STOCK-DCF-OBJECT-PLAYBACK-150",
+    "claim": "Ordinary body B Session D reported first PLAY after each of three new card A shots at {{raw_shot}}, {{pair_shot}}, and {{jpeg_shot}}. LEFT from the JPEG visited the paired frame then the RAW-only frame once each; RIGHT reversed without a repeated same-number visit. Leaving PLAY on {{reentry}} and immediately re-entering without capture selected that same frame. On card B, LEFT visited {{b0}}, {{b1}}, {{b2}}, {{b3}}, {{b4}} in order; RIGHT reversed across the folder boundary. The independent host reconciliation of all {{files}} card A manifest entries found only three writable-to-read-only changes when FRAME protection was confirmed on the displayed pair and RAW-only frame: {{protected0}}, {{protected1}}, {{protected2}}; all lengths, file hashes and neighbours matched. The owner reported both protect icons persisted across normal restart; unprotect restored the complete manifest exactly. The reported original pair metadata agrees in capture time and exposure; both new JPEG originals report 4896x2760 and both RAF previews report 1920x1280, raw metadata 4952x3288. The preservation run decoded {{compact_count}} compact images.",
+    "scope": "Owner-approved ordinary X-M1 body B stock controls on the two previously approved FAT cards, normal off before swaps, no service operation, erase or firmware change. The UI visit sequence and reboot icons are owner-reported without D video; the baseline, protected and restored card A read-only inspection manifests and original-file metadata report are independently reconciled and frozen. The two compact JPEGs are resized decoded copies and the two compact RAF previews are extracted embedded JPEGs; their decoding is verified by the preservation run. Card B uses the earlier inventory provenance, not a new D filesystem inspection. The X-M1 1.50 reference DAT digest is not a new installed-byte measurement.",
+    "notes": "This establishes the observed single logical visit for this paired capture, no-capture re-entry selection, the tested cross-folder order and exactly the selected object member attribute transitions. It does not identify the displayed decoder source, general DCF sorting/deletion/mixed-attribute policy, input routing, receipt timing, internal firmware events, hardware storage durability or unmeasured cases.",
+    "camera_state_change": "persistent",
+    "artifacts": [
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/observations.md",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/baseline.txt",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/protected.txt",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/restored.txt",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/metadata.txt",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/DSCF6070.JPG",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/DSCF6071.JPG",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/DSCF6069-preview.jpg",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/DSCF6070-preview.jpg",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/compact-decode.json",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json",
+      "private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["firmware_sha256"]},
+      {"name":"raw_shot","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_a_first_play","0"],"expected":"116-6069 RAW"},
+      {"name":"pair_shot","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_a_first_play","1"],"expected":"116-6070 RAW+F"},
+      {"name":"jpeg_shot","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_a_first_play","2"],"expected":"116-6071 L16:9 F"},
+      {"name":"reentry","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","reentry_without_capture"],"expected":"116-6069"},
+      {"name":"b0","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_b_left","0"],"expected":"116-6069"},
+      {"name":"b1","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_b_left","1"],"expected":"116-6068"},
+      {"name":"b2","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_b_left","2"],"expected":"116-6067"},
+      {"name":"b3","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_b_left","3"],"expected":"100-0002"},
+      {"name":"b4","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["reported","card_b_left","4"],"expected":"100-0001"},
+      {"name":"files","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["verified_manifest","files"],"expected":12},
+      {"name":"protected0","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["verified_manifest","delta","0","path"],"expected":"DCIM/116_FUJI/DSCF6069.RAF"},
+      {"name":"protected1","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["verified_manifest","delta","1","path"],"expected":"DCIM/116_FUJI/DSCF6070.JPG"},
+      {"name":"protected2","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["verified_manifest","delta","2","path"],"expected":"DCIM/116_FUJI/DSCF6070.RAF"},
+      {"name":"restored","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["verified_manifest","restored_equals_baseline"],"expected":true},
+      {"name":"unchanged_content","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["verified_manifest","unchanged_content"],"expected":true},
+      {"name":"compact_count","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/facts.json","pointer":["compact_decoded"],"operation":"length","expected":4},
+      {"name":"verdict","path":"private-data/scratch/main/runs/20261209T051954Z-stock117-d-freeze/result/verdict.json","pointer":["status"],"expected":"passed"}
+    ]
   }
 ]
