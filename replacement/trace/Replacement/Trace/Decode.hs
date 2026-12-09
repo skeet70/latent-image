@@ -20,7 +20,7 @@ import Data.Bits (complement, shiftR, testBit, (.&.))
 import Data.Functor ((<&>))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isPrefixOf, nub, sort, stripPrefix)
+import Data.List (isPrefixOf, nub, sort, sortOn, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Word (Word8, Word16, Word32)
@@ -141,10 +141,12 @@ data Resolution = Resolution
   , resolutionShims :: M.Map Word32 [String]
   , resolutionSites :: M.Map Word16 String
   , resolutionCounters :: M.Map Int (String, Maybe Word32)
+  -- | Budgeted sites (`xm1_trace::Budgeted`): the counter each one counts in.
+  , resolutionBudgets :: [(Word16, Int, String)]
   }
 
 emptyResolution :: Resolution
-emptyResolution = Resolution M.empty M.empty M.empty M.empty
+emptyResolution = Resolution M.empty M.empty M.empty M.empty []
 
 -- | The decomp index's function-range rows (`//build-support:xm1-decomp-index` TSV), every
 -- `replacement/*/shims.json` under a repository root, and optionally the variant's site table
@@ -161,7 +163,8 @@ loadResolution rangesPath root sitesPath = do
         | unit <- units, row <- SC.unitRows unit, let SC.ShimId shim = SC.rowId row
         , evidence <- SC.rowEvidence row, SC.GuestAddress address <- SC.evidenceTargets evidence ++ SC.evidenceAddresses evidence ]
     , resolutionSites = M.fromList [(site, name) | SiteRow site name <- siteRows]
-    , resolutionCounters = M.fromList [(index, (name, target)) | CounterRow index name target <- counterRows]
+    , resolutionCounters = M.fromList [(index, (name, target)) | CounterRow index name target _ <- counterRows]
+    , resolutionBudgets = [(site, index, name) | CounterRow index name _ (Just site) <- counterRows]
     }
 
 data SiteTable = SiteTable [SiteRow] [CounterRow]
@@ -177,20 +180,25 @@ instance FromJSON SiteRow where
       Just n | n <= 0xffff -> pure (SiteRow (fromIntegral n) name)
       _ -> fail ("site is not a 16-bit 0x number: " ++ text)
 
--- | One counter of the variant's map: index (0..511), name, and the stock function a direct-call
--- stub wraps.
-data CounterRow = CounterRow Int String (Maybe Word32)
+-- | One counter of the variant's map: index (0..511), name, the stock function a direct-call stub
+-- wraps, and for a budgeted site the record site it counts.
+data CounterRow = CounterRow Int String (Maybe Word32) (Maybe Word16)
 instance FromJSON CounterRow where
   parseJSON = withObject "counter" $ \o -> do
     index <- o .: "counter"
     name <- o .: "name"
     targetText <- o .:? "target"
+    siteText <- o .:? "budget_site"
     when (index < 0 || index >= counterCapacity) (fail ("counter outside 0.." ++ show (counterCapacity - 1) ++ ": " ++ show index))
     target <- case targetText of
       Nothing -> pure Nothing
       Just text | Just n <- hexNumber text, n <= 0xffffffff -> pure (Just (fromIntegral n))
       Just text -> fail ("counter target is not a 32-bit 0x number: " ++ text)
-    pure (CounterRow index name target)
+    site <- case siteText of
+      Nothing -> pure Nothing
+      Just text | Just n <- hexNumber text, n <= 0xffff -> pure (Just (fromIntegral n))
+      Just text -> fail ("budget site is not a 16-bit 0x number: " ++ text)
+    pure (CounterRow index name target site)
 
 hexNumber :: String -> Maybe Integer
 hexNumber ('0' : 'x' : digits) | [(n, "")] <- readHex digits = Just n
@@ -432,13 +440,39 @@ decodeSources resolution symbols image windows pass sources = do
       latest field = [ maximum (0 : [field (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
                      | core <- [0 .. coreCount - 1] ]
       unmasked = latest unmaskedCalls
+      -- Per core, the status read with the most storage refusals, so its first-refusal words are set.
+      storageCores =
+        [ object
+            [ "core" .= core, "count" .= storageUntrusted st, "first_guard_site" .= hex4 (fromIntegral (storageSite st))
+            , "first_command" .= hex8 (storageCommand st), "first_detail" .= hex8 (storageDetail st), "first_clock" .= storageClock st
+            , "ring_records" .= length [() | e <- allEvents, eventCore e == core, eventKind e == "storage-untrusted"]
+            , "budget_hit" .= (storageUntrusted st > siteBudget) ]
+        | core <- [0 .. coreCount - 1]
+        , st : _ <- [reverse (sortOn storageUntrusted [all' !! core | (_, s, _, _) <- views', Just all' <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])]
+        , storageUntrusted st > 0 ]
       views' = [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]]
+      allEvents = concatMap fst eventsAndGaps
+      budgetedSites =
+        [ object
+            [ "site" .= hex4 site, "name" .= name, "counter" .= index
+            , "cores" .= [ object [ "core" .= core, "count" .= count, "ring_records" .= rings, "budget_hit" .= (count > fromIntegral siteBudget) ]
+                         | core <- [0 .. coreCount - 1]
+                         , let count = sum [counterValue c | c <- counters, counterCore c == core, counterIndex c == index]
+                               rings = length [() | e <- allEvents, eventCore e == core, eventSite e == site]
+                         , count > 0 || rings > 0 ] ]
+        | (site, index, name) <- resolutionBudgets resolution ]
       stamps = do
         control <- whole BootLogControl
         logBytes <- whole BootLog
         bootStamps control logBytes
       rest =
-        [ "trace_symbol" .= hex8 base
+        [ "storage_untrusted" .= object
+            [ "set" .= not (null storageCores), "cores" .= storageCores
+            , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
+        , "alerts" .= [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
+        , "budgeted_sites" .= budgetedSites
+        , "site_budget" .= siteBudget
+        , "trace_symbol" .= hex8 base
         , "pass" .= pass
         , "captures" .= [ object
             [ "capture" .= k, "directory" .= sourceDirectory s, "resume_from" .= matchResumeFrom (sourceMatch s)
@@ -548,7 +582,9 @@ statusJson :: Status -> Value
 statusJson s = object
   [ "keep_claimed" .= keepClaimed s, "keep_committed" .= keepCommitted s, "keep_dropped" .= keepDropped s
   , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
-  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s ]
+  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s
+  , "storage_untrusted" .= storageUntrusted s, "storage_site" .= hex4 (fromIntegral (storageSite s)), "storage_command" .= hex8 (storageCommand s)
+  , "storage_detail" .= hex8 (storageDetail s), "storage_clock" .= storageClock s ]
 
 -- | One boot-log entry of stock boot record 1's logger `0x40b0` (boot-40048): the counter at
 -- `0xfff91000` and the caller's code, stored at `buffer[index]` and `buffer[index + 1]` with the
@@ -657,6 +693,7 @@ typedEvent resolution core ring index trusted record =
       PeerPost -> ("peer " ++ queueOperation, Just (postResult b), ["sender" .= (a `shiftR` 24)])
       PeerRefused -> ("peer " ++ queueOperation, Just ("refused " ++ lensEffect b), ["sender" .= (a `shiftR` 24)])
       KernelPost -> ("kernel-post " ++ queueOperation, Just (postResult b), [])
+      StorageUntrusted -> ("storage-untrusted", Just ("refused command " ++ hex8 a), ["guard_site" .= hex4 (recordSite record), "detail" .= hex8 b])
       PersistRefused ->
         ( "persist " ++ (case a `shiftR` 28 of 1 -> "program"; 2 -> "erase"; n -> show n) ++ " record-kind " ++ show ((a `shiftR` 24) .&. 0xf) ++ " bank " ++ show ((a `shiftR` 20) .&. 0xf)
         , Just "refused", ["offset" .= hex8 b, "length" .= (a .&. 0xfffff)] )

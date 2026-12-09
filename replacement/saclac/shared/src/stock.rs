@@ -118,8 +118,8 @@ impl Machine for Guest {
         }
     }
 
-    fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
-        let entry = address as usize; #[cfg(xm1_c1)] let (_, c1_caller) = xm1_trace::registers(); #[cfg(xm1_c1)] xm1_trace::retained_enter(GUEST_ENTER, 0, address, c1_caller);
+    #[cfg_attr(xm1_c1, inline)] fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
+        let entry = address as usize; #[cfg(xm1_c1)] c1_entered(address);
         let result = unsafe {
             match arguments {
                 [] => core::mem::transmute::<usize, extern "C" fn() -> u32>(entry)(),
@@ -213,8 +213,8 @@ impl Machine for Guest {
                 _ => panic!("no retained entry takes {} arguments", arguments.len()),
             }
         };
-        #[cfg(xm1_c1)]
-        xm1_trace::retained_return(GUEST_ENTER, 0, address, result);
+        // C1 records only the entry (`c1_entered`): a return record here would turn the base
+        // bank's tail calls into calls.
         result
     }
 }
@@ -569,4 +569,16 @@ impl<M: Machine> Display for Stock<M> {
             if *byte != 0 { bits | 1 << bit } else { bits }
         }))
     }
+}
+
+/// The enter record of a retained entry through `Guest` (enter-only: a return record after the
+/// call would turn the base bank's tail calls into calls and change which callers inline
+/// `enter`), out of line so `enter` keeps the base bank's shape: each caller inlines it as
+/// before, with its own indirect call to the stock word, and only calls this. The caller's return
+/// address is this call's link register.
+#[cfg(xm1_c1)]
+#[inline(never)]
+fn c1_entered(address: u32) {
+    let (_, caller) = xm1_trace::registers();
+    xm1_trace::retained_enter(GUEST_ENTER, 0, address, caller);
 }

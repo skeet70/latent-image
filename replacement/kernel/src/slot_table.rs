@@ -96,8 +96,17 @@ pub mod c1 {
     }
 
     pub(crate) unsafe fn raw(address: u32, arguments: [u32; 3]) -> u32 {
+        unsafe { xm1_kernel_enter_slot_untraced(address, arguments[0], arguments[1], arguments[2]) }
+    }
+
+    /// `xm1_kernel_enter_slot` without its records, for the counted state slots and the trace's
+    /// own task context: one named function holds this indirect call, so C1's stack declarations
+    /// can give it `xm1_kernel_enter_slot`'s targets (`replacement/saclac/c1-transfer-adjustments.json`).
+    #[no_mangle]
+    #[inline(never)]
+    pub unsafe extern "C" fn xm1_kernel_enter_slot_untraced(address: u32, first: u32, second: u32, third: u32) -> u32 {
         let entry: unsafe extern "C" fn(u32, u32, u32) -> u32 = unsafe { core::mem::transmute(address as usize) };
-        unsafe { entry(arguments[0], arguments[1], arguments[2]) }
+        unsafe { entry(first, second, third) }
     }
 
     /// The running task through the core and task slots, without telemetry: 1..=0x7f, else 0

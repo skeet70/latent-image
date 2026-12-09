@@ -12,13 +12,13 @@
 //! `0x40000000`, 1 GiB, access `0x30c`, normal non-cacheable shareable. Core 0 programs it in boot
 //! record 1 (`boot-40048.bin`, E-XM1-MPU-BOOT-RECORD-150; `0x19fc..0x1a0c` through the region
 //! writer `0x1a84`), core 1 in boot record 2 (`boot-50048.bin` at `0x10000`, its entry `0x11800`;
-//! the same setter at `0x119e4`, writer `0x11a84`). E-XM1-MPU-CORE1-REGION1-150 observes both in a
-//! stock emulated cold boot: core 0 writes region 1 with base `0x40000000` and DRACR `0x30c` at
-//! instruction 67,689, core 1 at 69,917; the size field (58, 1 GiB) is read from the bytes. On the
-//! SD route record 1 runs patched, and no patch word of `recovery/SdRamImage.hs` (`0x1cb8`,
-//! `0x1d4c`, `0x1d58`, `0x1d5c`, `0x1f5c`; `0x20` in the FujiMod comparison only) falls in its
-//! setter or literals `0x19e4..0x1ae7`; none touches record 2, but core 1's path on the SD route is
-//! not observed. Body B's region registers have never been read.
+//! the same setter at `0x119e4`, writer `0x11a84`). E-XM1-MPU-CORE1-REGION1-150 observes both in
+//! emulated cold boots, a stock NAND boot and an SD RAM-image boot of the -c1 image: core 0
+//! writes region 1 with base `0x40000000` and DRACR `0x30c` at instruction 67,689, core 1 at 69,917;
+//! the size field (58, 1 GiB) is read from the bytes. On the SD route record 1 runs patched, and no
+//! patch word of `recovery/SdRamImage.hs` (`0x1cb8`, `0x1d4c`, `0x1d58`, `0x1d5c`, `0x1f5c`; `0x20` in
+//! the FujiMod comparison only) falls in its setter or literals `0x19e4..0x1ae7`; record 2 is
+//! unpatched. Body B's region registers have never been read.
 //!
 //! Rings and counters are per core, so only same-core atomicity is needed: the entry points mask IRQ
 //! and FIQ around each write and use plain loads and stores, no exclusives (architect brief §5.2).
@@ -26,7 +26,7 @@
 //! `unmasked_calls`. [`Trace`]'s methods require that no other writer of the same core runs during
 //! the call.
 
-use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, Ordering};
 
 #[cfg(test)]
 mod tests;
@@ -147,6 +147,8 @@ pub enum Kind {
     CompletionTimeout = 9,
     Milestone = 10,
     KernelPost = 11,
+    /// A NAND command issuer refused a request the request layer did not stop: (command, detail).
+    StorageUntrusted = 12,
 }
 
 impl Kind {
@@ -163,6 +165,7 @@ impl Kind {
             9 => Kind::CompletionTimeout,
             10 => Kind::Milestone,
             11 => Kind::KernelPost,
+            12 => Kind::StorageUntrusted,
             _ => return None,
         })
     }
@@ -261,7 +264,7 @@ pub struct HaltRecord {
     pub bytes: u32,
 }
 
-/// What the initialisation writes besides the clock provider.
+/// What the initialisation writes into the header.
 #[derive(Clone, Copy, Debug)]
 pub struct Setup<'a> {
     /// The plain-view address of the structure.
@@ -378,7 +381,14 @@ struct Status {
     unmasked_calls: AtomicU32,
     /// Census calls naming no table entry (`census_bit` refused them).
     census_rejected: AtomicU32,
-    reserved: [AtomicU32; 6],
+    /// NAND issuer-level refusals on this core (`storage_untrusted`); nonzero ends the session. The
+    /// first one's site, command word, detail word and clock follow.
+    storage_untrusted: AtomicU32,
+    storage_site: AtomicU32,
+    storage_command: AtomicU32,
+    storage_detail: AtomicU32,
+    storage_clock: AtomicU32,
+    reserved: [AtomicU32; 1],
 }
 
 #[repr(C)]
@@ -434,6 +444,11 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             pre_init_dropped: AtomicU32::new(0),
             unmasked_calls: AtomicU32::new(0),
             census_rejected: AtomicU32::new(0),
+            storage_untrusted: AtomicU32::new(0),
+            storage_site: AtomicU32::new(0),
+            storage_command: AtomicU32::new(0),
+            storage_detail: AtomicU32::new(0),
+            storage_clock: AtomicU32::new(0),
             reserved: zeros(),
         };
         const PANIC: PanicRecord = PanicRecord {
@@ -579,6 +594,35 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
 
     pub fn census_rejected(&self, core: usize) -> u32 { self.status[core % CORES].census_rejected.load(Ordering::Relaxed) }
 
+    /// Records a NAND issuer-level refusal on `core`: the first one's site, words and clock go to the
+    /// status block (count last); the first `SITE_BUDGET` of the boot go to the ring as
+    /// `StorageUntrusted` records, the status count keeps counting.
+    pub fn storage_untrusted(&self, core: usize, clock: u32, site: u16, context: u8, command: u32, detail: u32) -> Option<Placement> {
+        let status = &self.status[core % CORES];
+        if status.storage_untrusted.load(Ordering::Relaxed) == 0 {
+            status.storage_site.store(site as u32, Ordering::Relaxed);
+            status.storage_command.store(command, Ordering::Relaxed);
+            status.storage_detail.store(detail, Ordering::Relaxed);
+            status.storage_clock.store(clock, Ordering::Relaxed);
+            fence(Ordering::Release);
+        }
+        saturating_increment(&status.storage_untrusted);
+        (status.storage_untrusted.load(Ordering::Relaxed) <= SITE_BUDGET)
+            .then(|| self.write(core, Record { clock, site, kind: Kind::StorageUntrusted as u8, context, words: [command, detail] }))
+    }
+
+    pub fn storage_untrusted_count(&self, core: usize) -> u32 { self.status[core % CORES].storage_untrusted.load(Ordering::Relaxed) }
+
+    /// Counts `budget`'s site on `core` once and writes `records` to the rings only while the site's
+    /// count is within `SITE_BUDGET`; returns the last placement.
+    pub fn budgeted(&self, core: usize, budget: Budgeted, records: &[Record]) -> Option<Placement> {
+        self.count(core, budget.counter);
+        if self.counter(core, budget.counter).unwrap_or(u32::MAX) > SITE_BUDGET {
+            return None;
+        }
+        records.iter().fold(None, |_, record| Some(self.write(core, *record)))
+    }
+
     /// Records milestone `id` and sets its bit in the core's milestone word.
     pub fn milestone(&self, core: usize, clock: u32, context: u8, id: u32, argument: u32) -> Placement {
         if id < 32 {
@@ -664,7 +708,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         for s in &self.status {
             for cell in [
                 &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.milestones,
-                &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.census_rejected,
+                &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.census_rejected, &s.storage_untrusted,
+                &s.storage_site, &s.storage_command, &s.storage_detail, &s.storage_clock,
             ] {
                 put(&word(cell));
             }
@@ -717,22 +762,87 @@ pub use target::{prepare, registers};
 pub use target::{current_core, mode_context, XM1_TRACE};
 use target::{clock, masked, ready, trace};
 
-/// What the bank supplies, at link time, through `xm1_trace_config`.
+/// What the bank supplies, at link time, through `xm1_trace_config`; the clock itself is the bank's
+/// `xm1_trace_read_clock`.
 #[derive(Clone, Copy, Debug)]
 pub struct Config<'a> {
     /// The fixed record's build id, record word 4 at `imageBase + 0x10`.
     pub build_id: u32,
     pub clock: ClockProvenance,
-    /// The owned clock read; interrupt-safe and free of side effects.
-    pub read_clock: fn() -> u32,
     pub halt_records: &'a [HaltRecord],
 }
 
 fn resolve(context: u8) -> u8 { if context == 0 { mode_context() } else { context } }
 
 /// One record on the executing core; `context` 0 is replaced by the CPSR mode's interrupt code.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn record(site: u16, kind: Kind, context: u8, a: u32, b: u32) {
     record_raw(site, kind as u8, context, a, b);
+}
+
+/// Records per site and boot that reach the rings through a `Budgeted` site; every call is counted.
+pub const SITE_BUDGET: u32 = 8;
+/// Owned counters 32..63 belong to budgeted sites (`Budgeted::new`); 0..31 stay for other owned uses.
+pub const BUDGET_OWNED_FIRST: u16 = 32;
+pub const BUDGET_OWNED_END: u16 = 64;
+
+/// A record site that can fire in a loop (persistence refusals, guards): its first `SITE_BUDGET`
+/// records per core and boot go to the rings with full detail, and every call raises the site's
+/// counter, owned counter `owned` (`BUDGET_OWNED_FIRST..BUDGET_OWNED_END`), which the decoder reports
+/// with the site (name it in the site table's `counters` with `"budget_site"`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Budgeted {
+    pub site: u16,
+    counter: u16,
+}
+
+impl Budgeted {
+    /// Refuses at compile time, in a `const`, an owned counter outside the budget range.
+    pub const fn new(site: u16, owned: u16) -> Self {
+        assert!(owned >= BUDGET_OWNED_FIRST && owned < BUDGET_OWNED_END, "budgeted sites use owned counters 32..63");
+        Self { site, counter: OWNED_BASE + owned }
+    }
+
+    /// The site's counter index in the counter table.
+    pub const fn counter(self) -> u16 { self.counter }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub fn record(self, kind: Kind, context: u8, a: u32, b: u32) {
+        let context = resolve(context);
+        on_core(|core| {
+            trace().budgeted(core, self, &[Record { clock: clock(), site: self.site, kind: kind as u8, context, words: [a, b] }]);
+        });
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub fn persist_refused(self, context: u8, operation: u8, record_kind: u8, bank: u8, offset: u32, length: u32) {
+        self.record(Kind::PersistRefused, context, persist_word(operation, record_kind, bank, length), offset);
+    }
+
+    /// One refusal as two records under one budget slot: `RetainedEnter(target, return_address)`
+    /// then `PersistRefused`; the site is counted once.
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub fn persist_refused_from(
+        self, context: u8, return_address: u32, target: u32, operation: u8, record_kind: u8, bank: u8, offset: u32, length: u32,
+    ) {
+        let context = resolve(context);
+        on_core(|core| {
+            let now = clock();
+            let entry = Record { clock: now, site: self.site, kind: Kind::RetainedEnter as u8, context, words: [target, return_address] };
+            let refusal = Record {
+                clock: now,
+                site: self.site,
+                kind: Kind::PersistRefused as u8,
+                context,
+                words: [persist_word(operation, record_kind, bank, length), offset],
+            };
+            trace().budgeted(core, self, &[entry, refusal]);
+        });
+    }
+
+    #[cfg_attr(target_arch = "arm", inline(never))]
+    pub fn halt(self, context: u8, class: u32, argument: u32) { self.record(Kind::Halt, context, class, argument); }
 }
 
 fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {
@@ -756,42 +866,52 @@ fn on_core(f: impl FnOnce(usize)) {
     });
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn retained_enter(site: u16, context: u8, target: u32, return_address: u32) {
     record(site, Kind::RetainedEnter, context, target, return_address);
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn retained_return(site: u16, context: u8, target: u32, result: u32) {
     record(site, Kind::RetainedReturn, context, target, result);
 }
 
 /// `result`: 0 posted, 1 `TooLong`, 2 `NoBlock`, 3 | kernel error index << 8.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn peer_post(site: u16, context: u8, sender: u8, queue: u8, operation: u16, result: u32) {
     record(site, Kind::PeerPost, context, peer_word(sender, queue, operation), result);
 }
 
 /// `effect`: 0 NoLensDrive, 1 DirectDrive, 2 DriveThroughImageBridge, 3 Unclassified.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn peer_refused(site: u16, context: u8, sender: u8, queue: u8, operation: u16, effect: u32) {
     record(site, Kind::PeerRefused, context, peer_word(sender, queue, operation), effect);
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn kernel_post(site: u16, context: u8, queue: u8, operation: u16, result: u32) {
     record(site, Kind::KernelPost, context, kernel_post_word(queue, operation), result);
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn persist_refused(site: u16, context: u8, operation: u8, record_kind: u8, bank: u8, offset: u32, length: u32) {
     record(site, Kind::PersistRefused, context, persist_word(operation, record_kind, bank, length), offset);
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn halt(site: u16, context: u8, class: u32, argument: u32) { record(site, Kind::Halt, context, class, argument); }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn heap_refusal(site: u16, context: u8, break_word: u32, increment: u32) {
     record(site, Kind::HeapRefusal, context, break_word, increment);
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn completion_timeout(site: u16, context: u8, operation: u32, waited: u32) {
     record(site, Kind::CompletionTimeout, context, operation, waited);
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn milestone(id: u32, argument: u32) {
     let context = mode_context();
     on_core(|core| {
@@ -799,13 +919,26 @@ pub fn milestone(id: u32, argument: u32) {
     });
 }
 
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn count(counter: u16) { on_core(|core| trace().count(core, counter)); }
 
 /// Sets the executing core's census bit for entry `index` of `table` in `set`; an owned dispatcher
 /// calls it just before entering that entry's nonzero stock word.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn dispatched(set: CensusSet, table: u16, index: u16) { on_core(|core| trace().dispatched(core, set, table, index)); }
 
+/// A NAND command issuer refused a program or erase that the request layer did not stop: storage is
+/// no longer trusted and the session ends. `command` and `detail` are the issuer's words.
+#[cfg_attr(target_arch = "arm", inline(never))]
+pub fn storage_untrusted(site: u16, command: u32, detail: u32) {
+    let context = mode_context();
+    on_core(|core| {
+        trace().storage_untrusted(core, clock(), site, context, command, detail);
+    });
+}
+
 /// Fills the executing core's panic record and writes a `Panic` record; the caller then spins.
+#[cfg_attr(target_arch = "arm", inline(never))]
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
     let task = resolve(task as u8);
     on_core(|core| trace().panic(core, clock(), task, pc, lr, location));

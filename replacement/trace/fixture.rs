@@ -83,7 +83,8 @@ fn main() {
     // The body's run of the same route: the post comes first and answers NoBlock, 0x72b110 is used
     // only here, 0xf01bc8 never returns, a completion times out, the kernel post is missing, service
     // body 9 is counted only here, saclac machine 6's second entry 1 and modal controller 74's
-    // action 500 are dispatched only here, and core 0 panics.
+    // action 500 are dispatched only here, a NAND issuer refuses (storage untrusted), and core 0
+    // panics.
     let mut body = Writer::new(2);
     body.milestone(0, milestone::BANK_ENTRY);
     body.post(2);
@@ -104,6 +105,15 @@ fn main() {
     body.trace.dispatched(0, CensusSet::SaclacAction, 0, 5);
     body.trace.dispatched(0, CensusSet::SaclacSecond, 6, 1);
     body.trace.dispatched(0, CensusSet::Modal, 74, 500);
+    body.clock += 1;
+    // A persistence guard that fires in a loop: twelve refusals, each a pair under one budget slot.
+    const GUARD: Budgeted = Budgeted::new(0x0385, 32);
+    for offset in 0..12 {
+        let refusal = |kind: Kind, words| Record { clock: body.clock, site: GUARD.site, kind: kind as u8, context: 43, words };
+        body.trace.budgeted(0, GUARD, &[refusal(Kind::RetainedEnter, [0x006e_fbac, 0x00ac_b500]), refusal(Kind::PersistRefused, [persist_word(1, 2, 0, 0x800), offset])]);
+    }
+    body.clock += 1;
+    body.trace.storage_untrusted(0, body.clock, 0x0390, 43, 0x80, 0x0001_2340);
     body.clock += 1;
     body.trace.panic(0, body.clock, 43, 0x00ac_c000, 0x00ac_b204, 0xbeef);
     body.save(&out.join("fixture-body.bin"));

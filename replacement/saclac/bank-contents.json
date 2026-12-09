@@ -14,7 +14,10 @@
       "xm1_saclac_check_stack_guard",
       "xm1_saclac_heap_extend",
       "xm1_trace_config",
-      "xm1_c1_",
+      "xm1_trace_read_clock",
+      "xm1_c1_panic_record",
+      "xm1_c1_wrap",
+      "XM1_C1_WRAP_COUNTERS",
       "XM1_SACLAC_TASK_STACK",
       "XM1_SACLAC_CONSTRUCTOR_STACK",
       "XM1_SACLAC_SELECTION_HALT",
@@ -247,6 +250,17 @@
     ],
     "symbols": [
       "XM1_TRACE"
+    ]
+  },
+  {
+    "subsystem": "C1 persistence lock (device-write guards and refusers)",
+    "landed": "//replacement/persistence_guard:arm",
+    "crates": [
+      "xm1_persistence_guard"
+    ],
+    "symbols": [
+      "xm1_c1_guard_",
+      "XM1_C1_GUARD_"
     ]
   },
   {

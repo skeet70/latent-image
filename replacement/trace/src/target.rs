@@ -6,15 +6,11 @@ use super::*;
 #[cfg_attr(target_arch = "arm", no_mangle)]
 pub static XM1_TRACE: Xm1Trace = Xm1Trace::new();
 
-/// The clock provider, alone in its line so the lazy initialisation can clean it with the structure.
-#[repr(C, align(32))]
-struct Provider(AtomicUsize);
-static CLOCK: Provider = Provider(AtomicUsize::new(0));
-
 #[cfg(target_arch = "arm")]
 fn uncached<T>(value: &'static T) -> &'static T {
-    // SAFETY: the bit-30 alias names the same DRAM as `value` (E-XM1-MPU-BOOT-RECORD-150, region 2)
-    // and `T` is made of atomics only, so a shared reference through it is sound.
+    // SAFETY: the bit-30 alias names the same DRAM as `value` (MPU region 1 on both cores,
+    // E-XM1-MPU-BOOT-RECORD-150, E-XM1-MPU-CORE1-REGION1-150) and `T` is made of atomics only, so a
+    // shared reference through it is sound.
     unsafe { &*(((value as *const T as usize) | 0x4000_0000) as *const T) }
 }
 
@@ -23,16 +19,15 @@ fn uncached<T>(value: &'static T) -> &'static T { value }
 
 pub(crate) fn trace() -> &'static Xm1Trace { uncached(&XM1_TRACE) }
 
+/// The owned clock, a direct call into the bank (no stored function pointer on any record path).
+#[cfg(target_arch = "arm")]
 pub(crate) fn clock() -> u32 {
-    match uncached(&CLOCK).0.load(Ordering::Acquire) {
-        0 => 0,
-        address => {
-            // SAFETY: only `ready` stores a nonzero value, a `fn() -> u32` cast to `usize`.
-            let read = unsafe { core::mem::transmute::<usize, fn() -> u32>(address) };
-            read()
-        }
-    }
+    // SAFETY: the C1 bank defines it with this signature; interrupt-safe, no side effects.
+    unsafe { xm1_trace_read_clock() }
 }
+
+#[cfg(not(target_arch = "arm"))]
+pub(crate) fn clock() -> u32 { 0 }
 
 /// The executing core: CP14 `c2,c0,0` reads `0x4003` on core 0 (stock helper `0x427b8`,
 /// reports/replacement-inventory-baseline.md; E-BODY-B-CPU-IDENTITY-150), any other value core 1.
@@ -98,13 +93,16 @@ pub(crate) fn masked<R>(f: impl FnOnce(bool) -> R) -> R { f(false) }
 extern "Rust" {
     /// Defined `#[no_mangle]` by the C1 bank; cheap and never records.
     fn xm1_trace_config() -> Config<'static>;
+    /// Defined `#[no_mangle]` by the C1 bank: the owned clock that `Config::clock` describes;
+    /// interrupt-safe and free of side effects.
+    fn xm1_trace_read_clock() -> u32;
 }
 
 /// Whether the executing core may record; called with interrupts masked. The first core-0 entry
-/// point to find no header cleans and invalidates core 0's data-cache lines over the structure and the
-/// clock provider (the first stage zero-fills BSS through the cached view, so dirty lines could later
-/// be evicted over alias writes), then writes the provider, the header and both cores' initialisation
-/// records, magic last. Core 1 drops until the header exists.
+/// point to find no header cleans and invalidates core 0's data-cache lines over the structure (the
+/// first stage zero-fills BSS through the cached view, so dirty lines could later be evicted over
+/// alias writes), then writes the header and both cores' initialisation records, magic last. Core 1
+/// drops until the header exists.
 pub(crate) fn ready(core: usize) -> bool {
     let trace = trace();
     if trace.header.magic.load(Ordering::Acquire) == MAGIC {
@@ -119,13 +117,11 @@ pub(crate) fn ready(core: usize) -> bool {
         // SAFETY: the C1 bank defines it with this signature.
         let config = unsafe { xm1_trace_config() };
         clean_invalidate(core::ptr::addr_of!(XM1_TRACE) as usize, XM1_TRACE_BYTES);
-        clean_invalidate(core::ptr::addr_of!(CLOCK) as usize, core::mem::size_of::<Provider>());
-        uncached(&CLOCK).0.store(config.read_clock as usize, Ordering::Release);
         trace.initialize(&Setup {
             base: core::ptr::addr_of!(XM1_TRACE) as usize as u32,
             build_id: config.build_id,
             clock: config.clock,
-            now: (config.read_clock)(),
+            now: clock(),
             halt_records: config.halt_records,
         });
     }
@@ -134,15 +130,12 @@ pub(crate) fn ready(core: usize) -> bool {
     true
 }
 
-/// Cleans and invalidates core 0's data-cache lines over `XM1_TRACE` and the clock provider. The
-/// bank calls it on core 0 after zero-filling BSS and before any direct-call stub can count: stubs
-/// write through the alias without initialising the trace, and a later clean (the lazy
-/// initialisation's) would otherwise write zero-filled dirty lines over their counts.
+/// Cleans and invalidates core 0's data-cache lines over `XM1_TRACE`. The bank calls it on core 0
+/// after zero-filling BSS and before any direct-call stub can count: stubs write through the alias
+/// without initialising the trace, and a later clean (the lazy initialisation's) would otherwise
+/// write zero-filled dirty lines over their counts.
 #[cfg(target_arch = "arm")]
-pub fn prepare() {
-    clean_invalidate(core::ptr::addr_of!(XM1_TRACE) as usize, XM1_TRACE_BYTES);
-    clean_invalidate(core::ptr::addr_of!(CLOCK) as usize, core::mem::size_of::<Provider>());
-}
+pub fn prepare() { clean_invalidate(core::ptr::addr_of!(XM1_TRACE) as usize, XM1_TRACE_BYTES); }
 
 /// DCCIMVAC per 32-byte line over `[start, start + bytes)`, then DSB.
 #[cfg(target_arch = "arm")]
@@ -177,3 +170,9 @@ pub extern "C" fn xm1_trace_count(counter: u32) {
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn xm1_trace_panic(pc: u32, lr: u32, task: u32, location: u32) { panic_record(pc, lr, task, location); }
+
+#[cfg(target_arch = "arm")]
+#[no_mangle]
+pub extern "C" fn xm1_trace_storage_untrusted(site: u32, command: u32, detail: u32) {
+    storage_untrusted(site as u16, command, detail);
+}
