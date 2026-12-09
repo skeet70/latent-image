@@ -22,15 +22,25 @@ extern "C" {
     static mut record_store_staging_3: u8;
     static mut record_store_staging_4: u8;
     fn record_raw_region_read(address: u32, buffer: *mut u8) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_write_0(buffer: *const u8, bank: u32, offset: u32, length: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_write_1(buffer: *const u8, bank: u32, offset: u32, length: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_write_2(buffer: *const u8, bank: u32, offset: u32, length: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_write_3(buffer: *const u8, bank: u32, offset: u32, length: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_write_4(buffer: *const u8, bank: u32, offset: u32, length: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_erase_0(bank: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_erase_1(bank: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_erase_2(bank: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_erase_3(bank: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn record_raw_erase_4(bank: u32) -> i32;
     fn record_semaphore_take(id: u32, timeout: i32) -> i32;
     fn record_semaphore_give(id: u32) -> i32;
@@ -52,8 +62,10 @@ impl Staging for GuestStaging {
         unsafe { slice::from_raw_parts_mut(self.bytes(kind).as_mut_ptr(), length) }
     }
 }
+#[cfg(not(xm1_c1))]
 pub struct RawMedium(());
 fn status(result: i32) -> Result<(), MediumError> { if result == 0 { Ok(()) } else { Err(MediumError(result)) } }
+#[cfg(not(xm1_c1))]
 impl RecordMedium for RawMedium {
     fn read(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, output: &mut [u8]) -> Result<(), MediumError> {
         unsafe { status(record_raw_region_read(CacheTag::region(kind, bank).0 + offset.0, output.as_mut_ptr())) }
@@ -67,9 +79,51 @@ impl RecordMedium for RawMedium {
         unsafe { status(erase(bank as u32)) }
     }
 }
+/// The medium every entry builds: the device itself.
+#[cfg(not(xm1_c1))]
+pub type GuestMedium = RawMedium;
+#[cfg(not(xm1_c1))]
+fn guest_medium() -> GuestMedium { RawMedium(()) }
+
+/// Body-B candidate C1 (brief §4): the device's reads only. The image declares no device program or
+/// erase, so the only medium the entries can build refuses every mutation and records it.
+#[cfg(xm1_c1)]
+pub struct DeviceReads(());
+#[cfg(xm1_c1)]
+impl MediumRead for DeviceReads {
+    fn read(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, output: &mut [u8]) -> Result<(), MediumError> {
+        unsafe { status(record_raw_region_read(CacheTag::region(kind, bank).0 + offset.0, output.as_mut_ptr())) }
+    }
+}
+/// The status the stock device writers return when their device is not ready: `mvnne r0, #254`
+/// at 0x6aab38 (`record_raw_write_0`) and 0x6aabf0 (`record_raw_erase_0`), X-M1 1.50 image 4.
+#[cfg(xm1_c1)]
+pub const GUEST_REFUSAL: MediumError = MediumError(-255);
+#[cfg(xm1_c1)]
+const PROGRAM_SITE: u16 = 0x0301;
+#[cfg(xm1_c1)]
+const ERASE_SITE: u16 = 0x0302;
+/// Each refused mutation as a `PersistRefused` trace record (kind, bank, offset, length).
+#[cfg(xm1_c1)]
+pub struct TraceLog;
+#[cfg(xm1_c1)]
+impl RefusalLog for TraceLog {
+    fn refused(&mut self, write: RefusedWrite) {
+        let (site, operation) = match write.mutation {
+            Mutation::Program => (PROGRAM_SITE, xm1_trace::persist::PROGRAM),
+            Mutation::Erase => (ERASE_SITE, xm1_trace::persist::ERASE),
+        };
+        xm1_trace::persist_refused(site, 0, operation, write.kind as u8, write.bank as u8, write.offset.0, write.length);
+    }
+}
+/// The medium every entry builds: the device's reads behind the refusing medium.
+#[cfg(xm1_c1)]
+pub type GuestMedium = ReadOnlyMedium<DeviceReads, TraceLog>;
+#[cfg(xm1_c1)]
+fn guest_medium() -> GuestMedium { ReadOnlyMedium::logged(DeviceReads(()), GUEST_REFUSAL, TraceLog) }
 pub struct SharedBlock(());
-impl BlockBuffer<RawMedium> for SharedBlock {
-    fn copy_into(&mut self, medium: &mut RawMedium, kind: RecordKind, bank: Bank, offset: usize, output: &mut [u8]) {
+impl BlockBuffer<GuestMedium> for SharedBlock {
+    fn copy_into(&mut self, medium: &mut GuestMedium, kind: RecordKind, bank: Bank, offset: usize, output: &mut [u8]) {
         unsafe {
             record_semaphore_take(0x4b, -1);
             // Cache metadata and blocks are borrowed only while semaphore 0x4b is held.
@@ -106,12 +160,12 @@ impl Callbacks for GuestCallbacks {
 unsafe fn slot<'a>(wrapper: *mut Wrapper) -> Option<&'a mut Slot> {
     if record_store_initialized == 0 || (*wrapper).active == 0 || (*wrapper).slot.is_null() { None } else { Some(&mut *(*wrapper).slot) }
 }
-fn entry<'a>(medium: &'a mut RawMedium, staging: &'a mut GuestStaging) -> Entry<'a, RawMedium, GuestStaging, SharedBlock> { Entry::with_buffer(medium, staging, SharedBlock(())) }
+fn entry<'a>(medium: &'a mut GuestMedium, staging: &'a mut GuestStaging) -> Entry<'a, GuestMedium, GuestStaging, SharedBlock> { Entry::with_buffer(medium, staging, SharedBlock(())) }
 
 /// # Safety
 /// The caller must exclusively own each area and staging kind used by the operation.
-pub unsafe fn with_guest_entry<R>(operation: impl FnOnce(&mut Entry<'_, RawMedium, GuestStaging, SharedBlock>) -> R) -> R {
-    operation(&mut entry(&mut RawMedium(()), &mut GuestStaging(())))
+pub unsafe fn with_guest_entry<R>(operation: impl FnOnce(&mut Entry<'_, GuestMedium, GuestStaging, SharedBlock>) -> R) -> R {
+    operation(&mut entry(&mut guest_medium(), &mut GuestStaging(())))
 }
 
 #[no_mangle]
@@ -157,7 +211,7 @@ pub unsafe extern "C" fn record_store_close(wrapper: *mut Wrapper) {
 pub unsafe extern "C" fn record_store_read_latest(wrapper: *mut Wrapper, skipped: *mut u16, output: *mut *const u8) -> i32 {
     let Some(slot) = slot(wrapper) else { *output = ptr::null(); return -14; };
     let mut callbacks = GuestCallbacks::from(*slot);
-    let mut medium = RawMedium(());
+    let mut medium = guest_medium();
     let mut staging = GuestStaging(());
     match entry(&mut medium, &mut staging).read_latest(&mut slot.area, &mut callbacks, skipped.as_mut()) {
         Latest::Found { record, .. } => { *output = record.as_ptr(); 0 },
@@ -169,7 +223,7 @@ pub unsafe extern "C" fn record_store_read_latest(wrapper: *mut Wrapper, skipped
 pub unsafe extern "C" fn record_store_append(wrapper: *mut Wrapper, seed: u32, source: *const u8) -> i32 {
     let Some(slot) = slot(wrapper) else { return -14; };
     let mut callbacks = GuestCallbacks::from(*slot);
-    let mut medium = RawMedium(());
+    let mut medium = guest_medium();
     let mut staging = GuestStaging(());
     let same_staging = source == staging.bytes(slot.area.kind).as_ptr();
     let source = if same_staging { RecordSource::Staging } else { RecordSource::Caller(slice::from_raw_parts(source, slot.area.geometry.bytes.0 as usize)) };
@@ -178,7 +232,7 @@ pub unsafe extern "C" fn record_store_append(wrapper: *mut Wrapper, seed: u32, s
 #[no_mangle]
 pub unsafe extern "C" fn record_store_erase_all(wrapper: *mut Wrapper) -> i32 {
     let Some(slot) = slot(wrapper) else { return -14; };
-    let mut medium = RawMedium(());
+    let mut medium = guest_medium();
     let mut staging = GuestStaging(());
     entry(&mut medium, &mut staging).erase_all(&mut slot.area);
     0
@@ -186,7 +240,7 @@ pub unsafe extern "C" fn record_store_erase_all(wrapper: *mut Wrapper) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn record_store_collect(wrapper: *mut Wrapper, output: *mut u8, count: *mut u32) -> i32 {
     let Some(slot) = slot(wrapper) else { return -14; };
-    let mut medium = RawMedium(());
+    let mut medium = guest_medium();
     let mut staging = GuestStaging(());
     let output = slice::from_raw_parts_mut(output, slot.area.geometry.bytes.0 as usize * slot.area.geometry.count.0 as usize * 2);
     let bytes = entry(&mut medium, &mut staging).collect(&mut slot.area, output);
@@ -199,7 +253,7 @@ pub unsafe extern "C" fn record_store_read_at(kind: u32, position: u32, length: 
     if record_store_initialized == 0 { fill(output, 0); return -14; }
     let Some(kind) = RecordKind::parse(kind) else { fill(output, 0); return -30; };
     if position >= 0x40000 { *output.as_mut_ptr() = 0; return -30; }
-    let mut medium = RawMedium(());
+    let mut medium = guest_medium();
     let mut staging = GuestStaging(());
     match entry(&mut medium, &mut staging).read_at(kind, BytePosition(position), output) { Ok(()) => 0, Err(_) => -30 }
 }
@@ -208,4 +262,12 @@ pub extern "C" fn record_store_zero() -> i32 { 0 }
 
 #[cfg(target_os = "none")]
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop { core::hint::spin_loop(); } }
+fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
+    // C1: the panic record (pc, lr, mode context, file id ^ line) before the spin.
+    #[cfg(xm1_c1)]
+    {
+        let (pc, lr) = xm1_trace::registers();
+        xm1_trace::panic_record(pc, lr, 0, _info.location().map_or(0, |l| xm1_trace::file_id(l.file()) ^ l.line()));
+    }
+    loop { core::hint::spin_loop(); }
+}

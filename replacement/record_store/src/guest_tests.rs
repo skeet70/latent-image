@@ -30,7 +30,7 @@ static mut STAGING2: [u8; 0x20000] = [0; 0x20000];
 static mut STAGING3: [u8; 0x20000] = [0; 0x20000];
 #[export_name = "record_store_staging_4"]
 static mut STAGING4: [u8; 0x20000] = [0; 0x20000];
-struct Backend { banks: [Vec<u8>; 2], other_banks: [Vec<u8>; 2], held: bool, reads: usize, writes: usize, preempt_on_release: bool, fail_next_read: bool }
+struct Backend { banks: [Vec<u8>; 2], other_banks: [Vec<u8>; 2], held: bool, reads: usize, writes: usize, preempt_on_release: bool, fail_next_read: bool, erases: usize }
 static TEST_LOCK: Mutex<()> = Mutex::new(());
 static BACKEND: Mutex<Option<Backend>> = Mutex::new(None);
 #[export_name = "record_raw_region_read"]
@@ -57,6 +57,7 @@ unsafe extern "C" fn erase(bank: u32) -> i32 {
     let mut backend = BACKEND.lock().unwrap();
     let backend = backend.as_mut().unwrap();
     assert!(!backend.held);
+    backend.erases += 1;
     backend.banks[bank as usize].fill(0xff);
     0
 }
@@ -96,12 +97,13 @@ unsafe extern "C" fn seal_with_cross_kind_preemption(_: *mut u8, _: *mut u8) {
     read_other_kind();
 }
 
+#[cfg(not(xm1_c1))]
 #[test]
 fn rsc_nine_guest_entries_status_outputs_and_read_only_semaphore() {
     let _serial = TEST_LOCK.lock().unwrap();
     unsafe {
         INITIALIZED = 0;
-        *BACKEND.lock().unwrap() = Some(Backend { banks: [vec![0xff; BLOCK_BYTES], vec![0xff; BLOCK_BYTES]], other_banks: [vec![0xff; BLOCK_BYTES], vec![0xff; BLOCK_BYTES]], held: false, reads: 0, writes: 0, preempt_on_release: false, fail_next_read: false });
+        *BACKEND.lock().unwrap() = Some(Backend { banks: [vec![0xff; BLOCK_BYTES], vec![0xff; BLOCK_BYTES]], other_banks: [vec![0xff; BLOCK_BYTES], vec![0xff; BLOCK_BYTES]], held: false, reads: 0, writes: 0, preempt_on_release: false, fail_next_read: false, erases: 0 });
         let register = |client: *mut *mut Wrapper| record_store_register(0, 0x60, 6, 0, None, ptr::null_mut(), None, ptr::null_mut(), client);
         let mut client = 0x1234usize as *mut Wrapper;
         assert_eq!(register(&mut client), -14);
@@ -165,6 +167,7 @@ fn rsc_nine_guest_entries_status_outputs_and_read_only_semaphore() {
     }
 }
 
+#[cfg(not(xm1_c1))]
 #[test]
 fn cross_kind_preemption_preserves_latest_collect_and_addressed_bytes() {
     let _serial = TEST_LOCK.lock().unwrap();
@@ -180,7 +183,7 @@ fn cross_kind_preemption_preserves_latest_collect_and_addressed_bytes() {
         other_banks[0][..3].copy_from_slice(&[7, 0, 0xb6]);
         other_banks[1][..3].copy_from_slice(&[8, 0, 0xb7]);
         INITIALIZED = 0;
-        *BACKEND.lock().unwrap() = Some(Backend { banks, other_banks, held: false, reads: 0, writes: 0, preempt_on_release: false, fail_next_read: false });
+        *BACKEND.lock().unwrap() = Some(Backend { banks, other_banks, held: false, reads: 0, writes: 0, preempt_on_release: false, fail_next_read: false, erases: 0 });
         assert_eq!(record_store_open(0), 0);
         let mut client = ptr::null_mut();
         assert_eq!(record_store_register(0, 0x60, 6, 0, Some(seal_with_cross_kind_preemption), ptr::null_mut(), Some(check_with_cross_kind_preemption), ptr::null_mut(), &mut client), 0);
@@ -222,7 +225,7 @@ fn shared_cache_reuses_two_kinds_evicts_oldest_and_memoizes_failed_fill() {
         *BACKEND.lock().unwrap() = Some(Backend {
             banks: [vec![0xa0; BLOCK_BYTES], vec![0xa2; BLOCK_BYTES]],
             other_banks: [vec![0xb0; BLOCK_BYTES], vec![0xb2; BLOCK_BYTES]],
-            held: false, reads: 0, writes: 0, preempt_on_release: false, fail_next_read: false,
+            held: false, reads: 0, writes: 0, preempt_on_release: false, fail_next_read: false, erases: 0,
         });
         assert_eq!(record_store_open(0), 0);
         let read_byte = |kind, offset| {
@@ -246,5 +249,75 @@ fn shared_cache_reuses_two_kinds_evicts_oldest_and_memoizes_failed_fill() {
         assert_eq!(read_byte(0, 0), 0xa2);
         assert_eq!(read_byte(0, 0), 0xa2);
         assert_eq!(BACKEND.lock().unwrap().as_ref().unwrap().reads, 5);
+    }
+}
+
+/// The guest entries' `PersistRefused` records written since `since` records of that kind.
+#[cfg(xm1_c1)]
+fn refusals_since(since: usize) -> Vec<xm1_trace::Record> {
+    let mut records = Vec::new();
+    xm1_trace::XM1_TRACE.read(0, |entry| if entry.record.kind == xm1_trace::Kind::PersistRefused as u8 && matches!(entry.record.site, 0x0301 | 0x0302) { records.push(entry.record) });
+    records.split_off(since)
+}
+
+#[cfg(xm1_c1)]
+#[test]
+fn c1_guest_entries_refuse_every_program_and_erase_and_record_each() {
+    let _serial = TEST_LOCK.lock().unwrap();
+    let program = |bank: u32, offset: u32| [xm1_trace::persist_word(xm1_trace::persist::PROGRAM, 0, bank as u8, 0x60), offset];
+    let erase = |bank: u32| [xm1_trace::persist_word(xm1_trace::persist::ERASE, 0, bank as u8, BLOCK_BYTES as u32), 0];
+    unsafe {
+        // A bank with room: the append's program is refused; the stock status of an append whose
+        // program failed is 0 (RSC 0x6ac978), and the latest record stays the persisted one.
+        let mut banks = [vec![0xff; BLOCK_BYTES], vec![0xff; BLOCK_BYTES]];
+        banks[0][..0x60].fill(0xa5);
+        banks[0][..3].copy_from_slice(&[3, 0, 0xa5]);
+        let before = banks.clone();
+        INITIALIZED = 0;
+        *BACKEND.lock().unwrap() = Some(Backend { banks, other_banks: [vec![0xff; BLOCK_BYTES], vec![0xff; BLOCK_BYTES]], held: false, reads: 0, writes: 0, preempt_on_release: false, fail_next_read: false, erases: 0 });
+        let since = refusals_since(0).len();
+        assert_eq!(record_store_open(0), 0);
+        let mut client = ptr::null_mut();
+        assert_eq!(record_store_register(0, 0x60, 6, 0, None, ptr::null_mut(), None, ptr::null_mut(), &mut client), 0);
+        assert_eq!(record_store_append(client, 0, [0xacu8; 0x60].as_ptr()), 0);
+        assert_eq!(record_store_erase_all(client), 0);
+        let mut output = ptr::null();
+        assert_eq!(record_store_read_latest(client, ptr::null_mut(), &mut output), 0);
+        assert_eq!(slice::from_raw_parts(output, 3), &[3, 0, 0xa5]);
+        let records = refusals_since(since);
+        let words: Vec<[u32; 2]> = records.iter().map(|record| record.words).collect();
+        assert_eq!(words, vec![program(0, 0x60), erase(0), erase(1)]);
+        assert_eq!(records.iter().map(|record| record.site).collect::<Vec<_>>(), vec![0x0301, 0x0302, 0x0302]);
+        {
+            let backend = BACKEND.lock().unwrap();
+            let backend = backend.as_ref().unwrap();
+            assert_eq!((backend.writes, backend.erases), (0, 0));
+            assert_eq!(backend.banks, before);
+        }
+
+        // Both banks full: the rotation's erase is refused and the append reports the full
+        // destination (-255), with no retry.
+        {
+            let mut backend = BACKEND.lock().unwrap();
+            let backend = backend.as_mut().unwrap();
+            for bank in 0..2 {
+                for position in 0..3 {
+                    let offset = position * 0x60;
+                    backend.banks[bank][offset..offset + 2].copy_from_slice(&((bank * 3 + position) as u16).to_le_bytes());
+                }
+            }
+        }
+        CACHE_TAGS = [u32::MAX; 2];
+        let full = BACKEND.lock().unwrap().as_ref().unwrap().banks.clone();
+        let since = refusals_since(0).len();
+        assert_eq!(record_store_append(client, 0, [0xacu8; 0x60].as_ptr()), -255);
+        let records = refusals_since(since);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].site, 0x0302);
+        assert_eq!(records[0].words[0] >> 28, u32::from(xm1_trace::persist::ERASE));
+        let backend = BACKEND.lock().unwrap();
+        let backend = backend.as_ref().unwrap();
+        assert_eq!((backend.writes, backend.erases), (0, 0));
+        assert_eq!(backend.banks, full);
     }
 }

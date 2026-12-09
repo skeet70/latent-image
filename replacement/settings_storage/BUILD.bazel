@@ -138,6 +138,18 @@ genrule(
 )
 sh_test(name = "settings-storage-tests", srcs = [":rust-test-binary"])
 
+# The C1 backing (`--cfg xm1_c1`): the refusing backup driver and its trace records.
+genrule(
+    name = "rust-c1-test-binary",
+    srcs = ["src/lib.rs", "//replacement/trace:host"] + _RUST_DATA + _HOST_DEPS,
+    outs = ["settings-storage-c1-tests-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=settings_storage_tests --cfg xm1_c1 --extern xm1_trace=$(location //replacement/trace:host) " + _HOST_FLAGS + " $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    executable = True,
+    testonly = True,
+)
+sh_test(name = "settings-storage-c1-tests", srcs = [":rust-c1-test-binary"])
+
 genrule(
     name = "rust-full-export-control",
     srcs = ["src/lib.rs"] + _RUST_DATA + _HOST_DEPS,

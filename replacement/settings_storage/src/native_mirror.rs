@@ -8,10 +8,11 @@ use xm1_kernel::{Backend, Kernel, Semaphore, SemaphoreId, TaskContext, Timeout};
 #[cfg(settings_storage_firmware)]
 extern "C" {
     fn xm1_storage_diagnostic(class: u32, code: u32) -> i32;
+    #[cfg(not(xm1_c1))]
     fn xm1_storage_write(key: u32, value: u32, mode: u32) -> i32;
     fn xm1_storage_report(status: i32);
     fn xm1_storage_status32(value: u32);
-    #[cfg(not(settings_storage_header_only))]
+    #[cfg(all(not(settings_storage_header_only), not(xm1_c1)))]
     fn xm1_bank_custom_refresh();
 }
 
@@ -34,8 +35,20 @@ pub(crate) struct NativeDriver<'k, B: Backend, Capability> {
 impl<'k, B: Backend, Capability> NativeDriver<'k, B, Capability> {
     pub(crate) fn new(kernel: &'k Kernel<B>) -> Self { Self { kernel, _capability: core::marker::PhantomData } }
 }
+#[cfg(not(xm1_c1))]
 pub(crate) type NativeBackupDriver<'k, B> = NativeDriver<'k, B, FullBackup>;
+#[cfg(not(xm1_c1))]
 type NativeHeaderDriver<'k, B> = NativeDriver<'k, B, HeaderOnly>;
+// C1 (brief §4): every backing the native entries build holds the refusing driver; the device
+// writes are not declared in this image.
+#[cfg(xm1_c1)]
+pub(crate) type NativeBackupDriver<'k, B> = crate::mirror::RefusedBackupWrites<NativeDriver<'k, B, FullBackup>>;
+#[cfg(xm1_c1)]
+type NativeHeaderDriver<'k, B> = crate::mirror::RefusedBackupWrites<NativeDriver<'k, B, HeaderOnly>>;
+#[cfg(xm1_c1)]
+impl<'k, B: Backend, Capability> crate::mirror::RefusedBackupWrites<NativeDriver<'k, B, Capability>> {
+    pub(crate) fn new(kernel: &'k Kernel<B>) -> Self { Self::wrap(NativeDriver::new(kernel)) }
+}
 
 impl<'k, B: Backend, Capability> HeaderBackupDriver for NativeDriver<'k, B, Capability> {
     type Task = TaskContext<'k, B>;
@@ -61,12 +74,15 @@ impl<'k, B: Backend, Capability> HeaderBackupDriver for NativeDriver<'k, B, Capa
     }
 
     fn write_backup(&mut self, key: BackupKey, value: BackupValue, mode: BackupWriteMode) -> DeviceStatus {
-        DeviceStatus(unsafe {
+        #[cfg(xm1_c1)]
+        { let _ = mode; crate::mirror::refused_backup_write(key, value) }
+        #[cfg(not(xm1_c1))]
+        { DeviceStatus(unsafe {
             #[cfg(settings_storage_firmware)]
             { xm1_storage_write(u32::from(key.0), u32::from(value.0), mode.legacy_argument()) }
             #[cfg(not(settings_storage_firmware))]
             { core::mem::transmute::<usize, unsafe extern "C" fn(u32, u32, u32) -> i32>(0x6a59b8)(u32::from(key.0), u32::from(value.0), mode.legacy_argument()) }
-        })
+        }) }
     }
 
 
@@ -88,8 +104,11 @@ impl<'k, B: Backend, Capability> HeaderBackupDriver for NativeDriver<'k, B, Capa
 }
 
 #[cfg(not(settings_storage_header_only))]
-impl<B: Backend> BackupDriver for NativeBackupDriver<'_, B> {
+impl<B: Backend> BackupDriver for NativeDriver<'_, B, FullBackup> {
     fn refresh_custom(&mut self, _: &[u8; CUSTOM_BYTES]) {
+        #[cfg(xm1_c1)]
+        crate::mirror::refused_custom_refresh();
+        #[cfg(not(xm1_c1))]
         unsafe {
             #[cfg(settings_storage_firmware)]
             { xm1_bank_custom_refresh(); }
