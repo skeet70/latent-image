@@ -17,15 +17,16 @@ use ordinary_application::{ApplicationTransport, ExternalServiceAccess, Iteratio
     RenderSession, RenderTarget, RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
 use ordinary_picker::{self as controller, picker::{self, PickerAction, PickerNode}};
 use ordinary_render::{BoundOutput, JoinError, OrdinaryRenderer, RenderError, ViewSource};
-use render_commands::{DrawCommand, SurfaceId, context::{ContextError, DrawBackend, OutputMode, SurfaceFrame},
-    producer::RowView, publisher::{CloseState, DrainState, SubmissionError}};
+use render_commands::{DrawCommand, SurfaceId, context::{ContextError, DrawBackend, OutputBatch, OutputMode, RenderOutputError, SurfaceFrame},
+    producer::RowView, publisher::{CloseState, DrainState, SubmissionError}, raster::{RasterError, RgbRaster}};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::KeyPublicationSink};
 use xm1_power_lifecycle::record_task43_application::{ApplicationDispatcher, ApplicationGate, ApplicationMarker,
     EarlyApplicationBuffer, HistoryReplay, InvalidHistoryCount};
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, ReadMode, ValueBits};
 use xm1_settings_storage_core::{ProfileSelection, SettingsBank, SettingsConfiguration, SettingsStorage, WriteValue,
     mirror::{BackupDriver, SharedBacking}};
-use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
+use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker,
+    media_parser::MediaFormat, playback_browse::{BrowseError, DecodedPhotoRaster, PhotoRasterIdentity, PhotoSource, SelectedPhotoMember}};
 
 mod capture;
 pub use capture::MountedCapture;
@@ -247,6 +248,59 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         })
     }
 
+    /// A trusted software decoder receives only the admitted member, not the
+    /// mount's mutable PLAY cursor. Its explicit raster is separate from menu readiness.
+    pub fn render_selected_photo<F: DecodedPhotoRaster, E>(
+        &mut self, path: &MediaPath, source: PhotoSource, mode: OutputMode,
+        decode: impl for<'op> FnOnce(SelectedPhotoMember<'op, 'm, I>) -> Result<F, E>,
+    ) -> Result<BoundPhoto, PhotoRenderError<E>> {
+        self.renderer.require_raster(mode).map_err(|error| PhotoRenderError::Render(RenderOutputError::Context(error)))?;
+        let (frame, identity) = self.with_photo_playback(|play| {
+            let member = play.admit_member(path).map_err(PhotoRenderError::Selection)?;
+            let (path, object, bytes) = (*member.path(), member.object(), member.initialized_bytes());
+            if !matches!((source, member.format()), (PhotoSource::Full, MediaFormat::Jpeg) | (PhotoSource::Embedded, MediaFormat::Raf)) {
+                return Err(PhotoRenderError::UnsupportedSource);
+            }
+            let frame = decode(member).map_err(PhotoRenderError::Decode)?;
+            let identity = frame.identity();
+            let range_matches = match (source, identity.embedded) {
+                (PhotoSource::Full, None) => true,
+                (PhotoSource::Embedded, Some(range)) => range.bytes > 0 &&
+                    u64::from(range.offset) + u64::from(range.bytes) <= bytes,
+                _ => false,
+            };
+            if identity.path != path || identity.object != object || identity.source != source || !range_matches {
+                return Err(PhotoRenderError::Identity);
+            }
+            Ok((frame, identity))
+        }).map_err(|error| PhotoRenderError::Selection(error.into()))??;
+        let (width, height) = identity.dimensions;
+        let raster = RgbRaster::new(u32::from(width), u32::from(height), frame.rgb8()).map_err(PhotoRenderError::Raster)?;
+        let batch = self.renderer.render_raster(mode, raster).map_err(PhotoRenderError::Render)?;
+        Ok(BoundPhoto { owner: self.actor.render_owner(), identity, batch })
+    }
+
+    pub fn submit_photo_member<E>(&mut self, photo: &BoundPhoto, member: SurfaceFrame,
+        submit: impl FnOnce(SurfaceAttachment, &[u8]) -> Result<(), SubmissionError<E>>,
+    ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
+        let owner = self.actor.render_owner();
+        if photo.owner != owner { return Err(JoinError::ForeignOwner); }
+        self.renderer.submit_raster_member(photo.batch, member, |member, bytes| submit(SurfaceAttachment { owner, member }, bytes))
+    }
+
+    pub fn acknowledge_photo_member(&mut self, photo: &BoundPhoto, attachment: SurfaceAttachment)
+        -> Result<Option<PresentedPhoto>, JoinError> {
+        let owner = self.actor.render_owner();
+        if photo.owner != owner || attachment.owner != owner { return Err(JoinError::ForeignOwner); }
+        self.renderer.acknowledge_raster_member(photo.batch, attachment.member)
+            .map(|presented| presented.map(|output| PresentedPhoto { identity: photo.identity, batch: output.batch }))
+    }
+
+    pub fn cancel_photo(&mut self, photo: &BoundPhoto) -> Result<(), JoinError> {
+        if photo.owner != self.actor.render_owner() { return Err(JoinError::ForeignOwner); }
+        self.renderer.cancel_raster(photo.batch)
+    }
+
     pub fn render_output<'assets, V: ViewSource<'assets, MountedSettings<'a, D>>, B: DrawBackend>(
         &mut self, mode: OutputMode, view: &mut V,
         rows: &mut [RowView<'assets>], commands: &mut [DrawCommand<'assets>], backend: &mut B,
@@ -274,6 +328,25 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         self.renderer.close();
         RetiringMountedApplication { actor: self.actor, renderer: self.renderer }
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PhotoRenderError<E> {
+    Selection(BrowseError), UnsupportedSource, Decode(E), Identity, Raster(RasterError), Render(RenderOutputError<RasterError>),
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct BoundPhoto { owner: RenderOwner, identity: PhotoRasterIdentity, batch: OutputBatch }
+impl BoundPhoto {
+    pub const fn identity(&self) -> PhotoRasterIdentity { self.identity }
+    pub const fn batch(&self) -> OutputBatch { self.batch }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct PresentedPhoto { identity: PhotoRasterIdentity, batch: OutputBatch }
+impl PresentedPhoto {
+    pub const fn identity(&self) -> PhotoRasterIdentity { self.identity }
+    pub const fn batch(&self) -> OutputBatch { self.batch }
 }
 
 /// Identity issued only in the actual validated presentation callback. The

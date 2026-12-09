@@ -579,9 +579,9 @@ genrule(
         "//replacement/rtos_objects:objects-host-rlib", "//replacement/rtos_scheduler:scheduler-host-rlib",
         "mounted_settings_close/ordinary_render_fixture.rs",
         "mounted_settings_close/quality_prepared_fixture.rs",
-        "//replacement/render_commands:module"] + _DEPS + _SAVE_DEPS,
+        "//replacement/render_commands:module", ":selected-jpeg-host"] + _ZUNE + _DEPS + _SAVE_DEPS,
     outs = ["mounted-settings-close-check-bin"],
-    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib))" + _EXTERN + _SAVE_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib)) --extern xm1_selected_jpeg=$(location :selected-jpeg-host) -L dependency=$$(dirname $(location :selected-jpeg-host))" + _EXTERN + _SAVE_EXTERN + _JPEG_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
     executable = True,
 )

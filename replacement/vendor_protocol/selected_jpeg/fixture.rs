@@ -1,5 +1,5 @@
 use std::{cell::Cell, env, fs};
-use xm1_selected_jpeg::{decode_selected_jpeg, decode_selected_raf_embedded, queue_selected_jpeg, EmbeddedError, Error, Limits, QueueError, QueuedPhoto};
+use xm1_selected_jpeg::{decode_selected_jpeg, decode_selected_raf_embedded, queue_selected_jpeg, queue_selected_raf_embedded, EmbeddedError, Error, Limits, QueueError, QueuedPhoto};
 use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_format::{FormatError, Sector, SectorCount},
     filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo}, filesystem_worker::{PlaybackDispatchOwner, SectorFileWorker},
     media_parser::{MediaError, PlaybackReadError, ThumbRange}, playback_browse::{BrowseError, DcfError, DcfObjectKey, Direction, MountedPhotoPlayback, PhotoReadOperation}};
@@ -150,9 +150,19 @@ fn main() {
     assert_ne!(embedded.frame().rgb8(), decode_selected_jpeg(&mut play,&jpg(7),&issuer,Limits::default(), |_| true).unwrap().rgb8());
     assert_eq!(embedded.range(),range);
     assert_eq!(embedded.into_identity(),(raf(7),key(7),range,(16,16)));
+    let embedded_photo = queue_selected_raf_embedded(&mut play,&requested,&issuer,embedded_limits,
+        |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap();
+    let identity = embedded_photo.identity();
+    assert_eq!((identity.path,identity.object,identity.embedded,identity.dimensions),(raf(7),key(7),Some(range),(16,16)));
+    present(&mut graphics,&embedded_photo,&a,16);
+    let embedded_states = [SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states());
     assert_eq!(decode_selected_raf_embedded(&mut play,&jpg(7),&issuer,embedded_limits, |_| panic!("paired JPG opened")).unwrap_err(),
         source(BrowseError::EmbeddedUnavailable));
     assert_eq!(decode_selected_raf_embedded(&mut play,&requested,&issuer,Limits { compressed_bytes:range.bytes as usize-1,..embedded_limits }, |_| true).unwrap_err(), EmbeddedError::Jpeg(Error::Limit));
+    assert_eq!(queue_selected_raf_embedded(&mut play,&requested,&issuer,
+        Limits { compressed_bytes:range.bytes as usize-1,..embedded_limits }, |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap_err(),
+        QueueError::Embedded(EmbeddedError::Jpeg(Error::Limit)));
+    assert_eq!([SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states()),embedded_states);
     let mut attempts = 0;
     let before = probe.flushes.get();
     let failed = decode_selected_raf_embedded(&mut play,&requested,&issuer,embedded_limits, |op| {
@@ -177,7 +187,7 @@ fn main() {
     }
     println!("explicit RAF Embedded: exact stored range at {}+{}, independent complete RGB, distinct JPG and nested thumbnail; one open/close, compressed cap applies to embedded only; missing/overrun, early EOI, last data read and close refused",range.offset,range.bytes);
     println!("selected full JPG: two exact independent RGB rasters; grouped member identity; byte/geometry caps; early EOI, missing EOI, progressive, cancelled read, provider read and final close refusals");
-    let [Some(panel),Some(wide)] = second.batch().frames() else { panic!("dual output lost") };
+    let [Some(panel),Some(wide)] = embedded_photo.batch().frames() else { panic!("dual output lost") };
     assert_eq!(graphics.close(),CloseState::Pending);
     graphics.acknowledge_detached(panel.surface,panel.frame.context()).unwrap();
     assert_eq!(graphics.close_state(),CloseState::Pending);
@@ -185,5 +195,5 @@ fn main() {
     assert_eq!(graphics.close_state(),CloseState::Released);
     assert!(graphics.release(panel.surface).is_ok());
     assert!(graphics.release(wide.surface).is_ok());
-    println!("mounted selected JPG logical dual-output: both independent RGB rasters queued intact, exact two-latch receipts and refusals preserve prior surfaces");
+    println!("mounted selected JPG logical dual-output: both independent RGB rasters queued intact, exact two-latch receipts and refusals preserve prior surfaces; explicit RAF embedded raster also queued with range identity");
 }

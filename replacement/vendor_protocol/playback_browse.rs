@@ -22,6 +22,21 @@ pub enum PhotoSource {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PhotoRasterIdentity {
+    pub path: MediaPath,
+    pub object: DcfObjectKey,
+    pub source: PhotoSource,
+    pub embedded: Option<ThumbRange>,
+    pub dimensions: (u16, u16),
+}
+
+/// A trusted software decoder's raster and the selected member it decoded.
+pub trait DecodedPhotoRaster {
+    fn identity(&self) -> PhotoRasterIdentity;
+    fn rgb8(&self) -> &[u8];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BrowseError {
     Catalog(CatalogError),
     Dcf(DcfError),
@@ -216,41 +231,67 @@ impl<'w, 'a, I: SectorIo> MountedPhotoPlayback<'w, 'a, I> {
         let path = dcf::photo_member_path(self.worker.catalog(), *self.selected, path)?;
         Ok(SelectedPhotoFile::select_path(self.worker, &path, complete))
     }
-    /// Inspect and read only the caller-selected RAF's declared embedded JPEG.
-    /// The buffer factory receives its checked range before payload streaming.
-    /// The returned bytes and canonical path are published only after close.
-    pub fn read_raf_embedded<B: AsMut<[u8]>, E: From<BrowseError>>(&mut self, path: &MediaPath,
-        issuer: &PlaybackDispatchOwner, scratch: &mut [u8], admit: impl FnMut(PhotoReadOperation) -> bool,
-        allocate: impl FnOnce(ThumbRange) -> Result<B, E>) -> Result<(MediaPath, ThumbRange, B), E> {
+    pub fn admit_member(&mut self, path: &MediaPath) -> Result<SelectedPhotoMember<'_, 'a, I>, BrowseError> {
         let mut selection = None;
-        let mut file = self.selected_file(path, |reply| selection = Some(reply)).map_err(BrowseError::from)?;
+        let file = self.selected_file(path, |reply| selection = Some(reply))?;
         let entry = selected_entry(selection)?;
-        if BrowseKind::Photos.format(&entry.name) != Some(MediaFormat::Raf) {
-            return Err(BrowseError::EmbeddedUnavailable.into());
-        }
+        let format = BrowseKind::Photos.format(&entry.name).ok_or(CatalogError::NotFound)?;
         let path = *file.selected_path().ok_or(BrowseError::Media(PlaybackReadError::UnexpectedReceipt.into()))?;
-        let size = u32::try_from(entry.size.0).map_err(|_| BrowseError::Media(MediaError::SizeOverflow))?;
-        let mut reader = ReceiptReader { file: &mut file, issuer, admit };
-        reader.open().map_err(BrowseError::from)?;
-        let result: Result<_, E> = (|| {
-            let info = media_parser::metadata_from_reader(&mut reader, size, MediaFormat::Raf, scratch).map_err(BrowseError::from)?;
-            let range = source_range(&entry, &info, PhotoSource::Embedded)?.ok_or(BrowseError::EmbeddedUnavailable)?;
-            let mut buffer = allocate(range)?;
-            let dest = buffer.as_mut();
-            if dest.len() != range.bytes as usize { return Err(BrowseError::Media(MediaError::SizeOverflow).into()); }
-            reader.seek(range.offset).map_err(BrowseError::from)?;
-            reader.fill(dest).map_err(BrowseError::from)?;
-            Ok((path, range, buffer))
-        })();
-        let closed = reader.close();
-        let payload = result?;
-        closed.map_err(BrowseError::from)?;
-        Ok(payload)
+        let object = DcfObjectKey::from_photo_path(&path)?;
+        Ok(SelectedPhotoMember { file, entry, path, object, format })
     }
     pub fn consume_member(&mut self, path: &MediaPath, issuer: &PlaybackDispatchOwner, source: PhotoSource,
         scratch: &mut [u8], admit: impl FnMut(PhotoReadOperation) -> bool, consume: impl FnMut(&[u8])) -> Result<ConsumedPhoto, BrowseError> {
         let path = dcf::photo_member_path(self.worker.catalog(), *self.selected, path)?;
         consume_photo_path(self.worker, &path, issuer, source, scratch, admit, consume)
+    }
+}
+
+/// One admitted, read-only member of the current visit. Lending this to a
+/// decoder cannot change the object cursor or protect another member.
+pub struct SelectedPhotoMember<'w, 'a, I: SectorIo> {
+    file: SelectedPhotoFile<'w, 'a, I>,
+    entry: Entry,
+    path: MediaPath,
+    object: DcfObjectKey,
+    format: MediaFormat,
+}
+impl<I: SectorIo> SelectedPhotoMember<'_, '_, I> {
+    pub fn path(&self) -> &MediaPath { &self.path }
+    pub fn object(&self) -> DcfObjectKey { self.object }
+    pub fn format(&self) -> MediaFormat { self.format }
+    pub fn bytes(&self) -> u64 { self.entry.size.0 }
+    pub fn initialized_bytes(&self) -> u64 { self.entry.valid_size.0.min(self.entry.size.0) }
+
+    pub fn read_full(mut self, issuer: &PlaybackDispatchOwner, output: &mut [u8],
+        admit: impl FnMut(PhotoReadOperation) -> bool) -> Result<(), MediaError> {
+        if u64::try_from(output.len()).ok() != Some(self.bytes()) { return Err(MediaError::SizeOverflow); }
+        self.file.read_from_start(issuer, output, admit)
+    }
+
+    /// The allocation callback sees the checked embedded extent before any
+    /// payload read; success also requires the selected reader's close.
+    pub fn read_raf_embedded<B: AsMut<[u8]>, E: From<BrowseError>>(mut self,
+        issuer: &PlaybackDispatchOwner, scratch: &mut [u8], admit: impl FnMut(PhotoReadOperation) -> bool,
+        allocate: impl FnOnce(ThumbRange) -> Result<B, E>) -> Result<(MediaPath, ThumbRange, B), E> {
+        if self.format != MediaFormat::Raf { return Err(BrowseError::EmbeddedUnavailable.into()); }
+        let size = u32::try_from(self.entry.size.0).map_err(|_| BrowseError::Media(MediaError::SizeOverflow))?;
+        let mut reader = ReceiptReader { file: &mut self.file, issuer, admit };
+        reader.open().map_err(BrowseError::from)?;
+        let result: Result<_, E> = (|| {
+            let info = media_parser::metadata_from_reader(&mut reader, size, MediaFormat::Raf, scratch).map_err(BrowseError::from)?;
+            let range = source_range(&self.entry, &info, PhotoSource::Embedded)?.ok_or(BrowseError::EmbeddedUnavailable)?;
+            let mut buffer = allocate(range)?;
+            let dest = buffer.as_mut();
+            if dest.len() != range.bytes as usize { return Err(BrowseError::Media(MediaError::SizeOverflow).into()); }
+            reader.seek(range.offset).map_err(BrowseError::from)?;
+            reader.fill(dest).map_err(BrowseError::from)?;
+            Ok((self.path, range, buffer))
+        })();
+        let closed = reader.close();
+        let payload = result?;
+        closed.map_err(BrowseError::from)?;
+        Ok(payload)
     }
 }
 
@@ -303,7 +344,7 @@ impl<'w, 'a, I: SectorIo> SelectedPhotoFile<'w, 'a, I> {
 
     /// The caller sizes the buffer from the selection receipt. Success requires
     /// reading exactly that many bytes from the start and a successful close.
-    pub fn read_from_start(&mut self, issuer: &PlaybackDispatchOwner, output: &mut [u8],
+    fn read_from_start(&mut self, issuer: &PlaybackDispatchOwner, output: &mut [u8],
         admit: impl FnMut(PhotoReadOperation) -> bool) -> Result<(), MediaError> {
         let mut reader = ReceiptReader { file: self, issuer, admit };
         reader.open()?;
