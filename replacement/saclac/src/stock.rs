@@ -114,12 +114,13 @@ pub extern "C" fn xm1_saclac_driver() -> ! {
     xm1_trace::install_exception_hooks();
     #[cfg(xm1_c1)]
     xm1_trace::milestone(xm1_trace::milestone::BANK_ENTRY, 0);
-    // The exception-record demonstration (`-c1-fault`, never shipped): an undefined instruction in
-    // owned code once the hooks are installed: the compiler's trap word 0xe7ffdefe, the one
-    // undefined encoding the stagers' walkers admit (`compilerTrapWord`, Artifact.hs).
+    // The exception-record demonstration (`-c1-fault`, never shipped): a CPU exception in owned
+    // code once the hooks are installed. The emulator stops on an undefined instruction
+    // (UC_ERR_INSN_INVALID) instead of taking the undefined vector and raises no alignment fault,
+    // so this is an `svc` with a nonzero comment, stock's fatal report (dispatcher type 2).
     #[cfg(xm1_c1_fault_control)]
-    // SAFETY: deliberately undefined; stock's dispatcher takes it.
-    unsafe { core::arch::asm!(".inst 0xe7ffdefe") };
+    // SAFETY: deliberately reporting; stock's dispatcher takes it.
+    unsafe { core::arch::asm!("svc #0xc1") };
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
     let kernel = xm1_kernel::Kernel::new(xm1_kernel::SlotTable);
     let queue = xm1_kernel::MessageQueue::stock(xm1_kernel::QueueId::new(43).unwrap());
