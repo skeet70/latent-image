@@ -53,10 +53,12 @@ main = do
   check "AUTO POWER OFF value 3 is outside the mapping and not met" (not (passMet outside))
   check "AUTO POWER OFF reads bits 5..6 of byte 0x73" (settingByte autoPowerOff == 0x73 && settingShift autoPowerOff == 5 && settingWidth autoPowerOff == 2)
 
-  let pending = decodePass table (synthetic table 0 1 offValue offValue)
+  let onePending = table {tableSettings = [s {settingConfirmed = settingId s /= 0xd1} | s <- settings]}
+      pending = decodePass onePending (synthetic onePending 0 1 offValue offValue)
+  check "the committed table has every row confirmed" (all settingConfirmed settings)
   check "a pending mapping is never met" (not (passMet pending))
   check "pending rows fail, confirmed rows pass"
-    ([(settingId s, ok) | (s, _, _, _, _, ok) <- outcomeRows pending] == [(settingId s, settingConfirmed s) | s <- settings])
+    ([(settingId s, ok) | (s, _, _, _, _, ok) <- outcomeRows pending] == [(settingId s, settingId s /= 0xd1) | s <- settings])
 
   -- The read-ram directory: every pass is loaded at the plan's lengths; a short capture stops.
   tmp <- getTemporaryDirectory

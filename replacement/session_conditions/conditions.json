@@ -21,9 +21,9 @@
         {"value": 1, "name": "OFF", "state": "off"}
       ],
       "required": "off",
-      "mapping": "pending",
+      "mapping": "confirmed",
       "bytes": "getter case 0x62162c (table 0x61e12c + 0xa2*4): byte 0x5f >> 7, default 1 (x70view c44204c8 profile_setting_read.c:1718); the S1 gate 0xd25144..0xd2517c refuses (2) when it is 1 and both lens words are zero (C1Writers writers.md, SHOOT WITHOUT LENS)",
-      "source": "pending: no stock menu frame beside the byte yet (ScenarioV2's frame table)"
+      "source": "ScenarioV2 inputs/c1-scenario-v3/provenance.md; frames under private-data/scratch/ScenarioV2/runs/: 1 = OFF in 20261209T204458Z-scenv3-mapping-throwaway/result/m15-tab3.png (0xcf) and 20261209T205550Z-scenv3-screen-check/result/key-26-down.png (0xcf); 0 = ON in 20261209T204458Z-scenv3-mapping-throwaway/result/m18-swl-set-on.png (0x4f)"
     },
     {
       "id": "0x36",
@@ -39,7 +39,7 @@
       "required": "off",
       "mapping": "confirmed",
       "bytes": "getter case 0x61f474: ubfx byte 0x73 bits 5..6, default 0 (x70view c44204c8 profile_setting_read.c:970); FUN_00d0bf78 arms 0x96b4fe s for 0, 0x96b4fc s for 1, nothing otherwise (C1Writers writers.md, AUTO POWER OFF)",
-      "source": "private-data/scratch/ScenarioV2/runs/20261209T201736Z-scenv2-set-apo/result: key-7-ok.png shows 2 MIN with 0x0096ce99 = 0x09 (value 0), key-10-ok.png shows OFF with 0x0096ce99 = 0x49 (value 2), reads.txt (same boot, active image 1); 5 MIN (value 1) not shown in a frame"
+      "source": "frames under private-data/scratch/ScenarioV2/runs/ (bytes read in the same boot, active image 1): 0 = 2 MIN in 20261209T201736Z-scenv2-set-apo/result/key-7-ok.png (0x09) and 20261209T204458Z-scenv3-mapping-throwaway/result/m07-apo-sub.png (0x09); 1 = 5 MIN in 20261209T204458Z-scenv3-mapping-throwaway/result/m09-apo-set-5min.png (0x29); 2 = OFF in 20261209T201736Z-scenv2-set-apo/result/key-10-ok.png (0x49) and 20261209T205550Z-scenv3-screen-check/result/key-13-ok.png (0x49) (ScenarioV2 inputs/c1-scenario-v3/provenance.md)"
     },
     {
       "id": "0xd1",
@@ -48,13 +48,13 @@
       "shift": 7,
       "width": 1,
       "values": [
-        {"value": 0, "name": "OFF", "state": "off"},
-        {"value": 1, "name": "ON", "state": "on"}
+        {"value": 0, "name": "ON", "state": "on"},
+        {"value": 1, "name": "OFF", "state": "off"}
       ],
       "required": "off",
-      "mapping": "pending",
-      "bytes": "getter case 0x61f024: byte 0x9e >> 7, default 1 (C1Scenario scenario.md, sensor cleaning)",
-      "source": "pending: no stock menu frame beside the byte yet (ScenarioV2's frame table)"
+      "mapping": "confirmed",
+      "bytes": "getter case 0x61f024: byte 0x9e >> 7, default 1",
+      "source": "ScenarioV2 inputs/c1-scenario-v3/provenance.md; frames under private-data/scratch/ScenarioV2/runs/: 1 = OFF in 20261209T204458Z-scenv3-mapping-throwaway/result/m02-sc-sub.png (0xc0) and 20261209T205550Z-scenv3-screen-check/result/key-8-ok.png (0xc0); 0 = ON in 20261209T204458Z-scenv3-mapping-throwaway/result/m04-d1-set-on.png (0x40)"
     },
     {
       "id": "0xd2",
@@ -63,13 +63,13 @@
       "shift": 0,
       "width": 1,
       "values": [
-        {"value": 0, "name": "OFF", "state": "off"},
-        {"value": 1, "name": "ON", "state": "on"}
+        {"value": 0, "name": "ON", "state": "on"},
+        {"value": 1, "name": "OFF", "state": "off"}
       ],
       "required": "off",
-      "mapping": "pending",
-      "bytes": "getter case 0x61f04c: byte 0x9f & 1, default 0 (C1Scenario scenario.md, sensor cleaning)",
-      "source": "pending: no stock menu frame beside the byte yet (ScenarioV2's frame table)"
+      "mapping": "confirmed",
+      "bytes": "getter case 0x61f04c (table 0x61e12c + 0xd1*4 = 0x61e470): byte 0x9f & 1, default 0",
+      "source": "ScenarioV2 inputs/c1-scenario-v3/provenance.md; frames under private-data/scratch/ScenarioV2/runs/: 0 = ON in 20261209T204458Z-scenv3-mapping-throwaway/result/m02-sc-sub.png (0x12); 1 = OFF in 20261209T204458Z-scenv3-mapping-throwaway/result/m06-d2-set-off.png (0x13) and 20261209T205550Z-scenv3-screen-check/result/key-8-ok.png (0x13)"
     }
   ]
 }
