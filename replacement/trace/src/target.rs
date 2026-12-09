@@ -134,6 +134,16 @@ pub(crate) fn ready(core: usize) -> bool {
     true
 }
 
+/// Cleans and invalidates core 0's data-cache lines over `XM1_TRACE` and the clock provider. The
+/// bank calls it on core 0 after zero-filling BSS and before any direct-call stub can count: stubs
+/// write through the alias without initialising the trace, and a later clean (the lazy
+/// initialisation's) would otherwise write zero-filled dirty lines over their counts.
+#[cfg(target_arch = "arm")]
+pub fn prepare() {
+    clean_invalidate(core::ptr::addr_of!(XM1_TRACE) as usize, XM1_TRACE_BYTES);
+    clean_invalidate(core::ptr::addr_of!(CLOCK) as usize, core::mem::size_of::<Provider>());
+}
+
 /// DCCIMVAC per 32-byte line over `[start, start + bytes)`, then DSB.
 #[cfg(target_arch = "arm")]
 fn clean_invalidate(start: usize, bytes: usize) {

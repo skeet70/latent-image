@@ -165,7 +165,11 @@ main = do
     , ",\"kind\":\"veneer or carrier at a stock address\",\"other_side\":\"newlib\",\"owned\":\"no\",\"removal\":\"owned heap\",\"state\":\"required\""
     , ",\"evidence\":[{\"kind\":\"retained-entry\",\"requirement\":\"synthetic\",\"retained_targets\":[7516432]}]"
     , ",\"predicates\":{\"caller_closure\":\"unestablished\",\"same_image_comparison\":\"unestablished\",\"direct_owned_api\":\"unestablished\"}}]}" ]))
-  resolution <- loadResolution rangesPath root Nothing
+  let sitesPath = scratch </> "c1-sites.json"
+  B.writeFile sitesPath (C.pack (concat
+    [ "{\"sites\":[{\"site\":\"0x0101\",\"name\":\"task create\"}]"
+    , ",\"counters\":[{\"counter\":5,\"name\":\"kernel_task_create\",\"target\":\"0x0004d39c\"}]}" ]))
+  resolution <- loadResolution rangesPath root (Just sitesPath)
   let source name given passes = do
         let directory = scratch </> name
         mapM_ (\(pass, bytesFor, keep) -> capturePass directory pass given bytesFor keep) passes
@@ -191,8 +195,9 @@ main = do
     e : _ -> pure e
     [] -> fail "no retained entry decoded"
   check "a retained target resolves to its function range" (field "name" (field "function" (field "target" (toJSON enter))) == String "kernel_task_create")
-  check "kernel entries and owned counters decode per core"
-    ([(counterCore c, counterIndex c, counterValue c) | c <- decodedCounters emulator] == [(0, 5, 3), (0, 384, 10)])
+  check "direct-call and owned counters decode per core, named from the site table or by range"
+    ([(counterCore c, counterIndex c, counterLabel c, counterTarget c, counterValue c) | c <- decodedCounters emulator] ==
+      [(0, 5, "kernel_task_create", Just "0x0004d39c", 3), (0, 384, "owned 0", Nothing, 10)])
   let ej = json emulator
   check "the bank record and flag decode" (field "preloaded_flag" ej == Number 1 && field "magic_ok" (field "bank_record" ej) == Bool True)
   check "the trace build id matches the bank record's" (field "build_id_matches_bank_record" (field "trace" ej) == Bool True)
@@ -278,7 +283,7 @@ main = do
       result = compareRuns (roundTrip emulator) (roundTrip body)
       strings v = [s | String s <- array v]
   check "the body used 0x72b110, kernel entry 9, a timeout and a panic that the emulator did not"
-    (all (`elem` strings (field "used_only_by_body" result)) ["retained 0x0072b110", "counter kernel-entry A 9", "completion op=7", "panic"])
+    (all (`elem` strings (field "used_only_by_body" result)) ["retained 0x0072b110", "counter service-body 9", "completion op=7", "panic"])
   check "the emulator used the kernel post the body did not" (strings (field "used_only_by_emulator" result) == ["kernel-post queue=50 op=0x0110"])
   check "the post's result differs"
     (any (\r -> field "interface" r == String "peer queue=50 op=0x0110" && field "body" r == Array (V.fromList [String "NoBlock"])) (array (field "results" result)))

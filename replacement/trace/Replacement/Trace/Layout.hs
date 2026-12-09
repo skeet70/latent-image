@@ -1,7 +1,7 @@
 -- | The schema-1 `XM1_TRACE` structure of `replacement/trace/src/lib.rs`, as bytes.
 module Replacement.Trace.Layout
   ( traceMagic, panicMagic, traceSchema, traceBytes, recordBytes, coreCount
-  , keepCapacity, wrapCapacity, counterCapacity, serviceEntries, ownedBase
+  , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, uncachedAlias
   , Header (..), Status (..), PanicRecord (..), Record (..)
@@ -20,15 +20,17 @@ traceMagic = 0x52544d58
 panicMagic = 0x4e504d58
 traceSchema = 1
 
-traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceEntries, ownedBase :: Int
+traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase :: Int
 traceBytes = 0x6140
 recordBytes = 16
 coreCount = 2
 keepCapacity = 384
 wrapCapacity = 256
 counterCapacity = 512
-serviceEntries = 192
-ownedBase = 2 * serviceEntries
+-- Per-core counter map: direct-call stubs below `serviceBase`, bank service bodies from it,
+-- owned counters from `ownedBase`.
+serviceBase = 192
+ownedBase = 384
 
 statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes :: Int
 statusOffset = 0x80
@@ -140,8 +142,9 @@ lapOf index = fromIntegral ((index `div` fromIntegral wrapCapacity) .&. 1)
 wrappingAccepted :: Integer -> Integer -> [Integer]
 wrappingAccepted before reached = [min before (max 0 (reached - fromIntegral wrapCapacity)) .. before - 1]
 
+-- | A counter's name by its range, when the site table does not name it.
 counterName :: Int -> String
 counterName index
-  | index < serviceEntries = "kernel-entry A " ++ show index
-  | index < ownedBase = "kernel-entry B " ++ show (index - serviceEntries)
+  | index < serviceBase = "direct-call " ++ show index
+  | index < ownedBase = "service-body " ++ show (index - serviceBase)
   | otherwise = "owned " ++ show (index - ownedBase)
