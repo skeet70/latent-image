@@ -129,6 +129,7 @@ struct Services<'s, 'a> {
     applied: [value::ChoiceCode; 3],
     pending: bool,
     rows: RowState,
+    row_overrides: &'static [(RowToken, RowState)],
     allowed: Option<controller::ValueMode>,
     router: picker::RouterResult,
 }
@@ -136,7 +137,7 @@ impl<'s, 'a> Services<'s, 'a> {
     fn new(storage: &'s mut SettingsStorage<'a, Backing>) -> Self {
         let cells = [value::ChoiceCode::new(live(storage, SIZE)), value::ChoiceCode::new(live(storage, ASPECT)), value::ChoiceCode::new(0)];
         Self { storage, events: Vec::new(), reports: Vec::new(), working: cells, applied: cells,
-            pending: false, rows: RowState::OFFERED, allowed: Some(controller::ValueMode::Three), router: picker::RouterResult(2) }
+            pending: false, rows: RowState::OFFERED, row_overrides: &[], allowed: Some(controller::ValueMode::Three), router: picker::RouterResult(2) }
     }
 
     // The fixture receives these inputs separately, never as a consequence of
@@ -159,7 +160,12 @@ impl EngineServices for Services<'_, '_> {
             _ => {}
         }
     }
-    fn availability(&mut self, _: &EngineState, _: MenuClass, _: RowToken) -> RowState { self.rows }
+    fn availability(&mut self, _: &EngineState, class: MenuClass, token: RowToken) -> RowState {
+        if class == CLASS {
+            if let Some((_, state)) = self.row_overrides.iter().find(|(row, _)| *row == token) { return *state; }
+        }
+        self.rows
+    }
     fn initial_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, class: MenuClass) -> Option<RowToken> {
         if class != CLASS { return None; }
         TOKENS.iter().copied().find(|&token| resolved(token).writes.iter().all(|write| live(self.storage, write.property) == write.value.get())).map(RowToken::new)

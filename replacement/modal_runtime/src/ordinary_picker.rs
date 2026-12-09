@@ -130,11 +130,13 @@ struct Opening {
 }
 
 impl ImageSizeVisit {
+    pub fn opening_pair(&self, tree: &Tree, state: &EngineState, tables: &value::ValueTables) -> Option<value::StoredImageSizePair> {
+        self.opening.as_ref().filter(|opening| opening.tree == tree.identity
+            && opening.node == state.node && Some(opening.rule) == tables.image_size_rule()).map(|opening| opening.pair)
+    }
+
     fn retain_for(&mut self, tree: &Tree, state: &EngineState, tables: &value::ValueTables) {
-        if self.opening.as_ref().is_some_and(|opening| opening.tree != tree.identity
-            || opening.node != state.node || Some(opening.rule) != tables.image_size_rule()) {
-            self.opening = None;
-        }
+        if self.opening_pair(tree, state, tables).is_none() { self.opening = None; }
     }
 }
 
