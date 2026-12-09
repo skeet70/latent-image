@@ -233,7 +233,7 @@ place c1 baseDemangled placed (name, rows) = do
         )
     else do
       let found = c1Name : funnels c1 c1Name
-          moved = foldr1 merge [(baseRow row) {rowEvidence = map (\text -> T.pack ("moved from " ++ name ++ ": ") <> text) (rowEvidence (baseRow row))} | row <- rows]
+          moved = foldr1 merge [(baseRow row) {rowEvidence = map (\text -> T.pack ("moved from " ++ name ++ " (base site placeholders quoted): ") <> T.replace "}" ">" (T.replace "{" "<" text)) (rowEvidence (baseRow row))} | row <- rows]
           sites =
             [ (function, transfer, length (filter ((== snd transfer) . snd) (take index list)))
             | function <- found
