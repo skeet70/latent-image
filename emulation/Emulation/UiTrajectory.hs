@@ -684,7 +684,9 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- release cap instead of the bridge's per-class default. After the last key, `shutter` runs the bridge's
 -- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input, then
 -- `power_off` switches POWER OFF and runs to the stock terminal within that many instructions; after it the bridge
--- admits only reads, so it ends the route.
+-- admits only reads, so it ends the route. `paint` fills `[core, address, bytes, byte]` ranges in that core's view
+-- before the segment's first key, below the core's stack pointer when it lies inside; `core_reads`
+-- `[label, core, address, bytes]` are read in that core's view with `reads`.
 data Segment = Segment
   { segmentPhase :: T.Text
   , segmentModeDial :: Maybe ModeDial
@@ -704,6 +706,8 @@ data Segment = Segment
   , segmentShutter :: Bool
   , segmentIdleAfter :: Maybe Integer
   , segmentPowerOff :: Maybe Integer
+  , segmentPaint :: [(Int, Word32, Int, Word8)]
+  , segmentCoreReads :: [(String, Int, Word32, Int)]
   }
 
 instance FromJSON Segment where
@@ -727,6 +731,8 @@ instance FromJSON Segment where
       <*> segment .:? "shutter" .!= False
       <*> segment .:? "idle_after"
       <*> segment .:? "power_off"
+      <*> (mapM coreRange =<< segment .:? "paint" .!= [])
+      <*> (mapM coreWindow =<< segment .:? "core_reads" .!= [])
     unless (all (> 0) (segmentIdleAfter result)) (fail "idle_after must be positive")
     unless (all (\budget -> budget >= 1 && budget <= 4000000000) (segmentPowerOff result)) (fail "power_off must be 1..4000000000 instructions")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
@@ -749,6 +755,17 @@ instance FromJSON Segment where
       window (label, address, len) = do
         start <- either fail pure (readAddress address)
         pure (label, start, len)
+      fixed address = either fail pure (readAddress address) >>= \parsed -> case parsed of
+        FixedAddress value -> pure value
+        RuntimeSymbol _ _ -> fail "paint and core reads take fixed addresses"
+      coreRange (core, address, len, value) = do
+        unless (core `elem` [0, 1 :: Int] && len > 0) (fail "paint needs core 0 or 1 and a nonempty range")
+        start <- fixed address
+        pure (core, start, len, value)
+      coreWindow (label, core, address, len) = do
+        unless (core `elem` [0, 1 :: Int] && len > 0 && len <= 65536) (fail "core reads need core 0 or 1 and 1..65536 bytes")
+        start <- fixed address
+        pure (label, core, start, len)
 
 readAddress :: T.Text -> Either String ReadAddress
 readAddress address = case T.unpack address of

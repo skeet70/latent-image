@@ -47,6 +47,8 @@ module EmulatorUsb
   , emulatorModeDial
   , emulatorCapture
   , emulatorReadMemory
+  , emulatorReadCoreMemory
+  , emulatorPaintCoreMemory
   , emulatorWatchBegin
   , emulatorWatchObservation
   , emulatorExecutionWatchBegin
@@ -893,6 +895,30 @@ emulatorReadMemory emulator address count = do
       bytes <- hexField "bytes" fields
       require (B.length bytes == chunkBytes) "emulator memory read length mismatch"
       pure bytes
+
+-- | Memory as core `core` sees it, so a core-private TCM reads as that core's.
+emulatorReadCoreMemory :: Emulator -> Int -> Word32 -> Int -> IO B.ByteString
+emulatorReadCoreMemory emulator core address count = do
+  require (core `elem` [0, 1] && count > 0 && count <= 65536 && toInteger address + toInteger count <= 0x100000000)
+    "emulator core memory read requires core 0 or 1, an address and 1..65536 bytes"
+  withMVar (emulatorLock emulator) $ \_ -> B.concat <$> mapM readChunk [0,4096..count-1]
+  where
+    readChunk offset = do
+      let chunkBytes = min 4096 (count - offset)
+      fields <- rpcLocked emulator (object ["command" .= String "read-core-memory", "core" .= core
+        , "address" .= (address + fromIntegral offset), "count" .= chunkBytes])
+      bytes <- hexField "bytes" fields
+      require (B.length bytes == chunkBytes) "emulator core memory read length mismatch"
+      pure bytes
+
+-- | Fills a range in core `core`'s view with one byte, stopping below that core's stack pointer when it lies inside;
+-- the reply names the painted end, the stack pointer and the CPSR.
+emulatorPaintCoreMemory :: Emulator -> Int -> Word32 -> Int -> Word8 -> IO Value
+emulatorPaintCoreMemory emulator core address count value = do
+  require (core `elem` [0, 1] && count > 0 && toInteger address + toInteger count <= 0x100000000)
+    "emulator core paint requires core 0 or 1 and a nonempty range"
+  Object <$> rpc emulator (object ["command" .= String "paint-core-memory", "core" .= core, "address" .= address
+    , "count" .= count, "value" .= value])
 
 -- | A guest snapshot the bridge holds in memory under this name: 1..64 lowercase ASCII letters,
 -- digits or '-'.

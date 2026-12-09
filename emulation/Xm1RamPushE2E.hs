@@ -2260,6 +2260,10 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
   before <- readIORef (runnerHits runner)
   let beforeCursor = TraceHitCursor before
   forM_ (segmentModeDial segment) $ \position -> emulatorModeDial emulator position
+  painted <- mapM (\(core, address, count, value) -> do
+      reply <- emulatorPaintCoreMemory emulator core address count value
+      pure (object ["label" .= ("paint" :: String), "core" .= core, "address" .= hexAddress address, "bytes" .= count, "reply" .= reply]))
+    (segmentPaint segment)
   (resume, leadingSources) <- case exit of
     Nothing -> pure (beforeCursor, [])
     Just step -> do
@@ -2304,9 +2308,13 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
       pure (CapturedRead (segmentPhase segment) label bytes,
         object ["label" .= label, "address" .= hexAddress address, "bytes" .= hexBytes bytes]))
     (segmentReads segment)
+  coreWindows <- mapM (\(label, core, address, count) -> do
+      bytes <- emulatorReadCoreMemory emulator core address count
+      pure (object ["label" .= label, "core" .= core, "address" .= hexAddress address, "bytes" .= hexBytes bytes]))
+    (segmentCoreReads segment)
   previousReads <- readIORef (runnerReads runner)
   observationIndex <- length <$> readIORef (runnerObservations runner)
-  let windows = map snd capturedWindows
+  let windows = map snd capturedWindows ++ painted ++ coreWindows
       checks = [(expectedReadLabel expected, Right (expectedReadBytes expected), Nothing) | expected <- segmentReadExpectations segment]
         ++ [(preservedReadLabel preservation, case
               [capturedReadBytes source | source <- previousReads

@@ -488,6 +488,11 @@ enum Request {
     ReleaseContext { segment: Option<ReleaseSegment> },
     ModeDial { position: ModeDialPosition },
     ReadMemory { address: u64, count: usize },
+    /// One core's view, so a core-private TCM reads as that core sees it.
+    ReadCoreMemory { core: usize, address: u64, count: usize },
+    /// Fills `[address, address + count)` in one core's view with `value`, ending below that core's stack
+    /// pointer when it lies inside, so no live frame is overwritten.
+    PaintCoreMemory { core: usize, address: u64, count: usize, value: u8 },
     MediaRead { first: SectorAddress, count: SectorCount },
     NandRead { first: RowAddress, count: RowCount },
     WatchBegin {
@@ -562,6 +567,8 @@ enum RequestKind {
     ReleaseContext,
     ModeDial,
     ReadMemory,
+    ReadCoreMemory,
+    PaintCoreMemory,
     MediaRead,
     NandRead,
     WatchBegin,
@@ -624,6 +631,8 @@ impl Request {
             Request::ReleaseContext { .. } => RequestKind::ReleaseContext,
             Request::ModeDial { .. } => RequestKind::ModeDial,
             Request::ReadMemory { .. } => RequestKind::ReadMemory,
+            Request::ReadCoreMemory { .. } => RequestKind::ReadCoreMemory,
+            Request::PaintCoreMemory { .. } => RequestKind::PaintCoreMemory,
             Request::MediaRead { .. } => RequestKind::MediaRead,
             Request::NandRead { .. } => RequestKind::NandRead,
             Request::WatchBegin { .. } => RequestKind::WatchBegin,
@@ -1538,7 +1547,7 @@ impl Server {
             return Err(self.bridge.machine.failure.as_ref().ok_or("terminal failure disappeared")?.clone());
         }
         let read_only = tail_request || matches!(&request, Request::List | Request::TraceHits { .. }
-            | Request::ImageInputFingerprint { .. } | Request::ReadMemory { .. } | Request::MediaRead { .. } | Request::NandRead { .. }
+            | Request::ImageInputFingerprint { .. } | Request::ReadMemory { .. } | Request::ReadCoreMemory { .. } | Request::MediaRead { .. } | Request::NandRead { .. }
             | Request::WatchState | Request::PreservationState | Request::MediaState | Request::NandExport { .. }
             | Request::BackupExport { .. } | Request::UiState);
         let read_only = read_only || matches!(request, Request::JpegObservationBegin(_) | Request::JpegObservationDrain(_));
@@ -1876,6 +1885,25 @@ impl Server {
                     return Err("read-memory requires an address and 1..4096 bytes".into());
                 }
                 json!({"bytes": encode_hex(&self.bridge.machine.read(address, count)?)})
+            }
+            Request::ReadCoreMemory { core, address, count } => {
+                if !(1..=MAX_READ).contains(&count) || address.checked_add(count as u64).is_none_or(|end| end > 1 << 32) {
+                    return Err("read-core-memory requires an address and 1..4096 bytes".into());
+                }
+                let mut bytes = vec![0; count];
+                self.bridge.machine.session.board.read_memory(core, address, &mut bytes)?;
+                json!({"core": core, "bytes": encode_hex(&bytes)})
+            }
+            Request::PaintCoreMemory { core, address, count, value } => {
+                let end = address.checked_add(count as u64).filter(|end| *end <= 1 << 32)
+                    .ok_or("paint-core-memory range leaves the address space")?;
+                let sp = self.bridge.machine.session.board.read_register(core, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::R(13)))?;
+                let painted_end = if (address..end).contains(&sp) { sp & !3 } else { end };
+                if painted_end > address {
+                    self.bridge.machine.session.board.write_memory(core, address, &vec![value; (painted_end - address) as usize])?;
+                }
+                json!({"core": core, "address": address, "painted_end": painted_end, "sp": sp,
+                    "cpsr": self.bridge.machine.session.board.read_register(core, fujimod_emulator_cpu::Register::Arm32(fujimod_emulator_cpu::arm::Register::Cpsr))?})
             }
             Request::MediaRead { first, count } => {
                 let read = self.bridge.machine.read_media(first, count)?;

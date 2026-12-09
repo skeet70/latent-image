@@ -30,7 +30,7 @@ mod time_interface;
 
 const CONTEXT_HIT_LIMIT: usize = 500_000;
 
-const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
+const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] [--sd-card-image CARD] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
 const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
@@ -2019,7 +2019,7 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     while let Some(flag) = arguments.next() {
         let name = flag.to_str().ok_or(USAGE)?.to_owned();
         let value = arguments.next().ok_or(USAGE)?;
-        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat", "--idle"].contains(&name.as_str()), USAGE)?;
+        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat", "--idle", "--sd-card-image"].contains(&name.as_str()), USAGE)?;
         require(paths.insert(name, PathBuf::from(value)).is_none(), USAGE)?;
     }
     for name in REQUIRED {
@@ -2168,6 +2168,12 @@ fn drive() -> Result<(), String> {
         CommittedImage::parse(bytes)?.apply_owned(&mut session, &document.nand, run::nand_base(&document, &flash)?.as_ref())?;
     }
     let mut machine = Machine::new(document, session)?;
+    let mut card_binding = None;
+    if let Some(path) = paths.get("--sd-card-image") {
+        let card = fujimod_xm1::bridge::load_card(&run_bytes, path, fujimod_xm1::sd_host::Backing::Sparse)?;
+        card_binding = Some(Binding { path: path.clone(), sha256: card.image.sha256.clone() });
+        machine.insert_card(card)?;
+    }
     let mut substitution = sd_image.as_ref().map(|image| Substitution::begin(&mut machine, image)).transpose()?;
     let mut checkpoint = None;
     let context = context_bytes.as_deref().map(|bytes| ContextHistory::new(bytes, &output,
@@ -2362,7 +2368,7 @@ fn drive() -> Result<(), String> {
         .map_err(|error| format!("SD RAM image receipt: {error}"));
     let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error).or(sd_end.err());
     let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, schedule_binding,
-        cycle_binding, preparation_binding, context_binding, diagnostic_binding, committed_binding, installed_binding, Some(executable_binding)]
+        cycle_binding, preparation_binding, context_binding, diagnostic_binding, committed_binding, installed_binding, card_binding, Some(executable_binding)]
         .into_iter().flatten().collect();
     let report = Report {
         schema: if census.diagnostic.is_some() { 6 } else { 5 },
