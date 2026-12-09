@@ -12,6 +12,7 @@ import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import Replacement.FixedImage.Layout
+import Replacement.FixedImage.LensPolicy (LensPolicy(..), Marker(..), lensPolicy)
 import Replacement.FixedImage.Record
 import Replacement.RtosOwnFirst.Regions (GuestAddress(..), domainLabel, domainLoaderId, domains)
 import Replacement.RtosPlatform.Artifact (containedLoader)
@@ -101,14 +102,9 @@ main = do
         inverse <- either H.failH pure (U.rebuildContainer staged restored)
         preRecord <- H.readRegular (64 * 1024 * 1024) stagedPath
         H.ensure (inverse == preRecord) "fixed record and loader entry staging is not invertible"
-        lensSafety <- case filter ((== "XM1_REQUIRES_LENS_SAFETY_CONTRACT") . F.symbolName) symbols of
-          [] -> pure False
-          [marker] -> do
-            let offset = toInteger (F.symbolAddress marker) - toInteger (imageBase + headerBytes)
-            H.ensure (F.symbolSize marker == 4 && offset >= 0 && offset + 4 <= toInteger (B.length body)) "lens safety marker leaves fixed body"
-            H.ensure (U.word32At body (fromInteger offset) == 1) "invalid lens safety marker"
-            pure True
-          _ -> H.failH "duplicate lens safety marker"
+        policy <- either H.failH pure (lensPolicy (imageBase + headerBytes) body
+          [Marker (F.symbolName symbol) (F.symbolAddress symbol) (F.symbolSize symbol) | symbol <- symbols])
+        let emulatorOnly = policy == EmulatorOnlyImage
         B.writeFile output candidate
         written <- H.readRegular (64 * 1024 * 1024) output
         H.ensure (written == candidate) "candidate readback differs"
@@ -122,7 +118,8 @@ main = do
         B.writeFile (output ++ ".json") (L.toStrict (encode (object
           [ "status" .= ("staged" :: String), "body_sha256" .= bodyDigest, "dat_sha256" .= candidateDigest
           , "body_bytes" .= B.length body, "record_bytes" .= B.length record, "build_id" .= build
-          , "emulator_only" .= lensSafety, "lens_safety_contract_required" .= lensSafety
+          , "emulator_only" .= emulatorOnly, "lens_safety_contract_required" .= emulatorOnly
+          , "lens_absent_only" .= (policy == LensAbsentOnlyImage)
           , "publication_words" .= length publications, "loader_entry_words" .= length entries
           , "record_inverse_equal" .= True
           ])))
