@@ -2,6 +2,7 @@
 use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::SectorIo,
     filesystem_worker::{completion::ClientStatus, FileCompletion, PlaybackDispatchOwner},
     media_parser::{MediaError, PlaybackReadError}, playback_browse::{DcfError, DcfObjectKey, MountedPhotoPlayback, PhotoReadOperation}};
+use render_commands::{context::{GraphicsContext, OutputBatch, OutputMode, RenderOutputError}, raster::{RasterError, RgbRaster}};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 mod scan;
 
@@ -58,4 +59,32 @@ pub fn decode_selected_jpeg<I: SectorIo>(play: &mut MountedPhotoPlayback<'_, '_,
     let mut rgb = buffer(rgb_len)?;
     decoder.decode_into(&mut rgb).map_err(|_| Error::Malformed)?;
     Ok(DecodedJpeg { path, object, width, height, rgb })
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueueError { Decode(Error), Raster(RasterError), Render(RenderOutputError<RasterError>) }
+
+/// The exact decoded member and queued output batch. A queue is not a
+/// presentation receipt; the graphics context still requires its real latches.
+#[derive(Debug, Eq, PartialEq)]
+pub struct QueuedPhoto { path: MediaPath, object: DcfObjectKey, dimensions: (u16, u16), batch: OutputBatch }
+impl QueuedPhoto {
+    pub fn path(&self) -> &MediaPath { &self.path }
+    pub fn object(&self) -> DcfObjectKey { self.object }
+    pub fn dimensions(&self) -> (u16, u16) { self.dimensions }
+    pub fn batch(&self) -> OutputBatch { self.batch }
+}
+
+/// Explicit logical software containment of a selected JPEG. Decode and close
+/// the member before acquiring any drawing buffer.
+pub fn queue_selected_jpeg<I: SectorIo>(play: &mut MountedPhotoPlayback<'_, '_, I>, requested: &MediaPath,
+    issuer: &PlaybackDispatchOwner, limits: Limits, admit: impl FnMut(PhotoReadOperation) -> bool,
+    graphics: &mut GraphicsContext, mode: OutputMode) -> Result<QueuedPhoto, QueueError> {
+    graphics.require_output(mode).map_err(|error| QueueError::Render(RenderOutputError::Context(error)))?;
+    let decoded = decode_selected_jpeg(play, requested, issuer, limits, admit).map_err(QueueError::Decode)?;
+    let (width, height) = decoded.dimensions();
+    let raster = RgbRaster::new(u32::from(width), u32::from(height), decoded.rgb8()).map_err(QueueError::Raster)?;
+    let batch = graphics.render_contained_rgb(mode, raster).map_err(QueueError::Render)?;
+    let (path, object, dimensions) = decoded.into_identity();
+    Ok(QueuedPhoto { path, object, dimensions, batch })
 }

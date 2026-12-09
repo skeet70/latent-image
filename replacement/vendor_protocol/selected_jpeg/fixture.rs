@@ -1,8 +1,13 @@
 use std::{cell::Cell, env, fs};
-use xm1_selected_jpeg::{decode_selected_jpeg, Error, Limits};
+use xm1_selected_jpeg::{decode_selected_jpeg, queue_selected_jpeg, Error, Limits, QueueError, QueuedPhoto};
 use xm1_vendor_protocol::{filesystem_catalog::{Drive, MediaPath}, filesystem_format::{FormatError, Sector, SectorCount},
     filesystem_mount::mount_fat16, filesystem_runtime::{HostVolume, SectorIo}, filesystem_worker::{PlaybackDispatchOwner, SectorFileWorker},
     media_parser::{MediaError, PlaybackReadError}, playback_browse::{DcfError, DcfObjectKey, Direction, MountedPhotoPlayback, PhotoReadOperation}};
+use render_commands::{PANEL_BYTES, SurfaceId, context::{ContextError, GraphicsContext, OutputMode, RenderOutputError},
+    publisher::{CloseState, ContextId, Publisher, SubmissionError}};
+#[path = "../../render_commands/src/test_buffers.rs"]
+mod test_buffers;
+use test_buffers::StaticBuffers;
 
 #[derive(Default)]
 struct Probe { refuse_read: Cell<bool>, refuse_close: Cell<bool>, flushes: Cell<usize>, refused: Cell<usize> }
@@ -21,6 +26,38 @@ impl SectorIo for Volume<'_, '_> {
     }
 }
 fn path(name: &str) -> MediaPath { MediaPath::parse(&format!("A:/DCIM/100_FUJI/{name}")).unwrap() }
+fn install_surface(graphics: &mut GraphicsContext, surface: SurfaceId, identity: u64, buffers: [&'static mut [u8]; 2]) {
+    let [first, second] = buffers;
+    graphics.install(Publisher::new(ContextId::new(identity).unwrap(), surface, first, second).unwrap()).ok().unwrap();
+}
+fn present(graphics: &mut GraphicsContext, photo: &QueuedPhoto, expected: &[u8], size: usize) {
+    let batch = photo.batch();
+    let [Some(panel), Some(wide)] = batch.frames() else { panic!("missing output") };
+    assert_eq!(graphics.take_output_presented(), None);
+    for (member, width, height, pillar) in [(panel, 720, 480, 120), (wide, 960, 544, 208)] {
+        graphics.submit_member(batch, member, |actual, pixels| {
+            assert_eq!(actual, member);
+            assert_eq!(pixels.len(), width * height * 4);
+            for (i, color) in pixels.chunks_exact(4).enumerate() {
+                let (x, y) = (i % width, i / width);
+                if x < pillar || x >= width - pillar {
+                    assert_eq!(color, [0,0,0,255]);
+                } else {
+                    let source = (y * size / height * size + (x - pillar) * size / height) * 3;
+                    assert_eq!(&color[..3], &expected[source..source+3]);
+                    assert_eq!(color[3], 255);
+                }
+            }
+            Ok::<_, SubmissionError<()>>(())
+        }).unwrap().unwrap();
+    }
+    graphics.acknowledge(wide.surface, wide.frame).unwrap();
+    assert_eq!(graphics.take_output_presented(), None);
+    assert!(graphics.acknowledge(panel.surface, wide.frame).is_err());
+    graphics.acknowledge(panel.surface, panel.frame).unwrap();
+    assert_eq!(graphics.take_output_presented().unwrap().batch, batch);
+    assert_eq!(graphics.take_output_presented(), None);
+}
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     let mut medium = fs::read(&args[0]).unwrap();
@@ -38,6 +75,16 @@ fn main() {
     let jpg = |n| path(&format!("DSCF{n:04}.JPG"));
     let frame = decode_selected_jpeg(&mut play,&jpg(1),&issuer,Limits::default(), |_| true).unwrap();
     assert_eq!((frame.path(),frame.object(),frame.dimensions(),frame.rgb8()), (&jpg(1),key(1),(16,16),&a[..]));
+    let mut graphics = GraphicsContext::new();
+    static PANEL: StaticBuffers = StaticBuffers::new(0x8d);
+    static WIDE: StaticBuffers<{960 * 544 * 4}> = StaticBuffers::new(0x8d);
+    install_surface(&mut graphics, SurfaceId::Osd, 11, PANEL.take());
+    assert_eq!(queue_selected_jpeg(&mut play,&jpg(1),&issuer,Limits::default(), |_| panic!("missing surface read"),
+        &mut graphics,OutputMode::PanelAndWide).unwrap_err(),QueueError::Render(RenderOutputError::Context(ContextError::MissingSurface)));
+    install_surface(&mut graphics, SurfaceId::Stage3, 12, WIDE.take());
+    let first = queue_selected_jpeg(&mut play,&jpg(1),&issuer,Limits::default(), |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap();
+    assert_eq!((first.path(),first.object(),first.dimensions()),(&jpg(1),key(1),(16,16)));
+    present(&mut graphics,&first,&a,16);
     assert!(matches!(decode_selected_jpeg(&mut play,&jpg(2),&issuer,Limits::default(), |_| panic!("foreign member opened")),Err(Error::Selection(DcfError::NotPhotoMember))));
     assert_eq!(play.step(Direction::Next).unwrap().unwrap().key, key(2));
     assert_eq!(decode_selected_jpeg(&mut play,&path("DSCF0002.RAF"),&issuer,Limits::default(), |_| panic!("RAF member opened")).unwrap_err(), Error::NotJpeg);
@@ -45,6 +92,20 @@ fn main() {
     let decode = |play: &mut MountedPhotoPlayback<'_, '_, Volume<'_, '_>>, limits| decode_selected_jpeg(play,&path("dscf0002.jpg"),&issuer,limits, |_| true);
     let frame = decode(&mut play,exact).unwrap();
     assert_eq!((frame.path(),frame.object(),frame.dimensions(),frame.rgb8()), (&jpg(2),key(2),(32,32),&b[..]));
+    let second = queue_selected_jpeg(&mut play,&path("dscf0002.jpg"),&issuer,exact, |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap();
+    assert_eq!((second.path(),second.object(),second.dimensions()),(&jpg(2),key(2),(32,32)));
+    present(&mut graphics,&second,&b,32);
+    let saved_states = [SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states());
+    let mut queue_reads = 0;
+    let refused = queue_selected_jpeg(&mut play,&jpg(2),&issuer,exact, |op| {
+        if op == PhotoReadOperation::Read { queue_reads += 1; } queue_reads < 2
+    },&mut graphics,OutputMode::PanelAndWide);
+    assert_eq!(refused.unwrap_err(),QueueError::Decode(Error::Read(MediaError::Playback(PlaybackReadError::Cancelled))));
+    probe.refuse_close.set(true);
+    let refused = queue_selected_jpeg(&mut play,&jpg(2),&issuer,exact, |_| true,&mut graphics,OutputMode::PanelAndWide);
+    assert!(matches!(refused,Err(QueueError::Decode(Error::Read(MediaError::Playback(PlaybackReadError::Status{read_count:None,..}))))));
+    assert_eq!([SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states()),saved_states);
+    assert_eq!(graphics.take_output_presented(),None);
     assert_eq!(decode(&mut play,Limits { rgb_bytes:b.len()-1,..exact }).unwrap_err(),Error::Limit);
     assert_eq!(decode_selected_jpeg(&mut play,&jpg(2),&issuer,Limits {compressed_bytes:count-1,..exact}, |_| panic!("over-limit member opened")).unwrap_err(),Error::Limit);
     let mut reads = 0;
@@ -64,6 +125,17 @@ fn main() {
     for (n,error) in [(3, Error::Malformed),(4, Error::Malformed),(5, Error::Unsupported),(6, Error::Limit)] {
         assert_eq!(play.step(Direction::Next).unwrap().unwrap().key,key(n));
         assert_eq!(decode_selected_jpeg(&mut play,&jpg(n),&issuer,Limits::default(), |_| true).unwrap_err(),error);
+        assert_eq!(queue_selected_jpeg(&mut play,&jpg(n),&issuer,Limits::default(), |_| true,&mut graphics,OutputMode::PanelAndWide).unwrap_err(),QueueError::Decode(error));
+        assert_eq!([SurfaceId::Osd,SurfaceId::Stage3].map(|s| graphics.surface(s).unwrap().states()),saved_states);
     }
     println!("selected full JPG: two exact independent RGB rasters; grouped member identity; byte/geometry caps; early EOI, missing EOI, progressive, cancelled read, provider read and final close refusals");
+    let [Some(panel),Some(wide)] = second.batch().frames() else { panic!("dual output lost") };
+    assert_eq!(graphics.close(),CloseState::Pending);
+    graphics.acknowledge_detached(panel.surface,panel.frame.context()).unwrap();
+    assert_eq!(graphics.close_state(),CloseState::Pending);
+    graphics.acknowledge_detached(wide.surface,wide.frame.context()).unwrap();
+    assert_eq!(graphics.close_state(),CloseState::Released);
+    assert!(graphics.release(panel.surface).is_ok());
+    assert!(graphics.release(wide.surface).is_ok());
+    println!("mounted selected JPG logical dual-output: both independent RGB rasters queued intact, exact two-latch receipts and refusals preserve prior surfaces");
 }
