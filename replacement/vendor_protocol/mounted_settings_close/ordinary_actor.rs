@@ -97,6 +97,7 @@ struct Menu {
     writes: Vec<(value::PropertyId, value::ChoiceCode, PersistedPropertyWriteResult)>,
     notifications: Vec<picker::NotifyCode>,
     effects: usize,
+    row_override: Option<(MenuClass, RowToken, RowState)>,
     reject_stage: bool,
 }
 fn size_pair(size: u32, aspect: u32) -> value::ImageSizePair {
@@ -107,7 +108,7 @@ impl Default for Menu {
         // Explicit initialized fixture inputs; neither comes from a settings read or cursor lookup.
         Self { working: Some(size_pair(0, 1)), applied: Some(size_pair(0, 1)), pending: None,
             quality: QualityLane::default(), posts: Vec::new(), writes: Vec::new(), notifications: Vec::new(),
-            effects: 0, reject_stage: false }
+            effects: 0, row_override: None, reject_stage: false }
     }
 }
 impl EngineServices for Menu {
@@ -115,9 +116,9 @@ impl EngineServices for Menu {
         assert!(!self.reject_stage, "refused metadata must not enter the menu engine");
         assert!(!matches!(effect, Effect::PropertyWrite { .. } | Effect::StoreBeyondBlock { .. }));
     }
-    fn availability(&mut self, _: &EngineState, _: MenuClass, _: RowToken) -> RowState {
+    fn availability(&mut self, _: &EngineState, class: MenuClass, token: RowToken) -> RowState {
         assert!(!self.reject_stage);
-        RowState::OFFERED
+        self.row_override.filter(|&(c, t, _)| (c, t) == (class, token)).map_or(RowState::OFFERED, |(_, _, state)| state)
     }
     fn initial_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, _: MenuClass) -> Option<RowToken> { None }
     fn memory_word(&mut self, address: u32) -> u32 { panic!("unexpected external word {address:#x}") }
@@ -153,9 +154,6 @@ impl MountedPickerPort for Menu {
     fn image_size_chooser_pair(&self) -> Option<value::ImageSizePair> { self.working }
     fn applied_image_size(&self) -> Option<value::ImageSizePair> { self.applied }
     fn applied_quality(&self) -> Option<AppliedQuality> { self.quality.applied }
-    fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
-        selection.class == CLASS && mode == controller::ValueMode::Three
-    }
     fn post_value(&mut self, post: controller::ValuePost) {
         assert!(!self.reject_stage);
         self.posts.push(post);
@@ -259,13 +257,18 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
     use ordinary_render_fixture::blocked;
     let original = storage as *mut _;
     chooser_control(storage, worker);
-    {
+    for unavailable in [RowState::HIDDEN, RowState::DISABLED] {
         let mut history = [[0; 76]; 64];
         let mut count = BufferedCount(0);
         let mut ports = Ports::default();
+        let menu = Menu { working: Some(size_pair(0, 2)), row_override: Some((CLASS, RowToken::new(2), unavailable)), ..Menu::default() };
         let app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
-            Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+            menu, EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
             OrdinaryRenderer::new(GraphicsContext::new()), &mut ports).unwrap();
+        // Mode 3 admits the landed token, not the unavailable chooser candidate.
+        assert_eq!(app.selection().unwrap().token, RowToken::new(1));
+        assert_eq!(app.retained_port().posts, [controller::ValuePost { property: SIZE, token: value::RowToken::new(1) }]);
+        assert!(app.retained_port().pending.is_none());
         let retired = app.begin_retirement();
         assert_eq!(retired.close_state(), CloseState::Released);
         let returned = retired.try_finish().unwrap_or_else(|_| panic!("genuinely empty admission must retire"));
@@ -475,17 +478,25 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
     let bad_size = value::PropertyId::new(u16::MAX);
     let invalid_size = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: bad_size, aspect_property: ASPECT }));
     let invalid_aspect = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: SIZE, aspect_property: bad_size }));
+    let relabelled = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: QUALITY, aspect_property: ASPECT }));
     let missing_rule = value::ValueTables::new(&[], &[], None);
     let backing = *storage.backend_ref().live();
     let requests = settings::retained_requests(storage);
     for (tables, node) in [(&TABLES, picker::PickerNode { property: picker::PropertyId(1), ..PICKER }),
         (&invalid_size, picker::PickerNode { property: picker::PropertyId(bad_size.get()), ..PICKER }),
+        (&relabelled, picker::PickerNode { property: picker::PropertyId(QUALITY.get()), ..PICKER }),
         (&invalid_aspect, PICKER), (&missing_rule, PICKER)] {
         let refused = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(tables, node),
             Menu { reject_stage: true, ..Menu::default() }, EarlyApplicationBuffer { slots: &mut history, count: &mut count },
             dispatcher(), Transport::default(), OrdinaryRenderer::new(GraphicsContext::new()), &mut ports);
         assert!(matches!(refused, Err(RejectedEntry { reason: EntryRefusal::WrongPicker, .. })));
     }
+    let hidden_parent = Menu { row_override: Some((MenuClass::new(5), RowToken::new(0xf6), RowState::HIDDEN)), ..Menu::default() };
+    let refused = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
+        hidden_parent, EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+        OrdinaryRenderer::new(GraphicsContext::new()), &mut ports);
+    assert!(matches!(refused, Err(RejectedEntry { reason: EntryRefusal::Rejected(StageKind::Open), .. })));
+    drop(refused);
     assert_eq!(storage.backend_ref().live(), &backing);
     assert_eq!(settings::retained_requests(storage), requests);
     assert_eq!(ports.requested, 0);

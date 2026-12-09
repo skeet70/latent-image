@@ -226,6 +226,7 @@ impl controller::Services for Services<'_, '_> {
     fn read_live(&mut self, property: value::PropertyId) -> value::ChoiceCode {
         value::ChoiceCode::new(live(self.storage, property))
     }
+    // Injected controller policy: exercises query ordering and refusal independently of the mounted 0xf6 rule.
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
         self.events.push(Event::Eligibility(mode, selection));
         selection.class == CLASS && self.allowed == Some(mode)
