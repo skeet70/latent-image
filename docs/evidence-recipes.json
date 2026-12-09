@@ -13277,5 +13277,49 @@
         "expected": 8
       }
     ]
+  },
+  {
+    "id": "E-PORTABLE-IMAGE-SIZE-ELIGIBILITY",
+    "claim": "The exact composed ordinary size mode gate passed on {{targets}} uncached host targets. The admitted mounted IMAGE SIZE class (0xf6) now owns its first mode-three value eligibility response; the mounted port no longer vetoes the landed selection. A rule with a different class is refused before opening. The same engine still owns offered-row admission and movement; hidden or disabled row controls land the actual offered token without a configuration submission, and rejection of a hidden parent emits no settings write or render request. The generic modal controller retains ordered eligibility queries for other contexts. BACK, exact stored assignment, and separately delivered pending configuration release remain independent.",
+    "scope": "Host-source mounted ordinary IMAGE SIZE lane at {{source_commit}}, with explicit retained data and effects; no broad mode-three rule over other classes.",
+    "notes": "A successful software mode predicate is not a row-availability, controller-release, physical-input or presentation receipt. Source claim is not linked runtime qualification.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PortableOwnershipIntegration/runs/20261209T083448Z-portable-size-eligibility-final/result/check.log"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T083448Z-portable-size-eligibility-final/result/verdict.json",
+        "pointer": [
+          "firmware_sha256"
+        ],
+        "expected": null
+      },
+      {
+        "name": "verdict",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T083448Z-portable-size-eligibility-final/result/verdict.json",
+        "pointer": [
+          "verdict"
+        ],
+        "expected": "passed"
+      },
+      {
+        "name": "source_commit",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T083448Z-portable-size-eligibility-final/run.json",
+        "pointer": [
+          "commit"
+        ],
+        "expected": "091cebfe90467657945aafe6a7ac5db860844bcc"
+      },
+      {
+        "name": "targets",
+        "path": "private-data/scratch/PortableOwnershipIntegration/runs/20261209T083448Z-portable-size-eligibility-final/result/check.log",
+        "operation": "decimal-between",
+        "prefix": "Executed ",
+        "suffix": " out of 4 tests: 4 tests pass.",
+        "expected": 4
+      }
+    ]
   }
 ]
