@@ -1,0 +1,111 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+_SOURCES = ["src/target.rs", "src/tests.rs"]
+
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_trace",
+    data = _SOURCES,
+    out = "arm/libxm1_trace.rlib",
+)
+
+xm1_rust_host_rlib(
+    name = "host",
+    src = "src/lib.rs",
+    crate_name = "xm1_trace",
+    data = _SOURCES,
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_trace",
+    data = _SOURCES,
+)
+
+rust_source_boundary_test(
+    name = "unsafe-boundary-check",
+    declaration = "unsafe-boundary.json",
+    srcs = glob(["src/**/*.rs"]),
+)
+
+# Synthetic captures for the tool tests, written by the crate's own host writer (fixture.rs).
+genrule(
+    name = "fixtures",
+    srcs = ["fixture.rs", ":host"],
+    outs = ["fixture-emulator.bin", "fixture-body.bin", "fixture-overflow.bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=bin --crate-name=trace_fixture --extern=xm1_trace=$(location :host) -Ldependency=$$(dirname $(location :host)) $(location fixture.rs) -o $(@D)/trace-fixture && $(@D)/trace-fixture $(@D)",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    testonly = True,
+)
+
+haskell_library(
+    name = "trace-lib",
+    srcs = [
+        "Replacement/Trace/Compare.hs",
+        "Replacement/Trace/Decode.hs",
+        "Replacement/Trace/Layout.hs",
+        "Replacement/Trace/Plan.hs",
+    ],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+        "//host:first-stage",
+        "//recovery:sd-ram-image",
+        "//replacement/fixed_image:contract",
+        "//replacement/shim_check:shim-catalog",
+    ],
+)
+
+haskell_binary(
+    name = "trace-tool",
+    srcs = ["TraceMain.hs"],
+    main_file = "TraceMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":trace-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:first-stage",
+    ],
+)
+
+haskell_test(
+    name = "tool-tests",
+    size = "small",
+    srcs = ["ToolTests.hs"],
+    main_file = "ToolTests.hs",
+    args = [
+        "$(rootpath :fixture-emulator.bin)",
+        "$(rootpath :fixture-body.bin)",
+        "$(rootpath :fixture-overflow.bin)",
+    ],
+    data = [":fixture-emulator.bin", ":fixture-body.bin", ":fixture-overflow.bin"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":trace-lib",
+        "//emulation:case-sha256",
+        "//host:aeson",
+        "//host:base",
+        "//host:containers",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:first-stage",
+        "//host:vector",
+        "//replacement/fixed_image:contract",
+    ],
+)

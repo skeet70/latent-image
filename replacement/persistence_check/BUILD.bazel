@@ -1,0 +1,105 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+load("//replacement/fixed_image:layout.bzl", "layout_files")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_staticlib")
+
+package(default_visibility = ["//visibility:public"])
+
+# Body-B candidate C1's persistence inventory as a link-time check (brief §4.2,
+# private-data/scratch/C1Writers/writers.md).
+haskell_library(
+    name = "persistence-check-lib",
+    srcs = ["Replacement/PersistenceCheck.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host/firmware:bank-allowlist",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+    ],
+)
+
+haskell_binary(
+    name = "persistence-check",
+    srcs = ["CheckMain.hs"],
+    main_file = "CheckMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":persistence-check-lib",
+        "//host/firmware:bank-allowlist",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+# One link per reference shape: `refused` keeps the dead backup-write stub, every other one adds
+# an unrefused writer reference.
+_CONTROLS = {
+    "refused": "control.ld",
+    "stub-call": "control.ld",
+    "linker-symbol": "control.ld",
+    "literal": "control.ld",
+    "veneer": "control-far.ld",
+}
+
+[
+    xm1_rust_staticlib(
+        name = "control-" + control + "-rust",
+        src = "control.rs",
+        crate_name = "persistence_control",
+        rustc_flags = ([] if control == "refused" else ["--cfg", "control_" + control.replace("-", "_")]),
+        testonly = True,
+    )
+    for control in _CONTROLS
+]
+
+[
+    xm1_rust_elf(
+        name = "control-" + control,
+        rust_staticlib = ":control-" + control + "-rust",
+        asm_srcs = ["//replacement/property_service:storage-boundary.S"],
+        link_script = link_script,
+        link_includes = ["control-imports.ld"],
+        entry = "xm1_control_entry",
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs"],
+        testonly = True,
+    )
+    for control, link_script in _CONTROLS.items()
+]
+
+_CHECK_TEST_DEPS = [
+    ":persistence-check-lib",
+    "//host/firmware:bank-allowlist",
+    "//host:base",
+    "//host:bytestring",
+]
+
+haskell_test(
+    name = "persistence-check-controls",
+    size = "small",
+    srcs = ["CheckTests.hs"],
+    main_file = "CheckTests.hs",
+    args = ["controls", "$(rootpath //replacement/saclac:saclac-image.elf)"] + ["$(rootpath :control-%s.elf)" % control for control in ["refused", "stub-call", "linker-symbol", "literal", "veneer"]],
+    data = ["//replacement/saclac:saclac-image.elf"] + [":control-%s.elf" % control for control in _CONTROLS],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = _CHECK_TEST_DEPS,
+)
+
+# The C1 bank under its layout: a relink that adds an unrefused writer reference fails here.
+layout_files(
+    name = "c1-image",
+    layout = "c1",
+    srcs = ["//replacement/saclac:saclac-image-c1.elf"],
+)
+
+haskell_test(
+    name = "persistence-check-c1",
+    size = "small",
+    srcs = ["CheckTests.hs"],
+    main_file = "CheckTests.hs",
+    args = ["c1", "$(rootpath :c1-image)"],
+    data = [":c1-image"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = _CHECK_TEST_DEPS,
+)

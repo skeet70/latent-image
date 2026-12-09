@@ -14,6 +14,8 @@ pub static XM1_SACLAC_SELECTION_HALT: SelectionHalt = SelectionHalt { halted: At
 pub fn halt(sender: u32) -> ! {
     XM1_SACLAC_SELECTION_HALT.sender.store(sender, Ordering::Relaxed);
     XM1_SACLAC_SELECTION_HALT.halted.store(true, Ordering::Release);
+    #[cfg(xm1_c1)]
+    xm1_trace::halt(0x0403, 0, 0, sender);
     stop(sender)
 }
 

@@ -454,3 +454,49 @@ fn outside_task_writes_apply_and_report_the_missing_context() {
         assert_eq!(backing.driver().effects().filter(|effect| matches!(effect, Effect::Diagnostic(BackupDiagnostic::OutsideTask))).count(), 2);
     });
 }
+
+#[cfg(xm1_c1)]
+fn backup_refusals_since(since: usize) -> std::vec::Vec<xm1_trace::Record> {
+    let mut records = std::vec::Vec::new();
+    xm1_trace::XM1_TRACE.read(0, |entry| if entry.record.kind == xm1_trace::Kind::PersistRefused as u8 && matches!(entry.record.site, BACKUP_WRITE_SITE | CUSTOM_REFRESH_SITE) { records.push(entry.record) });
+    records.split_off(since)
+}
+
+#[cfg(xm1_c1)]
+#[test]
+fn c1_refused_backup_writes_never_reach_the_device_and_record_each_header_byte() {
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serial = SERIAL.lock().unwrap();
+    let mut live = [0x11; BACKING_BYTES];
+    let mut shadow = [0x22; HEADER_BYTES];
+    let keys: [BackupKey; HEADER_BYTES] = core::array::from_fn(|index| BackupKey(0x0f + index as u16));
+    let residue = [0; EXPORT_RESIDUE_BYTES];
+    let mut backing = SharedBacking::new(&mut live, &mut shadow, &keys, &residue, RefusedBackupWrites::wrap(Driver::new()));
+    let since = backup_refusals_since(0).len();
+    let source: [u8; HEADER_BYTES] = core::array::from_fn(|index| 0x40 + index as u8);
+    let outcome = backing.write_header(&source);
+    // The caller's view is stock's: the request succeeds and each synchronised byte carries the
+    // device's failure status.
+    assert_eq!(outcome.request, RequestOutcome::success());
+    let header: [u8; HEADER_BYTES] = backing.live()[..HEADER_BYTES].try_into().unwrap();
+    assert_eq!(&header[..15], &source[..15]);
+    for (index, observation) in outcome.synchronized.iter().enumerate() {
+        assert_eq!(*observation, Some(DriverObservation { position: HeaderPosition(index as u8), key: keys[index], value: BackupValue(header[index]), status: BACKUP_REFUSED }));
+    }
+    let records = backup_refusals_since(since);
+    let expected: std::vec::Vec<[u32; 2]> = (0..HEADER_BYTES).map(|index| [xm1_trace::persist_word(xm1_trace::persist::PROGRAM, BACKUP_RECORD_KIND, 0, 1), u32::from(keys[index].0) << 8 | u32::from(header[index])]).collect();
+    assert_eq!(records.iter().map(|record| record.words).collect::<std::vec::Vec<_>>(), expected);
+    // The custom block's refresh is refused as well.
+    let since = backup_refusals_since(0).len();
+    let custom = [0x5a; CUSTOM_BYTES];
+    assert_eq!(backing.import(BackingRange::new(0x140, CUSTOM_BYTES as u32), &custom).status, BackingStatus::Success);
+    let records = backup_refusals_since(since);
+    assert_eq!(records.len(), 1);
+    assert_eq!((records[0].site, records[0].words), (CUSTOM_REFRESH_SITE, [xm1_trace::persist_word(xm1_trace::persist::PROGRAM, BACKUP_RECORD_KIND, 0, CUSTOM_BYTES as u32), 0x140]));
+    // The device saw no write and no refresh; the semaphore and request status still went through it.
+    let effects: std::vec::Vec<Effect> = backing.driver().driver().effects().collect();
+    assert!(!effects.iter().any(|effect| matches!(effect, Effect::Write(..) | Effect::Refresh(_))));
+    assert_eq!(effects.iter().filter(|effect| matches!(effect, Effect::Acquire(BackupSemaphore::Settings))).count(), 2);
+    assert_eq!(effects.iter().filter(|effect| matches!(effect, Effect::Release(BackupSemaphore::Settings))).count(), 2);
+    assert!(effects.contains(&Effect::Status(RequestStatus::Success)));
+}

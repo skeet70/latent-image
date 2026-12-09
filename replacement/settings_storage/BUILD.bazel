@@ -1,5 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_debuginfo_cmd", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_rlib_genrule", "xm1_rust_staticlib")
 load(":storage_controls.bzl", "BANK_STORAGE_CONTROLS", "PROPERTY_STORAGE_CONTROLS", "PROPERTY_STORAGE_VARIANTS", _CUSTOM_ORACLE_DEFECTS = "CUSTOM_ORACLE_DEFECTS", _CUSTOM_VARIANTS = "CUSTOM_STORAGE_VARIANTS")
 load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 
@@ -22,12 +22,13 @@ _CORE_DEFECTS = [
 ]
 
 [
-    genrule(
+    xm1_rust_rlib_genrule(
         name = "property-core" + ("-" + defect.replace("_", "-") if defect else ""),
         srcs = ["src/lib.rs", "//replacement/kernel:arm"] + _RUST_DATA,
         outs = [(defect + "/" if defect else "") + "libxm1_settings_storage_core.rlib"],
-        cmd = xm1_rust_debuginfo_cmd("$(location @lab_xm1_rust//:bin/rustc) --crate-name=xm1_settings_storage_core --edition=2021 --crate-type=rlib " + _ARM_FLAGS + " --cfg settings_storage_library --cfg settings_storage_firmware --cfg settings_storage_property " + ("--cfg " + defect + " " if defect else "") + "--extern xm1_kernel=$(location //replacement/kernel:arm) $(location src/lib.rs) -o $@"),
+        cmd = "$(location @lab_xm1_rust//:bin/rustc) --crate-name=xm1_settings_storage_core --edition=2021 --crate-type=rlib " + _ARM_FLAGS + " --cfg settings_storage_library --cfg settings_storage_firmware --cfg settings_storage_property " + ("--cfg " + defect + " " if defect else "") + "--extern xm1_kernel=$(location //replacement/kernel:arm) $(location src/lib.rs) -o $@",
         tools = ["@lab_xm1_rust//:bin/rustc"],
+        debuginfo = True,
     )
     for defect in [""] + _CORE_DEFECTS
 ]
@@ -54,17 +55,28 @@ xm1_rust_rlib(
 ]
 
 [
-    genrule(
-        name = "record-store-" + variant + "-rlib",
+    xm1_rust_rlib_genrule(
+        name = "record-store-guest-rlib",
         srcs = [
             "//replacement/record_store:src/lib.rs",
             "//replacement/record_store:src/lifecycle.rs",
-        ] + (["//replacement/record_store:src/guest.rs"] if variant == "guest" else []),
-        outs = [variant + "/librecord_store.rlib"],
-        cmd = xm1_rust_debuginfo_cmd("$(location @lab_xm1_rust//:bin/rustc) --crate-name=record_store --edition=2021 --crate-type=rlib " + (_ARM_FLAGS + " --cfg 'feature=\"guest\"' " if variant == "guest" else "") + "$(location //replacement/record_store:src/lib.rs) -o $@") if variant == "guest" else "$(location @lab_xm1_rust//:bin/rustc) --crate-name=record_store --edition=2021 --crate-type=rlib $(location //replacement/record_store:src/lib.rs) -o $@",
+            "//replacement/record_store:src/guest.rs",
+        ],
+        outs = ["guest/librecord_store.rlib"],
+        cmd = "$(location @lab_xm1_rust//:bin/rustc) --crate-name=record_store --edition=2021 --crate-type=rlib " + _ARM_FLAGS + " --cfg 'feature=\"guest\"' $(location //replacement/record_store:src/lib.rs) -o $@",
         tools = ["@lab_xm1_rust//:bin/rustc"],
-    )
-    for variant in ["host", "guest"]
+        debuginfo = True,
+    ),
+    genrule(
+        name = "record-store-host-rlib",
+        srcs = [
+            "//replacement/record_store:src/lib.rs",
+            "//replacement/record_store:src/lifecycle.rs",
+        ],
+        outs = ["host/librecord_store.rlib"],
+        cmd = "$(location @lab_xm1_rust//:bin/rustc) --crate-name=record_store --edition=2021 --crate-type=rlib $(location //replacement/record_store:src/lib.rs) -o $@",
+        tools = ["@lab_xm1_rust//:bin/rustc"],
+    ),
 ]
 
 genrule(
@@ -125,6 +137,18 @@ genrule(
     executable = True,
 )
 sh_test(name = "settings-storage-tests", srcs = [":rust-test-binary"])
+
+# The C1 backing (`--cfg xm1_c1`): the refusing backup driver and its trace records.
+genrule(
+    name = "rust-c1-test-binary",
+    srcs = ["src/lib.rs", "//replacement/trace:host"] + _RUST_DATA + _HOST_DEPS,
+    outs = ["settings-storage-c1-tests-bin"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=settings_storage_tests --cfg xm1_c1 --extern xm1_trace=$(location //replacement/trace:host) " + _HOST_FLAGS + " $(location src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    executable = True,
+    testonly = True,
+)
+sh_test(name = "settings-storage-c1-tests", srcs = [":rust-c1-test-binary"])
 
 genrule(
     name = "rust-full-export-control",

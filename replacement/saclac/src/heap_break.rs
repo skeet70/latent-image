@@ -88,6 +88,8 @@ mod target {
                 previous
             }
             Extension::Refused => {
+                #[cfg(xm1_c1)]
+                xm1_trace::heap_refusal(crate::c1::HEAP_REFUSED, 0, previous, increment as u32);
                 unsafe { write_volatile(errno, ENOMEM) };
                 u32::MAX
             }
@@ -97,6 +99,8 @@ mod target {
                     write_volatile(addr_of_mut!((*record).break_word), previous);
                     write_volatile(addr_of_mut!((*record).increment), increment as u32);
                 }
+                #[cfg(xm1_c1)]
+                xm1_trace::heap_refusal(crate::c1::HEAP_CEILING, 0, previous, increment as u32);
                 halt(Halt { entry: UnitEntry::HeapBreak, class: HaltClass::HeapCeiling, argument: increment as u32 })
             }
         }

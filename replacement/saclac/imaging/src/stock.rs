@@ -8,8 +8,11 @@ use core::ptr::{read_volatile, write_volatile};
 
 use crate::driver::{Bank, Client, Event, Exclusion, Fault, Isp, Operation, Record, Refusal, Register, SessionId, Unit};
 
+/// C1 records each entry as the pointer is formed, immediately before its call (site 0x0185).
 macro_rules! entry {
     ($address:expr, fn($($argument:ty),*) $(-> $result:ty)?) => {{
+        #[cfg(xm1_c1)]
+        { let (_, caller) = xm1_trace::registers(); xm1_trace::retained_enter(0x0185, 0, $address as u32, caller); }
         let entry: extern "C" fn($($argument),*) $(-> $result)? = unsafe { core::mem::transmute($address as usize as *const ()) };
         entry
     }};

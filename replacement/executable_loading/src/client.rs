@@ -109,7 +109,7 @@ impl CompletionWords {
             words.completed_bytes = u32::try_from(report.bytes.get()).map_err(|_| ProtocolError::InvalidRequest)?;
             words.bad_blocks = report.bad_blocks.get();
         }
-        Ok(words)
+        #[cfg(xm1_c1)] c1_deadline(&words); Ok(words)
     }
 
     pub fn parse(self, expected: CommandKind) -> Result<CommandCompletion, ClientError> {
@@ -195,4 +195,14 @@ fn decode_protocol(code: u32, detail: u32) -> Option<ProtocolError> {
         13 => ProtocolError::Kernel(detail as i32), 14 => ProtocolError::Producer(detail as i32),
         15 => ProtocolError::MissingCompletion, _ => return None,
     })
+}
+
+/// Body-B candidate C1: a completion its deadline ended (a primary or cleanup `Deadline`, or a
+/// request rejected as expired) as a `CompletionTimeout` record, site 0x0780: operation =
+/// command kind << 16 | protocol code, word 1 = request id.
+#[cfg(xm1_c1)]
+fn c1_deadline(words: &CompletionWords) {
+    let failed = (1..=3).contains(&words.tag) && (words.protocol_code & 0xf == 2 || (words.protocol_code >> 8) & 0xf == 2);
+    let expired = words.tag == 4 && words.protocol_code == 9;
+    if failed || expired { xm1_trace::completion_timeout(0x0780, 0, words.command_kind << 16 | (words.protocol_code & 0xffff), words.request_id); }
 }

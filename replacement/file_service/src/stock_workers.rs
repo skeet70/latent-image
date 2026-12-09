@@ -32,7 +32,7 @@ extern "C" {
     fn file_service_fs_close_entry(index: u32, attribute: u32, first: u32, second: u32) -> u32;
     fn file_service_fs_release(index: u32) -> u32;
     fn file_service_media_refresh(device: u32, mode: u32);
-    fn file_service_after_written_close(index: u32);
+    #[cfg(not(xm1_c1))] fn file_service_after_written_close(index: u32);
     fn file_service_rescan() -> u32;
 }
 
@@ -214,7 +214,7 @@ impl Port for StockWorker {
     }
 
     fn after_written_close(&mut self, index: FileIndex) {
-        unsafe { file_service_after_written_close(index.0) }
+        #[cfg(not(xm1_c1))] unsafe { file_service_after_written_close(index.0) } #[cfg(xm1_c1)] refuse_after_written_close(index.0);
     }
 
     fn rescan(&mut self) -> u32 {
@@ -256,4 +256,13 @@ pub extern "C" fn xm1_file_service_seek_worker(header: u32) -> u32 {
 #[no_mangle]
 pub extern "C" fn xm1_file_service_release_worker(header: u32) -> u32 {
     workers::release(&mut StockWorker::new(header))
+}
+
+/// Body-B candidate C1 (brief §4.7): the retained numbering update after a written file closes,
+/// 0x71141c, reaches stock's profile counter and its settings backup write (0x6a59b8). It is a stock
+/// writer called from owned code, so C1 does not call it and records the attempt (site 0x0382, offset
+/// word the file index). The call returns nothing, so the close continues as it would after it.
+#[cfg(xm1_c1)]
+fn refuse_after_written_close(index: u32) {
+    xm1_trace::persist_refused(0x0382, 0, xm1_trace::persist::PROGRAM, 0xf, 0, index, 0);
 }
