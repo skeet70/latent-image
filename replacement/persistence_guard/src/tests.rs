@@ -1,0 +1,198 @@
+use super::*;
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+struct Ram {
+    words: BTreeMap<u32, u32>,
+    bytes: BTreeMap<u32, u8>,
+    writes: Vec<(u32, u32)>,
+}
+
+impl Memory for Ram {
+    fn read(&self, address: u32) -> u32 {
+        *self.words.get(&address).unwrap_or_else(|| panic!("unexpected read of {address:#x}"))
+    }
+
+    fn write(&mut self, address: u32, value: u32) {
+        self.writes.push((address, value));
+        self.words.insert(address, value);
+    }
+
+    fn write_byte(&mut self, address: u32, value: u8) {
+        self.writes.push((address, u32::from(value)));
+        self.bytes.insert(address, value);
+    }
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum Event {
+    Enter { site: u16, target: u32, lr: u32 },
+    Refused { site: u16, op: u8, kind: u8, layer: u8, offset: u32, length: u32 },
+}
+
+#[derive(Default)]
+struct Records(Vec<Event>);
+
+impl Sink for Records {
+    fn retained_enter(&mut self, site: u16, target: u32, return_address: u32) {
+        self.0.push(Event::Enter { site, target, lr: return_address });
+    }
+
+    fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
+        self.0.push(Event::Refused { site, op, kind: record_kind, layer, offset, length });
+    }
+}
+
+const LR: u32 = 0x006f_129c;
+
+fn frame(args: [u32; 4]) -> Frame {
+    Frame { args, lr: LR, stack: 0x4000_1000 }
+}
+
+fn run(guard: Guard, args: [u32; 4], ram: &mut Ram) -> (i32, Vec<Event>) {
+    let mut records = Records::default();
+    let status = refuse(guard, &frame(args), ram, &mut records);
+    (status, records.0)
+}
+
+fn request(ram: &mut Ram, base: u32, words: &[u32]) {
+    for (index, word) in words.iter().enumerate() {
+        ram.words.insert(base + 4 * index as u32, *word);
+    }
+}
+
+#[test]
+fn table_is_indexed_by_guard_with_distinct_sites_and_entries() {
+    for (index, entry) in ENTRIES.iter().enumerate() {
+        assert_eq!(entry.guard.index(), index);
+        assert!(symbol_is(index, entry.symbol));
+        assert_eq!(entry.address % 4, 0, "{}", entry.symbol);
+    }
+    let sites: std::collections::BTreeSet<_> = ENTRIES.iter().map(|entry| entry.site).collect();
+    let addresses: std::collections::BTreeSet<_> = ENTRIES.iter().map(|entry| entry.address).collect();
+    assert_eq!(sites.len(), ENTRIES.len());
+    assert_eq!(addresses.len(), ENTRIES.len());
+    assert!(!symbol_is(12, "xm1_c1_guard_write_transfer"));
+    assert!(!symbol_is(ENTRIES.len(), "xm1_c1_guard_write_pages"));
+}
+
+#[test]
+fn read_only_request_entry_is_not_guarded() {
+    assert!(ENTRIES.iter().all(|entry| entry.address != 0x006f_c138));
+}
+
+#[test]
+fn every_layer_returns_its_stock_failure_status() {
+    for entry in ENTRIES {
+        let expected = match entry.layer {
+            Layer::Request | Layer::Named => -255,
+            Layer::Issuer => 11,
+            Layer::Backup => -30,
+        };
+        assert_eq!(entry.status, expected, "{}", entry.symbol);
+    }
+}
+
+#[test]
+fn physical_write_refusal_reports_no_bad_blocks_and_records_the_extent() {
+    let mut ram = Ram::default();
+    request(&mut ram, 0x1000, &[0x125, 1, 0x42e4_0000, 0, 0, 7, 0, 1000]);
+    let (status, records) = run(Guard::WritePhysicalBlocks, [0x1000, 0, 0, 0], &mut ram);
+    assert_eq!(status, -255);
+    assert_eq!(ram.writes, vec![(0x1014, 0)]);
+    assert_eq!(
+        records,
+        vec![
+            Event::Enter { site: 0x0384, target: 0x006f_af5c, lr: LR },
+            Event::Refused { site: 0x0384, op: PROGRAM, kind: 0xf, layer: 1, offset: 0x125, length: 1 },
+        ]
+    );
+}
+
+#[test]
+fn physical_erase_refusal_clears_its_bad_block_count_word() {
+    let mut ram = Ram::default();
+    request(&mut ram, 0x2000, &[0, 0x126, 9, 1, 1000]);
+    let (status, records) = run(Guard::ErasePhysicalBlocks, [0x2000, 0, 0, 0], &mut ram);
+    assert_eq!(status, -255);
+    assert_eq!(ram.writes, vec![(0x2008, 0)]);
+    assert_eq!(records[1], Event::Refused { site: 0x0385, op: ERASE, kind: 0xf, layer: 1, offset: 0, length: 0x126 });
+}
+
+#[test]
+fn mapped_requests_write_nothing_back() {
+    for guard in [Guard::WriteMappedBlocks, Guard::EraseMappedBlocks, Guard::WriteMappedBlocksDefault] {
+        let mut ram = Ram::default();
+        request(&mut ram, 0x3000, &[0x29, 0x21, 0x41ac_d800, 0]);
+        let (status, records) = run(guard, [0x3000, 0, 0, 0], &mut ram);
+        assert_eq!(status, -255);
+        assert!(ram.writes.is_empty());
+        assert!(matches!(records[1], Event::Refused { offset: 0x29, length: 0x21, layer: 1, .. }));
+    }
+}
+
+#[test]
+fn mapped_bytes_records_block_offset_and_byte_count() {
+    let mut ram = Ram::default();
+    request(&mut ram, 0x3000, &[0x11, 0x800, 0x40, 0x4100_0000, 0, 1, 1000, 2]);
+    let (_, records) = run(Guard::WriteMappedBytes, [0x3000, 0, 0, 0], &mut ram);
+    assert_eq!(records[1], Event::Refused { site: 0x0389, op: PROGRAM, kind: 0xf, layer: 1, offset: 0x11 << 20 | 0x800, length: 0x40 });
+}
+
+#[test]
+fn named_entries_record_their_stock_arguments() {
+    let mut ram = Ram::default();
+    ram.words.insert(TRAILER_COUNT_WORD, 1);
+    ram.words.insert(CONFIGURATION_CACHE_WORD, 0x41ac_d800);
+    let cases = [
+        (Guard::RawErase, [0x125, 1, 0, 0], ERASE, 0x125, 1),
+        (Guard::RawWrite, [7, 3, 0x42e4_0000, 0], PROGRAM, 7, 3),
+        (Guard::TrailerErase, [0xdead, 0, 0, 0], ERASE, 0x125, 1),
+        (Guard::FirmwareWrite, [1, 0x42e4_025c, 0, 0], PROGRAM, 1, 0),
+        (Guard::ConfigurationFlushAll, [0, 0, 0, 0], PROGRAM, 0x41ac_d800, 0x42_0000),
+        (Guard::ConfigurationFlush, [0x41ac_d800, 0x42_0000, 0, 0], PROGRAM, 0x41ac_d800, 0x42_0000),
+    ];
+    for (guard, args, op, offset, length) in cases {
+        let (status, records) = run(guard, args, &mut ram);
+        assert_eq!(status, -255, "{guard:?}");
+        assert_eq!(records[1], Event::Refused { site: guard.entry().site, op, kind: 0xf, layer: 2, offset, length }, "{guard:?}");
+    }
+    assert!(ram.writes.is_empty());
+}
+
+#[test]
+fn issuers_return_the_status_byte_failure_and_record_page_and_count() {
+    let mut ram = Ram::default();
+    for (guard, args, op, offset, length) in [
+        (Guard::WritePages, [0x2_0040, 4, 0x4100_0000, 0], PROGRAM, 0x2_0040, 4),
+        (Guard::WriteTransfer, [0x1_c3c0, 1, 0x4100_0000, 1], PROGRAM, 0x1_c3c0, 1),
+        (Guard::EraseBlock, [0x3a9, 0, 0, 0], ERASE, 0x3a9, 1),
+        (Guard::EraseRepeated, [0x1_d480, 1, 0, 0], ERASE, 0x1_d480, 1),
+    ] {
+        let (status, records) = run(guard, args, &mut ram);
+        assert_eq!(status, 11, "{guard:?}");
+        assert_eq!(records[0], Event::Enter { site: guard.entry().site, target: guard.entry().address, lr: LR });
+        assert_eq!(records[1], Event::Refused { site: guard.entry().site, op, kind: 0xf, layer: 3, offset, length });
+    }
+    assert!(ram.writes.is_empty());
+}
+
+#[test]
+fn vector_write_refusal_clears_the_error_byte_as_stock_does_first() {
+    let mut ram = Ram::default();
+    ram.words.insert(0x4000_1000, 0x5000);
+    ram.words.insert(0x6000, 0x1_0000);
+    let (status, records) = run(Guard::WritePagesDma, [0x6000, 0x6100, 2, 0x4100_0000], &mut ram);
+    assert_eq!(status, 11);
+    assert_eq!(ram.bytes.get(&0x5000), Some(&0));
+    assert_eq!(records[1], Event::Refused { site: 0x0391, op: PROGRAM, kind: 0xf, layer: 3, offset: 0x1_0000, length: 2 });
+}
+
+#[test]
+fn backup_refusal_returns_minus_thirty_with_key_and_value() {
+    let mut ram = Ram::default();
+    let (status, records) = run(Guard::BackupWrite, [0x05, 0xf0, 0, 0], &mut ram);
+    assert_eq!(status, -30);
+    assert_eq!(records[1], Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: 0x05f0, length: 1 });
+    assert!(ram.writes.is_empty());
+}

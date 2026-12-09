@@ -11,6 +11,9 @@ module Replacement.Saclac.Artifact
   , entries
   , loadingEntries
   , heapEntries
+  , issuerGuards
+  , lockGuards
+  , linkedGuards
   , Retained (..)
   , retainedExternals
   , retainedData
@@ -127,6 +130,55 @@ loadingEntries =
 -- | `runtime_extend_heap_break`, whose stock ceiling is image 5 (`heap_break.rs`).
 heapEntries :: [(Word32, String)]
 heapEntries = [(0x72b110, "xm1_saclac_heap_extend")]
+
+-- | C1's persistence lock (`replacement/persistence_guard`, C1Writers' `writers.md` guard list):
+-- the five NAND command issuers, the only packers of program and erase commands.
+issuerGuards :: [(Word32, String)]
+issuerGuards =
+  [ (0x6efbac, "xm1_c1_guard_write_pages")
+  , (0x6f0278, "xm1_c1_guard_write_pages_dma")
+  , (0x6f0f6c, "xm1_c1_guard_write_transfer")
+  , (0x6f0670, "xm1_c1_guard_erase_block")
+  , (0x6f0e18, "xm1_c1_guard_erase_repeated")
+  ]
+
+-- | The NAND driver's write and erase request entries, the named firmware, raw and
+-- adjustment-area writers, and the backup-register writer.
+lockGuards :: [(Word32, String)]
+lockGuards =
+  [ (0x6faf5c, "xm1_c1_guard_write_physical_blocks")
+  , (0x6fb13c, "xm1_c1_guard_erase_physical_blocks")
+  , (0x6fb38c, "xm1_c1_guard_write_mapped_blocks")
+  , (0x6fb57c, "xm1_c1_guard_erase_mapped_blocks")
+  , (0x6fb644, "xm1_c1_guard_write_mapped_blocks_default")
+  , (0x6fb7c8, "xm1_c1_guard_write_mapped_bytes")
+  , (0x6a9010, "xm1_c1_guard_raw_erase")
+  , (0x6a9268, "xm1_c1_guard_raw_write")
+  , (0x6a9aa4, "xm1_c1_guard_trailer_erase")
+  , (0x6ab4cc, "xm1_c1_guard_firmware_write")
+  , (0x69fea8, "xm1_c1_guard_configuration_flush_all")
+  , (0x6a9fdc, "xm1_c1_guard_configuration_flush")
+  , (0x6a59b8, "xm1_c1_guard_backup_write")
+  ]
+
+-- | The guard rows a bank links: each layer whole or absent, and the other guards only with the
+-- issuer layer (the issuer-only control image links that layer alone).
+linkedGuards :: [F.Symbol] -> Either String [(Word32, String)]
+linkedGuards symbols = do
+  issuers <- layer "issuer" issuerGuards
+  locks <- layer "request, named and backup" lockGuards
+  when (null issuers && not (null locks)) (Left "persistence guards linked without the issuer layer")
+  pure (issuers ++ locks)
+  where
+    present name = either (const False) (const True) (F.lookupSymbol symbols name)
+    layer what rows = case [name | (_, name) <- rows, not (present name)] of
+      missing | length missing == length rows -> Right []
+      [] -> Right rows
+      missing -> Left ("partial " ++ what ++ " guard layer, missing: " ++ unwords missing)
+
+-- | Owned stack bytes a guard may use on its stock caller's stack.
+guardStackBudget :: Word32
+guardStackBudget = 512
 
 -- | The receiver task's stock-created stack (`0x725dd8` descriptor word 3).
 loadingTaskStackBytes :: Int
@@ -695,6 +747,7 @@ bankStackEntries union admitted = do
     ++ [(name, unitStackBudget) | Scanout.Entry name _ <- Scanout.entries]
     ++ [(name, unitStackBudget) | (_, name) <- heapEntries]
     ++ fileService
+    ++ [(name, guardStackBudget) | (_, name) <- issuerGuards ++ lockGuards, Right _ <- [F.lookupSymbol symbols name]]
   where
     symbols = admittedSymbols admitted
 
@@ -945,7 +998,8 @@ decoderPublications image4 admitted = do
   H.ensure (B.length image4 == 0x282800
     && digest image4 == "f2e2acab892dafeed85171f6870a411f0a2d5eae10921b86a24630d401dcff16")
     "canonical image4 differs"
-  forM (decoderEntries ++ loadingEntries ++ heapEntries) $ \(address, name) -> do
+  guards <- either H.failH pure (linkedGuards (admittedSymbols admitted))
+  forM (decoderEntries ++ loadingEntries ++ heapEntries ++ guards) $ \(address, name) -> do
     target <- either H.failH pure (F.symbolAddress <$> F.lookupSymbol (admittedSymbols admitted) name)
     H.ensure (target `mod` 4 == 0 && extentContains fixedExtent target) ("image4 entry leaves fixed body: " ++ name)
     let delta = toInteger target - toInteger address - 8

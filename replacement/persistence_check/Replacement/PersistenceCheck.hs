@@ -20,9 +20,11 @@ module Replacement.PersistenceCheck
   , stubs
   , checkImage
   , reportFailed
+  , missingGuards
   ) where
 
 import ArmElf
+import Replacement.Saclac.Artifact (issuerGuards, lockGuards)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (nub, sortOn)
@@ -68,6 +70,7 @@ writers =
   , Writer 0x0071141c "storage_file_update_numbering_after_step" DcfNumbering "file_service_after_written_close -> 0x715a2c -> profile_set_counter"
   , Writer 0x00715a2c "storage_set_timing_options" DcfNumbering ("DCF persisted pair write (" ++ decomp ++ ", storage_reserved_pages.c:17)")
   ]
+  ++ [Writer entry ("guarded " ++ name) Nand "persistence guard entry (writers.md, guard list)" | (entry, name) <- issuerGuards ++ lockGuards, entry /= 0x006a59b8]
 
 -- | A boundary stub that holds a writer reference; admitted only while nothing references it.
 data Stub = Stub {stubSymbol :: String, stubSource :: String} deriving (Eq, Show)
@@ -93,7 +96,12 @@ data Finding = Finding
 data Report = Report
   { reportFindings :: [Finding]
   , reportLiveStubs :: [(String, [Reference])]  -- ^ declared stubs something references, and the references
+  , reportGuards :: [(Word32, String, Maybe Word32)]  -- ^ guarded entry, refuser, the refuser's linked address
   } deriving (Eq, Show)
+
+-- | Guards the image does not link as an aligned function.
+missingGuards :: Report -> [String]
+missingGuards report = [name | (_, name, linked) <- reportGuards report, maybe True ((/= 0) . (.&. 3)) linked]
 
 reportFailed :: Report -> Bool
 reportFailed = any (not . null . findingRefused) . reportFindings
@@ -120,8 +128,12 @@ checkImage elf = do
         in Finding writer
              [symbolName s | s <- elfSymbols elf, symbolValue s .&. 0xfffffffe == writerEntry writer, symbolSection s /= Undefined, not (null (symbolName s))]
              (filter admitted refs) (filter (not . admitted) refs)
-  pure (Report (map finding writers) liveStubs)
+  pure (Report (map finding writers) liveStubs guards)
  where
+  guards = [ (entry, name, case [symbolValue s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
+               value : _ -> Just value
+               [] -> Nothing)
+           | (entry, name) <- issuerGuards ++ lockGuards ]
   entries = S.fromList (map writerEntry writers)
   stubSpans = [ (stubSymbol stub, symbolValue symbol, symbolValue symbol + max 4 (symbolSize symbol))
               | stub <- stubs, symbol <- elfSymbols elf, symbolName symbol == stubSymbol stub, symbolSection symbol `notElem` [Undefined, Absolute] ]
