@@ -13172,5 +13172,20 @@
       {"name":"first_audio","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T081112Z-portable-av-media-composed/result/av.log","operation":"decimal-between","prefix":"first MOV (same stem as photos): 44100 signed PCM frames, ","suffix":" ordered channel samples","expected":88200},
       {"name":"second_audio","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T081112Z-portable-av-media-composed/result/av.log","operation":"decimal-between","prefix":"second MOV (mixed case): 48000 signed PCM frames, ","suffix":" ordered channel samples","expected":96000}
     ]
+  },
+  {
+    "id": "E-PORTABLE-MOUNTED-MOV-FRAME-OWNER",
+    "claim": "The composed ordinary mounted media/renderer gate {{verdict}} on {{targets}} uncached host targets plus {{parser_tests}} filtered media-parser cases. The actual one-frame inspection consumes the specified emitted non-key ordinal 1 or final drained ordinal 13 from each of two selected MOVs on the existing mounted file worker. The selected decoder uses its admitted preceding references and explicit limited-range BT.601 nearest-420 policy to produce RGB; full pixels agree with independent decoded YUV and a separately calculated color transform within one channel level. The mounted owner independently verifies resolved full file path, entry identity, requested ordinal, complete actual packet and geometry, closes the file lease, then uses the same ordinary graphics owner as photos and menus. Four actual presentations check both full logical output surfaces; the exact two latches produce the movie receipt, never menu readiness. Missing frame, wrong ordinal, failed close, busy with zero sector reads or decode calls, stale batch, wrong-kind acknowledgement, cancellation and both detach/reclaim receipts before retained storage handback are exercised.",
+    "scope": "Host-only explicit selected MOV frame inspection and logical display at {{source_commit}}. The trusted decoder is responsible for pixel provenance; the mounted owner independently rechecks sample-table metadata and file identity before queuing.",
+    "notes": "This is not video playback cadence, audio/video synchronization, automatic movie selection, source colorimetry inference, camera event producer, physical presentation or linked device-image qualification. The color policy is deliberately explicit.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/PortableOwnershipIntegration/runs/20261209T082052Z-portable-movie-mounted-final/result/mounted-movie.log"],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T082052Z-portable-movie-mounted-final/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T082052Z-portable-movie-mounted-final/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"source_commit","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T082052Z-portable-movie-mounted-final/run.json","pointer":["commit"],"expected":"5ee44740a45f31251379182fb21cfa6c2ac7464e"},
+      {"name":"targets","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T082052Z-portable-movie-mounted-final/result/mounted-movie.log","operation":"decimal-between","prefix":"Executed ","suffix":" out of 11 tests: 11 tests pass.","expected":11},
+      {"name":"parser_tests","path":"private-data/scratch/PortableOwnershipIntegration/runs/20261209T082052Z-portable-movie-mounted-final/result/parser.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":18}
+    ]
   }
 ]
