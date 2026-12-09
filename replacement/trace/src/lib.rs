@@ -817,7 +817,6 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     /// Raises mark `id` ([`mark`]) to `used` bytes when deeper, counts the scan, stamps its clock and
     /// stores `state` (a handler stack's painted bytes, a painted stack's base). Only one core writes
     /// each mark: a handler mark its own core, the others core 0.
-    #[inline(always)]
     pub fn raise_mark(&self, id: usize, used: u32, clock: u32, state: u32) {
         let Some(mark) = self.marks.get(id) else { return };
         if used > mark.used.load(Ordering::Relaxed) {
@@ -1225,16 +1224,12 @@ pub fn storage_untrusted(site: u16, command: u32, detail: u32) {
     });
 }
 
-/// Fills the executing core's panic record and raises its handler mark; the caller then spins. It
-/// needs no header: the record sits at a fixed offset, and the lazy initialisation keeps it.
+/// Fills the executing core's panic record; the caller then spins. It needs no header: the record
+/// sits at a fixed offset, and the lazy initialisation keeps it. It refreshes no stack mark: in
+/// handler context the scan's frame would set the handler stack's worst path, which a halting path
+/// must not.
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
     let task = resolve(task as u8);
-    masked(|_| {
-        let core = current_core();
-        let now = clock();
-        trace().panic(core, now, task, pc, lr, location);
-        #[cfg(target_arch = "arm")]
-        target::refresh_handler_mark(core, now);
-    });
+    masked(|_| trace().panic(current_core(), clock(), task, pc, lr, location));
 }

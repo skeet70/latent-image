@@ -223,8 +223,11 @@ main = do
   B.writeFile sitesPath (C.pack (concat
     [ "{\"sites\":[{\"site\":\"0x0101\",\"name\":\"task create\"}]"
     , ",\"counters\":[{\"counter\":5,\"name\":\"kernel_task_create\",\"target\":\"0x0004d39c\"}"
+    , ",{\"counter\":6,\"name\":\"heap halt\",\"target\":\"rb_heap_halt_record\"}"
     , ",{\"counter\":416,\"name\":\"guard 0x0385 refusals\",\"budget_site\":\"0x0385\"}]}" ]))
-  resolution <- loadResolution rangesPath root (Just sitesPath)
+  resolution <- loadResolution symbols rangesPath root (Just sitesPath)
+  check "a counter target named by an owned symbol resolves through the image's symbols"
+    (M.lookup 6 (resolutionCounters resolution) == Just ("heap halt", Just 0x00bdf8d4))
   let source name given passes = do
         let directory = scratch </> name
         mapM_ (\(pass, bytesFor, keep) -> capturePass directory pass given bytesFor keep) passes

@@ -41,7 +41,7 @@ main = getArgs >>= \case
     full <- case map (matchFull . sourceMatch) sources of
       first : others | all (== first) others -> pure first
       _ -> die "the captures' plans come from different plan scopes"
-    resolution <- loadResolution ranges root sites
+    resolution <- loadResolution symbols ranges root sites
     image <- traverse B.readFile imagePath
     decoded <- either die pure (decodeSources resolution symbols image full pass sources)
     L.writeFile out (encode (decodedJson decoded))
