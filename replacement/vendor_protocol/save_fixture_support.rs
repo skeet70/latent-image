@@ -4,7 +4,34 @@ use xm1_develop_save::still_output::{FinalizedJpeg, OutputExtent};
 use xm1_save_file_machine::machine::WorkerCompletion;
 use xm1_save_portable::{contract::*, ports::*, session::SessionContext};
 use xm1_sector_save::{NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState};
-use xm1_vendor_protocol::{filesystem_catalog::Drive, filesystem_runtime::SectorIo};
+use xm1_vendor_protocol::{filesystem_catalog::Drive, filesystem_format::{FormatError, Sector}, filesystem_runtime::{HostVolume, SectorIo}};
+
+/// Deterministic host refusal after the first actual data sector of the
+/// independently encoded input. No modification to the file service itself.
+pub(crate) struct FailingVolume<'a> {
+    pub(crate) medium: HostVolume<'a>,
+    pub(crate) first_data: &'a [u8],
+    pub(crate) fail_write: Option<&'a [u8]>,
+    pub(crate) seen_first: bool,
+    pub(crate) fail_flush: bool,
+    pub(crate) refused: bool,
+}
+impl SectorIo for FailingVolume<'_> {
+    fn sector_bytes(&self) -> u16 { self.medium.sector_bytes() }
+    fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> { self.medium.read(sector, output) }
+    fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        if self.seen_first && self.fail_write == Some(bytes) {
+            self.refused = true;
+            return Err(FormatError::Write);
+        }
+        if bytes == self.first_data { self.seen_first = true; }
+        self.medium.write(sector, bytes)
+    }
+    fn flush(&mut self) -> Result<(), FormatError> {
+        if self.fail_flush && self.seen_first { self.refused = true; return Err(FormatError::Flush); }
+        self.medium.flush()
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct PreparedFrame {

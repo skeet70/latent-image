@@ -9,7 +9,7 @@ import Data.Word (Word8, Word16)
 import qualified Replacement.PowerLifecycle.Area2Oracle as A
 import qualified Replacement.RecordStore.Model as R
 import Replacement.RecordStore.Hardware (hardware)
-import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
+import System.Directory (createDirectory, doesPathExist, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
 import System.FilePath ((</>), takeFileName)
@@ -231,6 +231,14 @@ main = do
         verifyCard mdir mcopy ffmpeg ffprobe cardOut oldJpeg selectedJpeg referenceRgb dimensions (root </> (scenario ++ "-extracted.jpg"))
       else check "equal control creates no new card file or modification" . (== initialCard) =<< B.readFile cardOut
       putStrLn (scenario ++ ": independent ordered-close medium/record, extra page, body, sequence, DCF pair and JPEG evidence matched")
+    let unresolvedCard = root </> "unresolved-card.img"
+        unresolvedMedium = root </> "unresolved-medium"
+        unresolvedHeader = root </> "unresolved-header"
+        unresolvedExtra = root </> "unresolved-extra"
+    putStr =<< runTool probe ["close", "retirement-unresolved", original, fullJpeg, seed, prior, unresolvedCard, unresolvedMedium,
+                             unresolvedHeader, extraIn, unresolvedExtra, ffmpeg, rgb]
+    forM_ [unresolvedCard, unresolvedMedium, unresolvedHeader, unresolvedExtra] $ \output ->
+      check "unresolved mounted retirement does not produce a Close output" . not =<< doesPathExist output
     let emptyMedium = root </> "empty-area2-medium"
         validHeader = header 7
         badMarker = checksumHeader (R.replace 14 (B.singleton 0x55) (B.take 15 validHeader))

@@ -161,6 +161,8 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
         self.numbering.owner(self.worker, profile)
     }
 
+    pub(crate) fn has_outstanding_numbered_save(&self) -> bool { self.worker.has_outstanding_numbered_save() }
+
     /// PLAY borrows the same mount without rebuilding the numbered save owner.
     pub fn photo_playback(&mut self, directory: MediaPath, initial: Option<&EntryName>) -> Result<MountedPhotoPlayback<'_, 'a, I>, CatalogError> {
         MountedPhotoPlayback::open(self.worker, directory, initial)

@@ -7,10 +7,12 @@ use render_commands::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex
     producer::{MenuLayout, MenuStyle, ResourceContent, RowState, RowView, SemanticPrerequisite},
     publisher::{CloseState, ContextId, DrainState, Publisher, SubmissionError}};
 use std::num::NonZeroU16;
-use xm1_sector_save::mounted_application::MountedOrdinaryApplication;
+use xm1_sector_save::mounted_application::{MountedOrdinaryApplication, RetiringMountedApplication, SurfaceAttachment, RetirementBlocker, DetachmentError};
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
 
 type Mounted<'s, 'a, 'w, 'm, 't, I> = MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't,
+    Transport, I, settings::RetainedDriver, Configuration, Menu>;
+type Retiring<'s, 'a, 'w, 'm, 't, I> = RetiringMountedApplication<'s, 'a, 'w, 'm, 't,
     Transport, I, settings::RetainedDriver, Configuration, Menu>;
 
 #[path = "../../render_commands/src/test_buffers.rs"]
@@ -102,43 +104,45 @@ fn lane(surface: SurfaceId) -> usize {
 }
 #[derive(Default)]
 struct Presenter {
-    queued: [Option<SurfaceFrame>; 2],
-    displayed: [Option<SurfaceFrame>; 2],
+    queued: [Option<SurfaceAttachment>; 2],
+    displayed: [Option<SurfaceAttachment>; 2],
 }
 impl Presenter {
-    fn submit(&mut self, member: SurfaceFrame, pixels: &[u8], expected_panel: u8) -> Result<(), SubmissionError<()>> {
+    fn submit(&mut self, attachment: SurfaceAttachment, pixels: &[u8], expected_panel: u8) -> Result<(), SubmissionError<()>> {
+        let member = attachment.member();
         let index = lane(member.surface);
         let expected = if index == 0 { expected_panel } else { 0x80 | (expected_panel & 0xf) };
         assert_eq!(pixels.len(), member.surface.byte_len());
         assert!(pixels.iter().all(|&pixel| pixel == expected), "presentation payload differs from expected view");
-        assert!(self.queued[index].replace(member).is_none(), "replayed submission");
+        assert!(self.queued[index].replace(attachment).is_none(), "replayed submission");
         Ok(())
     }
     fn latch(&mut self, surface: SurfaceId) -> SurfaceFrame {
         let index = lane(surface);
         let frame = self.queued[index].take().expect("independent presentation requires submitted member");
         self.displayed[index] = Some(frame);
-        frame
+        frame.member()
     }
-    fn attached_context(&self, surface: SurfaceId) -> ContextId {
+    fn attached(&self, surface: SurfaceId) -> SurfaceAttachment {
         let index = lane(surface);
-        self.queued[index].or(self.displayed[index]).expect("attached surface").frame.context()
+        self.queued[index].or(self.displayed[index]).expect("attached surface")
     }
-    fn detach(&mut self, surface: SurfaceId) -> ContextId {
+    fn detach(&mut self, surface: SurfaceId) -> SurfaceAttachment {
         let index = lane(surface);
         let old = self.displayed[index].take();
         let queued = self.queued[index].take();
-        if let (Some(old), Some(next)) = (old, queued) { assert_eq!(old.frame.context(), next.frame.context()); }
-        queued.or(old).expect("detachment requires an attached surface").frame.context()
+        if let (Some(old), Some(next)) = (old, queued) {
+            assert_eq!(old.member().frame.context(), next.member().frame.context());
+        }
+        queued.or(old).expect("detachment requires an attached surface")
     }
 }
 
 pub(super) struct RenderFixture {
-    pub(super) renderer: OrdinaryRenderer,
     presenter: Presenter,
 }
 impl RenderFixture {
-    pub(super) fn new() -> Self {
+    pub(super) fn new() -> (Self, OrdinaryRenderer) {
         static PANEL: StaticBuffers = StaticBuffers::new(0);
         static WIDE: StaticBuffers<{960 * 544 * 4}> = StaticBuffers::new(0);
         let mut context = GraphicsContext::new();
@@ -146,32 +150,82 @@ impl RenderFixture {
             let [first, second] = buffers;
             assert!(context.install(Publisher::new(ContextId::new(id).unwrap(), surface, first, second).unwrap()).is_ok());
         }
-        Self { renderer: OrdinaryRenderer::new(context), presenter: Presenter::default() }
+        (Self { presenter: Presenter::default() }, OrdinaryRenderer::new(context))
     }
-    pub(super) fn queue<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode, expected_panel: u8) -> BoundOutput {
-        let output = app.render_output(&mut self.renderer, mode, &mut Catalog, &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
+    pub(super) fn panel_only(buffers: [&'static mut [u8]; 2]) -> (Self, OrdinaryRenderer) {
+        let mut context = GraphicsContext::new();
+        let [first, second] = buffers;
+        assert!(context.install(Publisher::new(ContextId::new(101).unwrap(), SurfaceId::Osd, first, second).unwrap()).is_ok());
+        (Self { presenter: Presenter::default() }, OrdinaryRenderer::new(context))
+    }
+    pub(super) fn control_panel_buffers() -> [&'static mut [u8]; 2] {
+        static PANEL: StaticBuffers = StaticBuffers::new(0);
+        PANEL.take()
+    }
+    pub(super) fn draw<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode) -> BoundOutput {
+        let output = app.render_output(mode, &mut Catalog, &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
         assert_eq!(app.render_request(), Some(output.request()));
         let first = output.batch().frames()[0].unwrap();
-        assert!(app.acknowledge_render_member(&mut self.renderer, first).is_err(), "draw is not presentation");
+        assert!(app.acknowledge_render_member(first).is_err(), "draw is not presentation");
+        output
+    }
+    pub(super) fn submit_panel_control<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, result: SubmissionError<()>) -> SurfaceAttachment {
+        let member = self.draw(app, OutputMode::Panel).batch().frames()[0].unwrap();
+        let mut issued = None;
+        assert_eq!(app.submit_render_member(member, |attachment, pixels| {
+            issued = Some(attachment);
+            if result == SubmissionError::Uncertain(()) { self.presenter.submit(attachment, pixels, 1).unwrap(); }
+            Err(result)
+        }), Ok(Err(result)));
+        issued.unwrap()
+    }
+    pub(super) fn queue<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode, expected_panel: u8) -> BoundOutput {
+        let output = self.draw(app, mode);
         for member in output.batch().frames().into_iter().flatten() {
-            assert_eq!(app.submit_render_member(&mut self.renderer, member, |actual, pixels| self.presenter.submit(actual, pixels, expected_panel)), Ok(Ok(())));
+            assert_eq!(app.submit_render_member(member, |attachment, pixels| self.presenter.submit(attachment, pixels, expected_panel)), Ok(Ok(())));
         }
         output
     }
     pub(super) fn latch<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, surface: SurfaceId) -> Result<Option<RendererAcknowledgement>, JoinError> {
-        app.acknowledge_render_member(&mut self.renderer, self.presenter.latch(surface))
+        app.acknowledge_render_member(self.presenter.latch(surface))
     }
-    pub(super) fn detach_all(&mut self) {
-        assert_eq!(self.renderer.close(), CloseState::Pending);
-        let panel = self.presenter.detach(SurfaceId::Osd);
-        let wrong = self.presenter.attached_context(SurfaceId::Stage3);
-        assert!(self.renderer.acknowledge_detached(SurfaceId::Osd, wrong).is_err());
-        assert_eq!(self.renderer.acknowledge_detached(SurfaceId::Osd, panel), Ok(CloseState::Pending));
-        assert!(self.renderer.release(SurfaceId::Stage3).is_err());
-        let wide = self.presenter.detach(SurfaceId::Stage3);
-        assert_eq!(self.renderer.acknowledge_detached(SurfaceId::Stage3, wide), Ok(CloseState::Released));
-        assert_eq!(self.renderer.drain_state(), DrainState::Drained);
-        assert!(self.renderer.release(SurfaceId::Osd).is_ok());
-        assert!(self.renderer.release(SurfaceId::Stage3).is_ok());
+    pub(super) fn attached(&self, surface: SurfaceId) -> SurfaceAttachment { self.presenter.attached(surface) }
+    pub(super) fn detach(&mut self, surface: SurfaceId) -> SurfaceAttachment { self.presenter.detach(surface) }
+    pub(super) fn late_latch(&mut self, surface: SurfaceId) -> SurfaceFrame { self.presenter.latch(surface) }
+
+    pub(super) fn detach_all<'s, 'a, 'w, 'm, 't, I: SectorIo>(
+        &mut self, mut retiring: Retiring<'s, 'a, 'w, 'm, 't, I>,
+        first: SurfaceId, stale: SurfaceAttachment,
+    ) -> Retiring<'s, 'a, 'w, 'm, 't, I> {
+        let second = if first == SurfaceId::Osd { SurfaceId::Stage3 } else { SurfaceId::Osd };
+        assert_eq!(retiring.close_state(), CloseState::Pending);
+        assert!(retiring.reclaim(first).is_err());
+        retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
+        assert!(retiring.acknowledge_detached(stale.member().surface, stale).is_err(), "old frame is no detach substitute");
+        let first_attachment = self.presenter.detach(first);
+        let wrong = self.presenter.attached(second);
+        assert_eq!(retiring.acknowledge_detached(first, wrong), Err(DetachmentError::WrongSurface));
+        assert_eq!(retiring.acknowledge_detached(first, first_attachment), Ok(CloseState::Pending));
+        assert!(retiring.acknowledge_detached(first, first_attachment).is_err());
+        assert!(retiring.reclaim(second).is_err());
+        retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
+        let second_attachment = self.presenter.detach(second);
+        assert_eq!(retiring.acknowledge_detached(second, second_attachment), Ok(CloseState::Released));
+        assert!(retiring.acknowledge_detached(second, second_attachment).is_err());
+        assert_eq!(retiring.drain_state(), DrainState::Drained);
+        assert!(retiring.reclaim(first).is_ok());
+        assert!(retiring.reclaim(second).is_ok());
+        assert!(retiring.reclaim(first).is_err());
+        println!("mounted retirement: {first:?} then {second:?}, partial/stale/wrong surface/duplicate refused; actual aggregate Released");
+        retiring
+    }
+}
+
+pub(super) fn blocked<'s, 'a, 'w, 'm, 't, I: SectorIo>(
+    retiring: Retiring<'s, 'a, 'w, 'm, 't, I>, reason: RetirementBlocker,
+) -> Retiring<'s, 'a, 'w, 'm, 't, I> {
+    match retiring.try_finish() {
+        Err((same, actual)) => { assert_eq!(actual, reason); same }
+        Ok(_) => panic!("incomplete mounted retirement returned storage"),
     }
 }

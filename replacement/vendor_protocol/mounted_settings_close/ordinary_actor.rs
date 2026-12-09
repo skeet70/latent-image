@@ -10,15 +10,15 @@ use menu_value as value;
 use ordinary_application::{ApplicationTransport, Command, ControllerStep, Iteration, IterationPorts, QueueReceive,
     ReceivedInput, RenderEpoch, RendererRequestId, Work};
 use ordinary_picker::{self as controller, picker::{self, PickerAction}};
-use ordinary_render::{Invalidation, JoinError};
-use render_commands::{SurfaceId, context::{OutputMode, SurfaceFrame}};
+use ordinary_render::{Invalidation, JoinError, OrdinaryRenderer};
+use render_commands::{SurfaceId, context::{GraphicsContext, OutputMode, SurfaceFrame}, publisher::{CloseState, SubmissionError}};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::{KeyEvent, KeyPublicationSink}};
 use xm1_power_lifecycle::{
     record_task43_application::{ApplicationDispatcher, ApplicationGate, BufferedCount, EarlyApplicationBuffer, InstalledCallback, SequenceNumber},
     shutdown::{KernelStatus, QueueId, ServiceMessage, ShutdownRtos, TaskId, UiRouting},
 };
 use xm1_property_service::{PersistedPropertyWriteResult, PropertyWriteOutcome};
-use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{MountedOrdinaryApplication, MountedPickerPort, PickerEntry}};
+use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{MountedOrdinaryApplication, MountedPickerPort, PickerEntry, RetirementBlocker, DetachmentError}};
 use xm1_settings_storage_core::{BodyOutcome, RequestOutcome, mirror::{NumberField, NumberFieldOutcome}};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
 use super::{capture_fixture, settings::{self, Configuration, SIZE, ASPECT, TABLES}, save_fixture_support::SavedSelection};
@@ -176,12 +176,91 @@ fn acted(iteration: Iteration, expected: PickerAction) {
     assert!(matches!(iteration, Iteration::Pumped { work: Work::Accepted { held: false, controller: Some(ControllerStep { action, result: Ok(picker::Outcome::Result(picker::ActionResult(2))) }), .. }, .. } if action == expected));
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CaptureCase { Configured, PreparedClose, Equal, BackRestore }
+fn dispatcher() -> ApplicationDispatcher {
+    ApplicationDispatcher { callback: InstalledCallback::Default, routing: UiRouting::Other, first_request_task: TaskId(0),
+        gate: ApplicationGate { issued: SequenceNumber(0), consumed: SequenceNumber(0) } }
+}
+fn entry(tables: &value::ValueTables, picker: picker::PickerNode) -> PickerEntry<'_> {
+    PickerEntry { tree: &TREE, tables, picker, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) }
+}
 
-pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, capture_input: capture_fixture::Input<'_>, case: CaptureCase)
-    -> (Option<SavedSelection>, Vec<(NumberField, NumberFieldOutcome)>) {
-    let changed = matches!(case, CaptureCase::Configured | CaptureCase::PreparedClose);
+fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>) {
+    use ordinary_render_fixture::blocked;
+    let original = storage as *mut _;
+    {
+        let mut history = [[0; 76]; 64];
+        let mut count = BufferedCount(0);
+        let mut ports = Ports::default();
+        let app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
+            Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+            OrdinaryRenderer::new(GraphicsContext::new()), &mut ports).unwrap();
+        let retired = app.begin_retirement();
+        assert_eq!(retired.close_state(), CloseState::Released);
+        let returned = retired.try_finish().unwrap_or_else(|_| panic!("genuinely empty admission must retire"));
+        assert_eq!(returned as *mut _, original);
+    }
+    // A distinct mounted owner is created for every case. The same
+    // returned buffers and numerical context ID are deliberately reused.
+    let mut buffers = RenderFixture::control_panel_buffers();
+    let mut foreign: Option<xm1_sector_save::mounted_application::SurfaceAttachment> = None;
+    // First draw nothing on one installed surface, then present/reject/
+    // uncertain-submit the first frame on genuinely separate admissions.
+    for (draw, mode) in [(false, None), (true, None), (true, Some(SubmissionError::Rejected(()))), (true, Some(SubmissionError::Uncertain(())))] {
+        let mut history = [[0; 76]; 64];
+        let mut count = BufferedCount(0);
+        let mut ports = Ports::default();
+        let (mut render, renderer) = RenderFixture::panel_only(buffers);
+        let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
+            Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+            renderer, &mut ports).unwrap();
+        app.install_default();
+        let attachment = if !draw { None } else { Some(match mode {
+            None => {
+                render.queue(&mut app, OutputMode::Panel, 1);
+                assert!(render.latch(&mut app, SurfaceId::Osd).unwrap().is_some());
+                render.attached(SurfaceId::Osd)
+            }
+            Some(result) => render.submit_panel_control(&mut app, result),
+        }) };
+        let mut retiring = app.begin_retirement();
+        assert!(retiring.reclaim(SurfaceId::Stage3).is_err());
+        if !draw || mode == Some(SubmissionError::Rejected(())) {
+            assert_eq!(retiring.close_state(), CloseState::Released);
+            if let Some(attachment) = attachment { assert!(retiring.acknowledge_detached(SurfaceId::Osd, attachment).is_err()); }
+        } else {
+            let attachment = attachment.unwrap();
+            if mode.is_none() { assert_eq!(retiring.drain_state(), render_commands::publisher::DrainState::Drained); }
+            assert_eq!(retiring.close_state(), CloseState::Pending);
+            retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
+            if let Some(foreign) = foreign {
+                assert_eq!(attachment.member(), foreign.member(), "actual equal numeric frame identity across owners");
+                assert_eq!(retiring.acknowledge_detached(SurfaceId::Osd, foreign), Err(DetachmentError::ForeignOwner));
+                retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
+                // A late latch event is distinct from detachment. The
+                // retired owner has no frame-acknowledgement operation.
+                assert_eq!(render.late_latch(SurfaceId::Osd), attachment.member());
+                retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
+            }
+            let genuine = render.detach(SurfaceId::Osd);
+            assert_eq!(genuine, attachment);
+            assert_eq!(retiring.acknowledge_detached(SurfaceId::Osd, genuine), Ok(CloseState::Released));
+            assert!(retiring.acknowledge_detached(SurfaceId::Osd, genuine).is_err());
+            if mode.is_none() { foreign = Some(genuine); }
+        }
+        buffers = retiring.reclaim(SurfaceId::Osd).unwrap();
+        let returned = retiring.try_finish().unwrap_or_else(|_| panic!("one real surface retired"));
+        assert_eq!(returned as *mut _, original);
+    }
+    println!("mounted retirement controls: actual empty and unrendered installed admission, one-output detach, first rejected free, first uncertain withheld then matching detach; late latch and foreign equal context+sequence cannot retire");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CaptureCase { Configured, PreparedClose, Equal, BackRestore, Unresolved }
+
+pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>, worker: &mut SectorFileWorker<'_, I>,
+    capture_input: capture_fixture::Input<'_>, case: CaptureCase, check_retirement_controls: bool)
+    -> Option<(&'s mut settings::Storage<'a>, Option<SavedSelection>, Vec<(NumberField, NumberFieldOutcome)>)> {
+    let changed = matches!(case, CaptureCase::Configured | CaptureCase::PreparedClose | CaptureCase::Unresolved);
     let restore = case == CaptureCase::BackRestore;
     let edited = changed || restore;
     settings::assert_capture(storage, 1);
@@ -189,11 +268,8 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     let mut history = [[0x5a; 76]; 64];
     let mut count = BufferedCount(0);
     let mut ports = Ports::default();
-    let dispatcher = || ApplicationDispatcher { callback: InstalledCallback::Default, routing: UiRouting::Other, first_request_task: TaskId(0),
-        gate: ApplicationGate { issued: SequenceNumber(0), consumed: SequenceNumber(0) } };
-    fn entry(tables: &value::ValueTables, picker: picker::PickerNode) -> PickerEntry<'_> {
-        PickerEntry { tree: &TREE, tables, picker, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) }
-    }
+    let original = storage as *mut _;
+    if check_retirement_controls { retirement_controls(storage, worker); }
     let bad_size = value::PropertyId::new(u16::MAX);
     let invalid_size = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: bad_size, aspect_property: ASPECT }));
     let invalid_aspect = value::ValueTables::new(&[], &[], Some(value::ImageSizeRule { size_property: SIZE, aspect_property: bad_size }));
@@ -205,29 +281,30 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
         (&invalid_aspect, PICKER), (&missing_rule, PICKER)] {
         let refused = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(tables, node),
             Menu { reject_stage: true, ..Menu::default() }, EarlyApplicationBuffer { slots: &mut history, count: &mut count },
-            dispatcher(), Transport::default(), &mut ports);
+            dispatcher(), Transport::default(), OrdinaryRenderer::new(GraphicsContext::new()), &mut ports);
         assert!(matches!(refused, Err(xm1_sector_save::mounted_application::EntryRefusal::WrongPicker)));
     }
     assert_eq!(storage.backend_ref().live(), &backing);
     assert_eq!(settings::retained_requests(storage), requests);
     assert_eq!(ports.requested, 0);
+    let (mut render, renderer) = RenderFixture::new();
     let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
         Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count },
-        dispatcher(), Transport::default(), &mut ports).unwrap();
+        dispatcher(), Transport::default(), renderer, &mut ports).unwrap();
     app.install_default();
     assert_eq!(app.selection().unwrap().token, RowToken::new(1));
-    let mut render = RenderFixture::new();
     let initial = render.queue(&mut app, OutputMode::PanelAndWide, 1);
     let [Some(panel), Some(wide)] = initial.batch().frames() else { panic!("missing initial paired output"); };
+    let stale = render.attached(SurfaceId::Osd);
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
     assert_eq!(app.ready(), None);
     assert_eq!(render.latch(&mut app, SurfaceId::Stage3), Ok(None));
     assert_eq!(app.ready(), None);
-    assert_eq!(app.acknowledge_render_member(&mut render.renderer, SurfaceFrame { surface: SurfaceId::Osd, frame: wide.frame }), Err(JoinError::UnknownMember));
+    assert_eq!(app.acknowledge_render_member(SurfaceFrame { surface: SurfaceId::Osd, frame: wide.frame }), Err(JoinError::UnknownMember));
     let receipt = render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap();
     assert_eq!((receipt.owner, receipt.epoch, receipt.id), (initial.request().owner, initial.request().epoch, initial.request().id));
     assert_eq!(app.ready(), Some(receipt.epoch));
-    assert_eq!(app.acknowledge_render_member(&mut render.renderer, panel), Err(JoinError::NoPending));
+    assert_eq!(app.acknowledge_render_member(panel), Err(JoinError::NoPending));
     assert_eq!(app.profile_pair(), NumberPair { directory: 100, file: 7 });
     assert!(app.ready().is_some(), "read-only profile projection must preserve readiness");
     assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
@@ -306,25 +383,42 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     assert_eq!(menu.effects, tokens.len() + usize::from(restore));
     if !restore { assert!(menu.notifications.contains(&picker::NotifyCode(0x930))); }
     let mut reports = Vec::new();
-    let saved = if case == CaptureCase::Configured {
+    let saved = if matches!(case, CaptureCase::Configured | CaptureCase::Unresolved) {
         app.publish_key(publication(0x83));
         assert_eq!(app.last_publication().unwrap().status, Ok(()));
         assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Accepted { held: false, controller: None, .. }, .. }));
         let outstanding = render.queue(&mut app, OutputMode::PanelAndWide, parent_marker);
         assert_eq!(app.render_request(), Some(outstanding.request()));
-        let saved = capture_fixture::save(&mut app, capture_input, |field, outcome| reports.push((field, outcome)));
-        assert_eq!(saved.pair(), NumberPair { directory: 100, file: 8 });
-        assert_eq!(saved.as_str(), "A:/DCIM/100_FUJI/DSCF0008.JPG");
-        assert_eq!(app.profile_pair(), saved.pair());
+        let saved = if case == CaptureCase::Configured {
+            let saved = capture_fixture::save(&mut app, capture_input, |field, outcome| reports.push((field, outcome)));
+            assert_eq!(saved.pair(), NumberPair { directory: 100, file: 8 });
+            assert_eq!(saved.as_str(), "A:/DCIM/100_FUJI/DSCF0008.JPG");
+            assert_eq!(app.profile_pair(), saved.pair());
+            Some(saved)
+        } else {
+            capture_fixture::unresolved(&mut app, capture_input);
+            assert_eq!(app.profile_pair(), NumberPair { directory: 100, file: 7 });
+            None
+        };
         assert_eq!(render.latch(&mut app, SurfaceId::Osd), Err(JoinError::Invalidated(Invalidation::RequestChanged)));
         assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
         assert_eq!(app.ready(), None, "old renderer receipt cannot survive mutable mounted work");
-        Some(saved)
+        saved
     } else { None };
-    render.detach_all();
+    let first = if case == CaptureCase::Configured { SurfaceId::Stage3 } else { SurfaceId::Osd };
+    let retiring = render.detach_all(app.begin_retirement(), first, stale);
+    if case == CaptureCase::Unresolved {
+        let retiring = ordinary_render_fixture::blocked(retiring, RetirementBlocker::NumberedSaveOutstanding);
+        assert_eq!(retiring.close_state(), CloseState::Released);
+        let _still_owned = ordinary_render_fixture::blocked(retiring, RetirementBlocker::NumberedSaveOutstanding);
+        assert!(reports.is_empty());
+        println!("mounted retirement unresolved: actual aggregate Released but same numbered-save worker remains outstanding; repeated finish refused, no settings handback to Close");
+        return None;
+    }
+    let storage = retiring.try_finish().unwrap_or_else(|_| panic!("genuine aggregate detach must retire a quiescent mount"));
+    assert_eq!(storage as *mut _, original);
     println!("mounted render: separately latched initial dual output; picker and parent presented actual projected menu/value; aggregate detachment drained both surfaces, stale numbering receipt={}", if case == CaptureCase::Configured { "refused" } else { "not-attempted" });
-    let storage = app.into_storage();
     settings::assert_capture(storage, expected_token);
     println!("ordinary mounted actor: landed posts={tokens:?}, {} retained applied selection, independent configuration release/render receipt, same loaded settings/profile transferred for Close", if restore {"BACK"} else {"OK"});
-    (saved, reports)
+    Some((storage, saved, reports))
 }

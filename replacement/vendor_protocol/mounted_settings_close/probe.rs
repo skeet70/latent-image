@@ -963,13 +963,28 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
     Some(early)
 }
 
-fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], capture: capture_fixture::Input<'_>, case: CaptureCase) -> Vec<(NumberField,NumberFieldOutcome)> {
+fn change_settings_and_card<'s, 'a>(settings: &'s mut settings::Storage<'a>, image: &mut [u8], capture: capture_fixture::Input<'_>, case: CaptureCase,
+    check_retirement_controls: bool) -> Option<(&'s mut settings::Storage<'a>, Vec<(NumberField,NumberFieldOutcome)>)> {
     let drive = Drive::parse(b'A').unwrap();
     let accessible = SectorCount(u32::try_from(image.len() / 512).unwrap());
-    let mut volume = HostVolume::adopt(image, 512).unwrap();
+    let volume = HostVolume::adopt(image, 512).unwrap();
+    if case == CaptureCase::Unresolved {
+        let bytes = capture.expected();
+        let mut volume = save_fixture_support::FailingVolume {
+            medium: volume, first_data: &bytes[..512], fail_write: Some(&bytes[512..1024]),
+            seen_first: false, fail_flush: false, refused: false,
+        };
+        let catalog = mount_fat16(&mut volume, accessible, drive).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        assert!(ordinary_actor::apply(settings, &mut worker, capture, case, false).is_none());
+        assert!(worker.has_outstanding_numbered_save());
+        assert!(worker.catalog().io().refused);
+        return None;
+    }
+    let mut volume = volume;
     let catalog = mount_fat16(&mut volume, accessible, drive).unwrap();
     let mut worker = SectorFileWorker::new(catalog).unwrap();
-    let (mut saved, mut reports) = ordinary_actor::apply(settings, &mut worker, capture, case);
+    let (settings, mut saved, mut reports) = ordinary_actor::apply(settings, &mut worker, capture, case, check_retirement_controls).unwrap();
     if case == CaptureCase::PreparedClose {
         assert!(saved.is_none() && reports.is_empty());
         let mut frames = settings::frame_application(&mut worker, settings);
@@ -990,14 +1005,14 @@ fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u
         assert_eq!(fields, [NumberField::Directory(100), NumberField::File(8)]);
         assert!(reports.iter().all(|&(_, outcome)| outcome.accepted()));
     } else { assert!(reports.is_empty()); }
-    reports
+    Some((settings, reports))
 }
 
 fn close(args: &[String]) {
     assert_eq!(args.len(), 13);
     let scenario = args[1].as_str();
     let changed = match scenario {
-        "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" |
+        "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" | "retirement-unresolved" |
         "output-deferred" | "continuation-deferred" | "recording-rejected" | "ack-refused" => true,
         "equal" | "geometry-back" | "barrier-withheld" | "barrier-optional-refused" | "barrier-task8-unready" |
         "barrier-task8-refused" | "barrier-calendar-refused" | "barrier-task8-consumer-unready" |
@@ -1006,7 +1021,7 @@ fn close(args: &[String]) {
         "release-output-refused" | "release-registration-refused" | "release-post-refused" | "release-ignored-statuses" | "release-audio-destroy-refused" => false,
         _ => panic!("scenario"),
     };
-    let case = if scenario == "changed" { CaptureCase::Configured } else if changed { CaptureCase::PreparedClose }
+    let case = if scenario == "changed" { CaptureCase::Configured } else if scenario == "retirement-unresolved" { CaptureCase::Unresolved } else if changed { CaptureCase::PreparedClose }
         else if scenario == "geometry-back" { CaptureCase::BackRestore } else { CaptureCase::Equal };
     let refused = scenario == "refused";
     let extra_refused = scenario == "extra-refused";
@@ -1059,7 +1074,13 @@ fn close(args: &[String]) {
     assert_eq!(extra_owner.record()[0x14], 0x4d);
     if changed { extra_owner.edit()[0x14] = 0x93; }
 
-    let reports = change_settings_and_card(&mut settings, &mut image, capture, case);
+    let Some((settings, reports)) = change_settings_and_card(&mut settings, &mut image, capture, case, scenario == "equal") else {
+        assert_eq!(case, CaptureCase::Unresolved);
+        assert_eq!(medium.programs, 0);
+        assert!(!events.borrow().iter().any(|event| matches!(event, Event::SettingsProgram | Event::ExtraProgram(_, _) | Event::OwnedPublish(..) | Event::Publish(..))));
+        println!("independent Close not admitted: no returned mounted settings, no settings/extra program or publication");
+        return;
+    };
     let mut shutdown = Shutdown::new();
     let mut identity = CloseIdentity::new();
     let mut application = ApplicationClose::new(&mut identity);
@@ -1137,12 +1158,12 @@ fn close(args: &[String]) {
     assert_eq!(medium.programs, usize::from(changed));
     assert_eq!(medium.erases, 0);
     settings::assert_capture(&settings, if changed {2} else {1});
-    settings::report_header(&mut settings, &reports, if changed {8} else {7});
+    settings::report_header(settings, &reports, if changed {8} else {7});
     println!("settings Close: append={:?}, program requests={}, erase requests={}, legacy completion={}, registrations area2=false area3=false; independent of recording acknowledgement",
         observation.append, medium.programs, medium.erases, observation.completion.abi());
     write_new(&args[6], &image);
     write_new(&args[7], &medium.banks);
-    write_new(&args[8], settings::retained_header(&mut settings));
+    write_new(&args[8], settings::retained_header(settings));
     write_new(&args[10], extra_banks.as_flattened());
 }
 
