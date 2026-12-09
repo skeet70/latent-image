@@ -8,7 +8,6 @@ use core::num::NonZeroU8;
 
 use xm1_kernel::{Backend, Header, InterruptContext, MessageQueue, PostError, QueueId, TaskContext};
 use xm1_saclac_interface::stock::peers::{self, PeerRoute};
-use xm1_saclac_shared::stock::Machine;
 use xm1_saclac_interface::{
     lens_effect, Calc, Calc1, Calc1Request, CalcRequest, CalcSub, CalcSubRequest, Flash, FlashRequest, ImageProcessor, ImageProcessorRequest, ImgDc,
     ImgDcRequest, LensCom, LensComRequest, LensDc, LensDcRequest, LensEffect, Parameters, PeerOperation, Statistics,
@@ -54,48 +53,6 @@ pub trait LensAccess: sealed::Sealed {
 #[derive(Clone, Copy, Debug)]
 pub struct LensDriveRefused;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LensPresence { Absent, Present, Unknown }
-
-pub trait LensPresenceSource {
-    /// One sample, taken when a lens-reaching post is admitted. Absent requires an established
-    /// no-lens observation; anything else returns Present or Unknown. The post happens after
-    /// the sample, so no source can hold the answer through it: for C1 that holds only by the
-    /// run condition (no lens mounted, body cap on).
-    fn presence(&self) -> LensPresence;
-}
-
-/// Stock's S1-gate lens words, `0x00944580 + 0xbf54` and `+ 0xbf88` (literal `0x00d2529c`, test at
-/// `0x00d25158..0x00d2517c`). The stock application images write them only through `0x00634b1c` and
-/// `0x00634ed8`, with 0 or 1; the gate treats either word nonzero as a lens. Read, never written.
-pub const LENS_WORDS: [u32; 2] = [0x0095_04d4, 0x0095_0508];
-
-/// Lens presence from [`LENS_WORDS`] through the machine's reads: Absent only when both read 0,
-/// Present when both hold a value stock writes and one is 1, otherwise Unknown. Zero-sized over
-/// `Guest`.
-#[derive(Clone, Copy, Debug)]
-pub struct StockLensWords<M>(pub M);
-
-impl<M: Machine> LensPresenceSource for StockLensWords<M> {
-    fn presence(&self) -> LensPresence {
-        match LENS_WORDS.map(|address| self.0.read_u32(address)) {
-            [0, 0] => LensPresence::Absent,
-            [0 | 1, 0 | 1] => LensPresence::Present,
-            _ => LensPresence::Unknown,
-        }
-    }
-}
-
-/// Posts requests that cannot reach a lens drive, and the others only while the source reports
-/// Absent.
-#[derive(Clone, Copy, Debug)]
-pub struct LenslessAccess<S> { source: S }
-impl<S: LensPresenceSource> LenslessAccess<S> {
-    /// `marker` is the image's `XM1_LENS_ABSENT_ONLY`, from which the fixed-image stager marks
-    /// the image `lens_absent_only`.
-    pub fn new(marker: &'static u32, source: S) -> Option<Self> { (*marker == 1).then_some(Self { source }) }
-}
-
 /// Posts every request, lens-reaching ones included.
 #[derive(Clone, Copy, Debug)]
 pub struct EmulatorOnly(());
@@ -108,16 +65,9 @@ impl EmulatorOnly {
 
 impl sealed::Sealed for LensDriveRefused {}
 impl sealed::Sealed for EmulatorOnly {}
-impl<S: LensPresenceSource> sealed::Sealed for LenslessAccess<S> {}
 
 impl LensAccess for LensDriveRefused {
     fn admits(&self, effect: LensEffect) -> bool { !effect.requires_lens_safety_contract() }
-}
-
-impl<S: LensPresenceSource> LensAccess for LenslessAccess<S> {
-    fn admits(&self, effect: LensEffect) -> bool {
-        !effect.requires_lens_safety_contract() || self.source.presence() == LensPresence::Absent
-    }
 }
 
 impl LensAccess for EmulatorOnly {
@@ -226,3 +176,67 @@ port!(Statistics, StatisticsRequest);
 port!(Flash, FlashRequest);
 port!(LensCom, LensComRequest);
 port!(ImageProcessor, ImageProcessorRequest);
+
+/// The lens-absent tier, compiled only for host tests and the C1 bank twin (`--cfg xm1_c1`) so the
+/// base bank stays byte-identical.
+#[cfg(any(test, xm1_c1))]
+mod lensless {
+    use xm1_saclac_interface::LensEffect;
+    use xm1_saclac_shared::stock::Machine;
+
+    use super::{sealed, LensAccess};
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum LensPresence { Absent, Present, Unknown }
+
+    pub trait LensPresenceSource {
+        /// One sample, taken when a lens-reaching post is admitted. Absent requires an established
+        /// no-lens observation; anything else returns Present or Unknown. The post happens after
+        /// the sample, so no source can hold the answer through it: for C1 that holds only by the
+        /// run condition (no lens mounted, body cap on).
+        fn presence(&self) -> LensPresence;
+    }
+
+    /// Stock's S1-gate lens words, `0x00944580 + 0xbf54` and `+ 0xbf88` (literal `0x00d2529c`, test
+    /// at `0x00d25158..0x00d2517c`). The stock application images write them only through
+    /// `0x00634b1c` and `0x00634ed8`, with 0 or 1; the gate treats either word nonzero as a lens.
+    /// Read, never written.
+    pub const LENS_WORDS: [u32; 2] = [0x0095_04d4, 0x0095_0508];
+
+    /// Lens presence from [`LENS_WORDS`] through the machine's reads: Absent only when both read 0,
+    /// Present when both hold a value stock writes and one is 1, otherwise Unknown. Zero-sized over
+    /// `Guest`.
+    #[derive(Clone, Copy, Debug)]
+    pub struct StockLensWords<M>(pub M);
+
+    impl<M: Machine> LensPresenceSource for StockLensWords<M> {
+        fn presence(&self) -> LensPresence {
+            match LENS_WORDS.map(|address| self.0.read_u32(address)) {
+                [0, 0] => LensPresence::Absent,
+                [0 | 1, 0 | 1] => LensPresence::Present,
+                _ => LensPresence::Unknown,
+            }
+        }
+    }
+
+    /// Posts requests that cannot reach a lens drive, and the others only while the source reports
+    /// Absent.
+    #[derive(Clone, Copy, Debug)]
+    pub struct LenslessAccess<S> { source: S }
+    impl<S: LensPresenceSource> LenslessAccess<S> {
+        /// `marker` is the image's `XM1_LENS_ABSENT_ONLY`, from which the fixed-image stager marks
+        /// the image `lens_absent_only`.
+        pub fn new(marker: &'static u32, source: S) -> Option<Self> { (*marker == 1).then_some(Self { source }) }
+    }
+
+    impl<S: LensPresenceSource> sealed::Sealed for LenslessAccess<S> {}
+
+    impl<S: LensPresenceSource> LensAccess for LenslessAccess<S> {
+        fn admits(&self, effect: LensEffect) -> bool {
+            !effect.requires_lens_safety_contract() || self.source.presence() == LensPresence::Absent
+        }
+    }
+}
+
+#[cfg(any(test, xm1_c1))]
+pub use lensless::{LensPresence, LensPresenceSource, LenslessAccess, StockLensWords, LENS_WORDS};
