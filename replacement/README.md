@@ -1065,6 +1065,16 @@ Scope: X-M1 1.50. Staged native cases use the actual linked loader slices and fi
 
 <!-- /evidence-record E-RTOS-KERNEL-POOLED-PLACEMENT-150 -->
 
+## Synthetic sensor document identity
+
+<!-- evidence-record E-FUJIMOD-SYNTHETIC-SENSOR-DOCUMENT-IDENTITY -->
+
+E-FUJIMOD-SYNTHETIC-SENSOR-DOCUMENT-IDENTITY: The synthetic sensor document identity host gate passed: 1 scoped Bazel test target passed, including the existing CLI fixture checks and exactly 1 filtered pure Rust case (170 other tests not executed). The actual schema-1 fixture CLI produces byte-identical attached documents and identity receipts from two independent 4096×2 derivations; the changed declared 4096×3 raster produces distinct verified bytes. The CLI document and base digests agree with the actual BootIdentity document fields. In a temporary host directory containing only the unattached input's own opaque artifact, the attached input has no eligible artifact; after the unattached artifact is removed and the attached artifact is present, the identical derivation selects its own exact record and bytes, and unattached and changed-source inputs miss. An identity mismatch and an independently changed payload digest both refuse through the same existing read-only host lookup used before import.
+
+Scope: Content-addressed host artifact identity and digest compatibility only, source 6e2e6a282431aa9f3c77b4ab5ff2130ce6a03b68, exact successful gate. The test uses producer-derived synthetic documents and opaque data bytes with harmless fixed identity components, not executable or machine-state data. No machine/session construction, guest execution, actual checkpoint import or restore, cache creation or eviction path execution, firmware input, target test, physical sensor or device timing qualification. Issue #124 actual restore remains open.
+
+<!-- /evidence-record E-FUJIMOD-SYNTHETIC-SENSOR-DOCUMENT-IDENTITY -->
+
 ## Playback decode observation
 
 <!-- evidence-record E-FUJIMOD-XM1-PLAY-JPEG-150 -->
