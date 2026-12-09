@@ -28,7 +28,9 @@ import Data.IORef
 import Data.List (isPrefixOf, nub, tails)
 import Data.Maybe (isJust)
 import Data.Word (Word32, Word64)
+import Emulation.ComposedUnit (bindComposedImage, composedPresentationSites)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
+import Emulation.PresentationSites (presentationSitesArguments)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
 import qualified Emulation.ViewerRuntime as Runtime
 import Emulation.WatchObservation (Tick (..))
@@ -51,25 +53,36 @@ data Options = Options
   , optReceipt :: Maybe FilePath
   , optFirmware :: Maybe FilePath
   , optFresh :: Bool
+  , optSdRamImage :: Maybe FilePath
+  , optCommitted :: Bool
+  , optComposed :: Maybe (FilePath, FilePath)
   }
 
 usage :: String
 usage = unlines
-  [ "xm1-key-press-e2e --installed-nand NAND --receipt-output DIR [--firmware DAT] [--fresh-boot]"
+  [ "xm1-key-press-e2e --installed-nand NAND --receipt-output DIR [--firmware DAT] [--fresh-boot [--committed-nand] [--sd-ram-image FFBOOT]]"
+  , "    [--composed-elf ELF --composed-publications JSON]"
   , "Boots the emulated X-M1 1.50 cardless to its ordinary-boot ff80 attach on the FujiMod bridge and,"
   , "per press-key control, compares the bridge's stock input stimulus with press-key from one snapshot."
-  , "NAND must carry stored 0xf7 != 0. Inputs and the new DIR belong beneath private-data/."
+  , "NAND must carry stored 0xf7 != 0. --committed-nand boots it as a committed NAND export with programmed"
+  , "settings; --sd-ram-image swaps an SD-boot RAM image in at the ROM handoff (DAT then supplies only the NAND)."
+  , "--composed-elf/--composed-publications name the composed bank the image carries, whose render-frame"
+  , "presentation sites the bridge then admits. Inputs and the new DIR belong beneath private-data/."
   , "Holds one emulator slot. No camera or USB I/O."
   ]
 
 parseOptions :: [String] -> IO Options
-parseOptions = go (Options Nothing Nothing Nothing False)
+parseOptions = go (Options Nothing Nothing Nothing False Nothing False Nothing)
   where
     go options [] = pure options
     go options ("--installed-nand" : value : rest) = go options { optNand = Just value } rest
     go options ("--receipt-output" : value : rest) = go options { optReceipt = Just value } rest
     go options ("--firmware" : value : rest) = go options { optFirmware = Just value } rest
     go options ("--fresh-boot" : rest) = go options { optFresh = True } rest
+    go options ("--committed-nand" : rest) = go options { optCommitted = True } rest
+    go options ("--sd-ram-image" : value : rest) = go options { optSdRamImage = Just value } rest
+    go options ("--composed-elf" : elf : "--composed-publications" : publications : rest) =
+      go options { optComposed = Just (elf, publications) } rest
     go _ (argument : _) = ioError (userError ("unknown option or missing value: " ++ argument ++ "\n" ++ usage))
 
 privateInput :: Workspace -> String -> Maybe FilePath -> IO FilePath
@@ -532,14 +545,27 @@ run options = do
   reexecInSlot policy arguments
   root@(Workspace workspace) <- Runtime.workspace Nothing
   nand <- privateInput root "--installed-nand" (optNand options)
+  require (optFresh options || not (optCommitted options) && optSdRamImage options == Nothing)
+    "--committed-nand and --sd-ram-image require --fresh-boot"
+  sdImage <- traverse (privateInput root "--sd-ram-image" . Just) (optSdRamImage options)
+  presentation <- case optComposed options of
+    Nothing -> pure []
+    Just (elf, publications) -> do
+      elfBytes <- B.readFile (resolve root elf)
+      publicationsBytes <- B.readFile (resolve root publications)
+      either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
+        (bindComposedImage elfBytes publicationsBytes)
   receipt <- freshReceipt root (optReceipt options)
   (Runtime.Runtime destination, _) <- Runtime.stageFujiModRuntime root Nothing (UniqueRuntime "xm1-key-press-e2e") (Firmware <$> optFirmware options)
   let bridgeArguments =
         [ "--run", fujimodRun, "--boot-rom", destination </> Runtime.stagedRomPath
-        , "--installed-dat", stagedFirmwarePath, "--adjustment-nand", nand
-        , "--output", receipt </> "bridge"
+        , "--installed-dat", stagedFirmwarePath ]
+        ++ (if optCommitted options then ["--committed-nand", nand, "--programmed-settings"] else ["--adjustment-nand", nand])
+        ++ [ "--output", receipt </> "bridge"
         , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod" ]
         ++ ["--fresh-boot" | optFresh options]
+        ++ maybe [] (\image -> ["--sd-ram-image", image]) sdImage
+        ++ presentation
   results <- bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     sink <- readWord emulator (unAddress keyNotificationSink) 4
@@ -548,7 +574,10 @@ run options = do
       ("the attached guest's key notification cells read " ++ hex sink ++ " and " ++ hex router)
     emulatorSnapshotSave emulator (SnapshotName "base")
     uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
-    installedOutcome <- runInstalled emulator workspace receipt
+    installedOutcome <- runInstalled emulator workspace receipt `catch` \(failure :: IOException) -> do
+      putStrLn ("installed menu-ok: refused: " ++ displayException failure)
+      _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
+      pure (False, object ["pass" .= String "installed", "error" .= displayException failure, "passed" .= False])
     emulatorTraceSitesReading emulator
       [ (unAddress keyEventEntry, eventSite, []), (unAddress keyNotificationEntry, notificationSite, [])
       , (routerTaskAddress, routerTaskSite, []), (routerCodeAddress, routerCodeSite, []) ]

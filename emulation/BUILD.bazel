@@ -1597,9 +1597,11 @@ haskell_binary(
     tags = ["manual"],
     visibility = ["//visibility:public"],
     deps = [
+        ":composed-unit",
         ":emulator-slot-lib",
         ":emulator-usb",
         ":fujimod-paths",
+        ":presentation-sites",
         ":viewer-runtime-lib",
         ":watch-observation",
         "//host:aeson",

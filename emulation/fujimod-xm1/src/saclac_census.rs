@@ -30,7 +30,7 @@ mod time_interface;
 
 const CONTEXT_HIT_LIMIT: usize = 500_000;
 
-const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
+const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
 const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
@@ -2019,7 +2019,7 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     while let Some(flag) = arguments.next() {
         let name = flag.to_str().ok_or(USAGE)?.to_owned();
         let value = arguments.next().ok_or(USAGE)?;
-        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat"].contains(&name.as_str()), USAGE)?;
+        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat", "--idle"].contains(&name.as_str()), USAGE)?;
         require(paths.insert(name, PathBuf::from(value)).is_none(), USAGE)?;
     }
     for name in REQUIRED {
@@ -2087,6 +2087,9 @@ fn drive() -> Result<(), String> {
         }
     };
     let (installed, installed_binding) = installed.unzip();
+    let idle = paths.get("--idle").map(|text| text.to_str().and_then(|text| text.parse::<u64>().ok()).ok_or("--idle takes an instruction count"))
+        .transpose()?;
+    require(idle.is_none() || !paths.contains_key("--route-anchor"), "--idle does not follow an anchored route")?;
     let anchored = paths.contains_key("--route-anchor");
     require(!anchored || scenario == Scenario::HalfPress && start == ObservationStart::PostBoot
         && !paths.contains_key("--stimulus-ticks"), "--route-anchor requires a post-boot half-press and replaces --stimulus-ticks")?;
@@ -2329,7 +2332,13 @@ fn drive() -> Result<(), String> {
         }
         match cycle_deadline {
             Some(deadline) => census.cycle_half_press(&mut machine, deadline),
-            None => census.scenario(&mut machine, scenario, phases),
+            None => census.scenario(&mut machine, scenario, phases).and_then(|()| match idle {
+                Some(budget) => {
+                    census.phase = "idle".into();
+                    census.wait(&mut machine, budget)
+                }
+                None => Ok(()),
+            }),
         }
     })();
     let interface_end = census.record_stores();
