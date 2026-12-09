@@ -115,12 +115,11 @@ pub extern "C" fn xm1_saclac_driver() -> ! {
     #[cfg(xm1_c1)]
     xm1_trace::milestone(xm1_trace::milestone::BANK_ENTRY, 0);
     // The exception-record demonstration (`-c1-fault`, never shipped): an undefined instruction in
-    // owned code once the hooks are installed, an access to coprocessor 6, which the core does not
-    // have. The emulator raises no alignment fault for an unaligned `ldm`, and the stagers' walkers
-    // refuse `udf` and `bkpt`.
+    // owned code once the hooks are installed: the compiler's trap word 0xe7ffdefe, the one
+    // undefined encoding the stagers' walkers admit (`compilerTrapWord`, Artifact.hs).
     #[cfg(xm1_c1_fault_control)]
     // SAFETY: deliberately undefined; stock's dispatcher takes it.
-    unsafe { core::arch::asm!("mrc p6, 0, {0}, c0, c0, 0", out(reg) _) };
+    unsafe { core::arch::asm!(".inst 0xe7ffdefe") };
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
     let kernel = xm1_kernel::Kernel::new(xm1_kernel::SlotTable);
     let queue = xm1_kernel::MessageQueue::stock(xm1_kernel::QueueId::new(43).unwrap());
