@@ -1,0 +1,71 @@
+{
+  "selector": {
+    "address": "0x00951564",
+    "image0_when": "0x00000003",
+    "source": "0x6439e0: ldr [0x951480 + 0xe4]; subs #3; movne #1 (image 0 when the word is 3, else image 1); ui_setting_get_current_profile_value 0x624620 passes it to ui_profile_setting_read 0x61e110 as the image index"
+  },
+  "images": {
+    "base": "0x0096cc64",
+    "stride": "0x000001c2",
+    "source": "ui_profile_setting_read cases: movw/movt 0x96cc64, mla with 0x1c2 by the image index (e.g. 0x61f480..0x61f48c); x70view c44204c8c1c87e00ed15a7d33572968afadd1b29 xm1_backup_images"
+  },
+  "settings": [
+    {
+      "id": "0xa3",
+      "name": "SHOOT WITHOUT LENS",
+      "byte": "0x5f",
+      "shift": 7,
+      "width": 1,
+      "values": [
+        {"value": 0, "name": "ON", "state": "on"},
+        {"value": 1, "name": "OFF", "state": "off"}
+      ],
+      "required": "off",
+      "mapping": "confirmed",
+      "source": "getter case 0x62162c (table 0x61e12c + 0xa2*4): byte 0x5f >> 7, default 1 (x70view c44204c8 profile_setting_read.c:1718); the S1 gate 0xd25144..0xd2517c refuses (2) when it is 1 and both lens words are zero, so 1 = lens required = OFF (C1Writers writers.md, SHOOT WITHOUT LENS)"
+    },
+    {
+      "id": "0x36",
+      "name": "AUTO POWER OFF",
+      "byte": "0x73",
+      "shift": 5,
+      "width": 2,
+      "values": [
+        {"value": 0, "name": "2 MIN", "state": "on"},
+        {"value": 1, "name": "5 MIN", "state": "on"},
+        {"value": 2, "name": "OFF", "state": "off"}
+      ],
+      "required": "off",
+      "mapping": "confirmed",
+      "source": "getter case 0x61f474: ubfx byte 0x73 bits 5..6, default 0 (x70view c44204c8 profile_setting_read.c:970); stored values 1, 0, 2 for 5 MIN, 2 MIN, OFF (reports/autofocus-static-map.md:592); FUN_00d0bf78 arms 0x96b4fe s for 0, 0x96b4fc s for 1, nothing otherwise (C1Writers writers.md, AUTO POWER OFF)"
+    },
+    {
+      "id": "0xd1",
+      "name": "SENSOR CLEANING WHEN SWITCHED ON",
+      "byte": "0x9e",
+      "shift": 7,
+      "width": 1,
+      "values": [
+        {"value": 0, "name": "OFF", "state": "off"},
+        {"value": 1, "name": "ON", "state": "on"}
+      ],
+      "required": "off",
+      "mapping": "pending",
+      "source": "getter case 0x61f024: byte 0x9e >> 7, default 1 (bytes; C1Scenario scenario.md, sensor cleaning). Value names pending ScenarioV2's stock menu frames"
+    },
+    {
+      "id": "0xd2",
+      "name": "SENSOR CLEANING WHEN SWITCHED OFF",
+      "byte": "0x9f",
+      "shift": 0,
+      "width": 1,
+      "values": [
+        {"value": 0, "name": "OFF", "state": "off"},
+        {"value": 1, "name": "ON", "state": "on"}
+      ],
+      "required": "off",
+      "mapping": "pending",
+      "source": "getter case 0x61f04c: byte 0x9f & 1, default 0 (bytes; C1Scenario scenario.md, sensor cleaning). Value names pending ScenarioV2's stock menu frames"
+    }
+  ]
+}
