@@ -1230,6 +1230,23 @@ Scope: Host-only explicit selected MOV frame inspection and logical display at 5
 
 <!-- /evidence-record E-PORTABLE-MOUNTED-MOV-FRAME-OWNER -->
 
+<!-- evidence-record E-PORTABLE-IMAGE-SIZE-CHOOSER -->
+
+E-PORTABLE-IMAGE-SIZE-CHOOSER: The merged ordinary picker/codec gate passed on 8 uncached host targets. Both actual ordinary picker consumers now share ValueTables’ first matching token lookup over the existing complete twelve-pair table. The mounted port supplies only the current initialized chooser pair at each opening; the actual engine still admits offered rows, controls scrolling and does not select unmatched or hidden tokens as an offered match. The mounted fixture separates stored (0,1), working chooser (0,2) and independently applied (2,3), and verifies explicit configuration release and exact stored BACK restoration. Tests cover all twelve candidates versus nine offered, duplicate first match, absent match, stored aliases and updated working input on a subsequent visit.
+
+Scope: Host source at 3ca541c5ace88c0ada090312a7adaf6b728065f0. Explicit initialized working pair data and independently applied state remain inputs; their physical producer and timing are not inferred.
+
+<!-- /evidence-record E-PORTABLE-IMAGE-SIZE-CHOOSER -->
+
+
+<!-- evidence-record E-PORTABLE-ORDINARY-CODECS-ALLOC-ONLY -->
+
+E-PORTABLE-ORDINARY-CODECS-ALLOC-ONLY: The composed ordinary media/chooser gate passed on 8 uncached host targets. The existing pinned jpeg-encoder 0.6.1, zune-core 0.5.3, zune-jpeg 0.5.15 and rust_h264 0.6.1 are actually compiled without their std features. Selected JPEG and MOV wrappers compile no_std with alloc, and the primary JPEG stage writes directly into its admitted caller-backed slice through JfifWrite. The short-write control refuses without consuming or overwriting remaining extent and then accepts a fitting write. The same actual mounted CPU JPEG capture, selected JPG/RAF decode and EXIF orientation, selected MOV decode, output latches and handback fixtures pass; both fourteen-frame movie selections match independently decoded YUV420p.
+
+Scope: Host-built ordinary software codec path at 3ca541c5ace88c0ada090312a7adaf6b728065f0; selected libraries require core/alloc, not their std feature. This does not prove an allocator, executable placement, device linking, hardware capture/delivery or bounded decoder worst-case resource use.
+
+<!-- /evidence-record E-PORTABLE-ORDINARY-CODECS-ALLOC-ONLY -->
+
 <!-- evidence-record E-PORTABLE-CAPTURE-SAVED-PHOTO-INSPECTION -->
 
 E-PORTABLE-CAPTURE-SAVED-PHOTO-INSPECTION: The composed host gate passed with 3 targets: mounted-session and playback FAT fixtures plus 5 sector-save tests. The explicit FrameNumberApplication save-and-consume operation runs the real prepared-output CaptureTransaction save through its own numbering owner, then opens the photo from the actual full saved_path on that same worker only after a successful non-cancelled closed observation with retired registration and handle. The mounted fixture creates an earlier free directory slot while two distinct existing photos remain. The successful capture DSCF0004.JPG is consumed through the real selected metadata parser and deferred read/seek/close receipts, yielding 10728 exact bytes and matching independent JPEG dimensions and scratch-buffer identity even though the default catalog selection is DSCF0003.JPG. On the next successful written close, cancellation of the posted reader operation refuses inspection without changing the original successful save observation or removing DSCF0005.JPG. Interrupted capture closes and deletes DSCF0006.JPG with no saved_path and returns NotAttempted; the separate injected short-write control transfers 512 bytes, leaves registration and its writer handle unresolved at unavailable Release, and likewise admits no reader operation. The independent mdir inventory and mcopy extraction check the surviving DSCF0002.JPG and DSCF0003.JPG and both newly written JPEGs byte-identically, absent deleted/interrupted/extra files, and unchanged input image. The ordered accepted profile writes advance exactly once per actual written close (including interrupted deletion) to retained file 6, with unchanged ordinary settings body; the fixture opens all sixteen read slots afterward.
