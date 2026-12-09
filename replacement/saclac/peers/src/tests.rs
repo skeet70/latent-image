@@ -16,8 +16,8 @@ use xm1_saclac_interface::{
 use xm1_saclac_shared::stock::{Guest, Machine};
 
 use super::{
-    EmulatorOnly, LensDriveRefused, LensPresence, LensPresenceSource, LenslessAccess, PeerError, PeerPorts, StockLensWords,
-    LENS_WORDS,
+    C1LensSource, EmulatorOnly, LensDriveRefused, LensPresence, LensPresenceSource, LenslessAccess, PeerError, PeerPorts,
+    StockLensDetect, StockLensWords, LENS_ATTACHED_WORD, LENS_DETECT_FLAG, LENS_WORDS,
 };
 
 static MARKER: u32 = 1;
@@ -213,14 +213,21 @@ fn only_a_marker_of_one_grants_lens_access() {
     assert!(LenslessAccess::new(&UNMARKED, Absent).is_none());
 }
 
-/// Synthetic guest memory holding only the two S1-gate lens words; any other access fails.
-struct LensWordMemory { words: [u32; 2], reads: core::cell::Cell<[usize; 2]> }
+/// Synthetic guest memory: the two S1-gate words, the detect flag word and the attach word; any
+/// other access fails.
+struct LensWordMemory { words: [u32; 4], reads: core::cell::Cell<[usize; 4]> }
+
+const STATE_WORDS: [u32; 4] = [LENS_WORDS[0], LENS_WORDS[1], LENS_DETECT_FLAG.0, LENS_ATTACHED_WORD];
+
+impl LensWordMemory {
+    fn new(words: [u32; 4]) -> Self { Self { words, reads: Default::default() } }
+}
 
 impl Machine for LensWordMemory {
     fn read_u8(&self, address: u32) -> u8 { panic!("byte read at {address:#x}") }
     fn read_u16(&self, address: u32) -> u16 { panic!("halfword read at {address:#x}") }
     fn read_u32(&self, address: u32) -> u32 {
-        let index = LENS_WORDS.iter().position(|&word| word == address).unwrap_or_else(|| panic!("word read at {address:#x}"));
+        let index = STATE_WORDS.iter().position(|&word| word == address).unwrap_or_else(|| panic!("word read at {address:#x}"));
         let mut reads = self.reads.get();
         reads[index] += 1;
         self.reads.set(reads);
@@ -245,18 +252,45 @@ fn stock_lens_words_are_absent_only_when_both_read_zero() {
         ([1, u32::MAX], LensPresence::Unknown),
         ([u32::MAX, 0], LensPresence::Unknown),
     ] {
-        let source = StockLensWords(LensWordMemory { words, reads: Default::default() });
+        // The detect words are set to attached: the two-word source must not read them.
+        let source = StockLensWords(LensWordMemory::new([words[0], words[1], LENS_DETECT_FLAG.1, 1]));
         assert_eq!(source.presence(), expected, "{words:x?}");
-        assert_eq!(source.0.reads.get(), [1, 1], "{words:x?}: each sample reads both words once");
+        assert_eq!(source.0.reads.get(), [1, 1, 0, 0], "{words:x?}: each sample reads both words once");
         assert_eq!(source.presence(), expected, "{words:x?}");
-        assert_eq!(source.0.reads.get(), [2, 2], "{words:x?}: each sample rereads both words");
+        assert_eq!(source.0.reads.get(), [2, 2, 0, 0], "{words:x?}: each sample rereads both words");
     }
 }
 
 #[test]
-fn the_stock_source_and_its_policy_add_no_state_over_guest() {
+fn stock_lens_detect_is_absent_only_with_no_detect_state() {
+    assert_eq!(LENS_DETECT_FLAG, (0x0094_4580 + 4 * (0x2cce + 0x38 / 32), 1 << (0x38 % 32)));
+    let flag = LENS_DETECT_FLAG.1;
+    for (words, expected) in [
+        // The detect-deasserted emulator route throughout.
+        ([0, 0, 0, 0], LensPresence::Absent),
+        // Other flag bits do not count.
+        ([0, 0, !flag, 0], LensPresence::Absent),
+        // The default emulator route's idle screen: words 0, detect flag and attach word set.
+        ([0, 0, flag, 1], LensPresence::Present),
+        ([0, 0, flag, 0], LensPresence::Present),
+        ([0, 0, 0, 1], LensPresence::Present),
+        ([1, 0, flag, 1], LensPresence::Present),
+        ([0, 1, 0, 0], LensPresence::Present),
+        ([2, 0, 0, 0], LensPresence::Unknown),
+        ([0, 0, 0, 2], LensPresence::Unknown),
+        ([1, 0, flag, u32::MAX], LensPresence::Unknown),
+    ] {
+        let source = StockLensDetect(LensWordMemory::new(words));
+        assert_eq!(source.presence(), expected, "{words:x?}");
+        assert_eq!(source.0.reads.get(), [1; 4], "{words:x?}: each sample reads every word once");
+    }
+}
+
+#[test]
+fn the_stock_sources_and_their_policy_add_no_state_over_guest() {
     assert_eq!(core::mem::size_of::<StockLensWords<Guest>>(), 0);
-    assert_eq!(core::mem::size_of::<LenslessAccess<StockLensWords<Guest>>>(), 0);
+    assert_eq!(core::mem::size_of::<StockLensDetect<Guest>>(), 0);
+    assert_eq!(core::mem::size_of::<LenslessAccess<C1LensSource<Guest>>>(), 0);
 }
 
 #[test]
