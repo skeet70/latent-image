@@ -6,7 +6,7 @@
 # checkout root under run-output exec; the staged files are kept in $XM1_RUN_WORK/c1$SUFFIX and
 # the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
-suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect}
+suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-stubs}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
 export TMPDIR="$XM1_RUN_WORK"
 host-build build --lockfile_mode=error //host/firmware:build-first-stage //host/firmware:rebuild-update //lz:lz-encode //lz:fflzd \

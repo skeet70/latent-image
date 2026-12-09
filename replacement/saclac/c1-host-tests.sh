@@ -18,5 +18,6 @@ host-build test --lockfile_mode=error --jobs=2 --local_test_jobs=2 --test_output
   //replacement/record_store:host-tests //replacement/record_store:host-adapter-tests //replacement/record_store:host-adapter-c1-tests \
   //replacement/settings_storage:settings-storage-tests //replacement/settings_storage:settings-storage-c1-tests \
   //replacement/persistence_check:persistence-check-c1 //replacement/persistence_check:persistence-check-controls \
-  //replacement/executable_loading:host-tests \
+  //replacement/executable_loading:host-tests //replacement/saclac:c1-contents-tests \
+  //replacement/modal_runtime:modal75-tests //replacement/rtos_objects:objects-host-tests \
   > "$XM1_RUN_RESULT/test.log" 2>&1

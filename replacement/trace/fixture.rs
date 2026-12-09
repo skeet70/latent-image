@@ -70,16 +70,20 @@ fn main() {
     emulator.call(1, 0x0101, 0x000d_d39c, 0x00ac_b300, Some(0));
     emulator.milestone(1, milestone::FIRST_IDLE);
     for _ in 0..3 {
-        emulator.trace.count(0, service_counter(0, 5).unwrap());
+        emulator.trace.count(0, direct_call_counter(5).unwrap());
     }
     for _ in 0..10 {
         emulator.trace.count(0, owned_counter(0).unwrap());
     }
+    emulator.trace.dispatched(0, CensusSet::SaclacAction, 0, 5);
+    emulator.trace.dispatched(0, CensusSet::SaclacAction, 3, 15);
+    emulator.trace.dispatched(0, CensusSet::Modal, 0, 3);
     emulator.save(&out.join("fixture-emulator.bin"));
 
     // The body's run of the same route: the post comes first and answers NoBlock, 0x72b110 is used
-    // only here, 0xf01bc8 never returns, a completion times out, the kernel post is missing, kernel
-    // entry 9 is counted only here, and core 0 panics.
+    // only here, 0xf01bc8 never returns, a completion times out, the kernel post is missing, service
+    // body 9 is counted only here, saclac machine 6's second entry 1 and modal controller 74's
+    // action 500 are dispatched only here, and core 0 panics.
     let mut body = Writer::new(2);
     body.milestone(0, milestone::BANK_ENTRY);
     body.post(2);
@@ -91,12 +95,15 @@ fn main() {
     body.call(1, 0x0101, 0x000d_d39c, 0x00ac_b300, Some(0));
     body.milestone(1, milestone::FIRST_IDLE);
     for _ in 0..3 {
-        body.trace.count(0, service_counter(0, 5).unwrap());
+        body.trace.count(0, direct_call_counter(5).unwrap());
     }
-    body.trace.count(0, service_counter(0, 9).unwrap());
+    body.trace.count(0, service_counter(9).unwrap());
     for _ in 0..10 {
         body.trace.count(0, owned_counter(0).unwrap());
     }
+    body.trace.dispatched(0, CensusSet::SaclacAction, 0, 5);
+    body.trace.dispatched(0, CensusSet::SaclacSecond, 6, 1);
+    body.trace.dispatched(0, CensusSet::Modal, 74, 500);
     body.clock += 1;
     body.trace.panic(0, body.clock, 43, 0x00ac_c000, 0x00ac_b204, 0xbeef);
     body.save(&out.join("fixture-body.bin"));

@@ -1,9 +1,9 @@
 -- | The schema-1 `XM1_TRACE` structure of `replacement/trace/src/lib.rs`, as bytes.
 module Replacement.Trace.Layout
   ( traceMagic, panicMagic, traceSchema, traceBytes, recordBytes, coreCount
-  , keepCapacity, wrapCapacity, counterCapacity, serviceEntries, ownedBase
+  , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
-  , keepOffset, wrapOffset, counterOffset, uncachedAlias
+  , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
   , Header (..), Status (..), PanicRecord (..), Record (..)
   , parseHeader, parseStatuses, parsePanics, parseRecord
   , Kind (..), kindFromByte, kindName
@@ -20,15 +20,17 @@ traceMagic = 0x52544d58
 panicMagic = 0x4e504d58
 traceSchema = 1
 
-traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceEntries, ownedBase :: Int
-traceBytes = 0x6140
+traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase :: Int
+traceBytes = 0x6840
 recordBytes = 16
 coreCount = 2
 keepCapacity = 384
 wrapCapacity = 256
 counterCapacity = 512
-serviceEntries = 192
-ownedBase = 2 * serviceEntries
+-- Per-core counter map: direct-call stubs below `serviceBase`, bank service bodies from it,
+-- owned counters from `ownedBase`.
+serviceBase = 192
+ownedBase = 384
 
 statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes :: Int
 statusOffset = 0x80
@@ -45,7 +47,18 @@ keepOffset core = coreOffset + core * coreStride
 wrapOffset core = keepOffset core + keepCapacity * recordBytes
 counterOffset core = wrapOffset core + wrapCapacity * recordBytes
 
--- | The bit-30 view the crate writes through (E-XM1-MPU-BOOT-RECORD-150, region 2).
+-- | The dispatch census: per core `censusWords` words from `censusOffset`, core 0 first. Bits:
+-- saclac actions from 0, saclac second-table entries from `censusSecondBase`, modal controller
+-- actions from `censusModalBase` (`CensusSet` in replacement/trace/src/lib.rs).
+censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase :: Int
+censusOffset = 0x6140
+censusSecondBase = 887
+censusModalBase = 961
+censusBits = 7104
+censusWords = (censusBits + 31) `div` 32
+
+-- | The bit-30 view the crate writes through (MPU region 1 on both cores:
+-- E-XM1-MPU-BOOT-RECORD-150, E-XM1-MPU-CORE1-REGION1-150).
 uncachedAlias :: Word32 -> Word32
 uncachedAlias address = address .|. 0x40000000
 
@@ -60,7 +73,7 @@ data Header = Header
   , headerKeep, headerWrap, headerCounters, headerClockSource, headerClockHz, headerClockModulus
   , headerPanicOffset, headerCoreOffset, headerCoreStride :: Word32
   , headerHalts :: [(Word32, Word32)]
-  , headerInitClock :: Word32
+  , headerInitClock, headerCensusOffset, headerCensusBits :: Word32
   } deriving (Eq, Show)
 
 -- | The first 0x80 bytes; refuses anything but schema 1's magic, schema and layout.
@@ -69,26 +82,27 @@ parseHeader bytes = do
   let w i = word32At bytes (4 * i)
       count = fromIntegral (min 6 (w 16))
       header = Header (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14) (w 15)
-        [(w (17 + 2 * i), w (18 + 2 * i)) | i <- [0 .. count - 1]] (w 29)
+        [(w (17 + 2 * i), w (18 + 2 * i)) | i <- [0 .. count - 1]] (w 29) (w 30) (w 31)
       expected = [ (headerMagic, traceMagic, "magic"), (headerSchema, traceSchema, "schema")
                  , (headerTotal, fromIntegral traceBytes, "total bytes"), (headerRecordBytes, fromIntegral recordBytes, "record bytes")
                  , (headerCores, fromIntegral coreCount, "cores"), (headerKeep, fromIntegral keepCapacity, "keep-first capacity")
                  , (headerWrap, fromIntegral wrapCapacity, "wrapping capacity"), (headerCounters, fromIntegral counterCapacity, "counter capacity")
                  , (headerPanicOffset, fromIntegral panicOffset, "panic offset"), (headerCoreOffset, fromIntegral coreOffset, "core offset")
-                 , (headerCoreStride, fromIntegral coreStride, "core stride") ]
+                 , (headerCoreStride, fromIntegral coreStride, "core stride"), (headerCensusOffset, fromIntegral censusOffset, "census offset")
+                 , (headerCensusBits, fromIntegral censusBits, "census bits") ]
   if B.length bytes < 0x80 then Left "trace header is short" else Right ()
   case [name | (field, value, name) <- expected, field header /= value] of
     [] -> Right header
     names -> Left ("trace header differs from schema 1 in " ++ unwords names)
 
 data Status = Status
-  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls :: Word32 }
+  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls, censusRejected :: Word32 }
   deriving (Eq, Show)
 
 -- | Both cores' status blocks from 0x80 bytes.
 parseStatuses :: B.ByteString -> [Status]
 parseStatuses bytes =
-  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8)
+  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9)
   | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * statusStride + 4 * i) ]
 
 data PanicRecord = PanicRecord
@@ -140,8 +154,9 @@ lapOf index = fromIntegral ((index `div` fromIntegral wrapCapacity) .&. 1)
 wrappingAccepted :: Integer -> Integer -> [Integer]
 wrappingAccepted before reached = [min before (max 0 (reached - fromIntegral wrapCapacity)) .. before - 1]
 
+-- | A counter's name by its range, when the site table does not name it.
 counterName :: Int -> String
 counterName index
-  | index < serviceEntries = "kernel-entry A " ++ show index
-  | index < ownedBase = "kernel-entry B " ++ show (index - serviceEntries)
+  | index < serviceBase = "direct-call " ++ show index
+  | index < ownedBase = "service-body " ++ show (index - serviceBase)
   | otherwise = "owned " ++ show (index - ownedBase)

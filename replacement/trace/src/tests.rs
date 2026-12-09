@@ -171,12 +171,18 @@ fn counters_saturate_and_stay_per_core() {
 
 #[test]
 fn counter_indices_follow_the_published_table() {
-    assert_eq!(service_counter(0, 0), Some(0));
-    assert_eq!(service_counter(1, 176), Some(368));
-    assert_eq!(service_counter(1, 192), None);
-    assert_eq!(owned_counter(0), Some(384));
-    assert_eq!(owned_counter(127), Some(511));
-    assert_eq!(owned_counter(128), None);
+    assert_eq!((direct_call_counter(0), direct_call_counter(142), direct_call_counter(192)), (Some(0), Some(142), None));
+    assert_eq!((service_counter(0), service_counter(191), service_counter(192)), (Some(192), Some(383), None));
+    assert_eq!((owned_counter(0), owned_counter(127), owned_counter(128)), (Some(384), Some(511), None));
+}
+
+#[test]
+fn counts_made_before_initialisation_survive_it() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.count(1, 7);
+    trace.count(0, 200);
+    trace.initialize(&setup());
+    assert_eq!((trace.counter(1, 7), trace.counter(0, 200)), (Some(1), Some(1)));
 }
 
 #[test]
@@ -217,6 +223,9 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     );
     assert_eq!([offset_of!(Slot, site), offset_of!(Slot, kind), offset_of!(Slot, context), offset_of!(Slot, words), size_of::<Slot>()], [4, 6, 7, 8, 16]);
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
+    assert_eq!([COUNTER_OFFSET, CORE_STRIDE], [offset_of!(Core, counters) as u32, size_of::<Core>() as u32]);
+    assert_eq!([offset_of!(Header, init_clock), offset_of!(Header, census_offset), offset_of!(Xm1Trace, census)], [0x74, 0x78, CENSUS_OFFSET as usize]);
+    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6840, 0x24, 0x2800));
 
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     trace.initialize(&setup());
@@ -225,16 +234,48 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     trace.panic(1, 3, 7, 0x10, 0x20, 0x30);
     trace.note_unmasked(1);
     trace.note_unmasked(1);
+    trace.dispatched(1, CensusSet::SaclacAction, 0, 0);
+    trace.dispatched(1, CensusSet::Modal, 173, 14);
+    trace.dispatched(1, CensusSet::Modal, 173, 15);
     let mut bytes = vec![0u8; XM1_TRACE_BYTES];
     assert_eq!(trace.serialize(&mut bytes), XM1_TRACE_BYTES);
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6140, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
-    let slot1 = (CORE_OFFSET + 0x3000) as usize + 16;
+    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6840, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
+    assert_eq!([word(0x78), word(0x7c)], [CENSUS_OFFSET, CENSUS_BITS as u32]);
+    let census1 = CENSUS_OFFSET as usize + CENSUS_WORDS * 4;
+    assert_eq!([word(census1), word(census1 + 4 * 221)], [1, 1 << 31]);
+    let slot1 = (CORE_OFFSET + CORE_STRIDE) as usize + 16;
     assert_eq!((word(slot1), word(slot1 + 8), bytes[slot1 + 6], bytes[slot1 + 7]), (9, 0x0072_b110, Kind::RetainedEnter as u8, 5));
     assert_eq!(word(CORE_OFFSET as usize + (KEEP_FIRST + WRAPPING) * 16 + 400 * 4), 1);
     let panic1 = (PANIC_OFFSET + PANIC_STRIDE) as usize;
     assert_eq!([word(panic1), word(panic1 + 16), word(panic1 + 28)], [PANIC_MAGIC, 0x10, 1]);
     let status1 = (STATUS_OFFSET + STATUS_STRIDE) as usize;
-    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20)], [3, 3, 1, 1, 2]);
+    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20), word(status1 + 0x24)], [3, 3, 1, 1, 2, 1]);
     assert_eq!((trace.unmasked_calls(0), trace.unmasked_calls(1)), (0, 2));
+}
+
+#[test]
+fn census_bits_follow_the_published_numbering() {
+    assert_eq!(
+        [census_bit(CensusSet::SaclacAction, 0, 5), census_bit(CensusSet::SaclacAction, 3, 15), census_bit(CensusSet::SaclacAction, 36, 7)],
+        [Some(5), Some(100), Some(886)]
+    );
+    assert_eq!([census_bit(CensusSet::SaclacSecond, 6, 1), census_bit(CensusSet::SaclacSecond, 36, 1)], [Some(900), Some(960)]);
+    assert_eq!([census_bit(CensusSet::Modal, 0, 0), census_bit(CensusSet::Modal, 74, 500), census_bit(CensusSet::Modal, 173, 14)], [Some(961), Some(3728), Some(7103)]);
+    assert_eq!(
+        [census_bit(CensusSet::SaclacAction, 0, 46), census_bit(CensusSet::SaclacSecond, 0, 2), census_bit(CensusSet::Modal, 74, 501), census_bit(CensusSet::Modal, 174, 0)],
+        [None; 4]
+    );
+}
+
+#[test]
+fn the_census_sets_bits_per_core_and_counts_refusals() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.dispatched(0, CensusSet::SaclacAction, 1, 7);
+    trace.dispatched(0, CensusSet::SaclacAction, 1, 7);
+    trace.dispatched(1, CensusSet::Modal, 2, 5);
+    trace.dispatched(0, CensusSet::Modal, 2, 6);
+    assert!(trace.censused(0, 53) && !trace.censused(1, 53) && trace.censused(1, 961 + 111 + 5) && !trace.censused(0, 961 + 111 + 5));
+    assert_eq!(trace.census[0].iter().map(|w| w.load(Ordering::Relaxed).count_ones()).sum::<u32>(), 1);
+    assert_eq!((trace.census_rejected(0), trace.census_rejected(1)), (1, 0));
 }
