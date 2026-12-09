@@ -592,6 +592,22 @@ haskell_test(
     deps = [":command17-provenance", "//host:base"],
 )
 
+haskell_library(
+    name = "root-cycles",
+    srcs = ["Replacement/Saclac/RootCycles.hs"],
+    src_strip_prefix = ".",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:base"],
+)
+
+haskell_test(
+    name = "root-cycles-tests",
+    size = "small",
+    srcs = ["RootCyclesTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror"],
+    deps = [":root-cycles", "//host:base"],
+)
+
 haskell_binary(
     name = "saclac-interface-compare",
     srcs = ["InterfaceCompareMain.hs"],
@@ -601,6 +617,7 @@ haskell_binary(
         ":command17-provenance",
         ":saclac-artifact",
         ":payload-projection",
+        ":root-cycles",
         "//host:aeson",
         "//host:base",
         "//host:bytestring",

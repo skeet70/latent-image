@@ -17,6 +17,7 @@ import Text.Read (readMaybe)
 import qualified Replacement.Saclac.Artifact as Artifact
 import qualified Replacement.Saclac.Command17Provenance as Command17
 import qualified Replacement.Saclac.PayloadProjection as Payload
+import qualified Replacement.Saclac.RootCycles as RootCycles
 
 newtype Address = Address Word32 deriving (Eq, Show)
 instance FromJSON Address where
@@ -46,6 +47,8 @@ data Event
   | Store Address [Word8]
   -- | A stored byte from a Command17 word its sender does not define.
   | MaskedStore Address
+  -- | A stored byte Root copied from a message word its sender does not write.
+  | MaskedPadding Address
   deriving (Eq, Show)
 instance FromJSON Event where
   parseJSON = withObject "interface event" $ \value -> do
@@ -69,6 +72,7 @@ instance ToJSON Event where
     ServiceRequest entry arguments -> object ["kind" .= ("service-request" :: String), "entry" .= entry, "arguments" .= arguments]
     Store address bytes -> object ["kind" .= ("store" :: String), "address" .= address, "bytes" .= bytes]
     MaskedStore address -> object ["kind" .= ("store" :: String), "address" .= address, "masked" .= ("command17-undefined-word" :: String)]
+    MaskedPadding address -> object ["kind" .= ("store" :: String), "address" .= address, "masked" .= ("copied-sender-padding" :: String)]
 
 data Observed = Observed { observedInstructions :: Integer, observedEvent :: Event }
 instance FromJSON Observed where
@@ -156,6 +160,25 @@ maskCommand17 role receipt = receipt { events = concatMap (normalize . observedE
     seen (Store (Address address) [byte]) = Command17.Stored (toInteger address) byte
     seen _ = Command17.Unrelated
 
+-- | Root's receive loop copies command 0x3b0d from sender 3 whole to its block at 0x0169d128 (X-M1 1.50
+-- 0xf01c14..0xf01c28 through table 0xefbb54), including the word at +4 that the sender 0x00ef9264
+-- never writes (payload-fields: padding 4..7 of incoming queue 3 operation 0x3b0d). A stored byte of
+-- that word equal to the latest 0x3b0d's byte there is the sender's stack contents, copied: masked.
+maskCopiedPadding :: Receipt -> Receipt
+maskCopiedPadding receipt = receipt { events = map observedEvent rows, timedEvents = rows }
+  where
+    rows = go Nothing (timedEvents receipt)
+    go _ [] = []
+    go latest (row@(Observed tick event) : rest) = case event of
+      QueueIn 0x3b0d 3 payload -> row : go (Just payload) rest
+      Store (Address address) [byte]
+        | Just payload <- latest, address >= 0x0169d12c, address < 0x0169d130
+        , drop (fromIntegral (address - 0x0169d128)) payload `startsWith` byte ->
+            Observed tick (MaskedPadding (Address address)) : go latest rest
+      _ -> row : go latest rest
+    startsWith (first : _) byte = first == byte
+    startsWith [] _ = False
+
 load :: FilePath -> IO Receipt
 load path = do
   bytes <- H.readRegular (16 * 1024 * 1024) path
@@ -220,34 +243,27 @@ projectionInputs receipt = case inputBindings receipt of
 -- | How a census milestone closes each side. 'AtInstruction' drops every event after the instruction
 -- at which the census first observed the milestone's menu state. That instruction is a poll of the
 -- UI task, not a point in Root's input stream, so an input another stock task sends Root right
--- after the UI change lands on either side of it with the poll's phase. 'WholeRootCycles' closes
--- every side after the same number of whole Root cycles from its own start: the cycles stock started
--- by its milestone.
-data Close = AtInstruction | WholeRootCycles Int
+-- after the UI change lands on either side of it with the poll's phase. 'WholeRootCycles' pairs
+-- every side in whole Root cycles from its own start: from its @from@-th cycle (0: from its first
+-- event) through the cycles stock started by its milestone.
+data Close = AtInstruction | WholeRootCycles Int Int
 
--- | The start of a Root cycle: the cyclic post 0x3b4b from sender 47 (channel `cyclic-post` of the
--- payload declaration).
-cyclePost :: Event -> Bool
-cyclePost (QueueIn 0x3b4b 47 _) = True
-cyclePost _ = False
+-- | The start of a Root cycle: the cyclic callback 0xf2f6ac (channel `cyclic-callback` of the payload
+-- declaration), which posts the cycle's 0x3b4b (payload-fields `0x00f2f6ac posts 0x3b4b`) and is the
+-- `first` of that pair.
+cyclePost :: Observed -> Bool
+cyclePost row = case observedEvent row of
+  Callback (Address 0x00f2f6ac) -> True
+  _ -> False
 
 reachedTick :: String -> Receipt -> Maybe Integer
 reachedTick phase receipt = reachedAt =<< find ((== phase) . reachedPhase) (milestones receipt)
 
 -- | The Root cycles a side started by its milestone.
-cyclesBy :: String -> Receipt -> Maybe Int
-cyclesBy phase receipt = do
+cyclesAt :: String -> Receipt -> Maybe Int
+cyclesAt phase receipt = do
   tick <- reachedTick phase receipt
-  pure (length (filter (cyclePost . observedEvent) (takeWhile ((<= tick) . observedInstructions) (timedEvents receipt))))
-
--- | The events before a side's cycle after its first @cycles@.
-wholeCycles :: Int -> [Observed] -> [Observed]
-wholeCycles cycles = go 0
-  where
-    go _ [] = []
-    go started (row : rest)
-      | cyclePost (observedEvent row) = if started == cycles then [] else row : go (started + 1) rest
-      | otherwise = row : go started rest
+  pure (RootCycles.cyclesBy cyclePost observedInstructions tick (timedEvents receipt))
 
 -- | A side's stream, closed by the milestone marker, and the marker's index. @window-end@ closes a
 -- side after its last event when it is a route resumed at the saved post-boot checkpoint, or a
@@ -264,7 +280,8 @@ project close (Just phase) receipt
   | Just tick <- reachedTick phase receipt =
       let rows = case close of
             AtInstruction -> takeWhile ((<= tick) . observedInstructions) (timedEvents receipt)
-            WholeRootCycles cycles -> wholeCycles cycles (timedEvents receipt)
+            WholeRootCycles from cycles ->
+              RootCycles.fromCycle cyclePost from (RootCycles.wholeCycles cyclePost cycles (timedEvents receipt))
           left = concatMap (normalize . observedEvent) rows
        in (map toJSON left ++ [marker], length left)
   | otherwise = (map toJSON (events receipt), length (events receipt))
@@ -299,14 +316,14 @@ runValue compatible extents close phase receipt = do
 options :: [String] -> IO [(String, String)]
 options [] = pure []
 options (key : value : rest)
-  | key `elem` ["--milestone", "--close", "--control", "--candidate-image", "--control-image"] = ((key, value) :) <$> options rest
+  | key `elem` ["--milestone", "--close", "--from-root-cycle", "--control", "--candidate-image", "--control-image"] = ((key, value) :) <$> options rest
   | otherwise = H.failH ("unknown option " ++ key)
 options _ = H.failH "an option needs a value"
 
 main :: IO ()
 main = do
   arguments <- getArgs
-  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE [--close instruction|whole-root-cycles]] [--control NAME]"
+  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE [--close instruction|whole-root-cycles [--from-root-cycle N]]] [--control NAME]"
   (stockPath, candidatePath, controlPath, projectionPath, output) <- case take 5 arguments of
     [stock, candidate, control, fields, target] -> pure (stock, candidate, control, fields, target)
     _ -> H.failH usage
@@ -317,9 +334,9 @@ main = do
   candidateBinding <- required "--candidate-image"
   controlBinding <- required "--control-image"
   declaration <- H.readRegular (1024 * 1024) projectionPath >>= either H.failH pure . Payload.parseDeclaration
-  stockReceipt <- maskCommand17 Command17.StockRole <$> load stockPath
-  candidateReceipt <- maskCommand17 Command17.OwnedRole <$> load candidatePath
-  controlReceipt <- maskCommand17 Command17.OwnedRole <$> load controlPath
+  stockReceipt <- maskCopiedPadding . maskCommand17 Command17.StockRole <$> load stockPath
+  candidateReceipt <- maskCopiedPadding . maskCommand17 Command17.OwnedRole <$> load candidatePath
+  controlReceipt <- maskCopiedPadding . maskCommand17 Command17.OwnedRole <$> load controlPath
   (candidateRole, candidateBound) <- ownedRole candidateReceipt candidateBinding
   (controlRole, controlBound) <- ownedRole controlReceipt controlBinding
   stock <- applyProjection Payload.StockRole declaration stockReceipt
@@ -338,16 +355,23 @@ main = do
         [Just left, Just middle, Just right] -> left == middle && left == right
         _ -> False
       compatible = sameScenario && sameInputs
+  from <- case lookup "--from-root-cycle" given of
+    Nothing -> pure 0
+    Just text | Just first <- readMaybe text, first >= 0 -> pure first
+    Just text -> H.failH ("invalid --from-root-cycle " ++ text)
   close <- case (lookup "--close" given, phase) of
-    (Nothing, _) -> pure AtInstruction
-    (Just "instruction", _) -> pure AtInstruction
-    (Just "whole-root-cycles", Just name) | name /= "window-end", Just cycles <- cyclesBy name stock -> pure (WholeRootCycles cycles)
-    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs a census milestone stock reached"
-    (Just other, _) -> H.failH ("unknown close " ++ other)
+    (Nothing, _) | from == 0 -> pure AtInstruction
+    (Just "instruction", _) | from == 0 -> pure AtInstruction
+    (Just "whole-root-cycles", Just name) | name /= "window-end", Just cycles <- cyclesAt name stock, from <= cycles ->
+      pure (WholeRootCycles from cycles)
+    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs a census milestone stock reached after the start cycle"
+    (Just other, _) | other /= "instruction" -> H.failH ("unknown close " ++ other)
+    _ -> H.failH "--from-root-cycle needs --close whole-root-cycles"
   let (_, mark) = project close phase stock
       closing = case close of
         AtInstruction -> []
-        WholeRootCycles cycles -> ["close" .= ("whole-root-cycles" :: String), "root_cycles" .= cycles]
+        WholeRootCycles start cycles ->
+          ["close" .= ("whole-root-cycles" :: String), "from_root_cycle" .= start, "root_cycles" .= cycles]
       milestone = fmap (\name -> object (["name" .= name, "observation" .= mark] ++ closing)) phase
   stockRun <- runValue compatible Artifact.extents close phase stock
   ownedRun <- runValue compatible [Artifact.fixedExtent] close phase candidate
@@ -367,5 +391,5 @@ main = do
     , "same_observer_and_scenario_inputs" .= sameInputs
     , "owned_identity_bindings" .= object ["owned" .= candidateBound, "controls" .= [controlBound]]
     , "stock_executed_instructions_in_action_extents" .= stockFetches stock
-    , "normalization" .= ("instruction clocks and cores omitted; each store expanded into ascending-address bytes without reordering events; a stored byte of a Command17 word its sender does not define is masked when it is the byte that role stores from that word (the message's byte for stock, zero for owned) and the latest Command17 carried it; transient reply pointer addresses omitted and contents retained; a declared owned-identity word (owned code or storage, admitted only with cited retained-consumer use) projects to its stock value only when it equals that value (stock) or the declared replacement symbol's address in the lane's own bound symbol table (owned), and any other word refuses the comparison" :: String)
+    , "normalization" .= ("instruction clocks and cores omitted; each store expanded into ascending-address bytes without reordering events; a stored byte of a Command17 word its sender does not define is masked when it is the byte that role stores from that word (the message's byte for stock, zero for owned) and the latest Command17 carried it; a stored byte of the 0x3b0d copy's unwritten word (0x0169d12c..0x0169d12f, sender padding 4..7) is masked when it equals the latest 0x3b0d's byte there; transient reply pointer addresses omitted and contents retained; a declared owned-identity word (owned code or storage, admitted only with cited retained-consumer use) projects to its stock value only when it equals that value (stock) or the declared replacement symbol's address in the lane's own bound symbol table (owned), and any other word refuses the comparison" :: String)
     ]))
