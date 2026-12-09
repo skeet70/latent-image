@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "AvyM3sI9v6OPxogiUeAs45xFZQ8V/iaDtXjp5wndKnY=",
+        "bzlTransitiveDigest": "Ps6aDxFXQzYU65gIRzEdZZ/RdqVJcCxS4jg7vWtV/HY=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -725,6 +725,7 @@
                 "@@//emulation:fujimod-xm1/src/sd_host.rs": "//emulation:fujimod-xm1/src/sd_host.rs",
                 "@@//emulation:fujimod-xm1/src/sd_ram_image.rs": "//emulation:fujimod-xm1/src/sd_ram_image.rs",
                 "@@//emulation:fujimod-xm1/src/second_filter.rs": "//emulation:fujimod-xm1/src/second_filter.rs",
+                "@@//emulation:fujimod-xm1/src/spi0_log.rs": "//emulation:fujimod-xm1/src/spi0_log.rs",
                 "@@//emulation:fujimod-xm1/src/stack_observation.rs": "//emulation:fujimod-xm1/src/stack_observation.rs",
                 "@@//emulation:fujimod-xm1/src/startup_callers.rs": "//emulation:fujimod-xm1/src/startup_callers.rs",
                 "@@//emulation:fujimod-xm1/src/startup_consumers.rs": "//emulation:fujimod-xm1/src/startup_consumers.rs",
@@ -957,6 +958,7 @@
                 "@@//emulation:fujimod-xm1/src/sd_host.rs": "//emulation:fujimod-xm1/src/sd_host.rs",
                 "@@//emulation:fujimod-xm1/src/sd_ram_image.rs": "//emulation:fujimod-xm1/src/sd_ram_image.rs",
                 "@@//emulation:fujimod-xm1/src/second_filter.rs": "//emulation:fujimod-xm1/src/second_filter.rs",
+                "@@//emulation:fujimod-xm1/src/spi0_log.rs": "//emulation:fujimod-xm1/src/spi0_log.rs",
                 "@@//emulation:fujimod-xm1/src/stack_observation.rs": "//emulation:fujimod-xm1/src/stack_observation.rs",
                 "@@//emulation:fujimod-xm1/src/startup_callers.rs": "//emulation:fujimod-xm1/src/startup_callers.rs",
                 "@@//emulation:fujimod-xm1/src/startup_consumers.rs": "//emulation:fujimod-xm1/src/startup_consumers.rs",
@@ -1189,6 +1191,7 @@
                 "@@//emulation:fujimod-xm1/src/sd_host.rs": "//emulation:fujimod-xm1/src/sd_host.rs",
                 "@@//emulation:fujimod-xm1/src/sd_ram_image.rs": "//emulation:fujimod-xm1/src/sd_ram_image.rs",
                 "@@//emulation:fujimod-xm1/src/second_filter.rs": "//emulation:fujimod-xm1/src/second_filter.rs",
+                "@@//emulation:fujimod-xm1/src/spi0_log.rs": "//emulation:fujimod-xm1/src/spi0_log.rs",
                 "@@//emulation:fujimod-xm1/src/stack_observation.rs": "//emulation:fujimod-xm1/src/stack_observation.rs",
                 "@@//emulation:fujimod-xm1/src/startup_callers.rs": "//emulation:fujimod-xm1/src/startup_callers.rs",
                 "@@//emulation:fujimod-xm1/src/startup_consumers.rs": "//emulation:fujimod-xm1/src/startup_consumers.rs",
@@ -1424,6 +1427,7 @@
                 "@@//emulation:fujimod-xm1/src/sd_host.rs": "//emulation:fujimod-xm1/src/sd_host.rs",
                 "@@//emulation:fujimod-xm1/src/sd_ram_image.rs": "//emulation:fujimod-xm1/src/sd_ram_image.rs",
                 "@@//emulation:fujimod-xm1/src/second_filter.rs": "//emulation:fujimod-xm1/src/second_filter.rs",
+                "@@//emulation:fujimod-xm1/src/spi0_log.rs": "//emulation:fujimod-xm1/src/spi0_log.rs",
                 "@@//emulation:fujimod-xm1/src/stack_observation.rs": "//emulation:fujimod-xm1/src/stack_observation.rs",
                 "@@//emulation:fujimod-xm1/src/startup_callers.rs": "//emulation:fujimod-xm1/src/startup_callers.rs",
                 "@@//emulation:fujimod-xm1/src/startup_consumers.rs": "//emulation:fujimod-xm1/src/startup_consumers.rs",
@@ -1659,6 +1663,7 @@
                 "@@//emulation:fujimod-xm1/src/sd_host.rs": "//emulation:fujimod-xm1/src/sd_host.rs",
                 "@@//emulation:fujimod-xm1/src/sd_ram_image.rs": "//emulation:fujimod-xm1/src/sd_ram_image.rs",
                 "@@//emulation:fujimod-xm1/src/second_filter.rs": "//emulation:fujimod-xm1/src/second_filter.rs",
+                "@@//emulation:fujimod-xm1/src/spi0_log.rs": "//emulation:fujimod-xm1/src/spi0_log.rs",
                 "@@//emulation:fujimod-xm1/src/stack_observation.rs": "//emulation:fujimod-xm1/src/stack_observation.rs",
                 "@@//emulation:fujimod-xm1/src/startup_callers.rs": "//emulation:fujimod-xm1/src/startup_callers.rs",
                 "@@//emulation:fujimod-xm1/src/startup_consumers.rs": "//emulation:fujimod-xm1/src/startup_consumers.rs",
