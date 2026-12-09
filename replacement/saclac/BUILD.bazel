@@ -138,6 +138,29 @@ layout_files(
     ],
 )
 
+haskell_binary(
+    name = "bank-contents",
+    srcs = ["BankContentsMain.hs"],
+    main_file = "BankContentsMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = ["//host:aeson", "//host:base", "//host:containers"],
+)
+
+# The C1 bank's owned contents (`c1-contents.md`, rendered by `replacement/saclac/c1-contents.sh`)
+# against its link.
+sh_test(
+    name = "c1-contents-tests",
+    srcs = ["bank-contents-test.sh"],
+    args = [
+        "$(rootpath :bank-contents)",
+        "$(rootpath bank-contents.json)",
+        "$(rootpath c1-contents.md)",
+        "-c1",
+        "$(rootpaths :c1-stage-inputs)",
+    ],
+    data = [":bank-contents", "bank-contents.json", "c1-contents.md", ":c1-stage-inputs"],
+)
+
 # Build with `--define=xm1_rust_debuginfo=2 --platform_suffix=xm1-debuginfo`.
 # DWARF may change allocation and code generation.
 [
