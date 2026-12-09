@@ -106,6 +106,12 @@ const ERASE_SITE: u16 = 0x0302;
 /// Each refused mutation as a `PersistRefused` trace record (kind, bank, offset, length).
 #[cfg(xm1_c1)]
 pub struct TraceLog;
+// The crate is `no_builtins`, so the bank's fat LTO leaves it out and it reaches the trace crate only
+// through its exported C entry; the record word is packed here (trace API `persist_word`).
+#[cfg(xm1_c1)]
+extern "C" {
+    fn xm1_trace_record(site: u32, kind: u32, context: u32, a: u32, b: u32);
+}
 #[cfg(xm1_c1)]
 impl RefusalLog for TraceLog {
     fn refused(&mut self, write: RefusedWrite) {
@@ -113,7 +119,8 @@ impl RefusalLog for TraceLog {
             Mutation::Program => (PROGRAM_SITE, xm1_trace::persist::PROGRAM),
             Mutation::Erase => (ERASE_SITE, xm1_trace::persist::ERASE),
         };
-        xm1_trace::persist_refused(site, 0, operation, write.kind as u8, write.bank as u8, write.offset.0, write.length);
+        let word = u32::from(operation) << 28 | (write.kind as u32) << 24 | (write.bank as u32) << 20 | write.length.min(0xf_ffff);
+        unsafe { xm1_trace_record(u32::from(site), xm1_trace::Kind::PersistRefused as u32, 0, word, write.offset.0) }
     }
 }
 /// The medium every entry builds: the device's reads behind the refusing medium.
@@ -263,11 +270,11 @@ pub extern "C" fn record_store_zero() -> i32 { 0 }
 #[cfg(target_os = "none")]
 #[panic_handler]
 fn panic(_info: &core::panic::PanicInfo<'_>) -> ! {
-    // C1: the panic record (pc, lr, mode context, file id ^ line) before the spin.
+    // C1: the bank's panic record (pc, lr, mode context, location) before the spin.
     #[cfg(xm1_c1)]
     {
-        let (pc, lr) = xm1_trace::registers();
-        xm1_trace::panic_record(pc, lr, 0, _info.location().map_or(0, |l| xm1_trace::file_id(l.file()) ^ l.line()));
+        extern "Rust" { fn xm1_c1_panic_record(info: &core::panic::PanicInfo<'_>); }
+        unsafe { xm1_c1_panic_record(_info) }
     }
     loop { core::hint::spin_loop(); }
 }
