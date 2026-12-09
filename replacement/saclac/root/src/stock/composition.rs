@@ -148,7 +148,7 @@ unsafe fn initialize(marker: &'static u32) -> &'static Root {
         macro_rules! field {
             ($name:ident) => { project(addr_of_mut!((*owner).$name)) };
         } #[cfg(not(xm1_c1))]
-        let lens = EmulatorOnly::new(marker).expect("root image requires emulator lens admission"); #[cfg(xm1_c1)] let lens = LenslessAccess::new(marker, C1LensSource(Guest)).expect("c1 root image requires lens-absent admission");
+        let lens = EmulatorOnly::new(marker).expect("root image requires emulator lens admission"); #[cfg(xm1_c1)] let lens = LenslessAccess::new(marker, C1LensSource { 0: Guest }).expect("c1 root image requires lens-absent admission");
         field!(poster).write(Poster::new(SlotTable));
         let poster = &*addr_of!((*owner).poster);
         let peers = |slot: &mut MaybeUninit<Peer>| Peers::initialize(slot, poster, Guest, lens,
