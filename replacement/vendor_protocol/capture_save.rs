@@ -3,10 +3,13 @@
 //! immutable extents; media-permit events alone are not output completion.
 use core::{cell::Cell, ptr};
 use super::{NumberProfile, NumberedSaveOwner, NumberingError, SectorSaveError, SelectedPath};
-use xm1_develop_save::{SaveRequest, Services, still_output::FinalizedJpeg};
+use xm1_develop_save::{SaveRequest, Services, still_output::{FinalizedJpeg, OutputError}};
 use xm1_save_file_machine::machine::WorkerCompletion;
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::{SessionContext, SessionError}};
 use xm1_vendor_protocol::{filesystem_file_cpu::FileHandle, filesystem_runtime::SectorIo, filesystem_worker::completion::MediaReport};
+
+#[path = "capture_lifecycle.rs"]
+pub mod ordinary;
 
 /// Independent identities supplied by the real admission/producer owner.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,7 +63,10 @@ pub enum CapturePhase { Primary, Header, Finalization, Ready, Failed, Cancelled,
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LeaseDisposition { Offered, Held, Returnable, Unresolved, Returned }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaptureError { WrongIdentity, WrongPhase, LeaseUnavailable, Numbering(NumberingError) }
+pub enum CaptureError {
+    WrongIdentity, WrongPhase, LeaseUnavailable, Numbering(NumberingError),
+    SubmissionRefused, SubmissionUncertain, ProducerFailed, IncompleteOutput, Finalization(OutputError),
+}
 
 /// The producer keeps this slot across facade and transaction lifetimes. It
 /// must not reclaim its backing except through `handback`: ending a Rust
@@ -71,20 +77,29 @@ pub struct CaptureOutputLease<'owner, 'data, K> {
     identity: K,
     output: Option<FinalizedJpeg<'data>>,
     disposition: LeaseDisposition,
+    ordinary: Option<ordinary::StageOutputs<'data>>,
 }
 impl<'owner, 'data, K> CaptureOutputLease<'owner, 'data, K> {
     pub fn offer(ticket: ProducerTicket<'owner>, identity: K, output: FinalizedJpeg<'data>) -> Self {
-        Self { ticket, identity, output: Some(output), disposition: LeaseDisposition::Offered }
+        Self { ticket, identity, output: Some(output), disposition: LeaseDisposition::Offered, ordinary: None }
     }
     pub fn disposition(&self) -> LeaseDisposition { self.disposition }
     /// An unaccepted offer is still the producer's; a held or unresolved lease
     /// cannot be taken back, even after the capture facade has gone away.
     pub fn handback(&mut self) -> Result<FinalizedJpeg<'data>, CaptureError> {
-        if !matches!(self.disposition, LeaseDisposition::Offered | LeaseDisposition::Returnable) {
+        if self.ordinary.is_some() || !matches!(self.disposition, LeaseDisposition::Offered | LeaseDisposition::Returnable) {
             return Err(CaptureError::LeaseUnavailable);
         }
         self.disposition = LeaseDisposition::Returned;
         Ok(self.output.take().unwrap())
+    }
+
+    fn retire(&mut self) {
+        self.disposition = if self.ordinary.as_ref().is_some_and(|output| output.pending) {
+            LeaseDisposition::Unresolved
+        } else {
+            LeaseDisposition::Returnable
+        };
     }
 }
 
@@ -127,18 +142,30 @@ impl<'owner, 'lease, 'data, K: PartialEq> CaptureTransaction<'owner, 'lease, 'da
     }
     pub fn phase(&self) -> CapturePhase { self.phase }
     fn check(&self, ticket: ProducerTicket<'_>, identity: &K, phase: CapturePhase) -> Result<(), CaptureError> {
-        if !self.ticket.matches(ticket) || &self.identity != identity { return Err(CaptureError::WrongIdentity); }
+        if &self.identity != identity { return Err(CaptureError::WrongIdentity); }
+        self.check_ticket(ticket, phase)
+    }
+    fn check_ticket(&self, ticket: ProducerTicket<'_>, phase: CapturePhase) -> Result<(), CaptureError> {
+        if !self.ticket.matches(ticket) { return Err(CaptureError::WrongIdentity); }
         if self.phase != phase { return Err(CaptureError::WrongPhase); }
         Ok(())
     }
+    fn complete_stage(&mut self, completion: ProducerCompletion) {
+        self.phase = match (self.phase, completion) {
+            (CapturePhase::Primary, ProducerCompletion::Succeeded) => CapturePhase::Header,
+            (CapturePhase::Header, ProducerCompletion::Succeeded) => CapturePhase::Finalization,
+            (_, ProducerCompletion::Failed) => CapturePhase::Failed,
+            _ => unreachable!(),
+        };
+    }
     pub fn primary_completed(&mut self, ticket: ProducerTicket<'_>, identity: &K, completion: ProducerCompletion) -> Result<(), CaptureError> {
         self.check(ticket, identity, CapturePhase::Primary)?;
-        self.phase = match completion { ProducerCompletion::Succeeded => CapturePhase::Header, ProducerCompletion::Failed => CapturePhase::Failed };
+        self.complete_stage(completion);
         Ok(())
     }
     pub fn header_completed(&mut self, ticket: ProducerTicket<'_>, identity: &K, completion: ProducerCompletion) -> Result<(), CaptureError> {
         self.check(ticket, identity, CapturePhase::Header)?;
-        self.phase = match completion { ProducerCompletion::Succeeded => CapturePhase::Finalization, ProducerCompletion::Failed => CapturePhase::Failed };
+        self.complete_stage(completion);
         Ok(())
     }
     pub fn finalization_failed(&mut self, ticket: ProducerTicket<'_>, identity: &K) -> Result<(), CaptureError> {
@@ -148,7 +175,7 @@ impl<'owner, 'lease, 'data, K: PartialEq> CaptureTransaction<'owner, 'lease, 'da
     }
     pub fn finalized(&mut self, lease: &'lease mut CaptureOutputLease<'owner, 'data, K>) -> Result<(), CaptureError> {
         self.check(lease.ticket, &lease.identity, CapturePhase::Finalization)?;
-        if lease.disposition != LeaseDisposition::Offered { return Err(CaptureError::LeaseUnavailable); }
+        if lease.ordinary.is_some() || lease.disposition != LeaseDisposition::Offered { return Err(CaptureError::LeaseUnavailable); }
         lease.disposition = LeaseDisposition::Held;
         self.lease = Some(lease);
         self.phase = CapturePhase::Ready;
@@ -159,7 +186,7 @@ impl<'owner, 'lease, 'data, K: PartialEq> CaptureTransaction<'owner, 'lease, 'da
             CapturePhase::Primary | CapturePhase::Header | CapturePhase::Finalization | CapturePhase::Ready => (),
             _ => return Err(CaptureError::WrongPhase),
         }
-        if let Some(lease) = self.lease.take() { lease.disposition = LeaseDisposition::Returnable; }
+        if let Some(lease) = self.lease.take() { lease.retire(); }
         self.phase = CapturePhase::Cancelled;
         Ok(())
     }
@@ -206,8 +233,6 @@ impl<'owner, 'lease, 'data, K: PartialEq> CaptureTransaction<'owner, 'lease, 'da
 
 impl<K> Drop for CaptureTransaction<'_, '_, '_, K> {
     fn drop(&mut self) {
-        // Only a never-submitted Ready lease is attached here; save takes the
-        // reference before selection/submission, including unresolved saves.
-        if let Some(lease) = self.lease.take() { lease.disposition = LeaseDisposition::Returnable; }
+        if let Some(lease) = self.lease.take() { lease.retire(); }
     }
 }

@@ -236,6 +236,9 @@ main = do
         captureControls = root </> "capture-controls.img"
         captureInterrupted = root </> "capture-interrupted.img"
     verifySaved "capture-save" captured "captured-by-output-lease"
+    forM_ added $ \name -> do
+      _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-i", root </> ("captured-by-output-lease-" ++ name), "-frames:v", "1", "-f", "null", "-"]
+      pure ()
     putStr =<< invoke "capture-controls" original captureControls saveFrames
     check "refused and cancelled producer events leave full card unchanged" . (== before) =<< B.readFile captureControls
     putStr =<< invoke "capture-interrupted" original captureInterrupted saveFrames
