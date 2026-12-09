@@ -53,7 +53,7 @@ data PlanMatch = PlanMatch { matchFull :: [Window], matchGiven :: [Window], matc
 matchPlan :: [F.Symbol] -> B.ByteString -> Either String PlanMatch
 matchPlan symbols document = do
   given <- parsePlan document
-  fulls <- mapM (`planWindows` symbols) [LogStoreFull, LogStoreHeader]
+  fulls <- mapM (`planWindows` symbols) [PlanFull, PlanMinimal]
   let shape ws = [(i, windowAddress w, windowBytes w, windowPurpose w) | (i, w) <- zip [0 ..] ws]
       options = [PlanMatch full full Nothing | full <- fulls, shape full == given]
         ++ [ PlanMatch full sub (Just from)
@@ -291,9 +291,11 @@ wholeIn windows capture role = case [w | w <- windows, windowRole w == role] of
 -- status re-read of the capture they come from: a keep-first slot counts when its index is below the
 -- committed count that capture read before its ring windows, or when a later pass of the same capture
 -- confirms it; otherwise it is reported unconfirmed. Captures that disagree on the image or boot, or
--- that cannot be tied to one boot, are refused.
-decodeSources :: Resolution -> [F.Symbol] -> [Window] -> Int -> [Source] -> Either String Decoded
-decodeSources resolution symbols windows pass sources = do
+-- that cannot be tied to one boot, are refused. `image` is the booted SD RAM image (offset = RAM
+-- address): census entries resolve through its stock tables, and captured table and bank-record
+-- words are checked against it.
+decodeSources :: Resolution -> [F.Symbol] -> Maybe B.ByteString -> [Window] -> Int -> [Source] -> Either String Decoded
+decodeSources resolution symbols image windows pass sources = do
   when (null sources) (Left "no capture")
   when (null windows) (Left "empty plan")
   traceSymbol <- F.lookupSymbol symbols "XM1_TRACE"
@@ -476,7 +478,26 @@ decodeSources resolution symbols windows pass sources = do
             , "slots_read" .= length (slots (captured LogSlots))
             , "nonzero_slots" .= length (filter (B.any (/= 0)) (slots (captured LogSlots))) ]))
         ]
-  let tableWord address = flip word32At 0 <$> bytesOf (captured DispatchTables ++ captured ModalTables) address 4
+  let imageBytes address size = image >>= \img ->
+        let at = fromIntegral address in if at + size <= B.length img then Just (B.take size (B.drop at img)) else Nothing
+      capturedTables = captured DispatchTables ++ captured ModalTables
+      capturedWord address = flip word32At 0 <$> bytesOf capturedTables address 4
+      tableWord address = case image of
+        Just _ -> flip word32At 0 <$> imageBytes address 4
+        Nothing -> capturedWord address
+      tableChecks =
+        [ (address, imageWord, word32At bytes offset)
+        | (start, bytes) <- capturedTables, offset <- [0, 4 .. B.length bytes - 4]
+        , let address = start + fromIntegral offset
+        , Just imageWord <- [flip word32At 0 <$> imageBytes address 4] ]
+      bankAddress = listToMaybe [windowAddress w | w <- windows, windowRole w == BankRecord]
+      imageJson = case image of
+        Nothing -> object ["given" .= False, "census_words_from" .= ("captured tables, when the full plan read them" :: String)]
+        Just img -> object
+          [ "given" .= True, "bytes" .= B.length img, "census_words_from" .= ("image" :: String)
+          , "bank_record_matches" .= ((\b a -> Just b == imageBytes a (B.length b)) <$> bank <*> bankAddress)
+          , "table_words_checked" .= length tableChecks
+          , "table_differences" .= [object ["address" .= hex8 a, "image" .= hex8 i, "captured" .= hex8 c] | (a, i, c) <- tableChecks, i /= c] ]
       census = whole Census <&> \bytes ->
         [ CensusEntry core entry set table index tableBase address word (word >>= \w -> (\(_, _, name) -> name) <$> functionAt resolution (w .&. complement 1))
         | core <- [0 .. coreCount - 1], entry <- [0 .. censusBits - 1]
@@ -485,7 +506,7 @@ decodeSources resolution symbols windows pass sources = do
               tableBase = tableWord (bases + 4 * fromIntegral table)
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
-  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) rest)
+  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y

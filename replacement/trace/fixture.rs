@@ -108,7 +108,7 @@ fn main() {
     body.trace.panic(0, body.clock, 43, 0x00ac_c000, 0x00ac_b204, 0xbeef);
     body.save(&out.join("fixture-body.bin"));
 
-    // Core 1 past both rings: the initialisation record and 327 kept, 301 more into a 256-slot ring,
+    // Core 1 past both rings: the initialisation record and 383 kept, 301 more into a 256-slot ring,
     // so 45 are overwritten.
     let mut overflow = Writer::new(3);
     for index in 0..(KEEP_FIRST as u32 + 300) {

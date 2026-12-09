@@ -21,10 +21,10 @@ panicMagic = 0x4e504d58
 traceSchema = 1
 
 traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase :: Int
-traceBytes = 0x6140
+traceBytes = 0x6840
 recordBytes = 16
 coreCount = 2
-keepCapacity = 328
+keepCapacity = 384
 wrapCapacity = 256
 counterCapacity = 512
 -- Per-core counter map: direct-call stubs below `serviceBase`, bank service bodies from it,
@@ -38,7 +38,7 @@ statusStride = 0x40
 panicOffset = 0x100
 panicStride = 0x20
 coreOffset = 0x140
-coreStride = 0x2c80
+coreStride = 0x3000
 -- | Header, both status blocks and both panic records.
 headBytes = coreOffset
 
@@ -51,7 +51,7 @@ counterOffset core = wrapOffset core + wrapCapacity * recordBytes
 -- saclac actions from 0, saclac second-table entries from `censusSecondBase`, modal controller
 -- actions from `censusModalBase` (`CensusSet` in replacement/trace/src/lib.rs).
 censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase :: Int
-censusOffset = 0x5a40
+censusOffset = 0x6140
 censusSecondBase = 887
 censusModalBase = 961
 censusBits = 7104

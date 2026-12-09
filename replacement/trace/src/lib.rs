@@ -37,8 +37,7 @@ pub const PANIC_MAGIC: u32 = u32::from_le_bytes(*b"XMPN");
 pub const SCHEMA: u32 = 1;
 pub const RECORD_BYTES: u32 = 16;
 pub const CORES: usize = 2;
-/// Sized so that the rings, counters and census fit the C1 image's 0x6140-byte trace budget.
-pub const KEEP_FIRST: usize = 328;
+pub const KEEP_FIRST: usize = 384;
 pub const WRAPPING: usize = 256;
 pub const COUNTERS: usize = 512;
 pub const HALT_RECORDS: usize = 6;
@@ -57,7 +56,7 @@ pub const STATUS_STRIDE: u32 = 0x40;
 pub const PANIC_OFFSET: u32 = 0x100;
 pub const PANIC_STRIDE: u32 = 0x20;
 pub const CORE_OFFSET: u32 = 0x140;
-pub const CORE_STRIDE: u32 = 0x2c80;
+pub const CORE_STRIDE: u32 = 0x3000;
 /// A core's counter table within its block: word `index` of core `c` is at
 /// `CORE_OFFSET + c * CORE_STRIDE + COUNTER_OFFSET + 4 * index`.
 pub const COUNTER_OFFSET: u32 = ((KEEP_FIRST + WRAPPING) * RECORD_BYTES as usize) as u32;
@@ -130,8 +129,8 @@ pub const fn census_bit(set: CensusSet, table: u16, index: u16) -> Option<u16> {
 }
 
 /// Byte offset of core 0's census words; core 1's follow.
-pub const CENSUS_OFFSET: u32 = 0x5a40;
-pub const XM1_TRACE_BYTES: usize = 0x6140;
+pub const CENSUS_OFFSET: u32 = 0x6140;
+pub const XM1_TRACE_BYTES: usize = 0x6840;
 const _: () = assert!(core::mem::size_of::<Xm1Trace>() == XM1_TRACE_BYTES);
 
 #[repr(u8)]

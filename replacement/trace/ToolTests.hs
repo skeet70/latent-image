@@ -13,7 +13,7 @@ import qualified Data.ByteString.Lazy as L
 import Data.Bits (shiftR, (.&.))
 import Data.Either (isLeft)
 import Data.IORef
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Vector as V
 import Data.Word (Word32)
@@ -35,7 +35,7 @@ symbolsText rows = C.unlines [C.pack (hex address ++ " " ++ hex size ++ " D " ++
 imageSymbols :: [(Word32, Word32, String)]
 imageSymbols =
   [ (0x00aca420, 0, "__fixed_body_start"), (0x00bdf8c0, 0x14, "rb_unit_halt_record"), (0x00bdf8d4, 0x0c, "rb_heap_halt_record")
-  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x6140, "XM1_TRACE") ]
+  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x6840, "XM1_TRACE") ]
 
 parsed :: [(Word32, Word32, String)] -> [F.Symbol]
 parsed rows = either error id (F.parseSymbols (symbolsText rows))
@@ -56,7 +56,7 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       Flag -> (flagAddress, le32 1)
       Lens "detect-input" -> (0x00828230, B.pack [2, 0, 0, 0])
       Lens _ -> (windowAddress w, B.replicate (windowBytes w) 0)
-      BankRecord -> (0x00aca400, B.concat (map le32 [FL.recordMagic, 0x00aca400, 0x0011b6a8, 0xdeadbeef, 0x5ca1ab1e, 0x00be5aa8, 0x00bf1640, 0]))
+      BankRecord -> (0x00aca400, bankBytes)
       HaltRecord "rb_unit_halt_record" -> (0x00bdf8c0, le32 0x4c484252 <> B.replicate 16 0)
       HaltRecord _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       HeapBreak -> (heapBreakAddress, le32 0x00a00000)
@@ -106,6 +106,22 @@ dispatchRegion = B.concat [le32 (at a) | a <- [dispatchTablesAddress, dispatchTa
       | a >= 0xf11800 && a < 0xf11800 + 8 * 37 = 0x00f20000 + (a - 0xf11800)
       | otherwise = 0
 
+bankBytes :: B.ByteString
+bankBytes = B.concat (map le32 [FL.recordMagic, 0x00aca400, 0x0011b6a8, 0xdeadbeef, 0x5ca1ab1e, 0x00be5aa8, 0x00bf1640, 0])
+
+-- | A booted SD RAM image as the decoder takes it (offset = RAM address): the bank record, the saclac
+-- tables with the word at 0xf10820 changed, and the modal pointers and tables.
+bootedImage :: B.ByteString
+bootedImage = B.concat (place 0 (sortOn fst pieces))
+  where
+    pieces =
+      [ (0x00aca400, bankBytes)
+      , (dispatchTablesAddress, B.take 24 dispatchRegion <> le32 0xdeadbeef <> B.drop 28 dispatchRegion)
+      , (modalActionPointers, B.concat (map (le32 . fst) modalActionTables)) ]
+      ++ [ (base, B.concat [le32 (modalWord a) | a <- [base, base + 4 .. base + 4 * fromIntegral n - 4]]) | (base, n) <- modalActionTables ]
+    place at ((address, bytes) : rest) = B.replicate (fromIntegral address - at) 0 : bytes : place (fromIntegral address + B.length bytes) rest
+    place _ [] = []
+
 -- | Synthetic modal tables: the pointer array names the real bases, every table word is
 -- 0xe00000 + (address - 0xcd0000).
 modalWord :: Word32 -> Word32
@@ -143,11 +159,13 @@ main = do
       symbols = parsed imageSymbols
 
   -- The plan.
-  full <- either fail pure (planWindows LogStoreFull symbols)
-  header <- either fail pure (planWindows LogStoreHeader symbols)
+  full <- either fail pure (planWindows PlanFull symbols)
+  header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 891 windows and the header-only plan 362" (length full == 891 && length header == 362)
+  check "the full plan is 897 windows and the minimal plan 129" (length full == 897 && length header == 129)
+  check "the minimal plan reads no stock table and no log slot"
+    (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
   check "the flag word comes first, then the trace header through the alias, then the lens state"
     (take 8 [(windowRole w, windowAddress w) | w <- full] ==
@@ -160,7 +178,7 @@ main = do
       && firstOf ModalTables < firstOf LogHeader
       && last roles == LogSlots)
   check "the census is 8 windows through the alias, the saclac tables 65 from 0xf10808, the modal tables 174 in 115 runs"
-    ([windowAddress w | w <- full, windowRole w == Census] == [0x40bf5a40, 0x40bf5b38 .. 0x40bf6108]
+    ([windowAddress w | w <- full, windowRole w == Census] == [0x40bf6140, 0x40bf6238 .. 0x40bf6808]
       && sum [windowBytes w | w <- full, windowRole w == Census] == 2 * 222 * 4
       && [windowAddress w | w <- full, windowRole w == DispatchTables] == [0x00f10808, 0x00f10900 .. 0x00f14608]
       && sum [windowBytes w | w <- full, windowRole w == DispatchTables] == 0x3e60
@@ -171,9 +189,9 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 362
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 129
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
-  let refuses rows = isLeft (planWindows LogStoreFull (parsed rows))
+  let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
   check "a missing halt record is refused" (refuses (filter (\(_, _, n) -> n /= "rb_heap_halt_record") imageSymbols))
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
@@ -208,7 +226,7 @@ main = do
         mapM_ (\(pass, bytesFor, keep) -> capturePass directory pass given bytesFor keep) passes
         match <- either fail pure (matchPlan symbols (renderPlan given))
         readSource directory match
-      decodeWith sources = decodeSources resolution symbols full 0 sources
+      decodeWith sources = decodeSources resolution symbols Nothing full 0 sources
       decodeBytes name bytesFor keep = do
         s <- source name full [(0, bytesFor, keep)]
         either (\e -> fail (name ++ ": " ++ e)) pure (decodeWith [s])
@@ -250,6 +268,19 @@ main = do
       , [Number 0, Number 100, String "saclac-action", Number 3, Number 15, String "0x00f10998", String "0x00f02288", Null]
       , [Number 0, Number 964, String "modal-action", Number 0, Number 3, String "0x00cd7318", String "0x00e07318", Null] ])
   check "no census call was refused" (field "census_rejected" (field "trace" ej) == toJSON [0, 0 :: Int])
+  fullImaged <- source "emulator-imaged" full [(0, content emulatorTrace, const True)]
+  minimalImaged <- source "emulator-minimal" header [(0, content emulatorTrace, const True)]
+  case (decodeSources resolution symbols (Just bootedImage) full 0 [fullImaged], decodeSources resolution symbols (Just bootedImage) header 0 [minimalImaged]) of
+    (Right withImage, Right minimal) -> do
+      let ij = field "image" (json withImage)
+      check "with the booted image, a full and a minimal capture resolve the census alike"
+        (censusRows withImage == censusRows emulator && censusRows minimal == censusRows emulator)
+      check "the image check confirms the bank record and names the one table word that differs at runtime"
+        (field "bank_record_matches" ij == Bool True && field "table_words_checked" ij == Number 10309
+          && [[field "address" r, field "image" r, field "captured" r] | r <- array (field "table_differences" ij)]
+               == [[String "0x00f10820", String "0xdeadbeef", String "0x00f01ca8"]])
+      check "a minimal capture checks no table word" (field "table_words_checked" (field "image" (json minimal)) == Number 0)
+    (a, b) -> check ("decode with the booted image: " ++ either id (const "") a ++ either id (const "") b) False
   check "each stage runs from its 0x01 code to its 0x11 code"
     (rows "stages" ["half", "stage", "counts"] emulator ==
       [[Number 0, String "0x00000200", Number 0x100], [Number 0, String "0x00000100", Number 0x100], [Number 1, String "0x00000000", Number 0x80]])
@@ -294,8 +325,8 @@ main = do
   overflow <- decodeIn "overflow" overflowTrace (const True)
   let wrapping = [(eventIndex e, fst (eventWords e)) | e <- decodedEvents overflow, eventRing e == "wrapping"]
       kept = [fst (eventWords e) | e <- decodedEvents overflow, eventCore e == 1, eventRing e == "keep-first"]
-  check "keep-first keeps the initialisation record and the first 327 records" (kept == 0 : [0 .. 326])
-  check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 327 + fromIntegral i) | i <- [46 .. 300]])
+  check "keep-first keeps the initialisation record and the first 383 records" (kept == 0 : [0 .. 382])
+  check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 383 + fromIntegral i) | i <- [46 .. 300]])
   check "the gap counts the wrapping records lost" ([(gapCore g, gapKeepFull g, gapWrappingLost g) | g <- decodedGaps overflow, gapCore g == 1] == [(1, True, 46)])
 
   -- Two attaches of one boot: the first stops at window 50, the second reads the resume plan.

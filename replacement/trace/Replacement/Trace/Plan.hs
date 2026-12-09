@@ -2,7 +2,7 @@
 -- | The C1 read plan, also the freeze plan: one `read-ram` window list from an image's `llvm-nm`
 -- symbols (the fixed-image stager's input), ordered by value because a body read can stop partway.
 module Replacement.Trace.Plan
-  ( Role (..), Window (..), LogStore (..)
+  ( Role (..), Window (..), PlanScope (..)
   , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress
   , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, lensWindows
   , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
@@ -129,8 +129,10 @@ data Window = Window
   { windowIndex :: Int, windowAddress :: Word32, windowBytes :: Int, windowPurpose :: String, windowRole :: Role }
   deriving (Eq, Show)
 
--- | The whole stock log store, or only its header and tick cell.
-data LogStore = LogStoreFull | LogStoreHeader deriving (Eq, Show)
+-- | `PlanMinimal` reads only what the host cannot know from the booted image: no stock tables, and
+-- of the log store only its header and tick. `PlanFull` adds the census tables, so the decoder can
+-- check them against the image, and the whole log store.
+data PlanScope = PlanMinimal | PlanFull deriving (Eq, Show)
 
 -- | The bank's existing halt and frame records and their evidence.
 haltSymbols :: [(String, String)]
@@ -142,8 +144,8 @@ haltSymbols =
 
 data Region = Region Role Word32 Int String
 
-regions :: LogStore -> [F.Symbol] -> Either String [Region]
-regions store symbols = do
+regions :: PlanScope -> [F.Symbol] -> Either String [Region]
+regions scope symbols = do
   trace <- F.lookupSymbol symbols "XM1_TRACE"
   unless (F.symbolSize trace == fromIntegral traceBytes)
     (Left ("XM1_TRACE is " ++ show (F.symbolSize trace) ++ " bytes, not schema 1's " ++ show traceBytes))
@@ -169,19 +171,20 @@ regions store symbols = do
     ++ perCore Wrapping wrapOffset (wrapCapacity * recordBytes) "wrapping ring"
     ++ [ Region StatusAgain (at statusOffset) (coreCount * statusStride) ("XM1_TRACE per-core status again, after the rings, to bound wrapping writes made during the read" ++ viaAlias)
        , Region BootLogControl bootLogControlAddress 12 "stock boot record 1 logger cells: buffer, first and second index (setter 0x4090, logger 0x40b0, buffer set at 0x1e6c; boot-40048 bytes)"
-       , Region BootLog bootLogAddress bootLogBytes "boot log 0x400a0040: on the SD route stock boot record 1 (patched) logs counter 0xfff91000 and code pairs here (boot-40048 0x40b0; calls 0x1d40..0x1fbc unpatched); other routes' writers not established"
-       , Region DispatchTables dispatchTablesAddress dispatchTablesBytes "saclac table bases 0xf133ec/0xf12074 and the 37 action and 37 second tables they name (replacement/saclac/src/stock.rs; image 5 bytes), to resolve the census" ]
-    ++ [ Region ModalTables address bytes "modal action pointers 0xcfe2a8 and the 174 controllers' action tables (rb_modal_dispatch; image 5 bytes), to resolve the census"
-       | (address, bytes) <- modalRuns ]
+       , Region BootLog bootLogAddress bootLogBytes "boot log 0x400a0040: on the SD route stock boot record 1 (patched) logs counter 0xfff91000 and code pairs here (boot-40048 0x40b0; calls 0x1d40..0x1fbc unpatched); other routes' writers not established" ]
+    ++ [ Region DispatchTables dispatchTablesAddress dispatchTablesBytes "saclac table bases 0xf133ec/0xf12074 and the 37 action and 37 second tables (replacement/saclac/src/stock.rs; image 5 bytes), checked against the booted image"
+       | scope == PlanFull ]
+    ++ [ Region ModalTables address bytes "modal action pointers 0xcfe2a8 and the 174 controllers' action tables (rb_modal_dispatch; image 5 bytes), checked against the booted image"
+       | scope == PlanFull, (address, bytes) <- modalRuns ]
     ++ [ Region LogHeader logStoreAddress logStoreHeaderBytes "syslog Ver 2.3 store header: capacity +0x1c, next index +0x1e (reports/console-trace-instrument.md, E-LOG-STORE-150)"
        , Region Tick tickAddress 4 "loader tick cell 0x400c0800, the log store's tick (reports/firmware-extraction.md, E-LOG-TICK-SOURCE-150)" ]
     ++ [ Region LogSlots (logStoreAddress + fromIntegral logStoreHeaderBytes) (logStoreBytes - logStoreHeaderBytes) "syslog store slots, 8188 x 16 B to 0x400c07f4 (reports/console-trace-instrument.md, E-LOG-STORE-150)"
-       | store == LogStoreFull ]
+       | scope == PlanFull ]
 
 -- | The plan's windows, at most 248 bytes each; refuses a plan over 2,032 requests.
-planWindows :: LogStore -> [F.Symbol] -> Either String [Window]
-planWindows store symbols = do
-  parts <- regions store symbols
+planWindows :: PlanScope -> [F.Symbol] -> Either String [Window]
+planWindows scope symbols = do
+  parts <- regions scope symbols
   let chunks = concat [ [ (role, address + fromIntegral offset, min maxWindowBytes (bytes - offset), purpose ++ suffix n count)
                         | (n, offset) <- zip [1 :: Int ..] offsets ]
                       | Region role address bytes purpose <- parts

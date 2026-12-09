@@ -215,7 +215,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     type Core = Rings<KEEP_FIRST, WRAPPING, COUNTERS>;
     assert_eq!(
         [offset_of!(Xm1Trace, status), offset_of!(Xm1Trace, panic), offset_of!(Xm1Trace, cores), size_of::<Core>()],
-        [STATUS_OFFSET, PANIC_OFFSET, CORE_OFFSET, 0x2c80].map(|v| v as usize)
+        [STATUS_OFFSET, PANIC_OFFSET, CORE_OFFSET, 0x3000].map(|v| v as usize)
     );
     assert_eq!(
         [offset_of!(Header, halts), offset_of!(Status, pre_init_dropped), offset_of!(Status, unmasked_calls), size_of::<Status>(), size_of::<PanicRecord>()],
@@ -225,7 +225,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
     assert_eq!([COUNTER_OFFSET, CORE_STRIDE], [offset_of!(Core, counters) as u32, size_of::<Core>() as u32]);
     assert_eq!([offset_of!(Header, init_clock), offset_of!(Header, census_offset), offset_of!(Xm1Trace, census)], [0x74, 0x78, CENSUS_OFFSET as usize]);
-    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6140, 0x24, 0x2480));
+    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6840, 0x24, 0x2800));
 
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     trace.initialize(&setup());
@@ -240,7 +240,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     let mut bytes = vec![0u8; XM1_TRACE_BYTES];
     assert_eq!(trace.serialize(&mut bytes), XM1_TRACE_BYTES);
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6140, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x2c80, 1, 0xbdf8c0]);
+    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6840, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
     assert_eq!([word(0x78), word(0x7c)], [CENSUS_OFFSET, CENSUS_BITS as u32]);
     let census1 = CENSUS_OFFSET as usize + CENSUS_WORDS * 4;
     assert_eq!([word(census1), word(census1 + 4 * 221)], [1, 1 << 31]);
