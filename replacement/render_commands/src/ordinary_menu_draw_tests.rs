@@ -1,5 +1,5 @@
 use super::*;
-use crate::{Alpha, CatalogTextId, PaletteIndex,
+use crate::{Alpha, CatalogTextId, PaletteIndex, SurfaceId,
     context::{GraphicsContext, OutputMode, RenderOutputError},
     font_core::{FontAsset, FontConfig, FontSize, FontWorkspace, PixelExtent},
     producer::{CommandBuffer, MenuLayout, MenuStyle, MenuView, ResourceContent, RowState, RowView},
@@ -97,4 +97,25 @@ fn catalog_menu_glyphs_clip_blend_and_qualify_exact_publisher_receipt() {
     assert!(matches!(graphics.render_output(OutputMode::Panel,DrawList::new(SurfaceId::Osd,&prefix[..1]),None,&mut draw),
         Err(RenderOutputError::Draw { error: DrawError::MissingOpaqueBase, .. })));
     assert_eq!(graphics.surface(SurfaceId::Osd).unwrap().states(),retained);
+
+    // A smaller RGBA plan must not accept geometry valid only on a larger one.
+    let half = SurfaceId::Stage2;
+    static HALF: StaticBuffers<{360*240*4}> = StaticBuffers::new(0);
+    let [first,second] = HALF.take();
+    assert!(graphics.install(Publisher::new(ContextId::new(0x102).unwrap(),half,first,second).unwrap()).is_ok());
+    let full = rect(0,0,360,240);
+    let outside = rect(359,239,2,1);
+    for (base, command, expected) in [
+        (255, DrawCommand::Fill { rect: outside, colour:c(1,255) }, DrawError::Geometry),
+        (255, DrawCommand::Clip(outside), DrawError::Geometry),
+        (255, DrawCommand::Text { origin: point(360,0),font:FontId(8),colour:c(1,255),text:TextRef::Inline("A") }, DrawError::Geometry),
+        (255, DrawCommand::Glyph { origin: point(0,0),font:FontId(8),glyph:'A',colour:c(1,255) }, DrawError::UnsupportedCommand),
+        (255, DrawCommand::Text { origin: point(0,0),font:FontId(8),colour:c(1,255),text:TextRef::Inline("α") }, DrawError::UnsupportedText),
+        (254, DrawCommand::ResetClip, DrawError::MissingOpaqueBase),
+    ] {
+        let commands = [DrawCommand::ResetClip, DrawCommand::Fill { rect:full,colour:c(0,base) }, command];
+        assert!(matches!(graphics.render_output(OutputMode::HalfPanel,DrawList::new(half,&commands),None,&mut draw),
+            Err(RenderOutputError::Draw { error, .. }) if error == expected));
+        assert_eq!(graphics.take_output_presented(),None);
+    }
 }

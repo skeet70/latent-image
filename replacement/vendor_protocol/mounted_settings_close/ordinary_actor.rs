@@ -27,6 +27,9 @@ use super::{capture_fixture, settings::{self, Configuration, SIZE, ASPECT, QUALI
 #[path = "ordinary_render_fixture.rs"]
 mod ordinary_render_fixture;
 use ordinary_render_fixture::RenderFixture;
+#[path = "menu_pixels.rs"]
+mod menu_pixels;
+use menu_pixels::ExpectedMenu;
 #[path = "quality_prepared_fixture.rs"]
 pub(super) mod quality_prepared_fixture;
 #[path = "movie_frame_fixture.rs"]
@@ -337,7 +340,7 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
         app.install_default();
         let attachment = if !draw { None } else { Some(match mode {
             None => {
-                render.queue(&mut app, OutputMode::Panel, 1);
+                render.queue(&mut app, OutputMode::Panel, ExpectedMenu::Picker32);
                 assert!(render.latch(&mut app, SurfaceId::Osd).unwrap().is_some());
                 render.attached(SurfaceId::Osd)
             }
@@ -381,7 +384,7 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
             Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
             renderer, &mut ports).unwrap();
         app.install_default();
-        render.queue(&mut app, OutputMode::Panel, 1);
+        render.queue(&mut app, OutputMode::Panel, ExpectedMenu::Picker32);
         assert!(render.latch(&mut app, SurfaceId::Osd).unwrap().is_some());
         // The presenter actually detaches F1, but that report is delayed.
         // The lower publisher still considers F1 scanning.
@@ -391,7 +394,7 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
         let latest = if newer_uncertain {
             render.submit_panel_control(&mut app, SubmissionError::Uncertain(()))
         } else {
-            render.queue(&mut app, OutputMode::Panel, 1);
+            render.queue(&mut app, OutputMode::Panel, ExpectedMenu::Picker32);
             render.attached(SurfaceId::Osd)
         };
         assert_eq!(latest.member().frame.context(), delayed.member().frame.context());
@@ -422,7 +425,7 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
             Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
             renderer, &mut ports).unwrap();
         app.install_default();
-        let output = render.queue(&mut app, OutputMode::PanelAndWide, 1);
+        let output = render.queue(&mut app, OutputMode::PanelAndWide, ExpectedMenu::Picker32);
         let panel = render.attached(SurfaceId::Osd);
         let wide = render.attached(SurfaceId::Stage3);
         assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
@@ -509,7 +512,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
         dispatcher(), Transport::default(), renderer, &mut ports).unwrap();
     app.install_default();
     assert_eq!(app.selection().unwrap().token, RowToken::new(1));
-    let initial = render.queue(&mut app, OutputMode::PanelAndWide, 1);
+    let initial = render.queue(&mut app, OutputMode::PanelAndWide, ExpectedMenu::Picker32);
     assert!(initial.batch().frames().iter().all(Option::is_some));
     let stale = render.attached(SurfaceId::Osd);
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
@@ -532,7 +535,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
         settings::assert_capture(app.settings(), 2);
         assert!(app.retained_port().pending.is_some());
         assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
-        let changed_output = render.queue(&mut app, OutputMode::Panel, 2);
+        let changed_output = render.queue(&mut app, OutputMode::Panel, ExpectedMenu::Picker169);
         assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
         assert!(app.retained_port().pending.is_some());
         assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, changed_output.request().epoch);
@@ -543,7 +546,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
         assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Accepted { held: false, controller: None, .. }, .. }));
         assert!(app.retained_port().pending.is_some());
         assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 3264));
-        let resumed = render.queue(&mut app, OutputMode::Panel, 2);
+        let resumed = render.queue(&mut app, OutputMode::Panel, ExpectedMenu::Picker169);
         assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, resumed.request().epoch);
         capture_fixture::refused_projection(&mut app, capture_input, (4896, 3264));
         assert!(app.retained_port().pending.is_some());
@@ -552,7 +555,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
         assert!(app.retained_port().pending.is_none());
         assert_eq!(app.configured_output().unwrap().dimensions(), (4896, 2760));
         println!("mounted output projection: pending L16:9 primary admission saw applied L3:2 4896x3264; matched configuration release applied L16:9 4896x2760");
-        let released = render.queue(&mut app, OutputMode::Panel, 2);
+        let released = render.queue(&mut app, OutputMode::Panel, ExpectedMenu::Picker169);
         assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, released.request().epoch);
         assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
         assert_eq!(app.ready(), Some(released.request().epoch));
@@ -575,8 +578,8 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
         acted(app.step(&mut ports), PickerAction::Ok);
     }
     assert_eq!(app.selection().unwrap().class, MenuClass::new(5));
-    let parent_marker = if changed { 0x12 } else { 0x11 };
-    let parent = render.queue(&mut app, OutputMode::PanelAndWide, parent_marker);
+    let parent_view = if changed { ExpectedMenu::Parent169 } else { ExpectedMenu::Parent32 };
+    let parent = render.queue(&mut app, OutputMode::PanelAndWide, parent_view);
     assert_eq!(app.acknowledge_render_member(stale), Err(JoinError::UnknownMember));
     assert_eq!(render.latch(&mut app, SurfaceId::Osd), Ok(None));
     assert_eq!(app.ready(), None);
@@ -603,7 +606,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
         app.publish_key(publication(0x83));
         assert_eq!(app.last_publication().unwrap().status, Ok(()));
         assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Accepted { held: false, controller: None, .. }, .. }));
-        let outstanding = render.queue(&mut app, OutputMode::PanelAndWide, parent_marker);
+        let outstanding = render.queue(&mut app, OutputMode::PanelAndWide, parent_view);
         assert_eq!(app.render_request(), Some(outstanding.request()));
         let saved = if case == CaptureCase::Configured {
             let saved = capture_fixture::save(&mut app, capture_input, |field, outcome| reports.push((field, outcome)));

@@ -1,7 +1,7 @@
-//! Software drawing for an ordinary text-only panel menu. Font, language,
+//! Software drawing for ordinary text-only menus on logical RGBA surfaces. Font, language,
 //! baseline, palette and scratch are explicit caller resources; no physical
 //! display or stock text-layout policy is implied.
-use super::{Colour, DrawCommand, DrawList, FontId, PanelPoint, PanelRect, SurfaceId, TextRef,
+use super::{Colour, DrawCommand, DrawList, FontId, PanelPoint, PanelRect, TextRef,
     context::{DrawBackend, SurfaceFrame},
     font_core::{CoverageEncoding, FontEngine, FontError, GlyphId, GlyphMask, WritingMode},
     resources::{CatalogSet, LanguageId, ResourceError, TextVariant}};
@@ -13,8 +13,8 @@ pub enum DrawError {
 }
 
 /// Execute the ordinary menu producer's text/fill/clip vocabulary on an
-/// opaque logical RGBA panel. Unsupported text shaping, imagery and other
-/// surfaces are explicit refusals, never placeholder pixels.
+/// opaque logical RGBA surface. Each list supplies the base and coordinates
+/// for its member; unsupported text shaping and imagery are refused.
 pub struct OrdinaryMenuDraw<'data, 'font, 'work, 'op> {
     catalog: &'op CatalogSet<'data>, language: LanguageId, variant: TextVariant,
     font_id: FontId, font: &'op mut FontEngine<'font, 'work>, baseline: u16,
@@ -35,7 +35,7 @@ impl<'data, 'font, 'work, 'op> OrdinaryMenuDraw<'data, 'font, 'work, 'op> {
 impl DrawBackend for OrdinaryMenuDraw<'_, '_, '_, '_> {
     type Error = DrawError;
     fn draw(&mut self, member: SurfaceFrame, list: DrawList<'_>, pixels: &mut [u8]) -> Result<(), DrawError> {
-        if member.surface != SurfaceId::Osd || list.surface() != member.surface { return Err(DrawError::Surface); }
+        if list.surface() != member.surface { return Err(DrawError::Surface); }
         if pixels.len() != member.surface.byte_len() { return Err(DrawError::Extent); }
         let (width, height) = member.surface.dimensions();
         let full = Rect { left: 0, top: 0, right: width, bottom: height };
@@ -49,10 +49,10 @@ impl DrawBackend for OrdinaryMenuDraw<'_, '_, '_, '_> {
         for command in rest {
             match *command {
                 DrawCommand::ResetClip => clip = full,
-                DrawCommand::Clip(rect) => clip = full.intersect(rect.into()),
+                DrawCommand::Clip(rect) => clip = Rect::from(rect).within(full)?,
                 DrawCommand::Fill { rect, colour } => {
                     let ink = self.ink(colour)?;
-                    let clipped = clip.intersect(rect.into());
+                    let clipped = clip.intersect(Rect::from(rect).within(full)?);
                     for y in clipped.top..clipped.bottom {
                         for pixel in pixels[(y * width + clipped.left)*4..(y * width + clipped.right)*4].chunks_exact_mut(4) {
                             blend(pixel, ink.rgb, ink.alpha);
@@ -60,6 +60,7 @@ impl DrawBackend for OrdinaryMenuDraw<'_, '_, '_, '_> {
                     }
                 }
                 DrawCommand::Text { origin, text, font, colour } => {
+                    if PanelPoint::new_for(member.surface, origin.x(), origin.y()).is_none() { return Err(DrawError::Geometry); }
                     if self.font_id != font || self.font.config().writing != WritingMode::Horizontal { return Err(DrawError::WrongFont); }
                     let ink = self.ink(colour)?;
                     let text = match text {
@@ -87,6 +88,9 @@ impl From<PanelRect> for Rect {
     }
 }
 impl Rect {
+    fn within(self, full: Self) -> Result<Self, DrawError> {
+        (self.right <= full.right && self.bottom <= full.bottom).then_some(self).ok_or(DrawError::Geometry)
+    }
     fn intersect(self, other: Self) -> Self {
         let right = self.right.min(other.right); let bottom = self.bottom.min(other.bottom);
         Self { left: self.left.max(other.left).min(right), top: self.top.max(other.top).min(bottom), right, bottom }
