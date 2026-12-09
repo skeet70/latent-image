@@ -3,6 +3,8 @@
 -- different phase against the board clock are paired cycle for cycle.
 module Replacement.Saclac.RootCycles
   ( cyclesBy
+  , completedCycles
+  , pairedAtEnd
   , wholeCycles
   , fromCycle
   ) where
@@ -10,6 +12,21 @@ module Replacement.Saclac.RootCycles
 -- | The cycles a side started at or before instruction @reached@: its cyclic posts up to there.
 cyclesBy :: (a -> Bool) -> (a -> Integer) -> Integer -> [a] -> Int
 cyclesBy isPost at reached = length . filter isPost . takeWhile ((<= reached) . at)
+
+-- | The cycles a side completed in its stream: each post after its first closes the cycle before
+-- it, so the cycle still running where the stream stops is not counted.
+completedCycles :: (a -> Bool) -> [a] -> Int
+completedCycles isPost rows = max 0 (length (filter isPost rows) - 1)
+
+-- | Sides stopped at a shared end, the first being stock: the cycles stock completed, which every
+-- side keeps. @Left (index, completed)@ names the first other side (1-based) that completed fewer.
+pairedAtEnd :: (a -> Bool) -> [[a]] -> Either (Int, Int) Int
+pairedAtEnd _ [] = Right 0
+pairedAtEnd isPost (stock : others) =
+  case [(index, completed) | (index, side) <- zip [1 ..] others, let completed = completedCycles isPost side, completed < cycles] of
+    short : _ -> Left short
+    [] -> Right cycles
+  where cycles = completedCycles isPost stock
 
 -- | A side's rows before the post that would start its cycle after the first @cycles@.
 wholeCycles :: (a -> Bool) -> Int -> [a] -> [a]

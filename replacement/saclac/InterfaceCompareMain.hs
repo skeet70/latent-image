@@ -245,7 +245,8 @@ projectionInputs receipt = case inputBindings receipt of
 -- UI task, not a point in Root's input stream, so an input another stock task sends Root right
 -- after the UI change lands on either side of it with the poll's phase. 'WholeRootCycles' pairs
 -- every side in whole Root cycles from its own start: from its @from@-th cycle (0: from its first
--- event) through the cycles stock started by its milestone.
+-- event) through the cycles stock started by its milestone or, at @window-end@, completed by the
+-- shared end.
 data Close = AtInstruction | WholeRootCycles Int Int
 
 -- | The start of a Root cycle: the cyclic callback 0xf2f6ac (channel `cyclic-callback` of the payload
@@ -269,23 +270,26 @@ cyclesAt phase receipt = do
 -- side after its last event when it is a route resumed at the saved post-boot checkpoint, or a
 -- continuous board-clock route that stopped exactly at its schedule's `end` stimulus; the caller
 -- requires every side's end at the same board tick. A census milestone the side reached closes it
--- as 'Close' says and drops later events. A side that reaches neither carries no marker.
+-- at its instruction. Either is then cut to whole Root cycles when 'Close' says so. A side that
+-- reaches neither carries no marker.
 project :: Close -> Maybe String -> Receipt -> ([Value], Int)
 project _ Nothing receipt = (map toJSON (events receipt), length (events receipt))
 project close (Just phase) receipt
-  | phase == "window-end", Just tick <- checkpointAt receipt, tick > 0, tick == observationStart receipt =
-      (map toJSON (events receipt) ++ [marker], length (events receipt))
-  | phase == "window-end", checkpointAt receipt == Nothing, Just _ <- scheduleEnd receipt =
-      (map toJSON (events receipt) ++ [marker], length (events receipt))
-  | Just tick <- reachedTick phase receipt =
-      let rows = case close of
-            AtInstruction -> takeWhile ((<= tick) . observedInstructions) (timedEvents receipt)
-            WholeRootCycles from cycles ->
-              RootCycles.fromCycle cyclePost from (RootCycles.wholeCycles cyclePost cycles (timedEvents receipt))
-          left = concatMap (normalize . observedEvent) rows
-       in (map toJSON left ++ [marker], length left)
+  | phase == "window-end", resumed || scheduled = keep (timedEvents receipt)
+  | Just tick <- reachedTick phase receipt = keep (case close of
+      AtInstruction -> takeWhile ((<= tick) . observedInstructions) (timedEvents receipt)
+      WholeRootCycles _ _ -> timedEvents receipt)
   | otherwise = (map toJSON (events receipt), length (events receipt))
-  where marker = object ["milestone" .= phase]
+  where
+    marker = object ["milestone" .= phase]
+    resumed = maybe False (\tick -> tick > 0 && tick == observationStart receipt) (checkpointAt receipt)
+    scheduled = checkpointAt receipt == Nothing && scheduleEnd receipt /= Nothing
+    keep rows =
+      let left = concatMap (normalize . observedEvent) (cut rows)
+       in (map toJSON left ++ [marker], length left)
+    cut rows = case close of
+      AtInstruction -> rows
+      WholeRootCycles from cycles -> RootCycles.fromCycle cyclePost from (RootCycles.wholeCycles cyclePost cycles rows)
 
 spanValue :: Artifact.Extent -> Value
 spanValue extent = object ["start" .= Artifact.extentLow extent, "end" .= Artifact.extentHigh extent]
@@ -364,7 +368,13 @@ main = do
     (Just "instruction", _) | from == 0 -> pure AtInstruction
     (Just "whole-root-cycles", Just name) | name /= "window-end", Just cycles <- cyclesAt name stock, from <= cycles ->
       pure (WholeRootCycles from cycles)
-    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs a census milestone stock reached after the start cycle"
+    -- At the shared end every side keeps the cycles stock completed; a side that completed fewer refuses.
+    (Just "whole-root-cycles", Just "window-end") -> case RootCycles.pairedAtEnd cyclePost (map timedEvents sides) of
+      Right cycles | from <= cycles -> pure (WholeRootCycles from cycles)
+      Right cycles -> H.failH ("whole-root-cycles at window-end: stock completed " ++ show cycles ++ " Root cycles, fewer than --from-root-cycle " ++ show from)
+      Left (side, completed) -> H.failH ("whole-root-cycles at window-end: incomplete: the " ++ (if side == 1 then "candidate" else "control")
+        ++ " completed " ++ show completed ++ " Root cycles by its end, stock " ++ show (RootCycles.completedCycles cyclePost (timedEvents stock)))
+    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs window-end or a census milestone stock reached after the start cycle"
     (Just other, _) | other /= "instruction" -> H.failH ("unknown close " ++ other)
     _ -> H.failH "--from-root-cycle needs --close whole-root-cycles"
   let (_, mark) = project close phase stock
