@@ -1,4 +1,5 @@
 use super::publisher::{CloseState, ContextId, DrainState, FrameId, FramePresented, Publisher, PublisherError, SubmissionError};
+use super::raster::{RasterError, RgbRaster};
 use super::SurfaceId;
 use super::DrawList;
 
@@ -122,10 +123,21 @@ impl GraphicsContext {
         if first.surface() != plan.first || second.map(DrawList::surface) != plan.second {
             return Err(RenderOutputError::Context(ContextError::UnexpectedDrawList));
         }
+        let mut lists = core::iter::once(first).chain(second);
+        self.render_members(mode, |member, pixels| backend.draw(member, lists.next().expect("validated draw list count"), pixels))
+    }
+
+    /// Queue the complete raster on every requested surface using the explicit
+    /// software containment policy. Submission and acknowledgment remain separate.
+    pub fn render_contained_rgb(&mut self, mode: OutputMode, raster: RgbRaster<'_>) -> Result<OutputBatch, RenderOutputError<RasterError>> {
+        self.render_members(mode, |member, pixels| raster.draw_contained(member.surface, pixels))
+    }
+
+    fn render_members<E>(&mut self, mode: OutputMode, mut draw: impl FnMut(SurfaceFrame, &mut [u8]) -> Result<(), E>) -> Result<OutputBatch, RenderOutputError<E>> {
         let batch = self.begin_output(mode).map_err(RenderOutputError::Context)?;
-        for (member, list) in batch.frames().into_iter().flatten().zip(core::iter::once(first).chain(second)) {
+        for member in batch.frames().into_iter().flatten() {
             let pixels = self.drawing_pixels(batch, member).map_err(RenderOutputError::Context)?;
-            if let Err(error) = backend.draw(member, list, pixels) {
+            if let Err(error) = draw(member, pixels) {
                 self.cancel_output(batch).map_err(RenderOutputError::Context)?;
                 return Err(RenderOutputError::Draw { member, error });
             }

@@ -1,5 +1,6 @@
 use super::context::{ContextError, DrawBackend, GraphicsContext, OutputMode, OutputPlan, RenderOutputError, SurfaceFrame};
 use super::publisher::{BufferState, CloseState, ContextId, DrainState, Publisher, SubmissionError};
+use super::raster::{RasterError, RgbRaster};
 use super::test_buffers::StaticBuffers;
 use super::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, RowIndex, SurfaceId, TextRef};
 use super::producer::{CommandBuffer, MenuLayout, MenuStyle, MenuView, ResourceContent, RowState, RowView};
@@ -296,4 +297,114 @@ fn partial_definite_rejection_is_cancelled_by_close_but_accepted_member_stays_pi
     let accepted = context.release(first.surface).unwrap();
     assert_eq!(accepted[0][0], 19);
     assert_eq!(context.close_state(), CloseState::Released);
+}
+
+#[test]
+fn raster_requires_a_complete_nonempty_rgb_extent_before_rendering() {
+    assert_eq!(RgbRaster::new(0, 1, &[]), Err(RasterError::Dimensions));
+    assert_eq!(RgbRaster::new(1, 0, &[]), Err(RasterError::Dimensions));
+    assert_eq!(RgbRaster::new(u32::MAX, u32::MAX, &[]), Err(RasterError::Dimensions));
+    assert_eq!(RgbRaster::new(2, 1, &[0; 5]), Err(RasterError::InputLength));
+    assert_eq!(RgbRaster::new(2, 1, &[0; 7]), Err(RasterError::InputLength));
+    let valid = RgbRaster::new(2, 1, &[0; 6]).unwrap();
+    assert_eq!(valid.dimensions(), (2, 1));
+    let mut short = [0x7e; 4];
+    assert_eq!(valid.draw_contained(SurfaceId::Osd, &mut short), Err(RasterError::OutputLength));
+    assert_eq!(short, [0x7e; 4]);
+}
+
+#[test]
+fn contained_photo_queues_exact_dual_surface_pixels_and_waits_for_both_latches() {
+    static PANEL: StaticBuffers = StaticBuffers::new(0xd3);
+    static WIDE: StaticBuffers<{ 960 * 544 * 4 }> = StaticBuffers::new(0xd3);
+    let mut context = GraphicsContext::new();
+    context.install(publisher(SurfaceId::Osd, 51, PANEL.take())).ok().unwrap();
+    let rgb = [255, 0, 0, 0, 255, 0, 0, 0, 255, 240, 160, 80];
+    let raster = RgbRaster::new(2, 2, &rgb).unwrap();
+    assert_eq!(context.render_contained_rgb(OutputMode::PanelAndWide, raster),
+        Err(RenderOutputError::Context(ContextError::MissingSurface)));
+    assert_eq!(context.surface(SurfaceId::Osd).unwrap().states(), [BufferState::Free, BufferState::Free]);
+    context.install(publisher(SurfaceId::Stage3, 52, WIDE.take())).ok().unwrap();
+    let batch = context.render_contained_rgb(OutputMode::PanelAndWide, raster).unwrap();
+    let [Some(panel), Some(wide)] = batch.frames() else { panic!("dual raster omitted a surface") };
+    assert_eq!(context.render_contained_rgb(OutputMode::Panel, raster),
+        Err(RenderOutputError::Context(ContextError::Busy)));
+    assert_eq!(context.take_output_presented(), None);
+    for (member, width, height, pillar) in [(panel, 720, 480, 120), (wide, 960, 544, 208)] {
+        context.submit_member(batch, member, |actual, pixels| {
+            assert_eq!(actual, member);
+            assert_eq!(pixels.len(), width * height * 4);
+            for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+                let x = i % width;
+                let y = i / width;
+                let expected = if x < pillar || x >= width - pillar {
+                    [0, 0, 0, 255]
+                } else {
+                    match (x - pillar >= height / 2, y >= height / 2) {
+                        (false, false) => [255, 0, 0, 255],
+                        (true, false) => [0, 255, 0, 255],
+                        (false, true) => [0, 0, 255, 255],
+                        (true, true) => [240, 160, 80, 255],
+                    }
+                };
+                assert_eq!(pixel, expected);
+            }
+            Ok::<_, SubmissionError<()>>(())
+        }).unwrap().unwrap();
+    }
+    context.acknowledge(wide.surface, wide.frame).unwrap();
+    assert_eq!(context.take_output_presented(), None);
+    assert!(context.acknowledge(panel.surface, wide.frame).is_err());
+    context.acknowledge(panel.surface, panel.frame).unwrap();
+    assert_eq!(context.take_output_presented().unwrap().batch, batch);
+    assert_eq!(context.take_output_presented(), None);
+    assert_eq!(context.close(), CloseState::Pending);
+    assert_eq!(context.acknowledge_detached(wide.surface, wide.frame.context()), Ok(CloseState::Released));
+    assert_eq!(context.close_state(), CloseState::Pending);
+    assert_eq!(context.acknowledge_detached(panel.surface, panel.frame.context()), Ok(CloseState::Released));
+    assert_eq!(context.close_state(), CloseState::Released);
+    assert!(context.release(panel.surface).is_ok());
+    assert!(context.release(wide.surface).is_ok());
+}
+
+#[test]
+fn tall_thin_photo_gets_a_nonempty_centered_column_without_overwriting_margins() {
+    static PANEL: StaticBuffers = StaticBuffers::new(0x77);
+    let mut context = GraphicsContext::new();
+    context.install(publisher(SurfaceId::Osd, 53, PANEL.take())).ok().unwrap();
+    let rgb = [23u8; 1_800];
+    let raster = RgbRaster::new(1, 600, &rgb).unwrap();
+    let batch = context.render_contained_rgb(OutputMode::Panel, raster).unwrap();
+    let member = batch.frames()[0].unwrap();
+    context.submit_member(batch, member, |_, pixels| {
+        for (index, color) in pixels.chunks_exact(4).enumerate() {
+            assert_eq!(color, if index % 720 == 359 { [23, 23, 23, 255] } else { [0, 0, 0, 255] });
+        }
+        Ok::<_, SubmissionError<()>>(())
+    }).unwrap().unwrap();
+    context.acknowledge(member.surface, member.frame).unwrap();
+    assert_eq!(context.take_output_presented().unwrap().batch, batch);
+
+    let mut stripes = [0u8; 7 * 3 * 3];
+    for (i, pixel) in stripes.chunks_exact_mut(3).enumerate() {
+        pixel.copy_from_slice(&[(i % 7) as u8 + 1, (i / 7) as u8 + 1, 19]);
+    }
+    let raster = RgbRaster::new(7, 3, &stripes).unwrap();
+    let next = context.render_contained_rgb(OutputMode::Panel, raster).unwrap();
+    let frame = next.frames()[0].unwrap();
+    context.submit_member(next, frame, |_, pixels| {
+        for (index, color) in pixels.chunks_exact(4).enumerate() {
+            let (x, y) = (index % 720, index / 720);
+            let expected = if (86..394).contains(&y) {
+                [(x * 7 / 720) as u8 + 1, ((y - 86) * 3 / 308) as u8 + 1, 19, 255]
+            } else { [0, 0, 0, 255] };
+            assert_eq!(color, expected);
+        }
+        Ok::<_, SubmissionError<()>>(())
+    }).unwrap().unwrap();
+    context.acknowledge(frame.surface, frame.frame).unwrap();
+    assert_eq!(context.take_output_presented().unwrap().batch, next);
+    assert_eq!(context.close(), CloseState::Pending);
+    assert_eq!(context.acknowledge_detached(frame.surface, frame.frame.context()), Ok(CloseState::Released));
+    assert!(context.release(frame.surface).is_ok());
 }

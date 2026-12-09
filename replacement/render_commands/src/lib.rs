@@ -14,6 +14,7 @@ pub use develop_source::font_core;
 pub mod producer;
 pub mod publisher;
 pub mod context;
+pub mod raster;
 pub mod resources;
 pub use commands::{Alpha, CatalogTextId, Colour, CustomTextId, ImageId, StrokeWidth, TextRef, DrawCommand, DrawList, TextPenOp, TextX, TextY, TextAdvance, TextCoordinate, Rgba, ShapePaint, ShapePalette, ShapeSecondarySource};
 pub mod stock_objects;
