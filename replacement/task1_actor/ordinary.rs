@@ -106,19 +106,33 @@ pub struct RenderClaim { request: RenderRequest, attempt: u64 }
 
 /// A borrow of the eligible current request and its actual initialized view state.
 /// Only the application owner can construct this pairing.
-pub struct RenderTarget<'a, S> {
+pub struct RenderTarget<'a, S: ?Sized> {
     request: RenderRequest,
     tree: &'a Tree,
     engine: &'a EngineState,
     opening: Option<menu_value::StoredImageSizePair>,
     settings: &'a S,
 }
-impl<S> RenderTarget<'_, S> {
+impl<'a, S: ?Sized> RenderTarget<'a, S> {
     pub fn request(&self) -> RenderRequest { self.request }
     pub fn tree(&self) -> &Tree { self.tree }
     pub fn engine(&self) -> &EngineState { self.engine }
     pub fn opening_pair(&self) -> Option<menu_value::StoredImageSizePair> { self.opening }
     pub fn settings(&self) -> &S { self.settings }
+    pub fn map_settings<T: ?Sized>(self, project: impl FnOnce(&'a S) -> &'a T) -> RenderTarget<'a, T> {
+        RenderTarget { request: self.request, tree: self.tree, engine: self.engine,
+            opening: self.opening, settings: project(self.settings) }
+    }
+}
+
+pub trait RenderSession {
+    type RenderSettings: ?Sized;
+    fn render_owner(&self) -> RenderOwner;
+    fn render_target(&self) -> Option<RenderTarget<'_, Self::RenderSettings>>;
+    fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim>;
+    /// Only for a publication that has certainly not submitted any member.
+    fn release_render_claim(&mut self, claim: RenderClaim) -> bool;
+    fn acknowledge_claimed_render(&mut self, claim: RenderClaim) -> Option<RendererAcknowledgement>;
 }
 
 /// Pending work is reported only after servicing a duty. The retained
@@ -237,38 +251,8 @@ impl<'a, Q: ApplicationTransport, S: controller::Services> OrdinaryApplication<'
     pub fn gate(&self) -> ApplicationGate { self.ingress.gate() }
     pub fn selection(&self) -> Option<controller::Selection> { controller::current_selection(self.tree, &self.engine) }
     pub fn render_request(&self) -> Option<RenderRequest> { self.render }
-    pub fn render_owner(&self) -> RenderOwner { self.render_owner }
-
-    pub fn render_target(&self) -> Option<RenderTarget<'_, S>> {
-        if !self.eligible || self.acknowledged || self.waiting == Some(true) { return None; }
-        Some(RenderTarget { request: self.render?, tree: self.tree, engine: &self.engine,
-            opening: self.visit.opening_pair(self.tree, &self.engine, self.tables), settings: &self.settings })
-    }
-
-    pub fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim> {
-        if self.render_claim.is_some() || self.render_target()?.request() != request { return None; }
-        let attempt = self.next_render_attempt.checked_add(1).expect("render attempt identity exhausted");
-        self.next_render_attempt = attempt;
-        self.render_claim = Some(attempt);
-        Some(RenderClaim { request, attempt })
-    }
-
     fn has_render_claim(&self, claim: &RenderClaim) -> bool {
         self.render == Some(claim.request) && self.render_claim == Some(claim.attempt)
-    }
-
-    /// Only for a publication that has certainly not submitted any member.
-    pub fn release_render_claim(&mut self, claim: RenderClaim) -> bool {
-        if !self.has_render_claim(&claim) { return false; }
-        self.render_claim = None;
-        true
-    }
-
-    pub fn acknowledge_claimed_render(&mut self, claim: RenderClaim) -> Option<RendererAcknowledgement> {
-        if !self.has_render_claim(&claim) || self.render_target()?.request() != claim.request { return None; }
-        self.acknowledged = true;
-        let request = claim.request;
-        Some(RendererAcknowledgement { owner: request.owner, epoch: request.epoch, id: request.id })
     }
 
     pub fn acknowledge_render(&mut self, acknowledgement: RendererAcknowledgement) -> bool {
@@ -351,6 +335,37 @@ impl<'a, Q: ApplicationTransport, S: controller::Services> OrdinaryApplication<'
         owner.render = ports.pump(&mut owner.settings, RenderEpoch { owner: owner.render_owner, epoch: owner.epoch }, work)
             .map(|id| RenderRequest { owner: owner.render_owner, epoch: owner.epoch, id });
         Iteration::Pumped { epoch: owner.epoch, work, render: owner.render }
+    }
+}
+
+impl<Q: ApplicationTransport, S: controller::Services> RenderSession for OrdinaryApplication<'_, Q, S> {
+    type RenderSettings = S;
+    fn render_owner(&self) -> RenderOwner { self.render_owner }
+    fn render_target(&self) -> Option<RenderTarget<'_, S>> {
+        if !self.eligible || self.acknowledged || self.waiting == Some(true) { return None; }
+        Some(RenderTarget { request: self.render?, tree: self.tree, engine: &self.engine,
+            opening: self.visit.opening_pair(self.tree, &self.engine, self.tables), settings: &self.settings })
+    }
+
+    fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim> {
+        if self.render_claim.is_some() || self.render_target()?.request() != request { return None; }
+        let attempt = self.next_render_attempt.checked_add(1).expect("render attempt identity exhausted");
+        self.next_render_attempt = attempt;
+        self.render_claim = Some(attempt);
+        Some(RenderClaim { request, attempt })
+    }
+
+    fn release_render_claim(&mut self, claim: RenderClaim) -> bool {
+        if !self.has_render_claim(&claim) { return false; }
+        self.render_claim = None;
+        true
+    }
+
+    fn acknowledge_claimed_render(&mut self, claim: RenderClaim) -> Option<RendererAcknowledgement> {
+        if !self.has_render_claim(&claim) || self.render_target()?.request() != claim.request { return None; }
+        self.acknowledged = true;
+        let request = claim.request;
+        Some(RendererAcknowledgement { owner: request.owner, epoch: request.epoch, id: request.id })
     }
 }
 

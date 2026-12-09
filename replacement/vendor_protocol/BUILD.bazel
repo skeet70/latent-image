@@ -537,9 +537,16 @@ haskell_test(
 genrule(
     name = "mounted-settings-close-check",
     srcs = ["mounted_settings_close/probe.rs", "mounted_settings_close/ordinary_actor.rs", "mounted_settings_close/audio_release_fixture.rs", "mounted_settings_close/audio_worker.rs", "mounted_session/settings.rs", "save_fixture_support.rs", ":core-host",
-        "//replacement/rtos_objects:objects-host-rlib", "//replacement/rtos_scheduler:scheduler-host-rlib"] + _DEPS + _SAVE_DEPS,
+        "//replacement/rtos_objects:objects-host-rlib", "//replacement/rtos_scheduler:scheduler-host-rlib",
+        "mounted_settings_close/ordinary_render_fixture.rs",
+        "//replacement/task1_actor:ordinary-render-host-mounted", "//replacement/task1_actor:ordinary-render-link-deps-mounted",
+        "//replacement/render_commands:host-library", "//replacement/render_commands:module"] + _DEPS + _SAVE_DEPS,
     outs = ["mounted-settings-close-check-bin"],
-    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib))" + _EXTERN + _SAVE_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib))" + _EXTERN + _SAVE_EXTERN +
+          " --extern ordinary_render=$(location //replacement/task1_actor:ordinary-render-host-mounted)" +
+          " --extern render_commands=$(location //replacement/render_commands:host-library)" +
+          " $$(for dep in $(locations //replacement/task1_actor:ordinary-render-link-deps-mounted); do printf ' -L dependency=%s' \"$$(dirname \"$$dep\")\"; done)" +
+          " $(location mounted_settings_close/probe.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
     executable = True,
 )

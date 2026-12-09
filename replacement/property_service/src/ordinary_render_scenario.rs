@@ -1,4 +1,5 @@
 use super::*;
+use ordinary_application::RenderSession;
 use ordinary_render::{BoundOutput, Invalidation, JoinError, MenuIdentity, MenuProjection, MenuRow, OrdinaryRenderer, RenderError, RowContent, ViewSource};
 use render_commands::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, SurfaceId, TextRef,
     context::{DrawBackend, GraphicsContext, OutputMode, SurfaceFrame},
@@ -229,7 +230,7 @@ fn determinate_refusal_cancels_and_uncertain_submission_never_qualifies_readines
     let frame = batch.batch().frames()[0].unwrap();
     assert_eq!(renderer.submit_member(&app, frame, |_, _| Err(SubmissionError::Rejected(9))), Ok(Err(SubmissionError::Rejected(9))));
     assert!(renderer.acknowledge(&mut app, frame).is_err());
-    assert_eq!(renderer.submit_member::<_, _, ()>(&app, frame, |_, _| panic!("refused replay")), Err(JoinError::Invalidated(Invalidation::SubmissionRejected)));
+    assert_eq!(renderer.submit_member::<_, ()>(&app, frame, |_, _| panic!("refused replay")), Err(JoinError::Invalidated(Invalidation::SubmissionRejected)));
     renderer.cancel(&mut app).unwrap();
     let batch = render(&mut renderer, &mut app, OutputMode::Panel, &mut catalog, &mut draw).unwrap();
     let frame = batch.batch().frames()[0].unwrap();

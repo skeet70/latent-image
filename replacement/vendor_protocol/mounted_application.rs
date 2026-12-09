@@ -13,8 +13,8 @@ use menu_engine::{
 };
 use menu_value::{self as value, ChoiceCode, PropertyId, StoredImageSizePair, ValueTables};
 use ordinary_application::{ApplicationTransport, ExternalServiceAccess, Iteration, IterationPorts,
-    OrdinaryApplication, PublicationResult, ReceivedInput, RenderEpoch, RenderRequest,
-    RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
+    OrdinaryApplication, PublicationResult, ReceivedInput, RenderClaim, RenderEpoch, RenderOwner, RenderRequest,
+    RenderSession, RenderTarget, RendererAcknowledgement, RendererRequestId, Work, WorkEpoch};
 use ordinary_picker::{self as controller, picker::{self, PickerAction, PickerNode}};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::KeyPublicationSink};
 use xm1_power_lifecycle::record_task43_application::{ApplicationDispatcher, ApplicationGate, ApplicationMarker,
@@ -188,7 +188,6 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         self.actor.replay_history(marker)
     }
     pub fn step(&mut self, iteration: &mut impl IterationPorts<P>) -> Iteration { self.actor.step(&mut IterationBridge(iteration)) }
-    pub fn acknowledge_render(&mut self, acknowledgement: RendererAcknowledgement) -> bool { self.actor.acknowledge_render(acknowledgement) }
     pub fn ready(&self) -> Option<WorkEpoch> { self.actor.ready() }
     pub fn selection(&self) -> Option<controller::Selection> { self.actor.selection() }
     pub fn render_request(&self) -> Option<RenderRequest> { self.actor.render_request() }
@@ -216,6 +215,19 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         let MountState { storage, frames, .. } = mount;
         drop(frames);
         storage
+    }
+}
+impl<'a, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> RenderSession
+    for MountedOrdinaryApplication<'_, 'a, '_, '_, '_, Q, I, D, C, P> {
+    type RenderSettings = MountedSettings<'a, D>;
+    fn render_owner(&self) -> RenderOwner { self.actor.render_owner() }
+    fn render_target(&self) -> Option<RenderTarget<'_, Self::RenderSettings>> {
+        self.actor.render_target().map(|target| target.map_settings(|services| &*services.mount.storage))
+    }
+    fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim> { self.actor.claim_render(request) }
+    fn release_render_claim(&mut self, claim: RenderClaim) -> bool { self.actor.release_render_claim(claim) }
+    fn acknowledge_claimed_render(&mut self, claim: RenderClaim) -> Option<RendererAcknowledgement> {
+        self.actor.acknowledge_claimed_render(claim)
     }
 }
 impl<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> KeyPublicationSink

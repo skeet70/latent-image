@@ -145,7 +145,7 @@ fn write(settings: &mut Storage<'_>, id: value::PropertyId, stored: u32) -> Pers
     assert_eq!(report.body_refreshed, Some(storage::RequestOutcome::success()));
     report
 }
-fn read(settings: &Storage<'_>, id: value::PropertyId) -> u32 {
+pub(crate) fn read(settings: &Storage<'_>, id: value::PropertyId) -> u32 {
     property::read_property(settings, &Configuration, property::PropertyId::decode(u32::from(id.get())).unwrap(),
         SettingsBank::Active, ReadMode::Live, ProfileSelection::Current).get()
 }

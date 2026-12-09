@@ -4,8 +4,7 @@
 
 use menu_engine::{frame::{MenuClass, NodeId, RowIndex as EngineRowIndex, RowToken}, state::{EngineState, MenuOpen, OpenNode, RowState as EngineRowState}, tree::{Availability, Node, NodeRef, Row, RowChild, TreeIdentity, Values}};
 use menu_value::StoredImageSizePair;
-use ordinary_application::{ApplicationTransport, OrdinaryApplication, RenderClaim, RenderRequest, RenderTarget, RendererAcknowledgement};
-use ordinary_picker::Services;
+use ordinary_application::{RenderClaim, RenderRequest, RenderSession, RenderTarget, RendererAcknowledgement};
 use render_commands::{DrawCommand, DrawList, RowIndex, SurfaceId, context::{ContextError, DrawBackend, GraphicsContext, OutputBatch, OutputMode, RenderOutputError, SurfaceFrame}, producer::{CommandBuffer, MenuLayout, MenuStyle, MenuView, ProducerError, ResourceContent, RowState, RowView, SemanticPrerequisite}, publisher::{CloseState, ContextId, DrainState, SubmissionError}};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -41,7 +40,7 @@ pub struct MenuProjection<'a> {
     engine: &'a EngineState,
 }
 impl<'a> MenuProjection<'a> {
-    pub fn from_target<S>(target: &'a RenderTarget<'_, S>) -> Result<Self, MenuFault> {
+    pub fn from_target<S: ?Sized>(target: &'a RenderTarget<'_, S>) -> Result<Self, MenuFault> {
         let engine = target.engine();
         if engine.menu_open != MenuOpen::Open { return Err(MenuFault::Closed); }
         let OpenNode::Tree(reference) = engine.node else { return Err(MenuFault::UnknownNode); };
@@ -102,7 +101,7 @@ pub struct RowContent<'a> { pub label: ResourceContent<'a>, pub value: Option<Re
 
 /// The ordinary engine does not carry the widget resource IDs, label/value hooks,
 /// geometry or other-surface draw lists. A source must supply those for this target.
-pub trait ViewSource<'assets, S> {
+pub trait ViewSource<'assets, S: ?Sized> {
     type Error;
     fn menu_layout(&mut self, target: &RenderTarget<'_, S>, menu: MenuIdentity) -> Result<(MenuLayout, MenuStyle), Self::Error>;
     fn row_content(&mut self, target: &RenderTarget<'_, S>, menu: MenuIdentity, row: MenuRow) -> Result<RowContent<'assets>, Self::Error>;
@@ -133,14 +132,17 @@ impl OrdinaryRenderer {
     pub fn new(graphics: GraphicsContext) -> Self { Self { graphics, pending: None } }
     pub fn pending(&self) -> Option<BoundOutput> { self.pending.as_ref().map(|binding| binding.output) }
 
-    pub fn render<'assets, Q: ApplicationTransport, S: Services, V: ViewSource<'assets, S>, B: DrawBackend>(
-        &mut self, app: &mut OrdinaryApplication<'_, Q, S>, mode: OutputMode, view: &mut V,
+    pub fn render<'assets, A: RenderSession, V: ViewSource<'assets, A::RenderSettings>, B: DrawBackend>(
+        &mut self, app: &mut A, mode: OutputMode, view: &mut V,
         rows: &mut [RowView<'assets>], commands: &mut [DrawCommand<'assets>], backend: &mut B,
     ) -> Result<BoundOutput, RenderError<V::Error, B::Error>> {
         if self.pending.is_some() { return Err(RenderError::Busy); }
         let request = app.render_target().ok_or(RenderError::NoEligibleRequest)?.request();
         let claim = app.claim_render(request).ok_or(RenderError::AlreadyClaimed)?;
-        let target = app.render_target().expect("claimed eligible request");
+        let Some(target) = app.render_target().filter(|target| target.request() == request) else {
+            app.release_render_claim(claim);
+            return Err(RenderError::NoEligibleRequest);
+        };
         match self.draw_output(&target, mode, view, rows, commands, backend) {
             Ok(batch) => {
                 let output = BoundOutput { request, batch };
@@ -154,7 +156,7 @@ impl OrdinaryRenderer {
         }
     }
 
-    fn draw_output<'assets, S, V: ViewSource<'assets, S>, B: DrawBackend>(
+    fn draw_output<'assets, S: ?Sized, V: ViewSource<'assets, S>, B: DrawBackend>(
         &mut self, target: &RenderTarget<'_, S>, mode: OutputMode, view: &mut V,
         rows: &mut [RowView<'assets>], commands: &mut [DrawCommand<'assets>], backend: &mut B,
     ) -> Result<OutputBatch, RenderError<V::Error, B::Error>> {
@@ -188,7 +190,7 @@ impl OrdinaryRenderer {
         self.graphics.render_output(mode, commands.draw_list(), second, backend).map_err(RenderError::Graphics)
     }
 
-    fn binding<Q: ApplicationTransport, S: Services>(&mut self, app: &OrdinaryApplication<'_, Q, S>, member: SurfaceFrame) -> Result<&mut Binding, JoinError> {
+    fn binding<A: RenderSession>(&mut self, app: &A, member: SurfaceFrame) -> Result<&mut Binding, JoinError> {
         let binding = self.pending.as_mut().ok_or(JoinError::NoPending)?;
         if binding.output.request.owner != app.render_owner() { return Err(JoinError::ForeignOwner); }
         if !binding.output.batch.frames().contains(&Some(member)) { return Err(JoinError::UnknownMember); }
@@ -198,7 +200,7 @@ impl OrdinaryRenderer {
         Ok(binding)
     }
 
-    pub fn submit_member<Q: ApplicationTransport, S: Services, E>(&mut self, app: &OrdinaryApplication<'_, Q, S>, member: SurfaceFrame,
+    pub fn submit_member<A: RenderSession, E>(&mut self, app: &A, member: SurfaceFrame,
         submit: impl FnOnce(SurfaceFrame, &[u8]) -> Result<(), SubmissionError<E>>,
     ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
         let binding = self.binding(app, member)?;
@@ -216,7 +218,7 @@ impl OrdinaryRenderer {
 
     /// Exact member acknowledgments still drain an invalidated batch; they never
     /// mint a readiness token for a newer, held or uncertain request.
-    pub fn acknowledge<Q: ApplicationTransport, S: Services>(&mut self, app: &mut OrdinaryApplication<'_, Q, S>, member: SurfaceFrame)
+    pub fn acknowledge<A: RenderSession>(&mut self, app: &mut A, member: SurfaceFrame)
         -> Result<Option<RendererAcknowledgement>, JoinError> {
         let binding = self.binding(app, member)?;
         let invalidated = binding.invalidated;
@@ -230,7 +232,7 @@ impl OrdinaryRenderer {
         app.acknowledge_claimed_render(binding.claim).map(Some).ok_or(JoinError::Invalidated(Invalidation::RequestChanged))
     }
 
-    pub fn cancel<Q: ApplicationTransport, S: Services>(&mut self, app: &mut OrdinaryApplication<'_, Q, S>) -> Result<(), JoinError> {
+    pub fn cancel<A: RenderSession>(&mut self, app: &mut A) -> Result<(), JoinError> {
         let output = self.pending().ok_or(JoinError::NoPending)?;
         if output.request.owner != app.render_owner() { return Err(JoinError::ForeignOwner); }
         self.graphics.cancel_output(output.batch).map_err(JoinError::Context)?;
