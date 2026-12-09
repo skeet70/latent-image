@@ -178,6 +178,27 @@ main = do
     check "complete final retained bytes: explicit accepted RENEW reset, same ordinary body" $
       reconciledBytes == expectedHeaderFile 0 initialBacking <> renewBody
     check "PLAY and capture did not mutate their input image" . (== playInputBytes) =<< B.readFile playInput
+    let inspectionInput = root </> "capture-inspection-input.img"
+        inspectionCard = root </> "capture-inspection-card.img"
+        inspectionBacking = root </> "capture-inspection-settings"
+    B.writeFile inspectionInput erasedBytes
+    _ <- runTool mcopy ["-i", inspectionInput, second, "::/DCIM/100_FUJI/DSCF0002.JPG"]
+    _ <- runTool mcopy ["-i", inspectionInput, second, "::/DCIM/100_FUJI/DSCF0003.JPG"]
+    inspectionInputBytes <- B.readFile inspectionInput
+    inspectionObservation <- invoke "capture-inspection" inspectionInput inspectionCard cont inspectionBacking "-"
+    check "exact saved path consumed even when default catalog selection is different" $
+      any ("capture inspection exact path A:/DCIM/100_FUJI/DSCF0004.JPG bytes=" `isPrefixOf`) (lines inspectionObservation)
+    check "refused post-save reader did not turn a successful capture into a failed save" $
+      "capture inspection refused after save A:/DCIM/100_FUJI/DSCF0005.JPG" `elem` lines inspectionObservation
+    check "interrupted close/delete did not inspect another file" $
+      "capture inspection skipped: interrupted written-close/delete, no saved path" `elem` lines inspectionObservation
+    verifyCard mdir mcopy root inspectionCard "capture-inspection"
+      [("DSCF0002.JPG", second), ("DSCF0003.JPG", second), ("DSCF0004.JPG", first), ("DSCF0005.JPG", first)]
+    inspectionSettings <- B.readFile inspectionBacking
+    retainedHeader 6 inspectionSettings
+    check "inspection leaves retained numbering and body as the three real save outcomes" $
+      inspectionSettings == expectedHeaderFile 6 initialBacking <> initialBody
+    check "capture inspection did not modify independent input image" . (== inspectionInputBytes) =<< B.readFile inspectionInput
     let ambiguous = root </> "number-ambiguous-input.img"
     B.writeFile ambiguous erasedBytes
     _ <- runTool mmd ["-i", ambiguous, "::/DCIM/101_OTHX"]

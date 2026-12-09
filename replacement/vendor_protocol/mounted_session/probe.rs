@@ -6,7 +6,7 @@ use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::SessionError};
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, ModeChange, NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState, NumberingError, SectorSaveError, SelectedPath,
     capture_save::{CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion},
-    frame_number_delivery::{Admission, DeliveryOutcome, FrameNumberApplication, PickerOpen, PickerPolicy, SelectionOutcome}};
+    frame_number_delivery::{Admission, CaptureInspection, CaptureInspectionOutcome, DeliveryOutcome, FrameNumberApplication, PickerOpen, PickerPolicy, SelectionOutcome}};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, NumberField, NumberFieldOutcome, HEADER_BYTES}};
 use xm1_vendor_protocol::{
     filesystem_catalog::{CatalogError, Drive, EntryName, MediaPath},
@@ -15,7 +15,8 @@ use xm1_vendor_protocol::{
     filesystem_mount::mount_fat16,
     filesystem_runtime::{HostVolume, SectorIo},
     filesystem_worker::{FileCompletion, FileRequest, PlaybackDispatchOwner, PlaybackDispatchError, SectorFileWorker, WorkerReply, completion::{ClientStatus, RawStatus as FileStatus, translate}},
-    playback_browse::{Direction, PhotoSource, PlaybackBrowse},
+    media_parser::{MediaError, PlaybackReadError},
+    playback_browse::{BrowseError, Direction, PhotoReadOperation, PhotoSource, PlaybackBrowse},
 };
 #[path = "../save_fixture_support.rs"]
 mod save_fixture_support;
@@ -261,25 +262,37 @@ fn blocked(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, Failing
     let mut reports = Vec::new();
     let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
     assert_eq!(profile.read(drive()), NumberPair { directory: 100, file: 3 });
-    let buffers: Vec<_> = second.bytes.chunks(1536).collect();
+    let guarded = Guarded::new(&second.bytes);
+    let admissions = CaptureAdmissionOwner::new();
+    let admission = admissions.admit(1u32).unwrap();
+    let ticket = admission.producer_ticket();
+    let mut lease = CaptureOutputLease::offer(ticket, 1, guarded.descriptor());
     let (selected, outstanding) = {
-        let mut owner = application.numbering_owner(&mut profile);
-        let selected = owner.select().unwrap();
-        assert_eq!(selected.pair(), NumberPair { directory: 100, file: 4 });
+        let mut transaction = CaptureTransaction::from_admitted(admission);
+        transaction.primary_completed(ticket, &1, ProducerCompletion::Succeeded).unwrap();
+        transaction.header_completed(ticket, &1, ProducerCompletion::Succeeded).unwrap();
+        transaction.finalized(&mut lease).unwrap();
         let mut context = PreparedFrame::new(true);
-        let (session, result) = owner.save_prepared(&selected, &buffers, &mut context,
-            |report| panic!("unexpected media report {report:?}"), SaveRequest::Primary, DescriptorBank::BANK0,
-            StorageVariant::Direct, RawStatus(2)).unwrap();
-        assert_eq!(result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
-        assert!(matches!(session.last_completion(), Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == 512));
-        assert!(session.saved_path().is_none() && !session.cancel_finished());
-        assert!(session.registered() && session.result().is_none());
-        let outstanding = session.handle().unwrap();
+        let observation = application.save_and_consume_capture(&mut transaction, &mut profile, &mut context,
+            |report| panic!("unexpected media report {report:?}"), RawStatus(2), CaptureInspection {
+                issuer: &PlaybackDispatchOwner::new(), source: PhotoSource::Full, scratch: &mut [0; 64],
+                admit: |_| panic!("unresolved save cannot post a reader operation"),
+                consume: |_: &[u8]| panic!("unresolved save cannot stream"),
+            }).unwrap();
+        assert_eq!(observation.inspection, CaptureInspectionOutcome::NotAttempted);
+        let capture = observation.capture;
+        assert_eq!(capture.selected.pair(), NumberPair { directory: 100, file: 4 });
+        assert_eq!(capture.result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
+        assert!(matches!(capture.last_completion, Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == 512));
+        assert!(capture.saved_path.is_none() && !capture.cancel_finished);
+        assert!(capture.registered && capture.completion.is_none());
+        assert_eq!(transaction.phase(), CapturePhase::Unresolved);
         assert!(context.completed.is_none() && context.one.is_none() && context.two.is_none() && !context.advanced);
-        assert_eq!(owner.select(), Err(NumberingError::OutstandingSave));
-        drop(session);
-        (selected, outstanding)
+        assert_eq!(application.numbering_owner(&mut profile).select(), Err(NumberingError::OutstandingSave));
+        (capture.selected, capture.handle.unwrap())
     };
+    assert_eq!(lease.disposition(), LeaseDisposition::Unresolved);
+    let buffers: Vec<_> = second.bytes.chunks(1536).collect();
     assert_eq!(application.deliver(Admission::Accepted, &mut profile), DeliveryOutcome::Accepted {
         mode: FrameNumber::Renew, change: Err(NumberingError::OutstandingSave),
     });
@@ -477,6 +490,101 @@ fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFi
     settings::report_header(settings, &reports, 0);
 }
 
+fn capture_inspection<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, frame: &Frame) {
+    // The first free directory record lies before the two surviving photos;
+    // selecting the default final catalog entry would read the wrong JPEG.
+    let removed = worker.delete("A:/DCIM/100_FUJI/DSCF0001.JPG");
+    assert_eq!(removed.status, Ok(translate(FileStatus(0))));
+    settings::frame_mode(settings, FrameNumber::Continuous);
+    let mut application = settings::frame_application(worker, settings);
+    let directory = MediaPath::parse("A:/DCIM/100_FUJI").unwrap();
+    let issuer = PlaybackDispatchOwner::new();
+    let admissions = CaptureAdmissionOwner::new();
+    let guarded = Guarded::new(&frame.bytes);
+    let mut reports = Vec::new();
+    for (number, interrupted, cancel_read) in [(4u16, false, false), (5, false, true), (6, true, false)] {
+        let admission = admissions.admit(number).unwrap();
+        let ticket = admission.producer_ticket();
+        let mut lease = CaptureOutputLease::offer(ticket, number, guarded.descriptor());
+        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+        let mut transaction = CaptureTransaction::from_admitted(admission);
+        let mut context = PreparedFrame::new(interrupted);
+        transaction.primary_completed(ticket, &number, ProducerCompletion::Succeeded).unwrap();
+        transaction.header_completed(ticket, &number, ProducerCompletion::Succeeded).unwrap();
+        transaction.finalized(&mut lease).unwrap();
+        let mut scratch = [0xa5; 777];
+        let ptr = scratch.as_ptr();
+        let mut at = 0;
+        let mut read_ops = 0;
+        let observation = application.save_and_consume_capture(&mut transaction, &mut profile, &mut context,
+            |report| panic!("unexpected media report {report:?}"), RawStatus(2), CaptureInspection {
+                issuer: &issuer, source: PhotoSource::Full, scratch: &mut scratch,
+                admit: |op| {
+                    assert!(!interrupted);
+                    read_ops += 1;
+                    !cancel_read || op != PhotoReadOperation::Read
+                },
+                consume: |bytes: &[u8]| {
+                    assert!(!interrupted && !cancel_read);
+                    assert_eq!(bytes.as_ptr(), ptr);
+                    assert_eq!(bytes, &frame.bytes[at..at + bytes.len()]);
+                    at += bytes.len();
+                },
+            }).unwrap();
+        let capture = observation.capture;
+        assert_eq!(capture.selected.pair(), NumberPair { directory: 100, file: number });
+        assert_eq!(capture.result, Ok(0));
+        assert_eq!(capture.completion, Some(0));
+        assert!(!capture.registered && capture.handle.is_none());
+        assert_eq!(capture.cancel_finished, interrupted);
+        assert_eq!(context.completed, Some(!interrupted));
+        assert_eq!(transaction.phase(), CapturePhase::Finished);
+        assert_eq!(profile.read(drive()), capture.selected.pair());
+        if interrupted {
+            assert!(capture.saved_path.is_none());
+            assert!(matches!(capture.last_completion, Some(WorkerCompletion::Deleted(reply)) if reply.status == 0));
+            assert_eq!(observation.inspection, CaptureInspectionOutcome::NotAttempted);
+            assert_eq!((read_ops, at), (0, 0));
+            println!("capture inspection skipped: interrupted written-close/delete, no saved path");
+        } else {
+            let path = capture.saved_path.unwrap();
+            assert_eq!(path.as_str(), format!("A:/DCIM/100_FUJI/DSCF{number:04}.JPG"));
+            assert!(matches!(capture.last_completion, Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+            if cancel_read {
+                assert_eq!(observation.inspection, CaptureInspectionOutcome::Inspected(Err(
+                    BrowseError::Media(MediaError::Playback(PlaybackReadError::Cancelled)))));
+                assert_eq!(at, 0);
+                assert!(read_ops > 0);
+                println!("capture inspection refused after save {}", path.as_str());
+            } else {
+                let CaptureInspectionOutcome::Inspected(Ok(photo)) = observation.inspection else {
+                    panic!("written capture must be inspected");
+                };
+                let identity = SavedIdentity::from_path(path.as_str());
+                assert_eq!(photo.entry.name, identity.name);
+                assert_eq!((photo.bytes as usize, at), (frame.bytes.len(), frame.bytes.len()));
+                assert_eq!((photo.information.image_width, photo.information.image_height), frame.dimensions);
+                let mut default = application.photo_playback(directory, None).unwrap();
+                assert_eq!(default.current().unwrap().unwrap().name, EntryName::parse("DSCF0003.JPG").unwrap());
+                println!("capture inspection exact path {} bytes={at}; default is DSCF0003.JPG", path.as_str());
+            }
+        }
+        drop(transaction);
+        assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
+        guarded.verify_returned(lease.handback().unwrap());
+    }
+    drop(application);
+    assert_absent(worker, "A:/DCIM/100_FUJI/DSCF0006.JPG");
+    let (catalog, files) = worker.file_context();
+    let saved = catalog.resolve(&MediaPath::parse("A:/DCIM/100_FUJI/DSCF0005.JPG").unwrap()).unwrap();
+    let readers: Vec<_> = (0..16).map(|_| files.open(catalog.io(), saved, OpenMode::Read).unwrap()).collect();
+    for handle in readers { files.close(catalog.io(), handle).unwrap(); }
+    assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4),
+        NumberField::Directory(100), NumberField::File(5), NumberField::Directory(100), NumberField::File(6)]);
+    assert!(reports.iter().all(|&(_, outcome)| outcome.accepted()));
+    settings::report_header(settings, &reports, 6);
+}
+
 fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, frame: &Frame) {
     use FrameNumber::{Continuous, Renew};
     use Admission::{Accepted, Rejected};
@@ -636,6 +744,7 @@ fn main() {
             "warm" => warm(&mut settings, &mut worker, &first, &second),
             "cold" => cold(&mut settings, &mut worker, &first, &second, &args[5]),
             "play-reconcile" => play_reconcile(&mut settings, &mut worker, &first, &second, &args[5]),
+            "capture-inspection" => capture_inspection(&mut settings, &mut worker, &first),
             _ if op.starts_with("number-") => frame_number(op, &mut settings, &mut worker, &second),
             _ => panic!("session operation"),
         }
