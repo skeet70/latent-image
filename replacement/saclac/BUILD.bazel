@@ -1,7 +1,7 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("//replacement/toolchain:rust.bzl", "fixed_body_archive", "xm1_rust_elf", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
-load(":bank.bzl", "BANK_ARM_DEPS", "BANK_ARM_SEARCH_DEPS", "BANK_VARIANTS")
+load(":bank.bzl", "BANK_ARM_DEPS", "BANK_ARM_SEARCH_DEPS", "BANK_VARIANTS", "C1_WRAPPED", "c1_wrap_source")
 load("//replacement/fixed_image:layout.bzl", "layout_compatible", "layout_files")
 
 package(default_visibility = ["//visibility:public"])
@@ -82,15 +82,21 @@ xm1_rust_rlib(
     for suffix, variant in BANK_VARIANTS.items()
 ]
 
+genrule(
+    name = "c1-wrap",
+    outs = ["c1-wrap.S"],
+    cmd = "cat > $@ <<'EOF'\n" + c1_wrap_source(C1_WRAPPED) + "EOF",
+)
+
 [
     xm1_rust_elf(
         name = "saclac-image" + suffix,
         rust_staticlib = ":saclac-fixed-body-archive" + suffix,
-        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"],
+        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"] + ([":c1-wrap.S"] if variant.wrapped else []),
         entry = variant.entry,
         link_script = ":saclac.ld",
         link_includes = _BANK_LINK_INCLUDES,
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"] + ["-Wl,--wrap=" + symbol for symbol in variant.wrapped],
         testonly = variant.testonly,
     )
     for suffix, variant in BANK_VARIANTS.items()
@@ -117,7 +123,7 @@ layout_files(
     layout = "c1",
     srcs = [
         target
-        for suffix in ["-c1", "-c1-control", "-c1-lens-detect"]
+        for suffix in ["-c1", "-c1-control", "-c1-lens-detect", "-c1-stubs"]
         for target in [
             ":saclac-image" + suffix,
             ":saclac-image%s-sections" % suffix,
