@@ -275,7 +275,7 @@ pub struct PreparedMember<'data, 'context, C> {
     pub cached_status: RawStatus,
 }
 impl<C> PreparedMember<'_, '_, C> {
-    fn validate(&self) -> Result<(), NumberingError> {
+    pub(crate) fn validate(&self) -> Result<(), NumberingError> {
         if !valid_member_scatter(self.buffers.iter().map(|buffer| buffer.len())) {
             return Err(NumberingError::InvalidScatter);
         }
@@ -289,7 +289,7 @@ pub struct PreparedMemberOutcome<'data> {
     pub result: Result<i32, SessionError<SectorSaveError>>,
 }
 impl PreparedMemberOutcome<'_> {
-    fn written(&self, expected: &[u8; 29]) -> bool {
+    pub(crate) fn written(&self, expected: &[u8; 29]) -> bool {
         self.result == Ok(0) && self.session.result() == Some(0)
             && self.session.saved_path().map(str::as_bytes) == Some(expected.as_slice())
             && matches!(self.session.last_completion(), Some(WorkerCompletion::Closed(reply)) if reply.status == 0)

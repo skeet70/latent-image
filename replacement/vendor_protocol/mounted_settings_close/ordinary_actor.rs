@@ -14,18 +14,21 @@ use ordinary_render::{Invalidation, JoinError, OrdinaryRenderer};
 use render_commands::{SurfaceId, context::{GraphicsContext, OutputMode}, publisher::{CloseState, SubmissionError}};
 use xm1_lens_transport::{control_device::KeyPublication, control_types::{KeyEvent, KeyPublicationSink}};
 use xm1_power_lifecycle::{
+    capture_output_settings::EffectiveCode,
     record_task43_application::{ApplicationDispatcher, ApplicationGate, BufferedCount, EarlyApplicationBuffer, InstalledCallback, SequenceNumber},
     shutdown::{KernelStatus, QueueId, ServiceMessage, ShutdownRtos, TaskId, UiRouting},
 };
 use xm1_property_service::{PersistedPropertyWriteResult, PropertyWriteOutcome};
-use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{MountedOrdinaryApplication, MountedPickerPort, PickerEntry, RetirementBlocker, DetachmentError, EntryRefusal, RejectedEntry}};
+use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{AppliedQuality, MountedOrdinaryApplication, MountedPickerPort, PickerEntry, RetirementBlocker, DetachmentError, EntryRefusal, RejectedEntry}};
 use xm1_settings_storage_core::{BodyOutcome, RequestOutcome, mirror::{NumberField, NumberFieldOutcome}};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
-use super::{capture_fixture, settings::{self, Configuration, SIZE, ASPECT, TABLES}, save_fixture_support::SavedSelection};
+use super::{capture_fixture, settings::{self, Configuration, SIZE, ASPECT, QUALITY, FILE_TYPE, TABLES}, save_fixture_support::SavedSelection};
 
 #[path = "ordinary_render_fixture.rs"]
 mod ordinary_render_fixture;
 use ordinary_render_fixture::RenderFixture;
+#[path = "quality_prepared_fixture.rs"]
+pub(super) mod quality_prepared_fixture;
 
 const CLASS: MenuClass = MenuClass::new(0xf6);
 const PAGE: NodeRef = NodeRef::new(0);
@@ -67,10 +70,24 @@ impl ApplicationTransport for Transport {
     }
 }
 
+struct QualityLane {
+    applied: Option<AppliedQuality>,
+    pending: Option<AppliedQuality>,
+    quality_write: Option<value::ChoiceCode>,
+}
+impl Default for QualityLane {
+    fn default() -> Self {
+        // Independently supplied initial NORMAL/JPEG application for the
+        // existing initialized ordinary host fixtures.
+        Self { applied: Some(AppliedQuality { quality: EffectiveCode(0), file_type: EffectiveCode(0) }), pending: None, quality_write: None }
+    }
+}
+
 #[derive(Default)]
 struct Menu {
     applied: Option<value::ImageSizePair>,
     pending: Option<value::ImageSizePair>,
+    quality: QualityLane,
     posts: Vec<controller::ValuePost>,
     writes: Vec<(value::PropertyId, value::ChoiceCode, PersistedPropertyWriteResult)>,
     notifications: Vec<picker::NotifyCode>,
@@ -97,7 +114,7 @@ impl EngineServices for Menu {
 }
 impl controller::NavigationServices for Menu {
     fn special_post(&mut self, _: StageEvent, _: Option<controller::Selection>, _: &EngineState) {}
-    fn busy(&mut self) -> bool { self.pending.is_some() }
+    fn busy(&mut self) -> bool { self.pending.is_some() || self.quality.pending.is_some() }
     fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult {
         assert_eq!(result, EngineResult::Accepted);
         picker::RouterResult(2)
@@ -127,6 +144,7 @@ impl MountedPickerPort for Menu {
         })
     }
     fn applied_image_size(&self) -> Option<value::ImageSizePair> { self.applied }
+    fn applied_quality(&self) -> Option<AppliedQuality> { self.quality.applied }
     fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
         selection.class == CLASS && mode == controller::ValueMode::Three
     }
@@ -140,6 +158,17 @@ impl MountedPickerPort for Menu {
         assert_eq!(report.body_refreshed, Some(RequestOutcome::success()));
         assert_eq!(report.body_written, Some(BodyOutcome::unchanged()));
         self.writes.push((id, choice, report));
+        // Retained independent configuration owner sees the actual ordered
+        // assignments. A write queues a candidate; only service_pending's
+        // separate matched release event changes the effective snapshot.
+        if id == QUALITY {
+            assert!(self.quality.quality_write.replace(choice).is_none());
+        } else if id == FILE_TYPE {
+            let quality = self.quality.quality_write.take().expect("quality before file type");
+            let project = |id, code: value::ChoiceCode| EffectiveCode(value::convert(TABLES.conversion(id).unwrap(),
+                code.get(), value::ConversionMode::Stored, value::Column::Effective).unwrap().get());
+            assert!(self.quality.pending.replace(AppliedQuality { quality: project(QUALITY, quality), file_type: project(FILE_TYPE, choice) }).is_none());
+        }
     }
 }
 
@@ -159,7 +188,11 @@ impl IterationPorts<Menu> for Ports {
     fn held(&mut self) -> bool { false }
     fn service_pending(&mut self, menu: &mut Menu) -> bool {
         if !std::mem::take(&mut self.release_due) { return false; }
-        menu.applied = Some(menu.pending.take().expect("external completion without pending configuration"));
+        match (menu.pending.take(), menu.quality.pending.take()) {
+            (Some(size), None) => menu.applied = Some(size),
+            (None, Some(quality)) => menu.quality.applied = Some(quality),
+            _ => panic!("external completion without exactly one pending configuration"),
+        }
         true
     }
     fn accept_received(&mut self, _: &ReceivedInput<'_>, _: bool) -> bool { true }

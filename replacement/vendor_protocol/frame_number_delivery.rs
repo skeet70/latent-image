@@ -2,15 +2,15 @@
 //! admission. Stock menu eligibility and transport remain separate.
 
 use super::{FrameNumber, ModeChange, NumberedSaveOwner, NumberedSaveState, NumberingError, NumberProfile,
-    PreparedMember, PreparedPairOutcome, PreparedPairState, SelectedPath};
+    PreparedMember, PreparedMemberOutcome, PreparedPairOutcome, PreparedPairState, SelectedPath};
 use super::capture_save::{CaptureError, CaptureSaveObservation, CaptureTransaction};
 use menu_value::{self as value, ChoiceCode, PropertyId, RowToken, ValueTables};
 use ordinary_picker::{self as controller, picker, ImageConfigurationPort, ValuePost};
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, PropertyWriteOutcome, ValueBits};
 use xm1_settings_storage_core::{ProfileSelection, SettingsBackend, SettingsBank, SettingsConfiguration, SettingsStorage, WriteValue};
-use xm1_develop_save::Services;
+use xm1_develop_save::{SaveRequest, Services};
 use xm1_save_file_machine::machine::WorkerCompletion;
-use xm1_save_portable::{contract::RawStatus, session::SessionContext};
+use xm1_save_portable::{contract::{DescriptorBank, RawStatus}, session::SessionContext};
 use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::SectorIo,
     filesystem_worker::{completion::MediaReport, PlaybackDispatchOwner, SectorFileWorker},
     playback_browse::{self, BrowseError, ConsumedPhoto, DcfError, DcfObjectKey, MountedPhotoPlayback, PhotoReadOperation, PhotoSource}};
@@ -179,6 +179,20 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
             self.remember_saved_path(saved.as_str());
         }
         Ok(capture)
+    }
+
+    pub(crate) fn save_prepared_single<'s, P: NumberProfile, C: Services + SessionContext, R: FnMut(MediaReport)>(
+        &mut self, profile: &mut P, selected: &'s SelectedPath, member: PreparedMember<'s, '_, C>, raw: bool, report: R,
+    ) -> Result<PreparedMemberOutcome<'s>, NumberingError> {
+        let (kind, bank, extension) = if raw { (SaveRequest::Raw, DescriptorBank::BANK2, b".RAF") }
+            else { (SaveRequest::Primary, DescriptorBank::BANK0, b".JPG") };
+        let (session, result) = self.numbering_owner(profile).save_prepared(selected, member.buffers, member.context,
+            report, kind, bank, member.variant, member.cached_status)?;
+        let outcome = PreparedMemberOutcome { session, result };
+        if outcome.written(&selected.member_name(extension)) {
+            self.remember_saved_path(outcome.session.saved_path().expect("completed prepared member path"));
+        }
+        Ok(outcome)
     }
 
     /// Only a completed prepared group becomes the next PLAY selection. A

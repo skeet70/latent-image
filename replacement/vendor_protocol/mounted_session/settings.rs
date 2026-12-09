@@ -119,18 +119,19 @@ pub(crate) fn open_storage<'a>(backing: SharedBacking<'a, RetainedDriver>, banks
 
 pub(crate) const SIZE: value::PropertyId = value::PropertyId::new(0xf6);
 pub(crate) const ASPECT: value::PropertyId = value::PropertyId::new(0xf9);
-const QUALITY: value::PropertyId = value::PropertyId::new(0xfa);
-const FILE_TYPE: value::PropertyId = value::PropertyId::new(0x1d);
+pub(crate) const QUALITY: value::PropertyId = value::PropertyId::new(0xfa);
+pub(crate) const FILE_TYPE: value::PropertyId = value::PropertyId::new(0x1d);
 const fn row(stored: u32, column1: u32, effective: u32) -> value::ConversionRow {
     value::ConversionRow { stored: value::ChoiceCode::new(stored), column1: value::ChoiceCode::new(column1), effective: value::ChoiceCode::new(effective) }
 }
-// Source-bound subset matching property_service's IMAGE SIZE and capture output
-// scenarios: size 0, aspects 1/2, NORMAL quality's stored 1 -> effective 0, JPEG.
+// Source-bound subset matching property_service's IMAGE SIZE, IMAGE QUALITY
+// and capture output scenarios; all five ordinary quality rows.
 static CONVERSIONS: &[(value::PropertyId, &[value::ConversionRow])] = &[
     // FRAME NO ordinals: token 0 / RENEW stores 1; token 1 / CONT stores 0.
     (FrameNumber::PROPERTY, &[row(1,0,0x7fff_fffe), row(0,1,0x7fff_fffe)]),
-    (FILE_TYPE, &[row(0, 0, 0)]), (SIZE, &[row(0,0,0)]),
-    (ASPECT, &[row(1,1,1), row(2,2,2)]), (QUALITY, &[row(1,0x7fff_fffe,0)]),
+    (FILE_TYPE, &[row(0,0,0), row(1,1,1), row(2,2,2)]), (SIZE, &[row(0,0,0)]),
+    (ASPECT, &[row(1,1,1), row(2,2,2)]),
+    (QUALITY, &[row(0,0x7fff_fffe,1), row(1,0x7fff_fffe,0), row(2,0x7fff_fffe,1), row(3,0x7fff_fffe,0), row(4,0x7fff_fffe,1)]),
 ];
 static PAIRS: &[(value::RowToken, value::ImageSizePair)] = &[
     (value::RowToken::new(1), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
