@@ -152,11 +152,34 @@ impl RenderFixture {
         }
         (Self { presenter: Presenter::default() }, OrdinaryRenderer::new(context))
     }
-    pub(super) fn panel_only(buffers: [&'static mut [u8]; 2]) -> (Self, OrdinaryRenderer) {
+    fn panel_context(buffers: [&'static mut [u8]; 2]) -> GraphicsContext {
         let mut context = GraphicsContext::new();
         let [first, second] = buffers;
         assert!(context.install(Publisher::new(ContextId::new(101).unwrap(), SurfaceId::Osd, first, second).unwrap()).is_ok());
-        (Self { presenter: Presenter::default() }, OrdinaryRenderer::new(context))
+        context
+    }
+    pub(super) fn panel_only(buffers: [&'static mut [u8]; 2]) -> (Self, OrdinaryRenderer) {
+        (Self { presenter: Presenter::default() }, OrdinaryRenderer::new(Self::panel_context(buffers)))
+    }
+    /// Real prior external graphics use, before admission to the mounted
+    /// application. Its independently retained submission cannot be adopted.
+    pub(super) fn panel_inflight(buffers: [&'static mut [u8]; 2], latched: bool) -> (OrdinaryRenderer, SurfaceFrame) {
+        let mut context = Self::panel_context(buffers);
+        let batch = context.begin_output(OutputMode::Panel).unwrap();
+        let member = batch.frames()[0].unwrap();
+        context.drawing_pixels(batch, member).unwrap().fill(0x39);
+        context.publish_output(batch).unwrap();
+        let mut retained = None;
+        assert_eq!(context.submit_member(batch, member, |actual, pixels| {
+            assert!(pixels.iter().all(|&byte| byte == 0x39));
+            retained = Some(actual);
+            Ok::<(), SubmissionError<()>>(())
+        }), Ok(Ok(())));
+        if latched {
+            context.acknowledge(member.surface, member.frame).unwrap();
+            assert!(context.take_output_presented().is_some());
+        }
+        (OrdinaryRenderer::new(context), retained.unwrap())
     }
     pub(super) fn control_panel_buffers() -> [&'static mut [u8]; 2] {
         static PANEL: StaticBuffers = StaticBuffers::new(0);

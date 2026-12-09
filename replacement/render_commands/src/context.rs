@@ -61,6 +61,12 @@ pub struct GraphicsContext { surfaces: [Option<Publisher>; 6], closed: bool, pen
 impl GraphicsContext {
     pub const fn new() -> Self { Self { surfaces: [None, None, None, None, None, None], closed: false, pending: None } }
 
+    /// An owner can attach this context only before any admitted publisher
+    /// has issued a frame, and before close or a pending batch.
+    pub fn is_fresh(&self) -> bool {
+        !self.closed && self.pending.is_none() && self.surfaces.iter().flatten().all(Publisher::is_fresh)
+    }
+
     /// Context identities belong to the external issuer and must not be reused while any older event may arrive.
     pub fn install(&mut self, publisher: Publisher) -> Result<(), (ContextError, Publisher)> {
         if self.closed { return Err((ContextError::Closed, publisher)); }

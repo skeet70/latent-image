@@ -58,6 +58,16 @@ pub enum EntryRefusal {
     Navigation(controller::Fault),
     Rejected(StageKind),
     WrongPicker,
+    RendererNotFresh,
+}
+
+/// A refused entry returns the caller's exact graphics resource owner,
+/// including any pre-existing work; it has not been silently adopted.
+pub struct RejectedEntry { pub reason: EntryRefusal, pub renderer: OrdinaryRenderer }
+impl core::fmt::Debug for RejectedEntry {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("RejectedEntry").field("reason", &self.reason).finish_non_exhaustive()
+    }
 }
 
 struct MountState<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C> {
@@ -164,7 +174,18 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     /// loaded storage and explicit stage identities; no cold boot is inferred.
     pub fn open_picker(storage: &'s mut MountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
         configuration: &'t C, entry: PickerEntry<'t>, port: P, history: EarlyApplicationBuffer<'t>,
-        dispatcher: ApplicationDispatcher, transport: Q, renderer: OrdinaryRenderer, iteration: &mut impl IterationPorts<P>) -> Result<Self, EntryRefusal> {
+        dispatcher: ApplicationDispatcher, transport: Q, renderer: OrdinaryRenderer, iteration: &mut impl IterationPorts<P>) -> Result<Self, RejectedEntry> {
+        if !renderer.is_fresh() { return Err(RejectedEntry { reason: EntryRefusal::RendererNotFresh, renderer }); }
+        match Self::initialize_actor(storage, worker, configuration, entry, port, history, dispatcher, transport, iteration) {
+            Ok(actor) => Ok(Self { actor, renderer }),
+            Err(reason) => Err(RejectedEntry { reason, renderer }),
+        }
+    }
+
+    fn initialize_actor(storage: &'s mut MountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
+        configuration: &'t C, entry: PickerEntry<'t>, port: P, history: EarlyApplicationBuffer<'t>,
+        dispatcher: ApplicationDispatcher, transport: Q, iteration: &mut impl IterationPorts<P>)
+        -> Result<OrdinaryApplication<'t, Q, MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P>>, EntryRefusal> {
         if StageKind::parse(entry.open.kind) != Some(StageKind::Open) || StageKind::parse(entry.push.kind) != Some(StageKind::Push) {
             return Err(EntryRefusal::WrongStage);
         }
@@ -186,9 +207,8 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
             .is_none_or(|selection| selection.class.get() != u32::from(rule.size_property.get())) {
             return Err(EntryRefusal::WrongPicker);
         }
-        let actor = OrdinaryApplication::from_initialized(history, dispatcher, transport, services,
-            entry.tree, entry.tables, entry.picker, engine, visit, &mut IterationBridge(iteration));
-        Ok(Self { actor, renderer })
+        Ok(OrdinaryApplication::from_initialized(history, dispatcher, transport, services,
+            entry.tree, entry.tables, entry.picker, engine, visit, &mut IterationBridge(iteration)))
     }
 
     pub fn install_default(&mut self) { self.actor.install_default(); }

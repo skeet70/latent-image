@@ -18,7 +18,7 @@ use xm1_power_lifecycle::{
     shutdown::{KernelStatus, QueueId, ServiceMessage, ShutdownRtos, TaskId, UiRouting},
 };
 use xm1_property_service::{PersistedPropertyWriteResult, PropertyWriteOutcome};
-use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{MountedOrdinaryApplication, MountedPickerPort, PickerEntry, RetirementBlocker, DetachmentError}};
+use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{MountedOrdinaryApplication, MountedPickerPort, PickerEntry, RetirementBlocker, DetachmentError, EntryRefusal, RejectedEntry}};
 use xm1_settings_storage_core::{BodyOutcome, RequestOutcome, mirror::{NumberField, NumberFieldOutcome}};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
 use super::{capture_fixture, settings::{self, Configuration, SIZE, ASPECT, TABLES}, save_fixture_support::SavedSelection};
@@ -202,6 +202,52 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
     // A distinct mounted owner is created for every case. The same
     // returned buffers and numerical context ID are deliberately reused.
     let mut buffers = RenderFixture::control_panel_buffers();
+    for prior in [None, Some(false), Some(true)] {
+        let original_buffers = buffers.each_ref().map(|buffer| buffer.as_ptr());
+        let (renderer, old_frame, picker, reason) = match prior {
+            None => {
+                let (_, renderer) = RenderFixture::panel_only(buffers);
+                (renderer, None, picker::PickerNode { property: picker::PropertyId(1), ..PICKER }, EntryRefusal::WrongPicker)
+            }
+            Some(latched) => {
+                let (renderer, frame) = RenderFixture::panel_inflight(buffers, latched);
+                (renderer, Some(frame), PICKER, EntryRefusal::RendererNotFresh)
+            }
+        };
+        let mut history = [[0; 76]; 64];
+        let mut count = BufferedCount(0);
+        let mut ports = Ports::default();
+        let before = *storage.backend_ref().live();
+        let retained = settings::retained_requests(storage);
+        let refusal = match MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, picker),
+            Menu { reject_stage: true, ..Menu::default() }, EarlyApplicationBuffer { slots: &mut history, count: &mut count },
+            dispatcher(), Transport::default(), renderer, &mut ports) {
+            Err(refusal) => refusal,
+            Ok(_) => panic!("invalid picker or previously used graphics admitted"),
+        };
+        assert_eq!(refusal.reason, reason);
+        assert_eq!(ports.requested, 0);
+        assert_eq!(storage.backend_ref().live(), &before);
+        assert_eq!(settings::retained_requests(storage), retained);
+        let mut renderer = refusal.renderer;
+        match old_frame {
+            None => {
+                assert!(renderer.is_fresh());
+                assert_eq!(renderer.close(), CloseState::Released);
+            }
+            Some(frame) => {
+                assert!(!renderer.is_fresh());
+                assert_eq!(renderer.close(), CloseState::Pending);
+                assert!(renderer.release(frame.surface).is_err());
+                // The original presenter, not a newly admitted mounted
+                // owner, supplies the matching detachment.
+                assert_eq!(renderer.acknowledge_detached_member(frame), Ok(CloseState::Released));
+            }
+        }
+        buffers = renderer.release(SurfaceId::Osd).unwrap();
+        assert_eq!(buffers.each_ref().map(|buffer| buffer.as_ptr()), original_buffers);
+    }
+    println!("mounted retirement admission controls: wrong picker returned original installed buffers; prior queued and latched graphics refused and original presenter retained detachment ownership");
     let mut foreign: Option<xm1_sector_save::mounted_application::SurfaceAttachment> = None;
     // First draw nothing on one installed surface, then present/reject/
     // uncertain-submit the first frame on genuinely separate admissions.
@@ -251,6 +297,43 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
         let returned = retiring.try_finish().unwrap_or_else(|_| panic!("one real surface retired"));
         assert_eq!(returned as *mut _, original);
     }
+    for newer_uncertain in [false, true] {
+        let mut history = [[0; 76]; 64];
+        let mut count = BufferedCount(0);
+        let mut ports = Ports::default();
+        let (mut render, renderer) = RenderFixture::panel_only(buffers);
+        let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
+            Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count }, dispatcher(), Transport::default(),
+            renderer, &mut ports).unwrap();
+        app.install_default();
+        render.queue(&mut app, OutputMode::Panel, 1);
+        assert!(render.latch(&mut app, SurfaceId::Osd).unwrap().is_some());
+        // The presenter actually detaches F1, but that report is delayed.
+        // The lower publisher still considers F1 scanning.
+        let delayed = render.detach(SurfaceId::Osd);
+        app.publish_key(publication(0x83));
+        assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Accepted { held: false, controller: None, .. }, .. }));
+        let latest = if newer_uncertain {
+            render.submit_panel_control(&mut app, SubmissionError::Uncertain(()))
+        } else {
+            render.queue(&mut app, OutputMode::Panel, 1);
+            render.attached(SurfaceId::Osd)
+        };
+        assert_eq!(latest.member().frame.context(), delayed.member().frame.context());
+        assert!(latest.member().frame.sequence() > delayed.member().frame.sequence());
+        let mut retiring = blocked(app.begin_retirement(), RetirementBlocker::GraphicsPending);
+        assert_eq!(retiring.acknowledge_detached(SurfaceId::Osd, delayed),
+            Err(DetachmentError::Graphics(render_commands::context::ContextError::UnknownMember)));
+        assert!(retiring.reclaim(SurfaceId::Osd).is_err());
+        retiring = blocked(retiring, RetirementBlocker::GraphicsPending);
+        let genuine = render.detach(SurfaceId::Osd);
+        assert_eq!(genuine, latest);
+        assert_eq!(retiring.acknowledge_detached(SurfaceId::Osd, genuine), Ok(CloseState::Released));
+        buffers = retiring.reclaim(SurfaceId::Osd).unwrap();
+        let returned = retiring.try_finish().unwrap_or_else(|_| panic!("latest attachment detached"));
+        assert_eq!(returned as *mut _, original);
+        println!("mounted retirement overlap: delayed F1 scanning detach refused with newer {} F2; only actual F2 detach released", if newer_uncertain {"uncertain"} else {"submitted"});
+    }
     println!("mounted retirement controls: actual empty and unrendered installed admission, one-output detach, first rejected free, first uncertain withheld then matching detach; late latch and foreign equal context+sequence cannot retire");
 }
 
@@ -282,7 +365,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
         let refused = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(tables, node),
             Menu { reject_stage: true, ..Menu::default() }, EarlyApplicationBuffer { slots: &mut history, count: &mut count },
             dispatcher(), Transport::default(), OrdinaryRenderer::new(GraphicsContext::new()), &mut ports);
-        assert!(matches!(refused, Err(xm1_sector_save::mounted_application::EntryRefusal::WrongPicker)));
+        assert!(matches!(refused, Err(RejectedEntry { reason: EntryRefusal::WrongPicker, .. })));
     }
     assert_eq!(storage.backend_ref().live(), &backing);
     assert_eq!(settings::retained_requests(storage), requests);
