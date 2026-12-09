@@ -17,4 +17,5 @@ host-build test --lockfile_mode=error --jobs=2 --local_test_jobs=2 --test_output
   //replacement/saclac:general-heap-capacity-tests //replacement/saclac:task43-stack-allowance-tests \
   //replacement/record_store:host-tests //replacement/record_store:host-adapter-tests //replacement/record_store:host-adapter-c1-tests \
   //replacement/settings_storage:settings-storage-tests //replacement/settings_storage:settings-storage-c1-tests \
+  //replacement/persistence_check:persistence-check-c1 //replacement/persistence_check:persistence-check-controls \
   > "$XM1_RUN_RESULT/test.log" 2>&1

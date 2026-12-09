@@ -17,6 +17,7 @@
   {"site": "0x0302", "name": "record store erase refused", "source": "replacement/record_store/src/guest.rs"},
   {"site": "0x0380", "name": "settings backup header byte refused", "source": "replacement/settings_storage/src/native_mirror.rs:RefusedBackupWrites"},
   {"site": "0x0381", "name": "settings custom refresh refused", "source": "replacement/settings_storage/src/native_mirror.rs:RefusedBackupWrites"},
+  {"site": "0x0382", "name": "file service DCF numbering call refused", "source": "replacement/file_service/src/stock_workers.rs:after_written_close"},
   {"site": "0x0401", "name": "unit halt", "source": "replacement/menu_engine/src/halt.rs:halt"},
   {"site": "0x0403", "name": "Command17 selection halt", "source": "replacement/saclac/root/src/selection_halt.rs:halt"},
   {"site": "0x0404", "name": "task 43 stack guard halt", "source": "replacement/saclac/src/task_stack.rs:halt_stack_guard"},
