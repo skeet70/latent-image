@@ -541,7 +541,7 @@ impl<I: SectorIo> MediaReader<'_, I> {
         Ok(read)
     }
 
-    /// Explicit close reports flush errors; dropping an abandoned reader also releases its handle.
+    /// Explicit close reports flush errors; abandoning the read-only handle performs no I/O.
     pub fn close(mut self) -> Result<CloseCompletion, FileError> {
         self.files.close(self.io, self.handle.take().unwrap())
     }
@@ -550,7 +550,7 @@ impl<I: SectorIo> MediaReader<'_, I> {
 impl<I: SectorIo> Drop for MediaReader<'_, I> {
     fn drop(&mut self) {
         if let Some(handle) = self.handle.take() {
-            let _ = self.files.close(self.io, handle);
+            self.files.abandon_reader(handle);
         }
     }
 }

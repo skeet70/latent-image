@@ -533,15 +533,20 @@ struct ReadFaultVolume<'a, 'f> {
     read_failure: &'f Cell<Option<Sector>>,
     flush_failure: &'f Cell<bool>,
     flushes: &'f Cell<u32>,
+    accesses: &'f Cell<[u32; 2]>,
 }
 
 impl SectorIo for ReadFaultVolume<'_, '_> {
     fn sector_bytes(&self) -> u16 { self.inner.sector_bytes() }
     fn read(&mut self, sector: Sector, output: &mut [u8]) -> Result<(), FormatError> {
+        let [reads, writes] = self.accesses.get();
+        self.accesses.set([reads + 1, writes]);
         if self.read_failure.get() == Some(sector) { return Err(FormatError::Device(3)); }
         self.inner.read(sector, output)
     }
     fn write(&mut self, sector: Sector, bytes: &[u8]) -> Result<(), FormatError> {
+        let [reads, writes] = self.accesses.get();
+        self.accesses.set([reads, writes + 1]);
         self.inner.write(sector, bytes)
     }
     fn flush(&mut self) -> Result<(), FormatError> {
@@ -577,7 +582,7 @@ fn playback_metadata_and_preview_failures_keep_selection_and_release_shared_hand
         let read_failure = Cell::new(None);
         let flush_failure = Cell::new(false);
         let mut io = ReadFaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
-            read_failure: &read_failure, flush_failure: &flush_failure, flushes: &Cell::new(0) };
+            read_failure: &read_failure, flush_failure: &flush_failure, flushes: &Cell::new(0), accesses: &Cell::new([0; 2]) };
         let drive = Drive::parse(b'A').unwrap();
         let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
         let mut files = FileCpu::new(layout, None).unwrap();
@@ -625,6 +630,56 @@ fn playback_metadata_and_preview_failures_keep_selection_and_release_shared_hand
 }
 
 #[test]
+fn abandoning_selected_source_releases_only_its_reader_without_provider_io() {
+    let large = exif(false);
+    let sibling = jpeg(3456, 2304);
+    let (layout, mut image) = photo_card(&[(b"LARGE   JPG", &large), (b"MEDIUM  JPG", &sibling)]);
+    let original = image.clone();
+    let read_failure = Cell::new(None);
+    let flush_failure = Cell::new(false);
+    let flushes = Cell::new(0);
+    let accesses = Cell::new([0; 2]);
+    {
+        let drive = Drive::parse(b'A').unwrap();
+        let mut io = ReadFaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
+            read_failure: &read_failure, flush_failure: &flush_failure, flushes: &flushes, accesses: &accesses };
+        let mut catalog = Catalog::new(&mut io, layout, drive).unwrap();
+        let mut files = FileCpu::new(layout, None).unwrap();
+        let entry = catalog.resolve(&MediaPath::parse("A:/MEDIUM.JPG").unwrap()).unwrap();
+        let sibling_handle = files.open(catalog.io(), entry, OpenMode::Read).unwrap();
+        let name = EntryName::parse("LARGE.JPG").unwrap();
+        let browse = PlaybackBrowse::open(&mut catalog, MediaPath::root(drive), Some(&name)).unwrap();
+        let mut photo = browse.inspect_current(&mut catalog, &mut files, &mut [0; 32]).unwrap();
+        flush_failure.set(true);
+        // More attempts than the file table can hold if any abandoned reader leaks.
+        for attempt in 0..17 {
+            let source = if attempt % 2 == 0 { PhotoSource::Full } else { PhotoSource::Preview };
+            let mut reader = photo.open_source(source).unwrap();
+            assert_eq!(reader.read(&mut [0; 7]), Ok(7));
+            let before = (accesses.get(), flushes.get());
+            drop(reader);
+            assert_eq!((accesses.get(), flushes.get()), before);
+        }
+        // Explicit close still exposes the provider failure and consumes the handle once.
+        let mut reader = photo.open_source(PhotoSource::Full).unwrap();
+        assert_eq!(reader.read(&mut [0; 7]), Ok(7));
+        let before = (accesses.get(), flushes.get());
+        assert_eq!(reader.close(), Err(FileError::Flush));
+        assert_eq!((accesses.get(), flushes.get()), (before.0, before.1 + 1));
+        drop(photo);
+        flush_failure.set(false);
+        let mut actual = [0; 7];
+        assert_eq!(files.read(catalog.io(), sibling_handle, &mut actual), Ok(actual.len()));
+        assert_eq!(actual, sibling[..actual.len()]);
+        files.close(catalog.io(), sibling_handle).unwrap();
+        let handles: Vec<_> = (0..16).map(|_| files.open(catalog.io(), entry, OpenMode::Read).unwrap()).collect();
+        assert_eq!(files.open(catalog.io(), entry, OpenMode::Read), Err(FileError::TooManyOpenFiles));
+        for handle in handles { files.close(catalog.io(), handle).unwrap(); }
+    }
+    assert_eq!(image, original);
+}
+
+#[test]
 fn selected_receipt_consumer_bounds_bytes_and_retires_reader_on_every_outcome() {
     use crate::filesystem_worker::{completion::{translate, RawStatus}, PlaybackDispatchOwner, SectorFileWorker};
     use crate::playback_browse::{MountedPhotoPlayback, PhotoReadOperation};
@@ -640,7 +695,7 @@ fn selected_receipt_consumer_bounds_bytes_and_retires_reader_on_every_outcome() 
     {
         let drive = Drive::parse(b'A').unwrap();
         let mut io = ReadFaultVolume { inner: HostVolume::adopt(&mut image, 512).unwrap(),
-            read_failure: &read_failure, flush_failure: &flush_failure, flushes: &flushes };
+            read_failure: &read_failure, flush_failure: &flush_failure, flushes: &flushes, accesses: &Cell::new([0; 2]) };
         let catalog = Catalog::new(&mut io, layout, drive).unwrap();
         let mut worker = SectorFileWorker::new(catalog).unwrap();
         let frame = EntryName::parse("FRAME.JPG").unwrap();
