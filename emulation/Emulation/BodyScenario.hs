@@ -22,6 +22,7 @@ module Emulation.BodyScenario
   , bodyBBootStatus
   , scenarioElements
   , withBackup
+  , carriedRunDocument
   , c1BodyRunDocument
   , headerValid
   , dateSet
@@ -130,9 +131,17 @@ withBackup :: Backup -> Word8 -> Value -> Either String Value
 withBackup backup status document
   | not (headerValid (backupHeader backup)) = Left "backup header must be 16 bytes with byte 14 0xaa and a zero sum"
   | clockYear (backupSeconds backup) > 50 = Left "backup clock counter is past year 50"
-  | otherwise = editNode document
+  | otherwise = placeBackup [(a, if a == 0x60 then status else v) | (a, v) <- backupRegisters backup] (backupSeconds backup) document
+
+-- | A continuation's run document: DOCUMENT (the session's own) with the companion exactly as the session's
+-- @backup-export@ left it, every register including boot status @0x60@ and the clock from the exported counter. It
+-- admits any header and counter, since judging them is stock's job at the next boot.
+carriedRunDocument :: Backup -> Value -> Either String Value
+carriedRunDocument backup = placeBackup (backupRegisters backup) (backupSeconds backup)
+
+placeBackup :: [(Int, Word8)] -> Integer -> Value -> Either String Value
+placeBackup exported seconds document = editNode document
   where
-    exported = [(a, if a == 0x60 then status else v) | (a, v) <- backupRegisters backup]
     editNode (Object fields) = do
       devices <- objectField "devices" fields
       nodes <- arrayField "nodes" devices
@@ -155,7 +164,7 @@ withBackup backup status document
       let declared = [address | Array entry <- V.toList registers, Just (Number a) <- [entry V.!? 0], Just address <- [toBoundedInteger a :: Maybe Int]]
       if sort declared == sort (map fst exported) then Right () else Left "backup registers differ from serial_spi1's declared registers"
       let registers' = Array (V.fromList [Array (V.fromList [Number (fromIntegral a), Number (fromIntegral v)]) | (a, v) <- exported])
-          clock' = KM.insert "initial_seconds" (Number (fromInteger (backupSeconds backup))) clock
+          clock' = KM.insert "initial_seconds" (Number (fromInteger seconds)) clock
           options' = KM.insert "clock" (Object clock') (KM.insert "registers" registers' options)
           route' = KM.insert "endpoint" (Object (KM.insert "options" (Object options') endpoint)) route
           model' = KM.insert "routes" (Array (routes V.// [(routeIndex, Object route')])) model

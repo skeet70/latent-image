@@ -66,6 +66,10 @@ main = do
           (clockYear 845000000 == 26 && clockYear 0x1874e380 == 13)
       , expect "body B's header has the date-set flag; stock's default header does not"
           (dateSet bodyBHeader && headerValid defaultHeader && not (dateSet defaultHeader))
+      , let pulled = exported {backupRegisters = [(a, if a == 0x60 then 0x07 else if a == 0x5f then 0 else v) | (a, v) <- backupRegisters exported], backupSeconds = 845000123}
+        in expect "a continuation carries every register as exported, boot status and an invalid header included, and the counter"
+          (fmap endpoint (carriedRunDocument pulled scenario)
+            == Right (Just ([(a, fromIntegral v) | (a, v) <- backupRegisters pulled], 845000123)))
       ]
     (Left problem, _) -> (: []) <$> expect ("the scenario applies: " ++ problem) False
     (_, Left problem) -> (: []) <$> expect ("the lens input applies: " ++ problem) False
