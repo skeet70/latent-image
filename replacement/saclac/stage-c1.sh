@@ -6,9 +6,8 @@
 # using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
 # layout, after the base bank's stack gates over the C1 image (bank entries in bank-stack.txt;
 # the menu engine and task 1 in stack-gates.txt; task 43 runs in c1-task43-gate.sh). Run from the
-# checkout root under run-output exec; the staged files are kept as inputs/c1$SUFFIX, swapped in
-# for the previous set in one rename only once every step has passed, and the receipts written to
-# $XM1_RUN_RESULT.
+# checkout root under run-output exec (c1-restage.sh does, then swaps the set in); the staged files
+# are kept as inputs/c1$SUFFIX.next and the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
 suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-guard-issuers|-c1-wrong-driver-store}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
@@ -74,14 +73,8 @@ cp "$O/candidate.DAT.json" "$O/saclac-contract.json" "$O/platform/bank-entries.j
   "saclac-image$suffix.symbols" platform/candidate.DAT platform/bank-entries.json platform/protected-fetch-words.json) \
   > "$XM1_RUN_RESULT/identities.sha256"
 git rev-parse HEAD > "$XM1_RUN_RESULT/head"
-# `run-output keep` moves the set to inputs/c1$SUFFIX.next; it replaces inputs/c1$SUFFIX by one
-# exchange, so readers see either the previous complete set or this one.
+# `run-output keep` moves the set to inputs/c1$SUFFIX.next when the run closes; c1-restage.sh swaps
+# it in for inputs/c1$SUFFIX once this run and the image's task-43 gate have passed.
 inputs=$(dirname "$(dirname "$(dirname "$XM1_RUN_RESULT")")")/inputs
 rm -rf "$inputs/c1$suffix.next"
 run-output keep "$O"
-if [[ -e $inputs/c1$suffix ]]; then
-  mv --exchange "$inputs/c1$suffix.next" "$inputs/c1$suffix"
-  rm -rf "$inputs/c1$suffix.next"
-else
-  mv -T "$inputs/c1$suffix.next" "$inputs/c1$suffix"
-fi

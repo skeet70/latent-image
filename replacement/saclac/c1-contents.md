@@ -21,7 +21,7 @@
 | Callback core | `//replacement/callback_core:arm` | `xm1_callback_core` (4) | none |
 | Lens transport | `//replacement/lens_transport` | `xm1_lens_transport` (6) | none |
 | Vendor protocol (settings core) | `//replacement/vendor_protocol:core-arm, settings-core-arm` | `xm1_vendor_protocol` (1) | none |
-| C1 trace (records, counters, dispatch census, CPU exception hook) | `//replacement/trace:arm` | `xm1_trace` (31) | 2: `xm1_trace_exception_hook`, `xm1_trace_exception` |
+| C1 trace (records, counters, dispatch census, CPU exception hook) | `//replacement/trace:arm` | `xm1_trace` (32) | 2: `xm1_trace_exception_hook`, `xm1_trace_exception` |
 | C1 persistence lock (device-write guards and refusers) | `//replacement/persistence_guard:arm` | `xm1_persistence_guard` (4) | 20: `xm1_c1_guard_write_physical_blocks`, `xm1_c1_guard_erase_physical_blocks`, `xm1_c1_guard_write_mapped_blocks`, `xm1_c1_guard_erase_mapped_blocks`, `xm1_c1_guard_write_mapped_blocks_default`, `xm1_c1_guard_write_mapped_bytes`, ... |
 
 ## Landed owned subsystems with no code or data in the image
@@ -34,3 +34,12 @@
 | Settings startup resave | `//replacement/settings_storage (native bank)` |
 | Custom-settings images | `//replacement/settings_storage (settings_bank_native)` |
 | DCF number store | `//replacement/dcf_numbering` |
+
+## Staged variants
+
+| Variant | Change | Expected difference on a session route |
+|---|---|---|
+| `-c1-control` | C1's telemetry completeness control: Root acquisition's retained-entry hook (site 0x0103, `root/src/stock/acquisition.rs`) removed, every other hook in place. | No records at site 0x0103, where -c1 has an enter and a return record per acquisition entry (v1 idle 8, menu 16); every other site's records equal. |
+| `-c1-lens-detect` | Peers' `StockLensDetect` lens source (both S1 lens words) in place of the two-word one. | None while no lens is attached; with a lens, which lens words gate lens-reaching posts (site 0x0201) differs. |
+| `-c1-guard-issuers` | The persistence lock's issuer layer alone: the lock-layer guards (device writes, the flash charger at 0x6b5b40) keep their stock words. | Power-off: the settings programs are refused at the NAND command issuers; no records at the lock-layer guard sites (the flash charger's 0x0396 included). |
+| `-c1-wrong-driver-store` | Base's `saclac_wrong_driver_store` defect on -c1: the driver sets a command's flag before copying its parameters, not after. The Root judge's control; never ships. | The Root interface compare against stock finds the store order defect, as it does for base's `-wrong-driver-store`; every symbol and trace site as in -c1. |
