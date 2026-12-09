@@ -298,6 +298,12 @@ main = do
   check "a retained target resolves to its shim row" (map (field "shim_rows" . field "target") heap == [Array (V.fromList [String "fixture-01"])])
   check "the panic record decodes with its location"
     ([field "location" p | c <- array (field "captures" (field "trace" bj)), p <- array (field "panic" c)] == [String "0x0000beef"])
+  check "storage untrusted is reported with the first refusal and an alert"
+    (field "set" (field "storage_untrusted" bj) == Bool True
+      && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
+           == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
+      && length (array (field "alerts" bj)) == 1
+      && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
 
   -- A capture that stops early: named windows missing, what was read still decodes.
   early <- decodeIn "early" bodyTrace ((< 3) . windowIndex)
@@ -354,7 +360,10 @@ main = do
       result = compareRuns (roundTrip emulator) (roundTrip body)
       strings v = [s | String s <- array v]
   check "the body used 0x72b110, kernel entry 9, a timeout and a panic that the emulator did not"
-    (all (`elem` strings (field "used_only_by_body" result)) ["retained 0x0072b110", "counter service-body 9", "completion op=7", "panic"])
+    (all (`elem` strings (field "used_only_by_body" result)) ["retained 0x0072b110", "counter service-body 9", "completion op=7", "panic", "storage-untrusted"])
+  check "compare flags storage untrusted on the body only"
+    (field "body" (field "storage_untrusted" result) == Bool True && field "emulator" (field "storage_untrusted" result) == Bool False
+      && field "flag" (field "storage_untrusted" result) /= Null)
   check "the emulator used the kernel post the body did not" (strings (field "used_only_by_emulator" result) == ["kernel-post queue=50 op=0x0110"])
   check "the post's result differs"
     (any (\r -> field "interface" r == String "peer queue=50 op=0x0110" && field "body" r == Array (V.fromList [String "NoBlock"])) (array (field "results" result)))
