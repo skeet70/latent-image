@@ -88,15 +88,22 @@ genrule(
     cmd = "cat > $@ <<'EOF'\n" + c1_wrap_source(C1_WRAPPED) + "EOF",
 )
 
+genrule(
+    name = "saclac-c1-stubs-linker-script",
+    srcs = [":saclac.ld", "c1-wrap-ld.awk"],
+    outs = ["saclac-c1-stubs.ld"],
+    cmd = "awk -v names='%s' -f $(location c1-wrap-ld.awk) $(location :saclac.ld) > $@" % " ".join(C1_WRAPPED),
+)
+
 [
     xm1_rust_elf(
         name = "saclac-image" + suffix,
         rust_staticlib = ":saclac-fixed-body-archive" + suffix,
         asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"] + ([":c1-wrap.S"] if variant.wrapped else []),
         entry = variant.entry,
-        link_script = ":saclac.ld",
+        link_script = ":saclac-c1-stubs.ld" if variant.wrapped else ":saclac.ld",
         link_includes = _BANK_LINK_INCLUDES,
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"] + ["-Wl,--wrap=" + symbol for symbol in variant.wrapped],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"],
         testonly = variant.testonly,
     )
     for suffix, variant in BANK_VARIANTS.items()

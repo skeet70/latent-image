@@ -231,7 +231,8 @@ def _c1(cfgs = [], flavour = "-c1", wrapped = []):
     return _variant(cfgs = [C1_CFG] + C1_FLAVOURS[flavour].cfgs + cfgs, deps = dict(deps + [("xm1_trace", C1_TRACE)]), search = search, layout = "c1", wrapped = wrapped)
 
 def c1_wrap_source(symbols):
-    """A32 `__wrap_<symbol>` stubs for `--wrap`: each saves r0 and r1, loads its counter index
+    """A32 `__wrap_<symbol>` stubs, which `saclac-c1-stubs.ld` binds each wrapped symbol to (its
+    stock address becomes `__c1_stock_<symbol>`): each saves r0 and r1, loads its counter index
     and its stock target and branches to `xm1_c1_wrap_count`, which adds one to the running
     core's direct-call counter (core 0 when CP14 c2,c0,0 reads 0x4003) at
     `XM1_C1_WRAP_COUNTERS[core] + 4 * index` (the alias addresses the bank root derives from the
@@ -249,7 +250,7 @@ def c1_wrap_source(symbols):
             "    movw r0, #%d" % index,
             "    ldr r12, 1f",
             "    b xm1_c1_wrap_count",
-            "1:  .word __real_%s" % symbol,
+            "1:  .word __c1_stock_%s" % symbol,
             "    .size __wrap_%s, . - __wrap_%s" % (symbol, symbol),
         ])
         for index, symbol in enumerate(symbols)
