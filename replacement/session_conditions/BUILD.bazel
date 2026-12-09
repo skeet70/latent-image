@@ -1,0 +1,55 @@
+load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# Session-1 conditions read on the day (C1Writers writers.md): the stock pre-read's settings
+# windows (`preread-plan.json`, written from `conditions.json` by `session-conditions plan`) and
+# the decoder that gates the SD boot on them (`session-conditions check`).
+_GHCOPTS = ["-XGHC2021", "-Wall", "-Werror", "-O2"]
+
+haskell_library(
+    name = "session-conditions-lib",
+    srcs = ["Replacement/SessionConditions.hs"],
+    src_strip_prefix = ".",
+    ghcopts = _GHCOPTS,
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:directory",
+        "//host:filepath",
+    ],
+)
+
+haskell_binary(
+    name = "session-conditions",
+    srcs = ["ConditionsMain.hs"],
+    main_file = "ConditionsMain.hs",
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":session-conditions-lib",
+        "//host:base",
+        "//host:bytestring",
+    ],
+)
+
+haskell_test(
+    name = "session-conditions-tests",
+    size = "small",
+    srcs = ["ConditionsTests.hs"],
+    main_file = "ConditionsTests.hs",
+    args = ["$(rootpath conditions.json)", "$(rootpath preread-plan.json)", "$(rootpath :session-conditions)"],
+    data = ["conditions.json", "preread-plan.json", ":session-conditions"],
+    ghcopts = _GHCOPTS,
+    deps = [
+        ":session-conditions-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
+        "//host:unix",
+    ],
+)

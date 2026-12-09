@@ -1,0 +1,114 @@
+{-# LANGUAGE OverloadedStrings #-}
+
+-- | ConditionsTests TABLE PLAN: synthetic read-ram captures through the session-1 decoder, both
+-- polarities of every setting under both selector cases, and the committed plan against the table.
+module Main (main) where
+
+import Control.Exception (SomeException, try)
+import Control.Monad (forM_, unless)
+import qualified Data.Aeson as Aeson
+import Data.Bits (shiftL, shiftR, (.&.), (.|.))
+import qualified Data.ByteString as B
+import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.Word (Word32, Word8)
+import Replacement.SessionConditions
+import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
+import System.Environment (getArgs)
+import System.Exit (ExitCode (..), exitFailure)
+import System.Process (readProcessWithExitCode)
+import System.FilePath (takeDirectory, (</>))
+import System.Posix.Process (getProcessID)
+
+main :: IO ()
+main = do
+  [tablePath, planPath, binary] <- getArgs
+  table <- readTable tablePath
+  failures <- newIORef (0 :: Int)
+  let check name ok = unless ok (putStrLn ("FAIL " ++ name) >> modifyIORef' failures (+ 1))
+      confirmed = table {tableSettings = [s {settingConfirmed = True} | s <- tableSettings table]}
+      settings = tableSettings table
+
+  committed <- Aeson.decodeStrict <$> B.readFile planPath
+  check "committed plan equals the table's plan" (committed == (Aeson.decode (planJson table) :: Maybe Aeson.Value))
+  let windows = planWindows table
+  check "plan: selector word, then one window per image" (map windowLength windows == [4, 0x41, 0x41])
+  check "plan: every window fits one read-ram request" (all ((<= 248) . windowLength) windows)
+  check "plan: image windows at 0x96ccc3 and 0x96ce85" (map windowAddress (drop 1 windows) == [0x0096ccc3, 0x0096ce85])
+
+  -- Selector 0 and 7 select image 1, 3 selects image 0.
+  forM_ [(0, 1), (3, 0), (7, 1)] $ \(selector, active) -> do
+    let label = "selector " ++ show selector ++ ": "
+        run a o = decodePass confirmed (synthetic confirmed selector active a o)
+    let allOff = run offValue onValue
+    check (label ++ "image " ++ show active ++ " chosen") (outcomeImage allOff == active)
+    check (label ++ "all off in the active image is met, whatever the other image holds") (passMet allOff)
+    forM_ settings $ \s -> forM_ (onValues s) $ \on -> do
+      let outcome = run (\t -> if settingId t == settingId s then on else offValue t) offValue
+          rows = [(settingId t, ok) | (t, _, _, _, _, ok) <- outcomeRows outcome]
+      check (label ++ settingName s ++ " = " ++ show on ++ " is not met") (not (passMet outcome))
+      check (label ++ settingName s ++ " = " ++ show on ++ " fails only its own row")
+        (rows == [(settingId t, settingId t /= settingId s) | t <- settings])
+
+  let autoPowerOff = firstOf "AUTO POWER OFF row" [s | s <- settings, settingId s == 0x36]
+      outside = decodePass confirmed (synthetic confirmed 0 1 (\t -> if settingId t == 0x36 then 3 else offValue t) offValue)
+  check "AUTO POWER OFF value 3 is outside the mapping and not met" (not (passMet outside))
+  check "AUTO POWER OFF reads bits 5..6 of byte 0x73" (settingByte autoPowerOff == 0x73 && settingShift autoPowerOff == 5 && settingWidth autoPowerOff == 2)
+
+  let onePending = table {tableSettings = [s {settingConfirmed = settingId s /= 0xd1} | s <- settings]}
+      pending = decodePass onePending (synthetic onePending 0 1 offValue offValue)
+  check "the committed table has every row confirmed" (all settingConfirmed settings)
+  check "a pending mapping is never met" (not (passMet pending))
+  check "pending rows fail, confirmed rows pass"
+    ([(settingId s, ok) | (s, _, _, _, _, ok) <- outcomeRows pending] == [(settingId s, settingId s /= 0xd1) | s <- settings])
+
+  -- The read-ram directory: every pass is loaded at the plan's lengths; a short capture stops.
+  tmp <- getTemporaryDirectory
+  pid <- getProcessID
+  let root = tmp </> ("session-conditions-tests-" ++ show pid)
+  removePathForcibly root
+  forM_ [0, 1] $ \n -> writePass root n (synthetic confirmed 0 1 offValue onValue)
+  loaded <- loadPasses confirmed root
+  check "two passes load" (map fst loaded == [0, 1] && all (passMet . decodePass confirmed . snd) loaded)
+  (code, out, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+  check "check exits 0 on all-off captures" (code == ExitSuccess)
+  check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
+  B.writeFile (root </> captureName 1 (windowAddress (windows !! 1))) (B.replicate 3 0)
+  short <- try (loadPasses confirmed root) :: IO (Either SomeException [(Int, Pass)])
+  check "a capture shorter than its window stops" (either (const True) (const False) short)
+  removePathForcibly root
+
+  count <- readIORef failures
+  if count == 0 then putStrLn "session-conditions tests: ok" else exitFailure
+  where
+    writePass root n (Pass bytes) = forM_ (zip (planWindows' bytes) bytes) $ \(address, payload) -> do
+      let path = root </> captureName n address
+      createDirectoryIfMissing True (takeDirectory path)
+      B.writeFile path payload
+    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85]
+
+-- | The required (off) value and the on values of each setting, from its mapping.
+offValue :: Setting -> Int
+offValue s = firstOf (settingName s ++ " off value") [valueNumber v | v <- settingValues s, valueState v == "off"]
+
+onValue :: Setting -> Int
+onValue s = firstOf (settingName s ++ " on value") (onValues s)
+
+firstOf :: String -> [a] -> a
+firstOf _ (x : _) = x
+firstOf what [] = error ("no " ++ what)
+
+onValues :: Setting -> [Int]
+onValues s = [valueNumber v | v <- settingValues s, valueState v == "on"]
+
+-- | Captures for a selector word and the values the active and the other image hold; the other
+-- bits of each byte are set, so a decoder that does not mask its field fails.
+synthetic :: Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
+synthetic table selector active activeValue otherValue =
+  Pass [B.pack [fromIntegral (selector `shiftR` (8 * i)) | i <- [0 .. 3]], image 0, image 1]
+  where
+    low = minimum (map settingByte (tableSettings table))
+    image n = B.pack [byteAt (if n == active then activeValue else otherValue) offset | offset <- [low .. low + 0x40]]
+    byteAt value offset = foldl (place value) 0xff [s | s <- tableSettings table, settingByte s == offset]
+    place value b s =
+      let mask = ((1 `shiftL` settingWidth s) - 1) `shiftL` settingShift s :: Int
+      in fromIntegral ((fromIntegral (b :: Word8) .&. (0xff - mask)) .|. ((value s `shiftL` settingShift s) .&. mask))

@@ -9,7 +9,7 @@
 # checkout root under run-output exec (c1-restage.sh does, then swaps the set in); the staged files
 # are kept as inputs/c1$SUFFIX.next and the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
-suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-guard-issuers|-c1-wrong-driver-store}
+suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-guard-issuers|-c1-wrong-driver-store|-c1-fifo-forced}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
 export TMPDIR="$XM1_RUN_WORK"
 host-build build --lockfile_mode=error //host/firmware:build-first-stage //host/firmware:rebuild-update //lz:lz-encode //lz:fflzd \

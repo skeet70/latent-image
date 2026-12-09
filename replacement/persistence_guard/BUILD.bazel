@@ -8,6 +8,7 @@ package(default_visibility = ["//visibility:public"])
 _VARIANTS = {
     "arm": [],
     "arm-issuers-only": ["guard_issuers_only"],
+    "arm-fifo-forced": ["guard_fifo_forced"],
 }
 
 [
