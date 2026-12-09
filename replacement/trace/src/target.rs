@@ -274,7 +274,9 @@ pub extern "C" fn xm1_trace_exception(kind: u32, pc: u32) -> u32 {
         let trace = trace();
         if trace.enter_exception(core) {
             let exception = capture(kind, pc);
-            trace.exception(core, clock(), mode_context(), &exception);
+            let now = clock();
+            trace.exception(core, now, mode_context(), &exception);
+            refresh_handler_mark(core, now);
             trace.leave_exception(core);
         }
         trace.exception_hook(core)
@@ -366,5 +368,104 @@ fn instruction_at(address: u32, thumb: bool) -> u32 {
         } else {
             core::ptr::read_volatile((address & !3) as usize as *const u32)
         }
+    }
+}
+
+// ---- Stack marks. ----
+
+/// Loader A's and loader B's IRQ nesting counters, which each first-level entry raises from 0 and
+/// each last exit returns to 0 (literal `+0x418` of each loader's vector bodies: `0x400545a4`,
+/// `0x400e4564`, bytes; reports/rtos-exception-entry-exit.md). Core 0 runs loader A's vectors.
+#[cfg(target_arch = "arm")]
+const NESTING: [u32; CORES] = [0x4005_45a4, 0x400e_4564];
+
+/// Whether the caller runs a task (or the startup before the scheduler) in a mode that can mask
+/// interrupts: SVC or System on a stack outside the ATCM. IRQ handlers run in SVC mode on the
+/// ATCM, other exceptions in their own modes, so no handler frame is live on this core's handler
+/// stack.
+#[cfg(target_arch = "arm")]
+fn task_context() -> bool {
+    let (cpsr, sp): (u32, u32);
+    // SAFETY: reads CPSR and SP.
+    unsafe { core::arch::asm!("mrs {0}, cpsr", "mov {1}, sp", out(reg) cpsr, out(reg) sp, options(nomem, nostack, preserves_flags)) };
+    matches!(cpsr & 0x1f, 0x13 | 0x1f) && !ATCM.contains(&sp)
+}
+
+/// Paints the executing core's handler stack `[HANDLER_STACK_BOTTOM, HANDLER_PAINT_END)` with
+/// `HANDLER_PAINT` once, from task context, `PAINT_CHUNK_WORDS` words per span with IRQ and FIQ
+/// masked. A masked task cannot be interrupted on its core, and no handler frame lies below it
+/// (`task_context`, and the loader's nesting counter reads 0 in each span), so no live frame is
+/// painted over; the other core cannot reach this core's ATCM. A handler between spans returns
+/// before the next one. The saved-SP word at `0x70001ffc` is left as it is.
+#[cfg(target_arch = "arm")]
+fn paint_handler_stack(core: usize) {
+    let trace = trace();
+    if trace.handler_painted(core) != 0 || !task_context() {
+        return;
+    }
+    let mut at = HANDLER_STACK_BOTTOM;
+    while at < HANDLER_PAINT_END {
+        let end = (at + 4 * PAINT_CHUNK_WORDS).min(HANDLER_PAINT_END);
+        let painted = masked(|_| {
+            // SAFETY: the loader's nesting counter, a word both cores' loaders keep in region 1.
+            if unsafe { core::ptr::read_volatile(NESTING[core] as usize as *const u32) } != 0 {
+                return false;
+            }
+            let mut word = at;
+            while word < end {
+                // SAFETY: this core's ATCM handler stack, which no frame uses during the span.
+                unsafe { core::ptr::write_volatile(word as usize as *mut u32, HANDLER_PAINT) };
+                word += 4;
+            }
+            true
+        });
+        if !painted {
+            return;
+        }
+        at = end;
+    }
+    masked(|_| trace.set_handler_painted(core, HANDLER_PAINT_END - HANDLER_STACK_BOTTOM));
+}
+
+/// Raises the executing core's handler mark from a scan of its painted handler stack; nothing
+/// before it is painted.
+#[cfg(target_arch = "arm")]
+pub(crate) fn refresh_handler_mark(core: usize, now: u32) {
+    let trace = trace();
+    let painted = trace.handler_painted(core);
+    if painted == 0 {
+        return;
+    }
+    // SAFETY: this core's ATCM handler stack, read only.
+    let used = painted_use(HANDLER_STACK_BOTTOM, HANDLER_PAINT_END, HANDLER_STACK_TOP, HANDLER_PAINT, |at| unsafe {
+        core::ptr::read_volatile(at as usize as *const u32)
+    });
+    masked(|_| trace.raise_mark(core, used, now, painted));
+}
+
+/// Paints the executing core's handler stack if it is due, then raises its handler mark and, on
+/// core 0, the marks of the bank's painted stacks (task 43's, the menu engine's), read through
+/// core 0's own cached view. Milestones call it; the bank may call it at any other point.
+#[cfg(target_arch = "arm")]
+pub fn refresh_stack_marks() {
+    let core = current_core();
+    paint_handler_stack(core);
+    let now = clock();
+    refresh_handler_mark(core, now);
+    if core != 0 {
+        return;
+    }
+    // SAFETY: the C1 bank defines it with this signature.
+    let config = unsafe { xm1_trace_config() };
+    for (id, stack) in [(mark::TASK43, config.task43_stack), (mark::MENU_ENGINE, config.menu_engine_stack)] {
+        // SAFETY: the bank's word holding the stack's base, or nothing when the stack is direct.
+        let base = if stack.indirect { unsafe { core::ptr::read_volatile(stack.base as usize as *const u32) } } else { stack.base };
+        if base == 0 || stack.bytes == 0 {
+            continue;
+        }
+        let top = base + stack.bytes;
+        // SAFETY: the bank's painted stack, read only.
+        let used = painted_use(base, top, top, stack.paint, |at| unsafe { core::ptr::read_volatile(at as usize as *const u32) });
+        masked(|_| trace().raise_mark(id, used, now, base));
     }
 }

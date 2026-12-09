@@ -35,7 +35,7 @@ symbolsText rows = C.unlines [C.pack (hex address ++ " " ++ hex size ++ " D " ++
 imageSymbols :: [(Word32, Word32, String)]
 imageSymbols =
   [ (0x00aca420, 0, "__fixed_body_start"), (0x00bdf8c0, 0x14, "rb_unit_halt_record"), (0x00bdf8d4, 0x0c, "rb_heap_halt_record")
-  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x68c0, "XM1_TRACE") ]
+  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x6900, "XM1_TRACE") ]
 
 parsed :: [(Word32, Word32, String)] -> [F.Symbol]
 parsed rows = either error id (F.parseSymbols (symbolsText rows))
@@ -172,7 +172,7 @@ main = do
       [ (Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8), (Exceptions, 0x40bf6830)
       , (HaltRecord "rb_unit_halt_record", 0x00bdf8c0), (HaltRecord "rb_heap_halt_record", 0x00bdf8d4)
       , (HaltRecord "XM1_SACLAC_SELECTION_HALT", 0x00be6638), (HaltRecord "rb_render_frame_record", 0x00bdfdd8), (Lens "bf54", 0x009504d4) ]
-      && [windowBytes w | w <- full, windowRole w == Exceptions] == [0x80]
+      && [windowBytes w | w <- full, windowRole w == Exceptions] == [0xc0]
       && header !! 3 == full !! 3)
   check "halt records, counters, census, keep-first, wrapping, then the dispatch tables and the log store, in that order"
     (firstOf (HaltRecord "rb_unit_halt_record") < firstOf (Counters 0) && firstOf (Counters 1) < firstOf Census && firstOf Census < firstOf (KeepFirst 0)
@@ -307,7 +307,7 @@ main = do
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
            == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
       && [a | a <- array (field "alerts" bj), a == String "STORAGE UNTRUSTED on core 0: NAND issuer refusal(s), the session ended"] /= []
-      && length (array (field "alerts" bj)) == 2
+      && length (array (field "alerts" bj)) == 3
       && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
   check "a budgeted site reports every refusal counted and the ring budget hit"
     ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
@@ -326,6 +326,13 @@ main = do
   check "an installed hook without an exception reports none"
     (all (\c -> field "installed" c == Bool True && field "recorded" c == Bool False) (exceptionCores (json emulator))
       && field "address" (field "stock_hook" (exceptionCores (json emulator) !! 0)) == String "0x0069cc6c")
+  let stacks j = array (field "stacks" (field "stack_marks" j))
+      usedOf j = map (field "used_bytes") (stacks j)
+  check "the marks decode per stack, and only the body's handler use over 3,072 B raises the stop alert"
+    (usedOf bj == map Number [3200, 0, 0x900, 0x180] && usedOf (json emulator) == map Number [1000, 0, 0, 0]
+      && map (field "painted") (stacks bj) == [Bool True, Bool False, Bool True, Bool True]
+      && String "HANDLER STACK on core 0: 3200 B used of 4096, over the 3072 B stop; the session ends" `elem` array (field "alerts" bj)
+      && null (array (field "alerts" (json emulator))))
 
   -- A capture that stops early: named windows missing, what was read still decodes.
   early <- decodeIn "early" bodyTrace ((< 3) . windowIndex)
@@ -381,8 +388,8 @@ main = do
   let roundTrip d = either error id (eitherDecodeStrict' (L.toStrict (encode (json d)))) :: Run
       result = compareRuns (roundTrip emulator) (roundTrip body)
       strings v = [s | String s <- array v]
-  check "the body used 0x72b110, kernel entry 9, a timeout and a panic that the emulator did not"
-    (all (`elem` strings (field "used_only_by_body" result)) ["retained 0x0072b110", "counter service-body 9", "completion op=7", "panic", "storage-untrusted"])
+  check "the body used 0x72b110, kernel entry 9, a timeout and a storage refusal that the emulator did not"
+    (all (`elem` strings (field "used_only_by_body" result)) ["retained 0x0072b110", "counter service-body 9", "completion op=7", "storage-untrusted"])
   check "compare flags storage untrusted on the body only"
     (field "body" (field "storage_untrusted" result) == Bool True && field "emulator" (field "storage_untrusted" result) == Bool False
       && field "flag" (field "storage_untrusted" result) /= Null)

@@ -81,6 +81,7 @@ fn main() {
     for core in 0..CORES {
         emulator.trace.set_exception_hook(core, 0x0069_cc6c);
     }
+    emulator.trace.raise_mark(mark::HANDLER_CORE0, 1000, 20, 0xffc);
     emulator.save(&out.join("fixture-emulator.bin"));
 
     // The body's run of the same route: the post comes first and answers NoBlock, 0x72b110 is used
@@ -137,6 +138,11 @@ fn main() {
         };
         body.trace.exception(1, body.clock, context::ABORT, &abort);
     }
+    // Core 0's handler stack reached 3,200 B, over the 3,072 B stop; task 43 used 0x900 B and the
+    // menu engine 0x180 B.
+    body.trace.raise_mark(mark::HANDLER_CORE0, 3200, body.clock, 0xffc);
+    body.trace.raise_mark(mark::TASK43, 0x900, body.clock, 0x00a7_1a00);
+    body.trace.raise_mark(mark::MENU_ENGINE, 0x180, body.clock, 0x00bd_7408);
     body.save(&out.join("fixture-body.bin"));
 
     // Core 1 past both rings: the initialisation record and 383 kept, 301 more into a 256-slot ring,
