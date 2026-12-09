@@ -1,0 +1,35 @@
+load("//replacement/toolchain:c1.bzl", "C1_CFG", "C1_TRACE")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_host_test", "xm1_rust_rlib")
+
+package(default_visibility = ["//visibility:public"])
+
+# C1's persistence lock (C1 only; `writers.md`, guard list). The C1 bank links `:arm`; the control
+# image that shows the issuer layer alone links `:arm-issuers-only`.
+xm1_rust_rlib(
+    name = "arm",
+    src = "src/lib.rs",
+    crate_name = "xm1_persistence_guard",
+    data = ["src/target.rs"],
+    out = "arm/libxm1_persistence_guard.rlib",
+    rlib_deps = {"xm1_trace": C1_TRACE},
+    rustc_flags = ["--cfg", C1_CFG],
+    tags = ["manual"],
+)
+
+xm1_rust_rlib(
+    name = "arm-issuers-only",
+    src = "src/lib.rs",
+    crate_name = "xm1_persistence_guard",
+    data = ["src/target.rs"],
+    out = "arm-issuers-only/libxm1_persistence_guard.rlib",
+    rlib_deps = {"xm1_trace": C1_TRACE},
+    rustc_flags = ["--cfg", C1_CFG, "--cfg", "guard_issuers_only"],
+    tags = ["manual"],
+)
+
+xm1_rust_host_test(
+    name = "host-tests",
+    src = "src/lib.rs",
+    crate_name = "xm1_persistence_guard",
+    data = ["src/tests.rs"],
+)

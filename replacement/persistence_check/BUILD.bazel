@@ -16,6 +16,7 @@ haskell_library(
         "//host:base",
         "//host:bytestring",
         "//host:containers",
+        "//replacement/saclac:saclac-artifact",
     ],
 )
 
@@ -30,6 +31,26 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
+    ],
+)
+
+# The persistence lock in a staged C1 DAT: every guard row of `Replacement.Saclac.Artifact`
+# published over its stock entry (`replacement/saclac/stage-c1.sh` runs it on each C1 image).
+haskell_binary(
+    name = "guard-check",
+    srcs = ["GuardMain.hs"],
+    main_file = "GuardMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:first-stage",
+        "//host:host-support",
+        "//host:update-container",
+        "//replacement/saclac:saclac-artifact",
     ],
 )
 

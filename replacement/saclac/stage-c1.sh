@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# stage-c1.sh SUFFIX: stages saclac-image$SUFFIX (-c1, its completeness control -c1-control, or -c1-lens-detect) as the
+# stage-c1.sh SUFFIX: stages saclac-image$SUFFIX (-c1, its completeness control -c1-control, -c1-lens-detect, -c1-stubs or
+# the issuer-only persistence-lock control -c1-guard-issuers) as the
 # base bank is staged (stage-saclac, stage-platform with its own loader pair, stage-fixed-image),
 # using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
 # layout, after the base bank's stack check (bank-stack-test.sh) over the C1 image. Run from the
 # checkout root under run-output exec; the staged files are kept in $XM1_RUN_WORK/c1$SUFFIX and
 # the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
-suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-stubs}
+suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-stubs|-c1-guard-issuers}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
 export TMPDIR="$XM1_RUN_WORK"
 host-build build --lockfile_mode=error //host/firmware:build-first-stage //host/firmware:rebuild-update //lz:lz-encode //lz:fflzd \
@@ -52,6 +53,10 @@ done
 "$(pick stage-fixed-image)" "$B/lz/lz-encode" "$B/host/firmware/rebuild-update" "$B/lz/fflzd" \
   "$O/platform/candidate.DAT" "$O/fixed-body.bin" "$image.symbols" "$O/publications.json" "$O/platform/bank-entries.json" \
   "$CARRIERS" "$first.symbols" "$O/candidate.DAT" > "$XM1_RUN_RESULT/stage-fixed.txt"
+# The persistence lock in the staged DAT (`replacement/persistence_check:guard-check`).
+guards=lock; [[ $suffix == -c1-guard-issuers ]] && guards=issuers
+"$(pick guard-check)" "$B/lz/fflzd" "$O/candidate.DAT" "$image.symbols" "$A/lz/id4-0061c400.bin" "$guards" \
+  "$XM1_RUN_RESULT/guards.json" > "$XM1_RUN_RESULT/guards.txt"
 cp "$image.elf" "$image.symbols" "$image.bin" "$image.disasm" "$sections" "$first.bin" "$first.symbols" "$O/"
 cp "$O/candidate.DAT.json" "$O/saclac-contract.json" "$O/platform/bank-entries.json" "$XM1_RUN_RESULT/"
 (cd "$O" && sha256sum candidate.DAT fixed-body.bin publications.json saclac-contract.json "saclac-image$suffix.elf" \

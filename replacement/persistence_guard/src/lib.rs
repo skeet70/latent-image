@@ -1,0 +1,271 @@
+#![cfg_attr(not(test), no_std)]
+#![deny(unsafe_op_in_unsafe_fn)]
+
+//! C1's persistence lock: owned refusers for every stock entry that programs or erases the NAND or
+//! writes the power IC's backup registers. The C1 stager publishes `b xm1_c1_guard_<name>` over
+//! each entry's first word (`replacement/saclac` `guardEntries`), so a stock caller reaches the
+//! refuser instead of the writer. The refuser writes nothing to the device, performs the output
+//! stores the stock function performs on its failure path, returns that function's own failure
+//! status, and records the refusal: `RetainedEnter` (entry, caller LR) and `PersistRefused` (`op`,
+//! kind 0xf, bank = the guard's layer, length; offset), both at the guard's site.
+//!
+//! Layers: the NAND driver's write and erase request entries, the five named writers (firmware,
+//! raw erase/program, adjustment-area commit), the five NAND command issuers (the only packers of
+//! program `0x80…0x10` and erase `0x60…0xd0` commands into the command register `0xfff5201c`),
+//! and the backup-register writer `0x6a59b8`. `writers.md` (C1Writers) lists the evidence per
+//! entry. With the `guard_issuers_only` cfg only the issuer layer is compiled: the control image
+//! that shows the issuer layer alone refuses the power-off route's settings programs.
+
+/// The persist-refused operation codes of `xm1_trace::persist`.
+pub const PROGRAM: u8 = 1;
+pub const ERASE: u8 = 2;
+/// Record kind of every non-record-store refusal (`writers.md`, refusal codes).
+pub const RECORD_KIND: u8 = 0xf;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum Layer {
+    Request = 1,
+    Named = 2,
+    Issuer = 3,
+    Backup = 4,
+}
+
+/// One guarded stock entry.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Guard {
+    WritePhysicalBlocks,
+    ErasePhysicalBlocks,
+    WriteMappedBlocks,
+    EraseMappedBlocks,
+    WriteMappedBlocksDefault,
+    WriteMappedBytes,
+    RawErase,
+    RawWrite,
+    TrailerErase,
+    FirmwareWrite,
+    ConfigurationFlushAll,
+    ConfigurationFlush,
+    WritePages,
+    WritePagesDma,
+    WriteTransfer,
+    EraseBlock,
+    EraseRepeated,
+    BackupWrite,
+}
+
+/// Static facts of a guard; `status` is the stock function's own failure return.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Entry {
+    pub guard: Guard,
+    pub symbol: &'static str,
+    pub address: u32,
+    pub layer: Layer,
+    pub op: u8,
+    pub site: u16,
+    pub status: i32,
+}
+
+const fn entry(guard: Guard, symbol: &'static str, address: u32, layer: Layer, op: u8, site: u16, status: i32) -> Entry {
+    Entry { guard, symbol, address, layer, op, site, status }
+}
+
+/// `-255`: the request wrappers' and storage service's device-failure return (`mvn rN, #254`).
+pub const DEVICE_FAILURE: i32 = -255;
+/// `11`: the NAND issuers' return when the status byte read after the operation has bit 0 set.
+pub const OPERATION_FAILED: i32 = 11;
+/// `-30`: `0x6a59b8`'s only failure return (`mvn r0, #29` at `0x6a5aa4`).
+pub const BACKUP_REFUSED: i32 = -30;
+
+pub const ENTRIES: [Entry; 18] = [
+    entry(Guard::WritePhysicalBlocks, "xm1_c1_guard_write_physical_blocks", 0x006f_af5c, Layer::Request, PROGRAM, 0x0384, DEVICE_FAILURE),
+    entry(Guard::ErasePhysicalBlocks, "xm1_c1_guard_erase_physical_blocks", 0x006f_b13c, Layer::Request, ERASE, 0x0385, DEVICE_FAILURE),
+    entry(Guard::WriteMappedBlocks, "xm1_c1_guard_write_mapped_blocks", 0x006f_b38c, Layer::Request, PROGRAM, 0x0386, DEVICE_FAILURE),
+    entry(Guard::EraseMappedBlocks, "xm1_c1_guard_erase_mapped_blocks", 0x006f_b57c, Layer::Request, ERASE, 0x0387, DEVICE_FAILURE),
+    entry(Guard::WriteMappedBlocksDefault, "xm1_c1_guard_write_mapped_blocks_default", 0x006f_b644, Layer::Request, PROGRAM, 0x0388, DEVICE_FAILURE),
+    entry(Guard::WriteMappedBytes, "xm1_c1_guard_write_mapped_bytes", 0x006f_b7c8, Layer::Request, PROGRAM, 0x0389, DEVICE_FAILURE),
+    entry(Guard::RawErase, "xm1_c1_guard_raw_erase", 0x006a_9010, Layer::Named, ERASE, 0x038a, DEVICE_FAILURE),
+    entry(Guard::RawWrite, "xm1_c1_guard_raw_write", 0x006a_9268, Layer::Named, PROGRAM, 0x038b, DEVICE_FAILURE),
+    entry(Guard::TrailerErase, "xm1_c1_guard_trailer_erase", 0x006a_9aa4, Layer::Named, ERASE, 0x038c, DEVICE_FAILURE),
+    entry(Guard::FirmwareWrite, "xm1_c1_guard_firmware_write", 0x006a_b4cc, Layer::Named, PROGRAM, 0x038d, DEVICE_FAILURE),
+    entry(Guard::ConfigurationFlushAll, "xm1_c1_guard_configuration_flush_all", 0x0069_fea8, Layer::Named, PROGRAM, 0x038e, DEVICE_FAILURE),
+    entry(Guard::ConfigurationFlush, "xm1_c1_guard_configuration_flush", 0x006a_9fdc, Layer::Named, PROGRAM, 0x038f, DEVICE_FAILURE),
+    entry(Guard::WritePages, "xm1_c1_guard_write_pages", 0x006e_fbac, Layer::Issuer, PROGRAM, 0x0390, OPERATION_FAILED),
+    entry(Guard::WritePagesDma, "xm1_c1_guard_write_pages_dma", 0x006f_0278, Layer::Issuer, PROGRAM, 0x0391, OPERATION_FAILED),
+    entry(Guard::WriteTransfer, "xm1_c1_guard_write_transfer", 0x006f_0f6c, Layer::Issuer, PROGRAM, 0x0392, OPERATION_FAILED),
+    entry(Guard::EraseBlock, "xm1_c1_guard_erase_block", 0x006f_0670, Layer::Issuer, ERASE, 0x0393, OPERATION_FAILED),
+    entry(Guard::EraseRepeated, "xm1_c1_guard_erase_repeated", 0x006f_0e18, Layer::Issuer, ERASE, 0x0394, OPERATION_FAILED),
+    entry(Guard::BackupWrite, "xm1_c1_guard_backup_write", 0x006a_59b8, Layer::Backup, PROGRAM, 0x0395, BACKUP_REFUSED),
+];
+
+impl Guard {
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn entry(self) -> Entry {
+        ENTRIES[self.index()]
+    }
+}
+
+/// Whether `ENTRIES[index]` is the guard published as `symbol`; the trampolines assert it.
+pub const fn symbol_is(index: usize, symbol: &str) -> bool {
+    if index >= ENTRIES.len() {
+        return false;
+    }
+    let (a, b) = (ENTRIES[index].symbol.as_bytes(), symbol.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    ENTRIES[index].guard as usize == index
+}
+
+/// The trampoline's view of the stock call: r0-r3 as passed, the caller's LR, and the address of
+/// the first stack argument (`sp` at the call).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Frame {
+    pub args: [u32; 4],
+    pub lr: u32,
+    pub stack: u32,
+}
+
+/// Word access to guest memory: request structures, out-parameters and stock constants.
+pub trait Memory {
+    fn read(&self, address: u32) -> u32;
+    fn write(&mut self, address: u32, value: u32);
+    fn write_byte(&mut self, address: u32, value: u8);
+}
+
+/// Where refusal records go.
+pub trait Sink {
+    fn retained_enter(&mut self, site: u16, target: u32, return_address: u32);
+    fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32);
+}
+
+/// The stock words the refusers read for what the stock function would have touched.
+/// `0x7c8c6c + 0x24`: the trailer erase's block count (`0x6a9ab8`); `0x96ca50`: the configuration
+/// cache pointer `0x69fea8` flushes (`0x69feb0..0x69feb8`) with length `0x420000` (`0x69febc`).
+pub const TRAILER_COUNT_WORD: u32 = 0x007c_8c90;
+pub const TRAILER_BLOCK: u32 = 0x125;
+pub const CONFIGURATION_CACHE_WORD: u32 = 0x0096_ca50;
+pub const CONFIGURATION_CACHE_BYTES: u32 = 0x0042_0000;
+
+/// The extent the stock call names (offset, length) and the failure-path output stores.
+fn extent(guard: Guard, frame: &Frame, memory: &mut dyn Memory) -> (u32, u32) {
+    let [r0, r1, r2, _r3] = frame.args;
+    let word = |memory: &dyn Memory, base: u32, index: u32| memory.read(base.wrapping_add(4 * index));
+    match guard {
+        // `nand_write_physical_blocks_request(request)`: request[0] block, [1] count; stock stores
+        // the bad-block count, 0 when the driver is not entered, to request[5] on every path.
+        Guard::WritePhysicalBlocks => {
+            let extent = (word(memory, r0, 0), word(memory, r0, 1));
+            memory.write(r0.wrapping_add(4 * 5), 0);
+            extent
+        }
+        // `nand_erase_physical_blocks_request(request)`: likewise, the count to request[2].
+        Guard::ErasePhysicalBlocks => {
+            let extent = (word(memory, r0, 0), word(memory, r0, 1));
+            memory.write(r0.wrapping_add(4 * 2), 0);
+            extent
+        }
+        Guard::WriteMappedBlocks | Guard::EraseMappedBlocks | Guard::WriteMappedBlocksDefault => {
+            (word(memory, r0, 0), word(memory, r0, 1))
+        }
+        // request[0] block, [1] byte offset in it, [2] byte count (`storage_write_bytes` fills
+        // block, offset, length, buffer); the record's offset is block << 20 | byte offset.
+        Guard::WriteMappedBytes => {
+            let block = word(memory, r0, 0);
+            let byte = word(memory, r0, 1);
+            (block << 20 | (byte & 0xf_ffff), word(memory, r0, 2))
+        }
+        // `0x6a9010(block, count)`, `0x6a9268(block, count, buffer)`.
+        Guard::RawErase | Guard::RawWrite => (r0, r1),
+        // `0x6a9aa4()`: `0x6a9010(0x125, [0x7c8c90])`.
+        Guard::TrailerErase => (TRAILER_BLOCK, memory.read(TRAILER_COUNT_WORD)),
+        // `0x6ab4cc(selection, source, …)`: the selection (0: logical blocks [0,0x126), 1: [7,0x126)).
+        Guard::FirmwareWrite => (r0, 0),
+        // `0x69fea8()`: `0x6a9fdc([0x96ca50], 0x420000)`.
+        Guard::ConfigurationFlushAll => (memory.read(CONFIGURATION_CACHE_WORD), CONFIGURATION_CACHE_BYTES),
+        // `0x6a9fdc(cache, length)`.
+        Guard::ConfigurationFlush => (r0, r1),
+        // `nand_write_pages(page, count, buffer)`, `nand_write_transfer(page, sectors, …)`.
+        Guard::WritePages | Guard::WriteTransfer => (r0, r1),
+        // `nand_write_pages_dma(pages, rows, count, source, errors)`: stock stores `*errors = 0`
+        // first; the first page of the vector and the count.
+        Guard::WritePagesDma => {
+            let errors = memory.read(frame.stack);
+            if errors != 0 {
+                memory.write_byte(errors, 0);
+            }
+            let first = if r0 != 0 && r2 != 0 { memory.read(r0) } else { 0 };
+            (first, r2)
+        }
+        // `nand_erase_block(block)`, `nand_erase_repeated(row, …)`.
+        Guard::EraseBlock | Guard::EraseRepeated => (r0, 1),
+        // `0x6a59b8(key, value, mode)`: offset key << 8 | value (as settings_storage's 0x0380).
+        Guard::BackupWrite => ((r0 & 0xff) << 8 | (r1 & 0xff), 1),
+    }
+}
+
+/// The guarded entries in `ENTRIES` order: the one place the image holds their addresses, which
+/// `//replacement/persistence_check` admits by this name.
+#[no_mangle]
+pub static XM1_C1_GUARD_ADDRESSES: [u32; ENTRIES.len()] = {
+    let mut addresses = [0; ENTRIES.len()];
+    let mut index = 0;
+    while index < ENTRIES.len() {
+        addresses[index] = ENTRIES[index].address;
+        index += 1;
+    }
+    addresses
+};
+
+/// What a refusal records and returns, without the entry address.
+#[derive(Clone, Copy)]
+struct Refusal {
+    guard: Guard,
+    site: u16,
+    op: u8,
+    layer: u8,
+    status: i32,
+}
+
+static REFUSALS: [Refusal; ENTRIES.len()] = {
+    let mut refusals = [Refusal { guard: Guard::WritePages, site: 0, op: 0, layer: 0, status: 0 }; ENTRIES.len()];
+    let mut index = 0;
+    while index < ENTRIES.len() {
+        let entry = ENTRIES[index];
+        refusals[index] = Refusal { guard: entry.guard, site: entry.site, op: entry.op, layer: entry.layer as u8, status: entry.status };
+        index += 1;
+    }
+    refusals
+};
+
+/// Refuses one call: records it and returns the stock function's failure status.
+pub fn refuse(guard: Guard, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
+    refuse_at(guard.index(), frame, memory, sink)
+}
+
+/// [`refuse`] by `ENTRIES` index, as the trampolines pass it.
+pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
+    let refusal = REFUSALS[index];
+    let (offset, length) = extent(refusal.guard, frame, memory);
+    // Loaded from the table at run time, so no code literal pool holds a writer entry.
+    let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
+    sink.retained_enter(refusal.site, address, frame.lr);
+    sink.persist_refused(refusal.site, refusal.op, RECORD_KIND, refusal.layer, offset, length);
+    refusal.status
+}
+
+#[cfg(target_arch = "arm")]
+mod target;
+
+#[cfg(test)]
+mod tests;

@@ -103,7 +103,7 @@ genrule(
         entry = variant.entry,
         link_script = ":saclac-c1-stubs.ld" if variant.wrapped else ":saclac.ld",
         link_includes = _BANK_LINK_INCLUDES,
-        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"],
+        extra_ldflags = ["-Wl,--gc-sections", "-Wl,--emit-relocs", "-Wl,--error-limit=0"] + ["-Wl,--undefined=" + root for root in variant.roots],
         testonly = variant.testonly,
     )
     for suffix, variant in BANK_VARIANTS.items()
@@ -130,7 +130,7 @@ layout_files(
     layout = "c1",
     srcs = [
         target
-        for suffix in ["-c1", "-c1-control", "-c1-lens-detect", "-c1-stubs"]
+        for suffix in ["-c1", "-c1-control", "-c1-lens-detect", "-c1-stubs", "-c1-guard-issuers"]
         for target in [
             ":saclac-image" + suffix,
             ":saclac-image%s-sections" % suffix,
@@ -148,6 +148,7 @@ layout_files(
         ":bank-allowlist",
         "//replacement/fixed_image:check-fixed-image",
         "//replacement/file_service:file-service-stage",
+        "//replacement/persistence_check:guard-check",
     ],
 )
 

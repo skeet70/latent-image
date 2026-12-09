@@ -67,8 +67,35 @@ BANK_ARM_SEARCH_DEPS = [
     "//replacement/rtos_own_first:libxm1_rtos_own_first",
 ]
 
-def _variant(cfgs = [], deps = {}, search = {}, entry = _DISPATCH, testonly = False, layout = "", wrapped = []):
-    return struct(cfgs = cfgs, deps = deps, search = search, entry = entry, testonly = testonly, layout = layout, wrapped = wrapped)
+def _variant(cfgs = [], deps = {}, search = {}, entry = _DISPATCH, testonly = False, layout = "", wrapped = [], roots = []):
+    return struct(cfgs = cfgs, deps = deps, search = search, entry = entry, testonly = testonly, layout = layout, wrapped = wrapped, roots = roots)
+
+# The persistence lock's refusers (`replacement/persistence_guard`), linked as roots: nothing in the
+# bank calls them; the stager publishes each over its stock entry (`Artifact.hs` `issuerGuards`,
+# `lockGuards`).
+C1_GUARD_ISSUERS = [
+    "xm1_c1_guard_write_pages",
+    "xm1_c1_guard_write_pages_dma",
+    "xm1_c1_guard_write_transfer",
+    "xm1_c1_guard_erase_block",
+    "xm1_c1_guard_erase_repeated",
+]
+
+C1_GUARD_LOCK = [
+    "xm1_c1_guard_write_physical_blocks",
+    "xm1_c1_guard_erase_physical_blocks",
+    "xm1_c1_guard_write_mapped_blocks",
+    "xm1_c1_guard_erase_mapped_blocks",
+    "xm1_c1_guard_write_mapped_blocks_default",
+    "xm1_c1_guard_write_mapped_bytes",
+    "xm1_c1_guard_raw_erase",
+    "xm1_c1_guard_raw_write",
+    "xm1_c1_guard_trailer_erase",
+    "xm1_c1_guard_firmware_write",
+    "xm1_c1_guard_configuration_flush_all",
+    "xm1_c1_guard_configuration_flush",
+    "xm1_c1_guard_backup_write",
+]
 
 # The linker-script stock functions whose direct calls `-c1-stubs` counts (counters 0..142, in this
 # order): every absolute symbol the base bank references only through branch relocations (bl/b;
@@ -223,12 +250,15 @@ C1_WRAPPED = [
 ]
 
 # Body-B candidate C1: every changed crate and its dependents cfg-compiled with `xm1_c1` (lens-absent
-# admission, the refusing record medium, telemetry), linked under the lowered `c1` layout. A flavour
-# (`toolchain/c1.bzl`) swaps the twins it lists; `wrapped` stock functions get counting stubs.
-def _c1(cfgs = [], flavour = "-c1", wrapped = []):
+# admission, the refusing record medium, telemetry), linked under the lowered `c1` layout with the
+# persistence lock (its issuer layer alone when `issuers_only`). A flavour (`toolchain/c1.bzl`) swaps the twins it lists; `wrapped`
+# stock functions get counting stubs.
+def _c1(cfgs = [], flavour = "-c1", wrapped = [], issuers_only = False):
     deps = [(crate, c1_label(label, None, flavour)) for crate, label in BANK_ARM_DEPS.items() if c1_label(label, None, flavour) != label]
     search = {label: c1_label(label, None, flavour) for label in BANK_ARM_SEARCH_DEPS if c1_label(label, None, flavour) != label}
-    return _variant(cfgs = [C1_CFG] + C1_FLAVOURS[flavour].cfgs + cfgs, deps = dict(deps + [("xm1_trace", C1_TRACE)]), search = search, layout = "c1", wrapped = wrapped)
+    guard = "//replacement/persistence_guard:arm" + ("-issuers-only" if issuers_only else "")
+    roots = C1_GUARD_ISSUERS + ([] if issuers_only else C1_GUARD_LOCK)
+    return _variant(cfgs = [C1_CFG] + C1_FLAVOURS[flavour].cfgs + cfgs, deps = dict(deps + [("xm1_trace", C1_TRACE), ("xm1_persistence_guard", guard)]), search = search, layout = "c1", wrapped = wrapped, roots = roots)
 
 def c1_wrap_source(symbols):
     """A32 `__wrap_<symbol>` stubs, which `saclac-c1-stubs.ld` binds each wrapped symbol to (its
@@ -312,6 +342,9 @@ BANK_VARIANTS = dict(
         # C1 with the counting stubs on direct linker-script stock calls (`C1_WRAPPED`); ships only
         # if its stack check and the emulator equality with base pass.
         ("-c1-stubs", _c1(wrapped = C1_WRAPPED)),
+        # The persistence lock's issuer layer alone (`writers.md`, guard list): the power-off route's
+        # settings programs refused at the NAND command issuers.
+        ("-c1-guard-issuers", _c1(issuers_only = True)),
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(
             deps = {"xm1_file_service": "//replacement/file_service:arm-control-" + control.replace("_", "-")},

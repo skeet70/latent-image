@@ -1,7 +1,8 @@
 -- | persistence-check-tests c1 C1_ELF
 --   persistence-check-tests controls BASE_ELF REFUSED STUB_CALL LINKER_SYMBOL LITERAL VENEER
 --
--- `c1`: the C1 bank references no device writer except through a refusing binding.
+-- `c1`: the C1 bank references no device writer except through a refusing binding and links
+-- every persistence guard.
 -- `controls`: the base bank (the same sources without the refusing bindings) and five linked
 -- controls, each adding one reference shape, are judged as expected.
 module Main (main) where
@@ -23,9 +24,11 @@ main = do
       report <- load c1
       check "C1 image references a device writer outside a refusing binding" (not (reportFailed report))
       check "C1 image keeps the backup-write stub referenced" (null (reportLiveStubs report))
+      check ("C1 image lacks persistence guards: " ++ unwords (missingGuards report)) (null (missingGuards report))
     ["controls", base, refused, stubCall, linkerSymbol, literal, veneer] -> do
       baseReport <- load base
       check "base bank: the live backup-write path is refused" (reportFailed baseReport)
+      check "base bank links no persistence guard" (all (\(_, _, linked) -> linked == Nothing) (reportGuards baseReport))
       check "base bank: the boundary stub reaches 0x6a59b8 and the file service's close reaches 0x71141c, nothing else"
         (all (\f -> null (findingRefused f) || expectedBase (writerEntry (findingWriter f)) (findingRefused f)) (reportFindings baseReport)
           && all (\entry -> refusedAt entry (const True) baseReport) [0x006a59b8, 0x0071141c])
