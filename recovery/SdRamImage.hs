@@ -9,7 +9,7 @@ module SdRamImage
   , MarkerStub, readMarkerStub, Mechanism (..)
   , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), bankRecord, SdRamImage (..)
   , composeSdRamImage, renderImage, powerHoldSystemConfig, byteDifferences
-  , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, codeDifferences
+  , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, parseWritableSections, codeDifferences
   ) where
 
 import Control.Exception (bracket_)
@@ -353,13 +353,26 @@ parseFunctionRanges text = mapM row [fields | line <- BC.lines text, let fields 
         Right (CodeRange a n name)
       other -> Left ("malformed function-range row: " ++ unwords other)
 
--- | The fixed-image record a RAM image carries at `imageBase`, header and body.
-bankCodeRange :: B.ByteString -> Maybe CodeRange
-bankCodeRange image
+-- | The fixed-image record a RAM image carries at `imageBase`, header and body, up to the first of WRITABLE that
+-- starts inside it: a bank's `.data` and other writable sections lie in its body and change at run time.
+bankCodeRange :: B.ByteString -> [Word32] -> Maybe CodeRange
+bankCodeRange image writable
   | B.length image >= base + 12 && U.word32At image base == L.recordMagic && U.word32At image (base+4) == L.imageBase =
-      Just (CodeRange L.imageBase (fromIntegral (U.word32At image (base+8))) "bank record")
+      let end = minimum (L.imageBase + U.word32At image (base+8) : [start | start <- writable, start > L.imageBase])
+      in Just (CodeRange L.imageBase (fromIntegral (end - L.imageBase)) "bank record")
   | otherwise = Nothing
   where base = fromIntegral L.imageBase
+
+-- | The start addresses of the allocated writable sections (flag `W`, nonzero address) in `llvm-readelf -S` text,
+-- the bank's `saclac-image.sections`.
+parseWritableSections :: B.ByteString -> Either String [Word32]
+parseWritableSections text = fmap concat $ forM rows $ \fields -> case fields of
+  _name : kind : address : _offset : _size : _entry : flags : _ | 'W' `elem` flags, kind /= "NULL" -> case readHex address of
+    [(value, "")] -> Right [value | value /= 0]
+    _ -> Left ("malformed section address: " ++ address)
+  _ -> Right []
+  where
+    rows = [words (drop 1 (dropWhile (/= ']') line)) | line <- lines (BC.unpack text), take 1 (dropWhile (== ' ') line) == "[", ']' `elem` line]
 
 -- | The ranges whose bytes differ between `image` and `ram`, with the count of differing bytes.
 -- Both must be the same length and contain every range.

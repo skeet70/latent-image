@@ -8,8 +8,10 @@ import Control.Exception (IOException, try)
 import Control.Monad (unless)
 import Data.Bits (complement)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
 import Data.Maybe (isNothing)
 import Data.Word (Word32)
+import Numeric (showHex)
 import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.Layout as L
 import qualified Replacement.FixedImage.Record as R
@@ -115,11 +117,26 @@ codeComparison = do
       rows = "sym\tx\ny\nrange\tmain\tstream-0016025c\t0x00001000\t0\t16\t00\tFUN_00001000\nrange\tkernel0\tkernel0\t0x00002000\t0\t8\t00\tFUN_00002000\n"
   functions <- either (ioError . userError) pure (parseFunctionRanges rows)
   expect "function rows parse with address, size and name" (functions == [CodeRange 0x1000 16 "FUN_00001000", CodeRange 0x2000 8 "FUN_00002000"])
-  expect "the image's bank record is a code range" (bankCodeRange image == Just (CodeRange L.imageBase 0x40 "bank record"))
-  let ranges = functions ++ maybe [] pure (bankCodeRange image)
+  expect "the image's bank record is a code range" (bankCodeRange image [] == Just (CodeRange L.imageBase 0x40 "bank record"))
+  let ranges = functions ++ maybe [] pure (bankCodeRange image [])
       compared ram = map (\d -> (rangeName (differingRange d), differingBytes d)) <$> codeDifferences ranges image ram
   expect "data and BSS writes outside code ranges leave code intact" (compared (flip' 0x1010 (flip' (at 0x40) image)) == Right [])
   expect "a rewritten function byte is reported" (compared (flip' 0x2007 (flip' 0x1003 image)) == Right [("FUN_00001000",1),("FUN_00002000",1)])
   expect "a rewritten bank byte is reported" (compared (flip' (at 0x20) image) == Right [("bank record",1)])
   expect "a dump of another length is refused" (either (const True) (const False) (codeDifferences ranges image (B.take 0x1000 image)))
   expect "a range past the image is refused" (either (const True) (const False) (codeDifferences [CodeRange 0xaffff8 16 "past"] image image))
+  let hex8 offset = let digits = showHex (L.imageBase + offset) "" in BC.pack (replicate (8 - length digits) '0' ++ digits)
+      sections = B.concat
+        [ "Section Headers:\n  [Nr] Name              Type            Address  Off    Size   ES Flg Lk Inf Al\n"
+        , "  [ 0]                   NULL            00000000 000000 000000 00      0   0  0\n"
+        , "  [ 1] .text             PROGBITS        ", hex8 0x20, " 05a420 000010 00  AX  0   0  4\n"
+        , "  [ 2] .data             PROGBITS        ", hex8 0x30, " 05a430 000010 00  WA  0   0  8\n"
+        , "  [ 3] .bss              NOBITS          ", hex8 0x40, " 05a440 000010 00 WAR  0   0  8\n"
+        , "  [ 4] .rel.data         REL             00000000 05a450 000008 08   I  5   2  4\n" ]
+  writable <- either (ioError . userError) pure (parseWritableSections sections)
+  expect "writable sections are read from llvm-readelf -S text" (writable == [L.imageBase + 0x30, L.imageBase + 0x40])
+  let bounded = maybe [] pure (bankCodeRange image writable)
+      boundedDifferences ram = map differingBytes <$> codeDifferences bounded image ram
+  expect "the bank range ends at its first writable section" (bounded == [CodeRange L.imageBase 0x30 "bank record"])
+  expect "a .data write inside the record is not a code difference" (boundedDifferences (flip' (at 0x34) image) == Right [])
+  expect "a .text write is" (boundedDifferences (flip' (at 0x24) image) == Right [1])
