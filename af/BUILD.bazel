@@ -55,6 +55,9 @@ sh_binary(
 sh_test(
     name = "simulation-tests",
     size = "small",
+    # Twenty-one scenarios, external schema checks and the CLI subprocess share
+    # this outer deadline; simulated observation limits remain unchanged.
+    timeout = "moderate",
     srcs = ["simulation-tests.sh"],
     args = [
         "$(location :simulation-tests-hs)",

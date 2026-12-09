@@ -148,6 +148,7 @@ haskell_binary(
 haskell_test(
     name = "host-build-tests",
     size = "small",
+    timeout = "moderate",
     srcs = ["HostBuildTests.hs"],
     args = ["$(rootpath :host-build)"],
     data = [":host-build"],
@@ -1021,6 +1022,17 @@ haskell_binary(
     ],
 )
 
+_SENSOR_FIXTURE_TEST_DEPS = [
+    "//host:aeson",
+    "//host:base",
+    "//host:bytestring",
+    "//host:directory",
+    "//host:filepath",
+    "//host:process",
+    "//host:text",
+    "//host:vector",
+]
+
 haskell_test(
     name = "fujimod-xm1-sensor-fixture-tests",
     size = "small",
@@ -1028,16 +1040,24 @@ haskell_test(
     args = ["$(rootpath :fujimod-xm1-sensor-fixture)"],
     data = [":fujimod-xm1-sensor-fixture"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
-    deps = [
-        "//host:aeson",
-        "//host:base",
-        "//host:bytestring",
-        "//host:directory",
-        "//host:filepath",
-        "//host:process",
-        "//host:text",
-        "//host:vector",
+    deps = _SENSOR_FIXTURE_TEST_DEPS,
+)
+
+haskell_test(
+    name = "fujimod-xm1-sensor-identity-tests",
+    size = "small",
+    srcs = ["FujiModSensorFixtureTests.hs"],
+    args = [
+        "$(rootpath :fujimod-xm1-sensor-fixture)",
+        "$(rootpath @lab_fujimod_xm1_tests//:test-manifest)",
     ],
+    data = [
+        ":fujimod-xm1-sensor-fixture",
+        "@lab_fujimod_xm1_tests//:test-manifest",
+        "@lab_fujimod_xm1_tests//:test-harnesses",
+    ],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = _SENSOR_FIXTURE_TEST_DEPS,
 )
 
 haskell_test(
@@ -2866,6 +2886,41 @@ haskell_test(
 )
 
 haskell_library(
+    name = "cache-directory",
+    srcs = ["Emulation/CacheDirectory.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:storage-budget",
+        "//host:time",
+        "//host:unix",
+    ],
+)
+
+haskell_test(
+    name = "cache-directory-tests",
+    size = "small",
+    srcs = ["CacheDirectoryTests.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2", "-threaded"],
+    deps = [
+        ":cache-directory",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:host-support",
+        "//host:storage-budget",
+        "//host:time",
+        "//host:unix",
+    ],
+)
+
+haskell_library(
     name = "cached-native-batch",
     srcs = ["Emulation/CachedNativeBatch.hs"],
     ghcopts = [
@@ -2877,6 +2932,7 @@ haskell_library(
     src_strip_prefix = ".",
     visibility = ["//visibility:public"],
     deps = [
+        ":cache-directory",
         ":case-sha256",
         ":native-adapter",
         ":native-observation",
@@ -2888,7 +2944,6 @@ haskell_library(
         "//host:host-support",
         "//host:json",
         "//host:storage-budget",
-        "//host:time",
         "//host:unix",
         "//host:zlib",
     ],
@@ -2906,6 +2961,7 @@ haskell_test(
         "-threaded",
     ],
     deps = [
+        ":cache-directory",
         ":cached-native-batch",
         ":case-sha256",
         ":fujimod-native-paths",
@@ -2921,6 +2977,7 @@ haskell_test(
         "//host:directory",
         "//host:filepath",
         "//host:host-support",
+        "//host:storage-budget",
         "//host:time",
         "//host:unix",
         "//host:zlib",

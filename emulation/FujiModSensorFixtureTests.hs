@@ -2,19 +2,20 @@
 -- | Behavioural checks for fujimod-xm1-sensor-fixture through its CLI.
 module Main (main) where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (filterM, forM_, unless)
 import Data.Aeson (Value (..), decodeStrict)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C8
+import Data.List (isInfixOf, isPrefixOf)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import System.Directory (createDirectory, doesPathExist, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
-import System.Environment (getArgs)
+import System.Environment (getArgs, getEnvironment)
 import System.Exit (ExitCode (..), exitFailure)
-import System.FilePath ((</>))
+import System.FilePath ((</>), takeDirectory)
 import System.IO (hClose, openTempFile)
-import System.Process (proc, readCreateProcessWithExitCode)
+import System.Process (CreateProcess (env), proc, readCreateProcessWithExitCode)
 
 check :: String -> Bool -> IO ()
 check label passed = unless passed (putStrLn ("FAIL: " ++ label) >> exitFailure)
@@ -77,9 +78,36 @@ imageInputOptions document = do
   named (Object o) = KM.lookup "name" o == Just (String "image_input")
   named _ = False
 
+checkIdentityHarness :: FilePath -> FilePath -> IO ()
+checkIdentityHarness root manifestArg = do
+  manifest <- makeAbsolute manifestArg
+  names <- lines <$> readFile manifest
+  let testName = "checkpoint::tests::synthetic_sensor_document_compatibility"
+      candidates = map (takeDirectory manifest </>) (filter ("fujimod_xm1-" `isPrefixOf`) names)
+      listsTest harness = do
+        (code, out, err) <- readCreateProcessWithExitCode (proc harness ["--list", "--ignored", "--exact", testName]) ""
+        check ("listing selected Rust harness: " ++ err) (code == ExitSuccess)
+        pure ((testName ++ ": test") `elem` lines out)
+  selected <- filterM listsTest candidates
+  harness <- require "exactly one Rust harness provides the synthetic identity case" $ case selected of
+    [path] -> Just path
+    _ -> Nothing
+  environment <- getEnvironment
+  let key = "XM1_SENSOR_IDENTITY_DOCUMENTS"
+      process = (proc harness ["--ignored", "--exact", testName, "--nocapture"])
+        {env = Just ((key, root) : filter ((/= key) . fst) environment)}
+  (code, out, err) <- readCreateProcessWithExitCode process ""
+  putStr out
+  check ("synthetic identity harness: " ++ err)
+    (code == ExitSuccess && "test result: ok. 1 passed; 0 failed" `isInfixOf` out)
+
 main :: IO ()
 main = do
-  [toolArg] <- getArgs
+  args <- getArgs
+  (toolArg, identityHarness) <- require "fixture tool and optional identity-test manifest" $ case args of
+    [tool] -> Just (tool, Nothing)
+    [tool, manifest] -> Just (tool, Just manifest)
+    _ -> Nothing
   tool <- makeAbsolute toolArg
   temporary <- getTemporaryDirectory
   (root, handle) <- openTempFile temporary "sensor-fixture-test"
@@ -90,9 +118,13 @@ main = do
       valid = root </> "valid.json"
       oversized = root </> "oversized.json"
       derived = root </> "derived.json"
+      repeated = root </> "repeat.json"
+      changed = root </> "changed.json"
+      changedFixture = root </> "changed-fixture.json"
       altered = root </> "altered.json"
       refused = root </> "refused.json"
       write runPath fixturePath output = readCreateProcessWithExitCode (proc tool ["write", "--run", runPath, "--fixture", fixturePath, "--output", output]) ""
+      verify fixturePath document = readCreateProcessWithExitCode (proc tool ["verify", "--run", run, "--fixture", fixturePath, "--document", document]) ""
       refuses label runPath fixturePath = do
         (code, out, err) <- write runPath fixturePath refused
         written <- doesPathExist refused
@@ -105,6 +137,24 @@ main = do
   (verified, verifiedOut, verifyErr) <- readCreateProcessWithExitCode (proc tool ["verify", "--run", run, "--fixture", valid, "--document", derived]) ""
   check ("the derived document verifies: " ++ verifyErr) (verified == ExitSuccess && verifiedOut == out)
   bytes <- B.readFile derived
+  (repeatCode, repeatOut, repeatErr) <- write run valid repeated
+  repeatedBytes <- B.readFile repeated
+  check ("repeated attached document derives identically: " ++ repeatErr)
+    (repeatCode == ExitSuccess && repeatOut == out && repeatedBytes == bytes)
+  (repeatVerify, repeatVerified, repeatVerifyErr) <- verify valid repeated
+  check ("repeated attached document verifies: " ++ repeatVerifyErr) (repeatVerify == ExitSuccess && repeatVerified == repeatOut)
+  B.writeFile changedFixture (fixture 4096 3)
+  (changedCode, changedOut, changedErr) <- write run changedFixture changed
+  changedBytes <- B.readFile changed
+  check ("changed synthetic raster derives a distinct document: " ++ changedErr)
+    (changedCode == ExitSuccess && changedOut /= out && changedBytes /= bytes && changedBytes /= base && bytes /= base)
+  (changedVerify, changedVerified, changedVerifyErr) <- verify changedFixture changed
+  check ("changed attached document verifies: " ++ changedVerifyErr) (changedVerify == ExitSuccess && changedVerified == changedOut)
+  B.writeFile (root </> "attached-first-receipt.json") (C8.pack out)
+  B.writeFile (root </> "attached-repeat-receipt.json") (C8.pack repeatOut)
+  B.writeFile (root </> "attached-changed-receipt.json") (C8.pack changedOut)
+  putStrLn "synthetic sensor document: repeat exact bytes/identity; changed raster distinct and verified"
+  forM_ identityHarness (checkIdentityHarness root)
   B.writeFile altered (B.snoc bytes 10)
   (mismatch, mismatchOut, mismatchErr) <- readCreateProcessWithExitCode (proc tool ["verify", "--run", run, "--fixture", valid, "--document", altered]) ""
   check ("a document differing by one byte is refused: " ++ mismatchErr) (mismatch /= ExitSuccess && null mismatchOut)
