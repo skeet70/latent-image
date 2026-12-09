@@ -161,7 +161,7 @@ regions scope symbols = do
   pure $
     [ Region Flag flagAddress 4 "0x61c008 preloaded flag: 1 = SD RAM image running, 0 = NAND boot; read by 0x657184 (bytes, reports/replacement-inventory-baseline.md), set by recovery/SdRamImage.hs"
     , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias)
-    , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride) ("XM1_TRACE per-core CPU exception records: first exception at stock's dispatcher, count, hook state" ++ viaAlias) ]
+    , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride + 4 * markStride) ("XM1_TRACE per-core CPU exception records and the stack marks (handler stacks, task 43, menu engine)" ++ viaAlias) ]
     ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]

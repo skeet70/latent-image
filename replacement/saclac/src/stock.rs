@@ -21,7 +21,7 @@ const COMMAND_FLAGS: StockAddress = StockAddress(0x169cf24);
 const FAULT: u32 = 0xf46c20;
 
 /// The cyclic wake post 0x3b4b.
-#[cfg(saclac_wrong_driver_playback)]
+#[cfg(any(saclac_wrong_driver_playback, xm1_c1))]
 const CYCLIC_WAKE: u32 = 0x4b;
 /// Above the 81 receives the boot leaves and below the playback window's 143.
 #[cfg(saclac_wrong_driver_playback)]
@@ -96,7 +96,7 @@ impl crate::driver::Ports for DriverPorts {
                 return;
             }
         }
-        xm1_saclac_router(event.code(), u32::MAX);
+        #[cfg(xm1_c1)] if event.code() == CYCLIC_WAKE { xm1_trace::refresh_stack_marks(); } xm1_saclac_router(event.code(), u32::MAX);
     }
 
     fn fault(&mut self) { call3(FAULT, 0, 0, 0); }
@@ -290,8 +290,8 @@ impl Ports for StockPorts {
 fn enter_word(a1: u32, a2: u32, table: u32, word: u32) -> i32 {
     let entry: extern "C" fn(u32, u32, u32, u32) -> i32 =
         unsafe { core::mem::transmute(word as usize as *const ()) };
-    // The completeness control (`-c1-control`) leaves this one hook out.
-    #[cfg(all(xm1_c1, not(xm1_c1_control_no_enter_word)))]
+    // Records only where the dispatcher runs a machine's action or second word.
+    #[cfg(xm1_c1)]
     return crate::c1::traced(crate::c1::SACLAC_ENTER_WORD, word, || entry(a1, a2, table, word) as u32) as i32;
     entry(a1, a2, table, word)
 }

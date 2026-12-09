@@ -132,7 +132,7 @@ main = do
       decoded <- decodeTrajectories <$> C.readFile path
       expect ("checked-in FujiMod " ++ path ++ " pins no instruction hold") (either (const False) (null . instructionPinnedPhases) decoded))
     (map ("emulation" </>) (variants ++ filter ("modal75-" `isPrefixOf`) files) ++ pickers ++ embassy)
-  expectedFiles <- expect "the picker and embassy trajectory files are present" (length pickers == 21 && length embassy == 4)
+  expectedFiles <- expect "the picker and embassy trajectory files are present" (length pickers == 22 && length embassy == 4)
   results <- sequence
     [ expect "the checked-in trajectory files are present" (not (null files))
     , expect "a trace site decodes to its address and label" $

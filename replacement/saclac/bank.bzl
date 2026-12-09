@@ -254,12 +254,12 @@ C1_WRAPPED = [
 # admission, the refusing record medium, telemetry), linked under the lowered `c1` layout with the
 # persistence lock (its issuer layer alone when `issuers_only`). A flavour (`toolchain/c1.bzl`) swaps the twins it lists; `wrapped`
 # stock functions get counting stubs.
-def _c1(cfgs = [], flavour = "-c1", wrapped = [], issuers_only = False):
+def _c1(cfgs = [], flavour = "-c1", wrapped = [], issuers_only = False, entry = _DISPATCH):
     deps = [(crate, c1_label(label, None, flavour)) for crate, label in BANK_ARM_DEPS.items() if c1_label(label, None, flavour) != label]
     search = {label: c1_label(label, None, flavour) for label in BANK_ARM_SEARCH_DEPS if c1_label(label, None, flavour) != label}
     guard = "//replacement/persistence_guard:arm" + ("-issuers-only" if issuers_only else "")
     roots = C1_GUARD_ISSUERS + ([] if issuers_only else C1_GUARD_LOCK)
-    return _variant(cfgs = [C1_CFG] + C1_FLAVOURS[flavour].cfgs + cfgs, deps = dict(deps + [("xm1_trace", C1_TRACE), ("xm1_persistence_guard", guard)]), search = search, layout = "c1", wrapped = wrapped, roots = roots)
+    return _variant(cfgs = [C1_CFG] + C1_FLAVOURS[flavour].cfgs + cfgs, deps = dict(deps + [("xm1_trace", C1_TRACE), ("xm1_persistence_guard", guard)]), search = search, entry = entry, layout = "c1", wrapped = wrapped, roots = roots)
 
 def c1_wrap_source(symbols):
     """A32 `__wrap_<symbol>` stubs, which `saclac-c1-stubs.ld` binds each wrapped symbol to (its
@@ -335,9 +335,9 @@ BANK_VARIANTS = dict(
             testonly = True,
         )),
         ("-c1", _c1()),
-        # C1's telemetry completeness control (brief §5.5): the dispatcher's retained-entry hook
-        # (`StockPorts::enter`, site 0x0102) removed, every other hook in place.
-        ("-c1-control", _c1(cfgs = ["xm1_c1_control_no_enter_word"])),
+        # C1's telemetry completeness control (brief §5.5): Root acquisition's retained-entry hook
+        # (site 0x0103, which the idle and menu routes run) removed, every other hook in place.
+        ("-c1-control", _c1(flavour = "-c1-control")),
         # C1 with peers' StockLensDetect lens source (both S1 lens words) in place of the two-word one.
         ("-c1-lens-detect", _c1(flavour = "-c1-lens-detect")),
         # C1 with the counting stubs on direct linker-script stock calls (`C1_WRAPPED`); ships only
@@ -346,6 +346,9 @@ BANK_VARIANTS = dict(
         # The persistence lock's issuer layer alone (`writers.md`, guard list): the power-off route's
         # settings programs refused at the NAND command issuers.
         ("-c1-guard-issuers", _c1(issuers_only = True)),
+        # The Root judge's control for C1, as `-wrong-driver-store` is base's: the driver's
+        # store defect on top of -c1. Never ships.
+        ("-c1-wrong-driver-store", _c1(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(
             deps = {"xm1_file_service": "//replacement/file_service:arm-control-" + control.replace("_", "-")},

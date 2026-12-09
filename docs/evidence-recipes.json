@@ -11261,5 +11261,329 @@
       {"name":"historical_clock_fields","path":"private-data/scratch/InterfaceJudgeEvidence/runs/20261209T064132Z-interface-judge-historical-metadata/result/historical-audit.json","pointer":["separate_summary_has_clock"],"expected":0},
       {"name":"historical_reassessment","path":"private-data/scratch/InterfaceJudgeEvidence/runs/20261209T064132Z-interface-judge-historical-metadata/result/historical-audit.json","pointer":["qualification_reassessment"],"expected":"not-run; metadata only"}
     ]
+  },
+  {
+    "id": "E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150",
+    "claim": "Stock driver_write_output_word_1c (I4:0x0064c4e0; x70view {{x70view_commit}} output_route_initialization.c:672-694, exact C) never initialises its FIFO-control local: its bytes OR 0x3311 into the stack slot {{slot}} as they find it, and the store at 0x64c5e4 (`{{store}}`) writes (FIFO_CONTROL & 0xffff0000) | slot to the channel's FIFO_CONTROL before the TX store at 0x64c604. device_serial_read (0x0069e4a4) calls it three instructions after start(handle,100) returns; an interrupt taken there pushes its saved registers onto the task stack where that frame will lie, and the saved r2 becomes the slot, so the store carries the interrupted r2. On the composed fixed bank ELF {{owned_elf}}, r2 at start's return is {{owned_r2}} (the owned interrupt-mask restore) in all {{owned_calls}} calls up to the stop, and in picker-273's closing BACK one interrupt hit that window: the SPI0 store log shows start's enable {{owned_enable}} to offset 0, then FIFO_CONTROL {{owned_bad_value}} (sequence {{owned_bad_sequence}}), then TX {{owned_tx}}, and FujiMod stops with \"unsupported SPI0 byte transport configuration\" in phase {{owned_phase}}, as its SPI0 byte transport refuses a TX while FIFO_CONTROL bits 16-31 are set. Stock leaves r2 = CPSR at start's return ({{stock_r2_a}} in {{stock_r2_a_calls}}, {{stock_r2_b}} in {{stock_r2_b_calls}}, {{stock_r2_c}} in {{stock_r2_c_calls}} of {{stock_calls}} calls on the same route), so the same interrupt in stock would also set upper bits; stock never took the window there, and its {{stock_fifo_stores}} write_word FIFO_CONTROL stores are 0x3311 or 0x7731 ({{stock_upper}} with upper bits). The window is three instructions on the interrupt phase, so a relink that only moves timing can make an unrelated route stop: picker-273 passed on bank ELF {{previous_elf}} and stops on {{owned_elf}} at the same key (phase {{stop_phase}}). The declared variant picker-273-shifted idles {{idle}} instructions before that BACK; its run {{variant_outcome}}: its {{variant_ch0}} channel-0 FIFO_CONTROL stores traced at 0x64c5e4 are {{variant_ch0_a}} x{{variant_ch0_a_n}} and {{variant_ch0_b}} x{{variant_ch0_b_n}}, and {{variant_upper}} of its {{variant_stores}} traced stores on either channel set upper bits. Its owned heap peak {{variant_peak}} stands for picker-273 in replacement/saclac/stock-heap-demand.json (owned_variant {{demand_variant}}).",
+    "scope": "X-M1 1.50 DAT {{firmware_sha256}} in FujiMod, fresh boot, cardless, on the R1 render-pair picker-273 trajectory: the stock role on the stock DAT and the owned role on the refresh-word composed stage (bank ELF {{owned_elf}}). SPI0 store logs and start-return hits come from the SpiExclusion diagnostic runs (XM1_SPI0_STORE_LOG); the variant FIFO_CONTROL values from the r0-r3 trace at 0x64c5e4; the source from x70view exact C and the bytes read in the run.",
+    "notes": "The SPI0 store logs were taken with a build whose pc field names the last observed instruction entry rather than the store; value, offset, lr, sp and window are exact, and the store pcs come from the bytes. What the X-M1 SPI0 block does with FIFO_CONTROL bits 16-31 is unknown: no camera run reads them, so the stop is FujiMod refusing an undocumented configuration, not an observed device fault. That stock would store its CPSR upper half is inferred from the interrupt frame and stock's r2 at start's return; no stock run hit the window. The lower half also varies with the residue (0x7731 = 0x3311 | 0x4420). Task 43 (priority 4) preempting task 1 (priority 5) explains the failing call's long start-to-TX gap, not the stop.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/inputs.sha256",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/stock-source.txt",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/write-word.disasm",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/owned-spi0-stores.jsonl.gz",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/stock-spi0-stores.jsonl.gz",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/variant-fifo-control.jsonl.gz",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/picker-273-failure.json",
+      "private-data/scratch/SpiExclusion/runs/20261209T205253Z-render-pair-composed-picker-273/result/heap.json",
+      "private-data/scratch/SpiExclusion/runs/20261209T205518Z-spi-trace-picker-273-stock/result/picker-273-stock-viewer.log",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211052Z-render-pair-composed-picker-273/result/heap.json",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211120Z-render-pair-composed-picker-273-shifted/result/admission.json",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211120Z-render-pair-composed-picker-273-shifted/result/heap.json",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T200917Z-render-pair-composed-picker-273/result/admission.json",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211245Z-repin-heap-facts/result/heap-owned.tsv",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211245Z-repin-heap-facts/result/stock-heap-demand.json",
+      "private-data/scratch/RootScenarioDiff/runs/20261209T211245Z-repin-heap-facts/result/stops/picker-273-shifted-fifo-control.txt"
+    ],
+    "facts": [
+      {
+        "name": "firmware_sha256",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "firmware_sha256"
+        ]
+      },
+      {
+        "name": "x70view_commit",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "x70view_commit"
+        ]
+      },
+      {
+        "name": "slot",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "uninitialised_slot"
+        ]
+      },
+      {
+        "name": "store",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "store"
+        ]
+      },
+      {
+        "name": "owned_elf",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211245Z-repin-heap-facts/result/stock-heap-demand.json",
+        "pointer": [
+          "sources",
+          "0",
+          "owned_elf_sha256"
+        ]
+      },
+      {
+        "name": "previous_elf",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T200917Z-render-pair-composed-picker-273/result/admission.json",
+        "pointer": [
+          "composed",
+          "elf",
+          "sha256"
+        ]
+      },
+      {
+        "name": "owned_r2",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "owned",
+          "start_returned_r2"
+        ]
+      },
+      {
+        "name": "owned_calls",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "owned",
+          "start_returned",
+          "0",
+          "calls"
+        ]
+      },
+      {
+        "name": "owned_enable",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "owned",
+          "enable_before",
+          "value"
+        ]
+      },
+      {
+        "name": "owned_bad_value",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "owned",
+          "bad_store",
+          "value"
+        ]
+      },
+      {
+        "name": "owned_bad_sequence",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "owned",
+          "bad_store",
+          "sequence"
+        ]
+      },
+      {
+        "name": "owned_tx",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "owned",
+          "tx_after",
+          "value"
+        ]
+      },
+      {
+        "name": "owned_phase",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "owned",
+          "phase"
+        ]
+      },
+      {
+        "name": "stock_r2_a",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "start_returned",
+          "0",
+          "r2"
+        ]
+      },
+      {
+        "name": "stock_r2_a_calls",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "start_returned",
+          "0",
+          "calls"
+        ]
+      },
+      {
+        "name": "stock_r2_b",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "start_returned",
+          "1",
+          "r2"
+        ]
+      },
+      {
+        "name": "stock_r2_b_calls",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "start_returned",
+          "1",
+          "calls"
+        ]
+      },
+      {
+        "name": "stock_r2_c",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "start_returned",
+          "2",
+          "r2"
+        ]
+      },
+      {
+        "name": "stock_r2_c_calls",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "start_returned",
+          "2",
+          "calls"
+        ]
+      },
+      {
+        "name": "stock_calls",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "calls"
+        ]
+      },
+      {
+        "name": "stock_fifo_stores",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "fifo_stores"
+        ]
+      },
+      {
+        "name": "stock_upper",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "stock",
+          "upper_half_stores"
+        ]
+      },
+      {
+        "name": "stop_phase",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "phase"
+        ]
+      },
+      {
+        "name": "idle",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "idle_instructions"
+        ]
+      },
+      {
+        "name": "variant_outcome",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_outcome"
+        ]
+      },
+      {
+        "name": "variant_ch0",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_channel0_stores"
+        ]
+      },
+      {
+        "name": "variant_ch0_a",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_channel0_values",
+          "0",
+          "value"
+        ]
+      },
+      {
+        "name": "variant_ch0_a_n",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_channel0_values",
+          "0",
+          "stores"
+        ]
+      },
+      {
+        "name": "variant_ch0_b",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_channel0_values",
+          "1",
+          "value"
+        ]
+      },
+      {
+        "name": "variant_ch0_b_n",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_channel0_values",
+          "1",
+          "stores"
+        ]
+      },
+      {
+        "name": "variant_stores",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_stores"
+        ]
+      },
+      {
+        "name": "variant_upper",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_upper_half_stores"
+        ]
+      },
+      {
+        "name": "variant_peak",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "variant_peak_break"
+        ]
+      },
+      {
+        "name": "demand_variant",
+        "path": "private-data/scratch/RootScenarioDiff/runs/20261209T211806Z-spi0-fifo-control-facts/result/facts.json",
+        "pointer": [
+          "route",
+          "demand_variant"
+        ]
+      }
+    ]
   }
 ]

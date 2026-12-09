@@ -9,6 +9,8 @@ itself; the hand-written rlib genrules in the list declare theirs through `xm1_r
 A flavour adds cfgs to the twins of the crates it lists and of nothing else; every other crate
 keeps its `-c1` twin. `-c1-lens-detect` selects peers' `StockLensDetect` lens source
 (`C1LensSource`), so peers and Root, its one dependent among the twins, carry the cfg.
+`-c1-control` removes Root acquisition's retained-entry hook (site 0x0103); only the bank root
+depends on Root.
 """
 
 C1_CFG = "xm1_c1"
@@ -69,6 +71,7 @@ _LENS_DETECT_RLIBS = [
 C1_FLAVOURS = {
     "-c1": struct(cfgs = [], rlibs = C1_RLIBS),
     "-c1-lens-detect": struct(cfgs = ["xm1_c1_lens_detect"], rlibs = _LENS_DETECT_RLIBS),
+    "-c1-control": struct(cfgs = ["xm1_c1_control_no_acquisition_enter"], rlibs = ["//replacement/saclac/root:root"]),
 }
 
 def c1_flavours(label):
