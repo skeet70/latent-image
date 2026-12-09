@@ -117,14 +117,20 @@ pub extern "C" fn xm1_saclac_driver() -> ! {
     // The exception-record demonstration (`-c1-fault`, never shipped). The emulator stops on an
     // undefined instruction (UC_ERR_INSN_INVALID) and raises no alignment fault, and the stagers'
     // walkers refuse `udf`, `bkpt`, `svc` and coprocessor 6, so this enters a prefetch abort the
-    // way the core does: IFSR = 2 (debug event) and IFAR = the spinning instruction below, Abort
+    // way the core does: IFSR = 2 (debug event) and IFAR = the instruction after the entry, Abort
     // mode with the task's CPSR in SPSR and that address + 4 in LR, then image 4's prefetch-abort
     // handler `0x61c73c` (vector slot 0x2c). Stock's handler, dispatcher, the trace hook and stock's
-    // report then run unchanged.
+    // report run unchanged. Stock's terminal shutdown poll stops the emulator (no SPI route), so
+    // the demo sets loader A's resume gate `g_exception_resume` 0x4004f10c (x70view c44204c8c1;
+    // dispatcher bytes 0x40d18/0x40d1c) around the entry: the dispatcher restores the frame and
+    // returns to that instruction, which clears the gate again, and the boot goes on to attach.
     #[cfg(xm1_c1_fault_control)]
-    // SAFETY: deliberately faulting; stock's dispatcher takes it and does not return here.
+    // SAFETY: deliberately faulting; the dispatcher resumes at label 2 with every register restored.
     unsafe {
         core::arch::asm!(
+            "ldr r3, 3f",
+            "mov r0, #1",
+            "str r0, [r3]",
             "mov r0, #2",
             "mcr p15, 0, r0, c5, c0, 1",
             "adr r1, 2f",
@@ -136,8 +142,10 @@ pub extern "C" fn xm1_saclac_driver() -> ! {
             "add lr, r1, #4",
             "ldr pc, 1f",
             "1: .word 0x0061c73c",
-            "2: b 2b",
-            out("r0") _, out("r1") _, out("r2") _, out("lr") _,
+            "3: .word 0x4004f10c",
+            "2: mov r0, #0",
+            "str r0, [r3]",
+            out("r0") _, out("r1") _, out("r2") _, out("r3") _, out("lr") _,
         )
     };
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
