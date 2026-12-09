@@ -3,7 +3,7 @@
 -- `fixture.rs` wrote with the crate's own host writer, laid into synthetic `read-ram` captures.
 module Main (main) where
 
-import Control.Monad (unless, when)
+import Control.Monad (forM, unless, when)
 import Data.Aeson (Value (..), eitherDecodeStrict', encode, toJSON)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
@@ -11,7 +11,10 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
 import Data.Bits (shiftR, (.&.))
+import Data.Either (isLeft)
 import Data.IORef
+import Data.List (isInfixOf)
+import qualified Data.Map.Strict as M
 import qualified Data.Vector as V
 import Data.Word (Word32)
 import qualified Emulation.Sha256 as S
@@ -40,37 +43,47 @@ parsed rows = either error id (F.parseSymbols (symbolsText rows))
 le32 :: Word32 -> B.ByteString
 le32 v = B.pack [fromIntegral (v `shiftR` (8 * i) .&. 0xff) | i <- [0 .. 3]]
 
--- | The bytes a camera running this trace image would return for each window.
+-- | The bytes a camera running this trace image would return for a window: synthetic stock state
+-- around the trace (flag 1, the SD route; no lens; a boot log of counter and code pairs).
 content :: B.ByteString -> Window -> B.ByteString
 content trace w = B.take (windowBytes w) (B.drop offset region)
   where
     (regionBase, region) = case windowRole w of
       Flag -> (flagAddress, le32 1)
+      Lens "detect-input" -> (0x00828230, B.pack [2, 0, 0, 0])
+      Lens _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       BankRecord -> (0x00aca400, B.concat (map le32 [FL.recordMagic, 0x00aca400, 0x0011b6a8, 0xdeadbeef, 0x5ca1ab1e, 0x00be5aa8, 0x00bf1640, 0]))
       HaltRecord "rb_unit_halt_record" -> (0x00bdf8c0, le32 0x4c484252 <> B.replicate 16 0)
       HaltRecord _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       HeapBreak -> (heapBreakAddress, le32 0x00a00000)
-      BootLog -> (bootLogAddress, B.replicate bootLogBytes 0)
+      BootLogControl -> (bootLogControlAddress, B.concat (map le32 [bootLogAddress, 4, 18]))
+      BootLog -> (bootLogAddress, B.concat (map le32 [0x1234, 0x01000000, 0x1290, 0x02000000]) <> B.replicate (bootLogBytes - 16) 0)
       LogHeader -> (logStoreAddress, C.pack "syslog Ver 2.3" <> B.replicate 14 0 <> B.pack [0xfc, 0x1f, 0x33, 0x03] <> B.replicate 20 0)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
       _ -> (0x40bf0000, trace)
     offset = fromIntegral (windowAddress w - regionBase)
 
--- | A read-ram output directory holding pass 0 of the windows `keep` admits, journaled.
-capture :: FilePath -> B.ByteString -> [Window] -> (Window -> Bool) -> IO FilePath
-capture directory trace windows keep = do
+-- | One pass of a read-ram output directory for the plan `given` (journal indices are positions in
+-- it), holding the windows `keep` admits, each with the bytes `bytesFor` gives.
+capturePass :: FilePath -> Int -> [Window] -> (Window -> B.ByteString) -> (Window -> Bool) -> IO ()
+capturePass directory pass given bytesFor keep = do
   createDirectoryIfMissing True (directory </> "ram")
-  lines' <- mapM write (filter keep windows)
-  B.writeFile (directory </> "journal.v1") (B.concat lines')
-  pure directory
+  lines' <- forM [(i, w) | (i, w) <- zip [0 :: Int ..] given, keep w] $ \(i, w) -> do
+    let bytes = bytesFor w
+    B.writeFile (directory </> captureName pass (windowAddress w)) bytes
+    pure (C.pack (show (1 :: Int, "camera" :: String, "99" :: String, "ram-read" :: String,
+      "pass=" ++ show pass ++ ";index=" ++ show i ++ ";address=" ++ hex8 (windowAddress w) ++ ";length=" ++ show (windowBytes w)
+      ++ ";purpose=" ++ windowPurpose w ++ ";sha256=" ++ S.sha256Hex (S.sha256 bytes)) ++ "\n"))
+  B.appendFile (directory </> "journal.v1") (B.concat lines')
+
+-- | A trace image whose core-0 committed count is one lower, as a header read taken while the last
+-- keep-first write was still in flight.
+behind :: B.ByteString -> B.ByteString
+behind trace = B.take at trace <> le32 (committed - 1) <> B.drop (at + 4) trace
   where
-    write w = do
-      let bytes = content trace w
-      B.writeFile (directory </> captureName 0 (windowAddress w)) bytes
-      pure (C.pack (show (1 :: Int, "camera" :: String, "99" :: String, "ram-read" :: String,
-        "pass=0;index=" ++ show (windowIndex w) ++ ";address=" ++ hex8 (windowAddress w) ++ ";length=" ++ show (windowBytes w)
-        ++ ";purpose=" ++ windowPurpose w ++ ";sha256=" ++ S.sha256Hex (S.sha256 bytes)) ++ "\n"))
+    at = 0x80 + 4
+    committed = sum [fromIntegral (B.index trace (at + i)) * 256 ^ i | i <- [0 .. 3]]
 
 field :: String -> Value -> Value
 field name (Object o) = maybe Null id (KM.lookup (K.fromString name) o)
@@ -79,10 +92,6 @@ field _ _ = Null
 array :: Value -> [Value]
 array (Array a) = V.toList a
 array _ = []
-
-text :: Value -> String
-text (String s) = show s
-text v = show v
 
 main :: IO ()
 main = do
@@ -97,26 +106,36 @@ main = do
   full <- either fail pure (planWindows LogStoreFull symbols)
   header <- either fail pure (planWindows LogStoreHeader symbols)
   let roles = map windowRole full
-  check "the full plan is 644 windows and the header-only plan 115" (length full == 644 && length header == 115)
+      firstOf role = length (takeWhile (/= role) roles)
+  check "the full plan is 650 windows and the header-only plan 121" (length full == 650 && length header == 121)
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
-  check "the flag word comes first, then the trace header through the alias"
-    (take 3 [(windowRole w, windowAddress w) | w <- full] == [(Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8)])
-  let firstOf role = length (takeWhile (/= role) roles)
+  check "the flag word comes first, then the trace header through the alias, then the lens state"
+    (take 8 [(windowRole w, windowAddress w) | w <- full] ==
+      [ (Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8), (Lens "bf54", 0x009504d4), (Lens "bf88", 0x00950508)
+      , (Lens "ui-flags", 0x0094f8bc), (Lens "lens-driver", 0x0095e1d0), (Lens "detect-input", 0x00828230) ])
   check "halt records, counters, keep-first, wrapping, then the log store, in that order"
     (firstOf (HaltRecord "rb_unit_halt_record") < firstOf (Counters 0) && firstOf (Counters 1) < firstOf (KeepFirst 0)
       && firstOf (KeepFirst 1) < firstOf (Wrapping 0) && firstOf (Wrapping 1) < firstOf StatusAgain
-      && firstOf StatusAgain < firstOf LogHeader && last roles == LogSlots)
+      && firstOf StatusAgain < firstOf BootLogControl && firstOf BootLog < firstOf LogHeader && last roles == LogSlots)
   check "the bank record is the 32 bytes below __fixed_body_start"
     ([(windowAddress w, windowBytes w) | w <- full, windowRole w == BankRecord] == [(0x00aca400, 32)])
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap length (matchPlan symbols (renderPlan header)) == Right 115
-      && either (const True) (const False) (matchPlan (parsed (map (\(a, s, n) -> if n == "rb_heap_halt_record" then (a + 4, s, n) else (a, s, n)) imageSymbols)) (renderPlan full)))
-  let refuses rows = either (const True) (const False) (planWindows LogStoreFull (parsed rows))
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 121
+      && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
+  let refuses rows = isLeft (planWindows LogStoreFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
   check "a missing halt record is refused" (refuses (filter (\(_, _, n) -> n /= "rb_heap_halt_record") imageSymbols))
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
+  resume <- either fail pure (resumePlan 40 full)
+  let identity = [windowIndex w | w <- resume, windowIndex w < 40]
+  check "a resume plan re-reads the trace header, both cores' first keep-first windows and the boot log, then window 40 on"
+    (identity == filter (< 40) [1, 2, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog]
+      && [windowIndex w | w <- resume, windowIndex w >= 40] == [40 .. length full - 1])
+  check "the decoder recognises a resume plan and where it starts"
+    (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 40))
+  check "a resume plan outside the plan is refused" (isLeft (resumePlan (length full) full))
 
   -- Resolution data: one function-range row per synthetic target and one shim row.
   let ranges = C.unlines [C.intercalate "\t" ["range", "kernel0", "text", C.pack (hex8 start), "0", C.pack (show size), "00", C.pack name] | (start, size, name) <-
@@ -131,30 +150,38 @@ main = do
     , ",\"evidence\":[{\"kind\":\"retained-entry\",\"requirement\":\"synthetic\",\"retained_targets\":[7516432]}]"
     , ",\"predicates\":{\"caller_closure\":\"unestablished\",\"same_image_comparison\":\"unestablished\",\"direct_owned_api\":\"unestablished\"}}]}" ]))
   resolution <- loadResolution rangesPath root Nothing
-  let decodeIn name trace keep = do
-        directory <- capture (scratch </> name) trace full keep
-        captured <- readCapture directory 0 full
-        either (\e -> error (name ++ ": " ++ e)) pure (decodeCapture resolution symbols full captured)
+  let source name given passes = do
+        let directory = scratch </> name
+        mapM_ (\(pass, bytesFor, keep) -> capturePass directory pass given bytesFor keep) passes
+        match <- either fail pure (matchPlan symbols (renderPlan given))
+        readSource directory match
+      decodeWith sources = decodeSources resolution symbols full 0 sources
+      decodeIn name trace keep = do
+        s <- source name full [(0, content trace, keep)]
+        either (\e -> fail (name ++ ": " ++ e)) pure (decodeWith [s])
       kinds core d = [eventKind e | e <- decodedEvents d, eventCore e == core]
       json = decodedJson
 
   -- The emulator's route, whole.
   emulator <- decodeIn "emulator" emulatorTrace (const True)
   check "a whole capture misses no window" (null (decodedMissing emulator))
-  check "core 0's records decode in order"
-    (kinds 0 emulator == ["milestone", "retained-enter", "retained-return", "peer-post", "retained-enter", "retained-return", "kernel-post", "milestone"])
-  check "core 1's records decode in order" (kinds 1 emulator == ["retained-enter", "retained-return", "milestone"])
+  check "core 0's records decode in order, the initialisation record first"
+    (kinds 0 emulator == ["milestone", "milestone", "retained-enter", "retained-return", "peer-post", "retained-enter", "retained-return", "kernel-post", "milestone"])
+  check "core 1's records decode in order" (kinds 1 emulator == ["milestone", "retained-enter", "retained-return", "milestone"])
+  check "each core's ring opens with its initialisation record"
+    (and [ take 1 [(eventInterface e, eventWords e) | e <- decodedEvents emulator, eventCore e == core] == [("milestone trace-init", (0, fromIntegral core))] | core <- [0, 1 :: Int] ])
   enter <- case [e | e <- decodedEvents emulator, eventKind e == "retained-enter"] of
     e : _ -> pure e
     [] -> fail "no retained entry decoded"
-  let enterJson = toJSON enter
-  check "a retained target resolves to its function range" (text (field "name" (field "function" (field "target" enterJson))) == show ("kernel_task_create" :: String))
+  check "a retained target resolves to its function range" (field "name" (field "function" (field "target" (toJSON enter))) == String "kernel_task_create")
   check "kernel entries and owned counters decode per core"
     ([(counterCore c, counterIndex c, counterValue c) | c <- decodedCounters emulator] == [(0, 5, 3), (0, 384, 10)])
   let ej = json emulator
   check "the bank record and flag decode" (field "preloaded_flag" ej == Number 1 && field "magic_ok" (field "bank_record" ej) == Bool True)
   check "the trace build id matches the bank record's" (field "build_id_matches_bank_record" (field "trace" ej) == Bool True)
   check "the clock provenance decodes" (field "source" (field "clock" (field "trace" ej)) == String "TK0W")
+  check "the lens state decodes" (field "detect_debounced" (field "lens" ej) == Number 0 && field "bf54" (field "lens" ej) == Number 0)
+  check "the boot log is labelled by route" (field "route" (field "boot_log" ej) == String "sd" && field "writer" (field "boot_log" ej) /= Null)
   check "the log store header decodes" (field "capacity" (field "log_store" ej) == Number 0x1ffc && field "nonzero_slots" (field "log_store" ej) == Number 1)
 
   -- The body's run, its panic and shim resolution.
@@ -163,7 +190,7 @@ main = do
       heap = [toJSON e | e <- decodedEvents body, eventKind e == "retained-enter", fst (eventWords e) == 0x0072b110]
   check "a retained target resolves to its shim row" (map (field "shim_rows" . field "target") heap == [Array (V.fromList [String "fixture-01"])])
   check "the panic record decodes with its location"
-    (map (field "location") (array (field "panic" (field "trace" bj))) == [String "0x0000beef"])
+    ([field "location" p | c <- array (field "captures" (field "trace" bj)), p <- array (field "panic" c)] == [String "0x0000beef"])
 
   -- A capture that stops early: named windows missing, what was read still decodes.
   early <- decodeIn "early" bodyTrace ((< 3) . windowIndex)
@@ -176,12 +203,44 @@ main = do
   check "without the status re-read, wrapping records are marked unbracketed"
     (not (null [e | e <- decodedEvents noBracket, eventRing e == "wrapping"]) && all (\e -> eventRing e /= "wrapping" || not (eventTrusted e)) (decodedEvents noBracket))
 
+  -- A keep-first slot at or above the committed count the header read is not taken on that pass.
+  let lastCore0 = length [() | e <- decodedEvents emulator, eventCore e == 0] - 1
+      headBehind w = if windowRole w == TraceHead then content (behind emulatorTrace) w else content emulatorTrace w
+      core0 d = [(eventIndex e, eventTrusted e) | e <- decodedEvents d, eventCore e == 0]
+  unconfirmed <- source "unconfirmed" full [(0, headBehind, const True)]
+  confirmed <- source "confirmed" full [(0, headBehind, const True), (1, content emulatorTrace, const True)]
+  check "a slot above the committed count is reported unconfirmed"
+    (fmap (lookup (toInteger lastCore0) . core0) (decodeWith [unconfirmed]) == Right (Just False))
+  check "the next pass confirms it once its header covers it"
+    (fmap (lookup (toInteger lastCore0) . core0) (decodeWith [confirmed]) == Right (Just True))
+
   -- Past both rings: keep-first holds the first 384, wrapping the newest that the read can trust.
   overflow <- decodeIn "overflow" overflowTrace (const True)
   let wrapping = [(eventIndex e, fst (eventWords e)) | e <- decodedEvents overflow, eventRing e == "wrapping"]
-  check "keep-first keeps the first 384 records" ([fst (eventWords e) | e <- decodedEvents overflow, eventRing e == "keep-first"] == [0 .. 383])
-  check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 384 + fromIntegral i) | i <- [45 .. 299]])
-  check "the gap counts the wrapping records lost" ([(gapCore g, gapKeepFull g, gapWrappingLost g) | g <- decodedGaps overflow, gapCore g == 1] == [(1, True, 45)])
+      kept = [fst (eventWords e) | e <- decodedEvents overflow, eventCore e == 1, eventRing e == "keep-first"]
+  check "keep-first keeps the initialisation record and the first 383 records" (kept == 0 : [0 .. 382])
+  check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 383 + fromIntegral i) | i <- [46 .. 300]])
+  check "the gap counts the wrapping records lost" ([(gapCore g, gapKeepFull g, gapWrappingLost g) | g <- decodedGaps overflow, gapCore g == 1] == [(1, True, 46)])
+
+  -- Two attaches of one boot: the first stops at window 40, the second reads the resume plan.
+  first <- source "attach-1" full [(0, content overflowTrace, (< 40) . windowIndex)]
+  second <- source "attach-2" resume [(0, content overflowTrace, const True)]
+  let strip d = [(eventCore e, eventRing e, eventIndex e, eventWords e, eventTrusted e) | e <- decodedEvents d]
+  case decodeWith [first, second] of
+    Left e -> check ("two attaches of one boot merge: " ++ e) False
+    Right mergedDecode -> do
+      check "two attaches of one boot merge into the whole capture's records"
+        (null (decodedMissing mergedDecode) && strip mergedDecode == strip overflow)
+      check "each window names the capture it came from"
+        (M.toList (decodedSources mergedDecode) == [(i, if i < 40 then 0 else 1) | i <- [0 .. length full - 1]])
+      check "the merge states what tied the captures to one boot"
+        (any (("initialisation record" `isInfixOf`) . show) (array (field "same_boot" (json mergedDecode))))
+  otherBoot <- source "attach-other-boot" resume [(0, content emulatorTrace, const True)]
+  check "captures of different boots are refused"
+    (either ("different images or boots" `isInfixOf`) (const False) (decodeWith [first, otherBoot]))
+  headless <- source "attach-headless" resume [(0, content overflowTrace, (/= TraceHead) . windowRole)]
+  check "a capture without the trace header cannot be merged"
+    (either ("cannot be tied" `isInfixOf`) (const False) (decodeWith [first, headless]))
 
   -- Compare, through the decoded JSON documents.
   let roundTrip d = either error id (eitherDecodeStrict' (L.toStrict (encode (json d)))) :: Run

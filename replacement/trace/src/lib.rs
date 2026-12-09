@@ -7,10 +7,19 @@
 //! No locks and no allocation; every entry point is callable from interrupt context.
 //!
 //! The two cores' L1 data caches are not coherent (`replacement/embassy_platform/src/platform.rs`),
-//! so on the camera every access goes through the bit-30 uncached alias, which boot-ROM MPU region 2
-//! maps normal, shareable and non-cacheable (E-XM1-MPU-BOOT-RECORD-150). Claims use `ldrex`/`strex`
-//! (`compare_exchange_weak`) with at most [`ATTEMPTS`] tries; an exhausted claim drops the event and
-//! counts it. Rings and counters are per core, so no claim relies on a cross-core monitor.
+//! so on the camera every access goes through the bit-30 alias. Boot record 1 (`boot-40048.bin`,
+//! E-XM1-MPU-BOOT-RECORD-150) maps it as MPU region 1: base `0x40000000`, 1 GiB, access `0x30c`,
+//! normal non-cacheable shareable (`0x19fc..0x1a0c`, through the region writer `0x1a84`). The reset
+//! path calls that setter at `0x1830` after the CP14 identity test at `0x1820..0x182c`, so it is
+//! the path both cores take [INFERENCE from the identity branch; core 1's execution is not traced].
+//! On the SD route the record runs patched, and no patch word of `recovery/SdRamImage.hs`
+//! (`0x1cb8`, `0x1d4c`, `0x1d58`, `0x1d5c`, `0x1f5c`; `0x20` in the FujiMod comparison only) falls
+//! in the setter or its literals `0x19e4..0x1ae7`. Body B's region registers have never been read:
+//! this is static evidence.
+//!
+//! Rings and counters are per core, so only same-core atomicity is needed: the entry points mask IRQ
+//! and FIQ around each write and use plain loads and stores, no exclusives (architect brief §5.2).
+//! [`Trace`]'s methods require that no other writer of the same core runs during the call.
 
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
@@ -27,8 +36,6 @@ pub const KEEP_FIRST: usize = 384;
 pub const WRAPPING: usize = 256;
 pub const COUNTERS: usize = 512;
 pub const HALT_RECORDS: usize = 6;
-/// Exclusive attempts per claim or increment before the event is dropped and counted.
-pub const ATTEMPTS: usize = 4;
 /// Kernel-entry counters per domain: index `domain * SERVICE_ENTRIES + entry`.
 pub const SERVICE_ENTRIES: u16 = 192;
 /// Owned counters follow the two domains' kernel-entry counters.
@@ -92,6 +99,9 @@ pub mod context {
 
 /// Milestone ids; bit `id` of a core's milestone word records that it was reached.
 pub mod milestone {
+    /// Written into both cores' keep-first rings by the initialisation, word 1 the core, so a ring
+    /// holding only this record means no hook ran there.
+    pub const TRACE_INIT: u32 = 0;
     pub const BANK_ENTRY: u32 = 1;
     pub const ROOT_ENABLE: u32 = 2;
     pub const FIRST_FRAME_SUBMITTED: u32 = 3;
@@ -166,13 +176,15 @@ pub struct HaltRecord {
     pub bytes: u32,
 }
 
-/// What `init` writes besides the clock provider.
+/// What the initialisation writes besides the clock provider.
 #[derive(Clone, Copy, Debug)]
 pub struct Setup<'a> {
     /// The plain-view address of the structure.
     pub base: u32,
     pub build_id: u32,
     pub clock: ClockProvenance,
+    /// The clock at initialisation, stamped on the initialisation records.
+    pub now: u32,
     /// At most [`HALT_RECORDS`]; the rest are not referenced.
     pub halt_records: &'a [HaltRecord],
 }
@@ -181,10 +193,6 @@ pub struct Setup<'a> {
 pub enum Placement {
     KeepFirst(u32),
     Wrapping(u32),
-    /// Another writer of this core held the wrapping ring.
-    Contended,
-    /// Every exclusive attempt failed.
-    Lost,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -258,26 +266,27 @@ struct Header {
     core_stride: AtomicU32,
     halt_count: AtomicU32,
     halts: [[AtomicU32; 2]; HALT_RECORDS],
-    reserved: [AtomicU32; 3],
+    /// The clock at initialisation: with the initialisation records, what ties captures to one boot.
+    init_clock: AtomicU32,
+    reserved: [AtomicU32; 2],
 }
 
 #[repr(C)]
 struct Status {
+    /// Raised before a keep-first slot is written; `keep_committed` follows once its kind is stored.
     keep_claimed: AtomicU32,
     keep_committed: AtomicU32,
     /// Records diverted from a full keep-first ring.
     keep_dropped: AtomicU32,
     /// Absolute count of wrapping-ring records written.
     wrap_written: AtomicU32,
+    /// 1 while a wrapping slot is being written.
     wrap_active: AtomicU32,
-    wrap_contended: AtomicU32,
-    claim_lost: AtomicU32,
-    counter_lost: AtomicU32,
     milestones: AtomicU32,
     panics: AtomicU32,
-    /// Records and counts core 1 dropped because the header was not yet written.
+    /// Events core 1 dropped before the header existed; core 0's cache clean can overwrite it.
     pre_init_dropped: AtomicU32,
-    reserved: [AtomicU32; 5],
+    reserved: [AtomicU32; 8],
 }
 
 #[repr(C)]
@@ -308,46 +317,12 @@ pub struct Trace<const K: usize, const W: usize, const C: usize> {
     cores: [Rings<K, W, C>; CORES],
 }
 
-/// A saturating increment with at most [`ATTEMPTS`] exclusive tries; false when every try failed.
-fn saturating_increment(cell: &AtomicU32) -> bool {
-    for _ in 0..ATTEMPTS {
-        let value = cell.load(Ordering::Relaxed);
-        if value == u32::MAX {
-            return true;
-        }
-        if cell.compare_exchange_weak(value, value + 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-            return true;
-        }
+/// A saturating increment by plain load and store; the caller is the cell's only writer.
+fn saturating_increment(cell: &AtomicU32) {
+    let value = cell.load(Ordering::Relaxed);
+    if value != u32::MAX {
+        cell.store(value + 1, Ordering::Relaxed);
     }
-    false
-}
-
-fn set_bits(cell: &AtomicU32, bits: u32) {
-    for _ in 0..ATTEMPTS {
-        let value = cell.load(Ordering::Relaxed);
-        if value & bits == bits || cell.compare_exchange_weak(value, value | bits, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-            return;
-        }
-    }
-}
-
-enum Claim {
-    Got(u32),
-    Full,
-    Lost,
-}
-
-fn claim_below(cell: &AtomicU32, capacity: u32) -> Claim {
-    for _ in 0..ATTEMPTS {
-        let value = cell.load(Ordering::Relaxed);
-        if value >= capacity {
-            return Claim::Full;
-        }
-        if cell.compare_exchange_weak(value, value + 1, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-            return Claim::Got(value);
-        }
-    }
-    Claim::Lost
 }
 
 impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
@@ -361,9 +336,6 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             keep_dropped: AtomicU32::new(0),
             wrap_written: AtomicU32::new(0),
             wrap_active: AtomicU32::new(0),
-            wrap_contended: AtomicU32::new(0),
-            claim_lost: AtomicU32::new(0),
-            counter_lost: AtomicU32::new(0),
             milestones: AtomicU32::new(0),
             panics: AtomicU32::new(0),
             pre_init_dropped: AtomicU32::new(0),
@@ -399,6 +371,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
                 core_stride: AtomicU32::new(0),
                 halt_count: AtomicU32::new(0),
                 halts: [const { [AtomicU32::new(0), AtomicU32::new(0)] }; HALT_RECORDS],
+                init_clock: AtomicU32::new(0),
                 reserved: zeros(),
             },
             status: [STATUS, STATUS],
@@ -407,7 +380,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         }
     }
 
-    /// Writes the header, the magic last. Records already written are kept.
+    /// Writes the header and one `TRACE_INIT` milestone into each core's ring, then the magic. No
+    /// writer of either core may run during the call; records already written are kept.
     pub fn initialize(&self, setup: &Setup<'_>) {
         let header = &self.header;
         header.schema.store(SCHEMA, Ordering::Relaxed);
@@ -427,9 +401,13 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         header.core_stride.store(core::mem::size_of::<Rings<K, W, C>>() as u32, Ordering::Relaxed);
         let halts = &setup.halt_records[..setup.halt_records.len().min(HALT_RECORDS)];
         header.halt_count.store(halts.len() as u32, Ordering::Relaxed);
+        header.init_clock.store(setup.now, Ordering::Relaxed);
         for (cell, halt) in header.halts.iter().zip(halts) {
             cell[0].store(halt.address, Ordering::Relaxed);
             cell[1].store(halt.bytes, Ordering::Relaxed);
+        }
+        for core in 0..CORES {
+            self.milestone(core, setup.now, context::UNKNOWN, milestone::TRACE_INIT, core as u32);
         }
         fence(Ordering::Release);
         header.magic.store(MAGIC, Ordering::Relaxed);
@@ -441,45 +419,20 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         let status = &self.status[core];
         let rings = &self.cores[core];
         let kind = record.kind & 0x7f;
-        match claim_below(&status.keep_claimed, K as u32) {
-            Claim::Got(index) => {
-                let slot = &rings.keep[index as usize];
-                slot.fill(&record);
-                fence(Ordering::Release);
-                slot.kind.store(kind, Ordering::Relaxed);
-                saturating_increment(&status.keep_committed);
-                Placement::KeepFirst(index)
-            }
-            Claim::Full => {
-                saturating_increment(&status.keep_dropped);
-                self.write_wrapping(status, rings, record, kind)
-            }
-            Claim::Lost => {
-                saturating_increment(&status.claim_lost);
-                Placement::Lost
-            }
+        let claimed = status.keep_claimed.load(Ordering::Relaxed);
+        if (claimed as usize) < K {
+            status.keep_claimed.store(claimed + 1, Ordering::Relaxed);
+            fence(Ordering::Release);
+            let slot = &rings.keep[claimed as usize];
+            slot.fill(&record);
+            fence(Ordering::Release);
+            slot.kind.store(kind, Ordering::Relaxed);
+            status.keep_committed.store(claimed + 1, Ordering::Release);
+            return Placement::KeepFirst(claimed);
         }
-    }
-
-    fn write_wrapping(&self, status: &Status, rings: &Rings<K, W, C>, record: Record, kind: u8) -> Placement {
-        let mut taken = false;
-        for _ in 0..ATTEMPTS {
-            match status.wrap_active.compare_exchange_weak(0, 1, Ordering::Acquire, Ordering::Relaxed) {
-                Ok(_) => {
-                    taken = true;
-                    break;
-                }
-                Err(0) => {}
-                Err(_) => {
-                    saturating_increment(&status.wrap_contended);
-                    return Placement::Contended;
-                }
-            }
-        }
-        if !taken {
-            saturating_increment(&status.claim_lost);
-            return Placement::Lost;
-        }
+        saturating_increment(&status.keep_dropped);
+        status.wrap_active.store(1, Ordering::Relaxed);
+        fence(Ordering::Release);
         let index = status.wrap_written.load(Ordering::Relaxed);
         let slot = &rings.wrap[index as usize % W];
         slot.kind.store(0, Ordering::Relaxed);
@@ -494,11 +447,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
 
     /// Adds one to `core`'s counter `index`, saturating; an index past the table is ignored.
     pub fn count(&self, core: usize, index: u16) {
-        let core = core % CORES;
-        if let Some(counter) = self.cores[core].counters.get(index as usize) {
-            if !saturating_increment(counter) {
-                saturating_increment(&self.status[core].counter_lost);
-            }
+        if let Some(counter) = self.cores[core % CORES].counters.get(index as usize) {
+            saturating_increment(counter);
         }
     }
 
@@ -509,7 +459,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     /// Records milestone `id` and sets its bit in the core's milestone word.
     pub fn milestone(&self, core: usize, clock: u32, context: u8, id: u32, argument: u32) -> Placement {
         if id < 32 {
-            set_bits(&self.status[core % CORES].milestones, 1 << id);
+            let cell = &self.status[core % CORES].milestones;
+            cell.store(cell.load(Ordering::Relaxed) | 1 << id, Ordering::Relaxed);
         }
         self.write(core, Record { clock, site: 0, kind: Kind::Milestone as u8, context, words: [id, argument] })
     }
@@ -533,23 +484,22 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         self.write(core, Record { clock, site: 0, kind: Kind::Panic as u8, context: task, words: [pc, lr] });
     }
 
-    /// Calls `accept` with every record of `core` a concurrent reader may trust: the keep-first ring in
-    /// index order, then the wrapping ring by absolute index. A wrapping slot is accepted only when its
-    /// write finished before the first read of the written count and no later write to that slot had
-    /// begun by the second; `active` read between two equal counts rules out a write of index `after`.
+    /// Calls `accept` with every record of `core` a reader on another core may trust: keep-first
+    /// slots below the committed count read first, in index order, then the wrapping ring by absolute
+    /// index. A wrapping slot is accepted only when its write finished before the first read of the
+    /// written count and no later write to that slot had begun by the second; `active` read between two
+    /// equal counts rules out a write of index `after`.
     pub fn read(&self, core: usize, mut accept: impl FnMut(Entry)) {
         let core = core % CORES;
         let status = &self.status[core];
         let rings = &self.cores[core];
-        let claimed = status.keep_claimed.load(Ordering::Acquire).min(K as u32);
-        for index in 0..claimed {
+        let committed = status.keep_committed.load(Ordering::Acquire).min(K as u32);
+        for index in 0..committed {
             let slot = &rings.keep[index as usize];
             let kind = slot.kind.load(Ordering::Relaxed);
-            if kind == 0 {
-                continue;
+            if kind != 0 {
+                accept(Entry { ring: Ring::KeepFirst, index, record: slot.load(kind) });
             }
-            fence(Ordering::Acquire);
-            accept(Entry { ring: Ring::KeepFirst, index, record: slot.load(kind) });
         }
         let before = status.wrap_written.load(Ordering::Acquire);
         let copies: [(u8, Record); W] = core::array::from_fn(|position| {
@@ -587,11 +537,11 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         ] {
             put(&word(cell));
         }
-        h.halts.iter().flatten().chain(&h.reserved).for_each(|cell| put(&word(cell)));
+        h.halts.iter().flatten().chain([&h.init_clock]).chain(&h.reserved).for_each(|cell| put(&word(cell)));
         for s in &self.status {
             for cell in [
-                &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.wrap_contended,
-                &s.claim_lost, &s.counter_lost, &s.milestones, &s.panics, &s.pre_init_dropped,
+                &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.milestones,
+                &s.panics, &s.pre_init_dropped,
             ] {
                 put(&word(cell));
             }
@@ -633,13 +583,13 @@ pub fn wrapping_accepted(before: u32, reached: u32, capacity: u32) -> core::ops:
     first as u32..before
 }
 
-// ---- The entry points hooks call. ----
+// ---- The entry points hooks call. On the host they are not masked: callers serialize per core. ----
 
 mod target;
 #[cfg(target_arch = "arm")]
 pub use target::registers;
 pub use target::{current_core, mode_context, XM1_TRACE};
-use target::{clock, ready, trace};
+use target::{clock, masked, ready, trace};
 
 /// What the bank supplies, at link time, through `xm1_trace_config`.
 #[derive(Clone, Copy, Debug)]
@@ -660,10 +610,13 @@ pub fn record(site: u16, kind: Kind, context: u8, a: u32, b: u32) {
 }
 
 fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {
-    let core = current_core();
-    if ready(core) {
-        trace().write(core, Record { clock: clock(), site, kind, context: resolve(context), words: [a, b] });
-    }
+    let context = resolve(context);
+    masked(|| {
+        let core = current_core();
+        if ready(core) {
+            trace().write(core, Record { clock: clock(), site, kind, context, words: [a, b] });
+        }
+    });
 }
 
 pub fn retained_enter(site: u16, context: u8, target: u32, return_address: u32) {
@@ -703,24 +656,31 @@ pub fn completion_timeout(site: u16, context: u8, operation: u32, waited: u32) {
 }
 
 pub fn milestone(id: u32, argument: u32) {
-    let core = current_core();
-    if ready(core) {
-        trace().milestone(core, clock(), mode_context(), id, argument);
-    }
+    let context = mode_context();
+    masked(|| {
+        let core = current_core();
+        if ready(core) {
+            trace().milestone(core, clock(), context, id, argument);
+        }
+    });
 }
 
 pub fn count(counter: u16) {
-    let core = current_core();
-    if ready(core) {
-        trace().count(core, counter);
-    }
+    masked(|| {
+        let core = current_core();
+        if ready(core) {
+            trace().count(core, counter);
+        }
+    });
 }
 
 /// Fills the executing core's panic record and writes a `Panic` record; the caller then spins.
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
-    let core = current_core();
-    if ready(core) {
-        trace().panic(core, clock(), resolve(task as u8), pc, lr, location);
-    }
+    let task = resolve(task as u8);
+    masked(|| {
+        let core = current_core();
+        if ready(core) {
+            trace().panic(core, clock(), task, pc, lr, location);
+        }
+    });
 }
-
