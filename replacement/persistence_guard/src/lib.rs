@@ -349,3 +349,9 @@ mod target;
 
 #[cfg(test)]
 mod tests;
+
+// `CHARGER_RETURN`: the one charger write C1 lets through is stock's stop path:
+// `flash_stop_trickle_charge` 0x6b4fa8, reached on entering playback, writes the charger output pin
+// off at 0xfff891c0 (0x6b4fc0/0x6b4fd0). It is in the safe direction and expected in traces. Under
+// the refusal the strobe state stays at 9 (polling) for the whole session. (Kept at the end of the
+// file so no panic location above moves.)

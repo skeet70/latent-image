@@ -21,7 +21,7 @@ const COMMAND_FLAGS: StockAddress = StockAddress(0x169cf24);
 const FAULT: u32 = 0xf46c20;
 
 /// The cyclic wake post 0x3b4b.
-#[cfg(saclac_wrong_driver_playback)]
+#[cfg(any(saclac_wrong_driver_playback, xm1_c1))]
 const CYCLIC_WAKE: u32 = 0x4b;
 /// Above the 81 receives the boot leaves and below the playback window's 143.
 #[cfg(saclac_wrong_driver_playback)]
@@ -96,7 +96,7 @@ impl crate::driver::Ports for DriverPorts {
                 return;
             }
         }
-        xm1_saclac_router(event.code(), u32::MAX);
+        #[cfg(xm1_c1)] if event.code() == CYCLIC_WAKE { xm1_trace::refresh_stack_marks(); } xm1_saclac_router(event.code(), u32::MAX);
     }
 
     fn fault(&mut self) { call3(FAULT, 0, 0, 0); }

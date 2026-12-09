@@ -150,12 +150,20 @@ emptyResolution = Resolution M.empty M.empty M.empty M.empty []
 
 -- | The decomp index's function-range rows (`//build-support:xm1-decomp-index` TSV), every
 -- `replacement/*/shims.json` under a repository root, and optionally the variant's site table
--- (`replacement/saclac/c1-sites.json`: `{"sites": [...], "counters": [...]}`).
-loadResolution :: FilePath -> FilePath -> Maybe FilePath -> IO Resolution
-loadResolution rangesPath root sitesPath = do
+-- (`replacement/saclac/c1-sites.json`: `{"sites": [...], "counters": [...]}`). A counter target is
+-- a `0x` address or an owned symbol's name, resolved in `symbols` (exactly one row).
+loadResolution :: [F.Symbol] -> FilePath -> FilePath -> Maybe FilePath -> IO Resolution
+loadResolution symbols rangesPath root sitesPath = do
   ranges <- B.readFile rangesPath >>= either fail pure . R.parseFunctionRanges
   units <- SC.loadUnits root
   SiteTable siteRows counterRows <- maybe (pure (SiteTable [] [])) SC.readJson sitesPath
+  counters <- either fail pure $ forM counterRows $ \(CounterRow index name target site) -> case target of
+    Just (Left symbol) -> case [F.symbolAddress s | s <- symbols, F.symbolName s == symbol] of
+      [address] -> Right (index, name, Just address, site)
+      [] -> Left ("counter " ++ show index ++ " target " ++ symbol ++ " is not in the symbols")
+      _ -> Left ("counter " ++ show index ++ " target " ++ symbol ++ " has more than one symbol row")
+    Just (Right address) -> Right (index, name, Just address, site)
+    Nothing -> Right (index, name, Nothing, site)
   pure Resolution
     { resolutionFunctions = M.fromList [(R.rangeAddress r, (R.rangeBytes r, R.rangeName r)) | r <- ranges]
     , resolutionShims = M.fromListWith (++)
@@ -163,8 +171,8 @@ loadResolution rangesPath root sitesPath = do
         | unit <- units, row <- SC.unitRows unit, let SC.ShimId shim = SC.rowId row
         , evidence <- SC.rowEvidence row, SC.GuestAddress address <- SC.evidenceTargets evidence ++ SC.evidenceAddresses evidence ]
     , resolutionSites = M.fromList [(site, name) | SiteRow site name <- siteRows]
-    , resolutionCounters = M.fromList [(index, (name, target)) | CounterRow index name target _ <- counterRows]
-    , resolutionBudgets = [(site, index, name) | CounterRow index name _ (Just site) <- counterRows]
+    , resolutionCounters = M.fromList [(index, (name, target)) | (index, name, target, _) <- counters]
+    , resolutionBudgets = [(site, index, name) | (index, name, _, Just site) <- counters]
     }
 
 data SiteTable = SiteTable [SiteRow] [CounterRow]
@@ -180,9 +188,9 @@ instance FromJSON SiteRow where
       Just n | n <= 0xffff -> pure (SiteRow (fromIntegral n) name)
       _ -> fail ("site is not a 16-bit 0x number: " ++ text)
 
--- | One counter of the variant's map: index (0..511), name, the stock function a direct-call stub
--- wraps, and for a budgeted site the record site it counts.
-data CounterRow = CounterRow Int String (Maybe Word32) (Maybe Word16)
+-- | One counter of the variant's map: index (0..511), name, the function a direct-call stub wraps
+-- (a `0x` address, or an owned symbol's name), and for a budgeted site the record site it counts.
+data CounterRow = CounterRow Int String (Maybe (Either String Word32)) (Maybe Word16)
 instance FromJSON CounterRow where
   parseJSON = withObject "counter" $ \o -> do
     index <- o .: "counter"
@@ -192,8 +200,10 @@ instance FromJSON CounterRow where
     when (index < 0 || index >= counterCapacity) (fail ("counter outside 0.." ++ show (counterCapacity - 1) ++ ": " ++ show index))
     target <- case targetText of
       Nothing -> pure Nothing
-      Just text | Just n <- hexNumber text, n <= 0xffffffff -> pure (Just (fromIntegral n))
-      Just text -> fail ("counter target is not a 32-bit 0x number: " ++ text)
+      Just text | Just n <- hexNumber text, n <= 0xffffffff -> pure (Just (Right (fromIntegral n)))
+      Just text@('0' : 'x' : _) -> fail ("counter target is not a 32-bit 0x number: " ++ text)
+      Just "" -> fail "counter target is empty"
+      Just symbol -> pure (Just (Left symbol))
     site <- case siteText of
       Nothing -> pure Nothing
       Just text | Just n <- hexNumber text, n <= 0xffff -> pure (Just (fromIntegral n))
@@ -467,6 +477,8 @@ decodeSources resolution symbols image windows pass sources = do
         bootStamps control logBytes
       exceptionBytes = whole Exceptions
       exceptions = maybe [] parseExceptions exceptionBytes
+      marks = maybe [] (parseMarks . B.drop (marksOffset - exceptionOffset)) exceptionBytes
+      handlerOver = [(core, markUsed m) | (core, m) <- zip [0 :: Int ..] (take coreCount marks), fromIntegral (markUsed m) > handlerAlertBytes]
       rest =
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
@@ -474,7 +486,19 @@ decodeSources resolution symbols image windows pass sources = do
         , "alerts" .= ([ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
             ++ [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
                  ++ " (" ++ show (exceptionCount e) ++ " in all)"
-               | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ])
+               | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
+            ++ [ "HANDLER STACK on core " ++ show core ++ ": " ++ show used ++ " B used of 4096, over the " ++ show handlerAlertBytes ++ " B stop; the session ends"
+               | (core, used) <- handlerOver ])
+        , "stack_marks" .= object
+            [ "read" .= isJust exceptionBytes
+            , "stacks" .= [ object
+                [ "stack" .= markName i, "used_bytes" .= markUsed m, "scans" .= markScans m, "clock" .= markClock m
+                , "capacity_bytes" .= (if i < coreCount then Just handlerStackBytes else Nothing)
+                , "painted" .= (markState m /= 0)
+                , "state" .= hex8 (markState m) ]
+              | (i, m) <- zip [0 ..] marks ]
+            , "handler_stop_bytes" .= handlerAlertBytes
+            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context; state is the handler's painted bytes or the stack's base, 0 before either" :: String) ]
         , "exceptions" .= object
             [ "read" .= isJust exceptionBytes
             , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]

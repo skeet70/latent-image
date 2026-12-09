@@ -7,7 +7,7 @@ const STOCK_STACK_BYTES: u32 = 0x1000;
 pub const STACK_BYTES: u32 = 0x8000;
 const HEAP_START: u32 = 0xa71a00;
 const ALLOCATING: u32 = 1;
-static STACK: AtomicU32 = AtomicU32::new(0);
+pub(crate) static STACK: AtomicU32 = AtomicU32::new(0);
 
 #[cold]
 #[inline(never)]

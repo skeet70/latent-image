@@ -10,7 +10,9 @@ _SOURCES = ["src/c1.rs", "src/driver.rs", "src/engine.rs", "src/heap_break.rs", 
 
 _ARM_DEPS = BANK_ARM_DEPS
 
-C1_SUFFIXES = [suffix for suffix, variant in BANK_VARIANTS.items() if variant.layout == "c1"]
+# The staged C1 banks. `-c1-stubs` (the counting stubs, `wrapped`) is left out: it no longer fits
+# OWNED_FIXED under the c1 shift and does not ship.
+C1_SUFFIXES = [suffix for suffix, variant in BANK_VARIANTS.items() if variant.layout == "c1" and not variant.wrapped]
 
 # The scripts the generated bank script INCLUDEs: the file service's retired extents.
 _BANK_LINK_INCLUDES = [
@@ -174,6 +176,14 @@ layout_files(
             "//replacement/rtos_platform:task43-platform-stack" + suffix,
         ]
     ] + [":saclac-extents"],
+)
+
+# Judging a C1 bank's Root stream: its census sites and the interface compare, both reading the
+# fixed extent of the c1 layout.
+layout_files(
+    name = "c1-root-compare",
+    layout = "c1",
+    srcs = [":saclac-census-sites-c1", ":saclac-interface-compare"],
 )
 
 haskell_binary(
@@ -550,6 +560,24 @@ genrule(
     outs = ["saclac-census-sites.json"],
     cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _CENSUS_IMAGE_FILES]),
     tools = [":saclac-extents"],
+)
+
+# The census sites bound from the C1 banks' links instead (owned posts, callbacks and client calls at
+# their C1 addresses), one file observing -c1 and its wrong-driver-store control as the base file
+# does its images; built through `c1-root-compare` under the c1 layout.
+_C1_CENSUS_IMAGE_FILES = [
+    ":saclac-image" + variant + suffix
+    for variant in ["-c1", "-c1-wrong-driver-store"]
+    for suffix in [".elf", ".bin", ".symbols", ".disasm", ".sections"]
+]
+
+genrule(
+    name = "saclac-census-sites-c1",
+    srcs = ["//emulation:saclac-census-sites", "payload-fields.json", "//replacement/rtos_platform:carriers.json"] + _C1_CENSUS_IMAGE_FILES,
+    outs = ["saclac-census-sites-c1.json"],
+    cmd = "$(location :saclac-extents) census-sites $(location //emulation:saclac-census-sites) $(location payload-fields.json) $@ $(location //replacement/rtos_platform:carriers.json) " + " ".join(["$(location " + label + ")" for label in _C1_CENSUS_IMAGE_FILES]),
+    tools = [":saclac-extents"],
+    target_compatible_with = layout_compatible("c1"),
 )
 
 haskell_library(
