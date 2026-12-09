@@ -483,17 +483,17 @@ haskell_binary(
     [
         genrule(
             name = "engine-stack" + suffix,
-            srcs = ["engine-stack.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
+            srcs = ["engine-stack.json", "c1-transfer-aliases.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
             outs = ["engine-stack%s.json" % suffix],
-            cmd = "$(location :task43-transfer-map) $(location engine-stack.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $@" % (suffix, suffix),
+            cmd = "$(location :task43-transfer-map) $(location engine-stack.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $(location c1-transfer-aliases.json) $@" % (suffix, suffix),
             tools = [":task43-transfer-map"],
         ),
         genrule(
             name = "task43-transfer-table" + suffix,
-            srcs = ["task43-transfer-table.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
+            srcs = ["task43-transfer-table.json", "c1-transfer-aliases.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
             outs = ["task43-transfer-table%s.json" % suffix],
             cmd = "$(location //replacement/fixed_image:check-fixed-image) --stack-inventory $(location :saclac-image%s.elf) xm1_saclac_driver $@.inventory > /dev/null && " % suffix +
-                  "$(location :task43-transfer-map) $(location task43-transfer-table.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $@ $@.inventory && rm $@.inventory" % (suffix, suffix),
+                  "$(location :task43-transfer-map) $(location task43-transfer-table.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $(location c1-transfer-aliases.json) $@ $@.inventory && rm $@.inventory" % (suffix, suffix),
             tools = [":task43-transfer-map", "//replacement/fixed_image:check-fixed-image"],
         ),
         genrule(

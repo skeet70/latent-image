@@ -152,17 +152,19 @@ main :: IO ()
 main = do
   arguments <- getArgs
   case arguments of
-    tablePath : baseElf : baseDemangledPath : c1Elf : c1DemangledPath : output : inventory -> do
+    tablePath : baseElf : baseDemangledPath : c1Elf : c1DemangledPath : aliasesPath : output : inventory -> do
       table <- eitherDecodeFileStrict tablePath >>= either die pure
       baseDemangled <- readDemangled baseDemangledPath
       base <- load baseElf baseDemangledPath
       c1 <- load c1Elf c1DemangledPath
+      aliases <- eitherDecodeFileStrict aliasesPath >>= either die pure >>= either die pure . aliasesOf
       (top, sites) <- case table of
         Object top | Just (Array sites) <- KM.lookup (K.fromString "sites") top -> pure (top, V.toList sites)
         _ -> die "declarations lack sites"
       let byOffset = any (\site -> case site of Object row -> KM.member "offset" row; _ -> False) sites
       rows <- either die pure (traverse (baseOf base baseDemangled c1) sites)
-      placed <- either die pure (foldM (place c1 baseDemangled) Map.empty (groups rows))
+      placed0 <- either die pure (foldM (place c1 baseDemangled) Map.empty (groups rows))
+      placed <- either die pure (foldM (alias c1 rows) placed0 aliases)
       kept <- case inventory of
         [] -> pure placed
         [inventoryPath] -> do
@@ -187,7 +189,7 @@ main = do
       BL.writeFile output (encode (Object (KM.insert "sites" (Array (V.fromList (map render (Map.toList kept)))) top)))
     _ -> die usage
   where
-    usage = "usage: task43-transfer-map BASE_DECLARATIONS BASE_ELF BASE_DEMANGLED C1_ELF C1_DEMANGLED OUT [C1_STACK_INVENTORY]"
+    usage = "usage: task43-transfer-map BASE_DECLARATIONS BASE_ELF BASE_DEMANGLED C1_ELF C1_DEMANGLED ALIASES OUT [C1_STACK_INVENTORY]"
     groups rows = Map.toList (Map.fromListWith (flip (++)) [(baseSymbol row, [row]) | row <- rows])
 
 -- | The indirect sites a `check-fixed-image --stack-inventory` walk found, as (function, offset).
@@ -197,6 +199,37 @@ inventorySites (Object top) | Just (Array sites) <- KM.lookup "sites" top = Set.
     site (Object row) | Just (String symbol) <- KM.lookup "symbol" row, Just offset <- KM.lookup "offset" row >>= integer = Right (T.unpack symbol, fromIntegral offset)
     site _ = Left "inventory site"
 inventorySites _ = Left "inventory lacks sites"
+
+-- | A C1-only function that enters what a base function enters (`c1-transfer-aliases.json`):
+-- the C1 function, the base function, the evidence.
+data Alias = Alias String String T.Text
+
+aliasesOf :: Value -> Either String [Alias]
+aliasesOf (Array entries) = traverse entry (V.toList entries)
+  where
+    entry (Object row)
+      | Just (String c1) <- KM.lookup "c1" row
+      , Just (String base) <- KM.lookup "base" row
+      , Just (String evidence) <- KM.lookup "evidence" row =
+          Right (Alias (T.unpack c1) (T.unpack base) evidence)
+    entry _ = Left "alias row"
+aliasesOf _ = Left "aliases are not a list"
+
+-- | Every indirect transfer of the alias's C1 function gets the union of its base function's rows
+-- (an alias whose base function has no rows in these declarations adds none).
+alias :: Link -> [Base] -> Map.Map (String, Word32) Row -> Alias -> Either String (Map.Map (String, Word32) Row)
+alias c1 rows placed (Alias c1Name baseName evidence) = case [baseRow row | row <- rows, baseSymbol row == baseName] of
+  [] -> Right placed
+  sources -> do
+    list <- maybe (Left ("C1 link has no alias function " ++ c1Name)) Right (transfers c1 c1Name)
+    unless (not (null list)) (Left ("alias function " ++ c1Name ++ " holds no indirect transfer"))
+    let united = (foldr1 merge sources) {rowEvidence = [evidence], rowLoads = False}
+    pure
+      ( foldr
+          (\(index, (offset, word)) -> Map.insertWith merge (c1Name, offset) united {rowWord = word, rowOccurrence = length (filter ((== word) . snd) (take index list))})
+          placed
+          (zip [0 ..] list)
+      )
 
 -- | A base row: its function, its transfer's position there, and its targets mapped to C1.
 baseOf :: Link -> Map.Map String String -> Link -> Value -> Either String Base
