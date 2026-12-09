@@ -25,7 +25,10 @@ main = do
         -- One legal COM forces two mounted reads without changing any pixels.
         pad n jpeg = B.take 2 jpeg <> B.pack [255,254,fromIntegral ((n+2) `div` 256),fromIntegral (n+2)]
                      <> B.replicate n 36 <> B.drop 2 jpeg
-        padded = pad 4096 b
+        -- A synthetic TIFF IFD0 SHORT orientation outside the EXIF domain.
+        invalidOrientation = B.pack [255,225,0,34,69,120,105,102,0,0,73,73,42,0,8,0,0,0,
+                                     1,0,18,1,3,0,1,0,0,0,9,0,0,0,0,0,0,0]
+        padded = pad 4096 (B.take 2 b <> invalidOrientation <> B.drop 2 b)
         thumbnail = colourFixture 8 8 1 1 (\_ _ -> (80,192,128))
         -- The second 4 KiB reader chunk crosses a new sector, so denying its
         -- lower read cannot be hidden by the preceding partial sector's cache.

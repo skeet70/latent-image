@@ -28,6 +28,9 @@ pub struct PhotoRasterIdentity {
     pub source: PhotoSource,
     pub embedded: Option<ThumbRange>,
     pub dimensions: (u16, u16),
+    /// Encoded raster dimensions above are independent of EXIF orientation.
+    /// Absent or unreadable metadata is unavailable; zero is not an orientation.
+    pub metadata_orientation: Option<u16>,
 }
 
 /// A trusted software decoder's raster and the selected member it decoded.

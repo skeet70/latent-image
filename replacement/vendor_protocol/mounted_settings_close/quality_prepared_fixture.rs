@@ -8,10 +8,11 @@ use xm1_save_portable::contract::{RawStatus, StorageVariant};
 use xm1_sector_save::{NumberingError, PreparedMember, PreparedMemberOutcome, PreparedPairState,
     mounted_application::{PreparedOutputError, PreparedOutputOutcome}};
 use xm1_sector_save::mounted_application::{BoundPhoto, PhotoRenderError, SurfaceAttachment};
-use xm1_selected_jpeg::{decode_admitted_jpeg, decode_admitted_raf_embedded, decode_selected_jpeg, DecodedJpeg, Limits};
+use xm1_selected_jpeg::{decode_admitted_jpeg, decode_admitted_raf_embedded, decode_selected_jpeg, decode_selected_raf_embedded, DecodedJpeg, Limits};
 use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_worker::PlaybackDispatchOwner,
     playback_browse::{BrowseError, DcfError, PhotoSource}};
 use render_commands::context::{ContextError, RenderOutputError, SurfaceFrame};
+use render_commands::raster::{Orientation, OrientationPolicy, RasterError};
 use xm1_vendor_protocol::playback_navigation::Direction;
 
 struct OrdinaryAdmission;
@@ -81,9 +82,37 @@ pub(super) fn present<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, photo: 
     assert_eq!(app.acknowledge_photo_member(photo, wide), Ok(None));
     let presented = app.acknowledge_photo_member(photo, panel).unwrap().unwrap();
     assert_eq!((presented.batch(), presented.identity()), (photo.batch(), photo.identity()));
+    assert_eq!((presented.orientation(), presented.rendered_dimensions()), (photo.orientation(), photo.rendered_dimensions()));
     assert_eq!(app.acknowledge_photo_member(photo, panel), Err(JoinError::NoPending));
     assert_eq!((app.ready(), app.render_request()), (ready, request));
     [panel, wide]
+}
+
+fn rotated_rgb(encoded: &[u8], width: usize, height: usize, clockwise: bool) -> Vec<u8> {
+    // Build reference output by reading encoded columns independently of the raster view.
+    let mut expected = Vec::with_capacity(encoded.len());
+    for column in 0..width {
+        for row in 0..height {
+            let index = if clockwise { (height-1-row)*width + column }
+                else { row*width + width-1-column };
+            expected.extend_from_slice(&encoded[index*3..index*3+3]);
+        }
+    }
+    expected
+}
+
+fn verify_containment(expected: &[u8], width: usize, height: usize, member: SurfaceFrame, pixels: &[u8]) {
+    let (dw,dh) = member.surface.dimensions();
+    let fit = width*dh/height;
+    let left = (dw-fit)/2;
+    for (i,pixel) in pixels.chunks_exact(4).enumerate() {
+        let (x,y) = (i%dw,i/dw);
+        if x < left || x >= left+fit { assert_eq!(pixel,[0,0,0,255]); }
+        else {
+            let offset = (y*height/dh*width+(x-left)*width/fit)*3;
+            assert_eq!(&pixel[..3],&expected[offset..offset+3]);
+        }
+    }
 }
 
 pub(super) fn retire_photo<'s, 'a, I: SectorIo>(app: App<'s, 'a, '_, '_, '_, I>, attachments: [SurfaceAttachment; 2])
@@ -179,6 +208,9 @@ pub(crate) fn run<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut
         renderer, &mut ports).unwrap();
     app.install_default();
     selected(&mut app, 7, 1);
+    assert_eq!(app.render_selected_photo(&photo_path(7, "JPG"), PhotoSource::Full, OutputMode::PanelAndWide, OrientationPolicy::Metadata,
+        |member| decode_admitted_jpeg(member, &issuer, Limits::default(), |_| true)).unwrap_err(),
+        PhotoRenderError::Raster(RasterError::OrientationUnavailable));
     refuse(&mut app, Some(&jpg), Some(&raw), StorageVariant::Direct, Error::MissingAppliedQuality, (7, 1));
     release(&mut app, &mut ports, 0, 7);
     refuse(&mut app, Some(&jpg), Some(&raw), StorageVariant::Direct, Error::UnsupportedOutput(UnsupportedOutput::FileType(EffectiveCode(7))), (7, 1));
@@ -214,30 +246,48 @@ pub(crate) fn run<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut
     let selected_jpg = photo_path(11, "JPG");
     let selected_raf = photo_path(11, "RAF");
     let mode = OutputMode::PanelAndWide;
-    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&photo_path(12, "JPG"), PhotoSource::Full, mode,
+    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&photo_path(12, "JPG"), PhotoSource::Full, mode, OrientationPolicy::Encoded,
         |_| panic!("incomplete newer object was presented")).unwrap_err(), PhotoRenderError::Selection(BrowseError::Dcf(DcfError::NotPhotoMember)));
-    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&selected_raf, PhotoSource::Full, mode,
+    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&selected_raf, PhotoSource::Full, mode, OrientationPolicy::Encoded,
         |_| panic!("wrong source was decoded")).unwrap_err(), PhotoRenderError::UnsupportedSource);
-    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&selected_jpg, PhotoSource::Full, mode,
+    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&selected_jpg, PhotoSource::Full, mode, OrientationPolicy::Encoded,
         |_| Ok(prior)).unwrap_err(), PhotoRenderError::Identity);
-    let displayed_jpg = app.render_selected_photo(&selected_jpg, PhotoSource::Full, mode, |member|
+    let jpg_encoded = app.with_photo_playback(|play| decode_selected_jpeg(play, &selected_jpg, &issuer,
+        Limits::default(), |_| true)).unwrap().unwrap();
+    let jpg_expected = rotated_rgb(jpg_encoded.rgb8(),416,304,true);
+    assert_eq!(app.render_selected_photo(&selected_jpg, PhotoSource::Full, mode, OrientationPolicy::Metadata,
+        |member| decode_admitted_jpeg(member, &issuer, Limits { rgb_bytes: 416*304*3-1, ..Limits::default() }, |_| true)).unwrap_err(),
+        PhotoRenderError::Decode(xm1_selected_jpeg::Error::Limit));
+    let encoded_photo = app.render_selected_photo(&selected_jpg, PhotoSource::Full, mode, OrientationPolicy::Encoded, |member|
+        decode_admitted_jpeg(member, &issuer, Limits::default(), |_| true)).unwrap();
+    assert_eq!((encoded_photo.orientation(), encoded_photo.rendered_dimensions()), (Orientation::Normal,(416,304)));
+    present(&mut app, &encoded_photo, |member,pixels| verify_containment(jpg_encoded.rgb8(),416,304,member,pixels));
+    let displayed_jpg = app.render_selected_photo(&selected_jpg, PhotoSource::Full, mode, OrientationPolicy::Metadata, |member|
         decode_admitted_jpeg(member, &issuer, Limits::default(), |_| true)).unwrap();
     let identity = displayed_jpg.identity();
     assert_eq!((identity.path, identity.object.file(), identity.dimensions, identity.source, identity.embedded),
         (selected_jpg, 11, (416,304), PhotoSource::Full, None));
-    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&selected_jpg, PhotoSource::Full, mode,
+    assert_eq!((identity.metadata_orientation,displayed_jpg.orientation(),displayed_jpg.rendered_dimensions()),
+        (Some(6),Orientation::Rotate90,(304,416)));
+    assert_eq!(identity, encoded_photo.identity());
+    assert_eq!(app.render_selected_photo::<DecodedJpeg, xm1_selected_jpeg::Error>(&selected_jpg, PhotoSource::Full, mode, OrientationPolicy::Encoded,
         |_| panic!("pending raster acquired another decode")).unwrap_err(),
         PhotoRenderError::Render(RenderOutputError::Context(ContextError::Busy)));
-    let previous_attachments = present(&mut app, &displayed_jpg, |_, _| {});
-    let displayed_raf = app.render_selected_photo(&selected_raf, PhotoSource::Embedded, mode, |member|
+    let previous_attachments = present(&mut app, &displayed_jpg, |member,pixels| verify_containment(&jpg_expected,304,416,member,pixels));
+    let raf_encoded = app.with_photo_playback(|play| decode_selected_raf_embedded(play, &selected_raf, &issuer,
+        Limits::default(), |_| true)).unwrap().unwrap();
+    let raf_expected = rotated_rgb(raf_encoded.frame().rgb8(),320,240,false);
+    let displayed_raf = app.render_selected_photo(&selected_raf, PhotoSource::Embedded, mode, OrientationPolicy::Metadata, |member|
         decode_admitted_raf_embedded(member, &issuer, Limits::default(), |_| true)).unwrap();
     let identity = displayed_raf.identity();
     assert_eq!((identity.path, identity.object.file(), identity.dimensions, identity.source),
         (selected_raf, 11, (320,240), PhotoSource::Embedded));
     assert!(identity.embedded.is_some());
     assert_eq!(app.acknowledge_photo_member(&displayed_jpg, previous_attachments[0]), Err(JoinError::BatchMismatch));
-    let attachments = present(&mut app, &displayed_raf, |_, _| {});
-    println!("mounted quality PLAY raster owner: complete pair 100-0011 retained over incomplete 0012; explicit JPG and RAF embedded reach same owner dual surfaces; stale/wrong/modal ack refuses");
+    assert_eq!((identity.metadata_orientation,displayed_raf.orientation(),displayed_raf.rendered_dimensions()),
+        (Some(8),Orientation::Rotate270,(240,320)));
+    let attachments = present(&mut app, &displayed_raf, |member,pixels| verify_containment(&raf_expected,240,320,member,pixels));
+    println!("mounted quality PLAY raster owner: selected JPG EXIF 6 and RAF embedded EXIF 8, exact dual-surface pixels and orientation receipts; stale/wrong/modal ack refuses");
     store(&mut app, QualityRow::Fine, 0, 0);
     release(&mut app, &mut ports, 1, 0);
     assert_eq!(app.configured_output().unwrap().input().output.quality, EffectiveCode(1));

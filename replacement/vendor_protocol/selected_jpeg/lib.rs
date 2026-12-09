@@ -1,9 +1,9 @@
-//! Explicit selected-file playback in encoded raster order, not display orientation.
+//! Explicit selected-file decoding in encoded order, with caller-chosen render orientation.
 use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::SectorIo,
     filesystem_worker::PlaybackDispatchOwner,
     media_parser::{MediaError, MediaFormat, ThumbRange}, playback_browse::{BrowseError, DecodedPhotoRaster, DcfError, DcfObjectKey,
         MountedPhotoPlayback, PhotoReadOperation, PhotoRasterIdentity, PhotoSource, SelectedPhotoMember}};
-use render_commands::{context::{GraphicsContext, OutputBatch, OutputMode, RenderOutputError}, raster::{RasterError, RgbRaster}};
+use render_commands::{context::{GraphicsContext, OutputBatch, OutputMode, RenderOutputError}, raster::{Orientation, OrientationPolicy, RasterError, RgbRaster}};
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 mod scan;
 
@@ -115,7 +115,9 @@ fn decode(path: MediaPath, object: DcfObjectKey, source: PhotoSource, embedded: 
     if decoder.info().map(|i| (i.width, i.height)) != Some((width, height)) || decoder.output_buffer_size() != Some(rgb_len) { return Err(Error::Malformed); }
     let mut rgb = buffer(rgb_len)?;
     decoder.decode_into(&mut rgb).map_err(|_| Error::Malformed)?;
-    Ok(DecodedJpeg { identity: PhotoRasterIdentity { path, object, source, embedded, dimensions: (width,height) }, rgb })
+    let metadata_orientation = xm1_vendor_protocol::media_parser::parse(encoded, MediaFormat::Jpeg).ok()
+        .map(|metadata| metadata.orientation).filter(|&value| value != 0);
+    Ok(DecodedJpeg { identity: PhotoRasterIdentity { path, object, source, embedded, dimensions: (width,height), metadata_orientation }, rgb })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,12 +126,16 @@ pub enum QueueError { Decode(Error), Embedded(EmbeddedError), Raster(RasterError
 /// The exact decoded member and queued output batch. A queue is not a
 /// presentation receipt; the graphics context still requires its real latches.
 #[derive(Debug, Eq, PartialEq)]
-pub struct QueuedPhoto { identity: PhotoRasterIdentity, batch: OutputBatch }
+pub struct QueuedPhoto { identity: PhotoRasterIdentity, orientation: Orientation, batch: OutputBatch }
 impl QueuedPhoto {
     pub fn path(&self) -> &MediaPath { &self.identity.path }
     pub fn object(&self) -> DcfObjectKey { self.identity.object }
     pub fn dimensions(&self) -> (u16, u16) { self.identity.dimensions }
     pub fn identity(&self) -> PhotoRasterIdentity { self.identity }
+    pub fn orientation(&self) -> Orientation { self.orientation }
+    pub fn rendered_dimensions(&self) -> (u32, u32) {
+        self.orientation.dimensions(self.identity.dimensions.0.into(), self.identity.dimensions.1.into())
+    }
     pub fn batch(&self) -> OutputBatch { self.batch }
 }
 
@@ -137,24 +143,25 @@ impl QueuedPhoto {
 /// the member before acquiring any drawing buffer.
 pub fn queue_selected_jpeg<I: SectorIo>(play: &mut MountedPhotoPlayback<'_, '_, I>, requested: &MediaPath,
     issuer: &PlaybackDispatchOwner, limits: Limits, admit: impl FnMut(PhotoReadOperation) -> bool,
-    graphics: &mut GraphicsContext, mode: OutputMode) -> Result<QueuedPhoto, QueueError> {
+    graphics: &mut GraphicsContext, mode: OutputMode, orientation: OrientationPolicy) -> Result<QueuedPhoto, QueueError> {
     graphics.require_output(mode).map_err(|error| QueueError::Render(RenderOutputError::Context(error)))?;
     let decoded = decode_selected_jpeg(play, requested, issuer, limits, admit).map_err(QueueError::Decode)?;
-    queue_decoded(decoded, graphics, mode)
+    queue_decoded(decoded, graphics, mode, orientation)
 }
 
 pub fn queue_selected_raf_embedded<I: SectorIo>(play: &mut MountedPhotoPlayback<'_, '_, I>, requested: &MediaPath,
     issuer: &PlaybackDispatchOwner, limits: Limits, admit: impl FnMut(PhotoReadOperation) -> bool,
-    graphics: &mut GraphicsContext, mode: OutputMode) -> Result<QueuedPhoto, QueueError> {
+    graphics: &mut GraphicsContext, mode: OutputMode, orientation: OrientationPolicy) -> Result<QueuedPhoto, QueueError> {
     graphics.require_output(mode).map_err(|error| QueueError::Render(RenderOutputError::Context(error)))?;
     let decoded = decode_selected_raf_embedded(play, requested, issuer, limits, admit).map_err(QueueError::Embedded)?;
-    queue_decoded(decoded, graphics, mode)
+    queue_decoded(decoded, graphics, mode, orientation)
 }
 
-fn queue_decoded(decoded: impl DecodedPhotoRaster, graphics: &mut GraphicsContext, mode: OutputMode) -> Result<QueuedPhoto, QueueError> {
+fn queue_decoded(decoded: impl DecodedPhotoRaster, graphics: &mut GraphicsContext, mode: OutputMode, policy: OrientationPolicy) -> Result<QueuedPhoto, QueueError> {
     let identity = decoded.identity();
     let (width, height) = identity.dimensions;
-    let raster = RgbRaster::new(u32::from(width), u32::from(height), decoded.rgb8()).map_err(QueueError::Raster)?;
+    let orientation = policy.resolve(identity.metadata_orientation).map_err(QueueError::Raster)?;
+    let raster = RgbRaster::new(u32::from(width), u32::from(height), decoded.rgb8()).map_err(QueueError::Raster)?.oriented(orientation);
     let batch = graphics.render_contained_rgb(mode, raster).map_err(QueueError::Render)?;
-    Ok(QueuedPhoto { identity, batch })
+    Ok(QueuedPhoto { identity, orientation, batch })
 }

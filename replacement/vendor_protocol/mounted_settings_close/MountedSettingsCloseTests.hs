@@ -146,19 +146,25 @@ verifyCard mdir mcopy ffmpeg ffprobe card old jpeg expectedRgb (width, height) d
 verifyPreparedQuality :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 verifyPreparedQuality probe mdir mcopy root original seed jpeg old = do
   let raf = root </> "prepared-quality.raf"
+      orientedJpeg = root </> "prepared-quality-oriented.jpg"
       saved = root </> "prepared-quality.img"
       retained = root </> "prepared-quality.header"
-      expected = [("DSCF0007.JPG", old), ("DSCF0008.JPG", jpeg), ("DSCF0009.JPG", jpeg),
-                  ("DSCF0010.RAF", raf), ("DSCF0011.JPG", jpeg), ("DSCF0011.RAF", raf),
-                  ("DSCF0012.JPG", jpeg), ("DSCF0013.JPG", jpeg), ("DSCF0014.JPG", jpeg), ("DSCF0014.RAF", raf)]
-  oldJpeg <- B.readFile old
+      expected = [("DSCF0007.JPG", old), ("DSCF0008.JPG", orientedJpeg), ("DSCF0009.JPG", orientedJpeg),
+                  ("DSCF0010.RAF", raf), ("DSCF0011.JPG", orientedJpeg), ("DSCF0011.RAF", raf),
+                  ("DSCF0012.JPG", orientedJpeg), ("DSCF0013.JPG", orientedJpeg), ("DSCF0014.JPG", orientedJpeg), ("DSCF0014.RAF", raf)]
+      -- Synthetic little-endian IFD0 with exactly one SHORT orientation tag.
+      oriented value bytes = B.take 2 bytes <> B.pack
+        [255,225,0,34,69,120,105,102,0,0,73,73,42,0,8,0,0,0,
+         1,0,18,1,3,0,1,0,0,0,value,0,0,0,0,0,0,0] <> B.drop 2 bytes
+  B.writeFile orientedJpeg . oriented 6 =<< B.readFile jpeg
+  oldJpeg <- oriented 8 <$> B.readFile old
   B.writeFile raf (B.concat
     [ B.pack [70,85,74,73,70,73,76,77,67,67,68,45,82,65,87,32]
     , B.replicate (0x54 - 16) 0
     , L.toStrict (BB.toLazyByteString (BB.word32BE 525 <> BB.word32BE (fromIntegral (B.length oldJpeg))))
     , B.replicate (525 - 0x5c) 0xd3, oldJpeg, B.pack [0x31,0x55,0x72,0xcc] ])
   before <- B.readFile original
-  runTool probe ["prepared-quality", original, jpeg, raf, seed, saved, retained] >>= putStr
+  runTool probe ["prepared-quality", original, orientedJpeg, raf, seed, saved, retained] >>= putStr
   folders <- runTool mdir ["-i", saved, "-b", "::/DCIM"]
   check "only original numbered directory" (map (takeFileName . dropTrailingPathSeparator) (lines folders) == ["100_FUJI"])
   listing <- runTool mdir ["-i", saved, "-b", "::/DCIM/100_FUJI"]
@@ -168,7 +174,7 @@ verifyPreparedQuality probe mdir mcopy root original seed jpeg old = do
     _ <- runTool mcopy ["-i", saved, "::/DCIM/100_FUJI/" ++ name, extracted]
     check ("independent exact prepared member " ++ name) =<< ((==) <$> B.readFile supplied <*> B.readFile extracted)
   check "independently retained exact numbered header" . (== header 14) =<< B.readFile retained
-  runTool probe ["prepared-quality-unresolved", original, jpeg, raf, seed] >>= putStr
+  runTool probe ["prepared-quality-unresolved", original, orientedJpeg, raf, seed] >>= putStr
   check "original FAT image unchanged" . (== before) =<< B.readFile original
   putStrLn "independent prepared quality mtools: 10 exact files, 8 numeric objects; original card unchanged and retained header 100-0014"
 

@@ -408,3 +408,47 @@ fn tall_thin_photo_gets_a_nonempty_centered_column_without_overwriting_margins()
     assert_eq!(context.acknowledge_detached(frame.surface, frame.frame.context()), Ok(CloseState::Released));
     assert!(context.release(frame.surface).is_ok());
 }
+
+#[test]
+fn exif_views_contain_all_eight_nonsquare_pixel_orders() {
+    use crate::raster::{Orientation, OrientationPolicy};
+    static PANEL: StaticBuffers = StaticBuffers::new(0xd3);
+    let mut context = GraphicsContext::new();
+    context.install(publisher(SurfaceId::Osd, 54, PANEL.take())).ok().unwrap();
+    let rgb = [1,11,21, 2,12,22, 3,13,23, 4,14,24, 5,15,25, 6,16,26];
+    let raster = RgbRaster::new(3, 2, &rgb).unwrap();
+    // Independently enumerated row-major grids from the encoded ABC / DEF.
+    let cases = [
+        (3,2,[1,2,3,4,5,6]), (3,2,[3,2,1,6,5,4]),
+        (3,2,[6,5,4,3,2,1]), (3,2,[4,5,6,1,2,3]),
+        (2,3,[1,4,2,5,3,6]), (2,3,[4,1,5,2,6,3]),
+        (2,3,[6,3,5,2,4,1]), (2,3,[3,6,2,5,1,4]),
+    ];
+    for (i, (w,h,grid)) in cases.into_iter().enumerate() {
+        let orientation = Orientation::from_exif(i as u16 + 1).unwrap();
+        let view = raster.oriented(orientation);
+        assert_eq!(view.dimensions(), (w as u32,h as u32));
+        let batch = context.render_contained_rgb(OutputMode::Panel, view).unwrap();
+        let member = batch.frames()[0].unwrap();
+        context.submit_member(batch, member, |_, pixels| {
+            // At 720x480, these views fill 720x480 or 320x480 respectively.
+            let fit = if w == 3 { 720 } else { 320 };
+            let left = (720-fit)/2;
+            for (index, pixel) in pixels.chunks_exact(4).enumerate() {
+                let (x,y) = (index%720,index/720);
+                let expected = if x < left || x >= left+fit { [0,0,0,255] } else {
+                    let v = grid[y*h/480*w+(x-left)*w/fit];
+                    [v,v+10,v+20,255]
+                };
+                assert_eq!(pixel, expected);
+            }
+            Ok::<_, SubmissionError<()>>(())
+        }).unwrap().unwrap();
+        context.acknowledge(member.surface, member.frame).unwrap();
+        assert_eq!(context.take_output_presented().unwrap().batch, batch);
+    }
+    for invalid in [None,Some(0),Some(9),Some(u16::MAX)] {
+        assert_eq!(OrientationPolicy::Metadata.resolve(invalid), Err(RasterError::OrientationUnavailable));
+        assert_eq!(OrientationPolicy::Encoded.resolve(invalid), Ok(Orientation::Normal));
+    }
+}
