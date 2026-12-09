@@ -7,19 +7,23 @@
 //! No locks and no allocation; every entry point is callable from interrupt context.
 //!
 //! The two cores' L1 data caches are not coherent (`replacement/embassy_platform/src/platform.rs`),
-//! so on the camera every access goes through the bit-30 alias. Boot record 1 (`boot-40048.bin`,
-//! E-XM1-MPU-BOOT-RECORD-150) maps it as MPU region 1: base `0x40000000`, 1 GiB, access `0x30c`,
-//! normal non-cacheable shareable (`0x19fc..0x1a0c`, through the region writer `0x1a84`). The reset
-//! path calls that setter at `0x1830` after the CP14 identity test at `0x1820..0x182c`, so it is
-//! the path both cores take [INFERENCE from the identity branch; core 1's execution is not traced].
-//! On the SD route the record runs patched, and no patch word of `recovery/SdRamImage.hs`
-//! (`0x1cb8`, `0x1d4c`, `0x1d58`, `0x1d5c`, `0x1f5c`; `0x20` in the FujiMod comparison only) falls
-//! in the setter or its literals `0x19e4..0x1ae7`. Body B's region registers have never been read:
-//! this is static evidence.
+//! so on the camera every access goes through the bit-30 alias, MPU region 1 on both cores: base
+//! `0x40000000`, 1 GiB, access `0x30c`, normal non-cacheable shareable. Core 0 programs it in boot
+//! record 1 (`boot-40048.bin`, E-XM1-MPU-BOOT-RECORD-150; `0x19fc..0x1a0c` through the region
+//! writer `0x1a84`), core 1 in boot record 2 (`boot-50048.bin` at `0x10000`, its entry `0x11800`;
+//! the same setter at `0x119e4`, writer `0x11a84`). E-XM1-MPU-CORE1-REGION1-150 observes both in a
+//! stock emulated cold boot: core 0 writes region 1 with base `0x40000000` and DRACR `0x30c` at
+//! instruction 67,689, core 1 at 69,917; the size field (58, 1 GiB) is read from the bytes. On the
+//! SD route record 1 runs patched, and no patch word of `recovery/SdRamImage.hs` (`0x1cb8`,
+//! `0x1d4c`, `0x1d58`, `0x1d5c`, `0x1f5c`; `0x20` in the FujiMod comparison only) falls in its
+//! setter or literals `0x19e4..0x1ae7`; none touches record 2, but core 1's path on the SD route is
+//! not observed. Body B's region registers have never been read.
 //!
 //! Rings and counters are per core, so only same-core atomicity is needed: the entry points mask IRQ
 //! and FIQ around each write and use plain loads and stores, no exclusives (architect brief §5.2).
-//! [`Trace`]'s methods require that no other writer of the same core runs during the call.
+//! A call whose masking may not have taken (User mode) still records and is counted in its core's
+//! `unmasked_calls`. [`Trace`]'s methods require that no other writer of the same core runs during
+//! the call.
 
 use core::sync::atomic::{fence, AtomicU16, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 
@@ -286,7 +290,10 @@ struct Status {
     panics: AtomicU32,
     /// Events core 1 dropped before the header existed; core 0's cache clean can overwrite it.
     pre_init_dropped: AtomicU32,
-    reserved: [AtomicU32; 8],
+    /// Entry-point calls whose interrupt masking may not have taken (User mode); their writes can
+    /// race this core's interrupt handlers.
+    unmasked_calls: AtomicU32,
+    reserved: [AtomicU32; 7],
 }
 
 #[repr(C)]
@@ -339,6 +346,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             milestones: AtomicU32::new(0),
             panics: AtomicU32::new(0),
             pre_init_dropped: AtomicU32::new(0),
+            unmasked_calls: AtomicU32::new(0),
             reserved: zeros(),
         };
         const PANIC: PanicRecord = PanicRecord {
@@ -456,6 +464,11 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         self.cores[core % CORES].counters.get(index as usize).map(|counter| counter.load(Ordering::Relaxed))
     }
 
+    /// Counts an entry-point call on `core` whose interrupt masking may not have taken.
+    pub fn note_unmasked(&self, core: usize) { saturating_increment(&self.status[core % CORES].unmasked_calls); }
+
+    pub fn unmasked_calls(&self, core: usize) -> u32 { self.status[core % CORES].unmasked_calls.load(Ordering::Relaxed) }
+
     /// Records milestone `id` and sets its bit in the core's milestone word.
     pub fn milestone(&self, core: usize, clock: u32, context: u8, id: u32, argument: u32) -> Placement {
         if id < 32 {
@@ -541,7 +554,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         for s in &self.status {
             for cell in [
                 &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.milestones,
-                &s.panics, &s.pre_init_dropped,
+                &s.panics, &s.pre_init_dropped, &s.unmasked_calls,
             ] {
                 put(&word(cell));
             }
@@ -611,10 +624,21 @@ pub fn record(site: u16, kind: Kind, context: u8, a: u32, b: u32) {
 
 fn record_raw(site: u16, kind: u8, context: u8, a: u32, b: u32) {
     let context = resolve(context);
-    masked(|| {
+    on_core(|core| {
+        trace().write(core, Record { clock: clock(), site, kind, context, words: [a, b] });
+    });
+}
+
+/// Runs `f` for the executing core with interrupts masked once the trace is ready, counting a call
+/// whose masking may not have taken.
+fn on_core(f: impl FnOnce(usize)) {
+    masked(|unmasked| {
         let core = current_core();
         if ready(core) {
-            trace().write(core, Record { clock: clock(), site, kind, context, words: [a, b] });
+            if unmasked {
+                trace().note_unmasked(core);
+            }
+            f(core);
         }
     });
 }
@@ -657,30 +681,15 @@ pub fn completion_timeout(site: u16, context: u8, operation: u32, waited: u32) {
 
 pub fn milestone(id: u32, argument: u32) {
     let context = mode_context();
-    masked(|| {
-        let core = current_core();
-        if ready(core) {
-            trace().milestone(core, clock(), context, id, argument);
-        }
+    on_core(|core| {
+        trace().milestone(core, clock(), context, id, argument);
     });
 }
 
-pub fn count(counter: u16) {
-    masked(|| {
-        let core = current_core();
-        if ready(core) {
-            trace().count(core, counter);
-        }
-    });
-}
+pub fn count(counter: u16) { on_core(|core| trace().count(core, counter)); }
 
 /// Fills the executing core's panic record and writes a `Panic` record; the caller then spins.
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
     let task = resolve(task as u8);
-    masked(|| {
-        let core = current_core();
-        if ready(core) {
-            trace().panic(core, clock(), task, pc, lr, location);
-        }
-    });
+    on_core(|core| trace().panic(core, clock(), task, pc, lr, location));
 }

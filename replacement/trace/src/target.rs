@@ -76,21 +76,23 @@ pub fn registers() -> (u32, u32) {
 }
 
 /// Runs `f` with IRQ and FIQ masked on the executing core and restores the saved CPSR control
-/// bits. Owned code runs in privileged modes; in user mode `cpsid` would have no effect.
+/// bits. `f` learns whether the masking may not have taken: the caller is in User mode, where
+/// `cpsid` does nothing, or CPSR read back after `cpsid` shows I or F clear. [INFERENCE: that User
+/// mode reads its mode bits back through `mrs`; the second test covers a read that does not.]
 #[cfg(target_arch = "arm")]
-pub(crate) fn masked<R>(f: impl FnOnce() -> R) -> R {
-    let saved: u32;
+pub(crate) fn masked<R>(f: impl FnOnce(bool) -> R) -> R {
+    let (saved, after): (u32, u32);
     // SAFETY: saving CPSR and masking interrupts on this core; no memory is touched, and the asm is
     // not marked `nomem`, so it orders the compiler's accesses like a barrier.
-    unsafe { core::arch::asm!("mrs {0}, cpsr", "cpsid if", out(reg) saved, options(nostack, preserves_flags)) };
-    let result = f();
+    unsafe { core::arch::asm!("mrs {0}, cpsr", "cpsid if", "mrs {1}, cpsr", out(reg) saved, out(reg) after, options(nostack, preserves_flags)) };
+    let result = f(saved & 0x1f == 0x10 || after & 0xc0 != 0xc0);
     // SAFETY: restores the mode and mask bits saved above, in the same mode.
     unsafe { core::arch::asm!("msr cpsr_c, {0}", in(reg) saved, options(nostack)) };
     result
 }
 
 #[cfg(not(target_arch = "arm"))]
-pub(crate) fn masked<R>(f: impl FnOnce() -> R) -> R { f() }
+pub(crate) fn masked<R>(f: impl FnOnce(bool) -> R) -> R { f(false) }
 
 #[cfg(target_arch = "arm")]
 extern "Rust" {

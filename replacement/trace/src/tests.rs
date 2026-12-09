@@ -211,7 +211,10 @@ fn the_serialized_bytes_follow_the_structure_layout() {
         [offset_of!(Xm1Trace, status), offset_of!(Xm1Trace, panic), offset_of!(Xm1Trace, cores), size_of::<Core>()],
         [STATUS_OFFSET, PANIC_OFFSET, CORE_OFFSET, 0x3000].map(|v| v as usize)
     );
-    assert_eq!([offset_of!(Header, halts), offset_of!(Status, pre_init_dropped), size_of::<Status>(), size_of::<PanicRecord>()], [0x44, 0x1c, 0x40, 0x20]);
+    assert_eq!(
+        [offset_of!(Header, halts), offset_of!(Status, pre_init_dropped), offset_of!(Status, unmasked_calls), size_of::<Status>(), size_of::<PanicRecord>()],
+        [0x44, 0x1c, 0x20, 0x40, 0x20]
+    );
     assert_eq!([offset_of!(Slot, site), offset_of!(Slot, kind), offset_of!(Slot, context), offset_of!(Slot, words), size_of::<Slot>()], [4, 6, 7, 8, 16]);
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
 
@@ -220,6 +223,8 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     trace.write(1, record(9, 0x0102, Kind::RetainedEnter, 5, 0x0072_b110));
     trace.count(0, 400);
     trace.panic(1, 3, 7, 0x10, 0x20, 0x30);
+    trace.note_unmasked(1);
+    trace.note_unmasked(1);
     let mut bytes = vec![0u8; XM1_TRACE_BYTES];
     assert_eq!(trace.serialize(&mut bytes), XM1_TRACE_BYTES);
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
@@ -230,5 +235,6 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     let panic1 = (PANIC_OFFSET + PANIC_STRIDE) as usize;
     assert_eq!([word(panic1), word(panic1 + 16), word(panic1 + 28)], [PANIC_MAGIC, 0x10, 1]);
     let status1 = (STATUS_OFFSET + STATUS_STRIDE) as usize;
-    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18)], [3, 3, 1, 1]);
+    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20)], [3, 3, 1, 1, 2]);
+    assert_eq!((trace.unmasked_calls(0), trace.unmasked_calls(1)), (0, 2));
 }

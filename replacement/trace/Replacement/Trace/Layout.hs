@@ -82,13 +82,13 @@ parseHeader bytes = do
     names -> Left ("trace header differs from schema 1 in " ++ unwords names)
 
 data Status = Status
-  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped :: Word32 }
+  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls :: Word32 }
   deriving (Eq, Show)
 
 -- | Both cores' status blocks from 0x80 bytes.
 parseStatuses :: B.ByteString -> [Status]
 parseStatuses bytes =
-  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7)
+  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8)
   | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * statusStride + 4 * i) ]
 
 data PanicRecord = PanicRecord

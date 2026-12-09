@@ -1,23 +1,26 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Two decoded captures of the same route, the emulator's and the body's: per interface what one
--- side used that the other did not, where order or results differ, and what never completed.
+-- side used that the other did not, where order or results differ, what never completed, and the
+-- stock boot record's stage intervals on each.
 module Replacement.Trace.Compare (Run (..), Incomplete (..), incomplete, compareRuns) where
 
-import Data.Aeson (FromJSON (..), Value, object, withObject, (.:), (.=))
-import Data.Aeson.Types (Parser)
+import Data.Aeson (FromJSON (..), Value, object, withObject, (.:), (.:?), (.=))
+import Data.Aeson.Types (Pair, Parser)
 import Data.List (nub, sort)
 import qualified Data.Map.Strict as M
-import Data.Maybe (mapMaybe)
+import Data.Maybe (fromMaybe, mapMaybe)
 import qualified Data.Set as S
-import Data.Word (Word8)
+import Data.Word (Word8, Word32)
 import Replacement.Trace.Decode
 
-data Run = Run { runEvents :: [Event], runCounters :: [CounterValue], runGaps :: [Gap], runMissing :: Int }
+data Run = Run { runEvents :: [Event], runCounters :: [CounterValue], runGaps :: [Gap], runMissing :: Int, runBootStamps :: [BootStamp] }
 
 instance FromJSON Run where
   parseJSON = withObject "decoded capture" $ \o -> do
     missing <- o .: "missing_windows" :: Parser [Value]
-    Run <$> o .: "events" <*> o .: "counters" <*> o .: "gaps" <*> pure (length missing)
+    bootLog <- o .:? "boot_log"
+    stamps <- maybe (pure Nothing) (withObject "boot log" (.:? "stamps")) bootLog
+    Run <$> o .: "events" <*> o .: "counters" <*> o .: "gaps" <*> pure (length missing) <*> pure (fromMaybe [] stamps)
 
 -- | A retained entry with no return, or a completion that timed out.
 data Incomplete = Incomplete { incompleteCore :: Int, incompleteInterface :: String, incompleteIndex :: Integer, incompleteStatus :: String }
@@ -69,8 +72,17 @@ compareRuns emulator body = object
                   | (name, (e, b)) <- M.toList (M.intersectionWith (,) (counterTotals emulator) (counterTotals body)), e /= b ]
   , "never_completed" .= object ["emulator" .= map incompleteJson incompleteEmulator, "body" .= map incompleteJson incompleteBody]
   , "incomplete_only_on_body" .= S.toList (S.fromList (map incompleteInterface incompleteBody) S.\\ S.fromList (map incompleteInterface incompleteEmulator))
+  , "boot_stages" .= paired (bootStages . runBootStamps) (\(h, s) -> ["half" .= h, "stage" .= hex8 s])
+  , "boot_steps" .= paired (bootSteps . runBootStamps) (\(h, a, b) -> ["half" .= h, "from" .= hex8 a, "to" .= hex8 b])
+  , "boot_counter" .= ("raw counts of the counter at 0xfff91000 that stock boot record 1's logger stamps; its rate is not established" :: String)
   ]
   where
+    paired :: Ord k => (Run -> [(k, Word32)]) -> (k -> [Pair]) -> [Value]
+    paired rows label =
+      let e = M.fromList (rows emulator); b = M.fromList (rows body)
+      in [ object (label key ++ ["emulator" .= M.lookup key e, "body" .= M.lookup key b
+                               , "body_minus_emulator" .= (subtract <$> (toInteger <$> M.lookup key e) <*> (toInteger <$> M.lookup key b))])
+         | key <- M.keys (M.union e b) ]
     cores = sort (nub (map eventCore (runEvents emulator ++ runEvents body)))
     common = interfaces emulator `S.intersection` interfaces body
     order core =
