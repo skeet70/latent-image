@@ -560,9 +560,14 @@ genrule(
     tools = [":saclac-extents"],
 )
 
-# The census sites bound from the C1 bank's link instead (owned posts, callbacks and client calls at
-# their C1 addresses); built through `c1-root-compare` under the c1 layout.
-_C1_CENSUS_IMAGE_FILES = [":saclac-image-c1" + suffix for suffix in [".elf", ".bin", ".symbols", ".disasm", ".sections"]]
+# The census sites bound from the C1 banks' links instead (owned posts, callbacks and client calls at
+# their C1 addresses), one file observing -c1 and its wrong-driver-store control as the base file
+# does its images; built through `c1-root-compare` under the c1 layout.
+_C1_CENSUS_IMAGE_FILES = [
+    ":saclac-image" + variant + suffix
+    for variant in ["-c1", "-c1-wrong-driver-store"]
+    for suffix in [".elf", ".bin", ".symbols", ".disasm", ".sections"]
+]
 
 genrule(
     name = "saclac-census-sites-c1",
