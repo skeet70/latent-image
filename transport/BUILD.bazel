@@ -185,6 +185,7 @@ haskell_test(
         ":ram-push-model",
         ":test-scratch",
         "//host:base",
+        "//host:unix",
         "//broker:core",
         "//host:directory",
         "//host:filepath",

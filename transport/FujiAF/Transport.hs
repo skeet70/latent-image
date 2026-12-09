@@ -335,6 +335,9 @@ dispatchTransfer s packet ms = do
   outcome <- try (providerCall s label ms (usbTransfer (sessionApi s) packet ms))
   case outcome of
     Left (ProviderFailure result count bytes trace) -> do
+      -- Before any journal write, which can fail at the cap: the request may
+      -- still be pending, so the gate must refuse cleanup either way.
+      when (result == providerUnreapedStatus) (writeIORef (sessionUnreturned s) (Just label))
       record result count bytes
       unless (null trace) (note s "provider-trace" (take providerTraceBytes trace))
       when (result == providerUnreapedStatus) $ do

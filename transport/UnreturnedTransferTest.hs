@@ -24,11 +24,12 @@ import Foreign.Storable (poke)
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Directory (removeDirectoryRecursive)
 import System.FilePath ((</>))
+import System.Posix.Files (fileSize, getFileStatus)
 import FujiAF.KeyPress (Key (..), defaultHold, runKeyPress)
 import FujiAF.KeyPressCamera (KeyEventCamera (..), newKeyEventCamera, stockKeyCameraState)
 import FujiAF.Native (NativeCalls (..), nativeApiWith)
 import FujiAF.RamPush (reviewedAllocationSize, runRamAlloc)
-import FujiAF.ReadRam (mkPacing, mkRamWatch, runReadRam)
+import FujiAF.ReadRam (mkPacing, mkRamWatch, readRamJournalCapBytes, runReadRam)
 import FujiAF.Rehearsal (rehearsalCandidate)
 import FujiAF.Routes (RouteWindow (..))
 import FujiAF.TestScratch (scratchDirectory)
@@ -98,8 +99,9 @@ bodies kind journal =
 data Pending = OpenReply | IdentityReply | ConfigReply | RamReply Int Int
 
 -- How the blocking control write ends: never, as far as the session can wait,
--- or with the provider's unreaped status and trace.
-data Hang = Blocked | Unreaped deriving (Eq, Show)
+-- with the provider's unreaped status and trace, or with that status once the
+-- journal is at its cap, so no line about it can be written.
+data Hang = Blocked | Unreaped | UnreapedAtCap deriving (Eq, Show)
 
 unreapedTrace :: String
 unreapedTrace = "+3us caller: transfer kind 0 endpoint 0x00 size 12 timeout 5000 ms\n+5500107us caller: still pending at the provider's deadline"
@@ -141,6 +143,7 @@ lw1 out hang = do
               else pure 0
             case (ordinal == blockingOrdinal, hang) of
               (True, Unreaped) -> pure (fromIntegral providerUnreapedStatus)
+              (True, UnreapedAtCap) -> fillJournal >> pure (fromIntegral providerUnreapedStatus)
               (True, Blocked) -> blockingSleep blockSeconds >> poke countPtr (fromIntegral count) >> pure 0
               _ -> poke countPtr (fromIntegral count) >> pure 0
           1 -> do
@@ -162,6 +165,12 @@ lw1 out hang = do
         let bytes = take (fromIntegral capacity) (map (fromIntegral . fromEnum) unreapedTrace)
         pokeArray buffer bytes
         pure (fromIntegral (length bytes))
+      -- One well-formed line bringing journal.v1 to exactly its cap.
+      fillJournal = do
+        size <- fromIntegral . fileSize <$> getFileStatus (out </> "journal.v1")
+        let filler = journalLine "0" "test-fill"
+        appendFile (out </> "journal.v1")
+          (filler (replicate (readRamJournalCapBytes watch - size - length (filler "")) 'x'))
       api = nativeApiWith NativeCalls
         { callLoad = pure 0, callInit = pure 0, callList = pure 1
         , callPath = \_ -> pure path, callField = \_ index -> pure (fromIntegral (field (fromIntegral index)))
@@ -283,6 +292,18 @@ main = do
      && last (bodies "native-outcome" (runJournal unreaped)) == show (providerUnreapedStatus,0::Int,"" :: String))
   check "Unreaped: the provider's trace is journaled once, after that outcome"
     (bodies "provider-trace" (runJournal unreaped) == [unreapedTrace])
+  atCap <- lw1 (dir </> "unreaped-at-cap") UnreapedAtCap
+  let atCapOutcome = either displayException show (runOutcome atCap)
+      atCapSeen = runCalls atCap
+  check ("UnreapedAtCap: ended within 2000 ms, not "++show (runElapsedMs atCap)) (runElapsedMs atCap < 2000)
+  check "UnreapedAtCap: outgoing.v1 holds exactly the LW1 run's frames"
+    (bodies "outgoing-before-dispatch" (runOutgoing atCap) == map outgoingBody lw1Outgoing)
+  check "UnreapedAtCap: the full journal holds no line about the unreaped write"
+    (null (bodies "provider-unreturned" (runJournal atCap)) && length (bodies "native-outcome" (runJournal atCap)) == length lw1Outgoing - 1 + 4)
+  check ("UnreapedAtCap: the cleanup is refused at the gate: "++atCapOutcome)
+    (("provider call outstanding since dispatch "++show (last lw1Outgoing)) `isInfixOf` atCapOutcome)
+  check ("UnreapedAtCap: no provider call follows the write: "++show (drop (length atCapSeen - 3) atCapSeen))
+    (last atCapSeen == "control "++P.hexBytes (P.control 0xd0 36 sid) && not (any (`elem` ["release","close","exit"]) atCapSeen))
   camera <- newKeyEventCamera stockKeyCameraState (pure 0)
   checkLockedCleanup "press-key" (dir </> "press-key") (\packet -> usbTransfer (keyCameraApi camera) packet transferTimeoutMs)
     (\api out -> show <$> runKeyPress KeyHalfPress defaultHold realClock api out)
