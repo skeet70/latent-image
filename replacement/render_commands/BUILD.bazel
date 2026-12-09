@@ -37,6 +37,15 @@ xm1_rust_rlib(
     visibility = ["//visibility:public"],
 )
 
+genrule(
+    name = "host-library",
+    srcs = [":module", "src/lib.rs", ":libm-host"],
+    outs = ["librender_commands-host.rlib"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --crate-name=render_commands --edition=2021 --crate-type=rlib --extern libm=$(location :libm-host) $(location src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+    visibility = ["//visibility:public"],
+)
+
 # The crate's unit tests, including the stage-0 submission scenarios of `vglib_scene_tests.rs`.
 genrule(
     name = "render-commands-tests-build",

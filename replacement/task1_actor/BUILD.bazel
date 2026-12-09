@@ -95,3 +95,29 @@ filegroup(
     srcs = glob(["shims.json", "**/*.json", "**/*.ld"]) + ["BUILD.bazel"],
     visibility = ["//replacement/shim_check:__pkg__"],
 )
+
+_ORDINARY_RENDER_LINK_DEPS = _ORDINARY_LINK_DEPS + [
+    ":ordinary-readiness-host",
+    "//replacement/render_commands:host-library",
+    "//replacement/render_commands:libm-host",
+]
+
+filegroup(
+    name = "ordinary-render-link-deps",
+    srcs = _ORDINARY_RENDER_LINK_DEPS,
+)
+
+genrule(
+    name = "ordinary-render-host",
+    srcs = ["ordinary_render.rs"] + _ORDINARY_RENDER_LINK_DEPS,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    outs = ["libordinary_render.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=ordinary_render --crate-type=rlib" +
+          " --extern ordinary_application=$(location :ordinary-readiness-host)" +
+          " --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library)" +
+          " --extern menu_engine=$(location //replacement/menu_engine:host-library)" +
+          " --extern menu_value=$(location //replacement/menu_value:host-library)" +
+          " --extern render_commands=$(location //replacement/render_commands:host-library)" +
+          " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _ORDINARY_RENDER_LINK_DEPS]) +
+          " $(location ordinary_render.rs) -o $@",
+)

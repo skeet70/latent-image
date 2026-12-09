@@ -11,6 +11,9 @@ use xm1_power_lifecycle::{
     shutdown_receive::{receive_into, PayloadAddress, ReceiveDescriptor, ReceiveKernel, ReceivedHeader, ReceiveTimeout},
 };
 
+#[path = "ordinary_render_scenario.rs"]
+mod ordinary_render_scenario;
+
 const ARGUMENT: u32 = 0x11223344;
 const RENDER_ID: RendererRequestId = RendererRequestId(17);
 
@@ -171,7 +174,7 @@ impl IterationPorts<Services<'_, '_>> for Ports {
 
 fn initialized<'h, 'q, 's, 'b>(history: &'h mut [[u8; 76]; 64], count: &'h mut BufferedCount,
     inputs: &'q TransportInputs, storage: &'s mut SettingsStorage<'b, Backing>, routing: UiRouting, gate: ApplicationGate,
-    ports: &mut Ports)
+    ports: &mut impl IterationPorts<Services<'s, 'b>>)
     -> OrdinaryApplication<'h, Transport<'q>, Services<'s, 'b>> {
     let mut services = Services::new(storage);
     let mut state = EngineState::EMPTY;
