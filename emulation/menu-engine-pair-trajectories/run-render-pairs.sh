@@ -18,6 +18,11 @@ oracles=(wrap push pop open push-restored push-classifier scroll scroll-up scrol
   nowrap-edge open-seek reopen step-rows step-rows-wrap frame-push-probe
   framed-open framed-open-restored framed-pop framed-pop-back framed-pop-group41 framed-push frame-push-up-probe
   fn fn-down fn-auto-open)
+# Declared variants of cohort routes, run on demand (run NAME ROLE) and never part of the cohort (names, all, check):
+# each has its own emulation/modal75-picker-trajectories/NAME.json, whose entry states what it changes and why.
+# picker-273-shifted idles 1,000,000 instructions before picker-273's closing BACK, off the interrupt phase that hits
+# driver_write_output_word_1c's uninitialised FIFO-control local (E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150).
+variants=(picker-273-shifted)
 output_base=${RENDER_BAZEL_OUTPUT_BASE:-$HOME/.cache/bazel/latent-image-CutoverTooling}
 B=(devenv shell -- host-build --output_base="$output_base")
 firmware=${RENDER_FIRMWARE:-private-data/analysis/x-m1-1.50/update/prefix/FWUP0002-prefix.DAT}
@@ -158,16 +163,21 @@ frame_arguments() {
   fi
 }
 
+# trajectories [NAME...]: every cohort route and declared variant, which also rewrites composed-dropped.txt, or the named ones.
 write_trajectories() {
   mkdir -p "$trajectories"
   D=emulation/menu-engine-pair-trajectories
-  [ -z "$composed_dat" ] || : > "$dropped"
+  local selected=("$@")
+  if [ "${#selected[@]}" -eq 0 ]; then
+    mapfile -t selected < <(all_names; printf '%s\n' "${variants[@]}")
+    [ -z "$composed_dat" ] || : > "$dropped"
+  fi
   local role name output problem
   for role in stock owned; do
     frame_arguments "$role" || exit 2
     local composed=()
     [ -n "$composed_dat" ] && composed=(--argjson composed true)
-    for name in $(all_names); do
+    for name in "${selected[@]}"; do
       output=$trajectories/$name.$role.json
       case "$name" in
         picker-*)
@@ -194,7 +204,7 @@ write_trajectories() {
       check_end "$name" "$output"
     done
   done
-  [ -z "$composed_dat" ] || printf 'composed routes dropped for opening a bank page: %s\n' "$(tr '\n' ' ' < "$dropped")"
+  [ -z "$composed_dat" ] || [ "$#" -gt 0 ] || printf 'composed routes dropped for opening a bank page: %s\n' "$(tr '\n' ' ' < "$dropped")"
 }
 
 sha() { sha256sum "$1" | cut -d' ' -f1; }
@@ -353,6 +363,8 @@ guest() {
   local launch=(env) started finished run_status
   [ -n "${RENDER_VIEWER_GHCRTS:-}" ] && launch+=("GHCRTS=$RENDER_VIEWER_GHCRTS")
   [ -n "${XM1_EMULATOR_SLOTS:-}" ] && launch+=("XM1_EMULATOR_SLOTS=$XM1_EMULATOR_SLOTS")
+  [ -n "${XM1_DEVICE_STORE_LOG:-}" ] && launch+=("XM1_DEVICE_STORE_LOG=$(realpath -m "$XM1_DEVICE_STORE_LOG")")
+  [ -n "${XM1_DEVICE_STORE_RAW:-}" ] && launch+=("XM1_DEVICE_STORE_RAW=$XM1_DEVICE_STORE_RAW")
   composed_environment "$role" || return 2
   rm -rf "$O/heap/$dir.log" "$O/heap/$dir.json"
   launch+=("XM1_HEAP_LOG=$(realpath -m "$O/heap/$dir.log")")
@@ -524,12 +536,12 @@ case "${1:-}" in
   names) names ;;
   build) build ;;
   prepare) prepare ;;
-  trajectories) write_trajectories ;;
+  trajectories) shift; write_trajectories "$@" ;;
   run) run "$2" "$3" "${4:-}" ;;
   admit) admit "$2" "$3" "${4:-}" ;;
   composed-guest) composed_guest "$2" "${3:-}" ;;
   all) for name in $(names); do run "$name" stock "${2:-}" || exit "$?"; run "$name" owned "${2:-}" || exit "$?"; done ;;
   rerun) echo "Use run NAME ROLE SUFFIX for a separately named receipt" >&2; exit 2 ;;
   check) if [ -n "${2:-}" ]; then check "$2" "${3:-}"; else status=0; for name in $(names); do check "$name" "${3:-}" || status=1; done; summary "${3:-}" $(names) || status=1; exit "$status"; fi ;;
-  *) printf 'usage: %s build|prepare|trajectories|names|run NAME ROLE [SUFFIX]|admit NAME ROLE [SUFFIX]|all [SUFFIX]|check [NAME [SUFFIX]]\n' "$0" >&2; exit 2 ;;
+  *) printf 'usage: %s build|prepare|trajectories [NAME...]|names|run NAME ROLE [SUFFIX]|admit NAME ROLE [SUFFIX]|all [SUFFIX]|check [NAME [SUFFIX]]\n' "$0" >&2; exit 2 ;;
 esac

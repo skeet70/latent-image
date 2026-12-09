@@ -9,9 +9,11 @@
 //! or function field with the store that made it. `XM1_DEVICE_STORE_RAW` (`BEGIN-END,...`, hexadecimal, END exclusive)
 //! adds `device-stores-PID-N.raw.jsonl`, one line per store in those ranges. [`compare`] sets two censuses side by side.
 //!
-//! A store's instruction position is the machine instruction counts (all cores) bounding the run window that made
-//! it: a memory hook has no board count, so stores inside one window are ordered (per core exactly, across cores by
-//! hook order) but not counted. The running task is the stock kernel's current-task word for the storing core
+//! A store's position is its [`Span`]: the machine instruction counts (all cores) and board ticks bounding the run
+//! window that made it. A memory hook has no board count, so stores inside one window are ordered (per core exactly,
+//! across cores by hook order) but not counted. Every register also keeps its running sequence hash after every
+//! `CHECKPOINT_STORES` stores, so two censuses covering different guest time can be compared over their shared part.
+//! The running task is the stock kernel's current-task word for the storing core
 //! (`0x40054760` core 0, `0x400e4720` core 1), read when the store is made; a word naming a node of that core's task
 //! table (`0x4005ff0c`, `0x400efecc`, 56 bytes per node, node `id - 1`) gives the task id. The hook reads processor
 //! registers and RAM only; it changes no guest or device state.
@@ -36,6 +38,7 @@ pub const RUN_CAP: usize = 512;
 pub const VALUE_CAP: usize = 64;
 pub const WRITER_CAP: usize = 64;
 pub const PIN_CHANGE_CAP: usize = 1024;
+pub const CHECKPOINT_STORES: u64 = 1024;
 const GPIO_PORTS: u32 = 18;
 
 static MACHINES: AtomicU32 = AtomicU32::new(0);
@@ -163,14 +166,19 @@ impl Plan {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BlockKey { Window(usize), Page(u32) }
 
-struct Run { value: u64, size: u32, count: u64, first: [u64; 2] }
+/// Run-window bounds of a store: machine instructions `[0..2)` and board ticks `[2..4)` at the window's start and end.
+pub type Span = [u64; 4];
+
+struct Run { value: u64, size: u32, count: u64, first: Span }
 
 struct RegisterRecord {
     count: u64,
     sizes: BTreeSet<u32>,
-    first: [u64; 2],
-    last: [u64; 2],
+    first: Span,
+    last: Span,
     hash: Sha256,
+    /// The sequence hash after every `CHECKPOINT_STORES` stores, with the span of that store.
+    checkpoints: Vec<(String, Span)>,
     runs: Vec<Run>,
     runs_complete: bool,
     values: BTreeMap<u64, u64>,
@@ -180,17 +188,21 @@ struct RegisterRecord {
 }
 
 impl RegisterRecord {
-    fn new(window: [u64; 2]) -> Self {
-        Self { count: 0, sizes: BTreeSet::new(), first: window, last: window, hash: Sha256::new(), runs: Vec::new(),
-            runs_complete: true, values: BTreeMap::new(), values_omitted: 0, writers: BTreeMap::new(), writers_omitted: 0 }
+    fn new(window: Span) -> Self {
+        Self { count: 0, sizes: BTreeSet::new(), first: window, last: window, hash: Sha256::new(), checkpoints: Vec::new(),
+            runs: Vec::new(), runs_complete: true, values: BTreeMap::new(), values_omitted: 0, writers: BTreeMap::new(),
+            writers_omitted: 0 }
     }
 
-    fn add(&mut self, store: &Store, window: [u64; 2]) {
+    fn add(&mut self, store: &Store, window: Span) {
         self.count += 1;
         self.sizes.insert(store.size);
         self.last = window;
         self.hash.update(store.size.to_le_bytes());
         self.hash.update(store.value.to_le_bytes());
+        if self.count % CHECKPOINT_STORES == 0 {
+            self.checkpoints.push((format!("{:x}", self.hash.clone().finalize())[..16].to_owned(), window));
+        }
         let extends = self.runs.last().is_some_and(|run| run.value == store.value && run.size == store.size);
         if self.runs_complete && extends {
             if let Some(run) = self.runs.last_mut() { run.count += 1 }
@@ -213,6 +225,8 @@ impl RegisterRecord {
             "offset": hex((address - base).into()), "address": hex(address.into()), "stores": self.count,
             "sizes": self.sizes, "first": self.first, "last": self.last,
             "sequence_sha256": format!("{:x}", self.hash.clone().finalize()),
+            "checkpoint_stores": CHECKPOINT_STORES,
+            "checkpoints": self.checkpoints.iter().map(|(hash, at)| json!({"hash": hash, "at": at})).collect::<Vec<_>>(),
             "runs": self.runs.iter().map(|run| json!({"value": hex(run.value), "size": run.size, "count": run.count, "first": run.first}))
                 .collect::<Vec<_>>(),
             "runs_complete": self.runs_complete,
@@ -225,13 +239,13 @@ impl RegisterRecord {
     }
 }
 
-struct Block { count: u64, first: [u64; 2], last: [u64; 2], hash: Sha256 }
+struct Block { count: u64, first: Span, last: Span, hash: Sha256 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PinField { Latch, Direction, Enable, Function }
 
-struct PinChange { from: Option<u32>, to: u32, window: [u64; 2], store: Store }
+struct PinChange { from: Option<u32>, to: u32, window: Span, store: Store }
 
 #[derive(Default)]
 struct Pin { writes: u64, changes: Vec<PinChange>, changes_total: u64 }
@@ -257,7 +271,7 @@ impl Gpio {
             initial: initial.iter().copied().collect(), pins: BTreeMap::new() }
     }
 
-    fn note(&mut self, key: (u32, u32, PinField), old: Option<u32>, new: u32, store: &Store, window: [u64; 2]) {
+    fn note(&mut self, key: (u32, u32, PinField), old: Option<u32>, new: u32, store: &Store, window: Span) {
         let pin = self.pins.entry(key).or_default();
         pin.writes += 1;
         if old != Some(new) {
@@ -266,7 +280,7 @@ impl Gpio {
         }
     }
 
-    fn add(&mut self, store: &Store, window: [u64; 2]) {
+    fn add(&mut self, store: &Store, window: Span) {
         let Some(offset) = store.address.checked_sub(self.base) else { return };
         let (port, word) = (offset / 0x40, (offset % 0x40) / 4);
         if store.size != 4 || offset % 4 != 0 || port >= GPIO_PORTS || offset % 0x40 >= 0x20 || word > 4 { return }
@@ -332,7 +346,7 @@ pub struct Census {
     blocks: BTreeMap<BlockKey, Block>,
     gpio: Option<Gpio>,
     stores: u64,
-    span: Option<[u64; 2]>,
+    span: Option<Span>,
 }
 
 impl Census {
@@ -345,9 +359,9 @@ impl Census {
         self.plan.window(address).map_or(BlockKey::Page(address & !0xfff), BlockKey::Window)
     }
 
-    pub fn add(&mut self, store: &Store, window: [u64; 2]) {
+    pub fn add(&mut self, store: &Store, window: Span) {
         self.stores += 1;
-        self.span = Some(self.span.map_or(window, |[first, _]| [first, window[1]]));
+        self.span = Some(self.span.map_or(window, |first| [first[0], window[1], first[2], window[3]]));
         self.registers.entry(store.address).or_insert_with(|| RegisterRecord::new(window)).add(store, window);
         let key = self.block(store.address);
         let block = self.blocks.entry(key).or_insert_with(|| Block { count: 0, first: window, last: window, hash: Sha256::new() });
@@ -454,7 +468,7 @@ struct RawLine {
     mode: &'static str,
     task: Option<u32>,
     task_word: String,
-    window: [u64; 2],
+    window: Span,
 }
 
 /// `BEGIN-END,...` in hexadecimal, END exclusive.
@@ -477,7 +491,7 @@ pub struct Collector {
     path: PathBuf,
     raw: Option<(PathBuf, Vec<(u32, u32)>)>,
     sequence: u64,
-    window_start: u64,
+    window_start: [u64; 2],
     dirty: bool,
     flushed_at: u64,
 }
@@ -504,7 +518,7 @@ impl Collector {
             std::fs::File::create(raw_path).map_err(|error| format!("{}: {error}", raw_path.display()))?;
         }
         let mut collector = Self { census: Census::new(plan), state: Rc::default(), contexts: Vec::new(), hooks: Vec::new(), path, raw,
-            sequence: 0, window_start: instructions(session), dirty: true, flushed_at: instructions(session) };
+            sequence: 0, window_start: [instructions(session), session.board.now()], dirty: true, flushed_at: instructions(session) };
         collector.flush()?;
         collector.rearm(session)?;
         Ok(collector)
@@ -540,7 +554,7 @@ impl Collector {
         Ok(())
     }
 
-    pub(crate) fn begin_advance(&mut self, session: &Session) { self.window_start = instructions(session); }
+    pub(crate) fn begin_advance(&mut self, session: &Session) { self.window_start = [instructions(session), session.board.now()]; }
 
     /// Adds the stores made since the last collection, also after a window that stopped the machine.
     pub(crate) fn collect(&mut self, session: &Session) -> Result<(), String> {
@@ -548,7 +562,7 @@ impl Collector {
             let mut state = self.state.borrow_mut();
             (std::mem::take(&mut state.stores), state.failure.take())
         };
-        let window = [self.window_start, instructions(session)];
+        let window = [self.window_start[0], instructions(session), self.window_start[1], session.board.now()];
         let mut lines = Vec::new();
         for store in &stores {
             self.census.add(store, window);
@@ -633,38 +647,85 @@ fn set_of(rows: &Value, key: impl Fn(&Value) -> String) -> BTreeSet<String> {
     rows.as_array().map(|rows| rows.iter().map(key).collect()).unwrap_or_default()
 }
 
-/// The first run where two recorded run-length sequences differ, with its store index.
-fn first_difference(stock: &Value, candidate: &Value) -> Value {
+fn count(register: &Value) -> u64 { register["stores"].as_u64().unwrap_or(0) }
+fn tick(span: &Value, index: usize) -> Option<u64> { span.get(index).and_then(Value::as_u64) }
+
+/// Whether the register with fewer stores made a prefix of the other's sequence: exactly from the recorded runs when
+/// they reach far enough, otherwise from the running hashes every `CHECKPOINT_STORES` stores. `ends` are the censuses'
+/// last board ticks (stock, candidate).
+fn relation(stock: &Value, candidate: &Value, ends: [Option<u64>; 2]) -> Value {
+    let stock_shorter = count(stock) <= count(candidate);
+    let (short, long, shorter, short_end) =
+        if stock_shorter { (stock, candidate, "stock", ends[0]) } else { (candidate, stock, "candidate", ends[1]) };
     let empty = Vec::new();
-    let (left, right) = (stock["runs"].as_array().unwrap_or(&empty), candidate["runs"].as_array().unwrap_or(&empty));
+    let (short_runs, long_runs) = (short["runs"].as_array().unwrap_or(&empty), long["runs"].as_array().unwrap_or(&empty));
+    let run_count = |run: &Value| run["count"].as_u64().unwrap_or(0);
     let mut stores = 0;
-    for index in 0..left.len().max(right.len()) {
-        let (a, b) = (left.get(index), right.get(index));
-        let same = |field: &str| a.map(|run| &run[field]) == b.map(|run| &run[field]);
-        if !(same("value") && same("size") && same("count")) {
-            let recorded = |register: &Value, runs: &Vec<Value>| index < runs.len() || register["runs_complete"] == true;
-            if !recorded(stock, left) || !recorded(candidate, right) {
-                return json!({"after_recorded_runs": index, "store": stores});
-            }
-            // Within one run the earlier stores agree.
-            let shared = match (a, b) {
-                (Some(a), Some(b)) if a["value"] == b["value"] && a["size"] == b["size"] =>
-                    a["count"].as_u64().unwrap_or(0).min(b["count"].as_u64().unwrap_or(0)),
-                _ => 0,
-            };
-            return json!({"run": index, "store": stores + shared, "stock": a, "candidate": b});
+    let mut verdict = None;
+    for (index, run) in short_runs.iter().enumerate() {
+        let Some(other) = long_runs.get(index) else { break };
+        let same = run["value"] == other["value"] && run["size"] == other["size"];
+        let last = index + 1 == short_runs.len() && short["runs_complete"] == true;
+        if same && (run_count(run) == run_count(other) || last && run_count(run) <= run_count(other)) {
+            stores += run_count(run);
+            if last { verdict = Some(json!({"relation": "prefix", "agree_through": stores})) }
+            continue;
         }
-        stores += a.and_then(|run| run["count"].as_u64()).unwrap_or(0);
+        let agree = if same { run_count(run).min(run_count(other)) } else { 0 };
+        verdict = Some(json!({"relation": "different", "agree_through": stores + agree, "divergence": {
+            "run": index, "store": stores + agree + 1,
+            "stock": if stock_shorter { run } else { other }, "candidate": if stock_shorter { other } else { run }}}));
+        break;
     }
-    json!({"after_recorded_runs": left.len(), "store": stores})
+    let verdict = verdict.unwrap_or_else(|| {
+        let (short_marks, long_marks) = (short["checkpoints"].as_array().unwrap_or(&empty), long["checkpoints"].as_array().unwrap_or(&empty));
+        let agreed = short_marks.iter().zip(long_marks).take_while(|(a, b)| a["hash"] == b["hash"]).count();
+        let step = short["checkpoint_stores"].as_u64().unwrap_or(CHECKPOINT_STORES);
+        if agreed < short_marks.len() {
+            let at = |marks: &Vec<Value>| marks.get(agreed).map(|mark| mark["at"].clone());
+            json!({"relation": "different", "agree_through": agreed as u64 * step, "divergence": {
+                "stores": [agreed as u64 * step + 1, (agreed as u64 + 1) * step],
+                "stock_at": at(if stock_shorter { short_marks } else { long_marks }),
+                "candidate_at": at(if stock_shorter { long_marks } else { short_marks })}})
+        } else {
+            json!({"relation": "prefix-tail-unverified", "agree_through": agreed as u64 * step,
+                "unverified": count(short) - agreed as u64 * step})
+        }
+    });
+    // When did the longer side reach the shorter side's count, against the shorter side's last tick?
+    let step = long["checkpoint_stores"].as_u64().unwrap_or(CHECKPOINT_STORES);
+    let long_marks = long["checkpoints"].as_array().unwrap_or(&empty);
+    let full = (count(short) / step) as usize;
+    let before = full.checked_sub(1).and_then(|index| long_marks.get(index)).and_then(|mark| tick(&mark["at"], 2));
+    let after = long_marks.get(full).and_then(|mark| tick(&mark["at"], 3));
+    let explained = match (short_end, before, after) {
+        (Some(end), Some(before), _) if before > end => Some(true),
+        (Some(end), _, Some(after)) if after <= end => Some(false),
+        _ => None,
+    };
+    let mut verdict = verdict;
+    verdict["shorter"] = json!(shorter);
+    verdict["shorter_end_tick"] = json!(short_end);
+    verdict["longer_reaches_shorter_count_between_ticks"] = json!([before, after]);
+    verdict["explained_by_coverage"] = json!(explained);
+    verdict
 }
 
-fn register_difference(stock: Option<&Value>, candidate: Option<&Value>) -> Option<Value> {
-    let status = match (stock, candidate) {
+fn register_difference(stock: Option<&Value>, candidate: Option<&Value>, ends: [Option<u64>; 2]) -> Option<Value> {
+    let (status, relation) = match (stock, candidate) {
         (Some(a), Some(b)) if a["sequence_sha256"] == b["sequence_sha256"] => return None,
-        (Some(_), Some(_)) => "different",
-        (Some(_), None) => "stock-only",
-        (None, Some(_)) => "candidate-only",
+        (Some(a), Some(b)) => {
+            let relation = relation(a, b, ends);
+            let status = match relation["relation"].as_str() {
+                Some("prefix") if relation["explained_by_coverage"] == false => "prefix-rate-differs",
+                Some("prefix") => "equal-over-shared",
+                Some("prefix-tail-unverified") => "prefix-tail-unverified",
+                _ => "different",
+            };
+            (status, relation)
+        }
+        (Some(a), None) => ("stock-only", json!({"beyond_candidate_end": tick(&a["first"], 2).zip(ends[1]).map(|(first, end)| first > end)})),
+        (None, Some(b)) => ("candidate-only", json!({"beyond_stock_end": tick(&b["first"], 2).zip(ends[0]).map(|(first, end)| first > end)})),
         (None, None) => return None,
     };
     let present = stock.or(candidate)?;
@@ -673,22 +734,29 @@ fn register_difference(stock: Option<&Value>, candidate: Option<&Value>) -> Opti
     let writers = |register: Option<&Value>| register.map_or_else(BTreeSet::new, |register| set_of(&register["writers"], writer_key));
     let (stock_values, candidate_values) = (values(stock), values(candidate));
     let (stock_writers, candidate_writers) = (writers(stock), writers(candidate));
+    let runs = |register: Option<&Value>| register.map(|row| row["runs"].as_array().map(|runs| runs.iter().take(16).cloned().collect::<Vec<_>>()));
     Some(json!({
-        "offset": present["offset"], "address": present["address"], "status": status,
+        "offset": present["offset"], "address": present["address"], "status": status, "relation": relation,
         "stores": [stock.map(|row| &row["stores"]), candidate.map(|row| &row["stores"])],
-        "first_difference": match (stock, candidate) { (Some(a), Some(b)) => first_difference(a, b), _ => Value::Null },
+        "first": [stock.map(|row| &row["first"]), candidate.map(|row| &row["first"])],
+        "last": [stock.map(|row| &row["last"]), candidate.map(|row| &row["last"])],
         "values_only_stock": stock_values.difference(&candidate_values).collect::<Vec<_>>(),
         "values_only_candidate": candidate_values.difference(&stock_values).collect::<Vec<_>>(),
         "values_complete": [stock.map(|row| row["values_omitted"] == 0), candidate.map(|row| row["values_omitted"] == 0)],
         "writers_only_stock": stock_writers.difference(&candidate_writers).collect::<Vec<_>>(),
         "writers_only_candidate": candidate_writers.difference(&stock_writers).collect::<Vec<_>>(),
-        "runs": [stock.map(|row| &row["runs"]), candidate.map(|row| &row["runs"])],
+        "runs_head": [runs(stock), runs(candidate)],
     }))
 }
 
-/// Every block, register and GPIO pin field of two censuses: a register is equal when its whole `(width, value)`
-/// sequence is; a pin field when its recorded changes (from, to) and change count are.
+const SHARED: [&str; 3] = ["equal-over-shared", "prefix-tail-unverified", "prefix-rate-differs"];
+
+/// Every block, register and GPIO pin field of two censuses. A register is equal when its whole `(width, value)`
+/// sequence is, `equal-over-shared` when the side with fewer stores made a prefix of the other's and the longer side
+/// reached that count only after the shorter side's last tick (`prefix-rate-differs` when before it), and otherwise
+/// different at its first divergence; a pin field likewise on its recorded changes (from, to).
 pub fn compare(stock: &Value, candidate: &Value) -> Result<Value, String> {
+    let ends = [tick(&stock["span"], 3), tick(&candidate["span"], 3)];
     let (stock_blocks, candidate_blocks) = (rows(stock, "blocks", block_key)?, rows(candidate, "blocks", block_key)?);
     let keys: BTreeSet<&String> = stock_blocks.keys().chain(candidate_blocks.keys()).collect();
     let mut blocks = Vec::new();
@@ -698,58 +766,71 @@ pub fn compare(stock: &Value, candidate: &Value) -> Result<Value, String> {
         let (stock_registers, candidate_registers) = (registers_of(a)?, registers_of(b)?);
         let offsets: BTreeSet<&String> = stock_registers.keys().chain(candidate_registers.keys()).collect();
         let differences: Vec<Value> = offsets.iter()
-            .filter_map(|offset| register_difference(stock_registers.get(*offset).copied(), candidate_registers.get(*offset).copied()))
+            .filter_map(|offset| register_difference(stock_registers.get(*offset).copied(), candidate_registers.get(*offset).copied(), ends))
             .collect();
+        let shared = differences.iter().filter(|row| SHARED.iter().any(|status| row["status"] == *status)).count();
         let status = match (a, b) {
             (Some(_), None) => "stock-only",
             (None, Some(_)) => "candidate-only",
             _ if differences.is_empty() => "equal",
+            _ if shared == differences.len() => "equal-over-shared",
             _ => "different",
         };
         blocks.push(json!({
             "node": present["node"], "kind": present["kind"], "base": present["base"], "size": present["size"], "status": status,
             "stores": [a.map(|block| &block["stores"]), b.map(|block| &block["stores"])],
-            "interleaving_equal": a.zip(b).map(|(a, b)| a["sequence_sha256"] == b["sequence_sha256"]),
-            "registers": offsets.len(), "registers_different": differences.len(), "differences": differences,
+            "registers": offsets.len(), "registers_shared": shared, "registers_different": differences.len() - shared,
+            "differences": differences,
         }));
     }
     let (stock_pins, candidate_pins) = (pins_of(stock)?, pins_of(candidate)?);
     let keys: BTreeSet<&String> = stock_pins.keys().chain(candidate_pins.keys()).collect();
-    let levels = |pin: Option<&Value>| pin.map(|pin| pin["changes"].as_array().map(|changes| changes.iter()
-        .map(|change| (change["from"].clone(), change["to"].clone())).collect::<Vec<_>>()).unwrap_or_default());
+    let levels = |pin: &Value| pin["changes"].as_array().map(|changes| changes.iter()
+        .map(|change| (change["from"].clone(), change["to"].clone())).collect::<Vec<_>>()).unwrap_or_default();
     let mut pin_rows = Vec::new();
     for key in keys {
         let (a, b) = (stock_pins.get(key).copied(), candidate_pins.get(key).copied());
         let present = a.or(b).ok_or("pin vanished")?;
-        let (stock_levels, candidate_levels) = (levels(a), levels(b));
+        let mut divergence = Value::Null;
         let status = match (a, b) {
             (Some(_), None) => "stock-only",
             (None, Some(_)) => "candidate-only",
-            (Some(a), Some(b)) if stock_levels == candidate_levels && a["changes_total"] == b["changes_total"] => "equal",
-            _ => "different",
+            (Some(a), Some(b)) => {
+                let (left, right) = (levels(a), levels(b));
+                let agreed = left.iter().zip(&right).take_while(|(x, y)| x == y).count();
+                let complete = |pin: &Value, changes: &Vec<(Value, Value)>| pin["changes_total"].as_u64() == Some(changes.len() as u64);
+                if left == right && a["changes_total"] == b["changes_total"] { "equal" }
+                else if agreed == left.len().min(right.len()) && complete(a, &left) && complete(b, &right) { "equal-over-shared" }
+                else {
+                    divergence = json!({"change": agreed, "stock": a["changes"].get(agreed), "candidate": b["changes"].get(agreed)});
+                    "different"
+                }
+            }
+            (None, None) => "different",
         };
         let changes = |pin: Option<&Value>| pin.map(|pin| pin["changes"].as_array().map(|changes| changes.iter().map(|change| json!({
             "from": change["from"], "to": change["to"], "window": change["window"], "pc": change["pc"], "lr": change["lr"],
             "task": change["task"], "mode": change["mode"], "core": change["core"]})).collect::<Vec<_>>()).unwrap_or_default());
         pin_rows.push(json!({
-            "port": present["port"], "pin": present["pin"], "field": present["field"], "status": status,
+            "port": present["port"], "pin": present["pin"], "field": present["field"], "status": status, "divergence": divergence,
             "initial": present["initial"],
             "writes": [a.map(|pin| &pin["writes"]), b.map(|pin| &pin["writes"])],
             "changes_total": [a.map(|pin| &pin["changes_total"]), b.map(|pin| &pin["changes_total"])],
             "stock": changes(a), "candidate": changes(b),
         }));
     }
-    Ok(json!({"schema": 1, "stores": [stock["stores"], candidate["stores"]], "span": [stock["span"], candidate["span"]],
+    Ok(json!({"schema": 2, "stores": [stock["stores"], candidate["stores"]], "span": [stock["span"], candidate["span"]],
         "blocks": blocks, "pins": pin_rows}))
 }
 
 /// One Markdown row per block and per GPIO pin field of a comparison.
 pub fn table(comparison: &Value) -> String {
     let text = |value: &Value| match value { Value::String(text) => text.clone(), Value::Null => "-".into(), other => other.to_string() };
-    let mut out = String::from("| block | node | kind | stock stores | candidate stores | status | registers different/total |\n|---|---|---|---|---|---|---|\n");
+    let mut out = String::from("| block | node | kind | stock stores | candidate stores | status | registers different/shared/total |\n|---|---|---|---|---|---|---|\n");
     for block in comparison["blocks"].as_array().into_iter().flatten() {
-        out += &format!("| {} | {} | {} | {} | {} | {} | {}/{} |\n", text(&block["base"]), text(&block["node"]), text(&block["kind"]),
-            text(&block["stores"][0]), text(&block["stores"][1]), text(&block["status"]), block["registers_different"], block["registers"]);
+        out += &format!("| {} | {} | {} | {} | {} | {} | {}/{}/{} |\n", text(&block["base"]), text(&block["node"]), text(&block["kind"]),
+            text(&block["stores"][0]), text(&block["stores"][1]), text(&block["status"]), block["registers_different"],
+            block["registers_shared"], block["registers"]);
     }
     out += "\n| GPIO port.pin | field | initial | stock writes/changes | candidate writes/changes | status |\n|---|---|---|---|---|---|\n";
     for pin in comparison["pins"].as_array().into_iter().flatten() {
@@ -770,6 +851,8 @@ mod tests {
          "windows":[{"base":4294479872,"size":1052},{"base":4294480928,"size":96}]},
         {"name":"clocks","model":{"kind":"clocks"},"windows":[{"base":4294480924,"size":4}]},
         {"name":"companion","model":{"kind":"fe80-processing"},"windows":[{"base":4264656896,"size":4096},{"base":4264660992,"size":4096}]}]}"#;
+
+    fn at(instruction: u64) -> Span { [instruction, instruction + 1, 10 * instruction, 10 * instruction + 10] }
 
     fn store(address: u32, value: u64, pc: u32) -> Store {
         Store { core: 0, address, size: 4, value, pc, lr: 0x1234, sp: 0xa4b000, cpsr: 0x13, task_word: 0x4005_ff0c + 56 * 42 }
@@ -798,8 +881,8 @@ mod tests {
     #[test]
     fn registers_keep_run_length_values_writers_and_a_sequence_hash() {
         let mut census = Census::new(Plan::parse(DEVICES).unwrap());
-        for value in [1, 1, 2, 1] { census.add(&store(0xfff8_941c, value, 0x6b5c94), [10, 20]); }
-        census.add(&store(0xfff7_0010, 5, 0x6b5ca0), [20, 30]);
+        for value in [1, 1, 2, 1] { census.add(&store(0xfff8_941c, value, 0x6b5c94), at(10)); }
+        census.add(&store(0xfff7_0010, 5, 0x6b5ca0), at(20));
         let report = census.json();
         let blocks = report["blocks"].as_array().unwrap();
         assert_eq!(blocks.len(), 2);
@@ -817,14 +900,14 @@ mod tests {
         assert_eq!(register["writers"][0]["mode"], "svc");
         assert_eq!(register["writers"][0]["stores"], 4);
         let mut other = Census::new(Plan::parse(DEVICES).unwrap());
-        for value in [1, 2, 1, 1] { other.add(&store(0xfff8_941c, value, 0x6b5c94), [10, 20]); }
+        for value in [1, 2, 1, 1] { other.add(&store(0xfff8_941c, value, 0x6b5c94), at(10)); }
         assert_ne!(other.json()["blocks"][0]["registers"][0]["sequence_sha256"], register["sequence_sha256"]);
     }
 
     #[test]
     fn run_lengths_stop_at_the_cap_while_counts_and_hash_continue() {
         let mut census = Census::new(Plan::parse(DEVICES).unwrap());
-        for value in 0..(RUN_CAP as u64 + 10) { census.add(&store(0xfff8_941c, value, 0x100), [0, 1]); }
+        for value in 0..(RUN_CAP as u64 + 10) { census.add(&store(0xfff8_941c, value, 0x100), at(0)); }
         let register = &census.json()["blocks"][0]["registers"][0];
         assert_eq!(register["runs"].as_array().unwrap().len(), RUN_CAP);
         assert_eq!(register["runs_complete"], false);
@@ -837,13 +920,13 @@ mod tests {
     fn gpio_masked_latch_stores_record_only_level_changes() {
         let mut census = Census::new(Plan::parse(DEVICES).unwrap());
         let latch = 0xfff8_9000 + 11 * 0x40;
-        census.add(&store(latch, 0x0008_0008, 0x10), [0, 1]); // pin 3 high: declared high already
-        census.add(&store(latch, 0x0008_0000, 0x20), [1, 2]); // pin 3 low
-        census.add(&store(latch, 0x0003_0001, 0x30), [2, 3]); // pins 0 high, 1 low: first known levels
-        census.add(&store(latch + 4, 0x0001_0001, 0x40), [3, 4]); // pin 0 direction out
-        census.add(&store(latch + 0xc, 0x0003_0002, 0x50), [4, 5]); // pin 0 function 2
-        census.add(&store(latch + 0xc, 0x000c_0004, 0x60), [5, 6]); // pin 1 function 1
-        census.add(&store(latch + 0x14, 0, 0x70), [6, 7]); // input status: no pin field
+        census.add(&store(latch, 0x0008_0008, 0x10), at(0)); // pin 3 high: declared high already
+        census.add(&store(latch, 0x0008_0000, 0x20), at(1)); // pin 3 low
+        census.add(&store(latch, 0x0003_0001, 0x30), at(2)); // pins 0 high, 1 low: first known levels
+        census.add(&store(latch + 4, 0x0001_0001, 0x40), at(3)); // pin 0 direction out
+        census.add(&store(latch + 0xc, 0x0003_0002, 0x50), at(4)); // pin 0 function 2
+        census.add(&store(latch + 0xc, 0x000c_0004, 0x60), at(5)); // pin 1 function 1
+        census.add(&store(latch + 0x14, 0, 0x70), at(6)); // input status: no pin field
         let pins = census.json()["gpio"]["pins"].clone();
         let rows: Vec<(u64, u64, String, u64, u64, Value)> = pins.as_array().unwrap().iter().map(|pin| (
             pin["port"].as_u64().unwrap(), pin["pin"].as_u64().unwrap(), pin["field"].as_str().unwrap().to_owned(),
@@ -860,7 +943,7 @@ mod tests {
         assert_eq!(pin3["initial"], 1);
         assert_eq!(pin3["changes"][0]["from"], 1);
         assert_eq!(pin3["changes"][0]["to"], 0);
-        assert_eq!(pin3["changes"][0]["window"], json!([1, 2]));
+        assert_eq!(pin3["changes"][0]["window"], json!(at(1)));
         assert_eq!(pins.as_array().unwrap()[2]["changes"][0]["to"], 2);
     }
 
@@ -870,14 +953,14 @@ mod tests {
         let latch = 0xfff8_9000 + 11 * 0x40;
         let (mut stock, mut candidate) = (Census::new(plan.clone()), Census::new(plan));
         for census in [&mut stock, &mut candidate] {
-            census.add(&store(0xfff8_941c, 1, 0x10), [0, 1]);
-            census.add(&store(latch + 4, 0x0001_0001, 0x10), [0, 1]);
+            census.add(&store(0xfff8_941c, 1, 0x10), at(0));
+            census.add(&store(latch + 4, 0x0001_0001, 0x10), at(0));
         }
-        for value in [5, 5, 6, 7] { stock.add(&store(0xfff8_9000, value, 0x20), [1, 2]); }
-        for value in [5, 5, 6, 8] { candidate.add(&store(0xfff8_9000, value, 0x30), [1, 2]); }
-        stock.add(&store(latch, 0x0001_0001, 0x40), [2, 3]);
-        stock.add(&store(0xfff7_0000, 1, 0x50), [3, 4]);
-        candidate.add(&store(0xfff6_0000, 1, 0x60), [3, 4]);
+        for value in [5, 5, 6, 7] { stock.add(&store(0xfff8_9000, value, 0x20), at(1)); }
+        for value in [5, 5, 6, 8] { candidate.add(&store(0xfff8_9000, value, 0x30), at(1)); }
+        stock.add(&store(latch, 0x0001_0001, 0x40), at(2));
+        stock.add(&store(0xfff7_0000, 1, 0x50), at(3));
+        candidate.add(&store(0xfff6_0000, 1, 0x60), at(3));
         let comparison = compare(&stock.json(), &candidate.json()).unwrap();
         let statuses: Vec<(String, String)> = comparison["blocks"].as_array().unwrap().iter()
             .map(|block| (block["base"].as_str().unwrap().to_owned(), block["status"].as_str().unwrap().to_owned())).collect();
@@ -888,8 +971,8 @@ mod tests {
         let differences = gpio["differences"].as_array().unwrap();
         assert_eq!(differences.len(), 2);
         assert_eq!(differences[0]["offset"], "0x0");
-        assert_eq!(differences[0]["first_difference"]["run"], 2);
-        assert_eq!(differences[0]["first_difference"]["store"], 3);
+        assert_eq!(differences[0]["relation"]["divergence"]["run"], 2);
+        assert_eq!(differences[0]["relation"]["divergence"]["store"], 4);
         assert_eq!(differences[0]["values_only_stock"], json!(["0x7"]));
         assert_eq!(differences[0]["values_only_candidate"], json!(["0x8"]));
         assert_eq!(differences[0]["writers_only_stock"].as_array().unwrap().len(), 1);
@@ -899,8 +982,34 @@ mod tests {
             .map(|pin| (pin["field"].as_str().unwrap().to_owned(), pin["status"].as_str().unwrap().to_owned())).collect();
         assert_eq!(pins, [("direction".into(), "equal".into()), ("latch".into(), "stock-only".into())]);
         let table = table(&comparison);
-        assert!(table.contains("| 0xfff89000 | serial_gpio | gpio | 6 | 5 | different | 2/3 |"), "{table}");
+        assert!(table.contains("| 0xfff89000 | serial_gpio | gpio | 6 | 5 | different | 2/0/3 |"), "{table}");
         assert!(table.contains("| 11.0 | latch | - | 1/1 | -/- | stock-only |"), "{table}");
+    }
+
+    #[test]
+    fn a_shorter_side_agreeing_through_its_checkpoints_is_shared_and_a_later_divergence_is_located_between_two() {
+        let plan = Plan::parse(DEVICES).unwrap();
+        let census = |stores: u64, changed: Option<u64>, ticks: u64| {
+            let mut census = Census::new(plan.clone());
+            for index in 0..stores {
+                let value = if Some(index) == changed { 7 } else { index % 2 };
+                census.add(&store(0xfff8_941c, value, 0x10), [index, index + 1, index * ticks, (index + 1) * ticks]);
+            }
+            census.json()
+        };
+        let stock = census(3000, None, 10);
+        let register = |comparison: &Value| comparison["blocks"][0]["differences"][0].clone();
+        let shorter = register(&compare(&stock, &census(2500, None, 1)).unwrap());
+        assert_eq!(shorter["status"], "prefix-tail-unverified");
+        assert_eq!(shorter["relation"]["agree_through"], 2048);
+        assert_eq!(shorter["relation"]["shorter"], "candidate");
+        assert_eq!(shorter["relation"]["explained_by_coverage"], true);
+        let changed = register(&compare(&stock, &census(3000, Some(1500), 10)).unwrap());
+        assert_eq!(changed["status"], "different");
+        assert_eq!(changed["relation"]["divergence"]["stores"], json!([1025, 2048]));
+        let runs = register(&compare(&census(3, None, 10), &census(5, None, 10)).unwrap());
+        assert_eq!(runs["status"], "equal-over-shared");
+        assert_eq!(runs["relation"]["agree_through"], 3);
     }
 
     #[test]

@@ -266,16 +266,23 @@ cyclesAt phase receipt = do
   tick <- reachedTick phase receipt
   pure (RootCycles.cyclesBy cyclePost observedInstructions tick (timedEvents receipt))
 
+-- | The milestones that close each side at the end of its own stream rather than at a census phase.
+ends :: [String]
+ends = ["window-end", "idle-end"]
+
 -- | A side's stream, closed by the milestone marker, and the marker's index. @window-end@ closes a
 -- side after its last event when it is a route resumed at the saved post-boot checkpoint, or a
 -- continuous board-clock route that stopped exactly at its schedule's `end` stimulus; the caller
--- requires every side's end at the same board tick. A census milestone the side reached closes it
--- at its instruction. Either is then cut to whole Root cycles when 'Close' says so. A side that
--- reaches neither carries no marker.
+-- requires every side's end at the same board tick. @idle-end@ closes a side after its last event
+-- too, at the end of its own instruction-clocked idle; sides end at different times, so the caller
+-- admits it only in whole Root cycles. A census milestone the side reached closes it at its
+-- instruction. Each is then cut to whole Root cycles when 'Close' says so. A side that reaches
+-- none carries no marker.
 project :: Close -> Maybe String -> Receipt -> ([Value], Int)
 project _ Nothing receipt = (map toJSON (events receipt), length (events receipt))
 project close (Just phase) receipt
   | phase == "window-end", resumed || scheduled = keep (timedEvents receipt)
+  | phase == "idle-end" = keep (timedEvents receipt)
   | Just tick <- reachedTick phase receipt = keep (case close of
       AtInstruction -> takeWhile ((<= tick) . observedInstructions) (timedEvents receipt)
       WholeRootCycles _ _ -> timedEvents receipt)
@@ -364,17 +371,18 @@ main = do
     Just text | Just first <- readMaybe text, first >= 0 -> pure first
     Just text -> H.failH ("invalid --from-root-cycle " ++ text)
   close <- case (lookup "--close" given, phase) of
+    (close, Just "idle-end") | close /= Just "whole-root-cycles" -> H.failH "idle-end needs --close whole-root-cycles"
     (Nothing, _) | from == 0 -> pure AtInstruction
     (Just "instruction", _) | from == 0 -> pure AtInstruction
-    (Just "whole-root-cycles", Just name) | name /= "window-end", Just cycles <- cyclesAt name stock, from <= cycles ->
+    (Just "whole-root-cycles", Just name) | name `notElem` ends, Just cycles <- cyclesAt name stock, from <= cycles ->
       pure (WholeRootCycles from cycles)
-    -- At the shared end every side keeps the cycles stock completed; a side that completed fewer refuses.
-    (Just "whole-root-cycles", Just "window-end") -> case RootCycles.pairedAtEnd cyclePost (map timedEvents sides) of
+    -- At the end every side keeps the cycles stock completed; a side that completed fewer refuses.
+    (Just "whole-root-cycles", Just name) | name `elem` ends -> case RootCycles.pairedAtEnd cyclePost (map timedEvents sides) of
       Right cycles | from <= cycles -> pure (WholeRootCycles from cycles)
-      Right cycles -> H.failH ("whole-root-cycles at window-end: stock completed " ++ show cycles ++ " Root cycles, fewer than --from-root-cycle " ++ show from)
-      Left (side, completed) -> H.failH ("whole-root-cycles at window-end: incomplete: the " ++ (if side == 1 then "candidate" else "control")
+      Right cycles -> H.failH ("whole-root-cycles at " ++ name ++ ": stock completed " ++ show cycles ++ " Root cycles, fewer than --from-root-cycle " ++ show from)
+      Left (side, completed) -> H.failH ("whole-root-cycles at " ++ name ++ ": incomplete: the " ++ (if side == 1 then "candidate" else "control")
         ++ " completed " ++ show completed ++ " Root cycles by its end, stock " ++ show (RootCycles.completedCycles cyclePost (timedEvents stock)))
-    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs window-end or a census milestone stock reached after the start cycle"
+    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs window-end, idle-end or a census milestone stock reached after the start cycle"
     (Just other, _) | other /= "instruction" -> H.failH ("unknown close " ++ other)
     _ -> H.failH "--from-root-cycle needs --close whole-root-cycles"
   let (_, mark) = project close phase stock
