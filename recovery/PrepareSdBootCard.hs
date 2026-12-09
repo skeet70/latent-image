@@ -4,7 +4,8 @@ module Main (main) where
 import Control.Exception (SomeException, displayException, try)
 import Control.Monad (forM_, unless, when)
 import qualified Data.ByteString as B
-import Data.List (isPrefixOf, sort)
+import Data.List (isPrefixOf, nub, sort)
+import Data.Maybe (fromMaybe)
 import Data.Word (Word64)
 import qualified FujiAF.Host as H
 import SdBootCard
@@ -17,25 +18,43 @@ import System.Process (callProcess, readProcess)
 
 usage :: String
 usage = unlines
-  [ "usage: prepare-sd-boot-card image SECTORS FFBOOT FFSYS OUTPUT"
-  , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256"
-  , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256"
+  [ "usage: prepare-sd-boot-card image SECTORS FFBOOT FFSYS OUTPUT [FOLDER/NAME=JPEG ...]"
+  , "       prepare-sd-boot-card verify CARD_OR_PREFIX FFBOOT_SHA256 FFSYS_SHA256 [FOLDER/NAME=SHA256 ...]"
+  , "       prepare-sd-boot-card write BY_ID_DEVICE SECTORS FFBOOT FFBOOT_SHA256 FFSYS FFSYS_SHA256 [FOLDER/NAME=JPEG ...]"
   , ""
   , "image writes the card's written prefix for a card of SECTORS 512-byte sectors to the new file OUTPUT."
-  , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests."
+  , "verify reads a card image, prefix or read-back and requires exactly ffsys.bin and ffboot.bin with the digests,"
+  , "and the listed DCIM files with theirs."
   , "write checks the device /dev/disk/by-id/... resolves to a removable whole /dev/sdX of exactly SECTORS sectors,"
   , "with 512-byte logical blocks and nothing mounted, writes the prefix and zeros its last 2048 sectors through"
   , "sudo dd, then reads the prefix back and verifies it. Only write touches a device."
+  , "Each FOLDER/NAME=JPEG puts the file JPEG on the card as DCIM/FOLDER/NAME, a DCF folder (NNNXXXXX) and file"
+  , "(XXXXNNNN.JPG); folders and files keep the order given."
   ]
 
--- | Large enough for a 24 MiB ffboot.bin and the FATs of a 32 GiB card.
+-- | Large enough for a 24 MiB ffboot.bin, the FATs of a 32 GiB card and a few camera JPEGs.
 prefixLimit :: Int
 prefixLimit = 128 * 1024 * 1024
 
-data Inputs = Inputs { inputBoot :: B.ByteString, inputSystem :: B.ByteString }
+data Inputs = Inputs { inputBoot :: B.ByteString, inputSystem :: B.ByteString, inputDcim :: [DcimFolder] }
 
-readInputs :: FilePath -> FilePath -> IO Inputs
-readInputs boot system = Inputs <$> H.readRegular (32 * 1024 * 1024) boot <*> H.readRegular 4096 system
+-- | FOLDER/NAME=VALUE arguments, grouped by folder in the order folders first appear.
+dcimArguments :: [String] -> IO [(String, [(String, String)])]
+dcimArguments texts = do
+  parsed <- mapM argument texts
+  pure [(folder, [(name, value) | (folder', name, value) <- parsed, folder' == folder]) | folder <- nub [folder | (folder, _, _) <- parsed]]
+  where
+    argument text = case break (== '=') text of
+      (target, '=' : value) | (folder, '/' : name) <- break (== '/') target, not (null value) -> pure (folder, name, value)
+      _ -> H.failH ("not a FOLDER/NAME=VALUE DCIM argument: " ++ text)
+
+readInputs :: FilePath -> FilePath -> [String] -> IO Inputs
+readInputs boot system dcim = do
+  folders <- dcimArguments dcim
+  dcimFolders <- mapM (\(folder, files) -> do
+      contents <- mapM (\(name, path) -> (,) name <$> H.readRegular (32 * 1024 * 1024) path) files
+      either H.failH pure (dcimFolder folder contents)) folders
+  Inputs <$> H.readRegular (32 * 1024 * 1024) boot <*> H.readRegular 4096 system <*> pure dcimFolders
 
 sectorsArgument :: String -> IO Word64
 sectorsArgument text = case reads text of
@@ -46,26 +65,32 @@ prefix :: Word64 -> Inputs -> IO B.ByteString
 prefix sectors inputs = either H.failH pure $ do
   geometry <- cardGeometry sectors
   files <- sequence [cardFile "ffsys.bin" (inputSystem inputs), cardFile "ffboot.bin" (inputBoot inputs)]
-  renderCard geometry files
+  renderCard geometry files (inputDcim inputs)
 
--- | The card holds exactly ffsys.bin and ffboot.bin, with the expected digests.
-verify :: B.ByteString -> String -> String -> IO ()
-verify bytes bootDigest systemDigest = do
+-- | The card holds exactly ffsys.bin, ffboot.bin and the DCIM files (FOLDER, [(NAME, SHA256)]) with the expected
+-- digests.
+verify :: B.ByteString -> String -> String -> [(String, [(String, String)])] -> IO ()
+verify bytes bootDigest systemDigest dcim = do
   entries <- either (H.failH . ("STOP " ++)) pure (readCard bytes)
-  unless (sort (map entryName entries) == ["ffboot.bin", "ffsys.bin"] && not (any entryDirectory entries))
+  let folders = ["DCIM/" ++ folder | (folder, _) <- dcim]
+      directories = if null dcim then [] else "DCIM" : folders
+      expected = ("ffboot.bin", bootDigest) : ("ffsys.bin", systemDigest)
+        : [("DCIM/" ++ folder ++ "/" ++ name, digest) | (folder, files) <- dcim, (name, digest) <- files]
+  unless (sort [entryName entry | entry <- entries, entryDirectory entry] == sort directories
+          && sort [entryName entry | entry <- entries, not (entryDirectory entry)] == sort (map fst expected))
     (H.failH ("STOP card holds " ++ unwords (map entryName entries)))
-  forM_ entries $ \entry -> do
+  forM_ [entry | entry <- entries, not (entryDirectory entry)] $ \entry -> do
     digest <- H.sha256 (entryBytes entry)
-    let expected = if entryName entry == "ffboot.bin" then bootDigest else systemDigest
-    unless (digest == expected) (H.failH ("STOP " ++ entryName entry ++ " sha256 " ++ digest ++ " differs from " ++ expected))
+    let wanted = fromMaybe "" (lookup (entryName entry) expected)
+    unless (digest == wanted) (H.failH ("STOP " ++ entryName entry ++ " sha256 " ++ digest ++ " differs from " ++ wanted))
     putStrLn (entryName entry ++ " " ++ show (B.length (entryBytes entry)) ++ " bytes, sha256 " ++ digest)
 
 image :: [String] -> IO ()
-image [sectorsText, boot, system, output] = do
+image (sectorsText : boot : system : output : dcim) = do
   sectors <- sectorsArgument sectorsText
   exists <- doesPathExist output
   when exists (H.failH (output ++ " exists"))
-  bytes <- prefix sectors =<< readInputs boot system
+  bytes <- prefix sectors =<< readInputs boot system dcim
   B.writeFile output bytes
   digest <- H.sha256 bytes
   putStrLn (output ++ ": card prefix of " ++ show (B.length bytes) ++ " bytes for " ++ show sectors ++ " sectors, sha256 " ++ digest)
@@ -91,13 +116,19 @@ deviceFacts byId = do
     , deviceMounted = any (resolved `isPrefixOf`) mounts
     }
 
+-- | The digests of the input DCIM files, as 'verify' takes them.
+dcimDigests :: Inputs -> IO [(String, [(String, String)])]
+dcimDigests inputs = mapM (\folder -> (,) (dcimFolderName folder) <$> mapM (\(name, bytes) -> (,) name <$> H.sha256 bytes) (dcimFolderFiles folder))
+  (inputDcim inputs)
+
 write :: [String] -> IO ()
-write [byId, sectorsText, boot, bootDigest, system, systemDigest] = do
+write (byId : sectorsText : boot : bootDigest : system : systemDigest : dcim) = do
   sectors <- sectorsArgument sectorsText
-  inputs <- readInputs boot system
+  inputs <- readInputs boot system dcim
   bootActual <- H.sha256 (inputBoot inputs)
   systemActual <- H.sha256 (inputSystem inputs)
   unless (bootActual == bootDigest && systemActual == systemDigest) (H.failH "STOP input digests differ from the given ones")
+  dcimExpected <- dcimDigests inputs
   bytes <- prefix sectors inputs
   facts <- deviceFacts byId
   either H.failH pure (checkDevice sectors facts)
@@ -113,16 +144,16 @@ write [byId, sectorsText, boot, bootDigest, system, systemDigest] = do
     callProcess "sudo" ["dd", "if=" ++ device, "of=" ++ readback, "bs=4M", "iflag=count_bytes", "count=" ++ show (B.length bytes), "status=none"]
     back <- H.readRegular prefixLimit readback
     unless (back == bytes) (H.failH "STOP the read-back prefix differs from the written one")
-    verify back bootDigest systemDigest
-  putStrLn "PASS card ready: ffsys.bin and ffboot.bin only, digests match"
+    verify back bootDigest systemDigest dcimExpected
+  putStrLn "PASS card ready: ffsys.bin, ffboot.bin and the listed DCIM files only, digests match"
 write _ = H.failH usage
 
 run :: [String] -> IO ()
 run ("image" : rest) = image rest
-run ["verify", card, bootDigest, systemDigest] = do
+run ("verify" : card : bootDigest : systemDigest : dcim) = do
   bytes <- withBinaryFile card ReadMode (`B.hGet` prefixLimit)
-  verify bytes bootDigest systemDigest
-  putStrLn "PASS card holds ffsys.bin and ffboot.bin only, digests match"
+  verify bytes bootDigest systemDigest =<< dcimArguments dcim
+  putStrLn "PASS card holds ffsys.bin, ffboot.bin and the listed DCIM files only, digests match"
 run ("write" : rest) = write rest
 run _ = H.failH usage
 

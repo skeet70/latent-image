@@ -90,6 +90,7 @@ module EmulatorUsb
   , NandExportLabel
   , nandExportLabel
   , emulatorNandExport
+  , emulatorBackupExport
   , emulatorPowerOff
   , emulatedClock
   ) where
@@ -1033,6 +1034,10 @@ nandExportLabel label
 
 emulatorNandExport :: Emulator -> NandExportLabel -> IO Value
 emulatorNandExport emulator (NandExportLabel label) = Object <$> rpc emulator (object ["command" .= String "nand-export", "label" .= label])
+
+-- | The backup companion's registers and clock counter as @OUTPUT/backup-LABEL.json@; read-only like 'emulatorNandExport'.
+emulatorBackupExport :: Emulator -> NandExportLabel -> IO Value
+emulatorBackupExport emulator (NandExportLabel label) = Object <$> rpc emulator (object ["command" .= String "backup-export", "label" .= label])
 
 -- | Switches POWER OFF and runs to the stock terminal within the instruction budget; the bridge
 -- then admits only reads, @watch-end@, @nand-export@ and @finish@.

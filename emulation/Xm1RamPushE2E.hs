@@ -2301,6 +2301,13 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
   forM_ (segmentIdleAfter segment) $ \total ->
     forM_ (chunks total) $ \count -> emulatorIdle emulator (Instructions (fromInteger count))
   poweredOff <- traverse (emulatorPowerOff emulator . fromInteger) (segmentPowerOff segment)
+  exported <- forM (segmentExport segment) $ \label -> do
+    nand <- emulatorNandExport emulator label
+    case nand of
+      Object fields | KM.lookup "status" fields == Just (String "exported") -> pure ()
+      _ -> stop (segmentPhase segment) ("NAND export refused: " ++ C.unpack (BL.toStrict (encode nand)))
+    backup <- emulatorBackupExport emulator label
+    pure (object ["nand" .= nand, "backup" .= backup])
   captured <- traverse (emulatorCapture emulator) (segmentCapture segment)
   capturedWindows <- mapM (\(label, location, count) -> do
       address <- runnerReadAddress runner location
@@ -2357,7 +2364,7 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
       format = TraceHitFormat (runnerLrLabels runner) (runnerSpLabels runner) (runnerTraceLabels runner)
       prefix = object
         [ "phase" .= segmentPhase segment, "capture" .= segmentCapture segment
-        , "steps" .= observed, "reads" .= windows, "power_off" .= poweredOff ]
+        , "steps" .= observed, "reads" .= windows, "power_off" .= poweredOff, "export" .= exported ]
       spec = ObservationSpec (runnerReceipt runner) ("e2e-observation-" ++ show observationIndex)
         (segmentPhase segment) prefix sources format
   (effects, pending) <- readObservationSources spec (addHitEffect runner) emptyEffects

@@ -1,6 +1,6 @@
 -- | The SD-boot card on image files: the layout mkfs.fat 4.2 makes for the 8 GB reader card, the read-back of the
--- written files, the boot ROM model's FAT mount and file reads (`BootCard.mountRom`) over the whole card, refusals of
--- damaged cards and the device guards.
+-- written files and DCIM folders, the boot ROM model's FAT mount and file reads (`BootCard.mountRom`) over the whole
+-- card, refusals of damaged cards and bad names, and the device guards.
 module Main where
 
 import BootCard (BootFile (..), mountRom, readRomFile)
@@ -51,14 +51,14 @@ main = do
   -- mkfs.fat 4.2 -F 32 -S 512 -h 2048 --invariant on a 15,124,480-sector file reports 255 heads, 63 sectors per
   -- track, 15,124,473 sectors, 8 sectors per cluster, 32 reserved sectors, FAT size 14,744 and 1,886,869 clusters.
   expect "the reader card's layout is mkfs.fat's" (geometry == Geometry 15126528 15124480 15124473 8 32 14744 1886869)
-  empty <- either (ioError . userError) pure (renderCard geometry [])
+  empty <- either (ioError . userError) pure (renderCard geometry [] [])
   -- SHA-256 of that file's first 29,528 sectors: reserved sectors, both FATs and the root directory cluster.
   formatted <- H.sha256 (B.drop (2048 * 512) empty)
   expect "the empty filesystem equals mkfs.fat --invariant's" (formatted == "4885a9dc155576c302d8d71077d595da1f2e923c05229efbccdcdf26eb2b71a4")
   let boot = B.pack [fromIntegral (i * 7 + i `div` 251) | i <- [0 .. 100000 :: Int]]
       system = B.pack [fromIntegral (255 - i `mod` 256) | i <- [0 .. 1023 :: Int]]
   files <- either (ioError . userError) pure (sequence [cardFile "ffsys.bin" system, cardFile "ffboot.bin" boot])
-  card <- either (ioError . userError) pure (renderCard geometry files)
+  card <- either (ioError . userError) pure (renderCard geometry files [])
   expect "the prefix ends with ffboot.bin's last cluster" (B.length card == (2048 + 29520 + 8 * (1 + 1 + 25)) * 512)
   expect "the MBR's one partition is FAT32 LBA at 2048 to the card's end"
     (B.index card 0x1c2 == 0x0c && B.take 8 (B.drop 0x1c6 card) == B.pack [0, 8, 0, 0, 0x00, 0xc8, 0xe6, 0])
@@ -84,7 +84,29 @@ main = do
       shortened = endChainAt (secondFat + 4 * 4) (endChainAt (fat + 4 * 4) card)
   expect "a chain shorter than its file is refused" (isLeft (readCard shortened))
   expect "upper-case and long names are refused" (isLeft (cardFile "FFBOOT.BIN" boot) && isLeft (cardFile "ffbootimage.bin" boot))
-  expect "a repeated name is refused" (isLeft (renderCard geometry (files ++ take 1 files)))
+  expect "a repeated name is refused" (isLeft (renderCard geometry (files ++ take 1 files) []))
+  let jpeg seed = B.pack [fromIntegral (i * seed + i `div` 509) | i <- [0 .. 9000 :: Int]]
+  folder <- either (ioError . userError) pure (dcimFolder "116_FUJI" [("DSCF6051.JPG", jpeg 3), ("DSCF6052.JPG", jpeg 5)])
+  dcim <- either (ioError . userError) pure (renderCard geometry files [folder])
+  expect "the DCIM card reads back the boot files, DCIM, the folder and its files in order"
+    (readCard dcim == Right (expected ++ [CardEntry "DCIM" True B.empty, CardEntry "DCIM/116_FUJI" True B.empty
+      , CardEntry "DCIM/116_FUJI/DSCF6051.JPG" False (jpeg 3), CardEntry "DCIM/116_FUJI/DSCF6052.JPG" False (jpeg 5)]))
+  let bootClusters = B.length card - 26 * 4096
+  expect "DCIM leaves ffsys.bin and ffboot.bin in the clusters they hold without it"
+    (B.take (26 * 4096) (B.drop bootClusters dcim) == B.drop bootClusters card)
+  let dcimPath = directory </> "dcim.img"
+  B.writeFile dcimPath dcim
+  withBinaryFile dcimPath ReadWriteMode (`hSetFileSize` (readerCard * 512))
+  dcimWhole <- mapped dcimPath (fromIntegral readerCard * 512)
+  let dcimRom = do
+        volume <- mountRom dcimWhole
+        (,) <$> readRomFile dcimWhole volume SystemConfig <*> readRomFile dcimWhole volume BootPayload
+  expect "the boot ROM model reads both files from the DCIM card" (dcimRom == Right (system, boot))
+  expect "folder and file names outside DCF's are refused"
+    (all isLeft [ dcimFolder "099_FUJI" [], dcimFolder "116_fuji" [], dcimFolder "116FUJI" []
+                , dcimFolder "116_FUJI" [("DSCF0000.JPG", B.empty)], dcimFolder "116_FUJI" [("DSCF6052.RAF", B.empty)]
+                , dcimFolder "116_FUJI" [("dscf6052.JPG", B.empty)] ])
+  expect "a file repeated in a folder is refused" (isLeft (renderCard geometry files [folder {dcimFolderFiles = take 1 (dcimFolderFiles folder) ++ dcimFolderFiles folder}]))
   expect "a 16 MiB card is too small for FAT32" (isLeft (cardGeometry 32768))
   let ready = DeviceFacts "/dev/sdc" True 15126528 512 False
   expect "the reader card passes the guards" (checkDevice 15126528 ready == Right ())
