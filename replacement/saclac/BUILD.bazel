@@ -110,7 +110,8 @@ xm1_rust_rlib(
 
 # Everything that stages a C1 image and reads the fixed-image layout, built under the `c1`
 # layout: the C1 bank and its completeness control with their sections and loader pairs, the
-# stagers and the first stage. `replacement/saclac/stage-c1.sh` stages from these.
+# stagers, the first stage, and the bank stack check's tools. `replacement/saclac/stage-c1.sh`
+# stages and checks from these.
 layout_files(
     name = "c1-stage-inputs",
     layout = "c1",
@@ -130,6 +131,10 @@ layout_files(
         "//replacement/rtos_platform:stage-platform",
         "//replacement/fixed_image:stage-fixed-image",
         "//replacement/first_stage:first-stage-fixed-image",
+        ":saclac-extents",
+        ":bank-allowlist",
+        "//replacement/fixed_image:check-fixed-image",
+        "//replacement/file_service:file-service-stage",
     ],
 )
 

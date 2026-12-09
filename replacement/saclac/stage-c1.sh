@@ -2,8 +2,9 @@
 # stage-c1.sh SUFFIX: stages saclac-image$SUFFIX (-c1, its completeness control -c1-control, or -c1-lens-detect) as the
 # base bank is staged (stage-saclac, stage-platform with its own loader pair, stage-fixed-image),
 # using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
-# layout. Run from the checkout root under run-output exec; the staged files are kept in
-# $XM1_RUN_WORK/c1$SUFFIX and the receipts written to $XM1_RUN_RESULT.
+# layout, after the base bank's stack check (bank-stack-test.sh) over the C1 image. Run from the
+# checkout root under run-output exec; the staged files are kept in $XM1_RUN_WORK/c1$SUFFIX and
+# the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
 suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
@@ -26,6 +27,10 @@ image=$(pick "saclac-image$suffix.elf"); image=${image%.elf}
 sections=$(pick "saclac-image$suffix.sections")
 first=$(pick first-stage-fixed-image.bin); first=${first%.bin}
 mkdir -p "$O/scratch" "$O/platform-inputs"
+TEST_TMPDIR="$O/scratch" TEST_UNDECLARED_OUTPUTS_DIR="$XM1_RUN_RESULT" replacement/saclac/bank-stack-test.sh \
+  "$(pick saclac-extents)" "$(pick check-fixed-image)" "$(pick file-service-stage)" "$(pick bank-allowlist.json)" "$CARRIERS" \
+  "$image.elf" "$image.bin" "$image.symbols" "$image.disasm" "$sections" > "$XM1_RUN_RESULT/bank-stack.txt" 2>&1
+rm -rf "$O/scratch"; mkdir -p "$O/scratch"
 "$B/host/firmware/build-first-stage" "$F" "$first.bin" "$first.symbols" "$XM1_RUN_WORK/first-stage.DAT" \
   --load-offset 0x6000 --entry 0x6000 \
   --expect-slot-sha256 b943e4e7e666bc5c17a87e1aab76ca0811171ed00de5b4d7350857f9aa832dce > "$XM1_RUN_RESULT/first-stage.txt"
