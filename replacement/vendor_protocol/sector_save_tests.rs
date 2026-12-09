@@ -355,6 +355,18 @@ fn pair_layout() -> Layout {
 }
 
 #[test]
+fn prepared_pair_member_scatter_respects_file_cpu_total_byte_limit() {
+    let max = u32::MAX as usize;
+    assert!(valid_member_scatter([max].into_iter()));
+    assert!(valid_member_scatter([max - 1, 1].into_iter()));
+    assert!(!valid_member_scatter([max, 1].into_iter()));
+    assert!(!valid_member_scatter([max / 2 + 1, max / 2 + 1].into_iter()));
+    if let Ok(too_large) = usize::try_from(u64::from(u32::MAX) + 1) {
+        assert!(!valid_member_scatter([too_large].into_iter()));
+    }
+}
+
+#[test]
 fn prepared_pair_invalid_second_member_refuses_before_primary_admission() {
     let layout = pair_layout();
     let mut image = vec![0; 32768 * 512];

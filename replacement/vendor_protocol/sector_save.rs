@@ -261,6 +261,13 @@ impl NumberedSaveState {
     }
 }
 
+fn valid_member_scatter(mut lengths: impl ExactSizeIterator<Item = usize>) -> bool {
+    (1..=MAX_SCATTER_SEGMENTS).contains(&lengths.len()) && lengths.try_fold(0u32, |total, len| {
+        let len = u32::try_from(len).ok().filter(|&len| len != 0)?;
+        total.checked_add(len)
+    }).is_some()
+}
+
 pub struct PreparedMember<'data, 'context, C> {
     pub buffers: &'data [&'data [u8]],
     pub context: &'context mut C,
@@ -269,7 +276,7 @@ pub struct PreparedMember<'data, 'context, C> {
 }
 impl<C> PreparedMember<'_, '_, C> {
     fn validate(&self) -> Result<(), NumberingError> {
-        if self.buffers.is_empty() || self.buffers.len() > MAX_SCATTER_SEGMENTS || self.buffers.iter().any(|buffer| buffer.is_empty()) {
+        if !valid_member_scatter(self.buffers.iter().map(|buffer| buffer.len())) {
             return Err(NumberingError::InvalidScatter);
         }
         if self.variant != StorageVariant::Direct { return Err(NumberingError::UnsupportedVariant); }
