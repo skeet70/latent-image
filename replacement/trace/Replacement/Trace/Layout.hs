@@ -4,6 +4,7 @@ module Replacement.Trace.Layout
   , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
+  , siteBudget
   , Header (..), Status (..), PanicRecord (..), Record (..)
   , parseHeader, parseStatuses, parsePanics, parseRecord
   , Kind (..), kindFromByte, kindName
@@ -56,6 +57,10 @@ censusSecondBase = 887
 censusModalBase = 961
 censusBits = 7104
 censusWords = (censusBits + 31) `div` 32
+
+-- | Records per budgeted site, core and boot that reach the rings (`SITE_BUDGET`).
+siteBudget :: Word32
+siteBudget = 8
 
 -- | The bit-30 view the crate writes through (MPU region 1 on both cores:
 -- E-XM1-MPU-BOOT-RECORD-150, E-XM1-MPU-CORE1-REGION1-150).

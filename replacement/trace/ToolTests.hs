@@ -219,7 +219,8 @@ main = do
   let sitesPath = scratch </> "c1-sites.json"
   B.writeFile sitesPath (C.pack (concat
     [ "{\"sites\":[{\"site\":\"0x0101\",\"name\":\"task create\"}]"
-    , ",\"counters\":[{\"counter\":5,\"name\":\"kernel_task_create\",\"target\":\"0x0004d39c\"}]}" ]))
+    , ",\"counters\":[{\"counter\":5,\"name\":\"kernel_task_create\",\"target\":\"0x0004d39c\"}"
+    , ",{\"counter\":416,\"name\":\"guard 0x0385 refusals\",\"budget_site\":\"0x0385\"}]}" ]))
   resolution <- loadResolution rangesPath root (Just sitesPath)
   let source name given passes = do
         let directory = scratch </> name
@@ -304,6 +305,10 @@ main = do
            == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
       && length (array (field "alerts" bj)) == 1
       && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
+  check "a budgeted site reports every refusal counted and the ring budget hit"
+    ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
+     | s <- array (field "budgeted_sites" bj), field "site" s == String "0x0385", c <- array (field "cores" s) ]
+        == [[Number 0, Number 12, Number 16, Bool True]])
 
   -- A capture that stops early: named windows missing, what was read still decodes.
   early <- decodeIn "early" bodyTrace ((< 3) . windowIndex)
