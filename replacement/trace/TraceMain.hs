@@ -16,7 +16,7 @@ usage = unlines
   [ "trace-tool plan SYMBOLS OUT_PLAN_JSON [--scope minimal|full] [--resume-from WINDOW]"
   , "  minimal: only what the booted image cannot tell (no stock tables, log store header only); full (default): all"
   , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
-  , "  captures are one boot's attaches in order; each window comes from the first capture holding it"
+  , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON" ]
 
 symbolsFrom :: FilePath -> IO [F.Symbol]

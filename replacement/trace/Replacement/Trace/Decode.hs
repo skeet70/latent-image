@@ -2,7 +2,7 @@
 -- | `read-ram` captures of the C1 read plan, with the image's symbols, to typed records. Retained
 -- targets resolve to x70view function ranges and shim-register rows. A capture that ends early
 -- decodes as far as it goes and names the windows it lacks; the captures of several attaches of one
--- boot (a full plan, then resume plans) merge window by window.
+-- boot (stops: a full plan, then resume plans) decode each on its own and merge window by window.
 module Replacement.Trace.Decode
   ( Capture (..), Source (..), readSource, captureName
   , PlanMatch (..), matchPlan
@@ -265,13 +265,14 @@ instance FromJSON Gap where
 
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
-  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedRest :: [Pair] }
+  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedRest :: [Pair] }
 
 decodedJson :: Decoded -> Value
 decodedJson d = object $
   [ "schema" .= (1 :: Int)
   , "missing_windows" .= [object ["index" .= windowIndex w, "address" .= hex8 (windowAddress w), "length" .= windowBytes w, "purpose" .= windowPurpose w] | w <- decodedMissing d]
-  , "window_sources" .= [object ["capture" .= k, "first" .= a, "last" .= b] | (k, a, b) <- runs (M.toAscList (decodedSources d))]
+  , "window_sources" .= [ object ["capture" .= k, "stop" .= (decodedStopNames d !! k), "first" .= a, "last" .= b]
+                        | (k, a, b) <- runs (M.toAscList (decodedSources d)) ]
   , "events" .= decodedEvents d, "counters" .= decodedCounters d, "gaps" .= decodedGaps d
   , "census" .= decodedCensus d ]
   ++ decodedRest d
@@ -304,14 +305,17 @@ wholeIn windows capture role = case [w | w <- windows, windowRole w == role] of
   [] -> Nothing
   ws@(first : _) -> bytesOf (capturedIn windows capture role) (windowAddress first) (sum (map windowBytes ws))
 
--- | Pass `pass` of each capture, merged in the order given (the attach order of one boot): each window
--- comes from the first capture that holds it. Ring records are judged against the trace header and
--- status re-read of the capture they come from: a keep-first slot counts when its index is below the
--- committed count that capture read before its ring windows, or when a later pass of the same capture
--- confirms it; otherwise it is reported unconfirmed. Captures that disagree on the image or boot, or
--- that cannot be tied to one boot, are refused. `image` is the booted SD RAM image (offset = RAM
--- address): census entries resolve through its stock tables, and captured table and bank-record
--- words are checked against it.
+-- | Pass `pass` of each capture (stop), in the order given (the attach order of one boot). Each stop
+-- decodes on its own under `stops` (status, panic records, counters and their change since the
+-- stop before, exception records, stack marks, refusal-area counts). The merge takes each window
+-- from the latest stop that holds it. Ring records are judged against the trace header and status
+-- re-read of the capture they come from: a keep-first slot counts when its index is below the
+-- committed count that capture read before its ring windows, or when a later pass of the same
+-- capture confirms it; otherwise it is reported unconfirmed. Keep-first records come from the first
+-- stop that holds them, wrapping records from every stop. Captures that disagree on the image or
+-- boot, or that cannot be tied to one boot, are refused. `image` is the booted SD RAM image (offset
+-- = RAM address): census entries resolve through its stock tables, and captured table and
+-- bank-record words are checked against it.
 decodeSources :: Resolution -> [F.Symbol] -> Maybe B.ByteString -> [Window] -> Int -> [Source] -> Either String Decoded
 decodeSources resolution symbols image windows pass sources = do
   when (null sources) (Left "no capture")
@@ -322,7 +326,7 @@ decodeSources resolution symbols image windows pass sources = do
       laterOf s = [(p, c) | (p, c) <- M.toAscList (sourcePasses s), p > pass]
       windowSource = M.fromList
         [ (windowIndex w, found)
-        | w <- windows, Just found <- [listToMaybe [(k, b) | (k, s) <- numbered, Just b <- [M.lookup (windowIndex w) (captureWindows (chosen s))]]] ]
+        | w <- windows, Just found <- [listToMaybe (reverse [(k, b) | (k, s) <- numbered, Just b <- [M.lookup (windowIndex w) (captureWindows (chosen s))]])] ]
       merged = Capture (M.map snd windowSource) True []
       captured = capturedIn windows merged
       whole = wholeIn windows merged
@@ -338,6 +342,12 @@ decodeSources resolution symbols image windows pass sources = do
         let record = parseRecord bytes
         if recordKindByte record /= 0 && isJust (kindFromByte (recordKindByte record)) then Just record else Nothing
       committedIn core c = (\ss -> min keepCapacity (fromIntegral (keepCommitted (ss !! core)))) <$> statusesOf c
+      refusalSlot core c i = do
+        bytes <- bytesOf (capturedIn windows c Refusals) (alias + fromIntegral (refusalOffset + core * refusalStride + recordBytes * i)) recordBytes
+        let record = parseRecord bytes
+        if recordKindByte record /= 0 && isJust (kindFromByte (recordKindByte record)) then Just record else Nothing
+      refusalCommittedIn core c = (\ss -> min refusalSlots (fromIntegral (refusalCommitted (ss !! core)))) <$> statusesOf c
+      refusalCountsIn c = parseRefusalCounts <$> bytesOf (capturedIn windows c Refusals) (alias + fromIntegral refusalCountsOffset) (4 * 2 * coreCount)
       heads = [(k, h) | (k, s) <- numbered, Just (h, _) <- [headerOf (chosen s)]]
   forM_ heads $ \(k, h) -> when (headerBase h /= base)
     (Left ("capture " ++ show k ++ ": trace header base " ++ hex8 (headerBase h) ++ " is not XM1_TRACE " ++ hex8 base))
@@ -357,11 +367,14 @@ decodeSources resolution symbols image windows pass sources = do
     forM_ [0 .. coreCount - 1] $ \core -> forM_ [0 .. keepCapacity - 1] $ \i ->
       agree ("core " ++ show core ++ " committed keep-first slot " ++ show i)
         [(k, r) | (k, s) <- numbered, Just n <- [committedIn core (chosen s)], i < n, Just r <- [keepSlot core (chosen s) i]]
+    forM_ [0 .. coreCount - 1] $ \core -> forM_ [0 .. refusalSlots - 1] $ \i ->
+      agree ("core " ++ show core ++ " committed refusal slot " ++ show i)
+        [(k, r) | (k, s) <- numbered, Just n <- [refusalCommittedIn core (chosen s)], i < n, Just r <- [refusalSlot core (chosen s) i]]
     let statuses = [(k, ss) | (k, s) <- numbered, Just ss <- [statusesOf (chosen s)]]
         progress = [ (k, core) | ((_, older), (k, newer)) <- zip statuses (drop 1 statuses), core <- [0 .. coreCount - 1]
                    , let o = older !! core; n = newer !! core
                    , not (keepCommitted o <= keepCommitted n && wrapWritten o <= wrapWritten n && panics o <= panics n
-                          && milestones o .&. milestones n == milestones o) ]
+                          && refusalCommitted o <= refusalCommitted n && milestones o .&. milestones n == milestones o) ]
     case progress of
       (k, core) : _ -> Left (label k ++ ": core " ++ show core ++ "'s status is behind the capture before it, so the captures are not one boot's attaches in order")
       [] -> pure ()
@@ -399,12 +412,14 @@ decodeSources resolution symbols image windows pass sources = do
               (all snd contributing))
         in (keep ++ wrapping, gap)
       eventsAndGaps = map coreEvents [0 .. coreCount - 1]
-      counters = [ CounterValue core index name (hex8 <$> target) value
-                 | core <- [0 .. coreCount - 1]
-                 , index <- [0 .. counterCapacity - 1]
-                 , Just bytes <- [bytesOf (captured (Counters core)) (alias + fromIntegral (counterOffset core + 4 * index)) 4]
-                 , let value = word32At bytes 0, value /= 0
-                 , let (name, target) = M.findWithDefault (counterName index, Nothing) index (resolutionCounters resolution) ]
+      counterRead c core index = flip word32At 0 <$> bytesOf (capturedIn windows c (Counters core)) (alias + fromIntegral (counterOffset core + 4 * index)) 4
+      counterNamed core index value =
+        let (name, target) = M.findWithDefault (counterName index, Nothing) index (resolutionCounters resolution)
+        in CounterValue core index name (hex8 <$> target) value
+      countersIn c = [ counterNamed core index value
+                     | core <- [0 .. coreCount - 1], index <- [0 .. counterCapacity - 1]
+                     , Just value <- [counterRead c core index], value /= 0 ]
+      counters = countersIn merged
       event core ring index trusted record extra =
         let e = typedEvent resolution core ring index trusted record in e { eventDetail = eventDetail e ++ extra }
       haltWords name = do
@@ -425,19 +440,13 @@ decodeSources resolution symbols image windows pass sources = do
                      , Just bytes <- [bytesOf region (logStoreAddress + fromIntegral logStoreHeaderBytes + fromIntegral (16 * i)) 16] ]
       traceJson = case views' of
         [] -> object ["readable" .= False, "refusal" .= fromMaybe "no capture holds the trace header" headError]
-        views@((_, _, first, _) : _) -> object
+        (_, _, first, _) : _ -> object
           [ "readable" .= True
           , "build_id" .= hex8 (headerBuildId first)
           , "build_id_matches_bank_record" .= ((== headerBuildId first) . flip word32At 16 <$> bank)
           , "init_clock" .= headerInitClock first
           , "clock" .= object ["source" .= fourcc (headerClockSource first), "hz" .= headerClockHz first, "modulus" .= headerClockModulus first]
           , "halt_records" .= [object ["address" .= hex8 a, "bytes" .= n] | (a, n) <- headerHalts first]
-          , "captures" .= [ object
-              [ "capture" .= k
-              , "status" .= maybe [] (map statusJson) (statusesOf (chosen s))
-              , "status_again" .= fmap (map statusJson) (againOf (chosen s))
-              , "panic" .= [panicJson resolution p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic] ]
-              | (k, s, _, bytes) <- views ]
           , "pre_init_dropped" .= ("core 1's count is best effort: core 0's cache clean at initialisation can overwrite it" :: String)
           , "unmasked_calls" .= unmasked
           , "unmasked_note" .= (if any (> 0) unmasked
@@ -475,9 +484,64 @@ decodeSources resolution symbols image windows pass sources = do
         control <- whole BootLogControl
         logBytes <- whole BootLog
         bootStamps control logBytes
+      exceptionsIn c = parseExceptions <$> wholeIn windows c Exceptions
+      marksIn c = parseMarks . B.drop (marksOffset - exceptionOffset) <$> wholeIn windows c Exceptions
       exceptionBytes = whole Exceptions
-      exceptions = maybe [] parseExceptions exceptionBytes
-      marks = maybe [] (parseMarks . B.drop (marksOffset - exceptionOffset)) exceptionBytes
+      exceptions = fromMaybe [] (exceptionsIn merged)
+      marks = fromMaybe [] (marksIn merged)
+      marksJson ms = [ object
+          [ "stack" .= markName i, "used_bytes" .= markUsed m, "scans" .= markScans m, "clock" .= markClock m
+          , "capacity_bytes" .= (if i < coreCount then Just handlerStackBytes else Nothing)
+          , "painted" .= (markState m /= 0)
+          , "state" .= hex8 (markState m) ]
+        | (i, m) <- zip [0 ..] ms ]
+      refusalCountsJson c =
+        [ object ["core" .= core, "committed" .= (refusalCommitted . (!! core) <$> statusesOf c), "claimed" .= (refusalClaimed <$> counts), "dropped" .= (refusalDropped <$> counts)]
+        | core <- [0 .. coreCount - 1], let counts = (!! core) <$> refusalCountsIn c ]
+      -- The merged refusal area: each slot from the latest stop whose own committed count covers it,
+      -- else, unconfirmed, from the latest stop that holds it.
+      refusalEvents core =
+        let pick i = listToMaybe (reverse [ event core "refusal" (toInteger i) True r ["capture" .= k]
+                                          | (k, s) <- numbered, Just n <- [refusalCommittedIn core (chosen s)], i < n, Just r <- [refusalSlot core (chosen s) i] ])
+              `orElse` listToMaybe (reverse [ event core "refusal" (toInteger i) False r ["capture" .= k, "unconfirmed" .= True]
+                                            | (k, s) <- numbered, Just r <- [refusalSlot core (chosen s) i] ])
+        in mapMaybe pick [0 .. refusalSlots - 1]
+      refusalsByCore = [(core, refusalEvents core) | core <- [0 .. coreCount - 1]]
+      refusalKey e = (eventSite e, eventKind e == "exception")
+      budgetCount core site = case [index | (s, index, _) <- resolutionBudgets resolution, s == site] of
+        index : _ -> Just (sum [counterValue c | c <- counters, counterCore c == core, counterIndex c == index])
+        [] -> Nothing
+      refusalSites =
+        [ object
+            [ "site" .= hex4 site, "exceptions" .= isException
+            , "name" .= (if isException then Just "CPU exceptions (site 0)" else M.lookup site (resolutionSites resolution))
+            , "cores" .= [ object [ "core" .= core, "records" .= held, "count" .= count, "budget_hit" .= (held >= refusalBudget) ]
+                         | (core, records) <- refusalsByCore
+                         , let held = length [() | e <- records, refusalKey e == (site, isException)]
+                               count = if isException then exceptionCount <$> listToMaybe (drop core exceptions) else budgetCount core site
+                         , held > 0 || maybe False (> 0) count ] ]
+        | (site, isException) <- nub (sort ([refusalKey e | (_, records) <- refusalsByCore, e <- records]
+                                            ++ [(site, False) | (site, _, _) <- resolutionBudgets resolution, core <- [0 .. coreCount - 1], maybe False (> 0) (budgetCount core site)])) ]
+      refusalDroppedNow = [maybe 0 (refusalDropped . (!! core)) (refusalCountsIn merged) | core <- [0 .. coreCount - 1]]
+      stopJson ((k, s), previous) =
+        let c = chosen s
+            deltas = case previous of
+              Nothing -> []
+              Just p -> [ object ["core" .= core, "index" .= index, "name" .= counterLabel named, "previous" .= old, "value" .= new, "delta" .= (toInteger new - toInteger old)]
+                        | core <- [0 .. coreCount - 1], index <- [0 .. counterCapacity - 1]
+                        , Just new <- [counterRead c core index], Just old <- [counterRead (chosen p) core index], new /= old
+                        , let named = counterNamed core index new ]
+        in object
+          [ "stop" .= k, "directory" .= sourceDirectory s, "resume_from" .= matchResumeFrom (sourceMatch s)
+          , "readable" .= isJust (headerOf c)
+          , "status" .= fmap (map statusJson) (statusesOf c)
+          , "status_again" .= fmap (map statusJson) (againOf c)
+          , "panic" .= maybe [] (\(_, bytes) -> [panicJson resolution p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic]) (headerOf c)
+          , "counters" .= countersIn c
+          , "counter_deltas" .= deltas
+          , "exceptions" .= fmap (zipWith (exceptionJson resolution) [0 ..]) (exceptionsIn c)
+          , "stack_marks" .= fmap marksJson (marksIn c)
+          , "refusals" .= refusalCountsJson c ]
       handlerOver = [(core, markUsed m) | (core, m) <- zip [0 :: Int ..] (take coreCount marks), fromIntegral (markUsed m) > handlerAlertBytes]
       rest =
         [ "storage_untrusted" .= object
@@ -488,21 +552,29 @@ decodeSources resolution symbols image windows pass sources = do
                  ++ " (" ++ show (exceptionCount e) ++ " in all)"
                | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
             ++ [ "HANDLER STACK on core " ++ show core ++ ": " ++ show used ++ " B used of 4096, over the " ++ show handlerAlertBytes ++ " B stop; the session ends"
-               | (core, used) <- handlerOver ])
+               | (core, used) <- handlerOver ]
+            ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
+               | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ])
         , "stack_marks" .= object
             [ "read" .= isJust exceptionBytes
-            , "stacks" .= [ object
-                [ "stack" .= markName i, "used_bytes" .= markUsed m, "scans" .= markScans m, "clock" .= markClock m
-                , "capacity_bytes" .= (if i < coreCount then Just handlerStackBytes else Nothing)
-                , "painted" .= (markState m /= 0)
-                , "state" .= hex8 (markState m) ]
-              | (i, m) <- zip [0 ..] marks ]
+            , "stacks" .= marksJson marks
             , "handler_stop_bytes" .= handlerAlertBytes
             , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context; state is the handler's painted bytes or the stack's base, 0 before either" :: String) ]
         , "exceptions" .= object
             [ "read" .= isJust exceptionBytes
             , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]
             , "meaning" .= ("each core's first CPU exception that reached stock's dispatcher 0x40cac/0xd0cac, after the overlay loader's paging and the lazy VFP switch, which never reach it; count is every one, and stock then resumes, reports or spins as it would have" :: String) ]
+        , "refusals" .= object
+            [ "read" .= isJust (whole Refusals)
+            , "slots" .= refusalSlots, "budget" .= refusalBudget
+            , "cores" .= [ object
+                [ "core" .= core, "committed" .= (latest refusalCommitted !! core)
+                , "claimed" .= (refusalClaimed . (!! core) <$> refusalCountsIn merged), "dropped" .= (refusalDropped . (!! core) <$> refusalCountsIn merged)
+                , "records" .= records ]
+              | (core, records) <- refusalsByCore ]
+            , "sites" .= refusalSites
+            , "meaning" .= ("per core, the first 4 records of each refusal site (budgeted sites, storage untrusted, CPU exceptions, halts, heap refusals, peer refusals, persist refusals, completion timeouts) per boot, kept apart from the rings so routine records never crowd them out; the same records are in the rings too. count is every call where a counter exists (budgeted sites, exceptions); budget_hit: the site holds its 4, so later ones are not kept here; dropped: records of sites within their budget that found the 48 slots full" :: String) ]
+        , "stops" .= map stopJson (zip numbered (Nothing : map Just (map snd numbered)))
         , "budgeted_sites" .= budgetedSites
         , "site_budget" .= siteBudget
         , "trace_symbol" .= hex8 base
@@ -573,7 +645,7 @@ decodeSources resolution symbols image windows pass sources = do
               tableBase = tableWord (bases + 4 * fromIntegral table)
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
-  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (rest ++ ["image" .= imageJson]))
+  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered) (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
@@ -617,7 +689,7 @@ statusJson s = object
   , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
   , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s
   , "storage_untrusted" .= storageUntrusted s, "storage_site" .= hex4 (fromIntegral (storageSite s)), "storage_command" .= hex8 (storageCommand s)
-  , "storage_detail" .= hex8 (storageDetail s), "storage_clock" .= storageClock s ]
+  , "storage_detail" .= hex8 (storageDetail s), "storage_clock" .= storageClock s, "refusal_committed" .= refusalCommitted s ]
 
 -- | One boot-log entry of stock boot record 1's logger `0x40b0` (boot-40048): the counter at
 -- `0xfff91000` and the caller's code, stored at `buffer[index]` and `buffer[index + 1]` with the
