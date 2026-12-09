@@ -40,10 +40,13 @@ pub const KEEP_FIRST: usize = 384;
 pub const WRAPPING: usize = 256;
 pub const COUNTERS: usize = 512;
 pub const HALT_RECORDS: usize = 6;
-/// Kernel-entry counters per domain: index `domain * SERVICE_ENTRIES + entry`.
+/// Per-core counter map: the direct-call stubs' counters `0..DIRECT_CALL_COUNTERS` (one per
+/// wrapped stock function), bank service bodies `SERVICE_BASE + entry`, owned counters from
+/// `OWNED_BASE`.
+pub const DIRECT_CALL_COUNTERS: u16 = 192;
+pub const SERVICE_BASE: u16 = DIRECT_CALL_COUNTERS;
 pub const SERVICE_ENTRIES: u16 = 192;
-/// Owned counters follow the two domains' kernel-entry counters.
-pub const OWNED_BASE: u16 = 2 * SERVICE_ENTRIES;
+pub const OWNED_BASE: u16 = SERVICE_BASE + SERVICE_ENTRIES;
 pub const OWNED_COUNTERS: u16 = COUNTERS as u16 - OWNED_BASE;
 
 /// Byte offsets of the schema-1 structure.
@@ -52,6 +55,10 @@ pub const STATUS_STRIDE: u32 = 0x40;
 pub const PANIC_OFFSET: u32 = 0x100;
 pub const PANIC_STRIDE: u32 = 0x20;
 pub const CORE_OFFSET: u32 = 0x140;
+pub const CORE_STRIDE: u32 = 0x3000;
+/// A core's counter table within its block: word `index` of core `c` is at
+/// `CORE_OFFSET + c * CORE_STRIDE + COUNTER_OFFSET + 4 * index`.
+pub const COUNTER_OFFSET: u32 = ((KEEP_FIRST + WRAPPING) * RECORD_BYTES as usize) as u32;
 
 pub type Xm1Trace = Trace<KEEP_FIRST, WRAPPING, COUNTERS>;
 pub const XM1_TRACE_BYTES: usize = 0x6140;
@@ -132,9 +139,14 @@ pub const fn persist_word(operation: u8, record_kind: u8, bank: u8, length: u32)
     ((operation & 0xf) as u32) << 28 | ((record_kind & 0xf) as u32) << 24 | ((bank & 0xf) as u32) << 20 | length
 }
 
-/// The counter of kernel entry `entry` of `domain` (0 = A, 1 = B).
-pub const fn service_counter(domain: u8, entry: u16) -> Option<u16> {
-    if domain < 2 && entry < SERVICE_ENTRIES { Some(domain as u16 * SERVICE_ENTRIES + entry) } else { None }
+/// The direct-call stub counter of the `n`th wrapped stock function.
+pub const fn direct_call_counter(n: u16) -> Option<u16> {
+    if n < DIRECT_CALL_COUNTERS { Some(n) } else { None }
+}
+
+/// The counter of bank service body `entry`.
+pub const fn service_counter(entry: u16) -> Option<u16> {
+    if entry < SERVICE_ENTRIES { Some(SERVICE_BASE + entry) } else { None }
 }
 
 /// The `n`th owned counter (driver register writes and other count-only events).
@@ -600,7 +612,7 @@ pub fn wrapping_accepted(before: u32, reached: u32, capacity: u32) -> core::ops:
 
 mod target;
 #[cfg(target_arch = "arm")]
-pub use target::registers;
+pub use target::{prepare, registers};
 pub use target::{current_core, mode_context, XM1_TRACE};
 use target::{clock, masked, ready, trace};
 

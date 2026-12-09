@@ -134,44 +134,66 @@ ramRead line = case reads line :: [((Int, String, String, String, String), Strin
       [] -> (s, "")
       found -> let i = last found in (take i s, drop (i + length marker) s)
 
--- | Where retained targets resolve.
+-- | Where retained targets resolve, and what the variant named its sites and counters.
 data Resolution = Resolution
   { resolutionFunctions :: M.Map Word32 (Int, String)
   , resolutionShims :: M.Map Word32 [String]
   , resolutionSites :: M.Map Word16 String
+  , resolutionCounters :: M.Map Int (String, Maybe Word32)
   }
 
 emptyResolution :: Resolution
-emptyResolution = Resolution M.empty M.empty M.empty
+emptyResolution = Resolution M.empty M.empty M.empty M.empty
 
 -- | The decomp index's function-range rows (`//build-support:xm1-decomp-index` TSV), every
--- `replacement/*/shims.json` under a repository root, and optionally the variant's site table.
+-- `replacement/*/shims.json` under a repository root, and optionally the variant's site table
+-- (`replacement/saclac/c1-sites.json`: `{"sites": [...], "counters": [...]}`).
 loadResolution :: FilePath -> FilePath -> Maybe FilePath -> IO Resolution
 loadResolution rangesPath root sitesPath = do
   ranges <- B.readFile rangesPath >>= either fail pure . R.parseFunctionRanges
   units <- SC.loadUnits root
-  sites <- case sitesPath of
-    Nothing -> pure M.empty
-    Just path -> do
-      rows <- SC.readJson path :: IO [SiteRow]
-      pure (M.fromList [(site, name) | SiteRow site name <- rows])
+  SiteTable siteRows counterRows <- maybe (pure (SiteTable [] [])) SC.readJson sitesPath
   pure Resolution
     { resolutionFunctions = M.fromList [(R.rangeAddress r, (R.rangeBytes r, R.rangeName r)) | r <- ranges]
     , resolutionShims = M.fromListWith (++)
         [ (address, [shim])
         | unit <- units, row <- SC.unitRows unit, let SC.ShimId shim = SC.rowId row
         , evidence <- SC.rowEvidence row, SC.GuestAddress address <- SC.evidenceTargets evidence ++ SC.evidenceAddresses evidence ]
-    , resolutionSites = sites
+    , resolutionSites = M.fromList [(site, name) | SiteRow site name <- siteRows]
+    , resolutionCounters = M.fromList [(index, (name, target)) | CounterRow index name target <- counterRows]
     }
+
+data SiteTable = SiteTable [SiteRow] [CounterRow]
+instance FromJSON SiteTable where
+  parseJSON = withObject "site table" $ \o -> SiteTable <$> o .: "sites" <*> (fromMaybe [] <$> o .:? "counters")
 
 data SiteRow = SiteRow Word16 String
 instance FromJSON SiteRow where
   parseJSON = withObject "site" $ \o -> do
     text <- o .: "site"
     name <- o .: "name"
-    case text of
-      '0' : 'x' : digits | [(n, "")] <- readHex digits, n <= (0xffff :: Integer) -> pure (SiteRow (fromIntegral n) name)
+    case hexNumber text of
+      Just n | n <= 0xffff -> pure (SiteRow (fromIntegral n) name)
       _ -> fail ("site is not a 16-bit 0x number: " ++ text)
+
+-- | One counter of the variant's map: index (0..511), name, and the stock function a direct-call
+-- stub wraps.
+data CounterRow = CounterRow Int String (Maybe Word32)
+instance FromJSON CounterRow where
+  parseJSON = withObject "counter" $ \o -> do
+    index <- o .: "counter"
+    name <- o .: "name"
+    targetText <- o .:? "target"
+    when (index < 0 || index >= counterCapacity) (fail ("counter outside 0.." ++ show (counterCapacity - 1) ++ ": " ++ show index))
+    target <- case targetText of
+      Nothing -> pure Nothing
+      Just text | Just n <- hexNumber text, n <= 0xffffffff -> pure (Just (fromIntegral n))
+      Just text -> fail ("counter target is not a 32-bit 0x number: " ++ text)
+    pure (CounterRow index name target)
+
+hexNumber :: String -> Maybe Integer
+hexNumber ('0' : 'x' : digits) | [(n, "")] <- readHex digits = Just n
+hexNumber _ = Nothing
 
 functionAt :: Resolution -> Word32 -> Maybe (Word32, Int, String)
 functionAt resolution address = case M.lookupLE address (resolutionFunctions resolution) of
@@ -203,13 +225,14 @@ instance FromJSON Event where
     Event <$> o .: "core" <*> o .: "ring" <*> o .: "index" <*> o .: "clock" <*> pure siteNumber <*> o .: "kind"
       <*> o .: "context" <*> pure pair <*> o .: "trusted" <*> o .: "interface" <*> o .:? "result" <*> pure []
 
-data CounterValue = CounterValue { counterCore :: Int, counterIndex :: Int, counterLabel :: String, counterValue :: Word32 }
+data CounterValue = CounterValue
+  { counterCore :: Int, counterIndex :: Int, counterLabel :: String, counterTarget :: Maybe String, counterValue :: Word32 }
 
 instance ToJSON CounterValue where
-  toJSON c = object ["core" .= counterCore c, "index" .= counterIndex c, "name" .= counterLabel c, "value" .= counterValue c]
+  toJSON c = object ["core" .= counterCore c, "index" .= counterIndex c, "name" .= counterLabel c, "target" .= counterTarget c, "value" .= counterValue c]
 
 instance FromJSON CounterValue where
-  parseJSON = withObject "counter" $ \o -> CounterValue <$> o .: "core" <*> o .: "index" <*> o .: "name" <*> o .: "value"
+  parseJSON = withObject "counter" $ \o -> CounterValue <$> o .: "core" <*> o .: "index" <*> o .: "name" <*> o .:? "target" <*> o .: "value"
 
 -- | Per core: whether keep-first filled, the wrapping records lost to overwriting or to writes during
 -- a read, and whether every capture that supplied wrapping records bracketed them.
@@ -354,11 +377,12 @@ decodeSources resolution symbols windows pass sources = do
               (all snd contributing))
         in (keep ++ wrapping, gap)
       eventsAndGaps = map coreEvents [0 .. coreCount - 1]
-      counters = [ CounterValue core index (counterName index) value
+      counters = [ CounterValue core index name (hex8 <$> target) value
                  | core <- [0 .. coreCount - 1]
                  , index <- [0 .. counterCapacity - 1]
                  , Just bytes <- [bytesOf (captured (Counters core)) (alias + fromIntegral (counterOffset core + 4 * index)) 4]
-                 , let value = word32At bytes 0, value /= 0 ]
+                 , let value = word32At bytes 0, value /= 0
+                 , let (name, target) = M.findWithDefault (counterName index, Nothing) index (resolutionCounters resolution) ]
       event core ring index trusted record extra =
         let e = typedEvent resolution core ring index trusted record in e { eventDetail = eventDetail e ++ extra }
       haltWords name = do

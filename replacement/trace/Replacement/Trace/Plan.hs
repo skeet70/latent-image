@@ -91,7 +91,7 @@ regions store symbols = do
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
     ++ halts
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]
-    ++ perCore Counters counterOffset (counterCapacity * 4) "counter table: kernel entries of A and B, then owned counters"
+    ++ perCore Counters counterOffset (counterCapacity * 4) "counter table: direct-call stubs 0..191, bank service bodies 192..383, owned 384..511"
     ++ perCore KeepFirst keepOffset (keepCapacity * recordBytes) "keep-first ring"
     ++ perCore Wrapping wrapOffset (wrapCapacity * recordBytes) "wrapping ring"
     ++ [ Region StatusAgain (at statusOffset) (coreCount * statusStride) ("XM1_TRACE per-core status again, after the rings, to bound wrapping writes made during the read" ++ viaAlias)

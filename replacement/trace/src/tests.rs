@@ -171,12 +171,18 @@ fn counters_saturate_and_stay_per_core() {
 
 #[test]
 fn counter_indices_follow_the_published_table() {
-    assert_eq!(service_counter(0, 0), Some(0));
-    assert_eq!(service_counter(1, 176), Some(368));
-    assert_eq!(service_counter(1, 192), None);
-    assert_eq!(owned_counter(0), Some(384));
-    assert_eq!(owned_counter(127), Some(511));
-    assert_eq!(owned_counter(128), None);
+    assert_eq!((direct_call_counter(0), direct_call_counter(142), direct_call_counter(192)), (Some(0), Some(142), None));
+    assert_eq!((service_counter(0), service_counter(191), service_counter(192)), (Some(192), Some(383), None));
+    assert_eq!((owned_counter(0), owned_counter(127), owned_counter(128)), (Some(384), Some(511), None));
+}
+
+#[test]
+fn counts_made_before_initialisation_survive_it() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.count(1, 7);
+    trace.count(0, 200);
+    trace.initialize(&setup());
+    assert_eq!((trace.counter(1, 7), trace.counter(0, 200)), (Some(1), Some(1)));
 }
 
 #[test]
@@ -217,6 +223,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     );
     assert_eq!([offset_of!(Slot, site), offset_of!(Slot, kind), offset_of!(Slot, context), offset_of!(Slot, words), size_of::<Slot>()], [4, 6, 7, 8, 16]);
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
+    assert_eq!([COUNTER_OFFSET, CORE_STRIDE], [offset_of!(Core, counters) as u32, size_of::<Core>() as u32]);
 
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     trace.initialize(&setup());
