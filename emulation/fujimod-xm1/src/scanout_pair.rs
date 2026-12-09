@@ -704,13 +704,62 @@ fn execute(inputs: &Inputs, output: &Path) -> Result<(), String> {
 /// One role's receipt, compared calls and unattributed display-bank writes.
 struct Observed { receipt: Receipt, calls: Vec<Call>, unattributed: Vec<Bus> }
 
+/// Bind the bytes actually parsed, not a reserialization or a receipt's copy of a digest.
+fn bound_rows<T: serde::de::DeserializeOwned>(directory: &Path, name: &str, digest: &str, count: usize) -> Result<Vec<T>, String> {
+    let path = directory.join(name);
+    let bytes = read(&path)?;
+    require(sha256(&bytes) == digest, &format!("{}: receipt digest differs", path.display()))?;
+    let rows: Vec<T> = serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    require(rows.len() == count, &format!("{}: receipt row count differs", path.display()))?;
+    Ok(rows)
+}
+
 fn observed(directory: &Path) -> Result<Observed, String> {
-    let json = |name: &str| -> Result<Vec<u8>, String> { read(&directory.join(name)) };
-    Ok(Observed {
-        receipt: serde_json::from_slice(&json("receipt.json")?).map_err(|error| error.to_string())?,
-        calls: serde_json::from_slice(&json("calls.json")?).map_err(|error| error.to_string())?,
-        unattributed: serde_json::from_slice(&json("unattributed.json")?).map_err(|error| error.to_string())?,
-    })
+    let receipt: Receipt = serde_json::from_slice(&read(&directory.join("receipt.json"))?).map_err(|error| error.to_string())?;
+    let calls = bound_rows(directory, "calls.json", &receipt.calls_sha256, receipt.calls)?;
+    let unattributed = bound_rows(directory, "unattributed.json", &receipt.unattributed_sha256, receipt.unattributed_writes)?;
+    Ok(Observed { receipt, calls, unattributed })
+}
+
+/// Intent comes from the qualification slot, never from the subject or its directory name.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Intent { Diagnostic, ShiftedStock(u64), NominalOwned, RegisterOrder, SkippedDrain, HeldStock }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "status", content = "reason", rename_all = "kebab-case")]
+enum Admission { Admitted, Refused(&'static str), NotObservable(&'static str) }
+
+impl Intent {
+    fn admit(self, subject: &Receipt) -> Admission {
+        use Admission::*;
+        match self {
+            Self::Diagnostic => NotObservable("diagnostic comparison declares no qualification role"),
+            Self::ShiftedStock(ticks) if subject.role == Role::Stock && subject.held_frame.is_none()
+                && subject.phase_shift.is_some_and(|s| s.ticks() == ticks && s.period() == VSYNC_TICKS) => Admitted,
+            Self::HeldStock if subject.role == Role::Stock && subject.phase_shift.is_none() && subject.held_frame.is_some() => Admitted,
+            Self::NominalOwned | Self::RegisterOrder | Self::SkippedDrain
+                if subject.role == Role::Owned && subject.phase_shift.is_none() && subject.held_frame.is_none() =>
+                NotObservable("no independent binding from the intended nominal or defect variant to the recorded artifact"),
+            _ => Refused("receipt role, shift or hold differs from the declared intent"),
+        }
+    }
+}
+
+/// Schema 5 can witness the timing perturbation, but does not identify its offer
+/// in the publication ledger. No legacy frame index or tail finding supplies that link.
+fn held_control(subject: &Receipt, bound: Option<u64>) -> serde_json::Value {
+    let admission = Intent::HeldStock.admit(subject);
+    let applied = subject.complete && admission == Admission::Admitted && subject.held_frame.as_ref().is_some_and(|h|
+        h.input == HOLD_AFTER_INPUT && h.vsyncs > 0 && h.offered_tick <= h.applied_tick && h.applied_tick < h.original_due
+        && h.vsyncs.checked_mul(VSYNC_TICKS).and_then(|d| h.original_due.checked_add(d)) == Some(h.delayed_due)
+        && h.presented_tick.is_some_and(|actual| actual >= h.delayed_due));
+    let detection = if admission != Admission::Admitted { admission }
+        else if !applied { Admission::Refused("completed hold timing was not observed") }
+        else { Admission::NotObservable("held offer is not linked to a witnessed publication completion") };
+    serde_json::json!({ "delay_applied": applied,
+        "applied_beyond_bound": bound.map(|b| applied && subject.held_frame.as_ref().is_some_and(|h| h.vsyncs > b)),
+        "detection": detection, "detected": detection == Admission::Admitted })
 }
 
 /// The instruction count and absolute board tick at each route input.
@@ -730,7 +779,7 @@ fn publication_contract() -> publication_sequence::Verdict {
 
 /// Compares a subject role, owned or shifted stock, against the unshifted stock role under the frame-sequence law
 /// with `bound` vsyncs of slip.
-fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Value {
+fn check(reference: &Observed, subject: &Observed, bound: u64, intent: Intent) -> serde_json::Value {
     let (stock, other) = (&reference.receipt, &subject.receipt);
     let mut reasons = Vec::new();
     if stock.role != Role::Stock || stock.phase_shift.is_some() || stock.held_frame.is_some() { reasons.push("the reference is not the unshifted stock role".to_owned()); }
@@ -791,9 +840,16 @@ fn check(reference: &Observed, subject: &Observed, bound: u64) -> serde_json::Va
         "carrier_fetches": role.guard_carrier_fetches, "body_fetches": role.guard_body_fetches, "entry_counts": role.entry_counts,
         "instruction_spans": instruction_spans(calls), "frame_costs": costs, "laws": findings,
     });
+    let admission = intent.admit(other);
+    let publication = publication_contract();
+    let verdict = if !reasons.is_empty() || matches!(admission, Admission::Refused(_)) { "refused" }
+        else if matches!(publication, publication_sequence::Verdict::Refused { .. }) { "refused" }
+        else if admission == Admission::Admitted && matches!(publication, publication_sequence::Verdict::Equal { .. }) { "equal" }
+        else { "no-verdict" };
     serde_json::json!({
-        "schema": 4, "verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
-        "publication_contract": publication_contract(),
+        "schema": 5, "verdict": verdict, "intent": intent, "subject_admission": admission,
+        "legacy_verdict": if reasons.is_empty() { "equal" } else { "refused" }, "reasons": reasons, "slip_bound": bound,
+        "publication_contract": publication,
         "frame_sequence": sequence, "largest_slip": sequence.largest_slip(),
         "input_phase_offsets": stock.inputs.iter().zip(&other.inputs).map(|(left, right)|
             (i128::from(other.origin_tick) + i128::from(right.tick.0) - i128::from(stock.origin_tick) - i128::from(left.tick.0))
@@ -816,8 +872,8 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
     let mut witnessed = true;
     for (phase, directory) in SHIFT_PHASES.into_iter().zip(&arguments[2..5]) {
         let shifted = observed(Path::new(directory))?;
-        let report = check(&stock, &shifted, u64::MAX);
-        let equal = report["verdict"] == "equal" && shifted.receipt.phase_shift == Some(PhaseShift::new(phase, VSYNC_TICKS)?);
+        let report = check(&stock, &shifted, u64::MAX, Intent::ShiftedStock(phase));
+        let equal = report["legacy_verdict"] == "equal" && report["subject_admission"]["status"] == "admitted";
         validated &= equal;
         let semantic_equal = report["publication_contract"]["verdict"] == "equal";
         witnessed &= semantic_equal;
@@ -828,28 +884,27 @@ fn qualify(arguments: &[String]) -> Result<(), String> {
     let bound = (validated && witnessed).then_some(observed_max);
     // With no validated bound these comparisons are diagnostic, never qualification.
     let diagnostic_bound = bound.unwrap_or(u64::MAX);
-    let positive = check(&stock, &observed(Path::new(&arguments[5]))?, diagnostic_bound);
-    let control = |directory: &str, law: &str| -> Result<serde_json::Value, String> {
-        let report = check(&stock, &observed(Path::new(directory))?, diagnostic_bound);
-        let returned = report["subject"]["complete"] == true;
+    let positive = check(&stock, &observed(Path::new(&arguments[5]))?, diagnostic_bound, Intent::NominalOwned);
+    let control = |directory: &str, intent: Intent, law: &str| -> Result<serde_json::Value, String> {
+        let subject = observed(Path::new(directory))?;
+        let report = check(&stock, &subject, diagnostic_bound, intent);
+        let returned = subject.receipt.complete;
         let named = report["subject"]["laws"].as_array().is_some_and(|laws| laws.iter().any(|finding| finding["law"] == law));
-        Ok(serde_json::json!({ "expected_law": law, "returned": returned, "detected": report["verdict"] == "refused" && named, "report": report }))
+        let admission = intent.admit(&subject.receipt);
+        Ok(serde_json::json!({ "expected_law": law, "returned": returned, "law_observed": named, "variant_admission": admission,
+            "detected": admission == Admission::Admitted && returned && named && report["legacy_verdict"] == "refused", "report": report }))
     };
-    let held = check(&stock, &observed(Path::new(&arguments[8]))?, diagnostic_bound);
-    let held_receipt = &held["subject"]["held_frame"];
-    let held_detected = held["subject"]["complete"] == true && held["verdict"] == "refused"
-        && held_receipt["vsyncs"].as_u64().zip(bound).is_some_and(|(vsyncs, bound)| vsyncs > bound)
-        && held_receipt["presented_tick"].as_u64().zip(held_receipt["delayed_due"].as_u64()).is_some_and(|(presented, due)| presented >= due)
-        && (!held["frame_sequence"]["frames"]["findings"].as_array().is_some_and(Vec::is_empty) || !held["frame_sequence"]["tail"].is_null());
+    let held = observed(Path::new(&arguments[8]))?;
+    let mut held_result = held_control(&held.receipt, bound);
+    held_result["report"] = check(&stock, &held, diagnostic_bound, Intent::HeldStock);
     let controls = serde_json::json!({
-        "register-order": control(&arguments[6], "register-sequence")?, "skipped-drain": control(&arguments[7], "drain")?,
-        "held-frame": { "detected": held_detected, "report": held },
+        "register-order": control(&arguments[6], Intent::RegisterOrder, "register-sequence")?,
+        "skipped-drain": control(&arguments[7], Intent::SkippedDrain, "drain")?, "held-frame": held_result,
     });
-    let qualified = bound.is_some() && held_detected && positive["verdict"] == "equal"
-        && positive["publication_contract"]["verdict"] == "equal"
-        && ["register-order", "skipped-drain"].iter().all(|name| controls[name]["returned"] == true && controls[name]["detected"] == true);
+    let qualified = bound.is_some() && positive["verdict"] == "equal"
+        && ["held-frame", "register-order", "skipped-drain"].iter().all(|name| controls[name]["detected"] == true);
     let report = serde_json::json!({
-        "schema": 5, "qualified": qualified, "slip_bound": bound,
+        "schema": 6, "qualified": qualified, "slip_bound": bound,
         "validation": { "validated": validated, "publication_witnesses_equal": witnessed, "observed_max_slip": observed_max, "phases": validations },
         "positive": positive, "controls": controls,
     });
@@ -885,9 +940,9 @@ fn drive() -> Result<(), String> {
         Some("owned") if arguments.len() == 7 => observe(Role::Owned, None, None, None, &arguments[1..6], &arguments[6]),
         Some("check") if arguments.len() == 5 => {
             let bound = arguments[3].parse::<u64>().map_err(|error| error.to_string())?;
-            let report = check(&observed(Path::new(&arguments[1]))?, &observed(Path::new(&arguments[2]))?, bound);
+            let report = check(&observed(Path::new(&arguments[1]))?, &observed(Path::new(&arguments[2]))?, bound, Intent::Diagnostic);
             write(Path::new(&arguments[4]), &serde_json::to_vec_pretty(&report).map_err(|error| error.to_string())?)?;
-            require(report["verdict"] == "equal", "reference and subject scanout roles differ")
+            require(report["verdict"] == "equal", "scanout equality not established; see legacy_verdict and publication_contract")
         }
         Some("qualify") if arguments.len() == 10 => qualify(&arguments),
         _ => Err(USAGE.into()),
@@ -897,3 +952,7 @@ fn drive() -> Result<(), String> {
 fn main() -> ExitCode {
     match drive() { Ok(()) => ExitCode::SUCCESS, Err(error) => { eprintln!("{error}"); ExitCode::FAILURE } }
 }
+
+#[cfg(test)]
+#[path = "scanout_pair_admission_tests.rs"]
+mod admission_tests;

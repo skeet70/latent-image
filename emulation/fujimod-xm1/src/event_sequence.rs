@@ -1,7 +1,22 @@
 //! Compares two roles' sequences of guest events: content and order by index, timing as slip against a declared
 //! bound. The event type and its content comparison come from the pair.
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
+
+// serde_json::Value represents integer numbers from i64::MIN through u64::MAX.
+// Preserve ordinary numeric reports and use an exact decimal string outside that range.
+struct JsonInteger(i128);
+impl Serialize for JsonInteger {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Ok(n) = i64::try_from(self.0) { serializer.serialize_i64(n) }
+        else if let Ok(n) = u64::try_from(self.0) { serializer.serialize_u64(n) }
+        else { serializer.collect_str(&self.0) }
+    }
+}
+fn integer<S: Serializer>(n: &i128, s: S) -> Result<S::Ok, S::Error> { JsonInteger(*n).serialize(s) }
+fn integers<S: Serializer>(ns: &[i128], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(ns.iter().copied().map(JsonInteger))
+}
 
 /// Where an event landed: the number of stimuli fired before it, and the periods of the pair's guest clock since
 /// the last of them.
@@ -27,18 +42,27 @@ pub enum SequenceFinding<D> {
     Count { reference: usize, subject: usize },
     /// An event followed a different stimulus in the two roles.
     Stimulus { index: usize, reference: usize, subject: usize },
-    BeyondBound { index: usize, slip: i64, bound: u64 },
+    BeyondBound { index: usize, #[serde(serialize_with = "integer")] slip: i128, bound: u64 },
     /// The fitted latency change across the sequence exceeds one guest-clock period.
-    Growing { change_ticks: i64, period_ticks: u64 },
+    Growing { #[serde(serialize_with = "integer")] change_ticks: i128, period_ticks: u64 },
+    TrendOutOfRange,
 }
 
 /// `slips` are the subject's landing period minus the reference's, per paired event.
 #[derive(Debug, Eq, PartialEq, Serialize)]
-pub struct SequenceComparison<D> { pub events: usize, pub slips: Vec<i64>, pub latency_slips_ticks: Vec<i64>, pub findings: Vec<SequenceFinding<D>> }
+pub struct SequenceComparison<D> {
+    pub events: usize,
+    #[serde(serialize_with = "integers")] pub slips: Vec<i128>,
+    #[serde(serialize_with = "integers")] pub latency_slips_ticks: Vec<i128>,
+    pub findings: Vec<SequenceFinding<D>>,
+}
 
 impl<D> SequenceComparison<D> {
     pub fn equal(&self) -> bool { self.findings.is_empty() }
-    pub fn largest_slip(&self) -> u64 { self.slips.iter().map(|slip| slip.unsigned_abs()).max().unwrap_or(0) }
+    pub fn largest_slip(&self) -> u64 {
+        // Each magnitude is the difference between two u64 clock readings.
+        self.slips.iter().map(|slip| slip.unsigned_abs() as u64).max().unwrap_or(0)
+    }
 }
 
 pub fn compare<L: EventLaw>(law: &mut L, reference: &[Timed<L::Event>], subject: &[Timed<L::Event>], bound: u64,
@@ -49,26 +73,32 @@ pub fn compare<L: EventLaw>(law: &mut L, reference: &[Timed<L::Event>], subject:
         findings.push(SequenceFinding::Content { index, difference });
     }
     if reference.len() != subject.len() { findings.push(SequenceFinding::Count { reference: reference.len(), subject: subject.len() }); }
-    let slips: Vec<i64> = reference.iter().zip(subject).map(|(left, right)| right.landing.period as i64 - left.landing.period as i64).collect();
+    let slips: Vec<i128> = reference.iter().zip(subject)
+        .map(|(left, right)| i128::from(right.landing.period) - i128::from(left.landing.period)).collect();
     for (index, (left, right)) in reference.iter().zip(subject).enumerate() {
         if left.landing.stimulus != right.landing.stimulus {
             findings.push(SequenceFinding::Stimulus { index, reference: left.landing.stimulus, subject: right.landing.stimulus });
         }
-        if slips[index].unsigned_abs() > bound { findings.push(SequenceFinding::BeyondBound { index, slip: slips[index], bound }); }
+        if slips[index].unsigned_abs() > u128::from(bound) { findings.push(SequenceFinding::BeyondBound { index, slip: slips[index], bound }); }
     }
-    let latency_slips_ticks: Vec<i64> = reference.iter().zip(subject)
-        .map(|(left, right)| right.landing.elapsed_ticks as i64 - left.landing.elapsed_ticks as i64).collect();
+    let latency_slips_ticks: Vec<i128> = reference.iter().zip(subject)
+        .map(|(left, right)| i128::from(right.landing.elapsed_ticks) - i128::from(left.landing.elapsed_ticks)).collect();
     // Least-squares latency trend over the full index range, using exact integer arithmetic
     // so a change of exactly one period remains inside the boundary.
     let n = latency_slips_ticks.len() as i128;
     if n > 1 && findings.is_empty() {
-        let covariance: i128 = latency_slips_ticks.iter().enumerate()
-            .map(|(i, slip)| (2 * i as i128 - n + 1) * i128::from(*slip)).sum();
-        let variance = n * (n + 1);
-        let change = 6 * covariance; // fitted slope times n-1, with denominator n*(n+1)
-        if change.abs() > i128::from(period_ticks) * variance {
-            let magnitude = (change.abs() + variance - 1) / variance;
-            findings.push(SequenceFinding::Growing { change_ticks: (change.signum() * magnitude) as i64, period_ticks });
+        let change = latency_slips_ticks.iter().enumerate().try_fold(0i128, |sum, (i, slip)|
+            sum.checked_add((2 * i as i128 - n + 1).checked_mul(*slip)?)).and_then(|sum| sum.checked_mul(6));
+        match change {
+            None => findings.push(SequenceFinding::TrendOutOfRange),
+            Some(change) => {
+                // Divide before testing the threshold; rounding outwards keeps the strict boundary exact.
+                let variance = n as u128 * (n as u128 + 1);
+                let magnitude = change.unsigned_abs().div_ceil(variance);
+                if magnitude > u128::from(period_ticks) {
+                    findings.push(SequenceFinding::Growing { change_ticks: change.signum() * magnitude as i128, period_ticks });
+                }
+            }
         }
     }
     SequenceComparison { events: reference.len().min(subject.len()), slips, latency_slips_ticks, findings }
@@ -152,6 +182,39 @@ mod tests {
         subject[4].landing.elapsed_ticks = 126;
         assert!(matches!(compare(&mut Equality::default(), &reference, &subject, 1, 100).findings.as_slice(),
             [SequenceFinding::Growing { .. }]));
+    }
+
+    #[test]
+    fn signed_endpoint_differences_preserve_the_bound_and_json_values() {
+        let event = |period| Timed { event: 'a', landing: Landing { stimulus: 0, period, elapsed_ticks: period } };
+        let max = u64::MAX;
+        let boundary = i64::MAX as u64;
+        for (a, b, expected) in [(boundary, boundary+1, 1), (boundary+1, boundary, -1),
+            (0, max, i128::from(max)), (max, 0, -i128::from(max))] {
+            let compare_at = |bound| compare(&mut Equality::default(), &[event(a)], &[event(b)], bound, 1);
+            let allowed = compare_at(max);
+            assert!(allowed.equal());
+            assert_eq!(allowed.largest_slip(), a.abs_diff(b));
+            let rejected = compare_at(a.abs_diff(b) - 1);
+            assert_eq!(rejected.findings, [SequenceFinding::BeyondBound { index: 0, slip: expected, bound: a.abs_diff(b)-1 }]);
+            let wire = serde_json::to_value(&rejected).unwrap();
+            for value in [&wire["slips"][0], &wire["latency_slips_ticks"][0], &wire["findings"][0]["slip"]] {
+                if expected < i128::from(i64::MIN) { assert_eq!(value.as_str(), Some(expected.to_string().as_str())); }
+                else { assert!(value.is_number()); assert_eq!(value.to_string(), expected.to_string()); }
+            }
+        }
+    }
+
+    #[test]
+    fn fitted_change_outside_u64_is_reported_in_both_directions() {
+        let event = |elapsed_ticks| Timed { event: 'a', landing: Landing { stimulus: 0, period: 0, elapsed_ticks } };
+        let (a, b) = ([event(u64::MAX), event(0)], [event(0), event(u64::MAX)]);
+        for (left, right, sign) in [(&a, &b, 1), (&b, &a, -1)] {
+            let fit = compare(&mut Equality::default(), left, right, u64::MAX, u64::MAX);
+            let change = sign * 2 * i128::from(u64::MAX);
+            assert_eq!(fit.findings, [SequenceFinding::Growing { change_ticks: change, period_ticks: u64::MAX }]);
+            assert_eq!(serde_json::to_value(&fit).unwrap()["findings"][0]["change_ticks"], change.to_string());
+        }
     }
 
     #[test]
