@@ -5,10 +5,11 @@ import Control.Monad (forM_, unless)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Builder as BB
 import qualified Data.ByteString.Lazy as L
+import Data.List (sort)
 import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
-import System.FilePath ((</>), takeFileName)
+import System.FilePath ((</>), dropTrailingPathSeparator, takeFileName)
 import System.IO (hClose, openTempFile)
 import System.Process (proc, readCreateProcessWithExitCode)
 
@@ -71,6 +72,55 @@ main = do
       expected <- B.readFile supplied
       actual <- B.readFile extracted
       check ("independent byte extraction of " ++ name) (actual == expected)
+    -- Reproduce the ordinary Session B card sequence with independent synthetic
+    -- JPEG/RAF bytes and fresh processes. The profile pair is an explicit host
+    -- input; this does not assert the camera's internal retained-counter state.
+    let cardA = root </> "populated-a.img"
+        priorA = [("DSCF6063.JPG", jpg), ("DSCF6064.JPG", jpg), ("DSCF6064.RAF", raf),
+                  ("DSCF6065.JPG", jpg), ("DSCF6065.RAF", raf)]
+        numbered :: String -> String -> FilePath -> String -> (Int, Int) -> (Int, Int) -> IO FilePath
+        numbered operation label input mode (priorDirectory, priorFile) (directory, file) = do
+          let output = root </> (label ++ ".img")
+              folder = show directory ++ "_FUJI"
+              numberText = show file
+              name = "DSCF" ++ replicate (4 - length numberText) '0' ++ numberText ++ if operation == "raw" then ".RAF" else ".JPG"
+              supplied = if operation == "raw" then raf else jpg
+              extracted = root </> (label ++ "-" ++ name)
+          inputBytes <- B.readFile input
+          runTool probe ([operation, input, output, raf, jpg, mode] ++ map show [priorDirectory, priorFile, directory, file]) >>= putStr
+          _ <- runTool mcopy ["-i", output, "::/DCIM/" ++ folder ++ "/" ++ name, extracted]
+          check (label ++ ": exact independently extracted bytes") =<< ((==) <$> B.readFile supplied <*> B.readFile extracted)
+          check (label ++ ": input card is unchanged") . (== inputBytes) =<< B.readFile input
+          pure output
+        verifyFolder label image folder entries = do
+          let directory = "::/DCIM/" ++ folder ++ "/"
+          listing <- runTool mdir ["-i", image, "-b", directory]
+          check (label ++ ": exact inventory in " ++ folder) (sort (map takeFileName (lines listing)) == sort (map fst entries))
+          forM_ entries $ \(name, supplied) -> do
+            let extracted = root </> (label ++ "-" ++ folder ++ "-" ++ name)
+            _ <- runTool mcopy ["-i", image, directory ++ name, extracted]
+            check (label ++ ": preserved bytes of " ++ name) =<< ((==) <$> B.readFile supplied <*> B.readFile extracted)
+    _ <- runTool mformat ["-i", cardA, "-C", "-t", "256", "-h", "4", "-n", "32", "-c", "1", "::"]
+    _ <- runTool mmd ["-i", cardA, "::/DCIM"]
+    _ <- runTool mmd ["-i", cardA, "::/DCIM/116_FUJI"]
+    forM_ priorA $ \(name, supplied) -> do
+      _ <- runTool mcopy ["-i", cardA, supplied, "::/DCIM/116_FUJI/" ++ name]
+      pure ()
+    b1 <- numbered "raw" "b-renew-raw" card "RENEW" (116, 6065) (100, 1)
+    b2 <- numbered "primary" "b-renew-jpeg" b1 "RENEW" (100, 1) (100, 2)
+    a1 <- numbered "primary" "a-cont" cardA "CONT" (100, 2) (116, 6066)
+    b3 <- numbered "primary" "b-cont" b2 "CONT" (116, 6066) (116, 6067)
+    b4 <- numbered "raw" "b-renew-high-raw" b3 "RENEW" (116, 6067) (116, 6068)
+    a2 <- numbered "primary" "a-renew" a1 "RENEW" (116, 6068) (116, 6067)
+    b5 <- numbered "primary" "b-renew-after-high-raw" b4 "RENEW" (116, 6067) (116, 6069)
+    aFolders <- runTool mdir ["-i", a2, "-b", "::/DCIM"]
+    bFolders <- runTool mdir ["-i", b5, "-b", "::/DCIM"]
+    check "card A retains only its original numbered folder" (map (takeFileName . dropTrailingPathSeparator) (lines aFolders) == ["116_FUJI"])
+    check "card B has its initial folder and the CONT-created folder" (sort (map (takeFileName . dropTrailingPathSeparator) (lines bFolders)) == ["100_FUJI", "116_FUJI"])
+    verifyFolder "final-a" a2 "116_FUJI" (priorA ++ [("DSCF6066.JPG", jpg), ("DSCF6067.JPG", jpg)])
+    verifyFolder "final-b" b5 "100_FUJI" [("DSCF0001.RAF", raf), ("DSCF0002.JPG", jpg)]
+    verifyFolder "final-b" b5 "116_FUJI" [("DSCF6067.JPG", jpg), ("DSCF6068.RAF", raf), ("DSCF6069.JPG", jpg)]
+    putStrLn "mtools verified the seven fresh-mount mixed JPEG/RAF CONT/RENEW saved paths, exact final inventories and every file's bytes"
     forM_ ["not-admitted", "bypass", "unsupported"] $ \operation -> do
       let output = root </> (operation ++ ".img")
       runTool probe [operation, card, output, raf, jpg] >>= putStr

@@ -158,10 +158,10 @@ struct Inventory {
     first_exists: bool,
 }
 
-/// Only the source-established `_FUJI` / ordinary DSCF naming group is supported.
-/// Refuse other numbered folders (including duplicate numbers), rather than assign
-/// their ownership or choose a maximum based only on files in one directory.
-/// RAF/MPO and mixed-file inventories are intentionally still ambiguous.
+/// Only the ordinary `_FUJI` / DSCF naming group is supported. JPEG and RAF
+/// entries contribute their file number to the folder maximum, including RAW-only
+/// captures. Refuse other numbered folders and unqualified file kinds; this
+/// does not decide paired-file capture order or other groups' ownership.
 fn inventory<I: SectorIo>(catalog: &mut Catalog<'_, I>) -> Result<Inventory, NumberingError> {
     let dcim = MediaPath::dcim(catalog.current_drive());
     let mut folders = [false; 900];
@@ -192,8 +192,9 @@ fn inventory<I: SectorIo>(catalog: &mut Catalog<'_, I>) -> Result<Inventory, Num
             if name.len() < 8 { continue; }
             let Some(file) = number(&name[4..8]) else { continue; };
             if name.len() > 8 && name[8] != u16::from(b'.') { continue; }
+            let extension = &name[8..];
             if entry.attributes.directory() || !ascii_matches(&name[..4], b"DSCF")
-                || !ascii_matches(&name[8..], b".JPG") {
+                || !(ascii_matches(extension, b".JPG") || ascii_matches(extension, b".RAF")) {
                 return Err(NumberingError::AmbiguousInventory);
             }
             highest = highest.max(file);

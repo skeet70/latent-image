@@ -344,6 +344,10 @@ main = do
     B.writeFile ambiguous before
     _ <- runTool mmd ["-i", ambiguous, "::/DCIM/103_TEST"]
     putStr =<< invoke "numbering-ambiguous" ambiguous "-" saveFrames
+    let ambiguousMedia = root </> "ambiguous-media.img"
+    B.writeFile ambiguousMedia before
+    _ <- runTool mcopy ["-i", ambiguousMedia, priorPhoto, "::/DCIM/100_FUJI/DSCF0007.MPO"]
+    putStr =<< invoke "numbering-ambiguous" ambiguousMedia "-" saveFrames
     B.writeFile limit before
     _ <- runTool mmd ["-i", limit, "::/DCIM/999_FUJI"]
     _ <- runTool mcopy ["-i", limit, priorPhoto, "::/DCIM/999_FUJI/DSCF9999.JPG"]
