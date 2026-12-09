@@ -366,6 +366,27 @@ main = do
   checkSurvivor (withClock 0 30000 150000 sameControl) "board-time spans differ"
   checkSurvivor (without "clock" (timingRun wrongDigest 64 (filter (/= at "end") sameEvents))) "missing independent board-clock window"
   checkSurvivor (timingRun wrongDigest 64 (drop 1 (timingEvents 5 2 [] 0))) "delay return has no observed call"
+  -- A second begin before the earlier return cannot silently replace the
+  -- earlier timestamp even though all board ticks are present. This is
+  -- insufficient correspondence, not measured wrong-role behavior.
+  let overlap = take 2 sameEvents ++ take 1 sameEvents ++ drop 2 sameEvents
+      ambiguousControl = timingRun wrongDigest 64 overlap
+      ambiguousOwned = changeOwned (const (timingRun ownedDigest 64 overlap)) measured
+      ambiguousStock = Object (KM.insert "stock" (timingRun stockDigest 16 overlap) (objectOf measured))
+  checkSurvivor ambiguousControl "overlapping duration starts lack occurrence identity"
+  (ownedOverlapParsed, ownedOverlap) <- judgeWith firmware ambiguousOwned (Just VerdictNoVerdict)
+  checkNotEvaluated ownedOverlapParsed ownedOverlap "overlapping duration starts lack occurrence identity"
+  stockOverlap <- status firmware ambiguousStock VerdictNoVerdict
+  check (any ("overlapping duration starts lack occurrence identity" `isInfix`) (verdictDiagnostics stockOverlap))
+  check (not (any (\condition -> conditionName condition == DetectedWrongVariant && conditionMet condition)
+    (verdictConditions stockOverlap)))
+  -- Reuse of the same rule/channel after the earlier end stays admissible.
+  let repeated replyValue =
+        let first = timingEvents 10 2 [] replyValue
+        in take 4 first ++ take 1 first ++ take 1 (drop 3 first) ++ drop 4 first
+      repeatedStock = Object (KM.insert "stock" (timingRun stockDigest 16 (repeated 0)) (objectOf measured))
+      repeatedBoth = changeOwned (const (timingRun ownedDigest 64 (repeated 0))) repeatedStock
+  _ <- status firmware (changeControls [control "wrong-reply" (timingRun wrongDigest 64 (repeated 99))] repeatedBoth) VerdictEqualUpToMilestone
   refused (withControl (changeClock (object ["origin" .= (0 :: Int)]) sameControl))
   same <- status firmware (withControl sameControl) VerdictNoVerdict
   check (verdictSurvivors same == ["wrong-timing"])
