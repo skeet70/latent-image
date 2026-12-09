@@ -9,7 +9,11 @@ mod tests;
 #[cfg(feature = "guest")]
 mod guest;
 #[cfg(feature = "guest")]
-pub use guest::{with_guest_entry, RawMedium, GuestStaging, SharedBlock};
+pub use guest::{with_guest_entry, GuestMedium, GuestStaging, SharedBlock};
+#[cfg(all(feature = "guest", not(xm1_c1)))]
+pub use guest::RawMedium;
+#[cfg(all(feature = "guest", xm1_c1))]
+pub use guest::{DeviceReads, GUEST_REFUSAL};
 
 mod lifecycle;
 pub use lifecycle::{Handle, Registration, RegistrationError, Service};
@@ -70,25 +74,54 @@ pub trait RecordMedium {
     fn erase(&mut self, kind: RecordKind, bank: Bank) -> Result<(), MediumError>;
 }
 
-/// A scoped medium capability that forwards reads but never calls the
-/// wrapped medium's mutation operations. The caller supplies its refusal code.
-pub struct ReadOnlyMedium<'a, M> {
-    medium: &'a mut M,
-    refusal: MediumError,
+/// Read access to a record medium, without its mutation operations.
+pub trait MediumRead {
+    fn read(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, output: &mut [u8]) -> Result<(), MediumError>;
 }
-impl<'a, M: RecordMedium> ReadOnlyMedium<'a, M> {
-    pub const fn new(medium: &'a mut M, refusal: MediumError) -> Self {
-        Self { medium, refusal }
+impl<M: RecordMedium + ?Sized> MediumRead for &mut M {
+    fn read(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, output: &mut [u8]) -> Result<(), MediumError> {
+        (**self).read(kind, bank, offset, output)
     }
 }
-impl<M: RecordMedium> RecordMedium for ReadOnlyMedium<'_, M> {
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Mutation { Program, Erase }
+/// A program or erase a [`ReadOnlyMedium`] refused: what the wrapped medium would have been
+/// asked to do. An erase covers its whole bank: offset 0, [`BLOCK_BYTES`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RefusedWrite { pub mutation: Mutation, pub kind: RecordKind, pub bank: Bank, pub offset: BytePosition, pub length: u32 }
+/// Where a [`ReadOnlyMedium`] reports each refused mutation; `()` keeps none.
+pub trait RefusalLog { fn refused(&mut self, write: RefusedWrite); }
+impl RefusalLog for () { fn refused(&mut self, _: RefusedWrite) {} }
+
+/// A scoped medium capability that forwards reads but never calls the
+/// wrapped medium's mutation operations. The caller supplies its refusal code,
+/// and `log` sees each refused program and erase.
+pub struct ReadOnlyMedium<M, L = ()> {
+    medium: M,
+    refusal: MediumError,
+    log: L,
+}
+impl<M: MediumRead> ReadOnlyMedium<M> {
+    pub const fn new(medium: M, refusal: MediumError) -> Self {
+        Self { medium, refusal, log: () }
+    }
+}
+impl<M: MediumRead, L: RefusalLog> ReadOnlyMedium<M, L> {
+    pub const fn logged(medium: M, refusal: MediumError, log: L) -> Self {
+        Self { medium, refusal, log }
+    }
+}
+impl<M: MediumRead, L: RefusalLog> RecordMedium for ReadOnlyMedium<M, L> {
     fn read(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, output: &mut [u8]) -> Result<(), MediumError> {
         self.medium.read(kind, bank, offset, output)
     }
-    fn program(&mut self, _: RecordKind, _: Bank, _: BytePosition, _: &[u8]) -> Result<(), MediumError> {
+    fn program(&mut self, kind: RecordKind, bank: Bank, offset: BytePosition, bytes: &[u8]) -> Result<(), MediumError> {
+        self.log.refused(RefusedWrite { mutation: Mutation::Program, kind, bank, offset, length: bytes.len() as u32 });
         Err(self.refusal)
     }
-    fn erase(&mut self, _: RecordKind, _: Bank) -> Result<(), MediumError> {
+    fn erase(&mut self, kind: RecordKind, bank: Bank) -> Result<(), MediumError> {
+        self.log.refused(RefusedWrite { mutation: Mutation::Erase, kind, bank, offset: BytePosition(0), length: BLOCK_BYTES as u32 });
         Err(self.refusal)
     }
 }

@@ -94,6 +94,49 @@ fn read_only_medium_preserves_records_and_reports_refusals_through_store_operati
     }
 }
 #[test]
+fn read_only_medium_logs_each_refusal_as_the_mutation_an_open_medium_receives() {
+    struct Log(Vec<RefusedWrite>);
+    impl RefusalLog for &mut Log { fn refused(&mut self, write: RefusedWrite) { self.0.push(write); } }
+    let full = |f: &mut Fixture| for bank in [Bank::Zero, Bank::One] { for position in 0..3 { f.medium.put(bank, position, position as u16 + 3 * bank as u16, 1); } };
+    let refusal = MediumError(-255);
+    // A partly used bank: one program at the next position.
+    let mut open = Fixture::new();
+    open.medium.put(Bank::Zero, 0, 0, 1);
+    open.append(0).unwrap();
+    let mut refused = Fixture::new();
+    refused.medium.put(Bank::Zero, 0, 0, 1);
+    let mut log = Log(Vec::new());
+    {
+        let mut medium = ReadOnlyMedium::logged(&mut refused.medium, refusal, &mut log);
+        let appended = Entry::new(&mut medium, &mut refused.staging, &mut refused.block, &mut refused.cache).append(&mut refused.area, &mut refused.checks, Seed(0), &[0xa5; 0x60]).unwrap();
+        assert_eq!(appended.persisted, Persisted::ProgramFailed(refusal));
+    }
+    let expected: Vec<RefusedWrite> = open.medium.programs.iter().map(|(bank, offset, bytes)| RefusedWrite { mutation: Mutation::Program, kind: RecordKind::Kind0, bank: *bank, offset: BytePosition(*offset), length: bytes.len() as u32 }).collect();
+    assert_eq!(log.0, expected);
+    // Both banks full: the open medium erases then programs; the refused erase ends the append.
+    let mut log = Log(Vec::new());
+    let mut refused = Fixture::new();
+    full(&mut refused);
+    let before = refused.medium.banks.clone();
+    let current = {
+        let mut medium = ReadOnlyMedium::logged(&mut refused.medium, refusal, &mut log);
+        let mut entry = Entry::new(&mut medium, &mut refused.staging, &mut refused.block, &mut refused.cache);
+        assert_eq!(entry.append(&mut refused.area, &mut refused.checks, Seed(0), &[0xa5; 0x60]), Err(NotAppended::DestinationFull { erase: Some(refusal) }));
+        let current = refused.area.current;
+        assert_eq!(entry.erase_all(&mut refused.area).errors, [Some(refusal); 2]);
+        current
+    };
+    let erase = |bank| RefusedWrite { mutation: Mutation::Erase, kind: RecordKind::Kind0, bank, offset: BytePosition(0), length: BLOCK_BYTES as u32 };
+    let mut open = Fixture::new();
+    full(&mut open);
+    open.append(0).unwrap();
+    assert_eq!(open.medium.erases.len(), 1);
+    assert_eq!(log.0[0], erase(open.medium.erases[0]));
+    assert_eq!(&log.0[1..], &[erase(current), erase(current.next())]);
+    assert!(refused.medium.programs.is_empty() && refused.medium.erases.is_empty());
+    assert_eq!(refused.medium.banks, before);
+}
+#[test]
 fn rsc_6acc38_collect_sorts_unsigned_and_preserves_unused_payload() { let mut f = Fixture::new(); f.medium.put(Bank::Zero, 0, 0x7fff, 1); f.medium.put(Bank::One, 0, 0, 1); let mut output = [0x71; 0x60 * 6]; let count = Entry::new(&mut f.medium, &mut f.staging, &mut f.block, &mut f.cache).collect(&mut f.area, &mut output); assert_eq!(count, 0xc0); assert_eq!(&output[..2], &[0, 0]); assert_eq!(&output[0x60..0x62], &[0xff, 0x7f]); assert_eq!(output[0xc0 + 2], 0x71); }
 #[test]
 fn rsc_6acda0_read_at_bounds_zero_only_first_byte_outside() { let mut f = Fixture::new(); let mut output = [0x71; 4]; let mut entry = Entry::new(&mut f.medium, &mut f.staging, &mut f.block, &mut f.cache); assert_eq!(entry.read_at(RecordKind::Kind0, BytePosition(0x40000), &mut output), Err(ReadError::OutsideBank)); assert_eq!(output, [0, 0x71, 0x71, 0x71]); assert_eq!(entry.read_at(RecordKind::Kind0, BytePosition(0x1ffff), &mut output), Err(ReadError::CrossesBank)); assert_eq!(output, [0; 4]); }
