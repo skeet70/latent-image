@@ -141,6 +141,7 @@ layout_files(
             "//replacement/rtos_platform:placement-a%s.json" % suffix,
             "//replacement/rtos_platform:placement-b%s.json" % suffix,
             "//replacement/rtos_platform:task43-platform-stack" + suffix,
+            ":engine-stack" + suffix,
         ]
     ] + [
         ":stage-saclac",
@@ -475,10 +476,18 @@ haskell_binary(
     for suffix in [""] + C1_SUFFIXES
 ]
 
-# Each C1 bank's task-43 transfer table and escaped-entry receipt, generated from the base table
-# and both links (the base bank built under the same layout).
+# Each C1 bank's menu-engine transfer declarations, task-43 transfer table and escaped-entry
+# receipt, generated from the base declarations and both links (the base bank built under the
+# same layout).
 [
     [
+        genrule(
+            name = "engine-stack" + suffix,
+            srcs = ["engine-stack.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
+            outs = ["engine-stack%s.json" % suffix],
+            cmd = "$(location :task43-transfer-map) $(location engine-stack.json) $(location :saclac-image.elf) $(location :saclac-image-demangled) $(location :saclac-image%s.elf) $(location :saclac-image%s-demangled) $@" % (suffix, suffix),
+            tools = [":task43-transfer-map"],
+        ),
         genrule(
             name = "task43-transfer-table" + suffix,
             srcs = ["task43-transfer-table.json", ":saclac-image.elf", ":saclac-image-demangled", ":saclac-image%s.elf" % suffix, ":saclac-image%s-demangled" % suffix],
