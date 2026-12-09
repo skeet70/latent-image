@@ -410,6 +410,14 @@ Scope: Host-only deterministic model and SDK tests, pinned upstream 3d90035d7d8d
 
 <!-- /evidence-record E-DISPLAY-VIRTUAL-PRESENTATION-HOST -->
 
+<!-- evidence-record E-DISPLAY-SCANOUT-CAUSAL-LAW-HOST -->
+
+E-DISPLAY-SCANOUT-CAUSAL-LAW-HOST: The committed host SDK harness build passed and focused tests passed: 9 composed causal-publication, 6 publication ledger, 8 event-sequence, 3 virtual RGB, 43 historical scanout-law and 6 route-law tests. The independent synthetic producer distinguishes two offers of the same buffer, actual consumed versus rejected or pending inputs, opposite sides of a decision boundary, and ordered effects including same-tick accepted action crossings and refresh multiplicities. The controls refuse missing, excess, late and wrong callbacks, changed pending context, loss, erased or duplicate offers, stale or unbound RGB and a real synthetic producer delay beyond the declared hold bound.
+
+Scope: Firmware-independent host-only checks on the clean committed source 7955c59e55cb05bb52c226a2e430b26f1cee91d2; the SDK harness build and the six filtered suites ran in one recorded command. The synthetic comparison proves contract behavior, not actual guest or real owned-model causal identity. The measured hold is offer-to-completion by lane, not physical stimulus-to-visible latency or a calibrated input-response deadline. No stock or owned guest route or device operation was executed. E-DISPLAY-SCANOUT-PHASE-EQUALITY-REFUSED remains the historical refusal.
+
+<!-- /evidence-record E-DISPLAY-SCANOUT-CAUSAL-LAW-HOST -->
+
 ## Lens transport
 
 [`lens_transport/`](lens_transport/) contains the allocation-free lens wire engine, bounded packet codecs, serial/DMA and timer programming, and firmware publications. Its host scenarios supply wire bytes and timer expirations explicitly. `//replacement/lens_transport:host-tests` covers the public request/completion lifecycle; `//replacement/lens_transport:codec` and `//replacement/lens_transport/native:codec-suite` provide the bounded stock-byte/owned-A32 comparison source.

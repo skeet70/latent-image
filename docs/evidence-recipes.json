@@ -11086,5 +11086,41 @@
       {"name":"engine_verdict","path":"private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/result/verdict.json","pointer":["verdict"],"expected":"passed"},
       {"name":"engine_commit","path":"private-data/scratch/StillOutputObservation/runs/20261208T184724Z-still-model-engine-clean-v2/run.json","pointer":["commit"],"expected":"245a4fe249ac4acb763164eed86c2e45542060c0"}
     ]
+  },
+  {
+    "id": "E-DISPLAY-SCANOUT-CAUSAL-LAW-HOST",
+    "claim": "The committed host SDK harness build {{build_verdict}} and focused tests passed: {{validation_tests}} composed causal-publication, {{publication_tests}} publication ledger, {{event_tests}} event-sequence, {{rgb_tests}} virtual RGB, {{scanout_tests}} historical scanout-law and {{route_tests}} route-law tests. The independent synthetic producer distinguishes two offers of the same buffer, actual consumed versus rejected or pending inputs, opposite sides of a decision boundary, and ordered effects including same-tick accepted action crossings and refresh multiplicities. The controls refuse missing, excess, late and wrong callbacks, changed pending context, loss, erased or duplicate offers, stale or unbound RGB and a real synthetic producer delay beyond the declared hold bound.",
+    "scope": "Firmware-independent host-only checks on the clean committed source {{source_commit}}; the SDK harness build and the six filtered suites ran in one recorded command. The synthetic comparison proves contract behavior, not actual guest or real owned-model causal identity. The measured hold is offer-to-completion by lane, not physical stimulus-to-visible latency or a calibrated input-response deadline. No stock or owned guest route or device operation was executed. E-DISPLAY-SCANOUT-PHASE-EQUALITY-REFUSED remains the historical refusal.",
+    "notes": "Source-inspected qualifier behavior on this commit: current guest receipts lack an independently linked consumed-action and offer/decision/effect/completion stream (NotObservable); optional model RGB does not supply guest commit identity. The legacy frame comparison remains separately diagnostic. Failed causal validation leaves slip_bound null, with diagnostic_slip_max only a legacy measurement; no new stock comparison or qualified bound is claimed.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/PhaseShift/causal-host.sh",
+      "private-data/scratch/PhaseShift/causal-host-evidence.sh",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/verdict.json",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/build.log",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/publication_validation.log",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/publication_sequence.log",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/event_sequence.log",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/virtual_presentation_evidence.log",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/scanout_pair_laws.log",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/scanout_pair_route.log",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/library.txt",
+      "private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/scanout.txt"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"source_commit","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/run.json","pointer":["commit"],"expected":"7955c59e55cb05bb52c226a2e430b26f1cee91d2"},
+      {"name":"verified_commit","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/verdict.json","pointer":["source_commit"],"expected":"7955c59e55cb05bb52c226a2e430b26f1cee91d2"},
+      {"name":"run_outcome","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/run.json","pointer":["outcome"],"expected":"passed"},
+      {"name":"run_exit","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/run.json","pointer":["exit_status"],"expected":0},
+      {"name":"verdict","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"build_verdict","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/verdict.json","pointer":["build","verdict"],"expected":"passed"},
+      {"name":"validation_tests","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/publication_validation.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":9},
+      {"name":"publication_tests","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/publication_sequence.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":6},
+      {"name":"event_tests","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/event_sequence.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":8},
+      {"name":"rgb_tests","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/virtual_presentation_evidence.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":3},
+      {"name":"scanout_tests","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/scanout_pair_laws.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":43},
+      {"name":"route_tests","path":"private-data/scratch/PhaseShiftContinuation/runs/20261209T015209Z-phase-shift-causal-host-evidence/result/scanout_pair_route.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":6}
+    ]
   }
 ]
