@@ -7,17 +7,16 @@ constants everywhere the layout is read: the Rust `xm1_fixed_image_layout` rlib,
 `Replacement.FixedImage.Layout` contract the linker script, stagers and first stage use.
 """
 
-# The body-B candidate C1: its trace block (XM1_TRACE 0x6840 bytes with the dispatch census),
-# hooks, the persistence lock (`replacement/persistence_guard`, with two 512-byte guard stacks) and
-# the `-c1-stubs` counting stubs. Measured at 0x9e00 with the traced Guest entry hinted inline (its
-# enter record out of line, so each caller keeps the base bank's indirect call): `-c1-stubs`
-# overflowed by 0x670 bytes, so 0xa600, rounded to 1 KiB; the lock's flash charger guard (0x70)
-# fits the rounding. The architect's bound (no 32 KiB cap): every route outside the Q-menu exclusions keeps
+# The body-B candidate C1: its trace block (XM1_TRACE 0x68c0 bytes with the dispatch census and the
+# CPU exception records), hooks, the persistence lock (`replacement/persistence_guard`, with two
+# 512-byte guard stacks) and the `-c1-stubs` counting stubs. Measured at 0xa600 with the lock's
+# flash charger guard and the exception records: `-c1-stubs` overflowed by 0x310 bytes, so 0xaa00,
+# rounded to 1 KiB. The architect's bound (no 32 KiB cap): every route outside the Q-menu exclusions keeps
 # its 16 KiB heap margin, which holds up to 0x293e0 (the highest such peak, 0xa9d000, is
 # `oracle-push-classifier`, `oracle-push-same-parent` and body-b `shooting-menu-ok-iso`). Every C1
 # variant links under this one shift. Re-measure when the C1 hooks change.
 LAYOUT_SHIFTS = {
-    "c1": 0xa600,
+    "c1": 0xaa00,
 }
 
 def _layout_setting_impl(_ctx):
