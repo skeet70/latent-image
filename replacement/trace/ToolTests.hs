@@ -35,7 +35,7 @@ symbolsText rows = C.unlines [C.pack (hex address ++ " " ++ hex size ++ " D " ++
 imageSymbols :: [(Word32, Word32, String)]
 imageSymbols =
   [ (0x00aca420, 0, "__fixed_body_start"), (0x00bdf8c0, 0x14, "rb_unit_halt_record"), (0x00bdf8d4, 0x0c, "rb_heap_halt_record")
-  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x6840, "XM1_TRACE") ]
+  , (0x00bdfdd8, 0x78, "rb_render_frame_record"), (0x00be6638, 8, "XM1_SACLAC_SELECTION_HALT"), (0x00bf0000, 0x68c0, "XM1_TRACE") ]
 
 parsed :: [(Word32, Word32, String)] -> [F.Symbol]
 parsed rows = either error id (F.parseSymbols (symbolsText rows))
@@ -163,14 +163,17 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 897 windows and the minimal plan 129" (length full == 897 && length header == 129)
+  check "the full plan is 898 windows and the minimal plan 130" (length full == 898 && length header == 130)
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
-  check "the flag word comes first, then the trace header through the alias, then the lens state"
-    (take 8 [(windowRole w, windowAddress w) | w <- full] ==
-      [ (Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8), (Lens "bf54", 0x009504d4), (Lens "bf88", 0x00950508)
-      , (Lens "ui-flags", 0x0094f8bc), (Lens "lens-driver", 0x0095e1d0), (Lens "detect-input", 0x00828230) ])
+  check "the flag word comes first, then the trace header and the exception records through the alias, the halt records, then the lens state"
+    (take 9 [(windowRole w, windowAddress w) | w <- full] ==
+      [ (Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8), (Exceptions, 0x40bf6830)
+      , (HaltRecord "rb_unit_halt_record", 0x00bdf8c0), (HaltRecord "rb_heap_halt_record", 0x00bdf8d4)
+      , (HaltRecord "XM1_SACLAC_SELECTION_HALT", 0x00be6638), (HaltRecord "rb_render_frame_record", 0x00bdfdd8), (Lens "bf54", 0x009504d4) ]
+      && [windowBytes w | w <- full, windowRole w == Exceptions] == [0x80]
+      && header !! 3 == full !! 3)
   check "halt records, counters, census, keep-first, wrapping, then the dispatch tables and the log store, in that order"
     (firstOf (HaltRecord "rb_unit_halt_record") < firstOf (Counters 0) && firstOf (Counters 1) < firstOf Census && firstOf Census < firstOf (KeepFirst 0)
       && firstOf (KeepFirst 1) < firstOf (Wrapping 0) && firstOf (Wrapping 1) < firstOf StatusAgain
@@ -189,7 +192,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 129
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 130
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -197,8 +200,8 @@ main = do
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
   resume <- either fail pure (resumePlan 50 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 50]
-  check "a resume plan re-reads the trace header, both cores' first keep-first windows and the boot log, then window 50 on"
-    (identity == filter (< 50) [1, 2, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog]
+  check "a resume plan re-reads the trace header, the exception records, both cores' first keep-first windows and the boot log, then window 50 on"
+    (identity == filter (< 50) [1, 2, 3, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog]
       && [windowIndex w | w <- resume, windowIndex w >= 50] == [50 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 50))
@@ -303,12 +306,26 @@ main = do
     (field "set" (field "storage_untrusted" bj) == Bool True
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
            == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
-      && length (array (field "alerts" bj)) == 1
+      && [a | a <- array (field "alerts" bj), a == String "STORAGE UNTRUSTED on core 0: NAND issuer refusal(s), the session ended"] /= []
+      && length (array (field "alerts" bj)) == 2
       && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
   check "a budgeted site reports every refusal counted and the ring budget hit"
     ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
      | s <- array (field "budgeted_sites" bj), field "site" s == String "0x0385", c <- array (field "cores" s) ]
         == [[Number 0, Number 12, Number 16, Bool True]])
+  let exceptionCores j = array (field "cores" (field "exceptions" j))
+      firstOn j core = field "first" (exceptionCores j !! core)
+  check "core 1's first data abort decodes with its fault and the count of both, and raises an alert"
+    (map (`field` firstOn bj 1) ["type", "fault_status", "write", "far", "interrupted_mode", "exception_mode", "lr_sp_are"]
+        == [String "data-abort", String "permission", Bool True, String "0x00000010", String "svc", String "abort", String "the interrupted mode's"]
+      && field "address" (field "pc" (firstOn bj 1)) == String "0x00acd000"
+      && map (`field` (exceptionCores bj !! 1)) ["installed", "count", "recorded"] == [Bool True, Number 2, Bool True]
+      && field "first" (exceptionCores bj !! 0) == Null
+      && any (\a -> a == String "CPU EXCEPTION on core 1: data-abort at pc 0x00acd000 (2 in all)") (array (field "alerts" bj))
+      && length [() | e <- decodedEvents body, eventKind e == "exception", eventCore e == 1] == 2)
+  check "an installed hook without an exception reports none"
+    (all (\c -> field "installed" c == Bool True && field "recorded" c == Bool False) (exceptionCores (json emulator))
+      && field "address" (field "stock_hook" (exceptionCores (json emulator) !! 0)) == String "0x0069cc6c")
 
   -- A capture that stops early: named windows missing, what was read still decodes.
   early <- decodeIn "early" bodyTrace ((< 3) . windowIndex)
