@@ -40,7 +40,7 @@ impl<'id, 's> LogicalReleaseQueue<'id, 's> {
     fn ignored_failures(&self) -> bool { self.scenario == "release-ignored-statuses" }
     fn effect(&self, effect: LogicalReleaseEffect) { self.rig.effects.borrow_mut().push(effect); }
 }
-impl ReleaseEffects<ReleaseWait> for LogicalReleaseQueue<'_, '_> {
+impl ReleaseEffects for LogicalReleaseQueue<'_, '_> {
     type AudioRegistration = Registration;
     fn stop_charge(&mut self) -> i32 {
         self.effect(LogicalReleaseEffect::Charge);
@@ -85,7 +85,7 @@ impl ReleaseEffects<ReleaseWait> for LogicalReleaseQueue<'_, '_> {
     }
     fn release_pins(&mut self) { self.effect(LogicalReleaseEffect::Pins); }
 }
-impl<'id> ApplicationReleasePort<'id, ReleaseWait> for LogicalReleaseQueue<'id, '_> {
+impl<'id> ApplicationReleasePort<'id> for LogicalReleaseQueue<'id, '_> {
     fn post_release(&mut self, receipt: ReleaseReceipt<'id>) -> Result<(), KernelStatus> {
         self.effect(LogicalReleaseEffect::Publish(receipt.operation(), receipt.token()));
         if self.scenario == "release-post-refused" { return Err(KernelStatus(-20)); }
@@ -93,7 +93,7 @@ impl<'id> ApplicationReleasePort<'id, ReleaseWait> for LogicalReleaseQueue<'id, 
         Ok(())
     }
 }
-fn pending_release<'a, 'id, R, W>(step: ApplicationReleaseStep<'a, 'id, R, W>) -> ApplicationReleaseSession<'a, 'id, R, W> {
+fn pending_release<'a, 'id, R>(step: ApplicationReleaseStep<'a, 'id, R>) -> ApplicationReleaseSession<'a, 'id, R> {
     let ApplicationReleaseStep::Pending { reason: AudioWaitPending::Waiting, session } = step else { panic!("task2 wait must still be linked") };
     session
 }

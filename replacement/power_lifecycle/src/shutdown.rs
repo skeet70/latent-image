@@ -133,14 +133,14 @@ pub trait ShutdownRelease: ShutdownRtos {
 
 /// Logical release services. The registration type belongs to the port:
 /// portable callers need not construct a native callback word.
-pub trait ReleaseEffects<W = Result<(), KernelStatus>> {
+pub trait ReleaseEffects {
     type AudioRegistration;
     fn stop_charge(&mut self) -> i32;
     fn release_output(&mut self) -> i32;
     fn stop_timers(&mut self) -> i32;
     fn register_audio_completion(&mut self) -> Result<Self::AudioRegistration, KernelStatus>;
     fn release_audio(&mut self, completion: Self::AudioRegistration) -> i32;
-    fn wait_audio_completion(&mut self, observed: &mut u32) -> W;
+    fn wait_audio_completion(&mut self, observed: &mut u32) -> ReleaseWait;
     fn release_pins(&mut self);
 }
 
@@ -152,30 +152,26 @@ pub enum ReleaseWait {
     Pending(AudioWaitPending),
     Returned(Result<(), KernelStatus>),
 }
-impl From<Result<(), KernelStatus>> for ReleaseWait {
-    fn from(status: Result<(), KernelStatus>) -> Self { Self::Returned(status) }
-}
 
-pub enum ReleaseStep<'a, R, W> {
-    Pending { reason: AudioWaitPending, session: ReleaseSession<'a, R, W> },
+pub enum ReleaseStep<'a, R> {
+    Pending { reason: AudioWaitPending, session: ReleaseSession<'a, R> },
     Returned(ReleaseObservation),
 }
 
 /// The release prefix has executed; only this exclusive session can resume
 /// its original port. Dropping it leaves Shutdown awaiting audio, not replayable.
-pub struct ReleaseSession<'a, R, W> {
+pub struct ReleaseSession<'a, R> {
     shutdown: &'a mut Shutdown,
     services: &'a mut R,
     charge_status: i32,
     timer_status: i32,
     audio_status: i32,
-    wait_type: core::marker::PhantomData<fn() -> W>,
 }
 
-impl<'a, R: ReleaseEffects<W>, W: Into<ReleaseWait>> ReleaseSession<'a, R, W> {
-    pub fn resume(self, publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>) -> ReleaseStep<'a, R, W> {
+impl<'a, R: ReleaseEffects> ReleaseSession<'a, R> {
+    pub fn resume(self, publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>) -> ReleaseStep<'a, R> {
         let mut observed = 0;
-        match self.services.wait_audio_completion(&mut observed).into() {
+        match self.services.wait_audio_completion(&mut observed) {
             ReleaseWait::Pending(reason) => ReleaseStep::Pending { reason, session: self },
             ReleaseWait::Returned(wait_status) => {
                 // A returned wait error does not suppress the remaining release services.
@@ -238,7 +234,7 @@ impl<R: ShutdownRelease> ReleaseEffects for RetainedRelease<'_, R> {
     fn stop_timers(&mut self) -> i32 { self.0.stop_timers() }
     fn register_audio_completion(&mut self) -> Result<Self::AudioRegistration, KernelStatus> { self.0.register_audio_completion() }
     fn release_audio(&mut self, completion: Self::AudioRegistration) -> i32 { self.0.release_audio(completion) }
-    fn wait_audio_completion(&mut self, observed: &mut u32) -> Result<(), KernelStatus> { self.0.wait_current_task(1, observed) }
+    fn wait_audio_completion(&mut self, observed: &mut u32) -> ReleaseWait { ReleaseWait::Returned(self.0.wait_current_task(1, observed)) }
     fn release_pins(&mut self) { self.0.release_pins(); }
 }
 
@@ -398,28 +394,20 @@ impl Shutdown {
         events: &mut UiEvents,
         notification_record: &mut [u8; 76],
     ) -> Result<(), KernelStatus> {
-        self.finish_with(&mut RetainedRelease(services), |effects, token|
-            post_transition(effects.0, events, RequestId(0x816), token, notification_record))?.legacy_status()
-    }
-
-    /// The retained synchronous boundary and portable deferred boundary share
-    /// the same release prefix and returned-wait continuation.
-    pub fn finish_with<R: ReleaseEffects>(
-        &mut self,
-        services: &mut R,
-        publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>,
-    ) -> Result<ReleaseObservation, KernelStatus> {
-        match self.advance_release_with(services, publish)? {
-            ReleaseStep::Returned(observation) => Ok(observation),
-            ReleaseStep::Pending { .. } => unreachable!("synchronous wait returned a pending state"),
+        let mut effects = RetainedRelease(services);
+        let step = self.advance_release_with(&mut effects, |effects, token|
+            post_transition(effects.0, events, RequestId(0x816), token, notification_record))?;
+        match step {
+            ReleaseStep::Returned(observation) => observation.legacy_status(),
+            ReleaseStep::Pending { .. } => unreachable!("retained wait is synchronous"),
         }
     }
 
-    pub fn advance_release_with<'a, R: ReleaseEffects<W>, W: Into<ReleaseWait>>(
+    pub fn advance_release_with<'a, R: ReleaseEffects>(
         &'a mut self,
         services: &'a mut R,
         publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>,
-    ) -> Result<ReleaseStep<'a, R, W>, KernelStatus> {
+    ) -> Result<ReleaseStep<'a, R>, KernelStatus> {
         if self.phase != ShutdownPhase::Releasing { return Err(KernelStatus(-41)); }
         let charge_status = services.stop_charge();
         let output = services.release_output();
@@ -437,7 +425,7 @@ impl Shutdown {
         };
         let audio_status = services.release_audio(completion);
         self.phase = ShutdownPhase::AwaitingAudio;
-        let session = ReleaseSession { shutdown: self, services, charge_status, timer_status, audio_status, wait_type: core::marker::PhantomData };
+        let session = ReleaseSession { shutdown: self, services, charge_status, timer_status, audio_status };
         Ok(session.resume(publish))
     }
 
@@ -539,8 +527,14 @@ impl ShutdownRelease for crate::shutdown_rtos::NativeShutdownRtos {
 }
 
 // 0xec6748 waits on the current task's flag, bit 1.
-pub fn audio_release_completion(rtos: &mut impl ShutdownRtos) -> Result<(), KernelStatus> {
-    rtos.set_event_flag(2, 1)
+pub trait CompletionFlag {
+    fn set_completion_flag(&mut self, task: u32, bits: u32) -> Result<(), KernelStatus>;
+}
+impl<T: ShutdownRtos> CompletionFlag for T {
+    fn set_completion_flag(&mut self, task: u32, bits: u32) -> Result<(), KernelStatus> { self.set_event_flag(task, bits) }
+}
+pub fn audio_release_completion(rtos: &mut impl CompletionFlag) -> Result<(), KernelStatus> {
+    rtos.set_completion_flag(2, 1)
 }
 
 #[cfg(test)]
