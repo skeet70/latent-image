@@ -13,7 +13,7 @@ import Emulation.PresentationSites (PresentationSites, presentationSitesArgument
 import FujiModPaths (fujimodRamPushBridge)
 
 -- | The NAND beside the installed DAT: an adjustment NAND whose settings are erased (the first-start route), or a
--- committed NAND export whose settings stock has programmed (fresh boots only).
+-- committed NAND export whose settings stock has programmed (fresh boots only; attach answers no first-start screen).
 data BootNand = AdjustmentNand FilePath | CommittedNand FilePath deriving (Eq, Show)
 
 -- | The run document and boot ROM, the installed DAT and its NAND, the output and attach-checkpoint directories,
@@ -39,7 +39,7 @@ bridgeBootArguments boot =
   , "--installed-dat", bootDat boot
   ] ++ (case bootNand boot of
           AdjustmentNand path -> ["--adjustment-nand", path]
-          CommittedNand path -> ["--committed-nand", path]) ++
+          CommittedNand path -> ["--committed-nand", path, "--programmed-settings"]) ++
   [ "--output", bootOutput boot
   , "--ram-push-checkpoints", bootCheckpoints boot
   ] ++ ["--fresh-boot" | bootFresh boot]

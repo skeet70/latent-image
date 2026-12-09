@@ -43,7 +43,7 @@ use std::{
 };
 
 const USAGE: &str = "Usage: fujimod-xm1-ram-push --run RUN.json --boot-rom ROM --installed-dat DAT \
-(--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
+(--adjustment-nand NAND [--record-nand NAND] | --committed-nand NAND --fresh-boot [--programmed-settings]) --output DIR --ram-push-checkpoints DIR [--sd-card-image CARD] \
 [--attach-hold-key KEY] [--capture-ram] [--presentation-sites JSON] [--lz-clock-gate] [--lz-withhold-destination 0xADDR] [--fresh-boot [--sd-ram-image FFBOOT] [--reset-observation SPEC.json] [--stack-observation JSON] [--af-prestate-proof | --prepare-af-reset-cache]]\n";
 
 /// Engine diagnostics applied before the session's first instruction (`build-support/fujimod-lz-diagnostics.patch`).
@@ -146,6 +146,8 @@ struct Arguments {
     sd_ram_image: Option<PathBuf>,
     attach_hold: Option<RouteKey>,
     fresh_boot: bool,
+    /// The committed NAND holds programmed settings, so no first-start screen comes up and attach answers none.
+    programmed_settings: bool,
     af_reset: AfResetMode,
     ram_capture: RamCapture,
     presentation_sites: Option<OwnedSites>,
@@ -160,6 +162,7 @@ fn presentation_sites(text: &str) -> Result<OwnedSites, String> {
 fn arguments() -> Result<Arguments, String> {
     let mut values: BTreeMap<String, PathBuf> = BTreeMap::new();
     let mut fresh_boot = false;
+    let mut programmed_settings = false;
     let mut attach_hold = None;
     let mut af_reset = AfResetMode::Disabled;
     let mut ram_capture = RamCapture::Disabled;
@@ -172,6 +175,11 @@ fn arguments() -> Result<Arguments, String> {
         if matches!(flag.as_str(), "--af-prestate-proof" | "--prepare-af-reset-cache") {
             if af_reset.active() { return Err(USAGE.into()); }
             af_reset = if flag == "--af-prestate-proof" { AfResetMode::RequireRestored } else { AfResetMode::Prepare };
+            continue;
+        }
+        if flag == "--programmed-settings" {
+            if programmed_settings { return Err(USAGE.into()); }
+            programmed_settings = true;
             continue;
         }
         if flag == "--fresh-boot" {
@@ -244,6 +252,9 @@ fn arguments() -> Result<Arguments, String> {
     let adjustment_nand = values.remove("--adjustment-nand");
     let committed_nand = values.remove("--committed-nand");
     validate_sources(adjustment_nand.is_some(), record_nand.is_some(), committed_nand.is_some(), fresh_boot)?;
+    if programmed_settings && committed_nand.is_none() {
+        return Err("--programmed-settings requires --committed-nand".into());
+    }
     let reset_observation = values.remove("--reset-observation");
     let sd_ram_image = values.remove("--sd-ram-image");
     if (reset_observation.is_some() || af_reset.active() || stack_observation.is_some() || sd_ram_image.is_some()) && !fresh_boot {
@@ -267,6 +278,7 @@ fn arguments() -> Result<Arguments, String> {
         sd_ram_image,
         attach_hold,
         fresh_boot,
+        programmed_settings,
         af_reset,
         ram_capture,
         presentation_sites: sites,
@@ -306,6 +318,7 @@ fn boot_key(arguments: &Arguments, inputs: &Inputs, adjustment: &[u8], records: 
         "attach_hold_key": arguments.attach_hold,
         "rendezvous": if inputs.card.is_some() { "dial-push-write-protect" } else { "dial-push" },
         "save": "release-rendezvous-disarm-checkpoint-rearm-v1",
+        "first_start_answers": !arguments.programmed_settings,
     });
     if let Some(image) = sd_image {
         procedure["sd_ram_image"] = json!(image.sha256());
@@ -2434,7 +2447,8 @@ fn drive() -> Result<(), String> {
                 None => ResetObserver::begin(&mut machine, spec),
             }).transpose()?;
             let mut pre_attach = Value::Null;
-            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, observer.as_mut(), &mut pre_attach) {
+            let (mut bridge, attachment) = match attach(machine, rendezvous, arguments.attach_hold, !arguments.programmed_settings,
+                observer.as_mut(), &mut pre_attach) {
                 Ok(result) => result,
                 Err(error) => {
                     if !pre_attach.is_null() {
@@ -4457,6 +4471,7 @@ mod tests {
             sd_ram_image: None,
             attach_hold: None,
             fresh_boot: false,
+            programmed_settings: false,
             af_reset: AfResetMode::Disabled,
             ram_capture: RamCapture::Disabled,
             presentation_sites: None,

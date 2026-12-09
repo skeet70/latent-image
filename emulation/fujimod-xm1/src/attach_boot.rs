@@ -17,8 +17,10 @@ pub struct Attachment {
     pub configuration: Vec<u8>,
 }
 
-pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<RouteKey>, mut observer: Option<&mut ResetObserver>,
-    pre_attach: &mut Value)
+/// `first_start` answers the first-start screen; a NAND with programmed settings shows none, and the same keys would
+/// reach the shooting screen.
+pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<RouteKey>, first_start: bool,
+    mut observer: Option<&mut ResetObserver>, pre_attach: &mut Value)
     -> Result<(Ff80, Attachment), String> {
     let mut bridge = Ff80::new(machine, rendezvous);
     let mut boundary = |bridge: &Ff80, phase| observer.as_mut().map_or(Ok(()), |observer| observer.boundary(&bridge.machine, phase));
@@ -27,8 +29,10 @@ pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<Route
     if rendezvous == RendezvousInputs::DialPushAndWriteProtect && !bridge.machine.card_present()? {
         return Err("the SD host does not read the inserted card as present".into());
     }
-    for key in [RouteKey::Up; 12].into_iter().chain([RouteKey::Ok, RouteKey::Ok]) {
-        bridge.key(key, FIRST_START_PULSE)?;
+    if first_start {
+        for key in [RouteKey::Up; 12].into_iter().chain([RouteKey::Ok, RouteKey::Ok]) {
+            bridge.key(key, FIRST_START_PULSE)?;
+        }
     }
     bridge.advance(LIVE_VIEW_SETTLE)?;
     boundary(&bridge, AttachPhase::LiveView)?;
