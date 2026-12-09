@@ -113,15 +113,24 @@ xm1_rust_staticlib(
 
 genrule(
     name = "property-service-rust-test-binary",
-    srcs = ["src/lib.rs", "src/tests.rs", "src/image_size_scenario.rs", "src/capture_output_scenario.rs", "src/quality_scenario.rs"] + _RUST_DATA + [
+    srcs = ["src/lib.rs", "src/tests.rs", "src/image_size_scenario.rs", "src/capture_output_scenario.rs", "src/quality_scenario.rs", "src/ordinary_readiness_scenario.rs"] + _RUST_DATA + [
         "//replacement/menu_engine:host-library",
         "//replacement/menu_value:host-library",
         "//replacement/modal_runtime:ordinary-picker-host-library",
         "//replacement/power_lifecycle:capture-output-settings-host",
         "//replacement/settings_storage:property-core-host",
+        "//replacement/task1_actor:ordinary-readiness-host",
+        "//replacement/task1_actor:ordinary-readiness-link-deps",
+        "//replacement/power_lifecycle:host-core",
+        "//replacement/lens_transport:host-core",
     ],
     outs = ["property-service-rust-tests-bin"],
-    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=property_service_tests --extern xm1_settings_storage_core=$(location //replacement/settings_storage:property-core-host) --extern menu_engine=$(location //replacement/menu_engine:host-library) --extern menu_value=$(location //replacement/menu_value:host-library) --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library) --extern capture_output_settings=$(location //replacement/power_lifecycle:capture-output-settings-host) $(location src/lib.rs) -o $@",
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=property_service_tests --extern xm1_settings_storage_core=$(location //replacement/settings_storage:property-core-host) --extern menu_engine=$(location //replacement/menu_engine:host-library) --extern menu_value=$(location //replacement/menu_value:host-library) --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library) --extern capture_output_settings=$(location //replacement/power_lifecycle:capture-output-settings-host)" +
+          " --extern ordinary_application=$(location //replacement/task1_actor:ordinary-readiness-host)" +
+          " --extern xm1_power_lifecycle=$(location //replacement/power_lifecycle:host-core)" +
+          " --extern xm1_lens_transport=$(location //replacement/lens_transport:host-core)" +
+          " $$(for dep in $(locations //replacement/task1_actor:ordinary-readiness-link-deps); do printf ' -L dependency=%s' \"$$(dirname \"$$dep\")\"; done)" +
+          " $(location src/lib.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
     executable = True,
     testonly = True,

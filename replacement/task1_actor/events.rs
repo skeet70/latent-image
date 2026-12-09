@@ -31,6 +31,36 @@ pub fn receive_blocking<'a>(
     status
 }
 
+/// A blocking adapter can still be waiting; that is not a returned error or
+/// an event that the actor may accept.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReceiveStep { Blocked, Returned(u32) }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DispatchStep { Pending, Blocked, ReceiveFailed(u32), Rejected, Accepted }
+
+/// One actor decision. Held input bypasses pending work, and only a successful
+/// returned receive reaches command acceptance.
+#[inline(always)]
+pub fn dispatch_step<C>(
+    context: &mut C,
+    held: bool,
+    pending: impl FnOnce(&mut C) -> bool,
+    receive: impl FnOnce(&mut C) -> ReceiveStep,
+    accept: impl FnOnce(&mut C, bool) -> bool,
+) -> DispatchStep {
+    if !held && pending(context) {
+        DispatchStep::Pending
+    } else {
+        match receive(context) {
+            ReceiveStep::Blocked => DispatchStep::Blocked,
+            ReceiveStep::Returned(0) if accept(context, held) => DispatchStep::Accepted,
+            ReceiveStep::Returned(0) => DispatchStep::Rejected,
+            ReceiveStep::Returned(status) => DispatchStep::ReceiveFailed(status),
+        }
+    }
+}
+
 /// A failed receive may still have copied a previous event into the output.
 #[inline(always)]
 pub fn dispatch<C>(
@@ -40,7 +70,8 @@ pub fn dispatch<C>(
     receive: impl FnOnce(&mut C) -> u32,
     accept: impl FnOnce(&mut C, bool) -> bool,
 ) -> bool {
-    if !held && pending(context) { true } else { receive(context) == 0 && accept(context, held) }
+    matches!(dispatch_step(context, held, pending, |context| ReceiveStep::Returned(receive(context)), accept),
+        DispatchStep::Pending | DispatchStep::Accepted)
 }
 
 /// Only low commands carry the two modifier bits. Other commands retain the

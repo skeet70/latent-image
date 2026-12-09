@@ -2,7 +2,7 @@
 
 use crate::callback_registry::{registry as callbacks, CallbackError, CallbackWord};
 use crate::shutdown::{KernelStatus, QueueId, RequestId, ServiceMessage, ShutdownRtos, TaskId, UiRouting};
-use crate::ui_events::{is_notification, next_notification_sequence};
+use crate::ui_events::{self, EventRecord, is_notification, next_notification_sequence};
 
 pub type ApplicationCallback = crate::callback_slots::Application;
 
@@ -32,17 +32,67 @@ impl EarlyApplicationBuffer<'_> {
     }
 }
 
-pub enum ApplicationIngress<'a> {
-    Buffered(EarlyApplicationBuffer<'a>),
-    Active(ApplicationDispatcher),
+/// The installed ingress and its history outlive individual publications.
+/// Installing a callback and replaying history are separate source operations.
+pub struct ApplicationIngress<'a> {
+    history: EarlyApplicationBuffer<'a>,
+    dispatcher: ApplicationDispatcher,
+    active: bool,
 }
 
-impl ApplicationIngress<'_> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HistoryReplay {
+    pub attempted: u32,
+    pub first_failure: Option<KernelStatus>,
+}
+impl HistoryReplay {
+    /// The source history routine stops on failure but returns zero.
+    pub const fn source_status(self) -> KernelStatus { KernelStatus(0) }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct InvalidHistoryCount(pub BufferedCount);
+
+impl<'a> ApplicationIngress<'a> {
+    pub fn new(history: EarlyApplicationBuffer<'a>, dispatcher: ApplicationDispatcher) -> Self {
+        Self { history, dispatcher, active: false }
+    }
+
+    pub fn install(&mut self, callback: InstalledCallback) {
+        self.dispatcher.callback = callback;
+        self.active = true;
+    }
+
+    pub fn active(&self) -> bool { self.active }
+    pub fn gate(&self) -> ApplicationGate { self.dispatcher.gate }
+
     pub fn dispatch(&mut self, rtos: &mut impl ShutdownRtos, record: &[u8; 76], marker: impl FnOnce(ApplicationMarker)) -> Result<(), KernelStatus> {
-        match self {
-            Self::Buffered(buffer) => buffer.dispatch(record, marker),
-            Self::Active(dispatcher) => dispatcher.dispatch(rtos, record, marker),
+        if self.active { self.dispatcher.dispatch(rtos, record, marker) }
+        else { self.history.dispatch(record, marker) }
+    }
+
+    /// Replay through the default router, irrespective of which callback is
+    /// installed. Neither the initialized header nor opaque slot tail or
+    /// history count is changed by replay, including a failed prefix.
+    pub fn replay_history(&mut self, rtos: &mut impl ShutdownRtos, mut marker: impl FnMut(ApplicationMarker))
+        -> Result<HistoryReplay, InvalidHistoryCount> {
+        let slots = self.history.slots.get(..self.history.count.0 as usize)
+            .ok_or(InvalidHistoryCount(*self.history.count))?;
+        let mut replay = HistoryReplay { attempted: 0, first_failure: None };
+        for record in slots {
+            replay.attempted += 1;
+            if let Err(status) = self.dispatcher.dispatch_default(rtos, record, &mut marker) {
+                replay.first_failure = Some(status);
+                break;
+            }
         }
+        Ok(replay)
+    }
+
+    /// The consumer observes the same gate as the default sender, even when
+    /// a failed receive copies its retained previous notification record.
+    pub fn receive_record<'r>(&mut self, service: impl FnOnce() -> (u32, &'r [u8; 76]), output: &mut EventRecord) -> u32 {
+        ui_events::receive_blocking(service, output, &mut self.dispatcher.gate.consumed.0)
     }
 }
 
@@ -71,6 +121,10 @@ impl ApplicationDispatcher {
             let status = unsafe { callback(record.as_ptr()) };
             return if status == 0 { Ok(()) } else { Err(KernelStatus(status)) };
         }
+        self.dispatch_default(rtos, record, marker)
+    }
+
+    fn dispatch_default(&mut self, rtos: &mut impl ShutdownRtos, record: &[u8; 76], marker: impl FnOnce(ApplicationMarker)) -> Result<(), KernelStatus> {
         let sender = rtos.current_task();
         let event = u32::from_le_bytes(record[..4].try_into().unwrap());
         let destination = self.routing.queue_for(event);

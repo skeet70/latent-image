@@ -22,6 +22,9 @@ use storage::{PreviousUpdate, mirror::{BackingStatus, DeviceStatus, RequestStatu
 #[path = "capture_output_scenario.rs"]
 mod capture_output_scenario;
 
+#[path = "ordinary_readiness_scenario.rs"]
+mod ordinary_readiness_scenario;
+
 const SIZE: value::PropertyId = value::PropertyId::new(0xf6);
 const ASPECT: value::PropertyId = value::PropertyId::new(0xf9);
 const QUALITY: value::PropertyId = value::PropertyId::new(0xfa);
