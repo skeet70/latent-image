@@ -10,15 +10,15 @@
 --
 -- * When the C1 function holds as many indirect transfers as the base one, each row keeps its
 --   position: the C1 word, register and occurrence (or offset) are re-derived from the C1 bytes.
--- * When the C1 function holds none, C1's hooks moved its transfers into the funnels it now
---   calls (the traced retained-entry paths): the functions with indirect transfers that it
---   reaches through direct `bl`/`b` (through functions without any, up to four calls deep). Each
---   funnel transfer gets one row whose targets are the union of the moved rows' targets, which
---   bounds whatever the funnel can enter; its evidence names the moved rows.
+-- * Otherwise C1's hooks moved some or all of its transfers into the funnels it now calls (the
+--   traced retained-entry paths): the functions with indirect transfers it reaches through
+--   direct `bl`/`b` (through functions without any, up to four calls deep). Every transfer left
+--   in the C1 function and every funnel transfer gets the union of the function's rows' targets,
+--   which bounds whatever each can enter; the evidence names the moved rows.
 --
 -- Owned targets map by identity too. Fails on a base row whose function or transfer has no C1
--- counterpart, on a function whose C1 link holds a different nonzero number of transfers, on
--- moved transfers with no funnel, and on an identity that names more than one function.
+-- counterpart, on moved transfers with no transfer left and no funnel, and on an identity that
+-- names more than one function.
 module Main (main) where
 
 import qualified ArmElf as ELF
@@ -219,23 +219,8 @@ place c1 baseDemangled placed (name, rows) = do
   c1Name <- counterpart c1 baseDemangled name
   c1List <- maybe (Left ("C1 link has no function " ++ c1Name)) Right (transfers c1 c1Name)
   let baseCount = maximum (map baseTotal rows)
-  if null c1List
-    then do
-      let found = funnels c1 c1Name
-      unless (not (null found)) (Left (c1Name ++ " holds no indirect transfer and reaches no funnel"))
-      let moved = foldr1 merge [(baseRow row) {rowEvidence = map (\text -> T.pack ("moved from " ++ name ++ ": ") <> text) (rowEvidence (baseRow row))} | row <- rows]
-      pure
-        ( foldr
-            (\(funnel, (offset, word), occurrence) -> Map.insertWith merge (funnel, offset) moved {rowWord = word, rowOccurrence = occurrence})
-            placed
-            [ (funnel, transfer, length (filter ((== snd transfer) . snd) (take index list)))
-            | funnel <- found
-            , Just list <- [transfers c1 funnel]
-            , (index, transfer) <- zip [0 ..] list
-            ]
-        )
-    else do
-      unless (length c1List == baseCount) (Left (c1Name ++ " holds " ++ show (length c1List) ++ " indirect transfers, its base function " ++ show baseCount))
+  if length c1List == baseCount
+    then
       pure
         ( foldr
             ( \row -> do
@@ -246,3 +231,14 @@ place c1 baseDemangled placed (name, rows) = do
             placed
             rows
         )
+    else do
+      let found = c1Name : funnels c1 c1Name
+          moved = foldr1 merge [(baseRow row) {rowEvidence = map (\text -> T.pack ("moved from " ++ name ++ ": ") <> text) (rowEvidence (baseRow row))} | row <- rows]
+          sites =
+            [ (function, transfer, length (filter ((== snd transfer) . snd) (take index list)))
+            | function <- found
+            , Just list <- [transfers c1 function]
+            , (index, transfer) <- zip [0 ..] list
+            ]
+      unless (not (null sites)) (Left (c1Name ++ " holds no indirect transfer and reaches no funnel"))
+      pure (foldr (\(function, (offset, word), occurrence) -> Map.insertWith merge (function, offset) moved {rowWord = word, rowOccurrence = occurrence}) placed sites)
