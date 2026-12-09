@@ -60,7 +60,7 @@ impl BackupDriver for RetainedDriver {
 }
 
 pub(crate) type Storage<'a> = SettingsStorage<'a, SharedBacking<'a, RetainedDriver>>;
-struct Configuration;
+pub(crate) struct Configuration;
 impl SettingsConfiguration for Configuration {
     fn network_name_default(&self) -> NetworkNameDefaultByte { unreachable!() }
     fn startup_resave_policy(&self) -> StartupResavePolicy { StartupResavePolicy::Preserve }
@@ -116,8 +116,8 @@ pub(crate) fn open_storage<'a>(backing: SharedBacking<'a, RetainedDriver>, banks
     settings
 }
 
-const SIZE: value::PropertyId = value::PropertyId::new(0xf6);
-const ASPECT: value::PropertyId = value::PropertyId::new(0xf9);
+pub(crate) const SIZE: value::PropertyId = value::PropertyId::new(0xf6);
+pub(crate) const ASPECT: value::PropertyId = value::PropertyId::new(0xf9);
 const QUALITY: value::PropertyId = value::PropertyId::new(0xfa);
 const FILE_TYPE: value::PropertyId = value::PropertyId::new(0x1d);
 const fn row(stored: u32, column1: u32, effective: u32) -> value::ConversionRow {
@@ -135,7 +135,7 @@ static PAIRS: &[(value::RowToken, value::ImageSizePair)] = &[
     (value::RowToken::new(1), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(1) }),
     (value::RowToken::new(2), value::ImageSizePair { size: value::SizeCode::new(0), aspect: value::AspectCode::new(2) }),
 ];
-static TABLES: value::ValueTables = value::ValueTables::new(CONVERSIONS, PAIRS, Some(value::ImageSizeRule { size_property: SIZE, aspect_property: ASPECT }));
+pub(crate) static TABLES: value::ValueTables = value::ValueTables::new(CONVERSIONS, PAIRS, Some(value::ImageSizeRule { size_property: SIZE, aspect_property: ASPECT }));
 fn write(settings: &mut Storage<'_>, id: value::PropertyId, stored: u32) -> PersistedPropertyWriteResult {
     let report = property::write_persisted_property(settings, &Configuration, property::PropertyId::decode(u32::from(id.get())).unwrap(),
         WriteValue::Value(ValueBits::new(stored)), SettingsBank::Active, ProfileSelection::Current);

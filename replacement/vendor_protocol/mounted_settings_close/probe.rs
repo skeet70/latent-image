@@ -17,10 +17,11 @@ use xm1_power_lifecycle::{
 };
 mod audio_worker;
 mod audio_release_fixture;
+mod ordinary_actor;
 use audio_release_fixture::{ReleaseRig, LogicalReleaseQueue, assert_release_not_ready, drive_release, exercise_release};
-use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile, NumberedSaveOwner};
+use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, custom::{CustomCodec, CUSTOM_RECORD_BYTES},
-    mirror::{BackupKey, NumberField, NumberFieldOutcome, BACKING_BYTES, HEADER_BYTES}};
+    mirror::{BackupKey, NumberField, NumberFieldOutcome, BACKING_BYTES, HEADER_BYTES, BODY_BYTES}};
 use xm1_vendor_protocol::{
     backend::BackendError,
     extra_configuration::{self as extra, CommitOutcome, ConfigurationMedium, ExtraConfiguration, HostConfigurationMedium, PageOffset},
@@ -31,7 +32,6 @@ use xm1_vendor_protocol::{
 mod settings;
 #[path = "../save_fixture_support.rs"]
 mod save_fixture_support;
-use save_fixture_support::save_one;
 
 const VERSION: FirmwareVersion = FirmwareVersion { major: 1, minor: 80 };
 
@@ -962,30 +962,16 @@ fn receive_close<'id>(application: &mut ApplicationClose<'id>, queue: &mut Owned
 }
 
 fn change_settings_and_card(settings: &mut settings::Storage<'_>, image: &mut [u8], jpeg: &[u8], changed: bool) -> Vec<(NumberField,NumberFieldOutcome)> {
-    settings::assert_capture(settings, 1);
-    settings::apply_image_size(settings, if changed { 2 } else { 1 });
-    let mode = settings::frame_mode(settings, FrameNumber::Continuous);
     let drive = Drive::parse(b'A').unwrap();
     let accessible = SectorCount(u32::try_from(image.len() / 512).unwrap());
     let mut volume = HostVolume::adopt(image, 512).unwrap();
     let catalog = mount_fat16(&mut volume, accessible, drive).unwrap();
     let mut worker = SectorFileWorker::new(catalog).unwrap();
-    let mut reports = Vec::new();
-    {
-        let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
-        assert_eq!(profile.read(drive), NumberPair { directory: 100, file: 7 });
-        if changed {
-            let saved = {
-                let mut owner = NumberedSaveOwner::new(&mut worker, &mut profile, mode);
-                save_one(&mut owner, jpeg, false)
-            };
-            assert_eq!(saved.pair(), NumberPair { directory: 100, file: 8 });
-            assert_eq!(saved.as_str(), "A:/DCIM/100_FUJI/DSCF0008.JPG");
-            let stored = worker.catalog().resolve(&MediaPath::parse(saved.as_str()).unwrap()).unwrap();
-            assert_eq!(stored.size.0, jpeg.len() as u64);
-            assert_eq!(profile.read(drive), saved.pair());
-            println!("card JPEG close/completion: positive saved path {}; independent of subsequent record program", saved.as_str());
-        }
+    let (saved, reports) = ordinary_actor::apply(settings, &mut worker, jpeg, changed);
+    if let Some(saved) = saved {
+        let stored = worker.catalog().resolve(&MediaPath::parse(saved.as_str()).unwrap()).unwrap();
+        assert_eq!(stored.size.0, jpeg.len() as u64);
+        println!("card JPEG close/completion: positive saved path {}; independent of subsequent record program", saved.as_str());
     }
     if changed {
         let fields: Vec<_> = reports.iter().map(|&(field, _)| field).collect();
@@ -1017,11 +1003,13 @@ fn close(args: &[String]) {
     let jpeg = regular_file(&args[3]);
     assert!(jpeg.len() > 512);
     let mut live: [u8; BACKING_BYTES] = regular_file(&args[4]).try_into().unwrap();
-    let mut shadow: [u8; HEADER_BYTES] = live[..HEADER_BYTES].try_into().unwrap();
+    let retained: [u8; HEADER_BYTES] = live[..HEADER_BYTES].try_into().unwrap();
+    let mut shadow = retained;
+    live[..HEADER_BYTES + BODY_BYTES].fill(0x6b);
     let keys = core::array::from_fn(|index| BackupKey(index as u16));
     let mut banks = [0xa5; BANK_WINDOW];
     let mut previous = [0x5a; PREVIOUS_WINDOW];
-    let mut settings = settings::open(&mut live, &mut shadow, &keys, &mut banks, &mut previous);
+    let mut backing = settings::open_backing(&mut live, &mut shadow, &keys);
     let events = Events::default();
     let mut medium = Medium::open(&args[5], refused, &events);
     let mut stage = Stage::new();
@@ -1032,11 +1020,17 @@ fn close(args: &[String]) {
     let area2 = register_area2(&mut service);
     let area3 = register_area3(&mut service);
     let mut entry = store::Entry::new(&mut medium, &mut stage, &mut blocks, &mut cache);
-    let (prior_candidate, prior) = latest(&mut entry, &mut service, area2);
+    let mut working = Area2Record([0x4c; RECORD_BYTES]);
+    let mut snapshot = Area2Record([0x5b; RECORD_BYTES]);
+    let OrdinaryStartup::Restored(prior_candidate) =
+        area2::restore_ordinary(&mut backing, &mut working, &mut snapshot, area2, &mut service, &mut entry)
+        else { panic!("ordinary mounted startup refused"); };
     assert_eq!((prior_candidate.bank, prior_candidate.position, prior_candidate.sequence), (Bank::Zero, Position(0), Sequence(0x31)));
-    assert_eq!(prior.saved_counters(), SavedCounters { limit: 100, count: 7 });
-    let mut working = prior;
-    let mut snapshot = prior;
+    assert_eq!(snapshot.saved_counters(), SavedCounters { limit: 100, count: 7 });
+    assert_eq!(working, snapshot);
+    let prior = snapshot;
+    settings::assert_retained_unwritten(&backing, &retained);
+    let mut settings = settings::open_storage(backing, &mut banks, &mut previous);
 
     let mut extra_banks: Box<[[u8; extra::BLOCK_BYTES]; 2]> =
         vec![[0; extra::BLOCK_BYTES]; 2].into_boxed_slice().try_into().ok().unwrap();

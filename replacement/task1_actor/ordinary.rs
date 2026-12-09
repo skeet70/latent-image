@@ -112,6 +112,13 @@ pub trait IterationPorts<S> {
     fn pump(&mut self, settings: &mut S, epoch: RenderEpoch, work: Work) -> Option<RendererRequestId>;
 }
 
+/// A service owner may expose a restricted external-operation view, not its
+/// replaceable service bundle.
+pub trait ExternalServiceAccess {
+    type Access;
+    fn external_access(&mut self) -> &mut Self::Access;
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Iteration {
     Blocked { held: bool },
@@ -193,6 +200,15 @@ impl<'a, Q: ApplicationTransport, S: controller::Services> OrdinaryApplication<'
     pub fn last_publication(&self) -> Option<PublicationResult> { self.last_publication }
     pub fn transport(&self) -> &Q { &self.transport }
     pub fn settings(&self) -> &S { &self.settings }
+    pub fn into_services(self) -> S { self.settings }
+
+    /// Mutable work outside the actor invalidates the old renderer receipt.
+    /// Only a subsequent actual iteration/pump may qualify readiness again.
+    pub fn with_external_access<R>(&mut self, operation: impl FnOnce(&mut S::Access) -> R) -> R
+    where S: ExternalServiceAccess {
+        self.invalidate_work();
+        operation(self.settings.external_access())
+    }
     pub fn gate(&self) -> ApplicationGate { self.ingress.gate() }
     pub fn selection(&self) -> Option<controller::Selection> { controller::current_selection(self.tree, &self.engine) }
     pub fn render_request(&self) -> Option<RenderRequest> { self.render }

@@ -1,0 +1,233 @@
+use std::collections::VecDeque;
+use menu_engine::{
+    block::RecordAddress,
+    engine::{Effect, EngineResult, EngineServices, StageEvent, StageKind, StageNode, UiStateWord},
+    frame::{MenuClass, MenuFrameSnapshot, NodeId, NodeType, RowToken, RowsPerPage},
+    state::{EngineState, OpenNode, RowState},
+    tree::{Availability, Node, NodeRef, NodeWord10, Remember, Row, RowChild, Tree, TreeIdentity, Values, Wrap, REGISTRY_SLOTS},
+};
+use menu_value as value;
+use ordinary_application::{ApplicationTransport, Command, ControllerStep, Iteration, IterationPorts, QueueReceive,
+    ReceivedInput, RenderEpoch, RenderRequest, RendererAcknowledgement, RendererRequestId, Work};
+use ordinary_picker::{self as controller, picker::{self, PickerAction}};
+use xm1_lens_transport::{control_device::KeyPublication, control_types::{KeyEvent, KeyPublicationSink}};
+use xm1_power_lifecycle::{
+    record_task43_application::{ApplicationDispatcher, ApplicationGate, BufferedCount, EarlyApplicationBuffer, InstalledCallback, SequenceNumber},
+    shutdown::{KernelStatus, QueueId, ServiceMessage, ShutdownRtos, TaskId, UiRouting},
+};
+use xm1_property_service::{PersistedPropertyWriteResult, PropertyWriteOutcome};
+use xm1_sector_save::{NumberPair, FrameNumber, mounted_application::{MountedOrdinaryApplication, MountedPickerPort, PickerEntry}};
+use xm1_settings_storage_core::{BodyOutcome, RequestOutcome, mirror::{NumberField, NumberFieldOutcome}};
+use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
+use super::{settings::{self, Configuration, SIZE, ASPECT, TABLES}, save_fixture_support::{save_one, SavedSelection}};
+
+const CLASS: MenuClass = MenuClass::new(0xf6);
+const PAGE: NodeRef = NodeRef::new(0);
+const CHILD: NodeRef = NodeRef::new(1);
+static PAGE_ROWS: [Row; 1] = [Row { token: RowToken::new(0xf6), child: RowChild::Node(CHILD) }];
+static SIZE_ROWS: [Row; 2] = [Row { token: RowToken::new(1), child: RowChild::Leaf }, Row { token: RowToken::new(2), child: RowChild::Leaf }];
+const fn node(class: MenuClass, parent: Option<NodeRef>, rows: &'static [Row]) -> Node {
+    Node { id: NodeId::new(1), node_type: NodeType::new(0), class, rows_per_page: RowsPerPage::new(7), wrap: Wrap::Wraps,
+        availability: Availability::Queried, remember: Remember::On, parent, word10: NodeWord10::new(0), values: Values::Rows(rows) }
+}
+static NODES: [Node; 2] = [node(MenuClass::new(5), None, &PAGE_ROWS), node(CLASS, Some(PAGE), &SIZE_ROWS)];
+const fn registry() -> [Option<NodeRef>; REGISTRY_SLOTS] {
+    let mut registry = [None; REGISTRY_SLOTS];
+    registry[1] = Some(PAGE);
+    registry
+}
+static TREE: Tree = Tree { nodes: &NODES, registry: registry(), identity: TreeIdentity([0; 32]) };
+const PICKER: picker::PickerNode = picker::PickerNode { node: picker::NodeAddress(0x1040), property: picker::PropertyId(0xf6) };
+fn event(kind: StageKind, id: u32) -> StageEvent { StageEvent { kind: kind.raw(), node: 1, id, extra: 0 } }
+
+struct Transport { queue: VecDeque<[u8; 76]>, received: [u8; 76] }
+impl Default for Transport {
+    fn default() -> Self { Self { queue: VecDeque::new(), received: [0; 76] } }
+}
+impl ShutdownRtos for Transport {
+    fn current_task(&mut self) -> TaskId { TaskId(99) }
+    fn post(&mut self, message: ServiceMessage<'_>) -> Result<(), KernelStatus> {
+        assert_eq!(message.destination, QueueId(1));
+        self.queue.push_back(message.payload.try_into().unwrap());
+        Ok(())
+    }
+    fn set_event_flag(&mut self, _: u32, _: u32) -> Result<(), KernelStatus> { unreachable!() }
+}
+impl ApplicationTransport for Transport {
+    fn receive_forever(&mut self) -> QueueReceive<'_> {
+        let Some(record) = self.queue.pop_front() else { return QueueReceive::Blocked; };
+        self.received = record;
+        QueueReceive::Returned { status: 0, record: &self.received }
+    }
+}
+
+#[derive(Default)]
+struct Menu {
+    applied: Option<value::ImageSizePair>,
+    pending: Option<value::ImageSizePair>,
+    posts: Vec<controller::ValuePost>,
+    writes: Vec<(value::PropertyId, value::ChoiceCode, PersistedPropertyWriteResult)>,
+    notifications: Vec<picker::NotifyCode>,
+    effects: usize,
+}
+impl EngineServices for Menu {
+    fn perform(&mut self, _: &EngineState, effect: Effect) {
+        assert!(!matches!(effect, Effect::PropertyWrite { .. } | Effect::StoreBeyondBlock { .. }));
+    }
+    fn availability(&mut self, _: &EngineState, _: MenuClass, _: RowToken) -> RowState { RowState::OFFERED }
+    fn initial_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, _: MenuClass) -> Option<RowToken> { None }
+    fn memory_word(&mut self, address: u32) -> u32 { panic!("unexpected external word {address:#x}") }
+    fn open_node(&mut self, record: RecordAddress) -> OpenNode { OpenNode::Record(record) }
+    fn record_address(&mut self, node: OpenNode) -> RecordAddress {
+        match node { OpenNode::Tree(node) => RecordAddress::new(0x1000 + 64 * node.index() as u32), OpenNode::Record(record) => record }
+    }
+    fn live_snapshot(&mut self, _: &EngineState) -> MenuFrameSnapshot { panic!("unexpected detached frame") }
+    fn ui_state(&mut self) -> UiStateWord { UiStateWord::new(0) }
+}
+impl controller::NavigationServices for Menu {
+    fn special_post(&mut self, _: StageEvent, _: Option<controller::Selection>, _: &EngineState) {}
+    fn busy(&mut self) -> bool { self.pending.is_some() }
+    fn router_continuation(&mut self, result: EngineResult) -> picker::RouterResult {
+        assert_eq!(result, EngineResult::Accepted);
+        picker::RouterResult(2)
+    }
+    fn notify(&mut self, code: picker::NotifyCode) { self.notifications.push(code); }
+    fn read_word(&mut self, _: picker::WordCell) -> u32 { 0 }
+    fn write_word(&mut self, _: picker::WordCell, _: u32) {}
+}
+impl controller::ImageConfigurationPort for Menu {
+    fn value_effects(&mut self, commit: &value::Commit) {
+        self.effects += 1;
+        let new = commit.image_size.unwrap();
+        if self.applied != Some(new) {
+            assert!(self.pending.replace(new).is_none());
+        }
+    }
+}
+impl MountedPickerPort for Menu {
+    fn initial_image_size_row(&mut self, _: &EngineState, _: StageKind, _: StageNode, opening: value::StoredImageSizePair) -> Option<RowToken> {
+        assert!(self.applied.is_none());
+        SIZE_ROWS.iter().find_map(|row| {
+            let commit = value::resolve(&TABLES, TABLES.target(SIZE, value::RowToken::new(row.token.get()))).unwrap();
+            let mut writes = commit.writes.iter();
+            let matched = writes.next().unwrap().value == opening.size && writes.next().unwrap().value == opening.aspect;
+            if matched { self.applied = commit.image_size; }
+            matched.then_some(row.token)
+        })
+    }
+    fn value_allowed(&mut self, mode: controller::ValueMode, selection: controller::Selection) -> bool {
+        selection.class == CLASS && mode == controller::ValueMode::Three
+    }
+    fn post_value(&mut self, post: controller::ValuePost) { self.posts.push(post); }
+    fn property_written(&mut self, id: value::PropertyId, choice: value::ChoiceCode, report: PersistedPropertyWriteResult) {
+        assert_eq!(report.property.assignment, PropertyWriteOutcome::Assigned);
+        assert_eq!(report.property.mirror, None);
+        assert_eq!(report.body_refreshed, Some(RequestOutcome::success()));
+        assert_eq!(report.body_written, Some(BodyOutcome::unchanged()));
+        self.writes.push((id, choice, report));
+    }
+}
+
+#[derive(Default)]
+struct Ports {
+    release_due: bool,
+    renderer: VecDeque<RenderRequest>,
+}
+impl Ports {
+    fn request(&mut self, epoch: RenderEpoch) -> RendererRequestId {
+        let id = RendererRequestId(17);
+        self.renderer.push_back(RenderRequest { owner: epoch.owner, epoch: epoch.epoch, id });
+        id
+    }
+    fn finish_next(&mut self) -> RendererAcknowledgement {
+        let request = self.renderer.pop_front().unwrap();
+        RendererAcknowledgement { owner: request.owner, epoch: request.epoch, id: request.id }
+    }
+}
+impl IterationPorts<Menu> for Ports {
+    fn initial_render(&mut self, _: &mut Menu, epoch: RenderEpoch) -> Option<RendererRequestId> { Some(self.request(epoch)) }
+    fn held(&mut self) -> bool { false }
+    fn service_pending(&mut self, menu: &mut Menu) -> bool {
+        if !std::mem::take(&mut self.release_due) { return false; }
+        menu.applied = Some(menu.pending.take().expect("external completion without pending configuration"));
+        true
+    }
+    fn accept_received(&mut self, _: &ReceivedInput<'_>, _: bool) -> bool { true }
+    fn normalize(&mut self, input: &ReceivedInput<'_>) -> Option<PickerAction> {
+        // Fixture normalizer input; no recovered raw key mapping.
+        match input.command { Command { raw: 0x42, argument: 77, .. } => Some(PickerAction::Down),
+            Command { raw: 0x43, argument: 77, .. } => Some(PickerAction::Ok), _ => None }
+    }
+    fn pump(&mut self, _: &mut Menu, epoch: RenderEpoch, _: Work) -> Option<RendererRequestId> { Some(self.request(epoch)) }
+}
+fn publication(command: u32) -> KeyPublication { KeyPublication { key: KeyEvent(command), argument: 77, data: [0x5a; 68] } }
+fn acted(iteration: Iteration, expected: PickerAction) {
+    assert!(matches!(iteration, Iteration::Pumped { work: Work::Accepted { held: false, controller: Some(ControllerStep { action, result: Ok(picker::Outcome::Result(picker::ActionResult(2))) }), .. }, .. } if action == expected));
+}
+
+pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, jpeg: &[u8], changed: bool)
+    -> (Option<SavedSelection>, Vec<(NumberField, NumberFieldOutcome)>) {
+    settings::assert_capture(storage, 1);
+    settings::frame_mode(storage, FrameNumber::Continuous);
+    let mut history = [[0x5a; 76]; 64];
+    let mut count = BufferedCount(0);
+    let mut ports = Ports::default();
+    let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration,
+        PickerEntry { tree: &TREE, tables: &TABLES, picker: PICKER, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) },
+        Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count },
+        ApplicationDispatcher { callback: InstalledCallback::Default, routing: UiRouting::Other, first_request_task: TaskId(0),
+            gate: ApplicationGate { issued: SequenceNumber(0), consumed: SequenceNumber(0) } }, Transport::default(), &mut ports).unwrap();
+    app.install_default();
+    assert_eq!(app.selection().unwrap().token, RowToken::new(1));
+    assert!(app.acknowledge_render(ports.finish_next()));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert!(app.ready().is_some());
+    assert_eq!(app.profile_pair(), NumberPair { directory: 100, file: 7 });
+    assert!(app.ready().is_some(), "read-only profile projection must preserve readiness");
+    if changed {
+        app.publish_key(publication(0x42));
+        assert_eq!(app.last_publication().unwrap().status, Ok(()));
+        acted(app.step(&mut ports), PickerAction::Down);
+        assert_eq!(app.selection().unwrap().token, RowToken::new(2));
+        settings::assert_capture(app.settings(), 2);
+        assert!(app.retained_port().pending.is_some());
+        assert!(app.acknowledge_render(ports.finish_next()));
+        assert_eq!(app.ready(), None, "render receipt does not release configuration");
+        ports.release_due = true;
+        assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Pending, .. }));
+        assert!(app.retained_port().pending.is_none());
+        assert!(app.acknowledge_render(ports.finish_next()));
+    }
+    app.publish_key(publication(0x43));
+    assert_eq!(app.last_publication().unwrap().status, Ok(()));
+    acted(app.step(&mut ports), PickerAction::Ok);
+    assert_eq!(app.selection().unwrap().class, MenuClass::new(5));
+    let receipt = ports.finish_next();
+    assert!(app.acknowledge_render(receipt));
+    assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+    assert!(app.ready().is_some());
+    let expected_token = if changed { 2 } else { 1 };
+    settings::assert_capture(app.settings(), expected_token);
+    let menu = app.retained_port();
+    let tokens: Vec<_> = menu.posts.iter().map(|post| post.token.get()).collect();
+    assert_eq!(tokens, if changed { vec![1, 2] } else { vec![1] });
+    let writes: Vec<_> = menu.writes.iter().map(|&(id, choice, _)| (id, choice.get())).collect();
+    assert_eq!(writes, if changed { vec![(SIZE, 0), (ASPECT, 1), (SIZE, 0), (ASPECT, 2)] } else { vec![(SIZE, 0), (ASPECT, 1)] });
+    assert_eq!(menu.effects, tokens.len());
+    assert!(menu.notifications.contains(&picker::NotifyCode(0x930)));
+    let mut reports = Vec::new();
+    let saved = if changed {
+        let saved = app.with_numbering(|field, outcome| reports.push((field, outcome)), |numbering| save_one(numbering, jpeg, false));
+        assert_eq!(saved.pair(), NumberPair { directory: 100, file: 8 });
+        assert_eq!(saved.as_str(), "A:/DCIM/100_FUJI/DSCF0008.JPG");
+        assert_eq!(app.profile_pair(), saved.pair());
+        assert!(!app.acknowledge_render(receipt));
+        assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+        assert_eq!(app.ready(), None, "old renderer receipt cannot survive mutable mounted work");
+        Some(saved)
+    } else { None };
+    let storage = app.into_storage();
+    settings::assert_capture(storage, expected_token);
+    println!("ordinary mounted actor: landed posts={tokens:?}, OK retained current selection, independent configuration release/render receipt, same loaded settings/profile transferred for Close");
+    (saved, reports)
+}

@@ -48,6 +48,31 @@ genrule(
           " $(location ordinary.rs) -o $@",
 )
 
+# The mounted actor shares the vendor settings and Power crate identities;
+# the default portable actor remains linked to its original host flavour.
+_ORDINARY_MOUNTED_LINK_DEPS = [
+    "//replacement/power_lifecycle:host-core-mounted",
+    "//replacement/power_lifecycle:services-host-mounted",
+    "//replacement/settings_storage:record-store-host-rlib",
+    "//replacement/vendor_protocol:settings-core-host",
+    "//replacement/settings_storage:area3-validator-host-rlib",
+] + _ORDINARY_LINK_DEPS[4:]
+
+genrule(
+    name = "ordinary-readiness-host-mounted",
+    srcs = ["ordinary.rs"] + _ORDINARY_MOUNTED_LINK_DEPS,
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    outs = ["mounted-host/libordinary_application.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=ordinary_application --crate-type=rlib -C metadata=mounted" +
+          " --extern xm1_power_lifecycle=$(location //replacement/power_lifecycle:host-core-mounted)" +
+          " --extern xm1_lens_transport=$(location //replacement/lens_transport:host-core)" +
+          " --extern menu_engine=$(location //replacement/menu_engine:host-library)" +
+          " --extern menu_value=$(location //replacement/menu_value:host-library)" +
+          " --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library)" +
+          " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _ORDINARY_MOUNTED_LINK_DEPS]) +
+          " $(location ordinary.rs) -o $@",
+)
+
 xm1_rust_elf(
     name = "task1-actor-image",
     rust_staticlib = ":task1-actor-rust",

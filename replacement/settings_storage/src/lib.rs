@@ -129,6 +129,7 @@ impl<'a, B> SettingsStorage<'a, B> {
         for byte in self.previous.bytes_mut().iter_mut() { memory::write_byte(byte, 0); }
     }
     pub fn previous(&self) -> &PreviousValues<'a> { &self.previous }
+    pub fn backend_ref(&self) -> &B { &self.backend }
     pub fn backend(&mut self) -> &mut B { &mut self.backend }
 }
 impl<'a, B: HeaderBackend> SettingsStorage<'a, B> {

@@ -1,8 +1,9 @@
+use core::borrow::BorrowMut;
 use xm1_develop_save::{SaveRequest, Services as DevelopServices};
 use xm1_develop_save::still_output::{FinalizedJpeg, OutputExtent};
 use xm1_save_file_machine::machine::WorkerCompletion;
 use xm1_save_portable::{contract::*, ports::*, session::SessionContext};
-use xm1_sector_save::{NumberPair, NumberProfile, NumberedSaveOwner};
+use xm1_sector_save::{NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState};
 use xm1_vendor_protocol::{filesystem_catalog::Drive, filesystem_runtime::SectorIo};
 
 #[derive(Default)]
@@ -120,7 +121,7 @@ impl SavedSelection {
     pub fn as_str(&self) -> &str { &self.path }
 }
 
-pub(crate) fn save_one<I: SectorIo, P: NumberProfile>(owner: &mut NumberedSaveOwner<'_, '_, I, P>, bytes: &[u8], interrupted: bool) -> SavedSelection {
+pub(crate) fn save_one<I: SectorIo, P: NumberProfile, S: BorrowMut<NumberedSaveState>>(owner: &mut NumberedSaveOwner<'_, '_, I, P, S>, bytes: &[u8], interrupted: bool) -> SavedSelection {
     let selected = owner.select().unwrap();
     let buffers: Vec<_> = bytes.chunks(1536).collect();
     let mut context = PreparedFrame::new(interrupted);
