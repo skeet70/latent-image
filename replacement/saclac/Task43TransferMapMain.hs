@@ -16,9 +16,11 @@
 --   in the C1 function and every funnel transfer gets the union of the function's rows' targets,
 --   which bounds whatever each can enter; the evidence names the moved rows.
 --
--- Owned targets map by identity too. Fails on a base row whose function or transfer has no C1
--- counterpart, on moved transfers with no transfer left and no funnel, and on an identity that
--- names more than one function.
+-- Owned targets map by identity too. With C1's stack inventory (`check-fixed-image
+-- --stack-inventory`, the indirect sites task 43's walk reaches), the table keeps exactly the
+-- rows on those sites and fails on any of them with no row. Fails also on a base row whose
+-- function or transfer has no C1 counterpart, on moved transfers with no transfer left and no
+-- funnel, and on an identity that names more than one function.
 module Main (main) where
 
 import qualified ArmElf as ELF
@@ -143,7 +145,7 @@ main :: IO ()
 main = do
   arguments <- getArgs
   case arguments of
-    [tablePath, baseElf, baseDemangledPath, c1Elf, c1DemangledPath, output] -> do
+    tablePath : baseElf : baseDemangledPath : c1Elf : c1DemangledPath : output : inventory -> do
       table <- eitherDecodeFileStrict tablePath >>= either die pure
       baseDemangled <- readDemangled baseDemangledPath
       base <- load baseElf baseDemangledPath
@@ -154,6 +156,14 @@ main = do
       let byOffset = any (\site -> case site of Object row -> KM.member "offset" row; _ -> False) sites
       rows <- either die pure (traverse (baseOf base baseDemangled c1) sites)
       placed <- either die pure (foldM (place c1 baseDemangled) Map.empty (groups rows))
+      kept <- case inventory of
+        [] -> pure placed
+        [inventoryPath] -> do
+          present <- eitherDecodeFileStrict inventoryPath >>= either die pure >>= either die pure . inventorySites
+          let missing = [site | site <- Set.toList present, not (Map.member site placed)]
+          unless (null missing) (die ("C1 indirect sites with no row: " ++ show missing))
+          pure (Map.filterWithKey (\site _ -> Set.member site present) placed)
+        _ -> die usage
       let render ((symbol, offset), row) =
             Object
               ( KM.fromList
@@ -167,10 +177,19 @@ main = do
                          )
                   )
               )
-      BL.writeFile output (encode (Object (KM.insert "sites" (Array (V.fromList (map render (Map.toList placed)))) top)))
-    _ -> die "usage: task43-transfer-map BASE_DECLARATIONS BASE_ELF BASE_DEMANGLED C1_ELF C1_DEMANGLED OUT"
+      BL.writeFile output (encode (Object (KM.insert "sites" (Array (V.fromList (map render (Map.toList kept)))) top)))
+    _ -> die usage
   where
+    usage = "usage: task43-transfer-map BASE_DECLARATIONS BASE_ELF BASE_DEMANGLED C1_ELF C1_DEMANGLED OUT [C1_STACK_INVENTORY]"
     groups rows = Map.toList (Map.fromListWith (flip (++)) [(baseSymbol row, [row]) | row <- rows])
+
+-- | The indirect sites a `check-fixed-image --stack-inventory` walk found, as (function, offset).
+inventorySites :: Value -> Either String (Set.Set (String, Word32))
+inventorySites (Object top) | Just (Array sites) <- KM.lookup "sites" top = Set.fromList <$> traverse site (V.toList sites)
+  where
+    site (Object row) | Just (String symbol) <- KM.lookup "symbol" row, Just offset <- KM.lookup "offset" row >>= integer = Right (T.unpack symbol, fromIntegral offset)
+    site _ = Left "inventory site"
+inventorySites _ = Left "inventory lacks sites"
 
 -- | A base row: its function, its transfer's position there, and its targets mapped to C1.
 baseOf :: Link -> Map.Map String String -> Link -> Value -> Either String Base
