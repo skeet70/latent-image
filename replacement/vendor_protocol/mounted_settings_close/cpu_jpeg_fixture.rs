@@ -1,6 +1,26 @@
 use super::*;
-use xm1_sector_save::{NumberPair, capture_save::ordinary::{OutputRequest, cpu_jpeg::{CpuJpegProducer, Rgb8}},
+use xm1_sector_save::{NumberPair, capture_save::ordinary::{OutputRequest, cpu_jpeg::{CaptureMetadata, RecordedMetadata, CpuJpegProducer, Rgb8}},
     frame_number_delivery::FrameNumberApplication};
+use xm1_vendor_protocol::media_parser::{ExifExposure, ExifRational};
+
+fn recorded(file: u16) -> (&'static str, ExifExposure) {
+    match file {
+        8 => ("2024:02:29 12:34:56", ExifExposure {
+            exposure_time: Some(ExifRational { numerator: 2, denominator: 250 }),
+            f_number: Some(ExifRational { numerator: 28, denominator: 10 }), iso: Some(200),
+        }),
+        9 => ("2025:03:01 01:02:03", ExifExposure {
+            exposure_time: Some(ExifRational { numerator: 1, denominator: 500 }),
+            f_number: Some(ExifRational { numerator: 56, denominator: 10 }), iso: Some(800),
+        }),
+        _ => panic!("CPU record"),
+    }
+}
+
+fn metadata(file: u16) -> CaptureMetadata {
+    let (date, exposure) = recorded(file);
+    CaptureMetadata::Recorded(RecordedMetadata::checked(date, 1, exposure).unwrap())
+}
 
 const PRIMARY_BYTES: usize = 512 * 1024;
 const HEADER_BYTES: usize = 4096;
@@ -10,7 +30,7 @@ pub(crate) fn refuse_external<I: SectorIo>(application: &mut FrameNumberApplicat
     let admission = owner.admit(producer::KEY).unwrap();
     let mut storage = producer::Storage::capacities(PRIMARY_BYTES, HEADER_BYTES);
     let (mut lease, ids) = storage.reserve(&admission);
-    let mut port = CpuJpegProducer::new(producer::KEY, source);
+    let mut port = CpuJpegProducer::new(producer::KEY, source, CaptureMetadata::NoMetadata);
     assert!(matches!(application.begin_capture(admission, &mut lease, &mut port, OutputRequest::External),
         Err(CaptureError::SubmissionRefused)));
     assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
@@ -32,7 +52,7 @@ pub(crate) fn controls<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C:
         let admission = owner.admit(producer::KEY).unwrap();
         let mut storage = producer::Storage::capacities(PRIMARY_BYTES, HEADER_BYTES);
         let (mut lease, ids) = storage.reserve(&admission);
-        let mut port = CpuJpegProducer::new(identity, source);
+        let mut port = CpuJpegProducer::new(identity, source, CaptureMetadata::NoMetadata);
         assert!(matches!(app.with_capture(admission, &mut lease, &mut port,
             |_, _| panic!("refusal must not publish profile"), |_| -> () { panic!("refused CPU producer") }),
             Err(CaptureError::SubmissionRefused)));
@@ -46,7 +66,7 @@ pub(crate) fn controls<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C:
         let admission = owner.admit(producer::KEY).unwrap();
         let mut storage = producer::Storage::capacities(primary_bytes, header_bytes);
         let (mut lease, ids) = storage.reserve(&admission);
-        let mut port = CpuJpegProducer::new(producer::KEY, source);
+        let mut port = CpuJpegProducer::new(producer::KEY, source, metadata(8));
         let mut context = PreparedFrame::new(false);
         app.with_capture(admission, &mut lease, &mut port, |_, _| panic!("failed codec must not update profile"), |capture| {
             assert_eq!(capture.phase(), CapturePhase::Primary);
@@ -80,7 +100,7 @@ pub(crate) fn controls<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C:
         let admission = owner.admit(producer::KEY).unwrap();
         let mut storage = producer::Storage::capacities(PRIMARY_BYTES, HEADER_BYTES);
         let (mut lease, ids) = storage.reserve(&admission);
-        let mut port = CpuJpegProducer::new(producer::KEY, source);
+        let mut port = CpuJpegProducer::new(producer::KEY, source, CaptureMetadata::NoMetadata);
         let mut context = PreparedFrame::new(false);
         app.with_capture(admission, &mut lease, &mut port, |_, _| panic!("cancelled codec must not update profile"), |capture| {
             if !pending {
@@ -130,7 +150,7 @@ pub(crate) fn save<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: Set
     let admission = owner.admit(producer::KEY).unwrap();
     let mut storage = producer::Storage::capacities(PRIMARY_BYTES, HEADER_BYTES);
     let (mut lease, ids) = storage.reserve(&admission);
-    let mut port = CpuJpegProducer::new(producer::KEY, source);
+    let mut port = CpuJpegProducer::new(producer::KEY, source, metadata(file));
     let mut context = PreparedFrame::new(false);
     let mut reports = Vec::new();
     let mut streamed = Vec::new();
@@ -163,6 +183,12 @@ pub(crate) fn save<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: Set
     let name = expected.rsplit_once('/').unwrap().1;
     assert_eq!(photo.entry.name, EntryName::parse(name).unwrap());
     assert_eq!((photo.information.image_width, photo.information.image_height), (1664, 1664));
+    let (date, exposure) = recorded(file);
+    assert_eq!(photo.information.orientation, 1);
+    assert_eq!(photo.information.exif_dates.original.unwrap().as_str(), date);
+    assert_eq!(photo.information.exif_dates.modified, None);
+    assert_eq!(photo.information.exif_dates.digitized, None);
+    assert_eq!(photo.information.exif_exposure, exposure);
     assert_eq!(photo.bytes as usize, streamed.len());
     assert!(streamed.len() > 512);
     assert_eq!(context.completed, Some(true));
