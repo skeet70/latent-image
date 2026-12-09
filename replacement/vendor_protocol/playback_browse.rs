@@ -11,7 +11,7 @@ use crate::filesystem_file_cpu::{CloseCompletion, FileCpu, FileError, FileHandle
 use crate::filesystem_runtime::SectorIo;
 use crate::filesystem_worker::{completion::ClientStatus, FileCompletion, FileRequest, PlaybackFileService, SectorFileWorker, WorkerReply,
     PlaybackDispatchOwner, PlaybackDispatchSlot, PlaybackTicket, PlaybackPostError, PlaybackDispatchError, PlaybackReceipt};
-use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata, ThumbRange};
+use crate::media_parser::{self, MediaError, MediaFormat, MediaMetadata, PlaybackReadError, ReadSeek, ThumbRange};
 pub use crate::playback_navigation::Direction;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -175,6 +175,18 @@ impl PlaybackBrowse {
     }
 }
 
+/// Admission points in a selected read, after posting and before dispatch.
+/// Close is not cancellable once a reader has been opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PhotoReadOperation { Open, Seek, Read }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ConsumedPhoto {
+    pub entry: Entry,
+    pub information: MediaMetadata,
+    pub bytes: u32,
+}
+
 /// A mounted PLAY borrow: navigation uses the ordinary cursor, and its selected
 /// identity alone can enter the typed file service.
 pub struct MountedPhotoPlayback<'w, 'a, I: SectorIo> {
@@ -202,6 +214,45 @@ impl<'w, 'a, I: SectorIo> MountedPhotoPlayback<'w, 'a, I> {
         let mut service = self.worker.playback();
         service.submit(FileRequest::Select(&path), complete);
         Ok(SelectedPhotoFile(service))
+    }
+
+    /// Parse and consume the selected source on the same reader. The consumer
+    /// receives only successful, bounded chunks, not an undelivered or cancelled
+    /// lease. An error means the streamed prefix does not constitute a complete source.
+    pub fn consume_current(&mut self, issuer: &PlaybackDispatchOwner, source: PhotoSource,
+        scratch: &mut [u8], admit: impl FnMut(PhotoReadOperation) -> bool,
+        mut consume: impl FnMut(&[u8])) -> Result<ConsumedPhoto, BrowseError> {
+        if scratch.len() < 32 { return Err(MediaError::ScratchTooSmall.into()); }
+        let mut selection = None;
+        let mut file = self.selected_file(|completion| selection = Some(completion))?;
+        let Some(FileCompletion::Selected(reply)) = selection else {
+            return Err(MediaError::from(PlaybackReadError::UnexpectedReceipt).into());
+        };
+        let entry = received_value(reply, None)?.ok_or(CatalogError::NotFound)?;
+        let format = BrowseKind::Photos.format(&entry.name).ok_or(CatalogError::NotFound)?;
+        let size = u32::try_from(entry.size.0).map_err(|_| MediaError::SizeOverflow)?;
+        let mut reader = ReceiptReader { file: &mut file, issuer, admit };
+        reader.open()?;
+        let result = (|| {
+            let information = media_parser::metadata_from_reader(&mut reader, size, format, scratch)?;
+            let range = source_range(&entry, &information, source)?;
+            let (offset, bytes) = range.map_or((0, size), |range| (range.offset, range.bytes));
+            reader.seek(offset)?;
+            let mut consumed = 0;
+            while consumed < bytes {
+                let expected = scratch.len().min((bytes - consumed) as usize);
+                let count = reader.read(&mut scratch[..expected])?;
+                if count != expected { return Err(MediaError::Truncated.into()); }
+                consume(&scratch[..count]);
+                consumed += count as u32;
+            }
+            Ok(ConsumedPhoto { entry, information, bytes: consumed })
+        })();
+        let close = reader.close();
+        match result {
+            Err(error) => Err(error),
+            Ok(photo) => { close?; Ok(photo) }
+        }
     }
 }
 
@@ -257,6 +308,73 @@ impl<'o, 'r, I: SectorIo> SelectedPhotoDispatchSlot<'_, '_, '_, 'o, 'r, I> {
     }
     pub fn cancel(&mut self, ticket: PlaybackTicket<'_>) -> Result<FileRequest<'r>, PlaybackDispatchError> {
         self.0.cancel(ticket)
+    }
+}
+
+fn received_value<T>(reply: WorkerReply<T>, read_count: Option<u32>) -> Result<T, MediaError> {
+    match reply.status {
+        Ok(translation) if translation.status == ClientStatus::OK => Ok(reply.value),
+        status => Err(PlaybackReadError::Status { status, read_count }.into()),
+    }
+}
+
+struct ReceiptReader<'s, 'w, 'a, 'o, I: SectorIo, F> {
+    file: &'s mut SelectedPhotoFile<'w, 'a, I>,
+    issuer: &'o PlaybackDispatchOwner,
+    admit: F,
+}
+
+impl<I: SectorIo, F: FnMut(PhotoReadOperation) -> bool> ReceiptReader<'_, '_, '_, '_, I, F> {
+    fn execute<'r>(&mut self, request: FileRequest<'r>, operation: Option<PhotoReadOperation>)
+        -> Result<PlaybackReceipt<'r>, MediaError> {
+        let mut slot = self.file.0.dispatch_slot(self.issuer);
+        let ticket = slot.post(request).map_err(|_| PlaybackReadError::PostRefused)?;
+        if operation.is_some_and(|operation| !(self.admit)(operation)) {
+            slot.cancel(ticket).map_err(PlaybackReadError::Dispatch)?;
+            return Err(PlaybackReadError::Cancelled.into());
+        }
+        slot.dispatch_one(ticket).map_err(PlaybackReadError::Dispatch)?;
+        Ok(slot.receive(ticket).map_err(PlaybackReadError::Dispatch)?)
+    }
+
+    fn open(&mut self) -> Result<(), MediaError> {
+        let receipt = self.execute(FileRequest::OpenRead, Some(PhotoReadOperation::Open))?;
+        let FileCompletion::Opened(reply) = receipt.completion else {
+            return Err(PlaybackReadError::UnexpectedReceipt.into());
+        };
+        received_value(reply, None)
+    }
+
+    fn close(&mut self) -> Result<(), MediaError> {
+        let receipt = self.execute(FileRequest::Close, None)?;
+        let FileCompletion::Closed(reply) = receipt.completion else {
+            return Err(PlaybackReadError::UnexpectedReceipt.into());
+        };
+        received_value(reply, None)?;
+        Ok(())
+    }
+}
+
+impl<I: SectorIo, F: FnMut(PhotoReadOperation) -> bool> ReadSeek for ReceiptReader<'_, '_, '_, '_, I, F> {
+    fn seek(&mut self, offset: u32) -> Result<(), MediaError> {
+        let receipt = self.execute(FileRequest::Seek(SeekFrom::Start(u64::from(offset))), Some(PhotoReadOperation::Seek))?;
+        let FileCompletion::Sought(reply) = receipt.completion else {
+            return Err(PlaybackReadError::UnexpectedReceipt.into());
+        };
+        if received_value(reply, None)? != Some(u64::from(offset)) {
+            return Err(PlaybackReadError::UnexpectedReceipt.into());
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, output: &mut [u8]) -> Result<usize, MediaError> {
+        let receipt = self.execute(FileRequest::Read { output }, Some(PhotoReadOperation::Read))?;
+        let (FileCompletion::Read(reply), Some(output)) = (receipt.completion, receipt.output) else {
+            return Err(PlaybackReadError::UnexpectedReceipt.into());
+        };
+        let count = received_value(reply, Some(reply.value))? as usize;
+        if count > output.len() { return Err(PlaybackReadError::UnexpectedReceipt.into()); }
+        Ok(count)
     }
 }
 
@@ -357,6 +475,27 @@ fn range_end(range: ThumbRange) -> Result<u32, MediaError> {
     range.offset.checked_add(range.bytes).ok_or(MediaError::SizeOverflow)
 }
 
+fn source_range(entry: &Entry, information: &MediaMetadata, source: PhotoSource) -> Result<Option<ThumbRange>, BrowseError> {
+    let range = match source {
+        PhotoSource::Full => return Ok(None),
+        PhotoSource::Embedded => information.embedded_image.ok_or(BrowseError::EmbeddedUnavailable)?,
+        PhotoSource::Preview => information.thumbnail.ok_or(BrowseError::PreviewUnavailable)?,
+    };
+    let end = range_end(range)?;
+    if u64::from(end) > entry.size.0.min(entry.valid_size.0) {
+        return Err(MediaError::Truncated.into());
+    }
+    // A nested preview must fit in its declared embedded JPEG, not just in the file.
+    if source == PhotoSource::Preview {
+        if let Some(embedded) = information.embedded_image {
+            if range.offset < embedded.offset || end > range_end(embedded)? {
+                return Err(MediaError::Truncated.into());
+            }
+        }
+    }
+    Ok(Some(range))
+}
+
 impl<I: SectorIo> SelectedPhoto<'_, I> {
     pub fn entry(&self) -> &Entry { &self.0.entry }
     pub fn information(&self) -> &MediaMetadata { &self.0.information }
@@ -365,27 +504,7 @@ impl<I: SectorIo> SelectedPhoto<'_, I> {
     /// sources are available only when their complete declared byte ranges
     /// fit in initialized file bytes. This does not validate decoded pixels.
     pub fn open_source(&mut self, source: PhotoSource) -> Result<MediaReader<'_, I>, BrowseError> {
-        let range = match source {
-            PhotoSource::Full => None,
-            PhotoSource::Embedded => Some(self.0.information.embedded_image.ok_or(BrowseError::EmbeddedUnavailable)?),
-            PhotoSource::Preview => Some(self.0.information.thumbnail.ok_or(BrowseError::PreviewUnavailable)?),
-        };
-        if let Some(range) = range {
-            let end = range_end(range)?;
-            if u64::from(end) > self.0.entry.size.0.min(self.0.entry.valid_size.0) {
-                return Err(MediaError::Truncated.into());
-            }
-            // The RAF parser deliberately accepts partial input and publishes
-            // declared ranges. A nested thumbnail must also fit inside the
-            // embedded JPEG declaration, even if that declaration is partial.
-            if source == PhotoSource::Preview {
-                if let Some(embedded) = self.0.information.embedded_image {
-                    if range.offset < embedded.offset || end > range_end(embedded)? {
-                        return Err(MediaError::Truncated.into());
-                    }
-                }
-            }
-        }
+        let range = source_range(&self.0.entry, &self.0.information, source)?;
         let mut reader = self.0.open_full()?;
         if let Some(range) = range {
             reader.files.seek(reader.io, reader.handle.unwrap(), SeekFrom::Start(u64::from(range.offset)))?;

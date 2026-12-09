@@ -5,9 +5,9 @@ use xm1_vendor_protocol::filesystem_file_cpu::{FileCpu, FileError, FileHandle};
 use xm1_vendor_protocol::filesystem_format::SectorCount;
 use xm1_vendor_protocol::filesystem_mount::mount_fat16;
 use xm1_vendor_protocol::filesystem_runtime::HostVolume;
-use xm1_vendor_protocol::filesystem_worker::SectorFileWorker;
+use xm1_vendor_protocol::filesystem_worker::{PlaybackDispatchOwner, SectorFileWorker};
 use xm1_vendor_protocol::media_parser::{MediaError, MediaFormat, ThumbRange};
-use xm1_vendor_protocol::playback_browse::{BrowseError, Direction, MediaReader, PhotoSource, PlaybackBrowse, SelectedPhoto};
+use xm1_vendor_protocol::playback_browse::{BrowseError, Direction, MediaReader, MountedPhotoPlayback, PhotoSource, PlaybackBrowse, SelectedPhoto};
 
 const RAF_OFFSET: u32 = 525;
 const JPG: &str = "DSCF0002.JPG";
@@ -114,6 +114,62 @@ fn exercise_pair(worker: &mut SectorFileWorker<'_, HostVolume<'_>>, inputs: &Inp
     check_raf(&reopened, worker, inputs, after.1);
 }
 
+fn consume_selected(play: &mut MountedPhotoPlayback<'_, '_, HostVolume<'_>>, issuer: &PlaybackDispatchOwner,
+    source: PhotoSource, expected: &[u8]) -> xm1_vendor_protocol::playback_browse::ConsumedPhoto {
+    let mut scratch = [0xa5; 777];
+    let ptr = scratch.as_ptr();
+    let mut at = 0;
+    let consumed = play.consume_current(issuer, source, &mut scratch, |_| true, |bytes| {
+        assert_eq!(bytes.as_ptr(), ptr);
+        assert_eq!(bytes, &expected[at..at + bytes.len()]);
+        at += bytes.len();
+    }).unwrap();
+    assert_eq!((consumed.bytes as usize, at), (expected.len(), expected.len()));
+    assert_eq!(play.current().unwrap(), Some(consumed.entry));
+    consumed
+}
+
+fn exercise_receipts(worker: &mut SectorFileWorker<'_, HostVolume<'_>>, inputs: &Inputs) {
+    let issuer = PlaybackDispatchOwner::new();
+    let mut play = MountedPhotoPlayback::open(worker, MediaPath::parse(DIRECTORY).unwrap(), None).unwrap();
+    let raf = play.current().unwrap().unwrap();
+    assert_eq!(raf.name, name(RAF));
+    for (source, bytes) in [(PhotoSource::Full, &inputs.raf), (PhotoSource::Embedded, &inputs.jpeg),
+        (PhotoSource::Preview, &inputs.thumbnail)] {
+        let consumed = consume_selected(&mut play, &issuer, source, bytes);
+        assert_eq!(consumed.entry, raf);
+        assert_eq!(consumed.information.format, MediaFormat::Raf);
+        assert_eq!((consumed.information.image_width, consumed.information.image_height), (416, 304));
+        assert_eq!((consumed.information.primary_width, consumed.information.primary_height), (96, 64));
+        assert_eq!(consumed.information.thumbnail, Some(ThumbRange { offset: RAF_OFFSET + 12 + 80,
+            bytes: inputs.thumbnail.len() as u32 }));
+    }
+    let jpg = play.step(Direction::Previous).unwrap().unwrap();
+    assert_eq!(jpg.name, name(JPG));
+    let consumed = consume_selected(&mut play, &issuer, PhotoSource::Full, &inputs.jpg);
+    assert_eq!(consumed.entry, jpg);
+    assert_eq!((consumed.information.image_width, consumed.information.image_height), (352, 256));
+    assert_eq!(play.consume_current(&issuer, PhotoSource::Preview, &mut [0; 64], |_| true,
+        |_| panic!("unavailable JPG preview must not select its RAF sibling")), Err(BrowseError::PreviewUnavailable));
+    assert_eq!(play.current().unwrap(), Some(jpg));
+    assert_eq!(play.step(Direction::Next).unwrap(), Some(raf));
+    consume_selected(&mut play, &issuer, PhotoSource::Preview, &inputs.thumbnail);
+    drop(play);
+
+    let mut controls = MountedPhotoPlayback::open(worker, MediaPath::parse("A:/DCIM/101_FUJI").unwrap(),
+        Some(&name("PARTIAL.RAF"))).unwrap();
+    assert_eq!(controls.consume_current(&issuer, PhotoSource::Embedded, &mut [0; 64], |_| true,
+        |_| panic!("truncated embedded range cannot stream")), Err(BrowseError::Media(MediaError::Truncated)));
+    consume_selected(&mut controls, &issuer, PhotoSource::Preview, &inputs.thumbnail);
+    controls.select(&name("OUTSIDE.RAF")).unwrap();
+    assert_eq!(controls.consume_current(&issuer, PhotoSource::Preview, &mut [0; 64], |_| true,
+        |_| panic!("out-of-embedded preview cannot stream")), Err(BrowseError::Media(MediaError::Truncated)));
+    controls.select(&name("SHORT.RAF")).unwrap();
+    assert_eq!(controls.consume_current(&issuer, PhotoSource::Full, &mut [0; 64], |_| true,
+        |_| panic!("truncated header cannot stream")), Err(BrowseError::Media(MediaError::Truncated)));
+    println!("receipt-driven mounted selection: exact original, embedded and preview bytes across same-stem entries; refused unavailable and out-of-bounds sources");
+}
+
 fn exercise_controls(catalog: &mut Catalog<'_, HostVolume<'_>>, files: &mut FileCpu, root: &Path, inputs: &Inputs) {
     let dir = MediaPath::parse("A:/DCIM/101_FUJI").unwrap();
     let mut browse = PlaybackBrowse::open(catalog, dir, Some(&name("PARTIAL.RAF"))).unwrap();
@@ -184,8 +240,11 @@ fn main() {
     exercise_pair(&mut worker, &inputs, before, after);
     println!("{op}: mounted FAT16, same-stem JPG/RAF navigation both directions; exact original, embedded JPEG and preview bytes/EOF; protection {before:?} -> {after:?}");
     if op == "verify" {
+        exercise_receipts(&mut worker, &inputs);
         let (catalog, files) = worker.file_context();
         exercise_controls(catalog, files, root, &inputs);
+        drop(worker);
+        assert_eq!(image, regular_file(Path::new(&args[1])));
     } else {
         fs::OpenOptions::new().write(true).create_new(true).open(&args[2]).unwrap().write_all(&image).unwrap();
     }

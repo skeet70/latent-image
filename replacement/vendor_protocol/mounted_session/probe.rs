@@ -339,6 +339,16 @@ fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
     let selected_path = directory.join(&entry.name).unwrap();
     assert_eq!(entry.size.0, frame.bytes.len() as u64);
     let success = Ok(translate(FileStatus(0)));
+    let mut at = 0;
+    let mut buffer = [0xa5; 777];
+    let ptr = buffer.as_ptr();
+    let consumed = play.consume_current(issuer, PhotoSource::Full, &mut buffer, |_| true, |bytes| {
+        assert_eq!(bytes.as_ptr(), ptr);
+        assert_eq!(bytes, &frame.bytes[at..at + bytes.len()]);
+        at += bytes.len();
+    }).unwrap();
+    assert_eq!((consumed.entry, consumed.bytes as usize, at), (entry, frame.bytes.len(), frame.bytes.len()));
+    assert_eq!((consumed.information.image_width, consumed.information.image_height), frame.dimensions);
     let mut selection = None;
     {
         let mut file = play.selected_file(|completion| selection = Some(completion)).unwrap();
@@ -346,46 +356,8 @@ fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
         let selected = file.selected_path().unwrap();
         assert_eq!(*selected, selected_path);
         println!("PLAY selected path {}:/{}", selected.drive().byte() as char, String::from_utf16(selected.units()).unwrap());
-        {
-            let mut slot = file.dispatch_slot(issuer);
-            let ticket = slot.post_open_read().unwrap();
-            assert_eq!(slot.receive(ticket).unwrap_err(), PlaybackDispatchError::PendingDispatch);
-            slot.dispatch_one(ticket).unwrap();
-            assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Opened(WorkerReply { value: (), status: success }));
-        }
-        let mut at = 0;
-        while at < frame.bytes.len() {
-            let mut buffer = [0xa5; 777];
-            let ptr = buffer.as_ptr();
-            let count = (frame.bytes.len() - at).min(buffer.len());
-            let mut slot = file.dispatch_slot(issuer);
-            let ticket = slot.post_read(&mut buffer).unwrap();
-            slot.dispatch_one(ticket).unwrap();
-            let receipt = slot.receive(ticket).unwrap();
-            assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: count as u32, status: success }));
-            let output = receipt.output.unwrap();
-            assert_eq!(output.as_ptr(), ptr);
-            assert_eq!(&output[..count], &frame.bytes[at..at+count]);
-            assert!(output[count..].iter().all(|&byte| byte == 0xa5));
-            at += count;
-        }
-        let mut eof = [0xa5];
-        let mut retired = [0xa5];
-        let mut slot = file.dispatch_slot(issuer);
-        let ticket = slot.post_read(&mut eof).unwrap();
-        slot.dispatch_one(ticket).unwrap();
-        let receipt = slot.receive(ticket).unwrap();
-        assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::EndOfFile.status()))) }));
-        assert_eq!(receipt.output.unwrap(), [0xa5]);
-        let ticket = slot.post_close().unwrap();
-        slot.dispatch_one(ticket).unwrap();
-        assert_eq!(slot.receive(ticket).unwrap().completion, FileCompletion::Closed(WorkerReply { value: 0, status: success }));
-        let ticket = slot.post_read(&mut retired).unwrap();
-        slot.dispatch_one(ticket).unwrap();
-        let receipt = slot.receive(ticket).unwrap();
-        assert_eq!(receipt.completion, FileCompletion::Read(WorkerReply { value: 0, status: Ok(translate(FileStatus(FileError::InvalidHandle.status()))) }));
-        assert_eq!(receipt.output.unwrap(), [0xa5]);
         if protect {
+            let mut slot = file.dispatch_slot(issuer);
             let cancelled = slot.post_protect(true).unwrap();
             assert!(matches!(slot.cancel(cancelled).unwrap(), FileRequest::Protect { protected: true, cancelled: false }));
             let ticket = slot.post_protect(true).unwrap();
@@ -404,7 +376,7 @@ fn play_selected<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I
     }
     assert_eq!(play.current().unwrap(), Some(entry));
     assert_eq!(play.step(Direction::Next).unwrap(), Some(landing));
-    println!("PLAY selected stream exact bytes={}, posted/dispatch/received close OK, retired reader; protection restored={protect}", frame.bytes.len());
+    println!("PLAY selected parser and stream exact bytes={at}, one received close OK; protection restored={protect}");
 }
 
 fn play_reconcile<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, first: &Frame, second: &Frame,
