@@ -1,0 +1,8 @@
+{
+  "source_roots": ["src"],
+  "boundary_files": [
+    {"path": "src/target.rs", "reason": "Exports XM1_TRACE and the C entries, reaches it through the bit-30 uncached alias, reads CP14 and CPSR, cleans the data cache by address and calls the bank's link-time configuration."}
+  ],
+  "boundary_items": [],
+  "known_exceptions": []
+}
