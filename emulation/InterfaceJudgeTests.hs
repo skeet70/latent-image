@@ -3,7 +3,7 @@
 module Main (main) where
 
 import Control.Monad (unless)
-import Data.Aeson (Value (..), eitherDecode, encode, object, (.=))
+import Data.Aeson (Value (..), eitherDecode, encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as L
@@ -90,6 +90,20 @@ main = do
   check (fmap violationObservation (verdictCausalViolation broken) == Just 0)
   check (maybe False (("owned" `isInfix`) . violationReason) (verdictCausalViolation broken))
   check (verdictChannelDifference broken == Nothing)
+  (parsedBoth, both) <- judgeWith firmware (channelReport [pair] Nothing
+    [message 1, reply 16] [reply 17, message 2] [message 2, reply 16]) (Just VerdictDifferent)
+  check (verdictChannelDifference both == Just (ChannelDifference
+    (ChannelName "messages") (Occurrence 0) (Just (message 1)) (Just (message 2))))
+  check (fmap violationObservation (verdictCausalViolation both) == Just 0)
+  let bothDocument = objectOf (interfaceVerdictJson parsedBoth both)
+      evaluated = object ["status" .= ("evaluated" :: String)]
+  check (KM.lookup "channel_evaluation" bothDocument == Just evaluated)
+  check (KM.lookup "causal_evaluation" bothDocument == Just evaluated)
+  check (case (KM.lookup "channel_difference" bothDocument, KM.lookup "causal_violation" bothDocument) of
+    (Just (Object channelRow), Just (Object causalRow)) ->
+      KM.lookup "channel" channelRow == Just (String "messages")
+        && KM.lookup "observation" causalRow == Just (Number 0)
+    _ -> False)
   let uncaused = causal (object ["kind" .= ("absent" :: String)]) (object ["kind" .= ("client-reply" :: String)])
   missingCause <- status firmware (channelReport [uncaused] Nothing
     [message 1, reply 16] [message 1, reply 16] [message 2, reply 16]) VerdictDifferent
@@ -116,6 +130,22 @@ main = do
   check (verdictSurvivors survived == ["wrong"])
   _ <- status firmware (channelReport [pair] Nothing
     [message 1, reply 16, tick 1] [message 1, reply 16, tick 1] [reply 16, message 1, tick 1]) VerdictEqual
+
+  -- An already broken stock pair must not qualify an identical wrong role.
+  -- Positive reporting still names the stock-side causal finding.
+  let uncausedEvents = [reply 16, message 1]
+  identicalUncaused <- status firmware (channelReport [pair] Nothing
+    uncausedEvents uncausedEvents uncausedEvents) VerdictNoVerdict
+  check (verdictSurvivors identicalUncaused == ["wrong"])
+  check (maybe False (("stock" `isInfix`) . violationReason) (verdictCausalViolation identicalUncaused))
+  check (not (any (\condition -> conditionName condition == DetectedWrongVariant && conditionMet condition)
+    (verdictConditions identicalUncaused)))
+  let absentMarker = object ["name" .= ("settled" :: String), "observation" .= (2 :: Int)]
+  identicalMissingMarker <- status firmware (channelReport [] (Just absentMarker)
+    [message 1, reply 16] [message 1, reply 16] [message 1, reply 16]) VerdictNoVerdict
+  check (verdictSurvivors identicalMissingMarker == ["wrong"])
+  check (not (any (\condition -> conditionName condition == DetectedWrongVariant && conditionMet condition)
+    (verdictConditions identicalMissingMarker)))
 
   -- A route resumed from a checkpoint is compared from its start marker:
   -- with the milestone at the run's end, an extra owned event on an ordered
@@ -232,6 +262,9 @@ main = do
     [message 1, object ["kind" .= ("unknown" :: String)]]
     [message 1] [message 2]) VerdictNoVerdict
   check (any ("matches no declared channel" `isInfix`) (verdictReasons unclaimed))
+  check (case verdictInterfaceEvaluation unclaimed of
+    Just (RelationsNotEvaluated reason) -> "matches no declared channel" `isInfix` reason
+    _ -> False)
 
   -- A declaration with no source, an empty selector, an empty name, or a
   -- tail allowance that is negative or gives no reason is refused.
@@ -287,7 +320,10 @@ main = do
   driverOrderContract firmware
 
   _ <- status firmware (timingCase 10 2 [] []) VerdictEqualUpToMilestone
-  _ <- status firmware (timingCase 5 2 [] []) VerdictDifferent
+  (parsedRate, slow) <- judgeWith firmware (timingCase 5 2 [] []) (Just VerdictDifferent)
+  check (maybe False ("serviced ticks 5, independent board-time range 8..12" `isInfix`) (verdictTimingDifference slow))
+  check (verdictChannelDifference slow == Nothing && verdictCausalViolation slow == Nothing)
+  checkNotEvaluated parsedRate slow "serviced ticks 5"
   _ <- status firmware (timingCase 10 1 [] []) VerdictDifferent
   _ <- status firmware (timingCase 10 2 [2,4,6,8] [2,5,8,10]) VerdictDifferent
   _ <- status firmware (timingCase 10 2 [2,4,6,8] [2,6,8]) VerdictDifferent
@@ -297,10 +333,64 @@ main = do
       missingClock = changeOwned (without "clock") (timingCase 10 2 [] [])
       shorterClock = changeOwned (\run -> Object (KM.insert "clock"
         (object ["origin" .= (0 :: Int), "first_tick" .= (30000 :: Int), "end" .= (150000 :: Int)]) (objectOf run))) (timingCase 5 2 [] [])
-  _ <- status firmware noStockProgress VerdictNoVerdict
-  _ <- status firmware missingClock VerdictDifferent
-  _ <- status firmware shorterClock VerdictDifferent
+  slowStockVerdict <- status firmware noStockProgress VerdictNoVerdict
+  check (verdictSurvivors slowStockVerdict == ["wrong-reply"])
+  check (not (any (\condition -> conditionName condition == DetectedWrongVariant && conditionMet condition)
+    (verdictConditions slowStockVerdict)))
+  (missingParsed, missing) <- judgeWith firmware missingClock (Just VerdictNoVerdict)
+  checkNotEvaluated missingParsed missing "missing independent board-clock window"
+  check (verdictTimingDifference missing == Nothing)
+  (shortParsed, shorter) <- judgeWith firmware shorterClock (Just VerdictNoVerdict)
+  checkNotEvaluated shortParsed shorter "board-time spans differ"
+  check (verdictTimingDifference shorter == Nothing)
 
+  -- Identical events with complete execution are not a detected wrong role
+  -- merely because its required independent evidence is missing or invalid.
+  let measured = timingCase 10 2 [] []
+      sameEvents = timingEvents 10 2 [] 0
+      sameControl = timingRun wrongDigest 64 sameEvents
+      withControl run = changeControls [control "wrong-timing" run] measured
+      withClock origin first end = changeClock (object
+        ["origin" .= (origin :: Int), "first_tick" .= (first :: Int), "end" .= (end :: Int)])
+      checkSurvivor run reason = do
+        verdict <- status firmware (withControl run) VerdictNoVerdict
+        check (verdictSurvivors verdict == ["wrong-timing"])
+        check (not (any (\condition -> conditionName condition == DetectedWrongVariant && conditionMet condition)
+          (verdictConditions verdict)))
+        check (any (\condition -> conditionName condition == InterfaceExecution && conditionMet condition)
+          (verdictConditions verdict))
+        check (any (reason `isInfix`) (verdictDiagnostics verdict))
+  checkSurvivor (without "clock" sameControl) "missing independent board-clock window"
+  checkSurvivor (changeClock Null sameControl) "missing independent board-clock window"
+  checkSurvivor (withClock 40000 30000 300000 sameControl) "nonmonotonic board-clock window"
+  checkSurvivor (withClock 0 30000 150000 sameControl) "board-time spans differ"
+  checkSurvivor (without "clock" (timingRun wrongDigest 64 (filter (/= at "end") sameEvents))) "missing independent board-clock window"
+  checkSurvivor (timingRun wrongDigest 64 (drop 1 (timingEvents 5 2 [] 0))) "delay return has no observed call"
+  refused (withControl (changeClock (object ["origin" .= (0 :: Int)]) sameControl))
+  same <- status firmware (withControl sameControl) VerdictNoVerdict
+  check (verdictSurvivors same == ["wrong-timing"])
+  -- Valid independent rate, duration, skew and unreached endpoint are genuine
+  -- differences, not missing evidence. Each is the sole discriminating control.
+  let detectedRun run = do
+        verdict <- status firmware (withControl run) VerdictEqualUpToMilestone
+        check (null (verdictSurvivors verdict))
+        check (any (\condition -> conditionName condition == DetectedWrongVariant && conditionMet condition)
+          (verdictConditions verdict))
+  detectedRun (timingRun wrongDigest 64 (timingEvents 5 2 [] 0))
+  detectedRun (timingRun wrongDigest 64 (timingEvents 10 1 [] 0))
+  detectedRun (withClock 0 90000 300000 sameControl)
+  detectedRun (timingRun wrongDigest 64 (filter (/= at "end") sameEvents))
+  let wrongCadence = control "wrong-cadence" (timingRun wrongDigest 64 (timingEvents 10 2 [2,5,8,10] 0))
+  _ <- status firmware (changeControls [wrongCadence] (timingCase 10 2 [2,4,6,8] [2,4,6,8])) VerdictEqualUpToMilestone
+  -- A genuine detected control does not disappear when another executed but
+  -- incomparable control survives; the existing at-least-one gate is unchanged.
+  mixed <- status firmware (changeControls
+    [control "unmeasured" (without "clock" sameControl),
+     control "wrong-duration" (timingRun wrongDigest 64 (timingEvents 10 1 [] 0))] measured) VerdictEqualUpToMilestone
+  check (verdictSurvivors mixed == ["unmeasured"])
+  check (any ("unmeasured" `isInfix`) (verdictDiagnostics mixed))
+
+  putStrLn "independent timing evidence and channel/causal finding controls passed"
   putStrLn "interface stream judge behavioral tests passed"
 
 driverOrderContract :: Maybe Firmware -> IO ()
@@ -516,3 +606,24 @@ changeOwned :: (Value -> Value) -> Value -> Value
 changeOwned transform value = case KM.lookup "owned" (objectOf value) of
   Just owned -> Object (KM.insert "owned" (transform owned) (objectOf value))
   Nothing -> error "timing fixture has no owned run"
+
+changeControls :: [Value] -> Value -> Value
+changeControls controls value = Object (KM.insert "controls" (toJSON controls) (objectOf value))
+
+changeClock :: Value -> Value -> Value
+changeClock clock run = Object (KM.insert "clock" clock (objectOf run))
+
+checkNotEvaluated :: InterfaceReport -> Verdict -> String -> IO ()
+checkNotEvaluated parsed verdict reason = do
+  check (case verdictInterfaceEvaluation verdict of
+    Just (RelationsNotEvaluated detail) -> reason `isInfix` detail
+    _ -> False)
+  let document = objectOf (interfaceVerdictJson parsed verdict)
+      notEvaluated key = case KM.lookup key document of
+        Just (Object row) -> KM.lookup "status" row == Just (String "not-evaluated")
+          && case KM.lookup "reason" row of
+            Just (String detail) -> reason `isInfix` show detail
+            _ -> False
+        _ -> False
+  check (notEvaluated "channel_evaluation" && notEvaluated "causal_evaluation")
+  check (KM.lookup "channel_difference" document == Just Null && KM.lookup "causal_violation" document == Just Null)

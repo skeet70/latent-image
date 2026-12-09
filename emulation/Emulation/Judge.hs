@@ -50,6 +50,7 @@ module Emulation.Judge
   , conditionLabel
   , Condition (..)
   , Verdict (..)
+  , RelationEvaluation (..)
   , judgeVersion
   , judgeReport
   , verdictJson
@@ -348,6 +349,11 @@ data JudgeInput = JudgeInput
   , inputReportDigest :: String
   } deriving (Eq, Show)
 
+-- | Whether the interface-stream channel and causal relations were checked.
+-- An early evidence refusal or measured timing failure can prevent both.
+data RelationEvaluation = RelationsEvaluated | RelationsNotEvaluated String
+  deriving (Eq, Show)
+
 data Verdict = Verdict
   { verdictStatus :: VerdictStatus
   , verdictSuite :: String
@@ -363,12 +369,14 @@ data Verdict = Verdict
   , verdictMilestone :: Maybe Milestone
   , verdictChannelDifference :: Maybe ChannelDifference
   , verdictCausalViolation :: Maybe CausalViolation
+  , verdictTimingDifference :: Maybe String
+  , verdictInterfaceEvaluation :: Maybe RelationEvaluation
   , verdictChannelTolerances :: [ChannelTolerance]
   } deriving (Eq, Show)
 
 -- | Bumped when the rule changes; the verdict document names it.
 judgeVersion :: String
-judgeVersion = "7"
+judgeVersion = "8"
 
 judgeReport :: JudgeInput -> Report -> Verdict
 judgeReport input report =
@@ -412,6 +420,8 @@ judgeReport input report =
       , verdictMilestone = Nothing
       , verdictChannelDifference = Nothing
       , verdictCausalViolation = Nothing
+      , verdictTimingDifference = Nothing
+      , verdictInterfaceEvaluation = Nothing
       , verdictChannelTolerances = []
       }
 
@@ -497,6 +507,10 @@ verdictText verdict =
         ++ " owned " ++ maybe "absent" valueText (differenceChannelOwned difference)) (verdictChannelDifference verdict)
     ++ maybe "" (\violation -> " causal-violation observation " ++ show (violationObservation violation)
         ++ ": " ++ violationReason violation) (verdictCausalViolation verdict)
+    ++ maybe "" (\difference -> " timing-difference: " ++ difference) (verdictTimingDifference verdict)
+    ++ case verdictInterfaceEvaluation verdict of
+      Just (RelationsNotEvaluated reason) -> " channel/causal relations not evaluated: " ++ reason
+      _ -> ""
     ++ tailsText (verdictChannelTolerances verdict)
 
 -- | The channels whose two sides differ in length, with the allowance each
@@ -561,7 +575,7 @@ channelToleranceJson tolerance = object
   ]
 
 verdictJson :: Verdict -> Value
-verdictJson verdict = object
+verdictJson verdict = object $
   [ ("schema", Number 1)
   , ("judge_version", toJSON judgeVersion)
   , ("suite", toJSON (verdictSuite verdict))
@@ -586,6 +600,14 @@ verdictJson verdict = object
   , ("causal_violation", maybe Null causalViolationJson (verdictCausalViolation verdict))
   , ("channel_tolerances", toJSON (map channelToleranceJson (verdictChannelTolerances verdict)))
   ]
+  ++ case verdictInterfaceEvaluation verdict of
+    Nothing -> []
+    Just evaluation ->
+      let status = case evaluation of
+            RelationsEvaluated -> object [("status", String "evaluated")]
+            RelationsNotEvaluated reason -> object [("status", String "not-evaluated"), ("reason", toJSON reason)]
+       in [ ("channel_evaluation", status), ("causal_evaluation", status)
+          , ("timing_difference", maybe Null toJSON (verdictTimingDifference verdict)) ]
 
 -- | Only @equal@ is a pass. A @no-verdict@ and a @not-run@ are never reported
 -- or exit-coded as one; @equal-up-to-milestone@ has its own code so a caller
