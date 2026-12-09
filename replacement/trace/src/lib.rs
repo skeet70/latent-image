@@ -147,6 +147,8 @@ pub enum Kind {
     CompletionTimeout = 9,
     Milestone = 10,
     KernelPost = 11,
+    /// A NAND command issuer refused a request the request layer did not stop: (command, detail).
+    StorageUntrusted = 12,
 }
 
 impl Kind {
@@ -163,6 +165,7 @@ impl Kind {
             9 => Kind::CompletionTimeout,
             10 => Kind::Milestone,
             11 => Kind::KernelPost,
+            12 => Kind::StorageUntrusted,
             _ => return None,
         })
     }
@@ -378,7 +381,14 @@ struct Status {
     unmasked_calls: AtomicU32,
     /// Census calls naming no table entry (`census_bit` refused them).
     census_rejected: AtomicU32,
-    reserved: [AtomicU32; 6],
+    /// NAND issuer-level refusals on this core (`storage_untrusted`); nonzero ends the session. The
+    /// first one's site, command word, detail word and clock follow.
+    storage_untrusted: AtomicU32,
+    storage_site: AtomicU32,
+    storage_command: AtomicU32,
+    storage_detail: AtomicU32,
+    storage_clock: AtomicU32,
+    reserved: [AtomicU32; 1],
 }
 
 #[repr(C)]
@@ -434,6 +444,11 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             pre_init_dropped: AtomicU32::new(0),
             unmasked_calls: AtomicU32::new(0),
             census_rejected: AtomicU32::new(0),
+            storage_untrusted: AtomicU32::new(0),
+            storage_site: AtomicU32::new(0),
+            storage_command: AtomicU32::new(0),
+            storage_detail: AtomicU32::new(0),
+            storage_clock: AtomicU32::new(0),
             reserved: zeros(),
         };
         const PANIC: PanicRecord = PanicRecord {
@@ -579,6 +594,23 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
 
     pub fn census_rejected(&self, core: usize) -> u32 { self.status[core % CORES].census_rejected.load(Ordering::Relaxed) }
 
+    /// Records a NAND issuer-level refusal on `core`: the first one's site, words and clock go to the
+    /// status block (count last), every one to the ring as a `StorageUntrusted` record.
+    pub fn storage_untrusted(&self, core: usize, clock: u32, site: u16, context: u8, command: u32, detail: u32) -> Placement {
+        let status = &self.status[core % CORES];
+        if status.storage_untrusted.load(Ordering::Relaxed) == 0 {
+            status.storage_site.store(site as u32, Ordering::Relaxed);
+            status.storage_command.store(command, Ordering::Relaxed);
+            status.storage_detail.store(detail, Ordering::Relaxed);
+            status.storage_clock.store(clock, Ordering::Relaxed);
+            fence(Ordering::Release);
+        }
+        saturating_increment(&status.storage_untrusted);
+        self.write(core, Record { clock, site, kind: Kind::StorageUntrusted as u8, context, words: [command, detail] })
+    }
+
+    pub fn storage_untrusted_count(&self, core: usize) -> u32 { self.status[core % CORES].storage_untrusted.load(Ordering::Relaxed) }
+
     /// Records milestone `id` and sets its bit in the core's milestone word.
     pub fn milestone(&self, core: usize, clock: u32, context: u8, id: u32, argument: u32) -> Placement {
         if id < 32 {
@@ -664,7 +696,8 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         for s in &self.status {
             for cell in [
                 &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.milestones,
-                &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.census_rejected,
+                &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.census_rejected, &s.storage_untrusted,
+                &s.storage_site, &s.storage_command, &s.storage_detail, &s.storage_clock,
             ] {
                 put(&word(cell));
             }
@@ -804,6 +837,15 @@ pub fn count(counter: u16) { on_core(|core| trace().count(core, counter)); }
 /// Sets the executing core's census bit for entry `index` of `table` in `set`; an owned dispatcher
 /// calls it just before entering that entry's nonzero stock word.
 pub fn dispatched(set: CensusSet, table: u16, index: u16) { on_core(|core| trace().dispatched(core, set, table, index)); }
+
+/// A NAND command issuer refused a program or erase that the request layer did not stop: storage is
+/// no longer trusted and the session ends. `command` and `detail` are the issuer's words.
+pub fn storage_untrusted(site: u16, command: u32, detail: u32) {
+    let context = mode_context();
+    on_core(|core| {
+        trace().storage_untrusted(core, clock(), site, context, command, detail);
+    });
+}
 
 /// Fills the executing core's panic record and writes a `Panic` record; the caller then spins.
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {

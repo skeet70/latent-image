@@ -96,13 +96,14 @@ parseHeader bytes = do
     names -> Left ("trace header differs from schema 1 in " ++ unwords names)
 
 data Status = Status
-  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls, censusRejected :: Word32 }
+  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls, censusRejected
+  , storageUntrusted, storageSite, storageCommand, storageDetail, storageClock :: Word32 }
   deriving (Eq, Show)
 
 -- | Both cores' status blocks from 0x80 bytes.
 parseStatuses :: B.ByteString -> [Status]
 parseStatuses bytes =
-  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9)
+  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14)
   | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * statusStride + 4 * i) ]
 
 data PanicRecord = PanicRecord
@@ -124,12 +125,12 @@ parseRecord bytes = Record (word32At bytes 0) (word16At bytes 4) (B.index bytes 
 
 data Kind
   = RetainedEnter | RetainedReturn | PeerPost | PeerRefused | PersistRefused | Halt | HeapRefusal | Panic
-  | CompletionTimeout | Milestone | KernelPost
+  | CompletionTimeout | Milestone | KernelPost | StorageUntrusted
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 kindFromByte :: Word8 -> Maybe Kind
 kindFromByte byte
-  | byte >= 1 && byte <= 11 = Just (toEnum (fromIntegral byte - 1))
+  | byte >= 1 && byte <= 12 = Just (toEnum (fromIntegral byte - 1))
   | otherwise = Nothing
 
 kindName :: Kind -> String
@@ -145,6 +146,7 @@ kindName kind = case kind of
   CompletionTimeout -> "completion-timeout"
   Milestone -> "milestone"
   KernelPost -> "kernel-post"
+  StorageUntrusted -> "storage-untrusted"
 
 lapOf :: Integer -> Word8
 lapOf index = fromIntegral ((index `div` fromIntegral wrapCapacity) .&. 1)
