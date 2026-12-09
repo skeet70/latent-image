@@ -139,6 +139,13 @@ merge a b = Row (nub (rowTargets a ++ rowTargets b)) False (nub (map quote (rowE
   where
     quote = T.replace "}" ">" . T.replace "{" "<"
 
+-- | A row's evidence: its sources' texts, or for a funnel row that many sources share, how many
+-- base rows' targets it unites (the table must stay under the stack tools' 1 MiB input cap).
+evidenceOf :: [T.Text] -> T.Text
+evidenceOf texts
+  | length texts <= 3 = T.intercalate " | " texts
+  | otherwise = T.pack ("C1's hooks moved the indirect transfers of " ++ show (length texts) ++ " base table sources to this funnel; its targets are their union (task43-transfer-map).")
+
 data Base = Base {baseSymbol :: String, basePosition :: Int, baseTotal :: Int, baseRow :: Row}
 
 main :: IO ()
@@ -169,7 +176,7 @@ main = do
               ( KM.fromList
                   ( [ ("symbol", String (T.pack symbol))
                     , ("targets", Array (V.fromList (rowTargets row)))
-                    , ("evidence", String (T.intercalate " | " (rowEvidence row)))
+                    , ("evidence", String (evidenceOf (rowEvidence row)))
                     ]
                       ++ ( if byOffset
                              then [("offset", Number (fromIntegral offset))]
@@ -257,7 +264,7 @@ place c1 baseDemangled placed (name, rows) = do
         )
     else do
       let found = c1Name : funnels c1 c1Name
-          moved = (foldr1 merge [(baseRow row) {rowEvidence = map (\text -> T.pack ("moved from " ++ name ++ ": ") <> T.replace "}" ">" (T.replace "{" "<" text)) (rowEvidence (baseRow row))} | row <- rows]) {rowLoads = False}
+          moved = (foldr1 merge [(baseRow row) {rowEvidence = [T.pack ("C1's hooks moved transfers of " ++ name ++ " here")]} | row <- rows]) {rowLoads = False}
           sites =
             [ (function, transfer, length (filter ((== snd transfer) . snd) (take index list)))
             | function <- found
