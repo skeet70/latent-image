@@ -48,6 +48,8 @@ writers =
   [ Writer 0x006a59b8 "power_pin_write_field" SerialBackup "serial backup field write: 0x6a59f4 -> 0x6a57e4 -> 0x6a5750, port channel 1 (bytes)"
   , Writer 0x006a6ddc "profile_sync_header" SerialBackup "bl 0x6a59b8 at 0x6a6e4c (bytes)"
   , Writer 0x006a7ea4 "profile_set_counter" SerialBackup "bl 0x6a6ddc at 0x6a7ef0 (bytes)"
+  , Writer 0x006a5ed0 "power_write_clock_counter" SerialBackup "fields 0xd, 9..0xc, 0xd, 0xe through bl 0x6a59b8 at 0x6a5f6c..0x6a5fcc (bytes)"
+  , Writer 0x006a5c08 "power_pin_write_f0" SerialBackup "bl 0x6a59b8 at 0x6a5c34..0x6a5c8c (bytes)"
   , Writer 0x006a86c4 "metadata_refresh_if_changed" Nand ("custom-block refresh, record_append_request (" ++ decomp ++ ", tu_006a7974.c:518)")
   , Writer 0x006ac7d4 "record_append_request" Nand "stock record store append entry (record_store_carrier .entry_append)"
   , Writer 0x006ac984 "record_wrapper_rotate_all" Nand "stock record store erase-all entry (record_store_carrier .entry_erase_all)"
