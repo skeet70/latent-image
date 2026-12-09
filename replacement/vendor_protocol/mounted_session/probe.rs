@@ -5,6 +5,7 @@ use xm1_develop_save::SaveRequest;
 use xm1_save_file_machine::machine::{SaveSessionError, WorkerCompletion};
 use xm1_save_portable::{contract::{DescriptorBank, RawStatus, StorageVariant}, session::SessionError};
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, ModeChange, NumberPair, NumberProfile, NumberedSaveOwner, NumberedSaveState, NumberingError, SectorSaveError, SelectedPath,
+    PreparedMember, PreparedMemberOutcome, PreparedPairState,
     capture_save::{CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, CaptureTransaction, LeaseDisposition, ProducerCompletion},
     frame_number_delivery::{Admission, CaptureInspection, CaptureInspectionOutcome, DeliveryOutcome, FrameNumberApplication, PickerOpen, PickerPolicy, SelectionOutcome}};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, mirror::{BackupKey, NumberField, NumberFieldOutcome, HEADER_BYTES}};
@@ -16,7 +17,7 @@ use xm1_vendor_protocol::{
     filesystem_runtime::{HostVolume, SectorIo},
     filesystem_worker::{FileCompletion, PlaybackDispatchOwner, SectorFileWorker, WorkerReply, completion::{ClientStatus, RawStatus as FileStatus, translate}},
     media_parser::{MediaError, PlaybackReadError},
-    playback_browse::{BrowseError, DcfObjectKey, Direction, ObjectProtection, PhotoReadOperation, PhotoSource, PlaybackBrowse, ProtectionOutcome},
+    playback_browse::{BrowseError, DcfError, DcfObjectKey, Direction, ObjectProtection, PhotoReadOperation, PhotoSource, PlaybackBrowse, ProtectionOutcome},
 };
 #[path = "../save_fixture_support.rs"]
 mod save_fixture_support;
@@ -593,6 +594,141 @@ fn capture_inspection<I: SectorIo>(settings: &mut Storage<'_>, worker: &mut Sect
     settings::report_header(settings, &reports, 6);
 }
 
+fn assert_pair_member_written(member: &PreparedMemberOutcome<'_>, expected: &str) {
+    assert_eq!(member.result, Ok(0));
+    assert_eq!(member.session.saved_path(), Some(expected));
+    assert_eq!(member.session.result(), Some(0));
+    assert!(matches!(member.session.last_completion(), Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+    assert!(!member.session.registered() && member.session.handle().is_none());
+}
+
+fn read_completed_pair<I: SectorIo>(application: &mut FrameNumberApplication<'_, '_, I>, issuer: &PlaybackDispatchOwner,
+    primary: &Frame, raw: &[u8], preview: &Frame) {
+    let mut play = application.photo_playback().unwrap();
+    let selected = play.current().unwrap().unwrap();
+    assert_eq!(selected.key, DcfObjectKey::new(100, 4).unwrap());
+    assert_eq!((selected.members, selected.readable_members), (2, 2));
+    let jpg = MediaPath::parse("A:/DCIM/100_FUJI/DSCF0004.JPG").unwrap();
+    let raf = MediaPath::parse("A:/DCIM/100_FUJI/DSCF0004.RAF").unwrap();
+    let mut members = Vec::new();
+    play.visit_members(|path, _, format| {
+        assert!(format.is_some());
+        members.push(path);
+    }).unwrap();
+    assert_eq!(members.len(), 2);
+    assert!(members.contains(&jpg) && members.contains(&raf));
+    for (path, name, source, expected, dimensions) in [
+        (&jpg, "DSCF0004.JPG", PhotoSource::Full, primary.bytes.as_slice(), primary.dimensions),
+        (&raf, "DSCF0004.RAF", PhotoSource::Full, raw, preview.dimensions),
+        (&raf, "DSCF0004.RAF", PhotoSource::Embedded, preview.bytes.as_slice(), preview.dimensions),
+    ] {
+        let mut at = 0;
+        let mut scratch = [0xa5; 777];
+        let received = play.consume_member(path, issuer, source, &mut scratch, |_| true, |bytes| {
+            assert_eq!(bytes, &expected[at..at + bytes.len()]);
+            at += bytes.len();
+        }).unwrap();
+        assert_eq!(received.entry.name, EntryName::parse(name).unwrap());
+        assert_eq!((received.bytes as usize, at), (expected.len(), expected.len()));
+        assert_eq!((received.information.image_width, received.information.image_height), dimensions);
+    }
+    let newer = MediaPath::parse("A:/DCIM/100_FUJI/DSCF0005.JPG").unwrap();
+    assert_eq!(play.consume_member(&newer, issuer, PhotoSource::Full, &mut [0; 64],
+        |_| panic!("unselected newer member must not post a reader operation"),
+        |_| panic!("unselected newer member must not stream")), Err(BrowseError::Dcf(DcfError::NotPhotoMember)));
+    assert_eq!(play.current().unwrap(), Some(selected));
+}
+
+fn prepared_member<'s, 'c>(buffers: &'s [&'s [u8]], context: &'c mut PreparedFrame) -> PreparedMember<'s, 'c, PreparedFrame> {
+    PreparedMember { buffers, context, variant: StorageVariant::Direct, cached_status: RawStatus(2) }
+}
+
+fn pair_playback(settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, FailingVolume<'_, '_>>,
+    preview: &Frame, primary: &Frame, raw: &[u8], failure_raw: &[u8]) {
+    let mut application = settings::frame_application(worker, settings);
+    let issuer = PlaybackDispatchOwner::new();
+    {
+        let mut play = application.photo_playback().unwrap();
+        assert_eq!(play.current().unwrap().unwrap().key, DcfObjectKey::new(100, 3).unwrap());
+        assert_eq!(play.step(Direction::Previous).unwrap().unwrap().key, DcfObjectKey::new(100, 2).unwrap());
+        assert_eq!(play.step(Direction::Previous).unwrap().unwrap().key, DcfObjectKey::new(100, 1).unwrap());
+    }
+    let mut reports = Vec::new();
+    let mut profile = HeaderNumberProfile::new(settings.backend(), |field, outcome| reports.push((field, outcome)));
+    assert_eq!(profile.read(drive()), NumberPair { directory: 100, file: 3 });
+    let primary_buffers: Vec<_> = primary.bytes.chunks(4096).collect();
+    let newer_buffers: Vec<_> = preview.bytes.chunks(4096).collect();
+    let raw_buffers: Vec<_> = raw.chunks(4096).collect();
+    let failure_buffers: Vec<_> = failure_raw.chunks(4096).collect();
+    let no_report = |report| panic!("unexpected media report {report:?}");
+    // No PLAY entry between B and C: a successful first close is not a complete group.
+    for number in [4, 5] {
+        let selected = application.numbering_owner(&mut profile).select().unwrap();
+        assert_eq!(selected.pair(), NumberPair { directory: 100, file: number });
+        let mut jpg_context = PreparedFrame::new(false);
+        let mut raf_context = PreparedFrame::raw(true, number == 5);
+        let jpg_buffers = if number == 4 { &primary_buffers } else { &newer_buffers };
+        let outcome = application.save_prepared_pair(&mut profile, &selected, prepared_member(jpg_buffers, &mut jpg_context),
+            prepared_member(&raw_buffers, &mut raf_context), no_report).unwrap();
+        assert_eq!(outcome.pair, selected.pair());
+        assert_pair_member_written(&outcome.primary, &format!("A:/DCIM/100_FUJI/DSCF{number:04}.JPG"));
+        let raw_member = outcome.raw.as_ref().unwrap();
+        assert_eq!((jpg_context.admission_attempts, raf_context.admission_attempts), (1, 1));
+        if number == 4 {
+            assert_eq!(outcome.state, PreparedPairState::Complete);
+            assert_pair_member_written(raw_member, "A:/DCIM/100_FUJI/DSCF0004.RAF");
+        } else {
+            assert_eq!(outcome.state, PreparedPairState::Incomplete);
+            assert_eq!(raw_member.result, Ok(0));
+            assert!(raw_member.session.saved_path().is_none() && raw_member.session.resolved_path().is_none());
+            assert!(!raw_member.session.registered() && raw_member.session.handle().is_none());
+        }
+    }
+    assert_eq!(profile.read(drive()), NumberPair { directory: 100, file: 5 });
+    read_completed_pair(&mut application, &issuer, primary, raw, preview);
+    read_completed_pair(&mut application, &issuer, primary, raw, preview);
+    println!("PLAY retained complete pair 100-0004 rather than old cursor 100-0001 or newer incomplete 100-0005; both full members and RAF embedded preview exact");
+    // Preflight refusal has no prepared-member admission and cannot reseed.
+    let selected = application.numbering_owner(&mut profile).select().unwrap();
+    assert_eq!(selected.pair(), NumberPair { directory: 100, file: 6 });
+    let invalid: &[&[u8]] = &[&[]];
+    let mut jpg_context = PreparedFrame::new(false);
+    let mut raf_context = PreparedFrame::raw(true, false);
+    assert!(matches!(application.save_prepared_pair(&mut profile, &selected, prepared_member(&primary_buffers, &mut jpg_context),
+        prepared_member(invalid, &mut raf_context), no_report), Err(NumberingError::InvalidScatter)));
+    assert_eq!((jpg_context.admission_attempts, raf_context.admission_attempts), (0, 0));
+    assert_eq!(profile.read(drive()), NumberPair { directory: 100, file: 5 });
+    read_completed_pair(&mut application, &issuer, primary, raw, preview);
+    let selected = application.numbering_owner(&mut profile).select().unwrap();
+    assert_eq!(selected.pair(), NumberPair { directory: 100, file: 6 });
+    let mut jpg_context = PreparedFrame::new(false);
+    let mut raf_context = PreparedFrame::raw(true, false);
+    let outcome = application.save_prepared_pair(&mut profile, &selected, prepared_member(&newer_buffers, &mut jpg_context),
+        prepared_member(&failure_buffers, &mut raf_context), no_report).unwrap();
+    assert_eq!(outcome.state, PreparedPairState::Outstanding);
+    assert_eq!((jpg_context.admission_attempts, raf_context.admission_attempts), (1, 1));
+    assert_pair_member_written(&outcome.primary, "A:/DCIM/100_FUJI/DSCF0006.JPG");
+    let member = outcome.raw.as_ref().unwrap();
+    assert_eq!(member.result, Err(SessionError::Machine(SaveSessionError::Worker(SectorSaveError::ReleaseUnavailable))));
+    assert_eq!(member.session.saved_path(), None);
+    assert_eq!(member.session.resolved_path(), Some("A:/DCIM/100_FUJI/DSCF0006.RAF"));
+    assert!(matches!(member.session.last_completion(), Some(WorkerCompletion::Written(reply)) if reply.status != 0 && reply.value == 512));
+    assert!(member.session.registered());
+    let handle = member.session.handle().unwrap();
+    assert_eq!(application.numbering_owner(&mut profile).select(), Err(NumberingError::OutstandingSave));
+    assert_eq!(profile.read(drive()), NumberPair { directory: 100, file: 6 });
+    read_completed_pair(&mut application, &issuer, primary, raw, preview);
+    drop(application);
+    assert_eq!(worker.stat(handle).unwrap().position, 512);
+    assert!(worker.catalog().io().refused);
+    drop(profile);
+    assert_eq!(fields(&reports), [NumberField::Directory(100), NumberField::File(4),
+        NumberField::Directory(100), NumberField::File(5), NumberField::Directory(100), NumberField::File(6)]);
+    assert!(reports.iter().all(|&(_, outcome)| outcome.accepted()));
+    settings::report_header(settings, &reports, 6);
+    println!("PLAY retained 100-0004 across invalid preflight and newer 100-0006 RAW short write; 512-byte live handle, registration, allocation refusal");
+}
+
 fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut SectorFileWorker<'_, I>, frame: &Frame) {
     use FrameNumber::{Continuous, Renew};
     use Admission::{Accepted, Rejected};
@@ -721,8 +857,8 @@ fn frame_number<I: SectorIo>(op: &str, settings: &mut Storage<'_>, worker: &mut 
 
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert_eq!(args.len(), 8);
     let op = args[0].as_str();
+    assert_eq!(args.len(), if op == "pair-playback" { 10 } else { 8 });
     let mut image = regular_file(&args[1]);
     assert_eq!(image.len(), 16 * 1024 * 1024);
     let first = Frame::read(&args[6], 320, 240);
@@ -742,6 +878,21 @@ fn main() {
         let catalog = mount_fat16(&mut volume, accessible, drive()).unwrap();
         let mut worker = SectorFileWorker::new(catalog).unwrap();
         blocked(&mut settings, &mut worker, &first, &second, &args[5]);
+        return;
+    }
+    if op == "pair-playback" {
+        let raw = regular_file(&args[8]);
+        let failure_raw = regular_file(&args[9]);
+        assert!(raw.len() > 1024 && failure_raw.len() > 1024);
+        assert_ne!(&raw[..512], &failure_raw[..512]);
+        assert_ne!(&raw[512..1024], &failure_raw[512..1024]);
+        let mut volume = FailingVolume { medium: HostVolume::adopt(&mut image, 512).unwrap(),
+            first: &failure_raw[..512], second: &failure_raw[512..1024], seen_first: false, refused: false, activity: [0; 3] };
+        let catalog = mount_fat16(&mut volume, accessible, drive()).unwrap();
+        let mut worker = SectorFileWorker::new(catalog).unwrap();
+        pair_playback(&mut settings, &mut worker, &first, &second, &raw, &failure_raw);
+        settings::retain(&mut settings, &args[4]);
+        write_new(&args[2], &image);
         return;
     }
     {

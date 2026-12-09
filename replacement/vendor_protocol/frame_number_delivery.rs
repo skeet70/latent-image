@@ -1,7 +1,8 @@
 //! Mounted ordinary FRAME NO confirmation and independent configuration
 //! admission. Stock menu eligibility and transport remain separate.
 
-use super::{FrameNumber, ModeChange, NumberedSaveOwner, NumberedSaveState, NumberingError, NumberProfile};
+use super::{FrameNumber, ModeChange, NumberedSaveOwner, NumberedSaveState, NumberingError, NumberProfile,
+    PreparedMember, PreparedPairOutcome, PreparedPairState, SelectedPath};
 use super::capture_save::{CaptureError, CaptureSaveObservation, CaptureTransaction};
 use menu_value::{self as value, ChoiceCode, PropertyId, RowToken, ValueTables};
 use ordinary_picker::{self as controller, picker, ImageConfigurationPort, ValuePost};
@@ -175,11 +176,28 @@ impl<'w, 'a, I: SectorIo> FrameNumberApplication<'w, 'a, I> {
     ) -> Result<CaptureSaveObservation, CaptureError> {
         let capture = transaction.save(&mut self.numbering_owner(profile), context, report, cached_status)?;
         if let Some(saved) = Self::completed_path(&capture) {
-            // The numbered save constructs its closed path from the validated reserve.
-            let path = MediaPath::parse(saved.as_str()).expect("numbered saved path");
-            self.playback_key = Some(DcfObjectKey::from_photo_path(&path).expect("numbered DCF photo path"));
+            self.remember_saved_path(saved.as_str());
         }
         Ok(capture)
+    }
+
+    /// Only a completed prepared group becomes the next PLAY selection. A
+    /// written primary of an incomplete group does not displace the prior key.
+    pub fn save_prepared_pair<'s, P: NumberProfile, C1: Services + SessionContext, C2: Services + SessionContext,
+        R: FnMut(MediaReport)>(&mut self, profile: &mut P, selected: &'s SelectedPath,
+        primary: PreparedMember<'s, '_, C1>, raw: PreparedMember<'s, '_, C2>, report: R,
+    ) -> Result<PreparedPairOutcome<'s>, NumberingError> {
+        let outcome = self.numbering_owner(profile).save_prepared_pair(selected, primary, raw, report)?;
+        if outcome.state == PreparedPairState::Complete {
+            self.remember_saved_path(outcome.primary.session.saved_path().expect("complete prepared primary path"));
+        }
+        Ok(outcome)
+    }
+
+    fn remember_saved_path(&mut self, saved: &str) {
+        // The numbered save constructs its closed path from the validated reserve.
+        let path = MediaPath::parse(saved).expect("numbered saved path");
+        self.playback_key = Some(DcfObjectKey::from_photo_path(&path).expect("numbered DCF photo path"));
     }
 
     /// Explicit post-save inspection on this mount. A reader refusal is not a
