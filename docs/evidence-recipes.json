@@ -11950,5 +11950,38 @@
       {"name":"value_tests","path":"private-data/scratch/StockApplicationSource/runs/20261208T191016Z-image-size-visit-composed/result/summary.log","operation":"decimal-between","prefix":"test tests::image_size_restore_preserves_stored_alias_and_projects_effective_cells ... ok\ntest result: ok. ","suffix":" passed; 0 failed","expected":11},
       {"name":"sector_tests","path":"private-data/scratch/StockApplicationSource/runs/20261208T191016Z-image-size-visit-composed/result/summary.log","operation":"decimal-between","prefix":"running 5 tests\ntest result: ok. ","suffix":" passed; 0 failed","expected":5}
     ]
+  },
+  {
+    "id": "E-RENDER-PORTABLE-GRAPHICS-OWNER",
+    "claim": "The independent and composed portable host builds {{direct_verdict}} and {{composed_verdict}}; each ran {{context_tests}} GraphicsContext, {{publisher_tests}} Publisher and {{resource_tests}} resource-bridge tests. GraphicsContext inspects installed publishers immutably, refuses pre-used or closed publishers and admits only exact live batch members for drawing or submission. The composed host fixture sends the actual CommandBuffer::compose_menu output and a separate Stage3 draw list to the explicit external DrawBackend, which checks the independent expected command order and fills each exact borrowed RGBA extent with distinguishable deterministic bytes and boundary sentinels. A missing list cannot draw; second-member draw refusal cancels both unpublished reservations without leaving a queued frame; retry renders both members before publication. Separate transport verifies the entire supplied output bytes. The first accepted member is submitted once; the second definite rejection permits its own retry (two calls, the retry uncertain), while neither accepted nor uncertain submission can replay. Acknowledgment of only one surface does not complete the pair; wrong-surface and stale reopened-context events refuse even at equal sequence. Matching acknowledgments complete the paired batch individually and one-shot; close discards batch completion, cancels rejected/unsubmitted members, and keeps accepted/uncertain or scanning backing pinned until its own corresponding detach. Releasing each held surface returns its exact backing bytes; all twelve admitted fresh buffer tokens can also close with no transport obligation.",
+    "scope": "Host-only portable render command, external backend and ownership composition at {{direct_commit}}; independent and composed worktrees checked the identical commit ({{composed_commit}}). Both builds have null firmware identity. The menu view and secondary draw list, deterministic draw bytes, submission outcomes and matching presentation/detach events are explicitly fixture-supplied, not measured device or rendered menu pixels. No production stage-0 or task-73 caller migration, real screen/renderer, vector-engine or rasterizer replacement, linked/native qualification, model/physical latch, target execution, hardware or camera claim. The historical R1 and composed render pairs retain their earlier scope.",
+    "notes": "The external issuer owns ContextId uniqueness while any old event could arrive. Drawing failure is atomic for publication only; recycled bytes or external drawing side effects are not rolled back. Successful drawing must supply complete surface content. Transport acceptance and a returned guest commit do not acknowledge presentation or detach. The portable context is not yet the live production UI owner; actual backend, resource coverage, caller closure and corresponding display events remain separate prerequisites.",
+    "camera_state_change": "none",
+    "artifacts": [
+      "private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/build.log",
+      "private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/context-tests.log",
+      "private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/publisher-tests.log",
+      "private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/resource-bridge-tests.log",
+      "private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/verdict.json",
+      "private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/build.log",
+      "private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/context_tests--.log",
+      "private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/publisher_tests--.log",
+      "private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/resources--bridge_tests--.log",
+      "private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/verdict.json"
+    ],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"composed_firmware_sha256","path":"private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"direct_verdict","path":"private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"composed_verdict","path":"private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"direct_commit","path":"private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/run.json","pointer":["commit"],"expected":"03d213c055c02fab7c0da37862ca6927f525ca39"},
+      {"name":"composed_commit","path":"private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/run.json","pointer":["commit"],"expected":"03d213c055c02fab7c0da37862ca6927f525ca39"},
+      {"name":"context_tests","path":"private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/context-tests.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":6},
+      {"name":"publisher_tests","path":"private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/publisher-tests.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":10},
+      {"name":"resource_tests","path":"private-data/scratch/GraphicsOwner/runs/20261209T012631Z-graphics-context-owner-clean/result/resource-bridge-tests.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":2},
+      {"name":"composed_context_tests","path":"private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/context_tests--.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":6},
+      {"name":"composed_publisher_tests","path":"private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/publisher_tests--.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":10},
+      {"name":"composed_resource_tests","path":"private-data/scratch/StockApplicationSource/runs/20261209T012722Z-graphics-owner-composed/result/resources--bridge_tests--.log","operation":"decimal-between","prefix":"test result: ok. ","suffix":" passed; 0 failed","expected":2}
+    ]
   }
 ]
