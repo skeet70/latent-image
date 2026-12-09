@@ -47,26 +47,28 @@ main = do
     _ -> die "usage: body-scenario-tests RUN_DOCUMENT"
   canonical <- either die pure =<< eitherDecodeFileStrict path
   (declared, _) <- maybe (die "the run document lacks serial_spi1's clocked endpoint") pure (endpoint canonical)
-  let header = bodyBHeader
-      exported = Backup [(a, if a >= 0x50 && a <= 0x5f then header !! (a - 0x50) else fromIntegral v) | (a, v) <- declared] 845000000
-      expected = [(a, if a == 0x60 then fromIntegral bodyBBootStatus else fromIntegral v) | (a, v) <- backupRegisters exported]
-  results <- case (c1BodyRunDocument exported canonical, lensDetectDeasserted canonical) of
-    (Right scenario, Right _) -> sequence
-      [ expect "the endpoint carries every exported register, with body B's boot status at 0x60"
-          (fmap fst (endpoint scenario) == Just expected)
+  let made = [0x00, 0x00, 0x64, 0x00, 0xd0, 0x07, 0x00, 0xff, 0x00, 0x80, 0x00, 0x07, 0x00, 0x00, 0xaa, 0x95]
+      withHeader header = [(a, if a >= 0x50 && a <= 0x5f then header !! (a - 0x50) else fromIntegral v) | (a, v) <- declared]
+      exported = Backup (withHeader made) 845000000
+      expected header = [(a, if a == 0x60 then fromIntegral bodyBBootStatus else fromIntegral v) | (a, v) <- withHeader header]
+  results <- case (c1BodyRunDocument BodyBHeader exported canonical, c1BodyRunDocument StockMadeHeader exported canonical) of
+    (Right scenario, Right control) -> sequence
+      [ expect "the scenario carries body B's header over the exported registers, with body B's boot status at 0x60"
+          (fmap fst (endpoint scenario) == Just (expected bodyBHeader))
+      , expect "the control carries the exported header" (fmap fst (endpoint control) == Just (expected made))
       , expect "the clock starts at the exported counter" (fmap snd (endpoint scenario) == Just 845000000)
       , expect "the lens-detect input is deasserted" (isLeft (lensDetectDeasserted scenario))
       , expect "a backup missing a declared register is refused"
-          (isLeft (c1BodyRunDocument exported {backupRegisters = drop 1 (backupRegisters exported)} canonical))
-      , expect "an invalid header is refused"
-          (isLeft (c1BodyRunDocument exported {backupRegisters = [(a, if a == 0x5f then 0 else v) | (a, v) <- backupRegisters exported]} canonical))
+          (isLeft (c1BodyRunDocument BodyBHeader exported {backupRegisters = drop 1 (backupRegisters exported)} canonical))
+      , expect "an invalid exported header is refused for the control"
+          (isLeft (c1BodyRunDocument StockMadeHeader exported {backupRegisters = [(a, if a == 0x5f then 0 else v) | (a, v) <- backupRegisters exported]} canonical))
       , expect "a counter calendar_validate_fields would reset (year 51) is refused"
-          (isLeft (c1BodyRunDocument exported {backupSeconds = 1609459200} canonical))
+          (isLeft (c1BodyRunDocument BodyBHeader exported {backupSeconds = 1609459200} canonical))
       , expect "the canonical clock counter is year 26 and stock's default date counter year 13"
           (clockYear 845000000 == 26 && clockYear 0x1874e380 == 13)
       , expect "body B's header has the date-set flag; stock's default header does not"
           (dateSet bodyBHeader && headerValid defaultHeader && not (dateSet defaultHeader))
       ]
     (Left problem, _) -> (: []) <$> expect ("the scenario applies: " ++ problem) False
-    (_, Left problem) -> (: []) <$> expect ("the lens input applies: " ++ problem) False
+    (_, Left problem) -> (: []) <$> expect ("the control applies: " ++ problem) False
   unless (and results) exitFailure

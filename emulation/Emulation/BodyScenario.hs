@@ -20,6 +20,8 @@ module Emulation.BodyScenario
   , backupHeader
   , bodyBHeader
   , bodyBBootStatus
+  , HeaderSource (..)
+  , scenarioHeader
   , scenarioElements
   , withBackup
   , c1BodyRunDocument
@@ -45,6 +47,8 @@ data Provenance
   -- ^ produced by stock in the emulator from declared inputs; how
   | Assumption String
   -- ^ no body read; why this value
+  | Identity String
+  -- ^ the same bytes the camera session uses; which input
   deriving (Eq, Show)
 
 data Element = Element
@@ -79,9 +83,21 @@ backupHeader :: Backup -> [Word8]
 backupHeader backup = [value | address <- [0x50 .. 0x5f], (a, value) <- backupRegisters backup, a == address]
 
 -- | Body B's backup-device header as stock's boot copy at @0x400a00d0@ held it in an ordinary cardless boot after a
--- power-switch off (E-BODY-B-FIDELITY-BOOT-INPUTS-150): the comparison for the stock-made header.
+-- power-switch off (E-BODY-B-FIDELITY-BOOT-INPUTS-150). Stale: its file and folder counters (bytes 0..3) have moved
+-- with the shots taken since; the LW1 re-run's header windows replace it.
 bodyBHeader :: [Word8]
 bodyBHeader = [0xa4, 0x17, 0x74, 0x00, 0xd0, 0x07, 0x01, 0xff, 0x00, 0x80, 0x01, 0x07, 0x00, 0x00, 0xaa, 0xc8]
+
+-- | Which header the scenario's backup carries: body B's read (the scenario), or the one stock wrote in the make run
+-- (the control).
+data HeaderSource = BodyBHeader | StockMadeHeader
+  deriving (Eq, Show)
+
+-- | The exported backup with its header registers (@0x50..0x5f@) from the chosen source.
+scenarioHeader :: HeaderSource -> Backup -> Backup
+scenarioHeader StockMadeHeader backup = backup
+scenarioHeader BodyBHeader backup =
+  backup {backupRegisters = [(a, if a >= 0x50 && a <= 0x5f then bodyBHeader !! (a - 0x50) else v) | (a, v) <- backupRegisters backup]}
 
 -- | The companion boot status the same boot read at @0x400a00c0@: @0x12@ after an ordinary power-off.
 bodyBBootStatus :: Word8
@@ -99,26 +115,33 @@ clockYear seconds = let days = seconds `div` 86400 in 4 * (days `div` 1461) + mi
   where
     yearInCycle day | day < 366 = 0 | otherwise = 1 + (day - 366) `div` 365
 
-scenarioElements :: Backup -> [Element]
-scenarioElements backup =
+-- | Elements of the scenario whose backup carries @header@'s header and whose card is @card@ (what the image is and
+-- where it comes from); @made@ is the make run's export.
+scenarioElements :: HeaderSource -> (String, Provenance) -> Backup -> [Element]
+scenarioElements header (cardValue, cardSource) made =
   [ Element "settings NAND" "stock 1.50 first start on the stored-f7=1 adjustment NAND, committed at POWER OFF (nand-export)"
       (EmulatorDerived "stock writes its own settings; body B's settings area was not imaged, so values other than language and date are stock's first-start defaults")
   , Element "language" "ENGLISH, picked on stock's START MENU (Up x12 from 日本語, OK)"
       (Assumption "body B's language setting is unread")
-  , Element "backup header (companion 0x50..0x5f)" (hexBytes (backupHeader backup) ++ "; body B: " ++ hexBytes bodyBHeader)
-      (EmulatorDerived "stock's own header writes through first start, the date entry and POWER OFF (backup-export); body B's read (E-BODY-B-FIDELITY-BOOT-INPUTS-150) is the comparison")
-  , Element "date-set flag (header byte 11 bit 0; profile setting 2, 0x0096cc6f bit 0)" (if dateSet (backupHeader backup) then "set" else "clear")
-      (EmulatorDerived "stock sets it when its date screen is answered")
-  , Element "clock counter (companion 0x41..0x44)" (show (backupSeconds backup) ++ " s from 2000-01-01, year " ++ show (2000 + clockYear (backupSeconds backup)) ++ ", advancing at the run document's tick rate")
+  , case header of
+      BodyBHeader -> Element "backup header (companion 0x50..0x5f)" (hexBytes bodyBHeader)
+        (BodyRead "E-BODY-B-FIDELITY-BOOT-INPUTS-150 (0x400a00d0, ordinary cardless boot, 2026-12-05); stale: the counters (bytes 0..3) moved with shots to 2026-12-08, refreshed from the LW1 re-run's header windows")
+      StockMadeHeader -> Element "backup header (companion 0x50..0x5f), control" (hexBytes (backupHeader made))
+        (EmulatorDerived "stock's own header writes through first start, the date entry and POWER OFF (backup-export)")
+  , Element "control header (stock-made)" (hexBytes (backupHeader made))
+      (EmulatorDerived "the make run's backup-export; boot it with --control-header to compare against body B's")
+  , Element "date-set flag (header byte 11 bit 0; profile setting 2, 0x0096cc6f bit 0)" (if dateSet chosen then "set" else "clear")
+      (if header == BodyBHeader then BodyRead "byte 11 = 0x07 in E-BODY-B-FIDELITY-BOOT-INPUTS-150" else EmulatorDerived "stock sets it when its date screen is answered")
+  , Element "clock counter (companion 0x41..0x44)" (show (backupSeconds made) ++ " s from 2000-01-01, year " ++ show (2000 + clockYear (backupSeconds made)) ++ ", advancing at the run document's tick rate")
       (EmulatorDerived "2026-12-09 00:00 entered on stock's date screen, counted by the companion clock to POWER OFF; body B's counter is unread")
   , Element "companion boot status (0x60)" (hexBytes [bodyBBootStatus])
       (BodyRead "E-BODY-B-FIDELITY-BOOT-INPUTS-150 (0x400a00c0); 0x12 follows an ordinary power-off (E-BOOT-REASON-CORRELATION-150)")
   , Element "lens detect (GPIO port 0 bit 4)" "deasserted (port-0 input 0xe7c)"
       (Assumption "the C1 run condition is no lens mounted; LW1 read 0x009504d4 = 0 once with no lens, and the line's level with no lens is unread (widened LW1 reads 0x00828230)")
-  , Element "SD card" "issue-117 fixture DSCF3095-DCIM.img with DSCF3095.JPG copied to DCIM/963_FUJI/DSCF3096.JPG"
-      (Assumption "C1 runs on the prepared expendable card, not this one; a FAT card with two stock JPEGs and no firmware-update file stands in")
+  , Element "SD card" cardValue cardSource
   ]
   where
+    chosen = backupHeader (scenarioHeader header made)
     hexBytes = unwords . map hexByte
     hexByte byte = let (high, low) = byte `divMod` 16 in [digit high, digit low]
     digit value = "0123456789abcdef" !! fromIntegral value
@@ -173,6 +196,7 @@ withBackup backup status document
       Just (Array items) -> Right items
       _ -> Left ("run document lacks array " ++ show key)
 
--- | C1's scenario run document: lens detect deasserted, the stock-made backup, and body B's boot status.
-c1BodyRunDocument :: Backup -> Value -> Either String Value
-c1BodyRunDocument backup document = lensDetectDeasserted document >>= withBackup backup bodyBBootStatus
+-- | C1's scenario run document: lens detect deasserted, the stock-made backup with @header@'s header, and body B's
+-- boot status.
+c1BodyRunDocument :: HeaderSource -> Backup -> Value -> Either String Value
+c1BodyRunDocument header backup document = lensDetectDeasserted document >>= withBackup (scenarioHeader header backup) bodyBBootStatus
