@@ -108,7 +108,7 @@ impl CloseDiagnostics {
         writeln!(output, "clock=none retained={} dropped={} complete={}", self.retained, self.dropped, self.dropped == 0).unwrap();
         for (index, event) in self.events[..self.retained].iter().enumerate() {
             let event = event.unwrap();
-            write!(output, "owner=1 operation={} ", index + 1).unwrap();
+            write!(output, "owner=1 operation=1 seq={} ", index + 1).unwrap();
             match event.observation {
                 CloseObservation::Begin(outcome) => write!(output, "begin {outcome:?}").unwrap(),
                 CloseObservation::Dispatch(outcome) => write!(output, "dispatch {outcome:?}").unwrap(),
@@ -1111,7 +1111,7 @@ fn close(args: &[String]) {
     let extra_refused = scenario == "extra-refused";
     let post_refused = matches!(scenario, "post-refused" | "wire-post-refused");
     let wire = scenario.starts_with("wire-");
-    assert!(diagnostics.is_none() || !wire);
+    assert!(diagnostics.is_none() || matches!(scenario, "output-deferred" | "ack-refused"));
     let mut image = regular_file(&args[2]);
     assert_eq!(image.len(), 16 * 1024 * 1024);
     let jpeg = regular_file(&args[3]);

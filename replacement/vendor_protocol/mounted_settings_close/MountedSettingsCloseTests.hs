@@ -166,14 +166,14 @@ verifyDiagnostics root scenario mode endpoints = do
       tracePath = stem mode ++ "-close-trace"
       expected = case scenario of
         "output-deferred" ->
-          [ "owner=1 operation=1 begin Published Saving"
-          , "owner=1 operation=2 dispatch Deferred Saving"
-          , "owner=1 operation=3 dispatch Published Saving"
-          , "owner=1 operation=4 delivery Consumed Waiting"
+          [ "owner=1 operation=1 seq=1 begin Published Saving"
+          , "owner=1 operation=1 seq=2 dispatch Deferred Saving"
+          , "owner=1 operation=1 seq=3 dispatch Published Saving"
+          , "owner=1 operation=1 seq=4 delivery Consumed Waiting"
           ]
         "ack-refused" ->
-          [ "owner=1 operation=1 begin Published Saving"
-          , "owner=1 operation=2 dispatch PublicationRefused Saving"
+          [ "owner=1 operation=1 seq=1 begin Published Saving"
+          , "owner=1 operation=1 seq=2 dispatch PublicationRefused Saving"
           ]
         _ -> []
   case mode of
@@ -296,10 +296,17 @@ main = do
         unresolvedMedium = root </> "unresolved-medium"
         unresolvedHeader = root </> "unresolved-header"
         unresolvedExtra = root </> "unresolved-extra"
-    putStr =<< runTool probe ["close", "retirement-unresolved", original, fullJpeg, seed, prior, unresolvedCard, unresolvedMedium,
-                             unresolvedHeader, extraIn, unresolvedExtra, ffmpeg, rgb]
-    forM_ [unresolvedCard, unresolvedMedium, unresolvedHeader, unresolvedExtra] $ \output ->
+        unresolvedArgs = ["close", "retirement-unresolved", original, fullJpeg, seed, prior, unresolvedCard, unresolvedMedium,
+                          unresolvedHeader, extraIn, unresolvedExtra, ffmpeg, rgb]
+        unresolvedOutputs = [unresolvedCard, unresolvedMedium, unresolvedHeader, unresolvedExtra]
+        unsupportedTrace = root </> "unresolved-close-trace"
+    putStr =<< runTool probe unresolvedArgs
+    forM_ unresolvedOutputs $ \output ->
       check "unresolved mounted retirement does not produce a Close output" . not =<< doesPathExist output
+    (unsupported, _, _) <- readCreateProcessWithExitCode (proc probe (unresolvedArgs ++ diagnosticArgs On unsupportedTrace)) ""
+    check "diagnostics outside admitted Close cases explicitly refuses" (unsupported /= ExitSuccess)
+    forM_ (unsupportedTrace : unresolvedOutputs) $ \output ->
+      check "refused diagnostic admission publishes no output" . not =<< doesPathExist output
     let emptyMedium = root </> "empty-area2-medium"
         validHeader = header 7
         badMarker = checksumHeader (R.replace 14 (B.singleton 0x55) (B.take 15 validHeader))
