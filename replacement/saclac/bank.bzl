@@ -335,9 +335,9 @@ BANK_VARIANTS = dict(
             testonly = True,
         )),
         ("-c1", _c1()),
-        # C1's telemetry completeness control (brief §5.5): the dispatcher's retained-entry hook
-        # (`StockPorts::enter`, site 0x0102) removed, every other hook in place.
-        ("-c1-control", _c1(cfgs = ["xm1_c1_control_no_enter_word"])),
+        # C1's telemetry completeness control (brief §5.5): Root acquisition's retained-entry hook
+        # (site 0x0103, which the idle and menu routes run) removed, every other hook in place.
+        ("-c1-control", _c1(flavour = "-c1-control")),
         # C1 with peers' StockLensDetect lens source (both S1 lens words) in place of the two-word one.
         ("-c1-lens-detect", _c1(flavour = "-c1-lens-detect")),
         # C1 with the counting stubs on direct linker-script stock calls (`C1_WRAPPED`); ships only

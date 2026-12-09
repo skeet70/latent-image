@@ -5,7 +5,9 @@
 -- (Rust v0 or legacy mangling) or one of its named symbols, and its entry points are the
 -- image's global unmangled text symbols it names. Absolute (stock address) symbols count for
 -- nothing. Every crate and every global unmangled symbol the image defines must belong to a
--- subsystem of the manifest (`bank-contents.json`), so the list is complete.
+-- subsystem of the manifest (`bank-contents.json`), so the list is complete. The manifest also
+-- lists the image's staged variants, each with what it changes and the difference a session
+-- route must show against the image.
 module Main (main) where
 
 import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, encodeFile, object, withObject, (.:), (.=))
@@ -25,6 +27,21 @@ data Subsystem = Subsystem
 instance FromJSON Subsystem where
   parseJSON = withObject "subsystem" $ \o ->
     Subsystem <$> o .: "subsystem" <*> o .: "landed" <*> o .: "crates" <*> o .: "symbols"
+
+data Variant = Variant
+  { variantSuffix :: String
+  , variantChange :: String
+  , variantExpected :: String
+  }
+
+instance FromJSON Variant where
+  parseJSON = withObject "variant" $ \o ->
+    Variant <$> o .: "suffix" <*> o .: "change" <*> o .: "expected"
+
+data Manifest = Manifest [Subsystem] [Variant]
+
+instance FromJSON Manifest where
+  parseJSON = withObject "manifest" $ \o -> Manifest <$> o .: "subsystems" <*> o .: "variants"
 
 data Symbol = Symbol {symbolType :: Char, symbolName :: String}
 
@@ -73,15 +90,17 @@ data Report = Report
   , notLinked :: [Subsystem]
   , unclaimedCrates :: [String]
   , unclaimedSymbols :: [String]
+  , variants :: [Variant]
   }
 
-report :: [Subsystem] -> [Symbol] -> Report
-report subsystems symbols =
+report :: Manifest -> [Symbol] -> Report
+report (Manifest subsystems staged) symbols =
   Report
     { linked = [row | row@(_, _, _, _) <- rows, present row]
     , notLinked = [subsystem | row@(subsystem, _, _, _) <- rows, not (present row)]
     , unclaimedCrates = [crate | crate <- Map.keys crateCounts, crate `notElem` toolchainCrates ++ concatMap subsystemCrates subsystems]
     , unclaimedSymbols = sort [symbolName symbol | symbol <- ownedSymbols, globalUnmangled symbol, not (any (named symbol) subsystems)]
+    , variants = staged
     }
   where
     ownedSymbols = filter owned symbols
@@ -115,6 +134,13 @@ render result =
          , "|---|---|"
          ]
       ++ ["| " ++ subsystemName subsystem ++ " | `" ++ subsystemLanded subsystem ++ "` |" | subsystem <- notLinked result]
+      ++ [ ""
+         , "## Staged variants"
+         , ""
+         , "| Variant | Change | Expected difference on a session route |"
+         , "|---|---|---|"
+         ]
+      ++ ["| `" ++ variantSuffix variant ++ "` | " ++ variantChange variant ++ " | " ++ variantExpected variant ++ " |" | variant <- variants result]
   where
     crateList [] = "none (named symbols only)"
     crateList crates = commas ["`" ++ crate ++ "` (" ++ show count ++ ")" | (crate, count) <- crates]

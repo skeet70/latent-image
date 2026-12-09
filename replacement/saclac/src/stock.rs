@@ -290,8 +290,8 @@ impl Ports for StockPorts {
 fn enter_word(a1: u32, a2: u32, table: u32, word: u32) -> i32 {
     let entry: extern "C" fn(u32, u32, u32, u32) -> i32 =
         unsafe { core::mem::transmute(word as usize as *const ()) };
-    // The completeness control (`-c1-control`) leaves this one hook out.
-    #[cfg(all(xm1_c1, not(xm1_c1_control_no_enter_word)))]
+    // Records only where the dispatcher runs a machine's action or second word.
+    #[cfg(xm1_c1)]
     return crate::c1::traced(crate::c1::SACLAC_ENTER_WORD, word, || entry(a1, a2, table, word) as u32) as i32;
     entry(a1, a2, table, word)
 }
