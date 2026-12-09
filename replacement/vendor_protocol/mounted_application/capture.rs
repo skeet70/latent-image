@@ -109,7 +109,7 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         if let Some(member) = &raw { member.validate().map_err(Error::Numbering)?; }
         self.actor.with_external_access(|services| {
             let mount = &mut services.mount;
-            let mut profile = HeaderNumberProfile::new(mount.storage.backend(), number_report);
+            let mut profile = HeaderNumberProfile::new(mount.storage.storage_mut().backend(), number_report);
             let selected = mount.frames.numbering_owner(&mut profile).select().map_err(Error::Numbering)?;
             let outcome = match (jpeg, raw) {
                 (Some(jpeg), Some(raw)) => PreparedOutputOutcome::Pair(mount.frames.save_prepared_pair(&mut profile, &selected, jpeg, raw, media_report).map_err(Error::Numbering)?),
@@ -132,7 +132,7 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         self.actor.with_external_access(|services| {
             let mount = &mut services.mount;
             let inner = mount.frames.begin_capture(admission, lease, backend, OutputRequest::Configured(output))?;
-            let profile = HeaderNumberProfile::new(mount.storage.backend(), report);
+            let profile = HeaderNumberProfile::new(mount.storage.storage_mut().backend(), report);
             Ok(operation(&mut MountedCapture { inner, profile }))
         })
     }

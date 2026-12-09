@@ -19,6 +19,7 @@ pub(crate) struct RetainedDriver {
     refuse_next_write: bool,
     failures: usize,
     requests: usize,
+    refuse_request_at: Option<usize>,
 }
 impl HeaderBackupDriver for RetainedDriver {
     type Task = ();
@@ -37,6 +38,7 @@ impl HeaderBackupDriver for RetainedDriver {
     fn admit(&mut self, direction: RequestDirection) -> Result<(), DeviceStatus> {
         assert!(self.held);
         self.requests += 1;
+        if self.refuse_request_at == Some(self.requests) { return Err(DeviceStatus(-30)); }
         if direction == RequestDirection::Write && std::mem::take(&mut self.refuse_next_write) {
             Err(DeviceStatus(-30))
         } else { Ok(()) }
@@ -60,6 +62,7 @@ impl BackupDriver for RetainedDriver {
 }
 
 pub(crate) type Storage<'a> = SettingsStorage<'a, SharedBacking<'a, RetainedDriver>>;
+pub(crate) type Prepared<'a> = xm1_sector_save::mounted_application::PreparedMountedSettings<'a, RetainedDriver>;
 pub(crate) struct Configuration;
 impl SettingsConfiguration for Configuration {
     fn network_name_default(&self) -> NetworkNameDefaultByte { unreachable!() }
@@ -96,7 +99,8 @@ pub(crate) fn open<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; H
 
 pub(crate) fn open_backing<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; HEADER_BYTES],
     keys: &'a [BackupKey; HEADER_BYTES]) -> SharedBacking<'a, RetainedDriver> {
-    let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new(), refuse_next_write: false, failures: 0, requests: 0 };
+    let driver = RetainedDriver { retained: *shadow, held: false, writes: Vec::new(), refuse_next_write: false, failures: 0,
+        requests: 0, refuse_request_at: None };
     SharedBacking::without_export_residue(live, shadow, keys, driver)
 }
 
@@ -108,13 +112,91 @@ pub(crate) fn assert_retained_unwritten(backing: &SharedBacking<'_, RetainedDriv
 }
 pub(crate) fn retained_requests(settings: &Storage<'_>) -> usize { settings.backend_ref().driver().requests }
 
+pub(crate) fn adopt_storage<'a>(backing: SharedBacking<'a, RetainedDriver>, banks: &'a mut [u8; BANK_WINDOW],
+    previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {
+    SettingsStorage::adopt(banks, PreviousValues::adopt(previous), backing)
+}
+pub(crate) fn prepare<'a>(live: &'a mut [u8; BACKING_BYTES], shadow: &'a mut [u8; HEADER_BYTES], keys: &'a [BackupKey; HEADER_BYTES],
+    banks: &'a mut [u8; BANK_WINDOW], previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Prepared<'a> {
+    assert_eq!(&live[..HEADER_BYTES], shadow);
+    let settings = adopt_storage(open_backing(live, shadow, keys), banks, previous);
+    Prepared::from_supplied(settings, &Configuration).unwrap()
+}
+
 pub(crate) fn open_storage<'a>(backing: SharedBacking<'a, RetainedDriver>, banks: &'a mut [u8; BANK_WINDOW],
     previous: &'a mut [u8; PREVIOUS_WINDOW]) -> Storage<'a> {
-    let mut settings = SettingsStorage::adopt(banks, PreviousValues::adopt(previous), backing);
+    let mut settings = adopt_storage(backing, banks, previous);
     let loaded = settings.initialize(&Configuration, |_| panic!("unexpected startup resave"));
     assert_eq!(loaded.requests, [storage::RequestOutcome::success(); 9]);
     assert!(!loaded.startup_resaved);
     settings
+}
+
+pub(crate) fn startup_controls() {
+    use xm1_sector_save::mounted_application::StartupSource;
+    struct Policy(StartupResavePolicy);
+    impl SettingsConfiguration for Policy {
+        fn network_name_default(&self) -> NetworkNameDefaultByte { Configuration.network_name_default() }
+        fn startup_resave_policy(&self) -> StartupResavePolicy { self.0 }
+        fn default_61df44(&self) -> ConfiguredDefault { Configuration.default_61df44() }
+        fn default_61d8a4(&self) -> ConfiguredDefault { Configuration.default_61d8a4() }
+        fn default_61d59c(&self) -> ConfiguredDefault { Configuration.default_61d59c() }
+        fn default_61d618(&self) -> ConfiguredDefault { Configuration.default_61d618() }
+        fn default_61d5f0(&self) -> ConfiguredDefault { Configuration.default_61d5f0() }
+        fn default_61d65c(&self, profile: DefaultProfile) -> ConfiguredDefault { Configuration.default_61d65c(profile) }
+    }
+    let success = storage::RequestOutcome::success();
+    let failed = storage::RequestOutcome { underlying: BackingStatus::Refused(DeviceStatus(-30)),
+        mapped: RequestStatus::Failed, reported: true };
+    for (policy, refuse_at) in core::iter::once((StartupResavePolicy::Preserve, None))
+        .chain((1..=9).map(|index| (StartupResavePolicy::Preserve, Some(index))))
+        .chain([None, Some(4), Some(10), Some(11)].map(|index| (StartupResavePolicy::Resave, index))) {
+        let mut live = backing_bytes(None);
+        let initial = live;
+        let retained = live[..HEADER_BYTES].try_into().unwrap();
+        let mut shadow = retained;
+        let keys = core::array::from_fn(|index| BackupKey(index as u16));
+        let mut banks = [0xa5; BANK_WINDOW];
+        let mut previous = [0x5a; PREVIOUS_WINDOW];
+        let mut backing = open_backing(&mut live, &mut shadow, &keys);
+        backing.driver_mut().refuse_request_at = refuse_at;
+        let outcome = Prepared::from_supplied(adopt_storage(backing, &mut banks, &mut previous), &Policy(policy));
+        let (mut settings, report) = match outcome {
+            Ok(prepared) => {
+                assert_eq!(refuse_at, None);
+                let report = prepared.report();
+                (prepared.into_storage(), report)
+            }
+            Err(refused) => {
+                assert!(refuse_at.is_some());
+                (refused.storage, refused.report)
+            }
+        };
+        assert_eq!(report.source, StartupSource::SuppliedBacking);
+        let load = report.load.unwrap();
+        for (index, request) in load.requests.into_iter().enumerate() {
+            assert_eq!(request, if refuse_at == Some(index + 1) { failed } else { success });
+        }
+        assert_eq!(settings.backend_ref().driver().failures, usize::from(refuse_at.is_some()));
+        assert_retained_unwritten(settings.backend_ref(), &retained);
+        if policy == StartupResavePolicy::Preserve {
+            assert!(!load.startup_resaved && report.resave.is_none());
+            assert_eq!(retained_requests(&settings), 9);
+            assert_eq!(settings.backend_ref().live(), &initial);
+        } else {
+            assert!(load.startup_resaved);
+            let resave = report.resave.unwrap();
+            assert_eq!(resave.property.assignment, PropertyWriteOutcome::Assigned);
+            assert_eq!(resave.body_refreshed, Some(if refuse_at == Some(10) { failed } else { success }));
+            assert_eq!(resave.body_written.unwrap().request, if refuse_at == Some(11) { failed } else { success });
+            assert_eq!(retained_requests(&settings), 11);
+            assert_eq!(read(&settings, value::PropertyId::new(0x49)), 3);
+            assert_eq!(settings.backend_ref().live() == &initial, refuse_at == Some(11));
+            assert_eq!(settings.refresh_active_body(), success);
+            assert_eq!(read(&settings, value::PropertyId::new(0x49)), if refuse_at == Some(11) { 0 } else { 3 });
+        }
+    }
+    println!("ordinary startup admission: nine independently refused reads, Preserve unchanged, Resave real refresh/assignment/write and partial effects");
 }
 
 pub(crate) const SIZE: value::PropertyId = value::PropertyId::new(0xf6);

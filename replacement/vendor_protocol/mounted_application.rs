@@ -30,6 +30,8 @@ use xm1_vendor_protocol::{filesystem_catalog::MediaPath, filesystem_runtime::Sec
 
 mod capture;
 mod movie;
+mod startup;
+pub use startup::{PreparedMountedSettings, RejectedStartup, StartupReport, StartupSource};
 pub use movie::{BoundMovieFrame, MovieRenderError, PresentedMovieFrame, SelectedMovieFrameIdentity};
 pub use capture::MountedCapture;
 pub use capture::{AppliedQuality, PreparedOutputError, PreparedOutputOutcome};
@@ -79,7 +81,7 @@ impl core::fmt::Debug for RejectedEntry {
 }
 
 struct MountState<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C> {
-    storage: &'s mut MountedSettings<'a, D>,
+    storage: &'s mut PreparedMountedSettings<'a, D>,
     frames: FrameNumberApplication<'w, 'm, I>,
     configuration: &'t C,
     tables: &'t ValueTables,
@@ -90,7 +92,7 @@ struct MountedMenuServices<'s, 'a, 'w, 'm, 't, I: SectorIo, D, C, P> {
 }
 impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P> MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
     fn read(&self, id: PropertyId) -> ChoiceCode {
-        ChoiceCode::new(property::read_property(self.mount.storage, self.mount.configuration,
+        ChoiceCode::new(property::read_property(self.mount.storage.storage(), self.mount.configuration,
             property::PropertyId::decode(u32::from(id.get())).unwrap(), SettingsBank::Active, ReadMode::Live,
             ProfileSelection::Current).get())
     }
@@ -116,7 +118,7 @@ impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPor
 impl<I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort> value::Settings
     for MountedMenuServices<'_, '_, '_, '_, '_, I, D, C, P> {
     fn write(&mut self, id: PropertyId, choice: ChoiceCode) {
-        let report = property::write_persisted_property(self.mount.storage, self.mount.configuration,
+        let report = property::write_persisted_property(self.mount.storage.storage_mut(), self.mount.configuration,
             property::PropertyId::decode(u32::from(id.get())).unwrap(), WriteValue::Value(ValueBits::new(choice.get())),
             SettingsBank::Active, ProfileSelection::Current);
         self.port.property_written(id, choice, report);
@@ -180,9 +182,9 @@ pub struct MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I: SectorIo, D, C, 
 }
 impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort>
     MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't, Q, I, D, C, P> {
-    /// Admit one initialized IMAGE SIZE entry using the caller's already
-    /// loaded storage and explicit stage identities; no cold boot is inferred.
-    pub fn open_picker(storage: &'s mut MountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
+    /// An initialized picker requires the storage owner's admitted startup.
+    /// No device cold boot is inferred.
+    pub fn open_picker(storage: &'s mut PreparedMountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
         configuration: &'t C, entry: PickerEntry<'t>, port: P, history: EarlyApplicationBuffer<'t>,
         dispatcher: ApplicationDispatcher, transport: Q, renderer: OrdinaryRenderer, iteration: &mut impl IterationPorts<P>) -> Result<Self, RejectedEntry> {
         if !renderer.is_fresh() { return Err(RejectedEntry { reason: EntryRefusal::RendererNotFresh, renderer }); }
@@ -192,7 +194,7 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
         }
     }
 
-    fn initialize_actor(storage: &'s mut MountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
+    fn initialize_actor(storage: &'s mut PreparedMountedSettings<'a, D>, worker: &'w mut SectorFileWorker<'m, I>,
         configuration: &'t C, entry: PickerEntry<'t>, port: P, history: EarlyApplicationBuffer<'t>,
         dispatcher: ApplicationDispatcher, transport: Q, iteration: &mut impl IterationPorts<P>)
         -> Result<OrdinaryApplication<'t, Q, MountedMenuServices<'s, 'a, 'w, 'm, 't, I, D, C, P>>, EntryRefusal> {
@@ -204,7 +206,7 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
             || property::PropertyId::decode(u32::from(rule.aspect_property.get())).is_none() {
             return Err(EntryRefusal::WrongPicker);
         }
-        let frames = FrameNumberApplication::open(worker, storage, configuration, entry.tables).ok_or(EntryRefusal::MissingFrameProjection)?;
+        let frames = FrameNumberApplication::open(worker, storage.storage(), configuration, entry.tables).ok_or(EntryRefusal::MissingFrameProjection)?;
         let mut services = MountedMenuServices { mount: MountState { storage, frames, configuration, tables: entry.tables }, port };
         let mut engine = EngineState::EMPTY;
         let mut visit = controller::ImageSizeVisit::default();
@@ -233,7 +235,8 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     pub fn last_publication(&self) -> Option<PublicationResult> { self.actor.last_publication() }
     pub fn transport(&self) -> &Q { self.actor.transport() }
     pub fn retained_port(&self) -> &P { &self.actor.settings().port }
-    pub fn settings(&self) -> &MountedSettings<'a, D> { self.actor.settings().mount.storage }
+    pub fn settings(&self) -> &MountedSettings<'a, D> { self.actor.settings().mount.storage.storage() }
+    pub fn startup_report(&self) -> StartupReport { self.actor.settings().mount.storage.report() }
     pub fn profile_pair(&self) -> NumberPair { read_header_pair(self.settings().backend_ref()) }
 
     /// Consume the ordinary admission's two direct stored assignments in
@@ -408,7 +411,7 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     }
     pub fn reclaim(&mut self, surface: SurfaceId) -> Result<[&'static mut [u8]; 2], ContextError> { self.renderer.release(surface) }
     /// Refusal returns the same owner, including its unresolved worker borrow.
-    pub fn try_finish(self) -> Result<&'s mut MountedSettings<'a, D>, (Self, RetirementBlocker)> {
+    pub fn try_finish(self) -> Result<&'s mut PreparedMountedSettings<'a, D>, (Self, RetirementBlocker)> {
         if self.renderer.close_state() != CloseState::Released { return Err((self, RetirementBlocker::GraphicsPending)); }
         if self.actor.settings().mount.frames.has_outstanding_numbered_save() {
             return Err((self, RetirementBlocker::NumberedSaveOutstanding));
@@ -428,7 +431,7 @@ impl<'a, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfi
     type RenderSettings = MountedSettings<'a, D>;
     fn render_owner(&self) -> RenderOwner { self.0.render_owner() }
     fn render_target(&self) -> Option<RenderTarget<'_, Self::RenderSettings>> {
-        self.0.render_target().map(|target| target.map_settings(|services| &*services.mount.storage))
+        self.0.render_target().map(|target| target.map_settings(|services| services.mount.storage.storage()))
     }
     fn claim_render(&mut self, request: RenderRequest) -> Option<RenderClaim> { self.0.claim_render(request) }
     fn release_render_claim(&mut self, claim: RenderClaim) -> bool { self.0.release_render_claim(claim) }

@@ -116,7 +116,7 @@ fn verify_containment(expected: &[u8], width: usize, height: usize, member: Surf
 }
 
 pub(super) fn retire_photo<'s, 'a, I: SectorIo>(app: App<'s, 'a, '_, '_, '_, I>, attachments: [SurfaceAttachment; 2])
-    -> &'s mut settings::Storage<'a> {
+    -> &'s mut settings::Prepared<'a> {
     let mut retiring = match app.begin_retirement().try_finish() {
         Err((retiring, RetirementBlocker::GraphicsPending)) => retiring,
         _ => panic!("retirement returned settings with the photo attached"),
@@ -187,7 +187,7 @@ fn refuse<I: SectorIo>(app: &mut App<'_, '_, '_, '_, '_, I>, jpg: Option<&[&[u8]
     selected(app, current.0, current.1);
 }
 
-pub(crate) fn run<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, jpeg: &[u8], raf: &[u8]) {
+pub(crate) fn run<I: SectorIo>(storage: &mut settings::Prepared<'_>, worker: &mut SectorFileWorker<'_, I>, jpeg: &[u8], raf: &[u8]) {
     use PreparedOutputError as Error;
     let original = storage as *mut _;
     settings::assert_capture(storage, 1);
@@ -310,7 +310,7 @@ pub(crate) fn run<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut
     println!("prepared quality host: all five rows; missing snapshot/invalid type/missing inputs/invalid required scatter and variant refused before save; partial pair 100-0012 preserves 100-0011 PLAY; 8 objects (including original), 10 files");
 }
 
-pub(crate) fn unresolved<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, jpeg: &[u8], raf: &[u8]) {
+pub(crate) fn unresolved<I: SectorIo>(storage: &mut settings::Prepared<'_>, worker: &mut SectorFileWorker<'_, I>, jpeg: &[u8], raf: &[u8]) {
     let jpg: Vec<_> = jpeg.chunks(4096).collect();
     let raw: Vec<_> = raf.chunks(4096).collect();
     let mut history = [[0; 76]; 64];

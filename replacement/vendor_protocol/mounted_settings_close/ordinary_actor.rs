@@ -226,7 +226,7 @@ fn entry(tables: &value::ValueTables, picker: picker::PickerNode) -> PickerEntry
     PickerEntry { tree: &TREE, tables, picker, open: event(StageKind::Open, 0), push: event(StageKind::Push, 0x1d) }
 }
 
-fn chooser_control<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>) {
+fn chooser_control<I: SectorIo>(storage: &mut settings::Prepared<'_>, worker: &mut SectorFileWorker<'_, I>) {
     settings::assert_capture(storage, 1);
     let chosen = size_pair(0, 2);
     let applied = size_pair(2, 3);
@@ -255,7 +255,7 @@ fn chooser_control<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mu
     app.begin_retirement().try_finish().unwrap_or_else(|_| panic!("empty chooser control must retire"));
 }
 
-fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>)
+fn retirement_controls<I: SectorIo>(storage: &mut settings::Prepared<'_>, worker: &mut SectorFileWorker<'_, I>)
     -> ([&'static mut [u8]; 2], [&'static mut [u8]; 2]) {
     use ordinary_render_fixture::blocked;
     let original = storage as *mut _;
@@ -465,9 +465,9 @@ fn retirement_controls<I: SectorIo>(storage: &mut settings::Storage<'_>, worker:
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CaptureCase { Configured, PreparedClose, Equal, BackRestore, Unresolved }
 
-pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>, worker: &mut SectorFileWorker<'_, I>,
+pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Prepared<'a>, worker: &mut SectorFileWorker<'_, I>,
     capture_input: capture_fixture::Input<'_>, case: CaptureCase, check_retirement_controls: bool)
-    -> Option<(&'s mut settings::Storage<'a>, Option<SavedSelection>, Vec<(NumberField, NumberFieldOutcome)>)> {
+    -> Option<(&'s mut settings::Prepared<'a>, Option<SavedSelection>, Vec<(NumberField, NumberFieldOutcome)>)> {
     let changed = matches!(case, CaptureCase::Configured | CaptureCase::PreparedClose | CaptureCase::Unresolved);
     let restore = case == CaptureCase::BackRestore;
     let edited = changed || restore;
@@ -510,6 +510,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
     let mut app = MountedOrdinaryApplication::open_picker(storage, worker, &Configuration, entry(&TABLES, PICKER),
         Menu::default(), EarlyApplicationBuffer { slots: &mut history, count: &mut count },
         dispatcher(), Transport::default(), renderer, &mut ports).unwrap();
+    assert_eq!(app.startup_report().load.unwrap().requests, [xm1_settings_storage_core::RequestOutcome::success(); 9]);
     app.install_default();
     assert_eq!(app.selection().unwrap().token, RowToken::new(1));
     let initial = render.queue(&mut app, OutputMode::PanelAndWide, ExpectedMenu::Picker32);
@@ -642,7 +643,7 @@ pub(super) fn apply<'s, 'a, I: SectorIo>(storage: &'s mut settings::Storage<'a>,
     Some((storage, saved, reports))
 }
 
-pub(super) fn cpu_jpeg<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &mut SectorFileWorker<'_, I>, rgb: &[u8]) -> [Vec<u8>; 2] {
+pub(super) fn cpu_jpeg<I: SectorIo>(storage: &mut settings::Prepared<'_>, worker: &mut SectorFileWorker<'_, I>, rgb: &[u8]) -> [Vec<u8>; 2] {
     use ordinary_picker::quality::QualityRow;
     use xm1_sector_save::capture_save::ordinary::cpu_jpeg::Rgb8;
     use quality_prepared_fixture::{store, release, selected, photo_path, present, retire_photo};

@@ -84,7 +84,7 @@ pub(crate) fn run(args: &[String]) {
     let mut shadow = live[..HEADER_BYTES].try_into().unwrap();
     let keys = core::array::from_fn(|i| BackupKey(i as u16));
     let (mut banks, mut previous) = ([0xa5; BANK_WINDOW], [0x5a; PREVIOUS_WINDOW]);
-    let mut storage = settings::open(&mut live,&mut shadow,&keys,&mut banks,&mut previous);
+    let mut storage = settings::prepare(&mut live,&mut shadow,&keys,&mut banks,&mut previous);
     let original = &mut storage as *mut _;
     let (mut history, mut count, mut ports) = ([[0;76];64], BufferedCount(0), Ports::default());
     let (_,renderer) = RenderFixture::new();
