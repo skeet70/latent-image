@@ -44,11 +44,8 @@ pub static XM1_C1_WRAP_COUNTERS: [CounterArray; 2] = [
 /// E-LOG-TICK-SOURCE-150). It wraps at 2^32.
 const TICK: u32 = 0x400c_0800;
 
-<<<<<<< HEAD
-=======
 /// The trace clock, which the trace crate calls directly (no stored function pointer, so every
 /// owned transfer stays direct for the stack gates).
->>>>>>> origin/agent/C1Variant
 #[no_mangle]
 pub fn xm1_trace_read_clock() -> u32 { unsafe { read_volatile(TICK as *const u32) } }
 
