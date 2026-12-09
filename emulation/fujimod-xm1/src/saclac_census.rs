@@ -11,7 +11,9 @@ use fujimod_xm1::checkpoint::{BootIdentity, PostBootReceipt, SHARED_STORE, post_
 use fujimod_xm1::trace::{Hit, SiteRead, TaskCapture};
 use fujimod_xm1::guest::{GpioKey, ModeDialPosition, RouteKey, ShutterStage};
 use fujimod_xm1::machine::{Hold, KeyPulse, MENU_PULSE, Machine, RunOutcome, SCANNED_HOLD_TICKS, key_pulse};
+use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::run::{self, RunDocument, ValidatedUpdate};
+use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
 use fujimod_xm1::stimulus::{Deadline, Origin, StimulusClock, StimulusReceipt, Stimuli, TickSchedule};
 use serde::{Deserialize, Serialize, Serializer};
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +30,7 @@ mod time_interface;
 
 const CONTEXT_HIT_LIMIT: usize = 500_000;
 
-const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
+const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
 const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
@@ -1166,6 +1168,10 @@ struct Report<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     cycle_window: Option<&'a saclac_cycle_route::Witness>,
     preparation: Option<PreparationReceipt>,
+    /// The SD RAM image swapped in at the ROM handoff, built from the `--update` DAT over `--installed-dat`, which
+    /// supplies the NAND; kept out of `inputs`, whose entries other than the DAT must agree between compared roles.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sd_ram_image: Option<Binding>,
     context: Option<ContextReceipt>,
     stimuli: StimulusReceipt<'a, Stimulus>,
     milestones: &'a [Milestone],
@@ -1365,6 +1371,10 @@ struct Census<'a> {
     cycle_anchor_deadline: Option<u64>,
     owned_phase: Option<Address>,
     stimuli: Stimuli<Stimulus>,
+    /// The cold start and its setup have run, here or before a restored checkpoint.
+    prepared: bool,
+    /// The NAND holds programmed settings: no first-start screen comes up and none is answered.
+    programmed_settings: bool,
 }
 
 fn byte_at(machine: &Machine, address: Address) -> Result<u8, String> {
@@ -1796,14 +1806,18 @@ impl<'a> Census<'a> {
     /// Runs the cold start and the initial setup. With `open_menu`, the MENU press that opens
     /// the shooting menu follows; the key routes start from the live view before it.
     fn boot(&mut self, machine: &mut Machine, open_menu: bool) -> Result<(), String> {
-        if machine.instructions() == 0 {
+        if !self.prepared {
             self.prepare_boot(machine)?;
         }
         self.open_menu(machine, open_menu)
     }
 
     fn prepare_boot(&mut self, machine: &mut Machine) -> Result<(), String> {
+        self.prepared = true;
         self.phase = "cold-start".into();
+        if self.programmed_settings {
+            return self.wait(machine, INITIAL_MENU + SETUP_SETTLE);
+        }
         let erased = MenuTriple { menu: 69, setting: 52, cursor: 12 };
         let first = self.advance_to(machine, INITIAL_MENU, erased)?;
         self.endpoint(machine, None, erased, first)?;
@@ -1811,8 +1825,7 @@ impl<'a> Census<'a> {
         for key in std::iter::repeat_n(Key::Up, 12).chain([Key::Ok, Key::Ok]) {
             self.pulse(machine, key, KeyPulse::instructions(SETUP_HOLD, SETUP_RELEASE))?;
         }
-        self.wait(machine, SETUP_SETTLE)?;
-        Ok(())
+        self.wait(machine, SETUP_SETTLE)
     }
 
     fn open_menu(&mut self, machine: &mut Machine, open_menu: bool) -> Result<(), String> {
@@ -2006,7 +2019,7 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     while let Some(flag) = arguments.next() {
         let name = flag.to_str().ok_or(USAGE)?.to_owned();
         let value = arguments.next().ok_or(USAGE)?;
-        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic"].contains(&name.as_str()), USAGE)?;
+        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat"].contains(&name.as_str()), USAGE)?;
         require(paths.insert(name, PathBuf::from(value)).is_none(), USAGE)?;
     }
     for name in REQUIRED {
@@ -2053,6 +2066,27 @@ fn drive() -> Result<(), String> {
     };
     require(!reset_boot || start == ObservationStart::Reset, "boot scenarios require --start reset")?;
     require(start != ObservationStart::Reset || !paths.contains_key("--checkpoints"), "--checkpoints is not allowed with --start reset")?;
+    require(start == ObservationStart::Reset || !paths.contains_key("--committed-nand") && !paths.contains_key("--sd-ram-image"),
+        "--committed-nand and --sd-ram-image require --start reset")?;
+    let (committed, committed_binding) = paths.get("--committed-nand").map(|path| bound(path)).transpose()?.unzip();
+    let (sd_image, sd_image_binding, sd_input_dat, installed) = match paths.get("--sd-ram-image") {
+        Some(directory) => {
+            let (installed, installed_binding) = bound(paths.get("--installed-dat").ok_or("--sd-ram-image requires --installed-dat")?)?;
+            let (manifest, _) = bound(&directory.join("manifest.json"))?;
+            let manifest: serde_json::Value = serde_json::from_slice(&manifest).map_err(|error| format!("SD RAM image manifest: {error}"))?;
+            let (image, image_binding) = bound(&directory.join("ffboot.bin"))?;
+            let named = |field: &str| manifest[field]["sha256"].as_str().map(str::to_owned);
+            require(named("ffboot").as_deref() == Some(image_binding.sha256.as_str()), "ffboot.bin is not the SD image manifest's")?;
+            require(named("official_dat").as_deref() == Some(installed_binding.sha256.as_str()),
+                "--installed-dat is not the SD image's official DAT")?;
+            (Some(RamImage::new(image)?), Some(image_binding), named("input_dat"), Some((installed, installed_binding)))
+        }
+        None => {
+            require(!paths.contains_key("--installed-dat"), "--installed-dat belongs to --sd-ram-image")?;
+            (None, None, None, None)
+        }
+    };
+    let (installed, installed_binding) = installed.unzip();
     let anchored = paths.contains_key("--route-anchor");
     require(!anchored || scenario == Scenario::HalfPress && start == ObservationStart::PostBoot
         && !paths.contains_key("--stimulus-ticks"), "--route-anchor requires a post-boot half-press and replaces --stimulus-ticks")?;
@@ -2065,6 +2099,7 @@ fn drive() -> Result<(), String> {
     require(!paths.contains_key("--context-interface") || board_clock, "--context-interface requires a board-clock observation")?;
     let (run_bytes, run_binding) = bound(&paths["--run"])?;
     let (dat, dat_binding) = bound(&paths["--update"])?;
+    require(sd_input_dat.as_ref().is_none_or(|input| *input == dat_binding.sha256), "the SD RAM image is not built from --update")?;
     let (rom, rom_binding) = bound(&paths["--boot-rom"])?;
     let (sites_bytes, sites_binding) = bound(&paths["--sites"])?;
     let (cycle_route, cycle_binding) = if let Some(path) = paths.get("--cycle-route") {
@@ -2123,9 +2158,14 @@ fn drive() -> Result<(), String> {
     fujimod_emulator_models::register();
     let document = RunDocument::parse(&run_bytes)?;
     let maps = run::memory_maps(&document)?;
-    let mut session = run::open(&document, &ValidatedUpdate(dat), &rom)?;
+    let flash = ValidatedUpdate(installed.unwrap_or(dat));
+    let mut session = run::open(&document, &flash, &rom)?;
     session.board.set_execution_policy(document.execution_policy.into())?;
+    if let Some(bytes) = &committed {
+        CommittedImage::parse(bytes)?.apply_owned(&mut session, &document.nand, run::nand_base(&document, &flash)?.as_ref())?;
+    }
     let mut machine = Machine::new(document, session)?;
+    let mut substitution = sd_image.as_ref().map(|image| Substitution::begin(&mut machine, image)).transpose()?;
     let mut checkpoint = None;
     let context = context_bytes.as_deref().map(|bytes| ContextHistory::new(bytes, &output,
         if reset_boot || observed_preparation { ContextPhase::Boot } else { ContextPhase::Route })).transpose()?;
@@ -2179,11 +2219,14 @@ fn drive() -> Result<(), String> {
         cycle_anchor_deadline: None,
         owned_phase: None,
         stimuli: Stimuli::instructions(&machine),
+        prepared: false,
+        programmed_settings: committed.is_some(),
     };
     let setup = if start == ObservationStart::PostBoot && !observed_preparation {
         let root = paths.get("--checkpoints").map(PathBuf::as_path).unwrap_or_else(|| Path::new(SHARED_STORE));
         post_boot(&mut machine, &boot_identity, root, |machine| census.prepare_boot(machine)).map(|receipt| {
             checkpoint = Some(receipt);
+            census.prepared = true;
             census.milestones.clear();
             census.menu_trace.clear();
             census.key_pulses.clear();
@@ -2306,9 +2349,11 @@ fn drive() -> Result<(), String> {
         Ok(snapshot) => (snapshot, None),
         Err(error) => (None, Some(error)),
     };
-    let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error);
+    let sd_end = substitution.take().map(|open| open.finish(&machine, &output.join("sd-ram-image.json"))).transpose()
+        .map_err(|error| format!("SD RAM image receipt: {error}"));
+    let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error).or(sd_end.err());
     let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, schedule_binding,
-        cycle_binding, preparation_binding, context_binding, diagnostic_binding, Some(executable_binding)]
+        cycle_binding, preparation_binding, context_binding, diagnostic_binding, committed_binding, installed_binding, Some(executable_binding)]
         .into_iter().flatten().collect();
     let report = Report {
         schema: if census.diagnostic.is_some() { 6 } else { 5 },
@@ -2328,6 +2373,7 @@ fn drive() -> Result<(), String> {
         route_anchor: census.route_anchor.as_ref().and_then(|anchor| anchor.witness),
         cycle_window: census.cycle_route.as_ref().map(|route| &route.witness),
         preparation,
+        sd_ram_image: sd_image_binding,
         context,
         stimuli: census.stimuli.receipt(),
         milestones: &census.milestones,
