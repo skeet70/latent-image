@@ -119,6 +119,9 @@ pub(crate) struct SavedSelection {
 impl SavedSelection {
     pub fn pair(&self) -> NumberPair { self.pair }
     pub fn as_str(&self) -> &str { &self.path }
+    pub fn from_capture(observation: &xm1_sector_save::capture_save::CaptureSaveObservation) -> Self {
+        Self { pair: observation.selected.pair(), path: observation.saved_path.as_ref().unwrap().as_str().to_owned() }
+    }
 }
 
 pub(crate) fn save_one<I: SectorIo, P: NumberProfile, S: BorrowMut<NumberedSaveState>>(owner: &mut NumberedSaveOwner<'_, '_, I, P, S>, bytes: &[u8], interrupted: bool) -> SavedSelection {

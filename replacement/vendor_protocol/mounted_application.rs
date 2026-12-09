@@ -3,7 +3,7 @@
 //! same already loaded settings storage. Retained UI and rendering services
 //! remain explicit ports.
 
-use super::{HeaderNumberProfile, NumberPair, NumberedSaveOwner, NumberedSaveState, read_header_pair, frame_number_delivery::FrameNumberApplication};
+use super::{NumberPair, read_header_pair, frame_number_delivery::FrameNumberApplication};
 use menu_engine::{
     block::RecordAddress,
     engine::{Effect, EngineResult, EngineServices, StageEvent, StageKind, StageNode, UiStateWord},
@@ -21,8 +21,11 @@ use xm1_power_lifecycle::record_task43_application::{ApplicationDispatcher, Appl
     EarlyApplicationBuffer, HistoryReplay, InvalidHistoryCount};
 use xm1_property_service::{self as property, PersistedPropertyWriteResult, ReadMode, ValueBits};
 use xm1_settings_storage_core::{ProfileSelection, SettingsBank, SettingsConfiguration, SettingsStorage, WriteValue,
-    mirror::{BackupDriver, NumberField, NumberFieldOutcome, SharedBacking}};
+    mirror::{BackupDriver, SharedBacking}};
 use xm1_vendor_protocol::{filesystem_runtime::SectorIo, filesystem_worker::SectorFileWorker};
+
+mod capture;
+pub use capture::MountedCapture;
 
 pub type MountedSettings<'a, D> = SettingsStorage<'a, SharedBacking<'a, D>>;
 
@@ -198,16 +201,6 @@ impl<'s, 'a, 'w, 'm, 't, Q: ApplicationTransport, I: SectorIo, D: BackupDriver, 
     pub fn retained_port(&self) -> &P { &self.actor.settings().port }
     pub fn settings(&self) -> &MountedSettings<'a, D> { self.actor.settings().mount.storage }
     pub fn profile_pair(&self) -> NumberPair { read_header_pair(self.settings().backend_ref()) }
-
-    pub fn with_numbering<R, Report>(&mut self, report: Report,
-        operation: impl for<'b, 'p> FnOnce(&mut NumberedSaveOwner<'b, 'm, I, HeaderNumberProfile<'p, 'a, D, Report>, &'b mut NumberedSaveState>) -> R) -> R
-        where Report: FnMut(NumberField, NumberFieldOutcome) {
-        self.actor.with_external_access(|mount| {
-            let mut profile = HeaderNumberProfile::new(mount.storage.backend(), report);
-            let mut numbering = mount.frames.numbering_owner(&mut profile);
-            operation(&mut numbering)
-        })
-    }
 
     /// Terminal handoff of the original storage borrow. This proves neither
     /// media/display drain nor Close completion; the caller runs that owner.

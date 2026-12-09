@@ -185,7 +185,7 @@ _SAVE_EXTERN = _SAVE_LIB_EXTERN + " --extern xm1_sector_save=$(location :sector-
 
 genrule(
     name = "sector-save-host",
-    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "mounted_application.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
+    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "mounted_application.rs", "mounted_application/capture.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
     outs = ["host/libxm1_sector_save.rlib"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_sector_save --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
@@ -193,7 +193,7 @@ genrule(
 
 genrule(
     name = "sector-save-test-binary",
-    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "mounted_application.rs", "sector_save_tests.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
+    srcs = ["sector_save.rs", "frame_number_delivery.rs", "frame_number_picker.rs", "capture_save.rs", "capture_lifecycle.rs", "mounted_application.rs", "mounted_application/capture.rs", "sector_save_tests.rs", ":core-host"] + _SAVE_LIBS + _DEPS,
     outs = ["sector-save-tests-bin"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --test --crate-name=xm1_sector_save -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host))" + _EXTERN + _SAVE_LIB_EXTERN + " $(location sector_save.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
@@ -536,7 +536,7 @@ haskell_test(
 
 genrule(
     name = "mounted-settings-close-check",
-    srcs = ["mounted_settings_close/probe.rs", "mounted_settings_close/ordinary_actor.rs", "mounted_settings_close/audio_release_fixture.rs", "mounted_settings_close/audio_worker.rs", "mounted_session/settings.rs", "save_fixture_support.rs", ":core-host",
+    srcs = ["mounted_settings_close/probe.rs", "mounted_settings_close/ordinary_actor.rs", "mounted_settings_close/capture_fixture.rs", "capture_producer_fixture.rs", "mounted_settings_close/audio_release_fixture.rs", "mounted_settings_close/audio_worker.rs", "mounted_session/settings.rs", "save_fixture_support.rs", ":core-host",
         "//replacement/rtos_objects:objects-host-rlib", "//replacement/rtos_scheduler:scheduler-host-rlib"] + _DEPS + _SAVE_DEPS,
     outs = ["mounted-settings-close-check-bin"],
     cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib))" + _EXTERN + _SAVE_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",

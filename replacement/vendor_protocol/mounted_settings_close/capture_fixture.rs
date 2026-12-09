@@ -1,0 +1,143 @@
+use super::save_fixture_support::{PreparedFrame, SavedSelection};
+use ordinary_application::ApplicationTransport;
+use xm1_save_file_machine::machine::WorkerCompletion;
+use xm1_save_portable::contract::RawStatus;
+use xm1_sector_save::{capture_save::{CaptureAdmissionOwner, CaptureError, CapturePhase, LeaseDisposition},
+    frame_number_delivery::{CaptureInspection, CaptureInspectionOutcome}, mounted_application::{MountedOrdinaryApplication, MountedPickerPort}};
+use xm1_settings_storage_core::{SettingsConfiguration, mirror::{BackupDriver, NumberField, NumberFieldOutcome}};
+use xm1_vendor_protocol::{filesystem_catalog::EntryName, filesystem_runtime::SectorIo,
+    filesystem_worker::PlaybackDispatchOwner, playback_browse::{PhotoReadOperation, PhotoSource}};
+#[path = "../capture_producer_fixture.rs"]
+mod producer;
+
+#[derive(Clone, Copy)]
+pub(super) struct Input<'a> { source: producer::Source<'a>, expected: &'a [u8] }
+impl<'a> Input<'a> {
+    pub(super) fn new(ffmpeg: &'a str, rgb: &'a [u8], expected: &'a [u8]) -> Self {
+        Self { source: producer::Source { ffmpeg, rgb, dimensions: (416, 304) }, expected }
+    }
+    pub(super) fn expected_len(self) -> usize { self.expected.len() }
+}
+
+fn forbid_read<'a>(issuer: &'a PlaybackDispatchOwner, scratch: &'a mut [u8])
+    -> CaptureInspection<'a, impl FnMut(PhotoReadOperation) -> bool, impl FnMut(&[u8])> {
+    CaptureInspection { issuer, source: PhotoSource::Full, scratch,
+        admit: |_| panic!("incomplete capture must not start a reader"), consume: |_: &[u8]| panic!("incomplete capture must not stream") }
+}
+
+pub(super) fn controls<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort>(
+    app: &mut MountedOrdinaryApplication<'_, '_, '_, '_, '_, Q, I, D, C, P>, input: Input<'_>,
+) {
+    let admissions = CaptureAdmissionOwner::new();
+    let mut refused = producer::Storage::new(input.source);
+    let admission = admissions.admit(producer::KEY).unwrap();
+    let (mut lease, ids) = refused.reserve(&admission);
+    let mut port = producer::Port::rejected_submission(input.source, producer::KEY, false);
+    let no_header = |_, _| panic!("unsubmitted capture must not write retained counter");
+    let before = *app.settings().backend_ref().live();
+    assert!(matches!(app.with_capture(admission, &mut lease, &mut port, no_header, |_| -> () { panic!("refused producer must not enter operation") }),
+        Err(CaptureError::SubmissionRefused)));
+    port.verify_pending_primary(false, false);
+    assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
+    ids.verify_unproduced(lease.handback_ordinary().unwrap());
+    assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+    drop((lease, port));
+    refused.verify_guards();
+
+    let mut unknown = producer::Storage::new(input.source);
+    let admission = admissions.admit(producer::KEY).unwrap();
+    let (mut unknown_lease, _) = unknown.reserve(&admission);
+    let mut unknown_port = producer::Port::rejected_submission(input.source, producer::KEY, true);
+    assert!(matches!(app.with_capture(admission, &mut unknown_lease, &mut unknown_port, no_header, |_| -> () { panic!("unknown producer must not enter operation") }),
+        Err(CaptureError::SubmissionUncertain)));
+    unknown_port.verify_pending_primary(false, true);
+    assert_eq!(unknown_lease.disposition(), LeaseDisposition::Unresolved);
+    assert!(matches!(unknown_lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+
+    let mut waiting = producer::Storage::new(input.source);
+    let admission = admissions.admit(producer::KEY).unwrap();
+    let (mut waiting_lease, _) = waiting.reserve(&admission);
+    let mut waiting_port = producer::Port::waiting(input.source, producer::KEY);
+    let issuer = PlaybackDispatchOwner::new();
+    let mut context = PreparedFrame::new(false);
+    let no_media = |_| panic!("incomplete capture must not enter save");
+    app.with_capture(admission, &mut waiting_lease, &mut waiting_port, no_header, |capture| {
+        assert_eq!(capture.phase(), CapturePhase::Primary);
+        assert!(!capture.poll().unwrap());
+        assert!(matches!(capture.save_and_consume(&mut context, no_media, RawStatus(2), forbid_read(&issuer, &mut [0; 64])), Err(CaptureError::WrongPhase)));
+        capture.cancel().unwrap();
+        assert_eq!(capture.phase(), CapturePhase::Cancelled);
+        assert!(matches!(capture.save_and_consume(&mut context, no_media, RawStatus(2), forbid_read(&issuer, &mut [0; 64])), Err(CaptureError::WrongPhase)));
+    }).unwrap();
+    waiting_port.verify_pending_primary(true, true);
+    assert_eq!(waiting_lease.disposition(), LeaseDisposition::Unresolved);
+    assert!(matches!(waiting_lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+    assert!(matches!(unknown_lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+    unknown_port.verify_pending_primary(false, true);
+    assert!(context.completed.is_none() && !context.advanced && context.one.is_none() && context.two.is_none());
+    assert_eq!(app.settings().backend_ref().live(), &before);
+    println!("mounted capture controls: refused original slot returned; uncertain and cancelled pending requests remain held, no reader, media submission or header update");
+}
+
+pub(super) fn save<Q: ApplicationTransport, I: SectorIo, D: BackupDriver, C: SettingsConfiguration, P: MountedPickerPort>(
+    app: &mut MountedOrdinaryApplication<'_, '_, '_, '_, '_, Q, I, D, C, P>, input: Input<'_>, report: impl FnMut(NumberField, NumberFieldOutcome),
+) -> SavedSelection {
+    let owner = CaptureAdmissionOwner::new();
+    let admission = owner.admit(producer::KEY).unwrap();
+    let mut storage = producer::Storage::new(input.source);
+    let (mut lease, ids) = storage.reserve(&admission);
+    let mut port = producer::Port::ready(input.source, producer::KEY);
+    let issuer = PlaybackDispatchOwner::new();
+    let mut context = PreparedFrame::new(false);
+    let no_media = |_| panic!("unexpected media report");
+    let mut scratch = [0xa5; 97];
+    let reader = &mut scratch[7..84];
+    let ptr = reader.as_ptr();
+    let mut at = 0;
+    let mut read_ops = 0;
+    let joined = app.with_capture(admission, &mut lease, &mut port, report, |capture| {
+        assert_eq!(capture.phase(), CapturePhase::Primary);
+        assert!(matches!(capture.save_and_consume(&mut context, no_media, RawStatus(2), forbid_read(&issuer, &mut [0; 64])), Err(CaptureError::WrongPhase)));
+        assert!(capture.poll().unwrap());
+        assert_eq!(capture.phase(), CapturePhase::Header);
+        assert!(matches!(capture.save_and_consume(&mut context, no_media, RawStatus(2), forbid_read(&issuer, &mut [0; 64])), Err(CaptureError::WrongPhase)));
+        assert!(capture.poll().unwrap());
+        assert_eq!(capture.phase(), CapturePhase::Ready);
+        let joined = capture.save_and_consume(&mut context, no_media, RawStatus(2), CaptureInspection {
+            issuer: &issuer, source: PhotoSource::Full, scratch: reader,
+            admit: |_| { read_ops += 1; true },
+            consume: |bytes: &[u8]| {
+                assert_eq!(bytes.as_ptr(), ptr);
+                assert_eq!(bytes, &input.expected[at..at+bytes.len()]);
+                at += bytes.len();
+            },
+        }).unwrap();
+        assert_eq!(capture.phase(), CapturePhase::Finished);
+        assert!(matches!(capture.save_and_consume(&mut context, no_media, RawStatus(2), forbid_read(&issuer, &mut [0; 64])), Err(CaptureError::WrongPhase)));
+        joined
+    }).unwrap();
+    let observation = joined.capture;
+    assert_eq!(observation.result, Ok(0));
+    assert_eq!(observation.completion, Some(0));
+    assert!(!observation.registered && observation.handle.is_none() && !observation.cancel_finished);
+    assert!(matches!(observation.last_completion, Some(WorkerCompletion::Closed(reply)) if reply.status == 0));
+    assert_eq!(context.completed, Some(true));
+    assert!(context.one.is_none() && context.two.is_none());
+    assert_eq!(&scratch[..7], &[0xa5; 7]);
+    assert_eq!(&scratch[84..], &[0xa5; 13]);
+    let CaptureInspectionOutcome::Inspected(Ok(photo)) = joined.inspection else { panic!("actual closed capture must be consumed"); };
+    let path = observation.saved_path.as_ref().unwrap().as_str();
+    let name = path.rsplit_once('/').unwrap().1;
+    assert_eq!(photo.entry.name, EntryName::parse(name).unwrap());
+    assert_eq!((photo.information.image_width, photo.information.image_height), input.source.dimensions);
+    assert_eq!((photo.bytes as usize, at), (input.expected.len(), input.expected.len()));
+    assert!(read_ops > 0);
+    port.verify_finalized();
+    assert_eq!(lease.disposition(), LeaseDisposition::Returnable);
+    producer::verify_returned(input.expected, ids, lease.handback_ordinary().unwrap());
+    assert!(matches!(lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
+    drop((lease, port));
+    storage.verify_guards();
+    println!("mounted ordinary capture: admitted RGB encoded into writable slots, actual same-mount saved path {path}, {at} exact bytes and {:?} dimensions, guards and one handback", input.source.dimensions);
+    SavedSelection::from_capture(&observation)
+}

@@ -1,11 +1,15 @@
-use super::{Identity, KEY, PRIOR, PreparedFrame, Profile};
+use crate::save_fixture_support::{PreparedFrame, Profile};
 use std::{collections::VecDeque, io::{Read, Write}, process::{Command, Stdio}};
 use xm1_develop_save::still_output::{JpegPart, OutputError};
 use xm1_save_portable::contract::RawStatus;
-use xm1_sector_save::{capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureOutputLease, CapturePhase, LeaseDisposition,
+use xm1_sector_save::{NumberPair, capture_save::{CaptureAdmission, CaptureAdmissionOwner, CaptureError, CaptureIdentity, CaptureOutputLease, CapturePhase, LeaseDisposition,
     ordinary::{CodecResult, DevelopReply, Finalization, HeaderRequest, OrdinaryDevelopPort, PartRange, PrimaryNotice, PrimaryRequest,
         ReturnedOutput, Scatter, Stage, Submission}}, frame_number_delivery::FrameNumberApplication};
 use xm1_vendor_protocol::filesystem_runtime::SectorIo;
+
+pub(super) type Identity = CaptureIdentity<u32, u32, u32>;
+pub(super) const KEY: Identity = CaptureIdentity { frame: 11, permission: 23, operation: 29 };
+pub(super) const PRIOR: NumberPair = NumberPair { directory: 100, file: 3 };
 
 #[derive(Clone, Copy)]
 pub(super) struct Source<'a> { pub ffmpeg: &'a str, pub rgb: &'a [u8], pub dimensions: (u32, u32) }
@@ -104,6 +108,17 @@ impl<'owner, 'data, 'source> Port<'owner, 'data, 'source> {
             primary_submission: Decision::Accept, header_submission: Decision::Accept, finish: Finish::Complete, encodes: 0, headers: 0, finalizations: 0 }
     }
     pub(super) fn ready(source: Source<'source>, identity: Identity) -> Self { Self::new(source, identity, [Delivery::Primary, Delivery::Header]) }
+    pub(super) fn waiting(source: Source<'source>, identity: Identity) -> Self { Self::new(source, identity, []) }
+    pub(super) fn rejected_submission(source: Source<'source>, identity: Identity, uncertain: bool) -> Self {
+        let mut port = Self::waiting(source, identity);
+        port.primary_submission = if uncertain { Decision::Uncertain } else { Decision::Refuse };
+        port
+    }
+    pub(super) fn verify_pending_primary(&self, encoded: bool, held: bool) {
+        assert_eq!((self.encodes, self.headers, self.finalizations), (usize::from(encoded), 0, 0));
+        assert_eq!(self.primary.is_some(), held);
+        assert!(self.header.is_none() && self.events.is_empty());
+    }
     pub(super) fn verify_finalized(&self) {
         assert_eq!((self.encodes, self.headers, self.finalizations), (1, 1, 1));
         assert!(self.primary.is_none() && self.header.is_none() && self.events.is_empty());
@@ -183,6 +198,14 @@ impl<'owner, 'data> OrdinaryDevelopPort<'owner, 'data, Identity> for Port<'owner
 pub(super) struct Storage { primary: Vec<u8>, header: Vec<u8> }
 #[derive(Clone, Copy)]
 pub(super) struct SlotIds([(*const u8, usize); 2]);
+impl SlotIds {
+    pub(super) fn verify_unproduced(self, output: ReturnedOutput<'_>) {
+        assert!(output.primary().is_none() && output.header().is_none() && output.finalized().is_none());
+        let (primary, header) = output.into_slots();
+        assert_eq!([(primary.as_ptr(), primary.len()), (header.as_ptr(), header.len())], self.0);
+        assert!(primary.iter().chain(header.iter()).all(|&byte| byte == 0xa5));
+    }
+}
 impl Storage {
     pub(super) fn new(source: Source<'_>) -> Self {
         // Fixture capacity, not a codec maximum. The producer reports failure on overflow.
@@ -258,12 +281,13 @@ pub(super) fn controls<I: SectorIo>(application: &mut FrameNumberApplication<'_,
     assert!(matches!(old_lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
     let admission = foreign.admit(KEY).unwrap();
     let (mut foreign_lease, _) = backings.next().unwrap().reserve(&admission);
-    let mut foreign_port = Port::new(source, KEY, []);
+    let mut foreign_port = Port::waiting(source, KEY);
     {
         let mut capture = application.begin_capture(admission, &mut foreign_lease, &mut foreign_port).unwrap();
         assert!(!capture.poll().unwrap());
         assert_eq!(capture.phase(), CapturePhase::Primary);
     }
+    foreign_port.verify_pending_primary(true, true);
     assert_eq!(foreign_lease.disposition(), LeaseDisposition::Unresolved);
     assert!(matches!(foreign_lease.handback_ordinary(), Err(CaptureError::LeaseUnavailable)));
 
@@ -308,16 +332,13 @@ pub(super) fn controls<I: SectorIo>(application: &mut FrameNumberApplication<'_,
     ] {
         let admission = admissions.admit(KEY).unwrap();
         let (mut lease, ids) = backings.next().unwrap().reserve(&admission);
-        let mut port = Port::new(source, KEY, []);
-        port.primary_submission = submission;
+        let uncertain = matches!(submission, Decision::Uncertain);
+        let mut port = Port::rejected_submission(source, KEY, uncertain);
         assert!(matches!(application.begin_capture(admission, &mut lease, &mut port), Err(e) if e == error));
-        assert_eq!((port.encodes, port.headers, port.finalizations), (0, 0, 0));
+        port.verify_pending_primary(false, uncertain);
         assert_eq!(lease.disposition(), disposition);
         if disposition == LeaseDisposition::Returnable {
-            let output = lease.handback_ordinary().unwrap();
-            assert!(output.primary().is_none() && output.header().is_none() && output.finalized().is_none());
-            let (primary, header) = output.into_slots();
-            assert_eq!([(primary.as_ptr(), primary.len()), (header.as_ptr(), header.len())], ids.0);
+            ids.verify_unproduced(lease.handback_ordinary().unwrap());
         } else { unresolved.push(lease); pending_ports.push(port); }
 
         let admission = admissions.admit(KEY).unwrap();
