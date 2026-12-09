@@ -295,14 +295,69 @@ haskell_test(
 )
 
 haskell_library(
-    name = "lens-detect-lib",
-    srcs = ["Emulation/LensDetect.hs"],
+    name = "gpio-input-lib",
+    srcs = ["Emulation/GpioInput.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     src_strip_prefix = ".",
     deps = [
         "//host:aeson",
         "//host:base",
         "//host:vector",
+    ],
+)
+
+haskell_library(
+    name = "lens-detect-lib",
+    srcs = ["Emulation/LensDetect.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":gpio-input-lib",
+        "//host:aeson",
+        "//host:base",
+    ],
+)
+
+haskell_library(
+    name = "strobe-charge-lib",
+    srcs = ["Emulation/StrobeCharge.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    src_strip_prefix = ".",
+    deps = [
+        ":gpio-input-lib",
+        "//host:aeson",
+        "//host:base",
+    ],
+)
+
+haskell_test(
+    name = "strobe-charge-tests",
+    size = "small",
+    srcs = ["StrobeChargeTests.hs"],
+    args = ["$(rootpath fujimod-xm1/data/xm1-150.json)"],
+    data = ["fujimod-xm1/data/xm1-150.json"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":lens-detect-lib",
+        ":strobe-charge-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:vector",
+    ],
+)
+
+haskell_binary(
+    name = "strobe-charge-scenario",
+    srcs = ["StrobeChargeScenarioMain.hs"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":strobe-charge-lib",
+        "//host:aeson",
+        "//host:base",
+        "//host:bytestring",
+        "//host:directory",
+        "//host:filepath",
+        "//host:process",
     ],
 )
 
