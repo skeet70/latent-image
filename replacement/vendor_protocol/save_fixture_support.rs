@@ -36,6 +36,7 @@ impl SectorIo for FailingVolume<'_> {
 #[derive(Default)]
 pub(crate) struct PreparedFrame {
     pub interrupted: bool,
+    pub admission_attempts: usize,
     raw: bool,
     admitted: bool,
     bypass: bool,
@@ -52,11 +53,13 @@ pub(crate) struct PreparedFrame {
 }
 impl PreparedFrame {
     pub fn new(interrupted: bool) -> Self { Self { interrupted, admitted: true, ..Default::default() } }
+    pub fn primary_bypass() -> Self { Self { admitted: true, bypass: true, ..Default::default() } }
     pub fn raw(admitted: bool, bypass: bool) -> Self { Self { raw: true, admitted, bypass, ..Default::default() } }
     fn bank(&self) -> DescriptorBank { if self.raw { DescriptorBank::BANK2 } else { DescriptorBank::BANK0 } }
 }
 impl DevelopServices for PreparedFrame {
     fn admitted(&mut self, kind: SaveRequest) -> bool {
+        self.admission_attempts += 1;
         self.admitted && kind == if self.raw { SaveRequest::Raw } else { SaveRequest::Primary }
     }
     fn advance(&mut self) { self.advanced = true; }
