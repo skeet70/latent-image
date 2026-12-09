@@ -114,7 +114,7 @@ def xm1_rust_rlib_genrule(name, srcs, outs, cmd, tools, debuginfo = False, testo
     for label in srcs:
         if c1_label(label, package) != label:
             twin = twin.replace("$(location %s)" % label, "$(location %s)" % c1_label(label, package))
-    twin = twin[:-len(" -o $@")] + " --cfg %s --extern xm1_trace=$(location %s) -o $@" % (C1_CFG, C1_TRACE)
+    twin = twin[:-len(" -o $@")] + " --cfg %s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -o $@" % (C1_CFG, C1_TRACE, C1_TRACE)
     native.genrule(
         name = name + "-c1",
         srcs = [c1_label(label, package) for label in srcs] + [C1_TRACE],
@@ -370,7 +370,8 @@ def xm1_rust_rlib(
         qualification = False,
         qualification_deps = [],
         qualification_rustc_flags = [],
-        qualification_tags = []):
+        qualification_tags = [],
+        c1_rlib_deps = {}):
     """Compiles one no_std crate root to an rlib for armv7r-none-eabi.
 
     The rlib carries no panic handler unless its root declares one, so a final
@@ -383,7 +384,8 @@ def xm1_rust_rlib(
     `qualification` adds a test-only `<name>-qualification` rlib compiled with
     `--cfg saclac_qualification -C debuginfo=2`; labels named in
     `qualification_deps` are rewritten to their qualification targets.
-    A target listed in `c1.bzl`'s `C1_RLIBS` also gets its `<name>-c1` twin.
+    A target listed in `c1.bzl`'s `C1_RLIBS` also gets its `<name>-c1` twin, which also takes
+    `c1_rlib_deps`, the crates only its `xm1_c1` code uses.
     """
     if crate_name == None:
         crate_name = name.replace("-", "_")
@@ -449,7 +451,7 @@ def xm1_rust_rlib(
             opt_level = opt_level,
             rustc_flags = rustc_flags + ["--cfg", C1_CFG],
             data = data,
-            rlib_deps = dict({crate: c1_label(label, package) for crate, label in rlib_deps.items()}.items() + [("xm1_trace", C1_TRACE)]),
+            rlib_deps = dict({crate: c1_label(label, package) for crate, label in (rlib_deps | c1_rlib_deps).items()}.items() + [("xm1_trace", C1_TRACE)]),
             env = env,
             out = c1_out(out),
             strict_align = strict_align,

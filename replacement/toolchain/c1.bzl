@@ -48,10 +48,18 @@ C1_RLIBS = [
     "//replacement/vendor_protocol:settings-core-arm",
 ]
 
+def _absolute(label, package):
+    if package != None and label.startswith(":"):
+        return "//%s%s" % (package, label)
+    if label.startswith("//") and ":" not in label:
+        return "%s:%s" % (label, label.split("/")[-1])
+    return label
+
 def c1_label(label, package = None):
     """The twin of `label` when it is a C1 rlib, else `label`. `package` resolves `:name` labels."""
-    absolute = "//%s%s" % (package, label) if package != None and label.startswith(":") else label
-    return label + "-c1" if absolute in C1_RLIBS else label
+    if _absolute(label, package) not in C1_RLIBS:
+        return label
+    return _absolute(label, None) + "-c1" if label.startswith("//") else label + "-c1"
 
 def c1_out(out):
     return "c1/" + out
