@@ -2,9 +2,9 @@ use super::*;
 use ordinary_application::RenderSession;
 use ordinary_render::{BoundOutput, Invalidation, JoinError, MenuIdentity, MenuProjection, MenuRow, OrdinaryRenderer, RenderError, RowContent, ViewSource};
 use render_commands::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, SurfaceId, TextRef,
-    context::{DrawBackend, GraphicsContext, OutputMode, SurfaceFrame},
+    context::{ContextError, DrawBackend, GraphicsContext, OutputMode, OutputPresented, RenderOutputError, SurfaceFrame},
     producer::{MenuLayout, MenuStyle, ProducerError, ResourceContent, RowState as DrawRowState, RowView, SemanticPrerequisite},
-    publisher::{CloseState, ContextId, Publisher, SubmissionError}};
+    publisher::{CloseState, ContextId, DrainState, Publisher, SubmissionError}, raster::RgbRaster};
 use std::num::NonZeroU16;
 use render_commands::PANEL_BYTES;
 
@@ -64,8 +64,8 @@ impl DrawBackend for Draw {
 }
 
 fn context(identity: u64, index: usize) -> GraphicsContext {
-    static PANEL: [StaticBuffers; 6] = [const { StaticBuffers::new(0) }; 6];
-    static WIDE: [StaticBuffers<{960 * 544 * 4}>; 6] = [const { StaticBuffers::new(0) }; 6];
+    static PANEL: [StaticBuffers; 8] = [const { StaticBuffers::new(0) }; 8];
+    static WIDE: [StaticBuffers<{960 * 544 * 4}>; 8] = [const { StaticBuffers::new(0) }; 8];
     let mut context = GraphicsContext::new();
     for (surface, id, buffers) in [(SurfaceId::Osd, identity, PANEL[index].take()),
         (SurfaceId::Stage3, identity + 1, WIDE[index].take())] {
@@ -108,6 +108,10 @@ fn real_open_picker_moves_drawn_selection_and_dual_output_waits_for_each_latch()
     let pair = catalog.observations[0].0.opening.unwrap();
     assert_eq!((pair.size.get(), pair.aspect.get()), (0, 1));
     let [Some(panel), Some(wide)] = initial.batch().frames() else { panic!("missing dual frames"); };
+    assert_eq!(renderer.require_raster(OutputMode::Panel), Err(ContextError::Busy));
+    assert_eq!(renderer.submit_raster_member::<()>(initial.batch(), panel, |_, _| panic!("menu submitted as raster")), Err(JoinError::WrongKind));
+    assert_eq!(renderer.acknowledge_raster_member(initial.batch(), panel), Err(JoinError::WrongKind));
+    assert_eq!(renderer.cancel_raster(initial.batch()), Err(JoinError::WrongKind));
     let mut competitor = OrdinaryRenderer::new(context(600, 5));
     let mut competitor_catalog = Catalog::default();
     let mut competitor_draw = Draw::default();
@@ -210,6 +214,82 @@ fn ordinary_bridge_never_rebinds_late_or_held_batch_and_refuses_missing_view() {
     assert_eq!(app.step(&mut ports), Iteration::Blocked { held: true });
     assert_eq!(renderer.acknowledge(&mut app, frame), Err(JoinError::Invalidated(Invalidation::RequestChanged)));
     assert_eq!(render(&mut renderer, &mut app, OutputMode::Panel, &mut catalog, &mut draw), Err(RenderError::NoEligibleRequest));
+}
+
+#[test]
+fn explicit_raster_uses_the_same_renderer_but_never_completes_a_menu_request() {
+    let mut banks = [0xa5; BANK_WINDOW];
+    let mut previous = [0x5a; PREVIOUS_WINDOW];
+    let mut storage = boot(&mut banks, &mut previous, seed());
+    let mut history = [[0x5a; 76]; 64];
+    let mut count = BufferedCount(0);
+    let inputs = TransportInputs::default();
+    let mut ports = Ports::new();
+    let mut app = initialized(&mut history, &mut count, &inputs, &mut storage, UiRouting::Other, gate(0, 0), &mut ports);
+    app.install_default();
+    let request = app.render_request().unwrap();
+    let mut renderer = OrdinaryRenderer::new(context(700, 6));
+    let mut other = context(800, 7);
+    let foreign = other.begin_output(OutputMode::Panel).unwrap();
+    let mode = OutputMode::PanelAndWide;
+    let rgb = RgbRaster::new(1, 1, &[37, 83, 101]).unwrap();
+    assert_eq!(renderer.require_raster(OutputMode::Hd720), Err(ContextError::MissingSurface));
+    assert_eq!(renderer.require_raster(mode), Ok(()));
+    let refused = renderer.render_raster(OutputMode::Panel, rgb).unwrap();
+    let old = refused.frames()[0].unwrap();
+    assert_eq!(renderer.submit_raster_member(refused, old, |_, _| Err(SubmissionError::Rejected(3))), Ok(Err(SubmissionError::Rejected(3))));
+    assert_eq!(renderer.submit_raster_member::<()>(refused, old, |_, _| panic!("replayed refusal")), Err(JoinError::Invalidated(Invalidation::SubmissionRejected)));
+    renderer.cancel_raster(refused).unwrap();
+
+    let batch = renderer.render_raster(mode, rgb).unwrap();
+    let [Some(panel), Some(wide)] = batch.frames() else { panic!("missing dual raster frames"); };
+    assert_eq!(renderer.require_raster(mode), Err(ContextError::Busy));
+    assert_eq!(renderer.render_raster(mode, rgb), Err(RenderOutputError::Context(ContextError::Busy)));
+    assert_eq!(render(&mut renderer, &mut app, mode, &mut Catalog::default(), &mut Draw::default()), Err(RenderError::Busy));
+    assert_eq!(renderer.submit_member::<_, ()>(&app, panel, |_, _| panic!("raster submitted as menu")), Err(JoinError::WrongKind));
+    assert_eq!(renderer.cancel(&mut app), Err(JoinError::WrongKind));
+    assert_eq!(renderer.cancel_raster(refused), Err(JoinError::BatchMismatch));
+    assert_eq!(renderer.submit_raster_member::<()>(foreign, panel, |_, _| panic!("foreign batch submitted")), Err(JoinError::BatchMismatch));
+    assert_eq!(renderer.submit_raster_member::<()>(batch, old, |_, _| panic!("stale member submitted")), Err(JoinError::UnknownMember));
+    for member in [panel, wide] {
+        renderer.submit_raster_member(batch, member, |actual, pixels| {
+            let (w,h) = actual.surface.dimensions();
+            let center = 4 * ((h / 2) * w + w / 2);
+            assert_eq!((actual, pixels.len()), (member, w * h * 4));
+            assert_eq!(&pixels[center..center+4], &[37,83,101,255]);
+            assert_eq!(&pixels[..4], &[0,0,0,255]);
+            Ok::<_, SubmissionError<()>>(())
+        }).unwrap().unwrap();
+    }
+    assert_eq!(renderer.acknowledge(&mut app, panel), Err(JoinError::WrongKind));
+    assert_eq!(renderer.acknowledge_raster_member(foreign, panel), Err(JoinError::BatchMismatch));
+    assert_eq!(renderer.acknowledge_raster_member(batch, foreign.frames()[0].unwrap()), Err(JoinError::UnknownMember));
+    assert_eq!(renderer.acknowledge_raster_member(batch, wide), Ok(None));
+    assert!(renderer.acknowledge_raster_member(batch, wide).is_err());
+    assert_eq!(renderer.acknowledge_raster_member(batch, panel), Ok(Some(OutputPresented { batch })));
+    assert_eq!(renderer.acknowledge_raster_member(batch, panel), Err(JoinError::NoPending));
+    assert_eq!((app.ready(), app.render_request()), (None, Some(request)));
+    let menu = render(&mut renderer, &mut app, OutputMode::Panel, &mut Catalog::default(), &mut Draw::default()).unwrap();
+    assert_eq!(menu.request(), request);
+    renderer.cancel(&mut app).unwrap();
+
+    let uncertain = renderer.render_raster(mode, rgb).unwrap();
+    let [Some(next_panel), Some(next_wide)] = uncertain.frames() else { panic!("missing dual raster frames"); };
+    renderer.submit_raster_member(uncertain, next_panel, |_, _| Ok::<_,SubmissionError<()>>(())).unwrap().unwrap();
+    assert_eq!(renderer.submit_raster_member(uncertain, next_wide, |_, _| Err(SubmissionError::Uncertain(7))), Ok(Err(SubmissionError::Uncertain(7))));
+    assert!(renderer.cancel_raster(uncertain).is_err());
+    for member in [next_wide, next_panel] {
+        assert_eq!(renderer.acknowledge_raster_member(uncertain, member), Err(JoinError::Invalidated(Invalidation::SubmissionUncertain)));
+    }
+    assert_eq!(renderer.drain_state(), DrainState::Drained);
+    assert_eq!(renderer.acknowledge_raster_member(uncertain, next_panel), Err(JoinError::NoPending));
+    assert_eq!(renderer.close(), CloseState::Pending);
+    assert_eq!(renderer.require_raster(mode), Err(ContextError::Closed));
+    assert!(renderer.acknowledge_detached_member(panel).is_err());
+    assert!(renderer.release(next_panel.surface).is_err());
+    assert_eq!(renderer.acknowledge_detached_member(next_panel), Ok(CloseState::Pending));
+    assert_eq!(renderer.acknowledge_detached_member(next_wide), Ok(CloseState::Released));
+    assert_eq!((app.ready(),app.render_request()), (None,Some(request)));
 }
 
 #[test]

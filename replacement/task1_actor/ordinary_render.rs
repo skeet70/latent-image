@@ -4,8 +4,8 @@
 
 use menu_engine::{frame::{MenuClass, NodeId, RowIndex as EngineRowIndex, RowToken}, state::{EngineState, MenuOpen, OpenNode, RowState as EngineRowState}, tree::{Availability, Node, NodeRef, Row, RowChild, TreeIdentity, Values}};
 use menu_value::StoredImageSizePair;
-use ordinary_application::{RenderClaim, RenderRequest, RenderSession, RenderTarget, RendererAcknowledgement};
-use render_commands::{DrawCommand, DrawList, RowIndex, SurfaceId, context::{ContextError, DrawBackend, GraphicsContext, OutputBatch, OutputMode, RenderOutputError, SurfaceFrame}, producer::{CommandBuffer, MenuLayout, MenuStyle, MenuView, ProducerError, ResourceContent, RowState, RowView, SemanticPrerequisite}, publisher::{CloseState, ContextId, DrainState, SubmissionError}};
+use ordinary_application::{RenderClaim, RenderOwner, RenderRequest, RenderSession, RenderTarget, RendererAcknowledgement};
+use render_commands::{DrawCommand, DrawList, RowIndex, SurfaceId, context::{ContextError, DrawBackend, GraphicsContext, OutputBatch, OutputMode, OutputPresented, RenderOutputError, SurfaceFrame}, producer::{CommandBuffer, MenuLayout, MenuStyle, MenuView, ProducerError, ResourceContent, RowState, RowView, SemanticPrerequisite}, publisher::{CloseState, ContextId, DrainState, SubmissionError}, raster::{RasterError, RgbRaster}};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuFault { Closed, UnknownNode, MissingRows, RowCount, Availability, RowState, Cursor, Scroll, Layout, Capacity, UnsupportedOutput }
@@ -121,9 +121,22 @@ impl BoundOutput {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Invalidation { RequestChanged, SubmissionRejected, SubmissionUncertain }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum JoinError { NoPending, ForeignOwner, UnknownMember, Invalidated(Invalidation), Context(ContextError), BatchMismatch }
+pub enum JoinError { NoPending, WrongKind, ForeignOwner, UnknownMember, Invalidated(Invalidation), Context(ContextError), BatchMismatch }
 
-struct Binding { output: BoundOutput, claim: RenderClaim, invalidated: Option<Invalidation> }
+enum Content { Menu { request: RenderRequest, claim: RenderClaim }, Raster }
+struct Binding { batch: OutputBatch, content: Content, invalidated: Option<Invalidation> }
+impl Binding {
+    fn menu_request(&self, owner: RenderOwner) -> Result<RenderRequest, JoinError> {
+        match self.content {
+            Content::Menu { request, .. } if request.owner == owner => Ok(request),
+            Content::Menu { .. } => Err(JoinError::ForeignOwner),
+            Content::Raster => Err(JoinError::WrongKind),
+        }
+    }
+    fn member(&self, member: SurfaceFrame) -> Result<(), JoinError> {
+        if self.batch.frames().contains(&Some(member)) { Ok(()) } else { Err(JoinError::UnknownMember) }
+    }
+}
 
 /// Once a batch exists, only a successful definite cancellation permits a retry of that request.
 /// After uncertain submission or abandonment by close, the next request starts a new attempt.
@@ -131,7 +144,24 @@ pub struct OrdinaryRenderer { graphics: GraphicsContext, pending: Option<Binding
 impl OrdinaryRenderer {
     pub fn new(graphics: GraphicsContext) -> Self { Self { graphics, pending: None } }
     pub fn is_fresh(&self) -> bool { self.pending.is_none() && self.graphics.is_fresh() }
-    pub fn pending(&self) -> Option<BoundOutput> { self.pending.as_ref().map(|binding| binding.output) }
+    /// The pending menu request, if any. Raster output never owns a menu claim.
+    pub fn pending(&self) -> Option<BoundOutput> {
+        let binding = self.pending.as_ref()?;
+        match binding.content {
+            Content::Menu { request, .. } => Some(BoundOutput { request, batch: binding.batch }),
+            Content::Raster => None,
+        }
+    }
+
+    pub fn require_raster(&self, mode: OutputMode) -> Result<(), ContextError> {
+        if self.pending.is_some() { return Err(ContextError::Busy); }
+        self.graphics.require_output(mode).map(|_| ())
+    }
+    pub fn render_raster(&mut self, mode: OutputMode, raster: RgbRaster<'_>) -> Result<OutputBatch, RenderOutputError<RasterError>> {
+        let batch = self.graphics.render_contained_rgb(mode, raster)?;
+        self.pending = Some(Binding { batch, content: Content::Raster, invalidated: None });
+        Ok(batch)
+    }
 
     pub fn render<'assets, A: RenderSession, V: ViewSource<'assets, A::RenderSettings>, B: DrawBackend>(
         &mut self, app: &mut A, mode: OutputMode, view: &mut V,
@@ -147,7 +177,7 @@ impl OrdinaryRenderer {
         match self.draw_output(&target, mode, view, rows, commands, backend) {
             Ok(batch) => {
                 let output = BoundOutput { request, batch };
-                self.pending = Some(Binding { output, claim, invalidated: None });
+                self.pending = Some(Binding { batch, content: Content::Menu { request, claim }, invalidated: None });
                 Ok(output)
             }
             Err(error) => {
@@ -191,25 +221,41 @@ impl OrdinaryRenderer {
         self.graphics.render_output(mode, commands.draw_list(), second, backend).map_err(RenderError::Graphics)
     }
 
-    fn binding<A: RenderSession>(&mut self, app: &A, member: SurfaceFrame) -> Result<&mut Binding, JoinError> {
+    fn menu_member<A: RenderSession>(&mut self, app: &A, member: SurfaceFrame) -> Result<(), JoinError> {
         let binding = self.pending.as_mut().ok_or(JoinError::NoPending)?;
-        if binding.output.request.owner != app.render_owner() { return Err(JoinError::ForeignOwner); }
-        if !binding.output.batch.frames().contains(&Some(member)) { return Err(JoinError::UnknownMember); }
-        if app.render_target().is_none_or(|target| target.request() != binding.output.request) {
+        let request = binding.menu_request(app.render_owner())?;
+        binding.member(member)?;
+        if app.render_target().is_none_or(|target| target.request() != request) {
             binding.invalidated.get_or_insert(Invalidation::RequestChanged);
         }
+        Ok(())
+    }
+    fn raster_binding(&self, batch: OutputBatch) -> Result<&Binding, JoinError> {
+        let binding = self.pending.as_ref().ok_or(JoinError::NoPending)?;
+        if !matches!(binding.content, Content::Raster) { return Err(JoinError::WrongKind); }
+        if binding.batch != batch { return Err(JoinError::BatchMismatch); }
         Ok(binding)
     }
 
     pub fn submit_member<A: RenderSession, E>(&mut self, app: &A, member: SurfaceFrame,
         submit: impl FnOnce(SurfaceFrame, &[u8]) -> Result<(), SubmissionError<E>>,
     ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
-        let binding = self.binding(app, member)?;
+        self.menu_member(app, member)?;
+        self.submit_bound(member, submit)
+    }
+    pub fn submit_raster_member<E>(&mut self, batch: OutputBatch, member: SurfaceFrame,
+        submit: impl FnOnce(SurfaceFrame, &[u8]) -> Result<(), SubmissionError<E>>,
+    ) -> Result<Result<(), SubmissionError<E>>, JoinError> {
+        self.raster_binding(batch)?.member(member)?;
+        self.submit_bound(member, submit)
+    }
+    fn submit_bound<E>(&mut self, member: SurfaceFrame, submit: impl FnOnce(SurfaceFrame, &[u8]) -> Result<(), SubmissionError<E>>)
+        -> Result<Result<(), SubmissionError<E>>, JoinError> {
+        let binding = self.pending.as_mut().expect("validated member");
         if let Some(reason) = binding.invalidated { return Err(JoinError::Invalidated(reason)); }
-        let batch = binding.output.batch;
-        let result = self.graphics.submit_member(batch, member, submit).map_err(JoinError::Context)?;
+        let result = self.graphics.submit_member(binding.batch, member, submit).map_err(JoinError::Context)?;
         if let Err(error) = &result {
-            self.pending.as_mut().unwrap().invalidated = Some(match error {
+            binding.invalidated = Some(match error {
                 SubmissionError::Rejected(_) => Invalidation::SubmissionRejected,
                 SubmissionError::Uncertain(_) => Invalidation::SubmissionUncertain,
             });
@@ -221,25 +267,44 @@ impl OrdinaryRenderer {
     /// mint a readiness token for a newer, held or uncertain request.
     pub fn acknowledge<A: RenderSession>(&mut self, app: &mut A, member: SurfaceFrame)
         -> Result<Option<RendererAcknowledgement>, JoinError> {
-        let binding = self.binding(app, member)?;
-        let invalidated = binding.invalidated;
+        self.menu_member(app, member)?;
+        match self.acknowledge_bound(member)? {
+            None => Ok(None),
+            Some((Content::Menu { claim, .. }, _)) =>
+                app.acknowledge_claimed_render(claim).map(Some).ok_or(JoinError::Invalidated(Invalidation::RequestChanged)),
+            Some((Content::Raster, _)) => unreachable!("validated menu member"),
+        }
+    }
+    pub fn acknowledge_raster_member(&mut self, batch: OutputBatch, member: SurfaceFrame) -> Result<Option<OutputPresented>, JoinError> {
+        self.raster_binding(batch)?.member(member)?;
+        self.acknowledge_bound(member).map(|receipt| receipt.map(|(_, presented)| presented))
+    }
+    fn acknowledge_bound(&mut self, member: SurfaceFrame) -> Result<Option<(Content, OutputPresented)>, JoinError> {
+        let binding = self.pending.as_ref().expect("validated member");
         self.graphics.acknowledge(member.surface, member.frame).map_err(JoinError::Context)?;
         let Some(presented) = self.graphics.take_output_presented() else {
-            return invalidated.map_or(Ok(None), |reason| Err(JoinError::Invalidated(reason)));
+            return binding.invalidated.map_or(Ok(None), |reason| Err(JoinError::Invalidated(reason)));
         };
-        let binding = self.pending.take().ok_or(JoinError::NoPending)?;
-        if presented.batch != binding.output.batch { return Err(JoinError::BatchMismatch); }
+        if presented.batch != binding.batch { return Err(JoinError::BatchMismatch); }
+        let binding = self.pending.take().expect("presented binding");
         if let Some(reason) = binding.invalidated { return Err(JoinError::Invalidated(reason)); }
-        app.acknowledge_claimed_render(binding.claim).map(Some).ok_or(JoinError::Invalidated(Invalidation::RequestChanged))
+        Ok(Some((binding.content, presented)))
     }
 
     pub fn cancel<A: RenderSession>(&mut self, app: &mut A) -> Result<(), JoinError> {
-        let output = self.pending().ok_or(JoinError::NoPending)?;
-        if output.request.owner != app.render_owner() { return Err(JoinError::ForeignOwner); }
-        self.graphics.cancel_output(output.batch).map_err(JoinError::Context)?;
-        let binding = self.pending.take().expect("cancelled binding");
-        app.release_render_claim(binding.claim);
+        self.pending.as_ref().ok_or(JoinError::NoPending)?.menu_request(app.render_owner())?;
+        let Content::Menu { claim, .. } = self.cancel_bound()? else { unreachable!("validated menu binding") };
+        app.release_render_claim(claim);
         Ok(())
+    }
+    pub fn cancel_raster(&mut self, batch: OutputBatch) -> Result<(), JoinError> {
+        self.raster_binding(batch)?;
+        self.cancel_bound().map(|_| ())
+    }
+    fn cancel_bound(&mut self) -> Result<Content, JoinError> {
+        let binding = self.pending.as_ref().expect("validated cancellation");
+        self.graphics.cancel_output(binding.batch).map_err(JoinError::Context)?;
+        Ok(self.pending.take().expect("cancelled binding").content)
     }
     pub fn drain_state(&self) -> DrainState { self.graphics.drain_state() }
     pub fn close(&mut self) -> CloseState { self.pending = None; self.graphics.close() }
