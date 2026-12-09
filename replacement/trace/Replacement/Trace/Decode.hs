@@ -523,6 +523,14 @@ decodeSources resolution symbols image windows pass sources = do
         | (site, isException) <- nub (sort ([refusalKey e | (_, records) <- refusalsByCore, e <- records]
                                             ++ [(site, False) | (site, _, _) <- resolutionBudgets resolution, core <- [0 .. coreCount - 1], maybe False (> 0) (budgetCount core site)])) ]
       refusalDroppedNow = [maybe 0 (refusalDropped . (!! core)) (refusalCountsIn merged) | core <- [0 .. coreCount - 1]]
+      -- Root's live-view start refused by the lens policy: ImgDc 0x3f13 (queue 47) or LensDc 0x4202
+      -- (queue 50) as PeerRefused records in the refusal area (saclac peers' `c1::refused`).
+      liveViewRefusals = [ e | (_, records) <- refusalsByCore, e <- records, eventKind e == "peer-refused"
+                         , let w = fst (eventWords e), ((w `shiftR` 16) .&. 0xff, w .&. 0xffff) `elem` [(47, 0x3f13), (50, 0x4202)] ]
+      core0Milestones = [milestones (st !! 0) | (_, s) <- numbered, st <- catMaybes [statusesOf (chosen s), againOf (chosen s)]]
+      core0FirstIdle = testBit (foldr (.|.) 0 core0Milestones) 4
+      lensSeen = not (null liveViewRefusals) && not (null core0Milestones) && not core0FirstIdle
+      lensSeenText = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read." :: String
       stopJson ((k, s), previous) =
         let c = chosen s
             deltas = case previous of
@@ -554,7 +562,12 @@ decodeSources resolution symbols image windows pass sources = do
             ++ [ "HANDLER STACK on core " ++ show core ++ ": " ++ show used ++ " B used of 4096, over the " ++ show handlerAlertBytes ++ " B stop; the session ends"
                | (core, used) <- handlerOver ]
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
-               | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ])
+               | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
+            ++ [lensSeenText | lensSeen])
+        , "lens_seen" .= object
+            [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals
+            , "core0_first_idle" .= (if null core0Milestones then Nothing else Just core0FirstIdle)
+            , "meaning" .= ("set when the refusal area holds the lens policy's refusal of Root's live-view start (ImgDc 0x3f13 on queue 47 or LensDc 0x4202 on queue 50) and core 0's milestones lack first idle: " ++ lensSeenText) ]
         , "stack_marks" .= object
             [ "read" .= isJust exceptionBytes
             , "stacks" .= marksJson marks
