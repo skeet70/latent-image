@@ -2,7 +2,7 @@
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
-load(":c1.bzl", "C1_CFG", "C1_RLIBS", "C1_TRACE", "c1_label", "c1_out")
+load(":c1.bzl", "C1_CFG", "C1_FLAVOURS", "C1_RLIBS", "C1_TRACE", "c1_flavours", "c1_label", "c1_out")
 
 _RUSTC = "@lab_xm1_rust//:bin/rustc"
 _CLANG = "@lab_clang//:bin/clang"
@@ -442,23 +442,23 @@ def xm1_rust_rlib(
         )
 
     package = native.package_name()
-    if "//%s:%s" % (package, name) in C1_RLIBS:
+    for flavour in c1_flavours("//%s:%s" % (package, name)):
         _xm1_rust_rlib(
-            name = name + "-c1",
+            name = name + flavour,
             src = src,
             crate_name = crate_name,
             edition = edition,
             opt_level = opt_level,
-            rustc_flags = rustc_flags + ["--cfg", C1_CFG],
+            rustc_flags = rustc_flags + [flag for cfg in [C1_CFG] + C1_FLAVOURS[flavour].cfgs for flag in ["--cfg", cfg]],
             data = data,
-            rlib_deps = dict({crate: c1_label(label, package) for crate, label in (rlib_deps | c1_rlib_deps).items()}.items() + [("xm1_trace", C1_TRACE)]),
+            rlib_deps = dict({crate: c1_label(label, package, flavour) for crate, label in (rlib_deps | c1_rlib_deps).items()}.items() + [("xm1_trace", C1_TRACE)]),
             env = env,
-            out = c1_out(out),
+            out = c1_out(out, flavour),
             strict_align = strict_align,
             testonly = testonly,
             tags = tags + ["manual"],
             visibility = visibility,
-            rlib_search_deps = [c1_label(label, package) for label in rlib_search_deps],
+            rlib_search_deps = [c1_label(label, package, flavour) for label in rlib_search_deps],
             dependency_archives = dependency_archives,
             debuginfo_override = debuginfo_override,
         )

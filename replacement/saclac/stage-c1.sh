@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# stage-c1.sh SUFFIX: stages saclac-image$SUFFIX (-c1, or its completeness control -c1-control) as the
+# stage-c1.sh SUFFIX: stages saclac-image$SUFFIX (-c1, its completeness control -c1-control, or -c1-lens-detect) as the
 # base bank is staged (stage-saclac, stage-platform with its own loader pair, stage-fixed-image),
 # using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
 # layout. Run from the checkout root under run-output exec; the staged files are kept in
 # $XM1_RUN_WORK/c1$SUFFIX and the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
-suffix=${1:?usage: stage-c1.sh -c1|-c1-control}
+suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
 export TMPDIR="$XM1_RUN_WORK"
 host-build build --lockfile_mode=error //host/firmware:build-first-stage //host/firmware:rebuild-update //lz:lz-encode //lz:fflzd \

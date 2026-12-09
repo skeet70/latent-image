@@ -116,7 +116,7 @@ layout_files(
     layout = "c1",
     srcs = [
         target
-        for suffix in ["-c1", "-c1-control"]
+        for suffix in ["-c1", "-c1-control", "-c1-lens-detect"]
         for target in [
             ":saclac-image" + suffix,
             ":saclac-image%s-sections" % suffix,
