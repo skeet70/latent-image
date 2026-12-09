@@ -8,6 +8,7 @@ module Replacement.Trace.Decode
   , PlanMatch (..), matchPlan
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..)
+  , BootStamp (..), bootStamps, bootStages, bootSteps
   , decodeSources, decodedJson, hex8
   ) where
 
@@ -376,7 +377,7 @@ decodeSources resolution symbols windows pass sources = do
       logHeader = whole LogHeader
       slots region = [ bytes | i <- [0 .. (logStoreBytes - logStoreHeaderBytes) `div` 16 - 1]
                      , Just bytes <- [bytesOf region (logStoreAddress + fromIntegral logStoreHeaderBytes + fromIntegral (16 * i)) 16] ]
-      traceJson = case [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]] of
+      traceJson = case views' of
         [] -> object ["readable" .= False, "refusal" .= fromMaybe "no capture holds the trace header" headError]
         views@((_, _, first, _) : _) -> object
           [ "readable" .= True
@@ -391,7 +392,18 @@ decodeSources resolution symbols windows pass sources = do
               , "status_again" .= fmap (map statusJson) (againOf (chosen s))
               , "panic" .= [panicJson resolution p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic] ]
               | (k, s, _, bytes) <- views ]
-          , "pre_init_dropped" .= ("core 1's count is best effort: core 0's cache clean at initialisation can overwrite it" :: String) ]
+          , "pre_init_dropped" .= ("core 1's count is best effort: core 0's cache clean at initialisation can overwrite it" :: String)
+          , "unmasked_calls" .= unmasked
+          , "unmasked_note" .= (if any (> 0) unmasked
+              then Just ("entry-point calls arrived where interrupt masking may not have taken (User mode); their writes can race that core's interrupt handlers, so its rings may hold torn records" :: String)
+              else Nothing) ]
+      unmasked = [ maximum (0 : [unmaskedCalls (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
+                 | core <- [0 .. coreCount - 1] ]
+      views' = [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]]
+      stamps = do
+        control <- whole BootLogControl
+        logBytes <- whole BootLog
+        bootStamps control logBytes
       rest =
         [ "trace_symbol" .= hex8 base
         , "pass" .= pass
@@ -422,7 +434,11 @@ decodeSources resolution symbols windows pass sources = do
             [ "route" .= route
             , "writer" .= (if route == "sd" then Just ("stock boot record 1 (boot-40048), patched: logger 0x40b0, buffer cell 0x400042e4" :: String) else Nothing)
             , "control" .= (wordsOf <$> whole BootLogControl)
-            , "words" .= (wordsOf <$> whole BootLog) ]
+            , "words" .= (wordsOf <$> whole BootLog)
+            , "stamps" .= stamps
+            , "stages" .= (stageJson <$> (bootStages <$> stamps))
+            , "steps" .= (stepJson <$> (bootSteps <$> stamps))
+            , "counter" .= ("counter word 0xfff91000 as the logger read it (boot-40048 0x40f0..0x40f4); its rate is not established, so intervals are raw counts modulo 2^32" :: String) ]
         , "log_store" .= (logHeader >>= \h -> Just (object
             [ "text" .= C.unpack (C.takeWhile (/= '\0') (B.take 0x1c h)), "capacity" .= word16At h 0x1c, "next_index" .= word16At h 0x1e
             , "tick" .= (flip word32At 0 <$> whole Tick)
@@ -441,7 +457,62 @@ statusJson :: Status -> Value
 statusJson s = object
   [ "keep_claimed" .= keepClaimed s, "keep_committed" .= keepCommitted s, "keep_dropped" .= keepDropped s
   , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
-  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s ]
+  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s ]
+
+-- | One boot-log entry of stock boot record 1's logger `0x40b0` (boot-40048): the counter at
+-- `0xfff91000` and the caller's code, stored at `buffer[index]` and `buffer[index + 1]` with the
+-- marker `DETS` after them, the index advancing by 2. A zero selector uses the first index (cell
+-- `0x400042e8`, initial 0, at most 15), any other the second (`0x400042ec`, initial 16, at most 31).
+data BootStamp = BootStamp { stampHalf :: Int, stampPosition :: Int, stampCode :: Word32, stampCounter :: Word32 }
+  deriving (Eq, Show)
+
+instance ToJSON BootStamp where
+  toJSON s = object
+    [ "half" .= stampHalf s, "position" .= stampPosition s, "code" .= hex8 (stampCode s), "code_value" .= stampCode s
+    , "site" .= bootStampSite (stampCode s), "counter" .= stampCounter s ]
+
+instance FromJSON BootStamp where
+  parseJSON = withObject "boot stamp" $ \o -> BootStamp <$> o .: "half" <*> o .: "position" <*> o .: "code_value" <*> o .: "counter"
+
+-- | The record's six logger calls and the codes they pass (boot-40048 bytes).
+bootStampSite :: Word32 -> Maybe String
+bootStampSite value = lookup value
+  [ (0x01000000, "0x1e7c"), (0x11000000, "0x1fbc"), (0x01000100, "0x1f30"), (0x11000100, "0x1f48")
+  , (0x01000200, "0x1d40"), (0x11000200, "0x1d70") ]
+
+-- | The entries the logger wrote, from its control cells (buffer, first index, second index) and
+-- the buffer; Nothing unless the buffer cell names the boot log.
+bootStamps :: B.ByteString -> B.ByteString -> Maybe [BootStamp]
+bootStamps control logBytes
+  | B.length control < 12 || word32At control 0 /= bootLogAddress = Nothing
+  | otherwise = Just (half 0 0 15 ++ half 1 16 31)
+  where
+    words' = B.length logBytes `div` 4
+    half h start limit =
+      let end = min (fromIntegral (word32At control (4 + 4 * h))) (limit + 1)
+      in [ BootStamp h p (word32At logBytes (4 * (p + 1))) (word32At logBytes (4 * p)) | p <- [start, start + 2 .. end - 2], p + 1 < words' ]
+
+-- | Per stage, the counts from its 0x01 code to the matching 0x11 code in the same half (the
+-- calls pair that way by their low bits: 0x1e7c/0x1fbc, 0x1f30/0x1f48, 0x1d40/0x1d70) [INFERENCE:
+-- begin and end of one stage].
+bootStages :: [BootStamp] -> [((Int, Word32), Word32)]
+bootStages stamps =
+  [ ((stampHalf b, stage), stampCounter e - stampCounter b)
+  | b <- stamps, stampCode b .&. 0xff000000 == 0x01000000
+  , let stage = stampCode b .&. 0x00ffffff
+  , e : _ <- [[e | e <- stamps, stampHalf e == stampHalf b, stampPosition e > stampPosition b, stampCode e == 0x11000000 + stage]] ]
+
+-- | Counts between consecutive entries of one half, in write order.
+bootSteps :: [BootStamp] -> [((Int, Word32, Word32), Word32)]
+bootSteps stamps =
+  [ ((stampHalf a, stampCode a, stampCode b), stampCounter b - stampCounter a)
+  | h <- [0, 1], let own = filter ((== h) . stampHalf) stamps, (a, b) <- zip own (drop 1 own) ]
+
+stageJson :: [((Int, Word32), Word32)] -> [Value]
+stageJson rows = [object ["half" .= h, "stage" .= hex8 s, "counts" .= n] | ((h, s), n) <- rows]
+
+stepJson :: [((Int, Word32, Word32), Word32)] -> [Value]
+stepJson rows = [object ["half" .= h, "from" .= hex8 a, "to" .= hex8 b, "counts" .= n] | ((h, a, b), n) <- rows]
 
 panicJson :: Resolution -> PanicRecord -> Value
 panicJson resolution p = object

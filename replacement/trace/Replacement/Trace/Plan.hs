@@ -43,8 +43,8 @@ data Role
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
 
--- | What the S1 lens interlock and its inputs saw (C1Lens, private-data/scratch/C1Lens/lens-predicate.md;
--- x70view c44204c8c1): name, address, bytes, purpose.
+-- | What the S1 lens interlock and its inputs saw (C1Lens lens-predicate.md; x70view c44204c8c1):
+-- name, address, bytes, purpose.
 lensWindows :: [(String, Word32, Int, String)]
 lensWindows =
   [ ("bf54", 0x009504d4, 4, "lens word 0x009504d4 (frame 0x00944580+0xbf54): the S1 interlock reads it, 1 = lens attached (bytes 0xd25144..0xd2517c; writer 0x634b1c exact C, x70view c44204c8c1; C1Lens lens-predicate.md)")

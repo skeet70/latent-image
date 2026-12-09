@@ -44,9 +44,13 @@ le32 :: Word32 -> B.ByteString
 le32 v = B.pack [fromIntegral (v `shiftR` (8 * i) .&. 0xff) | i <- [0 .. 3]]
 
 -- | The bytes a camera running this trace image would return for a window: synthetic stock state
--- around the trace (flag 1, the SD route; no lens; a boot log of counter and code pairs).
+-- around the trace (flag 1, the SD route; no lens; a boot log of the record's three stages, the
+-- last ending at counter `lastEnd`).
 content :: B.ByteString -> Window -> B.ByteString
-content trace w = B.take (windowBytes w) (B.drop offset region)
+content = contentWith 0x1480
+
+contentWith :: Word32 -> B.ByteString -> Window -> B.ByteString
+contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
   where
     (regionBase, region) = case windowRole w of
       Flag -> (flagAddress, le32 1)
@@ -56,8 +60,8 @@ content trace w = B.take (windowBytes w) (B.drop offset region)
       HaltRecord "rb_unit_halt_record" -> (0x00bdf8c0, le32 0x4c484252 <> B.replicate 16 0)
       HaltRecord _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       HeapBreak -> (heapBreakAddress, le32 0x00a00000)
-      BootLogControl -> (bootLogControlAddress, B.concat (map le32 [bootLogAddress, 4, 18]))
-      BootLog -> (bootLogAddress, B.concat (map le32 [0x1234, 0x01000000, 0x1290, 0x02000000]) <> B.replicate (bootLogBytes - 16) 0)
+      BootLogControl -> (bootLogControlAddress, B.concat (map le32 [bootLogAddress, 8, 20]))
+      BootLog -> (bootLogAddress, B.concat (map le32 (bootWords lastEnd)))
       LogHeader -> (logStoreAddress, C.pack "syslog Ver 2.3" <> B.replicate 14 0 <> B.pack [0xfc, 0x1f, 0x33, 0x03] <> B.replicate 20 0)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
@@ -77,13 +81,25 @@ capturePass directory pass given bytesFor keep = do
       ++ ";purpose=" ++ windowPurpose w ++ ";sha256=" ++ S.sha256Hex (S.sha256 bytes)) ++ "\n"))
   B.appendFile (directory </> "journal.v1") (B.concat lines')
 
+-- | The logger's buffer: first half 0x1d40/0x1d70 then 0x1f30/0x1f48, second half 0x1e7c/0x1fbc,
+-- each followed by the `DETS` marker the next entry overwrites.
+bootWords :: Word32 -> [Word32]
+bootWords lastEnd = take 40 (half0 ++ replicate (16 - length half0) 0 ++ half1 ++ repeat 0)
+  where
+    half0 = [0x1000, 0x01000200, 0x1100, 0x11000200, 0x1200, 0x01000100, 0x1300, 0x11000100, 0x53544544]
+    half1 = [0x1400, 0x01000000, lastEnd, 0x11000000, 0x53544544]
+
+-- | A trace image with the word at `at` replaced.
+setWord :: Int -> Word32 -> B.ByteString -> B.ByteString
+setWord at value trace = B.take at trace <> le32 value <> B.drop (at + 4) trace
+
+wordAt :: Int -> B.ByteString -> Word32
+wordAt at bytes = sum [fromIntegral (B.index bytes (at + i)) * 256 ^ i | i <- [0 .. 3]]
+
 -- | A trace image whose core-0 committed count is one lower, as a header read taken while the last
 -- keep-first write was still in flight.
 behind :: B.ByteString -> B.ByteString
-behind trace = B.take at trace <> le32 (committed - 1) <> B.drop (at + 4) trace
-  where
-    at = 0x80 + 4
-    committed = sum [fromIntegral (B.index trace (at + i)) * 256 ^ i | i <- [0 .. 3]]
+behind trace = setWord 0x84 (wordAt 0x84 trace - 1) trace
 
 field :: String -> Value -> Value
 field name (Object o) = maybe Null id (KM.lookup (K.fromString name) o)
@@ -156,9 +172,10 @@ main = do
         match <- either fail pure (matchPlan symbols (renderPlan given))
         readSource directory match
       decodeWith sources = decodeSources resolution symbols full 0 sources
-      decodeIn name trace keep = do
-        s <- source name full [(0, content trace, keep)]
+      decodeBytes name bytesFor keep = do
+        s <- source name full [(0, bytesFor, keep)]
         either (\e -> fail (name ++ ": " ++ e)) pure (decodeWith [s])
+      decodeIn name trace = decodeBytes name (content trace)
       kinds core d = [eventKind e | e <- decodedEvents d, eventCore e == core]
       json = decodedJson
 
@@ -183,9 +200,23 @@ main = do
   check "the lens state decodes" (field "detect_debounced" (field "lens" ej) == Number 0 && field "bf54" (field "lens" ej) == Number 0)
   check "the boot log is labelled by route" (field "route" (field "boot_log" ej) == String "sd" && field "writer" (field "boot_log" ej) /= Null)
   check "the log store header decodes" (field "capacity" (field "log_store" ej) == Number 0x1ffc && field "nonzero_slots" (field "log_store" ej) == Number 1)
+  let rows name keys d = [map (`field` r) keys | r <- array (field name (field "boot_log" (json d)))]
+  check "the boot record's stamps decode with their call sites, both halves"
+    (rows "stamps" ["half", "site", "counter"] emulator ==
+      [ [Number 0, String "0x1d40", Number 0x1000], [Number 0, String "0x1d70", Number 0x1100], [Number 0, String "0x1f30", Number 0x1200]
+      , [Number 0, String "0x1f48", Number 0x1300], [Number 1, String "0x1e7c", Number 0x1400], [Number 1, String "0x1fbc", Number 0x1480] ])
+  check "each stage runs from its 0x01 code to its 0x11 code"
+    (rows "stages" ["half", "stage", "counts"] emulator ==
+      [[Number 0, String "0x00000200", Number 0x100], [Number 0, String "0x00000100", Number 0x100], [Number 1, String "0x00000000", Number 0x80]])
+  check "consecutive stamps give the steps of each half" (length (rows "steps" ["counts"] emulator) == 4)
+  check "no unmasked call is reported when none happened"
+    (field "unmasked_calls" (field "trace" ej) == toJSON [0, 0 :: Int] && field "unmasked_note" (field "trace" ej) == Null)
+  unmaskedDecode <- decodeIn "unmasked" (setWord 0xe0 3 emulatorTrace) (const True)
+  check "core 1's unmasked calls are reported with the race they allow"
+    (field "unmasked_calls" (field "trace" (json unmaskedDecode)) == toJSON [0, 3 :: Int] && field "unmasked_note" (field "trace" (json unmaskedDecode)) /= Null)
 
   -- The body's run, its panic and shim resolution.
-  body <- decodeIn "body" bodyTrace (const True)
+  body <- decodeBytes "body" (contentWith 0x1500 bodyTrace) (const True)
   let bj = json body
       heap = [toJSON e | e <- decodedEvents body, eventKind e == "retained-enter", fst (eventWords e) == 0x0072b110]
   check "a retained target resolves to its shim row" (map (field "shim_rows" . field "target") heap == [Array (V.fromList [String "fixture-01"])])
@@ -256,6 +287,9 @@ main = do
     ([field "status" i | i <- array (field "body" (field "never_completed" result)), field "interface" i == String "retained 0x00f01bc8"] == [String "open"]
       && null (array (field "emulator" (field "never_completed" result)))
       && all (`elem` strings (field "incomplete_only_on_body" result)) ["retained 0x00f01bc8", "completion op=7"])
+  check "the boot stages compare body against emulator"
+    ([(field "half" r, field "stage" r, field "body_minus_emulator" r) | r <- array (field "boot_stages" result)] ==
+      [(Number 0, String "0x00000100", Number 0), (Number 0, String "0x00000200", Number 0), (Number 1, String "0x00000000", Number 0x80)])
 
   count <- readIORef failures
   when (count > 0) exitFailure
