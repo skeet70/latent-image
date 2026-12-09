@@ -1,12 +1,17 @@
-use super::{settings, CLASS, PAGE, CHILD, SIZE, ASPECT};
+use super::{settings, CLASS, PAGE, CHILD, SIZE, ASPECT, Menu, Transport, Configuration};
 use menu_engine::{frame::MenuClass, tree::RowChild};
-use ordinary_application::{RenderSession, RenderTarget, RendererAcknowledgement};
+use ordinary_application::{RenderTarget, RendererAcknowledgement};
 use ordinary_render::{BoundOutput, JoinError, MenuIdentity, MenuRow, OrdinaryRenderer, RowContent, ViewSource};
 use render_commands::{Alpha, Colour, DrawCommand, DrawList, FontId, PaletteIndex, PanelPoint, PanelRect, SurfaceId, TextRef, PANEL_BYTES,
     context::{DrawBackend, GraphicsContext, OutputMode, SurfaceFrame},
     producer::{MenuLayout, MenuStyle, ResourceContent, RowState, RowView, SemanticPrerequisite},
     publisher::{CloseState, ContextId, DrainState, Publisher, SubmissionError}};
 use std::num::NonZeroU16;
+use xm1_sector_save::mounted_application::MountedOrdinaryApplication;
+use xm1_vendor_protocol::filesystem_runtime::SectorIo;
+
+type Mounted<'s, 'a, 'w, 'm, 't, I> = MountedOrdinaryApplication<'s, 'a, 'w, 'm, 't,
+    Transport, I, settings::RetainedDriver, Configuration, Menu>;
 
 #[path = "../../render_commands/src/test_buffers.rs"]
 mod test_buffers;
@@ -143,18 +148,18 @@ impl RenderFixture {
         }
         Self { renderer: OrdinaryRenderer::new(context), presenter: Presenter::default() }
     }
-    pub(super) fn queue<'a, A: RenderSession<RenderSettings = settings::Storage<'a>>>(&mut self, app: &mut A, mode: OutputMode, expected_panel: u8) -> BoundOutput {
-        let output = self.renderer.render(app, mode, &mut Catalog, &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
-        assert_eq!(app.render_target().unwrap().request(), output.request());
+    pub(super) fn queue<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, mode: OutputMode, expected_panel: u8) -> BoundOutput {
+        let output = app.render_output(&mut self.renderer, mode, &mut Catalog, &mut [EMPTY_ROW; 2], &mut [DrawCommand::ResetClip; 16], &mut Draw).unwrap();
+        assert_eq!(app.render_request(), Some(output.request()));
         let first = output.batch().frames()[0].unwrap();
-        assert!(self.renderer.acknowledge(app, first).is_err(), "draw is not presentation");
+        assert!(app.acknowledge_render_member(&mut self.renderer, first).is_err(), "draw is not presentation");
         for member in output.batch().frames().into_iter().flatten() {
-            assert_eq!(self.renderer.submit_member(app, member, |actual, pixels| self.presenter.submit(actual, pixels, expected_panel)), Ok(Ok(())));
+            assert_eq!(app.submit_render_member(&mut self.renderer, member, |actual, pixels| self.presenter.submit(actual, pixels, expected_panel)), Ok(Ok(())));
         }
         output
     }
-    pub(super) fn latch<A: RenderSession>(&mut self, app: &mut A, surface: SurfaceId) -> Result<Option<RendererAcknowledgement>, JoinError> {
-        self.renderer.acknowledge(app, self.presenter.latch(surface))
+    pub(super) fn latch<I: SectorIo>(&mut self, app: &mut Mounted<'_, '_, '_, '_, '_, I>, surface: SurfaceId) -> Result<Option<RendererAcknowledgement>, JoinError> {
+        app.acknowledge_render_member(&mut self.renderer, self.presenter.latch(surface))
     }
     pub(super) fn detach_all(&mut self) {
         assert_eq!(self.renderer.close(), CloseState::Pending);

@@ -152,11 +152,6 @@ _ORDINARY_RENDER_MOUNTED_LINK_DEPS = _ORDINARY_MOUNTED_LINK_DEPS + [
     "//replacement/render_commands:libm-host",
 ]
 
-filegroup(
-    name = "ordinary-render-link-deps-mounted",
-    srcs = _ORDINARY_RENDER_MOUNTED_LINK_DEPS,
-)
-
 genrule(
     name = "ordinary-render-host-mounted",
     srcs = ["ordinary_render.rs"] + _ORDINARY_RENDER_MOUNTED_LINK_DEPS,

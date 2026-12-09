@@ -178,8 +178,11 @@ _DCF_NUMBERING = "//replacement/dcf_numbering:portable-host"
 _FRAME_SETTING_LIBS = [":property-service-host", "//replacement/menu_value:host-library", "//replacement/menu_engine:host-library", "//replacement/modal_runtime:ordinary-picker-host-library"]
 _FRAME_SETTING_EXTERN = " --extern xm1_property_service=$(location :property-service-host) --extern menu_value=$(location //replacement/menu_value:host-library) --extern menu_engine=$(location //replacement/menu_engine:host-library) --extern ordinary_picker=$(location //replacement/modal_runtime:ordinary-picker-host-library)"
 _MOUNTED_APPLICATION = "//replacement/task1_actor:ordinary-readiness-host-mounted"
-_SAVE_LIBS = [_SAVE_MACHINE, _SAVE_FACADE, _DEVELOP_SAVE, _DCF_NUMBERING, _MOUNTED_APPLICATION] + _FRAME_SETTING_LIBS
-_SAVE_LIB_EXTERN = " --extern xm1_save_file_machine=$(location " + _SAVE_MACHINE + ") --extern xm1_save_portable=$(location " + _SAVE_FACADE + ") --extern xm1_develop_save=$(location " + _DEVELOP_SAVE + ") --extern xm1_dcf_numbering=$(location " + _DCF_NUMBERING + ") --extern ordinary_application=$(location " + _MOUNTED_APPLICATION + ")" + _FRAME_SETTING_EXTERN + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _SAVE_LIBS])
+_MOUNTED_RENDER = "//replacement/task1_actor:ordinary-render-host-mounted"
+_RENDER_COMMANDS = "//replacement/render_commands:host-library"
+_SAVE_LIBS = [_SAVE_MACHINE, _SAVE_FACADE, _DEVELOP_SAVE, _DCF_NUMBERING, _MOUNTED_APPLICATION,
+    _MOUNTED_RENDER, _RENDER_COMMANDS, "//replacement/render_commands:libm-host"] + _FRAME_SETTING_LIBS
+_SAVE_LIB_EXTERN = " --extern xm1_save_file_machine=$(location " + _SAVE_MACHINE + ") --extern xm1_save_portable=$(location " + _SAVE_FACADE + ") --extern xm1_develop_save=$(location " + _DEVELOP_SAVE + ") --extern xm1_dcf_numbering=$(location " + _DCF_NUMBERING + ") --extern ordinary_application=$(location " + _MOUNTED_APPLICATION + ") --extern ordinary_render=$(location " + _MOUNTED_RENDER + ") --extern render_commands=$(location " + _RENDER_COMMANDS + ")" + _FRAME_SETTING_EXTERN + " ".join([" -L dependency=$$(dirname $(location " + dep + "))" for dep in _SAVE_LIBS])
 _SAVE_DEPS = _SAVE_LIBS + [":sector-save-host"]
 _SAVE_EXTERN = _SAVE_LIB_EXTERN + " --extern xm1_sector_save=$(location :sector-save-host) -L dependency=$$(dirname $(location :sector-save-host))"
 
@@ -539,14 +542,9 @@ genrule(
     srcs = ["mounted_settings_close/probe.rs", "mounted_settings_close/ordinary_actor.rs", "mounted_settings_close/audio_release_fixture.rs", "mounted_settings_close/audio_worker.rs", "mounted_session/settings.rs", "save_fixture_support.rs", ":core-host",
         "//replacement/rtos_objects:objects-host-rlib", "//replacement/rtos_scheduler:scheduler-host-rlib",
         "mounted_settings_close/ordinary_render_fixture.rs",
-        "//replacement/task1_actor:ordinary-render-host-mounted", "//replacement/task1_actor:ordinary-render-link-deps-mounted",
-        "//replacement/render_commands:host-library", "//replacement/render_commands:module"] + _DEPS + _SAVE_DEPS,
+        "//replacement/render_commands:module"] + _DEPS + _SAVE_DEPS,
     outs = ["mounted-settings-close-check-bin"],
-    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib))" + _EXTERN + _SAVE_EXTERN +
-          " --extern ordinary_render=$(location //replacement/task1_actor:ordinary-render-host-mounted)" +
-          " --extern render_commands=$(location //replacement/render_commands:host-library)" +
-          " $$(for dep in $(locations //replacement/task1_actor:ordinary-render-link-deps-mounted); do printf ' -L dependency=%s' \"$$(dirname \"$$dep\")\"; done)" +
-          " $(location mounted_settings_close/probe.rs) -o $@",
+    cmd = _UNPACK_CRYPTO["host"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-name=mounted_settings_close_check -C linker=$(location @lab_clang//:bin/clang) --extern xm1_vendor_protocol=$(location :core-host) -L dependency=$$(dirname $(location :core-host)) --extern xm1_rtos_objects=$(location //replacement/rtos_objects:objects-host-rlib) -L dependency=$$(dirname $(location //replacement/rtos_scheduler:scheduler-host-rlib))" + _EXTERN + _SAVE_EXTERN + " $(location mounted_settings_close/probe.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar", "@lab_clang//:bin/clang"],
     executable = True,
 )

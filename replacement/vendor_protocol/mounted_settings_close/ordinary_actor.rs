@@ -215,11 +215,11 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
     assert_eq!(app.ready(), None);
     assert_eq!(render.latch(&mut app, SurfaceId::Stage3), Ok(None));
     assert_eq!(app.ready(), None);
-    assert_eq!(render.renderer.acknowledge(&mut app, SurfaceFrame { surface: SurfaceId::Osd, frame: wide.frame }), Err(JoinError::UnknownMember));
+    assert_eq!(app.acknowledge_render_member(&mut render.renderer, SurfaceFrame { surface: SurfaceId::Osd, frame: wide.frame }), Err(JoinError::UnknownMember));
     let receipt = render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap();
     assert_eq!((receipt.owner, receipt.epoch, receipt.id), (initial.request().owner, initial.request().epoch, initial.request().id));
     assert_eq!(app.ready(), Some(receipt.epoch));
-    assert_eq!(render.renderer.acknowledge(&mut app, panel), Err(JoinError::NoPending));
+    assert_eq!(app.acknowledge_render_member(&mut render.renderer, panel), Err(JoinError::NoPending));
     assert_eq!(app.profile_pair(), NumberPair { directory: 100, file: 7 });
     assert!(app.ready().is_some(), "read-only profile projection must preserve readiness");
     if changed {
@@ -230,8 +230,16 @@ pub(super) fn apply<I: SectorIo>(storage: &mut settings::Storage<'_>, worker: &m
         settings::assert_capture(app.settings(), 2);
         assert!(app.retained_port().pending.is_some());
         let changed_output = render.queue(&mut app, OutputMode::Panel, 2);
+        assert_eq!(app.step(&mut ports), Iteration::Blocked { held: false });
+        assert!(app.retained_port().pending.is_some());
         assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, changed_output.request().epoch);
         assert_eq!(app.ready(), None, "render receipt does not release configuration");
+        app.publish_key(publication(0x82));
+        assert_eq!(app.last_publication().unwrap().status, Ok(()));
+        assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Accepted { held: false, controller: None, .. }, .. }));
+        assert!(app.retained_port().pending.is_some());
+        let resumed = render.queue(&mut app, OutputMode::Panel, 2);
+        assert_eq!(render.latch(&mut app, SurfaceId::Osd).unwrap().unwrap().epoch, resumed.request().epoch);
         ports.release_due = true;
         assert!(matches!(app.step(&mut ports), Iteration::Pumped { work: Work::Pending, .. }));
         assert!(app.retained_port().pending.is_none());
