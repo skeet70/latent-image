@@ -5,7 +5,7 @@
 //! `[r0, r1, r2, r3, cpsr, caller sp, r12, lr]`; the caller's stack arguments start at caller sp + 8.
 //! Interrupts stay masked throughout, so one guard stack per core is never entered twice.
 
-use crate::{refuse_at, symbol_is, Frame, Memory, Sink, GUARD_STACK_BYTES};
+use crate::{refuse_at, symbol_is, Frame, Memory, Sink, ENTRIES, GUARD_STACK_BYTES};
 
 /// Each core's guard stack: core 0 (CP14 c2,c0,0 reads 0x4003) the first, core 1 the second.
 #[no_mangle]
@@ -69,15 +69,12 @@ trampolines!(
     "xm1_c1_guard_configuration_flush" = 11,
 );
 
-#[cfg(all(not(guard_issuers_only), not(any(guard_backup_admit, guard_backup_admit_power_off))))]
-trampolines!("xm1_c1_guard_backup_write" = 17);
-
-// The backup guard under an admission cfg: on `ADMIT` it restores the caller's registers, stack and
+// The backup guard: on `ADMIT` (an admitted triple, `XM1_C1_GUARD_BACKUP_ADMITTED`) it restores the caller's registers, stack and
 // interrupt mask, replays the entry's displaced `push {r4, r5, r11, lr}` (0xe92d4830) and continues
 // at 0x6a59bc, so stock writes exactly as if unguarded.
-#[cfg(all(not(guard_issuers_only), any(guard_backup_admit, guard_backup_admit_power_off)))]
+#[cfg(not(guard_issuers_only))]
 const _: () = assert!(symbol_is(17, "xm1_c1_guard_backup_write"));
-#[cfg(all(not(guard_issuers_only), any(guard_backup_admit, guard_backup_admit_power_off)))]
+#[cfg(not(guard_issuers_only))]
 core::arch::global_asm!(
     ".section .text.xm1_c1_guards,\"ax\",%progbits",
     ".arm",
@@ -151,15 +148,31 @@ impl Memory for Guest {
     }
 }
 
+/// One budgeted trace site per guard: owned counter 32 + `ENTRIES` index, every refusal counted,
+/// the first eight per core per boot in the rings (`xm1_trace::Budgeted`).
+const BUDGETS: [xm1_trace::Budgeted; ENTRIES.len()] = {
+    let mut budgets = [xm1_trace::Budgeted::new(0, 32); ENTRIES.len()];
+    let mut index = 0;
+    while index < ENTRIES.len() {
+        budgets[index] = xm1_trace::Budgeted::new(ENTRIES[index].site, 32 + index as u16);
+        index += 1;
+    }
+    budgets
+};
+
+fn budget(site: u16) -> xm1_trace::Budgeted {
+    BUDGETS[usize::from(site - ENTRIES[0].site)]
+}
+
 struct Trace;
 
 impl Sink for Trace {
-    fn retained_enter(&mut self, site: u16, target: u32, return_address: u32) {
-        xm1_trace::retained_enter(site, 0, target, return_address);
+    fn persist_refused_from(&mut self, site: u16, return_address: u32, target: u32, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
+        budget(site).persist_refused_from(0, return_address, target, op, record_kind, layer, offset, length);
     }
 
-    fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
-        xm1_trace::persist_refused(site, 0, op, record_kind, layer, offset, length);
+    fn admitted(&mut self, site: u16, return_address: u32, target: u32) {
+        budget(site).record(xm1_trace::Kind::RetainedEnter, 0, target, return_address);
     }
 
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32) {

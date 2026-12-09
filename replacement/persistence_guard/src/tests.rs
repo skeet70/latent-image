@@ -72,6 +72,7 @@ fn request(ram: &mut Ram, base: u32, words: &[u32]) {
 fn table_is_indexed_by_guard_with_distinct_sites_and_entries() {
     for (index, entry) in ENTRIES.iter().enumerate() {
         assert_eq!(entry.guard.index(), index);
+        assert_eq!(usize::from(entry.site - ENTRIES[0].site), index, "budgeted counters follow the sites");
         assert!(symbol_is(index, entry.symbol));
         assert_eq!(entry.address % 4, 0, "{}", entry.symbol);
     }
@@ -89,12 +90,12 @@ fn read_only_request_entry_is_not_guarded() {
 }
 
 #[test]
-fn every_layer_returns_its_stock_failure_status() {
+fn nand_layers_fail_and_the_backup_guard_reports_success() {
     for entry in ENTRIES {
         let expected = match entry.layer {
             Layer::Request | Layer::Named => -255,
             Layer::Issuer => 11,
-            Layer::Backup => -30,
+            Layer::Backup => 0,
         };
         assert_eq!(entry.status, expected, "{}", entry.symbol);
     }
@@ -211,46 +212,42 @@ fn vector_write_refusal_clears_the_error_byte_as_stock_does_first() {
     assert_eq!(records[1], Event::Refused { site: 0x0391, op: PROGRAM, kind: 0xf, layer: 3, offset: 0x1_0000, length: 2 });
 }
 
-#[test]
-fn backup_refusal_returns_minus_thirty_with_key_and_value() {
-    let mut ram = Ram::default();
-    let (status, records) = run(Guard::BackupWrite, [0x05, 0xf0, 0, 0], &mut ram);
-    assert_eq!(status, -30);
-    assert_eq!(records[1], Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: 0x05f0, length: 1 });
-    assert!(ram.writes.is_empty());
-}
-
-fn backup(key: u32, value: u32, lr: u32, mode: BackupMode, admit_power_off: bool) -> (i32, Vec<Event>) {
+fn backup(key: u32, value: u32, lr: u32) -> (i32, Vec<Event>) {
     let mut records = Records::default();
+    let mut ram = Ram::default();
     let frame = Frame { args: [key, value, 0, 0], lr, stack: 0 };
-    let status = refuse_with(Guard::BackupWrite.index(), &frame, &mut Ram::default(), &mut records, mode, admit_power_off);
+    let status = refuse(Guard::BackupWrite, &frame, &mut ram, &mut records);
+    assert!(ram.writes.is_empty());
     (status, records.0)
 }
 
 #[test]
-fn backup_accept_reports_success_and_still_records_the_refusal() {
-    let (status, records) = backup(0x1a, 0x06, 0x006a_6e50, BackupMode::Accept, false);
-    assert_eq!(status, 0);
-    assert_eq!(records[1], Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: 0x1a06, length: 1 });
-}
-
-#[test]
-fn backup_admit_lets_only_header_keys_through() {
-    for key in [0x0f, 0x15, 0x1e] {
-        let (status, records) = backup(key, 0x00, 0x006a_6e50, BackupMode::AdmitHeader, false);
-        assert_eq!(status, ADMIT, "{key:#x}");
-        assert_eq!(records, vec![Event::Admitted { site: 0x0395, target: 0x006a_59b8, lr: 0x006a_6e50 }]);
-    }
-    for key in [0x05, 0x09, 0x0e, 0x1f] {
-        let (status, _) = backup(key, 0x00, 0x006a_6e50, BackupMode::AdmitHeader, false);
-        assert_eq!(status, -30, "{key:#x}");
+fn header_and_clock_writes_are_accepted_without_being_performed() {
+    // Power-off's header byte and checksum (C1Lens: (0x15, 0x00) and (0x1e, 0x95) from 0x6a6e50),
+    // and a clock counter field.
+    for (key, value) in [(0x15, 0x00), (0x1e, 0x95), (0x09, 0x80)] {
+        let (status, records) = backup(key, value, 0x006a_6e50);
+        assert_eq!(status, 0, "{key:#x}");
+        assert_eq!(
+            records,
+            vec![
+                Event::Enter { site: 0x0395, target: 0x006a_59b8, lr: 0x006a_6e50 },
+                Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: key << 8 | value, length: 1 },
+            ]
+        );
     }
 }
 
 #[test]
-fn power_off_admission_matches_key_value_and_caller_exactly() {
-    assert_eq!(backup(0x05, 0xf0, 0x006a_5c90, BackupMode::Refuse, true).0, ADMIT);
-    assert_eq!(backup(0x05, 0xf0, 0x006a_5c90, BackupMode::Refuse, false).0, -30);
-    assert_eq!(backup(0x05, 0xf1, 0x006a_5c90, BackupMode::Refuse, true).0, -30);
-    assert_eq!(backup(0x05, 0xf0, 0x006a_5c80, BackupMode::Refuse, true).0, -30);
+fn exactly_the_two_admitted_triples_reach_stock() {
+    for (key, value, lr) in [(0x22, 0x00, 0x0069_d210), (0x05, 0xf0, 0x006a_5c90)] {
+        let (status, records) = backup(key, value, lr);
+        assert_eq!(status, ADMIT);
+        assert_eq!(records, vec![Event::Admitted { site: 0x0395, target: 0x006a_59b8, lr }]);
+    }
+    // The same registers with another value or from another caller are accepted, not performed:
+    // the shutdown branch's 0x68 = 0x00 at 0x69d238, 0x68 = 0x01 at 0x69d268, 0x60 = 0xf1.
+    for (key, value, lr) in [(0x22, 0x00, 0x0069_d23c), (0x22, 0x01, 0x0069_d26c), (0x05, 0xf1, 0x006a_5c90)] {
+        assert_eq!(backup(key, value, lr).0, 0, "{key:#x} {value:#x} {lr:#x}");
+    }
 }

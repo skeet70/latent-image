@@ -21,6 +21,8 @@ module Replacement.PersistenceCheck
   , checkImage
   , reportFailed
   , missingGuards
+  , backupAdmitted
+  , backupAdmissionsExact
   ) where
 
 import ArmElf
@@ -108,7 +110,18 @@ data Report = Report
   { reportFindings :: [Finding]
   , reportLiveStubs :: [(String, [Reference])]  -- ^ declared stubs something references, and the references
   , reportGuards :: [(Word32, String, Maybe Word32)]  -- ^ guarded entry, refuser, the refuser's linked address
+  , reportBackupAdmitted :: Maybe [(Word32, Word32, Word32)]  -- ^ the backup guard's admitted (key, value, caller LR)
   } deriving (Eq, Show)
+
+-- | The only backup writes C1 performs (architect's rule, `writers.md`): boot's register 0x68 = 0x00
+-- (key 0x22 from the call at 0x69d20c) and power-off's register 0x60 = 0xf0 (key 0x05 from
+-- `power_pin_write_f0`'s call at 0x6a5c8c).
+backupAdmitted :: [(Word32, Word32, Word32)]
+backupAdmitted = [(0x22, 0x00, 0x0069d210), (0x05, 0xf0, 0x006a5c90)]
+
+-- | The image's `XM1_C1_GUARD_BACKUP_ADMITTED` (when it links one) holds exactly `backupAdmitted`.
+backupAdmissionsExact :: Report -> Bool
+backupAdmissionsExact report = maybe True (== backupAdmitted) (reportBackupAdmitted report)
 
 -- | Guards the image does not link as an aligned function.
 missingGuards :: Report -> [String]
@@ -141,8 +154,15 @@ checkImage elf = do
         in Finding writer
              [symbolName s | s <- elfSymbols elf, symbolValue s .&. 0xfffffffe == writerEntry writer, symbolSection s /= Undefined, not (null (symbolName s))]
              (filter (admitted writer) refs) (filter (not . admitted writer) refs)
-  pure (Report (map finding writers) liveStubs guards)
+  pure (Report (map finding writers) liveStubs guards admittedTable)
  where
+  admittedTable = case [s | s <- elfSymbols elf, symbolName s == "XM1_C1_GUARD_BACKUP_ADMITTED", symbolSection s `notElem` [Undefined, Absolute]] of
+    s : _ ->
+      let ws = [w | (address, w) <- sectionWords (const True), symbolValue s <= address, address < symbolValue s + symbolSize s]
+          triples (a : b : c : rest) = (a, b, c) : triples rest
+          triples _ = []
+      in Just (triples ws)
+    [] -> Nothing
   guards = [ (entry, name, case [symbolValue s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
                value : _ -> Just value
                [] -> Nothing)

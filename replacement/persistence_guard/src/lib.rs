@@ -74,8 +74,9 @@ const fn entry(guard: Guard, symbol: &'static str, address: u32, layer: Layer, o
 pub const DEVICE_FAILURE: i32 = -255;
 /// `11`: the NAND issuers' return when the status byte read after the operation has bit 0 set.
 pub const OPERATION_FAILED: i32 = 11;
-/// `-30`: `0x6a59b8`'s only failure return (`mvn r0, #29` at `0x6a5aa4`).
-pub const BACKUP_REFUSED: i32 = -30;
+/// `0`: `0x6a59b8`'s success return (`mov r0, #0` at 0x6a5a20), which the backup guard reports for
+/// a write it accepts without performing.
+pub const BACKUP_ACCEPTED: i32 = 0;
 
 /// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
 /// core's guard stack. `guard-check` holds every guarded entry's stock frame to at least this.
@@ -101,7 +102,7 @@ pub const ENTRIES: [Entry; 18] = [
     entry(Guard::WriteTransfer, "xm1_c1_guard_write_transfer", 0x006f_0f6c, Layer::Issuer, PROGRAM, 0x0392, OPERATION_FAILED),
     entry(Guard::EraseBlock, "xm1_c1_guard_erase_block", 0x006f_0670, Layer::Issuer, ERASE, 0x0393, OPERATION_FAILED),
     entry(Guard::EraseRepeated, "xm1_c1_guard_erase_repeated", 0x006f_0e18, Layer::Issuer, ERASE, 0x0394, OPERATION_FAILED),
-    entry(Guard::BackupWrite, "xm1_c1_guard_backup_write", 0x006a_59b8, Layer::Backup, PROGRAM, 0x0395, BACKUP_REFUSED),
+    entry(Guard::BackupWrite, "xm1_c1_guard_backup_write", 0x006a_59b8, Layer::Backup, PROGRAM, 0x0395, BACKUP_ACCEPTED),
 ];
 
 impl Guard {
@@ -159,46 +160,30 @@ pub trait Sink {
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32);
 }
 
-/// How the backup guard (`0x6a59b8`) answers: refuse with `-30` (default), report success without
-/// writing (cfg `guard_backup_accept`), or let stock write the header registers 0x50-0x5f, keys
-/// 0x0f-0x1e, the only keys `profile_sync_header` 0x6a6ddc writes (cfg `guard_backup_admit`).
-/// NAND guards always refuse with a failure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackupMode {
-    Refuse,
-    Accept,
-    AdmitHeader,
-}
-
-pub const BACKUP_MODE: BackupMode = if cfg!(guard_backup_accept) {
-    BackupMode::Accept
-} else if cfg!(guard_backup_admit) {
-    BackupMode::AdmitHeader
-} else {
-    BackupMode::Refuse
-};
-
-/// The first and last header key `guard_backup_admit` lets through.
-pub const ADMITTED_HEADER_KEYS: (u32, u32) = (0x0f, 0x1e);
-
-/// Power-off's `power_pin_write_f0` write, key 0x05 value 0xf0 from the call at 0x6a5c8c, which
-/// cfg `guard_backup_admit_power_off` lets through (with any backup mode).
-pub const POWER_OFF_WRITE: (u32, u32, u32) = (0x05, 0xf0, 0x006a_5c90);
-pub const ADMIT_POWER_OFF: bool = cfg!(guard_backup_admit_power_off);
+/// The backup writes the guard lets stock perform, as (field key, value, caller LR); every other
+/// backup write is accepted without being performed: the guard reports stock's success (0), leaves
+/// the device untouched and records it. Registers: key 0x22 is register 0x68, key 0x05 register 0x60
+/// (table 0x7c9b54).
+/// - Boot's 0x68 = 0x00: `0x6a59b8(0x22, 0, 0)` at 0x69d20c in the boot callback 0x69d160 (bytes
+///   0x69d200..0x69d20c); wire word 0xe800 (C1Lens, boot window).
+/// - Power-off's 0x60 = 0xf0 (power control): `power_pin_write_f0` 0x6a5c08's call at 0x6a5c8c;
+///   observed (0x05, 0xf0, 0, 0x6a5c90) on the power-off route (C1Lens, run
+///   20261209T181124Z-scen-c1-stock-power-off).
+/// `//replacement/persistence_check` requires exactly these triples in this table.
+#[no_mangle]
+pub static XM1_C1_GUARD_BACKUP_ADMITTED: [[u32; 3]; 2] = [[0x22, 0x00, 0x0069_d210], [0x05, 0xf0, 0x006a_5c90]];
 
 /// The refusal routine's answer that hands the call to stock: the backup trampoline replays the
 /// displaced `push {r4, r5, r11, lr}` and continues at 0x6a59bc. Stock's own returns are -30 and 0.
 pub const ADMIT: i32 = i32::MIN;
 
-/// The backup guard's answer for `0x6a59b8(key, value, mode)` called from `lr`.
-pub fn backup_decision(key: u32, value: u32, lr: u32, mode: BackupMode, admit_power_off: bool) -> i32 {
-    if admit_power_off && (key, value, lr) == POWER_OFF_WRITE {
-        return ADMIT;
-    }
-    match mode {
-        BackupMode::AdmitHeader if (ADMITTED_HEADER_KEYS.0..=ADMITTED_HEADER_KEYS.1).contains(&key) => ADMIT,
-        BackupMode::Accept => 0,
-        _ => BACKUP_REFUSED,
+/// The backup guard's answer for `0x6a59b8(key, value, mode)` called from `lr`: `ADMIT` for an
+/// admitted triple, else stock's success without the write.
+pub fn backup_decision(key: u32, value: u32, lr: u32) -> i32 {
+    if XM1_C1_GUARD_BACKUP_ADMITTED.iter().any(|admitted| *admitted == [key, value, lr]) {
+        ADMIT
+    } else {
+        BACKUP_ACCEPTED
     }
 }
 
@@ -316,16 +301,11 @@ pub const fn issuer_command(op: u8) -> u32 {
 /// session's storage untrusted (`xm1_trace::storage_untrusted`): a program or erase reached the
 /// device boundary past every request guard.
 pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
-    refuse_with(index, frame, memory, sink, BACKUP_MODE, ADMIT_POWER_OFF)
-}
-
-/// [`refuse_at`] under an explicit backup mode.
-pub fn refuse_with(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink, mode: BackupMode, admit_power_off: bool) -> i32 {
     let refusal = REFUSALS[index];
     // Loaded from the table at run time, so no code literal pool holds a writer entry.
     let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
     let status = if refusal.guard == Guard::BackupWrite {
-        backup_decision(frame.args[0], frame.args[1], frame.lr, mode, admit_power_off)
+        backup_decision(frame.args[0], frame.args[1], frame.lr)
     } else {
         refusal.status
     };
