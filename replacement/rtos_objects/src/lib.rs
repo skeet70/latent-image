@@ -1,5 +1,5 @@
 //! Owned eventflag and mailbox policy of the X-M1 1.50 RTOS (#156, step F0); no guest memory.
-#![cfg_attr(not(test), no_std)]
+#![cfg_attr(not(any(test, feature = "sim")), no_std)]
 
 #[path = "../../rtos_layout/src/lib.rs"]
 pub mod layout;
@@ -35,7 +35,7 @@ pub use admission::{
 };
 pub use block::{
     receive, resume_flag, resume_receive, wait_flag, Block, Deadline, FlagBlocking, FlagWaitPending,
-    FlagResume, IrqScope, ReceiveBlocking, ReceivePending, ReceiveResume, SavedMask, Tick,
+    FlagResume, FlagPendingReason, FlagWaitSession, FlagWaitStep, IrqScope, ReceiveBlocking, ReceivePending, ReceiveResume, SavedMask, Tick,
     TimerEntryAddress, TimeoutCallback, WaitPreparation, WaitTimer,
 };
 pub use create::{
