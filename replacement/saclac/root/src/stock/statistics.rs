@@ -20,7 +20,7 @@ impl Delivery for NativeDelivery {
     fn enter(&mut self, callback: ClientCallback, result: ResultWords) {
         #[cfg(target_arch = "arm")]
         unsafe {
-            let target: unsafe extern "C" fn(ResultWords) = core::mem::transmute(xm1_saclac_interface::stock::callback_word(callback) as usize);
+            let target: unsafe extern "C" fn(ResultWords) = core::mem::transmute(xm1_saclac_interface::stock::callback_word(callback) as usize); #[cfg(xm1_c1)] { let (_, caller) = xm1_trace::registers(); xm1_trace::retained_enter(0x0188, 0, target as usize as u32, caller); }
             target(result);
         }
         #[cfg(not(target_arch = "arm"))]

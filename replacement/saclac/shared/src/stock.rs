@@ -119,8 +119,8 @@ impl Machine for Guest {
     }
 
     fn enter(&self, address: u32, arguments: &[usize]) -> u32 {
-        let entry = address as usize;
-        unsafe {
+        let entry = address as usize; #[cfg(xm1_c1)] let (_, c1_caller) = xm1_trace::registers(); #[cfg(xm1_c1)] xm1_trace::retained_enter(GUEST_ENTER, 0, address, c1_caller);
+        let result = unsafe {
             match arguments {
                 [] => core::mem::transmute::<usize, extern "C" fn() -> u32>(entry)(),
                 [a] => core::mem::transmute::<usize, extern "C" fn(u32) -> u32>(entry)(*a as u32),
@@ -212,9 +212,16 @@ impl Machine for Guest {
                 ),
                 _ => panic!("no retained entry takes {} arguments", arguments.len()),
             }
-        }
+        };
+        #[cfg(xm1_c1)]
+        xm1_trace::retained_return(GUEST_ENTER, 0, address, result);
+        result
     }
 }
+
+/// C1's site for every retained entry through `Guest` (`enter`, `enter_with`, the client call).
+#[cfg(xm1_c1)]
+pub const GUEST_ENTER: u16 = 0x0183;
 
 /// The shared layer's ports over a machine's memory and entries.
 pub struct Stock<M> {
