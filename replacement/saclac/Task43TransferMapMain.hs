@@ -131,9 +131,9 @@ data Row = Row {rowTargets :: [Value], rowLoads :: Bool, rowEvidence :: [T.Text]
 
 -- | Two rows on one C1 transfer: the union of their targets. Target indices then no longer name
 -- one row's targets, so the evidence's placeholders (`{target:N}`, `{slot:N}`, `{site}`, ...)
--- are quoted as text.
+-- are quoted as text, and the row no longer claims that its site loads one of its targets.
 merge :: Row -> Row -> Row
-merge a b = Row (nub (rowTargets a ++ rowTargets b)) (rowLoads a && rowLoads b) (nub (map quote (rowEvidence a ++ rowEvidence b))) (rowWord a) (rowOccurrence a)
+merge a b = Row (nub (rowTargets a ++ rowTargets b)) False (nub (map quote (rowEvidence a ++ rowEvidence b))) (rowWord a) (rowOccurrence a)
   where
     quote = T.replace "}" ">" . T.replace "{" "<"
 
@@ -238,7 +238,7 @@ place c1 baseDemangled placed (name, rows) = do
         )
     else do
       let found = c1Name : funnels c1 c1Name
-          moved = foldr1 merge [(baseRow row) {rowEvidence = map (\text -> T.pack ("moved from " ++ name ++ ": ") <> T.replace "}" ">" (T.replace "{" "<" text)) (rowEvidence (baseRow row))} | row <- rows]
+          moved = (foldr1 merge [(baseRow row) {rowEvidence = map (\text -> T.pack ("moved from " ++ name ++ ": ") <> T.replace "}" ">" (T.replace "{" "<" text)) (rowEvidence (baseRow row))} | row <- rows]) {rowLoads = False}
           sites =
             [ (function, transfer, length (filter ((== snd transfer) . snd) (take index list)))
             | function <- found
