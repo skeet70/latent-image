@@ -252,6 +252,15 @@ fn shared_cache_reuses_two_kinds_evicts_oldest_and_memoizes_failed_fill() {
     }
 }
 
+/// The bank exports `xm1_trace_record` on the camera; the host test exports the same entry over the
+/// trace crate's host instance.
+#[cfg(xm1_c1)]
+#[no_mangle]
+extern "C" fn xm1_trace_record(site: u32, kind: u32, context: u32, a: u32, b: u32) {
+    let kind = xm1_trace::Kind::from_byte(kind as u8).expect("trace kind");
+    xm1_trace::record(site as u16, kind, context as u8, a, b);
+}
+
 /// The guest entries' `PersistRefused` records written since `since` records of that kind.
 #[cfg(xm1_c1)]
 fn refusals_since(since: usize) -> Vec<xm1_trace::Record> {
