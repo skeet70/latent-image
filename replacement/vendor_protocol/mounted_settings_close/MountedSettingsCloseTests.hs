@@ -204,6 +204,46 @@ jpegHeaderSegments bytes
         marker = B.index remaining 1
         size = 256 * fromIntegral (B.index remaining 2) + fromIntegral (B.index remaining 3)
 
+-- Independently walk TIFF directories and resolve typed values by offsets
+-- relative to the TIFF signature, not the JPEG or APP segment.
+cpuExif :: [(Word8, B.ByteString)] -> Maybe ([Word8], Int, (Int, Int), (Int, Int), Int)
+cpuExif segments = do
+  [app] <- pure [s | (0xe1,s) <- segments, B.take 6 s == B.pack [69,120,105,102,0,0]]
+  let tiff = B.drop 6 app
+      extent offset size | offset >= 0 && size >= 0 && offset <= B.length tiff - size =
+                             Just (B.take size (B.drop offset tiff))
+                         | otherwise = Nothing
+      little b = B.foldr (\v acc -> fromIntegral v + 256 * acc) 0 b :: Int
+      readInt offset size = little <$> extent offset size
+      directory offset = do
+        count <- readInt offset 2
+        _ <- extent (offset + 2) (12 * count + 4)
+        mapM (\i -> do
+          let pos = offset + 2 + i * 12
+          tag <- readInt pos 2
+          kind <- readInt (pos+2) 2
+          n <- readInt (pos+4) 4
+          value <- readInt (pos+8) 4
+          pure (tag,(kind,n,value))) [0..count-1]
+      typed dir tag kind count = do
+        (k,n,v) <- lookup tag dir
+        if (k,n) == (kind,count) then Just v else Nothing
+      rational dir tag = do
+        offset <- typed dir tag 5 1
+        (,) <$> readInt offset 4 <*> readInt (offset+4) 4
+  if B.take 4 tiff /= B.pack [73,73,42,0] then Nothing else do
+    ifd <- readInt 4 4 >>= directory
+    orientation <- typed ifd 0x112 3 1
+    exif <- typed ifd 0x8769 4 1 >>= directory
+    date <- typed exif 0x9003 2 20 >>= flip extent 20
+    time <- rational exif 0x829a
+    aperture <- rational exif 0x829d
+    iso <- typed exif 0x8827 3 1
+    pure (B.unpack date, orientation, time, aperture, iso)
+
+cpuDate :: String -> [Word8]
+cpuDate text = map (fromIntegral . fromEnum) text ++ [0]
+
 verifyCpuJpeg :: FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> FilePath -> IO ()
 verifyCpuJpeg probe mdir mcopy ffmpeg ffprobe root original old = do
   let rgb = root </> "cpu-source.rgb"
@@ -228,6 +268,11 @@ verifyCpuJpeg probe mdir mcopy ffmpeg ffprobe root original old = do
     actual <- B.readFile extracted
     check (profile ++ ": independent extraction equals actual returned producer extent") . (== actual) =<< B.readFile produced
     segments <- maybe (putStrLn "FAIL: CPU JPEG header segment layout" >> exitFailure) pure (jpegHeaderSegments actual)
+    let expectedExif = if profile == "N75"
+          then (cpuDate "2024:02:29 12:34:56", 1, (2,250), (28,10), 200)
+          else (cpuDate "2025:03:01 01:02:03", 1, (1,500), (56,10), 800)
+    check (profile ++ ": exact independent EXIF DateTimeOriginal, Orientation, ExposureTime, FNumber, ISO")
+      (cpuExif segments == Just expectedExif)
     check (profile ++ ": literal baseline SOF, both axes and fixed 4:2:0 sampling")
       (maybe False (\sof -> B.length sof == 15 && B.take 6 sof == B.pack [8,6,128,6,128,3] &&
           map (B.index sof) [7,10,13] == [34,17,17]) (lookup 0xc0 segments))

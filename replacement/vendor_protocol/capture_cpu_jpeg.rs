@@ -9,6 +9,86 @@ use super::{CodecResult, DevelopReply, Finalization, HeaderRequest, OrdinaryDeve
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 use xm1_vendor_protocol::media_parser::{self, MediaFormat};
 
+/// Explicit capture metadata, independent of the pixel source and settings.
+/// NoMetadata emits no EXIF; there is no implicit clock or exposure default.
+#[derive(Clone, Copy)]
+pub enum CaptureMetadata {
+    NoMetadata,
+    Recorded(RecordedMetadata),
+}
+
+#[derive(Clone, Copy)]
+pub struct RecordedMetadata {
+    date: [u8; 19],
+    orientation: u16,
+    exposure: media_parser::ExifExposure,
+}
+
+impl RecordedMetadata {
+    /// DateTimeOriginal in EXIF civil-time format (no timezone inference).
+    /// Only positive exposure fractions and positive SHORT ISO are admitted.
+    pub fn checked(date: &str, orientation: u16, exposure: media_parser::ExifExposure) -> Option<Self> {
+        let date: [u8; 19] = date.as_bytes().try_into().ok()?;
+        if !(1..=8).contains(&orientation) || !date.iter().enumerate().all(|(i, b)| match i {
+            4 | 7 | 13 | 16 => *b == b':',
+            10 => *b == b' ',
+            _ => b.is_ascii_digit(),
+        }) { return None; }
+        let pair = |i: usize| u16::from(date[i] - b'0') * 10 + u16::from(date[i+1] - b'0');
+        let year = pair(0) * 100 + pair(2);
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match pair(5) {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 => if leap { 29 } else { 28 },
+            _ => return None,
+        };
+        if year == 0 || !(1..=days).contains(&pair(8)) || pair(11) > 23 ||
+            pair(14) > 59 || pair(17) > 59 || exposure.iso == Some(0) ||
+            [exposure.exposure_time, exposure.f_number].into_iter().flatten()
+                .any(|v| v.numerator == 0 || v.denominator == 0) { return None; }
+        Some(Self { date, orientation, exposure })
+    }
+
+    // Maximum extent: TIFF header + 2-entry IFD0 + 4-entry ExifIFD +
+    // 20-byte date + two unsigned rationals, plus six-byte EXIF signature.
+    fn app1(self, bytes: &mut [u8; 134]) -> &[u8] {
+        fn entry(dst: &mut [u8], tag: u16, kind: u16, count: u32, value: u32) {
+            dst[..2].copy_from_slice(&tag.to_le_bytes());
+            dst[2..4].copy_from_slice(&kind.to_le_bytes());
+            dst[4..8].copy_from_slice(&count.to_le_bytes());
+            dst[8..12].copy_from_slice(&value.to_le_bytes());
+        }
+        bytes[..6].copy_from_slice(b"Exif\0\0");
+        let tiff = &mut bytes[6..];
+        tiff[..8].copy_from_slice(b"II\x2a\0\x08\0\0\0");
+        tiff[8] = 2;
+        entry(&mut tiff[10..22], 0x0112, 3, 1, u32::from(self.orientation));
+        entry(&mut tiff[22..34], 0x8769, 4, 1, 38);
+        let count = 1 + usize::from(self.exposure.exposure_time.is_some()) +
+            usize::from(self.exposure.f_number.is_some()) + usize::from(self.exposure.iso.is_some());
+        tiff[38] = count as u8;
+        let mut cursor = 40;
+        let mut data = cursor + count * 12 + 4;
+        for (tag, rational) in [(0x829a, self.exposure.exposure_time), (0x829d, self.exposure.f_number)] {
+            if let Some(value) = rational {
+                entry(&mut tiff[cursor..cursor+12], tag, 5, 1, data as u32);
+                tiff[data..data+4].copy_from_slice(&value.numerator.to_le_bytes());
+                tiff[data+4..data+8].copy_from_slice(&value.denominator.to_le_bytes());
+                cursor += 12;
+                data += 8;
+            }
+        }
+        if let Some(iso) = self.exposure.iso {
+            entry(&mut tiff[cursor..cursor+12], 0x8827, 3, 1, u32::from(iso));
+            cursor += 12;
+        }
+        entry(&mut tiff[cursor..cursor+12], 0x9003, 2, 20, data as u32);
+        tiff[data..data+19].copy_from_slice(&self.date);
+        &bytes[..6+data+20]
+    }
+}
+
 /// An immutable, tightly packed row-major RGB8 extent. Trailing bytes,
 /// padding and zero/oversized dimensions are not part of this input contract.
 #[derive(Clone, Copy)]
@@ -58,11 +138,14 @@ pub fn scatter(primary: &[u8], header: &[u8]) -> Option<Scatter> {
 /// The pinned scalar library writes baseline JFIF directly into the admitted
 /// slice (std::io::Write for &mut [u8]); no encoded-vector allocation or copy.
 /// Software profile: F=90, N=75, identical explicitly selected 4:2:0 sampling.
-fn encode(source: Rgb8<'_>, storage: &mut [u8], quality: u8) -> Option<u32> {
+fn encode(source: Rgb8<'_>, storage: &mut [u8], quality: u8, metadata: CaptureMetadata) -> Option<u32> {
     let capacity = storage.len().min(u32::MAX as usize);
     let mut remaining = &mut storage[..capacity];
     let mut encoder = Encoder::new(&mut remaining, quality);
     encoder.set_sampling_factor(SamplingFactor::F_2_2);
+    if let CaptureMetadata::Recorded(record) = metadata {
+        encoder.add_app_segment(1, record.app1(&mut [0; 134])).ok()?;
+    }
     encoder.encode(source.pixels, source.width, source.height, ColorType::Rgb).ok()?;
     let written = capacity - remaining.len();
     let jpeg = &storage[..written];
@@ -78,12 +161,13 @@ fn encode(source: Rgb8<'_>, storage: &mut [u8], quality: u8) -> Option<u32> {
 pub struct CpuJpegProducer<'owner, 'data, 'source, K> {
     identity: K,
     source: Rgb8<'source>,
+    metadata: CaptureMetadata,
     reply: Option<DevelopReply<'owner, 'data>>,
     rejected: bool,
 }
 impl<'owner, 'data, 'source, K> CpuJpegProducer<'owner, 'data, 'source, K> {
-    pub fn new(identity: K, source: Rgb8<'source>) -> Self {
-        Self { identity, source, reply: None, rejected: false }
+    pub fn new(identity: K, source: Rgb8<'source>, metadata: CaptureMetadata) -> Self {
+        Self { identity, source, metadata, reply: None, rejected: false }
     }
 }
 impl<'owner, 'data, K: PartialEq> OrdinaryDevelopPort<'owner, 'data, K> for CpuJpegProducer<'owner, 'data, '_, K> {
@@ -94,7 +178,7 @@ impl<'owner, 'data, K: PartialEq> OrdinaryDevelopPort<'owner, 'data, K> for CpuJ
         let quality = match output.input().output.quality.0 {
             0 => 75, 1 => 90, _ => return Submission::Refused(request),
         };
-        let result = encode(self.source, request.storage(), quality).map_or(CodecResult::Failed, CodecResult::Produced);
+        let result = encode(self.source, request.storage(), quality, self.metadata).map_or(CodecResult::Failed, CodecResult::Produced);
         self.reply = Some(request.complete(result));
         Submission::Accepted
     }
@@ -157,5 +241,45 @@ mod tests {
         assert!(Rgb8::checked(&rgb, 2, 2).is_none());
         assert!(Rgb8::checked(&[], 0, 1).is_none());
         assert!(Rgb8::checked(&rgb, 65536, 1).is_none());
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::*;
+    use media_parser::{ExifExposure, ExifRational};
+
+    #[test]
+    fn capture_metadata_admission_and_actual_encoded_readback() {
+        let empty = ExifExposure::default();
+        let date = "2024:02:29 23:59:59";
+        for invalid in ["2023:02:29 23:59:59", "2024:02:30 23:59:59",
+            "2024:02:29 24:00:00", "2024-02-29 23:59:59", "0000:01:01 00:00:00"] {
+            assert!(RecordedMetadata::checked(invalid, 1, empty).is_none());
+        }
+        assert!(RecordedMetadata::checked(date, 0, empty).is_none());
+        assert!(RecordedMetadata::checked(date, 9, empty).is_none());
+        assert!(RecordedMetadata::checked(date, 1, ExifExposure { iso: Some(0), ..empty }).is_none());
+        for invalid in [ExifRational { numerator: 0, denominator: 1 }, ExifRational { numerator: 1, denominator: 0 }] {
+            assert!(RecordedMetadata::checked(date, 1, ExifExposure { exposure_time: Some(invalid), ..empty }).is_none());
+            assert!(RecordedMetadata::checked(date, 1, ExifExposure { f_number: Some(invalid), ..empty }).is_none());
+        }
+        let pixels = [42; 18];
+        let rgb = Rgb8::checked(&pixels, 3, 2).unwrap();
+        let mut storage = [0xa5; 4096];
+        let n = encode(rgb, &mut storage, 75, CaptureMetadata::NoMetadata).unwrap() as usize;
+        let plain = media_parser::parse(&storage[..n], MediaFormat::Jpeg).unwrap();
+        assert_eq!(plain.orientation, 0);
+        assert_eq!(plain.exif_dates, Default::default());
+        assert_eq!(plain.exif_exposure, empty);
+        assert!(!storage[..n].windows(6).any(|w| w == b"Exif\0\0"));
+        let exposure = ExifExposure { exposure_time: Some(ExifRational { numerator: 2, denominator: 250 }), ..empty };
+        let record = CaptureMetadata::Recorded(RecordedMetadata::checked(date, 6, exposure).unwrap());
+        let n = encode(rgb, &mut storage, 75, record).unwrap() as usize;
+        let parsed = media_parser::parse(&storage[..n], MediaFormat::Jpeg).unwrap();
+        assert_eq!(parsed.orientation, 6);
+        assert_eq!(parsed.exif_dates.original.unwrap().as_str(), date);
+        assert_eq!(parsed.exif_exposure, exposure);
+        assert!(encode(rgb, &mut storage[..n-1], 75, record).is_none());
     }
 }
