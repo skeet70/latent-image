@@ -220,8 +220,8 @@ data CardGeometry = CardGeometry
 
 -- | The run document with SD host @sd@ declaring the card: the image's sectors as the card's capacity, which FujiMod's
 -- SDHC card (@sd_card::Card@) admits in 1024-sector units from 2 to 32 GiB and the host reports in CSD version 2's
--- @C_SIZE@; and a sparse-allocation bound of the document's bound plus the image's nonzero sectors, since the bridge's
--- sparse load counts those against it, leaving the document's bound for guest writes. The card allows at most 2^21.
+-- @C_SIZE@. The bridge's sparse load counts the image's nonzero sectors against the host's sparse bound
+-- (@max_dirty_sectors@, at most 65536), so an image holding more than the document's bound is refused here.
 withCard :: CardGeometry -> Value -> Either String Value
 withCard (CardGeometry sectors nonzero) document
   | sectors `mod` 1024 /= 0 || sectors < 0x400000 || sectors > 0x4000000 = Left "an SDHC card is 2..32 GiB in 1024-sector units"
@@ -240,9 +240,8 @@ withCard (CardGeometry sectors nonzero) document
       bound <- case KM.lookup "max_dirty_sectors" options of
         Just (Number value) | Just whole <- toBoundedInteger value -> Right (toInteger (whole :: Int))
         _ -> Left "sd host options lack max_dirty_sectors"
-      let dirty = bound + nonzero
-      if dirty <= 2 ^ (21 :: Int) then Right () else Left "the card's nonzero sectors and the guest-write bound exceed the card's sparse limit"
-      let options' = KM.insert "sectors" (Number (fromInteger sectors)) (KM.insert "max_dirty_sectors" (Number (fromInteger dirty)) options)
+      if nonzero <= bound then Right () else Left "the card image's nonzero sectors exceed the sd host's sparse bound"
+      let options' = KM.insert "sectors" (Number (fromInteger sectors)) options
           node' = KM.insert "model" (Object (KM.insert "adapter" (Object (KM.insert "options" (Object options') adapter)) model)) node
       Right (Object (KM.insert "devices" (Object (KM.insert "nodes" (Array (nodes V.// [(index, Object node')])) devices)) fields))
     editNode _ = Left "run document is not an object"

@@ -87,10 +87,11 @@ main = do
           (fmap endpoint (carriedRunDocument pulled scenario)
             == Right (Just ([(a, fromIntegral v) | (a, v) <- backupRegisters pulled], 845000123)))
       , let bound = maybe (-1) snd (sdCard canonical)
-        in expect "the reader card (15,126,528 sectors, past 4 GiB) is declared whole, its nonzero sectors added to the guest-write bound"
-          (fmap sdCard (withCard (CardGeometry 15126528 68000) scenario) == Right (Just (15126528, bound + 68000)))
-      , expect "a card outside SDHC's 1024-sector units or 2..32 GiB, or one whose content exceeds the sparse limit, is refused"
-          (all (isLeft . flip withCard scenario) [CardGeometry 15126529 0, CardGeometry 0x3ffc00 0, CardGeometry 0x4000400 0, CardGeometry 15126528 0x200000])
+        in expect "the reader card (15,126,528 sectors, past 4 GiB) is declared whole with the document's sparse bound"
+          (fmap sdCard (withCard (CardGeometry 15126528 50598) scenario) == Right (Just (15126528, bound)))
+      , let bound = maybe 0 (toInteger . snd) (sdCard canonical)
+        in expect "a card outside SDHC's 1024-sector units or 2..32 GiB, or holding more nonzero sectors than the sparse bound, is refused"
+          (all (isLeft . flip withCard scenario) [CardGeometry 15126529 0, CardGeometry 0x3ffc00 0, CardGeometry 0x4000400 0, CardGeometry 15126528 (bound + 1)])
       ]
     (Left problem, _) -> (: []) <$> expect ("the scenario applies: " ++ problem) False
     (_, Left problem) -> (: []) <$> expect ("the control applies: " ++ problem) False
