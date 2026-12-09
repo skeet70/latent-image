@@ -3,12 +3,14 @@
 //! it implies neither final shutdown nor persistence success.
 use crate::area2::{Area2Lifecycle, FirmwareVersion};
 use crate::mirror::{HeaderBackupDriver, SharedBacking};
+use crate::primitives::{QueueRtos, QueueStorage, ServiceStatus};
 use crate::record_store::{BlockBuffer, Callbacks, Entry, RecordMedium, Service, Staging};
 use crate::recording_continuation::{self, InvalidControllerState, Runtime};
 use crate::shutdown::{CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseEffects, ReleaseObservation, RequestId, Shutdown, ShutdownPhase, TransitionToken};
 use crate::shutdown_persistence::{close_and_publish, ClosePublication};
 use crate::shutdown_completion::{CompletionEffect, FollowOnRequest};
 use crate::shutdown_requests::{task8_post_status, Task8Readiness};
+use crate::shutdown_task7_8::{consume_task8_transition, Task8Lifecycle, Task8Teardown, Task8Transition};
 
 /// An exclusive caller scope, not a serialized callback address. Its
 /// nonzero extent distinguishes even simultaneous equal-token owners;
@@ -97,8 +99,7 @@ pub trait BarrierCompletionPort<'id> {
     fn post_completion(&mut self, completion: BarrierCompletion<'id>) -> Result<(), KernelStatus>;
 }
 
-/// Dequeue the requested logical follow-on to obtain its own producer
-/// capability. No callback address, native task or execution is implied.
+/// A queued follow-on carries its originating completion capability.
 #[derive(Debug)]
 pub struct BarrierRequest<'id> {
     kind: FollowOnRequest,
@@ -107,7 +108,63 @@ pub struct BarrierRequest<'id> {
 impl<'id> BarrierRequest<'id> {
     pub const fn kind(&self) -> FollowOnRequest { self.kind }
     pub const fn token(&self) -> TransitionToken { self.completion.token() }
-    pub fn into_completion_source(self) -> CompletionCapability<'id> { self.completion }
+    pub fn into_external_completion(self) -> Result<CompletionCapability<'id>, Self> {
+        if self.kind == FollowOnRequest::Task8 { Err(self) } else { Ok(self.completion) }
+    }
+}
+
+/// The actual pending Task8 request belongs to its originating barrier and
+/// the service that owns the logical lifecycle. Dispatch cannot substitute
+/// another request or another service's lifecycle.
+pub struct Task8Service<'id, T> {
+    identity: &'id CloseIdentity,
+    token: TransitionToken,
+    task: T,
+    pending: Option<BarrierRequest<'id>>,
+}
+impl<'id, T: Task8Lifecycle> Task8Service<'id, T> {
+    pub fn task(&self) -> &T { &self.task }
+
+    pub fn submit(&mut self, request: BarrierRequest<'id>) -> Result<(), Task8SubmitRefusal<'id>> {
+        let reason = if request.kind != FollowOnRequest::Task8 { Task8SubmitReason::WrongKind }
+        else if !core::ptr::eq(request.completion.identity, self.identity) { Task8SubmitReason::WrongOwner }
+        else if request.token() != self.token { Task8SubmitReason::WrongTransition }
+        else if self.pending.is_some() { Task8SubmitReason::Occupied }
+        else {
+            self.pending = Some(request);
+            return Ok(());
+        };
+        Err(Task8SubmitRefusal { reason, request })
+    }
+
+    pub fn dispatch(&mut self, queues: &mut impl QueueRtos, storage: &mut impl QueueStorage,
+        port: &mut impl BarrierCompletionPort<'id>) -> Task8RequestDispatch {
+        let Some(request) = self.pending.take() else { return Task8RequestDispatch::Empty; };
+        match consume_task8_transition(&mut self.task, queues, storage, |_| request.completion.publish(port)) {
+            Task8Transition::NotAdmitted => {
+                self.pending = Some(request);
+                Task8RequestDispatch::NotAdmitted
+            }
+            Task8Transition::UnregisterFailed(status) => Task8RequestDispatch::UnregisterFailed(status),
+            Task8Transition::AfterUnregister { completion, teardown } =>
+                Task8RequestDispatch::AfterUnregister { publication: completion, teardown },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Task8SubmitReason { WrongKind, WrongOwner, WrongTransition, Occupied }
+#[derive(Debug)]
+pub struct Task8SubmitRefusal<'id> { pub reason: Task8SubmitReason, pub request: BarrierRequest<'id> }
+
+#[derive(Debug)]
+pub enum Task8RequestDispatch {
+    Empty,
+    /// The service retains its pending request for explicit later eligible dispatch.
+    NotAdmitted,
+    /// Operation/configuration were cleared; no callback was attempted.
+    UnregisterFailed(ServiceStatus),
+    AfterUnregister { publication: Result<(), KernelStatus>, teardown: Task8Teardown },
 }
 #[derive(Debug)]
 pub struct LateCompletion<'id>(CompletionCapability<'id>);
@@ -210,7 +267,7 @@ impl<'id> ApplicationClose<'id> {
     pub fn into_barrier(self) -> Result<ApplicationBarrier<'id>, Self> {
         if self.phase() != ShutdownPhase::Waiting { return Err(self); }
         let (token, Ok(())) = self.published.expect("acknowledged Close has a publication") else { unreachable!() };
-        Ok(ApplicationBarrier { identity: self.identity, token, shutdown: self.shutdown, release_delivery: ReleaseDelivery::NotAttempted })
+        Ok(ApplicationBarrier { identity: self.identity, token, shutdown: self.shutdown, release_delivery: ReleaseDelivery::NotAttempted, task8_service_issued: false })
     }
 }
 
@@ -246,10 +303,19 @@ pub struct ApplicationBarrier<'id> {
     token: TransitionToken,
     shutdown: Shutdown,
     release_delivery: ReleaseDelivery,
+    task8_service_issued: bool,
 }
 impl<'id> ApplicationBarrier<'id> {
     pub const fn phase(&self) -> ShutdownPhase { self.shutdown.phase() }
     pub const fn release_delivery(&self) -> ReleaseDelivery { self.release_delivery }
+
+    /// One Task8 service endpoint per acknowledged Close; its owner identity
+    /// is established before any Task8 request is submitted.
+    pub fn task8_service<T: Task8Lifecycle>(&mut self, task: T) -> Option<Task8Service<'id, T>> {
+        if self.task8_service_issued { return None; }
+        self.task8_service_issued = true;
+        Some(Task8Service { identity: self.identity, token: self.token, task, pending: None })
+    }
 
     /// A partial or failed attempt is not replayable by this owner, even
     /// where the retained interface leaves the phase Releasing.

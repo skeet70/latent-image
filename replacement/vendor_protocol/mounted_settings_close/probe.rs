@@ -1,10 +1,11 @@
-use std::{cell::RefCell, fs, io::Write};
+use std::{cell::{Cell, RefCell}, fs, io::Write, rc::Rc};
 use xm1_power_lifecycle::{
     application_close::{ApplicationBarrier, ApplicationClose, ApplicationReleasePort, BarrierCompletion, BarrierCompletionPort, BarrierDispatch, BarrierRequest, BarrierRequestPort,
         CloseIdentity, CloseRequest, CloseRequestPort, CloseReceipt, CloseReceiptPort, CompletionCapability, CompletionRefusal, LateCompletion,
-        ReceiptRefusal, RecordingDispatch, ReleaseDelivery, ReleaseReceipt, ReleaseReceiptRefusal, ReleaseStartRefusal},
+        ReceiptRefusal, RecordingDispatch, ReleaseDelivery, ReleaseReceipt, ReleaseReceiptRefusal, ReleaseStartRefusal, Task8RequestDispatch, Task8Service, Task8SubmitReason},
     area2::{self, Area2Lifecycle, Area2Record, AppendObservation, FirmwareVersion, HeaderValidation, OrdinaryRead, OrdinaryStartup, SavedCounters, RECORD_BYTES},
     area2_codec::Area2Codec,
+    primitives::{PoolBlock, QueueDiagnostic, QueueId as PrimitiveQueueId, QueueRtos, QueueStorage, ReceivePoll, ServiceStatus, StorageSlot},
     record_store::{self as store, *},
     recording_continuation::{AuxiliaryRequest, CallbackAddress, CaptureRequest, Controller, Field, FinalizeRequest, InvalidControllerState, OutputKind, Runtime, StepRequest},
     shutdown::{CompletionDisposition, CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseContinuation, ReleaseEffects,
@@ -12,6 +13,7 @@ use xm1_power_lifecycle::{
     shutdown_persistence::{close_and_request, ClosePublication},
     shutdown_completion::{FollowOnObservation, FollowOnRequest},
     shutdown_requests::{OwnedCompletionAddress, Task8Readiness},
+    shutdown_task7_8::{RegistryHandle, Task8Lifecycle, Task8Teardown},
 };
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile, NumberedSaveOwner};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, custom::{CustomCodec, CUSTOM_RECORD_BYTES},
@@ -109,19 +111,134 @@ impl<'id> CloseReceiptPort<'id> for OwnedQueue<'id, '_> {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Task8Effect {
+    Ready, Pending, ClearOperation, ClearConfiguration, Registry, Unregister, ClearReadiness,
+    Callback(Result<(), KernelStatus>), Poll, ReleaseBlock, DeletePool, ReleaseStorage(StorageSlot),
+    ClearActive, DeleteQueue, Diagnostic(QueueDiagnostic, ServiceStatus), Error(ServiceStatus), Stop,
+}
+type Task8Trace = Rc<RefCell<Vec<Task8Effect>>>;
+
+struct LogicalTask8 {
+    readiness: Cell<Task8Readiness>,
+    pending: Cell<bool>,
+    configuration_live: bool,
+    registered: bool,
+    stopped: bool,
+    unregister_status: ServiceStatus,
+    stop_status: ServiceStatus,
+    trace: Task8Trace,
+}
+impl Task8Lifecycle for LogicalTask8 {
+    fn readiness(&mut self) -> Task8Readiness {
+        self.trace.borrow_mut().push(Task8Effect::Ready);
+        self.readiness.get()
+    }
+    fn shutdown_pending(&mut self) -> bool {
+        self.trace.borrow_mut().push(Task8Effect::Pending);
+        self.pending.get()
+    }
+    fn clear_operation(&mut self) {
+        assert!(self.pending.replace(false));
+        self.trace.borrow_mut().push(Task8Effect::ClearOperation);
+    }
+    fn clear_configuration_runtime(&mut self) {
+        assert!(self.configuration_live);
+        self.configuration_live = false;
+        self.trace.borrow_mut().push(Task8Effect::ClearConfiguration);
+    }
+    fn registry_handle(&mut self) -> RegistryHandle {
+        assert!(self.registered);
+        self.trace.borrow_mut().push(Task8Effect::Registry);
+        RegistryHandle(1)
+    }
+    fn unregister(&mut self, handle: RegistryHandle) -> ServiceStatus {
+        assert_eq!(handle, RegistryHandle(1));
+        assert!(self.registered);
+        if self.unregister_status.0 == 0 { self.registered = false; }
+        self.trace.borrow_mut().push(Task8Effect::Unregister);
+        self.unregister_status
+    }
+    fn clear_readiness(&mut self) {
+        assert!(!self.registered);
+        self.readiness.set(Task8Readiness(0));
+        self.trace.borrow_mut().push(Task8Effect::ClearReadiness);
+    }
+    fn stop_task8(&mut self) -> ServiceStatus {
+        self.trace.borrow_mut().push(Task8Effect::Stop);
+        self.stopped = self.stop_status.0 == 0;
+        self.stop_status
+    }
+}
+
+struct LogicalTask8Queues { trace: Task8Trace, delete_status: ServiceStatus, drained: bool }
+impl QueueRtos for LogicalTask8Queues {
+    fn receive_poll(&mut self, queue: PrimitiveQueueId) -> ReceivePoll {
+        assert_eq!(queue.slot(), 8);
+        self.trace.borrow_mut().push(Task8Effect::Poll);
+        if self.drained { ReceivePoll::Stopped(ServiceStatus(0)) }
+        else { self.drained = true; ReceivePoll::Message(PoolBlock(1)) }
+    }
+    fn release_block(&mut self, queue: PrimitiveQueueId, block: PoolBlock) -> ServiceStatus {
+        assert_eq!((queue.slot(), block), (8, PoolBlock(1)));
+        self.trace.borrow_mut().push(Task8Effect::ReleaseBlock);
+        ServiceStatus(0)
+    }
+    fn delete_pool(&mut self, queue: PrimitiveQueueId) -> ServiceStatus {
+        assert_eq!(queue.slot(), 8);
+        self.trace.borrow_mut().push(Task8Effect::DeletePool);
+        ServiceStatus(0)
+    }
+    fn delete_queue(&mut self, queue: PrimitiveQueueId) -> ServiceStatus {
+        assert_eq!(queue.slot(), 8);
+        self.trace.borrow_mut().push(Task8Effect::DeleteQueue);
+        self.delete_status
+    }
+}
+struct LogicalTask8Storage { trace: Task8Trace, active: bool }
+impl QueueStorage for LogicalTask8Storage {
+    fn release_storage(&mut self, slot: StorageSlot) -> ServiceStatus {
+        self.trace.borrow_mut().push(Task8Effect::ReleaseStorage(slot));
+        ServiceStatus(0)
+    }
+    fn clear_active(&mut self, queue: PrimitiveQueueId) {
+        assert_eq!(queue.slot(), 8);
+        assert!(self.active);
+        self.active = false;
+        self.trace.borrow_mut().push(Task8Effect::ClearActive);
+    }
+    fn diagnostic(&mut self, operation: QueueDiagnostic, channel: u32, status: ServiceStatus) {
+        assert_eq!(channel, 8);
+        self.trace.borrow_mut().push(Task8Effect::Diagnostic(operation, status));
+    }
+    fn record_error(&mut self, status: ServiceStatus) { self.trace.borrow_mut().push(Task8Effect::Error(status)); }
+}
+
+enum QueuedFollowOn<'id> { External(BarrierRequest<'id>), Task8 }
+impl QueuedFollowOn<'_> {
+    fn kind(&self) -> FollowOnRequest {
+        match self { Self::External(request) => request.kind(), Self::Task8 => FollowOnRequest::Task8 }
+    }
+}
+
 struct BarrierQueue<'id> {
-    readiness: Task8Readiness,
+    task8: Option<Task8Service<'id, LogicalTask8>>,
+    task8_trace: Task8Trace,
+    task8_callback: Result<(), KernelStatus>,
     refusal: Option<(FollowOnRequest, KernelStatus)>,
     attempts: Vec<FollowOnRequest>,
-    requests: Vec<BarrierRequest<'id>>,
+    requests: Vec<QueuedFollowOn<'id>>,
     completions: Vec<BarrierCompletion<'id>>,
     late: Vec<(CompletionSource, TransitionToken)>,
     late_status: Result<(), KernelStatus>,
 }
-impl BarrierQueue<'_> {
+impl<'id> BarrierQueue<'id> {
     fn new(scenario: &str) -> Self {
+        let task8_trace = Rc::new(RefCell::new(Vec::new()));
         Self {
-            readiness: Task8Readiness(u32::from(scenario != "barrier-task8-unready")),
+            task8: None,
+            task8_trace,
+            task8_callback: if scenario == "barrier-task8-callback-refused" { Err(KernelStatus(-74)) } else { Ok(()) },
             refusal: match scenario {
                 "barrier-optional-refused" => Some((FollowOnRequest::Optional, KernelStatus(-61))),
                 "barrier-task8-refused" => Some((FollowOnRequest::Task8, KernelStatus(-62))),
@@ -132,27 +249,115 @@ impl BarrierQueue<'_> {
             late: Vec::new(), late_status: Ok(()),
         }
     }
+    fn new_owned(barrier: &mut ApplicationBarrier<'id>, scenario: &str) -> Self {
+        let mut queue = Self::new(scenario);
+        let task = LogicalTask8 {
+            readiness: Cell::new(Task8Readiness(u32::from(scenario != "barrier-task8-unready"))),
+            pending: Cell::new(false), configuration_live: true, registered: true, stopped: false,
+            unregister_status: ServiceStatus(if scenario == "barrier-task8-unregister-refused" { -71 } else { 0 }),
+            stop_status: ServiceStatus(if scenario == "barrier-task8-stop-failed" { -73 } else { 0 }),
+            trace: queue.task8_trace.clone(),
+        };
+        queue.task8 = Some(barrier.task8_service(task).unwrap());
+        queue
+    }
 }
 impl<'id> BarrierCompletionPort<'id> for BarrierQueue<'id> {
     fn post_completion(&mut self, completion: BarrierCompletion<'id>) -> Result<(), KernelStatus> {
+        if completion.source() == CompletionSource::Task8 {
+            self.task8_trace.borrow_mut().push(Task8Effect::Callback(self.task8_callback));
+            self.task8_callback?;
+        }
         self.completions.push(completion);
         Ok(())
     }
 }
 impl<'id> BarrierRequestPort<'id> for BarrierQueue<'id> {
-    fn task8_readiness(&mut self) -> Task8Readiness { self.readiness }
+    fn task8_readiness(&mut self) -> Task8Readiness { self.task8.as_ref().unwrap().task().readiness.get() }
     fn post_request(&mut self, request: BarrierRequest<'id>) -> Result<(), KernelStatus> {
         self.attempts.push(request.kind());
         if let Some((kind, status)) = self.refusal {
             if request.kind() == kind { return Err(status); }
         }
-        self.requests.push(request);
+        if request.kind() == FollowOnRequest::Task8 {
+            let service = self.task8.as_mut().unwrap();
+            let request = request.into_external_completion().unwrap_err();
+            service.submit(request).map_err(|_| KernelStatus(-255))?;
+            assert!(!service.task().pending.replace(true));
+            self.requests.push(QueuedFollowOn::Task8);
+        } else {
+            self.requests.push(QueuedFollowOn::External(request));
+        }
         Ok(())
     }
     fn post_late(&mut self, notification: LateCompletion<'id>) -> Result<(), KernelStatus> {
         self.late.push((notification.source(), notification.token()));
         self.late_status
     }
+}
+
+fn consume_task8_request<'id>(queue: &mut BarrierQueue<'id>, scenario: &str, token: TransitionToken) -> Option<BarrierCompletion<'id>> {
+    use Task8Effect::*;
+    assert!(queue.completions.is_empty());
+    let mut service = queue.task8.take().unwrap();
+    let mut queues = LogicalTask8Queues { trace: queue.task8_trace.clone(), drained: false,
+        delete_status: ServiceStatus(if scenario == "barrier-task8-queue-failed" { -72 } else { 0 }) };
+    let mut storage = LogicalTask8Storage { trace: queue.task8_trace.clone(), active: true };
+    if scenario == "barrier-task8-consumer-unready" {
+        service.task().readiness.set(Task8Readiness(0));
+        assert!(matches!(service.dispatch(&mut queues, &mut storage, queue), Task8RequestDispatch::NotAdmitted));
+        assert_eq!(*queue.task8_trace.borrow(), [Ready]);
+        assert!(service.task().pending.get() && service.task().configuration_live && service.task().registered && storage.active);
+        assert!(queue.completions.is_empty());
+        service.task().readiness.set(Task8Readiness(1));
+        service.task().pending.set(false);
+        assert!(matches!(service.dispatch(&mut queues, &mut storage, queue), Task8RequestDispatch::NotAdmitted));
+        assert_eq!(*queue.task8_trace.borrow(), [Ready, Ready, Pending]);
+        assert!(service.task().configuration_live && service.task().registered && storage.active);
+        assert!(queue.completions.is_empty());
+        queue.task8_trace.borrow_mut().clear();
+        service.task().pending.set(true);
+        println!("Task8 consumer readiness and pending-operation refusal retained the same issued request; no callback, teardown or implicit retry");
+    }
+    let dispatch = service.dispatch(&mut queues, &mut storage, queue);
+    let mut expected = vec![Ready, Pending, ClearOperation, ClearConfiguration, Registry, Unregister];
+    let task = service.task();
+    assert!(!task.pending.get() && !task.configuration_live);
+    let result = if scenario == "barrier-task8-unregister-refused" {
+        assert!(matches!(dispatch, Task8RequestDispatch::UnregisterFailed(ServiceStatus(-71))));
+        assert!(task.registered && storage.active && !task.stopped);
+        println!("Task8 unregister refused: operation/configuration cleared; readiness, registration and queue retained, no callback or stop");
+        assert_eq!(task.readiness.get(), Task8Readiness(1));
+        assert!(queue.completions.is_empty());
+        None
+    } else {
+        let Task8RequestDispatch::AfterUnregister { publication, teardown } = dispatch else { panic!("Task8 unregister not completed") };
+        assert_eq!(publication, queue.task8_callback);
+        expected.extend([ClearReadiness, Callback(publication), Poll, ReleaseBlock, Poll, DeletePool,
+            ReleaseStorage(StorageSlot(7)), ReleaseStorage(StorageSlot(127)), ClearActive, DeleteQueue]);
+        let expected_teardown = if scenario == "barrier-task8-queue-failed" {
+            expected.extend([Diagnostic(QueueDiagnostic::Delete, ServiceStatus(-72)), Error(ServiceStatus(-72))]);
+            Task8Teardown::QueueDestroyFailed(ServiceStatus(-72))
+        } else {
+            expected.push(Stop);
+            if scenario == "barrier-task8-stop-failed" { Task8Teardown::StopFailed(ServiceStatus(-73)) }
+            else { Task8Teardown::Stopped }
+        };
+        assert_eq!(teardown, expected_teardown);
+        assert!(!task.registered && !storage.active);
+        assert_eq!(task.readiness.get(), Task8Readiness(0));
+        assert_eq!(task.stopped, teardown == Task8Teardown::Stopped);
+        assert_eq!(queue.completions.len(), usize::from(publication.is_ok()));
+        println!("Task8 callback publication={publication:?}, teardown={teardown:?}; publication is not barrier receipt");
+        queue.completions.pop()
+    };
+    assert_eq!(*queue.task8_trace.borrow(), expected);
+    println!("Task8 real logical lifecycle effects: {expected:?}");
+    if let Some(completion) = &result { assert_eq!((completion.source(), completion.token()), (CompletionSource::Task8, token)); }
+    assert!(matches!(service.dispatch(&mut queues, &mut storage, queue), Task8RequestDispatch::Empty));
+    assert_eq!(*queue.task8_trace.borrow(), expected);
+    queue.task8 = Some(service);
+    result
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -299,7 +504,7 @@ fn exercise_barrier<'id>(mut barrier: ApplicationBarrier<'id>, initial: BarrierC
     assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
     let token = initial.token();
     for source in [Optional, Task8, Calendar] { assert!(barrier.initial_completion(source).is_none()); }
-    let mut queue = BarrierQueue::new(scenario);
+    let mut queue = BarrierQueue::new_owned(&mut barrier, scenario);
     let mut release = LogicalReleaseQueue::new(scenario);
     assert_release_not_ready(&mut barrier, &mut release);
     assert_eq!(initial.source(), Settings);
@@ -313,7 +518,7 @@ fn exercise_barrier<'id>(mut barrier: ApplicationBarrier<'id>, initial: BarrierC
     assert_eq!(queue.attempts, expected_attempts);
     let expected_requests: Vec<_> = [expected_optional.ok().map(|_| FollowOnRequest::Optional),
         expected_task8.ok().map(|_| FollowOnRequest::Task8)].into_iter().flatten().collect();
-    assert_eq!(queue.requests.iter().map(BarrierRequest::kind).collect::<Vec<_>>(), expected_requests);
+    assert_eq!(queue.requests.iter().map(QueuedFollowOn::kind).collect::<Vec<_>>(), expected_requests);
     assert_eq!(deliver_initial(&mut barrier, Settings, &mut queue),
         CompletionObservation { disposition: IgnoredDuplicate, requests: FollowOnObservation::NONE });
     assert_eq!(queue.attempts, expected_attempts);
@@ -324,13 +529,27 @@ fn exercise_barrier<'id>(mut barrier: ApplicationBarrier<'id>, initial: BarrierC
         accepted += 1;
     }
     let mut calendar = None;
+    let mut held_task8 = None;
     while !queue.requests.is_empty() {
         let request = queue.requests.remove(0);
         let kind = request.kind();
-        assert_eq!(request.token(), token);
-        let capability = request.into_completion_source();
-        assert_eq!(capability.source(), kind.source());
-        let completion = published(&capability, &mut queue);
+        let completion = if let QueuedFollowOn::Task8 = request {
+            let result = consume_task8_request(&mut queue, scenario, token);
+            assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
+            assert_release_not_ready(&mut barrier, &mut release);
+            let Some(completion) = result else { continue; };
+            if scenario == "barrier-task8-receipt-withheld" {
+                held_task8 = Some(completion);
+                continue;
+            }
+            completion
+        } else {
+            let QueuedFollowOn::External(request) = request else { unreachable!() };
+            assert_eq!(request.token(), token);
+            let capability = request.into_external_completion().unwrap();
+            assert_eq!(capability.source(), kind.source());
+            published(&capability, &mut queue)
+        };
         assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
         let observation = delivered(&mut barrier, completion, &mut queue);
         assert_eq!(observation.disposition, Accepted);
@@ -346,18 +565,34 @@ fn exercise_barrier<'id>(mut barrier: ApplicationBarrier<'id>, initial: BarrierC
     }
     assert_eq!(queue.attempts, expected_attempts);
     assert!(queue.late.is_empty() && queue.completions.is_empty());
+    if expected_task8.is_err() {
+        assert!(queue.task8_trace.borrow().is_empty());
+        assert!(!queue.task8.as_ref().unwrap().task().pending.get());
+    }
     assert_eq!(barrier.phase(), ShutdownPhase::Waiting, "Storage is independently withheld");
     let missing = match scenario {
         "barrier-optional-refused" => 2,
-        "barrier-task8-unready" | "barrier-task8-refused" | "barrier-calendar-refused" => 1,
+        "barrier-task8-unready" | "barrier-task8-refused" | "barrier-calendar-refused" |
+        "barrier-task8-unregister-refused" | "barrier-task8-callback-refused" => 1,
         _ => 0,
     };
-    assert_eq!(accepted, 8 - missing);
+    assert_eq!(accepted, 8 - missing - usize::from(held_task8.is_some()));
     println!("owned follow-ons: Settings optional={expected_optional:?} task8={expected_task8:?}; Optional calendar={calendar:?}; attempts={expected_attempts:?}; {accepted} distinct deliveries, Storage withheld, Waiting");
     assert_release_not_ready(&mut barrier, &mut release);
     println!("owned logical release refused before all-nine; no attempted release effects");
+    if scenario == "barrier-task8-receipt-withheld" {
+        reject_swapped_task8(token, seed_path, medium_path);
+    }
     if scenario == "barrier-withheld" { return; }
-    let final_delivery = deliver_initial(&mut barrier, Storage, &mut queue);
+    let storage_delivery = deliver_initial(&mut barrier, Storage, &mut queue);
+    let (final_source, final_delivery) = if let Some(completion) = held_task8 {
+        assert_eq!(storage_delivery.disposition, Accepted);
+        assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
+        assert_release_not_ready(&mut barrier, &mut release);
+        println!("Task8 callback published and service teardown completed; all other eight receipts delivered, logical release still refused until Task8 receipt");
+        let completion = reject_foreign_task8(completion, seed_path, medium_path);
+        (Task8, delivered(&mut barrier, completion, &mut queue))
+    } else { (Storage, storage_delivery) };
     if missing != 0 {
         assert_eq!(final_delivery.disposition, Accepted);
         assert_eq!(barrier.phase(), ShutdownPhase::Waiting);
@@ -378,7 +613,7 @@ fn exercise_barrier<'id>(mut barrier: ApplicationBarrier<'id>, initial: BarrierC
     assert_eq!(queue.late, [(Settings, token), (Display, token)]);
     assert_eq!(barrier.phase(), ShutdownPhase::Releasing);
     assert_eq!(queue.attempts, expected_attempts);
-    println!("owned barrier: ninth distinct Storage delivery Full/Releasing; late Settings notification accepted, late Display notification refused, no follow-on replay or release");
+    println!("owned barrier: ninth distinct {final_source:?} delivery Full/Releasing; late Settings notification accepted, late Display notification refused, no follow-on replay or release");
     exercise_release(&mut barrier, &mut release, token, seed_path, medium_path);
 }
 
@@ -543,6 +778,136 @@ fn begin_equal<'id>(other: &mut ApplicationClose<'id>, token: TransitionToken,
     request
 }
 
+fn equal_task8_barrier<'id>(identity: &'id mut CloseIdentity, token: TransitionToken,
+    seed_path: &str, medium_path: &str) -> ApplicationBarrier<'id> {
+    let mut close = ApplicationClose::new(identity);
+    let request = begin_equal(&mut close, token, seed_path, medium_path);
+    let events = Events::default();
+    let mut recording_queue = OwnedQueue { events: &events, refuse_request: false, refuse_receipt: false, request: None, receipt: None };
+    assert!(matches!(request.receive(&mut Recording::new(0,0), &mut recording_queue), RecordingDispatch::AcknowledgementPublished(Ok(()))));
+    close.receive(recording_queue.receipt.take().unwrap()).unwrap();
+    let Ok(barrier) = close.into_barrier() else { panic!("other owner did not acknowledge") };
+    barrier
+}
+
+#[derive(Default)]
+struct CapturedTask8<'id>(Option<BarrierRequest<'id>>);
+impl<'id> BarrierRequestPort<'id> for CapturedTask8<'id> {
+    fn task8_readiness(&mut self) -> Task8Readiness { Task8Readiness(1) }
+    fn post_request(&mut self, request: BarrierRequest<'id>) -> Result<(), KernelStatus> {
+        if request.kind() != FollowOnRequest::Task8 { return Err(KernelStatus(-61)); }
+        assert!(self.0.replace(request).is_none());
+        Ok(())
+    }
+    fn post_late(&mut self, _: LateCompletion<'id>) -> Result<(), KernelStatus> { unreachable!() }
+}
+
+fn capture_task8<'id>(barrier: &mut ApplicationBarrier<'id>, queue: &mut BarrierQueue<'id>) -> BarrierRequest<'id> {
+    let settings = barrier.initial_completion(CompletionSource::Settings).unwrap();
+    let completion = published(&settings, queue);
+    let mut capture = CapturedTask8::default();
+    let BarrierDispatch::Observed(Ok(observation)) = barrier.receive(completion, &mut capture) else { panic!("Settings refused") };
+    assert_eq!(observation.disposition, CompletionDisposition::Accepted);
+    assert_eq!(observation.requests.task8, Some(Ok(())));
+    capture.0.take().unwrap()
+}
+
+fn assert_task8_untouched(queue: &BarrierQueue<'_>, pending: bool) {
+    let task = queue.task8.as_ref().unwrap().task();
+    assert_eq!(task.pending.get(), pending);
+    assert!(task.configuration_live && task.registered && !task.stopped);
+    assert_eq!(task.readiness.get(), Task8Readiness(1));
+    assert!(queue.task8_trace.borrow().is_empty() && queue.completions.is_empty());
+}
+
+fn reject_swapped_task8(token: TransitionToken, seed_path: &str, medium_path: &str) {
+    let (mut a_identity, mut b_identity) = (CloseIdentity::new(), CloseIdentity::new());
+    let mut a = equal_task8_barrier(&mut a_identity, token, seed_path, medium_path);
+    let mut b = equal_task8_barrier(&mut b_identity, token, seed_path, medium_path);
+    let mut a_queue = BarrierQueue::new_owned(&mut a, "changed");
+    let mut b_queue = BarrierQueue::new_owned(&mut b, "changed");
+    let a_request = capture_task8(&mut a, &mut a_queue);
+    let b_request = capture_task8(&mut b, &mut b_queue);
+    assert_eq!((a_request.token(), b_request.token()), (token, token));
+    let rejected_a = b_queue.task8.as_mut().unwrap().submit(a_request).unwrap_err();
+    let rejected_b = a_queue.task8.as_mut().unwrap().submit(b_request).unwrap_err();
+    assert_eq!(rejected_a.reason, Task8SubmitReason::WrongOwner);
+    assert_eq!(rejected_b.reason, Task8SubmitReason::WrongOwner);
+    assert_task8_untouched(&a_queue, false);
+    assert_task8_untouched(&b_queue, false);
+    a_queue.post_request(rejected_a.request).unwrap();
+    let rejected_b = a_queue.task8.as_mut().unwrap().submit(rejected_b.request).unwrap_err();
+    assert_eq!(rejected_b.reason, Task8SubmitReason::WrongOwner);
+    assert_task8_untouched(&a_queue, true);
+    assert_task8_untouched(&b_queue, false);
+    b_queue.post_request(rejected_b.request).unwrap();
+    for (barrier, queue) in [(&mut a, &mut a_queue), (&mut b, &mut b_queue)] {
+        assert_eq!(deliver_initial(barrier, CompletionSource::Settings, queue).disposition, CompletionDisposition::IgnoredDuplicate);
+        assert_eq!(queue.attempts, [FollowOnRequest::Task8]);
+        assert!(matches!(queue.requests.pop(), Some(QueuedFollowOn::Task8)));
+        assert_task8_untouched(queue, true);
+    }
+    let a_completion = consume_task8_request(&mut a_queue, "changed", token).unwrap();
+    let b_completion = consume_task8_request(&mut b_queue, "changed", token).unwrap();
+    let BarrierDispatch::Rejected(rejected_a) = b.receive(a_completion, &mut b_queue) else { panic!("A completed B") };
+    let BarrierDispatch::Rejected(rejected_b) = a.receive(b_completion, &mut a_queue) else { panic!("B completed A") };
+    assert_eq!(rejected_a.reason, CompletionRefusal::WrongOwner);
+    assert_eq!(rejected_b.reason, CompletionRefusal::WrongOwner);
+    assert_eq!(delivered(&mut a, rejected_a.completion, &mut a_queue).disposition, CompletionDisposition::Accepted);
+    assert_eq!(delivered(&mut b, rejected_b.completion, &mut b_queue).disposition, CompletionDisposition::Accepted);
+    assert_eq!((a.phase(), b.phase()), (ShutdownPhase::Waiting, ShutdownPhase::Waiting));
+    println!("two live equal-token Task8 service endpoints: swapped requests refused at empty and occupied contexts without effects; duplicate Settings did not submit, rightful consumers published and accepted only their own receipts");
+}
+
+fn reject_foreign_task8<'id>(completion: BarrierCompletion<'id>, seed_path: &str, medium_path: &str) -> BarrierCompletion<'id> {
+    let mut identity = CloseIdentity::new();
+    let mut close = ApplicationClose::new(&mut identity);
+    let token = completion.token();
+    let request = begin_equal(&mut close, token, seed_path, medium_path);
+    let events = Events::default();
+    let mut recording_queue = OwnedQueue { events: &events, refuse_request: false, refuse_receipt: false, request: None, receipt: None };
+    assert!(matches!(request.receive(&mut Recording::new(0,0), &mut recording_queue), RecordingDispatch::AcknowledgementPublished(Ok(()))));
+    close.receive(recording_queue.receipt.take().unwrap()).unwrap();
+    let Ok(mut other) = close.into_barrier() else { panic!("other owner did not acknowledge") };
+    let mut queue = BarrierQueue::new_owned(&mut other, "barrier-task8-refused");
+    let first = deliver_initial(&mut other, CompletionSource::Settings, &mut queue);
+    assert_eq!(first.requests.task8, Some(Err(KernelStatus(-255))));
+    let mut accepted = 1;
+    for source in [CompletionSource::Display, CompletionSource::Task7, CompletionSource::Device, CompletionSource::Auxiliary, CompletionSource::Storage] {
+        assert_eq!(deliver_initial(&mut other, source, &mut queue).disposition, CompletionDisposition::Accepted);
+        accepted += 1;
+    }
+    while !queue.requests.is_empty() {
+        let QueuedFollowOn::External(request) = queue.requests.remove(0) else { panic!("refused task8 queued") };
+        let request = if request.kind() == FollowOnRequest::Optional {
+            let service = queue.task8.as_mut().unwrap();
+            let rejection = service.submit(request).unwrap_err();
+            assert_eq!(rejection.reason, Task8SubmitReason::WrongKind);
+            assert!(queue.task8_trace.borrow().is_empty() && queue.completions.is_empty());
+            assert!(service.task().configuration_live && service.task().registered);
+            rejection.request
+        } else { request };
+        let capability = request.into_external_completion().unwrap();
+        let delivered_completion = published(&capability, &mut queue);
+        assert_eq!(delivered(&mut other, delivered_completion, &mut queue).disposition, CompletionDisposition::Accepted);
+        accepted += 1;
+    }
+    assert_eq!(accepted, 8);
+    let mut release = LogicalReleaseQueue::new("changed");
+    let attempts = queue.attempts.clone();
+    assert_eq!(deliver_initial(&mut other, CompletionSource::Settings, &mut queue).disposition, CompletionDisposition::IgnoredDuplicate);
+    assert_eq!(queue.attempts, attempts);
+    let BarrierDispatch::Rejected(rejection) = other.receive(completion, &mut queue) else { panic!("foreign Task8 receipt accepted") };
+    assert_eq!(rejection.reason, CompletionRefusal::WrongOwner);
+    assert_eq!((rejection.completion.source(), rejection.completion.token()), (CompletionSource::Task8, token));
+    assert_eq!(other.phase(), ShutdownPhase::Waiting);
+    assert!(queue.requests.is_empty() && queue.completions.is_empty() && queue.late.is_empty());
+    assert_eq!(queue.attempts, attempts);
+    assert_release_not_ready(&mut other, &mut release);
+    println!("equal-token foreign owner with eight receipts cannot count duplicate Settings or genuine foreign Task8 receipt; wrong-kind request returned, no Task8 effects or logical release");
+    rejection.completion
+}
+
 fn reject_foreign_receipt<'id>(receipt: CloseReceipt<'id>, completion: BarrierCompletion<'id>,
     seed_path: &str, medium_path: &str) -> (CloseReceipt<'id>, BarrierCompletion<'id>) {
     let mut identity = CloseIdentity::new();
@@ -561,7 +926,7 @@ fn reject_foreign_receipt<'id>(receipt: CloseReceipt<'id>, completion: BarrierCo
     assert!(matches!(request.receive(&mut Recording::new(0,0), &mut queue), RecordingDispatch::AcknowledgementPublished(Ok(()))));
     other.receive(queue.receipt.take().unwrap()).unwrap();
     let Ok(mut other) = other.into_barrier() else { panic!("other owner did not acknowledge") };
-    let mut barrier_queue = BarrierQueue::new("changed");
+    let mut barrier_queue = BarrierQueue::new_owned(&mut other, "changed");
     let BarrierDispatch::Rejected(rejection) = other.receive(completion, &mut barrier_queue) else { panic!("foreign completion accepted") };
     assert_eq!(rejection.reason, CompletionRefusal::WrongOwner);
     assert_eq!(rejection.completion.token(), rejected.receipt.token());
@@ -587,14 +952,17 @@ fn reject_foreign_release<'id>(receipt: ReleaseReceipt<'id>, seed_path: &str, me
     assert_eq!(other.phase(), ShutdownPhase::Waiting);
     assert_eq!(other.release_delivery(), ReleaseDelivery::NotAttempted);
 
-    let mut queue = BarrierQueue::new("changed");
+    let mut queue = BarrierQueue::new_owned(&mut other, "changed");
     use CompletionSource::*;
     for source in [Settings, Display, Task7, Device, Auxiliary] {
         assert_eq!(deliver_initial(&mut other, source, &mut queue).disposition, CompletionDisposition::Accepted);
     }
     while !queue.requests.is_empty() {
-        let capability = queue.requests.remove(0).into_completion_source();
-        let completion = published(&capability, &mut queue);
+        let request = queue.requests.remove(0);
+        let completion = match request {
+            QueuedFollowOn::Task8 => consume_task8_request(&mut queue, "changed", rejected.receipt.token()).unwrap(),
+            QueuedFollowOn::External(request) => published(&request.into_external_completion().unwrap(), &mut queue),
+        };
         assert_eq!(delivered(&mut other, completion, &mut queue).disposition, CompletionDisposition::Accepted);
     }
     assert_eq!(deliver_initial(&mut other, Storage, &mut queue).disposition, CompletionDisposition::Full);
@@ -740,7 +1108,9 @@ fn close(args: &[String]) {
         "changed" | "refused" | "extra-refused" | "post-refused" | "wire-publication" | "wire-post-refused" |
         "output-deferred" | "continuation-deferred" | "recording-rejected" | "ack-refused" => true,
         "equal" | "barrier-withheld" | "barrier-optional-refused" | "barrier-task8-unready" |
-        "barrier-task8-refused" | "barrier-calendar-refused" |
+        "barrier-task8-refused" | "barrier-calendar-refused" | "barrier-task8-consumer-unready" |
+        "barrier-task8-unregister-refused" | "barrier-task8-callback-refused" |
+        "barrier-task8-queue-failed" | "barrier-task8-stop-failed" | "barrier-task8-receipt-withheld" |
         "release-output-refused" | "release-registration-refused" | "release-post-refused" | "release-ignored-statuses" => false,
         _ => panic!("scenario"),
     };

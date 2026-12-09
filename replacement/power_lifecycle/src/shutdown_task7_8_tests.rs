@@ -34,3 +34,76 @@ fn actual_release_acknowledgement_posts_empty_b401_to_task7() {
     assert_eq!(usb_release_acknowledged(&mut queue), Ok(()));
     assert_eq!(queue.messages, [(RequestId(0xb401), TaskId(7), QueueId(7), std::vec![])]);
 }
+
+#[test]
+fn retained_task8_callback_and_teardown_keep_their_original_order_and_statuses() {
+    use crate::primitives::{PoolBlock, QueueDiagnostic, QueueId as Q, ReceivePoll, StorageSlot};
+    use std::cell::RefCell;
+    type Trace = RefCell<std::vec::Vec<&'static str>>;
+    struct Task<'a> { trace: &'a Trace, ready: u32, operation: RequestId, word: u32, unregister: i32, stop: i32 }
+    impl Task8Shutdown for Task<'_> {
+        fn readiness(&mut self) -> Task8Readiness { self.trace.borrow_mut().push("ready"); Task8Readiness(self.ready) }
+        fn operation(&mut self) -> RequestId { self.trace.borrow_mut().push("operation"); self.operation }
+        fn clear_operation(&mut self) { self.trace.borrow_mut().push("clear operation"); }
+        fn clear_configuration_runtime(&mut self) { self.trace.borrow_mut().push("clear config"); }
+        fn registry_handle(&mut self) -> RegistryHandle { self.trace.borrow_mut().push("registry"); RegistryHandle(1) }
+        fn unregister(&mut self, handle: RegistryHandle) -> ServiceStatus {
+            assert_eq!(handle, RegistryHandle(1));
+            self.trace.borrow_mut().push("unregister"); ServiceStatus(self.unregister)
+        }
+        fn clear_readiness(&mut self) { self.trace.borrow_mut().push("clear ready"); self.ready = 0; }
+        fn completion(&mut self) -> Task8CompletionWord { self.trace.borrow_mut().push("read callback"); Task8CompletionWord(self.word) }
+        fn invoke_completion(&mut self, word: Task8CompletionWord) {
+            assert_eq!(self.ready, 0);
+            assert_eq!(word, Task8CompletionWord(self.word));
+            self.trace.borrow_mut().push("invoke callback");
+        }
+        fn stop_task8(&mut self) -> ServiceStatus { self.trace.borrow_mut().push("stop"); ServiceStatus(self.stop) }
+    }
+    struct Queues<'a>(&'a Trace, i32);
+    impl QueueRtos for Queues<'_> {
+        fn receive_poll(&mut self, queue: Q) -> ReceivePoll {
+            assert_eq!(queue.slot(), 8); self.0.borrow_mut().push("poll"); ReceivePoll::Stopped(ServiceStatus(0))
+        }
+        fn release_block(&mut self, _: Q, _: PoolBlock) -> ServiceStatus { unreachable!() }
+        fn delete_pool(&mut self, _: Q) -> ServiceStatus { self.0.borrow_mut().push("delete pool"); ServiceStatus(0) }
+        fn delete_queue(&mut self, _: Q) -> ServiceStatus { self.0.borrow_mut().push("delete queue"); ServiceStatus(self.1) }
+    }
+    struct Storage<'a>(&'a Trace);
+    impl QueueStorage for Storage<'_> {
+        fn release_storage(&mut self, slot: StorageSlot) -> ServiceStatus {
+            assert!(matches!(slot, StorageSlot(7) | StorageSlot(127)));
+            self.0.borrow_mut().push("release storage"); ServiceStatus(0)
+        }
+        fn clear_active(&mut self, _: Q) { self.0.borrow_mut().push("clear active"); }
+        fn diagnostic(&mut self, operation: QueueDiagnostic, queue: u32, status: ServiceStatus) {
+            assert_eq!((operation, queue, status), (QueueDiagnostic::Delete, 8, ServiceStatus(-72)));
+            self.0.borrow_mut().push("diagnostic");
+        }
+        fn record_error(&mut self, status: ServiceStatus) { assert_eq!(status, ServiceStatus(-72)); self.0.borrow_mut().push("error"); }
+    }
+    let before = ["ready", "operation", "clear operation", "clear config", "registry", "unregister"];
+    let queue = ["poll", "delete pool", "release storage", "release storage", "clear active", "delete queue"];
+    for (ready, operation, word, unregister, delete, stop, expected_status) in [
+        (0, 0x1801, 9, 0, 0, 0, 0), (1, 0x1802, 9, 0, 0, 0, 0),
+        (1, 0x1801, 9, -71, 0, 0, -71),
+        (1, 0x1801, 0, 0, 0, 0, 0), (1, 0x1801, 9, 0, 0, 0, 0),
+        (1, 0x1801, 9, 0, -72, 0, -255), (1, 0x1801, 9, 0, 0, -73, -255),
+    ] {
+        let trace = Trace::default();
+        let mut task = Task { trace: &trace, ready, operation: RequestId(operation), word, unregister, stop };
+        let actual = consume_task8_shutdown(&mut task, &mut Queues(&trace, delete), &mut Storage(&trace));
+        assert_eq!(actual, ServiceStatus(expected_status));
+        let mut expected = before.to_vec();
+        if ready != 1 { expected.truncate(1); }
+        else if operation != 0x1801 { expected.truncate(2); }
+        else if unregister == 0 {
+            expected.extend(["clear ready", "read callback"]);
+            if word != 0 { expected.push("invoke callback"); }
+            expected.extend(queue);
+            if delete == 0 { expected.push("stop"); }
+            else { expected.extend(["diagnostic", "error"]); }
+        }
+        assert_eq!(*trace.borrow(), expected);
+    }
+}

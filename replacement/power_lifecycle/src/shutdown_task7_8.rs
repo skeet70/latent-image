@@ -60,24 +60,85 @@ pub trait Task8Shutdown {
     fn stop_task8(&mut self) -> ServiceStatus;
 }
 
-pub fn consume_task8_shutdown(
-    task: &mut impl Task8Shutdown,
+/// The logical service effects, without a callback-word representation.
+pub trait Task8Lifecycle {
+    fn readiness(&mut self) -> Task8Readiness;
+    fn shutdown_pending(&mut self) -> bool;
+    fn clear_operation(&mut self);
+    fn clear_configuration_runtime(&mut self);
+    fn registry_handle(&mut self) -> RegistryHandle;
+    fn unregister(&mut self, handle: RegistryHandle) -> ServiceStatus;
+    fn clear_readiness(&mut self);
+    fn stop_task8(&mut self) -> ServiceStatus;
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Task8Teardown {
+    Stopped,
+    QueueDestroyFailed(ServiceStatus),
+    StopFailed(ServiceStatus),
+}
+
+pub enum Task8Transition<C> {
+    NotAdmitted,
+    UnregisterFailed(ServiceStatus),
+    AfterUnregister { completion: C, teardown: Task8Teardown },
+}
+
+pub fn consume_task8_transition<T: Task8Lifecycle, C>(
+    task: &mut T,
     queues: &mut impl QueueRtos,
     storage: &mut impl QueueStorage,
-) -> ServiceStatus {
-    if task.readiness() != Task8Readiness(1) || task.operation() != RequestId(0x1801) {
-        return ServiceStatus(0);
+    complete: impl FnOnce(&mut T) -> C,
+) -> Task8Transition<C> {
+    if task.readiness() != Task8Readiness(1) || !task.shutdown_pending() {
+        return Task8Transition::NotAdmitted;
     }
     task.clear_operation();
     task.clear_configuration_runtime();
     let handle = task.registry_handle();
     let status = task.unregister(handle);
-    if status.0 != 0 { return status; }
+    if status.0 != 0 { return Task8Transition::UnregisterFailed(status); }
     task.clear_readiness();
-    let completion = task.completion();
-    if completion.0 != 0 { task.invoke_completion(completion); }
-    if destroy_queue(queues, storage, 8).0 != 0 { return ServiceStatus(-255); }
-    if task.stop_task8().0 == 0 { ServiceStatus(0) } else { ServiceStatus(-255) }
+    let completion = complete(task);
+    let queue = destroy_queue(queues, storage, 8);
+    let teardown = if queue.0 != 0 {
+        Task8Teardown::QueueDestroyFailed(queue)
+    } else {
+        let status = task.stop_task8();
+        if status.0 == 0 { Task8Teardown::Stopped } else { Task8Teardown::StopFailed(status) }
+    };
+    Task8Transition::AfterUnregister { completion, teardown }
+}
+
+struct RetainedTask8<'a, T>(&'a mut T);
+impl<T: Task8Shutdown> Task8Lifecycle for RetainedTask8<'_, T> {
+    fn readiness(&mut self) -> Task8Readiness { self.0.readiness() }
+    fn shutdown_pending(&mut self) -> bool { self.0.operation() == RequestId(0x1801) }
+    fn clear_operation(&mut self) { self.0.clear_operation(); }
+    fn clear_configuration_runtime(&mut self) { self.0.clear_configuration_runtime(); }
+    fn registry_handle(&mut self) -> RegistryHandle { self.0.registry_handle() }
+    fn unregister(&mut self, handle: RegistryHandle) -> ServiceStatus { self.0.unregister(handle) }
+    fn clear_readiness(&mut self) { self.0.clear_readiness(); }
+    fn stop_task8(&mut self) -> ServiceStatus { self.0.stop_task8() }
+}
+
+pub fn consume_task8_shutdown(
+    task: &mut impl Task8Shutdown,
+    queues: &mut impl QueueRtos,
+    storage: &mut impl QueueStorage,
+) -> ServiceStatus {
+    match consume_task8_transition(&mut RetainedTask8(task), queues, storage, |task| {
+        let completion = task.0.completion();
+        if completion.0 != 0 {
+            task.0.invoke_completion(completion);
+        }
+    }) {
+        Task8Transition::NotAdmitted => ServiceStatus(0),
+        Task8Transition::UnregisterFailed(status) => status,
+        Task8Transition::AfterUnregister { teardown: Task8Teardown::Stopped, .. } => ServiceStatus(0),
+        Task8Transition::AfterUnregister { .. } => ServiceStatus(-255),
+    }
 }
 
 #[cfg(target_arch = "arm")]
