@@ -12313,6 +12313,20 @@
     ]
   },
   {
+    "id": "E-PORTABLE-SELECTED-JPEG-RGB",
+    "claim": "The mounted selected-JPEG and shared pixel-stage gate {{verdict}} on {{targets}} uncached host targets. Two explicitly selected original JPEG members on an independently formatted FAT16 image produced the exact complete 16×16 and 32×32 RGB8 rasters from the independent decoder. The paired object's explicit RAF and a different DCF object's JPG were refused without opening. Reaching the final input byte was not enough: a failed close produced no frame. Cancellation after the first chunk, a real provider read refusal, missing and premature EOI, progressive syntax, and compressed, dimension and RGB bounds also returned no frame.",
+    "scope": "Ordinary logical software playback of a caller-named full JPG on a mounted DCF visit at {{source_commit}}. The coefficient encoder and JuicyPixels oracle are independent of the pinned safe zune CPU backend. This accepts a complete single baseline Huffman scan, retains the resolved path and object key, and returns encoded raster order. It does not establish camera member selection, hardware decoding, panel output, latency, orientation handling or the complete JPEG format.",
+    "notes": "Scan completion is checked separately: the pinned decoder's strict flag alone can still fill an incomplete trailing region after premature EOI. Per-frame limits are resource-admission policy, not observed camera limits.",
+    "camera_state_change": "none",
+    "artifacts": ["private-data/scratch/SelectedJpegDecode/runs/20261209T071017Z-selected-jpeg-final/result/selected.log"],
+    "facts": [
+      {"name":"firmware_sha256","path":"private-data/scratch/SelectedJpegDecode/runs/20261209T071017Z-selected-jpeg-final/result/verdict.json","pointer":["firmware_sha256"],"expected":null},
+      {"name":"verdict","path":"private-data/scratch/SelectedJpegDecode/runs/20261209T071017Z-selected-jpeg-final/result/verdict.json","pointer":["verdict"],"expected":"passed"},
+      {"name":"source_commit","path":"private-data/scratch/SelectedJpegDecode/runs/20261209T071017Z-selected-jpeg-final/run.json","pointer":["commit"],"expected":"398dedae6ead779468a42cd5236f424491fe4767"},
+      {"name":"targets","path":"private-data/scratch/SelectedJpegDecode/runs/20261209T071017Z-selected-jpeg-final/result/check.log","operation":"decimal-between","prefix":"Executed ","suffix":" out of 2 tests: 2 tests pass.","expected":2}
+    ]
+  },
+  {
     "id": "E-PORTABLE-SELECTED-MEDIA-READER-ABANDONMENT",
     "claim": "The host media gate {{verdict}}: {{parser_tests}} filtered media parser cases passed, including counted-provider abandonment of real selected full and preview sources; FAT playback, prepared RAF, movie and mounted-session fixtures passed. Abandonment releases only the owned clean read slot without additional provider reads, writes or flushes. Partial reads across more than the file table's capacity do not leak slots; an unrelated reader still delivers its own bytes. Explicit close still reports the injected provider flush failure exactly once and consumes its handle. Media bytes are unchanged.",
     "scope": "Reviewed host source {{source_commit}}, using synthetic regular media and existing selected-file parser, bounded read handles, shared FileCpu and faulting SectorIo. Movie and photo readers share this destructor. The explicit parser and receipt-backed close paths retain their existing fallible completion behavior. No stock/device delivery, physical storage drain, power-off, or camera playback qualification.",

@@ -273,8 +273,8 @@ impl<'w, 'a, I: SectorIo> SelectedPhotoFile<'w, 'a, I> {
     }
     pub fn selected_path(&self) -> Option<&MediaPath> { self.0.selected_path() }
 
-    /// Fill an original member's declared extent directly in the caller's
-    /// buffer. No bytes are a successful read result until the close receipt.
+    /// The caller sizes the buffer from the selection receipt. Success requires
+    /// reading exactly that many bytes from the start and a successful close.
     pub fn read_from_start(&mut self, issuer: &PlaybackDispatchOwner, output: &mut [u8],
         admit: impl FnMut(PhotoReadOperation) -> bool) -> Result<(), MediaError> {
         let mut reader = ReceiptReader { file: self, issuer, admit };
