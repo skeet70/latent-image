@@ -817,6 +817,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     /// Raises mark `id` ([`mark`]) to `used` bytes when deeper, counts the scan, stamps its clock and
     /// stores `state` (a handler stack's painted bytes, a painted stack's base). Only one core writes
     /// each mark: a handler mark its own core, the others core 0.
+    #[inline(always)]
     pub fn raise_mark(&self, id: usize, used: u32, clock: u32, state: u32) {
         let Some(mark) = self.marks.get(id) else { return };
         if used > mark.used.load(Ordering::Relaxed) {
