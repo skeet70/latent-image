@@ -67,7 +67,60 @@ trampolines!(
     "xm1_c1_guard_firmware_write" = 9,
     "xm1_c1_guard_configuration_flush_all" = 10,
     "xm1_c1_guard_configuration_flush" = 11,
-    "xm1_c1_guard_backup_write" = 17,
+);
+
+#[cfg(all(not(guard_issuers_only), not(any(guard_backup_admit, guard_backup_admit_power_off))))]
+trampolines!("xm1_c1_guard_backup_write" = 17);
+
+// The backup guard under an admission cfg: on `ADMIT` it restores the caller's registers, stack and
+// interrupt mask, replays the entry's displaced `push {r4, r5, r11, lr}` (0xe92d4830) and continues
+// at 0x6a59bc, so stock writes exactly as if unguarded.
+#[cfg(all(not(guard_issuers_only), any(guard_backup_admit, guard_backup_admit_power_off)))]
+const _: () = assert!(symbol_is(17, "xm1_c1_guard_backup_write"));
+#[cfg(all(not(guard_issuers_only), any(guard_backup_admit, guard_backup_admit_power_off)))]
+core::arch::global_asm!(
+    ".section .text.xm1_c1_guards,\"ax\",%progbits",
+    ".arm",
+    ".global xm1_c1_guard_backup_write",
+    ".type xm1_c1_guard_backup_write,%function",
+    ".p2align 2",
+    "xm1_c1_guard_backup_write:",
+    "push {{r4, r5}}",
+    "mrs r4, cpsr",
+    "cpsid if",
+    "mov r5, sp",
+    "mrc p14, 0, r12, c2, c0, 0",
+    "sub r12, r12, #0x4000",
+    "cmp r12, #3",
+    "ldreq r12, 1f",
+    "ldrne r12, 2f",
+    "mov sp, r12",
+    "push {{r4, r5, r12, lr}}",
+    "push {{r0, r1, r2, r3}}",
+    "mov r0, #17",
+    "mov r1, sp",
+    "bl xm1_c1_guard_refuse",
+    "mov r12, #0x80000000",
+    "cmp r0, r12",
+    "beq 3f",
+    "add sp, sp, #16",
+    "pop {{r4, r5, r12, lr}}",
+    "mov sp, r5",
+    "msr cpsr_c, r4",
+    "pop {{r4, r5}}",
+    "bx lr",
+    "3: pop {{r0, r1, r2, r3}}",
+    "pop {{r4, r5, r12, lr}}",
+    "mov sp, r5",
+    "msr cpsr_c, r4",
+    "pop {{r4, r5}}",
+    "push {{r4, r5, r11, lr}}",
+    "ldr pc, 4f",
+    "1: .word XM1_C1_GUARD_STACKS + {stack}",
+    "2: .word XM1_C1_GUARD_STACKS + 2 * {stack}",
+    "4: .word 0x006a59bc",
+    ".size xm1_c1_guard_backup_write, . - xm1_c1_guard_backup_write",
+    stack = const GUARD_STACK_BYTES,
 );
 
 trampolines!(

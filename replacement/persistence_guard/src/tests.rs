@@ -29,18 +29,20 @@ enum Event {
     Enter { site: u16, target: u32, lr: u32 },
     Refused { site: u16, op: u8, kind: u8, layer: u8, offset: u32, length: u32 },
     Untrusted { site: u16, command: u32, detail: u32 },
+    Admitted { site: u16, target: u32, lr: u32 },
 }
 
 #[derive(Default)]
 struct Records(Vec<Event>);
 
 impl Sink for Records {
-    fn retained_enter(&mut self, site: u16, target: u32, return_address: u32) {
+    fn persist_refused_from(&mut self, site: u16, return_address: u32, target: u32, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
         self.0.push(Event::Enter { site, target, lr: return_address });
+        self.0.push(Event::Refused { site, op, kind: record_kind, layer, offset, length });
     }
 
-    fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32) {
-        self.0.push(Event::Refused { site, op, kind: record_kind, layer, offset, length });
+    fn admitted(&mut self, site: u16, return_address: u32, target: u32) {
+        self.0.push(Event::Admitted { site, target, lr: return_address });
     }
 
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32) {
@@ -216,4 +218,39 @@ fn backup_refusal_returns_minus_thirty_with_key_and_value() {
     assert_eq!(status, -30);
     assert_eq!(records[1], Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: 0x05f0, length: 1 });
     assert!(ram.writes.is_empty());
+}
+
+fn backup(key: u32, value: u32, lr: u32, mode: BackupMode, admit_power_off: bool) -> (i32, Vec<Event>) {
+    let mut records = Records::default();
+    let frame = Frame { args: [key, value, 0, 0], lr, stack: 0 };
+    let status = refuse_with(Guard::BackupWrite.index(), &frame, &mut Ram::default(), &mut records, mode, admit_power_off);
+    (status, records.0)
+}
+
+#[test]
+fn backup_accept_reports_success_and_still_records_the_refusal() {
+    let (status, records) = backup(0x1a, 0x06, 0x006a_6e50, BackupMode::Accept, false);
+    assert_eq!(status, 0);
+    assert_eq!(records[1], Event::Refused { site: 0x0395, op: PROGRAM, kind: 0xf, layer: 4, offset: 0x1a06, length: 1 });
+}
+
+#[test]
+fn backup_admit_lets_only_header_keys_through() {
+    for key in [0x0f, 0x15, 0x1e] {
+        let (status, records) = backup(key, 0x00, 0x006a_6e50, BackupMode::AdmitHeader, false);
+        assert_eq!(status, ADMIT, "{key:#x}");
+        assert_eq!(records, vec![Event::Admitted { site: 0x0395, target: 0x006a_59b8, lr: 0x006a_6e50 }]);
+    }
+    for key in [0x05, 0x09, 0x0e, 0x1f] {
+        let (status, _) = backup(key, 0x00, 0x006a_6e50, BackupMode::AdmitHeader, false);
+        assert_eq!(status, -30, "{key:#x}");
+    }
+}
+
+#[test]
+fn power_off_admission_matches_key_value_and_caller_exactly() {
+    assert_eq!(backup(0x05, 0xf0, 0x006a_5c90, BackupMode::Refuse, true).0, ADMIT);
+    assert_eq!(backup(0x05, 0xf0, 0x006a_5c90, BackupMode::Refuse, false).0, -30);
+    assert_eq!(backup(0x05, 0xf1, 0x006a_5c90, BackupMode::Refuse, true).0, -30);
+    assert_eq!(backup(0x05, 0xf0, 0x006a_5c80, BackupMode::Refuse, true).0, -30);
 }

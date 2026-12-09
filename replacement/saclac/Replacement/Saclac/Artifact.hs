@@ -176,9 +176,11 @@ linkedGuards symbols = do
       [] -> Right rows
       missing -> Left ("partial " ++ what ++ " guard layer, missing: " ++ unwords missing)
 
--- | Owned stack bytes a guard may use on its stock caller's stack.
+-- | Stack `xm1_c1_guard_refuse` may use: a guard stack (`GUARD_STACK_BYTES`, 512 per core) less
+-- the trampoline's 32 bytes on it. The trampolines themselves put 8 bytes on the stock caller's
+-- stack (`guard-check` compares that with the stock function's frame).
 guardStackBudget :: Word32
-guardStackBudget = 512
+guardStackBudget = 512 - 32
 
 -- | The receiver task's stock-created stack (`0x725dd8` descriptor word 3).
 loadingTaskStackBytes :: Int
@@ -747,7 +749,7 @@ bankStackEntries union admitted = do
     ++ [(name, unitStackBudget) | Scanout.Entry name _ <- Scanout.entries]
     ++ [(name, unitStackBudget) | (_, name) <- heapEntries]
     ++ fileService
-    ++ [(name, guardStackBudget) | (_, name) <- issuerGuards ++ lockGuards, Right _ <- [F.lookupSymbol symbols name]]
+    ++ [("xm1_c1_guard_refuse", guardStackBudget) | Right _ <- [F.lookupSymbol symbols "xm1_c1_guard_refuse"]]
   where
     symbols = admittedSymbols admitted
 

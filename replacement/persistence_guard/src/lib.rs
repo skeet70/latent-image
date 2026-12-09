@@ -149,11 +149,57 @@ pub trait Memory {
     fn write_byte(&mut self, address: u32, value: u8);
 }
 
-/// Where refusal records go.
+/// Where refusal records go. Each guard site is budgeted (`xm1_trace::Budgeted`): every call is
+/// counted, the first eight per core per boot reach the rings.
 pub trait Sink {
-    fn retained_enter(&mut self, site: u16, target: u32, return_address: u32);
-    fn persist_refused(&mut self, site: u16, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32);
+    /// `RetainedEnter` (entry, caller LR) then `PersistRefused`, one budget slot.
+    fn persist_refused_from(&mut self, site: u16, return_address: u32, target: u32, op: u8, record_kind: u8, layer: u8, offset: u32, length: u32);
+    /// `RetainedEnter` (entry, caller LR) alone: a stock write a backup admission lets through.
+    fn admitted(&mut self, site: u16, return_address: u32, target: u32);
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32);
+}
+
+/// How the backup guard (`0x6a59b8`) answers: refuse with `-30` (default), report success without
+/// writing (cfg `guard_backup_accept`), or let stock write the header registers 0x50-0x5f, keys
+/// 0x0f-0x1e, the only keys `profile_sync_header` 0x6a6ddc writes (cfg `guard_backup_admit`).
+/// NAND guards always refuse with a failure.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BackupMode {
+    Refuse,
+    Accept,
+    AdmitHeader,
+}
+
+pub const BACKUP_MODE: BackupMode = if cfg!(guard_backup_accept) {
+    BackupMode::Accept
+} else if cfg!(guard_backup_admit) {
+    BackupMode::AdmitHeader
+} else {
+    BackupMode::Refuse
+};
+
+/// The first and last header key `guard_backup_admit` lets through.
+pub const ADMITTED_HEADER_KEYS: (u32, u32) = (0x0f, 0x1e);
+
+/// Power-off's `power_pin_write_f0` write, key 0x05 value 0xf0 from the call at 0x6a5c8c, which
+/// cfg `guard_backup_admit_power_off` lets through (with any backup mode).
+pub const POWER_OFF_WRITE: (u32, u32, u32) = (0x05, 0xf0, 0x006a_5c90);
+pub const ADMIT_POWER_OFF: bool = cfg!(guard_backup_admit_power_off);
+
+/// The refusal routine's answer that hands the call to stock: the backup trampoline replays the
+/// displaced `push {r4, r5, r11, lr}` and continues at 0x6a59bc. Stock's own returns are -30 and 0.
+pub const ADMIT: i32 = i32::MIN;
+
+/// The backup guard's answer for `0x6a59b8(key, value, mode)` called from `lr`.
+pub fn backup_decision(key: u32, value: u32, lr: u32, mode: BackupMode, admit_power_off: bool) -> i32 {
+    if admit_power_off && (key, value, lr) == POWER_OFF_WRITE {
+        return ADMIT;
+    }
+    match mode {
+        BackupMode::AdmitHeader if (ADMITTED_HEADER_KEYS.0..=ADMITTED_HEADER_KEYS.1).contains(&key) => ADMIT,
+        BackupMode::Accept => 0,
+        _ => BACKUP_REFUSED,
+    }
 }
 
 /// The stock words the refusers read for what the stock function would have touched.
@@ -270,16 +316,29 @@ pub const fn issuer_command(op: u8) -> u32 {
 /// session's storage untrusted (`xm1_trace::storage_untrusted`): a program or erase reached the
 /// device boundary past every request guard.
 pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
+    refuse_with(index, frame, memory, sink, BACKUP_MODE, ADMIT_POWER_OFF)
+}
+
+/// [`refuse_at`] under an explicit backup mode.
+pub fn refuse_with(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink, mode: BackupMode, admit_power_off: bool) -> i32 {
     let refusal = REFUSALS[index];
-    let (offset, length) = extent(refusal.guard, frame, memory);
     // Loaded from the table at run time, so no code literal pool holds a writer entry.
     let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
-    sink.retained_enter(refusal.site, address, frame.lr);
-    sink.persist_refused(refusal.site, refusal.op, RECORD_KIND, refusal.layer, offset, length);
+    let status = if refusal.guard == Guard::BackupWrite {
+        backup_decision(frame.args[0], frame.args[1], frame.lr, mode, admit_power_off)
+    } else {
+        refusal.status
+    };
+    if status == ADMIT {
+        sink.admitted(refusal.site, frame.lr, address);
+        return ADMIT;
+    }
+    let (offset, length) = extent(refusal.guard, frame, memory);
+    sink.persist_refused_from(refusal.site, frame.lr, address, refusal.op, RECORD_KIND, refusal.layer, offset, length);
     if refusal.layer == Layer::Issuer as u8 {
         sink.storage_untrusted(refusal.site, issuer_command(refusal.op), offset);
     }
-    refusal.status
+    status
 }
 
 #[cfg(target_arch = "arm")]
