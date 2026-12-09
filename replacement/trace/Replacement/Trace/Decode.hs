@@ -20,7 +20,7 @@ import Data.Bits (complement, shiftR, testBit, (.&.))
 import Data.Functor ((<&>))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isPrefixOf, nub, sort, stripPrefix)
+import Data.List (isPrefixOf, nub, sort, sortOn, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Word (Word8, Word16, Word32)
@@ -432,13 +432,25 @@ decodeSources resolution symbols image windows pass sources = do
       latest field = [ maximum (0 : [field (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
                      | core <- [0 .. coreCount - 1] ]
       unmasked = latest unmaskedCalls
+      -- Per core, the status read with the most storage refusals, so its first-refusal words are set.
+      storageCores =
+        [ object
+            [ "core" .= core, "count" .= storageUntrusted st, "first_guard_site" .= hex4 (fromIntegral (storageSite st))
+            , "first_command" .= hex8 (storageCommand st), "first_detail" .= hex8 (storageDetail st), "first_clock" .= storageClock st ]
+        | core <- [0 .. coreCount - 1]
+        , st : _ <- [reverse (sortOn storageUntrusted [all' !! core | (_, s, _, _) <- views', Just all' <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])]
+        , storageUntrusted st > 0 ]
       views' = [(k, s, h, bytes) | (k, s) <- numbered, Just (h, bytes) <- [headerOf (chosen s)]]
       stamps = do
         control <- whole BootLogControl
         logBytes <- whole BootLog
         bootStamps control logBytes
       rest =
-        [ "trace_symbol" .= hex8 base
+        [ "storage_untrusted" .= object
+            [ "set" .= not (null storageCores), "cores" .= storageCores
+            , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
+        , "alerts" .= [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
+        , "trace_symbol" .= hex8 base
         , "pass" .= pass
         , "captures" .= [ object
             [ "capture" .= k, "directory" .= sourceDirectory s, "resume_from" .= matchResumeFrom (sourceMatch s)
@@ -548,7 +560,9 @@ statusJson :: Status -> Value
 statusJson s = object
   [ "keep_claimed" .= keepClaimed s, "keep_committed" .= keepCommitted s, "keep_dropped" .= keepDropped s
   , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
-  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s ]
+  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s
+  , "storage_untrusted" .= storageUntrusted s, "storage_site" .= hex4 (fromIntegral (storageSite s)), "storage_command" .= hex8 (storageCommand s)
+  , "storage_detail" .= hex8 (storageDetail s), "storage_clock" .= storageClock s ]
 
 -- | One boot-log entry of stock boot record 1's logger `0x40b0` (boot-40048): the counter at
 -- `0xfff91000` and the caller's code, stored at `buffer[index]` and `buffer[index + 1]` with the
@@ -657,6 +671,7 @@ typedEvent resolution core ring index trusted record =
       PeerPost -> ("peer " ++ queueOperation, Just (postResult b), ["sender" .= (a `shiftR` 24)])
       PeerRefused -> ("peer " ++ queueOperation, Just ("refused " ++ lensEffect b), ["sender" .= (a `shiftR` 24)])
       KernelPost -> ("kernel-post " ++ queueOperation, Just (postResult b), [])
+      StorageUntrusted -> ("storage-untrusted", Just ("refused command " ++ hex8 a), ["guard_site" .= hex4 (recordSite record), "detail" .= hex8 b])
       PersistRefused ->
         ( "persist " ++ (case a `shiftR` 28 of 1 -> "program"; 2 -> "erase"; n -> show n) ++ " record-kind " ++ show ((a `shiftR` 24) .&. 0xf) ++ " bank " ++ show ((a `shiftR` 20) .&. 0xf)
         , Just "refused", ["offset" .= hex8 b, "length" .= (a .&. 0xfffff)] )

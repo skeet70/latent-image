@@ -15,7 +15,7 @@ import Replacement.Trace.Decode
 
 data Run = Run
   { runEvents :: [Event], runCounters :: [CounterValue], runGaps :: [Gap], runMissing :: Int, runBootStamps :: [BootStamp]
-  , runCensus :: Maybe [CensusEntry] }
+  , runCensus :: Maybe [CensusEntry], runStorageUntrusted :: Bool }
 
 instance FromJSON Run where
   parseJSON = withObject "decoded capture" $ \o -> do
@@ -23,7 +23,8 @@ instance FromJSON Run where
     bootLog <- o .:? "boot_log"
     stamps <- maybe (pure Nothing) (withObject "boot log" (.:? "stamps")) bootLog
     census <- o .:? "census"
-    Run <$> o .: "events" <*> o .: "counters" <*> o .: "gaps" <*> pure (length missing) <*> pure (fromMaybe [] stamps) <*> pure census
+    storage <- o .: "storage_untrusted" >>= withObject "storage untrusted" (.: "set")
+    Run <$> o .: "events" <*> o .: "counters" <*> o .: "gaps" <*> pure (length missing) <*> pure (fromMaybe [] stamps) <*> pure census <*> pure storage
 
 -- | A retained entry with no return, or a completion that timed out.
 data Incomplete = Incomplete { incompleteCore :: Int, incompleteInterface :: String, incompleteIndex :: Integer, incompleteStatus :: String }
@@ -65,7 +66,14 @@ incompleteJson i = object ["core" .= incompleteCore i, "interface" .= incomplete
 
 compareRuns :: Run -> Run -> Value
 compareRuns emulator body = object
-  [ "missing_windows" .= object ["emulator" .= runMissing emulator, "body" .= runMissing body]
+  [ "storage_untrusted" .= object
+      [ "emulator" .= runStorageUntrusted emulator, "body" .= runStorageUntrusted body
+      , "flag" .= case (runStorageUntrusted emulator, runStorageUntrusted body) of
+          (False, False) -> Nothing
+          (False, True) -> Just ("STORAGE UNTRUSTED on the body only: a NAND issuer refusal ended the body's session" :: String)
+          (True, False) -> Just "STORAGE UNTRUSTED on the emulator only: a NAND issuer refusal ended the emulator's session"
+          (True, True) -> Just "STORAGE UNTRUSTED on both runs" ]
+  , "missing_windows" .= object ["emulator" .= runMissing emulator, "body" .= runMissing body]
   , "used_only_by_body" .= S.toList (interfaces body S.\\ interfaces emulator)
   , "used_only_by_emulator" .= S.toList (interfaces emulator S.\\ interfaces body)
   , "order" .= mapMaybe order cores

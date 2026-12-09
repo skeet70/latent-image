@@ -177,3 +177,9 @@ pub extern "C" fn xm1_trace_count(counter: u32) {
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn xm1_trace_panic(pc: u32, lr: u32, task: u32, location: u32) { panic_record(pc, lr, task, location); }
+
+#[cfg(target_arch = "arm")]
+#[no_mangle]
+pub extern "C" fn xm1_trace_storage_untrusted(site: u32, command: u32, detail: u32) {
+    storage_untrusted(site as u16, command, detail);
+}

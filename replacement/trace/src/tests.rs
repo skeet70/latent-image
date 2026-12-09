@@ -279,3 +279,21 @@ fn the_census_sets_bits_per_core_and_counts_refusals() {
     assert_eq!(trace.census[0].iter().map(|w| w.load(Ordering::Relaxed).count_ones()).sum::<u32>(), 1);
     assert_eq!((trace.census_rejected(0), trace.census_rejected(1)), (1, 0));
 }
+
+#[test]
+fn storage_untrusted_keeps_the_first_refusal_and_records_each() {
+    use core::mem::offset_of;
+    assert_eq!([offset_of!(Status, storage_untrusted), offset_of!(Status, storage_clock)], [0x28, 0x38]);
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.initialize(&setup());
+    trace.storage_untrusted(1, 40, 0x0390, 0x81, 0x80, 0x1234);
+    trace.storage_untrusted(1, 41, 0x0391, 0x81, 0x60, 0x5678);
+    let status = &trace.status[1];
+    assert_eq!(
+        [status.storage_untrusted.load(Ordering::Relaxed), status.storage_site.load(Ordering::Relaxed), status.storage_command.load(Ordering::Relaxed), status.storage_detail.load(Ordering::Relaxed), status.storage_clock.load(Ordering::Relaxed)],
+        [2, 0x0390, 0x80, 0x1234, 40]
+    );
+    assert_eq!(trace.storage_untrusted_count(0), 0);
+    let kinds: Vec<(u8, u16)> = entries(&trace, 1).into_iter().map(|e| (e.record.kind, e.record.site)).collect();
+    assert_eq!(&kinds[1..], [(Kind::StorageUntrusted as u8, 0x0390), (Kind::StorageUntrusted as u8, 0x0391)]);
+}
