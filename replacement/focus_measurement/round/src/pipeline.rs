@@ -98,7 +98,7 @@ pub trait Pipeline {
     fn frame_interval(&mut self, timing: TimingWord) -> Option<FrameInterval>;
     /// Requests the mode-six statistics unless a request is outstanding.
     fn request_mode_six_statistics(&mut self);
-    /// Takes the flag the pipeline raises for the next window request.
+    /// Takes the window refresh another task requests, clearing the request.
     fn take_window_refresh(&mut self) -> bool;
     /// The statistics of the latest history capture, with the levels at `cell`.
     fn history_statistics(&mut self, cell: GridCell) -> HistoryStatistics;

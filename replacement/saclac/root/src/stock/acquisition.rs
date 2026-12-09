@@ -472,10 +472,6 @@ pub fn frame_interval(machine: &impl Machine, timing: TimingWord) -> Option<u32>
     Some(machine.read_u32(record.wrapping_add(8)).wrapping_mul(ticks >> 3) / 54)
 }
 
-
-/// The pending pipeline output flag at `pipeline_state + 0x4cd0`.
-pub fn take_window_refresh(machine: &impl Machine) -> bool { machine.read_u32(0x016f_7b20) != 0 }
-
 /// The history capture's banks (0x5ffee314, 0x5ffee414), its word (0x5ffee514) and the two
 /// halfword banks from 0x5ffee518, eight cells a row (0xf32838..0xf32878).
 pub fn history_statistics(machine: &impl Machine, cell: GridCell) -> HistoryStatistics {

@@ -474,20 +474,20 @@ fn owned_pipeline_snapshots_preserve_slot_and_s1_record_layouts() {
 }
 
 #[test]
-fn owned_pipeline_status_words_preserve_counter_and_pending_flag() {
+fn owned_pipeline_counter_and_window_refresh_request() {
     let kernel = fake::saclac_kernel();
     let cx = kernel.task().unwrap();
     let (machine, root) = fake::root_with(fake::peers(&cx), Bytes::default(), Entries::default());
     let recognition = RefCell::new(SceneRecognition::new());
     acquisition!(root, recognition, cx);
     machine.set_word(0x016f_672c, 0x1234_5678);
-    machine.set_word(0x016f_7b20, 7);
+    machine.set_word(0x016d_8760, 1);
 
     assert_eq!(Pipeline::timing(&mut root).0, 0x1234_5678);
     assert!(Pipeline::take_window_refresh(&mut root));
-    machine.set_word(0x016f_7b20, 0);
+    assert_eq!(machine.word(0x016d_8760), 0);
     assert!(!Pipeline::take_window_refresh(&mut root));
-    assert!(!machine.take_entered().iter().any(|(address, _)| [0xfe_a7bc, 0xfe_a7cc].contains(address)));
+    assert!(!machine.take_entered().iter().any(|(address, _)| [0xfe_a7bc, 0xfa_a790, 0xfa_a770].contains(address)));
 }
 
 #[test]
