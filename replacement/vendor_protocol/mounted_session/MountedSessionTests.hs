@@ -4,6 +4,8 @@ import Control.Exception (bracket)
 import Control.Monad (forM_, unless)
 import Data.Bits ((.|.))
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Builder as BB
+import qualified Data.ByteString.Lazy as L
 import Data.List (isPrefixOf, sort)
 import System.Directory (createDirectory, getTemporaryDirectory, makeAbsolute, removeDirectoryRecursive, removeFile)
 import System.Environment (getArgs)
@@ -38,17 +40,32 @@ makeFrame ffmpeg path width height = do
   _ <- runTool ffmpeg ["-hide_banner", "-loglevel", "error", "-i", path, "-frames:v", "1", "-f", "null", "-"]
   pure ()
 
+-- Independent synthetic RAF container with an independently supplied JPEG.
+-- Distinct padding makes the injected D sector failure specific to D.
+makeRaf :: B.ByteString -> Int -> B.ByteString
+makeRaf jpeg guard = B.concat
+  [ B.pack [70,85,74,73,70,73,76,77,67,67,68,45,82,65,87,32]
+  , B.replicate (0x54 - 16) 0
+  , L.toStrict (BB.toLazyByteString (BB.word32BE 525 <> BB.word32BE (fromIntegral (B.length jpeg))))
+  , B.replicate (525 - 0x5c) (fromIntegral guard)
+  , jpeg, B.pack [0x31,0x55,0x72,0xff,0xd8,0xaa,0xcc]
+  ]
+
 verifyCard :: FilePath -> FilePath -> FilePath -> FilePath -> String -> [(FilePath, FilePath)] -> IO ()
 verifyCard mdir mcopy root card phase members = do
   listing <- runTool mdir ["-i", card, "-b", "::/DCIM/100_FUJI"]
-  check (phase ++ ": independent exact JPEG names, no erased/interrupted entry")
+  check (phase ++ ": independent exact member names, no erased/interrupted entry")
     (sort (map takeFileName (lines listing)) == sort (map fst members))
+  verifyMembers mcopy root card phase members
+
+verifyMembers :: FilePath -> FilePath -> FilePath -> String -> [(FilePath, FilePath)] -> IO ()
+verifyMembers mcopy root card phase members =
   forM_ members $ \(name, source) -> do
     let destination = root </> (phase ++ "-" ++ name)
     _ <- runTool mcopy ["-i", card, "::/DCIM/100_FUJI/" ++ name, destination]
     actual <- B.readFile destination
     expected <- B.readFile source
-    check (phase ++ ": independent complete unchanged JPEG " ++ name) (actual == expected)
+    check (phase ++ ": independent complete unchanged member " ++ name) (actual == expected)
 
 retainedHeader :: Int -> B.ByteString -> IO ()
 retainedHeader file bytes = do
@@ -199,6 +216,33 @@ main = do
     check "inspection leaves retained numbering and body as the three real save outcomes" $
       inspectionSettings == expectedHeaderFile 6 initialBacking <> initialBody
     check "capture inspection did not modify independent input image" . (== inspectionInputBytes) =<< B.readFile inspectionInput
+    let pairInput = root </> "pair-playback-input.img"
+        pairCard = root </> "pair-playback-card.img"
+        pairBacking = root </> "pair-playback-settings"
+        pairRaf = root </> "pair-prepared.raf"
+        failureRaf = root </> "pair-failure.raf"
+        committedMembers = [("DSCF0001.JPG", first), ("DSCF0002.JPG", second), ("DSCF0003.JPG", second),
+                            ("DSCF0004.JPG", second), ("DSCF0004.RAF", pairRaf), ("DSCF0005.JPG", first),
+                            ("DSCF0006.JPG", first)]
+    preview <- B.readFile first
+    primary <- B.readFile second
+    check "pair primary differs from independently prepared RAW embedded JPEG" (primary /= preview)
+    B.writeFile pairRaf (makeRaf preview 0xd3)
+    B.writeFile failureRaf (makeRaf preview 0x71)
+    B.writeFile pairInput inspectionInputBytes
+    pairBefore <- B.readFile pairInput
+    pairObservation <- runTool probe ["pair-playback", pairInput, pairCard, cont, pairBacking, "-", first, second, pairRaf, failureRaf]
+    putStr pairObservation
+    listing <- runTool mdir ["-i", pairCard, "-b", "::/DCIM/100_FUJI"]
+    check "exact committed names including newer C and D primary; D RAW directory entry observed, not a committed member" $
+      sort (map takeFileName (lines listing)) == sort (map fst committedMembers ++ ["DSCF0006.RAF"])
+    verifyMembers mcopy root pairCard "pair-playback" committedMembers
+    check "pair PLAY scope preserves exact input card and retained settings" . (== pairBefore) =<< B.readFile pairInput
+    check "source CONT settings unchanged" . (== initialBacking) =<< B.readFile cont
+    pairSettings <- B.readFile pairBacking
+    retainedHeader 6 pairSettings
+    check "numbering advances on actual primary closes, cursor adoption only on a complete group" $
+      pairSettings == expectedHeaderFile 6 initialBacking <> initialBody
     let ambiguous = root </> "number-ambiguous-input.img"
     B.writeFile ambiguous erasedBytes
     _ <- runTool mmd ["-i", ambiguous, "::/DCIM/101_OTHX"]
