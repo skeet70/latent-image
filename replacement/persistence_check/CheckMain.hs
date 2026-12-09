@@ -41,7 +41,7 @@ render elfPath report = object
   , "live_stubs" .= [object ["stub" .= name, "references" .= map reference refs] | (name, refs) <- reportLiveStubs report]
   , "guards" .= [object ["entry" .= hex entry, "refuser" .= name, "refuser_address" .= fmap hex linked] | (entry, name, linked) <- reportGuards report]
   , "missing_guards" .= missingGuards report
-  , "backup_admitted" .= fmap (map (\(key, value, lr) -> object ["key" .= hex key, "value" .= hex value, "caller_lr" .= hex lr])) (reportBackupAdmitted report)
+  , "backup_admitted" .= fmap (map (\(key, value, mode, lr) -> object ["key" .= hex key, "value" .= hex value, "mode" .= mode, "caller_lr" .= hex lr])) (reportBackupAdmitted report)
   , "backup_admissions_exact" .= backupAdmissionsExact report
   ]
  where

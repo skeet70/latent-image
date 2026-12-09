@@ -212,10 +212,10 @@ fn vector_write_refusal_clears_the_error_byte_as_stock_does_first() {
     assert_eq!(records[1], Event::Refused { site: 0x0391, op: PROGRAM, kind: 0xf, layer: 3, offset: 0x1_0000, length: 2 });
 }
 
-fn backup(key: u32, value: u32, lr: u32) -> (i32, Vec<Event>) {
+fn backup(key: u32, value: u32, mode: u32, lr: u32) -> (i32, Vec<Event>) {
     let mut records = Records::default();
     let mut ram = Ram::default();
-    let frame = Frame { args: [key, value, 0, 0], lr, stack: 0 };
+    let frame = Frame { args: [key, value, mode, 0], lr, stack: 0 };
     let status = refuse(Guard::BackupWrite, &frame, &mut ram, &mut records);
     assert!(ram.writes.is_empty());
     (status, records.0)
@@ -226,7 +226,7 @@ fn header_and_clock_writes_are_accepted_without_being_performed() {
     // Power-off's header byte and checksum (C1Lens: (0x15, 0x00) and (0x1e, 0x95) from 0x6a6e50),
     // and a clock counter field.
     for (key, value) in [(0x15, 0x00), (0x1e, 0x95), (0x09, 0x80)] {
-        let (status, records) = backup(key, value, 0x006a_6e50);
+        let (status, records) = backup(key, value, 0, 0x006a_6e50);
         assert_eq!(status, 0, "{key:#x}");
         assert_eq!(
             records,
@@ -239,15 +239,25 @@ fn header_and_clock_writes_are_accepted_without_being_performed() {
 }
 
 #[test]
-fn exactly_the_two_admitted_triples_reach_stock() {
-    for (key, value, lr) in [(0x22, 0x00, 0x0069_d210), (0x05, 0xf0, 0x006a_5c90)] {
-        let (status, records) = backup(key, value, lr);
+fn exactly_the_three_admitted_writes_reach_stock() {
+    for (key, value, mode, lr) in
+        [(0x22, 0x00, 0, 0x0069_d210), (0x05, 0xf0, 0, 0x006a_5c90), (0x07, 0x00, 1, 0x006a_5b34), (0x07, 0x00, 1, 0x0069_d0c0)]
+    {
+        let (status, records) = backup(key, value, mode, lr);
         assert_eq!(status, ADMIT);
         assert_eq!(records, vec![Event::Admitted { site: 0x0395, target: 0x006a_59b8, lr }]);
     }
-    // The same registers with another value or from another caller are accepted, not performed:
-    // the shutdown branch's 0x68 = 0x00 at 0x69d238, 0x68 = 0x01 at 0x69d268, 0x60 = 0xf1.
-    for (key, value, lr) in [(0x22, 0x00, 0x0069_d23c), (0x22, 0x01, 0x0069_d26c), (0x05, 0xf1, 0x006a_5c90)] {
-        assert_eq!(backup(key, value, lr).0, 0, "{key:#x} {value:#x} {lr:#x}");
+    // The same registers with another value, mode or caller are accepted, not performed: the
+    // shutdown branch's 0x68 = 0x00 at 0x69d238 and 0x68 = 0x01 at 0x69d268, 0x60 = 0xf1, bit 2 set,
+    // the bit-2 clear in mode 0, and from another caller.
+    for (key, value, mode, lr) in [
+        (0x22, 0x00, 0, 0x0069_d23c),
+        (0x22, 0x01, 0, 0x0069_d26c),
+        (0x05, 0xf1, 0, 0x006a_5c90),
+        (0x07, 0x01, 1, 0x006a_5b34),
+        (0x07, 0x00, 0, 0x006a_5b34),
+        (0x07, 0x00, 1, 0x006a_5b38),
+    ] {
+        assert_eq!(backup(key, value, mode, lr).0, 0, "{key:#x} {value:#x} {mode} {lr:#x}");
     }
 }

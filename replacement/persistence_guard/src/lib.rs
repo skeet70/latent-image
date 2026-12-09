@@ -160,27 +160,35 @@ pub trait Sink {
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32);
 }
 
-/// The backup writes the guard lets stock perform, as (field key, value, caller LR); every other
-/// backup write is accepted without being performed: the guard reports stock's success (0), leaves
-/// the device untouched and records it. Registers: key 0x22 is register 0x68, key 0x05 register 0x60
-/// (table 0x7c9b54).
-/// - Boot's 0x68 = 0x00: `0x6a59b8(0x22, 0, 0)` at 0x69d20c in the boot callback 0x69d160 (bytes
-///   0x69d200..0x69d20c); wire word 0xe800 (C1Lens, boot window).
-/// - Power-off's 0x60 = 0xf0 (power control): `power_pin_write_f0` 0x6a5c08's call at 0x6a5c8c;
-///   observed (0x05, 0xf0, 0, 0x6a5c90) on the power-off route (C1Lens, run
-///   20261209T181124Z-scen-c1-stock-power-off).
-/// `//replacement/persistence_check` requires exactly these triples in this table.
+/// The backup writes the guard lets stock perform, as (field key, value, mode, caller LR); every
+/// other backup write is accepted without being performed: the guard reports stock's success (0),
+/// leaves the device untouched and records it. Keys map to registers through table 0x7c9b54.
+/// - Boot's register 0x68 = 0x00: key 0x22, mode 0, from the call at 0x69d20c in the boot callback
+///   0x69d160 (bytes 0x69d200..0x69d20c); observed (C1Lens, run 20261209T183323Z, wire 0xe800).
+/// - Power-off's register 0x60 = 0xf0 (power control): key 0x05, mode 0, from `power_pin_write_f0`
+///   0x6a5c08's call at 0x6a5c8c; observed (C1Lens, run 20261209T181124Z-scen-c1-stock-power-off).
+/// - Boot's clear of register 0x60 bit 2 (power control): key 0x07 (register 0x60, shift 2, width
+///   1), value 0, mode 1, a masked write with mask 0x04 (0x6a5a28..0x6a5a98), from the two boot
+///   calls C1Lens observed, returning to 0x6a5b34 and 0x69d0c0.
+///
+/// `//replacement/persistence_check` requires exactly these rows in this table.
 #[no_mangle]
-pub static XM1_C1_GUARD_BACKUP_ADMITTED: [[u32; 3]; 2] = [[0x22, 0x00, 0x0069_d210], [0x05, 0xf0, 0x006a_5c90]];
+pub static XM1_C1_GUARD_BACKUP_ADMITTED: [[u32; 4]; 4] = [
+    [0x22, 0x00, 0, 0x0069_d210],
+    [0x05, 0xf0, 0, 0x006a_5c90],
+    [0x07, 0x00, 1, 0x006a_5b34],
+    [0x07, 0x00, 1, 0x0069_d0c0],
+];
 
-/// The refusal routine's answer that hands the call to stock: the backup trampoline replays the
-/// displaced `push {r4, r5, r11, lr}` and continues at 0x6a59bc. Stock's own returns are -30 and 0.
+/// The refusal routine's answer that hands the call to stock: the backup trampoline restores the
+/// caller's registers, stack and interrupt mask, replays the displaced `push {r4, r5, r11, lr}` and
+/// continues at 0x6a59bc, so stock runs in the caller's context. Stock's own returns are -30 and 0.
 pub const ADMIT: i32 = i32::MIN;
 
 /// The backup guard's answer for `0x6a59b8(key, value, mode)` called from `lr`: `ADMIT` for an
-/// admitted triple, else stock's success without the write.
-pub fn backup_decision(key: u32, value: u32, lr: u32) -> i32 {
-    if XM1_C1_GUARD_BACKUP_ADMITTED.iter().any(|admitted| *admitted == [key, value, lr]) {
+/// admitted row, else stock's success without the write.
+pub fn backup_decision(key: u32, value: u32, mode: u32, lr: u32) -> i32 {
+    if XM1_C1_GUARD_BACKUP_ADMITTED.iter().any(|admitted| *admitted == [key, value, mode, lr]) {
         ADMIT
     } else {
         BACKUP_ACCEPTED
@@ -305,7 +313,7 @@ pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mu
     // Loaded from the table at run time, so no code literal pool holds a writer entry.
     let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
     let status = if refusal.guard == Guard::BackupWrite {
-        backup_decision(frame.args[0], frame.args[1], frame.lr)
+        backup_decision(frame.args[0], frame.args[1], frame.args[2], frame.lr)
     } else {
         refusal.status
     };

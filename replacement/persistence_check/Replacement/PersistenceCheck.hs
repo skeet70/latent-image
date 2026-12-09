@@ -110,14 +110,16 @@ data Report = Report
   { reportFindings :: [Finding]
   , reportLiveStubs :: [(String, [Reference])]  -- ^ declared stubs something references, and the references
   , reportGuards :: [(Word32, String, Maybe Word32)]  -- ^ guarded entry, refuser, the refuser's linked address
-  , reportBackupAdmitted :: Maybe [(Word32, Word32, Word32)]  -- ^ the backup guard's admitted (key, value, caller LR)
+  , reportBackupAdmitted :: Maybe [(Word32, Word32, Word32, Word32)]  -- ^ the backup guard's admitted (key, value, mode, caller LR)
   } deriving (Eq, Show)
 
--- | The only backup writes C1 performs (architect's rule, `writers.md`): boot's register 0x68 = 0x00
--- (key 0x22 from the call at 0x69d20c) and power-off's register 0x60 = 0xf0 (key 0x05 from
--- `power_pin_write_f0`'s call at 0x6a5c8c).
-backupAdmitted :: [(Word32, Word32, Word32)]
-backupAdmitted = [(0x22, 0x00, 0x0069d210), (0x05, 0xf0, 0x006a5c90)]
+-- | The only backup writes C1 performs (architect's rule, `writers.md`), as (key, value, mode,
+-- caller LR): boot's register 0x68 = 0x00 (key 0x22 from the call at 0x69d20c), power-off's
+-- register 0x60 = 0xf0 (key 0x05 from `power_pin_write_f0`'s call at 0x6a5c8c), and boot's masked
+-- clear of register 0x60 bit 2 (key 0x07, mode 1, from the calls returning to 0x6a5b34 and
+-- 0x69d0c0).
+backupAdmitted :: [(Word32, Word32, Word32, Word32)]
+backupAdmitted = [(0x22, 0x00, 0, 0x0069d210), (0x05, 0xf0, 0, 0x006a5c90), (0x07, 0x00, 1, 0x006a5b34), (0x07, 0x00, 1, 0x0069d0c0)]
 
 -- | The image's `XM1_C1_GUARD_BACKUP_ADMITTED` (when it links one) holds exactly `backupAdmitted`.
 backupAdmissionsExact :: Report -> Bool
@@ -159,9 +161,9 @@ checkImage elf = do
   admittedTable = case [s | s <- elfSymbols elf, symbolName s == "XM1_C1_GUARD_BACKUP_ADMITTED", symbolSection s `notElem` [Undefined, Absolute]] of
     s : _ ->
       let ws = [w | (address, w) <- sectionWords (const True), symbolValue s <= address, address < symbolValue s + symbolSize s]
-          triples (a : b : c : rest) = (a, b, c) : triples rest
-          triples _ = []
-      in Just (triples ws)
+          rows (a : b : c : d : rest) = (a, b, c, d) : rows rest
+          rows _ = []
+      in Just (rows ws)
     [] -> Nothing
   guards = [ (entry, name, case [symbolValue s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
                value : _ -> Just value
