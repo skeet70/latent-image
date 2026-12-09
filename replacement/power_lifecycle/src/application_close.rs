@@ -6,7 +6,7 @@ use crate::mirror::{HeaderBackupDriver, SharedBacking};
 use crate::primitives::{QueueRtos, QueueStorage, ServiceStatus};
 use crate::record_store::{BlockBuffer, Callbacks, Entry, RecordMedium, Service, Staging};
 use crate::recording_continuation::{self, InvalidControllerState, Runtime};
-use crate::shutdown::{CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseEffects, ReleaseObservation, RequestId, Shutdown, ShutdownPhase, TransitionToken};
+use crate::shutdown::{AudioWaitPending, CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseEffects, ReleaseObservation, ReleaseSession, ReleaseStep, ReleaseWait, RequestId, Shutdown, ShutdownPhase, TransitionToken};
 use crate::shutdown_persistence::{close_and_publish, ClosePublication};
 use crate::shutdown_completion::{CompletionEffect, FollowOnRequest};
 use crate::shutdown_requests::{task8_post_status, Task8Readiness};
@@ -282,18 +282,53 @@ impl ReleaseReceipt<'_> {
 
 /// Successful posting transfers the one notification into the logical
 /// queue. Err means not enqueued; no in-place consumer or implicit replay.
-pub trait ApplicationReleasePort<'id>: ReleaseEffects {
+pub trait ApplicationReleasePort<'id, W = Result<(), KernelStatus>>: ReleaseEffects<W> {
     fn post_release(&mut self, receipt: ReleaseReceipt<'id>) -> Result<(), KernelStatus>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ReleaseDelivery { NotAttempted, NotPublished, Posted, Received }
+pub enum ReleaseDelivery { NotAttempted, AwaitingAudio, NotPublished, Posted, Received }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReleaseStartRefusal { BarrierIncomplete, AlreadyAttempted }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReleaseReceiptRefusal { WrongOwner, WrongTransition, NotPublished, Duplicate }
 #[derive(Debug)]
 pub struct RejectedReleaseReceipt<'id> { pub reason: ReleaseReceiptRefusal, pub receipt: ReleaseReceipt<'id> }
+
+pub enum ApplicationReleaseStep<'a, 'id, R, W> {
+    Pending { reason: AudioWaitPending, session: ApplicationReleaseSession<'a, 'id, R, W> },
+    Returned(ReleaseObservation),
+}
+
+pub struct ApplicationReleaseSession<'a, 'id, R, W> {
+    identity: &'id CloseIdentity,
+    delivery: &'a mut ReleaseDelivery,
+    inner: ReleaseSession<'a, R, W>,
+}
+
+impl<'a, 'id, R: ApplicationReleasePort<'id, W>, W: Into<ReleaseWait>> ApplicationReleaseSession<'a, 'id, R, W> {
+    fn wrap(identity: &'id CloseIdentity, delivery: &'a mut ReleaseDelivery, step: ReleaseStep<'a, R, W>) -> ApplicationReleaseStep<'a, 'id, R, W> {
+        match step {
+            ReleaseStep::Pending { reason, session } => {
+                *delivery = ReleaseDelivery::AwaitingAudio;
+                ApplicationReleaseStep::Pending { reason, session: Self { identity, delivery, inner: session } }
+            }
+            ReleaseStep::Returned(observation) => {
+                *delivery = match observation.publication() {
+                    Some(Ok(())) => ReleaseDelivery::Posted,
+                    _ => ReleaseDelivery::NotPublished,
+                };
+                ApplicationReleaseStep::Returned(observation)
+            }
+        }
+    }
+
+    pub fn resume(self) -> ApplicationReleaseStep<'a, 'id, R, W> {
+        let identity = self.identity;
+        let step = self.inner.resume(|port, token| port.post_release(ReleaseReceipt { identity, token }));
+        Self::wrap(identity, self.delivery, step)
+    }
+}
 
 /// Owner-bound completion of the acknowledged Close. One Shutdown accounts
 /// all nine sources, performs the release sequence and publishes the final
@@ -319,19 +354,17 @@ impl<'id> ApplicationBarrier<'id> {
 
     /// A partial or failed attempt is not replayable by this owner, even
     /// where the retained interface leaves the phase Releasing.
-    pub fn release(&mut self, port: &mut impl ApplicationReleasePort<'id>) -> Result<ReleaseObservation, ReleaseStartRefusal> {
+    pub fn release<'a, R: ApplicationReleasePort<'id, W>, W: Into<ReleaseWait>>(
+        &'a mut self, port: &'a mut R,
+    ) -> Result<ApplicationReleaseStep<'a, 'id, R, W>, ReleaseStartRefusal> {
         if self.release_delivery != ReleaseDelivery::NotAttempted {
             return Err(ReleaseStartRefusal::AlreadyAttempted);
         }
         let identity = self.identity;
-        let observation = self.shutdown.finish_with(port, |port, token|
+        let step = self.shutdown.advance_release_with(port, |port, token|
             port.post_release(ReleaseReceipt { identity, token }))
             .map_err(|_| ReleaseStartRefusal::BarrierIncomplete)?;
-        self.release_delivery = match observation.publication() {
-            Some(Ok(())) => ReleaseDelivery::Posted,
-            _ => ReleaseDelivery::NotPublished,
-        };
-        Ok(observation)
+        Ok(ApplicationReleaseSession::wrap(identity, &mut self.release_delivery, step))
     }
 
     pub fn receive_release<'message>(&mut self, receipt: ReleaseReceipt<'message>) -> Result<(), RejectedReleaseReceipt<'message>> {

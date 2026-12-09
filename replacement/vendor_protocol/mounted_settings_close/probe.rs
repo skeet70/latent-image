@@ -1,6 +1,6 @@
 use std::{cell::{Cell, RefCell}, fs, io::Write, rc::Rc};
 use xm1_power_lifecycle::{
-    application_close::{ApplicationBarrier, ApplicationClose, ApplicationReleasePort, BarrierCompletion, BarrierCompletionPort, BarrierDispatch, BarrierRequest, BarrierRequestPort,
+    application_close::{ApplicationBarrier, ApplicationClose, BarrierCompletion, BarrierCompletionPort, BarrierDispatch, BarrierRequest, BarrierRequestPort,
         CloseIdentity, CloseRequest, CloseRequestPort, CloseReceipt, CloseReceiptPort, CompletionCapability, CompletionRefusal, LateCompletion,
         ReceiptRefusal, RecordingDispatch, ReleaseDelivery, ReleaseReceipt, ReleaseReceiptRefusal, ReleaseStartRefusal, Task8RequestDispatch, Task8Service, Task8SubmitReason},
     area2::{self, Area2Lifecycle, Area2Record, AppendObservation, FirmwareVersion, HeaderValidation, OrdinaryRead, OrdinaryStartup, SavedCounters, RECORD_BYTES},
@@ -8,13 +8,16 @@ use xm1_power_lifecycle::{
     primitives::{PoolBlock, QueueDiagnostic, QueueId as PrimitiveQueueId, QueueRtos, QueueStorage, ReceivePoll, ServiceStatus, StorageSlot},
     record_store::{self as store, *},
     recording_continuation::{AuxiliaryRequest, CallbackAddress, CaptureRequest, Controller, Field, FinalizeRequest, InvalidControllerState, OutputKind, Runtime, StepRequest},
-    shutdown::{CompletionDisposition, CompletionObservation, CompletionSource, KernelStatus, QueueId, ReleaseContinuation, ReleaseEffects,
-        ReleaseObservation, RequestId, ServiceMessage, Shutdown, ShutdownPhase, ShutdownRtos, TaskId, TransitionToken},
+    shutdown::{CompletionDisposition, CompletionObservation, CompletionSource, KernelStatus, QueueId,
+        RequestId, ServiceMessage, Shutdown, ShutdownPhase, ShutdownRtos, TaskId, TransitionToken},
     shutdown_persistence::{close_and_request, ClosePublication},
     shutdown_completion::{FollowOnObservation, FollowOnRequest},
     shutdown_requests::{OwnedCompletionAddress, Task8Readiness},
     shutdown_task7_8::{RegistryHandle, Task8Lifecycle, Task8Teardown},
 };
+mod audio_worker;
+mod audio_release_fixture;
+use audio_release_fixture::{ReleaseRig, LogicalReleaseQueue, assert_release_not_ready, drive_release, exercise_release};
 use xm1_sector_save::{FrameNumber, HeaderNumberProfile, NumberPair, NumberProfile, NumberedSaveOwner};
 use xm1_settings_storage_core::{BANK_WINDOW, PREVIOUS_WINDOW, custom::{CustomCodec, CUSTOM_RECORD_BYTES},
     mirror::{BackupKey, NumberField, NumberFieldOutcome, BACKING_BYTES, HEADER_BYTES}};
@@ -360,118 +363,6 @@ fn consume_task8_request<'id>(queue: &mut BarrierQueue<'id>, scenario: &str, tok
     result
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum LogicalReleaseEffect {
-    Charge, Output, Timers, RegisterAudio, Audio, Wait, Pins, Publish(RequestId, TransitionToken),
-}
-struct LogicalAudioRegistration;
-struct LogicalReleaseQueue<'id, 's> {
-    scenario: &'s str,
-    effects: Vec<LogicalReleaseEffect>,
-    receipt: Option<ReleaseReceipt<'id>>,
-}
-impl<'id, 's> LogicalReleaseQueue<'id, 's> {
-    fn new(scenario: &'s str) -> Self { Self { scenario, effects: Vec::new(), receipt: None } }
-    fn ignored_failures(&self) -> bool { self.scenario == "release-ignored-statuses" }
-}
-impl ReleaseEffects for LogicalReleaseQueue<'_, '_> {
-    type AudioRegistration = LogicalAudioRegistration;
-    fn stop_charge(&mut self) -> i32 {
-        self.effects.push(LogicalReleaseEffect::Charge);
-        if self.ignored_failures() { -7 } else { 0 }
-    }
-    fn release_output(&mut self) -> i32 {
-        self.effects.push(LogicalReleaseEffect::Output);
-        if self.scenario == "release-output-refused" { -255 } else { 0 }
-    }
-    fn stop_timers(&mut self) -> i32 {
-        self.effects.push(LogicalReleaseEffect::Timers);
-        if self.ignored_failures() { -20 } else { 0 }
-    }
-    fn register_audio_completion(&mut self) -> Result<Self::AudioRegistration, KernelStatus> {
-        self.effects.push(LogicalReleaseEffect::RegisterAudio);
-        if self.scenario == "release-registration-refused" { Err(KernelStatus(-30)) } else { Ok(LogicalAudioRegistration) }
-    }
-    fn release_audio(&mut self, _: Self::AudioRegistration) -> i32 {
-        self.effects.push(LogicalReleaseEffect::Audio);
-        if self.ignored_failures() { -255 } else { 0 }
-    }
-    fn wait_audio_completion(&mut self, observed: &mut u32) -> Result<(), KernelStatus> {
-        self.effects.push(LogicalReleaseEffect::Wait);
-        assert_eq!(*observed, 0);
-        if self.ignored_failures() { return Err(KernelStatus(-50)); }
-        // Independent synthetic completion result; no audio or flag device.
-        *observed = 1;
-        Ok(())
-    }
-    fn release_pins(&mut self) { self.effects.push(LogicalReleaseEffect::Pins); }
-}
-impl<'id> ApplicationReleasePort<'id> for LogicalReleaseQueue<'id, '_> {
-    fn post_release(&mut self, receipt: ReleaseReceipt<'id>) -> Result<(), KernelStatus> {
-        self.effects.push(LogicalReleaseEffect::Publish(receipt.operation(), receipt.token()));
-        if self.scenario == "release-post-refused" { return Err(KernelStatus(-20)); }
-        assert!(self.receipt.replace(receipt).is_none());
-        Ok(())
-    }
-}
-
-fn assert_release_not_ready<'id>(barrier: &mut ApplicationBarrier<'id>, release: &mut LogicalReleaseQueue<'id, '_>) {
-    assert_eq!(barrier.release(release), Err(ReleaseStartRefusal::BarrierIncomplete));
-    assert_eq!(barrier.release_delivery(), ReleaseDelivery::NotAttempted);
-    assert!(release.effects.is_empty() && release.receipt.is_none());
-}
-
-fn exercise_release<'id>(barrier: &mut ApplicationBarrier<'id>, release: &mut LogicalReleaseQueue<'id, '_>,
-    token: TransitionToken, seed_path: &str, medium_path: &str) {
-    use LogicalReleaseEffect::*;
-    assert_eq!(barrier.phase(), ShutdownPhase::Releasing);
-    let scenario = release.scenario;
-    let observation = barrier.release(release).unwrap();
-    let ignored = scenario == "release-ignored-statuses";
-    let (continuation, count, phase) = match scenario {
-        "release-output-refused" => (ReleaseContinuation::OutputRefused(KernelStatus(-255)), 2, ShutdownPhase::ReleaseFailed),
-        "release-registration-refused" => (
-            ReleaseContinuation::AudioRegistrationRefused { timer_status: 0, error: KernelStatus(-30) }, 4, ShutdownPhase::Releasing),
-        _ => (ReleaseContinuation::NotificationAttempted {
-            timer_status: if ignored { -20 } else { 0 },
-            audio_status: if ignored { -255 } else { 0 },
-            wait_status: if ignored { Err(KernelStatus(-50)) } else { Ok(()) },
-            observed: if ignored { 0 } else { 1 },
-            publication: if scenario == "release-post-refused" { Err(KernelStatus(-20)) } else { Ok(()) },
-        }, 8, ShutdownPhase::CompletionPosted),
-    };
-    let expected = ReleaseObservation { charge_status: if ignored { -7 } else { 0 }, continuation };
-    assert_eq!(observation, expected);
-    let effects = [Charge, Output, Timers, RegisterAudio, Audio, Wait, Pins, Publish(RequestId(0x816), token)];
-    assert_eq!(release.effects, effects[..count]);
-    assert_eq!(barrier.phase(), phase);
-    let published = expected.publication() == Some(Ok(()));
-    let state = if published { ReleaseDelivery::Posted } else { ReleaseDelivery::NotPublished };
-    assert_eq!(barrier.release_delivery(), state);
-    assert_eq!(release.receipt.is_some(), published);
-    assert_eq!(barrier.release(release), Err(ReleaseStartRefusal::AlreadyAttempted));
-    assert_eq!(release.effects, effects[..count]);
-    println!("owned logical release: {observation:?}, effects={:?}, phase={phase:?}, delivery={state:?}; repeat refused", release.effects);
-    if let Some(receipt) = release.receipt.take() {
-        assert_eq!((receipt.operation(), receipt.token()), (RequestId(0x816), token));
-        let receipt = if scenario == "changed" { reject_foreign_release(receipt, seed_path, medium_path) } else { receipt };
-        assert_eq!(barrier.release_delivery(), ReleaseDelivery::Posted);
-        barrier.receive_release(receipt).unwrap();
-        assert_eq!(barrier.release_delivery(), ReleaseDelivery::Received);
-        assert_eq!(barrier.phase(), phase);
-        assert_eq!(barrier.release(release), Err(ReleaseStartRefusal::AlreadyAttempted));
-        assert_eq!(release.effects, effects[..count]);
-        println!("owned final 0x816 delivery consumed once by its origin; distinct from service and persistence success");
-    }
-    // Subsequent barrier completions remain late; no effect replay or
-    // alternate final receipt follows refused/received release attempts.
-    let mut queue = BarrierQueue::new("changed");
-    assert_eq!(deliver_initial(barrier, CompletionSource::Settings, &mut queue).disposition, CompletionDisposition::Late);
-    assert_eq!(queue.late, [(CompletionSource::Settings, token)]);
-    assert!(queue.attempts.is_empty() && release.receipt.is_none());
-    assert_eq!(release.effects, effects[..count]);
-    println!("late barrier delivery after logical release attempt: no release replay or new receipt");
-}
 
 
 fn published<'id>(capability: &CompletionCapability<'id>, queue: &mut BarrierQueue<'id>) -> BarrierCompletion<'id> {
@@ -505,7 +396,8 @@ fn exercise_barrier<'id>(mut barrier: ApplicationBarrier<'id>, initial: BarrierC
     let token = initial.token();
     for source in [Optional, Task8, Calendar] { assert!(barrier.initial_completion(source).is_none()); }
     let mut queue = BarrierQueue::new_owned(&mut barrier, scenario);
-    let mut release = LogicalReleaseQueue::new(scenario);
+    let release_rig = ReleaseRig::new(scenario);
+    let mut release = LogicalReleaseQueue::new(scenario, &release_rig);
     assert_release_not_ready(&mut barrier, &mut release);
     assert_eq!(initial.source(), Settings);
     let first = delivered(&mut barrier, initial, &mut queue);
@@ -893,7 +785,8 @@ fn reject_foreign_task8<'id>(completion: BarrierCompletion<'id>, seed_path: &str
         accepted += 1;
     }
     assert_eq!(accepted, 8);
-    let mut release = LogicalReleaseQueue::new("changed");
+    let release_rig = ReleaseRig::new("changed");
+    let mut release = LogicalReleaseQueue::new("changed", &release_rig);
     let attempts = queue.attempts.clone();
     assert_eq!(deliver_initial(&mut other, CompletionSource::Settings, &mut queue).disposition, CompletionDisposition::IgnoredDuplicate);
     assert_eq!(queue.attempts, attempts);
@@ -966,8 +859,9 @@ fn reject_foreign_release<'id>(receipt: ReleaseReceipt<'id>, seed_path: &str, me
         assert_eq!(delivered(&mut other, completion, &mut queue).disposition, CompletionDisposition::Accepted);
     }
     assert_eq!(deliver_initial(&mut other, Storage, &mut queue).disposition, CompletionDisposition::Full);
-    let mut other_release = LogicalReleaseQueue::new("changed");
-    assert_eq!(other.release(&mut other_release).unwrap().publication(), Some(Ok(())));
+    let release_rig = ReleaseRig::new("changed");
+    let mut other_release = LogicalReleaseQueue::new("changed", &release_rig);
+    assert_eq!(drive_release(&mut other, &mut other_release).publication(), Some(Ok(())));
     assert_eq!(other.release_delivery(), ReleaseDelivery::Posted);
     // Not merely an inactive/waiting target: a genuine equal-token final
     // receipt cannot discharge an independently posted receipt.
@@ -976,7 +870,7 @@ fn reject_foreign_release<'id>(receipt: ReleaseReceipt<'id>, seed_path: &str, me
     assert_eq!(other.release_delivery(), ReleaseDelivery::Posted);
     other.receive_release(other_release.receipt.take().unwrap()).unwrap();
     assert_eq!(other.release_delivery(), ReleaseDelivery::Received);
-    assert_eq!(other.release(&mut other_release), Err(ReleaseStartRefusal::AlreadyAttempted));
+    assert!(matches!(other.release(&mut other_release), Err(ReleaseStartRefusal::AlreadyAttempted)));
     println!("genuine final receipt returned by distinct equal-token Waiting and Posted owners; other owner consumed only its own receipt");
     rejected.receipt
 }
@@ -1111,7 +1005,7 @@ fn close(args: &[String]) {
         "barrier-task8-refused" | "barrier-calendar-refused" | "barrier-task8-consumer-unready" |
         "barrier-task8-unregister-refused" | "barrier-task8-callback-refused" |
         "barrier-task8-queue-failed" | "barrier-task8-stop-failed" | "barrier-task8-receipt-withheld" |
-        "release-output-refused" | "release-registration-refused" | "release-post-refused" | "release-ignored-statuses" => false,
+        "release-output-refused" | "release-registration-refused" | "release-post-refused" | "release-ignored-statuses" | "release-audio-destroy-refused" => false,
         _ => panic!("scenario"),
     };
     let refused = scenario == "refused";

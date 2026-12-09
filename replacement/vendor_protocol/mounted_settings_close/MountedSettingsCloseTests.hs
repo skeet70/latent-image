@@ -149,7 +149,8 @@ main = do
            ("barrier-task8-receipt-withheld", False, False, False),
            ("barrier-calendar-refused", False, False, False),
            ("release-output-refused", False, False, False), ("release-registration-refused", False, False, False),
-           ("release-post-refused", False, False, False), ("release-ignored-statuses", False, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
+           ("release-post-refused", False, False, False), ("release-ignored-statuses", False, False, False),
+           ("release-audio-destroy-refused", False, False, False)] $ \(scenario, changed, refused, extraRefused) -> do
       let cardOut = root </> (scenario ++ "-card.img")
           mediumOut = root </> (scenario ++ "-medium")
           retainedOut = root </> (scenario ++ "-retained-header")

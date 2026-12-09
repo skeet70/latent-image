@@ -133,15 +133,63 @@ pub trait ShutdownRelease: ShutdownRtos {
 
 /// Logical release services. The registration type belongs to the port:
 /// portable callers need not construct a native callback word.
-pub trait ReleaseEffects {
+pub trait ReleaseEffects<W = Result<(), KernelStatus>> {
     type AudioRegistration;
     fn stop_charge(&mut self) -> i32;
     fn release_output(&mut self) -> i32;
     fn stop_timers(&mut self) -> i32;
     fn register_audio_completion(&mut self) -> Result<Self::AudioRegistration, KernelStatus>;
     fn release_audio(&mut self, completion: Self::AudioRegistration) -> i32;
-    fn wait_audio_completion(&mut self, observed: &mut u32) -> Result<(), KernelStatus>;
+    fn wait_audio_completion(&mut self, observed: &mut u32) -> W;
     fn release_pins(&mut self);
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AudioWaitPending { Waiting, Retry, Corrupt }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReleaseWait {
+    Pending(AudioWaitPending),
+    Returned(Result<(), KernelStatus>),
+}
+impl From<Result<(), KernelStatus>> for ReleaseWait {
+    fn from(status: Result<(), KernelStatus>) -> Self { Self::Returned(status) }
+}
+
+pub enum ReleaseStep<'a, R, W> {
+    Pending { reason: AudioWaitPending, session: ReleaseSession<'a, R, W> },
+    Returned(ReleaseObservation),
+}
+
+/// The release prefix has executed; only this exclusive session can resume
+/// its original port. Dropping it leaves Shutdown awaiting audio, not replayable.
+pub struct ReleaseSession<'a, R, W> {
+    shutdown: &'a mut Shutdown,
+    services: &'a mut R,
+    charge_status: i32,
+    timer_status: i32,
+    audio_status: i32,
+    wait_type: core::marker::PhantomData<fn() -> W>,
+}
+
+impl<'a, R: ReleaseEffects<W>, W: Into<ReleaseWait>> ReleaseSession<'a, R, W> {
+    pub fn resume(self, publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>) -> ReleaseStep<'a, R, W> {
+        let mut observed = 0;
+        match self.services.wait_audio_completion(&mut observed).into() {
+            ReleaseWait::Pending(reason) => ReleaseStep::Pending { reason, session: self },
+            ReleaseWait::Returned(wait_status) => {
+                // A returned wait error does not suppress the remaining release services.
+                self.services.release_pins();
+                self.shutdown.phase = ShutdownPhase::CompletionPosted;
+                let publication = publish(self.services, self.shutdown.token);
+                ReleaseStep::Returned(ReleaseObservation { charge_status: self.charge_status,
+                    continuation: ReleaseContinuation::NotificationAttempted {
+                        timer_status: self.timer_status, audio_status: self.audio_status, wait_status, observed, publication,
+                    },
+                })
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -246,7 +294,7 @@ pub fn post_application_record(
 
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ShutdownPhase { Idle, Saving, Waiting, Releasing, ReleaseFailed, CompletionPosted }
+pub enum ShutdownPhase { Idle, Saving, Waiting, Releasing, AwaitingAudio, ReleaseFailed, CompletionPosted }
 
 pub struct Shutdown {
     phase: ShutdownPhase,
@@ -317,7 +365,7 @@ impl Shutdown {
             requests: crate::shutdown_completion::FollowOnObservation::NONE,
         };
         if token != self.token { return Ok(without_requests(CompletionDisposition::IgnoredToken)); }
-        if matches!(self.phase, ShutdownPhase::Releasing | ShutdownPhase::ReleaseFailed | ShutdownPhase::CompletionPosted) {
+        if matches!(self.phase, ShutdownPhase::Releasing | ShutdownPhase::AwaitingAudio | ShutdownPhase::ReleaseFailed | ShutdownPhase::CompletionPosted) {
             deliver(CompletionEffect::Late)?;
             return Ok(without_requests(CompletionDisposition::Late));
         }
@@ -354,38 +402,43 @@ impl Shutdown {
             post_transition(effects.0, events, RequestId(0x816), token, notification_record))?.legacy_status()
     }
 
-    /// Single release sequence behind both the retained and the typed
-    /// application ports. Only output and registration refuse the remaining
-    /// work; the other statuses remain observations.
+    /// The retained synchronous boundary and portable deferred boundary share
+    /// the same release prefix and returned-wait continuation.
     pub fn finish_with<R: ReleaseEffects>(
         &mut self,
         services: &mut R,
         publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>,
     ) -> Result<ReleaseObservation, KernelStatus> {
+        match self.advance_release_with(services, publish)? {
+            ReleaseStep::Returned(observation) => Ok(observation),
+            ReleaseStep::Pending { .. } => unreachable!("synchronous wait returned a pending state"),
+        }
+    }
+
+    pub fn advance_release_with<'a, R: ReleaseEffects<W>, W: Into<ReleaseWait>>(
+        &'a mut self,
+        services: &'a mut R,
+        publish: impl FnOnce(&mut R, TransitionToken) -> Result<(), KernelStatus>,
+    ) -> Result<ReleaseStep<'a, R, W>, KernelStatus> {
         if self.phase != ShutdownPhase::Releasing { return Err(KernelStatus(-41)); }
         let charge_status = services.stop_charge();
         let output = services.release_output();
-        let continuation = if output != 0 {
+        if output != 0 {
             self.phase = ShutdownPhase::ReleaseFailed;
-            ReleaseContinuation::OutputRefused(KernelStatus(output))
-        } else {
-            let timer_status = services.stop_timers();
-            let _ = crate::shutdown_pins::transfer_pipeline_noop();
-            match services.register_audio_completion() {
-                Err(error) => ReleaseContinuation::AudioRegistrationRefused { timer_status, error },
-                Ok(completion) => {
-                    let audio_status = services.release_audio(completion);
-                    // 0xec674c continues without testing 0xec6748's status.
-                    let mut observed = 0;
-                    let wait_status = services.wait_audio_completion(&mut observed);
-                    services.release_pins();
-                    self.phase = ShutdownPhase::CompletionPosted;
-                    let publication = publish(services, self.token);
-                    ReleaseContinuation::NotificationAttempted { timer_status, audio_status, wait_status, observed, publication }
-                }
-            }
+            return Ok(ReleaseStep::Returned(ReleaseObservation { charge_status, continuation: ReleaseContinuation::OutputRefused(KernelStatus(output)) }));
+        }
+        let timer_status = services.stop_timers();
+        let _ = crate::shutdown_pins::transfer_pipeline_noop();
+        let completion = match services.register_audio_completion() {
+            Ok(completion) => completion,
+            Err(error) => return Ok(ReleaseStep::Returned(ReleaseObservation {
+                charge_status, continuation: ReleaseContinuation::AudioRegistrationRefused { timer_status, error },
+            })),
         };
-        Ok(ReleaseObservation { charge_status, continuation })
+        let audio_status = services.release_audio(completion);
+        self.phase = ShutdownPhase::AwaitingAudio;
+        let session = ReleaseSession { shutdown: self, services, charge_status, timer_status, audio_status, wait_type: core::marker::PhantomData };
+        Ok(session.resume(publish))
     }
 
     #[cfg(target_arch = "arm")]

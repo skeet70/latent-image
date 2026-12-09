@@ -125,6 +125,13 @@ impl Sim {
         self.set(cell, task.0 .0);
     }
 
+    pub fn insert_ready(&self, owner: Domain, task: Task) -> Selection {
+        let record = self.context(owner);
+        let _object = self.lock_object(record.object_lock());
+        let _scheduler = self.lock_scheduler(owner);
+        self.insert(record, task)
+    }
+
     pub fn delayed(&self) -> u32 {
         self.word(self.entry.words().reschedule)
     }

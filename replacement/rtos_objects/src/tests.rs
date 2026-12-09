@@ -1756,6 +1756,36 @@ fn a_premature_resume_keeps_the_continuation() {
 }
 
 #[test]
+fn bound_flag_wait_retries_only_for_its_task_and_reports_initial_ready() {
+    let words = Domain::A.words();
+    let sim = Sim::new(Domain::A);
+    install(&sim, Domain::A);
+    let id = create_flag_at(&sim, FlagSlot::new(2, 120).unwrap(), 0, 1);
+    let (task, _) = running_task(&sim, &words, Domain::A, 2);
+    let _ = sim.insert_ready(Domain::A, task);
+    let out = GuestAddress(0x100);
+    let make_wait = |id| FlagWaitSession::new(&sim, EntryDomain::new(Domain::A), task, id,
+        WantedMask::new(Pattern(1)).unwrap(), MatchMode::All, OutWord(out), Timeout::Forever);
+    assert!(matches!(make_wait(id).advance(), FlagWaitStep::Returned(Ok(WaitOutcome::Satisfied(Pattern(1))))));
+    assert_eq!(sim.word(out), 1);
+    let id = create_flag_at(&sim, FlagSlot::new(3, 120).unwrap(), 0, 0);
+    let (other, _) = running_task(&sim, &words, Domain::A, 3);
+    let _ = sim.insert_ready(Domain::A, other);
+    let FlagWaitStep::Pending { reason: FlagPendingReason::Retry, wait } = make_wait(id).advance() else {
+        panic!("wrong current task entered the wait")
+    };
+    assert_eq!(sim.word(words.flag_control(id.slot).queue().next()), words.flag_control(id.slot).0 .0);
+    assert_eq!(sim.word(other.state()) & 0xff, u32::from(TaskState::READY.bits()));
+    sim.set_running(Domain::A, task);
+    let FlagWaitStep::Pending { reason: FlagPendingReason::Waiting, wait } = wait.advance() else {
+        panic!("correct task failed to enter wait")
+    };
+    assert_eq!(sim.word(words.flag_control(id.slot).queue().next()), task.0 .0);
+    set_flag(&sim, id, Pattern(1));
+    assert!(matches!(wait.advance(), FlagWaitStep::Returned(Ok(WaitOutcome::Satisfied(Pattern(1))))));
+}
+
+#[test]
 fn resume_after_timeout_reports_timed_out_and_leaves_the_output() {
     let words = Domain::A.words();
     let slot = FlagSlot::new(3, 120).unwrap();

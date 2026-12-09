@@ -195,6 +195,17 @@ genrule(
 )
 
 genrule(
+    name = "objects-host-rlib",
+    srcs = glob(["src/*.rs"]) + [
+        "//replacement/rtos_layout:src/lib.rs", "//replacement/rtos_reservation:src/lib.rs",
+        "//replacement/rtos_scheduler:scheduler-host-rlib",
+    ],
+    outs = ["libxm1_rtos_objects.rlib"],
+    cmd = "$(location @lab_rustc//:bin/rustc) --edition=2021 --crate-name=xm1_rtos_objects --crate-type=rlib --cfg 'feature=\"sim\"' --extern xm1_rtos_scheduler=$(location //replacement/rtos_scheduler:scheduler-host-rlib) $(location src/lib.rs) -o $@",
+    tools = ["@lab_rustc//:bin/rustc"],
+)
+
+genrule(
     name = "objects-host-tests-build",
     srcs = [
         "src/admission.rs",

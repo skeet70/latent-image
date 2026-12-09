@@ -284,6 +284,54 @@ pub fn resume_flag<M: Machine + IrqScope>(m: &M, pending: FlagWaitPending) -> Fl
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FlagPendingReason { Waiting, Retry, Corrupt }
+
+pub enum FlagWaitStep<'a, M> {
+    Pending { reason: FlagPendingReason, wait: FlagWaitSession<'a, M> },
+    Returned(Result<WaitOutcome<Pattern>, ObjectStatus>),
+}
+
+/// A wait belongs to one machine and one task. Retry re-enters admission;
+/// a linked waiter instead resumes its original token.
+pub struct FlagWaitSession<'a, M> {
+    machine: &'a M,
+    entry: EntryDomain,
+    task: Task,
+    id: FlagId,
+    want: WantedMask,
+    mode: MatchMode,
+    out: OutWord,
+    timeout: Timeout,
+    pending: Option<FlagWaitPending>,
+}
+impl<'a, M: Block + IrqScope> FlagWaitSession<'a, M> {
+    pub fn new(machine: &'a M, entry: EntryDomain, task: Task, id: FlagId, want: WantedMask,
+        mode: MatchMode, out: OutWord, timeout: Timeout) -> Self {
+        Self { machine, entry, task, id, want, mode, out, timeout, pending: None }
+    }
+
+    pub fn advance(mut self) -> FlagWaitStep<'a, M> {
+        let reason = if let Some(pending) = self.pending.take() {
+            match resume_flag(self.machine, pending) {
+                FlagResume::Completed(outcome) => return FlagWaitStep::Returned(Ok(outcome)),
+                FlagResume::Pending(pending) => { self.pending = Some(pending); FlagPendingReason::Waiting }
+                FlagResume::Corrupt(pending) => { self.pending = Some(pending); FlagPendingReason::Corrupt }
+            }
+        } else if self.machine.current(self.entry.domain()) != self.task {
+            FlagPendingReason::Retry
+        } else {
+            match wait_flag(self.machine, self.entry, self.id, self.want, self.mode, self.out, self.timeout) {
+                Err(error) => return FlagWaitStep::Returned(Err(error)),
+                Ok(FlagBlocking::Ready(outcome)) => return FlagWaitStep::Returned(Ok(outcome)),
+                Ok(FlagBlocking::Retry) => FlagPendingReason::Retry,
+                Ok(FlagBlocking::Pending(pending)) => { self.pending = Some(pending); FlagPendingReason::Waiting }
+            }
+        };
+        FlagWaitStep::Pending { reason, wait: self }
+    }
+}
+
 #[cfg_attr(feature = "family", inline(always))]
 pub fn resume_receive<M: Machine + IrqScope>(m: &M, pending: ReceivePending) -> ReceiveResume {
     if m.load_byte(pending.task.state()) & TaskState::WAIT.bits() != 0 {
