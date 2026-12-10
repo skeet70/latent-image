@@ -4,7 +4,7 @@
 //! bridge (`tools/continue_rec_scanout.py`, `_FF80EndpointBridge`).
 
 use crate::guest::{Press, RouteKey};
-use crate::machine::{KeyPulse, Latch, Machine, RunOutcome};
+use crate::machine::{Hold, KeyPulse, Latch, Machine, RunOutcome};
 use crate::trace::CaptureScope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,11 +13,16 @@ use std::time::Instant;
 /// A wait polls after this many instructions and then at doubling intervals up to `WAIT_STEP`.
 const FIRST_POLL: u64 = 1_000;
 const WAIT_STEP: u64 = 200_000;
-const WAIT_BUDGET: u64 = 30_000_000;
+const WAIT_BUDGET: Hold = Hold::Instructions(30_000_000);
 /// A control OUT's status stage follows the request handler, and a RAM-push request can run an
 /// installed payload: the decode test's three digests and compare measured 43M instructions.
-const CONTROL_STATUS_BUDGET: u64 = 90_000_000;
-const ACTIVATION_BUDGET: u64 = 140_000_000;
+const CONTROL_STATUS_BUDGET: Hold = Hold::Instructions(90_000_000);
+/// Board time the host gives the guest to activate the USB controller after the cable rises: 10 s
+/// at the run document's 12 MHz device clock policy. Activation is paced by the guest's clock, so an
+/// instruction budget shrinks as the guest's load grows: on the frame-edge model stock activated
+/// 29.87M ticks (113.5M instructions) after the cable, while base and C1 spent a 140M-instruction
+/// budget in 29.86M and 27.67M ticks (emulated).
+const ACTIVATION_TICKS: u64 = 120_000_000;
 /// The host waits at least 10 ms after SetAddress's status stage, as Linux's `hub_port_init` does
 /// (`msleep(10)` after `hub_set_address`); USB 2.0 §9.2.6.3 gives the device 2 ms. Board ticks
 /// run at the run document's 12 MHz device clock policy.
@@ -501,22 +506,27 @@ impl Ff80 {
         }
     }
 
-    /// Runs until `ready` holds.
-    fn wait(&mut self, label: &str, budget: u64, mut ready: impl FnMut(&mut Self) -> Result<bool, String>) -> Result<(), WaitError> {
-        let start = self.machine.instructions();
+    /// Runs until `ready` holds, within `bound`.
+    fn wait(&mut self, label: &str, bound: Hold, mut ready: impl FnMut(&mut Self) -> Result<bool, String>) -> Result<(), WaitError> {
+        let start = Spent { instructions: self.machine.instructions(), ticks: EnumerationPort::now(self) };
+        let rate = EnumerationPort::rate(self);
         let mut step = FIRST_POLL;
         loop {
             self.machine.require_running().map_err(|e| format!("{label}: {e}"))?;
             self.profile.polls += 1;
             if ready(self)? {
-                self.profile.wait_instructions += self.machine.instructions() - start;
+                self.profile.wait_instructions += self.machine.instructions() - start.instructions;
                 return Ok(());
             }
-            let spent = self.machine.instructions() - start;
-            if spent >= budget {
-                return Err(WaitError::Expired(format!("{label}: instruction budget expired")));
-            }
-            self.advance((budget - spent).min(step)).map_err(|e| format!("{label}: {e}"))?;
+            let spent = Spent {
+                instructions: self.machine.instructions() - start.instructions,
+                ticks: EnumerationPort::now(self) - start.ticks,
+            };
+            let Some(left) = remaining(bound, spent, rate) else {
+                let unit = match bound { Hold::Instructions(_) => "instruction", Hold::BoardTicks(_) => "board-tick" };
+                return Err(WaitError::Expired(format!("{label}: {unit} budget expired")));
+            };
+            self.advance(left.min(step)).map_err(|e| format!("{label}: {e}"))?;
             step = (step * 2).min(WAIT_STEP);
         }
     }
@@ -647,7 +657,7 @@ impl Ff80 {
     pub fn enumerate(&mut self) -> Result<Enumeration, EnumerationError> {
         let cable = self.machine.document.usb_cable.0.clone();
         self.machine.session.logic_input(&cable, true)?;
-        let enumeration = self.enumerate_attached(ACTIVATION_BUDGET)?;
+        let enumeration = self.enumerate_attached(Hold::BoardTicks(ACTIVATION_TICKS))?;
         if enumeration.device[8..12] != VENDOR_PRODUCT {
             return Err(EnumerationError {
                 message: format!("unexpected device descriptor {}", encode_hex(&enumeration.device)),
@@ -658,9 +668,9 @@ impl Ff80 {
     }
 
     /// Standard enumeration of whatever device the guest presents, once the
-    /// controller activates within `budget` instructions.
-    pub fn enumerate_attached(&mut self, budget: u64) -> Result<Enumeration, EnumerationError> {
-        enumerate_port(self, budget)
+    /// controller activates within `activation`.
+    pub fn enumerate_attached(&mut self, activation: Hold) -> Result<Enumeration, EnumerationError> {
+        enumerate_port(self, activation)
     }
 }
 
@@ -724,7 +734,7 @@ impl EnumerationStage {
 
 #[derive(Debug)]
 enum WaitError {
-    /// The awaited condition did not hold within the wait's instruction budget.
+    /// The awaited condition did not hold within the wait's bound.
     Expired(String),
     Failed(String),
 }
@@ -744,7 +754,7 @@ impl From<WaitError> for String {
 }
 
 trait EnumerationPort {
-    fn await_activation(&mut self, budget: u64) -> Result<(), String>;
+    fn await_activation(&mut self, bound: Hold) -> Result<(), String>;
     fn reset(&mut self) -> Result<(), String>;
     fn control_in(&mut self, setup: [u8; 8], count: usize) -> Result<Vec<u8>, WaitError>;
     fn control_status(&mut self, setup: [u8; 8]) -> Result<(), WaitError>;
@@ -756,8 +766,8 @@ trait EnumerationPort {
 }
 
 impl EnumerationPort for Ff80 {
-    fn await_activation(&mut self, budget: u64) -> Result<(), String> {
-        Ok(self.wait("USB controller activation", budget, |host| Ok(host.status()?.register(0x090) & 6 == 6))?)
+    fn await_activation(&mut self, bound: Hold) -> Result<(), String> {
+        Ok(self.wait("USB controller activation", bound, |host| Ok(host.status()?.register(0x090) & 6 == 6))?)
     }
     fn reset(&mut self) -> Result<(), String> {
         self.machine.session.usb_reset(&self.usb())
@@ -780,8 +790,8 @@ impl EnumerationPort for Ff80 {
     }
 }
 
-fn enumerate_port(port: &mut impl EnumerationPort, budget: u64) -> Result<Enumeration, EnumerationError> {
-    port.await_activation(budget)?;
+fn enumerate_port(port: &mut impl EnumerationPort, activation: Hold) -> Result<Enumeration, EnumerationError> {
+    port.await_activation(activation)?;
     let mut lost_stages = Vec::new();
     for attempts in 1..=ENUMERATION_ATTEMPTS {
         match enumerate_after_reset(port) {
@@ -830,6 +840,25 @@ fn wait_set_address_recovery(port: &mut impl EnumerationPort) -> Result<(), Stri
             return Err("SetAddress recovery wait: a capture page is outstanding".into());
         }
     }
+}
+
+/// What a wait has spent since it began.
+#[derive(Clone, Copy)]
+struct Spent {
+    instructions: u64,
+    ticks: u64,
+}
+
+/// Instructions a wait may still run before `bound` is spent, or `None` once it is. A tick bound
+/// counts board time alone, whatever the instructions spent, and converts the ticks left at the
+/// full rate (`rate` instructions per tick as (numerator, denominator), no core waiting): the most
+/// those ticks can hold. With cores waiting an advance can pass the endpoint by up to one poll.
+fn remaining(bound: Hold, spent: Spent, (numerator, denominator): (u64, u64)) -> Option<u64> {
+    let left = match bound {
+        Hold::Instructions(budget) => budget.saturating_sub(spent.instructions),
+        Hold::BoardTicks(ticks) => (ticks.saturating_sub(spent.ticks) * numerator).div_ceil(denominator),
+    };
+    (left > 0).then_some(left)
 }
 
 impl Ff80 {
@@ -926,7 +955,7 @@ mod tests {
         }
     }
     impl EnumerationPort for Bench {
-        fn await_activation(&mut self, _: u64) -> Result<(), String> { Ok(()) }
+        fn await_activation(&mut self, _: Hold) -> Result<(), String> { Ok(()) }
         fn reset(&mut self) -> Result<(), String> { self.resets.push(self.now()); Ok(()) }
         fn control_in(&mut self, setup: [u8; 8], count: usize) -> Result<Vec<u8>, WaitError> {
             self.setups.push((setup, self.now()));
@@ -936,7 +965,8 @@ mod tests {
             self.setups.push((setup, self.now()));
             if setup == SET_ADDRESS && self.lost_statuses > 0 {
                 self.lost_statuses -= 1;
-                self.instructions += WAIT_BUDGET;
+                let Hold::Instructions(budget) = WAIT_BUDGET else { unreachable!("transfer waits count instructions") };
+                self.instructions += budget;
                 return Err(WaitError::Expired("control status IN: instruction budget expired".into()));
             }
             Ok(())
@@ -952,7 +982,7 @@ mod tests {
     #[test]
     fn configuration_request_follows_set_address_by_ten_milliseconds_of_board_time() {
         let mut bench = Bench::new();
-        let configuration = enumerate_port(&mut bench, 1).unwrap().configuration;
+        let configuration = enumerate_port(&mut bench, Hold::BoardTicks(ACTIVATION_TICKS)).unwrap().configuration;
         assert_eq!(configuration, CONFIGURATION);
         assert_eq!(bench.tick_of([0x80, 6, 0, 2, 0, 0, 0, 0]) - bench.tick_of(SET_ADDRESS), 120_000);
     }
@@ -961,7 +991,7 @@ mod tests {
     fn a_lost_status_stage_is_recovered_by_a_bus_reset_and_a_second_enumeration() {
         let mut bench = Bench::new();
         bench.lost_statuses = 1;
-        let enumeration = enumerate_port(&mut bench, 1).unwrap();
+        let enumeration = enumerate_port(&mut bench, Hold::BoardTicks(ACTIVATION_TICKS)).unwrap();
         assert_eq!((enumeration.attempts, enumeration.configuration.as_slice()), (2, CONFIGURATION.as_slice()));
         assert_eq!(enumeration.lost_stages, [EnumerationStage::SetAddress]);
         assert_eq!(bench.resets.len(), 2);
@@ -973,7 +1003,7 @@ mod tests {
     fn three_consecutive_lost_status_stages_fail_enumeration() {
         let mut bench = Bench::new();
         bench.lost_statuses = 3;
-        let error = enumerate_port(&mut bench, 1).err().unwrap();
+        let error = enumerate_port(&mut bench, Hold::BoardTicks(ACTIVATION_TICKS)).err().unwrap();
         assert_eq!(error.attempts, 3);
         assert_eq!(error.lost_stages, [EnumerationStage::SetAddress; 3]);
         assert_eq!(bench.resets.len(), 3);
@@ -985,9 +1015,21 @@ mod tests {
     fn an_outstanding_capture_page_ends_enumeration_before_the_configuration_request() {
         let mut bench = Bench::new();
         bench.drain = true;
-        assert!(enumerate_port(&mut bench, 1).is_err());
+        assert!(enumerate_port(&mut bench, Hold::BoardTicks(ACTIVATION_TICKS)).is_err());
         assert_eq!(bench.resets.len(), 1);
         assert_eq!(bench.sent(SET_ADDRESS), 1);
         assert_eq!(bench.sent([0x80, 6, 0, 2, 0, 0, 0, 0]), 0);
+    }
+
+    #[test]
+    fn a_board_tick_bound_runs_out_on_board_time_alone() {
+        let activation = Hold::BoardTicks(ACTIVATION_TICKS);
+        // Base on the frame-edge model had spent 140M instructions 29.86M ticks after the cable.
+        let loaded = Spent { instructions: 140_000_000, ticks: 29_860_000 };
+        assert_eq!(remaining(activation, loaded, (24, 1)), Some((ACTIVATION_TICKS - 29_860_000) * 24));
+        assert_eq!(remaining(Hold::Instructions(140_000_000), loaded, (24, 1)), None);
+        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: ACTIVATION_TICKS - 1 }, (5, 2)), Some(3));
+        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: ACTIVATION_TICKS }, (24, 1)), None);
+        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: ACTIVATION_TICKS + 1 }, (24, 1)), None);
     }
 }

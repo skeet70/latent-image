@@ -8,7 +8,7 @@ use fujimod_xm1::bridge::{self, Inputs, SNAPSHOT, emit, menu_value, read, sha256
 use fujimod_xm1::checkpoint::{BootIdentity, CheckpointKey};
 use fujimod_xm1::ff80::{Ff80, RendezvousInputs, Transfer, encode_hex};
 use fujimod_xm1::guest::{RouteKey, set_adc};
-use fujimod_xm1::machine::{KeyPulse, ReleaseSegment, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, ReleaseSegment, key_pulse};
 use fujimod_xm1::run::{self, RunDocument};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -408,7 +408,7 @@ impl Server {
                 if !(1..=MAX_ENUMERATE).contains(&budget) {
                     return Err(format!("enumerate takes an activation budget of 1..{MAX_ENUMERATE} instructions"));
                 }
-                let enumeration = self.bridge.enumerate_attached(budget)?;
+                let enumeration = self.bridge.enumerate_attached(Hold::Instructions(budget))?;
                 self.collect(&BTreeSet::new())?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
                     "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})

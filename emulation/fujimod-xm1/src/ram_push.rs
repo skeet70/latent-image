@@ -12,7 +12,7 @@ use fujimod_xm1::bridge::BootSource;
 use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::ff80::{Ff80, RENDEZVOUS_LOCKED, RendezvousInputs, Transfer, encode_hex};
 use fujimod_xm1::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, Press, RouteKey};
-use fujimod_xm1::machine::{KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, key_pulse};
 use fujimod_xm1::modal_trace::BeginRequest as ModalBeginRequest;
 use fujimod_xm1::presentation::{OwnedPublication, OwnedSites, OWNED_FRONT_STORE, OWNED_HAND_OFF_RETURN};
 use fujimod_xm1::render::MAX_SETTLE;
@@ -1656,7 +1656,7 @@ impl Server {
                 if !(1..=MAX_SETTLE).contains(&budget) {
                     return Err(format!("enumerate activation instructions must be 1..{MAX_SETTLE}"));
                 }
-                let enumeration = self.bridge.enumerate_attached(budget)?;
+                let enumeration = self.bridge.enumerate_attached(Hold::Instructions(budget))?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
                     "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
             }

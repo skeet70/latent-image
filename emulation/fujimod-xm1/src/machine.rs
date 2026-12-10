@@ -40,7 +40,7 @@ impl std::fmt::Display for NativeExecutionRefusal {
     }
 }
 
-/// How long a press holds its input.
+/// How long a press holds its input, or how long a host wait may run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hold {
     Instructions(u64),
