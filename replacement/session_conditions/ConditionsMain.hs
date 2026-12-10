@@ -36,6 +36,7 @@ report table (n, pass) = do
   let outcome = decodePass table pass
   putStrLn ("pass " ++ show n ++ ": selector 0x" ++ showHex (outcomeSelector outcome) "" ++ " -> image " ++ show (outcomeImage outcome))
   mapM_ row (outcomeRows outcome)
+  putStrLn (overrideLine outcome)
   pure (passMet outcome)
   where
     row (s, b, value, other, named, ok) =
@@ -48,3 +49,11 @@ report table (n, pass) = do
 
 byteHex :: Word8 -> String
 byteHex b = "0x" ++ (if b < 16 then "0" else "") ++ showHex b ""
+
+-- | A warning only: the exit status follows the four settings.
+overrideLine :: Outcome -> String
+overrideLine outcome =
+  let (input, mode, skip) = outcomeOverride outcome
+  in "  WARNING (exit status unchanged): 30 s auto power-off override " ++ (if overrideArmed outcome then "armed" else "disarmed")
+       ++ " ([0x956b8c] = " ++ show input ++ ", [0x9500ec] = " ++ show mode ++ ", [0x96b465] = " ++ show skip
+       ++ "; armed when 1, 3 and not 1; FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206)"

@@ -20,6 +20,8 @@ module Replacement.SessionConditions
   , loadPasses
   , decodePass
   , passMet
+  , overrideCells
+  , overrideArmed
   , bootEndReminder
   ) where
 
@@ -118,9 +120,21 @@ planWindows table =
     : [ Window (imageAddress table n + fromIntegral low) (high - low + 1)
           ("profile image " ++ show n ++ " bytes 0x" ++ showHex low "" ++ "..0x" ++ showHex high "" ++ ": " ++ names)
       | n <- [0, 1 :: Int] ]
+    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ]
   where
     (low, high) = span' table
     names = intercalate "; " [settingName s ++ " (0x" ++ showHex (settingId s) "" ++ ")" | s <- tableSettings table]
+
+-- | The cells FUN_00d0bf78 (x70view c44204c8c1 `app/ui/machines/tu_00d0b9d0.c:206`, exact) reads to
+-- arm the auto-power-off timer: with byte 0x96b465 == 1 it arms nothing; otherwise, when word
+-- 0x956b8c == 1 and word 0x9500ec == 3, it arms the 30 s delay (byte 0x96b4f6 s) whatever AUTO
+-- POWER OFF holds (C1Writers writers.md, AUTO POWER OFF).
+overrideCells :: [(Word32, Int, String)]
+overrideCells =
+  [ (0x00956b8c, 4, "auto-power-off override: ui_input_settings +0x354 (armed at 1)")
+  , (0x009500ec, 4, "auto-power-off override: frame_policy +0xbb6c (armed at 3)")
+  , (0x0096b465, 1, "auto-power-off skip: xm1_ui_delay_state +0x65 (no timer at 1)")
+  ]
 
 imageAddress :: Table -> Int -> Word32
 imageAddress table n = imagesBase table + imagesStride table * fromIntegral n
@@ -164,15 +178,25 @@ data Outcome = Outcome
   , outcomeImage :: Int
   , outcomeRows :: [(Setting, Word8, Int, Int, Either String ValueName, Bool)]
     -- ^ setting, active byte, active value, other image's value, its name, whether it is as required
+  , outcomeOverride :: (Word32, Word32, Word32)  -- ^ the three override cells, in `overrideCells` order
   } deriving (Show)
 
+-- | Whether FUN_00d0bf78 would arm its 30 s auto-power-off delay regardless of the setting.
+overrideArmed :: Outcome -> Bool
+overrideArmed outcome = case outcomeOverride outcome of
+  (input, mode, skip) -> input == 1 && mode == 3 && skip /= 1
+
 decodePass :: Table -> Pass -> Outcome
-decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table))
+decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override
   where
-    (selectorBytes, images) = case windows of
-      s : rest -> (s, rest)
-      [] -> (B.empty, [])
-    selector = sum [fromIntegral (B.index selectorBytes i) `shiftL` (8 * i) | i <- [0 .. 3]]
+    (selectorBytes, images, cells) = case windows of
+      s : i0 : i1 : rest -> (s, [i0, i1], rest)
+      _ -> (B.empty, [], [])
+    word bytes = sum [fromIntegral (B.index bytes i) `shiftL` (8 * i) | i <- [0 .. B.length bytes - 1]] :: Word32
+    selector = word selectorBytes
+    override = case cells of
+      [input, mode, skip] -> (word input, word mode, word skip)
+      _ -> (0, 0, 0)
     active = if selector == selectorImage0 table then 0 else 1
     (low, _) = span' table
     byteIn n s = B.index (images !! n) (settingByte s - low)

@@ -10,6 +10,7 @@ import qualified Data.Aeson as Aeson
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.IORef (modifyIORef', newIORef, readIORef)
+import Data.List (isInfixOf)
 import Data.Word (Word32, Word8)
 import Replacement.SessionConditions
 import System.Directory (createDirectoryIfMissing, getTemporaryDirectory, removePathForcibly)
@@ -31,9 +32,14 @@ main = do
   committed <- Aeson.decodeStrict <$> B.readFile planPath
   check "committed plan equals the table's plan" (committed == (Aeson.decode (planJson table) :: Maybe Aeson.Value))
   let windows = planWindows table
-  check "plan: selector word, then one window per image" (map windowLength windows == [4, 0x41, 0x41])
+  check "plan: selector word, one window per image, then the three override cells" (map windowLength windows == [4, 0x41, 0x41, 4, 4, 1])
+  check "plan: override cells at 0x956b8c, 0x9500ec, 0x96b465" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465])
+  forM_ [((1, 3, 0), True), ((1, 3, 1), False), ((0, 3, 0), False), ((1, 2, 0), False), ((1, 3, 2), True)] $ \(cells, armed) -> do
+    let outcome = decodePass confirmed (syntheticWith cells confirmed 0 1 offValue onValue)
+    check ("override " ++ show cells ++ (if armed then " armed" else " disarmed")) (overrideArmed outcome == armed)
+    check ("override " ++ show cells ++ " leaves the verdict alone") (passMet outcome)
   check "plan: every window fits one read-ram request" (all ((<= 248) . windowLength) windows)
-  check "plan: image windows at 0x96ccc3 and 0x96ce85" (map windowAddress (drop 1 windows) == [0x0096ccc3, 0x0096ce85])
+  check "plan: image windows at 0x96ccc3 and 0x96ce85" (map windowAddress (take 2 (drop 1 windows)) == [0x0096ccc3, 0x0096ce85])
 
   -- Selector 0 and 7 select image 1, 3 selects image 0.
   forM_ [(0, 1), (3, 0), (7, 1)] $ \(selector, active) -> do
@@ -72,6 +78,10 @@ main = do
   (code, out, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
   check "check exits 0 on all-off captures" (code == ExitSuccess)
   check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
+  check "check prints the override as disarmed" (any (isInfixOf "30 s auto power-off override disarmed") (lines out))
+  forM_ [0, 1] $ \n -> writePass root n (syntheticWith (1, 3, 0) confirmed 0 1 offValue onValue)
+  (armedCode, armedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
+  check "an armed override warns and leaves the exit status at 0" (armedCode == ExitSuccess && any (isInfixOf "30 s auto power-off override armed") (lines armedOut))
   B.writeFile (root </> captureName 1 (windowAddress (windows !! 1))) (B.replicate 3 0)
   short <- try (loadPasses confirmed root) :: IO (Either SomeException [(Int, Pass)])
   check "a capture shorter than its window stops" (either (const True) (const False) short)
@@ -84,7 +94,7 @@ main = do
       let path = root </> captureName n address
       createDirectoryIfMissing True (takeDirectory path)
       B.writeFile path payload
-    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85]
+    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85, 0x00956b8c, 0x009500ec, 0x0096b465]
 
 -- | The required (off) value and the on values of each setting, from its mapping.
 offValue :: Setting -> Int
@@ -104,8 +114,14 @@ onValues s = [valueNumber v | v <- settingValues s, valueState v == "on"]
 -- bits of each byte are set, so a decoder that does not mask its field fails.
 synthetic :: Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
 synthetic table selector active activeValue otherValue =
-  Pass [B.pack [fromIntegral (selector `shiftR` (8 * i)) | i <- [0 .. 3]], image 0, image 1]
+  syntheticWith (0, 0, 0) table selector active activeValue otherValue
+
+-- | As `synthetic`, with the three auto-power-off override cells.
+syntheticWith :: (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
+syntheticWith (input, mode, skip) table selector active activeValue otherValue =
+  Pass [le 4 selector, image 0, image 1, le 4 input, le 4 mode, le 1 skip]
   where
+    le n value = B.pack [fromIntegral (value `shiftR` (8 * i)) | i <- [0 .. n - 1]]
     low = minimum (map settingByte (tableSettings table))
     image n = B.pack [byteAt (if n == active then activeValue else otherValue) offset | offset <- [low .. low + 0x40]]
     byteAt value offset = foldl (place value) 0xff [s | s <- tableSettings table, settingByte s == offset]
