@@ -220,14 +220,15 @@ hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = 
 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
 -- preceded by the trace header group, the refusal area, the exception records, task 1's stack low
--- end, the first keep-first window of each core (the initialisation records) and the boot log,
--- which bracket this capture's rings and tie it to the earlier boot. Windows keep their indices in
--- the full plan; `renderPlan` numbers them by position.
+-- end, the heap break, the first keep-first window of each core (the initialisation records) and
+-- the boot log, which bracket this capture's rings, tie it to the earlier boot and give every stop
+-- its tripwire and heap reads. Windows keep their indices in the full plan; `renderPlan` numbers
+-- them by position.
 resumePlan :: Int -> [Window] -> Either String [Window]
 resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
-      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow]] ++ firstOf BootLog
+      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak]] ++ firstOf BootLog
         ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
 

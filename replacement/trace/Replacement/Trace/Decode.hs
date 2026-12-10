@@ -535,6 +535,9 @@ decodeSources resolution symbols image windows pass sources = do
       lensSeenText
         | core0FirstIdle = "C1 saw a lens after start-up: it refused a live-view start at clock " ++ show refusalClock ++ ", live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
         | otherwise = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read."
+      imageBase = either (const Nothing) (Just . subtract 32 . F.symbolAddress) (F.lookupSymbol symbols "__fixed_body_start")
+      breakIn c = flip word32At 0 <$> wholeIn windows c HeapBreak
+      marginOf b = (\top -> toInteger top - toInteger b) <$> imageBase
       -- Task 1's stack low end, read at every stop; the stack grows down, so its lowest words are
       -- the last a deepening stack reaches. With the fill (task 1's id pattern, `task1StackFill`)
       -- still in the first stop's lowest word, every word off the fill is a touch, at that stop too.
@@ -664,6 +667,11 @@ decodeSources resolution symbols image windows pass sources = do
             [ "magic_ok" .= (w 0 == FL.recordMagic), "load_address" .= hex8 (w 1), "bytes" .= w 2
             , "crc32" .= hex8 (w 3), "build_id" .= hex8 (w 4), "bss" .= [hex8 (w 5), hex8 (w 6)] ]))
         , "heap_break" .= (hex8 . flip word32At 0 <$> whole HeapBreak)
+        , "heap" .= object
+            [ "image_base" .= (hex8 <$> imageBase), "break" .= (hex8 <$> breakIn merged), "margin" .= (breakIn merged >>= marginOf)
+            , "stops" .= [ object ["stop" .= k, "directory" .= sourceDirectory s, "break" .= (hex8 <$> b), "margin" .= (b >>= marginOf)]
+                         | (k, s) <- numbered, let b = breakIn (chosen s) ]
+            , "meaning" .= ("the general heap's break word 0x00829a08 (runtime_extend_heap_break, xm1_saclac_heap_extend) at each stop and merged (latest); margin = image base (__fixed_body_start - 32, the fixed image's load address and the heap's ceiling) - break" :: String) ]
         , "halt_records" .= mapMaybe (haltWords . fst) haltSymbols
         , "trace" .= traceJson
         , "boot_log" .= object
