@@ -31,6 +31,7 @@ import qualified FujiAF.FirstStage as F
 import Numeric (readHex, showHex)
 import qualified Replacement.FixedImage.Layout as FL
 import Replacement.Trace.Layout
+import Replacement.Trace.LiveView
 import Replacement.Trace.Plan
 import qualified SdRamImage as R
 import qualified ShimCatalog as SC
@@ -271,7 +272,7 @@ instance FromJSON Gap where
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
   , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected :: Bool
-  , decodedTerminal :: [String], decodedRest :: [Pair] }
+  , decodedTerminal :: [String], decodedLiveView :: [String], decodedRest :: [Pair] }
 
 -- | A unit halt as one stop's read shows it; fields the read lacks are `Nothing`.
 data TerminalHalt = TerminalHalt
@@ -577,6 +578,24 @@ decodeSources resolution symbols image windows pass sources = do
       powerOffState armed = if armed then "30 s auto power-off override ARMED" else "disarmed" :: String
       powerOffFields (a, b, byte, armed) = ["read" .= True, "0x956b8c" .= hex8 a, "0x9500ec" .= hex8 b, "0x96b465" .= byte, "armed" .= armed, "state" .= powerOffState armed]
       powerOffStops = [(k, s, powerOffIn (chosen s)) | (k, s) <- numbered]
+      -- Stock's live-view pool at each stop: the sample taken with the status and the one after
+      -- the rings, against each other and against the previous stop's last sample.
+      liveIn c sample = liveSample (\name -> wholeIn windows c (LiveView sample name))
+      liveStops = [(k, liveIn (chosen s) 0, liveIn (chosen s) 1) | (k, s) <- numbered]
+      liveRead sample = isJust (samplePool sample)
+      latestOf (_, a, b) = if liveRead b then Just b else if liveRead a then Just a else Nothing
+      firstOf' (_, a, b) = if liveRead a then Just a else if liveRead b then Just b else Nothing
+      liveLines =
+        [ "live view at stop " ++ show k ++ ": " ++ sampleText first
+            ++ (if liveRead a && liveRead b then "; " ++ changeText "the capture's two samples" a b else "")
+            ++ maybe "" (\(k', before) -> "; " ++ changeText ("stop " ++ show k' ++ " and this one") before first) previous
+        | (prior, cur@(k, a, b)) <- zip (Nothing : map Just liveStops) liveStops
+        , Just first <- [firstOf' cur]
+        , let previous = prior >>= \p@(k', _, _) -> (,) k' <$> latestOf p ]
+      liveJson = object
+        [ "stops" .= [ object ["stop" .= k, "first_sample" .= liveSampleJson a, "second_sample" .= liveSampleJson b] | (k, a, b) <- liveStops, liveRead a || liveRead b ]
+        , "lines" .= liveLines
+        , "meaning" .= ("stock's live-view output pool (0x016fed28, 7 records: 5 displayed, 6 previous, 3/2 output done, 1 in use, 0x1b unused, 0 free, 0xd rotate) and pipeline words (block 0x016fec34), the display request block 0x0169b458 and the main-plane shadow 0x0096bb9c, read with the status and again after the rings at every stop. HOLD: a displayed record and a free or unused one; ROTATE: no free or unused record, output stalled. Information only (DisplayPlane; x70view c44204c8c1 tu_0103b1e8.c/tu_01031c54.c NONMATCHING)" :: String) ]
       powerOffJson = object
         ( maybe ["read" .= False] powerOffFields (powerOffIn merged)
           ++ [ "stops" .= [object (["stop" .= k, "directory" .= sourceDirectory s] ++ maybe ["read" .= False] powerOffFields cells) | (k, s, cells) <- powerOffStops]
@@ -805,6 +824,7 @@ decodeSources resolution symbols image windows pass sources = do
         , "terminal_events" .= terminalJson
         , "fifo_control" .= fifoJson
         , "auto_power_off" .= powerOffJson
+        , "live_view" .= liveJson
         , "terminal" .= (if isNothing terminalWord && isNothing terminalMark then Nothing else Just (object
             [ "word" .= (hex8 <$> terminalWord)
             , "cores" .= [ object
@@ -916,7 +936,7 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched)) terminalAlerts (rest ++ ["image" .= imageJson]))
+    (not (null stackTouched)) terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y

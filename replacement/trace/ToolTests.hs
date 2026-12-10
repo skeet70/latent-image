@@ -24,6 +24,7 @@ import Replacement.Trace.Compare
 import Replacement.Trace.Decode
 import Replacement.Trace.Expect
 import Replacement.Trace.Plan
+import Replacement.Trace.LiveView
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, getEnv)
 import System.Exit (exitFailure)
@@ -57,6 +58,7 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       Flag -> (flagAddress, le32 1)
       Lens "detect-input" -> (0x00828230, B.pack [2, 0, 0, 0])
       Lens _ -> (windowAddress w, B.replicate (windowBytes w) 0)
+      LiveView _ _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       BankRecord -> (0x00aca400, bankBytes)
       HaltRecord "rb_unit_halt_record" -> (0x00bdf8c0, le32 0x4c484252 <> B.replicate 16 0)
       HaltRecord _ -> (windowAddress w, B.replicate (windowBytes w) 0)
@@ -88,6 +90,9 @@ withPowerOff a b byte bytesFor w = case windowRole w of
 
 isPowerOff :: Role -> Bool
 isPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
+
+isLiveView :: Role -> Bool
+isLiveView role = case role of LiveView _ _ -> True; _ -> False
 
 -- | `bytesFor` with the general heap's break word reading `value`.
 withHeap :: Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
@@ -198,7 +203,7 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 913 windows and the minimal plan 145" (length full == 913 && length header == 145)
+  check "the full plan is 935 windows and the minimal plan 167" (length full == 935 && length header == 167)
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
@@ -232,7 +237,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 145
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 167
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -240,8 +245,10 @@ main = do
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
   resume <- either fail pure (resumePlan 60 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 60]
-  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, both cores' first keep-first windows and the boot log, then window 60 on"
-    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record"), firstOf HeapBreak] ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, the live-view windows, both cores' first keep-first windows and the boot log, then window 60 on"
+    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record")] ++ [windowIndex w | w <- full, isLiveView (windowRole w)] ++ [firstOf HeapBreak]
+                                ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+      && length [() | w <- resume, isLiveView (windowRole w)] == 2 * length liveViewWindows
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
@@ -374,7 +381,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 147
+    (length haltedMinimal == 169
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -424,6 +431,31 @@ main = do
            == [Number 9, String "HeapBreak", String "HeapCeiling", String "0x00001000", Number 73])
   check "a read with no halt, panic or exception has no terminal lines"
     (null (decodedTerminal emulator) && field "operator" (field "terminal_events" ej) == Null)
+  -- Stock's live-view pool (DisplayPlane's emulator reads): HOLD is 5, 2, 1, 1b, 1b, 1b, 1b with
+  -- record 0's buffer 0x43386000 displayed and shadow 0x03386000; ROTATE is 3, 5, 2, 1 over
+  -- records 0-3 and 0xd (rotate-supplied) after, record 1's buffer 0x4342ec00 displayed.
+  let buffers = [0x43386000, 0x4342ec00, 0x434d7800, 0x43580400, 0x43629000, 0x576728a0, 0x5771b4a0]
+      poolOf states = B.concat [B.concat (map le32 [b, s, 0x2d0, 0x1e0, 0, 0]) | (b, s) <- zip buffers states]
+      hold = (poolOf [5, 2, 1, 0x1b, 0x1b, 0x1b, 0x1b], 0x03386000)
+      rotate = (poolOf [3, 5, 2, 1, 0xd, 0xd, 0xd], 0x0342ec00)
+      withLive (pool0, shadow0) (pool1, shadow1) w = case windowRole w of
+        LiveView sample "pool" -> if sample == 0 then pool0 else pool1
+        LiveView sample "shadow" -> le32 (if sample == 0 then shadow0 else shadow1)
+        LiveView _ _ -> B.replicate (windowBytes w) 0
+        _ -> content emulatorTrace w
+      sampleOf (pool, shadowWord) = liveSample (\name -> case name of "pool" -> Just pool; "shadow" -> Just (le32 shadowWord); _ -> Nothing)
+  check "the pool's states read as HOLD with the displayed record, ROTATE when no record is free or unused"
+    (fmap poolState (samplePool (sampleOf hold)) == Just (Hold 0) && fmap poolState (samplePool (sampleOf rotate)) == Just Rotate
+      && sampleText (sampleOf hold) == "pool in HOLD (record 0 displayed, free/unused record present), displayed buffer 0x43386000, states 5 2 1 1b 1b 1b 1b"
+      && sampleText (sampleOf rotate) == "pool in ROTATE (no free record: output stalled), displayed buffer 0x4342ec00, states 3 5 2 1 d d d")
+  liveRun <- decodeStops "live-view" symbols full [withLive hold hold, withLive hold rotate]
+  check "each stop prints the pool in words and whether the displayed record or shadow changed between its two samples and since the stop before"
+    (decodedLiveView liveRun ==
+      [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; displayed record and main-plane shadow unchanged between the capture's two samples"
+      , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; changed between the capture's two samples: displayed record 0 (0x43386000) -> 1 (0x4342ec00), shadow 0x03386000 -> 0x0342ec00"
+          ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one" ]
+      && [field "state" (field "second_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [String "HOLD", String "ROTATE"]
+      && null (decodedTerminal liveRun))
   -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no
   -- trace panic record: the plan reads it after the terminal mark, every resume plan too.
   let panicSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols]
@@ -673,9 +705,12 @@ main = do
   check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 383 + fromIntegral i) | i <- [46 .. 300]])
   check "the gap counts the wrapping records lost" ([(gapCore g, gapKeepFull g, gapWrappingLost g) | g <- decodedGaps overflow, gapCore g == 1] == [(1, True, 46)])
 
-  -- Two attaches of one boot: the first stops at window 60, the second reads the resume plan.
-  first <- source "attach-1" full [(0, content overflowTrace, (< 60) . windowIndex)]
-  second <- source "attach-2" resume [(0, content overflowTrace, const True)]
+  -- Two attaches of one boot: the first stops a few windows into core 0's keep-first ring, the
+  -- second reads the resume plan from there.
+  let cut = firstOf (KeepFirst 0) + 4
+  resumeAtCut <- either fail pure (resumePlan cut full)
+  first <- source "attach-1" full [(0, content overflowTrace, (< cut) . windowIndex)]
+  second <- source "attach-2" resumeAtCut [(0, content overflowTrace, const True)]
   let strip d = [(eventCore e, eventRing e, eventIndex e, eventWords e, eventTrusted e) | e <- decodedEvents d]
   case decodeWith [first, second] of
     Left e -> check ("two attaches of one boot merge: " ++ e) False
@@ -683,13 +718,13 @@ main = do
       check "two attaches of one boot merge into the whole capture's records"
         (null (decodedMissing mergedDecode) && strip mergedDecode == strip overflow)
       check "each window names the latest capture that read it"
-        (M.toList (decodedSources mergedDecode) == [(i, if i < 60 && i `notElem` identity then 0 else 1) | i <- [0 .. length full - 1]])
+        (M.toList (decodedSources mergedDecode) == [(i, if i < cut && i `notElem` [windowIndex w | w <- resumeAtCut] then 0 else 1) | i <- [0 .. length full - 1]])
       check "the merge states what tied the captures to one boot"
         (any (("initialisation record" `isInfixOf`) . show) (array (field "same_boot" (json mergedDecode))))
-  otherBoot <- source "attach-other-boot" resume [(0, content emulatorTrace, const True)]
+  otherBoot <- source "attach-other-boot" resumeAtCut [(0, content emulatorTrace, const True)]
   check "captures of different boots are refused"
     (either ("different images or boots" `isInfixOf`) (const False) (decodeWith [first, otherBoot]))
-  headless <- source "attach-headless" resume [(0, content overflowTrace, (/= TraceHead) . windowRole)]
+  headless <- source "attach-headless" resumeAtCut [(0, content overflowTrace, (/= TraceHead) . windowRole)]
   check "a capture without the trace header cannot be merged"
     (either ("cannot be tied" `isInfixOf`) (const False) (decodeWith [first, headless]))
 
