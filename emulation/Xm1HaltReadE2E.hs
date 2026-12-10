@@ -185,11 +185,11 @@ run options = do
                                                      , "last" .= fmap hitValue (listToMaybe (reverse mine))
                                                      , "callers" .= callers mine ]
                        | (_, label) <- optTraces options, let mine = [ hit | hit <- hits, traceSite hit == label ] ])
-        -- Hits grouped by return address, CPSR, r0, the --trace-read words and the 4 KiB stack page they ran on
+        -- Hits grouped by core, return address, CPSR, r0, the --trace-read words and the 4 KiB stack page they ran on
         -- (which names the task's stack).
-        callers mine = [ object ["lr" .= fmap hex lr, "cpsr" .= fmap hex cpsr, "r0" .= hex r0, "reads" .= memory, "sp_page" .= fmap hex page, "count" .= n]
-                       | ((lr, cpsr, r0, memory, page), n) <- Map.toList (Map.fromListWith (+)
-                           [ ((traceLr hit, traceCpsr hit, traceR0 hit, stackWords (B.concat (traceMemory hit)), (`div` 4096) <$> traceSp hit), 1 :: Int)
+        callers mine = [ object ["core" .= core, "lr" .= fmap hex lr, "cpsr" .= fmap hex cpsr, "r0" .= hex r0, "reads" .= memory, "sp_page" .= fmap hex page, "count" .= n]
+                       | ((core, lr, cpsr, r0, memory, page), n) <- Map.toList (Map.fromListWith (+)
+                           [ ((traceCore hit, traceLr hit, traceCpsr hit, traceR0 hit, stackWords (B.concat (traceMemory hit)), (`div` 4096) <$> traceSp hit), 1 :: Int)
                            | hit <- mine ]) ]
         memoryReads = object <$> forM (optReads options) (\(address, count, label) ->
           (K.fromString label .=) . stackWords <$> emulatorReadMemory emulator address count)
