@@ -32,8 +32,15 @@ main = do
   committed <- Aeson.decodeStrict <$> B.readFile planPath
   check "committed plan equals the table's plan" (committed == (Aeson.decode (planJson table) :: Maybe Aeson.Value))
   let windows = planWindows table
-  check "plan: selector word, one window per image, then the three override cells" (map windowLength windows == [4, 0x41, 0x41, 4, 4, 1])
-  check "plan: override cells at 0x956b8c, 0x9500ec, 0x96b465" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465])
+  check "plan: selector word, one window per image, the three override cells, the three fault-log cells"
+    (map windowLength windows == [4, 0x41, 0x41, 4, 4, 1, 4, 4, 4])
+  check "plan: override and fault-log cells" (map windowAddress (drop 3 windows) == [0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c])
+  forM_ [ ((0x41acd800, 0x05000000, 0), Right False), ((0x41acd800, 0x05010000, 0), Right True)
+        , ((0x41acd800, 0x05010000, 1), Right False), ((0x41acd800, 0x050e0000, 0), Right False)
+        , ((0x41ace000, 0x05010000, 0), Left 0x41ace000) ] $ \(cells, expected) -> do
+    let outcome = decodePass confirmed (syntheticFull (0, 0, 0) cells confirmed 0 1 offValue onValue)
+    check ("fault log " ++ show cells ++ " -> " ++ show expected) (faultLogEnabled outcome == expected)
+    check ("fault log " ++ show cells ++ " leaves the verdict alone") (passMet outcome)
   forM_ [((1, 3, 0), True), ((1, 3, 1), False), ((0, 3, 0), False), ((1, 2, 0), False), ((1, 3, 2), True)] $ \(cells, armed) -> do
     let outcome = decodePass confirmed (syntheticWith cells confirmed 0 1 offValue onValue)
     check ("override " ++ show cells ++ (if armed then " armed" else " disarmed")) (overrideArmed outcome == armed)
@@ -79,6 +86,7 @@ main = do
   check "check exits 0 on all-off captures" (code == ExitSuccess)
   check "check prints how the stock boot must end" (bootEndReminder `elem` lines out)
   check "check prints the override as disarmed" (any (isInfixOf "30 s auto power-off override disarmed") (lines out))
+  check "check prints the operation log on fault as disabled" (any (isInfixOf "operation log on fault: disabled") (lines out))
   forM_ [0, 1] $ \n -> writePass root n (syntheticWith (1, 3, 0) confirmed 0 1 offValue onValue)
   (armedCode, armedOut, _) <- readProcessWithExitCode binary ["check", tablePath, root] ""
   check "an armed override warns and leaves the exit status at 0" (armedCode == ExitSuccess && any (isInfixOf "30 s auto power-off override armed") (lines armedOut))
@@ -94,7 +102,7 @@ main = do
       let path = root </> captureName n address
       createDirectoryIfMissing True (takeDirectory path)
       B.writeFile path payload
-    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85, 0x00956b8c, 0x009500ec, 0x0096b465]
+    planWindows' _ = [0x00951564, 0x0096ccc3, 0x0096ce85, 0x00956b8c, 0x009500ec, 0x0096b465, 0x0096ca50, 0x41acda64, 0x4167780c]
 
 -- | The required (off) value and the on values of each setting, from its mapping.
 offValue :: Setting -> Int
@@ -116,10 +124,14 @@ synthetic :: Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> P
 synthetic table selector active activeValue otherValue =
   syntheticWith (0, 0, 0) table selector active activeValue otherValue
 
--- | As `synthetic`, with the three auto-power-off override cells.
+-- | As `synthetic`, with the three auto-power-off override cells (fault log as on v3: disabled).
 syntheticWith :: (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
-syntheticWith (input, mode, skip) table selector active activeValue otherValue =
-  Pass [le 4 selector, image 0, image 1, le 4 input, le 4 mode, le 1 skip]
+syntheticWith override = syntheticFull override (0x41acd800, 0x05000000, 0)
+
+-- | As `syntheticWith`, with the fault log cells (base pointer, bytes 0x264..0x267, latch).
+syntheticFull :: (Word32, Word32, Word32) -> (Word32, Word32, Word32) -> Table -> Word32 -> Int -> (Setting -> Int) -> (Setting -> Int) -> Pass
+syntheticFull (input, mode, skip) (base, bytes, latch) table selector active activeValue otherValue =
+  Pass [le 4 selector, image 0, image 1, le 4 input, le 4 mode, le 1 skip, le 4 base, le 4 bytes, le 4 latch]
   where
     le n value = B.pack [fromIntegral (value `shiftR` (8 * i)) | i <- [0 .. n - 1]]
     low = minimum (map settingByte (tableSettings table))

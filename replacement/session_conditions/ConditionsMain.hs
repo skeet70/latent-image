@@ -10,6 +10,7 @@ module Main (main) where
 
 import qualified Data.ByteString.Lazy as BL
 import Data.Word (Word8)
+import Data.Bits (shiftR, (.&.))
 import Numeric (showHex)
 import Replacement.SessionConditions
 import System.Environment (getArgs)
@@ -37,6 +38,7 @@ report table (n, pass) = do
   putStrLn ("pass " ++ show n ++ ": selector 0x" ++ showHex (outcomeSelector outcome) "" ++ " -> image " ++ show (outcomeImage outcome))
   mapM_ row (outcomeRows outcome)
   putStrLn (overrideLine outcome)
+  putStrLn (faultLogLine outcome)
   pure (passMet outcome)
   where
     row (s, b, value, other, named, ok) =
@@ -57,3 +59,14 @@ overrideLine outcome =
   in "  WARNING (exit status unchanged): 30 s auto power-off override " ++ (if overrideArmed outcome then "armed" else "disarmed")
        ++ " ([0x956b8c] = " ++ show input ++ ", [0x9500ec] = " ++ show mode ++ ", [0x96b465] = " ++ show skip
        ++ "; armed when 1, 3 and not 1; FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206)"
+
+-- | Information only: the exit status follows the four settings.
+faultLogLine :: Outcome -> String
+faultLogLine outcome =
+  let (base, bytes, latch) = outcomeFaultLog outcome
+      raw = " ([0x96ca50] = 0x" ++ showHex base "" ++ ", item 0x266 = 0x" ++ showHex ((bytes `shiftR` 16) .&. 0xff) ""
+        ++ ", latch [0x4167780c] = " ++ show latch ++ "; enabled when item bit 0 is set and the latch is 0)"
+  in case faultLogEnabled outcome of
+       Right enabled -> "  operation log on fault: " ++ (if enabled then "enabled" else "disabled") ++ raw
+       Left moved -> "  operation log on fault: UNKNOWN, configuration base is 0x" ++ showHex moved "" ++ "; re-read 4 B at 0x"
+         ++ showHex (moved + 0x264) "" ++ raw
