@@ -67,7 +67,7 @@ data Options = Options
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT --composed-elf ELF --composed-publications JSON"
+  [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT [--composed-elf ELF --composed-publications JSON]"
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] ACTION..."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
@@ -149,12 +149,15 @@ run options = do
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
   card <- privateInput root "--sd-card-image" (optCard options)
   planPath <- traverse (privateInput root "--plan" . Just) (optPlan options)
-  (elf, publications) <- maybe (ioError (userError "--composed-elf and --composed-publications are required")) pure (optComposed options)
+  -- Without --composed-elf the SD image boots stock alone (the stock SD RAM image) and the bridge admits no bank sites.
+  presentation <- case optComposed options of
+    Nothing -> pure []
+    Just (elf, publications) -> do
+      elfBytes <- B.readFile (resolve root elf)
+      publicationsBytes <- B.readFile (resolve root publications)
+      either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
+        (bindComposedImage elfBytes publicationsBytes)
   require (not (null (optActions options))) "at least one ACTION is required"
-  elfBytes <- B.readFile (resolve root elf)
-  publicationsBytes <- B.readFile (resolve root publications)
-  presentation <- either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
-    (bindComposedImage elfBytes publicationsBytes)
   windows <- maybe (pure []) readRoutePlanFile planPath
   watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
   require (not (null windows) || null [ () | ReadRam _ <- optActions options ]) "read:LABEL needs --plan"
