@@ -40,8 +40,9 @@ xm1_rust_rlib(
     rlib_deps = {"xm1_application_nand": "//replacement/application_nand:arm"},
 )
 
+# The Root bank's flavour: record_store with the fixed bank's panic handler and the Power services built over it.
 _POWER_SERVICES_SEARCH = [
-    "//replacement/settings_storage:record-store-guest-rlib",
+    "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
     "//replacement/settings_storage:property-core",
     "//replacement/display_scanout:libdisplay_scanout_panel",
     "//replacement/calibration_liveview:libcalibration_liveview",
@@ -58,7 +59,7 @@ xm1_rust_rlib(
     out = "arm-root/libxm1_executable_loading.rlib",
     data = _CORE + ["src/native.rs", "src/producer.rs"],
     rustc_flags = ["--cfg", "loading_nand_in_power_services"],
-    rlib_deps = {"xm1_power_services": "//replacement/power_lifecycle:services-arm"},
+    rlib_deps = {"xm1_power_services": "//replacement/power_lifecycle:services-arm-fixed-bank"},
     rlib_search_deps = _POWER_SERVICES_SEARCH,
 )
 
@@ -69,7 +70,7 @@ xm1_rust_rlib(
 # Root bank links the fujimod configuration.
 _OWNERS = {
     "native": (":arm", ["//replacement/application_nand:arm"]),
-    "root": (":arm-root", ["//replacement/power_lifecycle:services-arm"] + _POWER_SERVICES_SEARCH),
+    "root": (":arm-root", ["//replacement/power_lifecycle:services-arm-fixed-bank"] + _POWER_SERVICES_SEARCH),
 }
 
 [

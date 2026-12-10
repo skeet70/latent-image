@@ -141,7 +141,10 @@ xm1_rust_staticlib(
         testonly = bool(suffix),
     )
     for domain in ["a", "b"]
-    for suffix, cfgs in [("", []), ("-no-unlink", ["--cfg", "rtos_objects_no_unlink"])]
+    for suffix, cfgs in [("", []), ("-no-unlink", ["--cfg", "rtos_objects_no_unlink"])] + (
+        # The `-park-control-handler-panic` bank's domain A (menu_engine/park_controls.bzl). A control; never ships.
+        [("-handler-panic", ["--cfg", "rtos_objects_control_handler_panic"])] if domain == "a" else []
+    )
 ]
 
 [

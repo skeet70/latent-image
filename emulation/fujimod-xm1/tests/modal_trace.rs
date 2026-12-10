@@ -292,6 +292,28 @@ fn either_complete_helper_range_refuses_execution_without_an_entry_permit() {
 }
 
 #[test]
+fn terminal_gated_seam_requires_the_gate_instructions_in_its_linked_source() {
+    let seam = CodeRange::new(Guest(0x4000), Guest(0x4018)).unwrap();
+    let owned = CodeRange::new(Guest(0x4020), Guest(0x4060)).unwrap();
+    let layout = Layout::new(seam, owned).unwrap();
+    // movw/movt r12, ldr r12, [r12], cmp r12, #0, bne 0x4080, b 0x4020.
+    let gate = [0xe305_c678u32, 0xe340_c004, 0xe59c_c000, 0xe35c_0000, 0x1a00_001a, 0xea00_0001];
+    let config = |words: [u32; 6]| {
+        let mut linked = vec![0; 0x100];
+        for (chunk, word) in linked.chunks_exact_mut(4).zip(words) { chunk.copy_from_slice(&word.to_le_bytes()); }
+        Config::new(layout, synthetic_stock(), Some(SourceImage::new(Guest(0x4000), linked).unwrap()), Vec::new(),
+            ObservationLimit(NonZeroU64::new(128).unwrap()))
+    };
+    assert!(config(gate).is_ok());
+    let mut offset_load = gate;
+    offset_load[2] = 0xe59c_c004;
+    let mut park_in_owned = gate;
+    park_in_owned[4] = 0x1a00_0002;
+    assert!(config(offset_load).is_err());
+    assert!(config(park_in_owned).is_err());
+}
+
+#[test]
 fn request_rejects_zero_limit_partial_scope_and_unbound_prehook() {
     let machine = machine([false, false], false);
     for fields in [

@@ -6,6 +6,7 @@ bank root, rlib overrides, linker entry, testonly.
 """
 
 load("//replacement/file_service:controls.bzl", "FILE_SERVICE_CONTROLS")
+load("//replacement/menu_engine:park_controls.bzl", "PARK_CONTROLS")
 
 _DISPATCH = "xm1_saclac_dispatch_entry"
 _DRIVER = "xm1_saclac_driver_entry"
@@ -37,6 +38,22 @@ BANK_VARIANTS = dict(
             deps = {"xm1_loading_policy": "//replacement/executable_loading:policy-retention-root"},
             testonly = True,
         )),
+        # The unit halt's heap-ceiling park control: the halt inside stock malloc's allocator lock under a ceiling
+        # lowered to the C1 candidate's image base.
+        ("-park-control-heap-ceiling", _variant(cfgs = ["saclac_park_control_heap_ceiling"])),
+    ] + [
+        # The unit halt's park controls over the engine adapter (menu_engine/park_controls.bzl).
+        ("-park-control-" + control, _variant(
+            deps = dict(
+                {
+                    "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank-park-control-" + control,
+                    "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank-park-control-" + control,
+                },
+                **({"xm1_rtos_objects_bank_a": "//replacement/rtos_objects:objects-bank-a-handler-panic"} if control == "handler-panic" else {})
+            ),
+            testonly = control == "handler-panic",
+        ))
+        for control in PARK_CONTROLS
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(
             deps = {"xm1_file_service": "//replacement/file_service:arm-control-" + control.replace("_", "-")},
