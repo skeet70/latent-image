@@ -918,23 +918,42 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         self.write(core, Record { clock, site: 0, kind: Kind::Milestone as u8, context, words: [id, argument] })
     }
 
-    /// Fills `core`'s panic record (magic last) and counts it. No ring record: the panic path runs
-    /// in handler context too, where the ring's frames would deepen the handler stack.
-    pub fn panic(&self, core: usize, clock: u32, task: u8, pc: u32, lr: u32, location: u32) {
+    /// Counts a panic on `core` (record count and status `panics`, every panic). The first fills the
+    /// record (magic last), which later panics leave as it is: it is the cause. Later panics, the
+    /// next `SITE_BUDGET` of the boot, go to the ring as `Panic` records (pc, lr; context the task)
+    /// once the header exists; the first writes no ring record, so its path stays flat.
+    pub fn panic(&self, core: usize, clock: u32, task: u8, pc: u32, lr: u32, location: u32) -> Option<Placement> {
         let core = core % CORES;
         let record = &self.panic[core];
-        record.magic.store(0, Ordering::Relaxed);
-        fence(Ordering::Release);
+        let first = record.magic.load(Ordering::Relaxed) != PANIC_MAGIC;
+        if first {
+            record.clock.store(clock, Ordering::Relaxed);
+            record.task.store(task as u32, Ordering::Relaxed);
+            record.pc.store(pc, Ordering::Relaxed);
+            record.lr.store(lr, Ordering::Relaxed);
+            record.location.store(location, Ordering::Relaxed);
+            record.core.store(core as u32, Ordering::Relaxed);
+            fence(Ordering::Release);
+            record.magic.store(PANIC_MAGIC, Ordering::Relaxed);
+        }
         saturating_increment(&record.count);
-        record.clock.store(clock, Ordering::Relaxed);
-        record.task.store(task as u32, Ordering::Relaxed);
-        record.pc.store(pc, Ordering::Relaxed);
-        record.lr.store(lr, Ordering::Relaxed);
-        record.location.store(location, Ordering::Relaxed);
-        record.core.store(core as u32, Ordering::Relaxed);
-        fence(Ordering::Release);
-        record.magic.store(PANIC_MAGIC, Ordering::Relaxed);
         saturating_increment(&self.status[core].panics);
+        if first || record.count.load(Ordering::Relaxed) > SITE_BUDGET + 1 || self.header.magic.load(Ordering::Acquire) != MAGIC {
+            return None;
+        }
+        Some(self.write(core, Record { clock, site: 0, kind: Kind::Panic as u8, context: task, words: [pc, lr] }))
+    }
+
+    /// `core`'s panic count (every panic) and, once one was recorded, the first: (clock, task, pc,
+    /// lr, location).
+    pub fn panic_record(&self, core: usize) -> (u32, Option<(u32, u32, u32, u32, u32)>) {
+        let record = &self.panic[core % CORES];
+        let count = record.count.load(Ordering::Relaxed);
+        if record.magic.load(Ordering::Acquire) != PANIC_MAGIC {
+            return (count, None);
+        }
+        let word = |cell: &AtomicU32| cell.load(Ordering::Relaxed);
+        (count, Some((word(&record.clock), word(&record.task), word(&record.pc), word(&record.lr), word(&record.location))))
     }
 
     /// Raises mark `id` ([`mark`]) to `used` bytes when deeper, counts the scan, stamps its clock and
@@ -1345,12 +1364,17 @@ pub fn storage_untrusted(site: u16, command: u32, detail: u32) {
     });
 }
 
-/// Fills the executing core's panic record; the caller then spins. It needs no header: the record
-/// sits at a fixed offset, and the lazy initialisation keeps it. It refreshes no stack mark: in
-/// handler context the scan's frame would set the handler stack's worst path, which a halting path
-/// must not.
+/// Records a panic on the executing core; the caller then spins. The first panic per core and boot
+/// fills the panic record, later ones only count and, within the site budget, add a ring record
+/// (`Trace::panic`). It needs no header for the record: it sits at a fixed offset, and the lazy
+/// initialisation keeps it. Interrupts are masked; it takes no lock and calls only the bank's clock
+/// (`xm1_trace_read_clock`, which never records) and code that cannot panic, so it cannot recurse.
+/// It refreshes no stack mark: in handler context the scan's frame would set the handler stack's
+/// worst path, which a halting path must not.
 #[cfg_attr(target_arch = "arm", inline(never))]
 pub fn panic_record(pc: u32, lr: u32, task: u32, location: u32) {
     let task = resolve(task as u8);
-    masked(|_| trace().panic(current_core(), clock(), task, pc, lr, location));
+    masked(|_| {
+        trace().panic(current_core(), clock(), task, pc, lr, location);
+    });
 }
