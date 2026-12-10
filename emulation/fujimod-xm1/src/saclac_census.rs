@@ -28,7 +28,9 @@ mod saclac_interface;
 mod saclac_retained_stack;
 mod time_interface;
 
-const CONTEXT_HIT_LIMIT: usize = 500_000;
+/// Pending-context hits one phase may log (context-traffic.jsonl); a one-boot session's route phase
+/// passes 500,000 in stock by its fourth stop.
+const CONTEXT_HIT_LIMIT: usize = 1_500_000;
 
 const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial|session [--steps STEPS] [--session ACTIONS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] [--sd-card-image CARD] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
