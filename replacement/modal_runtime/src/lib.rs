@@ -11,8 +11,11 @@ core::arch::global_asm!(include_str!("dispatch.S"), options(raw));
 #[cfg(all(target_arch = "arm", not(rb_modal75_owned)))]
 core::arch::global_asm!(include_str!("entry.S"), options(raw));
 
-#[cfg(all(target_arch = "arm", rb_modal75_owned))]
+#[cfg(all(target_arch = "arm", rb_modal75_owned, not(rb_fixed_bank)))]
 core::arch::global_asm!(include_str!("takeover.S"), options(raw));
+
+#[cfg(all(target_arch = "arm", rb_modal75_owned, rb_fixed_bank))]
+core::arch::global_asm!(include_str!("takeover_terminal.S"), options(raw));
 
 const CELL_POINTERS: u32 = 0x00cf_58b8;
 const ACTION_POINTERS: u32 = 0x00cf_e2a8;

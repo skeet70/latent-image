@@ -551,9 +551,26 @@ pub extern "C" fn xm1_rtos_objects_family_flag_set(id: i32, bits: u32) -> i32 {
 #[inline(never)]
 #[link_section = ".text.family_flag_set_handler"]
 pub extern "C" fn xm1_rtos_objects_family_flag_set_handler(id: i32, bits: u32) -> i32 {
-    #[cfg(xm1_c1)]
-    c1_count(0x8c);
+    #[cfg(xm1_c1)] c1_count(0x8c); #[cfg(rtos_objects_control_handler_panic)]
+    handler_panic_control();
     flag_router(FlagInvocation::SetHandler { id, bits })
+}
+
+/// The `-park-control-handler-panic` bank's domain A (menu_engine/park_controls.bzl): once the engine's MoveDown has
+/// armed `rb_park_control_handler_trigger`, the next call on the handler stack `[0x70000000, 0x70002000)` disarms it
+/// and panics. A control; never ships.
+#[cfg(rtos_objects_control_handler_panic)]
+fn handler_panic_control() {
+    unsafe extern "C" {
+        static mut rb_park_control_handler_trigger: u32;
+    }
+    let sp: u32;
+    unsafe { core::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+    let trigger = unsafe { core::ptr::addr_of_mut!(rb_park_control_handler_trigger) };
+    if (0x7000_0000..0x7000_2000).contains(&sp) && unsafe { trigger.read_volatile() } != 0 {
+        unsafe { trigger.write_volatile(0) };
+        panic!("park control: handler");
+    }
 }
 
 /// Slot `+0x90`.

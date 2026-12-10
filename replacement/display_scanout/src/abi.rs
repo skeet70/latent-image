@@ -135,22 +135,9 @@ pub unsafe extern "C" fn xm1_scanout_commit(e:u32)->i32{#[cfg(xm1_c1_panic_handl
 /// The pending branch in its own frame, so completion callbacks run without the saved and input images on the stack.
 #[inline(never)]
 unsafe fn apply_pending(engine:Engine)->commit::RuntimeState{let mut state=EngineState::zero();stock::load_engine(engine,&mut state);let options=commit::CommitOptions{alternate_masks:stock::byte(0x916610)!=0,reverse_vertical:stock::byte(0x916611)!=0};stock::put_word(stock::runtime_base(engine)+12,0);commit::apply(engine,&mut state,options,&mut CommitDevice::new(),&mut Completion);state.runtime}
-/// The `defect_register_order` control emits the first two scanout writes of a commit in reverse order.
-#[cfg(feature="defect_register_order")]
-struct CommitDevice{inner:Device,held:Option<(Register,u32)>,swapped:bool}
-#[cfg(feature="defect_register_order")]
-impl CommitDevice{fn new()->Self{Self{inner:Device::plain(),held:None,swapped:false}}}
-#[cfg(feature="defect_register_order")]
-impl Hardware for CommitDevice{
-    fn read(&mut self,register:Register)->u32{self.inner.read(register)}
-    fn write(&mut self,register:Register,value:u32){if self.swapped{self.inner.write(register,value);}else if let Some((first,held))=self.held.take(){self.inner.write(register,value);self.inner.write(first,held);self.swapped=true;}else{self.held=Some((register,value));}}
-    fn enter_critical(&mut self)->u32{self.inner.enter_critical()}
-    fn leave_critical(&mut self,token:u32){self.inner.leave_critical(token)}
-    fn yield_zero(&mut self){self.inner.yield_zero()}
-}
-#[cfg(not(feature="defect_register_order"))]
+/// The pending commit's device. The `defect_register_order` control swaps the first two writes of each commit in
+/// `commit::visit_registers` instead of wrapping it, so its commit inlines the same constant-address writes.
 type CommitDevice=Device;
-#[cfg(not(feature="defect_register_order"))]
 impl Device{fn new()->Self{Self::plain()}}
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{xm1_scanout_commit(0)}

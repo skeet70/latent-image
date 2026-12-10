@@ -19,18 +19,25 @@ linkedReferences elf = do
     globalNames = S.fromList (map E.symbolName (E.globalSymbols elf))
     functions = S.toList (S.fromList [(E.symbolValue symbol,E.symbolSize symbol) | symbol <- E.elfSymbols elf, E.symbolKind symbol == E.FunctionSymbol || E.symbolKind symbol == E.OtherSymbol && S.member (E.symbolName symbol) globalNames, E.symbolSize symbol > 0, E.symbolSection symbol /= E.Undefined, E.symbolSection symbol /= E.Absolute])
     sections = zip [0 :: Int ..] (E.elfSections elf)
+    -- A data object linked into an executable section (a Rust static placed in .menu_engine) is data, whatever its
+    -- words would decode to: its words are neither instructions nor branch sites.
     code = M.fromList
       [ (address,word)
       | (index,section) <- sections, E.sectionExecutable section, E.sectionAllocated section, E.sectionSize section >= 4
       , let start = E.sectionAddress section
       , address <- [start,start+4 .. start+E.sectionSize section-4]
-      , isCode index address, Just word <- [E.wordAt elf address]
+      , isCode index address, not (inObject index address), Just word <- [E.wordAt elf address]
       ]
     mappings = M.fromList
       [(index,sortOn fst [(E.symbolValue symbol,"$a" `isPrefixOf` E.symbolName symbol) | symbol <- E.elfSymbols elf, E.symbolSection symbol == E.InSection index, any (`isPrefixOf` E.symbolName symbol) ["$a","$d","$t"]]) | (index,_) <- sections]
     isCode index address = case takeWhile ((<= address) . fst) (M.findWithDefault [] index mappings) of
       [] -> True
       markers -> snd (last markers)
+    objects = M.fromListWith (++)
+      [ (index,[(E.symbolValue symbol,toInteger (E.symbolValue symbol) + toInteger (E.symbolSize symbol))])
+      | symbol <- E.elfSymbols elf, E.symbolKind symbol == E.ObjectSymbol, E.symbolSize symbol > 0
+      , E.InSection index <- [E.symbolSection symbol] ]
+    inObject index address = any (\(low,high) -> low <= address && toInteger address < high) (M.findWithDefault [] index objects)
     direct = S.fromList [target | (address,word) <- M.toList code, Just target <- [E.directBranchTarget address word]]
     walk (start,size) = S.fromList (walkStates meet M.empty step [start])
       where

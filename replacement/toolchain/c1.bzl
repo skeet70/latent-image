@@ -12,6 +12,8 @@ keeps its `-c1` twin. `-c1-lens-detect` selects peers' `StockLensDetect` lens so
 `-c1-control` removes Root acquisition's retained-entry hook (site 0x0103); only the bank root
 depends on Root. `-c1-panic-handler` (a terminal-event control, never shipped) panics in the
 scanout commit interrupt at a set kernel tick; only the bank root depends on the scanout rlib.
+`-c1-panic-core1-task` (likewise) panics in a core-1 task's kernel slot query; every twin
+depends on the kernel, so the flavour covers them all.
 """
 
 C1_CFG = "xm1_c1"
@@ -33,7 +35,9 @@ C1_RLIBS = [
     "//replacement/modal_runtime:arm-modal75-fixed-bank",
     "//replacement/owned_menu:arm",
     "//replacement/power_lifecycle:arm-core",
+    "//replacement/power_lifecycle:arm-core-fixed-bank",
     "//replacement/power_lifecycle:services-arm",
+    "//replacement/power_lifecycle:services-arm-fixed-bank",
     "//replacement/property_service:property-service-fixed-bank",
     "//replacement/render_adapter:arm-frame-fixed-bank",
     "//replacement/rtos_objects:objects-bank-a",
@@ -52,9 +56,12 @@ C1_RLIBS = [
     "//replacement/saclac/shared:shared",
     "//replacement/settings_storage:property-core",
     "//replacement/settings_storage:record-store-guest-rlib",
+    "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
     "//replacement/shot_sequence:shot-sequence",
     "//replacement/vendor_protocol:core-arm",
+    "//replacement/vendor_protocol:core-arm-fixed-bank",
     "//replacement/vendor_protocol:settings-core-arm",
+    "//replacement/vendor_protocol:settings-core-arm-fixed-bank",
 ]
 
 def _absolute(label, package):
@@ -74,6 +81,7 @@ C1_FLAVOURS = {
     "-c1-lens-detect": struct(cfgs = ["xm1_c1_lens_detect"], rlibs = _LENS_DETECT_RLIBS),
     "-c1-control": struct(cfgs = ["xm1_c1_control_no_acquisition_enter"], rlibs = ["//replacement/saclac/root:root"]),
     "-c1-panic-handler": struct(cfgs = ["xm1_c1_panic_handler"], rlibs = ["//replacement/display_scanout:fixed-bank-owned"]),
+    "-c1-panic-core1-task": struct(cfgs = ["xm1_c1_panic_core1_task"], rlibs = C1_RLIBS),
 }
 
 def c1_flavours(label):

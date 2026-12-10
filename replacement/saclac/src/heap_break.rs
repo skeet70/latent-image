@@ -69,6 +69,12 @@ mod target {
 
     const BREAK: *mut u32 = 0x0082_9a08 as *mut u32;
     const ENOMEM: i32 = 12;
+    /// The general heap's ceiling. The `-park-control-heap-ceiling` bank lowers it to the C1 candidate's image base
+    /// `0x00abf600` so the heap-ceiling halt is reachable on base, inside stock malloc's allocator lock. Never ships.
+    #[cfg(not(saclac_park_control_heap_ceiling))]
+    const CEILING: u32 = xm1_fixed_image_layout::IMAGE_BASE;
+    #[cfg(saclac_park_control_heap_ceiling)]
+    const CEILING: u32 = 0x00ab_f600;
 
     /// Magic `RBHP`, the break and the request of a halted extension.
     #[repr(C)]
@@ -82,7 +88,7 @@ mod target {
     #[no_mangle]
     pub unsafe extern "C" fn xm1_saclac_heap_extend(errno: *mut i32, increment: i32) -> u32 {
         let previous = unsafe { read_volatile(BREAK) };
-        match extend(previous, increment, xm1_fixed_image_layout::IMAGE_BASE) {
+        match extend(previous, increment, CEILING) {
             Extension::Granted(next) => {
                 unsafe { write_volatile(BREAK, next) };
                 previous

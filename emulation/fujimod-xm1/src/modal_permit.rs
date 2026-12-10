@@ -18,6 +18,10 @@ pub const STOCK_RESUME: Guest = Guest(0x00bf_b02c);
 pub const STOCK_END: Guest = Guest(0x00bf_b124);
 const SCOPED_SEAM_BYTES: u32 = 56;
 const GLOBAL_ENTRY_BYTES: u32 = 4;
+const TERMINAL_GATE_BYTES: u32 = 24;
+const NZCV: u32 = 0xf000_0000;
+/// The flags `cmp r12, #0` leaves on a clear terminal word: Z and C set, N and V clear.
+const CLEAR_TERMINAL_FLAGS: u32 = 0x6000_0000;
 const STOCK_FRAME_BYTES: u32 = 36;
 const CORE_COUNT: usize = 2;
 
@@ -95,6 +99,7 @@ impl CodeRange {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct LinkedLayout {
     policy: Policy,
+    terminal_gate: bool,
     seam: CodeRange,
     owned: CodeRange,
     helpers: Option<[CodeRange; 2]>,
@@ -108,18 +113,20 @@ pub struct Layout {
 impl Layout {
     pub const fn stock_baseline() -> Self { Self { linked: None } }
 
-    /// The seam's width selects the policy: 56 bytes scoped, 4 bytes global.
+    /// The seam's width selects the policy: 56 bytes scoped, 4 bytes global, 24 bytes global behind the fixed
+    /// bank's terminal gate (`modal_runtime/src/takeover_terminal.S`).
     pub fn new(seam: CodeRange, owned: CodeRange) -> Result<Self, LayoutError> {
-        let policy = match seam.end.0 - seam.start.0 {
-            SCOPED_SEAM_BYTES => Policy::ScopedOwned75,
-            GLOBAL_ENTRY_BYTES => Policy::GlobalOwned,
+        let (policy, terminal_gate) = match seam.end.0 - seam.start.0 {
+            SCOPED_SEAM_BYTES => (Policy::ScopedOwned75, false),
+            GLOBAL_ENTRY_BYTES => (Policy::GlobalOwned, false),
+            TERMINAL_GATE_BYTES => (Policy::GlobalOwned, true),
             _ => return Err(LayoutError::WrongSeamSize),
         };
         let stock = CodeRange { start: STOCK_ENTRY, end: STOCK_END };
         if seam.overlaps(owned) || seam.overlaps(stock) || owned.overlaps(stock) {
             return Err(LayoutError::OverlappingCode);
         }
-        Ok(Self { linked: Some(LinkedLayout { policy, seam, owned, helpers: None }) })
+        Ok(Self { linked: Some(LinkedLayout { policy, terminal_gate, seam, owned, helpers: None }) })
     }
 
     pub fn with_helpers(self, helpers: [CodeRange; 2]) -> Result<Self, LayoutError> {
@@ -145,6 +152,28 @@ impl Layout {
     pub fn owned(self) -> Option<CodeRange> { self.linked.map(|linked| linked.owned) }
     pub fn helpers(self) -> impl Iterator<Item = CodeRange> {
         self.linked.and_then(|linked| linked.helpers).into_iter().flatten()
+    }
+
+    /// Whether the seam is the 24-byte terminal-gated global entry.
+    pub fn terminal_gate(self) -> bool { self.linked.is_some_and(|linked| linked.terminal_gate) }
+
+    /// The park target of a terminal-gated seam whose six WORDS are exactly `movw`/`movt` r12, `ldr r12, [r12]`,
+    /// `cmp r12, #0`, `bne` to a target outside the seam, owned code, helpers and stock dispatcher, and `b` to
+    /// the owned dispatcher's start.
+    pub fn terminal_gate_park(self, words: [u32; 6]) -> Option<Guest> {
+        let linked = self.linked.filter(|linked| linked.terminal_gate)?;
+        let target = |index: u32| {
+            let offset = ((words[index as usize] & 0x00ff_ffff) ^ 0x0080_0000).wrapping_sub(0x0080_0000);
+            Guest(linked.seam.start.0.wrapping_add(4 * index + 8).wrapping_add(offset.wrapping_mul(4)))
+        };
+        let park = target(4);
+        let stock = CodeRange { start: STOCK_ENTRY, end: STOCK_END };
+        (words[0] & 0xfff0_f000 == 0xe300_c000 && words[1] & 0xfff0_f000 == 0xe340_c000
+            && words[2] == 0xe59c_c000 && words[3] == 0xe35c_0000
+            && words[4] & 0xff00_0000 == 0x1a00_0000
+            && words[5] & 0xff00_0000 == 0xea00_0000 && target(5) == linked.owned.start
+            && ![linked.seam, linked.owned, stock].into_iter().chain(self.helpers()).any(|range| range.contains(park)))
+            .then_some(park)
     }
 
     fn in_seam(self, pc: Guest) -> bool { self.seam().is_some_and(|seam| seam.contains(pc)) }
@@ -582,14 +611,22 @@ impl<const CAPACITY: usize> Monitor<CAPACITY> {
     fn check_handoff(&self, snapshot: &Snapshot, frame: &Frame,
         certificate: Option<&AuthenticatedIrqReturn>) -> Result<(), Failure> {
         let core = snapshot.core;
-        if let Some(index) = snapshot.registers.iter().zip(frame.entry.registers.iter())
+        // The terminal gate leaves r12 = the clear terminal word and the flags of `cmp r12, #0`.
+        let (registers, cpsr) = if frame.route == Route::Owned && self.layout.terminal_gate() {
+            let mut registers = frame.entry.registers;
+            registers[12] = 0;
+            (registers, Cpsr(frame.entry.cpsr.0 & !NZCV | CLEAR_TERMINAL_FLAGS))
+        } else {
+            (frame.entry.registers, frame.entry.cpsr)
+        };
+        if let Some(index) = snapshot.registers.iter().zip(registers.iter())
             .position(|(observed, expected)| observed != expected) {
             return Err(Failure::HandoffState { core, component: StateComponent::General(GENERAL_REGISTERS[index]) });
         }
         if snapshot.lr != frame.entry.lr {
             return Err(Failure::HandoffState { core, component: StateComponent::LinkRegister });
         }
-        match (snapshot.cpsr == frame.entry.cpsr, certificate) {
+        match (snapshot.cpsr == cpsr, certificate) {
             (true, None) => {}
             (true, Some(_)) => return Err(Failure::UnexpectedCertificate(core)),
             (false, None) => return Err(Failure::HandoffState { core, component: StateComponent::Cpsr }),

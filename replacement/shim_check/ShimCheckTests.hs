@@ -156,6 +156,16 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   expect UnexpectedImport (run (withRow row {rowEvidence = [evidence,endpointLabel {evidenceKind = Layout}]}) (Manifest [endpointImage] []))
   endpointResult <- run (withRow row {rowEvidence = [evidence,endpointLabel]}) (Manifest [endpointImage] [])
   unless (isRight endpointResult) (H.failH "a published endpoint label of this image should bound its own reference")
+  -- 0x0a0b6253, a word of xm1_property_service's PROPERTIES table in the engine image, decodes as `beq 0x2d9958` at
+  -- 0x1004. Inside a data object of an executable section it is data; outside one it stays a branch site.
+  let tableWords = [0xe12fff1e,0x0a0b6253]
+      objectBytes = fixtureWithSymbols tableWords [("xm1_fixture",1,0x12,0x1000,4),("fixture_table",1,0x01,0x1004,4)]
+      looseBytes = fixtureWithSymbols tableWords [("xm1_fixture",1,0x12,0x1000,4)]
+  B.writeFile (root </> "fixture.elf") objectBytes
+  objectResult <- run [unit] (Manifest [image {imageExpected = Just (digestBytes objectBytes)}] [])
+  unless (isRight objectResult) (H.failH "a data object's word in an executable section is not a branch site")
+  B.writeFile (root </> "fixture.elf") looseBytes
+  expect UnexpectedImport (run [unit] (Manifest [image {imageExpected = Just (digestBytes looseBytes)}] []))
   let undeclaredDirectory = root </> "replacement/undeclared"
       rootDirectory = root </> "replacement/rtos_platform"
   createDirectoryIfMissing True undeclaredDirectory
@@ -225,13 +235,16 @@ fixtureWithInstructions :: [Word32] -> [(String,Word32,Word8)] -> B.ByteString
 fixtureWithInstructions instructions functions = fixtureWithValues instructions [(name,sectionIndex,binding,0x1000) | (name,sectionIndex,binding) <- functions]
 
 fixtureWithValues :: [Word32] -> [(String,Word32,Word8,Word32)] -> B.ByteString
-fixtureWithValues instructions functions = B.concat [header,B.replicate (0x100 - B.length header) 0,text,names,strings,symbols,sections]
+fixtureWithValues instructions functions = fixtureWithSymbols instructions [(name,sectionIndex,binding,value,4 * fromIntegral (length instructions)) | (name,sectionIndex,binding,value) <- functions]
+
+fixtureWithSymbols :: [Word32] -> [(String,Word32,Word8,Word32,Word32)] -> B.ByteString
+fixtureWithSymbols instructions functions = B.concat [header,B.replicate (0x100 - B.length header) 0,text,names,strings,symbols,sections]
   where
     text = B.concat (map w32 instructions)
     names = C.pack "\0.text\0.shstrtab\0.strtab\0.symtab\0"
-    strings = B.singleton 0 <> C.pack (concatMap (\(name,_,_,_) -> name ++ "\0") functions)
-    offsets = snd (mapAccumL (\offset (name,_,_,_) -> (offset + length name + 1,offset)) 1 functions)
-    symbols = B.replicate 16 0 <> B.concat [w32 (fromIntegral offset) <> w32 value <> w32 (fromIntegral (B.length text)) <> B.pack [binding,0] <> w16 sectionIndex | (offset,(_,sectionIndex,binding,value)) <- zip offsets functions]
+    strings = B.singleton 0 <> C.pack (concatMap (\(name,_,_,_,_) -> name ++ "\0") functions)
+    offsets = snd (mapAccumL (\offset (name,_,_,_,_) -> (offset + length name + 1,offset)) 1 functions)
+    symbols = B.replicate 16 0 <> B.concat [w32 (fromIntegral offset) <> w32 value <> w32 size <> B.pack [binding,0] <> w16 sectionIndex | (offset,(_,sectionIndex,binding,value,size)) <- zip offsets functions]
     namesAt = 0x100 + B.length text
     stringsAt = namesAt + B.length names
     symbolsAt = stringsAt + B.length strings

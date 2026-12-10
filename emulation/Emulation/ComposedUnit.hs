@@ -33,7 +33,11 @@ module Emulation.ComposedUnit
   , HaltSite (..)
   , HaltRecord (..)
   , readHaltRecord
+  , haltRecordBytes
   , haltRecordJson
+  , PanicRecord (..)
+  , readPanicRecord
+  , panicRecordJson
   ) where
 
 import Control.Monad (forM, unless, when)
@@ -132,9 +136,11 @@ data EngineStack = EngineStack
   , stackPaint :: Word32
   } deriving (Eq, Show)
 
+-- | `rb_unit_halt_site` and the two keep-first records of the unit's terminal path.
 data HaltSite = HaltSite
   { haltSite :: Word32
   , haltRecord :: Word32
+  , haltPanicRecord :: Word32
   } deriving (Eq, Show)
 
 data StagedPublication = StagedPublication Word32 Word32 Word32
@@ -169,6 +175,7 @@ bindComposedImage elfBytes publicationsBytes = do
     (Left "the composed engine stack differs from the unit's band and stack sizes")
   site <- symbol "rb_unit_halt_site"
   record <- symbol "rb_unit_halt_record"
+  panicRecord <- symbol "rb_unit_panic_record"
   frameEnter <- case [boundWord row | row <- rows, Unit.rowAddress (boundRow row) == 0x006d7920] of
     [word] -> Right word
     _ -> Left "no unit row publishes the frame step"
@@ -186,7 +193,7 @@ bindComposedImage elfBytes publicationsBytes = do
     , composedGuarded = [range | Just range <- bodies, range /= modalStockBody]
     , composedModal = modal
     , composedEngineStack = EngineStack bottom limit top Unit.engineStackPaint
-    , composedHalt = HaltSite site record
+    , composedHalt = HaltSite site record panicRecord
     , composedSymbols = symbols
     , composedFrame = frame
     , composedSettingsWriters = stockSettingsWriters ++ owned
@@ -278,32 +285,64 @@ engineStackReadingJson stack reading = object
   , "paint_above_limit_bytes" .= fmap (\address -> toInteger address - toInteger (stackLimit stack)) (stackLowestWritten reading)
   , "deepest_use_bytes" .= fmap (\address -> stackTop stack - address) (stackLowestWritten reading) ]
 
--- | `rb_unit_halt_record`: the magic `RBHL`, then the unit, halt class, argument and caller's lr that
--- `rb_unit_halt` stores before it stops at `rb_unit_halt_site`.
+-- | `rb_unit_halt_record`: the magic `RBHL`, then the unit, halt class, argument and caller's lr of the first halt
+-- (`rb_unit_halt` writes the unit last and never rewrites them), then the count of halts after it.
 data HaltRecord = HaltRecord
   { haltUnit :: Word32
   , haltClass :: Word32
   , haltArgument :: Word32
   , haltCaller :: Word32
+  , haltLater :: Word32
   } deriving (Eq, Show)
 
 haltMagic :: Word32
 haltMagic = 0x4c484252
 
--- | BYTES is the guest's 20-byte record; `Nothing` when no halt stored into it.
+-- | The guest record's bytes, the panic record's too.
+haltRecordBytes :: Int
+haltRecordBytes = 24
+
+-- | BYTES is the guest's 24-byte record; `Nothing` when no halt stored into it (the unit word is never 0 after one).
 readHaltRecord :: B.ByteString -> Either String (Maybe HaltRecord)
 readHaltRecord bytes = do
-  unless (B.length bytes == 20) (Left "the halt record read is not 20 bytes")
-  let word index = littleWord (B.drop (4 * index) bytes)
-  unless (word 0 == haltMagic) (Left "the guest halt record lacks its RBHL magic")
-  let record = HaltRecord (word 1) (word 2) (word 3) (word 4)
-  pure (if record == HaltRecord 0 0 0 0 then Nothing else Just record)
+  word <- recordWords haltMagic "RBHL" bytes
+  pure (if word 1 == 0 then Nothing else Just (HaltRecord (word 1) (word 2) (word 3) (word 4) (word 5)))
 
 haltRecordJson :: Maybe HaltRecord -> Value
 haltRecordJson Nothing = Null
 haltRecordJson (Just record) = object
   [ "unit" .= haltUnit record, "class" .= haltClass record, "argument" .= hex (haltArgument record)
-  , "caller" .= hex (haltCaller record) ]
+  , "caller" .= hex (haltCaller record), "later_halts" .= haltLater record ]
+
+-- | `rb_unit_panic_record`: the magic `RBPN`, then the address of the first panic's `core::panic::Location` (`rb_unit_panic` writes it
+-- last; `0xffffffff` without a location), line, column and the handler's return address, then the count of panics
+-- after it.
+data PanicRecord = PanicRecord
+  { panicLocation :: Word32
+  , panicLine :: Word32
+  , panicColumn :: Word32
+  , panicCaller :: Word32
+  , panicLater :: Word32
+  } deriving (Eq, Show)
+
+-- | BYTES is the guest's 24-byte record; `Nothing` when no panic stored into it.
+readPanicRecord :: B.ByteString -> Either String (Maybe PanicRecord)
+readPanicRecord bytes = do
+  word <- recordWords 0x4e504252 "RBPN" bytes
+  pure (if word 1 == 0 then Nothing else Just (PanicRecord (word 1) (word 2) (word 3) (word 4) (word 5)))
+
+panicRecordJson :: Maybe PanicRecord -> Value
+panicRecordJson Nothing = Null
+panicRecordJson (Just record) = object
+  [ "location" .= hex (panicLocation record), "line" .= panicLine record, "column" .= panicColumn record
+  , "caller" .= hex (panicCaller record), "later_panics" .= panicLater record ]
+
+recordWords :: Word32 -> String -> B.ByteString -> Either String (Int -> Word32)
+recordWords magic name bytes = do
+  unless (B.length bytes == haltRecordBytes) (Left ("the " ++ name ++ " record read is not 24 bytes"))
+  let word index = littleWord (B.drop (4 * index) bytes)
+  unless (word 0 == magic) (Left ("the guest record lacks its " ++ name ++ " magic"))
+  pure word
 
 littleWord :: B.ByteString -> Word32
 littleWord bytes = foldr (\byte acc -> acc `shiftL` 8 .|. fromIntegral byte) 0 (B.unpack (B.take 4 bytes))
