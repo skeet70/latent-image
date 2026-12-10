@@ -2,7 +2,7 @@
 //! replaced by an `ffboot.bin` RAM image and the clock block's power hold is set as an
 //! `ffsys.bin` with `+0x10` bit 0 leaves it. ROM mode 1's card transfer and FAT parse are not
 //! modelled. From the swap on, every write to the NAND controller's command register is kept
-//! and classified.
+//! and classified, with the row, column and setup registers it starts with.
 use crate::bridge::sha256;
 use crate::machine::{Machine, RunOutcome};
 use crate::power_hold::HoldState;
@@ -22,6 +22,8 @@ const RAM_BYTES: usize = 0x200_0000;
 const CLOCK_HOLD: u32 = 0xfff8_8084;
 /// Command and doorbell register of the NAND controller (`emulator-exr2-storage` `nand.rs`, offset 8).
 pub const NAND_COMMAND: u64 = 0xfff5_2008;
+/// The large-page setup (`+0x1c`), column (`+0x20`) and row (`+0x24`) registers a command starts with.
+const NAND_ADDRESSING: (u64, u64) = (0xfff5_201c, 0xfff5_2028);
 const COMMAND_LIMIT: usize = 65_536;
 pub const PRELOADED_FLAG: u64 = 0x61c008;
 
@@ -58,20 +60,41 @@ pub struct MutatingCommand {
     pub tick: u64,
 }
 
+/// A doorbell command with the addressing registers as the controller reads them when it starts.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct SequencedCommand {
+    pub command: u64,
+    pub row: u64,
+    pub column: u64,
+    pub setup: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct NandCommands {
     pub counts: BTreeMap<NandCommand, u64>,
     pub mutating: Vec<MutatingCommand>,
+    /// Every doorbell command in bus order, reads included.
+    pub sequence: Vec<SequencedCommand>,
     pub omitted: u64,
+    #[serde(skip)]
+    addressing: [u64; 3],
 }
 
 impl NandCommands {
-    fn add(&mut self, rows: impl IntoIterator<Item = (usize, u64, u64, u64)>, omitted: u64) {
-        for (core, pc, value, tick) in rows {
+    fn add(&mut self, rows: impl IntoIterator<Item = (usize, u64, u64, u64, u64)>, omitted: u64) {
+        for (core, pc, address, value, tick) in rows {
+            if address != NAND_COMMAND {
+                self.addressing[((address - NAND_ADDRESSING.0) / 4) as usize] = value;
+                continue;
+            }
             let command = NandCommand::classify(value);
             *self.counts.entry(command).or_default() += 1;
             if matches!(command, NandCommand::Program | NandCommand::Erase) {
                 self.mutating.push(MutatingCommand { command, value, core, pc, tick });
+            }
+            if command != NandCommand::Control {
+                let [setup, column, row] = self.addressing;
+                self.sequence.push(SequencedCommand { command: value, row, column, setup });
             }
         }
         self.omitted += omitted;
@@ -81,6 +104,10 @@ impl NandCommands {
     pub fn none_mutating(&self) -> bool {
         self.mutating.is_empty() && self.omitted == 0
     }
+}
+
+fn watch_windows() -> Vec<(u64, u64)> {
+    vec![(NAND_COMMAND, NAND_COMMAND + 4), NAND_ADDRESSING]
 }
 
 pub struct RamImage {
@@ -102,6 +129,10 @@ impl RamImage {
 
     pub fn bytes(&self) -> &[u8] {
         &self.bytes
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
     }
 }
 
@@ -183,7 +214,7 @@ impl Substitution {
         machine.session.board.write_physical(0, &image.bytes)?;
         store_hold(machine)?;
         let hold_after_swap = HoldState::read(machine)?;
-        machine.session.board.transaction_watch_begin(vec![(NAND_COMMAND, NAND_COMMAND + 4)], COMMAND_LIMIT)?;
+        machine.session.board.transaction_watch_begin(watch_windows(), COMMAND_LIMIT)?;
         let swap = Swap { image_sha256: image.sha256.clone(), image_bytes: image.bytes.len(), handoff_instructions, hold_after_swap };
         Ok(Self { swap: Some(swap), medium, commands: NandCommands::default(), errors: Vec::new() })
     }
@@ -194,7 +225,7 @@ impl Substitution {
             return Err("the NAND command watch begins at reset".into());
         }
         let medium = medium_fingerprint(machine)?;
-        machine.session.board.transaction_watch_begin(vec![(NAND_COMMAND, NAND_COMMAND + 4)], COMMAND_LIMIT)?;
+        machine.session.board.transaction_watch_begin(watch_windows(), COMMAND_LIMIT)?;
         Ok(Self { swap: None, medium, commands: NandCommands::default(), errors: Vec::new() })
     }
 
@@ -211,11 +242,11 @@ impl Substitution {
         match board.transaction_watch_end() {
             Ok(batch) => {
                 let writes = batch.transactions.into_iter().filter(|row| row.operation == "write");
-                self.commands.add(writes.map(|row| (row.cpu, row.pc, row.value, row.tick)), batch.omitted);
+                self.commands.add(writes.map(|row| (row.cpu, row.pc, row.address, row.value, row.tick)), batch.omitted);
             }
             Err(error) => self.errors.push(error),
         }
-        if restart && let Err(error) = board.transaction_watch_begin(vec![(NAND_COMMAND, NAND_COMMAND + 4)], COMMAND_LIMIT) {
+        if restart && let Err(error) = board.transaction_watch_begin(watch_windows(), COMMAND_LIMIT) {
             self.errors.push(error);
         }
     }
@@ -284,13 +315,27 @@ mod tests {
     #[test]
     fn a_dropped_row_leaves_mutation_unproven() {
         let mut commands = NandCommands::default();
-        commands.add([(0, 0x2b78, 0x80_13b3, 5)], 0);
+        commands.add([(0, 0x2b78, NAND_COMMAND, 0x80_13b3, 5)], 0);
         assert!(commands.none_mutating());
         commands.add([], 1);
         assert!(!commands.none_mutating());
         let mut erased = NandCommands::default();
-        erased.add([(1, 0x6ddd08, 0x80_2046, 9)], 0);
+        erased.add([(1, 0x6ddd08, NAND_COMMAND, 0x80_2046, 9)], 0);
         assert!(!erased.none_mutating());
         assert_eq!(erased.mutating[0].pc, 0x6ddd08);
+    }
+
+    #[test]
+    fn each_command_keeps_the_addressing_it_started_with() {
+        let mut commands = NandCommands::default();
+        commands.add([
+            (0, 0, 0xfff5_2024, 0x140, 1), (0, 0, 0xfff5_2020, 0, 2), (0, 0, 0xfff5_201c, 0x300004, 3),
+            (0, 0, NAND_COMMAND, 0x80_13b3, 4), (0, 0, NAND_COMMAND, 0, 5),
+            (0, 0, 0xfff5_2024, 0x141, 6), (0, 0, NAND_COMMAND, 0x80_2362, 7),
+        ], 0);
+        assert_eq!(commands.sequence, [
+            SequencedCommand { command: 0x80_13b3, row: 0x140, column: 0, setup: 0x300004 },
+            SequencedCommand { command: 0x80_2362, row: 0x141, column: 0, setup: 0x300004 },
+        ]);
     }
 }

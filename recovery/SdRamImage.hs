@@ -7,9 +7,9 @@ module SdRamImage
   ( OfficialDat, officialFirmware, readOfficialDat, officialDatSha256
   , Component (..), Refusal (..), refusalText, Admitted (..), admitInput
   , MarkerStub, readMarkerStub, Mechanism (..)
-  , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), SdRamImage (..)
+  , PatchPurpose (..), Patch (..), Source (..), PlacementName (..), Placement (..), BankRecord (..), bankRecord, SdRamImage (..)
   , composeSdRamImage, renderImage, powerHoldSystemConfig, byteDifferences
-  , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, codeDifferences
+  , CodeRange (..), RangeDifference (..), parseFunctionRanges, bankCodeRange, parseWritableSections, codeDifferences
   ) where
 
 import Control.Exception (bracket_)
@@ -51,8 +51,11 @@ readOfficialDat path = do
   H.ensure (digest == officialDatSha256) "official DAT is not the pinned X-M1 1.50 FWUP0002.DAT"
   pure (OfficialDat firmware)
 
--- | The media windows an input may change.
-data Component = BootRecords | LoaderA | LoaderB | Image4 | Image5 | BankRecordWindow
+-- | The media windows an input may change; the image places each from the input except the boot records, since (a0)
+-- runs the stock record. The plain image runs from its placement: image 4's plain-image loader `0x6a9844` reads
+-- segment 6 from NAND only when the preloaded-flag getter `0x657184` returns 0, and otherwise (`0x6a98b8`) only
+-- advances its load cursor (image-4 bytes, `lz/id4.dis`).
+data Component = BootRecords | LoaderA | LoaderB | Image4 | Image5 | PlainImageWindow | BankRecordWindow
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 data Refusal
@@ -69,7 +72,7 @@ refusalText refusal = case refusal of
   RestoreListsDiffer -> "input DAT restore lists differ from the official DAT"
   MainLengthDiffers -> "input DAT main range length differs from the official DAT"
   MissingWindow component -> "official section table lacks the " ++ show component ++ " window"
-  MediaOutsideComponents offset -> "input DAT differs from the official DAT at media " ++ hex offset ++ ", outside the boot records, loaders A and B, images 4 and 5 and the bank record"
+  MediaOutsideComponents offset -> "input DAT differs from the official DAT at media " ++ hex offset ++ ", outside the boot records, loaders A and B, images 4 and 5, the plain image and the bank record"
   where hex = U.showHexWord . fromIntegral
 
 data Admitted = Admitted
@@ -89,6 +92,7 @@ componentWindow firmware component = case component of
   LoaderB -> segmentWindow firmware CompanionKernel
   Image4 -> segmentWindow firmware Application4
   Image5 -> segmentWindow firmware Application5
+  PlainImageWindow -> segmentWindow firmware PlainImage
   BankRecordWindow -> Just (fromIntegral L.recordFlash, fromIntegral (L.recordFlash + L.recordBlocks*L.blockBytes))
 
 firstDifference :: B.ByteString -> B.ByteString -> Maybe Int
@@ -349,13 +353,26 @@ parseFunctionRanges text = mapM row [fields | line <- BC.lines text, let fields 
         Right (CodeRange a n name)
       other -> Left ("malformed function-range row: " ++ unwords other)
 
--- | The fixed-image record a RAM image carries at `imageBase`, header and body.
-bankCodeRange :: B.ByteString -> Maybe CodeRange
-bankCodeRange image
+-- | The fixed-image record a RAM image carries at `imageBase`, header and body, up to the first of WRITABLE that
+-- starts inside it: a bank's `.data` and other writable sections lie in its body and change at run time.
+bankCodeRange :: B.ByteString -> [Word32] -> Maybe CodeRange
+bankCodeRange image writable
   | B.length image >= base + 12 && U.word32At image base == L.recordMagic && U.word32At image (base+4) == L.imageBase =
-      Just (CodeRange L.imageBase (fromIntegral (U.word32At image (base+8))) "bank record")
+      let end = minimum (L.imageBase + U.word32At image (base+8) : [start | start <- writable, start > L.imageBase])
+      in Just (CodeRange L.imageBase (fromIntegral (end - L.imageBase)) "bank record")
   | otherwise = Nothing
   where base = fromIntegral L.imageBase
+
+-- | The start addresses of the allocated writable sections (flag `W`, nonzero address) in `llvm-readelf -S` text,
+-- the bank's `saclac-image.sections`.
+parseWritableSections :: B.ByteString -> Either String [Word32]
+parseWritableSections text = fmap concat $ forM rows $ \fields -> case fields of
+  _name : kind : address : _offset : _size : _entry : flags : _ | 'W' `elem` flags, kind /= "NULL" -> case readHex address of
+    [(value, "")] -> Right [value | value /= 0]
+    _ -> Left ("malformed section address: " ++ address)
+  _ -> Right []
+  where
+    rows = [words (drop 1 (dropWhile (/= ']') line)) | line <- lines (BC.unpack text), take 1 (dropWhile (== ' ') line) == "[", ']' `elem` line]
 
 -- | The ranges whose bytes differ between `image` and `ram`, with the count of differing bytes.
 -- Both must be the same length and contain every range.

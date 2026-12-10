@@ -216,6 +216,11 @@ main = do
           [",\"film_row\":0", ",\"film_row\":8"] == [Just 0, Just 14]
     , expect "a film row past 8 is refused" $
         refused (segmentDocument ",\"film_row\":9")
+    , expect "an export label decodes on a segment with or without power_off, and is absent by default" $
+        map (fmap (maybe False (const True) . segmentExport) . segmentOf . segmentDocument)
+          [",\"export\":\"pull\"", ",\"power_off\":2000000000,\"export\":\"power-off\"", ""] == [Just True, Just True, Just False]
+    , expect "an export label outside the bridge's lowercase letters, digits and hyphens (1..64) is refused" $
+        all (refused . segmentDocument) [",\"export\":\"\"", ",\"export\":\"Pull\"", ",\"export\":\"a/b\"", ",\"export\":\"" ++ replicate 65 'a' ++ "\""]
     , expect "a key pulse decodes to its hold and release cap" $
         (segmentKeyPulse =<< segmentOf (segmentDocument ",\"key_pulse\":{\"hold_instructions\":8000000,\"release_instructions\":6000000}"))
           == Just (KeyPulse 8000000 6000000)

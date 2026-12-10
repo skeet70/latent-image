@@ -166,7 +166,7 @@ pub struct Machine {
     pub render_provenance: Option<crate::render_provenance::Collector>,
     pub render_stack_diagnostic: Option<crate::render_stack::Collector>,
     heap_log: Option<crate::heap_log::Collector>,
-    spi0_log: Option<crate::spi0_log::Collector>,
+    device_stores: Option<crate::device_stores::Collector>,
     pub stack_observation: Option<crate::stack_observation::Collector>,
     pub guard: Guard,
     pub key_release_observations: Vec<KeyReleaseObservation>,
@@ -185,13 +185,13 @@ impl Machine {
         let mut guard = Guard::for_staged_run()?;
         guard.arm(&session.board)?;
         let heap_log = crate::heap_log::Collector::from_environment(&session)?;
-        let spi0_log = crate::spi0_log::Collector::from_environment(&session)?;
+        let device_stores = crate::device_stores::Collector::from_environment(&session, document.devices.get())?;
         Ok(Self {
             document, session, failure: None, traces: TraceSites::default(), guard,
             render_provenance: None,
             render_stack_diagnostic: None,
             heap_log,
-            spi0_log,
+            device_stores,
             stack_observation: None,
             key_release_observations: Vec::new(),
             release_context: ReleaseContext {
@@ -283,7 +283,7 @@ impl Machine {
         if let Some(collector) = &mut self.render_stack_diagnostic { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.render_provenance { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.heap_log { collector.disarm(&self.session)?; }
-        if let Some(collector) = &mut self.spi0_log { collector.disarm(&self.session)?; }
+        if let Some(collector) = &mut self.device_stores { collector.disarm(&self.session)?; }
         if let Some(collector) = &mut self.stack_observation { collector.disarm(&self.session)?; }
         self.traces.teardown(&self.session)?;
         self.guard.disarm(&self.session.board)
@@ -293,7 +293,7 @@ impl Machine {
         self.guard.arm(&self.session.board)?;
         if let Some(collector) = &mut self.render_provenance { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.heap_log { collector.rearm(&self.session)?; }
-        if let Some(collector) = &mut self.spi0_log { collector.rearm(&self.session)?; }
+        if let Some(collector) = &mut self.device_stores { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.stack_observation { collector.rearm(&self.session)?; }
         self.traces.reinstall(&self.session)
     }
@@ -331,6 +331,17 @@ impl Machine {
 
     /// Runs at most `count` instructions, ending at board tick `until` when given.
     pub fn run_until(&mut self, count: u64, until: Option<u64>) -> RunOutcome {
+        let outcome = self.run_until_observed(count, until);
+        if let Some(collector) = &mut self.device_stores {
+            if let Err(error) = collector.flush_due(&self.session) {
+                self.failure.get_or_insert(error);
+                return RunOutcome::Failed;
+            }
+        }
+        outcome
+    }
+
+    fn run_until_observed(&mut self, count: u64, until: Option<u64>) -> RunOutcome {
         if self.traces.paused && self.failure.is_none() {
             return RunOutcome::Stopped;
         }
@@ -399,14 +410,14 @@ impl Machine {
                     return RunOutcome::Failed;
                 }
             }
-            if let Some(collector) = &mut self.spi0_log { collector.begin_advance(&self.session); }
+            if let Some(collector) = &mut self.device_stores { collector.begin_advance(&self.session); }
             self.traces.begin_advance();
             let result = self.session.board.run_window(window, self.document.execution.quantum, None, until);
             let stack_result = self.render_stack_diagnostic.as_mut()
                 .map(|collector| collector.after_advance(&self.session)).unwrap_or(Ok(()));
             let refused = self.guard.scan(&self.session.board);
-            let spi0_result = self.spi0_log.as_mut().map(|collector| collector.collect(&self.session)).unwrap_or(Ok(()));
-            if let Err(error) = refused.and(result).and(stack_result).and(spi0_result) {
+            let stores = self.device_stores.as_mut().map(|collector| collector.collect(&self.session)).unwrap_or(Ok(()));
+            if let Err(error) = refused.and(result).and(stack_result).and(stores) {
                 self.failure = Some(error);
                 return RunOutcome::Failed;
             }

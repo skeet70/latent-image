@@ -47,6 +47,8 @@ module EmulatorUsb
   , emulatorModeDial
   , emulatorCapture
   , emulatorReadMemory
+  , emulatorReadCoreMemory
+  , emulatorPaintCoreMemory
   , emulatorWatchBegin
   , emulatorWatchObservation
   , emulatorExecutionWatchBegin
@@ -88,6 +90,7 @@ module EmulatorUsb
   , NandExportLabel
   , nandExportLabel
   , emulatorNandExport
+  , emulatorBackupExport
   , emulatorPowerOff
   , emulatedClock
   ) where
@@ -535,7 +538,7 @@ emulatorTraceSitesReading emulator sites = do
   pure ()
 
 -- | One recorded entry into a traced site: its label, the core, the guest instruction count,
--- r0-r3, lr and sp at entry, and the site's reads at entry.
+-- r0-r3, lr, sp and CPSR at entry, and the site's reads at entry.
 data TraceHit = TraceHit
   { traceSite :: String
   , traceCore :: Int
@@ -546,11 +549,13 @@ data TraceHit = TraceHit
   , traceR3 :: Word32
   , traceLr :: Maybe Word32
   , traceSp :: Maybe Word32
+  , traceCpsr :: Maybe Word32
   , traceMemory :: [B.ByteString]
   , traceProvenanceSequence :: Maybe ProvenanceSequence
   } deriving (Eq, Show)
 
--- | A recorded hit in the receipt form the pair checks consume.
+-- | A recorded hit in the receipt form the pair checks consume. A site whose sp is recorded also
+-- records the CPSR at entry (its mode and I/F masks).
 traceHitValue :: [String] -> [String] -> TraceHit -> Value
 traceHitValue lrLabels spLabels hit = object (
   [ "site" .= traceSite hit, "core" .= traceCore hit, "instructions" .= traceInstructions hit
@@ -558,6 +563,7 @@ traceHitValue lrLabels spLabels hit = object (
   , "r2" .= addressText (traceR2 hit), "r3" .= addressText (traceR3 hit) ]
   ++ ["lr" .= addressText lr | traceSite hit `elem` lrLabels, Just lr <- [traceLr hit]]
   ++ ["sp" .= addressText sp | traceSite hit `elem` spLabels, Just sp <- [traceSp hit]]
+  ++ ["cpsr" .= addressText cpsr | traceSite hit `elem` spLabels, Just cpsr <- [traceCpsr hit]]
   ++ ["memory" .= map bytesText (traceMemory hit) | not (null (traceMemory hit))]
   ++ ["render_object_provenance_sequence" .= sequenceValue | Just sequenceValue <- [traceProvenanceSequence hit]])
  where
@@ -649,6 +655,11 @@ parseTraceHit (Object item) = do
         Just _ -> ioError (userError ("emulator trace hit " ++ name ++ " must be a hex string"))
   lr <- optionalWord "lr"
   sp <- optionalWord "sp"
+  cpsr <- case M.lookup "cpsr" item of
+    Nothing -> pure Nothing
+    Just value -> case fromJSON value of
+      Success word -> pure (Just word)
+      Error message -> ioError (userError ("invalid emulator trace hit cpsr: " ++ message))
   memory <- case M.lookup "memory" item of
     Nothing -> pure []
     Just (Array entries) -> mapM (\entry -> case entry of
@@ -670,7 +681,7 @@ parseTraceHit (Object item) = do
       Success n -> pure (Just (ProvenanceSequence n))
       Error message -> ioError (userError ("invalid render object provenance sequence: " ++ message))
   TraceHit site core instructions <$> register "r0" <*> register "r1" <*> register "r2" <*> register "r3"
-    <*> pure lr <*> pure sp <*> pure (stackMemory ++ memory) <*> pure provenanceSequence
+    <*> pure lr <*> pure sp <*> pure cpsr <*> pure (stackMemory ++ memory) <*> pure provenanceSequence
 parseTraceHit _ = ioError (userError "emulator trace hit must be an object")
 
 hexWord :: String -> String -> IO Word32
@@ -894,6 +905,30 @@ emulatorReadMemory emulator address count = do
       require (B.length bytes == chunkBytes) "emulator memory read length mismatch"
       pure bytes
 
+-- | Memory as core `core` sees it, so a core-private TCM reads as that core's.
+emulatorReadCoreMemory :: Emulator -> Int -> Word32 -> Int -> IO B.ByteString
+emulatorReadCoreMemory emulator core address count = do
+  require (core `elem` [0, 1] && count > 0 && count <= 65536 && toInteger address + toInteger count <= 0x100000000)
+    "emulator core memory read requires core 0 or 1, an address and 1..65536 bytes"
+  withMVar (emulatorLock emulator) $ \_ -> B.concat <$> mapM readChunk [0,4096..count-1]
+  where
+    readChunk offset = do
+      let chunkBytes = min 4096 (count - offset)
+      fields <- rpcLocked emulator (object ["command" .= String "read-core-memory", "core" .= core
+        , "address" .= (address + fromIntegral offset), "count" .= chunkBytes])
+      bytes <- hexField "bytes" fields
+      require (B.length bytes == chunkBytes) "emulator core memory read length mismatch"
+      pure bytes
+
+-- | Fills a range in core `core`'s view with one byte, stopping below that core's stack pointer when it lies inside;
+-- the reply names the painted end, the stack pointer and the CPSR.
+emulatorPaintCoreMemory :: Emulator -> Int -> Word32 -> Int -> Word8 -> IO Value
+emulatorPaintCoreMemory emulator core address count value = do
+  require (core `elem` [0, 1] && count > 0 && toInteger address + toInteger count <= 0x100000000)
+    "emulator core paint requires core 0 or 1 and a nonempty range"
+  Object <$> rpc emulator (object ["command" .= String "paint-core-memory", "core" .= core, "address" .= address
+    , "count" .= count, "value" .= value])
+
 -- | A guest snapshot the bridge holds in memory under this name: 1..64 lowercase ASCII letters,
 -- digits or '-'.
 newtype SnapshotName = SnapshotName String deriving (Eq, Ord, Show)
@@ -999,6 +1034,10 @@ nandExportLabel label
 
 emulatorNandExport :: Emulator -> NandExportLabel -> IO Value
 emulatorNandExport emulator (NandExportLabel label) = Object <$> rpc emulator (object ["command" .= String "nand-export", "label" .= label])
+
+-- | The backup companion's registers and clock counter as @OUTPUT/backup-LABEL.json@; read-only like 'emulatorNandExport'.
+emulatorBackupExport :: Emulator -> NandExportLabel -> IO Value
+emulatorBackupExport emulator (NandExportLabel label) = Object <$> rpc emulator (object ["command" .= String "backup-export", "label" .= label])
 
 -- | Switches POWER OFF and runs to the stock terminal within the instruction budget; the bridge
 -- then admits only reads, @watch-end@, @nand-export@ and @finish@.

@@ -61,7 +61,7 @@ import Data.Word (Word8, Word32, Word64)
 import Data.Int (Int32)
 import Emulation.PreservationObservation (PreservationRanges, checkPreservationRangeCount, preservationRangeList, preservationRanges)
 import Emulation.WatchObservation (ExecutionInterval (..), executionIntervalLabel, Instructions (..), WatchAddress, WatchRange, unionWatchRanges, watchAddress, watchAddressValue, watchRange, watchRangeBounds)
-import EmulatorUsb (CrawlKey, SiteRead (..), KeyPulse (..), KeyTiming (..), ModeDial (..), OutputClockTicks (..), SettleBudget (..), defaultKeyTiming, modeDialName)
+import EmulatorUsb (CrawlKey, SiteRead (..), KeyPulse (..), KeyTiming (..), ModeDial (..), NandExportLabel, OutputClockTicks (..), SettleBudget (..), defaultKeyTiming, modeDialName, nandExportLabel)
 import Numeric (readHex)
 
 data MenuState = MenuState Int Int Int deriving (Eq, Show)
@@ -682,7 +682,13 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- recorded after the last key, and `film_row` is the row whose stored film code the segment
 -- requires after its last key. `key_pulse` gives every key of the segment an explicit hold and
 -- release cap instead of the bridge's per-class default. After the last key, `shutter` runs the bridge's
--- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input.
+-- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input, then
+-- `power_off` switches POWER OFF and runs to the stock terminal within that many instructions; after it the bridge
+-- admits only reads, so it ends the route. `paint` fills `[core, address, bytes, byte]` ranges in that core's view
+-- before the segment's first key, below the core's stack pointer when it lies inside; `core_reads`
+-- `[label, core, address, bytes]` are read in that core's view with `reads`. Last, `export` takes the bridge's
+-- `nand-export` and `backup-export` under that label, with no guest instruction between them: without `power_off` it
+-- is the state a power pull leaves.
 data Segment = Segment
   { segmentPhase :: T.Text
   , segmentModeDial :: Maybe ModeDial
@@ -701,6 +707,10 @@ data Segment = Segment
   , segmentAfOwnership :: Maybe AfOwnershipAction
   , segmentShutter :: Bool
   , segmentIdleAfter :: Maybe Integer
+  , segmentPowerOff :: Maybe Integer
+  , segmentPaint :: [(Int, Word32, Int, Word8)]
+  , segmentCoreReads :: [(String, Int, Word32, Int)]
+  , segmentExport :: Maybe NandExportLabel
   }
 
 instance FromJSON Segment where
@@ -723,7 +733,12 @@ instance FromJSON Segment where
       <*> segment .:? "af_ownership"
       <*> segment .:? "shutter" .!= False
       <*> segment .:? "idle_after"
+      <*> segment .:? "power_off"
+      <*> (mapM coreRange =<< segment .:? "paint" .!= [])
+      <*> (mapM coreWindow =<< segment .:? "core_reads" .!= [])
+      <*> (traverse (either fail pure . nandExportLabel) =<< segment .:? "export")
     unless (all (> 0) (segmentIdleAfter result)) (fail "idle_after must be positive")
+    unless (all (\budget -> budget >= 1 && budget <= 4000000000) (segmentPowerOff result)) (fail "power_off must be 1..4000000000 instructions")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
       (fail "presented-frame cannot combine with a segment key pulse")
     let expectations = segmentReadExpectations result
@@ -744,6 +759,17 @@ instance FromJSON Segment where
       window (label, address, len) = do
         start <- either fail pure (readAddress address)
         pure (label, start, len)
+      fixed address = either fail pure (readAddress address) >>= \parsed -> case parsed of
+        FixedAddress value -> pure value
+        RuntimeSymbol _ _ -> fail "paint and core reads take fixed addresses"
+      coreRange (core, address, len, value) = do
+        unless (core `elem` [0, 1 :: Int] && len > 0) (fail "paint needs core 0 or 1 and a nonempty range")
+        start <- fixed address
+        pure (core, start, len, value)
+      coreWindow (label, core, address, len) = do
+        unless (core `elem` [0, 1 :: Int] && len > 0 && len <= 65536) (fail "core reads need core 0 or 1 and 1..65536 bytes")
+        start <- fixed address
+        pure (label, core, start, len)
 
 readAddress :: T.Text -> Either String ReadAddress
 readAddress address = case T.unpack address of

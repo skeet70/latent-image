@@ -8,7 +8,7 @@ import Data.Aeson (FromJSON (..), Value (..), eitherDecodeStrict', encode, objec
 import Data.Aeson.Types (Parser, parseEither)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (find, nub, sort)
-import Data.Maybe (catMaybes, isJust)
+import Data.Maybe (catMaybes, isJust, isNothing)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import qualified Data.ByteString.Char8 as C
@@ -38,7 +38,7 @@ import Emulation.Symbols (SymbolTable, parseSymbolTable, resolveSymbol)
 import qualified Emulation.Symbols as Symbols
 import Emulation.ComposedUnit
 import Emulation.NoPushSession (noPushFailed, noPushQualified, noPushSessionKind)
-import Emulation.BridgeBoot (BridgeBoot (..), bridgeBootArguments)
+import Emulation.BridgeBoot (BootNand (..), BridgeBoot (..), bridgeBootArguments)
 import Emulation.PresentationSites (PresentationInstruction (..), PresentationSites (..))
 import Emulation.PreservationObservation
 import Emulation.ModalObservation
@@ -205,6 +205,10 @@ data E2ESettings = E2ESettings
   , stackObservation :: Maybe StackObservation
   , resetObservation :: Maybe ResetObservation
   , lzDiagnostics :: LzDiagnostics
+  -- | An SD RAM image the FujiMod bridge swaps in at the ROM handoff of a fresh boot.
+  , sdRamImage :: Maybe FilePath
+  -- | The installed NAND is a committed export with programmed settings, not an adjustment NAND.
+  , committedNand :: Bool
   }
 
 -- | A task stack `[low, high)` the bridge observes from reset, a paint band inside it and the band's paint byte.
@@ -362,12 +366,15 @@ sessionBridge settings python installedMedia adjustmentNand boot output = case (
     require (null (fixedSceneFrame settings)) "the FujiMod RAM-push bridge takes no --fixed-scene-frame"
     require (null (stackObservation settings) || boot == FreshBoot) "a stack observation starts at a fresh boot"
     require (null (resetObservation settings) || boot == FreshBoot) "a reset observation starts at a fresh boot"
+    require (null (sdRamImage settings) || boot == FreshBoot) "an SD RAM image is swapped in at a fresh boot"
+    require (not (committedNand settings) || boot == FreshBoot) "a committed NAND boots fresh"
     pure (fujimodBridge bridge,
       bridgeBootArguments BridgeBoot
         { bootRunDocument = fujimodRunDocument bridge, bootRom = fujimodBootRom bridge, bootDat = installedMedia
-        , bootNand = adjustmentNand, bootOutput = output, bootCheckpoints = checkpointRoot settings
+        , bootNand = (if committedNand settings then CommittedNand else AdjustmentNand) adjustmentNand
+        , bootOutput = output, bootCheckpoints = checkpointRoot settings
         , bootFresh = boot == FreshBoot, bootCard = case card of CardBacked image -> Just image; Cardless -> Nothing
-        , bootPresentation = presentationSites settings }
+        , bootPresentation = presentationSites settings, bootSdRamImage = sdRamImage settings }
         ++ ["--af-prestate-proof" | isJust (afOwnershipPlanFile settings)] ++ attachHoldArguments (attachHold settings)
         ++ ["--capture-ram" | ramCapture settings == CaptureRam]
         ++ maybe [] stackObservationArguments (stackObservation settings)
@@ -503,23 +510,32 @@ d3HookSite = "d3-hook"
 hexBytes :: B.ByteString -> String
 hexBytes = concatMap (\byte -> let digits = showHex byte "" in replicate (2 - length digits) '0' ++ digits) . B.unpack
 
-menuState :: Value -> IO MenuState
+-- | The guest's current menu node, or Nothing when it has none (the bridge's all-null menu: playback, the shooting
+-- screen before any menu opened).
+menuState :: Value -> IO (Maybe MenuState)
 menuState value = either (ioError . userError . ("invalid menu response: " ++)) pure $ parseEither parser value
   where
     parser = withObject "response" $ \response ->
-      response .: "menu" >>= withObject "menu" (\current ->
-        MenuState <$> current .: "menu_id" <*> current .: "setting_id" <*> current .: "cursor")
+      response .: "menu" >>= withObject "menu" (\current -> do
+        identifier <- current .: "menu_id"
+        case identifier of
+          Just menu -> Just <$> (MenuState menu <$> current .: "setting_id" <*> current .: "cursor")
+          Nothing -> do
+            setting <- current .: "setting_id" :: Parser (Maybe Int)
+            cursor <- current .: "cursor" :: Parser (Maybe Int)
+            if setting == Nothing && cursor == Nothing then pure Nothing else fail "a menu state without a menu id")
 -- | A step key of four colon-separated fields (seek or cursor, a key, a target, a press limit) presses
 -- the key until the setting id (seek) or the cursor (cursor) equals the target, at most limit times;
 -- any other key is pressed once. Returns the key presses made and the final state.
-pressStep :: Emulator -> KeyTiming -> String -> IO ([String], MenuState)
+pressStep :: Emulator -> KeyTiming -> String -> IO ([String], Maybe MenuState)
 pressStep emulator timing key = case splitOn ':' key of
   [kind, seekKey, targetText, limit]
     | kind `elem` ["seek", "cursor"], [(target, "")] <- reads targetText, [(bound, "")] <- reads limit ->
     let field (MenuState _ setting cursor) = if kind == "seek" then setting else cursor
         go count pressed = do
           actual <- emulatorKey emulator timing seekKey >>= menuState
-          if field actual == target || count + 1 >= (bound :: Int)
+          reached <- maybe (ioError (userError (key ++ " reached no menu"))) (pure . (== target) . field) actual
+          if reached || count + 1 >= (bound :: Int)
             then pure (reverse (seekKey : pressed), actual)
             else go (count + 1) (seekKey : pressed)
      in go 0 []
@@ -534,20 +550,20 @@ stepKeyTiming :: Maybe KeyPulse -> Step -> KeyTiming
 stepKeyTiming segmentPulse step = KeyTiming (keyTimingPulse timing <|> segmentPulse) (keyTimingSettle timing)
   where timing = stepTiming step
 
-completeStep :: Emulator -> Maybe KeyPulse -> Step -> IO ([String], MenuState)
+completeStep :: Emulator -> Maybe KeyPulse -> Step -> IO ([String], Maybe MenuState)
 completeStep emulator pulse step = case stepCompletion step of
   PacketCompletion -> pressStep emulator (stepKeyTiming pulse step) (stepKey step)
   PresentedFrameCompletion key -> do
     require (pulse == Nothing) "presented-frame cannot override the display-key pulse"
     reply <- emulatorDisplayKey emulator key
     actual <- either (ioError . userError) pure (presentedFrameMenu reply)
-    pure ([Crawl.crawlKeyWire key], actual)
+    pure ([Crawl.crawlKeyWire key], Just actual)
 
 press :: Emulator -> Maybe KeyPulse -> Step -> IO ()
 press emulator pulse step = do
   beforePress emulator step
   (_, actual) <- completeStep emulator pulse step
-  require (actual == stepExpected step)
+  require (actual == Just (stepExpected step))
     ("menu trajectory after " ++ stepKey step ++ ": expected " ++ show (stepExpected step) ++ ", got " ++ show actual)
 
 presses :: Emulator -> Maybe KeyPulse -> [Step] -> IO ()
@@ -565,11 +581,11 @@ observe emulator pulse = mapM $ \step -> do
   let MenuState em es ec = stepExpected step
   beforePress emulator step
   started <- getMonotonicTime
-  (pressed, MenuState am as ac) <- completeStep emulator pulse step
+  (pressed, actual) <- completeStep emulator pulse step
   ended <- getMonotonicTime
   pure (object [ "key" .= stepKey step, "pressed" .= length pressed
-               , "expected" .= [em, es, ec], "actual" .= [am, as, ac]
-               , "matched" .= (MenuState am as ac == stepExpected step), "seconds" .= (ended - started) ])
+               , "expected" .= [em, es, ec], "actual" .= fmap (\(MenuState am as ac) -> [am, as, ac]) actual
+               , "matched" .= (actual == Just (stepExpected step)), "seconds" .= (ended - started) ])
 
 data LensPreparation = FindLensRow | OpenLensSetting | SelectLensOn | CommitLensSetting | CloseLensMenu
   deriving (Show)
@@ -584,7 +600,8 @@ prepareLifecycleCapture output emulator =
             SelectLensOn -> "up"
             CommitLensSetting -> "ok"
             CloseLensMenu -> "back"
-      (pressed,actual@(MenuState menu setting cursor)) <- pressStep emulator defaultKeyTiming key
+      (pressed,found) <- pressStep emulator defaultKeyTiming key
+      actual@(MenuState menu setting cursor) <- maybe (ioError (userError (show step ++ " reached no menu"))) pure found
       let record = object ["step" .= show step,"pressed" .= pressed,"menu" .= [menu,setting,cursor]]
       CaptureJournal.note journal "menu-step" record
       CaptureJournal.synchronizeJournal journal
@@ -2243,6 +2260,10 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
   before <- readIORef (runnerHits runner)
   let beforeCursor = TraceHitCursor before
   forM_ (segmentModeDial segment) $ \position -> emulatorModeDial emulator position
+  painted <- mapM (\(core, address, count, value) -> do
+      reply <- emulatorPaintCoreMemory emulator core address count value
+      pure (object ["label" .= ("paint" :: String), "core" .= core, "address" .= hexAddress address, "bytes" .= count, "reply" .= reply]))
+    (segmentPaint segment)
   (resume, leadingSources) <- case exit of
     Nothing -> pure (beforeCursor, [])
     Just step -> do
@@ -2279,6 +2300,14 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
       emulatorBridgeCommand emulator (object ["command" .= String command])
   forM_ (segmentIdleAfter segment) $ \total ->
     forM_ (chunks total) $ \count -> emulatorIdle emulator (Instructions (fromInteger count))
+  poweredOff <- traverse (emulatorPowerOff emulator . fromInteger) (segmentPowerOff segment)
+  exported <- forM (segmentExport segment) $ \label -> do
+    nand <- emulatorNandExport emulator label
+    case nand of
+      Object fields | KM.lookup "status" fields == Just (String "exported") -> pure ()
+      _ -> stop (segmentPhase segment) ("NAND export refused: " ++ C.unpack (BL.toStrict (encode nand)))
+    backup <- emulatorBackupExport emulator label
+    pure (object ["nand" .= nand, "backup" .= backup])
   captured <- traverse (emulatorCapture emulator) (segmentCapture segment)
   capturedWindows <- mapM (\(label, location, count) -> do
       address <- runnerReadAddress runner location
@@ -2286,9 +2315,13 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
       pure (CapturedRead (segmentPhase segment) label bytes,
         object ["label" .= label, "address" .= hexAddress address, "bytes" .= hexBytes bytes]))
     (segmentReads segment)
+  coreWindows <- mapM (\(label, core, address, count) -> do
+      bytes <- emulatorReadCoreMemory emulator core address count
+      pure (object ["label" .= label, "core" .= core, "address" .= hexAddress address, "bytes" .= hexBytes bytes]))
+    (segmentCoreReads segment)
   previousReads <- readIORef (runnerReads runner)
   observationIndex <- length <$> readIORef (runnerObservations runner)
-  let windows = map snd capturedWindows
+  let windows = map snd capturedWindows ++ painted ++ coreWindows
       checks = [(expectedReadLabel expected, Right (expectedReadBytes expected), Nothing) | expected <- segmentReadExpectations segment]
         ++ [(preservedReadLabel preservation, case
               [capturedReadBytes source | source <- previousReads
@@ -2331,7 +2364,7 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
       format = TraceHitFormat (runnerLrLabels runner) (runnerSpLabels runner) (runnerTraceLabels runner)
       prefix = object
         [ "phase" .= segmentPhase segment, "capture" .= segmentCapture segment
-        , "steps" .= observed, "reads" .= windows ]
+        , "steps" .= observed, "reads" .= windows, "power_off" .= poweredOff, "export" .= exported ]
       spec = ObservationSpec (runnerReceipt runner) ("e2e-observation-" ++ show observationIndex)
         (segmentPhase segment) prefix sources format
   (effects, pending) <- readObservationSources spec (addHitEffect runner) emptyEffects
@@ -2362,7 +2395,8 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
   unless (segmentObserve segment || sort (nub (effectDrawn effects)) == sort (nub (segmentMessages segment))) $
     stop (segmentPhase segment) ("menu messages drawn " ++ show (map hexAddress (sort (nub (effectDrawn effects))))
       ++ ", expected " ++ show (map hexAddress (segmentMessages segment)))
-  emulatorReleaseContext emulator Nothing
+  -- After POWER OFF the bridge admits only reads, so the segment's release context stays set.
+  when (isNothing poweredOff) (emulatorReleaseContext emulator Nothing)
   pure captured
 
 cursorInt :: TraceHitCursor -> Int
@@ -2517,7 +2551,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
       noInstall _ = pure (Nothing, ())
       limit = either error id (watchLimit 65536)
       guarded = maybe [] composedGuarded composed
-      writers = maybe stockSettingsWriters composedSettingsWriters composed
+      writers = stockPlaybackSettingsWriters ++ maybe stockSettingsWriters composedSettingsWriters composed
       watchedBodies = guarded ++ [modalStockBody]
       watchedFetches = watchedBodies ++ concatMap reloadSiteRanges stockSettingsReloads
       resolveName name = case composed of
