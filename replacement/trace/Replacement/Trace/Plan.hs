@@ -4,7 +4,7 @@
 module Replacement.Trace.Plan
   ( Role (..), Window (..), PlanScope (..)
   , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress, task1StackLowAddress, task1StackLowBytes, task1StackFill
-  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, lensWindows
+  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, optionalHaltSymbols, lensWindows, autoPowerOffCells
   , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
   , modalActionPointers, modalActionTables
   , planWindows, resumePlan, renderPlan, parsePlan
@@ -125,9 +125,18 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
     join run rest = run : rest
 
 data Role
-  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
+  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
+
+-- | The 30 s auto power-off override's inputs, each read as its word: the override is armed when
+-- [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1 (FUN_00d0bf78, exact C at x70view
+-- c44204c8c1 tu_00d0b9d0.c:206; HaltReach): name, word address, purpose.
+autoPowerOffCells :: [(String, Word32, String)]
+autoPowerOffCells =
+  [ ("0x956b8c", 0x00956b8c, "auto power-off override input word 0x956b8c (armed when 1; FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206; HaltReach)")
+  , ("0x9500ec", 0x009500ec, "auto power-off override input word 0x9500ec (armed when 3; FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206; HaltReach)")
+  , ("0x96b465", 0x0096b464, "auto power-off override input byte 0x96b465, read as the word 0x96b464 (armed when not 1; FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206; HaltReach)") ]
 
 -- | What the S1 lens interlock and its inputs saw (C1Lens lens-predicate.md; x70view c44204c8c1):
 -- name, address, bytes, purpose.
@@ -156,6 +165,13 @@ haltSymbols =
   , ("XM1_SACLAC_SELECTION_HALT", "halted flag and unknown sender (replacement/saclac/root/src/selection_halt.rs)")
   , ("rb_render_frame_record", "RBFR frame record, layout 1 (replacement/render_adapter/README.md)") ]
 
+-- | Terminal words the plan reads when the image defines them (agent/HaltPark), ahead of the halt
+-- records.
+optionalHaltSymbols :: [(String, String)]
+optionalHaltSymbols =
+  [ ("rb_unit_terminal", "one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (HaltPark)")
+  , ("rb_unit_terminal_mark", "per core the running task record pointer of the last task that entered the terminal path, never cleared; 0 = none (HaltPark)") ]
+
 data Region = Region Role Word32 Int String
 
 regions :: PlanScope -> [F.Symbol] -> Either String [Region]
@@ -168,6 +184,8 @@ regions scope symbols = do
     symbol <- F.lookupSymbol symbols name
     when (F.symbolSize symbol == 0) (Left (name ++ " has no size"))
     pure (Region (HaltRecord name) (F.symbolAddress symbol) (fromIntegral (F.symbolSize symbol)) (name ++ ": " ++ evidence))
+  let terminal = [ Region (HaltRecord name) (F.symbolAddress symbol) (fromIntegral (F.symbolSize symbol)) (name ++ ": " ++ evidence)
+                 | (name, evidence) <- optionalHaltSymbols, Right symbol <- [F.lookupSymbol symbols name], F.symbolSize symbol > 0 ]
   let alias = uncachedAlias (F.symbolAddress trace)
       at offset = alias + fromIntegral offset
       perCore role offset bytes what = [Region (role core) (at (offset core)) bytes ("XM1_TRACE core " ++ show core ++ " " ++ what ++ viaAlias) | core <- [0 .. coreCount - 1]]
@@ -178,10 +196,11 @@ regions scope symbols = do
     , Region Refusals (at refusalCountsOffset) refusalRegionBytes ("XM1_TRACE refusal area: claimed and dropped counts, then per core 48 slots of each refusal site's first 4 records" ++ viaAlias)
     , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride + 4 * markStride) ("XM1_TRACE per-core CPU exception records and the stack marks (handler stacks, task 43, menu engine)" ++ viaAlias)
     , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack [0xa4b200, 0xa4be00), its low 1,024 B kept for stock callees, patterned 0x01: tripwire, read at every stop (HandlerStack, task record)" ]
-    ++ halts
+    ++ terminal ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]
+    ++ [Region (AutoPowerOff name) address 4 purpose | (name, address, purpose) <- autoPowerOffCells]
     ++ perCore Counters counterOffset (counterCapacity * 4) "counter table: direct-call stubs 0..191, bank service bodies 192..383, owned 384..511"
     ++ [Region Census (at censusOffset) (coreCount * censusWords * 4) ("XM1_TRACE dispatch census, core 0 then core 1, 7104 bits each: saclac and modal table entries owned dispatchers entered" ++ viaAlias)]
     ++ perCore KeepFirst keepOffset (keepCapacity * recordBytes) "keep-first ring"
@@ -220,17 +239,19 @@ hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = 
 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
 -- preceded by the trace header group, the refusal area, the exception records, task 1's stack low
--- end, the heap break, the first keep-first window of each core (the initialisation records) and
--- the boot log, which bracket this capture's rings, tie it to the earlier boot and give every stop
--- its tripwire and heap reads. Windows keep their indices in the full plan; `renderPlan` numbers
--- them by position.
+-- end, the heap break, the auto power-off override's cells, the first keep-first window of each
+-- core (the initialisation records) and the boot log, which bracket this capture's rings, tie it to
+-- the earlier boot and give every stop its tripwire, heap and override reads. Windows keep their
+-- indices in the full plan; `renderPlan` numbers them by position.
 resumePlan :: Int -> [Window] -> Either String [Window]
 resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
-      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak]] ++ firstOf BootLog
+      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak] || isAutoPowerOff (windowRole w)] ++ firstOf BootLog
         ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
+  where
+    isAutoPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
 
 renderPlan :: [Window] -> B.ByteString
 renderPlan windows = L.toStrict (encode (object ["windows" .= zipWith window [0 :: Int ..] windows])) <> "\n"

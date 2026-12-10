@@ -87,14 +87,15 @@ compareRuns emulator body = object
   , "boot_steps" .= paired (bootSteps . runBootStamps) (\(h, a, b) -> ["half" .= h, "from" .= hex8 a, "to" .= hex8 b])
   , "boot_counter" .= ("raw counts of the counter at 0xfff91000 that stock boot record 1's logger stamps; its rate is not established" :: String)
   , "census" .= case (runCensus emulator, runCensus body) of
-      (Just e, Just b) -> object ["only_body" .= censusOnly b e, "only_emulator" .= censusOnly e b]
-      (e, b) -> object ["unread" .= ([ "emulator" :: String | isNothing e] ++ ["body" | isNothing b])]
+      (Just e, Just b) -> object ["only_body" .= censusOnly b e, "only_emulator" .= censusOnly e b, "note" .= censusReadNote]
+      (e, b) -> object ["unread" .= ([ "emulator" :: String | isNothing e] ++ ["body" | isNothing b]), "note" .= censusReadNote]
   ]
   where
     censusOnly side other =
       let seen = S.fromList (map censusEntry other)
       in [ object [ "entry" .= censusEntry c, "set" .= censusSet c, "table" .= censusTable c, "index" .= censusIndex c
-                  , "word" .= (hex8 <$> censusWord c), "function" .= censusFunction c, "cores" .= map censusCore cs ]
+                  , "word" .= (hex8 <$> censusWord c), "function" .= censusFunction c, "cores" .= map censusCore cs
+                  , "expected_during_reads" .= censusDuringReads c ]
          | cs@(c : _) <- M.elems (M.fromListWith (flip (++)) [(censusEntry x, [x]) | x <- side]), not (S.member (censusEntry c) seen) ]
     paired :: Ord k => (Run -> [(k, Word32)]) -> (k -> [Pair]) -> [Value]
     paired rows label =

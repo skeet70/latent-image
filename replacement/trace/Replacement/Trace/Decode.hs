@@ -9,12 +9,13 @@ module Replacement.Trace.Decode
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
   , BootStamp (..), bootStamps, bootStages, bootSteps
-  , decodeSources, decodedJson, hex8
+  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads
   ) where
 
 import Control.Monad (forM, forM_, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.Key as K
+import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Pair)
 import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import Data.Functor ((<&>))
@@ -275,7 +276,7 @@ decodedJson d = object $
   , "window_sources" .= [ object ["capture" .= k, "stop" .= (decodedStopNames d !! k), "first" .= a, "last" .= b]
                         | (k, a, b) <- runs (M.toAscList (decodedSources d)) ]
   , "events" .= decodedEvents d, "counters" .= decodedCounters d, "gaps" .= decodedGaps d
-  , "census" .= decodedCensus d ]
+  , "census" .= decodedCensus d, "census_note" .= censusReadNote ]
   ++ decodedRest d
   where
     runs ((i, k) : rest) = go k i i rest
@@ -428,6 +429,42 @@ decodeSources resolution symbols image windows pass sources = do
         bytes <- whole (HaltRecord name)
         pure (object ["symbol" .= name, "address" .= hex8 (F.symbolAddress symbol), "words" .= wordsOf bytes])
       wordsOf b = [hex8 (word32At b i) | i <- [0, 4 .. B.length b - 4]]
+      -- Each core's panic record of the latest stop: the first panic (the cause) and the count.
+      panicRecords = maybe [] (\(_, bytes) -> [p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic]) (headerOf merged)
+      panicsJson = [ panicJson resolution p `withFields` ["ring_records" .= length [() | e <- allEvents, eventCore e == fromIntegral (panicCore p), eventKind e == "panic"]]
+                   | p <- panicRecords ]
+      withFields (Object o) extra = Object (o <> KM.fromList extra)
+      withFields v _ = v
+      -- Base's unit halt record (HaltPark's keep-first layout): RBHL, then the first halt's entry,
+      -- class, argument and caller lr (entry written last, nonzero once halted), then at +20 the
+      -- count of later halts; a 20-byte record has no count.
+      unitHalt = whole (HaltRecord "rb_unit_halt_record") >>= \b -> if B.length b < 20 then Nothing else
+        let w i = word32At b (4 * i)
+            halted = w 1 /= 0
+            later = if B.length b >= 24 then Just (w 5) else Nothing
+        in Just (halted, later, object
+          [ "magic_ok" .= (w 0 == 0x4c484252), "halted" .= halted
+          , "cause" .= (if halted then Just (object ["entry" .= w 1, "class" .= w 2, "argument" .= hex8 (w 3), "caller_lr" .= code resolution (w 4)]) else Nothing)
+          , "later_halts" .= later
+          , "layout" .= (if isJust later then "keep-first: the first halt's words, then the count of later halts at +20" else "20 bytes, no count of later halts" :: String) ])
+      terminalWord = flip word32At 0 <$> whole (HaltRecord "rb_unit_terminal")
+      terminalMark = whole (HaltRecord "rb_unit_terminal_mark") >>= \b -> if B.length b < 4 * coreCount then Nothing else Just [word32At b (4 * core) | core <- [0 .. coreCount - 1]]
+      lane t core = (t `shiftR` (8 * core)) .&. 0xff
+      -- The 30 s auto power-off override (FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206):
+      -- armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1.
+      powerOffIn c = do
+        let cell name = flip word32At 0 <$> wholeIn windows c (AutoPowerOff name)
+        a <- cell "0x956b8c"
+        b <- cell "0x9500ec"
+        byte <- (\w -> (w `shiftR` 8) .&. 0xff) <$> cell "0x96b465"
+        pure (a, b, byte, a == 1 && b == 3 && byte /= 1)
+      powerOffState armed = if armed then "30 s auto power-off override ARMED" else "disarmed" :: String
+      powerOffFields (a, b, byte, armed) = ["read" .= True, "0x956b8c" .= hex8 a, "0x9500ec" .= hex8 b, "0x96b465" .= byte, "armed" .= armed, "state" .= powerOffState armed]
+      powerOffStops = [(k, s, powerOffIn (chosen s)) | (k, s) <- numbered]
+      powerOffJson = object
+        ( maybe ["read" .= False] powerOffFields (powerOffIn merged)
+          ++ [ "stops" .= [object (["stop" .= k, "directory" .= sourceDirectory s] ++ maybe ["read" .= False] powerOffFields cells) | (k, s, cells) <- powerOffStops]
+             , "meaning" .= ("the 30 s auto power-off override is armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1 (FUN_00d0bf78, exact C at x70view c44204c8c1 tu_00d0b9d0.c:206; HaltReach); a warning, not UNEXPECTED; the top-level values are the latest stop's" :: String) ] )
       lens = [(name, whole (Lens name)) | (name, _, _, _) <- lensWindows]
       lensWord name = lookup name lens >>= fmap (`word32At` 0)
       flag = flip word32At 0 <$> whole Flag
@@ -614,7 +651,25 @@ decodeSources resolution symbols image windows pass sources = do
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
                | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
             ++ [lensSeenText | lensSeen]
-            ++ map stackAlert stackTouched)
+            ++ map stackAlert stackTouched
+            ++ [ "WARNING at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): 30 s auto power-off override ARMED" | (k, s, Just (_, _, _, True)) <- powerOffStops ]
+            ++ [ "PANIC on core " ++ show (panicCore p) ++ ": first at pc " ++ hex8 (panicPc p) ++ " (the cause), " ++ show (max 1 (panicCount p) - 1) ++ " later panic(s)"
+               | p <- panicRecords ]
+            ++ [ "UNIT HALT: entry " ++ show entry ++ " class " ++ show cls ++ " (the cause)" ++ maybe "" (\n -> ", " ++ show n ++ " later halt(s)") later
+               | Just (True, later, _) <- [unitHalt], Just b <- [whole (HaltRecord "rb_unit_halt_record")], let entry = word32At b 4; cls = word32At b 8 ])
+        , "panics" .= object
+            [ "cores" .= panicsJson
+            , "meaning" .= ("each core's first panic (the cause, kept: later panics leave the record as it is) and the count of every panic; later_panics followed it, the first 8 of them also as panic ring records" :: String) ]
+        , "unit_halt" .= fmap (\(_, _, v) -> v) unitHalt
+        , "auto_power_off" .= powerOffJson
+        , "terminal" .= (if isNothing terminalWord && isNothing terminalMark then Nothing else Just (object
+            [ "word" .= (hex8 <$> terminalWord)
+            , "cores" .= [ object
+                [ "core" .= core, "terminal" .= ((/= 0) . (`lane` core) <$> terminalWord), "lane" .= ((`lane` core) <$> terminalWord)
+                , "mark_task_record" .= (hex8 . (!! core) <$> terminalMark) ]
+              | core <- [0 .. coreCount - 1] ]
+            , "terminal_cores" .= [core | Just t <- [terminalWord], core <- [0 .. coreCount - 1], lane t core /= 0]
+            , "meaning" .= ("rb_unit_terminal: one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (the halt or panic record says which); rb_unit_terminal_mark: per core the running task's record pointer (kernel word 0x40054760 core 0, 0x400e4720 core 1) of the last task that entered it, never cleared, 0 = none" :: String) ]))
         , "task1_stack_low" .= stackJson
         , "lens_seen" .= object
             [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals
@@ -672,7 +727,7 @@ decodeSources resolution symbols image windows pass sources = do
             , "stops" .= [ object ["stop" .= k, "directory" .= sourceDirectory s, "break" .= (hex8 <$> b), "margin" .= (b >>= marginOf)]
                          | (k, s) <- numbered, let b = breakIn (chosen s) ]
             , "meaning" .= ("the general heap's break word 0x00829a08 (runtime_extend_heap_break, xm1_saclac_heap_extend) at each stop and merged (latest); margin = image base (__fixed_body_start - 32, the fixed image's load address and the heap's ceiling) - break" :: String) ]
-        , "halt_records" .= mapMaybe (haltWords . fst) haltSymbols
+        , "halt_records" .= mapMaybe (haltWords . fst) (optionalHaltSymbols ++ haltSymbols)
         , "trace" .= traceJson
         , "boot_log" .= object
             [ "route" .= route
@@ -722,6 +777,15 @@ decodeSources resolution symbols image windows pass sources = do
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
+
+-- | Modal controllers 0 and 74 run in reaction to the read itself: about one task-37 notification
+-- per 4 read-ram requests makes task 1 dispatch controller 0's action 97 (ui_m0_action_97), which
+-- dispatches controller 74 twice; the same in stock, base and C1.
+censusDuringReads :: CensusEntry -> Bool
+censusDuringReads c = censusSet c == "modal-action" && censusTable c `elem` [0, 74]
+
+censusReadNote :: String
+censusReadNote = "modal controllers 0 and 74 are expected at every stop with a read: stock's own reaction to USB read traffic (about one task-37 notification per 4 read requests makes task 1 dispatch controller 0's action 97, ui_m0_action_97, which dispatches controller 74 twice), the same in stock, base and C1; expected_during_reads marks them"
 
 -- | A census bit's set, table (saclac machine or modal controller), index in that table and the
 -- base-pointer array naming the table.
@@ -819,10 +883,14 @@ stageJson rows = [object ["half" .= h, "stage" .= hex8 s, "counts" .= n] | ((h, 
 stepJson :: [((Int, Word32, Word32), Word32)] -> [Value]
 stepJson rows = [object ["half" .= h, "from" .= hex8 a, "to" .= hex8 b, "counts" .= n] | ((h, a, b), n) <- rows]
 
+-- | A core's panic record: the first panic (the cause, never overwritten) and the count of every
+-- panic, so `later_panics` followed it.
 panicJson :: Resolution -> PanicRecord -> Value
 panicJson resolution p = object
-  [ "core" .= panicCore p, "count" .= panicCount p, "clock" .= panicClock p, "task" .= panicTask p
-  , "pc" .= code resolution (panicPc p), "lr" .= code resolution (panicLr p), "location" .= hex8 (panicLocation p) ]
+  [ "core" .= panicCore p, "count" .= panicCount p, "later_panics" .= (max 1 (panicCount p) - 1)
+  , "cause" .= object
+      [ "clock" .= panicClock p, "task" .= panicTask p, "pc" .= code resolution (panicPc p), "lr" .= code resolution (panicLr p)
+      , "location" .= hex8 (panicLocation p) ] ]
 
 -- | One core's exception record and its hook's state.
 exceptionJson :: Resolution -> Int -> ExceptionRecord -> Value
