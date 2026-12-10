@@ -31,9 +31,9 @@ image=$(pick "saclac-image$suffix.elf"); image=${image%.elf}
 sections=$(pick "saclac-image$suffix.sections")
 first=$(pick first-stage-fixed-image.bin); first=${first%.bin}
 mkdir -p "$O/scratch" "$O/platform-inputs"
-# -c1-panic-sleep (never shipped) panics inside the park that every panic reaches, so the owned-stack check refuses
-# its recursion by construction; for that one control the refusal is kept in bank-stack.txt and staging goes on
-# (its bound: bank-contents.json). Every other image stops here on a refusal.
+# -c1-panic-sleep (never shipped) panics inside the park that every panic reaches, so the stack checks below refuse
+# its recursion by construction; for that one control each refusal is kept in its receipt and staging goes on
+# (its bound: bank-contents.json). Every other image stops at a refusal.
 TEST_TMPDIR="$O/scratch" TEST_UNDECLARED_OUTPUTS_DIR="$XM1_RUN_RESULT" replacement/saclac/bank-stack-test.sh \
   "$(pick saclac-extents)" "$(pick check-fixed-image)" "$(pick file-service-stage)" "$(pick bank-allowlist.json)" "$CARRIERS" \
   "$image.elf" "$image.bin" "$image.symbols" "$image.disasm" "$sections" > "$XM1_RUN_RESULT/bank-stack.txt" 2>&1 \
@@ -41,9 +41,9 @@ TEST_TMPDIR="$O/scratch" TEST_UNDECLARED_OUTPUTS_DIR="$XM1_RUN_RESULT" replaceme
 platform_stack=$(pick "task43-platform-stack$suffix.json")
 {
   echo "== menu engine stack with the interrupt overhead (engine-stack-gate-tests)"
-  "$(pick engine-stack-gate)" "$image.elf" "$(pick "engine-stack$suffix.json")" "$platform_stack"
+  "$(pick engine-stack-gate)" "$image.elf" "$(pick "engine-stack$suffix.json")" "$platform_stack" || [[ $suffix == -c1-panic-sleep ]]
   echo "== task 1 and the render unit's rows (render-unit-stack-tests)"
-  "$(pick render-unit-stack)" "$image.elf"
+  "$(pick render-unit-stack)" "$image.elf" || [[ $suffix == -c1-panic-sleep ]]
 } > "$XM1_RUN_RESULT/stack-gates.txt" 2>&1
 cp "$platform_stack" "$XM1_RUN_RESULT/"
 rm -rf "$O/scratch"; mkdir -p "$O/scratch"
