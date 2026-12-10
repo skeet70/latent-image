@@ -3,7 +3,7 @@
 -- symbols (the fixed-image stager's input), ordered by value because a body read can stop partway.
 module Replacement.Trace.Plan
   ( Role (..), Window (..), PlanScope (..)
-  , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress, task1StackLowAddress, task1StackLowBytes
+  , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress, task1StackLowAddress, task1StackLowBytes, task1StackFill
   , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, lensWindows
   , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
   , modalActionPointers, modalActionTables
@@ -35,12 +35,20 @@ bootLogAddress = 0x400a0040
 bootLogControlAddress = 0x400042e4
 logStoreAddress = 0x400a0800
 tickAddress = 0x400c0800
--- | The low end of task 1's stack, kept for stock callees: a tripwire read at every stop
--- (HandlerStack, from task 1's task record; tentative bounds [0xa4b200, 0xa4b600)).
+-- | The low end of task 1's stack, kept for stock callees: a tripwire read at every stop. Task 1's
+-- stack in the composed images is [0xa4b200, 0xa4be00) (stock [0xa4c200, 0xa4ce00); the composed
+-- images add task 0x1a's stack above it), from kernel0's g_task_definitions[0] (0x4005beac) and
+-- the kernel_create_task request (id 1, entry 0x00c22f60); fixed per image build (HandlerStack,
+-- -c1 ec024d8f4). Below it lies task 0x50's stack, whose top frames are live.
 task1StackLowAddress = 0x00a4b200
 
 task1StackLowBytes :: Int
 task1StackLowBytes = 0x400
+
+-- | Every task stack is patterned with its task id byte before kernel_create_task: task 1's with
+-- 0x01 (HandlerStack).
+task1StackFill :: Word32
+task1StackFill = 0x01010101
 
 bootLogBytes, logStoreHeaderBytes, logStoreBytes :: Int
 bootLogBytes = 0xa0
@@ -169,7 +177,7 @@ regions scope symbols = do
     , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias)
     , Region Refusals (at refusalCountsOffset) refusalRegionBytes ("XM1_TRACE refusal area: claimed and dropped counts, then per core 48 slots of each refusal site's first 4 records" ++ viaAlias)
     , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride + 4 * markStride) ("XM1_TRACE per-core CPU exception records and the stack marks (handler stacks, task 43, menu engine)" ++ viaAlias)
-    , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack, its low 1,024 B kept for stock callees: tripwire, read at every stop (HandlerStack; bounds tentative)" ]
+    , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack [0xa4b200, 0xa4be00), its low 1,024 B kept for stock callees, patterned 0x01: tripwire, read at every stop (HandlerStack, task record)" ]
     ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
