@@ -1,13 +1,16 @@
 -- | The schema-1 `XM1_TRACE` structure of `replacement/trace/src/lib.rs`, as bytes.
 module Replacement.Trace.Layout
-  ( traceMagic, panicMagic, traceSchema, traceBytes, recordBytes, coreCount
+  ( traceMagic, panicMagic, exceptionMagic, traceSchema, traceBytes, recordBytes, coreCount
   , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
+  , exceptionOffset, exceptionStride, marksOffset, markStride, handlerStackBytes, handlerAlertBytes
+  , refusalCountsOffset, refusalOffset, refusalSlots, refusalStride, refusalBudget, refusalRegionBytes
   , siteBudget
-  , Header (..), Status (..), PanicRecord (..), Record (..)
-  , parseHeader, parseStatuses, parsePanics, parseRecord
-  , Kind (..), kindFromByte, kindName
+  , Header (..), Status (..), PanicRecord (..), ExceptionRecord (..), StackMark (..), Record (..), RefusalCounts (..)
+  , parseHeader, parseStatuses, parsePanics, parseExceptions, parseMarks, markName, parseRecord, parseRefusalCounts
+  , isRefusalClass
+  , Kind (..), kindFromByte, kindName, exceptionTypeName
   , lapOf, wrappingAccepted, counterName
   , word32At, word16At
   ) where
@@ -16,13 +19,14 @@ import Data.Bits (shiftL, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.Word (Word8, Word16, Word32)
 
-traceMagic, panicMagic, traceSchema :: Word32
+traceMagic, panicMagic, exceptionMagic, traceSchema :: Word32
 traceMagic = 0x52544d58
 panicMagic = 0x4e504d58
+exceptionMagic = 0x58454d58
 traceSchema = 1
 
 traceBytes, recordBytes, coreCount, keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase :: Int
-traceBytes = 0x6840
+traceBytes = 0x6f00
 recordBytes = 16
 coreCount = 2
 keepCapacity = 384
@@ -58,9 +62,60 @@ censusModalBase = 961
 censusBits = 7104
 censusWords = (censusBits + 31) `div` 32
 
+-- | Per-core CPU exception records (`ExceptionRecord`), core 0 first.
+exceptionOffset, exceptionStride :: Int
+exceptionOffset = 0x6830
+exceptionStride = 0x40
+
+-- | Stack marks (`mark` in lib.rs), 16 bytes each: core 0's and core 1's IRQ handler stacks, task
+-- 43's stack, the menu engine's.
+marksOffset, markStride, handlerStackBytes, handlerAlertBytes :: Int
+marksOffset = 0x68b0
+markStride = 0x10
+-- | `[0x70001000, 0x70002000)` per core.
+handlerStackBytes = 0x1000
+-- | The checklist's stop: a handler high-water above this at any read ends the session.
+handlerAlertBytes = 3072
+
+data StackMark = StackMark { markUsed, markScans, markClock, markState :: Word32 } deriving (Eq, Show)
+
+parseMarks :: B.ByteString -> [StackMark]
+parseMarks bytes = [StackMark (w 0) (w 1) (w 2) (w 3) | i <- [0 .. 3], let w k = word32At bytes (i * markStride + 4 * k)]
+
+markName :: Int -> String
+markName i = case i of
+  0 -> "handler-core0"
+  1 -> "handler-core1"
+  2 -> "task43"
+  _ -> "menu-engine"
 -- | Records per budgeted site, core and boot that reach the rings (`SITE_BUDGET`).
 siteBudget :: Word32
 siteBudget = 8
+
+-- | The refusal area (`keep_refusals` in lib.rs): at `refusalCountsOffset` each core's claimed
+-- count then each core's dropped count, at `refusalOffset` per core `refusalSlots` records; the
+-- committed count is the status block's word +0x3c. It keeps the first `refusalBudget` records of
+-- each refusal site per core and boot.
+refusalCountsOffset, refusalOffset, refusalSlots, refusalStride, refusalRegionBytes :: Int
+refusalCountsOffset = 0x68f0
+refusalOffset = 0x6900
+refusalSlots = 48
+refusalStride = refusalSlots * recordBytes
+refusalRegionBytes = refusalOffset - refusalCountsOffset + coreCount * refusalStride
+
+refusalBudget :: Int
+refusalBudget = 4
+
+data RefusalCounts = RefusalCounts { refusalClaimed, refusalDropped :: Word32 } deriving (Eq, Show)
+
+-- | Both cores' claimed and dropped counts from the area's first 16 bytes.
+parseRefusalCounts :: B.ByteString -> [RefusalCounts]
+parseRefusalCounts bytes = [RefusalCounts (word32At bytes (4 * core)) (word32At bytes (4 * (coreCount + core))) | core <- [0 .. coreCount - 1]]
+
+-- | Kinds the crate copies to the refusal area (`refusal_class`); a budgeted site's records of any
+-- kind go there too.
+isRefusalClass :: Kind -> Bool
+isRefusalClass kind = kind `elem` [PeerRefused, PersistRefused, Halt, HeapRefusal, CompletionTimeout, StorageUntrusted, Exception]
 
 -- | The bit-30 view the crate writes through (MPU region 1 on both cores:
 -- E-XM1-MPU-BOOT-RECORD-150, E-XM1-MPU-CORE1-REGION1-150).
@@ -102,13 +157,13 @@ parseHeader bytes = do
 
 data Status = Status
   { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls, censusRejected
-  , storageUntrusted, storageSite, storageCommand, storageDetail, storageClock :: Word32 }
+  , storageUntrusted, storageSite, storageCommand, storageDetail, storageClock, refusalCommitted :: Word32 }
   deriving (Eq, Show)
 
 -- | Both cores' status blocks from 0x80 bytes.
 parseStatuses :: B.ByteString -> [Status]
 parseStatuses bytes =
-  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14)
+  [ Status (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14) (w 15)
   | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * statusStride + 4 * i) ]
 
 data PanicRecord = PanicRecord
@@ -120,6 +175,29 @@ parsePanics bytes =
   [ PanicRecord (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7)
   | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * panicStride + 4 * i) ]
 
+-- | A core's first CPU exception that reached stock's dispatcher, the count of every one, and the
+-- hook's state (`ExceptionRecord` in replacement/trace/src/lib.rs).
+data ExceptionRecord = ExceptionRecord
+  { exceptionMagicWord, exceptionCount, exceptionClock, exceptionType, exceptionPc, exceptionLr, exceptionSp
+  , exceptionSpsr, exceptionFsr, exceptionFar, exceptionInstruction, exceptionCpsr, exceptionHook, exceptionActive
+  , exceptionSkipped, exceptionInstalled :: Word32 }
+  deriving (Eq, Show)
+
+parseExceptions :: B.ByteString -> [ExceptionRecord]
+parseExceptions bytes =
+  [ ExceptionRecord (w 0) (w 1) (w 2) (w 3) (w 4) (w 5) (w 6) (w 7) (w 8) (w 9) (w 10) (w 11) (w 12) (w 13) (w 14) (w 15)
+  | core <- [0 .. coreCount - 1], let w i = word32At bytes (core * exceptionStride + 4 * i) ]
+
+-- | The `type` stock's exception dispatcher was entered with (`exception` in lib.rs).
+exceptionTypeName :: Word32 -> String
+exceptionTypeName kind = case kind of
+  1 -> "undefined-instruction"
+  2 -> "svc-report"
+  3 -> "prefetch-abort"
+  4 -> "data-abort"
+  5 -> "reserved-vector"
+  _ -> "type " ++ show kind
+
 data Record = Record
   { recordClock :: Word32, recordSite :: Word16, recordKindByte :: Word8, recordContext :: Word8
   , recordWord0, recordWord1 :: Word32
@@ -130,12 +208,12 @@ parseRecord bytes = Record (word32At bytes 0) (word16At bytes 4) (B.index bytes 
 
 data Kind
   = RetainedEnter | RetainedReturn | PeerPost | PeerRefused | PersistRefused | Halt | HeapRefusal | Panic
-  | CompletionTimeout | Milestone | KernelPost | StorageUntrusted
+  | CompletionTimeout | Milestone | KernelPost | StorageUntrusted | Exception
   deriving (Eq, Ord, Show, Enum, Bounded)
 
 kindFromByte :: Word8 -> Maybe Kind
 kindFromByte byte
-  | byte >= 1 && byte <= 12 = Just (toEnum (fromIntegral byte - 1))
+  | byte >= 1 && byte <= 13 = Just (toEnum (fromIntegral byte - 1))
   | otherwise = Nothing
 
 kindName :: Kind -> String
@@ -152,6 +230,7 @@ kindName kind = case kind of
   Milestone -> "milestone"
   KernelPost -> "kernel-post"
   StorageUntrusted -> "storage-untrusted"
+  Exception -> "exception"
 
 lapOf :: Integer -> Word8
 lapOf index = fromIntegral ((index `div` fromIntegral wrapCapacity) .&. 1)

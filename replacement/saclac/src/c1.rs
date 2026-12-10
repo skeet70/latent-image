@@ -49,6 +49,13 @@ const TICK: u32 = 0x400c_0800;
 #[no_mangle]
 pub fn xm1_trace_read_clock() -> u32 { unsafe { read_volatile(TICK as *const u32) } }
 
+/// The kernel tick at or after which the terminal-event controls (`-c1-panic-task`, `-c1-fault`;
+/// never shipped) fire: on scenario v3 the `-c1` e2e boot attaches near tick 560 and its first stop,
+/// two seconds later, reads tick 760, so the event falls about 1.2 s after that stop, well after
+/// first idle. `display_scanout`'s `-c1-panic-handler` control uses the same tick.
+#[cfg(any(xm1_c1_panic_task, xm1_c1_fault_control))]
+pub const TERMINAL_EVENT_TICK: u32 = 880;
+
 extern "C" {
     static rb_unit_halt_record: [u32; 5];
     static rb_heap_halt_record: [u32; 3];
@@ -75,7 +82,28 @@ pub fn xm1_trace_config() -> xm1_trace::Config<'static> {
         build_id: unsafe { read_volatile((xm1_fixed_image_layout::IMAGE_BASE + 0x10) as *const u32) },
         clock: xm1_trace::ClockProvenance { source: u32::from_le_bytes(*b"TK0W"), hz: 100, modulus: 0 },
         halt_records: halts,
+        // Task 43's stack: its base word (0 until allocated), 0x8000 bytes, which stock's task
+        // wrapper fills with the task id byte (`driver::check_stack_paint`).
+        task43_stack: xm1_trace::PaintedStack {
+            base: crate::task_stack::STACK.as_ptr() as u32,
+            indirect: true,
+            bytes: crate::task_stack::STACK_BYTES,
+            paint: 0x2b2b_2b2b,
+        },
+        // The menu engine's stack, painted with RB_MENU_ENGINE_STACK_PAINT by its section fill
+        // (replacement/menu_engine/adapter/entry.S).
+        menu_engine_stack: xm1_trace::PaintedStack {
+            base: addr_of!(__rb_menu_engine_stack_bottom) as u32,
+            indirect: false,
+            bytes: addr_of!(__rb_menu_engine_stack_top) as u32 - addr_of!(__rb_menu_engine_stack_bottom) as u32,
+            paint: 0xa5c3_c3a5,
+        },
     }
+}
+
+extern "C" {
+    static __rb_menu_engine_stack_bottom: u8;
+    static __rb_menu_engine_stack_top: u8;
 }
 
 /// The panic record for the bank's panic handler, which lives in `record_store` (a `no_builtins`

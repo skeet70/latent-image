@@ -142,6 +142,7 @@ parseHit raw = case raw of
     r3 <- word "r3" fields
     lr <- optionalWord "lr" fields
     sp <- optionalWord "sp" fields
+    cpsr <- optionalWord "cpsr" fields
     memory <- case KM.lookup "memory" fields of
       Nothing -> pure []
       Just (Array entries) -> mapM (bytesOf . textValue) (foldr (:) [] entries)
@@ -150,7 +151,7 @@ parseHit raw = case raw of
       Nothing -> pure Nothing
       Just (Number n) -> pure (Just (ProvenanceSequence (truncate n)))
       _ -> error "provenance sequence is not a number"
-    pure (TraceHit site core instructions r0 r1 r2 r3 lr sp memory provenance)
+    pure (TraceHit site core instructions r0 r1 r2 r3 lr sp cpsr memory provenance)
   _ -> error "trace hit is not an object"
  where
   text name fields = case KM.lookup (K.fromString name) fields of

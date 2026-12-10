@@ -21,7 +21,7 @@ const COMMAND_FLAGS: StockAddress = StockAddress(0x169cf24);
 const FAULT: u32 = 0xf46c20;
 
 /// The cyclic wake post 0x3b4b.
-#[cfg(saclac_wrong_driver_playback)]
+#[cfg(any(saclac_wrong_driver_playback, xm1_c1))]
 const CYCLIC_WAKE: u32 = 0x4b;
 /// Above the 81 receives the boot leaves and below the playback window's 143.
 #[cfg(saclac_wrong_driver_playback)]
@@ -96,10 +96,47 @@ impl crate::driver::Ports for DriverPorts {
                 return;
             }
         }
-        xm1_saclac_router(event.code(), u32::MAX);
+        #[cfg(any(xm1_c1_panic_task, xm1_c1_fault_control))]
+        if event.code() == CYCLIC_WAKE && crate::c1::xm1_trace_read_clock() >= crate::c1::TERMINAL_EVENT_TICK { terminal_event(); }
+        #[cfg(xm1_c1)] if event.code() == CYCLIC_WAKE { xm1_trace::refresh_stack_marks(); } xm1_saclac_router(event.code(), u32::MAX);
     }
 
     fn fault(&mut self) { call3(FAULT, 0, 0, 0); }
+}
+
+/// The task-panic control (`-c1-panic-task`, never shipped): Root's task panics on its first cyclic
+/// wake at or after `TERMINAL_EVENT_TICK`, through the bank's panic handler (panic record, then spin).
+#[cfg(xm1_c1_panic_task)]
+fn terminal_event() -> ! { panic!("C1 terminal-event control: task panic") }
+
+/// The CPU-fault control (`-c1-fault`, never shipped): Root's task takes a prefetch abort on its first
+/// cyclic wake at or after `TERMINAL_EVENT_TICK`. The emulator stops on an undefined instruction
+/// and raises no alignment fault, and the stagers' walkers refuse `udf`, `bkpt`, `svc` and
+/// coprocessor 6, so this enters the abort the way the core does: IFSR = 2 (debug event) and IFAR
+/// = the instruction after the entry, Abort mode with the task's CPSR in SPSR and that address + 4
+/// in LR, then image 4's prefetch-abort handler `0x61c73c` (vector slot 0x2c). Stock's handler,
+/// its dispatcher with C1's exception hook and stock's report run unchanged, and the resume gate
+/// `g_exception_resume` 0x4004f10c stays clear, so the dispatcher takes stock's terminal path.
+#[cfg(xm1_c1_fault_control)]
+fn terminal_event() {
+    // SAFETY: deliberately faulting; with the resume gate clear the dispatcher never returns here.
+    unsafe {
+        core::arch::asm!(
+            "mov r0, #2",
+            "mcr p15, 0, r0, c5, c0, 1",
+            "adr r1, 2f",
+            "mcr p15, 0, r1, c6, c0, 2",
+            "mrs r0, cpsr",
+            "mov r2, #0xd7",
+            "msr cpsr_c, r2",
+            "msr spsr_fsxc, r0",
+            "add lr, r1, #4",
+            "ldr pc, 1f",
+            "1: .word 0x0061c73c",
+            "2:",
+            out("r0") _, out("r1") _, out("r2") _, out("lr") _,
+        )
+    };
 }
 
 #[cfg(target_arch = "arm")]
@@ -109,7 +146,7 @@ pub extern "C" fn xm1_saclac_driver() -> ! {
     // 0's lines over XM1_TRACE before the first record, so a later clean writes none of them back
     // over records or stub counts.
     #[cfg(xm1_c1)]
-    xm1_trace::prepare();
+    { xm1_trace::prepare(); xm1_trace::install_exception_hooks(); }
     #[cfg(xm1_c1)]
     xm1_trace::milestone(xm1_trace::milestone::BANK_ENTRY, 0);
     for machine in 0..37 { write_half(STATES + machine * 2, 0); }
@@ -290,8 +327,8 @@ impl Ports for StockPorts {
 fn enter_word(a1: u32, a2: u32, table: u32, word: u32) -> i32 {
     let entry: extern "C" fn(u32, u32, u32, u32) -> i32 =
         unsafe { core::mem::transmute(word as usize as *const ()) };
-    // The completeness control (`-c1-control`) leaves this one hook out.
-    #[cfg(all(xm1_c1, not(xm1_c1_control_no_enter_word)))]
+    // Records only where the dispatcher runs a machine's action or second word.
+    #[cfg(xm1_c1)]
     return crate::c1::traced(crate::c1::SACLAC_ENTER_WORD, word, || entry(a1, a2, table, word) as u32) as i32;
     entry(a1, a2, table, word)
 }

@@ -31,7 +31,7 @@ impl Writer {
 
     fn put(&mut self, core: usize, site: u16, kind: Kind, context: u8, words: [u32; 2]) {
         self.clock += 1;
-        self.trace.write(core, Record { clock: self.clock, site, kind: kind as u8, context, words });
+        self.trace.record(core, Record { clock: self.clock, site, kind: kind as u8, context, words });
     }
 
     fn call(&mut self, core: usize, site: u16, target: u32, back: u32, result: Option<u32>) {
@@ -78,13 +78,17 @@ fn main() {
     emulator.trace.dispatched(0, CensusSet::SaclacAction, 0, 5);
     emulator.trace.dispatched(0, CensusSet::SaclacAction, 3, 15);
     emulator.trace.dispatched(0, CensusSet::Modal, 0, 3);
+    for core in 0..CORES {
+        emulator.trace.set_exception_hook(core, 0x0069_cc6c);
+    }
+    emulator.trace.raise_mark(mark::HANDLER_CORE0, 1000, 20, 0xffc);
     emulator.save(&out.join("fixture-emulator.bin"));
 
     // The body's run of the same route: the post comes first and answers NoBlock, 0x72b110 is used
     // only here, 0xf01bc8 never returns, a completion times out, the kernel post is missing, service
     // body 9 is counted only here, saclac machine 6's second entry 1 and modal controller 74's
-    // action 500 are dispatched only here, a NAND issuer refuses (storage untrusted), and core 0
-    // panics.
+    // action 500 are dispatched only here, a NAND issuer refuses (storage untrusted), core 0
+    // panics, and core 1 takes a data abort writing 0x10 from owned code, then a second one.
     let mut body = Writer::new(2);
     body.milestone(0, milestone::BANK_ENTRY);
     body.post(2);
@@ -116,6 +120,29 @@ fn main() {
     body.trace.storage_untrusted(0, body.clock, 0x0390, 43, 0x80, 0x0001_2340);
     body.clock += 1;
     body.trace.panic(0, body.clock, 43, 0x00ac_c000, 0x00ac_b204, 0xbeef);
+    for core in 0..CORES {
+        body.trace.set_exception_hook(core, 0x0069_cc6c);
+    }
+    for pc in [0x00ac_d000, 0x00ac_d010] {
+        body.clock += 1;
+        let abort = Exception {
+            kind: exception::DATA_ABORT,
+            pc,
+            lr: 0x00ac_b208,
+            sp: 0x00a8_6100,
+            spsr: 0x6000_0013,
+            fsr: 0x0000_080d,
+            far: 0x0000_0010,
+            instruction: 0,
+            cpsr: 0x6000_01d7,
+        };
+        body.trace.exception(1, body.clock, context::ABORT, &abort);
+    }
+    // Core 0's handler stack reached 3,200 B, over the 3,072 B stop; task 43 used 0x900 B and the
+    // menu engine 0x180 B.
+    body.trace.raise_mark(mark::HANDLER_CORE0, 3200, body.clock, 0xffc);
+    body.trace.raise_mark(mark::TASK43, 0x900, body.clock, 0x00a7_1a00);
+    body.trace.raise_mark(mark::MENU_ENGINE, 0x180, body.clock, 0x00bd_7408);
     body.save(&out.join("fixture-body.bin"));
 
     // Core 1 past both rings: the initialisation record and 383 kept, 301 more into a 256-slot ring,

@@ -64,6 +64,45 @@ fn engine_halt(argument: u32) -> ! {
     halt(Halt { entry: UnitEntry::MenuDispatch, class: HaltClass::EngineState, argument })
 }
 
+/// `rb_unit_halt` and `rb_unit_panic` branch here. A task in SVC with IRQ enabled on its own stack
+/// (`HaltingCpu::may_park`) that the kernel's dispatch-prohibited sense (slot `0x154`) admits sleeps (slot `0x24`)
+/// again after every wakeup, keeping every lock it holds, the allocator's included; any other state, and a sleep's
+/// error, masks IRQ and FIQ and spins. Its owned frame is bounded by the bank's stack gates.
+#[cfg(target_arch = "arm")]
+#[no_mangle]
+#[link_section = ".text.rb_menu_engine_unit_park"]
+pub extern "C" fn rb_unit_park() -> ! {
+    use crate::menu_engine::halt::{spin_masked, HaltingCpu};
+    if HaltingCpu::read().may_park() {
+        #[cfg(not(rb_park_control_sleep_panic))]
+        let _ = unsafe { xm1_kernel::Kernel::stock() }.park();
+        #[cfg(rb_park_control_sleep_panic)]
+        park_control_sleep_panic();
+    }
+    spin_masked()
+}
+
+// The park controls (menu_engine/park_controls.bzl); none ships.
+
+/// The `-park-control-menu-down` and `-park-control-sleep-panic` banks' halt argument, `PARK`: the engine halts on
+/// task 1 at the first MoveDown stage event, so the park can be observed without a unit defect.
+#[cfg(rb_park_control_menu_down)]
+const PARK_CONTROL: u32 = 0x4b52_4150;
+
+/// The `-park-control-sleep-panic` bank: the park's sleep panics, a panic from a task already in the terminal path.
+#[cfg(rb_park_control_sleep_panic)]
+#[inline(never)]
+fn park_control_sleep_panic() {
+    panic!("park control: sleep")
+}
+
+/// The `-park-control-handler-panic` bank: every MoveDown arms it; domain A's next handler-form flag set on the
+/// handler stack disarms it and panics (rtos_objects `rtos_objects_control_handler_panic`).
+#[cfg(rb_park_control_handler_panic)]
+#[no_mangle]
+#[allow(non_upper_case_globals)]
+pub static mut rb_park_control_handler_trigger: u32 = 0;
+
 struct Live;
 
 impl BlockWords for Live {
@@ -220,6 +259,18 @@ impl core::ops::DerefMut for StaticState {
 /// `FUN_00bf95c8(kind, node, id, extra)`.
 #[no_mangle]
 pub extern "C" fn rb_menu_engine_apply(kind: u32, node: u32, id: u32, extra: u32) -> u32 {
+    #[cfg(rb_park_control_menu_down)]
+    if kind == StageKind::MoveDown as u32 {
+        halt(Halt { entry: UnitEntry::MenuDispatch, class: HaltClass::EngineState, argument: PARK_CONTROL })
+    }
+    #[cfg(rb_park_control_task_panic)]
+    if kind == StageKind::MoveDown as u32 {
+        panic!("park control: task")
+    }
+    #[cfg(rb_park_control_handler_panic)]
+    if kind == StageKind::MoveDown as u32 {
+        unsafe { core::ptr::addr_of_mut!(rb_park_control_handler_trigger).write_volatile(1) }
+    }
     let mut state = StaticState;
     if let Err(error) = decode_into(&Live, &TREE, &RECORDS, &mut state) {
         engine_halt(error.code())

@@ -13,6 +13,7 @@ filegroup(
         "src/modal75.rs",
         "src/picker.rs",
         "src/takeover.S",
+        "src/takeover_terminal.S",
     ],
     visibility = [
         "//host/firmware:__pkg__",

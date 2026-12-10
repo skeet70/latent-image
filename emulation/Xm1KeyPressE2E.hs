@@ -30,6 +30,7 @@ import Data.Maybe (isJust)
 import Data.Word (Word32, Word64)
 import Emulation.ComposedUnit (bindComposedImage, composedPresentationSites)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
+import Emulation.KeyPressOptions (Options (..), bridgeInputArguments, parseOptions, usage)
 import Emulation.PresentationSites (presentationSitesArguments)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
 import qualified Emulation.ViewerRuntime as Runtime
@@ -48,42 +49,8 @@ import System.Exit (exitFailure)
 import System.FilePath (splitDirectories, takeDirectory, takeFileName, (</>))
 import System.IO (BufferMode (LineBuffering), hPutStrLn, hSetBuffering, stderr, stdout)
 
-data Options = Options
-  { optNand :: Maybe FilePath
-  , optReceipt :: Maybe FilePath
-  , optFirmware :: Maybe FilePath
-  , optFresh :: Bool
-  , optSdRamImage :: Maybe FilePath
-  , optCommitted :: Bool
-  , optComposed :: Maybe (FilePath, FilePath)
-  }
-
-usage :: String
-usage = unlines
-  [ "xm1-key-press-e2e --installed-nand NAND --receipt-output DIR [--firmware DAT] [--fresh-boot [--committed-nand] [--sd-ram-image FFBOOT]]"
-  , "    [--composed-elf ELF --composed-publications JSON]"
-  , "Boots the emulated X-M1 1.50 cardless to its ordinary-boot ff80 attach on the FujiMod bridge and,"
-  , "per press-key control, compares the bridge's stock input stimulus with press-key from one snapshot."
-  , "NAND must carry stored 0xf7 != 0. --committed-nand boots it as a committed NAND export with programmed"
-  , "settings; --sd-ram-image swaps an SD-boot RAM image in at the ROM handoff (DAT then supplies only the NAND)."
-  , "--composed-elf/--composed-publications name the composed bank the image carries, whose render-frame"
-  , "presentation sites the bridge then admits. Inputs and the new DIR belong beneath private-data/."
-  , "Holds one emulator slot. No camera or USB I/O."
-  ]
-
-parseOptions :: [String] -> IO Options
-parseOptions = go (Options Nothing Nothing Nothing False Nothing False Nothing)
-  where
-    go options [] = pure options
-    go options ("--installed-nand" : value : rest) = go options { optNand = Just value } rest
-    go options ("--receipt-output" : value : rest) = go options { optReceipt = Just value } rest
-    go options ("--firmware" : value : rest) = go options { optFirmware = Just value } rest
-    go options ("--fresh-boot" : rest) = go options { optFresh = True } rest
-    go options ("--committed-nand" : rest) = go options { optCommitted = True } rest
-    go options ("--sd-ram-image" : value : rest) = go options { optSdRamImage = Just value } rest
-    go options ("--composed-elf" : elf : "--composed-publications" : publications : rest) =
-      go options { optComposed = Just (elf, publications) } rest
-    go _ (argument : _) = ioError (userError ("unknown option or missing value: " ++ argument ++ "\n" ++ usage))
+parseArguments :: [String] -> IO Options
+parseArguments = either (ioError . userError) pure . parseOptions
 
 privateInput :: Workspace -> String -> Maybe FilePath -> IO FilePath
 privateInput root label supplied = do
@@ -153,6 +120,8 @@ scenarios =
   , Scenario "shutter" KeyShutter PhysicalShutter []
   , Scenario "subdial-left" KeySubdialLeft (BridgeKey "dial-left") ["q"]
   , Scenario "subdial-right" KeySubdialRight (BridgeKey "dial-right") ["q"]
+  , Scenario "subdial-left-shooting" KeySubdialLeft (BridgeKey "dial-left") []
+  , Scenario "subdial-right-shooting" KeySubdialRight (BridgeKey "dial-right") []
   , Scenario "movie" KeyMovie NoStimulus []
   , Scenario "subdial-push" KeySubdialPush NoStimulus []
   , Scenario "dial-up" KeyDialUp NoStimulus []
@@ -344,6 +313,13 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
   ensurePrivateDirectory (receipt </> passName pass)
   ensurePrivateDirectory directory
   _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
+  -- The heap break (0x829a08) at each restore and after each arm shows whether a restore takes the guest heap back.
+  let heapBreak point = do
+        bytes <- emulatorReadMemory emulator 0x00829a08 4
+        let value = B.foldr' (\byte acc -> acc * 256 + fromIntegral byte) (0 :: Word32) bytes
+        putStrLn (passName pass ++ " " ++ label ++ " heap break " ++ point ++ " " ++ hex value)
+        pure (point, hex value)
+  breakBase <- heapBreak "after-base-restore"
   setupReplies <- forM setup (emulatorKey emulator defaultKeyTiming)
   emulatorSnapshotSave emulator pre
   before <- observe emulator
@@ -353,13 +329,16 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
     start <- hitTotal
     reply <- input emulator
     armFrom emulator pass (armLabel "stimulus") start reply
+  breakStimulus <- traverse (const (heapBreak "after-stimulus")) stimulusArm
   _ <- emulatorSnapshotRestore emulator pre
+  breakPre <- heapBreak "after-pre-restore"
   injectedStart <- hitTotal
   clock <- guestClock emulator
   let session = directory </> "press-key"
   ensurePrivateDirectory session
   outcome <- runKeyPress key defaultHold clock (emulatorUsbApi emulator) session
   injectedArm <- armFrom emulator pass (armLabel "press-key") injectedStart (toJSON (keyPressResultLine key defaultHold outcome))
+  breakPressKey <- heapBreak "after-press-key"
   emulatorSnapshotDrop emulator pre
   let own = armChains injectedArm
       senders = nub [ task | Just (task, _) <- map chainRouted own ]
@@ -395,6 +374,7 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
       record = object
         [ "pass" .= passName pass, "label" .= label, "key" .= keyName key, "stimulus" .= stimulusValue stimulus
         , "setup" .= setup, "setup_replies" .= setupReplies
+        , "heap_breaks" .= object [ K.fromString point .= value | (point, value) <- [breakBase] ++ maybe [] pure breakStimulus ++ [breakPre, breakPressKey] ]
         , "codes" .= map hex codes, "entry" .= entryName entry
         , "hold_ms" .= (if keyHolds key then Just (holdMilliseconds defaultHold) else Nothing)
         , "before" .= observationValue before, "before_capture" .= beforeCapture
@@ -545,6 +525,8 @@ run options = do
   reexecInSlot policy arguments
   root@(Workspace workspace) <- Runtime.workspace Nothing
   nand <- privateInput root "--installed-nand" (optNand options)
+  runDocument <- traverse (privateInput root "--fujimod-run-document" . Just) (optRunDocument options)
+  card <- traverse (privateInput root "--sd-card-image" . Just) (optCard options)
   require (optFresh options || not (optCommitted options) && optSdRamImage options == Nothing)
     "--committed-nand and --sd-ram-image require --fresh-boot"
   sdImage <- traverse (privateInput root "--sd-ram-image" . Just) (optSdRamImage options)
@@ -558,7 +540,8 @@ run options = do
   receipt <- freshReceipt root (optReceipt options)
   (Runtime.Runtime destination, _) <- Runtime.stageFujiModRuntime root Nothing (UniqueRuntime "xm1-key-press-e2e") (Firmware <$> optFirmware options)
   let bridgeArguments =
-        [ "--run", fujimodRun, "--boot-rom", destination </> Runtime.stagedRomPath
+        bridgeInputArguments fujimodRun options { optRunDocument = runDocument, optCard = card }
+        ++ [ "--boot-rom", destination </> Runtime.stagedRomPath
         , "--installed-dat", stagedFirmwarePath ]
         ++ (if optCommitted options then ["--committed-nand", nand, "--programmed-settings"] else ["--adjustment-nand", nand])
         ++ [ "--output", receipt </> "bridge"
@@ -573,7 +556,10 @@ run options = do
     require (sink == keyNotificationDispatcher && router == deviceNotificationRouter)
       ("the attached guest's key notification cells read " ++ hex sink ++ " and " ++ hex router)
     emulatorSnapshotSave emulator (SnapshotName "base")
-    uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
+    let labels = [label | Scenario label _ _ _ <- scenarios]
+        chosen = [scenario | scenario@(Scenario label _ _ _) <- scenarios, label `notElem` optExclude options]
+    require (all (`elem` labels) (optExclude options)) ("--exclude names no control: " ++ show (filter (`notElem` labels) (optExclude options)))
+    uiOutcomes <- forM chosen (runScenario emulator receipt UiPass)
     installedOutcome <- runInstalled emulator workspace receipt `catch` \(failure :: IOException) -> do
       putStrLn ("installed menu-ok: refused: " ++ displayException failure)
       _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
@@ -581,14 +567,15 @@ run options = do
     emulatorTraceSitesReading emulator
       [ (unAddress keyEventEntry, eventSite, []), (unAddress keyNotificationEntry, notificationSite, [])
       , (routerTaskAddress, routerTaskSite, []), (routerCodeAddress, routerCodeSite, []) ]
-    codeOutcomes <- forM scenarios (runScenario emulator receipt CodePass)
+    codeOutcomes <- forM chosen (runScenario emulator receipt CodePass)
     pure (start, sink, router, uiOutcomes ++ [installedOutcome] ++ codeOutcomes)
   let (start, sink, router, outcomes) = results
       passed = all fst outcomes
   writeJson (receipt </> "result.json") (object
     [ "schema" .= (2 :: Int)
-    , "scope" .= String "emulated X-M1 1.50 cardless ordinary-boot ff80 attach on the FujiMod RAM-push bridge; stock input stimulus against press-key from one guest snapshot per control the bridge drives, press-key's codes alone for MOVIE, the sub-command dial push and the main command dial, and menu-ok with experiments/hello installed by ram-push"
+    , "scope" .= String "emulated X-M1 1.50 ordinary-boot ff80 attach on the FujiMod RAM-push bridge (run document and card as recorded; cardless when sd_card_image is null); stock input stimulus against press-key from one guest snapshot per control the bridge drives, press-key's codes alone for MOVIE, the sub-command dial push and the main command dial, and menu-ok with experiments/hello installed by ram-push"
     , "emulator_start" .= startRecord start
+    , "run_document" .= runDocument, "sd_card_image" .= card, "excluded" .= optExclude options
     , "key_notification_sink" .= hex sink, "device_notification_callback" .= hex router
     , "bootstraps" .= object [ K.fromString (entryName KeyReleaseEvent) .= bytesHex keyEventBootstrapBytes
                              , K.fromString (entryName KeyReleaseNotification) .= bytesHex keyNotificationBootstrapBytes ]
@@ -597,5 +584,5 @@ run options = do
   unless passed (ioError (userError "press-key differed from the stock stimulus for at least one control"))
 
 main :: IO ()
-main = (getArgs >>= \arguments -> if arguments == ["--help"] then putStr usage else parseOptions arguments >>= run)
+main = (getArgs >>= \arguments -> if arguments == ["--help"] then putStr usage else parseArguments arguments >>= run)
   `catch` \problem -> hPutStrLn stderr (displayException (problem :: IOException)) >> exitFailure

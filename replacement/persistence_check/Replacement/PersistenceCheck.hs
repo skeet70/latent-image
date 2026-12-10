@@ -26,14 +26,14 @@ module Replacement.PersistenceCheck
   ) where
 
 import ArmElf
-import Replacement.Saclac.Artifact (issuerGuards, lockGuards)
+import Replacement.Saclac.Artifact (issuerGuards, lockGuards, siteGuards)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import Data.List (nub, sortOn)
 import qualified Data.Set as S
 import Data.Word (Word32)
 
-data WriterClass = SerialBackup | Nand | DcfNumbering deriving (Eq, Show)
+data WriterClass = SerialBackup | Nand | DcfNumbering | FlashCharger deriving (Eq, Show)
 
 -- | A retained entry whose call ends in a persistent write.
 data Writer = Writer
@@ -73,7 +73,7 @@ writers =
   , Writer 0x0071141c "storage_file_update_numbering_after_step" DcfNumbering "file_service_after_written_close -> 0x715a2c -> profile_set_counter"
   , Writer 0x00715a2c "storage_set_timing_options" DcfNumbering ("DCF persisted pair write (" ++ decomp ++ ", storage_reserved_pages.c:17)")
   ]
-  ++ [Writer entry ("guarded " ++ name) Nand "persistence guard entry (writers.md, guard list)" | (entry, name) <- issuerGuards ++ lockGuards, entry /= 0x006a59b8]
+  ++ [Writer entry ("guarded " ++ name) (if entry == 0x006b5b40 then FlashCharger else Nand) "persistence guard entry (writers.md, guard list)" | (entry, name) <- issuerGuards ++ lockGuards, entry /= 0x006a59b8]
 
 -- | A boundary stub that holds a writer reference; admitted only while nothing references it.
 data Stub = Stub {stubSymbol :: String, stubSource :: String} deriving (Eq, Show)
@@ -168,7 +168,7 @@ checkImage elf = do
   guards = [ (entry, name, case [symbolValue s | s <- elfSymbols elf, symbolName s == name, symbolSection s `notElem` [Undefined, Absolute]] of
                value : _ -> Just value
                [] -> Nothing)
-           | (entry, name) <- issuerGuards ++ lockGuards ]
+           | (entry, name) <- issuerGuards ++ lockGuards ++ [(site, name) | (site, _, name) <- siteGuards] ]
   entries = S.fromList (map writerEntry writers)
   stubSpans = [ (stubSymbol stub, symbolValue symbol, symbolValue symbol + max 4 (symbolSize symbol))
               | stub <- stubs, symbol <- elfSymbols elf, symbolName symbol == stubSymbol stub, symbolSection symbol `notElem` [Undefined, Absolute] ]

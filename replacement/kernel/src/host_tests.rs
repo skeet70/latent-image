@@ -34,6 +34,27 @@ fn task_reports_the_backend_number() {
 }
 
 #[test]
+fn sleep_forever_sleeps_again_after_every_wakeup_and_returns_the_first_error() {
+    let kernel = Kernel::new(Fake::with_task(task(73)).sleep_results([Ok(()), Ok(()), Err(Error::Released), Ok(())]));
+    let cx = kernel.task().unwrap();
+    assert_eq!(cx.sleep_forever(), Error::Released);
+    assert_eq!(kernel.backend().calls(), [Call::CurrentTask, Call::Sleep, Call::Sleep, Call::Sleep]);
+}
+
+#[test]
+fn park_sleeps_only_a_task_with_dispatch_allowed() {
+    let handler = Kernel::new(Fake::new().in_handler());
+    assert_eq!(handler.park(), None);
+    assert!(!handler.backend().calls().contains(&Call::Sleep));
+    let disabled = Kernel::new(Fake::with_task(task(73)).initially_dispatch_disabled().sleep_results([Ok(())]));
+    assert_eq!(disabled.park(), None);
+    assert_eq!(disabled.backend().calls(), [Call::CurrentTask, Call::DispatchProhibited]);
+    let parked = Kernel::new(Fake::with_task(task(73)).sleep_results([Ok(())]));
+    assert_eq!(parked.park(), Some(Error::Context));
+    assert_eq!(parked.backend().calls(), [Call::CurrentTask, Call::DispatchProhibited, Call::Sleep, Call::Sleep]);
+}
+
+#[test]
 fn context_token_follows_the_handler_word_then_the_task() {
     match Kernel::new(Fake::with_task(task(2))).context() {
         Context::Task(token) => assert_eq!(token.id(), task(2)),

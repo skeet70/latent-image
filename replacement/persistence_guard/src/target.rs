@@ -69,6 +69,10 @@ trampolines!(
     "xm1_c1_guard_configuration_flush" = 11,
 );
 
+// The flash charger guard: refuses every `flash_start_output` call.
+#[cfg(not(guard_issuers_only))]
+trampolines!("xm1_c1_guard_flash_start_output" = 18);
+
 // The backup guard: on `ADMIT` (an admitted triple, `XM1_C1_GUARD_BACKUP_ADMITTED`) it restores the caller's registers, stack and
 // interrupt mask, replays the entry's displaced `push {r4, r5, r11, lr}` (0xe92d4830) and continues
 // at 0x6a59bc, so stock writes exactly as if unguarded.
@@ -120,6 +124,54 @@ core::arch::global_asm!(
     stack = const GUARD_STACK_BYTES,
 );
 
+// The FIFO-control mask over `orr r3, r3, r1` at 0x64c5e0 (r1 the local, r3 FIFO_CONTROL's upper
+// half; `fifo_control_value`). A zero upper half replays the `orr` and continues at the store
+// 0x64c5e4 with no stack. A nonzero one is counted and recorded on the guard stack, which returns
+// the value to store; r1 and r12 are dead after the store, the flags unused.
+#[cfg(all(not(guard_issuers_only), not(guard_fifo_forced)))]
+const _: () = assert!(symbol_is(19, "xm1_c1_guard_fifo_control"));
+#[cfg(all(not(guard_issuers_only), not(guard_fifo_forced)))]
+core::arch::global_asm!(
+    ".section .text.xm1_c1_guards,\"ax\",%progbits",
+    ".arm",
+    ".global xm1_c1_guard_fifo_control",
+    ".type xm1_c1_guard_fifo_control,%function",
+    ".p2align 2",
+    "xm1_c1_guard_fifo_control:",
+    "lsrs r12, r1, #16",
+    "orreq r3, r3, r1",
+    "ldreq pc, 3f",
+    "push {{r4, r5}}",
+    "mrs r4, cpsr",
+    "cpsid if",
+    "mov r5, sp",
+    "mrc p14, 0, r12, c2, c0, 0",
+    "sub r12, r12, #0x4000",
+    "cmp r12, #3",
+    "ldreq r12, 1f",
+    "ldrne r12, 2f",
+    "mov sp, r12",
+    "push {{r4, r5, r12, lr}}",
+    "push {{r0, r1, r2, r3}}",
+    "mov r0, #19",
+    "mov r1, sp",
+    "bl xm1_c1_guard_refuse",
+    "mov r3, r0",
+    "ldr r0, [sp]",
+    "ldr r2, [sp, #8]",
+    "add sp, sp, #16",
+    "pop {{r4, r5, r12, lr}}",
+    "mov sp, r5",
+    "msr cpsr_c, r4",
+    "pop {{r4, r5}}",
+    "ldr pc, 3f",
+    "1: .word XM1_C1_GUARD_STACKS + {stack}",
+    "2: .word XM1_C1_GUARD_STACKS + 2 * {stack}",
+    "3: .word 0x0064c5e4",
+    ".size xm1_c1_guard_fifo_control, . - xm1_c1_guard_fifo_control",
+    stack = const GUARD_STACK_BYTES,
+);
+
 trampolines!(
     "xm1_c1_guard_write_pages" = 12,
     "xm1_c1_guard_write_pages_dma" = 13,
@@ -161,7 +213,7 @@ const BUDGETS: [xm1_trace::Budgeted; ENTRIES.len()] = {
 };
 
 fn budget(site: u16) -> xm1_trace::Budgeted {
-    BUDGETS[usize::from(site - ENTRIES[0].site)]
+    BUDGETS.get(usize::from(site.wrapping_sub(ENTRIES[0].site))).copied().unwrap_or(BUDGETS[0])
 }
 
 struct Trace;
@@ -178,6 +230,10 @@ impl Sink for Trace {
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32) {
         xm1_trace::storage_untrusted(site, command, detail);
     }
+
+    fn masked(&mut self, site: u16, target: u32, local: u32) {
+        budget(site).record(xm1_trace::Kind::RetainedEnter, 0, target, local);
+    }
 }
 
 /// # Safety
@@ -191,3 +247,51 @@ pub unsafe extern "C" fn xm1_c1_guard_refuse(index: u32, frame: *const u32) -> i
     let frame_words = Frame { args: [word(0), word(1), word(2), word(3)], lr: word(7), stack: word(5) + 8 };
     refuse_at(index as usize, &frame_words, &mut Guest, &mut Trace)
 }
+
+// The `guard_fifo_forced` control (`-c1-fifo-forced`, never ships): the FIFO-control trampoline
+// above with the local's bit 16 set first, so every store at 0x64c5e4 takes the masked path. Kept
+// below every panic site so the shipping link's panic locations do not move.
+#[cfg(all(not(guard_issuers_only), guard_fifo_forced))]
+const _: () = assert!(symbol_is(19, "xm1_c1_guard_fifo_control"));
+#[cfg(all(not(guard_issuers_only), guard_fifo_forced))]
+core::arch::global_asm!(
+    ".section .text.xm1_c1_guards,\"ax\",%progbits",
+    ".arm",
+    ".global xm1_c1_guard_fifo_control",
+    ".type xm1_c1_guard_fifo_control,%function",
+    ".p2align 2",
+    "xm1_c1_guard_fifo_control:",
+    "orr r1, r1, #0x10000",
+    "lsrs r12, r1, #16",
+    "orreq r3, r3, r1",
+    "ldreq pc, 3f",
+    "push {{r4, r5}}",
+    "mrs r4, cpsr",
+    "cpsid if",
+    "mov r5, sp",
+    "mrc p14, 0, r12, c2, c0, 0",
+    "sub r12, r12, #0x4000",
+    "cmp r12, #3",
+    "ldreq r12, 1f",
+    "ldrne r12, 2f",
+    "mov sp, r12",
+    "push {{r4, r5, r12, lr}}",
+    "push {{r0, r1, r2, r3}}",
+    "mov r0, #19",
+    "mov r1, sp",
+    "bl xm1_c1_guard_refuse",
+    "mov r3, r0",
+    "ldr r0, [sp]",
+    "ldr r2, [sp, #8]",
+    "add sp, sp, #16",
+    "pop {{r4, r5, r12, lr}}",
+    "mov sp, r5",
+    "msr cpsr_c, r4",
+    "pop {{r4, r5}}",
+    "ldr pc, 3f",
+    "1: .word XM1_C1_GUARD_STACKS + {stack}",
+    "2: .word XM1_C1_GUARD_STACKS + 2 * {stack}",
+    "3: .word 0x0064c5e4",
+    ".size xm1_c1_guard_fifo_control, . - xm1_c1_guard_fifo_control",
+    stack = const GUARD_STACK_BYTES,
+);

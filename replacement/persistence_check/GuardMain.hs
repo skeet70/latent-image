@@ -25,7 +25,7 @@ import Data.Word (Word32)
 import qualified FujiAF.Host as H
 import qualified FujiAF.UpdateContainer as U
 import Numeric (showHex)
-import Replacement.Saclac.Artifact (issuerGuards, lockGuards)
+import Replacement.Saclac.Artifact (issuerGuards, lockGuards, siteGuards)
 import System.Directory (getTemporaryDirectory)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), exitFailure)
@@ -45,15 +45,17 @@ main = do
   elf <- B.readFile elfPath >>= either H.failH pure . parseElf
   stock <- H.readRegular (16 * 1024 * 1024) stockPath
   staged <- decodeImage4 decoder datPath
-  let rows = map (row elf stock staged mode) ([(a, n, True) | (a, n) <- issuerGuards] ++ [(a, n, mode == "lock") | (a, n) <- lockGuards])
+  let rows = map (row elf stock staged mode)
+        ( [(a, Nothing, n, True) | (a, n) <- issuerGuards] ++ [(a, Nothing, n, mode == "lock") | (a, n) <- lockGuards]
+          ++ [(a, Just function, n, mode == "lock") | (a, function, n) <- siteGuards] )
       failed = [name | (name, ok, _) <- rows, not ok]
   BL.writeFile output (Aeson.encode (object
     [ "dat" .= datPath, "elf" .= elfPath, "mode" .= mode, "failed" .= not (null failed), "guards" .= [value | (_, _, value) <- rows] ]))
   mapM_ (\(name, ok, _) -> putStrLn ((if ok then "ok " else "FAILED ") ++ name)) rows
   if null failed then pure () else hPutStrLn stderr ("guard-check: " ++ unwords failed) >> exitFailure
 
-row :: Elf -> B.ByteString -> B.ByteString -> String -> (Word32, String, Bool) -> (String, Bool, Aeson.Value)
-row elf stock staged mode (address, name, required) =
+row :: Elf -> B.ByteString -> B.ByteString -> String -> (Word32, Maybe Word32, String, Bool) -> (String, Bool, Aeson.Value)
+row elf stock staged mode (address, function, name, required) =
   (name, ok, object
     [ "entry" .= hex address, "refuser" .= name, "refuser_address" .= fmap hex linked
     , "original_word" .= hex original, "publication_word" .= fmap hex branch, "staged_word" .= hex held
@@ -68,7 +70,8 @@ row elf stock staged mode (address, name, required) =
     [] -> Nothing
   branch = fmap (branchTo address) linked
   published = Just held == branch
-  stockBytes = stockFrame stock 4 address
+  -- A site guard sits inside its function, whose own frame is the budget.
+  stockBytes = maybe (stockFrame stock 4 address) (stockFrame stock 0) function
   refuserBytes = linked >>= trampolineFrame elf
   stackOk = maybe (linked == Nothing) (<= stockBytes) refuserBytes
   placed | required = published
@@ -102,7 +105,8 @@ stockFrame stock depth = go 0 (64 :: Int)
         | otherwise -> go acc (budget - 1) (at + 4)
 
 -- | Caller-stack bytes the trampoline at `address` pushes before `mov sp, r12`; Nothing when it
--- transfers control or never switches within 32 instructions.
+-- transfers control unconditionally or never switches within 32 instructions (a conditional
+-- transfer before the switch, as the FIFO-control mask's stackless path, does not end the walk).
 trampolineFrame :: Elf -> Word32 -> Maybe Integer
 trampolineFrame elf = go 0 (32 :: Int)
  where
@@ -113,7 +117,7 @@ trampolineFrame elf = go 0 (32 :: Int)
       then Just acc
       else case frameStep word of
         Just bytes -> go (acc + bytes) (budget - 1) (at + 4)
-        Nothing | transfers word -> Nothing
+        Nothing | transfers word && word `shiftR` 28 == 0xe -> Nothing
                 | otherwise -> go acc (budget - 1) (at + 4)
 
 -- | Bytes an A32 instruction pushes: `stmdb sp!`, `str rT, [sp, #-4]!`, `sub sp, sp, #imm`.

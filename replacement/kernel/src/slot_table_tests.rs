@@ -197,3 +197,29 @@ fn cores_lock_and_unlock_call_the_stock_pair_in_each_stamp_state() {
         assert!(!guest.reads().contains(&0x40a0f824));
     }
 }
+
+const SLEEP_STUB: u32 = 0x970080;
+const PROHIBITED_STUB: u32 = 0x970090;
+
+#[test]
+fn sleep_enters_slot_0x24_and_a_refusal_reports_nothing() {
+    let mut guest = Fixture::new(0);
+    guest.set(BLOCK + 0x24, SLEEP_STUB);
+    guest.set(SLEEP_STUB, (-25i32) as u32);
+    assert_eq!(task_sleep(&guest), Err(crate::Error::Context));
+    assert_eq!(guest.entries(), [(CORE_STUB, [0, 0, 0]), (SLEEP_STUB, [0, 0, 0])]);
+    assert!(guest.console().is_empty());
+    assert!(guest.writes().is_empty());
+    guest.set(SLEEP_STUB, (-49i32) as u32);
+    assert_eq!(task_sleep(&guest), Err(crate::Error::Released));
+}
+
+#[test]
+fn dispatch_prohibited_is_slot_0x154_nonzero() {
+    let mut guest = Fixture::new(0);
+    guest.set(BLOCK + 0x154, PROHIBITED_STUB);
+    assert!(!dispatch_prohibited(&guest));
+    guest.set(PROHIBITED_STUB, 1);
+    assert!(dispatch_prohibited(&guest));
+    assert_eq!(guest.entries(), [(CORE_STUB, [0, 0, 0]), (PROHIBITED_STUB, [0, 0, 0]), (CORE_STUB, [0, 0, 0]), (PROHIBITED_STUB, [0, 0, 0])]);
+}

@@ -38,6 +38,8 @@
     {"site": "0x0393", "name": "persistence guard erase_block (0x6f0670) refused: RetainedEnter (entry, caller LR) then PersistRefused (bank = layer)", "source": "replacement/persistence_guard/src/lib.rs:ENTRIES"},
     {"site": "0x0394", "name": "persistence guard erase_repeated (0x6f0e18) refused: RetainedEnter (entry, caller LR) then PersistRefused (bank = layer)", "source": "replacement/persistence_guard/src/lib.rs:ENTRIES"},
     {"site": "0x0395", "name": "persistence guard backup_write (0x6a59b8) refused: RetainedEnter (entry, caller LR) then PersistRefused (bank = layer)", "source": "replacement/persistence_guard/src/lib.rs:ENTRIES"},
+    {"site": "0x0396", "name": "flash charger guard flash_start_output (0x6b5b40) refused: RetainedEnter (entry, caller LR) then PersistRefused (operation 3, bank 5, offset = flash descriptor, length = duty)", "source": "replacement/persistence_guard/src/lib.rs:ENTRIES"},
+    {"site": "0x0397", "name": "FIFO-control mask (0x64c5e0, driver_write_output_word_1c): a local with a nonzero upper half replaced by 0x3311: RetainedEnter (0x64c5e0, contaminated local)", "source": "replacement/persistence_guard/src/lib.rs:ENTRIES"},
     {"site": "0x0401", "name": "unit halt", "source": "replacement/menu_engine/src/halt.rs:halt"},
     {"site": "0x0403", "name": "Command17 selection halt", "source": "replacement/saclac/root/src/selection_halt.rs:halt"},
     {"site": "0x0404", "name": "task 43 stack guard halt", "source": "replacement/saclac/src/task_stack.rs:halt_stack_guard"},
@@ -241,6 +243,8 @@
     {"counter": 430, "name": "persistence guard write_transfer refusals", "budget_site": "0x0392"},
     {"counter": 431, "name": "persistence guard erase_block refusals", "budget_site": "0x0393"},
     {"counter": 432, "name": "persistence guard erase_repeated refusals", "budget_site": "0x0394"},
-    {"counter": 433, "name": "persistence guard backup_write refusals", "budget_site": "0x0395"}
+    {"counter": 433, "name": "persistence guard backup_write refusals", "budget_site": "0x0395"},
+    {"counter": 434, "name": "flash charger guard flash_start_output refusals", "budget_site": "0x0396"},
+    {"counter": 435, "name": "FIFO-control mask: contaminated locals replaced", "budget_site": "0x0397"}
   ]
 }

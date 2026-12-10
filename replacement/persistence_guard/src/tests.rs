@@ -30,6 +30,7 @@ enum Event {
     Refused { site: u16, op: u8, kind: u8, layer: u8, offset: u32, length: u32 },
     Untrusted { site: u16, command: u32, detail: u32 },
     Admitted { site: u16, target: u32, lr: u32 },
+    Masked { site: u16, target: u32, local: u32 },
 }
 
 #[derive(Default)]
@@ -47,6 +48,10 @@ impl Sink for Records {
 
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32) {
         self.0.push(Event::Untrusted { site, command, detail });
+    }
+
+    fn masked(&mut self, site: u16, target: u32, local: u32) {
+        self.0.push(Event::Masked { site, target, local });
     }
 }
 
@@ -95,7 +100,7 @@ fn nand_layers_fail_and_the_backup_guard_reports_success() {
         let expected = match entry.layer {
             Layer::Request | Layer::Named => -255,
             Layer::Issuer => 11,
-            Layer::Backup => 0,
+            Layer::Backup | Layer::Charger | Layer::Spi => 0,
         };
         assert_eq!(entry.status, expected, "{}", entry.symbol);
     }
@@ -260,4 +265,33 @@ fn exactly_the_three_admitted_writes_reach_stock() {
     ] {
         assert_eq!(backup(key, value, mode, lr).0, 0, "{key:#x} {value:#x} {mode} {lr:#x}");
     }
+}
+
+#[test]
+fn flash_charger_start_is_refused_with_its_only_return_and_touches_nothing() {
+    // `flash_restart_trickle_charge`'s call: the flash descriptor and duty 0x1e.
+    let mut ram = Ram::default();
+    let (status, records) = run(Guard::FlashStartOutput, [0x4089_ea5c, 0x1e, 0, 0], &mut ram);
+    assert_eq!(status, 0);
+    assert!(ram.writes.is_empty());
+    assert_eq!(
+        records,
+        vec![
+            Event::Enter { site: 0x0396, target: 0x006b_5b40, lr: LR },
+            Event::Refused { site: 0x0396, op: CHARGE, kind: 0xf, layer: 5, offset: 0x4089_ea5c, length: 0x1e },
+        ]
+    );
+}
+
+#[test]
+fn contaminated_fifo_control_local_stores_the_clean_value_and_is_recorded() {
+    // The picker-273 trip: the IRQ entry left r2 = 0xfff84000 in the local's slot, so the local
+    // reads 0xfff87311; FIFO_CONTROL's upper half (r3) is kept, the local's replaced by 0x3311.
+    let mut ram = Ram::default();
+    let (status, records) = run(Guard::FifoControl, [0, 0xfff8_7311, 0xfff8_400c, 0x0012_0000], &mut ram);
+    assert_eq!(status as u32, 0x0012_3311);
+    assert!(ram.writes.is_empty());
+    assert_eq!(records, vec![Event::Masked { site: 0x0397, target: 0x0064_c5e0, local: 0xfff8_7311 }]);
+    // Stock's residue with a CPSR in the slot (0x20000053 | 0x3311) is contaminated as well.
+    assert_eq!(fifo_control_value(0xabcd_0000), 0xabcd_3311);
 }

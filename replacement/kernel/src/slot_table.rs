@@ -18,6 +18,10 @@ pub(crate) const IRQ_RESTORE_SLOT: u32 = 0x168;
 pub(crate) const WAIT_SLOT: u32 = 0x7c;
 pub(crate) const SIGNAL_SLOT: u32 = 0x6c;
 pub(crate) const HANDLER_SIGNAL_SLOT: u32 = 0x70;
+/// Task sleep, `slp_tsk`: both loaders' `s3c_sleep` (`rtos_scheduler/src/s3c.rs`), entered at 0x45cd4 / 0xd5c94.
+pub(crate) const SLEEP_SLOT: u32 = 0x24;
+/// Dispatch-prohibited sense, `sns_dpn`: both loaders' `slot_154` (`rtos_own_first/src/lib.rs`).
+pub(crate) const DISPATCH_PROHIBITED_SLOT: u32 = 0x154;
 pub(crate) const SEMAPHORE_CLASSES: u32 = 0x93e6f4;
 pub(crate) const SEMAPHORE_CLASS_LIMIT: u32 = 169;
 pub(crate) const ERROR_STATUS: u32 = 0x40a0f82c;
@@ -174,6 +178,17 @@ pub(crate) fn irq_restore<G: Guest>(guest: &G, saved: IrqState) {
     unsafe { enter_state!(guest, guest.read32(block + IRQ_RESTORE_SLOT), [saved.word(), 0, 0], c1::IRQ_RESTORE) };
 }
 
+pub(crate) fn dispatch_prohibited<G: Guest>(guest: &G) -> bool {
+    let block = block(guest);
+    unsafe { guest.enter(guest.read32(block + DISPATCH_PROHIBITED_SLOT), [0, 0, 0]) != 0 }
+}
+
+/// The sleep's status, unreported: stock's wrapper `0x7240c8` reports a failure, a halted unit does not.
+pub(crate) fn task_sleep<G: Guest>(guest: &G) -> Result<(), Error> {
+    let block = block(guest);
+    Status(unsafe { guest.enter(guest.read32(block + SLEEP_SLOT), [0, 0, 0]) } as i32).check()
+}
+
 pub(crate) fn cores_lock<G: Guest>(guest: &G) -> IrqState {
     IrqState::new(unsafe { guest.critical_enter() })
 }
@@ -261,7 +276,7 @@ impl Guest for StockGuest {
     }
     #[cfg(xm1_c1)]
     unsafe fn enter_counted(&self, address: u32, arguments: [u32; 3], counter: u16) -> u32 {
-        c1::count(counter);
+        c1::count(counter); c1_refresh_marks(counter);
         unsafe { c1::raw(address, arguments) }
     }
 }
@@ -332,6 +347,8 @@ impl Backend for SlotTable {
     fn flags_set(&self, id: TaskId, bits: crate::FlagBits, form: Form) -> Result<(), Error> { messages::flags_set(id, bits, form) }
     fn dispatch_disable(&self) -> Result<(), Error> { messages::dispatch_disable() }
     fn dispatch_enable(&self) -> Result<(), Error> { messages::dispatch_enable() }
+    fn dispatch_prohibited(&self) -> bool { dispatch_prohibited(&StockGuest) }
+    fn task_sleep(&self) -> Result<(), Error> { task_sleep(&StockGuest) }
 }
 
 #[cfg(target_arch = "arm")]
@@ -431,3 +448,39 @@ pub const FULL_BOUNDARY: Boundary<7, 26> = Boundary {
         <SlotTable as crate::TaskBackend>::task_delete as *const (),
     ],
 };
+
+/// Body-B candidate C1: core 1's stack marks. No milestone runs on core 1, and its tasks barely use
+/// the owned object family (one domain-B wait per session); the owned code they do run often is
+/// this current-task slot (hundreds of queries per route). So every 16th task-context query on
+/// core 1 paints (once) and reads its handler stack; the cost is the scan's reads and
+/// `refresh_stack_marks`'s frames on the querying task's stack. Core 0 refreshes once per Root
+/// cycle in the bank's driver.
+#[cfg(all(xm1_c1, target_arch = "arm"))]
+fn c1_refresh_marks(counter: u16) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static QUERIES: AtomicU32 = AtomicU32::new(0);
+    if counter == c1::CURRENT_TASK
+        && xm1_trace::current_core() == 1
+        && xm1_trace::mode_context() == 0
+        && QUERIES.fetch_add(1, Ordering::Relaxed) % 16 == 0
+    {
+        xm1_trace::refresh_stack_marks();
+    }
+}
+
+/// The core-1 task-panic control (`-c1-panic-core1-task`, never shipped): the first task-context
+/// `Kernel::context` on core 1 at or after the terminal-event kernel tick (`saclac`
+/// `c1::TERMINAL_EVENT_TICK`, the core-0 tick word read through its uncached alias) panics, through the
+/// bank's panic handler. On the scenario-v3 idle route core 1 runs owned code in task context only and
+/// none in its handlers; its owned kernel queries come through `Kernel::context` (TerminalEvents run
+/// 20261210T052602Z-te-c1-core1-callers). The halt park takes `Kernel::task`, never `context`, so the
+/// panic path does not reach this trigger again.
+#[cfg(all(xm1_c1_panic_core1_task, target_arch = "arm"))]
+pub(crate) fn c1_terminal_event() {
+    if xm1_trace::current_core() == 1
+        && xm1_trace::mode_context() == 0
+        && unsafe { core::ptr::read_volatile(0x400c_0800 as *const u32) } >= 880
+    {
+        panic!("C1 terminal-event control: core-1 task panic");
+    }
+}

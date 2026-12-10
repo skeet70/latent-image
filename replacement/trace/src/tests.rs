@@ -197,16 +197,34 @@ fn initialisation_leaves_one_record_in_each_core_ring() {
 }
 
 #[test]
-fn panic_fills_the_record_magic_last_and_writes_a_panic_record() {
+fn panic_fills_the_record_magic_last_and_writes_no_ring_record() {
     let trace: Trace<2, 2, 8> = Trace::new();
     trace.panic(1, 77, 43, 0xabc0, 0xabd4, 0x1234);
     let p = &trace.panic[1];
     let words = [&p.magic, &p.count, &p.clock, &p.task, &p.pc, &p.lr, &p.location, &p.core].map(|c| c.load(Ordering::Relaxed));
     assert_eq!(words, [PANIC_MAGIC, 1, 77, 43, 0xabc0, 0xabd4, 0x1234, 1]);
-    let read = entries(&trace, 1);
-    assert_eq!(read.len(), 1);
-    assert_eq!(read[0].record, Record { clock: 77, site: 0, kind: Kind::Panic as u8, context: 43, words: [0xabc0, 0xabd4] });
-    assert_eq!(trace.panic[0].magic.load(Ordering::Relaxed), 0);
+    assert!(entries(&trace, 1).is_empty());
+    assert_eq!((trace.status[1].panics.load(Ordering::Relaxed), trace.panic[0].magic.load(Ordering::Relaxed)), (1, 0));
+}
+
+#[test]
+fn the_first_panic_stays_and_later_ones_count_with_the_next_eight_in_the_ring() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.initialize(&setup());
+    assert_eq!(trace.panic(0, 100, 43, 0xac_c000, 0xac_b204, 0xbeef), None);
+    let placed: Vec<bool> = (1..=11).map(|i| trace.panic(0, 100 + i, 44, 0xac_d000 + i, 0xac_b300, 0xfeed).is_some()).collect();
+    assert_eq!(placed, [[true; 8].as_slice(), &[false; 3]].concat());
+    assert_eq!(trace.panic_record(0), (12, Some((100, 43, 0xac_c000, 0xac_b204, 0xbeef))));
+    assert_eq!(trace.status[0].panics.load(Ordering::Relaxed), 12);
+    let rings: Vec<(u8, u8, u32)> =
+        entries(&trace, 0).into_iter().filter(|e| e.record.kind == Kind::Panic as u8).map(|e| (e.record.context, e.record.site as u8, e.record.words[0])).collect();
+    assert_eq!(rings, (1..=8).map(|i| (44, 0, 0xac_d000 + i)).collect::<Vec<_>>());
+    assert_eq!(trace.panic_record(1), (0, None));
+    // Before the header exists, later panics still count but write no ring record.
+    let early: Trace<2, 2, 8> = Trace::new();
+    early.panic(1, 1, 43, 0x10, 0x20, 0x30);
+    assert_eq!(early.panic(1, 2, 43, 0x11, 0x21, 0x31), None);
+    assert_eq!(early.panic_record(1), (2, Some((1, 43, 0x10, 0x20, 0x30))));
 }
 
 #[test]
@@ -225,22 +243,44 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
     assert_eq!([COUNTER_OFFSET, CORE_STRIDE], [offset_of!(Core, counters) as u32, size_of::<Core>() as u32]);
     assert_eq!([offset_of!(Header, init_clock), offset_of!(Header, census_offset), offset_of!(Xm1Trace, census)], [0x74, 0x78, CENSUS_OFFSET as usize]);
-    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6840, 0x24, 0x2800));
+    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6f00, 0x24, 0x2800));
+    assert_eq!([offset_of!(Xm1Trace, exception), offset_of!(ExceptionRecord, hook), size_of::<ExceptionRecord>()], [0x6830, 0x30, 0x40]);
+    assert_eq!([offset_of!(Xm1Trace, marks), size_of::<StackMark>()], [0x68b0, 0x10]);
+    assert_eq!(
+        [offset_of!(Status, refusal_committed), offset_of!(Xm1Trace, refusal_claimed), offset_of!(Xm1Trace, refusal_dropped), offset_of!(Xm1Trace, refusals), REFUSAL_STRIDE as usize],
+        [0x3c, 0x68f0, 0x68f8, 0x6900, 0x300]
+    );
 
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     trace.initialize(&setup());
     trace.write(1, record(9, 0x0102, Kind::RetainedEnter, 5, 0x0072_b110));
     trace.count(0, 400);
     trace.panic(1, 3, 7, 0x10, 0x20, 0x30);
+    trace.raise_mark(mark::HANDLER_CORE1, 300, 9, 0xffc);
     trace.note_unmasked(1);
     trace.note_unmasked(1);
     trace.dispatched(1, CensusSet::SaclacAction, 0, 0);
     trace.dispatched(1, CensusSet::Modal, 173, 14);
     trace.dispatched(1, CensusSet::Modal, 173, 15);
+    trace.exception(1, 11, context::ABORT, &Exception { kind: exception::DATA_ABORT, pc: 0xac2000, fsr: 0x805, far: 0x4, ..Exception::default() });
+    trace.record(1, record(12, 0x0396, Kind::Halt, 43, 0x55));
+    trace.set_exception_hook(1, 0x0069_cc6c);
     let mut bytes = vec![0u8; XM1_TRACE_BYTES];
     assert_eq!(trace.serialize(&mut bytes), XM1_TRACE_BYTES);
     let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6840, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
+    assert_eq!([word(0), word(4), word(8), word(12), word(0x34), word(0x38), word(0x3c), word(0x40), word(0x44)], [MAGIC, SCHEMA, 0x6f00, 0x00bf_0000, PANIC_OFFSET, CORE_OFFSET, 0x3000, 1, 0xbdf8c0]);
+    let refusal1 = (REFUSAL_OFFSET + REFUSAL_STRIDE) as usize;
+    assert_eq!((word(refusal1), bytes[refusal1 + 6], word(refusal1 + 8)), (11, Kind::Exception as u8, 0xac2000));
+    assert_eq!((word(refusal1 + 16), u16::from_le_bytes([bytes[refusal1 + 20], bytes[refusal1 + 21]]), bytes[refusal1 + 22], word(refusal1 + 24)), (12, 0x0396, Kind::Halt as u8, 0x55));
+    assert_eq!([word(STATUS_OFFSET as usize + 0x3c), word((STATUS_OFFSET + STATUS_STRIDE) as usize + 0x3c), word(0x68f4), word(0x68fc)], [0, 2, 2, 0]);
+    let mark1 = (MARKS_OFFSET + MARK_STRIDE) as usize;
+    assert_eq!([word(mark1), word(mark1 + 4), word(mark1 + 8), word(mark1 + 12)], [300, 1, 9, 0xffc]);
+    let exception1 = (EXCEPTION_OFFSET + EXCEPTION_STRIDE) as usize;
+    assert_eq!(
+        [word(exception1), word(exception1 + 4), word(exception1 + 8), word(exception1 + 12), word(exception1 + 16), word(exception1 + 0x20), word(exception1 + 0x24), word(exception1 + 0x30), word(exception1 + 0x3c)],
+        [EXCEPTION_MAGIC, 1, 11, exception::DATA_ABORT, 0xac2000, 0x805, 4, 0x0069_cc6c, 1]
+    );
+    assert_eq!(word(EXCEPTION_OFFSET as usize), 0);
     assert_eq!([word(0x78), word(0x7c)], [CENSUS_OFFSET, CENSUS_BITS as u32]);
     let census1 = CENSUS_OFFSET as usize + CENSUS_WORDS * 4;
     assert_eq!([word(census1), word(census1 + 4 * 221)], [1, 1 << 31]);
@@ -250,7 +290,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     let panic1 = (PANIC_OFFSET + PANIC_STRIDE) as usize;
     assert_eq!([word(panic1), word(panic1 + 16), word(panic1 + 28)], [PANIC_MAGIC, 0x10, 1]);
     let status1 = (STATUS_OFFSET + STATUS_STRIDE) as usize;
-    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20), word(status1 + 0x24)], [3, 3, 1, 1, 2, 1]);
+    assert_eq!([word(status1), word(status1 + 4), word(status1 + 0x14), word(status1 + 0x18), word(status1 + 0x20), word(status1 + 0x24)], [4, 4, 1, 1, 2, 1]);
     assert_eq!((trace.unmasked_calls(0), trace.unmasked_calls(1)), (0, 2));
 }
 
@@ -335,4 +375,138 @@ fn storage_untrusted_rings_only_its_budget() {
     let trace: Box<Xm1Trace> = Box::new(Trace::new());
     let placed = (0..10).filter(|&i| trace.storage_untrusted(0, i, 0x0390, 0x81, 0x80, i).is_some()).count();
     assert_eq!((placed, trace.storage_untrusted_count(0)), (SITE_BUDGET as usize, 10));
+}
+
+#[test]
+fn routine_records_never_crowd_out_the_guards_refusals() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.initialize(&setup());
+    // The funnel's routine records fill both rings many times over.
+    for i in 0..50_000u32 {
+        let (site, kind) = if i % 2 == 0 { (0x0181, Kind::RetainedEnter) } else { (0x0183, Kind::RetainedReturn) };
+        trace.record(0, record(i, site, kind, 43, i));
+    }
+    // Issuer guards 0x0390..=0x0394 refuse as the persistence guard does (a pair, then storage
+    // untrusted at the same site); the charger guard 0x0396 refuses with a pair only. Ten rounds.
+    let guards: Vec<(Budgeted, bool)> =
+        (0..5).map(|i| (Budgeted::new(0x0390 + i, 44 + i), true)).chain([(Budgeted::new(0x0396, 50), false)]).collect();
+    for round in 0..10u32 {
+        for &(guard, issuer) in &guards {
+            let clock = 100_000 + round;
+            let refusal = |kind: Kind, words| Record { clock, site: guard.site, kind: kind as u8, context: 43, words };
+            trace.budgeted(0, guard, &[refusal(Kind::RetainedEnter, [0x006e_fbac, 0x00ac_b500]), refusal(Kind::PersistRefused, [persist_word(1, 15, 3, 2), round])]);
+            if issuer {
+                trace.storage_untrusted(0, clock, guard.site, 43, 0x80, round);
+            }
+        }
+    }
+    let mut kept: Vec<Record> = Vec::new();
+    trace.read_refusals(0, |_, record| kept.push(record));
+    for &(guard, issuer) in &guards {
+        assert_eq!(trace.counter(0, guard.counter()), Some(10));
+        let own: Vec<(u8, u32)> = kept.iter().filter(|r| r.site == guard.site).map(|r| (r.kind, r.clock - 100_000)).collect();
+        let (enter, refused, storage) = (Kind::RetainedEnter as u8, Kind::PersistRefused as u8, Kind::StorageUntrusted as u8);
+        let first_four = if issuer { [(enter, 0), (refused, 0), (storage, 0), (enter, 1)] } else { [(enter, 0), (refused, 0), (enter, 1), (refused, 1)] };
+        assert_eq!(own, first_four, "site {:#06x}", guard.site);
+    }
+    assert_eq!(trace.refusal_counts(0), (24, 0));
+    assert_eq!(trace.storage_untrusted_count(0), 50);
+    assert!(entries(&trace, 0).iter().all(|e| e.ring == Ring::Wrapping || !refusal_class(e.record.kind)));
+}
+
+#[test]
+fn the_refusal_area_keeps_four_records_per_site_and_counts_what_finds_it_full() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    // Thirteen halt sites, five halts each: twelve sites fill the 48 slots and their fifth halts are
+    // past budget, not dropped; the thirteenth site holds nothing, so all five of its are dropped.
+    for site in 0..13u16 {
+        for i in 0..5 {
+            trace.record(1, record(i, 0x0500 + site, Kind::Halt, 43, i));
+        }
+    }
+    let mut sites: Vec<u16> = Vec::new();
+    trace.read_refusals(1, |_, record| sites.push(record.site));
+    assert_eq!(sites, (0..12u16).flat_map(|site| [0x0500 + site; 4]).collect::<Vec<_>>());
+    assert_eq!((trace.refusal_counts(1), trace.refusal_counts(0)), ((48, 5), (0, 0)));
+    // Routine kinds never enter it; exception records keep a budget apart from site 0's others.
+    let other: Box<Xm1Trace> = Box::new(Trace::new());
+    other.initialize(&setup());
+    other.record(0, record(1, 0, Kind::PeerPost, 43, 1));
+    for pc in 0..6 {
+        other.exception(0, pc, context::ABORT, &abort(pc));
+    }
+    other.record(0, record(9, 0, Kind::Halt, 43, 9));
+    let mut kinds: Vec<u8> = Vec::new();
+    other.read_refusals(0, |_, record| kinds.push(record.kind));
+    assert_eq!(kinds, [[Kind::Exception as u8; 4].as_slice(), &[Kind::Halt as u8]].concat());
+}
+
+fn abort(pc: u32) -> Exception {
+    Exception { kind: exception::DATA_ABORT, pc, lr: 0xac1000, sp: 0xa86100, spsr: 0x6000_0013, fsr: 0x0000_0805, far: 0x10, instruction: 0, cpsr: 0x6000_01d7 }
+}
+
+#[test]
+fn the_first_exception_stays_and_every_one_is_counted_with_the_first_eight_in_the_ring() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.initialize(&setup());
+    for i in 0..10 {
+        trace.exception(0, 100 + i, context::ABORT, &abort(0xac2000 + 4 * i));
+    }
+    assert_eq!(trace.exception_record(0), (10, Some((100, abort(0xac2000)))));
+    assert_eq!(trace.exception_record(1), (0, None));
+    let ringed: Vec<[u32; 2]> = entries(&*trace, 0).into_iter().filter(|e| e.record.kind == Kind::Exception as u8).map(|e| e.record.words).collect();
+    assert_eq!(ringed.len(), SITE_BUDGET as usize);
+    assert_eq!(ringed[1], [0xac2004, exception::DATA_ABORT << 24 | 0x805]);
+}
+
+#[test]
+fn an_exception_before_the_header_keeps_its_record_but_writes_no_ring_record() {
+    let trace: Trace<2, 2, 8> = Trace::new();
+    assert_eq!(trace.exception(1, 5, context::UNDEFINED, &abort(0x40)), None);
+    assert_eq!(trace.exception_record(1).1.map(|(clock, e)| (clock, e.pc)), Some((5, 0x40)));
+    assert!(entries(&trace, 1).is_empty());
+}
+
+#[test]
+fn an_exception_inside_the_hook_is_counted_and_skipped_and_the_chain_is_kept() {
+    let trace: Trace<2, 2, 8> = Trace::new();
+    trace.set_exception_hook(1, 0x0069_cc6c);
+    assert!(trace.enter_exception(1));
+    assert!(!trace.enter_exception(1));
+    trace.leave_exception(1);
+    assert!(trace.enter_exception(1));
+    assert_eq!((trace.exception_record(1), trace.exception_hook(1), trace.exception_installed(1), trace.exception_installed(0)), ((1, None), 0x0069_cc6c, true, false));
+    assert_eq!(trace.exception[1].skipped.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn an_svc_caller_on_the_atcm_irq_stack_is_in_irq_context() {
+    use target::context_of;
+    assert_eq!(context_of(0x6000_0153, 0x7000_1fd0), context::IRQ);
+    assert_eq!(context_of(0x6000_0153, 0x7000_0000), context::IRQ);
+    assert_eq!(context_of(0x6000_0153, 0x7000_2000), context::UNKNOWN);
+    assert_eq!(context_of(0x6000_0153, 0x00a8_6128), context::UNKNOWN);
+    assert_eq!(context_of(0x6000_00d2, 0x00a8_6128), context::IRQ);
+    assert_eq!(context_of(0x6000_00d7, 0x7000_0c00), context::ABORT);
+}
+
+#[test]
+fn painted_use_counts_from_the_lowest_overwritten_word_to_the_top() {
+    let top = HANDLER_STACK_TOP;
+    let deepest = top - 0x234;
+    let read = |at: u32| if at >= deepest { 0x1234 } else { HANDLER_PAINT };
+    assert_eq!(painted_use(HANDLER_STACK_BOTTOM, HANDLER_PAINT_END, top, HANDLER_PAINT, read), 0x234);
+    assert_eq!(painted_use(HANDLER_STACK_BOTTOM, HANDLER_PAINT_END, top, HANDLER_PAINT, |_| HANDLER_PAINT), 4);
+    assert_eq!(painted_use(HANDLER_STACK_BOTTOM, HANDLER_PAINT_END, top, HANDLER_PAINT, |_| 0), 0x1000);
+}
+
+#[test]
+fn a_mark_keeps_the_deepest_use_and_counts_every_scan() {
+    let trace: Trace<2, 2, 8> = Trace::new();
+    trace.raise_mark(mark::TASK43, 0x900, 5, 0xa71a00);
+    trace.raise_mark(mark::TASK43, 0x400, 6, 0xa71a00);
+    assert_eq!(trace.mark(mark::TASK43), (0x900, 2, 6, 0xa71a00));
+    assert_eq!(trace.handler_painted(1), 0);
+    trace.set_handler_painted(1, 0xffc);
+    assert_eq!(trace.handler_painted(1), 0xffc);
 }

@@ -12,13 +12,18 @@
 //! Layers: the NAND driver's write and erase request entries, the five named writers (firmware,
 //! raw erase/program, adjustment-area commit), the five NAND command issuers (the only packers of
 //! program `0x80…0x10` and erase `0x60…0xd0` commands into the command register `0xfff5201c`),
-//! and the backup-register writer `0x6a59b8`. `writers.md` (C1Writers) lists the evidence per
+//! and the backup-register writer `0x6a59b8`. Outside persistence, the same mechanism holds the
+//! built-in flash's main-capacitor charger off: `flash_start_output` 0x6b5b40 is the only code that
+//! turns the charger's output on (GPIO 0xfff891c0) and programs its timer resource 0x14
+//! (`driver_program_timer_request` 0x650738). `writers.md` (C1Writers) lists the evidence per
 //! entry. With the `guard_issuers_only` cfg only the issuer layer is compiled: the control image
 //! that shows the issuer layer alone refuses the power-off route's settings programs.
 
 /// The persist-refused operation codes of `xm1_trace::persist`.
 pub const PROGRAM: u8 = 1;
 pub const ERASE: u8 = 2;
+/// The operation code of a refused flash-charger start (decoded as `persist 3`).
+pub const CHARGE: u8 = 3;
 /// Record kind of every non-record-store refusal (`writers.md`, refusal codes).
 pub const RECORD_KIND: u8 = 0xf;
 
@@ -29,6 +34,8 @@ pub enum Layer {
     Named = 2,
     Issuer = 3,
     Backup = 4,
+    Charger = 5,
+    Spi = 6,
 }
 
 /// One guarded stock entry.
@@ -52,6 +59,8 @@ pub enum Guard {
     EraseBlock,
     EraseRepeated,
     BackupWrite,
+    FlashStartOutput,
+    FifoControl,
 }
 
 /// Static facts of a guard; `status` is the stock function's own failure return.
@@ -77,6 +86,25 @@ pub const OPERATION_FAILED: i32 = 11;
 /// `0`: `0x6a59b8`'s success return (`mov r0, #0` at 0x6a5a20), which the backup guard reports for
 /// a write it accepts without performing.
 pub const BACKUP_ACCEPTED: i32 = 0;
+/// `0`: `flash_start_output`'s only return (`mov r0, #0` at 0x6b5cb4, every path, including its
+/// duty-out-of-range path at 0x6b5b54..0x6b5b64).
+pub const CHARGER_RETURN: i32 = 0;
+
+/// `driver_write_output_word_1c` 0x64c4e0 (x70view c44204c8c1 `output_route_initialization.c`,
+/// exact) ORs 0x3311 into a local it never initialises (`[r11, #-0x10]`, 0x64c554..0x64c598) and
+/// stores `(FIFO_CONTROL & 0xffff0000) | local` at 0x64c5e4. An interrupt taken just before the
+/// function's prologue leaves a nonzero upper half in that slot, and it reaches the SPI0 FIFO
+/// control register (SpiExclusion; E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150). The C1 trampoline
+/// replaces the `orr r3, r3, r1` at 0x64c5e0. With the local's upper half zero it stores exactly
+/// what stock computes. Otherwise the whole local is treated as contaminated and the store gets
+/// stock's value from a clean local, which is this.
+pub const fn fifo_control_value(register_high: u32) -> u32 {
+    (register_high & 0xffff_0000) | FIFO_CONTROL_CLEAN_LOCAL
+}
+
+/// The bits the function ORs into its local (0x64c558..0x64c594): 1, 0x10, 0x100, 0x200, 0x1000,
+/// 0x2000.
+pub const FIFO_CONTROL_CLEAN_LOCAL: u32 = 0x3311;
 
 /// Stock-caller stack bytes a refuser uses: the trampoline's r4/r5 save before it moves to its
 /// core's guard stack. `guard-check` holds every guarded entry's stock frame to at least this.
@@ -84,7 +112,7 @@ pub const CALLER_STACK_BYTES: u32 = 8;
 /// Each core's guard stack, which the refusal itself runs on (the bank stack check bounds it).
 pub const GUARD_STACK_BYTES: usize = 512;
 
-pub const ENTRIES: [Entry; 18] = [
+pub const ENTRIES: [Entry; 20] = [
     entry(Guard::WritePhysicalBlocks, "xm1_c1_guard_write_physical_blocks", 0x006f_af5c, Layer::Request, PROGRAM, 0x0384, DEVICE_FAILURE),
     entry(Guard::ErasePhysicalBlocks, "xm1_c1_guard_erase_physical_blocks", 0x006f_b13c, Layer::Request, ERASE, 0x0385, DEVICE_FAILURE),
     entry(Guard::WriteMappedBlocks, "xm1_c1_guard_write_mapped_blocks", 0x006f_b38c, Layer::Request, PROGRAM, 0x0386, DEVICE_FAILURE),
@@ -103,6 +131,8 @@ pub const ENTRIES: [Entry; 18] = [
     entry(Guard::EraseBlock, "xm1_c1_guard_erase_block", 0x006f_0670, Layer::Issuer, ERASE, 0x0393, OPERATION_FAILED),
     entry(Guard::EraseRepeated, "xm1_c1_guard_erase_repeated", 0x006f_0e18, Layer::Issuer, ERASE, 0x0394, OPERATION_FAILED),
     entry(Guard::BackupWrite, "xm1_c1_guard_backup_write", 0x006a_59b8, Layer::Backup, PROGRAM, 0x0395, BACKUP_ACCEPTED),
+    entry(Guard::FlashStartOutput, "xm1_c1_guard_flash_start_output", 0x006b_5b40, Layer::Charger, CHARGE, 0x0396, CHARGER_RETURN),
+    entry(Guard::FifoControl, "xm1_c1_guard_fifo_control", 0x0064_c5e0, Layer::Spi, 0, 0x0397, 0),
 ];
 
 impl Guard {
@@ -158,6 +188,8 @@ pub trait Sink {
     /// `RetainedEnter` (entry, caller LR) alone: a stock write a backup admission lets through.
     fn admitted(&mut self, site: u16, return_address: u32, target: u32);
     fn storage_untrusted(&mut self, site: u16, command: u32, detail: u32);
+    /// `RetainedEnter` (site address, contaminated local): a masked FIFO-control store.
+    fn masked(&mut self, site: u16, target: u32, local: u32);
 }
 
 /// The backup writes the guard lets stock perform, as (field key, value, mode, caller LR); every
@@ -257,6 +289,12 @@ fn extent(guard: Guard, frame: &Frame, memory: &mut dyn Memory) -> (u32, u32) {
         Guard::EraseBlock | Guard::EraseRepeated => (r0, 1),
         // `0x6a59b8(key, value, mode)`: offset key << 8 | value (as settings_storage's 0x0380).
         Guard::BackupWrite => ((r0 & 0xff) << 8 | (r1 & 0xff), 1),
+        // `flash_start_output(flash, duty)`: the flash descriptor and the requested duty percent
+        // (0x1e from `flash_restart_trickle_charge`). The refusal stores nothing: the charger GPIO,
+        // its timer and the driver state (0x4089ea84, 0x8e1f30) stay as they were.
+        Guard::FlashStartOutput => (r0, r1),
+        // `orr r3, r3, r1` at 0x64c5e0: r1 is the function's local, r3 FIFO_CONTROL's upper half.
+        Guard::FifoControl => (r1, 0),
     }
 }
 
@@ -309,9 +347,16 @@ pub const fn issuer_command(op: u8) -> u32 {
 /// session's storage untrusted (`xm1_trace::storage_untrusted`): a program or erase reached the
 /// device boundary past every request guard.
 pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
+    // Each trampoline passes a literal its `symbol_is` assertion ties to `ENTRIES`. The clamp only
+    // lets the compiler drop the bounds checks, so no panic path hangs off the 480-byte guard stack.
+    let index = if index < ENTRIES.len() { index } else { ENTRIES.len() - 1 };
     let refusal = REFUSALS[index];
     // Loaded from the table at run time, so no code literal pool holds a writer entry.
     let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
+    if refusal.guard == Guard::FifoControl {
+        sink.masked(refusal.site, address, frame.args[1]);
+        return fifo_control_value(frame.args[3]) as i32;
+    }
     let status = if refusal.guard == Guard::BackupWrite {
         backup_decision(frame.args[0], frame.args[1], frame.args[2], frame.lr)
     } else {
@@ -334,3 +379,9 @@ mod target;
 
 #[cfg(test)]
 mod tests;
+
+// `CHARGER_RETURN`: the one charger write C1 lets through is stock's stop path:
+// `flash_stop_trickle_charge` 0x6b4fa8, reached on entering playback, writes the charger output pin
+// off at 0xfff891c0 (0x6b4fc0/0x6b4fd0). It is in the safe direction and expected in traces. Under
+// the refusal the strobe state stays at 9 (polling) for the whole session. (Kept at the end of the
+// file so no panic location above moves.)

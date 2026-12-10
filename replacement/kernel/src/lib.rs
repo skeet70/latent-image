@@ -211,6 +211,10 @@ pub trait Backend: sealed::Sealed {
     fn flags_set(&self, id: TaskId, bits: FlagBits, form: Form) -> Result<(), Error>;
     fn dispatch_disable(&self) -> Result<(), Error>;
     fn dispatch_enable(&self) -> Result<(), Error>;
+    /// Whether a wait would be refused here: the handler word is nonzero, CPSR.I is set or dispatch is disabled.
+    fn dispatch_prohibited(&self) -> bool;
+    /// Sleeps the running task until a wakeup; a queued wakeup returns at once.
+    fn task_sleep(&self) -> Result<(), Error>;
 }
 
 pub struct Kernel<B: Backend> {
@@ -229,10 +233,23 @@ impl<B: Backend> Kernel<B> {
             Context::Interrupt(InterruptContext { kernel: self, _not_send: PhantomData })
         } else {
             match self.backend.current_task() {
-                Some(task) => Context::Task(TaskContext { kernel: self, task, _not_send: PhantomData }),
+                Some(task) => { #[cfg(all(xm1_c1_panic_core1_task, target_arch = "arm"))] slot_table::c1_terminal_event(); Context::Task(TaskContext { kernel: self, task, _not_send: PhantomData }) }
                 None => Context::Masked(MaskedContext { kernel: self, _not_send: PhantomData }),
             }
         }
+    }
+
+    /// Whether a wait would be refused on this core now.
+    pub fn dispatch_prohibited(&self) -> bool { self.backend.dispatch_prohibited() }
+
+    /// Parks the running task for good, keeping everything it holds: `None` without a sleep outside a task or
+    /// with dispatch prohibited, else the error that ended [`TaskContext::sleep_forever`].
+    pub fn park(&self) -> Option<Error> {
+        let task = self.task()?;
+        if self.dispatch_prohibited() {
+            return None;
+        }
+        Some(task.sleep_forever())
     }
 }
 
@@ -451,6 +468,15 @@ impl<'k, B: Backend> TaskContext<'k, B> {
         self.kernel.backend.flags_wait_any(self.task, bits, timeout)
     }
     pub fn clear_flags(&self) -> Result<(), Error> { self.kernel.backend.flags_clear(self.task) }
+    /// Sleeps again after every wakeup and returns the first error a sleep returns, so a wakeup never
+    /// resumes the caller.
+    pub fn sleep_forever(&self) -> Error {
+        loop {
+            if let Err(error) = self.kernel.backend.task_sleep() {
+                return error;
+            }
+        }
+    }
     pub fn suspend_dispatch<'c>(&'c mut self) -> Result<DispatchSuspended<'c, 'k, B>, Error> {
         self.kernel.backend.dispatch_disable()?;
         Ok(DispatchSuspended { caller: self })

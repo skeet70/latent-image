@@ -1,12 +1,13 @@
 -- | The SD-boot card of `reports/sd-boot-ram-image.md`: an MBR with one FAT32 partition (type 0x0c) at sector 2048
--- holding `ffsys.bin` and `ffboot.bin` in its root directory. The format is the one `mkfs.fat 4.2 -F 32 -S 512` makes
--- on that partition with `--invariant` (volume ID 0x1234abcd, no label), and the files are allocated contiguously
--- from cluster 3 in the order given, as Linux vfat does for an ordered copy onto a fresh filesystem.
+-- holding `ffsys.bin` and `ffboot.bin` in its root directory, and optionally a DCIM directory of DCF folders. The format
+-- is the one `mkfs.fat 4.2 -F 32 -S 512` makes on that partition with `--invariant` (volume ID 0x1234abcd, no label),
+-- and the files are allocated contiguously from cluster 3 in the order given, as Linux vfat does for an ordered copy
+-- onto a fresh filesystem; DCIM, its folders and their files follow the root files in that order.
 -- 'renderCard' returns the card's written prefix: every sector before it is the card's content, every sector after it
 -- lies in unallocated clusters, whose content no reader consults.
 module SdBootCard
   ( Geometry (..), cardGeometry, partitionStart
-  , CardFile (..), cardFile, renderCard
+  , CardFile (..), cardFile, DcimFolder (..), dcimFolder, renderCard
   , CardEntry (..), readCard
   , DeviceFacts (..), checkDevice
   ) where
@@ -15,9 +16,9 @@ import Control.Monad (forM, unless, when)
 import Data.Bits (shiftL, shiftR, (.&.), (.|.))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as BC
-import Data.Char (isAsciiLower, isDigit, toLower, toUpper)
+import Data.Char (isAsciiLower, isAsciiUpper, isDigit, toLower, toUpper)
 import Data.List (sortOn)
-import Data.Word (Word32, Word64)
+import Data.Word (Word32, Word64, Word8)
 
 sectorBytes :: Int
 sectorBytes = 512
@@ -99,6 +100,28 @@ cardFile name bytes = case break (== '.') name of
   _ -> Left ("card file names are lower-case 8.3 names: " ++ name)
   where valid limit part = not (null part) && length part <= limit && all (\c -> isAsciiLower c || isDigit c) part
 
+-- | A DCF folder under DCIM and its JPEG files, stored in upper case with no case flags, as the camera stores them.
+-- 'dcimFolder' admits a folder name of three digits 100..999 and five upper-case letters, digits or underscores, and
+-- file names of four such characters, four digits 0001..9999 and the extension JPG.
+data DcimFolder = DcimFolder
+  { dcimFolderName :: String
+  , dcimFolderFiles :: [(String, B.ByteString)]
+  }
+
+dcimFolder :: String -> [(String, B.ByteString)] -> Either String DcimFolder
+dcimFolder name files = do
+  unless (folderName name) (Left ("DCF folder names are NNNXXXXX with NNN in 100..999: " ++ name))
+  mapM_ (\(file, _) -> unless (fileName file) (Left ("DCF file names are XXXXNNNN.JPG with NNNN in 0001..9999: " ++ file))) files
+  pure (DcimFolder name files)
+  where
+    free c = isAsciiUpper c || isDigit c || c == '_'
+    number :: String -> Int -> Int -> Bool
+    number digits low high = length digits == length (show high) && all isDigit digits && read digits >= low && read digits <= high
+    folderName text = length text == 8 && number (take 3 text) 100 999 && all free (drop 3 text)
+    fileName text = case break (== '.') text of
+      (base, ".JPG") -> length base == 8 && all free (take 4 base) && number (drop 4 base) 1 9999
+      _ -> False
+
 le16 :: Word64 -> B.ByteString
 le16 value = B.pack [fromIntegral (value `shiftR` (8*i)) | i <- [0, 1 :: Int]]
 
@@ -154,42 +177,85 @@ fsInfo free next = sector
 epochDate :: Word64
 epochDate = 0x0021
 
-directoryEntry :: CardFile -> Word64 -> B.ByteString
-directoryEntry file first = B.concat
-  [ BC.pack (padRight 8 (cardFileBase file) ++ padRight 3 (cardFileExtension file))
-  , B.pack [0x20, 0x18, 0], le16 0, le16 epochDate, le16 epochDate, le16 (first `shiftR` 16)
-  , le16 0, le16 epochDate, le16 (first .&. 0xffff), le32 (fromIntegral (B.length (cardFileBytes file))) ]
-  where padRight n text = text ++ replicate (n - length text) ' '
+-- | A 32-byte directory entry: its 11-byte padded name, attributes, case flags, first cluster and size, stamped with
+-- the time 'epochDate'.
+rawEntry :: String -> Word8 -> Word8 -> Word64 -> Word64 -> B.ByteString
+rawEntry name attributes flags first size = B.concat
+  [ BC.pack name, B.pack [attributes, flags, 0], le16 0, le16 epochDate, le16 epochDate, le16 (first `shiftR` 16)
+  , le16 0, le16 epochDate, le16 (first .&. 0xffff), le32 size ]
 
--- | The card's written prefix with FILES in the root directory, in order. With no files it is the empty filesystem.
-renderCard :: Geometry -> [CardFile] -> Either String B.ByteString
-renderCard geometry files = do
+padRight :: Int -> String -> String
+padRight n text = text ++ replicate (n - length text) ' '
+
+directoryEntry :: CardFile -> Word64 -> B.ByteString
+directoryEntry file first = rawEntry (padRight 8 (cardFileBase file) ++ padRight 3 (cardFileExtension file)) 0x20 0x18 first
+  (fromIntegral (B.length (cardFileBytes file)))
+
+-- | An upper-case 8.3 entry: a directory (size 0) or an archive file.
+upperEntry :: Bool -> String -> Word64 -> Word64 -> B.ByteString
+upperEntry directory name first size = case break (== '.') name of
+  (base, '.' : extension) -> rawEntry (padRight 8 base ++ padRight 3 extension) attributes 0 first size
+  _ -> rawEntry (padRight 11 name) attributes 0 first size
+  where attributes = if directory then 0x10 else 0x20
+
+-- | A subdirectory cluster's "." and ".." entries; ".." names cluster 0 for a parent that is the root.
+dotEntries :: Word64 -> Word64 -> B.ByteString
+dotEntries self parent = rawEntry (padRight 11 ".") 0x10 0 self 0 <> rawEntry (padRight 11 "..") 0x10 0 parent 0
+
+-- | The card's written prefix with FILES in the root directory, in order, then, when FOLDERS is not empty, a DCIM
+-- directory holding them. With neither it is the empty filesystem.
+renderCard :: Geometry -> [CardFile] -> [DcimFolder] -> Either String B.ByteString
+renderCard geometry files folders = do
   let clusterBytes = fromIntegral (geometryClusterSectors geometry) * sectorBytes
-      clusterCounts = [max 1 (ceilingDiv (fromIntegral (B.length (cardFileBytes file))) (fromIntegral clusterBytes)) | file <- files]
+      clustersOf bytes = max 1 (ceilingDiv (fromIntegral (B.length bytes)) (fromIntegral clusterBytes))
+      directories = if null folders then 0 else 1 + length folders
+      dcimFiles = concatMap dcimFolderFiles folders
+      clusterCounts = map (clustersOf . cardFileBytes) files ++ replicate directories 1 ++ map (clustersOf . snd) dcimFiles
       firsts = scanl (+) (rootCluster + 1) clusterCounts
+      (rootFirsts, rest) = splitAt (length files) firsts
+      (directoryFirsts, fileFirsts) = splitAt directories rest
       used = sum clusterCounts
       lastCluster = rootCluster + used
       names = [(cardFileBase file, cardFileExtension file) | file <- files]
-  unless (length names == length (foldr (\name seen -> if name `elem` seen then seen else name : seen) [] names))
-    (Left "card file names repeat")
-  unless (length files * 32 <= clusterBytes) (Left "the root directory holds one cluster of entries")
+      unique list = length list == length (foldr (\name seen -> if name `elem` seen then seen else name : seen) [] list)
+      fits count = count * 32 <= clusterBytes
+  unless (unique names) (Left "card file names repeat")
+  unless (unique (map dcimFolderName folders) && all (unique . map fst . dcimFolderFiles) folders) (Left "DCIM names repeat")
+  unless (fits (length files + min 1 directories)) (Left "the root directory holds one cluster of entries")
+  unless (fits (2 + length folders) && all (fits . (+ 2) . length . dcimFolderFiles) folders) (Left "a DCIM directory holds one cluster of entries")
   unless (used + 1 <= geometryClusters geometry) (Left "the files exceed the partition")
   let chain first count = [if cluster == first + count - 1 then endOfChain else fromIntegral (cluster + 1) | cluster <- [first .. first + count - 1]]
       entries = [0x0ffffff8, 0x0fffffff, 0x0ffffff8] ++ concat (zipWith chain firsts clusterCounts)
       fat = padTo (fromIntegral (geometryFatSectors geometry) * sectorBytes) (B.concat (map (le32 . fromIntegral) entries))
       free = geometryClusters geometry - 1 - used
-      next = if null files then rootCluster else lastCluster
+      next = if used == 0 then rootCluster else lastCluster
       info = fsInfo free next
       reserved = B.concat
         [ bootSector geometry, info, B.replicate (4 * sectorBytes) 0, bootSector geometry, info
         , B.replicate ((fromIntegral (geometryReservedSectors geometry) - 8) * sectorBytes) 0 ]
-      root = padTo clusterBytes (B.concat (zipWith directoryEntry files firsts))
+      dcimEntry = case directoryFirsts of
+        dcim : _ -> [upperEntry True "DCIM" dcim 0]
+        [] -> []
+      root = padTo clusterBytes (B.concat (zipWith directoryEntry files rootFirsts ++ dcimEntry))
+      folderFirsts = drop 1 directoryFirsts
+      fileGroups = groups (map (length . dcimFolderFiles) folders) (zip dcimFiles fileFirsts)
+      directoryClusters = case directoryFirsts of
+        dcim : _ ->
+          padTo clusterBytes (dotEntries dcim 0 <> B.concat (zipWith (\folder first -> upperEntry True (dcimFolderName folder) first 0) folders folderFirsts))
+          : [ padTo clusterBytes (dotEntries first dcim <> B.concat [upperEntry False name at (fromIntegral (B.length bytes)) | ((name, bytes), at) <- group])
+            | (first, group) <- zip folderFirsts fileGroups ]
+        [] -> []
       clusters = root : [padTo (fromIntegral count * clusterBytes) (cardFileBytes file) | (file, count) <- zip files clusterCounts]
+        ++ directoryClusters
+        ++ [padTo (fromIntegral count * clusterBytes) bytes | ((_, bytes), count) <- zip dcimFiles (drop (length files + directories) clusterCounts)]
       partitionGap = B.replicate ((fromIntegral partitionStart - 1) * sectorBytes) 0
   pure (B.concat ([masterBootRecord geometry, partitionGap, reserved, fat, fat] ++ clusters))
+  where
+    groups [] _ = []
+    groups (count : counts) items = let (group, rest) = splitAt count items in group : groups counts rest
 
--- | A root-directory entry read back: its name with the stored case flags applied, and its bytes (empty for a
--- directory).
+-- | A directory entry read back: its path from the root ("DCIM/116_FUJI/DSCF6050.JPG") with the stored case flags
+-- applied, and its bytes (empty for a directory).
 data CardEntry = CardEntry
   { entryName :: String
   , entryDirectory :: Bool
@@ -207,8 +273,9 @@ slice bytes at count
   | at < 0 || count < 0 || at + count > B.length bytes = Left ("the card bytes end before offset " ++ show (at + count))
   | otherwise = Right (B.take count (B.drop at bytes))
 
--- | The root directory of BYTES, a card or its prefix: an MBR whose only partition is FAT32 (type 0x0b or 0x0c), a
--- boot sector whose backup at sector 6 equals it, two equal FATs, and chains that hold exactly each file's size.
+-- | Every entry of BYTES, a card or its prefix, depth first with each directory before its contents: an MBR whose
+-- only partition is FAT32 (type 0x0b or 0x0c), a boot sector whose backup at sector 6 equals it, two equal FATs, and
+-- chains that hold exactly each file's size.
 readCard :: B.ByteString -> Either String [CardEntry]
 readCard bytes = do
   mbr <- slice bytes 0 sectorBytes
@@ -249,28 +316,36 @@ readCard bytes = do
         chain <- walk first count
         B.concat <$> mapM (\cluster -> slice bytes (dataStart + fromIntegral (cluster - 2) * clusterBytes) clusterBytes) chain
       directoryClusters cluster seen
-        | cluster `elem` seen = Left "the root directory chain loops"
-        | not (inRange cluster) = Left "the root directory chain leaves the data clusters"
+        | cluster `elem` seen = Left "a directory chain loops"
+        | not (inRange cluster) = Left "a directory chain leaves the data clusters"
         | entry cluster >= 0x0ffffff8 = Right (reverse (cluster : seen))
         | otherwise = directoryClusters (entry cluster) (cluster : seen)
-  rootChain <- directoryClusters root []
-  directory <- B.concat <$> mapM (\cluster -> slice bytes (dataStart + fromIntegral (cluster - 2) * clusterBytes) clusterBytes) rootChain
-  let records = takeWhile ((/= 0) . B.head) [B.take 32 (B.drop at directory) | at <- [0, 32 .. B.length directory - 32]]
-      live = [record | record <- records, B.head record /= 0xe5, B.index record 11 .&. 0x0f /= 0x0f, B.index record 11 .&. 0x08 == 0]
-  forM live $ \record -> do
-    let attributes = B.index record 11
-        flags = B.index record 12
-        directoryFlag = attributes .&. 0x10 /= 0
-        first = (word16At record 20 `shiftL` 16) .|. word16At record 26
-        size = word32At record 28
-        cased lower part = (if lower then map toLower else id) (trimRight (BC.unpack part))
-        base = cased (flags .&. 0x08 /= 0) (B.take 8 record)
-        extension = cased (flags .&. 0x10 /= 0) (B.take 3 (B.drop 8 record))
-        name = if null extension then base else base ++ "." ++ extension
-    contents <- if directoryFlag || size == 0 then pure B.empty else do
-      when (first == 0) (Left (name ++ " has a size but no first cluster"))
-      B.take (fromIntegral size) <$> chainBytes first (ceilingDiv size (fromIntegral clusterBytes))
-    pure (CardEntry name directoryFlag contents)
+      readDirectory path first enclosing = do
+        when (first `elem` enclosing) (Left ("the directory " ++ path ++ " repeats an enclosing directory"))
+        chain <- directoryClusters first []
+        directory <- B.concat <$> mapM (\cluster -> slice bytes (dataStart + fromIntegral (cluster - 2) * clusterBytes) clusterBytes) chain
+        let records = takeWhile ((/= 0) . B.head) [B.take 32 (B.drop at directory) | at <- [0, 32 .. B.length directory - 32]]
+            live = [record | record <- records, B.head record /= 0xe5, B.head record /= 0x2e, B.index record 11 .&. 0x0f /= 0x0f, B.index record 11 .&. 0x08 == 0]
+        concat <$> forM live (\record -> do
+          let attributes = B.index record 11
+              flags = B.index record 12
+              directoryFlag = attributes .&. 0x10 /= 0
+              firstCluster = (word16At record 20 `shiftL` 16) .|. word16At record 26
+              size = word32At record 28
+              cased lower part = (if lower then map toLower else id) (trimRight (BC.unpack part))
+              base = cased (flags .&. 0x08 /= 0) (B.take 8 record)
+              extension = cased (flags .&. 0x10 /= 0) (B.take 3 (B.drop 8 record))
+              name = path ++ (if null extension then base else base ++ "." ++ extension)
+          if directoryFlag
+            then do
+              when (firstCluster == 0) (Left (name ++ " is a directory with no first cluster"))
+              (CardEntry name True B.empty :) <$> readDirectory (name ++ "/") firstCluster (first : enclosing)
+            else do
+              contents <- if size == 0 then pure B.empty else do
+                when (firstCluster == 0) (Left (name ++ " has a size but no first cluster"))
+                B.take (fromIntegral size) <$> chainBytes firstCluster (ceilingDiv size (fromIntegral clusterBytes))
+              pure [CardEntry name False contents])
+  readDirectory "" root []
   where trimRight = reverse . dropWhile (== ' ') . reverse
 
 -- | What the host reports for the device a by-id path resolves to.

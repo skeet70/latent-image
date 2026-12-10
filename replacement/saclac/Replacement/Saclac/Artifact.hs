@@ -13,6 +13,7 @@ module Replacement.Saclac.Artifact
   , heapEntries
   , issuerGuards
   , lockGuards
+  , siteGuards
   , linkedGuards
   , Retained (..)
   , retainedExternals
@@ -143,7 +144,8 @@ issuerGuards =
   ]
 
 -- | The NAND driver's write and erase request entries, the named firmware, raw and
--- adjustment-area writers, and the backup-register writer.
+-- adjustment-area writers, the backup-register writer, and the built-in flash charger's start
+-- (`flash_start_output`, the only code that turns the charger on; C1 does not charge the flash).
 lockGuards :: [(Word32, String)]
 lockGuards =
   [ (0x6faf5c, "xm1_c1_guard_write_physical_blocks")
@@ -159,14 +161,23 @@ lockGuards =
   , (0x69fea8, "xm1_c1_guard_configuration_flush_all")
   , (0x6a9fdc, "xm1_c1_guard_configuration_flush")
   , (0x6a59b8, "xm1_c1_guard_backup_write")
+  , (0x6b5b40, "xm1_c1_guard_flash_start_output")
   ]
 
+-- | Guards published over an instruction inside a stock function rather than its entry, with that
+-- function's entry (`guard-check` holds the trampoline to the function's own frame):
+-- `driver_write_output_word_1c`'s `orr r3, r3, r1` at 0x64c5e0, the FIFO-control mask
+-- (`replacement/persistence_guard`, `fifo_control_value`).
+siteGuards :: [(Word32, Word32, String)]
+siteGuards = [(0x64c5e0, 0x64c4e0, "xm1_c1_guard_fifo_control")]
+
 -- | The guard rows a bank links: each layer whole or absent, and the other guards only with the
--- issuer layer (the issuer-only control image links that layer alone).
+-- issuer layer (the issuer-only control image links that layer alone). The site guards belong to
+-- the lock layer.
 linkedGuards :: [F.Symbol] -> Either String [(Word32, String)]
 linkedGuards symbols = do
   issuers <- layer "issuer" issuerGuards
-  locks <- layer "request, named and backup" lockGuards
+  locks <- layer "request, named, backup, charger and site" (lockGuards ++ [(site, name) | (site, _, name) <- siteGuards])
   when (null issuers && not (null locks)) (Left "persistence guards linked without the issuer layer")
   pure (issuers ++ locks)
   where
@@ -718,13 +729,14 @@ ownedStackBudget c1 = taskStackBytes - guardBand - 4096 - callbackAllowance - ke
   where
     (callbackAllowance, kernelFrames, interruptFrames) = task43StackAllowances c1
 
--- | Escaped-callback, kernel and interrupt allowances of task 43's stack. A C1 bank's callbacks
--- carry its trace records' out-of-line frames: its deepest, `xm1_saclac_root_pipeline_statistics_progress`,
--- takes 2784 direct bytes against the base bank's 2576, so C1 allows 2816 and its owned budget
--- gives up the same 240 bytes (21028, above C1's 20048-byte driver entry); the stack and its
--- guard band are unchanged.
+-- | Escaped-callback, kernel and interrupt allowances of task 43's stack; the base bank's callback
+-- allowance is 2704 with the halt-park fix. A C1 bank's callbacks also carry its trace records'
+-- out-of-line frames: its deepest, `xm1_saclac_root_pipeline_statistics_progress`, takes 2912 direct
+-- bytes with the park path (2784 before it), so C1 allows 2944 and its owned budget gives up the
+-- extra 240 bytes (20900, above C1's 20176-byte driver entry); the stack and its guard band are
+-- unchanged.
 task43StackAllowances :: Bool -> (Word32, Word32, Word32)
-task43StackAllowances c1 = (if c1 then 2816 else 2576, 668, 64)
+task43StackAllowances c1 = (if c1 then 2944 else 2704, 668, 64)
 
 guardBand :: Word32
 guardBand = 4096
