@@ -37,6 +37,15 @@ BANK_VARIANTS = dict(
             deps = {"xm1_loading_policy": "//replacement/executable_loading:policy-retention-root"},
             testonly = True,
         )),
+        # The unit halt's park controls: a halt on task 1 at the first menu MoveDown, and the heap-ceiling halt inside
+        # stock malloc's allocator lock under a ceiling lowered to the C1 candidate's image base.
+        ("-park-control-menu-down", _variant(
+            deps = {
+                "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank-park-control",
+                "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank-park-control",
+            },
+        )),
+        ("-park-control-heap-ceiling", _variant(cfgs = ["saclac_park_control_heap_ceiling"])),
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(
             deps = {"xm1_file_service": "//replacement/file_service:arm-control-" + control.replace("_", "-")},

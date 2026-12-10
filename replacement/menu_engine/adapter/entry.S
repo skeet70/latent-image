@@ -132,7 +132,8 @@ __aeabi_memclr8:
 .size __aeabi_memclr4, .-__aeabi_memclr4
 
 @ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Stores them and the caller's lr after the
-@ magic `RBHL`, then stops at the traced rb_unit_halt_site.
+@ magic `RBHL`, passes the traced rb_unit_halt_site and stops in rb_unit_park (adapter/mod.rs), which parks a
+@ halting task in the kernel or masks and spins.
 .section .text.rb_menu_engine_unit_halt,"ax",%progbits
 .balign 4
 .global rb_unit_halt
@@ -147,8 +148,7 @@ rb_unit_halt:
 .global rb_unit_halt_site
 rb_unit_halt_site:
     nop
-1:
-    b       1b
+    b       rb_unit_park
 .size rb_unit_halt, .-rb_unit_halt
 
 .section .data.rb_menu_engine_unit_halt_record,"aw",%progbits

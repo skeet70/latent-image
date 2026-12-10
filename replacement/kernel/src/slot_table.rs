@@ -18,6 +18,10 @@ pub(crate) const IRQ_RESTORE_SLOT: u32 = 0x168;
 pub(crate) const WAIT_SLOT: u32 = 0x7c;
 pub(crate) const SIGNAL_SLOT: u32 = 0x6c;
 pub(crate) const HANDLER_SIGNAL_SLOT: u32 = 0x70;
+/// Task sleep, `slp_tsk`: both loaders' `s3c_sleep` (`rtos_scheduler/src/s3c.rs`), entered at 0x45cd4 / 0xd5c94.
+pub(crate) const SLEEP_SLOT: u32 = 0x24;
+/// Dispatch-prohibited sense, `sns_dpn`: both loaders' `slot_154` (`rtos_own_first/src/lib.rs`).
+pub(crate) const DISPATCH_PROHIBITED_SLOT: u32 = 0x154;
 pub(crate) const SEMAPHORE_CLASSES: u32 = 0x93e6f4;
 pub(crate) const SEMAPHORE_CLASS_LIMIT: u32 = 169;
 pub(crate) const ERROR_STATUS: u32 = 0x40a0f82c;
@@ -81,6 +85,17 @@ pub(crate) fn irq_mask<G: Guest>(guest: &G) -> IrqState {
 pub(crate) fn irq_restore<G: Guest>(guest: &G, saved: IrqState) {
     let block = block(guest);
     unsafe { guest.enter(guest.read32(block + IRQ_RESTORE_SLOT), [saved.word(), 0, 0]) };
+}
+
+pub(crate) fn dispatch_prohibited<G: Guest>(guest: &G) -> bool {
+    let block = block(guest);
+    unsafe { guest.enter(guest.read32(block + DISPATCH_PROHIBITED_SLOT), [0, 0, 0]) != 0 }
+}
+
+/// The sleep's status, unreported: stock's wrapper `0x7240c8` reports a failure, a halted unit does not.
+pub(crate) fn task_sleep<G: Guest>(guest: &G) -> Result<(), Error> {
+    let block = block(guest);
+    Status(unsafe { guest.enter(guest.read32(block + SLEEP_SLOT), [0, 0, 0]) } as i32).check()
 }
 
 pub(crate) fn cores_lock<G: Guest>(guest: &G) -> IrqState {
@@ -225,6 +240,8 @@ impl Backend for SlotTable {
     fn flags_set(&self, id: TaskId, bits: crate::FlagBits, form: Form) -> Result<(), Error> { messages::flags_set(id, bits, form) }
     fn dispatch_disable(&self) -> Result<(), Error> { messages::dispatch_disable() }
     fn dispatch_enable(&self) -> Result<(), Error> { messages::dispatch_enable() }
+    fn dispatch_prohibited(&self) -> bool { dispatch_prohibited(&StockGuest) }
+    fn task_sleep(&self) -> Result<(), Error> { task_sleep(&StockGuest) }
 }
 
 #[cfg(target_arch = "arm")]

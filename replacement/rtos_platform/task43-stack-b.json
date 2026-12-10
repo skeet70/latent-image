@@ -1,9 +1,14 @@
 {
-  "entries": [856384, 856420, 856460, 856524, 856764, 882116, 882692, 884112, 886144, 887536, 889544, 890088, 894252, 899704, 904088],
+  "entries": [856384, 856420, 856460, 856524, 856764, 875668, 882116, 882692, 884112, 886144, 887536, 889544, 890088, 894252, 899704, 904088, 904196],
   "table": {
     "schema": 1,
     "retained_reserve": 0,
-    "sites": [],
+    "sites": [
+      {"symbol": "s3c_sleep", "offset": 100, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's release carrier there, a veneer into xm1_rtos_scheduler_release.", "targets": [{"owned": "xm1_rtos_scheduler_release"}]},
+      {"symbol": "s3c_sleep", "offset": 176, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's release carrier there, a veneer into xm1_rtos_scheduler_release.", "targets": [{"owned": "xm1_rtos_scheduler_release"}]},
+      {"symbol": "s3c_sleep", "offset": 220, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::release calls the current context record's +16 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's release carrier there, a veneer into xm1_rtos_scheduler_release.", "targets": [{"owned": "xm1_rtos_scheduler_release"}]},
+      {"symbol": "_RNvCs3y6HzzU3kPn_22xm1_rtos_scheduler_s3c4lock", "offset": 28, "evidence": "rtos_scheduler/src/s3c.rs SchedulerGuard::acquire calls the current context record's +12 word; rtos_kernel_init/src/lib.rs Startup::of stores the domain's acquire carrier there, a veneer into xm1_rtos_scheduler_acquire.", "targets": [{"owned": "xm1_rtos_scheduler_acquire"}]}
+    ],
     "switches": [
       {"symbol": "xm1_rtos_scheduler_select", "offset": 52, "word": 3851538456, "evidence": "rtos_scheduler/src/s2.rs:94: restore the selected task's SP before resuming. Same-task resume releases the saved registers; task 43 has no registered task exception routine."},
       {"symbol": "xm1_rtos_scheduler_select", "offset": 72, "word": 3818969107, "evidence": "rtos_scheduler/src/s2.rs:99: move to the domain B idle stack."}
