@@ -131,6 +131,13 @@ instance FromJSON ReadExpectation where
           _ -> fail "invalid read expectation byte"
         bytes _ = fail "incomplete read expectation byte"
     ReadExpectation label . B.pack <$> bytes (T.unpack text)
+
+-- | Refuses an object carrying a field outside NAMES.
+knownFields :: String -> [K.Key] -> Object -> Parser ()
+knownFields what names fields = case filter (`notElem` names) (KM.keys fields) of
+  [] -> pure ()
+  unknown -> fail ("unknown " ++ what ++ " field: " ++ unwords (map K.toString unknown))
+
 data StepCompletion = PacketCompletion | PresentedFrameCompletion CrawlKey deriving (Eq, Show)
 -- | A stretch run with no input: guest instructions (a cost), or board ticks (time, the clock every role shares).
 data Idle = IdleInstructions Instructions | IdleTicks Tick deriving (Eq, Show)
@@ -172,8 +179,7 @@ instance FromJSON Step where
       step key menu setting cursor (timing, idle, clock, completion) =
         Step <$> parseJSON key <*> (MenuState <$> parseJSON menu <*> parseJSON setting <*> parseJSON cursor) <*> pure timing <*> pure idle <*> pure clock <*> pure completion
       keyTiming key timing = do
-        unless (all (`elem` ["hold_instructions", "release_instructions", "settle_instructions", "idle_instructions", "idle_ticks", "output_clock_ticks", "completion"]) (KM.keys timing))
-          (fail "unknown step contract field")
+        knownFields "step contract" ["hold_instructions", "release_instructions", "settle_instructions", "idle_instructions", "idle_ticks", "output_clock_ticks", "completion"] timing
         completion <- timing .:? "completion" >>= \value -> case (value :: Maybe T.Text) of
           Nothing -> pure PacketCompletion
           Just "packet-consumed" -> pure PacketCompletion
@@ -213,7 +219,8 @@ instance FromJSON LifecycleRole where
       _ -> fail "lifecycle program must be retained or owned"
 
 instance FromJSON LifecycleAction where
-  parseJSON = withObject "save lifecycle" $ \row ->
+  parseJSON = withObject "save lifecycle" $ \row -> do
+    knownFields "save lifecycle" ["image5", "image6", "program"] row
     LifecycleAction <$> row .: "image5" <*> row .: "image6" <*> row .: "program"
 
 data AfOwnershipAction = ArmAfOwnership | EndAfOwnership deriving (Eq, Show)
@@ -735,6 +742,7 @@ idleAfter segment = do
 
 instance FromJSON Segment where
   parseJSON = withObject "segment" $ \segment -> do
+    knownFields "segment" segmentFields segment
     result <- Segment
       <$> segment .: "phase"
       <*> (traverse modeDial =<< segment .:? "mode_dial")
@@ -746,7 +754,7 @@ instance FromJSON Segment where
       <*> segment .:? "requires" .!= []
       <*> segment .:? "trace_requires" .!= []
       <*> segment .:? "film_row"
-      <*> (traverse keyPulse =<< segment .:? "key_pulse")
+      <*> (traverse (\pulse -> knownFields "key_pulse" ["hold_instructions", "release_instructions"] pulse >> keyPulse pulse) =<< segment .:? "key_pulse")
       <*> segment .:? "read_expectations" .!= []
       <*> segment .:? "read_preservations" .!= []
       <*> segment .:? "save_lifecycle"
@@ -772,6 +780,9 @@ instance FromJSON Segment where
       (fail "read preservation must name exactly one same-segment read")) preserved
     pure result
     where
+      segmentFields = ["phase", "mode_dial", "capture", "steps", "messages", "observe", "reads", "requires", "trace_requires",
+        "film_row", "key_pulse", "read_expectations", "read_preservations", "save_lifecycle", "af_ownership", "shutter",
+        "idle_after", "idle_after_ticks", "power_off", "paint", "core_reads", "export"]
       modeDial position = case lookup (T.unpack position) [(modeDialName p, p) | p <- [minBound .. maxBound]] of
         Just p -> pure p
         Nothing -> fail ("unsupported mode-dial position: " ++ T.unpack position)
@@ -847,7 +858,7 @@ instance FromJSON TraceSite where
     (entryReads, wantsLr, wantsSp) <- case options of
       Nothing -> pure ([], False, False)
       Just fields -> do
-        unless (all (`elem` ["reads", "lr", "sp"]) (KM.keys fields)) (fail "trace site options take reads, lr and sp")
+        knownFields "trace site option" ["reads", "lr", "sp"] fields
         (,,) <$> fields .:? "reads" .!= [] <*> fields .:? "lr" .!= False <*> fields .:? "sp" .!= False
     let siteReads = entryReads :: [SiteRead]
     pure (TraceSite site label siteReads (if wantsLr || not (null siteReads) then RecordsLr else OmitsLr)
@@ -880,6 +891,9 @@ data Trajectories = Trajectories
 
 instance FromJSON Trajectories where
   parseJSON = withObject "trajectories" $ \document -> do
+    -- `entry` (the route's starting state) and `source_bindings` (what each segment rests on) are prose for readers.
+    knownFields "trajectory" ["schema", "trace_sites", "protected_writes", "protected_memory", "expect", "forbidden_execution",
+      "forbidden_execution_interval", "forbidden_execution_control_pc", "before_unload", "after_unload", "entry", "source_bindings"] document
     schema <- document .: "schema"
     unless (schema == (1 :: Int)) (fail "unsupported trajectory schema")
     sites <- document .:? "trace_sites" .!= []

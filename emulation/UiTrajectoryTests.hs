@@ -282,6 +282,13 @@ main = do
           == [Just (IdleInstructions (Instructions 80000000)), Just (IdleTicks (Tick 24000000))]
           && refused (segmentDocument ",\"idle_after\":80000000,\"idle_after_ticks\":24000000")
           && refused (segmentDocument ",\"idle_after_ticks\":0")
+    , expect "an unknown field on the file, a segment, a key pulse or a save lifecycle is refused, not dropped" $
+        refused (C.pack "{\"schema\":1,\"before_unload\":[],\"after_unload\":[],\"idle_after_ticks\":24000000}")
+          && refused (segmentDocument ",\"transport_read\":\"plan.json\"")
+          && refused (segmentDocument ",\"idle_after_tick\":24000000")
+          && refused (segmentDocument ",\"key_pulse\":{\"hold_instructions\":8000000,\"release_instructions\":6000000,\"settle_instructions\":1}")
+          && refused (segmentDocument ",\"save_lifecycle\":{\"image5\":\"a\",\"image6\":\"b\",\"program\":\"retained\",\"role\":\"owned\"}")
+          && maybe False (const True) (segmentOf (segmentDocument ",\"save_lifecycle\":{\"image5\":\"a\",\"image6\":\"b\",\"program\":\"retained\"}"))
     , expect "a step's output clock decodes to the ticks set before its press" $
         fmap (map stepOutputClock) (stepsOf "[\"right\",1,246,1,{\"output_clock_ticks\":200000}],[\"right\",1,246,1]")
           == Just [Just (OutputClockTicks 200000), Nothing]
