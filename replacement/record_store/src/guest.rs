@@ -225,6 +225,13 @@ fn unit_panic(info: &core::panic::PanicInfo<'_>) -> ! {
         fn rb_unit_panic(location: *const u8, line: u32, column: u32) -> !;
     }
     unsafe { rb_unit_panic_enter() };
+    #[cfg(xm1_c1)]
+    {
+        extern "Rust" {
+            fn xm1_c1_panic_record(info: &core::panic::PanicInfo<'_>);
+        }
+        unsafe { xm1_c1_panic_record(info) }
+    }
     match info.location() {
         Some(at) => unsafe { rb_unit_panic(core::ptr::from_ref(at).cast(), at.line(), at.column()) },
         None => unsafe { rb_unit_panic(usize::MAX as *const u8, 0, 0) },
