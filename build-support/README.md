@@ -140,7 +140,7 @@ For a firmware-independent run, the required `firmware_sha256` fact must read an
 
 ```sh
 devenv shell -- host-build build //build-support:evidence-record
-devenv shell -- run-output exec --label evidence-record -- systemd-run --user --scope -p MemoryMax=1G -p MemorySwapMax=0 bash -c 'uptime; exec bazel-bin/build-support/evidence-record write "$PWD" docs/evidence-recipes.json docs/evidence.jsonl replacement/README.md +RTS -M512M -RTS'
+devenv shell -- run-output exec --label evidence-record -- systemd-run --user --scope -p MemoryMax=2G -p MemorySwapMax=0 bash -c 'uptime; exec bazel-bin/build-support/evidence-record write "$PWD" docs/evidence-recipes.json docs/evidence.jsonl replacement/README.md +RTS -M1500M -RTS'
 devenv shell -- host-build test //tests:research-contracts //build-support:evidence-record-tests
 ```
 
