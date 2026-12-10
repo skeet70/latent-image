@@ -233,7 +233,13 @@ impl<B: Backend> Kernel<B> {
             Context::Interrupt(InterruptContext { kernel: self, _not_send: PhantomData })
         } else {
             match self.backend.current_task() {
-                Some(task) => Context::Task(TaskContext { kernel: self, task, _not_send: PhantomData }),
+                Some(task) => {
+                    // The core-1 task-panic control (never shipped), off the halt park's path (which takes
+                    // `task`, not `context`).
+                    #[cfg(all(xm1_c1_panic_core1_task, target_arch = "arm"))]
+                    slot_table::c1_terminal_event();
+                    Context::Task(TaskContext { kernel: self, task, _not_send: PhantomData })
+                }
                 None => Context::Masked(MaskedContext { kernel: self, _not_send: PhantomData }),
             }
         }
