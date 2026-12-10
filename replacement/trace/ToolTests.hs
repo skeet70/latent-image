@@ -438,21 +438,35 @@ main = do
       poolOf states = B.concat [B.concat (map le32 [b, s, 0x2d0, 0x1e0, 0, 0]) | (b, s) <- zip buffers states]
       hold = (poolOf [5, 2, 1, 0x1b, 0x1b, 0x1b, 0x1b], 0x03386000)
       rotate = (poolOf [3, 5, 2, 1, 0xd, 0xd, 0xd], 0x0342ec00)
-      withLive (pool0, shadow0) (pool1, shadow1) w = case windowRole w of
+      withLive (pool0, shadow0, reserve0) (pool1, shadow1, reserve1) w = case windowRole w of
         LiveView sample "pool" -> if sample == 0 then pool0 else pool1
         LiveView sample "shadow" -> le32 (if sample == 0 then shadow0 else shadow1)
+        LiveView sample "reserve" -> let (refills, completions) = if sample == 0 then reserve0 else reserve1 in le32 refills <> le32 completions
         LiveView _ _ -> B.replicate (windowBytes w) 0
         _ -> content emulatorTrace w
-      sampleOf (pool, shadowWord) = liveSample (\name -> case name of "pool" -> Just pool; "shadow" -> Just (le32 shadowWord); _ -> Nothing)
+      sampleOf (pool, shadowWord) = liveSample Nothing (\name -> case name of "pool" -> Just pool; "shadow" -> Just (le32 shadowWord); _ -> Nothing)
+      counted tick (refills, completions) = liveSample tick (\name -> if name == "reserve" then Just (le32 refills <> le32 completions) else Nothing)
+      bounded = "bounded (within the pool's 7 records or not rising): completions keep up"
+      growing = "growing (past the pool's 7 records and rising): completions fall behind the refills (emulator behaviour)"
+      with3 (pool, shadowWord) reserve = (pool, shadowWord, reserve)
+  check "the completion lag is refills less completions, bounded while within the pool's records or not rising, growing once past them and rising"
+    (lagText Nothing (counted Nothing (100, 98)) == "completion lag 2"
+      && lagText (Just (counted (Just 0) (100, 98))) (counted (Just 500000000) (101, 99)) == "completion lag 2 (was 2, change +0 over 0.50 s): " ++ bounded
+      && lagText (Just (counted (Just 0) (5, 3))) (counted (Just 1000000000) (9, 5)) == "completion lag 4 (was 2, change +2 over 1.00 s): " ++ bounded
+      && lagText (Just (counted (Just 0) (100, 90))) (counted (Just 1250000000) (140, 120)) == "completion lag 20 (was 10, change +10 over 1.25 s): " ++ growing
+      && lagText (Just (counted Nothing (140, 120))) (counted Nothing (141, 131)) == "completion lag 10 (was 20, change -10 over ? s): " ++ bounded
+      && lagText Nothing (sampleOf hold) == "completion lag not read")
   check "the pool's states read as HOLD with the displayed record, ROTATE when no record is free or unused"
     (fmap poolState (samplePool (sampleOf hold)) == Just (Hold 0) && fmap poolState (samplePool (sampleOf rotate)) == Just Rotate
       && sampleText (sampleOf hold) == "pool in HOLD (record 0 displayed, free/unused record present), displayed buffer 0x43386000, states 5 2 1 1b 1b 1b 1b"
       && sampleText (sampleOf rotate) == "pool in ROTATE (no free record: output stalled), displayed buffer 0x4342ec00, states 3 5 2 1 d d d")
-  liveRun <- decodeStops "live-view" symbols full [withLive hold hold, withLive hold rotate]
-  check "each stop prints the pool in words and whether the displayed record or shadow changed between its two samples and since the stop before"
+  liveRun <- decodeStops "live-view" symbols full [withLive (with3 hold (100, 98)) (with3 hold (101, 99)), withLive (with3 hold (101, 99)) (with3 rotate (130, 110))]
+  check "each stop prints the pool in words, its completion lag, and whether the displayed record or shadow changed between its two samples and since the stop before"
     (decodedLiveView liveRun ==
-      [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; displayed record and main-plane shadow unchanged between the capture's two samples"
-      , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; changed between the capture's two samples: displayed record 0 (0x43386000) -> 1 (0x4342ec00), shadow 0x03386000 -> 0x0342ec00"
+      [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; completion lag 2 (was 2, change +0 over 0.00 s): " ++ bounded
+          ++ "; displayed record and main-plane shadow unchanged between the capture's two samples"
+      , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; completion lag 20 (was 2, change +18 over 0.00 s): " ++ growing
+          ++ "; changed between the capture's two samples: displayed record 0 (0x43386000) -> 1 (0x4342ec00), shadow 0x03386000 -> 0x0342ec00"
           ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one" ]
       && [field "state" (field "second_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [String "HOLD", String "ROTATE"]
       && null (decodedTerminal liveRun))
@@ -463,13 +477,22 @@ main = do
       liveRows = [(liveAddress w, liveBytes w, livePurpose w) | w <- liveViewWindows]
       asPlan planRows = [(i, a, n, p) | (i, (a, n, p)) <- zip [0 ..] planRows]
   createDirectoryIfMissing True (lw1rDir </> "ram")
-  forM_ (zip [0 :: Int ..] [hold, rotate]) $ \(pass, (pool, shadowWord)) -> do
+  forM_ (zip3 [0 :: Int ..] [hold, rotate] [(100, 98), (140, 120)]) $ \(pass, (pool, shadowWord), (refills, completions)) -> do
     B.writeFile (lw1rDir </> captureName pass 0x016fed28) pool
     B.writeFile (lw1rDir </> captureName pass 0x0096bb9c) (le32 shadowWord)
+    B.writeFile (lw1rDir </> captureName pass 0x01703080) (le32 refills <> le32 completions)
+  -- The transport's journal times the counter window: 0.5 s between the passes.
+  B.writeFile (lw1rDir </> "journal.v1") (C.pack (unlines
+    [ show (1 :: Int, "camera" :: String, show tick, "ram-read" :: String, "pass=" ++ show pass ++ ";index=5;address=0x01703080;length=8;purpose=reserve;sha256=00")
+    | (pass, tick) <- [(0 :: Int, 1000000000 :: Integer), (1, 1500000000)] ]))
   lastOrder <- liveViewPasses (asPlan (lensRows ++ liveRows)) lw1rDir
   earlyOrder <- liveViewPasses (asPlan (take 3 lensRows ++ liveRows ++ drop 3 lensRows)) lw1rDir
   check "an LW1R capture's live-view windows are found by address: first or last in the plan, the same passes"
     (map sampleText lastOrder == map sampleText earlyOrder && map sampleText earlyOrder == map (sampleText . sampleOf) [hold, rotate])
+  check "an LW1R capture's completion lag is timed from the journal between passes"
+    (case earlyOrder of
+       [p0, p1] -> lagText Nothing p0 == "completion lag 2" && lagText (Just p0) p1 == "completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
+       _ -> False)
   -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no
   -- trace panic record: the plan reads it after the terminal mark, every resume plan too.
   let panicSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols]

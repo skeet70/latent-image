@@ -123,7 +123,8 @@ main = getArgs >>= \case
     samples <- liveViewPasses plan captureDir
     when (null samples) (die (captureDir ++ ": no live-view window of " ++ planPath ++ " read"))
     mapM_ putStrLn
-      [ "live view at pass " ++ show p ++ ": " ++ sampleText s ++ maybe "" (\b -> "; " ++ changeText ("pass " ++ show (p - 1) ++ " and this one") b s) before
+      [ "live view at pass " ++ show p ++ ": " ++ sampleText s ++ "; " ++ lagText before s
+          ++ maybe "" (\b -> "; " ++ changeText ("pass " ++ show (p - 1) ++ " and this one") b s) before
       | (p, s, before) <- zip3 [0 :: Int ..] samples (Nothing : map Just samples) ]
   "insert-live-view" : inPath : outPath : options -> do
     plan <- B.readFile inPath >>= either (die . ((inPath ++ ": ") ++)) pure . parsePlan

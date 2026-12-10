@@ -10,7 +10,7 @@
 module Replacement.Trace.LiveView
   ( LiveWindow (..), liveViewWindows, pipelineBlock
   , PoolRecord (..), LiveSample (..), PoolState (..)
-  , liveSample, poolState, sampleText, changeText, liveSampleJson
+  , liveSample, poolState, sampleText, changeText, completionLag, lagText, liveSampleJson
   ) where
 
 import Data.Aeson (Value, object, (.=))
@@ -48,8 +48,9 @@ liveViewWindows =
 data PoolRecord = PoolRecord { recordBuffer, recordState, recordWidth, recordHeight, recordFlags, recordExtra :: Word32 }
   deriving (Eq, Show)
 
--- | One read of the windows; a window the read lacks is `Nothing`.
-data LiveSample = LiveSample { samplePool :: Maybe [PoolRecord], sampleWindows :: [(String, Maybe B.ByteString)] }
+-- | One read of the windows; a window the read lacks is `Nothing`. `sampleTick`: when its pool
+-- counters were read (the read-ram journal's clock, ns), when the capture has a journal.
+data LiveSample = LiveSample { samplePool :: Maybe [PoolRecord], sampleWindows :: [(String, Maybe B.ByteString)], sampleTick :: Maybe Integer }
 
 data PoolState = Hold Int | Rotate | Unrecognised
   deriving (Eq, Show)
@@ -57,9 +58,9 @@ data PoolState = Hold Int | Rotate | Unrecognised
 word32At :: B.ByteString -> Int -> Word32
 word32At bytes offset = foldr (\i acc -> acc `shiftL` 8 .|. fromIntegral (B.index bytes (offset + i))) 0 [0 .. 3]
 
--- | The sample from each window's bytes by name.
-liveSample :: (String -> Maybe B.ByteString) -> LiveSample
-liveSample bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows]
+-- | The sample from each window's bytes by name, read at `tick`.
+liveSample :: Maybe Integer -> (String -> Maybe B.ByteString) -> LiveSample
+liveSample tick bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows] tick
   where
     pool = bytesOf "pool" >>= \b -> if B.length b < 7 * 0x18 then Nothing else Just
       [ PoolRecord (at 0) (at 4) (at 8) (at 0xc) (at 0x10) (at 0x14) | r <- [0 .. 6], let at o = word32At b (r * 0x18 + o) ]
@@ -110,6 +111,37 @@ changeText what before after
       | let d0 = displayed before; d1 = displayed after, d0 /= d1 ]
       ++ [ "shadow " ++ shown hex8 s0 ++ " -> " ++ shown hex8 s1 | let s0 = shadow before; s1 = shadow after, s0 /= s1 ]
 
+-- | The pool counters at blk+0x444c (refills) and blk+0x4450 (output completions).
+counters :: LiveSample -> Maybe (Word32, Word32)
+counters sample = lookup "reserve" (sampleWindows sample) >>= id >>= \b ->
+  if B.length b < 8 then Nothing else Just (word32At b 0, word32At b 4)
+
+-- | Refills less completions.
+completionLag :: LiveSample -> Maybe Integer
+completionLag sample = (\(refills, completions) -> toInteger refills - toInteger completions) <$> counters sample
+
+-- | The pool's records: a lag past them is more than the frames the pool can hold in flight.
+poolRecords :: Integer
+poolRecords = 7
+
+-- | The completion lag at `after`, and against `before` its change over the time between them:
+-- bounded while it stays within the pool's records or does not rise (completions keep up),
+-- growing once it rises past them (completions fall behind, as the emulator shows).
+lagText :: Maybe LiveSample -> LiveSample -> String
+lagText before after = case completionLag after of
+  Nothing -> "completion lag not read"
+  Just n -> case before >>= completionLag of
+    Nothing -> "completion lag " ++ show n
+    Just m ->
+      "completion lag " ++ show n ++ " (was " ++ show m ++ ", change " ++ (if n >= m then "+" else "") ++ show (n - m) ++ " over " ++ interval ++ "): "
+        ++ if n - m > 0 && n > poolRecords
+             then "growing (past the pool's 7 records and rising): completions fall behind the refills (emulator behaviour)"
+             else "bounded (within the pool's 7 records or not rising): completions keep up"
+  where
+    interval = maybe "? s" seconds ((-) <$> sampleTick after <*> (before >>= sampleTick))
+    seconds ns = let centis = (ns + 5000000) `div` 10000000; fraction = show (centis `mod` 100)
+                 in show (centis `div` 100) ++ "." ++ replicate (2 - length fraction) '0' ++ fraction ++ " s"
+
 liveSampleJson :: LiveSample -> Value
 liveSampleJson sample = object
   [ "state" .= fmap (\records -> case poolState records of Hold _ -> "HOLD"; Rotate -> "ROTATE"; Unrecognised -> "unrecognised" :: String) (samplePool sample)
@@ -119,4 +151,6 @@ liveSampleJson sample = object
       , "flags" .= hex8 (recordFlags r), "extra" .= hex8 (recordExtra r) ])) (samplePool sample)
   , "words" .= object
       [ K.fromString name .= fmap (\b -> [hex8 (word32At b o) | o <- [0, 4 .. B.length b - 4]]) bytes | (name, bytes) <- sampleWindows sample, name /= "pool" ]
+  , "refills" .= (fst <$> counters sample), "completions" .= (snd <$> counters sample), "completion_lag" .= completionLag sample
+  , "tick_ns" .= sampleTick sample
   , "text" .= sampleText sample ]

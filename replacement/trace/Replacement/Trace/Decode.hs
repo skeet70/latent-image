@@ -51,17 +51,22 @@ captureName pass address = "ram" </> (pad 3 (show pass) ++ "-" ++ pad 8 (showHex
 
 -- | Stock's live-view sample per pass of a `read-ram` capture of a stock plan (LW1R): each window
 -- the plan reads at a live-view address and length is found by that address in the capture, never
--- by its position in the plan; passes run from 0 until one holds none of them.
+-- by its position in the plan; passes run from 0 until one holds none of them. A sample's time is
+-- its counter window's `ram-read` record in `journal.v1`, when there is one.
 liveViewPasses :: [(Int, Word32, Int, String)] -> FilePath -> IO [LiveSample]
-liveViewPasses plan directory = go 0
-  where
-    present = [w | w <- liveViewWindows, any (\(_, a, n, _) -> a == liveAddress w && n == liveBytes w) plan]
-    go pass = do
-      found <- fmap concat $ forM present $ \w -> do
-        let path = directory </> captureName pass (liveAddress w)
-        exists <- doesFileExist path
-        if exists then (\b -> [(liveName w, b)]) <$> B.readFile path else pure []
-      if null found then pure [] else (liveSample (`lookup` found) :) <$> go (pass + 1)
+liveViewPasses plan directory = do
+  let journalPath = directory </> "journal.v1"
+  journal <- doesFileExist journalPath
+  records <- if journal then mapMaybe (ramRead . C.unpack) . C.lines <$> B.readFile journalPath else pure []
+  let present = [w | w <- liveViewWindows, any (\(_, a, n, _) -> a == liveAddress w && n == liveBytes w) plan]
+      tickOf pass = listToMaybe [t | r <- records, ramPass r == pass, w <- present, liveName w == "reserve", ramAddress r == liveAddress w, Just t <- [ramTick r]]
+      go pass = do
+        found <- fmap concat $ forM present $ \w -> do
+          let path = directory </> captureName pass (liveAddress w)
+          exists <- doesFileExist path
+          if exists then (\b -> [(liveName w, b)]) <$> B.readFile path else pure []
+        if null found then pure [] else (liveSample (tickOf pass) (`lookup` found) :) <$> go (pass + 1)
+  go 0
 
 -- | A plan document matched to the plan generated from the symbols: the full window list, the
 -- document's windows (full-plan indices, in document order) and, for a resume plan, its start.
@@ -80,11 +85,12 @@ matchPlan symbols document = do
     found : _ -> Right found
     [] -> Left "the plan is neither the plan generated from these symbols nor one of its resume plans"
 
--- | One pass of one capture directory: the windows it holds, keyed by full-plan index.
-data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureJournal :: Bool, captureNotes :: [String] }
+-- | One pass of one capture directory: the windows it holds, keyed by full-plan index, and each
+-- one's `ram-read` time (the journal's clock, ns) when the directory has a journal.
+data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureTicks :: M.Map Int Integer, captureJournal :: Bool, captureNotes :: [String] }
 
 emptyCapture :: Capture
-emptyCapture = Capture M.empty False []
+emptyCapture = Capture M.empty M.empty False []
 
 -- | One attach's `read-ram` output directory and its plan.
 data Source = Source { sourceDirectory :: FilePath, sourceMatch :: PlanMatch, sourcePasses :: M.Map Int Capture }
@@ -109,10 +115,10 @@ readSource directory match = do
             if not exists then pure (Left ("journaled window " ++ show (ramIndex r) ++ " has no file")) else do
               bytes <- B.readFile path
               pure $ if B.length bytes == windowBytes w && S.sha256Hex (S.sha256 bytes) == ramSha r
-                then Right (windowIndex w, bytes)
+                then Right (windowIndex w, bytes, ramTick r)
                 else Left ("window " ++ show (ramIndex r) ++ " differs from its journal record")
           _ -> pure (Left ("journal record " ++ show (ramIndex r) ++ " is not a window of this plan"))
-        pure (pass, Capture (M.fromList [x | Right x <- found]) True [e | Left e <- found])
+        pure (pass, Capture (M.fromList [(i, b) | Right (i, b, _) <- found]) (M.fromList [(i, t) | Right (i, _, Just t) <- found]) True [e | Left e <- found])
     else probe given 0
   pure (Source directory match (M.fromList passes))
   where
@@ -127,21 +133,22 @@ readSource directory match = do
               pure (if B.length bytes == windowBytes w then Just (windowIndex w, bytes) else Nothing)
           case catMaybes found of
             [] -> pure []
-            windows -> ((pass, Capture (M.fromList windows) False ["no journal.v1: windows taken from files by name and length"]) :) <$> probe given (pass + 1)
+            windows -> ((pass, Capture (M.fromList windows) M.empty False ["no journal.v1: windows taken from files by name and length"]) :) <$> probe given (pass + 1)
 
-data RamRead = RamRead { ramPass, ramIndex :: Int, ramAddress :: Word32, ramLength :: Int, ramSha :: String }
+data RamRead = RamRead { ramPass, ramIndex :: Int, ramAddress :: Word32, ramLength :: Int, ramSha :: String, ramTick :: Maybe Integer }
 
--- | A `journal.v1` line `(1,"camera",tick,"ram-read","pass=P;index=I;address=0x..;length=N;purpose=..;sha256=..")`.
+-- | A `journal.v1` line `(1,"camera",tick,"ram-read","pass=P;index=I;address=0x..;length=N;purpose=..;sha256=..")`;
+-- the tick is the transport's clock in nanoseconds.
 ramRead :: String -> Maybe RamRead
 ramRead line = case reads line :: [((Int, String, String, String, String), String)] of
-  [((1, "camera", _, "ram-read", body), _)] -> do
+  [((1, "camera", tick, "ram-read", body), _)] -> do
     let (front, sha) = breakLast ";sha256=" body
         fields = splitOn ';' front
     pass <- field "pass=" fields >>= readInt
     index <- field "index=" fields >>= readInt
     address <- field "address=0x" fields >>= readHexWord
     size <- field "length=" fields >>= readInt
-    pure (RamRead pass index address size sha)
+    pure (RamRead pass index address size sha (case reads tick of [(n, "")] -> Just n; _ -> Nothing))
   _ -> Nothing
   where
     field prefix fields = case mapMaybe (stripPrefix prefix) fields of (x : _) -> Just x; [] -> Nothing
@@ -404,7 +411,7 @@ decodeSources resolution symbols image windows pass sources = do
       windowSource = M.fromList
         [ (windowIndex w, found)
         | w <- windows, Just found <- [listToMaybe (reverse [(k, b) | (k, s) <- numbered, Just b <- [M.lookup (windowIndex w) (captureWindows (chosen s))]])] ]
-      merged = Capture (M.map snd windowSource) True []
+      merged = Capture (M.map snd windowSource) M.empty True []
       captured = capturedIn windows merged
       whole = wholeIn windows merged
       missing = [w | w <- windows, not (M.member (windowIndex w) windowSource)]
@@ -593,14 +600,18 @@ decodeSources resolution symbols image windows pass sources = do
       powerOffFields (a, b, byte, armed) = ["read" .= True, "0x956b8c" .= hex8 a, "0x9500ec" .= hex8 b, "0x96b465" .= byte, "armed" .= armed, "state" .= powerOffState armed]
       powerOffStops = [(k, s, powerOffIn (chosen s)) | (k, s) <- numbered]
       -- Stock's live-view pool at each stop: the sample taken with the status and the one after
-      -- the rings, against each other and against the previous stop's last sample.
-      liveIn c sample = liveSample (\name -> wholeIn windows c (LiveView sample name))
+      -- the rings, against each other and against the previous stop's last sample; the completion
+      -- lag of the stop's last read against the read before it, timed by the journal.
+      liveIn c sample = liveSample
+        (listToMaybe [t | w <- windows, windowRole w == LiveView sample "reserve", Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
+        (\name -> wholeIn windows c (LiveView sample name))
       liveStops = [(k, liveIn (chosen s) 0, liveIn (chosen s) 1) | (k, s) <- numbered]
       liveRead sample = isJust (samplePool sample)
       latestOf (_, a, b) = if liveRead b then Just b else if liveRead a then Just a else Nothing
       firstOf' (_, a, b) = if liveRead a then Just a else if liveRead b then Just b else Nothing
       liveLines =
         [ "live view at stop " ++ show k ++ ": " ++ sampleText first
+            ++ "; " ++ (if liveRead a && liveRead b then lagText (Just a) b else lagText (snd <$> previous) first)
             ++ (if liveRead a && liveRead b then "; " ++ changeText "the capture's two samples" a b else "")
             ++ maybe "" (\(k', before) -> "; " ++ changeText ("stop " ++ show k' ++ " and this one") before first) previous
         | (prior, cur@(k, a, b)) <- zip (Nothing : map Just liveStops) liveStops
@@ -609,7 +620,7 @@ decodeSources resolution symbols image windows pass sources = do
       liveJson = object
         [ "stops" .= [ object ["stop" .= k, "first_sample" .= liveSampleJson a, "second_sample" .= liveSampleJson b] | (k, a, b) <- liveStops, liveRead a || liveRead b ]
         , "lines" .= liveLines
-        , "meaning" .= ("stock's live-view output pool (0x016fed28, 7 records: 5 displayed, 6 previous, 3/2 output done, 1 in use, 0x1b unused, 0 free, 0xd rotate) and pipeline words (block 0x016fec34), the display request block 0x0169b458 and the main-plane shadow 0x0096bb9c, read with the status and again after the rings at every stop. HOLD: a displayed record and a free or unused one; ROTATE: no free or unused record, output stalled. Information only (DisplayPlane; x70view c44204c8c1 tu_0103b1e8.c/tu_01031c54.c NONMATCHING)" :: String) ]
+        , "meaning" .= ("stock's live-view output pool (0x016fed28, 7 records: 5 displayed, 6 previous, 3/2 output done, 1 in use, 0x1b unused, 0 free, 0xd rotate) and pipeline words (block 0x016fec34), the display request block 0x0169b458 and the main-plane shadow 0x0096bb9c, read with the status and again after the rings at every stop. HOLD: a displayed record and a free or unused one; ROTATE: no free or unused record, output stalled. Completion lag = refills (blk+0x444c) less output completions (blk+0x4450), for the stop's last read against the read before it, over the journal's time between them: bounded while within the pool's 7 records or not rising (completions keep up), growing once past them and rising (completions fall behind, as in the emulator). Information only (DisplayPlane; x70view c44204c8c1 tu_0103b1e8.c/tu_01031c54.c NONMATCHING)" :: String) ]
       powerOffJson = object
         ( maybe ["read" .= False] powerOffFields (powerOffIn merged)
           ++ [ "stops" .= [object (["stop" .= k, "directory" .= sourceDirectory s] ++ maybe ["read" .= False] powerOffFields cells) | (k, s, cells) <- powerOffStops]
