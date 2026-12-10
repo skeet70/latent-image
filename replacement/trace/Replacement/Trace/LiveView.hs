@@ -10,11 +10,12 @@
 module Replacement.Trace.LiveView
   ( LiveWindow (..), liveViewWindows, pipelineBlock
   , PoolRecord (..), LiveSample (..), PoolState (..)
-  , liveSample, poolState, sampleText, changeText, completionLag, lagText, frameRateText, cyclesPerFrameText, rootCyclesNote, liveSampleJson
+  , liveSample, poolState, sampleText, changeText, completionLag, lagText, frameRateText, cyclesPerFrameText, rootCyclesNote, commitsPerFrameText, commitsNote, liveSampleJson
   ) where
 
 import Data.Aeson (Value, object, (.=))
 import qualified Data.Aeson.Key as K
+import Control.Monad (mfilter)
 import Data.Bits (shiftL, (.|.))
 import qualified Data.ByteString as B
 import Data.List (intercalate)
@@ -50,9 +51,12 @@ data PoolRecord = PoolRecord { recordBuffer, recordState, recordWidth, recordHei
 
 -- | One read of the windows; a window the read lacks is `Nothing`. `sampleTick`: when its pool
 -- counters were read (the read-ram journal's clock, ns), when the capture has a journal.
--- `sampleRootCycles`: Root's cycle count read next to it, when the plan reads one (the C1 plan).
+-- `sampleRootCycles`: Root's cycle count read next to it, when the plan reads one (the C1 plan);
+-- `sampleCommits`: the display interrupts through the owned commit entries, both cores' counts
+-- summed (wrapping), likewise.
 data LiveSample = LiveSample
-  { samplePool :: Maybe [PoolRecord], sampleWindows :: [(String, Maybe B.ByteString)], sampleTick :: Maybe Integer, sampleRootCycles :: Maybe Word32 }
+  { samplePool :: Maybe [PoolRecord], sampleWindows :: [(String, Maybe B.ByteString)], sampleTick :: Maybe Integer
+  , sampleRootCycles, sampleCommits :: Maybe Word32 }
 
 data PoolState = Hold Int | Rotate | Unrecognised
   deriving (Eq, Show)
@@ -60,9 +64,9 @@ data PoolState = Hold Int | Rotate | Unrecognised
 word32At :: B.ByteString -> Int -> Word32
 word32At bytes offset = foldr (\i acc -> acc `shiftL` 8 .|. fromIntegral (B.index bytes (offset + i))) 0 [0 .. 3]
 
--- | The sample from each window's bytes by name, read at `tick`; no Root cycle count.
+-- | The sample from each window's bytes by name, read at `tick`; no Root cycle or commit count.
 liveSample :: Maybe Integer -> (String -> Maybe B.ByteString) -> LiveSample
-liveSample tick bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows] tick Nothing
+liveSample tick bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows] tick Nothing Nothing
   where
     pool = bytesOf "pool" >>= \b -> if B.length b < 7 * 0x18 then Nothing else Just
       [ PoolRecord (at 0) (at 4) (at 8) (at 0xc) (at 0x10) (at 0x14) | r <- [0 .. 6], let at o = word32At b (r * 0x18 + o) ]
@@ -140,7 +144,9 @@ lagText before after = case completionLag after of
              then "growing (past the pool's 7 records and rising): completions fall behind the refills (emulator behaviour)"
              else "bounded (within the pool's 7 records or not rising): completions keep up"
   where
-    interval = maybe "? s" seconds ((-) <$> sampleTick after <*> (before >>= sampleTick))
+    -- Unknown without both reads' journal times, or when the later read's time is not later
+    -- (the reads' journals do not share a clock).
+    interval = maybe "? s" seconds (mfilter (>= 0) ((-) <$> sampleTick after <*> (before >>= sampleTick)))
 
 -- | `ns` nanoseconds as seconds to the hundredth.
 seconds :: Integer -> String
@@ -202,6 +208,29 @@ rootCyclesNote =
   "Root cycle count: the counter XM1_TRACE keeps as task 43's stack-mark scans (no milestone): core 0's driver refreshes the marks once per Root cyclic wake (event 0x4b), and each once-only core-0 milestone (bank entry, Root enable, first idle) adds one; "
     ++ "expected 1.00 cycle per output frame, assuming Root's cycle follows every statistics completion and statistics completes every frame"
 
+-- | Display interrupts per input frame from `before` to `after`: the change in the owned commit
+-- entries' count over the change in refills (blk+0x444c); both wrap at 2^32. Nothing when either
+-- read lacks one of them.
+commitsPerFrameText :: LiveSample -> LiveSample -> Maybe String
+commitsPerFrameText before after = do
+  c0 <- sampleCommits before
+  c1 <- sampleCommits after
+  (r0, _) <- counters before
+  (r1, _) <- counters after
+  let commits = toInteger (c1 - c0)
+      frames = toInteger (r1 - r0)
+      ratio
+        | commits == 0 = "none counted"
+        | frames == 0 = "no input frame refilled"
+        | otherwise = hundredths ((100 * commits + frames `div` 2) `div` frames)
+  pure ("display interrupts per input frame: " ++ ratio ++ " (" ++ show commits ++ " commits over " ++ show frames ++ " refills)")
+
+-- | Where the commit count comes from.
+commitsNote :: String
+commitsNote =
+  "Display interrupt count: owned counter 5 (table index 389) of each core's XM1_TRACE counter table, summed over the cores: one per display interrupt that enters xm1_scanout_commit_zero or _one (both engines); "
+    ++ "an image without that counter reads 0 (none counted)"
+
 liveSampleJson :: LiveSample -> Value
 liveSampleJson sample = object
   [ "state" .= fmap (\records -> case poolState records of Hold _ -> "HOLD"; Rotate -> "ROTATE"; Unrecognised -> "unrecognised" :: String) (samplePool sample)
@@ -212,5 +241,5 @@ liveSampleJson sample = object
   , "words" .= object
       [ K.fromString name .= fmap (\b -> [hex8 (word32At b o) | o <- [0, 4 .. B.length b - 4]]) bytes | (name, bytes) <- sampleWindows sample, name /= "pool" ]
   , "refills" .= (fst <$> counters sample), "completions" .= (snd <$> counters sample), "completion_lag" .= completionLag sample
-  , "tick_ns" .= sampleTick sample, "root_cycles" .= sampleRootCycles sample
+  , "tick_ns" .= sampleTick sample, "root_cycles" .= sampleRootCycles sample, "scanout_commits" .= sampleCommits sample
   , "text" .= sampleText sample ]

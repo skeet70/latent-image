@@ -602,33 +602,41 @@ decodeSources resolution symbols image windows pass sources = do
       -- Stock's live-view pool at each stop: the sample taken with the status and the one after
       -- the rings, against each other and against the previous stop's last sample; the completion
       -- lag of the stop's last read against the read before it, timed by the journal; Root's
-      -- cycles per output frame between the stop's two reads and since the stop before.
+      -- cycles per output frame and display interrupts per input frame between the stop's two
+      -- reads and since the stop before.
       liveIn c sample = (liveSample
         (listToMaybe [t | w <- windows, windowRole w == LiveView sample "reserve", Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
         (\name -> wholeIn windows c (LiveView sample name)))
-        { sampleRootCycles = (\b -> word32At b (B.length b - 4)) <$> mfilter ((>= 4) . B.length) (wholeIn windows c (RootCycles sample)) }
+        { sampleRootCycles = lastWord (wholeIn windows c (RootCycles sample))
+        , sampleCommits = sum <$> mapM (\core -> lastWord (wholeIn windows c (ScanoutCommits sample core))) [0 .. coreCount - 1] }
+      lastWord bytes = (\b -> word32At b (B.length b - 4)) <$> mfilter ((>= 4) . B.length) bytes
       liveStops = [(k, liveIn (chosen s) 0, liveIn (chosen s) 1) | (k, s) <- numbered]
       liveRead sample = isJust (samplePool sample)
       latestOf (_, a, b) = if liveRead b then Just b else if liveRead a then Just a else Nothing
       firstOf' (_, a, b) = if liveRead a then Just a else if liveRead b then Just b else Nothing
+      -- The frame ratios over one interval, together: the completion lag, Root cycles per output
+      -- frame, display interrupts per input frame.
+      ratios what before after = "; " ++ what ++ ": " ++ intercalate "; " (lagText (Just before) after : catMaybes [cyclesPerFrameText before after, commitsPerFrameText before after])
       stopLines =
         [ ( "live view at stop " ++ show k ++ ": " ++ sampleText first
-              ++ "; " ++ (if both then lagText (Just a) b else lagText (snd <$> previous) first)
+              ++ (if both || isJust previous then "" else "; " ++ lagText Nothing first)
               ++ (if both then "; " ++ changeText "the capture's two samples" a b else "")
               ++ maybe "" (\(k', before) -> "; " ++ changeText ("stop " ++ show k' ++ " and this one") before first) previous
               ++ concat ["; " ++ t ++ " between the capture's two reads" | both, Just t <- [frameRateText a b]]
-              ++ concat ["; " ++ t ++ " between the capture's two reads" | both, Just t <- [cyclesPerFrameText a b]]
-              ++ concat ["; " ++ t ++ " between stop " ++ show k' ++ " and this one" | Just (k', before) <- [previous], Just t <- [cyclesPerFrameText before first]]
-          , (both && isJust (cyclesPerFrameText a b)) || any (\(_, before) -> isJust (cyclesPerFrameText before first)) previous )
+              ++ (if both then ratios "between the capture's two reads" a b else "")
+              ++ concat [ratios ("between stop " ++ show k' ++ " and this one") before first | Just (k', before) <- [previous]]
+          , [ (isJust (cyclesPerFrameText x y), isJust (commitsPerFrameText x y))
+            | (x, y) <- [(a, b) | both] ++ [(before, first) | Just (_, before) <- [previous]] ] )
         | (prior, cur@(k, a, b)) <- zip (Nothing : map Just liveStops) liveStops
         , Just first <- [firstOf' cur]
         , let previous = prior >>= \p@(k', _, _) -> (,) k' <$> latestOf p
               both = liveRead a && liveRead b ]
-      liveLines = map fst stopLines ++ [rootCyclesNote | any snd stopLines]
+      printed = concatMap snd stopLines
+      liveLines = map fst stopLines ++ [rootCyclesNote | any fst printed] ++ [commitsNote | any snd printed]
       liveJson = object
         [ "stops" .= [ object ["stop" .= k, "first_sample" .= liveSampleJson a, "second_sample" .= liveSampleJson b] | (k, a, b) <- liveStops, liveRead a || liveRead b ]
         , "lines" .= liveLines
-        , "meaning" .= ("stock's live-view output pool (0x016fed28, 7 records: 5 displayed, 6 previous, 3/2 output done, 1 in use, 0x1b unused, 0 free, 0xd rotate) and pipeline words (block 0x016fec34), the display request block 0x0169b458 and the main-plane shadow 0x0096bb9c, read with the status and again after the rings at every stop. HOLD: a displayed record and a free or unused one; ROTATE: no free or unused record, output stalled. Completion lag = refills (blk+0x444c) less output completions (blk+0x4450), for the stop's last read against the read before it, over the journal's time between them: bounded while within the pool's 7 records or not rising (completions keep up), growing once past them and rising (completions fall behind, as in the emulator). Live-view frame rate = the refills' advance between the stop's two reads over the journal's host time between them, with the frame period it implies in 12 MHz board ticks; within 10% of 400,000 ticks it matches the FujiMod pin's model (30 fps), within 10% of 200,000 upstream's X-M1 body model (60 fps). Root cycles per output frame = the change in root_cycles over the change in output completions, between the stop's two reads and since the stop before. " ++ rootCyclesNote ++ ". Information only (DisplayPlane; x70view c44204c8c1 tu_0103b1e8.c/tu_01031c54.c NONMATCHING)" :: String) ]
+        , "meaning" .= ("stock's live-view output pool (0x016fed28, 7 records: 5 displayed, 6 previous, 3/2 output done, 1 in use, 0x1b unused, 0 free, 0xd rotate) and pipeline words (block 0x016fec34), the display request block 0x0169b458 and the main-plane shadow 0x0096bb9c, read with the status and again after the rings at every stop. HOLD: a displayed record and a free or unused one; ROTATE: no free or unused record, output stalled. Live-view frame rate = the refills' advance between the stop's two reads over the journal's host time between them, with the frame period it implies in 12 MHz board ticks; within 10% of 400,000 ticks it matches the FujiMod pin's model (30 fps), within 10% of 200,000 upstream's X-M1 body model (60 fps). Per interval (the stop's two reads, and the previous stop's last read against this stop's first) one segment gives three ratios: the completion lag = refills (blk+0x444c) less output completions (blk+0x4450), against the interval's start over the journal's time between them, bounded while within the pool's 7 records or not rising (completions keep up), growing once past them and rising (completions fall behind, as in the emulator); Root cycles per output frame = the change in root_cycles over the change in output completions; display interrupts per input frame = the change in scanout_commits over the change in refills. " ++ rootCyclesNote ++ ". " ++ commitsNote ++ ". Information only (DisplayPlane; x70view c44204c8c1 tu_0103b1e8.c/tu_01031c54.c NONMATCHING)" :: String) ]
       powerOffJson = object
         ( maybe ["read" .= False] powerOffFields (powerOffIn merged)
           ++ [ "stops" .= [object (["stop" .= k, "directory" .= sourceDirectory s] ++ maybe ["read" .= False] powerOffFields cells) | (k, s, cells) <- powerOffStops]

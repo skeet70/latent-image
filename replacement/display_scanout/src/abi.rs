@@ -147,10 +147,15 @@ impl Hardware for CommitDevice{
 type CommitDevice=Device;
 #[cfg(not(feature="defect_register_order"))]
 impl Device{fn new()->Self{Self::plain()}}
+/// Body-B candidate C1 (`--cfg xm1_c1`): owned counter 5 of the trace's counter table (index 389)
+/// counts every display interrupt that enters an owned commit entry, both engines, on the
+/// interrupt's core (the trace's count: interrupts masked, plain load and store, per-core word).
+#[cfg(xm1_c1)]
+const C1_COMMIT_COUNTER:u16=match xm1_trace::owned_counter(5){Some(index)=>index,None=>panic!()};
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{xm1_scanout_commit(0)}
+pub unsafe extern "C" fn xm1_scanout_commit_zero()->i32{#[cfg(xm1_c1)] xm1_trace::count(C1_COMMIT_COUNTER);xm1_scanout_commit(0)}
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{xm1_scanout_commit(1)}
+pub unsafe extern "C" fn xm1_scanout_commit_one()->i32{#[cfg(xm1_c1)] xm1_trace::count(C1_COMMIT_COUNTER);xm1_scanout_commit(1)}
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_capture(e:u32,packet:*const u32)->i32{
     let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let configuration=commit::CaptureConfiguration{mode:commit::CaptureMode(read_volatile(packet)),selector:commit::ConfigurationSelector(read_volatile(packet.add(1))),auxiliary:commit::ConfigurationAuxiliary(read_volatile(packet.add(2)))};let mut state=EngineState::zero();state.runtime=stock::load_runtime(engine);let first=state.runtime.capture_count==0;

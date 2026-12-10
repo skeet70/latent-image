@@ -1,7 +1,7 @@
 -- | The schema-1 `XM1_TRACE` structure of `replacement/trace/src/lib.rs`, as bytes.
 module Replacement.Trace.Layout
   ( traceMagic, panicMagic, exceptionMagic, traceSchema, traceBytes, recordBytes, coreCount
-  , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase
+  , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase, scanoutCommitCounter
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
   , exceptionOffset, exceptionStride, marksOffset, markStride, handlerStackBytes, handlerAlertBytes
@@ -36,6 +36,12 @@ counterCapacity = 512
 -- owned counters from `ownedBase`.
 serviceBase = 192
 ownedBase = 384
+
+-- | Owned counter 5: every display interrupt through the owned scanout commit entries
+-- (`xm1_scanout_commit_zero`/`_one`, both engines; replacement/display_scanout/src/abi.rs), on the
+-- interrupt's core.
+scanoutCommitCounter :: Int
+scanoutCommitCounter = ownedBase + 5
 
 statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes :: Int
 statusOffset = 0x80

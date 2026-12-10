@@ -126,7 +126,7 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
     join run rest = run : rest
 
 data Role
-  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | LiveView Int String | RootCycles Int | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
+  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | LiveView Int String | RootCycles Int | ScanoutCommits Int Int | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
 
@@ -208,6 +208,13 @@ regions scope symbols = do
       rootCycles sample = [ Region (RootCycles sample) (at (task43Scans - 4 * sample)) (4 + 4 * sample)
                             ("XM1_TRACE task 43's stack-mark " ++ (if sample == 0 then "scans" else "used and scans") ++ ": Root's cycle count (one per cyclic wake 0x4b), "
                                ++ (if sample == 0 then "first" else "second") ++ " live-view read" ++ viaAlias) ]
+      -- Each core's display-interrupt count (owned counter 5 of its counter table, raised by the
+      -- owned scanout commit entries) next to each live-view read; the second read starts a word
+      -- earlier, so read-ram's file for it differs from the first's.
+      scanoutCommits sample = [ Region (ScanoutCommits sample core) (at (counterOffset core + 4 * scanoutCommitCounter - 4 * sample)) (4 + 4 * sample)
+                                ("XM1_TRACE core " ++ show core ++ " counter " ++ show scanoutCommitCounter ++ ": display interrupts through xm1_scanout_commit_zero/_one, "
+                                   ++ (if sample == 0 then "first" else "second") ++ " live-view read" ++ viaAlias)
+                              | core <- [0 .. coreCount - 1] ]
   pure $
     [ Region Flag flagAddress 4 "0x61c008 preloaded flag: 1 = SD RAM image running, 0 = NAND boot; read by 0x657184 (bytes, reports/replacement-inventory-baseline.md), set by recovery/SdRamImage.hs"
     , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias)
@@ -216,7 +223,7 @@ regions scope symbols = do
     , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack [0xa4b200, 0xa4be00), its low 1,024 B kept for stock callees, patterned 0x01: tripwire, read at every stop (HandlerStack, task record)" ]
     ++ terminal ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
-    ++ rootCycles 0 ++ liveView 0 " (first read)"
+    ++ rootCycles 0 ++ scanoutCommits 0 ++ liveView 0 " (first read)"
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]
     ++ [Region (AutoPowerOff name) address 4 purpose | (name, address, purpose) <- autoPowerOffCells]
@@ -225,7 +232,7 @@ regions scope symbols = do
     ++ perCore KeepFirst keepOffset (keepCapacity * recordBytes) "keep-first ring"
     ++ perCore Wrapping wrapOffset (wrapCapacity * recordBytes) "wrapping ring"
     ++ [ Region StatusAgain (at statusOffset) (coreCount * statusStride) ("XM1_TRACE per-core status again, after the rings, to bound wrapping writes made during the read" ++ viaAlias) ]
-    ++ rootCycles 1 ++ liveView 1 " (second read, uncached alias)"
+    ++ rootCycles 1 ++ scanoutCommits 1 ++ liveView 1 " (second read, uncached alias)"
     ++ [ Region BootLogControl bootLogControlAddress 12 "stock boot record 1 logger cells: buffer, first and second index (setter 0x4090, logger 0x40b0, buffer set at 0x1e6c; boot-40048 bytes)"
        , Region BootLog bootLogAddress bootLogBytes "boot log 0x400a0040: on the SD route stock boot record 1 (patched) logs counter 0xfff91000 and code pairs here (boot-40048 0x40b0; calls 0x1d40..0x1fbc unpatched); other routes' writers not established" ]
     ++ [ Region DispatchTables dispatchTablesAddress dispatchTablesBytes "saclac table bases 0xf133ec/0xf12074 and the 37 action and 37 second tables (replacement/saclac/src/stock.rs; image 5 bytes), checked against the booted image"
@@ -275,7 +282,7 @@ resumePlan from full = do
   where
     isAutoPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
     isTerminal role = case role of HaltRecord name -> name `elem` terminalSymbols; _ -> False
-    isLiveRead role = case role of LiveView _ _ -> True; RootCycles _ -> True; _ -> False
+    isLiveRead role = case role of LiveView _ _ -> True; RootCycles _ -> True; ScanoutCommits _ _ -> True; _ -> False
 
 renderPlan :: [Window] -> B.ByteString
 renderPlan windows = renderRows [(windowAddress w, windowBytes w, windowPurpose w) | w <- windows]

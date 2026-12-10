@@ -92,7 +92,7 @@ isPowerOff :: Role -> Bool
 isPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
 
 isLiveView :: Role -> Bool
-isLiveView role = case role of LiveView _ _ -> True; RootCycles _ -> True; _ -> False
+isLiveView role = case role of LiveView _ _ -> True; RootCycles _ -> True; ScanoutCommits _ _ -> True; _ -> False
 
 -- | `bytesFor` with the general heap's break word reading `value`.
 withHeap :: Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
@@ -205,7 +205,11 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 937 windows and the minimal plan 169" (length full == 937 && length header == 169)
+  check "the full plan is 941 windows and the minimal plan 173" (length full == 941 && length header == 173)
+  check "each core's display-interrupt counter (index 389) is read next to each live-view read, the second read a word earlier"
+    ([(windowRole w, windowAddress w, windowBytes w) | w <- full, case windowRole w of ScanoutCommits _ _ -> True; _ -> False]
+      == [ (ScanoutCommits 0 0, 0x40bf2f54, 4), (ScanoutCommits 0 1, 0x40bf5f54, 4), (ScanoutCommits 1 0, 0x40bf2f50, 8), (ScanoutCommits 1 1, 0x40bf5f50, 8) ]
+      && [windowRole w | w <- take 3 (dropWhile ((/= RootCycles 0) . windowRole) full)] == [RootCycles 0, ScanoutCommits 0 0, ScanoutCommits 0 1])
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
@@ -239,7 +243,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 169
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 173
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -250,7 +254,7 @@ main = do
   check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, the live-view windows, both cores' first keep-first windows and the boot log, then window 60 on"
     (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record")] ++ [windowIndex w | w <- full, isLiveView (windowRole w)] ++ [firstOf HeapBreak]
                                 ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
-      && length [() | w <- resume, isLiveView (windowRole w)] == 2 * length liveViewWindows + 2
+      && length [() | w <- resume, isLiveView (windowRole w)] == 2 * length liveViewWindows + 2 + 4
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
@@ -383,7 +387,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 171
+    (length haltedMinimal == 175
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -440,21 +444,29 @@ main = do
       poolOf states = B.concat [B.concat (map le32 [b, s, 0x2d0, 0x1e0, 0, 0]) | (b, s) <- zip buffers states]
       hold = (poolOf [5, 2, 1, 0x1b, 0x1b, 0x1b, 0x1b], 0x03386000)
       rotate = (poolOf [3, 5, 2, 1, 0xd, 0xd, 0xd], 0x0342ec00)
-      withLive (pool0, shadow0, reserve0, root0) (pool1, shadow1, reserve1, root1) w = case windowRole w of
+      withLive (pool0, shadow0, reserve0, root0, commits0) (pool1, shadow1, reserve1, root1, commits1) w = case windowRole w of
         LiveView sample "pool" -> if sample == 0 then pool0 else pool1
         LiveView sample "shadow" -> le32 (if sample == 0 then shadow0 else shadow1)
         LiveView sample "reserve" -> let (refills, completions) = if sample == 0 then reserve0 else reserve1 in le32 refills <> le32 completions
         LiveView _ _ -> B.replicate (windowBytes w) 0
         RootCycles sample -> B.replicate (windowBytes w - 4) 0 <> le32 (if sample == 0 then root0 else root1)
+        ScanoutCommits sample core -> B.replicate (windowBytes w - 4) 0 <> le32 ((if sample == 0 then commits0 else commits1) !! core)
         _ -> content emulatorTrace w
       sampleOf (pool, shadowWord) = liveSample Nothing (\name -> case name of "pool" -> Just pool; "shadow" -> Just (le32 shadowWord); _ -> Nothing)
       counted tick (refills, completions) = liveSample tick (\name -> if name == "reserve" then Just (le32 refills <> le32 completions) else Nothing)
       bounded = "bounded (within the pool's 7 records or not rising): completions keep up"
       growing = "growing (past the pool's 7 records and rising): completions fall behind the refills (emulator behaviour)"
-      with4 (pool, shadowWord) reserve cycles = (pool, shadowWord, reserve, cycles)
+      with5 (pool, shadowWord) reserve cycles commits = (pool, shadowWord, reserve, cycles, commits)
       cycled cycles reserve = (counted Nothing reserve) { sampleRootCycles = Just cycles }
+      committed commits reserve = (counted Nothing reserve) { sampleCommits = Just commits }
       atSixty = "matches upstream's X-M1 body period of 200,000 ticks (60 fps), not the FujiMod pin's 400,000-tick period (30 fps)"
       neither = "matches neither the FujiMod pin's 400,000-tick period (30 fps) nor upstream's X-M1 body period of 200,000 ticks (60 fps)"
+  check "display interrupts per input frame: the change in the owned commit count over the change in refills, across wrapping counters"
+    (commitsPerFrameText (committed 60 (100, 0)) (committed 120 (130, 0)) == Just "display interrupts per input frame: 2.00 (60 commits over 30 refills)"
+      && commitsPerFrameText (committed 0xfffffffe (0xfffffff0, 0)) (committed 0x1c (0x0e, 0)) == Just "display interrupts per input frame: 1.00 (30 commits over 30 refills)"
+      && commitsPerFrameText (committed 7 (1, 0)) (committed 9 (1, 0)) == Just "display interrupts per input frame: no input frame refilled (2 commits over 0 refills)"
+      && commitsPerFrameText (committed 0 (1, 0)) (committed 0 (31, 0)) == Just "display interrupts per input frame: none counted (0 commits over 30 refills)"
+      && commitsPerFrameText (counted Nothing (1, 0)) (committed 9 (2, 0)) == Nothing)
   check "the live-view frame rate is the refills' advance over the journal's time between reads, with its 12 MHz frame period and the model it matches"
     (frameRateText (counted (Just 0) (100, 0)) (counted (Just 1000000000) (130, 0))
         == Just "live-view frame rate: 30.00 fps (\916refills 30 over 1.00 s; implies a frame period of 400000 board ticks at 12 MHz): matches the FujiMod pin's 400,000-tick period (30 fps), not upstream's X-M1 body period of 200,000 ticks (60 fps)"
@@ -484,23 +496,27 @@ main = do
       && sampleText (sampleOf hold) == "pool in HOLD (record 0 displayed, free/unused record present), displayed buffer 0x43386000, states 5 2 1 1b 1b 1b 1b"
       && sampleText (sampleOf rotate) == "pool in ROTATE (no free record: output stalled), displayed buffer 0x4342ec00, states 3 5 2 1 d d d")
   liveRun <- decodeStops "live-view" symbols full
-    [ withLive (with4 hold (100, 98) 1000) (with4 hold (130, 128) 1030)
-    , withLive (with4 hold (200, 198) 1103) (with4 rotate (230, 210) 1127) ]
-  check "each stop prints the pool in words, its completion lag, whether the displayed record or shadow changed, and Root's cycles per output frame, between its two samples and since the stop before"
+    [ withLive (with5 hold (100, 98) 1000 [50, 10]) (with5 hold (130, 128) 1030 [110, 10])
+    , withLive (with5 hold (200, 198) 1103 [250, 12]) (with5 rotate (230, 210) 1127 [310, 12]) ]
+  check "each stop prints the pool in words, whether the displayed record or shadow changed, the frame rate, and per interval (its two reads, since the stop before) the completion lag, Root cycles per output frame and display interrupts per input frame"
     (decodedLiveView liveRun ==
-      [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; completion lag 2 (was 2, change +0 over 0.50 s): " ++ bounded
+      [ "live view at stop 0: " ++ sampleText (sampleOf hold)
           ++ "; displayed record and main-plane shadow unchanged between the capture's two samples"
           ++ "; live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty ++ " between the capture's two reads"
-          ++ "; Root cycles per output frame: 1.00 (30 cycles over 30 completions) between the capture's two reads"
-      , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
+          ++ "; between the capture's two reads: completion lag 2 (was 2, change +0 over 0.50 s): " ++ bounded
+          ++ "; Root cycles per output frame: 1.00 (30 cycles over 30 completions); display interrupts per input frame: 2.00 (60 commits over 30 refills)"
+      , "live view at stop 1: " ++ sampleText (sampleOf hold)
           ++ "; changed between the capture's two samples: displayed record 0 (0x43386000) -> 1 (0x4342ec00), shadow 0x03386000 -> 0x0342ec00"
           ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one"
           ++ "; live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty ++ " between the capture's two reads"
-          ++ "; Root cycles per output frame: 2.00 (24 cycles over 12 completions) between the capture's two reads"
-          ++ "; Root cycles per output frame: 1.04 (73 cycles over 70 completions) between stop 0 and this one"
-      , rootCyclesNote ]
+          ++ "; between the capture's two reads: completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
+          ++ "; Root cycles per output frame: 2.00 (24 cycles over 12 completions); display interrupts per input frame: 2.00 (60 commits over 30 refills)"
+          ++ "; between stop 0 and this one: completion lag 2 (was 2, change +0 over ? s): " ++ bounded
+          ++ "; Root cycles per output frame: 1.04 (73 cycles over 70 completions); display interrupts per input frame: 2.03 (142 commits over 70 refills)"
+      , rootCyclesNote, commitsNote ]
       && [field "state" (field "second_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [String "HOLD", String "ROTATE"]
       && [field "root_cycles" (field "first_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [Number 1000, Number 1103]
+      && [field "scanout_commits" (field "second_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [Number 120, Number 322]
       && null (decodedTerminal liveRun))
   -- LW1R captures: the same pool and shadow per pass, read under two plan orders (live view last,
   -- as lens-words-3, and after the first three lens windows, as lens-words-4), give the same passes.
