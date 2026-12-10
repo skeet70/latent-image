@@ -213,7 +213,7 @@ const BUDGETS: [xm1_trace::Budgeted; ENTRIES.len()] = {
 };
 
 fn budget(site: u16) -> xm1_trace::Budgeted {
-    BUDGETS[usize::from(site - ENTRIES[0].site)]
+    BUDGETS.get(usize::from(site.wrapping_sub(ENTRIES[0].site))).copied().unwrap_or(BUDGETS[0])
 }
 
 struct Trace;
