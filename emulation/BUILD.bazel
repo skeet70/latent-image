@@ -1804,6 +1804,20 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+# Checks a saclac census of live view at idle for one output and statistics
+# completion per frame; see README "Image pipeline completion cadence".
+sh_binary(
+    name = "image-cadence",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-image-cadence"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "image-cadence-diagnostic",
+    srcs = ["image-cadence-diagnostic.json"],
+    visibility = ["//visibility:public"],
+)
+
 sh_binary(
     name = "own-first-pair-observe",
     srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-own-first-pair"],

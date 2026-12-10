@@ -31,6 +31,12 @@ let
     # The LZ diagnostics patch adds two session controls, off by default and
     # outside saved state: refuse LZ register accesses while a clock-control
     # enable bit reads clear, and leave jobs to one destination pending.
+    # The frame-edge patch lets the next live-frame edge latch beside a
+    # completed, unacknowledged image-output or statistics transfer; only an
+    # unfinished transfer refuses an edge (counted per node), and a second
+    # completion before the first is acknowledged stops as an unsupported
+    # overrun. The one-frame transfer clocks stay declared assumptions
+    # (E-XM1-IMAGE-PIPELINE-EVENT-BOUNDARY-150); see the patch header.
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -50,6 +56,7 @@ let
       ./fujimod-output-clock.patch
       ./fujimod-rprofile-substitution.patch
       ./fujimod-lz-diagnostics.patch
+      ./fujimod-frame-edge-completion.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's
@@ -85,6 +92,10 @@ rustPlatform.buildRustPackage {
     cargo test -p fujimod-emulator-exr2-system --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
     cargo test -p fujimod-emulator-exr2-storage --locked -j "$CARGO_BUILD_JOBS" --profile release \
+      --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
+    cargo test -p fujimod-emulator-exr2-isp-output --locked -j "$CARGO_BUILD_JOBS" --profile release \
+      --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
+    cargo test -p fujimod-emulator-exr2-isp-statistics --locked -j "$CARGO_BUILD_JOBS" --profile release \
       --target ${pkgs.stdenv.targetPlatform.rust.rustcTargetSpec} --offline --lib
   '';
   # apple-cf, a macOS-only FujiMod dependency, builds its Swift bridge with SwiftPM.

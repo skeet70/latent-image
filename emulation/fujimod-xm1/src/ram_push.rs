@@ -2044,6 +2044,10 @@ impl Server {
                 .map_err(|error| format!("preservation receipt: {error}"))?,
             None => Value::Null,
         };
+        let image_pipeline = match fujimod_xm1::image_pipeline::report(&self.bridge.machine) {
+            Ok(pipeline) => serde_json::to_value(pipeline).map_err(|error| format!("image pipeline receipt: {error}"))?,
+            Err(error) => json!({"error": error}),
+        };
         let mut receipt = json!({
             "schema": 1,
             "scope": format!("emulated X-M1 ordinary-boot {card} RAM push on FujiMod's EXR II runtime"),
@@ -2069,6 +2073,7 @@ impl Server {
             "preservation": preservation,
             "jpeg_observation_tail": self.jpeg_observation_tail,
             "sd_host": self.bridge.machine.card_state().unwrap_or_else(|error| json!({"error": error})),
+            "image_pipeline": image_pipeline,
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
         });
         if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
