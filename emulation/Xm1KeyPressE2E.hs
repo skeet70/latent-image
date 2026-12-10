@@ -543,7 +543,10 @@ run options = do
     require (sink == keyNotificationDispatcher && router == deviceNotificationRouter)
       ("the attached guest's key notification cells read " ++ hex sink ++ " and " ++ hex router)
     emulatorSnapshotSave emulator (SnapshotName "base")
-    uiOutcomes <- forM scenarios (runScenario emulator receipt UiPass)
+    let labels = [label | Scenario label _ _ _ <- scenarios]
+        chosen = [scenario | scenario@(Scenario label _ _ _) <- scenarios, label `notElem` optExclude options]
+    require (all (`elem` labels) (optExclude options)) ("--exclude names no control: " ++ show (filter (`notElem` labels) (optExclude options)))
+    uiOutcomes <- forM chosen (runScenario emulator receipt UiPass)
     installedOutcome <- runInstalled emulator workspace receipt `catch` \(failure :: IOException) -> do
       putStrLn ("installed menu-ok: refused: " ++ displayException failure)
       _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
@@ -551,7 +554,7 @@ run options = do
     emulatorTraceSitesReading emulator
       [ (unAddress keyEventEntry, eventSite, []), (unAddress keyNotificationEntry, notificationSite, [])
       , (routerTaskAddress, routerTaskSite, []), (routerCodeAddress, routerCodeSite, []) ]
-    codeOutcomes <- forM scenarios (runScenario emulator receipt CodePass)
+    codeOutcomes <- forM chosen (runScenario emulator receipt CodePass)
     pure (start, sink, router, uiOutcomes ++ [installedOutcome] ++ codeOutcomes)
   let (start, sink, router, outcomes) = results
       passed = all fst outcomes
@@ -559,7 +562,7 @@ run options = do
     [ "schema" .= (2 :: Int)
     , "scope" .= String "emulated X-M1 1.50 ordinary-boot ff80 attach on the FujiMod RAM-push bridge (run document and card as recorded; cardless when sd_card_image is null); stock input stimulus against press-key from one guest snapshot per control the bridge drives, press-key's codes alone for MOVIE, the sub-command dial push and the main command dial, and menu-ok with experiments/hello installed by ram-push"
     , "emulator_start" .= startRecord start
-    , "run_document" .= runDocument, "sd_card_image" .= card
+    , "run_document" .= runDocument, "sd_card_image" .= card, "excluded" .= optExclude options
     , "key_notification_sink" .= hex sink, "device_notification_callback" .= hex router
     , "bootstraps" .= object [ K.fromString (entryName KeyReleaseEvent) .= bytesHex keyEventBootstrapBytes
                              , K.fromString (entryName KeyReleaseNotification) .= bytesHex keyNotificationBootstrapBytes ]

@@ -18,12 +18,13 @@ data Options = Options
   , optComposed :: Maybe (FilePath, FilePath)
   , optRunDocument :: Maybe FilePath
   , optCard :: Maybe FilePath
+  , optExclude :: [String]
   } deriving (Eq, Show)
 
 usage :: String
 usage = unlines
   [ "xm1-key-press-e2e --installed-nand NAND --receipt-output DIR [--firmware DAT] [--fresh-boot [--committed-nand] [--sd-ram-image FFBOOT]]"
-  , "    [--composed-elf ELF --composed-publications JSON] [--fujimod-run-document RUN] [--sd-card-image CARD]"
+  , "    [--composed-elf ELF --composed-publications JSON] [--fujimod-run-document RUN] [--sd-card-image CARD] [--exclude CONTROL]..."
   , "Boots the emulated X-M1 1.50 to its ordinary-boot ff80 attach on the FujiMod bridge and,"
   , "per press-key control, compares the bridge's stock input stimulus with press-key from one snapshot."
   , "NAND must carry stored 0xf7 != 0. --committed-nand boots it as a committed NAND export with programmed"
@@ -31,12 +32,13 @@ usage = unlines
   , "--composed-elf/--composed-publications name the composed bank the image carries, whose render-frame"
   , "presentation sites the bridge then admits. --fujimod-run-document replaces the canonical FujiMod run"
   , "document (a body-state scenario's, for example); --sd-card-image inserts CARD, which the bridge may write,"
-  , "else the boot is cardless. Inputs and the new DIR belong beneath private-data/."
+  , "else the boot is cardless. --exclude leaves a control (its receipt label, e.g. q) out of every pass; the receipt"
+  , "lists it. Inputs and the new DIR belong beneath private-data/."
   , "Holds one emulator slot. No camera or USB I/O."
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing False Nothing False Nothing Nothing Nothing)
+parseOptions = go (Options Nothing Nothing Nothing False Nothing False Nothing Nothing Nothing [])
   where
     go options [] = Right options
     go options ("--installed-nand" : value : rest) = go options { optNand = Just value } rest
@@ -51,6 +53,8 @@ parseOptions = go (Options Nothing Nothing Nothing False Nothing False Nothing N
       | optRunDocument options == Nothing = go options { optRunDocument = Just value } rest
     go options ("--sd-card-image" : value : rest)
       | optCard options == Nothing = go options { optCard = Just value } rest
+    go options ("--exclude" : value : rest)
+      | value `notElem` optExclude options = go options { optExclude = optExclude options ++ [value] } rest
     go _ (argument : _) = Left ("unknown, repeated or incomplete option: " ++ argument ++ "\n" ++ usage)
 
 -- | The bridge's `--run` document (CANONICAL unless the options name one) and its card, if any.

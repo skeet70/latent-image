@@ -26,6 +26,9 @@ main = do
     , check "a repeated run document is refused"
         (parsed (base ++ ["--fujimod-run-document", "a.json", "--fujimod-run-document", "b.json"]) == Nothing)
     , check "a repeated card is refused" (parsed (base ++ ["--sd-card-image", "a.img", "--sd-card-image", "b.img"]) == Nothing)
+    , check "excluded controls are kept in order"
+        (fmap optExclude (parsed (base ++ ["--exclude", "q", "--exclude", "fn"])) == Just ["q", "fn"])
+    , check "a control excluded twice is refused" (parsed (base ++ ["--exclude", "q", "--exclude", "q"]) == Nothing)
     ]
   unless (and results) exitFailure
   putStrLn "key-press options: all checks passed"
