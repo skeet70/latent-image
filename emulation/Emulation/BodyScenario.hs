@@ -25,7 +25,7 @@ module Emulation.BodyScenario
   , scenarioElements
   , withBackup
   , carriedRunDocument
-  , carriedAfterPowerOffRunDocument
+  , carriedWithBootStatus
   , c1BodyRunDocument
   , CardGeometry (..)
   , withCard
@@ -165,12 +165,12 @@ withBackup backup status document
 carriedRunDocument :: Backup -> Value -> Either String Value
 carriedRunDocument backup = placeBackup (backupRegisters backup) (backupSeconds backup)
 
--- | A continuation after an orderly POWER OFF: 'carriedRunDocument' with boot status @0x60@ at the value the next
--- boot reads after an ordinary power-off ('bodyBBootStatus'); the export, taken in the power-off terminal, still holds
--- the value the power-off left there.
-carriedAfterPowerOffRunDocument :: Backup -> Value -> Either String Value
-carriedAfterPowerOffRunDocument backup =
-  placeBackup [(a, if a == 0x60 then bodyBBootStatus else v) | (a, v) <- backupRegisters backup] (backupSeconds backup)
+-- | A continuation after an orderly POWER OFF: 'carriedRunDocument' with boot status @0x60@ at STATUS, the value the
+-- next switch-on boot reads (body B read 'bodyBBootStatus' after an ordinary power-off); the export, taken in the
+-- power-off terminal, still holds the value the power-off left there.
+carriedWithBootStatus :: Word8 -> Backup -> Value -> Either String Value
+carriedWithBootStatus status backup =
+  placeBackup [(a, if a == 0x60 then status else v) | (a, v) <- backupRegisters backup] (backupSeconds backup)
 
 placeBackup :: [(Int, Word8)] -> Integer -> Value -> Either String Value
 placeBackup exported seconds document = editNode document
