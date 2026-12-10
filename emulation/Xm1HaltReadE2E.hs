@@ -1,54 +1,73 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | @xm1-halt-read-e2e@: a halt control on the FujiMod RAM-push bridge. Boots an SD RAM image and its composed bank
--- from a committed NAND with a run document and card, presses KEY with the bridge's stock stimulus, captures the screen
--- once per board-tick second for SECONDS seconds with a PROBE key pressed halfway, and then runs the camera's
--- @read-ram@ over the bridge's endpoint transport with PLAN (the vendor read path the camera tool uses on the body),
--- into RECEIPT/read-ram/ram. Each step records its failure instead of stopping the next.
+-- | @xm1-halt-read-e2e@: one boot of an SD RAM image and its composed bank on the FujiMod RAM-push bridge, driven by a
+-- list of actions, with the heap break (0x829a08) read after every action, every heap extension (0x72b110) traced
+-- with its caller's stack, and optionally a read plan read at the end with the camera's @read-ram@ over the bridge's
+-- endpoint transport (the vendor read path the camera tool uses on the body). It serves the halt control (a key that
+-- halts the bank, the screen and keys after it, then the read) and the heap-margin checks (a session sequence, a held
+-- idle, repeated routes, single controls). Each action records its failure instead of stopping the next.
 module Main (main) where
 
 import Control.Exception (SomeException, bracket, displayException, try)
 import Control.Monad (forM)
-import Data.Aeson (Value (..), encode, object, (.=))
+import Data.Aeson (ToJSON (..), Value (..), encode, object, (.=))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.List (isPrefixOf)
-import Data.Word (Word64)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef)
+import Data.List (isPrefixOf, stripPrefix)
+import Data.Word (Word32, Word64)
 import Emulation.ComposedUnit (bindComposedImage, composedPresentationSites)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
 import Emulation.PresentationSites (presentationSitesArguments)
 import Emulation.ViewerRuntime (DefaultRuntime (..), Firmware (..), Workspace (..), require, resolve, stagedFirmwarePath)
 import qualified Emulation.ViewerRuntime as Runtime
 import Emulation.WatchObservation (Tick (..))
-import EmulatorUsb (Emulator, EmulatorStart (..), defaultKeyTiming, emulatedClock, emulatorCapture, emulatorIdleTicks, emulatorKey, emulatorUsbApi, startEmulator, stopEmulator)
+import EmulatorUsb
+  ( Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
+  , emulatorIdleTicks, emulatorKey, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
+  , emulatorUsbApi, startEmulator, stopEmulator )
+import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
-import FujiAF.Transport (ensurePrivateDirectory)
+import FujiAF.Transport (Clock (..), ensurePrivateDirectory)
 import FujiModPaths (fujimodRamPushBridge)
+import Numeric (showHex)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getArgs)
 import System.FilePath (splitDirectories, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 
+-- | One step: a bridge key with its stock stimulus, a press-key control over the endpoint transport, board-tick
+-- seconds of idle (the break read after each second), or a labelled stop (screen capture and break).
+data Action = BridgeKey String | PressKey String | Idle Int | Stop String deriving (Eq, Show)
+
+parseAction :: String -> Either String Action
+parseAction text
+  | Just name <- stripPrefix "press-key:" text = Right (PressKey name)
+  | Just n <- stripPrefix "idle:" text, [(seconds, "")] <- reads n, seconds > 0 = Right (Idle seconds)
+  | Just label <- stripPrefix "stop:" text, not (null label) = Right (Stop label)
+  | not (null text) && ':' `notElem` text = Right (BridgeKey text)
+  | otherwise = Left ("bad action " ++ text)
+
 data Options = Options
   { optNand, optReceipt, optFirmware, optSdRamImage, optRunDocument, optCard, optPlan :: Maybe FilePath
   , optComposed :: Maybe (FilePath, FilePath)
-  , optKey, optProbe :: String
-  , optSeconds :: Int
+  , optActions :: [Action]
   }
 
 usage :: String
 usage = unlines
   [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT --composed-elf ELF --composed-publications JSON"
-  , "    --fujimod-run-document RUN --sd-card-image CARD --plan PLAN --receipt-output DIR [--firmware DAT]"
-  , "    [--key KEY] [--probe KEY] [--seconds N]"
-  , "Boots FFBOOT's bank fresh from the committed NAND, presses KEY (default q) with the bridge's stock stimulus,"
-  , "captures the screen once per board-tick second for N seconds (default 6) with PROBE (default menu) pressed"
-  , "halfway, then reads PLAN's windows with read-ram over the bridge's endpoint transport into DIR/read-ram."
-  , "Inputs and the new DIR belong beneath private-data/. Holds one emulator slot. No camera or USB I/O."
+  , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] ACTION..."
+  , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
+  , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
+  , "heap break read after each), stop:LABEL (screen capture and heap break). Every heap extension (0x72b110: r0,"
+  , "r1 = increment, lr, 512 stack bytes) is traced from attach. With PLAN (a private plan file), its windows are read"
+  , "at the end with read-ram over the endpoint transport into DIR/read-ram. Inputs and the new DIR belong beneath"
+  , "private-data/. Holds one emulator slot. No camera or USB I/O."
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing "q" "menu" 6)
+parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [])
   where
     go o [] = Right o
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
@@ -59,10 +78,8 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
     go o ("--composed-elf" : elf : "--composed-publications" : publications : rest) = go o { optComposed = Just (elf, publications) } rest
-    go o ("--key" : v : rest) = go o { optKey = v } rest
-    go o ("--probe" : v : rest) = go o { optProbe = v } rest
-    go o ("--seconds" : v : rest) | [(n, "")] <- reads v, n > 0 = go o { optSeconds = n } rest
-    go _ (argument : _) = Left ("unknown option or missing value: " ++ argument ++ "\n" ++ usage)
+    go _ (option@('-' : '-' : _) : _) = Left ("unknown option or missing value: " ++ option ++ "\n" ++ usage)
+    go o (action : rest) = parseAction action >>= \a -> go o { optActions = optActions o ++ [a] } rest
 
 privateInput :: Workspace -> String -> Maybe FilePath -> IO FilePath
 privateInput root label supplied = do
@@ -80,6 +97,18 @@ ticksPerMillisecond = 12000
 settle :: Emulator -> Int -> IO ()
 settle emulator ms = mapM_ (\_ -> emulatorIdleTicks emulator (Tick (10 * ticksPerMillisecond))) [1 .. ms `div` 10]
 
+hex :: Word32 -> String
+hex value = "0x" ++ replicate (8 - length digits) '0' ++ digits
+  where digits = showHex value ""
+
+littleWord :: B.ByteString -> Word32
+littleWord = B.foldr' (\byte acc -> acc * 256 + fromIntegral byte) 0
+
+stackWords :: B.ByteString -> [String]
+stackWords bytes
+  | B.length bytes < 4 = []
+  | otherwise = hex (littleWord (B.take 4 bytes)) : stackWords (B.drop 4 bytes)
+
 -- | A step's reply, or its failure as text.
 attempt :: IO Value -> IO Value
 attempt action = either (\e -> object ["error" .= displayException (e :: SomeException)]) id <$> try action
@@ -95,13 +124,14 @@ run options = do
   sdImage <- privateInput root "--sd-ram-image" (optSdRamImage options)
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
   card <- privateInput root "--sd-card-image" (optCard options)
-  planPath <- privateInput root "--plan" (optPlan options)
+  planPath <- traverse (privateInput root "--plan" . Just) (optPlan options)
   (elf, publications) <- maybe (ioError (userError "--composed-elf and --composed-publications are required")) pure (optComposed options)
+  require (not (null (optActions options))) "at least one ACTION is required"
   elfBytes <- B.readFile (resolve root elf)
   publicationsBytes <- B.readFile (resolve root publications)
   presentation <- either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
     (bindComposedImage elfBytes publicationsBytes)
-  windows <- readRoutePlanFile planPath
+  windows <- maybe (pure []) readRoutePlanFile planPath
   watch <- either (ioError . userError) pure (mkRamWatch windows singlePass)
   receipt <- maybe (ioError (userError "--receipt-output is required")) (pure . resolve root) (optReceipt options)
   existing <- doesDirectoryExist receipt
@@ -115,32 +145,52 @@ run options = do
         , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"
         , "--fresh-boot", "--sd-ram-image", sdImage ]
         ++ presentation
-      half = optSeconds options `div` 2
   record <- bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
-    before <- attempt (emulatorCapture emulator "halt-before")
-    reply <- attempt (emulatorKey emulator defaultKeyTiming (optKey options))
-    putStrLn ("key " ++ optKey options ++ ": " ++ show (encode reply))
-    let second n = do
-          settle emulator 1000
-          capture <- attempt (emulatorCapture emulator ("halt-after-" ++ show n))
-          probe <- if n == half then Just <$> attempt (emulatorKey emulator defaultKeyTiming (optProbe options)) else pure Nothing
-          pure (object ["second" .= n, "capture" .= capture, "probe" .= probe])
-    seconds <- forM [1 .. optSeconds options] second
-    let readDirectory = receipt </> "read-ram"
-    ensurePrivateDirectory readDirectory
-    readResult <- attempt (do
+    let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
+    emulatorTraceSitesReading emulator [(0x0072b110, "heap-extend", [StackRead 0 512])]
+    hitStart <- emulatorTraceHitTotal emulator
+    breakAtAttach <- heapBreak
+    pressCount <- newIORef (0 :: Int)
+    let step index action = do
+          reply <- case action of
+            BridgeKey name -> attempt (emulatorKey emulator defaultKeyTiming name)
+            PressKey name -> attempt (do
+              key <- maybe (ioError (userError ("no press-key control " ++ name))) pure (parseKey name)
+              n <- atomicModifyIORef' pressCount (\c -> (c + 1, c))
+              tick <- newIORef (1000000000 :: Word64)
+              let clock = TimedClock (atomicModifyIORef' tick (\t -> (t + 1000, t))) (\ms -> do
+                    settle emulator (((ms + 9) `div` 10) * 10)
+                    modifyIORef' tick (+ fromIntegral ms * 1000000))
+                  directory = receipt </> ("press-key-" ++ show n)
+              ensurePrivateDirectory directory
+              toJSON . keyPressResultLine key defaultHold <$> runKeyPress key defaultHold clock (emulatorUsbApi emulator) directory)
+            Idle seconds -> do
+              breaks <- forM [1 .. seconds] (\_ -> settle emulator 1000 >> heapBreak)
+              pure (toJSON breaks)
+            Stop label -> attempt (emulatorCapture emulator ("stop-" ++ show index ++ "-" ++ label))
+          heap <- heapBreak
+          putStrLn (show index ++ " " ++ show action ++ ": break " ++ heap)
+          pure (object ["index" .= index, "action" .= show action, "reply" .= reply, "break" .= heap])
+    steps <- mapM (uncurry step) (zip [0 :: Int ..] (optActions options))
+    (_, hits) <- emulatorTraceHits emulator hitStart
+    let extensions = [ object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "errno" .= hex (traceR0 hit)
+                              , "increment" .= hex (traceR1 hit), "lr" .= fmap hex (traceLr hit), "sp" .= fmap hex (traceSp hit)
+                              , "stack_words" .= stackWords (B.concat (traceMemory hit)) ]
+                     | hit <- hits, traceSite hit == "heap-extend" ]
+        readDirectory = receipt </> "read-ram"
+    readResult <- if null windows then pure Null else attempt (do
+      ensurePrivateDirectory readDirectory
       clock <- emulatedClock
       requests <- runReadRam watch clock (emulatorUsbApi emulator) readDirectory
       pure (object ["requests" .= requests, "windows" .= length windows]))
     putStrLn ("read-ram: " ++ show (encode readResult))
     pure (object
-      [ "schema" .= (1 :: Int)
-      , "scope" .= String "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge: one key with the bridge's stock stimulus, screen captures per board-tick second with a probe key halfway, then read-ram over the endpoint transport"
+      [ "schema" .= (2 :: Int)
+      , "scope" .= String "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport"
       , "emulator_start" .= show (bootStart start)
       , "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
-      , "key" .= optKey options, "key_reply" .= reply, "probe_key" .= optProbe options
-      , "before" .= before, "seconds" .= seconds, "read_ram" .= readResult ])
+      , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult ])
   BL.writeFile (receipt </> "result.json") (encode record)
   putStrLn ("halt-read e2e: " ++ receipt </> "result.json")
 
