@@ -1,0 +1,278 @@
+Subject: Invalidate code rewritten again while a peer's invalidation is queued
+
+Hand port of upstream justjake/FujiMod d9e71322f624db2433655b7abc93b549ca4e9d44
+("Invalidate code rewritten again while a peer's invalidation is queued") onto
+pinned engine 3d90035d7d8d651e126f89f94f30765506e6f53f after every preceding
+patch in build-support/fujimod.nix. Upstream changes
+crates/emulator-cpu-unicorn/src/memory.rs; at the pin the same tracker is
+crates/emulator-cpu-unicorn/src/rprofile/memory.rs, where upstream's diff does
+not apply. A pin move to a revision containing d9e71322f drops this patch.
+
+Defect: a write to translated code cleared the page's code bits and flagged
+the page invalid until every processor mapping it had flushed its queued
+invalidation, and record_backing skipped writes to a flagged page. A processor
+that maps the page but does not run keeps its invalidation queued, so the page
+stayed flagged: code the running processor translated there again was not
+invalidated by later CPU stores or host writes, and the stale translation kept
+running after the code was replaced in place.
+
+Fix, as upstream: the cleared bits already mark invalidated code, so the write
+decision uses the bits alone; the invalid flag and the unread dirty-page list
+are removed. Queued invalidations are deduplicated per processor, page and
+backing to keep the queue within its translation-time reservation.
+
+Tests: upstream's A-profile regressions, ported to the R-profile core in
+rprofile/core/tests.rs (Cortex-R5F): in-place rewrite by a CPU store at page
+zero and above it, and three rewrites of one page while a peer processor with
+its own owner view maps the backing and never runs. The peer test fails at the
+pin without the fix (the third rewrite runs the second's code).
+
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs b/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
+index 935f895..234cceb 100644
+--- a/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/core/tests.rs
+@@ -1815,3 +1815,62 @@ fn substitution_answers_privileged_identity_and_event_registers_only_while_enabl
+     set(&cpu, arm::PC, 0x100c);
+     assert!(resume(&cpu, 1).is_err());
+ }
++
++fn code_rewritten_in_place_runs_the_new_code(base: u64) {
++    // Code runs at `base`, then a routine elsewhere overwrites it in place with
++    // a CPU store and branches back: the new code must run.
++    let cpu = processor(&Memory::default());
++    cpu.map_zeroed(0, 0x8000, 7).unwrap();
++    set(&cpu, arm::CPSR, 0xd3);
++    let routine = base + 0x2000;
++    let branch = |from: u64, to: u64| {
++        0xea00_0000 | (((to as i64 - from as i64 - 8) >> 2) as u32 & 0x00ff_ffff)
++    };
++    // base: mov r0, #1; b routine
++    words(&cpu, base, &[0xe3a00001, branch(base + 4, routine)]);
++    // routine: ldr r1, [pc, #8]; ldr r2, [pc, #8]; str r1, [r2]; bx r2; mov r0, #2; base
++    words(
++        &cpu,
++        routine,
++        &[0xe59f1008, 0xe59f2008, 0xe5821000, 0xe12fff12, 0xe3a00002, base as u32],
++    );
++    run(&cpu, base, 7).unwrap();
++    assert_eq!(get(&cpu, arm::CORE[0]), 2);
++}
++
++#[test]
++fn code_rewritten_in_place_at_page_zero_runs_the_new_code() {
++    code_rewritten_in_place_runs_the_new_code(0);
++}
++
++#[test]
++fn code_rewritten_in_place_above_page_zero_runs_the_new_code() {
++    code_rewritten_in_place_runs_the_new_code(0x4000);
++}
++
++#[test]
++fn code_rewritten_again_while_a_peer_has_not_flushed_runs_the_new_code() {
++    // Two processors, each with its own owner view, map one RAM backing. The
++    // peer never runs, so it keeps its queued invalidation of the first
++    // rewrite; later rewrites of code the running processor translated again
++    // must still reach that processor.
++    let shared = crate::rprofile::memory::SharedMemory::default();
++    let backing = Backing::aligned_zeros(0x4000, 4096).unwrap();
++    let core = |memory: Memory| {
++        let cpu = processor(&memory);
++        unsafe {
++            cpu.map_backing(0, 0x4000, 7, NonNull::new(backing.as_ptr()).unwrap())
++                .unwrap();
++        }
++        set(&cpu, arm::CPSR, 0xd3);
++        cpu
++    };
++    let cpu = core(shared.processor());
++    let _peer = core(shared.processor());
++    for n in 1..=3u32 {
++        // mov r0, #n
++        words(&cpu, 0, &[0xe3a00000 | n]);
++        run(&cpu, 0, 1).unwrap();
++        assert_eq!(get(&cpu, arm::CORE[0]), n);
++    }
++}
+diff --git a/crates/emulator-cpu-unicorn/src/rprofile/memory.rs b/crates/emulator-cpu-unicorn/src/rprofile/memory.rs
+index ba7e265..c3a34da 100644
+--- a/crates/emulator-cpu-unicorn/src/rprofile/memory.rs
++++ b/crates/emulator-cpu-unicorn/src/rprofile/memory.rs
+@@ -78,9 +78,8 @@ impl Iterator for Chunks<'_> {
+ }
+ struct Page {
+     bits: Box<[u64; 64]>,
+-    invalid: bool,
+ }
+-#[derive(Clone, Copy)]
++#[derive(Clone, Copy, PartialEq)]
+ struct Invalidation {
+     core: usize,
+     address: u64,
+@@ -94,7 +93,6 @@ struct State {
+     pages: HashMap<usize, Page>,
+     watches: Vec<(usize, u64)>,
+     invalidations: Vec<Invalidation>,
+-    dirty_pages: Vec<usize>,
+     active: HashSet<usize>,
+     run_policies: HashMap<usize, (ExecutionPolicy, bool)>,
+     parked: HashMap<usize, usize>,
+@@ -371,31 +369,9 @@ impl Memory {
+         s.views.retain(|v| v.core != core);
+         s.bindings.retain(|v| v.core != core);
+         s.watches.retain(|(id, _)| *id != core);
+-        let mut dirty = Vec::new();
+-        s.invalidations.retain(|invalidation| {
+-            if invalidation.core == core {
+-                dirty.push(invalidation.backing);
+-                false
+-            } else {
+-                true
+-            }
+-        });
++        s.invalidations.retain(|invalidation| invalidation.core != core);
+         s.cores[core] = false;
+         self.local.cores.borrow_mut().remove(&core);
+-        dirty.sort_unstable();
+-        dirty.dedup();
+-        for backing in dirty {
+-            if !s
+-                .invalidations
+-                .iter()
+-                .any(|invalidation| invalidation.backing == backing)
+-            {
+-                if let Some(page) = s.pages.get_mut(&backing) {
+-                    page.invalid = false;
+-                }
+-                s.dirty_pages.retain(|page| *page != backing);
+-            }
+-        }
+     }
+     pub(super) fn map(
+         &self,
+@@ -491,11 +467,16 @@ impl Memory {
+             let first = (v.address + (begin - v.pointer) as u64) >> 12;
+             let last = (v.address + (end - v.pointer - 1) as u64) >> 12;
+             for page in first..=last {
+-                out.push(Invalidation {
++                let invalidation = Invalidation {
+                     core: v.core,
+                     address: page << 12,
+                     backing,
+-                });
++                };
++                // One queued invalidation covers every translation made
++                // before its processor flushes; do not grow the bounded queue.
++                if !out.contains(&invalidation) {
++                    out.push(invalidation);
++                }
+             }
+         }
+     }
+@@ -569,7 +550,6 @@ impl Memory {
+             pages,
+             watches,
+             invalidations,
+-            dirty_pages,
+             ..
+         } = &mut *s;
+         let old = watches.len();
+@@ -596,7 +576,6 @@ impl Memory {
+                     std::collections::hash_map::Entry::Vacant(entry) => {
+                         let mut page = Page {
+                             bits: Box::new([0; 64]),
+-                            invalid: false,
+                         };
+                         Self::mark_code_range(page.bits.as_mut(), begin_offset, end_offset);
+                         entry.insert(page);
+@@ -607,7 +586,6 @@ impl Memory {
+                     Self::aliases(views, base, watches);
+                     let capacity = pages.len() * views.len() * 2;
+                     invalidations.reserve(capacity.saturating_sub(invalidations.len()));
+-                    dirty_pages.reserve(pages.len().saturating_sub(dirty_pages.len()));
+                 }
+                 cursor = page_end;
+             }
+@@ -678,7 +656,6 @@ impl Memory {
+             bindings,
+             pages,
+             invalidations,
+-            dirty_pages,
+             ..
+         } = &mut *s;
+         let mut changed = false;
+@@ -691,8 +668,7 @@ impl Memory {
+                     .map_err(|_| "exclusive monitors poisoned")?
+                     .written(Some((physical, count)))?;
+             }
+-            changed |=
+-                Self::record_backing(views, pages, invalidations, dirty_pages, pointer, count);
++            changed |= Self::record_backing(views, pages, invalidations, pointer, count);
+         }
+         Ok(changed)
+     }
+@@ -716,14 +692,12 @@ impl Memory {
+             views,
+             pages,
+             invalidations,
+-            dirty_pages,
+             ..
+         } = &mut *s;
+         Ok(Self::record_backing(
+             views,
+             pages,
+             invalidations,
+-            dirty_pages,
+             pointer,
+             bytes,
+         ))
+@@ -732,7 +706,6 @@ impl Memory {
+         views: &[View],
+         pages: &mut HashMap<usize, Page>,
+         invalidations: &mut Vec<Invalidation>,
+-        dirty_pages: &mut Vec<usize>,
+         pointer: usize,
+         bytes: usize,
+     ) -> bool {
+@@ -741,9 +714,9 @@ impl Memory {
+             let Some(page) = pages.get_mut(&base) else {
+                 continue;
+             };
+-            if page.invalid {
+-                continue;
+-            }
++            // Cleared bits mark code invalidated by an earlier write. Bits set
++            // again come from a later translation, which this write must
++            // invalidate even while a peer's earlier invalidation is queued.
+             let touched = (pointer.max(base)..(pointer + bytes).min(base + 4096)).any(|p| {
+                 let offset = p & 4095;
+                 page.bits[offset / 64] & (1 << (offset % 64)) != 0
+@@ -751,10 +724,8 @@ impl Memory {
+             if !touched {
+                 continue;
+             }
+-            page.invalid = true;
+             page.bits.fill(0);
+             changed = true;
+-            dirty_pages.push(base);
+             Self::invalidation_aliases(views, base, invalidations);
+         }
+         changed
+@@ -817,17 +788,6 @@ impl Memory {
+             if let Some(core) = core {
+                 core.invalidate_code(Some((invalidation.address, invalidation.address + 4096)))?;
+             }
+-            let mut s = self.state();
+-            if !s
+-                .invalidations
+-                .iter()
+-                .any(|queued| queued.backing == invalidation.backing)
+-            {
+-                if let Some(page) = s.pages.get_mut(&invalidation.backing) {
+-                    page.invalid = false;
+-                }
+-                s.dirty_pages.retain(|page| *page != invalidation.backing);
+-            }
+         }
+         Ok(())
+     }

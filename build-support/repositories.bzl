@@ -63,6 +63,7 @@ filegroup(
 _FUJIMOD_NIX_DEPS = [
     "//:devenv.lock",
     "//build-support:fujimod-classified-watch.patch",
+    "//build-support:fujimod-code-tracker-invalidation.patch",
     "//build-support:fujimod-composite-cpu.patch",
     "//build-support:fujimod-composite-watch.patch",
     "//build-support:fujimod-fetch-attribution.patch",
