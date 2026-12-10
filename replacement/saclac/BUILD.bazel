@@ -56,7 +56,8 @@ xm1_rust_rlib(
     dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
 )
 
-# The bank root archive inherits record_store's one guest panic handler. Fat LTO links every
+# The bank root archive inherits record_store's fixed-bank panic handler (record-store-guest-rlib-fixed-bank: a panic
+# enters the unit's terminal path, rb_unit_panic_enter/rb_unit_panic). Fat LTO links every
 # crate of the bank as one module. Merge-functions is off so domain A and B bodies stay
 # distinct; `-Z` needs RUSTC_BOOTSTRAP on the pinned stable rustc. A variant with its own layout
 # builds only through `layout_files` with that layout.

@@ -218,6 +218,75 @@ fn global_policy_hands_every_controller_to_owned_code_and_refuses_the_stock_body
     );
 }
 
+const PARK: Guest = Guest(0x0100_2000);
+
+fn gated_layout() -> Layout {
+    Layout::new(
+        CodeRange::new(SEAM, Guest(SEAM.0 + 24)).unwrap(),
+        CodeRange::new(OWNED, Guest(OWNED.0 + 0x100)).unwrap(),
+    ).unwrap()
+}
+
+/// `modal_runtime/src/takeover_terminal.S` at SEAM: movw/movt r12 = 0x0004_5678, ldr, cmp, bne PARK, b OWNED.
+fn gate_words(park: Guest) -> [u32; 6] {
+    let branch = |condition: u32, at: u32, target: Guest| condition | ((target.0.wrapping_sub(SEAM.0 + at + 8) >> 2) & 0x00ff_ffff);
+    [0xe305_c678, 0xe340_c004, 0xe59c_c000, 0xe35c_0000, branch(0x1a00_0000, 16, park), branch(0xea00_0000, 20, OWNED)]
+}
+
+#[test]
+fn terminal_gate_is_global_and_admits_only_the_exact_gate_sequence() {
+    let layout = gated_layout();
+    assert_eq!(layout.policy(), Policy::GlobalOwned);
+    assert!(layout.terminal_gate() && !scoped_layout().terminal_gate());
+    assert_eq!(layout.terminal_gate_park(gate_words(PARK)), Some(PARK));
+    assert_eq!(layout.terminal_gate_park(gate_words(Guest(0x0000_1000))), Some(Guest(0x0000_1000)));
+    assert_eq!(scoped_layout().terminal_gate_park(gate_words(PARK)), None);
+    let changed = |index: usize, word: u32| { let mut words = gate_words(PARK); words[index] = word; words };
+    for words in [
+        changed(0, 0xe305_b678), changed(1, 0xe340_0004), changed(2, 0xe59c_c004), changed(3, 0xe35c_0001),
+        changed(4, gate_words(PARK)[4] & 0x00ff_ffff | 0x0a00_0000), changed(5, gate_words(PARK)[5] + 1),
+        gate_words(SEAM), gate_words(Guest(OWNED.0 + 8)), gate_words(STOCK_RESUME),
+    ] {
+        assert_eq!(layout.terminal_gate_park(words), None, "{words:08x?}");
+    }
+}
+
+#[test]
+fn terminal_gate_handoff_admits_only_the_clear_terminal_word_and_its_compare_flags() {
+    let layout = gated_layout();
+    let call = entry(1, 174, SP, RETURN);
+    let gated = |r12: u32, cpsr: u32| {
+        let mut snapshot = handoff(layout, call);
+        snapshot.registers[12] = r12;
+        snapshot.cpsr = Cpsr(cpsr);
+        snapshot
+    };
+    let cleared = TASK_CPSR.0 & 0x0fff_ffff | 0x6000_0000;
+    let mut admitted = monitor::<2>(layout);
+    assert_eq!(admitted.observe(call), Ok(Observation::Entry { core: CoreId(1), route: Route::Owned, arm_return: RETURN }));
+    assert_eq!(admitted.observe(gated(0, cleared)), Ok(Observation::Handoff { core: CoreId(1), route: Route::Owned }));
+    admitted.observe(returned(call)).unwrap();
+    assert_eq!(admitted.finish().unwrap().owned_handoffs, Count(1));
+    for (r12, cpsr, component) in [
+        (call.registers[12], TASK_CPSR.0, StateComponent::General(GeneralRegister::R12)),
+        (call.registers[12], cleared, StateComponent::General(GeneralRegister::R12)),
+        (0, TASK_CPSR.0, StateComponent::Cpsr),
+        (0, TASK_CPSR.0 & 0x0fff_ffff | 0x4000_0000, StateComponent::Cpsr),
+    ] {
+        let mut refused = monitor::<2>(layout);
+        refused.observe(call).unwrap();
+        assert_eq!(refused.observe(gated(r12, cpsr)), Err(Failure::HandoffState { core: CoreId(1), component }));
+    }
+    let global = Layout::new(
+        CodeRange::new(SEAM, Guest(SEAM.0 + 4)).unwrap(),
+        CodeRange::new(OWNED, Guest(OWNED.0 + 0x100)).unwrap(),
+    ).unwrap();
+    let mut exact = monitor::<2>(global);
+    exact.observe(call).unwrap();
+    assert_eq!(exact.observe(gated(0, cleared)),
+        Err(Failure::HandoffState { core: CoreId(1), component: StateComponent::General(GeneralRegister::R12) }));
+}
+
 #[test]
 fn opposite_routes_can_nest_in_either_direction_on_either_core() {
     let layout = scoped_layout();

@@ -715,21 +715,12 @@
           "symbols": [],
           "retained_targets": [
             8720056,
-            9039852,
-            11168548,
             17624772,
             21375148,
-            25524940,
-            27946152,
-            36303164,
-            4267937188,
-            4272581548,
-            4272614096,
-            4287396596,
-            4289358688
+            36303164
           ],
           "contract": "replacement/settings_storage/settings-storage.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. Targets that were only words of data objects linked into executable sections (xm1_property_service::property_table::PROPERTIES and SPECIALS) decoded as conditional branches are not references and are not declared."
         }
       ],
       "predicates": {

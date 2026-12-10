@@ -15,7 +15,7 @@ import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as BL
 import Data.Bits ((.&.), shiftR)
 import Data.Either (isLeft)
-import Data.Word (Word32)
+import Data.Word (Word8, Word32)
 import qualified Emulation.ContextCatalogue as Catalogue
 import Emulation.ModalObservation
 import Emulation.ModalWatchStream (readFinalModalWatchFrom)
@@ -790,17 +790,24 @@ syntheticModalElfWithSections = syntheticModalElfWith 56
 
 -- | Bound modal text at 0x10000: the entry of `entryBytes`, then the dispatcher, prehook and call helpers.
 syntheticModalElfWith :: Word32 -> Word32 -> [Word32] -> B.ByteString
-syntheticModalElfWith entryBytes textFlags symbolSections = header <> syntheticModalText <> symbols <> names <> sectionNames <> padding <> sections
+syntheticModalElfWith = syntheticModalElfFrom syntheticModalText []
+
+-- | 'syntheticModalElfWith' over TEXT with EXTRA (name, address, size, info) symbols in the text section.
+syntheticModalElfFrom :: B.ByteString -> [(B.ByteString, Word32, Word32, Word8)] -> Word32 -> Word32 -> [Word32] -> B.ByteString
+syntheticModalElfFrom text extra entryBytes textFlags symbolSections = header <> text <> symbols <> names <> sectionNames <> padding <> sections
  where
-  fields = [("rb_modal_entry", 0x10000, entryBytes), ("rb_modal_dispatch", 0x10000 + entryBytes, 32),
-    ("rb_modal_call_prehook", 0x10020 + entryBytes, 16), ("rb_modal_call", 0x10030 + entryBytes, 20)] :: [(B.ByteString, Word32, Word32)]
-  nameOffsets = scanl (+) 1 [fromIntegral (B.length name + 1) | (name, _, _) <- fields]
-  names = B.singleton 0 <> B.concat [name <> B.singleton 0 | (name, _, _) <- fields]
+  fields = [("rb_modal_entry", 0x10000, entryBytes, 0x12, entrySection) | entrySection <- take 1 symbolSections]
+    ++ [(name, address, size, 0x12, functionSection) | ((name, address, size), functionSection) <- zip
+      [("rb_modal_dispatch", 0x10000 + entryBytes, 32), ("rb_modal_call_prehook", 0x10020 + entryBytes, 16),
+       ("rb_modal_call", 0x10030 + entryBytes, 20)] (drop 1 symbolSections)]
+    ++ [(name, address, size, info, 1) | (name, address, size, info) <- extra] :: [(B.ByteString, Word32, Word32, Word8, Word32)]
+  nameOffsets = scanl (+) 1 [fromIntegral (B.length name + 1) | (name, _, _, _, _) <- fields]
+  names = B.singleton 0 <> B.concat [name <> B.singleton 0 | (name, _, _, _, _) <- fields]
   symbols = B.replicate 16 0 <> B.concat
-    [ word 4 nameOffset <> word 4 address <> word 4 size <> B.pack [0x12, 0] <> word 2 symbolSection
-    | (nameOffset, (_, address, size), symbolSection) <- zip3 nameOffsets fields symbolSections ]
+    [ word 4 nameOffset <> word 4 address <> word 4 size <> B.pack [info, 0] <> word 2 symbolSection
+    | (nameOffset, (_, address, size, info, symbolSection)) <- zip nameOffsets fields ]
   sectionNames = "\0.text\0.symtab\0.strtab\0.shstrtab\0"
-  symbolOffset = 52 + B.length syntheticModalText
+  symbolOffset = 52 + B.length text
   namesOffset = symbolOffset + B.length symbols
   sectionNamesOffset = namesOffset + B.length names
   sectionOffset = (sectionNamesOffset + B.length sectionNames + 3) `div` 4 * 4
@@ -811,12 +818,15 @@ syntheticModalElfWith entryBytes textFlags symbolSections = header <> syntheticM
     <> word 2 52 <> word 2 32 <> word 2 0 <> word 2 40 <> word 2 5 <> word 2 4
   section values = B.concat (map (word 4) values)
   sections = B.replicate 40 0
-    <> section [1, 1, textFlags, 0x10000, 52, 128, 0, 0, 4, 0]
+    <> section [1, 1, textFlags, 0x10000, 52, fromIntegral (B.length text), 0, 0, 4, 0]
     <> section [7, 2, 0, 0, fromIntegral symbolOffset, fromIntegral (B.length symbols), 3, 1, 4, 16]
     <> section [15, 3, 0, 0, fromIntegral namesOffset, fromIntegral (B.length names), 0, 0, 1, 0]
     <> section [23, 3, 0, 0, fromIntegral sectionNamesOffset, fromIntegral (B.length sectionNames), 0, 0, 1, 0]
   word :: Int -> Word32 -> B.ByteString
   word bytes value = B.pack [fromIntegral (value `shiftR` (8 * index)) | index <- [0 .. bytes - 1]]
+
+littleEndian :: Word32 -> B.ByteString
+littleEndian value = B.pack [fromIntegral (value `shiftR` (8 * index)) | index <- [0 .. 3 :: Int]]
 
 syntheticScopeMetadata :: B.ByteString -> B.ByteString -> Value
 syntheticScopeMetadata runtime elf = object
@@ -929,6 +939,45 @@ scopedSourceTests = do
     , ("writable modal text", syntheticModalElfWith 4 7 [1,1,1,1], fixedWord 0x10000)
     , ("a call helper outside the modal text section", syntheticModalElfWith 4 6 [1,1,1,2], fixedWord 0x10000)
     , ("an undefined prehook", syntheticModalElfWith 4 6 [1,1,0,1], fixedWord 0x10000) ]
+  -- The fixed bank's terminal-gated entry (modal_runtime/src/takeover_terminal.S) at 0x10000: movw/movt r12 =
+  -- rb_unit_terminal 0x00010070, ldr r12, [r12], cmp r12, #0, bne rb_unit_park 0x10060, b rb_modal_dispatch 0x10018.
+  let gate = [0xe300c070, 0xe340c001, 0xe59cc000, 0xe35c0000, 0x1a000012, 0xeaffffff] :: [Word32]
+      gateText instructions = B.concat (map littleEndian instructions) <> B.replicate (128 - 4 * length instructions) 0
+      unitSymbols = [("rb_unit_park", 0x10060, 4, 0x12), ("rb_unit_terminal", 0x10070, 4, 0x11)]
+      gatedElfWith instructions symbols = syntheticModalElfFrom (gateText instructions) symbols 24 6 [1,1,1,1]
+      changed index instruction = take index gate ++ [instruction] ++ drop (index + 1) gate
+  gated <- either (error . ("fixed terminal-gated modal source: " ++)) pure
+    (bindFixedModalSource (gatedElfWith gate unitSymbols) (fixedWord 0x10000))
+  gatedRequest <- either error pure (scopedModalRequest stock permitLimit gated)
+  check "a fixed image's 24-byte terminal-gated entry binds the global form before the owned dispatcher" $
+    get "seam" (modalBeginRequestJson gatedRequest) == pair 0x10000 0x10018
+      && get "owned" (modalBeginRequestJson gatedRequest) == pair 0x10018 0x10038
+      && get "global_admission" (scopedModalSourceJson gated) == Bool True
+  check "the terminal-gated request round trips" (parseModalBeginRequest (modalBeginRequestJson gatedRequest) == Right gatedRequest)
+  mapM_ (\(label, instructions, symbols) -> check ("fixed source refuses a 24-byte entry with " ++ label)
+      (isLeft (bindFixedModalSource (gatedElfWith instructions symbols) (fixedWord 0x10000))))
+    [ ("no instructions", replicate 6 0, unitSymbols)
+    , ("movw of another word", changed 0 0xe300c074, unitSymbols)
+    , ("movt into another register", changed 1 0xe340b001, unitSymbols)
+    , ("an offset load", changed 2 0xe59cc004, unitSymbols)
+    , ("a compare against 1", changed 3 0xe35c0001, unitSymbols)
+    , ("beq for bne", changed 4 0x0a000012, unitSymbols)
+    , ("bne past rb_unit_park", changed 4 0x1a000013, unitSymbols)
+    , ("b to the prehook", changed 5 0xea000007, unitSymbols)
+    , ("no rb_unit_park symbol", gate, drop 1 unitSymbols)
+    , ("no rb_unit_terminal symbol", gate, take 1 unitSymbols) ]
+  let gateScope instructions = do
+        linked <- modalLinked (watchAddress 0x10000) (gateText instructions)
+        modalScope linked (range 0x10000 0x10018) (range 0x10018 0x10038)
+          (ModalHelpers (range 0x10038 0x10048) (range 0x10048 0x1005c)) (Just (watchAddress 0x10038))
+  check "a 24-byte seam binds the terminal gate whose bne leaves the modal code" (not (isLeft (gateScope gate)))
+  mapM_ (\(label, instructions) -> check ("a 24-byte seam refuses " ++ label) (isLeft (gateScope instructions)))
+    [ ("no instructions", replicate 6 0)
+    , ("an offset load", changed 2 0xe59cc004)
+    , ("a compare against 1", changed 3 0xe35c0001)
+    , ("a bne into the owned dispatcher", changed 4 0x1a000002)
+    , ("a bne into the prehook", changed 4 0x1a00000a)
+    , ("a b past the owned dispatcher", changed 5 0xea000000) ]
 
 observerConfigurationTests :: IO ()
 observerConfigurationTests = do

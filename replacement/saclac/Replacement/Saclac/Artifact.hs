@@ -731,11 +731,11 @@ ownedStackBudget c1 = taskStackBytes - guardBand - 4096 - callbackAllowance - ke
 
 -- | Escaped-callback, kernel and interrupt allowances of task 43's stack. A C1 bank's callbacks
 -- carry its trace records' out-of-line frames: its deepest, `xm1_saclac_root_pipeline_statistics_progress`,
--- takes 2784 direct bytes against the base bank's 2576, so C1 allows 2816 and its owned budget
+-- takes 2784 direct bytes against the base bank's 2576 (main's allowance is now 2704), so C1 allows 2816 and its owned budget
 -- gives up the same 240 bytes (21028, above C1's 20048-byte driver entry); the stack and its
 -- guard band are unchanged.
 task43StackAllowances :: Bool -> (Word32, Word32, Word32)
-task43StackAllowances c1 = (if c1 then 2816 else 2576, 668, 64)
+task43StackAllowances c1 = (if c1 then 2816 else 2704, 668, 64)
 
 guardBand :: Word32
 guardBand = 4096

@@ -2155,13 +2155,11 @@
             13969028,
             13994168,
             14005072,
-            14183408,
             15276048,
             15283812,
             15284492,
             15285212,
             15326080,
-            16312104,
             17900396,
             17901980,
             17902380,
@@ -2200,18 +2198,10 @@
             24165404,
             24165452,
             24166684,
-            26373368,
-            30668496,
-            33089708,
-            36884124,
-            4273080744,
-            4277725104,
-            4277757652,
-            4292540152,
-            4294502244
+            26373368
           ],
           "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. Targets that were only words of data objects linked into executable sections (xm1_property_service::property_table::PROPERTIES and SPECIALS) decoded as conditional branches are not references and are not declared."
         },
         {
           "image": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -2301,13 +2291,11 @@
             13969028,
             13994168,
             14005072,
-            14200488,
             15276048,
             15283812,
             15284492,
             15285212,
             15326080,
-            16329184,
             17899988,
             17900396,
             17900940,
@@ -2375,18 +2363,10 @@
             24165464,
             24165512,
             24166744,
-            26373456,
-            30685576,
-            33106788,
-            36884184,
-            4273097824,
-            4277742184,
-            4277774732,
-            4292557232,
-            4294519324
+            26373456
           ],
           "contract": "menu/recipe_bank_ram.ld",
-          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+          "requirement": "The exact linked symbols and definite references are required in this composition. Caller closure, direct owned API migration and same-image comparison remain unestablished. Targets that were only words of data objects linked into executable sections (xm1_property_service::property_table::PROPERTIES and SPECIALS) decoded as conditional branches are not references and are not declared."
         }
       ],
       "predicates": {

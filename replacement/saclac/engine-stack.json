@@ -35,7 +35,7 @@
     {
       "symbol": "xm1_kernel_enter_slot",
       "offset": 32,
-      "evidence": "replacement/kernel/src/slot_table.rs enters the kernel root block's CORE, TASK, HANDLER, IRQ_MASK, IRQ_RESTORE, WAIT, SIGNAL and HANDLER_SIGNAL slot words; both loaders' slot tables name these targets.",
+      "evidence": "replacement/kernel/src/slot_table.rs enters the kernel root block's CORE, TASK, HANDLER, IRQ_MASK, IRQ_RESTORE, WAIT, SIGNAL and HANDLER_SIGNAL slot words, and, from the unit halt's rb_unit_park, the DISPATCH_PROHIBITED (0x154) and SLEEP (0x24) slot words; both loaders' slot tables name these targets.",
       "targets": [
         {
           "retained": 266940
@@ -84,6 +84,18 @@
         },
         {
           "retained": 882692
+        },
+        {
+          "retained": 285908
+        },
+        {
+          "retained": 875668
+        },
+        {
+          "retained": 314436
+        },
+        {
+          "retained": 904196
         }
       ]
     }
@@ -115,6 +127,11 @@
       "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
     },
     {
+      "target": 285908,
+      "bytes": 60,
+      "evidence": "platform-stack bounds of loader A's s3c_sleep with its context-record lock calls declared (private-data/scratch/HaltPark/runs/20261210T020734Z-park-sleep-bounds/result/park-platform-stack.json): 24 bytes of s3c_sleep and 36 of the dispatch save before the select's declared stack switch"
+    },
+    {
       "target": 292356,
       "bytes": 196,
       "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
@@ -133,6 +150,11 @@
       "target": 314328,
       "bytes": 8,
       "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 314436,
+      "bytes": 8,
+      "evidence": "platform-stack bounds of loader A's xm1_rtos_own_first_slot_154 (private-data/scratch/HaltPark/runs/20261210T020734Z-park-sleep-bounds/result/park-platform-stack.json)"
     },
     {
       "target": 317816,
@@ -160,6 +182,11 @@
       "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
     },
     {
+      "target": 875668,
+      "bytes": 60,
+      "evidence": "platform-stack bounds of loader B's s3c_sleep with its context-record lock calls declared (private-data/scratch/HaltPark/runs/20261210T020734Z-park-sleep-bounds/result/park-platform-stack.json): 24 bytes of s3c_sleep and 36 of the dispatch save before the select's declared stack switch"
+    },
+    {
       "target": 882116,
       "bytes": 196,
       "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
@@ -178,6 +205,11 @@
       "target": 904088,
       "bytes": 8,
       "evidence": "Stock walk of the retained service with every reached owned kernel carrier entry supplied at its owned depth (private-data/scratch/Compose176/runs/20261206T050553Z-composed-engine-bounds/result/composed-bounds.txt)"
+    },
+    {
+      "target": 904196,
+      "bytes": 8,
+      "evidence": "platform-stack bounds of loader B's xm1_rtos_own_first_slot_154 (private-data/scratch/HaltPark/runs/20261210T020734Z-park-sleep-bounds/result/park-platform-stack.json)"
     },
     {
       "target": 6411676,

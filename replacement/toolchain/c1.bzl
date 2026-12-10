@@ -33,7 +33,9 @@ C1_RLIBS = [
     "//replacement/modal_runtime:arm-modal75-fixed-bank",
     "//replacement/owned_menu:arm",
     "//replacement/power_lifecycle:arm-core",
+    "//replacement/power_lifecycle:arm-core-fixed-bank",
     "//replacement/power_lifecycle:services-arm",
+    "//replacement/power_lifecycle:services-arm-fixed-bank",
     "//replacement/property_service:property-service-fixed-bank",
     "//replacement/render_adapter:arm-frame-fixed-bank",
     "//replacement/rtos_objects:objects-bank-a",
@@ -52,9 +54,12 @@ C1_RLIBS = [
     "//replacement/saclac/shared:shared",
     "//replacement/settings_storage:property-core",
     "//replacement/settings_storage:record-store-guest-rlib",
+    "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
     "//replacement/shot_sequence:shot-sequence",
     "//replacement/vendor_protocol:core-arm",
+    "//replacement/vendor_protocol:core-arm-fixed-bank",
     "//replacement/vendor_protocol:settings-core-arm",
+    "//replacement/vendor_protocol:settings-core-arm-fixed-bank",
 ]
 
 def _absolute(label, package):

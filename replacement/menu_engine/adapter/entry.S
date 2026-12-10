@@ -131,31 +131,151 @@ __aeabi_memclr8:
     bx      lr
 .size __aeabi_memclr4, .-__aeabi_memclr4
 
-@ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Stores them and the caller's lr after the
-@ magic `RBHL`, then stops at the traced rb_unit_halt_site.
+@ The terminal entry, shared: rb_unit_panic_enter (kind 1, r12 = 1) and rb_unit_halt (kind 0, r12 = 0) run it from
+@ .Lrb_unit_terminal with r4 and r5 saved. It sets this core's byte of rb_unit_terminal first (core 0 runs loader A,
+@ core 1 loader B, told apart by the debug identity 0x4003 that rtos_own_first's DebugIdentity::PRIMARY names), then
+@ compares this core's rb_unit_terminal_mark with the running task (the kernel's running word, A 0x40054760 / B
+@ 0x400e4720). The mark is the running task's record with bit 0 = the kind of its first entry. The same task back in
+@ the terminal path (from a record, a panic in the park's kernel calls, the sleep included) goes to
+@ .Lrb_unit_reentered with r5 = that kind; without a running task (word 0) nothing is taken as a re-entry. Otherwise
+@ it marks the task, returns to a panic's handler, and goes on to a halt's record.
+
+@ The fixed bank's panic handler (record_store's `unit-panic` handler) calls this first; it returns on a task's
+@ first entry and masks and spins on a re-entry. Stack: 8 bytes.
 .section .text.rb_menu_engine_unit_halt,"ax",%progbits
 .balign 4
+.global rb_unit_panic_enter
+.type rb_unit_panic_enter,%function
+rb_unit_panic_enter:
+    mov     r12, #1
+    b       .Lrb_unit_terminal
+.size rb_unit_panic_enter, .-rb_unit_panic_enter
+
+@ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). After the terminal entry, a task's first entry
+@ keeps the first halt in rb_unit_halt_record (entry, written last, is never 0) and counts later ones, passes the
+@ traced rb_unit_halt_site and stops in rb_unit_park (adapter/mod.rs), which parks the task in the kernel or masks
+@ and spins. A re-entry counts one more on the record of the task's first entry (halt or panic) and masks and
+@ spins, calling nothing. Stack: 8 bytes until rb_unit_park.
 .global rb_unit_halt
 .type rb_unit_halt,%function
 rb_unit_halt:
+    mov     r12, #0
+.Lrb_unit_terminal:
+    push    {r4, r5}
+    mrc     p14, 0, r5, c2, c0, 0
+    movw    r4, #0x4003
+    subs    r5, r5, r4
+    movne   r5, #1
+    movw    r4, #:lower16:rb_unit_terminal
+    movt    r4, #:upper16:rb_unit_terminal
+    mov     r3, #1
+    strb    r3, [r4, r5]
+    add     r4, r4, r5, lsl #2
+    cmp     r5, #0
+    movweq  r3, #0x4760
+    movteq  r3, #0x4005
+    movwne  r3, #0x4720
+    movtne  r3, #0x400e
+    ldr     r3, [r3]
+    ldr     r5, [r4, #4]
+    eor     r5, r5, r3
+    cmp     r3, #0
+    cmpne   r5, #2
+    blo     .Lrb_unit_reentered
+    orr     r3, r3, r12
+    str     r3, [r4, #4]
+    pop     {r4, r5}
+    cmp     r12, #0
+    bxne    lr
     movw    r12, #:lower16:rb_unit_halt_record
     movt    r12, #:upper16:rb_unit_halt_record
-    str     r0, [r12, #4]
+    ldr     r3, [r12, #4]
+    cmp     r3, #0
+    bne     .Lrb_unit_again
     str     r1, [r12, #8]
     str     r2, [r12, #12]
     str     lr, [r12, #16]
+    str     r0, [r12, #4]
+    b       rb_unit_halt_site
+.Lrb_unit_again:
+    ldr     r3, [r12, #20]
+    adds    r3, r3, #1
+    strne   r3, [r12, #20]
 .global rb_unit_halt_site
 rb_unit_halt_site:
     nop
+    b       rb_unit_park
+@ r5 = the kind of the re-entering task's first entry: 0 halt, 1 panic.
+.Lrb_unit_reentered:
+    cmp     r5, #0
+    movweq  r12, #:lower16:rb_unit_halt_record
+    movteq  r12, #:upper16:rb_unit_halt_record
+    movwne  r12, #:lower16:rb_unit_panic_record
+    movtne  r12, #:upper16:rb_unit_panic_record
+    ldr     r3, [r12, #20]
+    adds    r3, r3, #1
+    strne   r3, [r12, #20]
+    cpsid   if
 1:
     b       1b
 .size rb_unit_halt, .-rb_unit_halt
 
+@ r0 = the panic's core::panic::Location address (0xffffffff without a location), r1 = line, r2 = column; after
+@ rb_unit_panic_enter. Keeps the first panic in rb_unit_panic_record (the location, written last, is never 0) and
+@ counts later ones, then stops in rb_unit_park. No stack.
+.global rb_unit_panic
+.type rb_unit_panic,%function
+rb_unit_panic:
+    movw    r12, #:lower16:rb_unit_panic_record
+    movt    r12, #:upper16:rb_unit_panic_record
+    ldr     r3, [r12, #4]
+    cmp     r3, #0
+    bne     .Lrb_unit_panic_again
+    str     r1, [r12, #8]
+    str     r2, [r12, #12]
+    str     lr, [r12, #16]
+    str     r0, [r12, #4]
+    b       rb_unit_park
+.Lrb_unit_panic_again:
+    ldr     r3, [r12, #20]
+    adds    r3, r3, #1
+    strne   r3, [r12, #20]
+    b       rb_unit_park
+.size rb_unit_panic, .-rb_unit_panic
+
+@ Magic `RBHL`; the first halt's entry, class, argument and caller lr; the count of halts after it (saturating).
 .section .data.rb_menu_engine_unit_halt_record,"aw",%progbits
 .balign 4
 .global rb_unit_halt_record
 .type rb_unit_halt_record,%object
 rb_unit_halt_record:
     .word   0x4c484252
-    .word   0, 0, 0, 0
+    .word   0, 0, 0, 0, 0
 .size rb_unit_halt_record, .-rb_unit_halt_record
+
+@ Magic `RBPN`; the first panic's core::panic::Location address, line, column and the handler's return address into
+@ rb_unit_panic; the count of panics after it (saturating).
+.section .data.rb_menu_engine_unit_panic_record,"aw",%progbits
+.balign 4
+.global rb_unit_panic_record
+.type rb_unit_panic_record,%object
+rb_unit_panic_record:
+    .word   0x4e504252
+    .word   0, 0, 0, 0, 0
+.size rb_unit_panic_record, .-rb_unit_panic_record
+
+@ The fix's terminal state. rb_unit_terminal: byte 0 core 0, byte 1 core 1, set by every terminal entry and never
+@ cleared; the modal dispatch stub parks its caller when the word is nonzero. rb_unit_terminal_mark: per core, the
+@ running task record of the last task that entered the terminal path, bit 0 = 1 when that entry was a panic.
+.section .data.rb_menu_engine_unit_terminal,"aw",%progbits
+.balign 4
+.global rb_unit_terminal
+.type rb_unit_terminal,%object
+rb_unit_terminal:
+    .word   0
+.size rb_unit_terminal, .-rb_unit_terminal
+.global rb_unit_terminal_mark
+.type rb_unit_terminal_mark,%object
+rb_unit_terminal_mark:
+    .word   0, 0
+.size rb_unit_terminal_mark, .-rb_unit_terminal_mark
