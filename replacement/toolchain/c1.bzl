@@ -12,7 +12,7 @@ keeps its `-c1` twin. `-c1-lens-detect` selects peers' `StockLensDetect` lens so
 `-c1-control` removes Root acquisition's retained-entry hook (site 0x0103); only the bank root
 depends on Root. `-c1-panic-handler` (a terminal-event control, never shipped) panics in the
 scanout commit interrupt at a set kernel tick; only the bank root depends on the scanout rlib.
-`-c1-panic-core1-task` (likewise) panics in a core-1 task's kernel slot query; every twin
+`-c1-panic-core1-task` (likewise) panics in a core-1 task's `Kernel::context`; every twin
 depends on the kernel, so the flavour covers them all.
 """
 

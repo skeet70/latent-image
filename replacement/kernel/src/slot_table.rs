@@ -262,8 +262,6 @@ impl Guest for StockGuest {
     #[cfg(xm1_c1)]
     unsafe fn enter_counted(&self, address: u32, arguments: [u32; 3], counter: u16) -> u32 {
         c1::count(counter); c1_refresh_marks(counter);
-        #[cfg(xm1_c1_panic_core1_task)]
-        c1_terminal_event();
         unsafe { c1::raw(address, arguments) }
     }
 }
@@ -453,13 +451,15 @@ fn c1_refresh_marks(counter: u16) {
     }
 }
 
-/// The core-1 task-panic control (`-c1-panic-core1-task`, never shipped): the first task-context kernel
-/// slot query on core 1 at or after the terminal-event kernel tick (`saclac` `c1::TERMINAL_EVENT_TICK`,
-/// the core-0 tick word read through its uncached alias) panics, through the bank's panic handler.
-/// On the scenario-v3 idle route core 1 runs owned code in task context only (these slot queries) and none in
-/// its handlers (TerminalEvents' -c1 baseline trace), so a core-1 owned panic is a task panic.
+/// The core-1 task-panic control (`-c1-panic-core1-task`, never shipped): the first task-context
+/// `Kernel::context` on core 1 at or after the terminal-event kernel tick (`saclac`
+/// `c1::TERMINAL_EVENT_TICK`, the core-0 tick word read through its uncached alias) panics, through the
+/// bank's panic handler. On the scenario-v3 idle route core 1 runs owned code in task context only and
+/// none in its handlers; its owned kernel queries come through `Kernel::context` (TerminalEvents run
+/// 20261210T052602Z-te-c1-core1-callers). The halt park takes `Kernel::task`, never `context`, so the
+/// panic path does not reach this trigger again.
 #[cfg(all(xm1_c1_panic_core1_task, target_arch = "arm"))]
-fn c1_terminal_event() {
+pub(crate) fn c1_terminal_event() {
     if xm1_trace::current_core() == 1
         && xm1_trace::mode_context() == 0
         && unsafe { core::ptr::read_volatile(0x400c_0800 as *const u32) } >= 880
