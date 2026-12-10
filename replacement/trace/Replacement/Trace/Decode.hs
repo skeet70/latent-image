@@ -9,7 +9,7 @@ module Replacement.Trace.Decode
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
   , BootStamp (..), bootStamps, bootStages, bootSteps
-  , decodeSources, decodedJson, hex8
+  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads
   ) where
 
 import Control.Monad (forM, forM_, when)
@@ -276,7 +276,7 @@ decodedJson d = object $
   , "window_sources" .= [ object ["capture" .= k, "stop" .= (decodedStopNames d !! k), "first" .= a, "last" .= b]
                         | (k, a, b) <- runs (M.toAscList (decodedSources d)) ]
   , "events" .= decodedEvents d, "counters" .= decodedCounters d, "gaps" .= decodedGaps d
-  , "census" .= decodedCensus d ]
+  , "census" .= decodedCensus d, "census_note" .= censusReadNote ]
   ++ decodedRest d
   where
     runs ((i, k) : rest) = go k i i rest
@@ -760,6 +760,15 @@ decodeSources resolution symbols image windows pass sources = do
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
+
+-- | Modal controllers 0 and 74 run in reaction to the read itself: about one task-37 notification
+-- per 4 read-ram requests makes task 1 dispatch controller 0's action 97 (ui_m0_action_97), which
+-- dispatches controller 74 twice; the same in stock, base and C1.
+censusDuringReads :: CensusEntry -> Bool
+censusDuringReads c = censusSet c == "modal-action" && censusTable c `elem` [0, 74]
+
+censusReadNote :: String
+censusReadNote = "modal controllers 0 and 74 are expected at every stop with a read: stock's own reaction to USB read traffic (about one task-37 notification per 4 read requests makes task 1 dispatch controller 0's action 97, ui_m0_action_97, which dispatches controller 74 twice), the same in stock, base and C1; expected_during_reads marks them"
 
 -- | A census bit's set, table (saclac machine or modal controller), index in that table and the
 -- base-pointer array naming the table.

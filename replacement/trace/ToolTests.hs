@@ -655,6 +655,10 @@ main = do
         == [ [Number 900, String "saclac-second", Number 6, Number 1, String "0x00f20034"]
            , [Number 3728, String "modal-action", Number 74, Number 500, String "0x00e31cdc"] ]
       && map (field "entry") (array (field "only_emulator" (field "census" result))) == [Number 100, Number 964])
+  check "modal controllers 0 and 74, which stock dispatches in reaction to reads, are marked expected during reads, with a note"
+    (map (field "expected_during_reads") (array (field "only_body" (field "census" result))) == [Bool False, Bool True]
+      && map (field "expected_during_reads") (array (field "only_emulator" (field "census" result))) == [Bool False, Bool True]
+      && field "note" (field "census" result) /= Null && field "census_note" ej /= Null)
 
   count <- readIORef failures
   when (count > 0) exitFailure
