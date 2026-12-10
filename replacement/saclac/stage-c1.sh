@@ -31,9 +31,13 @@ image=$(pick "saclac-image$suffix.elf"); image=${image%.elf}
 sections=$(pick "saclac-image$suffix.sections")
 first=$(pick first-stage-fixed-image.bin); first=${first%.bin}
 mkdir -p "$O/scratch" "$O/platform-inputs"
+# -c1-panic-sleep (never shipped) panics inside the park that every panic reaches, so the owned-stack check refuses
+# its recursion by construction; for that one control the refusal is kept in bank-stack.txt and staging goes on
+# (its bound: bank-contents.json). Every other image stops here on a refusal.
 TEST_TMPDIR="$O/scratch" TEST_UNDECLARED_OUTPUTS_DIR="$XM1_RUN_RESULT" replacement/saclac/bank-stack-test.sh \
   "$(pick saclac-extents)" "$(pick check-fixed-image)" "$(pick file-service-stage)" "$(pick bank-allowlist.json)" "$CARRIERS" \
-  "$image.elf" "$image.bin" "$image.symbols" "$image.disasm" "$sections" > "$XM1_RUN_RESULT/bank-stack.txt" 2>&1
+  "$image.elf" "$image.bin" "$image.symbols" "$image.disasm" "$sections" > "$XM1_RUN_RESULT/bank-stack.txt" 2>&1 \
+  || [[ $suffix == -c1-panic-sleep ]]
 platform_stack=$(pick "task43-platform-stack$suffix.json")
 {
   echo "== menu engine stack with the interrupt overhead (engine-stack-gate-tests)"

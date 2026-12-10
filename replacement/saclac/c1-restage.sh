@@ -3,13 +3,18 @@
 # under run-output exec), then one exchange of the new set inputs/c1SUFFIX.next with
 # inputs/c1SUFFIX, so a reader sees either the previous complete set or the new one and a failed
 # image leaves its previous set in place. Run from the checkout root; prints each step's status
-# and fails if any image did not swap in.
+# and fails if any image did not swap in. -c1-panic-sleep's task-43 gate refuses its recursion by
+# construction (stage-c1.sh); its refusal is reported and the control staged regardless.
 set -uo pipefail
 inputs=private-data/scratch/C1Variant/inputs
 failed=0
 for suffix in "$@"; do
   if ! run-output exec --label "c1-task43-gate$suffix" -- bash replacement/saclac/c1-task43-gate.sh "$suffix" > /dev/null 2>&1; then
-    echo "$suffix: task-43 gate failed; previous set kept"; failed=1; continue
+    if [[ $suffix == -c1-panic-sleep ]]; then
+      echo "$suffix: task-43 gate refused (expected for this control)"
+    else
+      echo "$suffix: task-43 gate failed; previous set kept"; failed=1; continue
+    fi
   fi
   if ! run-output exec --label "c1-stage$suffix" -- bash replacement/saclac/stage-c1.sh "$suffix" > /dev/null 2>&1; then
     echo "$suffix: staging failed; previous set kept"; failed=1; continue
