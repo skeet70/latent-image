@@ -20,7 +20,8 @@ usage = unlines
   , "  minimal: only what the booted image cannot tell (no stock tables, log store header only); full (default): all"
   , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
-  , "  --expected: checks the refusal sites that fired against stop NAME's expected set; exit status 3 when anything UNEXPECTED is present"
+  , "  --expected: checks the refusal sites that fired against stop NAME's expected set"
+  , "  exit status 3 when anything UNEXPECTED is present (a site outside the expected set, a full refusal area, task 1's stack low end touched)"
   , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
   , "  the refusal sites a decoded emulator capture fired per core, with counts, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop)"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON" ]
@@ -62,10 +63,10 @@ main = getArgs >>= \case
       ++ " windows from " ++ show (length sources) ++ " captures, " ++ show (length (decodedEvents decoded)) ++ " records, "
       ++ show (length (decodedMissing decoded)) ++ " missing")
     case checked of
-      Just (_, check) -> do
-        putStrLn ("expected guards: " ++ show (length (checkUnexpected check)) ++ " unexpected, " ++ show (length (checkOver check)) ++ " over expected")
-        when (guardUnexpected check) (exitWith (ExitFailure 3))
+      Just (_, check) -> putStrLn ("expected guards: " ++ show (length (checkUnexpected check)) ++ " unexpected, " ++ show (length (checkOver check)) ++ " over expected")
       Nothing -> pure ()
+    when (decodedUnexpected decoded) (putStrLn "task 1's stack low end: touched (UNEXPECTED)")
+    when (decodedUnexpected decoded || maybe False (guardUnexpected . snd) checked) (exitWith (ExitFailure 3))
   ["expect", decodedPath, route, stop, out] -> do
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'
     entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop decoded)

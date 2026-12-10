@@ -3,7 +3,7 @@
 -- symbols (the fixed-image stager's input), ordered by value because a body read can stop partway.
 module Replacement.Trace.Plan
   ( Role (..), Window (..), PlanScope (..)
-  , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress
+  , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress, task1StackLowAddress, task1StackLowBytes
   , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, lensWindows
   , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
   , modalActionPointers, modalActionTables
@@ -28,13 +28,19 @@ maxWindowBytes, maxRequests :: Int
 maxWindowBytes = 248
 maxRequests = 2032
 
-flagAddress, heapBreakAddress, bootLogAddress, bootLogControlAddress, logStoreAddress, tickAddress :: Word32
+flagAddress, heapBreakAddress, bootLogAddress, bootLogControlAddress, logStoreAddress, tickAddress, task1StackLowAddress :: Word32
 flagAddress = 0x0061c008
 heapBreakAddress = 0x00829a08
 bootLogAddress = 0x400a0040
 bootLogControlAddress = 0x400042e4
 logStoreAddress = 0x400a0800
 tickAddress = 0x400c0800
+-- | The low end of task 1's stack, kept for stock callees: a tripwire read at every stop
+-- (HandlerStack, from task 1's task record; tentative bounds [0xa4b200, 0xa4b600)).
+task1StackLowAddress = 0x00a4b200
+
+task1StackLowBytes :: Int
+task1StackLowBytes = 0x400
 
 bootLogBytes, logStoreHeaderBytes, logStoreBytes :: Int
 bootLogBytes = 0xa0
@@ -111,7 +117,7 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
     join run rest = run : rest
 
 data Role
-  = Flag | TraceHead | Refusals | Exceptions | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
+  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | BankRecord | HaltRecord String | HeapBreak | Counters Int | Census | KeepFirst Int
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
 
@@ -162,7 +168,8 @@ regions scope symbols = do
     [ Region Flag flagAddress 4 "0x61c008 preloaded flag: 1 = SD RAM image running, 0 = NAND boot; read by 0x657184 (bytes, reports/replacement-inventory-baseline.md), set by recovery/SdRamImage.hs"
     , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias)
     , Region Refusals (at refusalCountsOffset) refusalRegionBytes ("XM1_TRACE refusal area: claimed and dropped counts, then per core 48 slots of each refusal site's first 4 records" ++ viaAlias)
-    , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride + 4 * markStride) ("XM1_TRACE per-core CPU exception records and the stack marks (handler stacks, task 43, menu engine)" ++ viaAlias) ]
+    , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride + 4 * markStride) ("XM1_TRACE per-core CPU exception records and the stack marks (handler stacks, task 43, menu engine)" ++ viaAlias)
+    , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack, its low 1,024 B kept for stock callees: tripwire, read at every stop (HandlerStack; bounds tentative)" ]
     ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
@@ -204,15 +211,15 @@ hex8 :: Word32 -> String
 hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = showHex value ""
 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
--- preceded by the trace header group, the refusal area, the exception records, the first keep-first
--- window of each core (the initialisation records) and the boot log, which bracket this capture's
--- rings and tie it to the earlier boot. Windows keep their indices in the full plan; `renderPlan`
--- numbers them by position.
+-- preceded by the trace header group, the refusal area, the exception records, task 1's stack low
+-- end, the first keep-first window of each core (the initialisation records) and the boot log,
+-- which bracket this capture's rings and tie it to the earlier boot. Windows keep their indices in
+-- the full plan; `renderPlan` numbers them by position.
 resumePlan :: Int -> [Window] -> Either String [Window]
 resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
-      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions]] ++ firstOf BootLog
+      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow]] ++ firstOf BootLog
         ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
 

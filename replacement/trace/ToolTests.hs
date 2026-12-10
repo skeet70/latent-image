@@ -68,8 +68,23 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       LogHeader -> (logStoreAddress, C.pack "syslog Ver 2.3" <> B.replicate 14 0 <> B.pack [0xfc, 0x1f, 0x33, 0x03] <> B.replicate 20 0)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
+      Task1StackLow -> (task1StackLowAddress, staleStack)
       _ -> (0x40bf0000, trace)
     offset = fromIntegral (windowAddress w - regionBase)
+
+-- | Task 1's stack low end as a boot that does not fill it leaves it: 256 differing words.
+staleStack :: B.ByteString
+staleStack = B.concat [le32 (0x00a40000 + 4 * i) | i <- [0 .. 255]]
+
+-- | `bytesFor` with task 1's stack low end read from `stack` instead.
+withStack :: B.ByteString -> (Window -> B.ByteString) -> Window -> B.ByteString
+withStack stack bytesFor w
+  | windowRole w == Task1StackLow = B.take (windowBytes w) (B.drop (fromIntegral (windowAddress w - task1StackLowAddress)) stack)
+  | otherwise = bytesFor w
+
+-- | `stack` with words `from .. to` replaced by `value`.
+stackWith :: Int -> Int -> Word32 -> B.ByteString -> B.ByteString
+stackWith from to value stack = B.take (4 * from) stack <> B.concat (replicate (to - from + 1) (le32 value)) <> B.drop (4 * (to + 1)) stack
 
 -- | One pass of a read-ram output directory for the plan `given` (journal indices are positions in
 -- it), holding the windows `keep` admits, each with the bytes `bytesFor` gives.
@@ -164,20 +179,22 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 905 windows and the minimal plan 137" (length full == 905 && length header == 137)
+  check "the full plan is 910 windows and the minimal plan 142" (length full == 910 && length header == 142)
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
-  check "the flag word comes first, then the trace header, the refusal area and the exception records through the alias, the halt records, then the lens state"
-    (take 15 [(windowRole w, windowAddress w) | w <- full] ==
+  check "the flag word comes first, then the trace header, the refusal area and the exception records through the alias, task 1's stack low end, the halt records"
+    (take 20 [(windowRole w, windowAddress w) | w <- full] ==
       [(Flag, 0x0061c008), (TraceHead, 0x40bf0000), (TraceHead, 0x40bf00f8)]
       ++ [(Refusals, a) | a <- [0x40bf68f0, 0x40bf69e8 .. 0x40bf6ec0]]
-      ++ [ (Exceptions, 0x40bf6830)
-         , (HaltRecord "rb_unit_halt_record", 0x00bdf8c0), (HaltRecord "rb_heap_halt_record", 0x00bdf8d4)
+      ++ [(Exceptions, 0x40bf6830)]
+      ++ [(Task1StackLow, a) | a <- [0x00a4b200, 0x00a4b2f8 .. 0x00a4b5e0]]
+      ++ [ (HaltRecord "rb_unit_halt_record", 0x00bdf8c0), (HaltRecord "rb_heap_halt_record", 0x00bdf8d4)
          , (HaltRecord "XM1_SACLAC_SELECTION_HALT", 0x00be6638), (HaltRecord "rb_render_frame_record", 0x00bdfdd8) ]
       && sum [windowBytes w | w <- full, windowRole w == Refusals] == 0x610
+      && sum [windowBytes w | w <- full, windowRole w == Task1StackLow] == 0x400
       && [windowBytes w | w <- full, windowRole w == Exceptions] == [0xc0]
-      && take 11 header == take 11 full)
+      && take 16 header == take 16 full)
   check "halt records, counters, census, keep-first, wrapping, then the dispatch tables and the log store, in that order"
     (firstOf (HaltRecord "rb_unit_halt_record") < firstOf (Counters 0) && firstOf (Counters 1) < firstOf Census && firstOf Census < firstOf (KeepFirst 0)
       && firstOf (KeepFirst 1) < firstOf (Wrapping 0) && firstOf (Wrapping 1) < firstOf StatusAgain
@@ -196,19 +213,19 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 137
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 142
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
   check "a missing halt record is refused" (refuses (filter (\(_, _, n) -> n /= "rb_heap_halt_record") imageSymbols))
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
-  resume <- either fail pure (resumePlan 50 full)
-  let identity = [windowIndex w | w <- resume, windowIndex w < 50]
-  check "a resume plan re-reads the trace header, the refusal area, the exception records, both cores' first keep-first windows and the boot log, then window 50 on"
-    (identity == filter (< 50) ([1 .. 10] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
-      && [windowIndex w | w <- resume, windowIndex w >= 50] == [50 .. length full - 1])
+  resume <- either fail pure (resumePlan 60 full)
+  let identity = [windowIndex w | w <- resume, windowIndex w < 60]
+  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, both cores' first keep-first windows and the boot log, then window 60 on"
+    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+      && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
-    (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 50))
+    (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
   check "a resume plan outside the plan is refused" (isLeft (resumePlan (length full) full))
 
   -- Resolution data: one function-range row per synthetic target and one shim row.
@@ -449,8 +466,8 @@ main = do
   check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 383 + fromIntegral i) | i <- [46 .. 300]])
   check "the gap counts the wrapping records lost" ([(gapCore g, gapKeepFull g, gapWrappingLost g) | g <- decodedGaps overflow, gapCore g == 1] == [(1, True, 46)])
 
-  -- Two attaches of one boot: the first stops at window 50, the second reads the resume plan.
-  first <- source "attach-1" full [(0, content overflowTrace, (< 50) . windowIndex)]
+  -- Two attaches of one boot: the first stops at window 60, the second reads the resume plan.
+  first <- source "attach-1" full [(0, content overflowTrace, (< 60) . windowIndex)]
   second <- source "attach-2" resume [(0, content overflowTrace, const True)]
   let strip d = [(eventCore e, eventRing e, eventIndex e, eventWords e, eventTrusted e) | e <- decodedEvents d]
   case decodeWith [first, second] of
@@ -459,7 +476,7 @@ main = do
       check "two attaches of one boot merge into the whole capture's records"
         (null (decodedMissing mergedDecode) && strip mergedDecode == strip overflow)
       check "each window names the latest capture that read it"
-        (M.toList (decodedSources mergedDecode) == [(i, if i < 50 && i `notElem` identity then 0 else 1) | i <- [0 .. length full - 1]])
+        (M.toList (decodedSources mergedDecode) == [(i, if i < 60 && i `notElem` identity then 0 else 1) | i <- [0 .. length full - 1]])
       check "the merge states what tied the captures to one boot"
         (any (("initialisation record" `isInfixOf`) . show) (array (field "same_boot" (json mergedDecode))))
   otherBoot <- source "attach-other-boot" resume [(0, content emulatorTrace, const True)]
@@ -488,6 +505,31 @@ main = do
       check "the merged counter is the latest stop's, and every window names that stop"
         ([counterValue c | c <- decodedCounters stops, counterCore c == 0, counterIndex c == 5] == [7]
           && [field "stop" w | w <- array (field "window_sources" sj)] == [toJSON (scratch </> "stop-2")])
+      check "an untouched task 1 stack low end is no event"
+        (not (decodedUnexpected stops) && field "touched" (field "task1_stack_low" sj) == Bool False
+          && field "form" (field "task1_stack_low" sj) == String "baseline")
+
+  -- Task 1's stack low end: baseline form (first stop not filled, a later stop changed two words)
+  -- and fill form (the first stop's lowest words hold a fill, the top 56 words differ).
+  let stackChanged = stackWith 250 251 0xdeadbeef staleStack
+      stackOf d = field "task1_stack_low" (json d)
+      stackAlerts d = [a | String a <- array (field "alerts" (json d)), "task 1's stack low end" `isInfixOf` show a]
+  base1 <- source "stack-base-1" full [(0, content emulatorTrace, const True)]
+  base2 <- source "stack-base-2" resume [(0, withStack stackChanged (content emulatorTrace), const True)]
+  case decodeWith [base1, base2] of
+    Left e -> check ("two stops with a changed stack decode: " ++ e) False
+    Right d -> check "a word changed since the first stop is an UNEXPECTED touch, with its lowest address and the range"
+      (decodedUnexpected d && field "form" (stackOf d) == String "baseline" && field "baseline_stop" (stackOf d) == Number 0
+        && [field "lowest_touched" s | s <- array (field "stops" (stackOf d))] == [Null, String "0x00a4b5e8"]
+        && map show (stackAlerts d) == [show ("UNEXPECTED at stop 1 (" ++ (scratch </> "stack-base-2") ++ "): task 1's stack low end [0x00a4b200, 0x00a4b600) touched over [0x00a4b5e8, 0x00a4b5f0), lowest touched address 0x00a4b5e8, 2 word(s) changed since the first stop; full plan once, then battery removal")])
+  let filled = B.concat (replicate 256 (le32 0xd5d5d5d5))
+  filledClean <- decodeBytes "stack-fill-clean" (withStack filled (content emulatorTrace)) (const True)
+  filledTouched <- decodeBytes "stack-fill-touched" (withStack (stackWith 200 255 0x1234 filled) (content emulatorTrace)) (const True)
+  check "a fill at the first stop reports the lowest touched address outright"
+    (not (decodedUnexpected filledClean) && field "form" (stackOf filledClean) == String "fill" && null (stackAlerts filledClean)
+      && decodedUnexpected filledTouched && field "fill_word" (stackOf filledTouched) == String "0xd5d5d5d5"
+      && [field "lowest_touched" s | s <- array (field "stops" (stackOf filledTouched))] == [String "0x00a4b520"]
+      && length (stackAlerts filledTouched) == 1)
 
   -- Compare, through the decoded JSON documents.
   let roundTrip d = either error id (eitherDecodeStrict' (L.toStrict (encode (json d)))) :: Run

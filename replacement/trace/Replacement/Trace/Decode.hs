@@ -263,9 +263,10 @@ instance ToJSON Gap where
 instance FromJSON Gap where
   parseJSON = withObject "gap" $ \o -> Gap <$> o .: "core" <*> o .: "keep_first_full" <*> o .: "wrapping_lost" <*> o .: "bracketed"
 
+-- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end touched).
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
-  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedRest :: [Pair] }
+  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected :: Bool, decodedRest :: [Pair] }
 
 decodedJson :: Decoded -> Value
 decodedJson d = object $
@@ -534,6 +535,40 @@ decodeSources resolution symbols image windows pass sources = do
       lensSeenText
         | core0FirstIdle = "C1 saw a lens after start-up: it refused a live-view start at clock " ++ show refusalClock ++ ", live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
         | otherwise = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read."
+      -- Task 1's stack low end, read at every stop. When the first stop that read it holds a fill
+      -- (its lowest 16 words equal), every word that differs from the fill is a touch, at that stop
+      -- too; otherwise that stop is the baseline and a word changed at a later stop is a touch.
+      stackWords bytes = [word32At bytes (4 * i) | i <- [0 .. B.length bytes `div` 4 - 1]]
+      stackReads = [(k, s, stackWords <$> wholeIn windows (chosen s) Task1StackLow) | (k, s) <- numbered]
+      stackBaseline = listToMaybe [(k, ws) | (k, _, Just ws) <- stackReads]
+      stackFill = case stackBaseline of
+        Just (_, ws@(w : _)) | length ws >= 16, all (== w) (take 16 ws) -> Just w
+        _ -> Nothing
+      stackAddress i = task1StackLowAddress + 4 * fromIntegral i
+      stackTouches = [ (k, s, changed)
+                     | (k, s, Just ws) <- stackReads
+                     , let changed = case (stackFill, stackBaseline) of
+                             (Just f, _) -> [i | (i, w) <- zip [0 :: Int ..] ws, w /= f]
+                             (Nothing, Just (k0, first)) | k0 /= k -> [i | (i, w, o) <- zip3 [0 :: Int ..] ws first, w /= o]
+                             _ -> [] ]
+      stackTouched = [(k, s, changed) | (k, s, changed@(_ : _)) <- stackTouches]
+      stackRange = "[" ++ hex8 task1StackLowAddress ++ ", " ++ hex8 (task1StackLowAddress + fromIntegral task1StackLowBytes) ++ ")"
+      stackAlert (k, s, changed) =
+        "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): task 1's stack low end " ++ stackRange ++ " touched over ["
+          ++ hex8 (stackAddress (minimum changed)) ++ ", " ++ hex8 (stackAddress (maximum changed + 1)) ++ "), lowest touched address " ++ hex8 (stackAddress (minimum changed))
+          ++ ", " ++ show (length changed) ++ " word(s) " ++ maybe "changed since the first stop" (\f -> "differ from the fill " ++ hex8 f) stackFill
+          ++ "; full plan once, then battery removal"
+      stackJson = object
+        [ "range" .= stackRange, "bytes" .= task1StackLowBytes
+        , "form" .= (case (stackFill, stackBaseline) of (Just _, _) -> Just ("fill" :: String); (Nothing, Just _) -> Just "baseline"; _ -> Nothing)
+        , "fill_word" .= (hex8 <$> stackFill), "baseline_stop" .= (if isJust stackFill then Nothing else fst <$> stackBaseline)
+        , "touched" .= not (null stackTouched)
+        , "stops" .= [ object
+            [ "stop" .= k, "directory" .= sourceDirectory s, "read" .= isJust ws
+            , "lowest_touched" .= (lookup k [(k', hex8 (stackAddress (minimum c))) | (k', _, c) <- stackTouched])
+            , "touched_words" .= (lookup k [(k', length c) | (k', _, c) <- stackTouches]) ]
+          | (k, s, ws) <- stackReads ]
+        , "meaning" .= ("the low 1,024 B of task 1's stack, kept for stock callees, read at every stop: with a fill at the first stop every word off the fill is a touch; otherwise the first stop is the baseline and a later change is a touch. A touch is UNEXPECTED: full plan once, then battery removal" :: String) ]
       stopJson ((k, s), previous) =
         let c = chosen s
             deltas = case previous of
@@ -566,7 +601,9 @@ decodeSources resolution symbols image windows pass sources = do
                | (core, used) <- handlerOver ]
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
                | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
-            ++ [lensSeenText | lensSeen])
+            ++ [lensSeenText | lensSeen]
+            ++ map stackAlert stackTouched)
+        , "task1_stack_low" .= stackJson
         , "lens_seen" .= object
             [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals
             , "first_refusal_clock" .= (if lensSeen then Just refusalClock else Nothing)
@@ -663,7 +700,8 @@ decodeSources resolution symbols image windows pass sources = do
               tableBase = tableWord (bases + 4 * fromIntegral table)
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
-  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered) (rest ++ ["image" .= imageJson]))
+  pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
+    (not (null stackTouched)) (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
