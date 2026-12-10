@@ -368,6 +368,14 @@
     {
       "change": "Core 1's handler-stack mark is raised from every 16th task-context current-task query on core 1 (`kernel/src/slot_table.rs` `c1_refresh_marks`), in place of domain B's blocking waits.",
       "reason": "Final pass: core 1's mark read 4 B against the emulator's 92 B paint. Its tasks made one domain-B wait per session, so the mark was scanned once, before core 1's handlers ran."
+    },
+    {
+      "change": "Main's halt-park fix (main cbc7526cf, `agent/HaltPark`): a unit halt or panic parks its task (`rb_unit_park`) when it runs in task context and masks and spins only in a handler; an identity-based guard stops a task that re-enters the terminal path from recursing; the first halt and the first panic are kept (`RBHL`, `RBPN` records); `rb_unit_terminal` marks each core's terminal entry; the modal dispatch entry parks a task that arrives after its unit went terminal. The fixed bank's panic handler enters this path.",
+      "reason": "Base change landed on main and carried into C1: the bank's halts and panics spun on the faulting task, which a later halt or panic could overwrite and a re-entering task could recurse through."
+    },
+    {
+      "change": "C1 only: the trace's panic record keeps each core's first panic (the cause); later panics only count and go to the ring (C1Trace cf78ccb57). The fixed bank's panic handler calls it after setting the core's terminal byte and before the park, and the fixed-bank record store, Power and vendor crates it links are twinned for C1 (`replacement/toolchain/c1.bzl`) so that call compiles in.",
+      "reason": "A later panic overwrote the first panic's record, and with the halt-park fix the bank links a new panic handler that the C1 build otherwise would not see."
     }
   ]
 }
