@@ -10,7 +10,7 @@
 module Replacement.Trace.LiveView
   ( LiveWindow (..), liveViewWindows, pipelineBlock
   , PoolRecord (..), LiveSample (..), PoolState (..)
-  , liveSample, poolState, sampleText, changeText, completionLag, lagText, liveSampleJson
+  , liveSample, poolState, sampleText, changeText, completionLag, lagText, cyclesPerFrameText, rootCyclesNote, liveSampleJson
   ) where
 
 import Data.Aeson (Value, object, (.=))
@@ -50,7 +50,9 @@ data PoolRecord = PoolRecord { recordBuffer, recordState, recordWidth, recordHei
 
 -- | One read of the windows; a window the read lacks is `Nothing`. `sampleTick`: when its pool
 -- counters were read (the read-ram journal's clock, ns), when the capture has a journal.
-data LiveSample = LiveSample { samplePool :: Maybe [PoolRecord], sampleWindows :: [(String, Maybe B.ByteString)], sampleTick :: Maybe Integer }
+-- `sampleRootCycles`: Root's cycle count read next to it, when the plan reads one (the C1 plan).
+data LiveSample = LiveSample
+  { samplePool :: Maybe [PoolRecord], sampleWindows :: [(String, Maybe B.ByteString)], sampleTick :: Maybe Integer, sampleRootCycles :: Maybe Word32 }
 
 data PoolState = Hold Int | Rotate | Unrecognised
   deriving (Eq, Show)
@@ -58,9 +60,9 @@ data PoolState = Hold Int | Rotate | Unrecognised
 word32At :: B.ByteString -> Int -> Word32
 word32At bytes offset = foldr (\i acc -> acc `shiftL` 8 .|. fromIntegral (B.index bytes (offset + i))) 0 [0 .. 3]
 
--- | The sample from each window's bytes by name, read at `tick`.
+-- | The sample from each window's bytes by name, read at `tick`; no Root cycle count.
 liveSample :: Maybe Integer -> (String -> Maybe B.ByteString) -> LiveSample
-liveSample tick bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows] tick
+liveSample tick bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows] tick Nothing
   where
     pool = bytesOf "pool" >>= \b -> if B.length b < 7 * 0x18 then Nothing else Just
       [ PoolRecord (at 0) (at 4) (at 8) (at 0xc) (at 0x10) (at 0x14) | r <- [0 .. 6], let at o = word32At b (r * 0x18 + o) ]
@@ -139,8 +141,31 @@ lagText before after = case completionLag after of
              else "bounded (within the pool's 7 records or not rising): completions keep up"
   where
     interval = maybe "? s" seconds ((-) <$> sampleTick after <*> (before >>= sampleTick))
-    seconds ns = let centis = (ns + 5000000) `div` 10000000; fraction = show (centis `mod` 100)
-                 in show (centis `div` 100) ++ "." ++ replicate (2 - length fraction) '0' ++ fraction ++ " s"
+    seconds ns = hundredths ((ns + 5000000) `div` 10000000) ++ " s"
+
+-- | `n` hundredths as "U.HH".
+hundredths :: Integer -> String
+hundredths n = show (n `div` 100) ++ "." ++ replicate (2 - length fraction) '0' ++ fraction where fraction = show (n `mod` 100)
+
+-- | Root's cycles per output frame from `before` to `after`: the change in Root's cycle count over
+-- the change in output completions (blk+0x4450); both counters wrap at 2^32. Nothing when either
+-- read lacks one of them.
+cyclesPerFrameText :: LiveSample -> LiveSample -> Maybe String
+cyclesPerFrameText before after = do
+  r0 <- sampleRootCycles before
+  r1 <- sampleRootCycles after
+  (_, d0) <- counters before
+  (_, d1) <- counters after
+  let cycles = toInteger (r1 - r0)
+      frames = toInteger (d1 - d0)
+      ratio = if frames == 0 then "no output frame completed" else hundredths ((100 * cycles + frames `div` 2) `div` frames)
+  pure ("Root cycles per output frame: " ++ ratio ++ " (" ++ show cycles ++ " cycles over " ++ show frames ++ " completions)")
+
+-- | Where the Root cycle count comes from and the value expected of the ratio.
+rootCyclesNote :: String
+rootCyclesNote =
+  "Root cycle count: the counter XM1_TRACE keeps as task 43's stack-mark scans (no milestone): core 0's driver refreshes the marks once per Root cyclic wake (event 0x4b), and each once-only core-0 milestone (bank entry, Root enable, first idle) adds one; "
+    ++ "expected 1.00 cycle per output frame, assuming Root's cycle follows every statistics completion and statistics completes every frame"
 
 liveSampleJson :: LiveSample -> Value
 liveSampleJson sample = object
@@ -152,5 +177,5 @@ liveSampleJson sample = object
   , "words" .= object
       [ K.fromString name .= fmap (\b -> [hex8 (word32At b o) | o <- [0, 4 .. B.length b - 4]]) bytes | (name, bytes) <- sampleWindows sample, name /= "pool" ]
   , "refills" .= (fst <$> counters sample), "completions" .= (snd <$> counters sample), "completion_lag" .= completionLag sample
-  , "tick_ns" .= sampleTick sample
+  , "tick_ns" .= sampleTick sample, "root_cycles" .= sampleRootCycles sample
   , "text" .= sampleText sample ]

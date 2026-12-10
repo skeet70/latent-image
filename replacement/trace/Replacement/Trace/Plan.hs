@@ -126,7 +126,7 @@ modalRuns = foldr join [] (sortOn fst ((modalActionPointers, 4 * length modalAct
     join run rest = run : rest
 
 data Role
-  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | LiveView Int String | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
+  = Flag | TraceHead | Refusals | Exceptions | Task1StackLow | Lens String | LiveView Int String | RootCycles Int | BankRecord | HaltRecord String | HeapBreak | AutoPowerOff String | Counters Int | Census | KeepFirst Int
   | Wrapping Int | StatusAgain | BootLogControl | BootLog | DispatchTables | ModalTables | LogHeader | Tick | LogSlots
   deriving (Eq, Show)
 
@@ -201,6 +201,13 @@ regions scope symbols = do
       -- (read-ram names them by address).
       liveView sample which = [ Region (LiveView sample (liveName w)) (if sample == 0 then liveAddress w else uncachedAlias (liveAddress w)) (liveBytes w) (livePurpose w ++ which)
                               | w <- liveViewWindows ]
+      -- Root's cycle count next to each live-view read: task 43's stack-mark scans, which core 0's
+      -- driver raises once per Root cyclic wake (replacement/saclac/src/stock.rs). The second read
+      -- starts at the mark's used word, so read-ram's file for it differs from the first's.
+      task43Scans = marksOffset + 2 * markStride + 4
+      rootCycles sample = [ Region (RootCycles sample) (at (task43Scans - 4 * sample)) (4 + 4 * sample)
+                            ("XM1_TRACE task 43's stack-mark " ++ (if sample == 0 then "scans" else "used and scans") ++ ": Root's cycle count (one per cyclic wake 0x4b), "
+                               ++ (if sample == 0 then "first" else "second") ++ " live-view read" ++ viaAlias) ]
   pure $
     [ Region Flag flagAddress 4 "0x61c008 preloaded flag: 1 = SD RAM image running, 0 = NAND boot; read by 0x657184 (bytes, reports/replacement-inventory-baseline.md), set by recovery/SdRamImage.hs"
     , Region TraceHead alias headBytes ("XM1_TRACE header, per-core status and panic records, schema 1" ++ viaAlias)
@@ -209,7 +216,7 @@ regions scope symbols = do
     , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack [0xa4b200, 0xa4be00), its low 1,024 B kept for stock callees, patterned 0x01: tripwire, read at every stop (HandlerStack, task record)" ]
     ++ terminal ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
-    ++ liveView 0 " (first read)"
+    ++ rootCycles 0 ++ liveView 0 " (first read)"
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]
     ++ [Region (AutoPowerOff name) address 4 purpose | (name, address, purpose) <- autoPowerOffCells]
@@ -218,7 +225,7 @@ regions scope symbols = do
     ++ perCore KeepFirst keepOffset (keepCapacity * recordBytes) "keep-first ring"
     ++ perCore Wrapping wrapOffset (wrapCapacity * recordBytes) "wrapping ring"
     ++ [ Region StatusAgain (at statusOffset) (coreCount * statusStride) ("XM1_TRACE per-core status again, after the rings, to bound wrapping writes made during the read" ++ viaAlias) ]
-    ++ liveView 1 " (second read, uncached alias)"
+    ++ rootCycles 1 ++ liveView 1 " (second read, uncached alias)"
     ++ [ Region BootLogControl bootLogControlAddress 12 "stock boot record 1 logger cells: buffer, first and second index (setter 0x4090, logger 0x40b0, buffer set at 0x1e6c; boot-40048 bytes)"
        , Region BootLog bootLogAddress bootLogBytes "boot log 0x400a0040: on the SD route stock boot record 1 (patched) logs counter 0xfff91000 and code pairs here (boot-40048 0x40b0; calls 0x1d40..0x1fbc unpatched); other routes' writers not established" ]
     ++ [ Region DispatchTables dispatchTablesAddress dispatchTablesBytes "saclac table bases 0xf133ec/0xf12074 and the 37 action and 37 second tables (replacement/saclac/src/stock.rs; image 5 bytes), checked against the booted image"
@@ -253,7 +260,7 @@ hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
 -- preceded by the trace header group, the refusal area, the exception records, task 1's stack low
 -- end, the heap break, the auto power-off override's cells, the terminal words with the unit halt
--- and panic records, both samples of stock's live-view pool and words, the first keep-first window
+-- and panic records, both samples of stock's live-view pool and words with Root's cycle count, the first keep-first window
 -- of each core (the initialisation records) and the boot log, which bracket this capture's rings,
 -- tie it to the earlier boot and give every stop its tripwire, heap, override, halt/panic and live
 -- view reads. Windows keep their indices in the full plan; `renderPlan` numbers them by position.
@@ -262,13 +269,13 @@ resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
       identity = [ windowIndex w | w <- full
-                 , windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak] || isAutoPowerOff (windowRole w) || isTerminal (windowRole w) || isLiveView (windowRole w) ]
+                 , windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak] || isAutoPowerOff (windowRole w) || isTerminal (windowRole w) || isLiveRead (windowRole w) ]
         ++ firstOf BootLog ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
   where
     isAutoPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
     isTerminal role = case role of HaltRecord name -> name `elem` terminalSymbols; _ -> False
-    isLiveView role = case role of LiveView _ _ -> True; _ -> False
+    isLiveRead role = case role of LiveView _ _ -> True; RootCycles _ -> True; _ -> False
 
 renderPlan :: [Window] -> B.ByteString
 renderPlan windows = renderRows [(windowAddress w, windowBytes w, windowPurpose w) | w <- windows]

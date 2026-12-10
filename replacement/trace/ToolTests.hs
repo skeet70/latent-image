@@ -92,7 +92,7 @@ isPowerOff :: Role -> Bool
 isPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
 
 isLiveView :: Role -> Bool
-isLiveView role = case role of LiveView _ _ -> True; _ -> False
+isLiveView role = case role of LiveView _ _ -> True; RootCycles _ -> True; _ -> False
 
 -- | `bytesFor` with the general heap's break word reading `value`.
 withHeap :: Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
@@ -203,7 +203,7 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 935 windows and the minimal plan 167" (length full == 935 && length header == 167)
+  check "the full plan is 937 windows and the minimal plan 169" (length full == 937 && length header == 169)
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
@@ -237,7 +237,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 167
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 169
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -248,7 +248,7 @@ main = do
   check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, the live-view windows, both cores' first keep-first windows and the boot log, then window 60 on"
     (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record")] ++ [windowIndex w | w <- full, isLiveView (windowRole w)] ++ [firstOf HeapBreak]
                                 ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
-      && length [() | w <- resume, isLiveView (windowRole w)] == 2 * length liveViewWindows
+      && length [() | w <- resume, isLiveView (windowRole w)] == 2 * length liveViewWindows + 2
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
@@ -381,7 +381,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 169
+    (length haltedMinimal == 171
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -438,17 +438,25 @@ main = do
       poolOf states = B.concat [B.concat (map le32 [b, s, 0x2d0, 0x1e0, 0, 0]) | (b, s) <- zip buffers states]
       hold = (poolOf [5, 2, 1, 0x1b, 0x1b, 0x1b, 0x1b], 0x03386000)
       rotate = (poolOf [3, 5, 2, 1, 0xd, 0xd, 0xd], 0x0342ec00)
-      withLive (pool0, shadow0, reserve0) (pool1, shadow1, reserve1) w = case windowRole w of
+      withLive (pool0, shadow0, reserve0, root0) (pool1, shadow1, reserve1, root1) w = case windowRole w of
         LiveView sample "pool" -> if sample == 0 then pool0 else pool1
         LiveView sample "shadow" -> le32 (if sample == 0 then shadow0 else shadow1)
         LiveView sample "reserve" -> let (refills, completions) = if sample == 0 then reserve0 else reserve1 in le32 refills <> le32 completions
         LiveView _ _ -> B.replicate (windowBytes w) 0
+        RootCycles sample -> B.replicate (windowBytes w - 4) 0 <> le32 (if sample == 0 then root0 else root1)
         _ -> content emulatorTrace w
       sampleOf (pool, shadowWord) = liveSample Nothing (\name -> case name of "pool" -> Just pool; "shadow" -> Just (le32 shadowWord); _ -> Nothing)
       counted tick (refills, completions) = liveSample tick (\name -> if name == "reserve" then Just (le32 refills <> le32 completions) else Nothing)
       bounded = "bounded (within the pool's 7 records or not rising): completions keep up"
       growing = "growing (past the pool's 7 records and rising): completions fall behind the refills (emulator behaviour)"
-      with3 (pool, shadowWord) reserve = (pool, shadowWord, reserve)
+      with4 (pool, shadowWord) reserve cycles = (pool, shadowWord, reserve, cycles)
+      cycled cycles reserve = (counted Nothing reserve) { sampleRootCycles = Just cycles }
+  check "Root cycles per output frame: the change in Root's cycle count over the change in output completions, across wrapping counters"
+    (cyclesPerFrameText (cycled 1000 (100, 98)) (cycled 1030 (130, 128)) == Just "Root cycles per output frame: 1.00 (30 cycles over 30 completions)"
+      && cyclesPerFrameText (cycled 0xfffffff0 (0, 0xffffffff)) (cycled 0x10 (0, 0x1f)) == Just "Root cycles per output frame: 1.00 (32 cycles over 32 completions)"
+      && cyclesPerFrameText (cycled 1030 (130, 128)) (cycled 1103 (200, 198)) == Just "Root cycles per output frame: 1.04 (73 cycles over 70 completions)"
+      && cyclesPerFrameText (cycled 5 (1, 1)) (cycled 9 (1, 1)) == Just "Root cycles per output frame: no output frame completed (4 cycles over 0 completions)"
+      && cyclesPerFrameText (counted Nothing (1, 1)) (cycled 9 (2, 2)) == Nothing)
   check "the completion lag is refills less completions, bounded while within the pool's records or not rising, growing once past them and rising"
     (lagText Nothing (counted Nothing (100, 98)) == "completion lag 2"
       && lagText (Just (counted (Just 0) (100, 98))) (counted (Just 500000000) (101, 99)) == "completion lag 2 (was 2, change +0 over 0.50 s): " ++ bounded
@@ -460,15 +468,22 @@ main = do
     (fmap poolState (samplePool (sampleOf hold)) == Just (Hold 0) && fmap poolState (samplePool (sampleOf rotate)) == Just Rotate
       && sampleText (sampleOf hold) == "pool in HOLD (record 0 displayed, free/unused record present), displayed buffer 0x43386000, states 5 2 1 1b 1b 1b 1b"
       && sampleText (sampleOf rotate) == "pool in ROTATE (no free record: output stalled), displayed buffer 0x4342ec00, states 3 5 2 1 d d d")
-  liveRun <- decodeStops "live-view" symbols full [withLive (with3 hold (100, 98)) (with3 hold (101, 99)), withLive (with3 hold (101, 99)) (with3 rotate (130, 110))]
-  check "each stop prints the pool in words, its completion lag, and whether the displayed record or shadow changed between its two samples and since the stop before"
+  liveRun <- decodeStops "live-view" symbols full
+    [ withLive (with4 hold (100, 98) 1000) (with4 hold (130, 128) 1030)
+    , withLive (with4 hold (200, 198) 1103) (with4 rotate (230, 210) 1127) ]
+  check "each stop prints the pool in words, its completion lag, whether the displayed record or shadow changed, and Root's cycles per output frame, between its two samples and since the stop before"
     (decodedLiveView liveRun ==
       [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; completion lag 2 (was 2, change +0 over 0.00 s): " ++ bounded
           ++ "; displayed record and main-plane shadow unchanged between the capture's two samples"
+          ++ "; Root cycles per output frame: 1.00 (30 cycles over 30 completions) between the capture's two reads"
       , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; completion lag 20 (was 2, change +18 over 0.00 s): " ++ growing
           ++ "; changed between the capture's two samples: displayed record 0 (0x43386000) -> 1 (0x4342ec00), shadow 0x03386000 -> 0x0342ec00"
-          ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one" ]
+          ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one"
+          ++ "; Root cycles per output frame: 2.00 (24 cycles over 12 completions) between the capture's two reads"
+          ++ "; Root cycles per output frame: 1.04 (73 cycles over 70 completions) between stop 0 and this one"
+      , rootCyclesNote ]
       && [field "state" (field "second_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [String "HOLD", String "ROTATE"]
+      && [field "root_cycles" (field "first_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [Number 1000, Number 1103]
       && null (decodedTerminal liveRun))
   -- LW1R captures: the same pool and shadow per pass, read under two plan orders (live view last,
   -- as lens-words-3, and after the first three lens windows, as lens-words-4), give the same passes.
