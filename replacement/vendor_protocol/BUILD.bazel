@@ -112,25 +112,38 @@ _ARM_OWN_FIRST = "//replacement/rtos_own_first:libxm1_rtos_own_first"
 _ARM_POWER_SETTINGS = "//replacement/settings_storage:property-core"
 _ARM_FLAGS = " --target=armv7r-none-eabi -C panic=abort -C relocation-model=static -C target-cpu=cortex-r4f -C codegen-units=1 -C target-feature=+strict-align -C jump-tables=no -C opt-level=z"
 
-genrule(
-    name = "settings-core-arm",
-    srcs = _SETTINGS_SOURCES + [_ARM_RECORD, _ARM_VALIDATOR],
-    outs = ["arm/libxm1_settings_storage_core.rlib"],
-    cmd = xm1_rust_debuginfo_cmd("$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_settings_storage_core -C metadata=vendor --cfg settings_storage_library" + _ARM_FLAGS + " --extern record_store=$(location " + _ARM_RECORD + ") --extern area3_validator=$(location " + _ARM_VALIDATOR + ") $(location //replacement/settings_storage:src/lib.rs) -o $@"),
-    tools = ["@lab_xm1_rust//:bin/rustc"],
-)
+# The fixed bank's flavour links record-store-guest-rlib-fixed-bank (its panic handler enters the unit's terminal
+# path) and the Power crates built over it; the other images keep the plain flavour.
+_ARM_FLAVOURS = [("", "arm"), ("-fixed-bank", "arm-fixed-bank")]
+
+[
+    genrule(
+        name = "settings-core-arm" + suffix,
+        srcs = _SETTINGS_SOURCES + [_ARM_RECORD + suffix, _ARM_VALIDATOR],
+        outs = [out + "/libxm1_settings_storage_core.rlib"],
+        cmd = xm1_rust_debuginfo_cmd("$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_settings_storage_core -C metadata=vendor --cfg settings_storage_library" + _ARM_FLAGS + " --extern record_store=$(location " + _ARM_RECORD + suffix + ") --extern area3_validator=$(location " + _ARM_VALIDATOR + ") $(location //replacement/settings_storage:src/lib.rs) -o $@"),
+        tools = ["@lab_xm1_rust//:bin/rustc"],
+    )
+    for suffix, out in _ARM_FLAVOURS
+]
 
 _ARM_DEPS = [":settings-core-arm", _ARM_CALIBRATION, _ARM_RECORD, _ARM_VALIDATOR, _ARM_POWER, _ARM_POWER_APPLICATION, "//replacement/callback_core:arm", _ARM_DISPLAY, _ARM_LIVEVIEW, _ARM_LENS, _ARM_OWN_FIRST, _ARM_POWER_SETTINGS, _CRYPTO_RLIB["arm"], _CRYPTO_DEPS["arm"], "//replacement/kernel:arm"]
 _ARM_EXTERNS = " --extern xm1_settings_storage_core=$(location :settings-core-arm) --extern xm1_calibration_core=$(location " + _ARM_CALIBRATION + ") --extern record_store=$(location " + _ARM_RECORD + ") --extern area3_validator=$(location " + _ARM_VALIDATOR + ") --extern xm1_power_services=$(location " + _ARM_POWER + ") --extern xm1_power_lifecycle=$(location " + _ARM_POWER_APPLICATION + ") --extern display_scanout_panel=$(location " + _ARM_DISPLAY + ") --extern xm1_lens_transport=$(location " + _ARM_LENS + ") --extern xm1_rtos_own_first=$(location " + _ARM_OWN_FIRST + ")" + _CRYPTO_EXTERN["arm"]
 _ARM_LINK_PATHS = " ".join([" -L dependency=$$(dirname $(location " + dependency + "))" for dependency in _ARM_DEPS])
 
-genrule(
-    name = "core-arm",
-    srcs = ["lib.rs"] + _CORE_SOURCES + _ARM_DEPS + _IRQ_SOURCES + _SCHEDULER_SOURCES,
-    outs = ["arm/libxm1_vendor_protocol.rlib"],
-    cmd = xm1_rust_debuginfo_cmd(_UNPACK_CRYPTO["arm"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_vendor_protocol --cfg 'feature=\"stage\"' --cfg 'feature=\"bound-locks\"'" + _ARM_FLAGS + _ARM_EXTERNS + _ARM_LINK_PATHS + " $(location lib.rs) -o $@"),
-    tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
-)
+# The labels a flavour's core-arm swaps for its own; replacing "LABEL)" keeps the longer suffixed labels intact.
+_ARM_FLAVOURED = [":settings-core-arm", _ARM_RECORD, _ARM_POWER, _ARM_POWER_APPLICATION]
+
+[
+    genrule(
+        name = "core-arm" + suffix,
+        srcs = ["lib.rs"] + _CORE_SOURCES + [dep + suffix if dep in _ARM_FLAVOURED else dep for dep in _ARM_DEPS] + _IRQ_SOURCES + _SCHEDULER_SOURCES,
+        outs = [out + "/libxm1_vendor_protocol.rlib"],
+        cmd = xm1_rust_debuginfo_cmd(_UNPACK_CRYPTO["arm"] + "$(location @lab_xm1_rust//:bin/rustc) --edition=2021 --crate-type=rlib --crate-name=xm1_vendor_protocol --cfg 'feature=\"stage\"' --cfg 'feature=\"bound-locks\"'" + _ARM_FLAGS + (_ARM_EXTERNS + _ARM_LINK_PATHS).replace(":settings-core-arm)", ":settings-core-arm" + suffix + ")").replace(_ARM_RECORD + ")", _ARM_RECORD + suffix + ")").replace(_ARM_POWER + ")", _ARM_POWER + suffix + ")").replace(_ARM_POWER_APPLICATION + ")", _ARM_POWER_APPLICATION + suffix + ")") + " $(location lib.rs) -o $@"),
+        tools = ["@lab_xm1_rust//:bin/rustc", "@lab_gnutar//:bin/tar"],
+    )
+    for suffix, out in _ARM_FLAVOURS
+]
 
 # The bounded session control probe NativeSessionOracle.hs compares against the stock body.
 genrule(

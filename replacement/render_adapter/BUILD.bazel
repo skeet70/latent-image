@@ -1,6 +1,7 @@
 load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 
 load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_rlib", "xm1_rust_staticlib")
+load("//replacement/menu_engine:park_controls.bzl", "PARK_CONTROLS")
 
 exports_files(["class.rs", "build.sh"])
 
@@ -96,38 +97,41 @@ xm1_rust_rlib(
     visibility = ["//replacement/saclac:__pkg__"],
 )
 
-# arm-frame-fixed-bank over the `-park-control-menu-down` bank's engine adapter. A control; never ships.
-xm1_rust_rlib(
-    name = "arm-frame-fixed-bank-park-control",
-    src = "mod.rs",
-    crate_name = "render_adapter",
-    out = "fixed-bank-park-control/librender_adapter_frame.rlib",
-    data = [":module"],
-    rlib_deps = {
-        "libm": "//replacement/render_commands:libm-arm",
-        "menu_engine": "//replacement/menu_engine:arm",
-        "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank-park-control",
-        "menu_widgets": "//replacement/menu_widgets:arm",
-        "owned_menu": "//replacement/owned_menu:arm",
-        "render_commands": "//replacement/render_commands:runtime-arm",
-        "xm1_kernel": "//replacement/kernel:arm",
-        "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
-        "xm1_settings_storage_core": "//replacement/settings_storage:property-core",
-    },
-    rustc_flags = [
-        "-C",
-        "target-feature=+strict-align",
-        "--cfg",
-        "rb_render_owned",
-        "--cfg",
-        "rb_render_frame_owned",
-        "--cfg",
-        "rb_fixed_bank",
-        "-C",
-        "llvm-args=-min-jump-table-entries=4096",
-    ],
-    visibility = ["//replacement/saclac:__pkg__"],
-)
+# arm-frame-fixed-bank over each `-park-control-NAME` bank's engine adapter. Controls; never ship.
+[
+    xm1_rust_rlib(
+        name = "arm-frame-fixed-bank-park-control-" + control,
+        src = "mod.rs",
+        crate_name = "render_adapter",
+        out = "fixed-bank-park-control-%s/librender_adapter_frame.rlib" % control,
+        data = [":module"],
+        rlib_deps = {
+            "libm": "//replacement/render_commands:libm-arm",
+            "menu_engine": "//replacement/menu_engine:arm",
+            "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank-park-control-" + control,
+            "menu_widgets": "//replacement/menu_widgets:arm",
+            "owned_menu": "//replacement/owned_menu:arm",
+            "render_commands": "//replacement/render_commands:runtime-arm",
+            "xm1_kernel": "//replacement/kernel:arm",
+            "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
+            "xm1_settings_storage_core": "//replacement/settings_storage:property-core",
+        },
+        rustc_flags = [
+            "-C",
+            "target-feature=+strict-align",
+            "--cfg",
+            "rb_render_owned",
+            "--cfg",
+            "rb_render_frame_owned",
+            "--cfg",
+            "rb_fixed_bank",
+            "-C",
+            "llvm-args=-min-jump-table-entries=4096",
+        ],
+        visibility = ["//replacement/saclac:__pkg__"],
+    )
+    for control in PARK_CONTROLS
+]
 
 xm1_rust_rlib(
     name = "arm-control-tree-selected-unstyled",

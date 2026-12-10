@@ -342,7 +342,7 @@ fn prepare(state: &mut EngineState, options: CommitOptions) {
 fn register(engine: Engine, offset: u16) -> Register { Register { engine, bank: Bank::Scanout, offset } }
 fn visit_registers(engine: Engine, capture: bool, saved: &mut SavedRegisters, mut visit: impl FnMut(&mut RegisterWord, u16)) {
     macro_rules! fields { ($($field:ident => $offset:expr),+ $(,)?) => { $(visit(&mut saved.$field, $offset);)+ }; }
-    fields!(control=>0, geometry_control=>4, format=>8, timing=>12, extent=>16, sync=>20);
+    #[cfg(not(feature = "defect_register_order"))] fields!(control=>0, geometry_control=>4, format=>8, timing=>12, extent=>16, sync=>20); #[cfg(feature = "defect_register_order")] { if capture { fields!(control=>0, geometry_control=>4); } else { fields!(geometry_control=>4, control=>0); } fields!(format=>8, timing=>12, extent=>16, sync=>20); }
     if engine == Engine::One { visit(&mut saved.engine_one_control, 0x18); }
     fields!(window_start=>0x1c, window_end=>0x20, output_start=>0x38, output_end=>0x3c,
         horizontal_scale=>0x88, vertical_scale=>0x8c, origin=>0x24, crop_start=>0x28,

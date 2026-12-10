@@ -85,14 +85,15 @@ haltRecordAddress = stackTop'
 imageElf :: [(String, Word32, Word32)] -> Word32 -> B.ByteString
 imageElf functions band = elf
   [ Section ".text" 6 textBase (B.replicate 0xf0 0 <> B.concat (map littleWord frameWords))
-  , Section ".data" 3 dataBase (B.replicate (fromIntegral (haltRecordAddress + 24 - dataBase)) 0) ]
+  , Section ".data" 3 dataBase (B.replicate (fromIntegral (haltRecordAddress + 48 - dataBase)) 0) ]
   ([Symbol name address size 0x12 1 | (name, address, size) <- functions]
     ++ [ Symbol name (textBase + 0xf0 + 4 * index) 0 0 1 | (index, name) <- zip [0 ..] frameLabels ]
     ++ [ Symbol "rb_unit_halt_site" 0x00a9b0d0 0 0x10 1
        , Symbol "__rb_menu_engine_stack_bottom" stackBottom' 0 0x10 2
        , Symbol "__rb_menu_engine_stack_limit" (stackBottom' + band) 0 0x10 2
        , Symbol "__rb_menu_engine_stack_top" stackTop' 0 0x10 2
-       , Symbol "rb_unit_halt_record" haltRecordAddress 24 0x11 2 ])
+       , Symbol "rb_unit_halt_record" haltRecordAddress 24 0x11 2
+       , Symbol "rb_unit_panic_record" (haltRecordAddress + 24) 24 0x11 2 ])
  where
   frameLabels = ["rb_render_frame_after_wait", "rb_render_frame_finish", "rb_render_frame_hand_off_return", "rb_render_frame_front_store"]
   frameWords = [0xe1a04000, 0xe1a00004, 0xe8bd8010, 0xe5c32160] :: [Word32]
@@ -205,6 +206,10 @@ main = do
         (readHaltRecord (record [0x4c484252, 2, 8, 0, 0x00bfa000, 3]) == Right (Just (HaltRecord 2 8 0 0x00bfa000 3)))
     , check "a halt record without its magic refuses" (isLeft (readHaltRecord (record [0, 0, 0, 0, 0, 0])))
     , check "a 20-byte read refuses" (isLeft (readHaltRecord (record [0x4c484252, 2, 8, 0, 0x00bfa000])))
+    , check "a stored panic reports its location, caller and the panics after it"
+        (readPanicRecord (record [0x4e504252, 0x00b01234, 268, 9, 0x00a9b100, 1])
+          == Right (Just (PanicRecord 0x00b01234 268 9 0x00a9b100 1)))
+    , check "a halt record is not a panic record" (isLeft (readPanicRecord (record [0x4c484252, 2, 8, 0, 0x00bfa000, 3])))
     ]
   temporary <- getTemporaryDirectory
   pid <- getProcessID

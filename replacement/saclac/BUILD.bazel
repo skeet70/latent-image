@@ -41,8 +41,8 @@ _BANK_LINK_INCLUDES = [
 _ARM_SEARCH_DEPS = [
 
     "//replacement/calibration_core:libxm1_calibration_core",
-    "//replacement/power_lifecycle:arm-core",
-    "//replacement/vendor_protocol:core-arm",
+    "//replacement/power_lifecycle:arm-core-fixed-bank",
+    "//replacement/vendor_protocol:core-arm-fixed-bank",
     "//replacement/saclac/root/search_bindings:bindings",
     "//replacement/shot_sequence:shot-sequence",
     "//replacement/saclac/focus_search:focus-search",
@@ -58,12 +58,12 @@ _ARM_SEARCH_DEPS = [
     "//replacement/saclac/profile_geometry:profile_geometry",
     "//replacement/saclac/profile_records:profile_records",
     "//replacement/saclac/shared:shared",
-    "//replacement/settings_storage:record-store-guest-rlib",
+    "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
     "//replacement/settings_storage:property-core",
     "//replacement/settings_storage:area3-validator-arm-rlib",
-    "//replacement/power_lifecycle:services-arm",
+    "//replacement/power_lifecycle:services-arm-fixed-bank",
     "//replacement/callback_core:arm",
-    "//replacement/vendor_protocol:settings-core-arm",
+    "//replacement/vendor_protocol:settings-core-arm-fixed-bank",
     "//replacement/vendor_protocol:arm/libxm1_wireless_crypto.rlib",
     "//replacement/lens_transport:libxm1_lens_transport",
     "//replacement/rtos_own_first:libxm1_rtos_own_first",
@@ -103,7 +103,8 @@ xm1_rust_rlib(
     dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
 )
 
-# The bank root archive inherits record_store's one guest panic handler. Fat LTO links every
+# The bank root archive inherits record_store's fixed-bank panic handler (record-store-guest-rlib-fixed-bank: a panic
+# enters the unit's terminal path, rb_unit_panic_enter/rb_unit_panic). Fat LTO links every
 # crate of the bank as one module. Merge-functions is off so domain A and B bodies stay
 # distinct; `-Z` needs RUSTC_BOOTSTRAP on the pinned stable rustc.
 [

@@ -59,7 +59,7 @@ import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
 import Emulation.BridgeBoot (BridgeBoot (..), composedSessionBridge)
-import Emulation.ComposedUnit (EngineStack (..), EngineStackReading (..), GuestMismatch (..), HaltSite (..), bindComposedImage, composedEngineStack, composedGuarded, composedGuestMismatch, composedHalt, composedImageJson, composedPresentationSites, engineStackReadingJson, haltRecordJson, readEngineStack, readHaltRecord)
+import Emulation.ComposedUnit (EngineStack (..), EngineStackReading (..), GuestMismatch (..), HaltSite (..), bindComposedImage, composedEngineStack, composedGuarded, composedGuestMismatch, composedHalt, composedImageJson, composedPresentationSites, engineStackReadingJson, haltRecordBytes, haltRecordJson, panicRecordJson, readEngineStack, readHaltRecord, readPanicRecord)
 import Emulation.ModalObservation (modalStockBody)
 import Emulation.WatchObservation (watchRangeBounds)
 import Numeric (readHex, showHex)
@@ -579,14 +579,17 @@ observe inputs directory record = do
         let stack = composedEngineStack image
             halt = composedHalt image
         reading <- readEngineStack stack <$> emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack))
-        halted <- readHaltRecord <$> emulatorReadMemory emulator (haltRecord halt) 20
+        halted <- readHaltRecord <$> emulatorReadMemory emulator (haltRecord halt) (fromIntegral haltRecordBytes)
+        panicked <- readPanicRecord <$> emulatorReadMemory emulator (haltPanicRecord halt) (fromIntegral haltRecordBytes)
         fetched <- readIORef unitFetches
         record "unit_stock_fetch_count" (A.toJSON fetched)
         record "engine_stack" (either (\problem -> object ["problem" .= problem]) (engineStackReadingJson stack) reading)
         record "halt" (either (\problem -> object ["problem" .= problem]) haltRecordJson halted)
+        record "panic" (either (\problem -> object ["problem" .= problem]) panicRecordJson panicked)
         need (fetched == 0) (show fetched ++ " fetches into the composed unit's stock bodies")
         need (either (const False) stackBandIntact reading) "the composed engine stack's guard band was written or unread"
         need (either (const False) (== Nothing) halted) "the composed unit halted or its halt record is unread"
+        need (either (const False) (== Nothing) panicked) "the bank panicked or its panic record is unread"
 
 -- | A watch's fetch records inside the composed unit's stock bodies.
 unitFetchCount :: [Span] -> Value -> Int

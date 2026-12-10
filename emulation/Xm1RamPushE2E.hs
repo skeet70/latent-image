@@ -2571,7 +2571,9 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
           halt = composedHalt image
       stackBytes <- try (emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack)))
       haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) (fromIntegral haltRecordBytes))
-      pure (image, exceptionText stackBytes >>= readEngineStack stack, exceptionText haltBytes >>= readHaltRecord)
+      panicBytes <- try (emulatorReadMemory emulator (haltPanicRecord halt) (fromIntegral haltRecordBytes))
+      pure (image, exceptionText stackBytes >>= readEngineStack stack, exceptionText haltBytes >>= readHaltRecord
+           , exceptionText panicBytes >>= readPanicRecord)
     routeStack <- forM (stackObservation settings) (const (stackReport emulator False))
     let routeFailure = either (\(failure :: SomeException) -> Just (displayException failure)) (const Nothing) route
         watchObservation = do
@@ -2595,12 +2597,13 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
         modal = (\_ -> modalFetches) <$> watched
         unitProblems = case unitEnd of
           Nothing -> []
-          Just (_, stackReading, haltReading) ->
+          Just (_, stackReading, haltReading, panicReading) ->
             [ either (Just . ("fetch guard: " ++)) (\values -> if null values then Nothing
                 else Just (show (length values) ++ " fetches into the unit's stock bodies")) guard
             , either (Just . ("engine stack: " ++)) (\reading -> if stackBandIntact reading then Nothing
                 else Just "the engine stack's guard band was written") stackReading
-            , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading ]
+            , either (Just . ("halt record: " ++)) (fmap (const "the unit reached rb_unit_halt_site")) haltReading
+            , either (Just . ("panic record: " ++)) (fmap (const "the bank panicked")) panicReading ]
         stackProblems = case (bootStack, routeStack) of
           (Just boot, Just routeReport) -> [("stack observation: " ++) <$> stackProblem phase report | (phase, report) <- [("boot", boot), ("route", routeReport)]]
           _ -> []
@@ -2645,7 +2648,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
     observed <- readIORef (runnerObservations runner)
     phaseTimes <- readIORef phases
     let kindFields = case unitEnd of
-          Just (image, stackReading, haltReading) ->
+          Just (image, stackReading, haltReading, panicReading) ->
             [ "scope" .= String "emulated X-M1 composed fixed-image route"
             , "composed" .= binding
             , "published_rows" .= length (composedPublishedWords image)
@@ -2657,6 +2660,9 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
                 , "reached" .= either (const Nothing) (Just . isJust) haltReading
                 , "record" .= either (const Null) haltRecordJson haltReading
                 , "problem" .= either Just (const Nothing) haltReading ]
+            , "panic" .= object
+                [ "record" .= either (const Null) panicRecordJson panicReading
+                , "problem" .= either Just (const Nothing) panicReading ]
             , "engine_stack" .= either (\problem -> object ["problem" .= problem]) (engineStackReadingJson (composedEngineStack image)) stackReading
             , "outcome" .= String (if null problems then "qualified-composed-route" else "failed-composed-route") ]
           Nothing ->
@@ -2693,8 +2699,9 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
           , "problems" .= problems ])
     putStrLn ((case unitEnd of
         Nothing -> "no-push route: "
-        Just (_, stackReading, haltReading) -> "composed route: guarded fetches " ++ show (length fetches)
+        Just (_, stackReading, haltReading, panicReading) -> "composed route: guarded fetches " ++ show (length fetches)
           ++ ", halt " ++ either id (maybe "not reached" (const "reached")) haltReading
+          ++ ", panic " ++ either id (maybe "none" (const "recorded")) panicReading
           ++ ", engine stack lowest written " ++ either id (maybe "none" hexAddress . stackLowestWritten) stackReading ++ ", ")
       ++ "modal stock fetches " ++ either (const "unobserved") (show . length) modal
       ++ ", live-settings writes " ++ either id (show . length) liveWrites)

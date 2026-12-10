@@ -206,6 +206,27 @@ pub unsafe extern "C" fn record_store_read_at(kind: u32, position: u32, length: 
 #[no_mangle]
 pub extern "C" fn record_store_zero() -> i32 { 0 }
 
-#[cfg(target_os = "none")]
+#[cfg(all(target_os = "none", not(feature = "unit-panic")))]
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo<'_>) -> ! { loop { core::hint::spin_loop(); } }
+
+/// The fixed bank's handler (`//replacement/settings_storage:record-store-guest-rlib-fixed-bank`): a panic is a
+/// terminal entry of the unit like `rb_unit_halt`. `rb_unit_panic_enter` (`menu_engine/adapter/entry.S`) sets this
+/// core's byte of `rb_unit_terminal` before anything else and masks and spins when the running task is already in
+/// the terminal path; `rb_unit_panic` keeps the first panic's location in `rb_unit_panic_record` and stops in
+/// `rb_unit_park`, which parks a task and masks and spins in a handler. The location is the address of its
+/// `core::panic::Location` (whose file name the image's bytes hold), its line and its column; the bank links no
+/// out-of-line `core` code, which `Location::file` is.
+#[cfg(all(target_os = "none", feature = "unit-panic"))]
+#[panic_handler]
+fn unit_panic(info: &core::panic::PanicInfo<'_>) -> ! {
+    unsafe extern "C" {
+        fn rb_unit_panic_enter();
+        fn rb_unit_panic(location: *const u8, line: u32, column: u32) -> !;
+    }
+    unsafe { rb_unit_panic_enter() };
+    match info.location() {
+        Some(at) => unsafe { rb_unit_panic(core::ptr::from_ref(at).cast(), at.line(), at.column()) },
+        None => unsafe { rb_unit_panic(usize::MAX as *const u8, 0, 0) },
+    }
+}

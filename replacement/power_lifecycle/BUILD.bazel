@@ -8,6 +8,10 @@ _RUSTC = "@lab_xm1_rust//:bin/rustc"
 _HOST_RECORD = "//replacement/settings_storage:record-store-host-rlib"
 _HOST_SETTINGS = "//replacement/settings_storage:property-core-host"
 _ARM_RECORD = "//replacement/settings_storage:record-store-guest-rlib"
+
+# The fixed bank's flavour links record-store-guest-rlib-fixed-bank, whose panic handler enters the unit's terminal
+# path; every crate of the bank that names record_store must link that one.
+_ARM_FLAVOURS = [("", "arm", _ARM_RECORD), ("-fixed-bank", "arm-fixed-bank", _ARM_RECORD + "-fixed-bank")]
 _ARM_SETTINGS = "//replacement/settings_storage:property-core"
 _ARM_DISPLAY = "//replacement/display_scanout:libdisplay_scanout_panel"
 _ARM_CALIBRATION = "//replacement/calibration_liveview:libcalibration_liveview"
@@ -56,13 +60,16 @@ sh_test(
     data = [":services-host-test-binary"],
 )
 
-genrule(
-    name = "services-arm",
-    srcs = _SERVICES_SOURCE + _SERVICES_ARM_DEPS,
-    tools = [_RUSTC],
-    outs = ["arm/libxm1_power_services.rlib"],
-    cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_services --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _SERVICES_ARM_EXTERNS + " $(location src/services.rs) -o $@"),
-)
+[
+    genrule(
+        name = "services-arm" + suffix,
+        srcs = _SERVICES_SOURCE + [record if dep == _ARM_RECORD else dep for dep in _SERVICES_ARM_DEPS],
+        tools = [_RUSTC],
+        outs = [out + "/libxm1_power_services.rlib"],
+        cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_services --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _SERVICES_ARM_EXTERNS.replace(_ARM_RECORD + ")", record + ")") + " $(location src/services.rs) -o $@"),
+    )
+    for suffix, out, record in _ARM_FLAVOURS
+]
 
 genrule(
     name = "host-core",
@@ -89,13 +96,16 @@ sh_test(
     data = [":host-tests-binary"],
 )
 
-genrule(
-    name = "arm-core",
-    srcs = _RUST_SOURCE + _ARM_DEPS,
-    tools = [_RUSTC],
-    outs = ["arm/libxm1_power_lifecycle.rlib"],
-    cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_lifecycle --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _ARM_EXTERNS + " $(location src/lib.rs) -o $@"),
-)
+[
+    genrule(
+        name = "arm-core" + suffix,
+        srcs = _RUST_SOURCE + [record if dep == _ARM_RECORD else ":services-arm" + suffix if dep == ":services-arm" else dep for dep in _ARM_DEPS],
+        tools = [_RUSTC],
+        outs = [out + "/libxm1_power_lifecycle.rlib"],
+        cmd = xm1_rust_debuginfo_cmd("$(location " + _RUSTC + ") --edition=2021 --crate-name=xm1_power_lifecycle --crate-type=rlib" + _ARM_FLAGS + " --cfg power_native" + _ARM_EXTERNS.replace(_ARM_RECORD + ")", record + ")").replace(":services-arm)", ":services-arm" + suffix + ")") + " $(location src/lib.rs) -o $@"),
+    )
+    for suffix, out, record in _ARM_FLAVOURS
+]
 
 genrule(
     name = "power-lifecycle-rust",
