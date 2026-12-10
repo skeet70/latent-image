@@ -156,7 +156,7 @@ parseHeader bytes = do
     names -> Left ("trace header differs from schema 1 in " ++ unwords names)
 
 data Status = Status
-  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls, censusRejected
+  { keepClaimed, keepCommitted, keepDropped, wrapWritten, wrapActive, milestones, panics, preInitDropped, unmaskedCalls, rejectedCalls
   , storageUntrusted, storageSite, storageCommand, storageDetail, storageClock, refusalCommitted :: Word32 }
   deriving (Eq, Show)
 
