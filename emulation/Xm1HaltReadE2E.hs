@@ -163,15 +163,18 @@ run options = do
     emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512]) : [ (address, label, []) | (address, label) <- optTraces options ])
     hitStart <- emulatorTraceHitTotal emulator
     cursor <- newIORef hitStart
+    kept <- newIORef []
     breakAtAttach <- heapBreak
     pressCount <- newIORef (0 :: Int)
     let hitValue hit = object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "cpsr" .= fmap hex (traceCpsr hit)
                               , "lr" .= fmap hex (traceLr hit), "r0" .= hex (traceR0 hit), "r1" .= hex (traceR1 hit) ]
-        -- The traced sites hit since the previous stop: count, first and last hit per site.
+        -- The traced sites hit since the previous stop: count, first and last hit per site. The bridge serves hits
+        -- once, so the heap extensions among them are kept for the end.
         sitesSince = do
           from <- readIORef cursor
           (total, hits) <- emulatorTraceHits emulator from
           writeIORef cursor total
+          modifyIORef' kept (++ [ hit | hit <- hits, traceSite hit == "heap-extend" ])
           pure (object [ K.fromString label .= object [ "count" .= length mine, "first" .= fmap hitValue (listToMaybe mine)
                                                      , "last" .= fmap hitValue (listToMaybe (reverse mine)) ]
                        | (_, label) <- optTraces options, let mine = [ hit | hit <- hits, traceSite hit == label ] ])
@@ -202,7 +205,10 @@ run options = do
           putStrLn (show index ++ " " ++ show action ++ ": break " ++ heap)
           pure (object ["index" .= index, "action" .= show action, "reply" .= reply, "break" .= heap])
     steps <- mapM (uncurry step) (zip [0 :: Int ..] (optActions options))
-    (_, hits) <- emulatorTraceHits emulator hitStart
+    from <- readIORef cursor
+    (_, rest) <- emulatorTraceHits emulator from
+    earlier <- readIORef kept
+    let hits = earlier ++ rest
     let extensions = [ object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "errno" .= hex (traceR0 hit)
                               , "increment" .= hex (traceR1 hit), "lr" .= fmap hex (traceLr hit), "sp" .= fmap hex (traceSp hit)
                               , "stack_words" .= stackWords (B.concat (traceMemory hit)) ]
