@@ -529,8 +529,11 @@ decodeSources resolution symbols image windows pass sources = do
                          , let w = fst (eventWords e), ((w `shiftR` 16) .&. 0xff, w .&. 0xffff) `elem` [(47, 0x3f13), (50, 0x4202)] ]
       core0Milestones = [milestones (st !! 0) | (_, s) <- numbered, st <- catMaybes [statusesOf (chosen s), againOf (chosen s)]]
       core0FirstIdle = testBit (foldr (.|.) 0 core0Milestones) 4
-      lensSeen = not (null liveViewRefusals) && not (null core0Milestones) && not core0FirstIdle
-      lensSeenText = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read." :: String
+      lensSeen = not (null liveViewRefusals)
+      refusalClock = minimum (map eventClock liveViewRefusals)
+      lensSeenText
+        | core0FirstIdle = "C1 saw a lens after start-up: it refused a live-view start at clock " ++ show refusalClock ++ ", live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
+        | otherwise = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read."
       stopJson ((k, s), previous) =
         let c = chosen s
             deltas = case previous of
@@ -566,8 +569,10 @@ decodeSources resolution symbols image windows pass sources = do
             ++ [lensSeenText | lensSeen])
         , "lens_seen" .= object
             [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals
+            , "first_refusal_clock" .= (if lensSeen then Just refusalClock else Nothing)
             , "core0_first_idle" .= (if null core0Milestones then Nothing else Just core0FirstIdle)
-            , "meaning" .= ("set when the refusal area holds the lens policy's refusal of Root's live-view start (ImgDc 0x3f13 on queue 47 or LensDc 0x4202 on queue 50) and core 0's milestones lack first idle: " ++ lensSeenText) ]
+            , "message" .= (if lensSeen then Just lensSeenText else Nothing)
+            , "meaning" .= ("set when the refusal area holds the lens policy's refusal of a live-view start (ImgDc 0x3f13 on queue 47 or LensDc 0x4202 on queue 50); the message says whether core 0 had reached first idle (a lens seen after start-up) or not (live view never started)" :: String) ]
         , "stack_marks" .= object
             [ "read" .= isJust exceptionBytes
             , "stacks" .= marksJson marks
