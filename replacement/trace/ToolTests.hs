@@ -386,20 +386,21 @@ main = do
           halt = field "unit_halt" hj
       check "the unit halt record's first halt is the cause and its count what followed"
         (map (`field` halt) ["magic_ok", "halted", "later_halts"] == [Bool True, Bool True, Number 2]
-          && map (`field` field "cause" halt) ["entry", "class", "argument"] == [Number 3, Number 7, String "0x00000055"]
+          && map (`field` field "cause" halt) ["entry", "entry_name", "class", "class_name", "argument"] == [Number 3, String "Tree", Number 7, String "PresenterNode", String "0x00000055"]
           && field "name" (field "function" (field "caller_lr" (field "cause" halt))) == String "kernel_task_create"
-          && String "UNIT HALT: entry 3 class 7 (the cause), 2 later halt(s)" `elem` array (field "alerts" hj))
+          && String "UNIT HALT: entry 3 (Tree) class 7 (PresenterNode) (the cause), 2 later halt(s)" `elem` array (field "alerts" hj))
       check "the terminal word's byte lanes name the cores that ended, and the mark the last task record per core"
         (map (`field` field "terminal" hj) ["word", "terminal_cores"] == [String "0x00000100", toJSON [1 :: Int]]
           && [map (`field` c) ["core", "terminal", "lane", "mark_task_record"] | c <- array (field "cores" (field "terminal" hj))]
                == [[Number 0, Bool False, Number 0, String "0x00000000"], [Number 1, Bool True, Number 1, String "0x400f086c"]])
       check "the halt leads the alerts: class, the task from core 1's mark (task 45's record), core and the caller lr as pc, then the panic, the exception and the operator's instruction"
-        (take 1 (array (field "alerts" hj)) == [String "C1 HALTED at stop 0: unit halt class 7, task 45, core 1, pc 0x0004d39c"]
-          && take 1 (decodedTerminal d) == ["C1 HALTED at stop 0: unit halt class 7, task 45, core 1, pc 0x0004d39c"]
+        (take 1 (array (field "alerts" hj)) == [String "C1 HALTED at stop 0: unit halt class 7 (PresenterNode), task 45, core 1, pc 0x0004d39c"]
+          && take 1 (decodedTerminal d) == ["C1 HALTED at stop 0: unit halt class 7 (PresenterNode), task 45, core 1, pc 0x0004d39c"]
           && drop 3 (decodedTerminal d) == [operator]
           && map toJSON (decodedTerminal d) == take (length (decodedTerminal d)) (array (field "alerts" hj)))
   -- The Q-halt run's read (TerminalEvents 20261210T063605Z-te-c1-halt-q, read at t2): RBHL entry 9
-  -- class 10 argument 0x1000 from 0x00ac73a0, core 0's lane, core 0's mark task 73's record
+  -- (HeapBreak), class 10 (HeapCeiling), argument the increment 0x1000, from 0x00ac73a0; core 0's
+  -- lane, core 0's mark task 73's record
   -- 0x40060ecc. Stop 0 reads before the halt, stop 1 after it.
   let rbhl ws = B.concat (map le32 (0x4c484252 : ws))
       qHalt halted w
@@ -415,11 +416,12 @@ main = do
         either (\e -> fail (name ++ ": " ++ e)) pure (decodeSources resolution stopSymbols Nothing plan 0 sources)
   qHaltRun <- decodeStops "q-halt" haltedSymbols haltedFull [qHalt False, qHalt True]
   check "a halt first read at stop 1 leads the alerts with C1 HALTED, stop, class, task, core and pc, then the operator's instruction"
-    (decodedTerminal qHaltRun == ["C1 HALTED at stop 1: unit halt class 10, task 73, core 0, pc 0x00ac73a0", operator]
+    (decodedTerminal qHaltRun == ["C1 HALTED at stop 1: unit halt class 10 (HeapCeiling), task 73, core 0, pc 0x00ac73a0", operator]
       && take 2 (array (field "alerts" (json qHaltRun))) == map toJSON (decodedTerminal qHaltRun)
       && [map (`field` s) ["stop", "halted", "panicked"] | s <- array (field "stops" (field "terminal_events" (json qHaltRun)))]
            == [[Number 0, Bool False, Bool False], [Number 1, Bool True, Bool False]]
-      && map (`field` field "halted" (field "terminal_events" (json qHaltRun))) ["entry", "argument", "task"] == [Number 9, String "0x00001000", Number 73])
+      && map (`field` field "halted" (field "terminal_events" (json qHaltRun))) ["entry", "entry_name", "class_name", "argument", "task"]
+           == [Number 9, String "HeapBreak", String "HeapCeiling", String "0x00001000", Number 73])
   check "a read with no halt, panic or exception has no terminal lines"
     (null (decodedTerminal emulator) && field "operator" (field "terminal_events" ej) == Null)
   -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no

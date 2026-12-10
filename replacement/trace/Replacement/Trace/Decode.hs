@@ -302,6 +302,19 @@ fifoControlSite = 0x0397
 fifoControlCounter :: Int
 fifoControlCounter = 435
 
+-- | The unit halt record's entry and class words by name: `UnitEntry` and `HaltClass` in
+-- replacement/menu_engine/src/halt.rs, passed to `rb_unit_halt(entry, class, argument)`, which
+-- stores them at +4 and +8 (replacement/menu_engine/adapter/entry.S).
+unitEntryName, haltClassName :: Word32 -> Maybe String
+unitEntryName n = lookup n (zip [1 ..] ["Modal", "MenuDispatch", "Tree", "Picker", "Pane", "FrameStep", "DrawRoot", "Presenter", "HeapBreak"])
+haltClassName n = lookup n
+  [ (1, "MachineId"), (2, "Caller"), (3, "ReportRange"), (4, "EngineState"), (6, "PresenterEvent"), (7, "PresenterNode")
+  , (8, "EngineBusy"), (9, "EngineStackGuard"), (10, "HeapCeiling") ]
+
+-- | `n (Name)`, or `n (not named)` for a value the bank does not define.
+withName :: (Word32 -> Maybe String) -> Word32 -> String
+withName name n = show n ++ " (" ++ fromMaybe "not named" (name n) ++ ")"
+
 decodedJson :: Decoded -> Value
 decodedJson d = object $
   [ "schema" .= (1 :: Int)
@@ -477,7 +490,7 @@ decodeSources resolution symbols image windows pass sources = do
             later = if B.length b >= 24 then Just (w 5) else Nothing
         in Just (halted, later, object
           [ "magic_ok" .= (w 0 == 0x4c484252), "halted" .= halted
-          , "cause" .= (if halted then Just (object ["entry" .= w 1, "class" .= w 2, "argument" .= hex8 (w 3), "caller_lr" .= code resolution (w 4)]) else Nothing)
+          , "cause" .= (if halted then Just (object ["entry" .= w 1, "entry_name" .= unitEntryName (w 1), "class" .= w 2, "class_name" .= haltClassName (w 2), "argument" .= hex8 (w 3), "caller_lr" .= code resolution (w 4)]) else Nothing)
           , "later_halts" .= later
           , "layout" .= (if isJust later then "keep-first: the first halt's words, then the count of later halts at +20" else "20 bytes, no count of later halts" :: String) ])
       terminalWord = flip word32At 0 <$> whole (HaltRecord "rb_unit_terminal")
@@ -517,7 +530,7 @@ decodeSources resolution symbols image windows pass sources = do
       firstPanics = M.elems (M.fromListWith (\_ earlier -> earlier) [(terminalPanicCore p, (k, p)) | (k, (_, ps)) <- terminalStops, p <- ps])
       unknown :: Show a => Maybe a -> String
       unknown = maybe "?" show
-      haltAlert (k, h) = "C1 HALTED at stop " ++ show k ++ ": unit halt class " ++ unknown (terminalHaltClass h) ++ ", task " ++ unknown (terminalHaltTask h)
+      haltAlert (k, h) = "C1 HALTED at stop " ++ show k ++ ": unit halt class " ++ maybe "?" (withName haltClassName) (terminalHaltClass h) ++ ", task " ++ unknown (terminalHaltTask h)
         ++ ", core " ++ unknown (terminalHaltCore h) ++ ", pc " ++ maybe "?" hex8 (terminalHaltPc h)
       panicAlert (k, p) = "C1 PANIC at stop " ++ show k ++ ": core " ++ unknown (terminalPanicCore p) ++ ", task " ++ unknown (terminalPanicTask p)
         ++ ", pc " ++ maybe ("?" ++ maybe "" (\l -> " (bank panic record: location " ++ hex8 l ++ ")") (terminalPanicLocation p)) hex8 (terminalPanicPc p)
@@ -529,7 +542,8 @@ decodeSources resolution symbols image windows pass sources = do
       terminalAlerts = terminalHeads ++ [operatorLine | not (null terminalHeads)]
       terminalJson = object
         [ "halted" .= fmap (\(k, h) -> object
-            [ "stop" .= k, "core" .= terminalHaltCore h, "task" .= terminalHaltTask h, "class" .= terminalHaltClass h, "entry" .= terminalHaltEntry h
+            [ "stop" .= k, "core" .= terminalHaltCore h, "task" .= terminalHaltTask h, "class" .= terminalHaltClass h, "class_name" .= (terminalHaltClass h >>= haltClassName)
+            , "entry" .= terminalHaltEntry h, "entry_name" .= (terminalHaltEntry h >>= unitEntryName)
             , "argument" .= (hex8 <$> terminalHaltArgument h), "pc" .= (hex8 <$> terminalHaltPc h) ]) firstHalt
         , "panics" .= [ object
             [ "stop" .= k, "core" .= terminalPanicCore p, "task" .= terminalPanicTask p, "pc" .= (hex8 <$> terminalPanicPc p)
@@ -757,7 +771,7 @@ decodeSources resolution symbols image windows pass sources = do
             ++ [ "WARNING at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): 30 s auto power-off override ARMED" | (k, s, Just (_, _, _, True)) <- powerOffStops ]
             ++ [ "PANIC on core " ++ show (panicCore p) ++ ": first at pc " ++ hex8 (panicPc p) ++ " (the cause), " ++ show (max 1 (panicCount p) - 1) ++ " later panic(s)"
                | p <- panicRecords ]
-            ++ [ "UNIT HALT: entry " ++ show entry ++ " class " ++ show cls ++ " (the cause)" ++ maybe "" (\n -> ", " ++ show n ++ " later halt(s)") later
+            ++ [ "UNIT HALT: entry " ++ withName unitEntryName entry ++ " class " ++ withName haltClassName cls ++ " (the cause)" ++ maybe "" (\n -> ", " ++ show n ++ " later halt(s)") later
                | Just (True, later, _) <- [unitHalt], Just b <- [whole (HaltRecord "rb_unit_halt_record")], let entry = word32At b 4; cls = word32At b 8 ])
         , "panics" .= object
             [ "cores" .= panicsJson
