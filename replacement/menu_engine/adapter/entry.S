@@ -131,31 +131,91 @@ __aeabi_memclr8:
     bx      lr
 .size __aeabi_memclr4, .-__aeabi_memclr4
 
-@ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Stores them and the caller's lr after the
-@ magic `RBHL`, passes the traced rb_unit_halt_site and stops in rb_unit_park (adapter/mod.rs), which parks a
-@ halting task in the kernel or masks and spins.
+@ r0 = UnitEntry, r1 = HaltClass, r2 = argument (menu_engine::halt). Sets this core's byte of rb_unit_terminal,
+@ then compares this core's rb_unit_terminal_mark with the running task (the kernel's running word, A 0x40054760 /
+@ B 0x400e4720; core 0 runs loader A, core 1 loader B, told apart by the debug identity 0x4003 that
+@ rtos_own_first's DebugIdentity::PRIMARY names). The same task back in the terminal path (from the recording or
+@ the park's kernel calls) counts one more halt and masks and spins, calling nothing. Otherwise it marks the task,
+@ keeps the first halt in rb_unit_halt_record (entry, written last, is never 0) and counts later ones, passes the
+@ traced rb_unit_halt_site and stops in rb_unit_park (adapter/mod.rs), which parks the task in the kernel or masks
+@ and spins. Stack: 8 bytes until rb_unit_park.
 .section .text.rb_menu_engine_unit_halt,"ax",%progbits
 .balign 4
 .global rb_unit_halt
 .type rb_unit_halt,%function
 rb_unit_halt:
+    push    {r4, r5}
+    mrc     p14, 0, r5, c2, c0, 0
+    movw    r4, #0x4003
+    subs    r5, r5, r4
+    movne   r5, #1
+    movw    r4, #0x4760
+    movt    r4, #0x4005
+    movw    r3, #0xffc0
+    movt    r3, #0x0008
+    mla     r4, r3, r5, r4
+    ldr     r3, [r4]
+    movw    r4, #:lower16:rb_unit_terminal
+    movt    r4, #:upper16:rb_unit_terminal
+    mov     r12, #1
+    strb    r12, [r4, r5]
+    add     r4, r4, r5, lsl #2
+    ldr     r12, [r4, #4]
+    cmp     r12, r3
+    beq     .Lrb_unit_reentered
+    str     r3, [r4, #4]
+    pop     {r4, r5}
     movw    r12, #:lower16:rb_unit_halt_record
     movt    r12, #:upper16:rb_unit_halt_record
-    str     r0, [r12, #4]
+    ldr     r3, [r12, #4]
+    cmp     r3, #0
+    bne     .Lrb_unit_again
     str     r1, [r12, #8]
     str     r2, [r12, #12]
     str     lr, [r12, #16]
+    str     r0, [r12, #4]
+    b       rb_unit_halt_site
+.Lrb_unit_again:
+    ldr     r3, [r12, #20]
+    adds    r3, r3, #1
+    strne   r3, [r12, #20]
 .global rb_unit_halt_site
 rb_unit_halt_site:
     nop
     b       rb_unit_park
+.Lrb_unit_reentered:
+    movw    r12, #:lower16:rb_unit_halt_record
+    movt    r12, #:upper16:rb_unit_halt_record
+    ldr     r3, [r12, #20]
+    adds    r3, r3, #1
+    strne   r3, [r12, #20]
+    cpsid   if
+1:
+    b       1b
 .size rb_unit_halt, .-rb_unit_halt
 
+@ Magic `RBHL`; the first halt's entry, class, argument and caller lr; the count of halts after it (saturating).
 .section .data.rb_menu_engine_unit_halt_record,"aw",%progbits
 .balign 4
 .global rb_unit_halt_record
 .type rb_unit_halt_record,%object
 rb_unit_halt_record:
     .word   0x4c484252
-    .word   0, 0, 0, 0
+    .word   0, 0, 0, 0, 0
 .size rb_unit_halt_record, .-rb_unit_halt_record
+
+@ The fix's terminal state. rb_unit_terminal: byte 0 core 0, byte 1 core 1, set by every terminal entry and never
+@ cleared; the modal dispatch stub parks its caller when the word is nonzero. rb_unit_terminal_mark: per core, the
+@ running task record of the last task that entered the terminal path.
+.section .data.rb_menu_engine_unit_terminal,"aw",%progbits
+.balign 4
+.global rb_unit_terminal
+.type rb_unit_terminal,%object
+rb_unit_terminal:
+    .word   0
+.size rb_unit_terminal, .-rb_unit_terminal
+.global rb_unit_terminal_mark
+.type rb_unit_terminal_mark,%object
+rb_unit_terminal_mark:
+    .word   0, 0
+.size rb_unit_terminal_mark, .-rb_unit_terminal_mark

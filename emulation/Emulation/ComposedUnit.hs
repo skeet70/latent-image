@@ -33,6 +33,7 @@ module Emulation.ComposedUnit
   , HaltSite (..)
   , HaltRecord (..)
   , readHaltRecord
+  , haltRecordBytes
   , haltRecordJson
   ) where
 
@@ -278,32 +279,36 @@ engineStackReadingJson stack reading = object
   , "paint_above_limit_bytes" .= fmap (\address -> toInteger address - toInteger (stackLimit stack)) (stackLowestWritten reading)
   , "deepest_use_bytes" .= fmap (\address -> stackTop stack - address) (stackLowestWritten reading) ]
 
--- | `rb_unit_halt_record`: the magic `RBHL`, then the unit, halt class, argument and caller's lr that
--- `rb_unit_halt` stores before it stops at `rb_unit_halt_site`.
+-- | `rb_unit_halt_record`: the magic `RBHL`, then the unit, halt class, argument and caller's lr of the first halt
+-- (`rb_unit_halt` writes the unit last and never rewrites them), then the count of halts after it.
 data HaltRecord = HaltRecord
   { haltUnit :: Word32
   , haltClass :: Word32
   , haltArgument :: Word32
   , haltCaller :: Word32
+  , haltLater :: Word32
   } deriving (Eq, Show)
 
 haltMagic :: Word32
 haltMagic = 0x4c484252
 
--- | BYTES is the guest's 20-byte record; `Nothing` when no halt stored into it.
+-- | The guest record's bytes.
+haltRecordBytes :: Int
+haltRecordBytes = 24
+
+-- | BYTES is the guest's 24-byte record; `Nothing` when no halt stored into it (the unit word is never 0 after one).
 readHaltRecord :: B.ByteString -> Either String (Maybe HaltRecord)
 readHaltRecord bytes = do
-  unless (B.length bytes == 20) (Left "the halt record read is not 20 bytes")
+  unless (B.length bytes == haltRecordBytes) (Left "the halt record read is not 24 bytes")
   let word index = littleWord (B.drop (4 * index) bytes)
   unless (word 0 == haltMagic) (Left "the guest halt record lacks its RBHL magic")
-  let record = HaltRecord (word 1) (word 2) (word 3) (word 4)
-  pure (if record == HaltRecord 0 0 0 0 then Nothing else Just record)
+  pure (if word 1 == 0 then Nothing else Just (HaltRecord (word 1) (word 2) (word 3) (word 4) (word 5)))
 
 haltRecordJson :: Maybe HaltRecord -> Value
 haltRecordJson Nothing = Null
 haltRecordJson (Just record) = object
   [ "unit" .= haltUnit record, "class" .= haltClass record, "argument" .= hex (haltArgument record)
-  , "caller" .= hex (haltCaller record) ]
+  , "caller" .= hex (haltCaller record), "later_halts" .= haltLater record ]
 
 littleWord :: B.ByteString -> Word32
 littleWord bytes = foldr (\byte acc -> acc `shiftL` 8 .|. fromIntegral byte) 0 (B.unpack (B.take 4 bytes))

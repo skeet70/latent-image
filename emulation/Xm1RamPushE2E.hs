@@ -2570,7 +2570,7 @@ runFixedSession composed settings python runtime installedMedia adjustmentNand p
       let stack = composedEngineStack image
           halt = composedHalt image
       stackBytes <- try (emulatorReadMemory emulator (stackBottom stack) (fromIntegral (stackTop stack - stackBottom stack)))
-      haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) 20)
+      haltBytes <- try (emulatorReadMemory emulator (haltRecord halt) (fromIntegral haltRecordBytes))
       pure (image, exceptionText stackBytes >>= readEngineStack stack, exceptionText haltBytes >>= readHaltRecord)
     routeStack <- forM (stackObservation settings) (const (stackReport emulator False))
     let routeFailure = either (\(failure :: SomeException) -> Just (displayException failure)) (const Nothing) route
