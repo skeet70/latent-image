@@ -63,12 +63,14 @@ data Options = Options
   , optTraces :: [(Word32, String)]
   , optReads :: [(Word32, Int, String)]
   , optTraceReads :: [(Word32, Int)]
+  , optSdk :: Maybe FilePath
   }
 
 usage :: String
 usage = unlines
   [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT [--composed-elf ELF --composed-publications JSON]"
-  , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] ACTION..."
+  , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
+  , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -81,7 +83,7 @@ usage = unlines
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [])
+parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing)
   where
     go o [] = Right o
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
@@ -91,6 +93,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
+    go o ("--fujimod-sdk" : v : rest) = go o { optSdk = Just v } rest
     go o ("--composed-elf" : elf : "--composed-publications" : publications : rest) = go o { optComposed = Just (elf, publications) } rest
     go o ("--trace" : v : rest)
       | ('0' : 'x' : digits, '=' : label) <- break (== '=') v, [(address, "")] <- readHex digits, not (null label) =
@@ -173,7 +176,8 @@ run options = do
         , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"
         , "--fresh-boot", "--sd-ram-image", sdImage ]
         ++ presentation
-  bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
+  let bridge = maybe fujimodRamPushBridge (</> "bin/fujimod-xm1-ram-push") (optSdk options)
+  bracket (startEmulator bridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
     emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512])
@@ -268,7 +272,7 @@ run options = do
     let record = object
           [ "schema" .= (2 :: Int)
           , "scope" .= String "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport"
-          , "emulator_start" .= show (bootStart start)
+          , "emulator_start" .= show (bootStart start), "bridge" .= bridge
           , "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
           , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult
           , "traced_during_read" .= duringRead ]
