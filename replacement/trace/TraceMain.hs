@@ -1,7 +1,8 @@
 {-# LANGUAGE LambdaCase #-}
 module Main (main) where
 
-import Control.Monad (when)
+import qualified ArmElf as E
+import Control.Monad (unless, when)
 import Data.Aeson (eitherDecodeStrict', encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
@@ -9,10 +10,13 @@ import qualified FujiAF.FirstStage as F
 import Replacement.Trace.Compare
 import Replacement.Trace.Decode
 import Replacement.Trace.Expect
+import Replacement.Trace.PanicGate
 import Replacement.Trace.Plan
 import System.Directory (doesFileExist)
+import Replacement.Trace.LiveView
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), die, exitWith)
+import System.IO (hPutStrLn, hSetEncoding, stderr, stdout, utf8)
 
 usage :: String
 usage = unlines
@@ -21,16 +25,32 @@ usage = unlines
   , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME[,NAME...] [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
   , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, and each named capture's heap break against its stop's"
-  , "  exit status 3 when anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched)"
+  , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched); the FIFO-control guard 0x0397 is optional with no count limit"
   , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
-  , "  the refusal sites a decoded emulator capture fired per core, with counts, and its heap break, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop)"
-  , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON" ]
+  , "  the refusal sites a decoded emulator capture fired per core (the FIFO-control guard 0x0397 apart), with counts, its heap break and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
+  , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON"
+  , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
+  , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow"
+  , "trace-tool live-view PLAN_JSON CAPTURE_DIR"
+  , "  stock's live-view pool and words per pass of a read-ram capture of a plan that reads them, found by address (HOLD / ROTATE, displayed buffer, completion lag, frame rate from the refills over the journal's read times, changes from pass to pass); information only"
+  , "trace-tool insert-live-view PLAN_JSON OUT_PLAN_JSON [--after N]"
+  , "  the plan with stock's live-view pool and words inserted after its first N windows (default: at the end), one window each" ]
 
 symbolsFrom :: FilePath -> IO [F.Symbol]
 symbolsFrom path = B.readFile path >>= either die pure . F.parseSymbols
 
 main :: IO ()
-main = getArgs >>= \case
+main = hSetEncoding stdout utf8 >> getArgs >>= \case
+  "panic-gate" : elfPath : out : options -> do
+    extra <- either die pure (entryOptions options)
+    elf <- B.readFile elfPath >>= either (die . ((elfPath ++ ": ") ++)) pure . E.parseElf
+    let result = panicGate elf (normalEntries ++ map exactEntry extra)
+    L.writeFile out (encode (gateJson result))
+    putStrLn ("panic-gate: " ++ show (gateReached result) ++ " functions reached from " ++ show (length [() | (_, _ : _) <- gateRoots result]) ++ " linked entries; "
+      ++ show (length (gatePanics result)) ++ " panic path(s), " ++ show (length (gateIndirect result)) ++ " unfollowed transfer(s)")
+    mapM_ (\r -> putStrLn ("  panic: " ++ concatMap (++ " -> ") (init (reachedPath r)) ++ reachedName r)) (gatePanics result)
+    mapM_ (\(name, _, why) -> putStrLn ("  unfollowed: " ++ name ++ ": " ++ why)) (gateIndirect result)
+    unless (gatePassed result) (die "panic-gate: failed")
   "plan" : symbolsPath : out : options -> do
     (scope, resume) <- either die pure (planOptions options (PlanFull, Nothing))
     symbols <- symbolsFrom symbolsPath
@@ -69,9 +89,11 @@ main = getArgs >>= \case
       (Nothing, Nothing) -> pure Nothing
       _ -> die "--expected and --stop go together"
     L.writeFile out (encode (maybe decodedValue (\(v, _, _) -> v) checked))
+    mapM_ putStrLn (decodedTerminal decoded)
     putStrLn ("decode: " ++ show (length full - length (decodedMissing decoded)) ++ " of " ++ show (length full)
       ++ " windows from " ++ show (length sources) ++ " captures, " ++ show (length (decodedEvents decoded)) ++ " records, "
       ++ show (length (decodedMissing decoded)) ++ " missing")
+    mapM_ putStrLn (decodedLiveView decoded)
     heapUnexpected <- case checked of
       Just (_, check, heap) -> do
         putStrLn ("expected guards: " ++ show (length (checkUnexpected check)) ++ " unexpected, " ++ show (length (checkOver check)) ++ " over expected")
@@ -79,10 +101,14 @@ main = getArgs >>= \case
         pure (any (maybe False (const True) . heapRowAlert) heap)
       Nothing -> pure False
     when (decodedUnexpected decoded) (putStrLn "task 1's stack low end: touched (UNEXPECTED)")
-    when (decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked) (exitWith (ExitFailure 3))
+    when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked)
+      (exitWith (ExitFailure 3))
   ["expect", decodedPath, route, stop, out] -> do
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'
     entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop decoded)
+    rejected <- either (die . ((decodedPath ++ ": ") ++)) pure (rejectedCalls decoded)
+    mapM_ (\(k, core, n) -> hPutStrLn stderr ("expect: WARNING the emulator capture's core " ++ show core ++ " rejected " ++ show n
+      ++ " normal-operation call(s) at capture " ++ show k ++ "; the expected value stays 0")) [r | r@(_, _, n) <- rejected, n > 0]
     exists <- doesFileExist out
     entries <- if exists then B.readFile out >>= either (die . ((out ++ ": ") ++)) pure . parseExpected else pure []
     B.writeFile out (renderExpected (mergeExpected entry entries))
@@ -92,6 +118,26 @@ main = getArgs >>= \case
     e <- load emulator
     b <- load body
     L.writeFile out (encode (compareRuns e b))
+  ["live-view", planPath, captureDir] -> do
+    plan <- B.readFile planPath >>= either (die . ((planPath ++ ": ") ++)) pure . parsePlan
+    samples <- liveViewPasses plan captureDir
+    when (null samples) (die (captureDir ++ ": no live-view window of " ++ planPath ++ " read"))
+    mapM_ putStrLn
+      [ "live view at pass " ++ show p ++ ": " ++ sampleText s ++ "; " ++ lagText before s
+          ++ maybe "" (\b -> "; " ++ changeText ("pass " ++ show (p - 1) ++ " and this one") b s) before
+          ++ concat ["; " ++ t ++ " since pass " ++ show (p - 1) | Just b <- [before], Just t <- [frameRateText b s]]
+      | (p, s, before) <- zip3 [0 :: Int ..] samples (Nothing : map Just samples) ]
+  "insert-live-view" : inPath : outPath : options -> do
+    plan <- B.readFile inPath >>= either (die . ((inPath ++ ": ") ++)) pure . parsePlan
+    after <- case options of
+      [] -> pure (length plan)
+      ["--after", n] | [(value, "")] <- reads n, value >= 0, value <= length plan -> pure value
+      _ -> die usage
+    when (any (\(_, a, _, _) -> a `elem` map liveAddress liveViewWindows) plan) (die (inPath ++ ": the plan already reads a live-view window"))
+    let rows = [(a, n, p) | (_, a, n, p) <- plan]
+        live = [(liveAddress w, liveBytes w, livePurpose w) | w <- liveViewWindows]
+    B.writeFile outPath (renderRows (take after rows ++ live ++ drop after rows))
+    putStrLn ("insert-live-view: " ++ show (length live) ++ " windows after the first " ++ show after ++ " of " ++ show (length plan))
   _ -> die usage
   where
     planOptions options acc@(scope, resume) = case options of
@@ -114,6 +160,10 @@ main = getArgs >>= \case
     splitOn text = case break (== ',') text of
       (name, _ : rest) -> name : splitOn rest
       (name, []) -> [name]
+    entryOptions options = case options of
+      [] -> Right []
+      "--entry" : name : rest -> (name :) <$> entryOptions rest
+      _ -> Left usage
 
 data DecodeOptions = DecodeOptions
   { optionPass :: Int, optionSites, optionImage, optionExpected, optionStop, optionRoute :: Maybe String }

@@ -3,7 +3,7 @@
 -- `fixture.rs` wrote with the crate's own host writer, laid into synthetic `read-ram` captures.
 module Main (main) where
 
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Aeson (Value (..), eitherDecodeStrict', encode, toJSON)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
@@ -13,7 +13,7 @@ import qualified Data.ByteString.Lazy as L
 import Data.Bits (shiftR, (.&.))
 import Data.Either (isLeft)
 import Data.IORef
-import Data.List (isInfixOf, sortOn)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Vector as V
 import Data.Word (Word32)
@@ -24,6 +24,7 @@ import Replacement.Trace.Compare
 import Replacement.Trace.Decode
 import Replacement.Trace.Expect
 import Replacement.Trace.Plan
+import Replacement.Trace.LiveView
 import System.Directory (createDirectoryIfMissing)
 import System.Environment (getArgs, getEnv)
 import System.Exit (exitFailure)
@@ -57,6 +58,7 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       Flag -> (flagAddress, le32 1)
       Lens "detect-input" -> (0x00828230, B.pack [2, 0, 0, 0])
       Lens _ -> (windowAddress w, B.replicate (windowBytes w) 0)
+      LiveView _ _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       BankRecord -> (0x00aca400, bankBytes)
       HaltRecord "rb_unit_halt_record" -> (0x00bdf8c0, le32 0x4c484252 <> B.replicate 16 0)
       HaltRecord _ -> (windowAddress w, B.replicate (windowBytes w) 0)
@@ -89,6 +91,9 @@ withPowerOff a b byte bytesFor w = case windowRole w of
 isPowerOff :: Role -> Bool
 isPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
 
+isLiveView :: Role -> Bool
+isLiveView role = case role of LiveView _ _ -> True; RootCycles _ -> True; _ -> False
+
 -- | `bytesFor` with the general heap's break word reading `value`.
 withHeap :: Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
 withHeap value bytesFor w
@@ -106,14 +111,16 @@ stackWith :: Int -> Int -> Word32 -> B.ByteString -> B.ByteString
 stackWith from to value stack = B.take (4 * from) stack <> B.concat (replicate (to - from + 1) (le32 value)) <> B.drop (4 * (to + 1)) stack
 
 -- | One pass of a read-ram output directory for the plan `given` (journal indices are positions in
--- it), holding the windows `keep` admits, each with the bytes `bytesFor` gives.
+-- it), holding the windows `keep` admits, each with the bytes `bytesFor` gives. The journal times
+-- every read at 99 ns, the C1 plan's second live-view read (and its Root count) 0.5 s later.
 capturePass :: FilePath -> Int -> [Window] -> (Window -> B.ByteString) -> (Window -> Bool) -> IO ()
 capturePass directory pass given bytesFor keep = do
   createDirectoryIfMissing True (directory </> "ram")
   lines' <- forM [(i, w) | (i, w) <- zip [0 :: Int ..] given, keep w] $ \(i, w) -> do
     let bytes = bytesFor w
+        tick = case windowRole w of LiveView 1 _ -> 500000099; RootCycles 1 -> 500000099; _ -> 99 :: Integer
     B.writeFile (directory </> captureName pass (windowAddress w)) bytes
-    pure (C.pack (show (1 :: Int, "camera" :: String, "99" :: String, "ram-read" :: String,
+    pure (C.pack (show (1 :: Int, "camera" :: String, show tick, "ram-read" :: String,
       "pass=" ++ show pass ++ ";index=" ++ show i ++ ";address=" ++ hex8 (windowAddress w) ++ ";length=" ++ show (windowBytes w)
       ++ ";purpose=" ++ windowPurpose w ++ ";sha256=" ++ S.sha256Hex (S.sha256 bytes)) ++ "\n"))
   B.appendFile (directory </> "journal.v1") (B.concat lines')
@@ -198,7 +205,7 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 913 windows and the minimal plan 145" (length full == 913 && length header == 145)
+  check "the full plan is 937 windows and the minimal plan 169" (length full == 937 && length header == 169)
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
@@ -232,7 +239,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 145
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 169
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -240,8 +247,10 @@ main = do
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
   resume <- either fail pure (resumePlan 60 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 60]
-  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, both cores' first keep-first windows and the boot log, then window 60 on"
-    (identity == filter (< 60) ([1 .. 15] ++ [firstOf HeapBreak] ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, the live-view windows, both cores' first keep-first windows and the boot log, then window 60 on"
+    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record")] ++ [windowIndex w | w <- full, isLiveView (windowRole w)] ++ [firstOf HeapBreak]
+                                ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+      && length [() | w <- resume, isLiveView (windowRole w)] == 2 * length liveViewWindows + 2
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
@@ -280,6 +289,7 @@ main = do
       decodeIn name trace = decodeBytes name (content trace)
       kinds core d = [eventKind e | e <- decodedEvents d, eventCore e == core]
       json = decodedJson
+      operator = "OPERATOR: no further keys, no power switch; if the minimal plan completed, run the full plan once; then take the battery out"
 
   -- The emulator's route, whole.
   emulator <- decodeIn "emulator" emulatorTrace (const True)
@@ -314,7 +324,7 @@ main = do
       [ [Number 0, Number 5, String "saclac-action", Number 0, Number 5, String "0x00f1081c", String "0x00f01c98", String "saclac_m0_action_5"]
       , [Number 0, Number 100, String "saclac-action", Number 3, Number 15, String "0x00f10998", String "0x00f02288", Null]
       , [Number 0, Number 964, String "modal-action", Number 0, Number 3, String "0x00cd7318", String "0x00e07318", Null] ])
-  check "no census call was refused" (field "census_rejected" (field "trace" ej) == toJSON [0, 0 :: Int])
+  check "no normal-operation call was rejected" (field "rejected" (field "trace" ej) == toJSON [0, 0 :: Int])
   fullImaged <- source "emulator-imaged" full [(0, content emulatorTrace, const True)]
   minimalImaged <- source "emulator-minimal" header [(0, content emulatorTrace, const True)]
   case (decodeSources resolution symbols (Just bootedImage) full 0 [fullImaged], decodeSources resolution symbols (Just bootedImage) header 0 [minimalImaged]) of
@@ -337,6 +347,10 @@ main = do
   unmaskedDecode <- decodeIn "unmasked" (setWord 0xe0 3 emulatorTrace) (const True)
   check "core 1's unmasked calls are reported with the race they allow"
     (field "unmasked_calls" (field "trace" (json unmaskedDecode)) == toJSON [0, 3 :: Int] && field "unmasked_note" (field "trace" (json unmaskedDecode)) /= Null)
+  rejectedDecode <- decodeIn "rejected" (setWord 0xe4 2 emulatorTrace) (const True)
+  check "core 1's rejected normal-operation calls are reported with a note"
+    (field "rejected" (field "trace" (json rejectedDecode)) == toJSON [0, 2 :: Int] && field "rejected_note" (field "trace" (json rejectedDecode)) /= Null
+      && field "rejected_note" (field "trace" ej) == Null)
 
   -- The body's run, its panic and shim resolution.
   body <- decodeBytes "body" (contentWith 0x1500 bodyTrace) (const True)
@@ -364,12 +378,12 @@ main = do
       withHalt w
         | windowRole w == HaltRecord "rb_unit_halt_record" = B.take (windowBytes w) haltBytes
         | windowRole w == HaltRecord "rb_unit_terminal" = le32 0x00000100
-        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 0 <> le32 0x00a91230
+        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 0 <> le32 0x400f086c
         | otherwise = contentWith 0x1500 bodyTrace w
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 147
+    (length haltedMinimal == 171
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -381,19 +395,164 @@ main = do
           halt = field "unit_halt" hj
       check "the unit halt record's first halt is the cause and its count what followed"
         (map (`field` halt) ["magic_ok", "halted", "later_halts"] == [Bool True, Bool True, Number 2]
-          && map (`field` field "cause" halt) ["entry", "class", "argument"] == [Number 3, Number 7, String "0x00000055"]
+          && map (`field` field "cause" halt) ["entry", "entry_name", "class", "class_name", "argument"] == [Number 3, String "Tree", Number 7, String "PresenterNode", String "0x00000055"]
           && field "name" (field "function" (field "caller_lr" (field "cause" halt))) == String "kernel_task_create"
-          && String "UNIT HALT: entry 3 class 7 (the cause), 2 later halt(s)" `elem` array (field "alerts" hj))
+          && String "UNIT HALT: entry 3 (Tree) class 7 (PresenterNode) (the cause), 2 later halt(s)" `elem` array (field "alerts" hj))
       check "the terminal word's byte lanes name the cores that ended, and the mark the last task record per core"
         (map (`field` field "terminal" hj) ["word", "terminal_cores"] == [String "0x00000100", toJSON [1 :: Int]]
           && [map (`field` c) ["core", "terminal", "lane", "mark_task_record"] | c <- array (field "cores" (field "terminal" hj))]
-               == [[Number 0, Bool False, Number 0, String "0x00000000"], [Number 1, Bool True, Number 1, String "0x00a91230"]])
+               == [[Number 0, Bool False, Number 0, String "0x00000000"], [Number 1, Bool True, Number 1, String "0x400f086c"]])
+      check "the halt leads the alerts: class, the task from core 1's mark (task 45's record), core and the caller lr as pc, then the panic, the exception and the operator's instruction"
+        (take 1 (array (field "alerts" hj)) == [String "C1 HALTED at stop 0: unit halt class 7 (PresenterNode), task 45, core 1, pc 0x0004d39c"]
+          && take 1 (decodedTerminal d) == ["C1 HALTED at stop 0: unit halt class 7 (PresenterNode), task 45, core 1, pc 0x0004d39c"]
+          && drop 3 (decodedTerminal d) == [operator]
+          && map toJSON (decodedTerminal d) == take (length (decodedTerminal d)) (array (field "alerts" hj)))
+  -- The Q-halt run's read (TerminalEvents 20261210T063605Z-te-c1-halt-q, read at t2): RBHL entry 9
+  -- (HeapBreak), class 10 (HeapCeiling), argument the increment 0x1000, from 0x00ac73a0; core 0's
+  -- lane, core 0's mark task 73's record
+  -- 0x40060ecc. Stop 0 reads before the halt, stop 1 after it.
+  let rbhl ws = B.concat (map le32 (0x4c484252 : ws))
+      qHalt halted w
+        | windowRole w == HaltRecord "rb_unit_halt_record" = rbhl (if halted then [9, 10, 0x1000, 0x00ac73a0, 0] else [0, 0, 0, 0, 0])
+        | windowRole w == HaltRecord "rb_unit_terminal" = le32 (if halted then 1 else 0)
+        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 (if halted then 0x40060ecc else 0) <> le32 0
+        | otherwise = content emulatorTrace w
+      decodeStops name stopSymbols plan stops = do
+        sources <- forM (zip [0 :: Int ..] stops) $ \(k, bytesFor) -> do
+          let directory = scratch </> (name ++ "-" ++ show k)
+          capturePass directory 0 plan bytesFor (const True)
+          either fail pure (matchPlan stopSymbols (renderPlan plan)) >>= readSource directory
+        either (\e -> fail (name ++ ": " ++ e)) pure (decodeSources resolution stopSymbols Nothing plan 0 sources)
+  qHaltRun <- decodeStops "q-halt" haltedSymbols haltedFull [qHalt False, qHalt True]
+  check "a halt first read at stop 1 leads the alerts with C1 HALTED, stop, class, task, core and pc, then the operator's instruction"
+    (decodedTerminal qHaltRun == ["C1 HALTED at stop 1: unit halt class 10 (HeapCeiling), task 73, core 0, pc 0x00ac73a0", operator]
+      && take 2 (array (field "alerts" (json qHaltRun))) == map toJSON (decodedTerminal qHaltRun)
+      && [map (`field` s) ["stop", "halted", "panicked"] | s <- array (field "stops" (field "terminal_events" (json qHaltRun)))]
+           == [[Number 0, Bool False, Bool False], [Number 1, Bool True, Bool False]]
+      && map (`field` field "halted" (field "terminal_events" (json qHaltRun))) ["entry", "entry_name", "class_name", "argument", "task"]
+           == [Number 9, String "HeapBreak", String "HeapCeiling", String "0x00001000", Number 73])
+  check "a read with no halt, panic or exception has no terminal lines"
+    (null (decodedTerminal emulator) && field "operator" (field "terminal_events" ej) == Null)
+  -- Stock's live-view pool (DisplayPlane's emulator reads): HOLD is 5, 2, 1, 1b, 1b, 1b, 1b with
+  -- record 0's buffer 0x43386000 displayed and shadow 0x03386000; ROTATE is 3, 5, 2, 1 over
+  -- records 0-3 and 0xd (rotate-supplied) after, record 1's buffer 0x4342ec00 displayed.
+  let buffers = [0x43386000, 0x4342ec00, 0x434d7800, 0x43580400, 0x43629000, 0x576728a0, 0x5771b4a0]
+      poolOf states = B.concat [B.concat (map le32 [b, s, 0x2d0, 0x1e0, 0, 0]) | (b, s) <- zip buffers states]
+      hold = (poolOf [5, 2, 1, 0x1b, 0x1b, 0x1b, 0x1b], 0x03386000)
+      rotate = (poolOf [3, 5, 2, 1, 0xd, 0xd, 0xd], 0x0342ec00)
+      withLive (pool0, shadow0, reserve0, root0) (pool1, shadow1, reserve1, root1) w = case windowRole w of
+        LiveView sample "pool" -> if sample == 0 then pool0 else pool1
+        LiveView sample "shadow" -> le32 (if sample == 0 then shadow0 else shadow1)
+        LiveView sample "reserve" -> let (refills, completions) = if sample == 0 then reserve0 else reserve1 in le32 refills <> le32 completions
+        LiveView _ _ -> B.replicate (windowBytes w) 0
+        RootCycles sample -> B.replicate (windowBytes w - 4) 0 <> le32 (if sample == 0 then root0 else root1)
+        _ -> content emulatorTrace w
+      sampleOf (pool, shadowWord) = liveSample Nothing (\name -> case name of "pool" -> Just pool; "shadow" -> Just (le32 shadowWord); _ -> Nothing)
+      counted tick (refills, completions) = liveSample tick (\name -> if name == "reserve" then Just (le32 refills <> le32 completions) else Nothing)
+      bounded = "bounded (within the pool's 7 records or not rising): completions keep up"
+      growing = "growing (past the pool's 7 records and rising): completions fall behind the refills (emulator behaviour)"
+      with4 (pool, shadowWord) reserve cycles = (pool, shadowWord, reserve, cycles)
+      cycled cycles reserve = (counted Nothing reserve) { sampleRootCycles = Just cycles }
+      atSixty = "matches upstream's X-M1 body period of 200,000 ticks (60 fps), not the FujiMod pin's 400,000-tick period (30 fps)"
+      neither = "matches neither the FujiMod pin's 400,000-tick period (30 fps) nor upstream's X-M1 body period of 200,000 ticks (60 fps)"
+  check "the live-view frame rate is the refills' advance over the journal's time between reads, with its 12 MHz frame period and the model it matches"
+    (frameRateText (counted (Just 0) (100, 0)) (counted (Just 1000000000) (130, 0))
+        == Just "live-view frame rate: 30.00 fps (\916refills 30 over 1.00 s; implies a frame period of 400000 board ticks at 12 MHz): matches the FujiMod pin's 400,000-tick period (30 fps), not upstream's X-M1 body period of 200,000 ticks (60 fps)"
+      && frameRateText (counted (Just 0) (0xfffffff0, 0)) (counted (Just 500000000) (0x0e, 0))
+        == Just ("live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty)
+      && frameRateText (counted (Just 0) (7, 0)) (counted (Just 1000000000) (7, 0))
+        == Just ("live-view frame rate: 0.00 fps (\916refills 0 over 1.00 s; no frame refilled, so no frame period): " ++ neither)
+      && frameRateText (counted (Just 0) (0, 0)) (counted (Just 1000000000) (45, 0))
+        == Just ("live-view frame rate: 45.00 fps (\916refills 45 over 1.00 s; implies a frame period of 266667 board ticks at 12 MHz): " ++ neither)
+      && frameRateText (counted Nothing (1, 0)) (counted (Just 9) (2, 0)) == Nothing
+      && frameRateText (counted (Just 9) (1, 0)) (counted (Just 9) (2, 0)) == Nothing)
+  check "Root cycles per output frame: the change in Root's cycle count over the change in output completions, across wrapping counters"
+    (cyclesPerFrameText (cycled 1000 (100, 98)) (cycled 1030 (130, 128)) == Just "Root cycles per output frame: 1.00 (30 cycles over 30 completions)"
+      && cyclesPerFrameText (cycled 0xfffffff0 (0, 0xffffffff)) (cycled 0x10 (0, 0x1f)) == Just "Root cycles per output frame: 1.00 (32 cycles over 32 completions)"
+      && cyclesPerFrameText (cycled 1030 (130, 128)) (cycled 1103 (200, 198)) == Just "Root cycles per output frame: 1.04 (73 cycles over 70 completions)"
+      && cyclesPerFrameText (cycled 5 (1, 1)) (cycled 9 (1, 1)) == Just "Root cycles per output frame: no output frame completed (4 cycles over 0 completions)"
+      && cyclesPerFrameText (counted Nothing (1, 1)) (cycled 9 (2, 2)) == Nothing)
+  check "the completion lag is refills less completions, bounded while within the pool's records or not rising, growing once past them and rising"
+    (lagText Nothing (counted Nothing (100, 98)) == "completion lag 2"
+      && lagText (Just (counted (Just 0) (100, 98))) (counted (Just 500000000) (101, 99)) == "completion lag 2 (was 2, change +0 over 0.50 s): " ++ bounded
+      && lagText (Just (counted (Just 0) (5, 3))) (counted (Just 1000000000) (9, 5)) == "completion lag 4 (was 2, change +2 over 1.00 s): " ++ bounded
+      && lagText (Just (counted (Just 0) (100, 90))) (counted (Just 1250000000) (140, 120)) == "completion lag 20 (was 10, change +10 over 1.25 s): " ++ growing
+      && lagText (Just (counted Nothing (140, 120))) (counted Nothing (141, 131)) == "completion lag 10 (was 20, change -10 over ? s): " ++ bounded
+      && lagText Nothing (sampleOf hold) == "completion lag not read")
+  check "the pool's states read as HOLD with the displayed record, ROTATE when no record is free or unused"
+    (fmap poolState (samplePool (sampleOf hold)) == Just (Hold 0) && fmap poolState (samplePool (sampleOf rotate)) == Just Rotate
+      && sampleText (sampleOf hold) == "pool in HOLD (record 0 displayed, free/unused record present), displayed buffer 0x43386000, states 5 2 1 1b 1b 1b 1b"
+      && sampleText (sampleOf rotate) == "pool in ROTATE (no free record: output stalled), displayed buffer 0x4342ec00, states 3 5 2 1 d d d")
+  liveRun <- decodeStops "live-view" symbols full
+    [ withLive (with4 hold (100, 98) 1000) (with4 hold (130, 128) 1030)
+    , withLive (with4 hold (200, 198) 1103) (with4 rotate (230, 210) 1127) ]
+  check "each stop prints the pool in words, its completion lag, whether the displayed record or shadow changed, and Root's cycles per output frame, between its two samples and since the stop before"
+    (decodedLiveView liveRun ==
+      [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; completion lag 2 (was 2, change +0 over 0.50 s): " ++ bounded
+          ++ "; displayed record and main-plane shadow unchanged between the capture's two samples"
+          ++ "; live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty ++ " between the capture's two reads"
+          ++ "; Root cycles per output frame: 1.00 (30 cycles over 30 completions) between the capture's two reads"
+      , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
+          ++ "; changed between the capture's two samples: displayed record 0 (0x43386000) -> 1 (0x4342ec00), shadow 0x03386000 -> 0x0342ec00"
+          ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one"
+          ++ "; live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty ++ " between the capture's two reads"
+          ++ "; Root cycles per output frame: 2.00 (24 cycles over 12 completions) between the capture's two reads"
+          ++ "; Root cycles per output frame: 1.04 (73 cycles over 70 completions) between stop 0 and this one"
+      , rootCyclesNote ]
+      && [field "state" (field "second_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [String "HOLD", String "ROTATE"]
+      && [field "root_cycles" (field "first_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [Number 1000, Number 1103]
+      && null (decodedTerminal liveRun))
+  -- LW1R captures: the same pool and shadow per pass, read under two plan orders (live view last,
+  -- as lens-words-3, and after the first three lens windows, as lens-words-4), give the same passes.
+  let lw1rDir = scratch </> "lw1r"
+      lensRows = [(0x009504d4, 4, "lens word bf54"), (0x00950508, 4, "lens word bf88"), (0x00828230, 4, "detect row"), (0x009504dc, 4, "frame flag")]
+      liveRows = [(liveAddress w, liveBytes w, livePurpose w) | w <- liveViewWindows]
+      asPlan planRows = [(i, a, n, p) | (i, (a, n, p)) <- zip [0 ..] planRows]
+  createDirectoryIfMissing True (lw1rDir </> "ram")
+  forM_ (zip3 [0 :: Int ..] [hold, rotate] [(100, 98), (140, 120)]) $ \(pass, (pool, shadowWord), (refills, completions)) -> do
+    B.writeFile (lw1rDir </> captureName pass 0x016fed28) pool
+    B.writeFile (lw1rDir </> captureName pass 0x0096bb9c) (le32 shadowWord)
+    B.writeFile (lw1rDir </> captureName pass 0x01703080) (le32 refills <> le32 completions)
+  -- The transport's journal times the counter window: 0.5 s between the passes.
+  B.writeFile (lw1rDir </> "journal.v1") (C.pack (unlines
+    [ show (1 :: Int, "camera" :: String, show tick, "ram-read" :: String, "pass=" ++ show pass ++ ";index=5;address=0x01703080;length=8;purpose=reserve;sha256=00")
+    | (pass, tick) <- [(0 :: Int, 1000000000 :: Integer), (1, 1500000000)] ]))
+  lastOrder <- liveViewPasses (asPlan (lensRows ++ liveRows)) lw1rDir
+  earlyOrder <- liveViewPasses (asPlan (take 3 lensRows ++ liveRows ++ drop 3 lensRows)) lw1rDir
+  check "an LW1R capture's live-view windows are found by address: first or last in the plan, the same passes"
+    (map sampleText lastOrder == map sampleText earlyOrder && map sampleText earlyOrder == map (sampleText . sampleOf) [hold, rotate])
+  check "an LW1R capture's completion lag is timed from the journal between passes"
+    (case earlyOrder of
+       [p0, p1] -> lagText Nothing p0 == "completion lag 2" && lagText (Just p0) p1 == "completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
+         && frameRateText p0 p1 == Just ("live-view frame rate: 80.00 fps (\916refills 40 over 0.50 s; implies a frame period of 150000 board ticks at 12 MHz): " ++ neither)
+       _ -> False)
+  -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no
+  -- trace panic record: the plan reads it after the terminal mark, every resume plan too.
+  let panicSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols]
+                             ++ [(0x00be0000, 4, "rb_unit_terminal"), (0x00be0004, 8, "rb_unit_terminal_mark"), (0x00be000c, 0x18, "rb_unit_panic_record")])
+      bankPanicked w
+        | windowRole w == HaltRecord "rb_unit_panic_record" = B.concat (map le32 [0x4e504252, 0x00b01234, 77, 5, 0x00ac1500, 0])
+        | windowRole w == HaltRecord "rb_unit_terminal" = le32 1
+        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 0x4006083d <> le32 0
+        | otherwise = qHalt False w
+  panicFull <- either fail pure (planWindows PlanFull panicSymbols)
+  panicResume <- either fail pure (resumePlan 60 panicFull)
+  check "the plan reads the bank's panic record after the terminal mark, and a resume plan reads the terminal windows"
+    ([windowRole w | w <- take 4 (drop 16 panicFull)]
+        == map HaltRecord ["rb_unit_terminal", "rb_unit_terminal_mark", "rb_unit_panic_record", "rb_unit_halt_record"]
+      && all (\name -> any ((== HaltRecord name) . windowRole) panicResume) ["rb_unit_terminal", "rb_unit_terminal_mark", "rb_unit_panic_record", "rb_unit_halt_record"])
+  bankPanic <- decodeStops "bank-panic" panicSymbols panicFull [bankPanicked]
+  check "a bank panic record and a panic mark lead the alerts with C1 PANIC, core, task, and the record's location when no pc is kept"
+    (decodedTerminal bankPanic == ["C1 PANIC at stop 0: core 0, task 43, pc ? (bank panic record: location 0x00b01234)", operator])
   check "storage untrusted is reported with the first refusal and an alert"
     (field "set" (field "storage_untrusted" bj) == Bool True
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
            == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
       && [a | a <- array (field "alerts" bj), a == String "STORAGE UNTRUSTED on core 0: NAND issuer refusal(s), the session ended"] /= []
-      && length (array (field "alerts" bj)) == 4
+      && length (array (field "alerts" bj)) == 6
+      && take 1 (map toJSON (decodedTerminal body)) == take 1 (array (field "alerts" bj))
+      && [isPrefixOf "C1 PANIC at stop 0: core 0, task " a && isSuffixOf ", pc 0x00acc000" a | a <- take 1 (decodedTerminal body)] == [True]
+      && drop 1 (decodedTerminal body) == ["CPU EXCEPTION on core 1: data-abort at pc 0x00acd000 (2 in all)", operator]
       && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
   check "a budgeted site reports every refusal counted and the ring budget hit"
     ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
@@ -425,6 +584,11 @@ main = do
   check "expect lists every refusal site that fired, per core, with its count"
     (siteRows expected == [(0, "0x0385", False, 12), (0, "0x0390", False, 1), (0, "0x0701", False, 1), (1, "0x0000", True, 2)]
       && expectedHeapBreak expected == Just 0x00a00000)
+  check "expect records zero rejected calls as the expected value, and a file without it reads as zero"
+    (expectedRejected expected == 0
+      && map (field "rejected") (array (field "expected" (either (const Null) id (eitherDecodeStrict' (renderExpected [expected]))))) == [Number 0]
+      && parseExpected "{\"expected\":[{\"route\":\"r\",\"stop\":\"s\",\"cores\":[]}]}"
+           == Right [expected { expectedRoute = "r", expectedStop = "s", expectedSites = [], expectedHeapBreak = Nothing }])
   check "an expected file round-trips, merges by route and stop, and selects by stop"
     (parseExpected (renderExpected [expected]) == Right [expected]
       && map expectedRoute (mergeExpected expected { expectedSites = [] } [expected, expected { expectedRoute = "route-b" }]) == ["route-b", "route-a"]
@@ -454,6 +618,37 @@ main = do
   check "a full refusal area is UNEXPECTED even when every site is expected"
     (map what (unexpectedOf expected fullArea) == [[String "refusal-area-full", Number 0, Null, Null, Number 3]]
       && maybe False guardUnexpected (checked expected fullArea))
+  rejectedBody <- decodeBytes "expected-rejected" (contentWith 0x1500 (setWord 0xe4 2 bodyTrace)) (const True)
+  check "a core's nonzero rejected count is UNEXPECTED with the core and count, and raises an alert"
+    (map (\u -> map (`field` u) ["what", "core", "count", "expected", "first_stop"]) (unexpectedOf expected rejectedBody)
+        == [[String "rejected", Number 1, Number 2, Number 0, Number 0]]
+      && maybe False guardUnexpected (checked expected rejectedBody)
+      && String "UNEXPECTED at stop menu: core 1 rejected 2 normal-operation call(s) for out-of-range arguments (expected 0), first at capture 0"
+           `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected rejectedBody)) (json rejectedBody)))
+      && fmap (\c -> null [() | u <- checkUnexpected c, field "what" u == String "rejected"]) (checked expected body) == Just True)
+  -- The FIFO-control guard 0x0397 (counter 435): core 0's refusal slot 6 holds its RetainedEnter
+  -- (0x0064c5e0, the contaminated local `value`) by task 43, committed 7; counter `n`. 0xfff87351
+  -- is the Q-halt run's value: 0xfff84040 (channel 1's base) | 0x3311.
+  let fifoTrace value n = foldr (\(at, v) t -> setWord at v t) bodyTrace
+        [(slot6, 0x210), (slot6 + 4, 0x0397 + 1 * 0x10000 + 43 * 0x1000000), (slot6 + 8, 0x0064c5e0), (slot6 + 12, value), (0xbc, 7), (0x68f0, 7), (0x2940 + 4 * 435, n)]
+      fifoUnexpected d = [u | u <- maybe [] checkUnexpected (checked expected d), field "site" u == String "0x0397"]
+  fifoRuns <- forM [(0xfff87351, 1), (0xfff87351, 5000), (0x60003353, 1)] $ \(value, n) ->
+    decodeBytes ("fifo-" ++ hex8 value ++ "-" ++ show n) (contentWith 0x1500 (fifoTrace value n)) (const True)
+  let fifoAlerts d = [a | a <- array (field "alerts" (json d)), "FIFO-control" `isInfixOf` show a]
+      fifoHead n = "FIFO-control guard fired " ++ show (n :: Int) ++ " time(s), each storing stock's clean value; expected on a body session: many firings"
+        ++ " (emulator: about 1 per 7,200 stores; the panel link stores continuously); the ring keeps the first 8 records per core, the count continues; channel and caller not recorded"
+  check "the decoder reports the FIFO-control guard's count and, per kept firing, the task and the value, channel and caller not recorded"
+    (map (field "count" . field "fifo_control" . json) fifoRuns == map Number [1, 5000, 1]
+      && concatMap fifoAlerts (take 1 fifoRuns)
+           == [toJSON (fifoHead 1 ++ "; task 43 value 0xfff87351 (residue looks like channel 1 base 0xfff84040, inferred): stock's interrupt window on the body")]
+      && [map (`field` f) ["task", "value", "channel", "caller"] | d <- take 1 fifoRuns, f <- array (field "firings" (field "fifo_control" (json d)))]
+           == [[Number 43, String "0xfff87351", String "not recorded", String "not recorded"]]
+      && field "count" (field "fifo_control" bj) == Number 0 && null (fifoAlerts body))
+  check "a value whose upper bits match no channel base gets no channel reading"
+    (concatMap fifoAlerts (drop 2 fifoRuns)
+       == [toJSON (fifoHead 1 ++ "; task 43 value 0x60003353: stock's interrupt window on the body")])
+  check "0, 1 and 5,000 FIFO-control firings are all clean: never an unexpected site, never a count limit"
+    (all (\d -> null (fifoUnexpected d) && maybe False (not . guardUnexpected) (checked expected d)) (body : fifoRuns))
 
   -- The heap break against the emulator's, per named stop: image base 0x00aca400 (the fixed body
   -- at 0x00aca420 less its 32-byte record), the emulator's break 0x00a00000 at route stop menu.
@@ -580,9 +775,12 @@ main = do
   check "the wrapping ring keeps the newest records the read can trust" (wrapping == [(i, 383 + fromIntegral i) | i <- [46 .. 300]])
   check "the gap counts the wrapping records lost" ([(gapCore g, gapKeepFull g, gapWrappingLost g) | g <- decodedGaps overflow, gapCore g == 1] == [(1, True, 46)])
 
-  -- Two attaches of one boot: the first stops at window 60, the second reads the resume plan.
-  first <- source "attach-1" full [(0, content overflowTrace, (< 60) . windowIndex)]
-  second <- source "attach-2" resume [(0, content overflowTrace, const True)]
+  -- Two attaches of one boot: the first stops a few windows into core 0's keep-first ring, the
+  -- second reads the resume plan from there.
+  let cut = firstOf (KeepFirst 0) + 4
+  resumeAtCut <- either fail pure (resumePlan cut full)
+  first <- source "attach-1" full [(0, content overflowTrace, (< cut) . windowIndex)]
+  second <- source "attach-2" resumeAtCut [(0, content overflowTrace, const True)]
   let strip d = [(eventCore e, eventRing e, eventIndex e, eventWords e, eventTrusted e) | e <- decodedEvents d]
   case decodeWith [first, second] of
     Left e -> check ("two attaches of one boot merge: " ++ e) False
@@ -590,13 +788,13 @@ main = do
       check "two attaches of one boot merge into the whole capture's records"
         (null (decodedMissing mergedDecode) && strip mergedDecode == strip overflow)
       check "each window names the latest capture that read it"
-        (M.toList (decodedSources mergedDecode) == [(i, if i < 60 && i `notElem` identity then 0 else 1) | i <- [0 .. length full - 1]])
+        (M.toList (decodedSources mergedDecode) == [(i, if i < cut && i `notElem` [windowIndex w | w <- resumeAtCut] then 0 else 1) | i <- [0 .. length full - 1]])
       check "the merge states what tied the captures to one boot"
         (any (("initialisation record" `isInfixOf`) . show) (array (field "same_boot" (json mergedDecode))))
-  otherBoot <- source "attach-other-boot" resume [(0, content emulatorTrace, const True)]
+  otherBoot <- source "attach-other-boot" resumeAtCut [(0, content emulatorTrace, const True)]
   check "captures of different boots are refused"
     (either ("different images or boots" `isInfixOf`) (const False) (decodeWith [first, otherBoot]))
-  headless <- source "attach-headless" resume [(0, content overflowTrace, (/= TraceHead) . windowRole)]
+  headless <- source "attach-headless" resumeAtCut [(0, content overflowTrace, (/= TraceHead) . windowRole)]
   check "a capture without the trace header cannot be merged"
     (either ("cannot be tied" `isInfixOf`) (const False) (decodeWith [first, headless]))
 

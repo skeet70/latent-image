@@ -243,7 +243,7 @@ fn the_serialized_bytes_follow_the_structure_layout() {
     assert_eq!([offset_of!(Core, wrap), offset_of!(Core, counters)], [KEEP_FIRST * 16, (KEEP_FIRST + WRAPPING) * 16]);
     assert_eq!([COUNTER_OFFSET, CORE_STRIDE], [offset_of!(Core, counters) as u32, size_of::<Core>() as u32]);
     assert_eq!([offset_of!(Header, init_clock), offset_of!(Header, census_offset), offset_of!(Xm1Trace, census)], [0x74, 0x78, CENSUS_OFFSET as usize]);
-    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, census_rejected), COUNTER_OFFSET), (222, 0x6f00, 0x24, 0x2800));
+    assert_eq!((CENSUS_WORDS, size_of::<Xm1Trace>(), offset_of!(Status, rejected), COUNTER_OFFSET), (222, 0x6f00, 0x24, 0x2800));
     assert_eq!([offset_of!(Xm1Trace, exception), offset_of!(ExceptionRecord, hook), size_of::<ExceptionRecord>()], [0x6830, 0x30, 0x40]);
     assert_eq!([offset_of!(Xm1Trace, marks), size_of::<StackMark>()], [0x68b0, 0x10]);
     assert_eq!(
@@ -317,7 +317,38 @@ fn the_census_sets_bits_per_core_and_counts_refusals() {
     trace.dispatched(0, CensusSet::Modal, 2, 6);
     assert!(trace.censused(0, 53) && !trace.censused(1, 53) && trace.censused(1, 961 + 111 + 5) && !trace.censused(0, 961 + 111 + 5));
     assert_eq!(trace.census[0].iter().map(|w| w.load(Ordering::Relaxed).count_ones()).sum::<u32>(), 1);
-    assert_eq!((trace.census_rejected(0), trace.census_rejected(1)), (1, 0));
+    assert_eq!((trace.rejected(0), trace.rejected(1)), (1, 0));
+}
+
+#[test]
+fn out_of_range_arguments_are_dropped_and_counted_never_a_panic() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.initialize(&setup());
+    // Machine and controller ids past every table, and entries past a table's count.
+    for (set, table, index) in [
+        (CensusSet::SaclacAction, 37, 0),
+        (CensusSet::SaclacAction, u16::MAX, u16::MAX),
+        (CensusSet::SaclacSecond, 37, 0),
+        (CensusSet::SaclacSecond, 0, 2),
+        (CensusSet::Modal, 174, 0),
+        (CensusSet::Modal, 0, 106),
+    ] {
+        trace.dispatched(0, set, table, index);
+    }
+    assert_eq!(trace.census[0].iter().map(|w| w.load(Ordering::Relaxed)).sum::<u32>(), 0);
+    // A counter index past the table, and record kinds 0 and 14.
+    trace.count(0, COUNTERS as u16);
+    trace.count(0, u16::MAX);
+    let before = entries(&trace, 0).len();
+    assert_eq!(trace.record(0, Record { clock: 1, site: 1, kind: 0, context: 43, words: [0, 0] }), None);
+    assert_eq!(trace.record(0, Record { clock: 2, site: 1, kind: 14, context: 43, words: [0, 0] }), None);
+    assert_eq!(entries(&trace, 0).len(), before);
+    assert_eq!((trace.rejected(0), trace.rejected(1)), (10, 0));
+    // In range, all still land.
+    trace.dispatched(0, CensusSet::Modal, 173, 14);
+    trace.count(0, (COUNTERS - 1) as u16);
+    assert!(trace.record(0, record(3, 1, Kind::PeerPost, 43, 0)).is_some());
+    assert!(trace.censused(0, CENSUS_BITS - 1) && trace.counter(0, (COUNTERS - 1) as u16) == Some(1) && trace.rejected(0) == 10);
 }
 
 #[test]

@@ -507,8 +507,9 @@ struct Status {
     /// Entry-point calls whose interrupt masking may not have taken (User mode); their writes can
     /// race this core's interrupt handlers.
     unmasked_calls: AtomicU32,
-    /// Census calls naming no table entry (`census_bit` refused them).
-    census_rejected: AtomicU32,
+    /// Normal-operation calls dropped for out-of-range arguments: census entries no table has
+    /// (`census_bit` refused them), counter indices past the table, record kinds outside 1..=13.
+    rejected: AtomicU32,
     /// NAND issuer-level refusals on this core (`storage_untrusted`); nonzero ends the session. The
     /// first one's site, command word, detail word and clock follow.
     storage_untrusted: AtomicU32,
@@ -646,7 +647,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
             panics: AtomicU32::new(0),
             pre_init_dropped: AtomicU32::new(0),
             unmasked_calls: AtomicU32::new(0),
-            census_rejected: AtomicU32::new(0),
+            rejected: AtomicU32::new(0),
             storage_untrusted: AtomicU32::new(0),
             storage_site: AtomicU32::new(0),
             storage_command: AtomicU32::new(0),
@@ -767,10 +768,13 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         Placement::Wrapping(index)
     }
 
-    /// Adds one to `core`'s counter `index`, saturating; an index past the table is ignored.
+    /// Adds one to `core`'s counter `index`, saturating; an index past the table is dropped and
+    /// counted in `rejected`.
     pub fn count(&self, core: usize, index: u16) {
-        if let Some(counter) = self.cores[core % CORES].counters.get(index as usize) {
-            saturating_increment(counter);
+        let core = core % CORES;
+        match self.cores[core].counters.get(index as usize) {
+            Some(counter) => saturating_increment(counter),
+            None => saturating_increment(&self.status[core].rejected),
         }
     }
 
@@ -784,23 +788,21 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
     pub fn unmasked_calls(&self, core: usize) -> u32 { self.status[core % CORES].unmasked_calls.load(Ordering::Relaxed) }
 
     /// Sets `core`'s census bit for entry `index` of `table` in `set`; an entry the table does not
-    /// have is counted in `census_rejected` instead.
+    /// have is dropped and counted in `rejected`.
     pub fn dispatched(&self, core: usize, set: CensusSet, table: u16, index: u16) {
         let core = core % CORES;
-        match census_bit(set, table, index) {
-            Some(bit) => {
-                let cell = &self.census[core][bit as usize / 32];
-                cell.store(cell.load(Ordering::Relaxed) | 1 << (bit % 32), Ordering::Relaxed);
-            }
-            None => saturating_increment(&self.status[core].census_rejected),
+        match census_bit(set, table, index).and_then(|bit| self.census[core].get(bit as usize / 32).map(|cell| (bit, cell))) {
+            Some((bit, cell)) => cell.store(cell.load(Ordering::Relaxed) | 1 << (bit % 32), Ordering::Relaxed),
+            None => saturating_increment(&self.status[core].rejected),
         }
     }
 
     pub fn censused(&self, core: usize, bit: u16) -> bool {
-        bit < CENSUS_BITS && self.census[core % CORES][bit as usize / 32].load(Ordering::Relaxed) & 1 << (bit % 32) != 0
+        self.census[core % CORES].get(bit as usize / 32).is_some_and(|cell| bit < CENSUS_BITS && cell.load(Ordering::Relaxed) & 1 << (bit % 32) != 0)
     }
 
-    pub fn census_rejected(&self, core: usize) -> u32 { self.status[core % CORES].census_rejected.load(Ordering::Relaxed) }
+    /// `core`'s normal-operation calls dropped for out-of-range arguments.
+    pub fn rejected(&self, core: usize) -> u32 { self.status[core % CORES].rejected.load(Ordering::Relaxed) }
 
     /// Records a NAND issuer-level refusal on `core`: the first one's site, words and clock go to the
     /// status block (count last); each goes to the refusal area within its site's budget, the first
@@ -840,12 +842,17 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         records.iter().fold(None, |_, record| Some(self.write(core, *record)))
     }
 
-    /// Writes one record to `core`'s rings and, when its kind is refusal class, to its refusal area.
-    pub fn record(&self, core: usize, record: Record) -> Placement {
+    /// Writes one record to `core`'s rings and, when its kind is refusal class, to its refusal area;
+    /// a kind outside 1..=13 is dropped and counted in `rejected`.
+    pub fn record(&self, core: usize, record: Record) -> Option<Placement> {
+        if Kind::from_byte(record.kind & 0x7f).is_none() {
+            saturating_increment(&self.status[core % CORES].rejected);
+            return None;
+        }
         if refusal_class(record.kind) {
             self.keep_refusals(core, core::slice::from_ref(&record));
         }
-        self.write(core, record)
+        Some(self.write(core, record))
     }
 
     /// Keeps `records` in `core`'s refusal area, keep-first: each while its site (exception records
@@ -1116,7 +1123,7 @@ impl<const K: usize, const W: usize, const C: usize> Trace<K, W, C> {
         for s in &self.status {
             for cell in [
                 &s.keep_claimed, &s.keep_committed, &s.keep_dropped, &s.wrap_written, &s.wrap_active, &s.milestones,
-                &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.census_rejected, &s.storage_untrusted,
+                &s.panics, &s.pre_init_dropped, &s.unmasked_calls, &s.rejected, &s.storage_untrusted,
                 &s.storage_site, &s.storage_command, &s.storage_detail, &s.storage_clock, &s.refusal_committed,
             ] {
                 put(&word(cell));
