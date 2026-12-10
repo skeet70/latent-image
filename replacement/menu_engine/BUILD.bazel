@@ -2,6 +2,7 @@ load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
 
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//replacement/toolchain:rust.bzl", "xm1_rust_rlib")
+load(":park_controls.bzl", "PARK_CONTROLS")
 
 filegroup(
     name = "module",
@@ -117,6 +118,47 @@ xm1_rust_rlib(
         "//replacement/saclac:__pkg__",
     ],
 )
+
+# The fixed-bank adapter of each `-park-control-NAME` bank (park_controls.bzl). Controls; never ship.
+[
+    xm1_rust_rlib(
+        name = "adapter-fixed-bank-park-control-" + control,
+        src = "adapter/mod.rs",
+        crate_name = "menu_engine_adapter",
+        out = "fixed-bank-park-control-%s/libmenu_engine_adapter.rlib" % control,
+        data = [
+            ":adapter-sources",
+            ":module",
+            "//replacement/bank/tables:stock/menu-records.rs",
+            "//replacement/bank/tables:stock/menu-tree.rs",
+        ],
+        env = {
+            "RB_MENU_ENGINE_RECORDS": "$$PWD/$(location //replacement/bank/tables:stock/menu-records.rs)",
+            "RB_MENU_ENGINE_TREE": "$$PWD/$(location //replacement/bank/tables:stock/menu-tree.rs)",
+        },
+        rlib_deps = {
+            "menu_engine": ":arm",
+            "owned_menu": "//replacement/owned_menu:arm",
+            "xm1_kernel": "//replacement/kernel:arm",
+            "xm1_property_service": "//replacement/property_service:property-service-fixed-bank",
+            "xm1_settings_storage_core": "//replacement/settings_storage:property-core",
+        },
+        rustc_flags = [
+            "-C",
+            "target-feature=+strict-align",
+            "--cfg",
+            "rb_fixed_bank",
+        ] + [flag for cfg in cfgs for flag in ["--cfg", cfg]] + [
+            "-C",
+            "llvm-args=-min-jump-table-entries=4096",
+        ],
+        visibility = [
+            "//replacement/render_adapter:__pkg__",
+            "//replacement/saclac:__pkg__",
+        ],
+    )
+    for control, cfgs in PARK_CONTROLS.items()
+]
 
 filegroup(
     name = "adapter-sources",

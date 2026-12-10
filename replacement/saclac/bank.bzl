@@ -8,6 +8,7 @@ and the fixed-image layout variant (`replacement/fixed_image/layout.bzl`) the im
 
 load("//replacement/file_service:controls.bzl", "FILE_SERVICE_CONTROLS")
 load("//replacement/toolchain:c1.bzl", "C1_CFG", "C1_FLAVOURS", "C1_TRACE", "c1_label")
+load("//replacement/menu_engine:park_controls.bzl", "PARK_CONTROLS")
 
 _DISPATCH = "xm1_saclac_dispatch_entry"
 _DRIVER = "xm1_saclac_driver_entry"
@@ -39,8 +40,8 @@ BANK_ARM_DEPS = {
 
 BANK_ARM_SEARCH_DEPS = [
     "//replacement/calibration_core:libxm1_calibration_core",
-    "//replacement/power_lifecycle:arm-core",
-    "//replacement/vendor_protocol:core-arm",
+    "//replacement/power_lifecycle:arm-core-fixed-bank",
+    "//replacement/vendor_protocol:core-arm-fixed-bank",
     "//replacement/saclac/root/search_bindings:bindings",
     "//replacement/shot_sequence:shot-sequence",
     "//replacement/saclac/focus_search:focus-search",
@@ -56,12 +57,12 @@ BANK_ARM_SEARCH_DEPS = [
     "//replacement/saclac/profile_geometry:profile_geometry",
     "//replacement/saclac/profile_records:profile_records",
     "//replacement/saclac/shared:shared",
-    "//replacement/settings_storage:record-store-guest-rlib",
+    "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
     "//replacement/settings_storage:property-core",
     "//replacement/settings_storage:area3-validator-arm-rlib",
-    "//replacement/power_lifecycle:services-arm",
+    "//replacement/power_lifecycle:services-arm-fixed-bank",
     "//replacement/callback_core:arm",
-    "//replacement/vendor_protocol:settings-core-arm",
+    "//replacement/vendor_protocol:settings-core-arm-fixed-bank",
     "//replacement/vendor_protocol:arm/libxm1_wireless_crypto.rlib",
     "//replacement/lens_transport:libxm1_lens_transport",
     "//replacement/rtos_own_first:libxm1_rtos_own_first",
@@ -354,6 +355,31 @@ BANK_VARIANTS = dict(
         # The Root judge's control for C1, as `-wrong-driver-store` is base's: the driver's
         # store defect on top of -c1. Never ships.
         ("-c1-wrong-driver-store", _c1(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
+        # The terminal-event controls (never shipped): Root's task (43) panics, or takes a CPU fault
+        # through stock's exception dispatcher and C1's hook with stock's resume gate clear, on its
+        # first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; the scanout commit interrupt
+        # panics at its first commit from that tick; a core-1 task panics at its first `Kernel::context`
+        # query from that tick.
+        ("-c1-panic-task", _c1(cfgs = ["xm1_c1_panic_task"])),
+        ("-c1-panic-handler", _c1(flavour = "-c1-panic-handler")),
+        ("-c1-panic-core1-task", _c1(flavour = "-c1-panic-core1-task")),
+        ("-c1-fault", _c1(cfgs = ["xm1_c1_fault_control"])),
+        # The unit halt's heap-ceiling park control: the halt inside stock malloc's allocator lock under a ceiling
+        # lowered to the C1 candidate's image base.
+        ("-park-control-heap-ceiling", _variant(cfgs = ["saclac_park_control_heap_ceiling"])),
+    ] + [
+        # The unit halt's park controls over the engine adapter (menu_engine/park_controls.bzl).
+        ("-park-control-" + control, _variant(
+            deps = dict(
+                {
+                    "menu_engine_adapter": "//replacement/menu_engine:adapter-fixed-bank-park-control-" + control,
+                    "render_adapter": "//replacement/render_adapter:arm-frame-fixed-bank-park-control-" + control,
+                },
+                **({"xm1_rtos_objects_bank_a": "//replacement/rtos_objects:objects-bank-a-handler-panic"} if control == "handler-panic" else {})
+            ),
+            testonly = control == "handler-panic",
+        ))
+        for control in PARK_CONTROLS
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(
             deps = {"xm1_file_service": "//replacement/file_service:arm-control-" + control.replace("_", "-")},

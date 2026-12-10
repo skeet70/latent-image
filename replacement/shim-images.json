@@ -298,7 +298,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "1bd07ff502a5c9517f21ac12c4c28047ef21ebed392669002030a3abb013bc6a"
+      "expected_sha256": "62a266ca1419b4adf1b3b79831ad39c4ac16d9d389b81e08665dceceb7c95e10"
     },
     {
       "id": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -377,7 +377,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "9b733ff1fa06af6fe67015345a5ffe2a40e31d809412a0359ac3f4c433b6929c"
+      "expected_sha256": "c2bb4fb450edef85806e45ac4422c43305f5f3b3f6a19aeb82acc3e419ecb4d5"
     },
     {
       "id": "//replacement/abi:pilot-image",
@@ -1948,11 +1948,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "88dde965b525d4750d5546655700f5090ca883f4564a9f52e2f9b0d13b6c45f5",
+      "expected_sha256": "a8c65480c7c7c8777bbf77812e9dd41d7ce3cdf7bf83adc573737d53b01477f6",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-a.bin",
-          "sha256": "c0293ad635771540896c8944a3c8092adcd9855d51b304bb6480427521f27a61"
+          "sha256": "2967f76337f2d3ec0de61e95c5f055ee05db1200bd850fd5eb941defaee80d80"
         }
       ]
     },
@@ -2010,11 +2010,11 @@
         "xm1_semaphore_stock_wait_enqueue_timed",
         "xm1_semaphore_stock_wait_release"
       ],
-      "expected_sha256": "0907ce2d348aa168b45709a72aad22b7883a8ceb6f0177964f7948267451b01f",
+      "expected_sha256": "81a9609b5f5576fed19203b5071152266877814afcdef9269b9d641b18bf5a41",
       "qualified_artifacts": [
         {
           "path": "replacement/rtos_platform/platform-b.bin",
-          "sha256": "c2f193dcf0ca95befbb05aa6d7802ff08164b66791da7ed2b3fd41cbc04e279b"
+          "sha256": "8901d3d9fa5f79b932d263796349c843425d786afcccd256576eb7fe056b94e4"
         }
       ]
     },
@@ -2233,7 +2233,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "664db2e8fe15f791affa72e6a41c67f8c833d0774d1b9b8737dee4ef6fcd6ff6"
+      "expected_sha256": "b93f9e311772c743688775e7d38afa01eaf2912c32f13de97a0e5ad023e8dda0"
     },
     {
       "id": "//replacement/save:save-owned",

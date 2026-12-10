@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # stage-c1.sh SUFFIX: stages saclac-image$SUFFIX (-c1, its completeness control -c1-control,
-# -c1-lens-detect, the issuer-only persistence-lock control -c1-guard-issuers or the Root judge's
-# control -c1-wrong-driver-store) as the
+# -c1-lens-detect, the issuer-only persistence-lock control -c1-guard-issuers, the Root judge's
+# control -c1-wrong-driver-store or the terminal-event controls -c1-panic-task, -c1-panic-handler,
+# -c1-panic-core1-task and -c1-fault) as the
 # base bank is staged (stage-saclac, stage-platform with its own loader pair, stage-fixed-image),
 # using the stagers and first stage `//replacement/saclac:c1-stage-inputs` builds under the c1
 # layout, after the base bank's stack gates over the C1 image (bank entries in bank-stack.txt;
@@ -9,7 +10,7 @@
 # checkout root under run-output exec (c1-restage.sh does, then swaps the set in); the staged files
 # are kept as inputs/c1$SUFFIX.next and the receipts written to $XM1_RUN_RESULT.
 set -euo pipefail
-suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-guard-issuers|-c1-wrong-driver-store|-c1-fifo-forced}
+suffix=${1:?usage: stage-c1.sh -c1|-c1-control|-c1-lens-detect|-c1-guard-issuers|-c1-wrong-driver-store|-c1-fifo-forced|-c1-panic-task|-c1-panic-handler|-c1-panic-core1-task|-c1-fault}
 : "${XM1_RUN_WORK:?run under run-output exec}" "${XM1_RUN_RESULT:?run under run-output exec}"
 export TMPDIR="$XM1_RUN_WORK"
 host-build build --lockfile_mode=error //host/firmware:build-first-stage //host/firmware:rebuild-update //lz:lz-encode //lz:fflzd \

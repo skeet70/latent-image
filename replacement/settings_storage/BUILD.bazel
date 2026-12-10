@@ -90,6 +90,22 @@ genrule(
     cmd = "$(location @lab_xm1_rust//:bin/rustc) --crate-name=record_store --edition=2021 --crate-type=rlib " + _ARM_FLAGS + " --cfg 'feature=\"guest\"' --cfg 'feature=\"control-unlock-before-copy\"' $(location //replacement/record_store:src/lib.rs) -o $@",
     tools = ["@lab_xm1_rust//:bin/rustc"],
 )
+
+# The fixed bank's record_store: its panic handler enters the unit's terminal path (`rb_unit_panic_enter`,
+# `rb_unit_panic`, menu_engine/adapter/entry.S). Every crate of the bank that names record_store links this one.
+xm1_rust_rlib_genrule(
+    name = "record-store-guest-rlib-fixed-bank",
+    srcs = [
+        "//replacement/record_store:src/lib.rs",
+        "//replacement/record_store:src/lifecycle.rs",
+        "//replacement/record_store:src/guest.rs",
+    ],
+    outs = ["guest-fixed-bank/librecord_store.rlib"],
+    cmd = "$(location @lab_xm1_rust//:bin/rustc) --crate-name=record_store --edition=2021 --crate-type=rlib " + _ARM_FLAGS + " --cfg 'feature=\"guest\"' --cfg 'feature=\"unit-panic\"' $(location //replacement/record_store:src/lib.rs) -o $@",
+    tools = ["@lab_xm1_rust//:bin/rustc"],
+    debuginfo = True,
+)
+
 [
     genrule(
         name = "area3-validator-" + variant + "-rlib",

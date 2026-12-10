@@ -150,7 +150,7 @@
       "symbols": [
         "rb_menu_engine",
         "rb_menu_frame",
-        "rb_unit_halt",
+        "rb_unit_",
         "rb_heap_halt"
       ]
     },
@@ -341,6 +341,26 @@
       "suffix": "-c1-fifo-forced",
       "change": "C1Writers' FIFO-control guard control: every FIFO-control store at 0x64c5e0 takes the masked path. Never ships.",
       "expected": "The guard stores 0x3311 where stock stores 0x7731 (SPI0 store log), counter 435 counts every call and site 0x0397's records carry the local; -c1 writes stock's values call by call."
+    },
+    {
+      "suffix": "-c1-panic-task",
+      "change": "Terminal-event control, never ships: Root's task (43) panics on its first cyclic wake at or after the kernel tick `c1::TERMINAL_EVENT_TICK`.",
+      "expected": "From that tick: core 0's panic record (`XMPN`, Root's task context) and the bank panic handler's spin in task 43; every earlier record as in -c1."
+    },
+    {
+      "suffix": "-c1-panic-handler",
+      "change": "Terminal-event control, never ships: the scanout commit (`xm1_scanout_commit`, interrupt context) panics at its first commit at or after `c1::TERMINAL_EVENT_TICK`.",
+      "expected": "From that tick: core 0's panic record in interrupt context and the bank panic handler's spin in the scanout interrupt; every earlier record as in -c1."
+    },
+    {
+      "suffix": "-c1-panic-core1-task",
+      "change": "Terminal-event control, never ships: the first task-context `Kernel::context` on core 1 at or after `c1::TERMINAL_EVENT_TICK` panics (every C1 twin built with the flavour, as all depend on the kernel).",
+      "expected": "From that tick: core 1's panic record (task context) and the bank panic handler's spin in that core-1 task; every earlier record as in -c1."
+    },
+    {
+      "suffix": "-c1-fault",
+      "change": "Terminal-event control, never ships: Root's task enters a prefetch abort (IFSR 2) into image 4's handler on its first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; stock's dispatcher, C1's exception hook and stock's report run with stock's resume gate clear.",
+      "expected": "From that tick: core 0's exception record (`XMEX`, type 3, IFSR 2) and stock's terminal path (shutdown poll, then spin); every earlier record as in -c1."
     }
   ],
   "frozen": "agent/C1Variant 70910a600",
@@ -348,6 +368,22 @@
     {
       "change": "Core 1's handler-stack mark is raised from every 16th task-context current-task query on core 1 (`kernel/src/slot_table.rs` `c1_refresh_marks`), in place of domain B's blocking waits.",
       "reason": "Final pass: core 1's mark read 4 B against the emulator's 92 B paint. Its tasks made one domain-B wait per session, so the mark was scanned once, before core 1's handlers ran."
+    },
+    {
+      "change": "Main's halt-park fix (main cbc7526cf, `agent/HaltPark`): a unit halt or panic parks its task (`rb_unit_park`) when it runs in task context and masks and spins only in a handler; an identity-based guard stops a task that re-enters the terminal path from recursing; the first halt and the first panic are kept (`RBHL`, `RBPN` records); `rb_unit_terminal` marks each core's terminal entry; the modal dispatch entry parks a task that arrives after its unit went terminal. The fixed bank's panic handler enters this path.",
+      "reason": "Base change landed on main and carried into C1: the bank's halts and panics spun on the faulting task, which a later halt or panic could overwrite and a re-entering task could recurse through."
+    },
+    {
+      "change": "C1 only: the trace's panic record keeps each core's first panic (the cause); later panics only count and go to the ring (C1Trace cf78ccb57). The fixed bank's panic handler calls it after `rb_unit_panic_enter` admits the task's first terminal entry and before `rb_unit_panic` keeps the unit's record and parks; the fixed-bank record store, Power and vendor crates it links are twinned for C1 (`replacement/toolchain/c1.bzl`) so that call compiles in.",
+      "reason": "A later panic overwrote the first panic's record, and with the halt-park fix the bank links a new panic handler that the C1 build otherwise would not see."
+    },
+    {
+      "change": "C1 only: the persistence guard's refusal path cannot panic: its trace budget lookup falls back to the first row and `refuse_at` clamps the trampoline index to the guard table (C1Writers 46f04ff6b). `xm1_c1_guard_refuse` needs 392 of its 480 guard-stack bytes.",
+      "reason": "With the halt-park fix a panic's static path runs through the park into the kernel and the trace (560 bytes against 480); on the guard stack IRQ and FIQ are masked, so the park would only spin, but the gate charges the path, and no guard refusal should panic."
+    },
+    {
+      "change": "Task 43's C1 split is callback 2944 and owned 20900 (base: callback 2704).",
+      "reason": "The halt-park fix deepened every callback's panic path: C1's deepest callback, `xm1_saclac_root_pipeline_statistics_progress`, takes 2912 direct bytes (2784 before)."
     }
   ]
 }

@@ -18,12 +18,12 @@ _HOST_SEARCH_DEPS = [
     "//replacement/display_scanout/host:calibration-liveview-rlib",
 ]
 _ARM_SEARCH_DEPS = [
-    "//replacement/settings_storage:record-store-guest-rlib",
+    "//replacement/settings_storage:record-store-guest-rlib-fixed-bank",
     "//replacement/settings_storage:property-core",
     "//replacement/settings_storage:area3-validator-arm-rlib",
-    "//replacement/power_lifecycle:services-arm",
+    "//replacement/power_lifecycle:services-arm-fixed-bank",
     "//replacement/callback_core:arm",
-    "//replacement/vendor_protocol:settings-core-arm",
+    "//replacement/vendor_protocol:settings-core-arm-fixed-bank",
     "//replacement/vendor_protocol:arm/libxm1_wireless_crypto.rlib",
     "//replacement/lens_transport:libxm1_lens_transport",
     "//replacement/rtos_own_first:libxm1_rtos_own_first",
@@ -39,8 +39,8 @@ xm1_rust_rlib(
     dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
     rlib_deps = {
         "xm1_calibration_core": "//replacement/calibration_core:libxm1_calibration_core",
-        "xm1_power_lifecycle": "//replacement/power_lifecycle:arm-core",
-        "xm1_vendor_protocol": "//replacement/vendor_protocol:core-arm",
+        "xm1_power_lifecycle": "//replacement/power_lifecycle:arm-core-fixed-bank",
+        "xm1_vendor_protocol": "//replacement/vendor_protocol:core-arm-fixed-bank",
         "xm1_saclac_search_bindings": "//replacement/saclac/root/search_bindings:bindings",
         "xm1_shot_sequence": "//replacement/shot_sequence:shot-sequence",
         "xm1_saclac_focus_search": "//replacement/saclac/focus_search:focus-search",
@@ -84,8 +84,8 @@ xm1_rust_rlib(
     dependency_archives = ["//replacement/vendor_protocol:arm/wireless-crypto-deps.tar"],
     rlib_deps = {
         "xm1_calibration_core": "//replacement/calibration_core:libxm1_calibration_core",
-        "xm1_power_lifecycle": "//replacement/power_lifecycle:arm-core",
-        "xm1_vendor_protocol": "//replacement/vendor_protocol:core-arm",
+        "xm1_power_lifecycle": "//replacement/power_lifecycle:arm-core-fixed-bank",
+        "xm1_vendor_protocol": "//replacement/vendor_protocol:core-arm-fixed-bank",
         "xm1_saclac_search_bindings": "//replacement/saclac/root/search_bindings:bindings",
         "xm1_shot_sequence": "//replacement/shot_sequence:shot-sequence",
         "xm1_saclac_focus_search": "//replacement/saclac/focus_search:focus-search",

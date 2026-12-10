@@ -28,6 +28,8 @@ pub enum Call {
     FlagsSet { id: TaskId, bits: FlagBits, form: Form },
     DispatchDisable,
     DispatchEnable,
+    DispatchProhibited,
+    Sleep,
 }
 
 pub struct Fake {
@@ -48,6 +50,7 @@ pub struct Fake {
     queue_delete_failure: RefCell<Option<Error>>,
     dispatch_disable_failure: RefCell<Option<Error>>,
     dispatch_disabled: Cell<bool>,
+    sleeps: RefCell<std::collections::VecDeque<Result<(), Error>>>,
 }
 
 impl Fake {
@@ -70,6 +73,7 @@ impl Fake {
             queue_delete_failure: RefCell::new(None),
             dispatch_disable_failure: RefCell::new(None),
             dispatch_disabled: Cell::new(false),
+            sleeps: RefCell::new(std::collections::VecDeque::new()),
         }
     }
 
@@ -90,6 +94,10 @@ impl Fake {
     pub fn fail_queue_delete_once(self, error: Error) -> Self { *self.queue_delete_failure.borrow_mut() = Some(error); self }
     pub fn fail_dispatch_disable_once(self, error: Error) -> Self { *self.dispatch_disable_failure.borrow_mut() = Some(error); self }
     pub fn initially_dispatch_disabled(self) -> Self { self.dispatch_disabled.set(true); self }
+    /// The sleeps' results in order; a sleep past them returns `Error::Context`.
+    pub fn sleep_results(self, results: impl IntoIterator<Item = Result<(), Error>>) -> Self {
+        self.sleeps.borrow_mut().extend(results); self
+    }
 
     fn record(&self, call: Call) { self.calls.borrow_mut().push(call); }
 }
@@ -190,6 +198,14 @@ impl Backend for Fake {
         self.signal?;
         self.dispatch_disabled.set(false);
         Ok(())
+    }
+    fn dispatch_prohibited(&self) -> bool {
+        self.record(Call::DispatchProhibited);
+        self.handler || self.dispatch_disabled.get()
+    }
+    fn task_sleep(&self) -> Result<(), Error> {
+        self.record(Call::Sleep);
+        self.sleeps.borrow_mut().pop_front().unwrap_or(Err(Error::Context))
     }
 }
 
