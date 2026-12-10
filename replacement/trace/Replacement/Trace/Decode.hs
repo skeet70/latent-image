@@ -490,9 +490,9 @@ decodeSources resolution symbols image windows pass sources = do
           , "unmasked_note" .= (if any (> 0) unmasked
               then Just ("entry-point calls arrived where interrupt masking may not have taken (User mode); their writes can race that core's interrupt handlers, so its rings may hold torn records" :: String)
               else Nothing)
-          , "census_rejected" .= latest censusRejected
-          , "census_rejected_note" .= (if any (> 0) (latest censusRejected)
-              then Just ("census calls named a table entry outside the published counts; those dispatches have no bit" :: String)
+          , "rejected" .= latest rejectedCalls
+          , "rejected_note" .= (if any (> 0) (latest rejectedCalls)
+              then Just ("normal-operation calls were dropped for out-of-range arguments (census entries outside the published counts, counter indices past the table, record kinds outside 1..13); the trace never panics on them" :: String)
               else Nothing) ]
       latest field = [ maximum (0 : [field (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
                      | core <- [0 .. coreCount - 1] ]
@@ -824,7 +824,7 @@ statusJson :: Status -> Value
 statusJson s = object
   [ "keep_claimed" .= keepClaimed s, "keep_committed" .= keepCommitted s, "keep_dropped" .= keepDropped s
   , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
-  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s
+  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "rejected" .= rejectedCalls s
   , "storage_untrusted" .= storageUntrusted s, "storage_site" .= hex4 (fromIntegral (storageSite s)), "storage_command" .= hex8 (storageCommand s)
   , "storage_detail" .= hex8 (storageDetail s), "storage_clock" .= storageClock s, "refusal_committed" .= refusalCommitted s ]
 

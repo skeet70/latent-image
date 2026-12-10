@@ -1,7 +1,8 @@
 {-# LANGUAGE LambdaCase #-}
 module Main (main) where
 
-import Control.Monad (when)
+import qualified ArmElf as E
+import Control.Monad (unless, when)
 import Data.Aeson (eitherDecodeStrict', encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
@@ -9,6 +10,7 @@ import qualified FujiAF.FirstStage as F
 import Replacement.Trace.Compare
 import Replacement.Trace.Decode
 import Replacement.Trace.Expect
+import Replacement.Trace.PanicGate
 import Replacement.Trace.Plan
 import System.Directory (doesFileExist)
 import System.Environment (getArgs)
@@ -24,13 +26,25 @@ usage = unlines
   , "  exit status 3 when anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched)"
   , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
   , "  the refusal sites a decoded emulator capture fired per core, with counts, and its heap break, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop)"
-  , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON" ]
+  , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON"
+  , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
+  , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow" ]
 
 symbolsFrom :: FilePath -> IO [F.Symbol]
 symbolsFrom path = B.readFile path >>= either die pure . F.parseSymbols
 
 main :: IO ()
 main = getArgs >>= \case
+  "panic-gate" : elfPath : out : options -> do
+    extra <- either die pure (entryOptions options)
+    elf <- B.readFile elfPath >>= either (die . ((elfPath ++ ": ") ++)) pure . E.parseElf
+    let result = panicGate elf (normalEntries ++ map exactEntry extra)
+    L.writeFile out (encode (gateJson result))
+    putStrLn ("panic-gate: " ++ show (gateReached result) ++ " functions reached from " ++ show (length [() | (_, _ : _) <- gateRoots result]) ++ " linked entries; "
+      ++ show (length (gatePanics result)) ++ " panic path(s), " ++ show (length (gateIndirect result)) ++ " unfollowed transfer(s)")
+    mapM_ (\r -> putStrLn ("  panic: " ++ concatMap (++ " -> ") (init (reachedPath r)) ++ reachedName r)) (gatePanics result)
+    mapM_ (\(name, _, why) -> putStrLn ("  unfollowed: " ++ name ++ ": " ++ why)) (gateIndirect result)
+    unless (gatePassed result) (die "panic-gate: failed")
   "plan" : symbolsPath : out : options -> do
     (scope, resume) <- either die pure (planOptions options (PlanFull, Nothing))
     symbols <- symbolsFrom symbolsPath
@@ -114,6 +128,10 @@ main = getArgs >>= \case
     splitOn text = case break (== ',') text of
       (name, _ : rest) -> name : splitOn rest
       (name, []) -> [name]
+    entryOptions options = case options of
+      [] -> Right []
+      "--entry" : name : rest -> (name :) <$> entryOptions rest
+      _ -> Left usage
 
 data DecodeOptions = DecodeOptions
   { optionPass :: Int, optionSites, optionImage, optionExpected, optionStop, optionRoute :: Maybe String }

@@ -314,7 +314,7 @@ main = do
       [ [Number 0, Number 5, String "saclac-action", Number 0, Number 5, String "0x00f1081c", String "0x00f01c98", String "saclac_m0_action_5"]
       , [Number 0, Number 100, String "saclac-action", Number 3, Number 15, String "0x00f10998", String "0x00f02288", Null]
       , [Number 0, Number 964, String "modal-action", Number 0, Number 3, String "0x00cd7318", String "0x00e07318", Null] ])
-  check "no census call was refused" (field "census_rejected" (field "trace" ej) == toJSON [0, 0 :: Int])
+  check "no normal-operation call was rejected" (field "rejected" (field "trace" ej) == toJSON [0, 0 :: Int])
   fullImaged <- source "emulator-imaged" full [(0, content emulatorTrace, const True)]
   minimalImaged <- source "emulator-minimal" header [(0, content emulatorTrace, const True)]
   case (decodeSources resolution symbols (Just bootedImage) full 0 [fullImaged], decodeSources resolution symbols (Just bootedImage) header 0 [minimalImaged]) of
@@ -337,6 +337,10 @@ main = do
   unmaskedDecode <- decodeIn "unmasked" (setWord 0xe0 3 emulatorTrace) (const True)
   check "core 1's unmasked calls are reported with the race they allow"
     (field "unmasked_calls" (field "trace" (json unmaskedDecode)) == toJSON [0, 3 :: Int] && field "unmasked_note" (field "trace" (json unmaskedDecode)) /= Null)
+  rejectedDecode <- decodeIn "rejected" (setWord 0xe4 2 emulatorTrace) (const True)
+  check "core 1's rejected normal-operation calls are reported with a note"
+    (field "rejected" (field "trace" (json rejectedDecode)) == toJSON [0, 2 :: Int] && field "rejected_note" (field "trace" (json rejectedDecode)) /= Null
+      && field "rejected_note" (field "trace" ej) == Null)
 
   -- The body's run, its panic and shim resolution.
   body <- decodeBytes "body" (contentWith 0x1500 bodyTrace) (const True)

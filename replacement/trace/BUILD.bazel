@@ -1,6 +1,6 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_binary", "haskell_library", "haskell_test")
 load("//build-support:rust_source_boundary.bzl", "rust_source_boundary_test")
-load("//replacement/toolchain:rust.bzl", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib")
+load("//replacement/toolchain:rust.bzl", "xm1_rust_elf", "xm1_rust_host_rlib", "xm1_rust_host_test", "xm1_rust_rlib", "xm1_rust_staticlib")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -51,6 +51,7 @@ haskell_library(
         "Replacement/Trace/Decode.hs",
         "Replacement/Trace/Expect.hs",
         "Replacement/Trace/Layout.hs",
+        "Replacement/Trace/PanicGate.hs",
         "Replacement/Trace/Plan.hs",
     ],
     src_strip_prefix = ".",
@@ -64,6 +65,7 @@ haskell_library(
         "//host:directory",
         "//host:filepath",
         "//host:first-stage",
+        "//host/firmware:bank-allowlist",
         "//recovery:sd-ram-image",
         "//host:vector",
         "//replacement/fixed_image:contract",
@@ -83,6 +85,42 @@ haskell_binary(
         "//host:bytestring",
         "//host:first-stage",
         "//host:directory",
+        "//host/firmware:bank-allowlist",
+    ],
+)
+
+# The no-panic gate's fixture: the trace's normal-operation entries and a function that indexes
+# out of range, linked against the arm rlib.
+xm1_rust_staticlib(
+    name = "panic-gate-fixture-rust",
+    testonly = True,
+    src = "panic-gate-fixture.rs",
+    crate_name = "xm1_trace_panic_gate_fixture",
+    rlib_deps = {"xm1_trace": ":arm"},
+)
+
+xm1_rust_elf(
+    name = "panic-gate-fixture",
+    testonly = True,
+    rust_staticlib = ":panic-gate-fixture-rust",
+    link_script = "panic-gate-fixture.ld",
+    entry = "fixture_entry",
+    extra_ldflags = ["-Wl,--gc-sections"],
+)
+
+haskell_test(
+    name = "panic-gate-tests",
+    size = "small",
+    srcs = ["PanicGateTests.hs"],
+    main_file = "PanicGateTests.hs",
+    args = ["$(rootpath :panic-gate-fixture.elf)"],
+    data = [":panic-gate-fixture.elf"],
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":trace-lib",
+        "//host:base",
+        "//host:bytestring",
+        "//host/firmware:bank-allowlist",
     ],
 )
 
