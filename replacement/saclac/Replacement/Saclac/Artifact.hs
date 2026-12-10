@@ -65,11 +65,12 @@ import qualified Emulation.Image4Staging as Tools
 import qualified Emulation.Sha256 as SHA
 import qualified FujiAF.FirstStage as F
 import qualified FujiAF.Host as H
-import Numeric (readHex)
+import Numeric (readHex, showHex)
 import qualified Replacement.Record5Staging as Record5
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import qualified Replacement.Saclac.RenderUnit as Unit
+import Replacement.Saclac.SiteGuard (SiteGuard (..), siteBranch, siteGuards, siteReturn, trampolineSteps)
 import qualified Replacement.FixedImage.Layout as Fixed
 import qualified Replacement.FixedImage.Record as Fixed
 import qualified StackWalk as W
@@ -296,7 +297,7 @@ unitImports =
   ]
 
 externalAddresses :: [Word32]
-externalAddresses = map retainedAddress (retainedExternals ++ unitImports) ++ map snd Unit.unitServices
+externalAddresses = map retainedAddress (retainedExternals ++ unitImports) ++ map snd Unit.unitServices ++ map siteReturn siteGuards
 
 -- | The stock tables and arrays the boundary module reads and writes.
 data StockArray
@@ -951,6 +952,24 @@ decoderPublications image4 admitted = do
         new = 0xea000000 .|. (fromInteger (delta `div` 4) .&. 0xffffff)
     either H.failH pure (Fixed.publication address old new)
 
+-- | The site guards' image-4 branches (`Replacement.Saclac.SiteGuard`), the layer whole or absent: each over the
+-- stock word it replaces, within A32 branch range, to a trampoline in the site-guard form.
+sitePublications :: B.ByteString -> Admitted -> IO [Fixed.Publication]
+sitePublications image4 admitted =
+  case [siteSymbol guard | guard <- siteGuards, Left _ <- [F.lookupSymbol (admittedSymbols admitted) (siteSymbol guard)]] of
+    missing | length missing == length siteGuards -> pure []
+    [] -> forM siteGuards $ \guard -> do
+      trampoline <- either H.failH pure (F.lookupSymbol (admittedSymbols admitted) (siteSymbol guard))
+      let target = F.symbolAddress trampoline
+          size = F.symbolSize trampoline
+      H.ensure (extentContains fixedExtent target && size > 0 && size `mod` 4 == 0) ("site guard leaves fixed body: " ++ siteSymbol guard)
+      _ <- either H.failH pure (trampolineSteps guard target [wordAt admitted address | address <- [target, target + 4 .. target + size - 4]])
+      let old = U.word32At image4 (fromIntegral (siteAddress guard - 0x61c400))
+      H.ensure (old == siteStockWord guard) ("site guard stock word at 0x" ++ showHex (siteAddress guard) " is 0x" ++ showHex old "")
+      new <- either H.failH pure (siteBranch guard target)
+      either H.failH pure (Fixed.publication (siteAddress guard) old new)
+    missing -> H.failH ("partial site-guard layer, missing: " ++ unwords missing)
+
 -- | The display scanout's stock-entry branches, when the bank links the scanout; a partial
 -- scanout is refused.
 scanoutEntries :: B.ByteString -> Admitted -> IO [Fixed.Publication]
@@ -980,7 +999,7 @@ stageSaclac tools scratch dat image5 image4 elf bin symbolsBytes disasm sections
         new = U.word32At installed offset
     if old == new then pure Nothing
       else Just <$> either H.failH pure (Fixed.publication address old new)
-  image4Publications <- decoderPublications image4 admitted
+  image4Publications <- (++) <$> decoderPublications image4 admitted <*> sitePublications image4 admitted
   unitPublications <- fmap catMaybes $ forM
     [ address
     | section <- admittedSections admitted, publishedSection section
@@ -1043,6 +1062,7 @@ contractValue imagePath datPath staged = object
   , "trap_word" .= trapWord
   , "entries" .= [object ["address" .= entryAddress entry, "veneer" .= entryVeneer entry, "body" .= entryBody entry] | entry <- entries]
   , "decoder_entries" .= [object ["address" .= address, "symbol" .= name] | (address, name) <- decoderEntries]
+  , "site_guards" .= [object ["address" .= siteAddress guard, "function" .= siteFunction guard, "stock_word" .= siteStockWord guard, "symbol" .= siteSymbol guard] | guard <- siteGuards]
   , "loading_entries" .= [object ["address" .= address, "symbol" .= name] | (address, name) <- loadingEntries]
   , "retained_externals" .= [object ["name" .= retainedName word, "address" .= retainedAddress word] | word <- retainedExternals]
   , "retained_data" .= [object ["name" .= retainedName word, "address" .= retainedAddress word] | word <- retainedData]

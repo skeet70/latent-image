@@ -2716,6 +2716,41 @@
         "same_image_comparison": "unestablished",
         "direct_owned_api": "unestablished"
       }
+    },
+    {
+      "id": "saclac-06",
+      "shim": "`xm1_saclac_fifo_control_mask` published as a branch over `orr r3, r3, r1` at `0x64c5e0` inside `driver_write_output_word_1c` (`0x64c4e0`): ORs the uninitialised FIFO-control local in as stock does when its upper half is zero, otherwise ORs `0x3311`, and continues at the stock store `0x64c5e4` (`xm1_stock_64c5e4`); five words, no stack, no memory access (E-XM1-SPI0-FIFO-CONTROL-UNINITIALISED-150)",
+      "kind": "veneer or carrier at a stock address",
+      "other_side": "the stock output-word driver `driver_write_output_word_1c` and its callers",
+      "owned": "no",
+      "removal": "the output-word driver is owned",
+      "state": "required",
+      "evidence": [
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "publication",
+          "symbols": [
+            "xm1_saclac_fifo_control_mask"
+          ],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "the image-4 branch at `0x64c5e0` to `xm1_saclac_fifo_control_mask` over the stock word `0xe1833001`, the site-guard layer `Replacement.Saclac.SiteGuard` publishes. the stock output-word driver `driver_write_output_word_1c` and its callers. the output-word driver is owned. Caller closure, direct owned API use and same-image comparison remain unestablished."
+        },
+        {
+          "image": "//replacement/saclac:saclac-image",
+          "kind": "retained-import",
+          "symbols": [
+            "xm1_stock_64c5e4"
+          ],
+          "retained_targets": [],
+          "contract": "replacement/saclac/saclac.ld",
+          "requirement": "the trampoline's branch back to the stock store `str r3, [r2]` at `0x64c5e4`, the instruction after the site. Caller closure, direct owned API migration and same-image comparison remain unestablished."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
     }
   ]
 }

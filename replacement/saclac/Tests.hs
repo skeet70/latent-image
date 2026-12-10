@@ -7,6 +7,7 @@ import Control.Monad (forM_, unless)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import Data.Bits ((.&.), (.|.), shiftL, shiftR)
+import Data.Either (isLeft)
 import Data.List (sortOn)
 import Data.Word (Word32)
 import qualified FujiAF.FirstStage as F
@@ -15,6 +16,7 @@ import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.Saclac.Artifact hiding (admit)
 import qualified Replacement.Saclac.Artifact as Artifact
+import Replacement.Saclac.SiteGuard
 import System.Environment (getArgs)
 import System.Directory (canonicalizePath)
 
@@ -40,6 +42,38 @@ patch :: Word32 -> B.ByteString -> Word32 -> Word32 -> B.ByteString
 patch base bytes address word =
   let offset = fromIntegral (address - base)
    in B.take offset bytes <> U.putWord32 word <> B.drop (offset + 4) bytes
+
+-- | The linked FIFO-control trampoline, run from its words: a local with a zero upper half is ORed in unchanged
+-- (0x3311, and 0x7731 with residue in the low half only), one with residue above is replaced by 0x3311 under
+-- FIFO_CONTROL's upper half; words outside the site-guard form are refused.
+fifoControlTests :: B.ByteString -> Admitted -> IO ()
+fifoControlTests symbols admitted = do
+  guard <- case [guard | guard <- siteGuards, siteAddress guard == 0x64c5e0] of
+    [found] -> pure found
+    _ -> H.failH "saclac-placement: no site guard at 0x64c5e0"
+  trampoline <- symbol symbols (siteSymbol guard)
+  let at = F.symbolAddress trampoline
+      linked = [wordAt admitted address | address <- [at, at + 4 .. at + F.symbolSize trampoline - 4]]
+      replaced index word = take index linked ++ [word] ++ drop (index + 1) linked
+      refusedForm name trampolineWords = check (name ++ " is refused") (isLeft (trampolineSteps guard at trampolineWords))
+  check "the FIFO-control trampoline is five words" (length linked == 5)
+  steps <- either H.failH pure (trampolineSteps guard at linked)
+  let stored upper local = ($ A.Reg 3) <$> runSteps steps (\register -> case register of
+        A.Reg 1 -> local
+        A.Reg 3 -> upper
+        _ -> 0xdeadbeef)
+      cases = [(upper, local) | upper <- [0, 0xfff80000, 0xabcd0000], local <- [0x3311, 0x7731, 0, 0xfff87311, 0x13311, 0x80000000, 0xffffffff]]
+  check "a clean local is stored as stock stores it" (stored 0xfff80000 0x3311 == Right 0xfff83311)
+  check "low-half residue under a clean upper half is stored as stock stores it" (stored 0 0x7731 == Right 0x7731)
+  check "a contaminated local is replaced by 0x3311" (stored 0xfff80000 0xfff87311 == Right 0xfff83311)
+  forM_ cases $ \(upper, local) ->
+    check ("the trampoline stores fifoControlStore for " ++ show (upper, local)) (stored upper local == Right (fifoControlStore upper local))
+  refusedForm "a trampoline that pushes r3 (str r3, [sp, #-4]!)" (replaced 1 0xe52d3004)
+  refusedForm "a trampoline that loads (ldr r12, [r11, #-0x10])" (replaced 0 0xe51bc010)
+  refusedForm "a trampoline that writes the live r2 (orr r2, r2, r1)" (replaced 1 0xe1822001)
+  refusedForm "a trampoline that calls (bl)" (replaced 1 0xebfffffe)
+  refusedForm "a trampoline that returns past the store" (replaced 4 (branch (at + 16) (siteReturn guard + 4)))
+  refusedForm "a trampoline under another condition (orrgt)" (replaced 2 0xc3833c33)
 
 main :: IO ()
 main = do
@@ -119,6 +153,7 @@ main = do
         (admit (patch base bin (constructorStack + 40) 0) symbols disasm sections)
       refused "retired fill differs" (FillDiffers 0xefca70)
         (admitInstalled (patch imageBase installed 0xefca70 0) admitted)
+      fifoControlTests symbols admitted
       parsed <- either H.failH pure (ELF.parseElf elf)
       references <- either H.failH pure (ELF.addressRelocations parsed)
       let dataReferences =

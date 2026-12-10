@@ -10,16 +10,16 @@ import System.Environment (getArgs)
 expected :: [(String, String)]
 expected =
   [ ( "saclac-image.elf"
-    , "b93f9e311772c743688775e7d38afa01eaf2912c32f13de97a0e5ad023e8dda0"
+    , "a8e47be5d179c65474368e20018d07a4d88b519f3f99196b2bc2438495b2b6f5"
     )
   , ( "saclac-image.symbols"
-    , "eed32789dba7ec941cefb140d5225f798caa78d178b63b417e949a1998616328"
+    , "a99d65117434259f03678c8158e082dde1575190e9c168607de8f4aa0aa247e8"
     )
   , ( "saclac-image-wrong-driver-store.symbols"
-    , "eed32789dba7ec941cefb140d5225f798caa78d178b63b417e949a1998616328"
+    , "a99d65117434259f03678c8158e082dde1575190e9c168607de8f4aa0aa247e8"
     )
   , ( "saclac-image-wrong-wake-publication.symbols"
-    , "eed32789dba7ec941cefb140d5225f798caa78d178b63b417e949a1998616328"
+    , "a99d65117434259f03678c8158e082dde1575190e9c168607de8f4aa0aa247e8"
     )
   ]
 

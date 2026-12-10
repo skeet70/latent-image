@@ -121,6 +121,7 @@ xm1_rust_rlib(
         testonly = variant.testonly,
     )
     for suffix, variant in BANK_VARIANTS.items()
+    if variant.archive == None
 ]
 
 [
@@ -130,13 +131,16 @@ xm1_rust_rlib(
         testonly = variant.testonly,
     )
     for suffix, variant in BANK_VARIANTS.items()
+    if variant.archive == None
 ]
 
+# fifo-control.S is the FIFO-control mask the stager publishes at 0x64c5e0 (Replacement.Saclac.SiteGuard).
 [
     xm1_rust_elf(
         name = "saclac-image" + suffix,
-        rust_staticlib = ":saclac-fixed-body-archive" + suffix,
-        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"],
+        rust_staticlib = ":saclac-fixed-body-archive" + (suffix if variant.archive == None else variant.archive),
+        asm_srcs = ["entry.S", "render-unit.S", "fifo-control.S", "//replacement/property_service:storage-boundary.S"],
+        asm_defines = variant.asm_defines,
         entry = variant.entry,
         link_script = ":saclac.ld",
         link_includes = _BANK_LINK_INCLUDES,
@@ -164,7 +168,8 @@ xm1_rust_rlib(
     xm1_rust_elf(
         name = "saclac-image%s-debug" % suffix,
         rust_staticlib = ":saclac-fixed-body-archive" + suffix,
-        asm_srcs = ["entry.S", "render-unit.S", "//replacement/property_service:storage-boundary.S"],
+        asm_srcs = ["entry.S", "render-unit.S", "fifo-control.S", "//replacement/property_service:storage-boundary.S"],
+        asm_defines = BANK_VARIANTS[suffix].asm_defines,
         entry = BANK_VARIANTS[suffix].entry,
         link_script = ":saclac-debug.ld",
         link_includes = _BANK_LINK_INCLUDES,
@@ -461,7 +466,7 @@ haskell_library(
 
 haskell_library(
     name = "saclac-artifact",
-    srcs = ["Replacement/Saclac/Artifact.hs"],
+    srcs = ["Replacement/Saclac/Artifact.hs", "Replacement/Saclac/SiteGuard.hs"],
     src_strip_prefix = ".",
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [

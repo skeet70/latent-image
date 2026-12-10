@@ -26,6 +26,7 @@ import qualified Data.Text as T
 import qualified Replacement.RtosPlatform.Aggregate as Agg
 import Replacement.Saclac.Artifact (Admitted (..), Entry (..), Extent (..), Retained (..), entries, extentBytes, extents, heapEntries, loadingEntries, retainedData, retainedExternals, retainedRegions, unitImports, wordAt)
 import qualified Replacement.Saclac.RenderUnit as Unit
+import Replacement.Saclac.SiteGuard (siteGuards, siteReturn, siteReturnSymbol, siteSymbol)
 import qualified Data.Map.Strict as M
 import qualified Replacement.DisplayScanout.Artifact as Scanout
 import qualified Replacement.FixedImage.Layout as Fixed
@@ -60,12 +61,13 @@ renderLinkerScriptFor debug union = case (entries, extents) of
     , ""
     , "/* Generated from Replacement.Saclac.Artifact.extents. */"
     , "EXTERN(XM1_KERNEL_BOUNDARY XM1_SACLAC_TASK_STACK XM1_SACLAC_CONSTRUCTOR_STACK xm1_saclac_create_task XM1_DECODER_STATE xm1_decoder_init xm1_decoder_feed xm1_decoder_progress xm1_decoder_complete xm1_decoder_finish)"
-    , "EXTERN(" ++ unwords (map snd (loadingEntries ++ heapEntries)) ++ ")"
+    , "EXTERN(" ++ unwords (map snd (loadingEntries ++ heapEntries) ++ map siteSymbol siteGuards) ++ ")"
     ]
       ++ ("EXTERN(" ++ unwords [name | Scanout.Entry name _ <- Scanout.entries] ++ ")")
          : ("EXTERN(" ++ unwords Unit.unitRoots ++ ")")
          : [retainedName external ++ " = " ++ hexAddress (retainedAddress external) ++ ";" | external <- unitImports]
       ++ [name ++ " = " ++ hexAddress address ++ ";" | (name, address) <- Unit.unitServices]
+      ++ [siteReturnSymbol guard ++ " = " ++ hexAddress (siteReturn guard) ++ ";" | guard <- siteGuards]
       ++ [ retainedName external ++ " = " ++ hexAddress (retainedAddress external) ++ ";"
          | external <- retainedExternals ++ retainedData,
            any (`isPrefixOf` retainedName external) ["xm1_kernel_", "xm1_decoder_", "__saclac_runtime_"]
@@ -161,6 +163,7 @@ renderAllowlist union = J.object
       [ (retainedAddress external, ([retainedName external], [artifactSource "retainedExternals"])) | external <- retainedExternals ]
       ++ [ (retainedAddress external, ([retainedName external], [artifactSource "unitImports"])) | external <- unitImports ]
       ++ [ (address, ([name], ["replacement/saclac/Replacement/Saclac/RenderUnit.hs unitServices"])) | (name, address) <- Unit.unitServices ]
+      ++ [ (siteReturn guard, ([siteReturnSymbol guard], ["replacement/saclac/Replacement/Saclac/SiteGuard.hs siteGuards"])) | guard <- siteGuards ]
       ++ [ (Agg.carrierEntryAddress entry, ([Agg.carrierEntrySymbol entry ++ "_" ++ label], ["replacement/rtos_platform/carriers.json"]))
          | (label, domainEntries) <- [("a", Agg.carrierEntriesA union), ("b", Agg.carrierEntriesB union)]
          , entry <- domainEntries, Agg.carrierEntryBody entry == Agg.LoaderBody ]
