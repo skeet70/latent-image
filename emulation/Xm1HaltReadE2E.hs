@@ -10,10 +10,12 @@ module Main (main) where
 import Control.Exception (SomeException, bracket, displayException, try)
 import Control.Monad (forM)
 import Data.Aeson (ToJSON (..), Value (..), encode, object, (.=))
+import qualified Data.Aeson.Key as K
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
-import Data.IORef (atomicModifyIORef', modifyIORef', newIORef)
+import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, stripPrefix)
+import Data.Maybe (listToMaybe)
 import Data.Word (Word32, Word64)
 import Emulation.ComposedUnit (bindComposedImage, composedPresentationSites)
 import Emulation.EmulatorSlot (reexecInSlot, slotPolicyFromEnvironment)
@@ -30,7 +32,7 @@ import FujiAF.PlanDocument (readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
 import FujiAF.Transport (Clock (..), ensurePrivateDirectory)
 import FujiModPaths (fujimodRamPushBridge)
-import Numeric (showHex)
+import Numeric (readHex, showHex)
 import System.Directory (canonicalizePath, doesDirectoryExist, doesFileExist)
 import System.Environment (getArgs)
 import System.FilePath (splitDirectories, (</>))
@@ -52,6 +54,8 @@ data Options = Options
   { optNand, optReceipt, optFirmware, optSdRamImage, optRunDocument, optCard, optPlan :: Maybe FilePath
   , optComposed :: Maybe (FilePath, FilePath)
   , optActions :: [Action]
+  , optTraces :: [(Word32, String)]
+  , optReads :: [(Word32, Int, String)]
   }
 
 usage :: String
@@ -60,14 +64,15 @@ usage = unlines
   , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] ACTION..."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
-  , "heap break read after each), stop:LABEL (screen capture and heap break). Every heap extension (0x72b110: r0,"
+  , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
+  , "hit count and first and last hit since the previous stop). Every heap extension (0x72b110: r0,"
   , "r1 = increment, lr, 512 stack bytes) is traced from attach. With PLAN (a private plan file), its windows are read"
   , "at the end with read-ram over the endpoint transport into DIR/read-ram. Inputs and the new DIR belong beneath"
   , "private-data/. Holds one emulator slot. No camera or USB I/O."
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [])
+parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [])
   where
     go o [] = Right o
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
@@ -78,6 +83,13 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
     go o ("--composed-elf" : elf : "--composed-publications" : publications : rest) = go o { optComposed = Just (elf, publications) } rest
+    go o ("--trace" : v : rest)
+      | ('0' : 'x' : digits, '=' : label) <- break (== '=') v, [(address, "")] <- readHex digits, not (null label) =
+          go o { optTraces = optTraces o ++ [(address, label)] } rest
+    go o ("--read" : v : rest)
+      | ('0' : 'x' : digits, ':' : more) <- break (== ':') v, (count, '=' : label) <- break (== '=') more
+      , [(address, "")] <- readHex digits, [(n, "")] <- reads count, n > 0, not (null label) =
+          go o { optReads = optReads o ++ [(address, n, label)] } rest
     go _ (option@('-' : '-' : _) : _) = Left ("unknown option or missing value: " ++ option ++ "\n" ++ usage)
     go o (action : rest) = parseAction action >>= \a -> go o { optActions = optActions o ++ [a] } rest
 
@@ -132,7 +144,7 @@ run options = do
   presentation <- either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
     (bindComposedImage elfBytes publicationsBytes)
   windows <- maybe (pure []) readRoutePlanFile planPath
-  watch <- either (ioError . userError) pure (mkRamWatch windows singlePass)
+  watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
   receipt <- maybe (ioError (userError "--receipt-output is required")) (pure . resolve root) (optReceipt options)
   existing <- doesDirectoryExist receipt
   require (not existing) "--receipt-output must be a new directory"
@@ -148,10 +160,23 @@ run options = do
   record <- bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
-    emulatorTraceSitesReading emulator [(0x0072b110, "heap-extend", [StackRead 0 512])]
+    emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512]) : [ (address, label, []) | (address, label) <- optTraces options ])
     hitStart <- emulatorTraceHitTotal emulator
+    cursor <- newIORef hitStart
     breakAtAttach <- heapBreak
     pressCount <- newIORef (0 :: Int)
+    let hitValue hit = object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "cpsr" .= fmap hex (traceCpsr hit)
+                              , "lr" .= fmap hex (traceLr hit), "r0" .= hex (traceR0 hit), "r1" .= hex (traceR1 hit) ]
+        -- The traced sites hit since the previous stop: count, first and last hit per site.
+        sitesSince = do
+          from <- readIORef cursor
+          (total, hits) <- emulatorTraceHits emulator from
+          writeIORef cursor total
+          pure (object [ K.fromString label .= object [ "count" .= length mine, "first" .= fmap hitValue (listToMaybe mine)
+                                                     , "last" .= fmap hitValue (listToMaybe (reverse mine)) ]
+                       | (_, label) <- optTraces options, let mine = [ hit | hit <- hits, traceSite hit == label ] ])
+        memoryReads = object <$> forM (optReads options) (\(address, count, label) ->
+          (K.fromString label .=) . stackWords <$> emulatorReadMemory emulator address count)
     let step index action = do
           reply <- case action of
             BridgeKey name -> attempt (emulatorKey emulator defaultKeyTiming name)
@@ -168,7 +193,11 @@ run options = do
             Idle seconds -> do
               breaks <- forM [1 .. seconds] (\_ -> settle emulator 1000 >> heapBreak)
               pure (toJSON breaks)
-            Stop label -> attempt (emulatorCapture emulator ("stop-" ++ show index ++ "-" ++ label))
+            Stop label -> do
+              capture <- attempt (emulatorCapture emulator ("stop-" ++ show index ++ "-" ++ label))
+              traced <- if null (optTraces options) then pure Null else sitesSince
+              memory <- memoryReads
+              pure (object ["capture" .= capture, "traced_since_previous_stop" .= traced, "reads" .= memory])
           heap <- heapBreak
           putStrLn (show index ++ " " ++ show action ++ ": break " ++ heap)
           pure (object ["index" .= index, "action" .= show action, "reply" .= reply, "break" .= heap])
@@ -179,11 +208,13 @@ run options = do
                               , "stack_words" .= stackWords (B.concat (traceMemory hit)) ]
                      | hit <- hits, traceSite hit == "heap-extend" ]
         readDirectory = receipt </> "read-ram"
-    readResult <- if null windows then pure Null else attempt (do
-      ensurePrivateDirectory readDirectory
-      clock <- emulatedClock
-      requests <- runReadRam watch clock (emulatorUsbApi emulator) readDirectory
-      pure (object ["requests" .= requests, "windows" .= length windows]))
+    readResult <- case watch of
+      Nothing -> pure Null
+      Just ramWatch -> attempt (do
+        ensurePrivateDirectory readDirectory
+        clock <- emulatedClock
+        requests <- runReadRam ramWatch clock (emulatorUsbApi emulator) readDirectory
+        pure (object ["requests" .= requests, "windows" .= length windows]))
     putStrLn ("read-ram: " ++ show (encode readResult))
     pure (object
       [ "schema" .= (2 :: Int)
