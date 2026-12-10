@@ -450,6 +450,21 @@ decodeSources resolution symbols image windows pass sources = do
       terminalWord = flip word32At 0 <$> whole (HaltRecord "rb_unit_terminal")
       terminalMark = whole (HaltRecord "rb_unit_terminal_mark") >>= \b -> if B.length b < 4 * coreCount then Nothing else Just [word32At b (4 * core) | core <- [0 .. coreCount - 1]]
       lane t core = (t `shiftR` (8 * core)) .&. 0xff
+      -- The 30 s auto power-off override (FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206):
+      -- armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1.
+      powerOffIn c = do
+        let cell name = flip word32At 0 <$> wholeIn windows c (AutoPowerOff name)
+        a <- cell "0x956b8c"
+        b <- cell "0x9500ec"
+        byte <- (\w -> (w `shiftR` 8) .&. 0xff) <$> cell "0x96b465"
+        pure (a, b, byte, a == 1 && b == 3 && byte /= 1)
+      powerOffState armed = if armed then "30 s auto power-off override ARMED" else "disarmed" :: String
+      powerOffFields (a, b, byte, armed) = ["read" .= True, "0x956b8c" .= hex8 a, "0x9500ec" .= hex8 b, "0x96b465" .= byte, "armed" .= armed, "state" .= powerOffState armed]
+      powerOffStops = [(k, s, powerOffIn (chosen s)) | (k, s) <- numbered]
+      powerOffJson = object
+        ( maybe ["read" .= False] powerOffFields (powerOffIn merged)
+          ++ [ "stops" .= [object (["stop" .= k, "directory" .= sourceDirectory s] ++ maybe ["read" .= False] powerOffFields cells) | (k, s, cells) <- powerOffStops]
+             , "meaning" .= ("the 30 s auto power-off override is armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1 (FUN_00d0bf78, exact C at x70view c44204c8c1 tu_00d0b9d0.c:206; HaltReach); a warning, not UNEXPECTED; the top-level values are the latest stop's" :: String) ] )
       lens = [(name, whole (Lens name)) | (name, _, _, _) <- lensWindows]
       lensWord name = lookup name lens >>= fmap (`word32At` 0)
       flag = flip word32At 0 <$> whole Flag
@@ -637,6 +652,7 @@ decodeSources resolution symbols image windows pass sources = do
                | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
             ++ [lensSeenText | lensSeen]
             ++ map stackAlert stackTouched
+            ++ [ "WARNING at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): 30 s auto power-off override ARMED" | (k, s, Just (_, _, _, True)) <- powerOffStops ]
             ++ [ "PANIC on core " ++ show (panicCore p) ++ ": first at pc " ++ hex8 (panicPc p) ++ " (the cause), " ++ show (max 1 (panicCount p) - 1) ++ " later panic(s)"
                | p <- panicRecords ]
             ++ [ "UNIT HALT: entry " ++ show entry ++ " class " ++ show cls ++ " (the cause)" ++ maybe "" (\n -> ", " ++ show n ++ " later halt(s)") later
@@ -645,6 +661,7 @@ decodeSources resolution symbols image windows pass sources = do
             [ "cores" .= panicsJson
             , "meaning" .= ("each core's first panic (the cause, kept: later panics leave the record as it is) and the count of every panic; later_panics followed it, the first 8 of them also as panic ring records" :: String) ]
         , "unit_halt" .= fmap (\(_, _, v) -> v) unitHalt
+        , "auto_power_off" .= powerOffJson
         , "terminal" .= (if isNothing terminalWord && isNothing terminalMark then Nothing else Just (object
             [ "word" .= (hex8 <$> terminalWord)
             , "cores" .= [ object

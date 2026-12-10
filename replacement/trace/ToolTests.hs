@@ -69,12 +69,25 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
       Task1StackLow -> (task1StackLowAddress, staleStack)
+      AutoPowerOff _ -> (windowAddress w, B.replicate (windowBytes w) 0)
       _ -> (0x40bf0000, trace)
     offset = fromIntegral (windowAddress w - regionBase)
 
 -- | Task 1's stack low end as a boot that does not fill it leaves it: 256 differing words.
 staleStack :: B.ByteString
 staleStack = B.concat [le32 (0x00a40000 + 4 * i) | i <- [0 .. 255]]
+
+-- | `bytesFor` with the auto power-off override's cells reading `a` at 0x956b8c, `b` at 0x9500ec
+-- and `byte` at 0x96b465 (byte 1 of the word 0x96b464).
+withPowerOff :: Word32 -> Word32 -> Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
+withPowerOff a b byte bytesFor w = case windowRole w of
+  AutoPowerOff "0x956b8c" -> le32 a
+  AutoPowerOff "0x9500ec" -> le32 b
+  AutoPowerOff "0x96b465" -> le32 (byte * 0x100)
+  _ -> bytesFor w
+
+isPowerOff :: Role -> Bool
+isPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
 
 -- | `bytesFor` with the general heap's break word reading `value`.
 withHeap :: Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
@@ -185,7 +198,7 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 910 windows and the minimal plan 142" (length full == 910 && length header == 142)
+  check "the full plan is 913 windows and the minimal plan 145" (length full == 913 && length header == 145)
   check "the minimal plan reads no stock table and no log slot"
     (not (any ((`elem` [DispatchTables, ModalTables, LogSlots]) . windowRole) header))
   check "every window is 1..248 bytes" (all (\w -> windowBytes w >= 1 && windowBytes w <= 248) full)
@@ -219,7 +232,7 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 142
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 145
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -228,7 +241,7 @@ main = do
   resume <- either fail pure (resumePlan 60 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 60]
   check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, both cores' first keep-first windows and the boot log, then window 60 on"
-    (identity == filter (< 60) ([1 .. 15] ++ [firstOf HeapBreak, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+    (identity == filter (< 60) ([1 .. 15] ++ [firstOf HeapBreak] ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
@@ -356,7 +369,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 144
+    (length haltedMinimal == 147
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -476,6 +489,22 @@ main = do
         ([field "unexpected" (heapRowJson r) | r <- heapStops] == [Bool False, Bool True]
           && [field "route_stop" (heapRowJson r) | r <- heapStops] == [String "boot", String "play"]
           && [a | Just a <- map heapRowAlert heapStops] == ["UNEXPECTED at stop 1 (play): heap break 0x00a03000 is 8192 B above the emulator's 0x00a01000 (margin 816128 B against 824320 B), more than one 0x1000 increment; full plan once, then battery removal"])
+
+  -- The 30 s auto power-off override: armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte
+  -- [0x96b465] != 1; a warning, never UNEXPECTED.
+  armed <- decodeBytes "power-off-armed" (withPowerOff 1 3 0 (contentWith 0x1500 bodyTrace)) (const True)
+  lockedOut <- decodeBytes "power-off-byte-1" (withPowerOff 1 3 1 (contentWith 0x1500 bodyTrace)) (const True)
+  let powerOff d = field "auto_power_off" (json d)
+      armedWarning d = [a | String a <- array (field "alerts" (json d)), "auto power-off override ARMED" `isInfixOf` show a]
+  check "the auto power-off override reads disarmed when its cells say so"
+    (map (`field` powerOff body) ["read", "armed", "state"] == [Bool True, Bool False, String "disarmed"]
+      && null (armedWarning body)
+      && map (`field` powerOff lockedOut) ["armed", "state", "0x96b465"] == [Bool False, String "disarmed", Number 1])
+  check "the armed override is reported per stop with a warning, not as UNEXPECTED"
+    (map (`field` powerOff armed) ["armed", "state", "0x956b8c", "0x9500ec", "0x96b465"]
+        == [Bool True, String "30 s auto power-off override ARMED", String "0x00000001", String "0x00000003", Number 0]
+      && [field "state" s | s <- array (field "stops" (powerOff armed))] == [String "30 s auto power-off override ARMED"]
+      && length (armedWarning armed) == 1 && not (decodedUnexpected armed))
 
   -- Root's live-view start refused by the lens policy: a PeerRefused record in core 0's refusal
   -- slot 6 (site 0x0201, DirectDrive), with and without core 0's first-idle milestone.
