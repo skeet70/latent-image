@@ -1716,11 +1716,16 @@ impl<'a> Census<'a> {
     }
 
     fn hold(&mut self, machine: &mut Machine, hold: Hold) -> Result<(), String> {
-        let count = match hold {
+        let count = Self::count(machine, hold);
+        self.wait(machine, count)
+    }
+
+    /// The census runs a bound as instructions: a tick bound as the most its ticks can hold.
+    fn count(machine: &Machine, bound: Hold) -> u64 {
+        match bound {
             Hold::Instructions(count) => count,
             Hold::BoardTicks(ticks) => machine.hold_bound(ticks),
-        };
-        self.wait(machine, count)
+        }
     }
 
     fn pulse(&mut self, machine: &mut Machine, key: Key, pulse: KeyPulse) -> Result<Pulse, String> {
@@ -1738,7 +1743,8 @@ impl<'a> Census<'a> {
                 self.reach(machine, Stimulus::Release { input: Input::Key(key) })?;
                 machine.release_key(route)?;
                 let released = machine.instructions();
-                let (settled, debounced) = self.poll(machine, pulse.release, RELEASE_POLL,
+                let release = Self::count(machine, pulse.release);
+                let (settled, debounced) = self.poll(machine, release, RELEASE_POLL,
                     |_, machine| machine.document.firmware.released(&machine.session, route))?;
                 Pulse { key, pressed, released, settled, debounced }
             }
@@ -1771,7 +1777,8 @@ impl<'a> Census<'a> {
     /// Holds and releases a GPIO key, advancing through the census so a stop inside the hold is recorded.
     fn gpio_row(&mut self, machine: &mut Machine, input: Input, gpio: GpioKey, pulse: KeyPulse) -> Result<(u64, u64, u64, bool), String> {
         let pressed = self.gpio_down(machine, input, gpio, pulse.hold)?;
-        let (released, settled, debounced) = self.gpio_up(machine, input, gpio, pulse.release)?;
+        let release = Self::count(machine, pulse.release);
+        let (released, settled, debounced) = self.gpio_up(machine, input, gpio, release)?;
         Ok((pressed, released, settled, debounced))
     }
 

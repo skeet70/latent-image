@@ -838,7 +838,7 @@ ledgerChecks tool = do
       _ -> False)
     createDirectoryIfMissing True (earlier </> "key-releases")
     writeFile (earlier </> "key-releases/ram-push-volatile.jsonl")
-      "{\"route\":\"ram-push-volatile\",\"segment\":null,\"key\":\"ok\",\"row\":1,\"cap\":100,\"instructions_used\":5,\"instructions\":7}\n"
+      "{\"route\":\"ram-push-volatile\",\"segment\":null,\"key\":\"ok\",\"row\":1,\"cap\":100,\"cap_unit\":\"instructions\",\"instructions_used\":5,\"ticks_used\":1,\"instructions\":7}\n"
     (_, _, _) <- runVerifier tool root (arguments observedOutput)
     observed <- readDetails observedOutput
     check "preserved raw key releases are reconstructed" (case observed of

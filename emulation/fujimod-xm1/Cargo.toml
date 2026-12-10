@@ -150,6 +150,7 @@ fujimod-emulator-exr2-codecs = { path = "../fujimod/crates/emulator-exr2-codecs"
 fujimod-emulator-exr2-system = { path = "../fujimod/crates/emulator-exr2-system" }
 fujimod-emulator-exr2-isp-input = { path = "../fujimod/crates/emulator-exr2-isp-input" }
 fujimod-emulator-exr2-isp-output = { path = "../fujimod/crates/emulator-exr2-isp-output" }
+fujimod-emulator-exr2-isp-statistics = { path = "../fujimod/crates/emulator-exr2-isp-statistics" }
 fujimod-emulator-exr2-board = { path = "../fujimod/crates/emulator-exr2-board" }
 fujimod-emulator-exr2-plan = { path = "../fujimod/crates/emulator-exr2-plan" }
 fujimod-emulator-exr2-serial = { path = "../fujimod/crates/emulator-exr2-serial" }

@@ -31,6 +31,9 @@ let
     # The LZ diagnostics patch adds two session controls, off by default and
     # outside saved state: refuse LZ register accesses while a clock-control
     # enable bit reads clear, and leave jobs to one destination pending.
+    # The code-tracker patch ports upstream d9e71322f: a write to code
+    # translated again on a page whose earlier invalidation a non-running
+    # peer still holds invalidates it (dropped when the pin passes d9e71322f).
     patches = [
       ./fujimod-unicorn-context-align.patch
       ./fujimod-classified-watch.patch
@@ -50,6 +53,8 @@ let
       ./fujimod-output-clock.patch
       ./fujimod-rprofile-substitution.patch
       ./fujimod-lz-diagnostics.patch
+      ./fujimod-code-tracker-invalidation.patch
+      ./fujimod-frame-edge-completion.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's

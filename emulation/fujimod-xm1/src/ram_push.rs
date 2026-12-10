@@ -12,10 +12,10 @@ use fujimod_xm1::bridge::BootSource;
 use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::ff80::{Ff80, RENDEZVOUS_LOCKED, RendezvousInputs, Transfer, encode_hex};
 use fujimod_xm1::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, Press, RouteKey};
-use fujimod_xm1::machine::{KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, TICKS_PER_MS, key_pulse};
 use fujimod_xm1::modal_trace::BeginRequest as ModalBeginRequest;
 use fujimod_xm1::presentation::{OwnedPublication, OwnedSites, OWNED_FRONT_STORE, OWNED_HAND_OFF_RETURN};
-use fujimod_xm1::render::MAX_SETTLE;
+use fujimod_xm1::render::{DEFAULT_SETTLE, MAX_SETTLE};
 use fujimod_xm1::run::{self, NodeName};
 use fujimod_xm1::reset_observation::{ResetObserver, Spec as ResetObservationSpec};
 use fujimod_xm1::sd_ram_image::{RamImage, Substitution};
@@ -89,10 +89,14 @@ const INSTALL_RECORD: &str = "ram-push-install.json";
 const RESET_OBSERVATION_RECORD: &str = "reset-observation.json";
 const CHECKPOINT_SCHEMA: u32 = 1;
 const MODE_DIAL_SETTLE: u64 = 40_000_000;
-const GPIO_HOLD: u64 = 8_000_000;
-const GPIO_PULSE: KeyPulse = KeyPulse::instructions(GPIO_HOLD, 8_000_000);
-/// `tools/probe_setup_menus.py` DIAL_PULSE.
-const DIAL_PULSE: KeyPulse = KeyPulse::instructions(4_000_000, 1_000_000);
+/// The shutter sequence's held phases and each of its two release phases, in instructions.
+const SHUTTER_HOLD: u64 = 8_000_000;
+const SHUTTER_RELEASE: u64 = 4_000_000;
+/// Default GPIO and dial pulses: the board time of the 8M-instruction GPIO hold and release cap and of
+/// `tools/probe_setup_menus.py` DIAL_PULSE (4M-instruction hold, 1M release cap) at the 22,040 instructions per
+/// millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md section 4), to 10 ms.
+const GPIO_PULSE: KeyPulse = KeyPulse::ticks(360 * TICKS_PER_MS, 360 * TICKS_PER_MS);
+const DIAL_PULSE: KeyPulse = KeyPulse::ticks(180 * TICKS_PER_MS, 50 * TICKS_PER_MS);
 const MAX_PHASE: u64 = 15_000_000;
 const MAX_READ: usize = 4096;
 
@@ -1109,8 +1113,8 @@ impl ShutterPhaseIndex {
 
     fn duration(self) -> GuestInstructions {
         GuestInstructions(match self {
-            Self::HalfLead | Self::Full => GPIO_HOLD,
-            Self::HalfRelease | Self::Released => GPIO_PULSE.release / 2,
+            Self::HalfLead | Self::Full => SHUTTER_HOLD,
+            Self::HalfRelease | Self::Released => SHUTTER_RELEASE,
         })
     }
 
@@ -1498,7 +1502,7 @@ impl Server {
         let before = self.bridge.machine.instructions();
         let publication_start = self.bridge.machine.traces.hits.len();
         let publication_armed = matches!(completion, DisplayCompletion::AcknowledgedFrame) && self.publication_armed()?;
-        let pressed = self.bridge.settled_key(key.press, default_pulse(key.press), MAX_SETTLE)
+        let pressed = self.bridge.settled_key(key.press, default_pulse(key.press), DEFAULT_SETTLE)
             .and_then(|settle| self.bridge.machine.require_running().map(|()| settle))
             .and_then(|settle| self.await_display_plane(completion).map(|(waited, acknowledgement)| (settle, waited, acknowledgement)));
         let (settle, display_wait, presentation, menu, failure, publication) = match pressed {
@@ -1656,7 +1660,7 @@ impl Server {
                 if !(1..=MAX_SETTLE).contains(&budget) {
                     return Err(format!("enumerate activation instructions must be 1..{MAX_SETTLE}"));
                 }
-                let enumeration = self.bridge.enumerate_attached(budget)?;
+                let enumeration = self.bridge.enumerate_attached(Hold::Instructions(budget))?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
                     "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
             }
@@ -1809,8 +1813,8 @@ impl Server {
                     _ => return Err(format!("hold and release must both be 1..{MAX_PHASE}")),
                 };
                 let budget = match settle_instructions {
-                    None => MAX_SETTLE,
-                    Some(budget) if (1..=MAX_SETTLE).contains(&budget) => budget,
+                    None => DEFAULT_SETTLE,
+                    Some(budget) if (1..=MAX_SETTLE).contains(&budget) => Hold::Instructions(budget),
                     Some(_) => return Err(format!("settle_instructions must be 1..{MAX_SETTLE}")),
                 };
                 if self.bridge.machine.traces.pauses_active() {
@@ -1838,10 +1842,10 @@ impl Server {
                     return Ok(Some(self.start_capture_operation(CaptureOperation::ShutterSequence)?));
                 }
                 let phases = [
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(GPIO_HOLD))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Full, GuestInstructions(GPIO_HOLD))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(GPIO_PULSE.release / 2))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Released, GuestInstructions(GPIO_PULSE.release / 2))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(SHUTTER_HOLD))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Full, GuestInstructions(SHUTTER_HOLD))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(SHUTTER_RELEASE))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Released, GuestInstructions(SHUTTER_RELEASE))?,
                 ];
                 if !self.bridge.machine.traces.capture_observation_active() {
                     self.key_log.push(json!({"physical_shutter_sequence": phases}));
@@ -2166,6 +2170,10 @@ impl Server {
                 .map_err(|error| format!("preservation receipt: {error}"))?,
             None => Value::Null,
         };
+        let image_pipeline = match fujimod_xm1::image_pipeline::report(&self.bridge.machine) {
+            Ok(pipeline) => serde_json::to_value(pipeline).map_err(|error| format!("image pipeline receipt: {error}"))?,
+            Err(error) => json!({"error": error}),
+        };
         let mut receipt = json!({
             "schema": 1,
             "scope": format!("emulated X-M1 ordinary-boot {card} RAM push on FujiMod's EXR II runtime"),
@@ -2191,6 +2199,7 @@ impl Server {
             "preservation": preservation,
             "jpeg_observation_tail": self.jpeg_observation_tail,
             "sd_host": self.bridge.machine.card_state().unwrap_or_else(|error| json!({"error": error})),
+            "image_pipeline": image_pipeline,
             "boundary": {"instructions": self.bridge.machine.instructions(), "failure": self.bridge.machine.failure},
         });
         if let Some(scenario) = fujimod_xm1::second_filter::receipt(&self.bridge.machine.session)? {
