@@ -289,7 +289,8 @@ main = do
           && refused (segmentDocument ",\"idle_after_ticks\":0")
     , expect "an unknown field on the file, a segment, a key pulse or a save lifecycle is refused, not dropped" $
         refused (C.pack "{\"schema\":1,\"before_unload\":[],\"after_unload\":[],\"idle_after_ticks\":24000000}")
-          && refused (segmentDocument ",\"transport_read\":\"plan.json\"")
+          && refused (segmentDocument ",\"transport_reads\":\"plan.json\"")
+          && maybe False (const True) (segmentOf (segmentDocument ",\"transport_read\":\"plan.json\""))
           && refused (segmentDocument ",\"idle_after_tick\":24000000")
           && refused (segmentDocument ",\"key_pulse\":{\"hold_instructions\":8000000,\"release_instructions\":6000000,\"settle_instructions\":1}")
           && refused (segmentDocument ",\"save_lifecycle\":{\"image5\":\"a\",\"image6\":\"b\",\"program\":\"retained\",\"role\":\"owned\"}")

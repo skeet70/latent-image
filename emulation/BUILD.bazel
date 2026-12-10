@@ -1117,7 +1117,9 @@ haskell_test(
 
 haskell_test(
     name = "fujimod-xm1-tests",
-    size = "medium",
+    # Board-time settles on the RAM-push suite's spinning synthetic guests take 24 instructions a tick: its
+    # snapshot-key rewind test runs two full 4,080 ms settles and 2,720 ms display waits (about 650 s).
+    size = "large",
     srcs = ["FujimodXm1Tests.hs"],
     args = ["$(rootpath @lab_fujimod_xm1_tests//:test-manifest)"],
     data = [
