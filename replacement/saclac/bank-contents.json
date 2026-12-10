@@ -150,7 +150,7 @@
       "symbols": [
         "rb_menu_engine",
         "rb_menu_frame",
-        "rb_unit_halt",
+        "rb_unit_",
         "rb_heap_halt"
       ]
     },
