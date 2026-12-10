@@ -2545,10 +2545,44 @@ fn write_schedule(census: &Path, output: &Path) -> Result<(), String> {
     write(output, &serde_json::to_vec_pretty(&schedule).map_err(|error| error.to_string())?)
 }
 
+/// A session's board-tick schedule, built in board time with no instruction-clocked run: the first
+/// action at `start`, each idle advancing its seconds, each press released `SCANNED_HOLD_TICKS` later
+/// (the bridge holds its GPIO Fn key that long too) with the next action no earlier than
+/// `SCANNED_HOLD_TICKS` after the release, each stop a mark, and the end at the last action's tick.
+fn session_schedule(actions: &[SessionAction], start: u64) -> Result<TickSchedule<Stimulus>, String> {
+    let mut tick = start;
+    let mut points = Vec::new();
+    let mut point = |stimulus: Stimulus, tick: u64| points.push(serde_json::json!({"stimulus": stimulus, "tick": tick}));
+    for action in actions {
+        match action {
+            SessionAction::Press(input) => {
+                point(Stimulus::Press { input: *input }, tick);
+                let released = tick.checked_add(SCANNED_HOLD_TICKS).ok_or("session schedule overflows")?;
+                point(Stimulus::Release { input: *input }, released);
+                tick = released.checked_add(SCANNED_HOLD_TICKS).ok_or("session schedule overflows")?;
+            }
+            SessionAction::Idle(seconds) => {
+                tick = seconds.checked_mul(SESSION_SECOND_TICKS).and_then(|ticks| tick.checked_add(ticks))
+                    .ok_or("session schedule overflows")?;
+            }
+            SessionAction::Stop(stop) => point(Stimulus::Mark { stop: stop.clone() }, tick),
+        }
+    }
+    point(Stimulus::End, tick);
+    TickSchedule::parse(&serde_json::to_vec(&serde_json::json!({"points": points})).map_err(|error| error.to_string())?)
+}
+
+fn write_session_schedule(session: &Path, start: &std::ffi::OsStr, output: &Path) -> Result<(), String> {
+    let start = start.to_str().and_then(|text| text.parse::<u64>().ok()).ok_or("session-schedule takes the first action's board tick")?;
+    let schedule = session_schedule(&parse_session(&read(session)?)?, start)?;
+    write(output, &serde_json::to_vec_pretty(&schedule).map_err(|error| error.to_string())?)
+}
+
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     let result = match arguments.as_slice() {
         [command, census, output] if command == "schedule" => write_schedule(Path::new(census), Path::new(output)),
+        [command, session, start, output] if command == "session-schedule" => write_session_schedule(Path::new(session), start, Path::new(output)),
         _ => drive(),
     };
     match result {
@@ -2814,5 +2848,20 @@ mod tests {
         ] {
             assert!(parse_session(document.as_bytes()).is_err(), "{document}");
         }
+    }
+
+    #[test]
+    fn a_session_schedule_is_laid_out_in_board_ticks() {
+        let actions = parse_session(br#"{"actions": ["idle:2", "stop:idle", "play", "idle:1", "down", "stop:menu"]}"#).unwrap();
+        let schedule = serde_json::to_value(session_schedule(&actions, 1_000).unwrap()).unwrap();
+        let points: Vec<_> = schedule["points"].as_array().unwrap().iter()
+            .map(|point| (point["stimulus"]["action"].as_str().unwrap().to_owned(), point["tick"].as_u64().unwrap())).collect();
+        let idle = 1_000 + 2 * SESSION_SECOND_TICKS;
+        let down = idle + 2 * SCANNED_HOLD_TICKS + SESSION_SECOND_TICKS;
+        assert_eq!(points, [
+            ("mark".into(), idle), ("press".into(), idle), ("release".into(), idle + SCANNED_HOLD_TICKS),
+            ("press".into(), down), ("release".into(), down + SCANNED_HOLD_TICKS),
+            ("mark".into(), down + 2 * SCANNED_HOLD_TICKS), ("end".into(), down + 2 * SCANNED_HOLD_TICKS),
+        ]);
     }
 }
