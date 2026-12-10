@@ -361,6 +361,16 @@
       "suffix": "-c1-fault",
       "change": "Terminal-event control, never ships: Root's task enters a prefetch abort (IFSR 2) into image 4's handler on its first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; stock's dispatcher, C1's exception hook and stock's report run with stock's resume gate clear.",
       "expected": "From that tick: core 0's exception record (`XMEX`, type 3, IFSR 2) and stock's terminal path (shutdown poll, then spin); every earlier record as in -c1."
+    },
+    {
+      "suffix": "-c1-halt-task1",
+      "change": "Terminal-event control, never ships: main's `menu-down` park control (`rb_park_control_menu_down`) in the C1 engine adapter: the first menu MoveDown stage event (`rb_menu_engine_apply`, task 1) halts the unit (entry 2, class 4, argument `PARK`).",
+      "expected": "From MENU then Down: the unit's halt record (`RBHL`: entry 2, class 4, argument 0x4b524150, count 0) and task 1 parked in the kernel's sleep; every other task as in -c1, every earlier record as in -c1."
+    },
+    {
+      "suffix": "-c1-panic-sleep",
+      "change": "Terminal-event control, never ships: main's `sleep-panic` park control (`rb_park_control_menu_down`, `rb_park_control_sleep_panic`) in the C1 engine adapter: -c1-halt-task1's halt, whose park panics in place of its sleep, a panic from a task already in the terminal path.",
+      "expected": "From MENU then Down: the one halt record (`RBHL`, as -c1-halt-task1) with its count raised by the re-entering panic, no panic record (neither `RBPN` nor C1's: `rb_unit_panic_enter` masks and spins before either), and task 1 spinning masked; every earlier record as in -c1."
     }
   ],
   "frozen": "agent/C1Variant 70910a600",

@@ -364,6 +364,10 @@ BANK_VARIANTS = dict(
         ("-c1-panic-handler", _c1(flavour = "-c1-panic-handler")),
         ("-c1-panic-core1-task", _c1(flavour = "-c1-panic-core1-task")),
         ("-c1-fault", _c1(cfgs = ["xm1_c1_fault_control"])),
+        # The unit halt's park controls on C1 (never shipped), main's `menu-down` and `sleep-panic`: the engine halts on
+        # task 1 at the first menu MoveDown, and in -c1-panic-sleep the park's sleep then panics.
+        ("-c1-halt-task1", _c1(flavour = "-c1-halt-task1")),
+        ("-c1-panic-sleep", _c1(flavour = "-c1-panic-sleep")),
         # The unit halt's heap-ceiling park control: the halt inside stock malloc's allocator lock under a ceiling
         # lowered to the C1 candidate's image base.
         ("-park-control-heap-ceiling", _variant(cfgs = ["saclac_park_control_heap_ceiling"])),
