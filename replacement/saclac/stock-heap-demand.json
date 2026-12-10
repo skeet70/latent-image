@@ -4,8 +4,8 @@
     {
       "source": "emulator",
       "firmware_dat_sha256": "43d67afa1a2bc9ae8481bc0acf02cb085ed0f515122dcbd26addcae102cd1490",
-      "session": "FujiMod fresh boot, no push, cardless; the R1 render-pair stock trajectories at 117bba53e; owned peaks from the HaltPark final stage, DAT 7ddaf9bf720122c8… (imageBase 0x00aca400)",
-      "owned_elf_sha256": "b93f9e311772c743688775e7d38afa01eaf2912c32f13de97a0e5ad023e8dda0",
+      "session": "FujiMod fresh boot, no push, cardless; the R1 render-pair stock trajectories at 117bba53e; owned peaks from the FifoMask final stage, DAT d1a5f31a005ad1c3… (imageBase 0x00aca400)",
+      "owned_elf_sha256": "a8e47be5d179c65474368e20018d07a4d88b519f3f99196b2bc2438495b2b6f5",
       "measure": "highest heap break word 0x829a08 the machine heap log (XM1_HEAP_LOG) records over the route",
       "routes": [
         {
