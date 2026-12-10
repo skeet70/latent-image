@@ -27,7 +27,7 @@ import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
   ( Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
   , emulatorIdleTicks, emulatorKey, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
-  , emulatorUsbApi, startEmulator, stopEmulator )
+  , emulatorUsbApi, startEmulator, stopEmulator, traceHitValue )
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (readRoutePlanFile)
 import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
@@ -174,12 +174,16 @@ run options = do
     pressCount <- newIORef (0 :: Int)
     let hitValue hit = object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "cpsr" .= fmap hex (traceCpsr hit)
                               , "lr" .= fmap hex (traceLr hit), "r0" .= hex (traceR0 hit), "r1" .= hex (traceR1 hit) ]
+        -- Every traced hit, in order, is also appended to DIR/hits.jsonl with its lr, sp, CPSR and reads.
+        labels = "heap-extend" : map snd (optTraces options)
+        logHits hits = BL.appendFile (receipt </> "hits.jsonl") (BL.concat [encode (traceHitValue labels labels hit) <> "\n" | hit <- hits])
         -- The traced sites hit since the previous stop: count, first and last hit per site. The bridge serves hits
         -- once, so the heap extensions among them are kept for the end.
         sitesSince = do
           from <- readIORef cursor
           (total, hits) <- emulatorTraceHits emulator from
           writeIORef cursor total
+          logHits hits
           modifyIORef' kept (++ [ hit | hit <- hits, traceSite hit == "heap-extend" ])
           pure (object [ K.fromString label .= object [ "count" .= length mine, "first" .= fmap hitValue (listToMaybe mine)
                                                      , "last" .= fmap hitValue (listToMaybe (reverse mine))
@@ -221,6 +225,7 @@ run options = do
     from <- readIORef cursor
     (total, rest) <- emulatorTraceHits emulator from
     writeIORef cursor total
+    logHits rest
     earlier <- readIORef kept
     let hits = earlier ++ rest
     let extensions = [ object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "errno" .= hex (traceR0 hit)
