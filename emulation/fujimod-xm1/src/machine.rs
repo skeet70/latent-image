@@ -167,6 +167,7 @@ pub struct Machine {
     pub render_stack_diagnostic: Option<crate::render_stack::Collector>,
     heap_log: Option<crate::heap_log::Collector>,
     device_stores: Option<crate::device_stores::Collector>,
+    pc_profile: Option<crate::pc_profile::Collector>,
     pub stack_observation: Option<crate::stack_observation::Collector>,
     pub guard: Guard,
     pub key_release_observations: Vec<KeyReleaseObservation>,
@@ -186,12 +187,14 @@ impl Machine {
         guard.arm(&session.board)?;
         let heap_log = crate::heap_log::Collector::from_environment(&session)?;
         let device_stores = crate::device_stores::Collector::from_environment(&session, document.devices.get())?;
+        let pc_profile = crate::pc_profile::Collector::from_environment(&session)?;
         Ok(Self {
             document, session, failure: None, traces: TraceSites::default(), guard,
             render_provenance: None,
             render_stack_diagnostic: None,
             heap_log,
             device_stores,
+            pc_profile,
             stack_observation: None,
             key_release_observations: Vec::new(),
             release_context: ReleaseContext {
@@ -412,7 +415,10 @@ impl Machine {
             }
             if let Some(collector) = &mut self.device_stores { collector.begin_advance(&self.session); }
             self.traces.begin_advance();
-            let result = self.session.board.run_window(window, self.document.execution.quantum, None, until);
+            let result = match &mut self.pc_profile {
+                Some(profile) => profile.run_window(&mut self.session, window, self.document.execution.quantum, until),
+                None => self.session.board.run_window(window, self.document.execution.quantum, None, until),
+            };
             let stack_result = self.render_stack_diagnostic.as_mut()
                 .map(|collector| collector.after_advance(&self.session)).unwrap_or(Ok(()));
             let refused = self.guard.scan(&self.session.board);

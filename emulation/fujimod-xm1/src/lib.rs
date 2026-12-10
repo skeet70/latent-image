@@ -41,6 +41,7 @@ pub mod nand_image;
 pub mod nand_read;
 pub mod native_case;
 pub mod peer_witness;
+pub mod pc_profile;
 pub mod provenance;
 pub mod power_hold;
 pub mod presentation;
