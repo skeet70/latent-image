@@ -29,8 +29,8 @@ mod saclac_retained_stack;
 mod time_interface;
 
 /// Pending-context hits one phase may log (context-traffic.jsonl); a one-boot session's route phase
-/// passes 500,000 in stock by its fourth stop.
-const CONTEXT_HIT_LIMIT: usize = 1_500_000;
+/// passes 500,000 in stock by its fourth stop, and the bound leaves room for about 50 s of board time.
+const CONTEXT_HIT_LIMIT: usize = 4_000_000;
 
 const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial|session [--steps STEPS] [--session ACTIONS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] [--sd-card-image CARD] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
@@ -38,7 +38,8 @@ const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
 const CALLER_LIMIT: usize = 512;
 const ADDRESS_LIMIT: usize = 32_768;
-const INSTRUCTION_LIMIT: u64 = 1_500_000_000;
+/// Room for a one-boot session of about 50 s of board time in the owned roles.
+const INSTRUCTION_LIMIT: u64 = 3_000_000_000;
 const WATCH_LIMIT: usize = 1 << 20;
 const WATCH_ROTATE_ROWS: usize = WATCH_LIMIT / 2;
 /// One observed step between rotation checks; below a quarter of the rotation headroom so a step that
