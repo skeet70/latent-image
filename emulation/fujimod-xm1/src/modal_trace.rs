@@ -116,6 +116,12 @@ impl SourceImage {
     fn includes(&self, pc: Guest) -> bool {
         self.start <= pc && u64::from(pc.0) < u64::from(self.start.0) + self.bytes.len() as u64
     }
+
+    /// The little-endian word at PC, which `contains` placed inside the image.
+    fn word(&self, pc: Guest) -> u32 {
+        let offset = (pc.0 - self.start.0) as usize;
+        u32::from_le_bytes([self.bytes[offset], self.bytes[offset + 1], self.bytes[offset + 2], self.bytes[offset + 3]])
+    }
 }
 
 pub struct Config {
@@ -155,6 +161,10 @@ impl Config {
                     || layout.helpers().any(|range| !image.contains(range))
                     || image.includes(STOCK_ENTRY) || image.includes(Guest(STOCK_END.0 - 4)) {
                     return Err("linked modal ranges leave their bound source image".into());
+                }
+                if layout.terminal_gate() && layout.terminal_gate_park(
+                    std::array::from_fn(|index| image.word(Guest(seam.start().0 + 4 * index as u32)))).is_none() {
+                    return Err("modal terminal gate differs from movw/movt r12, ldr r12, [r12], cmp r12, #0, bne park, b owned".into());
                 }
                 let delta = i64::from(seam.start().0) - i64::from(STOCK_ENTRY.0) - 8;
                 if !(-(1 << 25)..(1 << 25)).contains(&delta) {

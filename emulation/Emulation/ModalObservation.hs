@@ -108,7 +108,7 @@ import Data.Scientific (toBoundedInteger)
 import qualified Data.Text as T
 import qualified Data.Vector as V
 import Data.Word (Word16, Word32, Word64)
-import Data.Bits ((.&.))
+import Data.Bits (shiftL, shiftR, xor, (.&.), (.|.))
 import Emulation.WatchObservation
 import Emulation.Sha256 (Sha256, sha256, sha256Hex, parseSha256Hex)
 import qualified FujiAF.RamPush as Ram
@@ -281,9 +281,15 @@ modalScope (ModalLinked start bytes) seam owned helpers prehook = do
   unless (contained seam && contained owned) (Left "modal seam and owned extents must be aligned linked source ranges")
   let (seamLow, seamHigh) = watchRangeBounds seam
       (ownedLow, ownedHigh) = watchRangeBounds owned
-  unless (toInteger (seamHigh - seamLow) `elem` [modalEntryBytes ScopedController75, modalEntryBytes GlobalMachines]
+      linkedWord address = littleEndianWord (B.drop (fromInteger (toInteger address - sourceLow)) bytes)
+      entryBytes = toInteger (seamHigh - seamLow)
+      gated = entryBytes == terminalGatedEntryBytes && case terminalGatedEntry linkedWord (fromIntegral seamLow) (fromIntegral ownedLow) of
+        Just (_, park) -> not (any (\range -> let (low, high) = watchRangeBounds range in low <= fromIntegral park && fromIntegral park < high)
+          [seam, owned, modalPrehookCode helpers, modalCallCode helpers] || (park >= 0x00bfb028 && park < 0x00bfb124))
+        Nothing -> False
+  unless ((entryBytes `elem` [modalEntryBytes ScopedController75, modalEntryBytes GlobalMachines] || gated)
       && (seamHigh <= ownedLow || ownedHigh <= seamLow))
-    (Left "modal seam must be the 56-byte scoped or 4-byte global entry and be disjoint from owned code")
+    (Left "modal seam must be the 56-byte scoped, the 4-byte global or the 24-byte terminal-gated global entry and be disjoint from owned code")
   unless ((seamHigh <= 0x00bfb028 || seamLow >= 0x00bfb124)
     && (ownedHigh <= 0x00bfb028 || ownedLow >= 0x00bfb124))
     (Left "modal seam and owned ranges overlap the resident stock dispatcher")
@@ -348,11 +354,12 @@ parseShadowPlan value = do
 
 data ModalPolicy = StockBaseline | ScopedOwned75 | GlobalOwned deriving (Eq, Show)
 
--- | The observer policy a bound entry configures: the 4-byte global entry routes every machine id to owned code.
+-- | The observer policy a bound entry configures: the 56-byte entry routes controller 75 to owned code, the 4-byte
+-- global entry and the 24-byte terminal-gated one route every machine id to owned code.
 scopePolicy :: ModalScope -> ModalPolicy
 scopePolicy (ModalScope seam _ _ _) =
   let (low, high) = watchRangeBounds seam
-  in if toInteger (high - low) == modalEntryBytes GlobalMachines then GlobalOwned else ScopedOwned75
+  in if toInteger (high - low) == modalEntryBytes ScopedController75 then ScopedOwned75 else GlobalOwned
 
 -- | Publication counts of the bank variants the lifetime guard binds.
 stockPublicationCount :: Int
@@ -917,6 +924,31 @@ modalEntryBytes :: ModalEntryForm -> Integer
 modalEntryBytes ScopedController75 = 56
 modalEntryBytes GlobalMachines = 4
 
+-- | The fixed bank's terminal-gated global entry (`modal_runtime/src/takeover_terminal.S`).
+terminalGatedEntryBytes :: Integer
+terminalGatedEntryBytes = 24
+
+-- | The six words at ENTRY, read through WORD, when they are exactly `movw`/`movt` r12 = the terminal word,
+-- `ldr r12, [r12]`, `cmp r12, #0`, `bne` to the park and `b` to DISPATCH: the terminal word's address and the park's.
+terminalGatedEntry :: (Word32 -> Word32) -> Word32 -> Word32 -> Maybe (Word32, Word32)
+terminalGatedEntry word entry dispatch
+  | movw .&. 0xfff0f000 == 0xe300c000, movt .&. 0xfff0f000 == 0xe340c000
+  , word (entry + 8) == 0xe59cc000, word (entry + 12) == 0xe35c0000
+  , bne .&. 0xff000000 == 0x1a000000, b .&. 0xff000000 == 0xea000000, target 20 b == dispatch
+  = Just (immediate movt `shiftL` 16 .|. immediate movw, target 16 bne)
+  | otherwise = Nothing
+ where
+  movw = word entry
+  movt = word (entry + 4)
+  bne = word (entry + 16)
+  b = word (entry + 20)
+  immediate instruction = (instruction `shiftR` 4) .&. 0xf000 .|. instruction .&. 0x0fff
+  target offset instruction = entry + offset + 8 + 4 * (((instruction .&. 0x00ffffff) `xor` 0x00800000) - 0x00800000)
+
+-- | The little-endian word at the start of BYTES.
+littleEndianWord :: B.ByteString -> Word32
+littleEndianWord bytes = B.foldr (\byte acc -> acc `shiftL` 8 .|. fromIntegral byte) 0 (B.take 4 bytes)
+
 -- | Where the bound modal code was linked: a relinked runtime with its digest, or a fixed image whose
 -- published word at `0x00bfb028` branches to the entry.
 data ModalCodeOrigin = RelinkedRuntime Sha256 | FixedImageEntry Word32
@@ -1002,7 +1034,10 @@ parseScopedModalSource runtimeStart runtime elfBytes metadata = do
 
 -- | The modal source of a fixed image: the ELF's four modal functions at their linked addresses, and
 -- PUBLISHED, the image's word at `0x00bfb028`, which must branch to `rb_modal_entry`. The entry's size
--- selects its form; the linked source is the span from the lowest to the highest of the four functions.
+-- selects its form; the 24-byte entry is the global entry behind the unit's terminal gate
+-- (`modal_runtime/src/takeover_terminal.S`: movw/movt r12 = rb_unit_terminal, `ldr r12, [r12]`, `cmp r12, #0`,
+-- `bne` to rb_unit_park, `b` to rb_modal_dispatch). The linked source is the span from the lowest to the highest
+-- of the four functions.
 bindFixedModalSource :: B.ByteString -> Word32 -> Either String ScopedModalSource
 bindFixedModalSource elfBytes published = do
   elf <- ELF.parseElf elfBytes
@@ -1024,10 +1059,14 @@ bindFixedModalSource elfBytes published = do
     [(section, entry), (s2, owned), (s3, prehook), (s4, call)] | all (== section) [s2, s3, s4] -> Right (section, entry, owned, prehook, call)
     [_, _, _, _] -> Left "fixed modal functions lie in different ELF sections"
     _ -> Left "fixed modal source requires its four functions"
+  let wordAt address = littleEndianWord (B.drop (fromIntegral (ELF.sectionOffset section + address - ELF.sectionAddress section)) elfBytes)
+      symbolValues name = [ELF.symbolValue symbol | symbol <- ELF.elfSymbols elf, ELF.symbolName symbol == name]
   form <- case entryHigh - entryLow of
     56 -> Right ScopedController75
     4 -> Right GlobalMachines
-    _ -> Left "fixed modal entry is neither the 56-byte scoped nor the 4-byte global entry"
+    24 | [terminal] <- symbolValues "rb_unit_terminal", [park] <- symbolValues "rb_unit_park"
+       , terminalGatedEntry wordAt entryLow ownedLow == Just (terminal, park) -> Right GlobalMachines
+    _ -> Left "fixed modal entry is neither the 56-byte scoped, the 4-byte global nor the 24-byte terminal-gated global entry"
   let delta = toInteger entryLow - 0x00bfb028 - 8
   unless (delta >= -0x2000000 && delta < 0x2000000) (Left "fixed modal entry leaves the A32 branch range of 0x00bfb028")
   unless (published == 0xea000000 + (fromInteger (delta `div` 4) .&. 0x00ffffff))
