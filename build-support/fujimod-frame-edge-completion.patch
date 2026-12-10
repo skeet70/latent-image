@@ -1,0 +1,782 @@
+Subject: Completed image-output and statistics transfers do not block the next frame edge
+
+Pinned engine: 3d90035d7d8d651e126f89f94f30765506e6f53f
+Baseline: current build-support/fujimod.nix patches through lz-diagnostics,
+applied in order (output.rs carries output-clock).
+
+Rule, for both nodes: a transfer that has completed does not block the next
+frame edge, whether or not the guest has acknowledged it. Only an unfinished
+transfer refuses an edge.
+
+- Output banks (FFF12000/FFF13000): both busy tests and the peer-overlap test
+  count only uncompleted transfers. Each bank's completion status is held in
+  the shared channels' `unacknowledged` until 0xd4 = 1 or a stop, apart from
+  the next frame's transfer, which may replace the completed record.
+- Statistics (FFF18000): the acknowledge handshake stays strict on the
+  completed record it acknowledges, and the next accumulation latches and runs
+  beside it. Once the last channel's ACK request is written the record is
+  acknowledged; a record completing during its remaining confirmation reads
+  waits (`ack_queued`, saved state) and its handshake starts when that one ends.
+- Overrun: a completion while the previous completion is unacknowledged (output:
+  before 0xd4 = 1; statistics: before the last ACK request) has no modeled law
+  and stops the run as "unsupported image-output completion overrun" or
+  "unsupported statistics completion overrun".
+- Each node counts, per session and outside saved state and fingerprints,
+  edges that latched a transfer, edges refused while a transfer was unfinished,
+  and completions (`frame_edges()`); the X-M1 bridge prints them in every run
+  summary.
+
+Assumptions: the one-frame transfer clocks (`clock fixed 400000` on
+image_output_0/1 and statistics in emulation/fujimod-xm1/data/xm1-150.json)
+are declared, not measured; E-XM1-IMAGE-PIPELINE-EVENT-BOUNDARY-150 records
+that the completion interrupts' timing is not established on silicon. No body
+counter stands behind the statistics completion timing. For output, stock's
+pool counters blk+0x444c/0x4450 (refills/completions, 0x01703080/0x01703084)
+read on the body confirm or refute one completion per frame. Sensitivity
+control: with the output transfer at 200,000 ticks on the unpatched engine
+(runs pool-outclk200k-stock/-base/-c1) every role ran a healthy pool at one
+output frame per frame.
+
+diff --git a/crates/emulator-exr2-isp-output/src/output.rs b/crates/emulator-exr2-isp-output/src/output.rs
+index 3f1dae5..7441669 100644
+--- a/crates/emulator-exr2-isp-output/src/output.rs
++++ b/crates/emulator-exr2-isp-output/src/output.rs
+@@ -1,6 +1,9 @@
+ //! FFF12000/FFF13000 output banks. Packed Y0,Y1,Cb,Cr, nearest-pair
+ //! resampling, and completion latency are declared input laws; silicon
+-//! filtering is unresolved. Each instance owns one bank.
++//! filtering is unresolved. Each instance owns one bank. A completed transfer
++//! does not block the next frame edge, acknowledged or not; only an unfinished
++//! transfer refuses an edge, and a second completion before the guest
++//! acknowledged the first is an unsupported overrun.
+ use fujimod_emulator_imaging::exr2_isp::memory_outputs::MemoryOutputHandle;
+ use fujimod_emulator_imaging::exr2_isp::options::output::{GeometryPolicy, Options};
+ use fujimod_emulator_imaging::exr2_isp::output_channels::{FrameTransfer, OutputChannels, Source};
+@@ -62,6 +65,9 @@ impl OutputChannel {
+         self.wiring.channels.0.lock().map_err(|_| "output-channels poisoned")?.clock = Some(clock);
+         Ok(())
+     }
++    pub fn frame_edges(&self) -> Result<fujimod_emulator_imaging::exr2_isp::FrameEdgeCounts, String> {
++        Ok(self.wiring.channels.0.lock().map_err(|_| "output-channels poisoned")?.edges[self.wiring.channel])
++    }
+     fn offset(&self, address: u64, size: u8) -> Result<usize, String> {
+         let o = address.wrapping_sub(self.wiring.base);
+         if size != 4 || o & 3 != 0 || o >= 0x100 {
+@@ -217,6 +223,7 @@ impl OutputChannel {
+                     completed: true,
+                     route: routes[i].ok_or("RAW readback output lost its IRQ")?,
+                 });
++                channels.unacknowledged[i] = true;
+                 outputs.destinations[i] = None;
+             }
+             for route in routes.into_iter().flatten() {
+@@ -260,17 +267,20 @@ impl OutputChannel {
+         let bounds = dma::span(self.registers[0xc0 / 4] as u64, layout.bytes()?)?;
+         let (lo, hi) = (bounds.start, bounds.end);
+         let mut channels = self.wiring.channels.0.lock().unwrap();
+-        if channels.transfers[self.wiring.channel].is_some()
++        // A completed transfer has written its payload and raised its IRQ; its
++        // pending acknowledgment is status, not a busy bank.
++        if channels.transfers[self.wiring.channel].is_some_and(|p| !p.completed)
+             || channels
+                 .transfers
+                 .iter()
+                 .flatten()
+-                .any(|p| p.source != Source::Frame(edge.index))
++                .any(|p| !p.completed && p.source != Source::Frame(edge.index))
+         {
++            channels.edges[self.wiring.channel].refused += 1;
+             return Ok(());
+         }
+         if channels.transfers[1 - self.wiring.channel]
+-            .is_some_and(|p| lo < p.span.1 && p.span.0 < hi)
++            .is_some_and(|p| !p.completed && lo < p.span.1 && p.span.0 < hi)
+         {
+             return Err("armed output-bank DMA destinations overlap".into());
+         }
+@@ -332,6 +342,7 @@ impl OutputChannel {
+             completed: false,
+             route,
+         });
++        channels.edges[self.wiring.channel].latched += 1;
+         drop(channels);
+         drop(frames);
+         self.publish_readback()?;
+@@ -344,6 +355,7 @@ impl OutputChannel {
+             let mut channels = self.wiring.channels.0.lock().unwrap();
+             channels.armed[self.wiring.channel] = false;
+             channels.transfers[self.wiring.channel] = None;
++            channels.unacknowledged[self.wiring.channel] = false;
+         }
+         if self.readback(cx)? {
+             return Ok(());
+@@ -373,15 +385,29 @@ impl OutputChannel {
+                     for transfer in &channels.dma {
+                         transfer.check_result()?;
+                     }
++                    // One completion status per bank: a second completion
++                    // before the guest acknowledged the first has no modeled law.
++                    for i in 0..2 {
++                        if channels.unacknowledged[i]
++                            && channels.transfers[i].is_some_and(|p| !p.completed)
++                        {
++                            return Err(format!(
++                                "unsupported image-output completion overrun: bank {i} completed again before its previous completion was acknowledged"
++                            ));
++                        }
++                    }
+                     // All participating payloads reach RAM before either IRQ.
+                     for transfer in &mut channels.dma {
+                         transfer.write(cx)?;
+                     }
+                     let mut routes = [None; 2];
+-                    for (i, transfer) in channels.transfers.iter_mut().enumerate() {
+-                        if let Some(p) = transfer.as_mut().filter(|p| !p.completed) {
++                    let state = &mut *channels;
++                    for i in 0..2 {
++                        if let Some(p) = state.transfers[i].as_mut().filter(|p| !p.completed) {
+                             p.completed = true;
+                             routes[i] = Some(p.route);
++                            state.unacknowledged[i] = true;
++                            state.edges[i].completed += 1;
+                         }
+                     }
+                     for route in routes.into_iter().flatten() {
+@@ -407,6 +433,7 @@ impl Device for OutputChannel {
+         serde_json::json!({"registers":self.registers.as_slice(),"seen_frame":self.seen_frame,
+         "stop_due":self.stop_due,"dma_due":channels.dma[self.wiring.channel].deadline(),
+         "completed":transfer.map(|t|t.completed),"span":transfer.map(|t|t.span),
++        "unacknowledged":channels.unacknowledged[self.wiring.channel],
+         "source_frame":transfer.and_then(|t| match t.source {
+             Source::Frame(index) => Some(index), Source::Memory => None,
+         })})
+@@ -482,6 +509,7 @@ impl Device for OutputChannel {
+                             }
+                         }
+                         channels.transfers[self.wiring.channel] = None;
++                        channels.unacknowledged[self.wiring.channel] = false;
+                     }
+                     0x10001 => {
+                         self.stop_due = None;
+@@ -492,6 +520,7 @@ impl Device for OutputChannel {
+                 0xd4 => match v {
+                     1 => {
+                         let mut channels = self.wiring.channels.0.lock().unwrap();
++                        channels.unacknowledged[self.wiring.channel] = false;
+                         if channels.transfers[self.wiring.channel].is_some_and(|p| p.completed) {
+                             channels.transfers[self.wiring.channel] = None;
+                         }
+diff --git a/crates/emulator-exr2-isp-output/src/tests/output.rs b/crates/emulator-exr2-isp-output/src/tests/output.rs
+index adbc232..6c84904 100644
+--- a/crates/emulator-exr2-isp-output/src/tests/output.rs
++++ b/crates/emulator-exr2-isp-output/src/tests/output.rs
+@@ -7,6 +7,7 @@ use fujimod_emulator_devices::Cx;
+ use fujimod_emulator_devices::Device;
+ use fujimod_emulator_imaging::analysis::ImageLayout;
+ use fujimod_emulator_imaging::scene::{FrameEdge, ImageFrames};
++use fujimod_emulator_imaging::exr2_isp::FrameEdgeCounts;
+ fn output(base: u64, irq: u32) -> (OutputChannel, ImageFrames, IrqRoutes) {
+     let frames = ImageFrames::new(ImageLayout {
+         width: 8,
+@@ -49,7 +50,7 @@ fn arm_output(d: &mut OutputChannel, m: &mut Memory, base: u64) {
+     }
+ }
+ #[test]
+-fn output_latches_pixels_and_address_before_irq_and_waits_for_ack() {
++fn output_latches_the_next_edge_beside_an_unacknowledged_completion() {
+     for (base, irq) in [(0xfff12000, 0x2c), (0xfff13000, 0x2d)] {
+         let (mut d, frames, _) = output(base, irq);
+         let mut m = Memory::default();
+@@ -80,11 +81,29 @@ fn output_latches_pixels_and_address_before_irq_and_waits_for_ack() {
+         assert_eq!(&m.bytes[0x4000..0x4020], &[7; 32]);
+         assert_eq!(m.effects, [Effect::Dma(0x4000, 32), Effect::Irq(0, irq)]);
+         assert_eq!(d.next_deadline(15), None);
++        // Edge 2 met the unfinished transfer and was refused.
++        assert_eq!(
++            d.frame_edges().unwrap(),
++            FrameEdgeCounts { latched: 1, refused: 1, completed: 1 }
++        );
++        assert_eq!(d.save()["unacknowledged"], true);
+         frames
+             .publish(FrameEdge { index: 3, tick: 20 }, &[11; 32])
+             .unwrap();
+         advance(&mut d, &mut m, 20);
+-        assert_eq!(d.next_deadline(20), None);
++        // The completed, unacknowledged transfer does not block edge 3.
++        assert_eq!(d.next_deadline(20), Some(25));
++        assert_eq!(d.save()["source_frame"], 3);
++        // The acknowledgment arrives after the next edge: it clears the
++        // completion status and leaves the new transfer in flight.
++        write(&mut d, &mut m, base + 0xd4, 1);
++        let state = d.save();
++        assert_eq!(state["unacknowledged"], false);
++        assert_eq!(state["completed"], false);
++        assert_eq!(state["span"], serde_json::json!([0x8000, 0x8020]));
++        advance(&mut d, &mut m, 25);
++        assert_eq!(&m.bytes[0x8000..0x8020], &[11; 32]);
++        assert_eq!(m.effects[2..], [Effect::Dma(0x8000, 32), Effect::Irq(0, irq)]);
+         write(&mut d, &mut m, base + 0xd4, 1);
+         frames
+             .publish(FrameEdge { index: 4, tick: 30 }, &[13; 32])
+@@ -92,6 +111,10 @@ fn output_latches_pixels_and_address_before_irq_and_waits_for_ack() {
+         advance(&mut d, &mut m, 30);
+         advance(&mut d, &mut m, 35);
+         assert_eq!(&m.bytes[0x8000..0x8020], &[13; 32]);
++        assert_eq!(
++            d.frame_edges().unwrap(),
++            FrameEdgeCounts { latched: 3, refused: 1, completed: 3 }
++        );
+     }
+ }
+ #[test]
+@@ -165,7 +188,7 @@ fn output_banks_refuse_physical_alias_overlap() {
+     assert!(m.effects.is_empty());
+ }
+ #[test]
+-fn paired_output_writes_both_payloads_before_either_irq_and_waits_for_both_acks() {
++fn paired_output_writes_both_payloads_before_either_irq_and_latches_beside_an_unacknowledged_peer() {
+     let frames = ImageFrames::new(ImageLayout {
+         width: 8,
+         height: 2,
+@@ -223,8 +246,23 @@ fn paired_output_writes_both_payloads_before_either_irq_and_waits_for_both_acks(
+         .unwrap();
+     advance(&mut a, &mut m, 10);
+     advance(&mut b, &mut m, 10);
+-    assert_eq!(a.next_deadline(10), None);
+-    assert_eq!(b.next_deadline(10), None);
++    // Bank 1's completion is still unacknowledged; neither bank waits for it.
++    assert_eq!(a.next_deadline(10), Some(15));
++    assert_eq!(b.next_deadline(10), Some(15));
++    write(&mut b, &mut m, 0xfff130d4, 1);
++    advance(&mut a, &mut m, 15);
++    advance(&mut b, &mut m, 15);
++    assert_eq!(
++        m.effects[4..],
++        [
++            Effect::Dma(0x4000, 32),
++            Effect::Dma(0x8000, 32),
++            Effect::Irq(0, 0x2c),
++            Effect::Irq(0, 0x2d)
++        ]
++    );
++    assert_eq!(&m.bytes[0x8000..0x8020], &[5; 32]);
++    write(&mut a, &mut m, 0xfff120d4, 1);
+     write(&mut b, &mut m, 0xfff130d4, 1);
+     frames
+         .publish(FrameEdge { index: 3, tick: 20 }, &[6; 32])
+@@ -232,9 +270,68 @@ fn paired_output_writes_both_payloads_before_either_irq_and_waits_for_both_acks(
+     advance(&mut a, &mut m, 20);
+     advance(&mut b, &mut m, 20);
+     advance(&mut b, &mut m, 25);
+-    assert_eq!(m.effects.len(), 8);
++    assert_eq!(m.effects.len(), 12);
+     assert_eq!(&m.bytes[0x4000..0x4020], &[6; 32]);
+     assert_eq!(&m.bytes[0x8000..0x8020], &[6; 32]);
++    for bank in [&a, &b] {
++        assert_eq!(
++            bank.frame_edges().unwrap(),
++            FrameEdgeCounts { latched: 3, refused: 0, completed: 3 }
++        );
++    }
++}
++#[test]
++fn an_edge_on_the_completion_tick_starts_the_next_frame_and_keeps_lag_bounded() {
++    // The bank clock equals the frame period: each completion shares its tick
++    // with the next edge, and the guest acknowledges after that edge.
++    let base = 0xfff12000;
++    let (mut d, frames, _) = output(base, 0x2c);
++    let mut m = Memory::default();
++    arm_output(&mut d, &mut m, base);
++    for index in 1..=16u64 {
++        let tick = 5 * index;
++        frames
++            .publish(FrameEdge { index, tick }, &[index as u8; 32])
++            .unwrap();
++        advance(&mut d, &mut m, tick);
++        assert_eq!(
++            d.frame_edges().unwrap(),
++            FrameEdgeCounts { latched: index, refused: 0, completed: index - 1 }
++        );
++        assert_eq!(d.next_deadline(tick), Some(tick + 5));
++        if index > 1 {
++            assert_eq!(&m.bytes[0x4000..0x4020], &[index as u8 - 1; 32]);
++            assert_eq!(m.effects.last(), Some(&Effect::Irq(0, 0x2c)));
++            write(&mut d, &mut m, base + 0xd4, 1);
++        }
++    }
++    assert_eq!(m.effects.len(), 2 * 15);
++}
++#[test]
++fn a_second_completion_before_the_acknowledgment_stops_as_an_overrun() {
++    let base = 0xfff12000;
++    let (mut d, frames, _) = output(base, 0x2c);
++    let mut m = Memory::default();
++    arm_output(&mut d, &mut m, base);
++    frames
++        .publish(FrameEdge { index: 1, tick: 5 }, &[1; 32])
++        .unwrap();
++    advance(&mut d, &mut m, 5);
++    frames
++        .publish(FrameEdge { index: 2, tick: 10 }, &[2; 32])
++        .unwrap();
++    advance(&mut d, &mut m, 10);
++    let effects = m.effects.len();
++    m.now = 15;
++    let mut cx = Cx::new(&mut m, 0, 0, 0);
++    d.advance(&mut cx);
++    assert!(
++        cx.refusal()
++            .unwrap()
++            .contains("unsupported image-output completion overrun")
++    );
++    assert_eq!(m.effects.len(), effects);
++    assert_eq!(&m.bytes[0x4000..0x4020], &[1; 32]);
+ }
+ #[test]
+ fn unequal_output_rasters_wait_for_later_dma_before_publishing_both_irqs() {
+@@ -303,10 +400,10 @@ fn unequal_output_rasters_wait_for_later_dma_before_publishing_both_irqs() {
+ #[test]
+ fn worker_output_keeps_latched_pixels_cancellation_and_paired_publication() {
+     fujimod_emulator_devices::work::configure(2).unwrap();
+-    output_latches_pixels_and_address_before_irq_and_waits_for_ack();
++    output_latches_the_next_edge_beside_an_unacknowledged_completion();
+     output_stop_masked_irq_completion_and_refusals();
+     output_banks_refuse_physical_alias_overlap();
+-    paired_output_writes_both_payloads_before_either_irq_and_waits_for_both_acks();
++    paired_output_writes_both_payloads_before_either_irq_and_latches_beside_an_unacknowledged_peer();
+     unequal_output_rasters_wait_for_later_dma_before_publishing_both_irqs();
+     fujimod_emulator_devices::work::configure(0).unwrap();
+ }
+diff --git a/crates/emulator-exr2-isp-statistics/src/producer.rs b/crates/emulator-exr2-isp-statistics/src/producer.rs
+index 4305c0a..3f87390 100644
+--- a/crates/emulator-exr2-isp-statistics/src/producer.rs
++++ b/crates/emulator-exr2-isp-statistics/src/producer.rs
+@@ -1,7 +1,11 @@
+ //! FFF18000 statistics DMA and FFF28000 parameter/LUT bank. External banks or
+ //! selected gradient arithmetic consume the connected packed-luma raster; DMA
+ //! uses an explicit transfer clock. No configuration hashes or finite lifetimes.
+-use fujimod_emulator_imaging::exr2_isp::{dma::{self, IrqRoutes}, due, Irq};
++//! A completed record does not block the next frame edge: its acknowledge
++//! handshake stays strict while the next accumulation latches and runs. A
++//! completion while the previous record is unacknowledged is an unsupported
++//! overrun.
++use fujimod_emulator_imaging::exr2_isp::{dma::{self, IrqRoutes}, due, FrameEdgeCounts, Irq};
+ use fujimod_emulator_imaging::scene::{ImageFrames, StatisticsFrames, StatisticsSpan};
+ use fujimod_emulator_imaging::{analysis::ImageLayout, radiometric::FrozenReadout};
+ use fujimod_emulator_devices::work::Job;
+@@ -147,6 +151,8 @@ pub struct Block18000 {
+     ack_due: [Option<u64>; 2],
+     ack_step: AckStep,
+     ack_channel: Option<usize>,
++    /// A completed record whose handshake starts when the current one's ends.
++    ack_queued: bool,
+     pending: Option<Transfer>,
+     raster_completion: Option<RasterCompletion>,
+     seen_frame: u64,
+@@ -154,6 +160,8 @@ pub struct Block18000 {
+     spans: Vec<StatisticsSpan>,
+     histogram_bytes: [u8; 1024],
+     pixel_cache: crate::pixel_statistics::Cache,
++    /// Session telemetry, kept across restores and outside saved state.
++    edges: FrameEdgeCounts,
+ }
+ impl Block18000 {
+     pub fn new(options: Options, wiring: Wiring) -> Result<Self, String> {
+@@ -210,6 +218,7 @@ impl Block18000 {
+             ack_due: [None; 2],
+             ack_step: AckStep::Clear,
+             ack_channel: None,
++            ack_queued: false,
+             pending: None,
+             raster_completion: None,
+             seen_frame: 0,
+@@ -217,6 +226,7 @@ impl Block18000 {
+             spans,
+             histogram_bytes: [0; 1024],
+             pixel_cache: Default::default(),
++            edges: FrameEdgeCounts::default(),
+         })
+     }
+     fn offset(address: u64, size: u8) -> Result<(bool, usize), String> {
+@@ -302,6 +312,17 @@ impl Block18000 {
+             && r[0x8f8 / 4] == 0x10000000
+             && r[0x500 / 4..0x524 / 4].iter().all(|v| *v != 0)
+     }
++    pub fn frame_edges(&self) -> FrameEdgeCounts {
++        self.edges
++    }
++    /// The record under handshake is acknowledged once its last channel's ACK
++    /// request is written; the remaining reads only confirm the flag cleared.
++    fn acknowledged(&self) -> bool {
++        match self.ack_channel {
++            None => true,
++            Some(ch) => ch == 1 && matches!(self.ack_step, AckStep::ReadClear | AckStep::ReadFlag),
++        }
++    }
+     fn histogram(&self) -> bool {
+         let r = &self.registers;
+         r[1] == 0x33173317 && r[2] & 1 != 0 && r[0x984 / 4] == 1 && r[0x9f8 / 4] == 0x10000000
+@@ -315,10 +336,10 @@ impl Block18000 {
+             return Ok(());
+         }
+         self.seen_frame = edge.index;
+-        if self.pending.is_some()
+-            || self.ack_channel.is_some()
+-            || self.ack_due.iter().any(Option::is_some)
+-        {
++        // A completed record under handshake does not block the next
++        // accumulation; only an unfinished one refuses the edge.
++        if self.pending.is_some() {
++            self.edges.refused += 1;
+             return Ok(());
+         }
+         let live = self.live();
+@@ -593,6 +614,7 @@ impl Block18000 {
+             computed_histogram,
+         });
+         self.raster_completion = raster_completion;
++        self.edges.latched += 1;
+         Ok(())
+     }
+     fn raster_snapshot(&self) -> Option<Result<RasterBanks, String>> {
+@@ -648,6 +670,12 @@ impl Block18000 {
+                 self.pending = None;
+                 self.raster_completion = None;
+             } else {
++                // One completed record may wait behind an acknowledged one; a
++                // completion beside an unacknowledged record has no modeled law.
++                let queue = self.ack_channel.is_some();
++                if queue && (self.ack_queued || !self.acknowledged()) {
++                    return Err("unsupported statistics completion overrun: a record completed while the previous record was unacknowledged".into());
++                }
+                 self.finish_raster()?;
+                 for s in &self.spans {
+                     if p.destinations[s.destination] != 0 {
+@@ -662,8 +690,13 @@ impl Block18000 {
+                     dma::write(cx, p.destinations[9] as u64, &self.histogram_bytes)?;
+                 }
+                 self.pending = None;
+-                self.ack_channel = Some(0);
+-                self.ack_step = AckStep::Clear;
++                if queue {
++                    self.ack_queued = true;
++                } else {
++                    self.ack_channel = Some(0);
++                    self.ack_step = AckStep::Clear;
++                }
++                self.edges.completed += 1;
+                 p.route.raise(cx)?;
+             }
+         }
+@@ -679,7 +712,14 @@ impl Block18000 {
+             (x, AckStep::ReadClear) if x == clear => self.ack_step = AckStep::ReadFlag,
+             (x, AckStep::ReadFlag) if x == flag => {
+                 if self.registers[flag / 4] == 0 {
+-                    self.ack_channel = if ch == 0 { Some(1) } else { None };
++                    self.ack_channel = if ch == 0 {
++                        Some(1)
++                    } else if self.ack_queued {
++                        self.ack_queued = false;
++                        Some(0)
++                    } else {
++                        None
++                    };
+                     self.ack_step = AckStep::Clear;
+                 } else {
+                     self.ack_step = AckStep::ReadClear;
+@@ -732,6 +772,7 @@ impl Device for Block18000 {
+                 self.histogram_bytes.as_slice(),
+                 self.wiring.grid.is_some(),
+                 self.raster_snapshot(),
++                self.ack_queued,
+             ),
+         )
+     }
+@@ -752,6 +793,7 @@ impl Device for Block18000 {
+             Vec<u8>,
+             bool,
+             Option<Result<RasterBanks, String>>,
++            bool,
+         ) = saved.decode(self.name())?;
+         if s.10 != self.wiring.grid.is_some()
+             || s.0.len() != 1024
+@@ -761,6 +803,9 @@ impl Device for Block18000 {
+         {
+             return Err("statistics snapshot bank length differs".into());
+         }
++        if s.12 && s.5.is_none() {
++            return Err("statistics snapshot queues a record without a handshake".into());
++        }
+         Ok(())
+     }
+     fn restore_checkpoint(
+@@ -781,6 +826,7 @@ impl Device for Block18000 {
+             histogram,
+             _,
+             raster,
++            ack_queued,
+         ): (
+             Vec<u32>,
+             Vec<u32>,
+@@ -794,6 +840,7 @@ impl Device for Block18000 {
+             Vec<u8>,
+             bool,
+             Option<Result<RasterBanks, String>>,
++            bool,
+         ) = saved.decode(self.name())?;
+         self.registers.copy_from_slice(&registers);
+         self.global.copy_from_slice(&global);
+@@ -801,6 +848,7 @@ impl Device for Block18000 {
+         self.ack_due = ack_due;
+         self.ack_step = ack_step;
+         self.ack_channel = ack_channel;
++        self.ack_queued = ack_queued;
+         self.pending = pending;
+         self.raster_completion = raster.map(RasterCompletion::Ready);
+         self.seen_frame = seen_frame;
+@@ -814,6 +862,7 @@ impl Device for Block18000 {
+         Ok(
+             serde_json::json!({"options":self.options,"registers":self.registers.as_slice(),"global":self.global.as_slice(),
+             "stop_due":self.stop_due,"ack_due":self.ack_due,"ack_step":self.ack_step,"ack_channel":self.ack_channel,
++            "ack_queued":self.ack_queued,
+             "pending":self.pending,"seen_frame":self.seen_frame,"spans":self.spans,
+             "raster_result":self.raster_snapshot(),"statistics_grid":self.wiring.grid.is_some(),
+             "histogram":fujimod_emulator_devices::fingerprint::bytes(&self.histogram_bytes)}),
+@@ -822,7 +871,7 @@ impl Device for Block18000 {
+     fn save(&self) -> serde_json::Value {
+         serde_json::json!({"registers":self.registers.as_slice(),"global":self.global.as_slice(),
+             "seen_frame":self.seen_frame,"stop_due":self.stop_due,"pending_due":self.pending.map(|p|p.due),
+-            "ack_channel":self.ack_channel,"ack_due":self.ack_due,
++            "ack_channel":self.ack_channel,"ack_queued":self.ack_queued,"ack_due":self.ack_due,
+             "computed_source":self.pixel_cache.source(),
+             "histogram_destination":self.pending.filter(|p|p.histogram).map(|p|p.destinations[9])})
+     }
+diff --git a/crates/emulator-exr2-isp-statistics/src/tests/producer.rs b/crates/emulator-exr2-isp-statistics/src/tests/producer.rs
+index c2ccbff..3999b21 100644
+--- a/crates/emulator-exr2-isp-statistics/src/tests/producer.rs
++++ b/crates/emulator-exr2-isp-statistics/src/tests/producer.rs
+@@ -3,6 +3,7 @@ use crate::*;
+ use fujimod_emulator_exr2_isp_testing::*;
+ use fujimod_emulator_imaging::analysis::ImageLayout;
+ use fujimod_emulator_imaging::scene::{FrameEdge, ImageFrames, StatisticsFrames, StatisticsSpan};
++use fujimod_emulator_imaging::exr2_isp::FrameEdgeCounts;
+ use fujimod_emulator_devices::Cx;
+ use fujimod_emulator_devices::Device;
+ pub(super) fn producer(
+@@ -180,7 +181,7 @@ fn producer_with_raster_banks() -> (
+     (d, frames, images, routes, m, layout, pixels)
+ }
+ #[test]
+-fn statistics_dma_histogram_and_paired_ack_backpressure() {
++fn statistics_dma_histogram_and_paired_ack_beside_the_next_accumulation() {
+     let (mut d, frames, images, _, mut m) = producer(true);
+     images
+         .publish(FrameEdge { index: 1, tick: 10 }, &[5; 16])
+@@ -214,9 +215,13 @@ fn statistics_dma_histogram_and_paired_ack_backpressure() {
+         4
+     );
+     assert_eq!(d.next_deadline(15), None);
++    // The completed record's handshake does not block the next edge.
++    images
++        .publish(FrameEdge { index: 2, tick: 16 }, &[5; 16])
++        .unwrap();
+     frames.publish(FrameEdge { index: 2, tick: 16 }).unwrap();
+     advance(&mut d, &mut m, 16);
+-    assert_eq!(d.next_deadline(16), None);
++    assert_eq!(d.next_deadline(16), Some(21));
+     reject(&mut d, &mut m, 0xfff189f4, 1);
+     for ch in 0..2 {
+         let clear = 0xfff1888c + ch * 0x100;
+@@ -230,13 +235,111 @@ fn statistics_dma_histogram_and_paired_ack_backpressure() {
+         assert_eq!(read(&mut d, &mut m, clear), 0);
+         assert_eq!(read(&mut d, &mut m, flag), 0);
+     }
+-    images
+-        .publish(FrameEdge { index: 3, tick: 30 }, &[5; 16])
+-        .unwrap();
+-    frames.publish(FrameEdge { index: 3, tick: 30 }).unwrap();
+-    advance(&mut d, &mut m, 30);
+-    advance(&mut d, &mut m, 35);
++    advance(&mut d, &mut m, 21);
++    assert_eq!(m.effects.last(), Some(&Effect::Irq(0, 0x2e)));
+     assert_eq!(&m.bytes[0xb000..0xb004], &[9; 4]);
++    assert_eq!(
++        d.frame_edges(),
++        FrameEdgeCounts { latched: 2, refused: 0, completed: 2 }
++    );
++}
++
++/// Clears and requests channel CH's acknowledgment, then confirms it after the flag clears.
++fn acknowledge(d: &mut Block18000, m: &mut Memory, ch: u64) {
++    let clear = 0xfff1888c + ch * 0x100;
++    let flag = 0xfff188f4 + ch * 0x100;
++    write(d, m, clear, 0);
++    write(d, m, flag, 1);
++    let now = m.now + 2;
++    advance(d, m, now);
++    assert_eq!(read(d, m, clear), 0);
++    assert_eq!(read(d, m, flag), 0);
++}
++
++#[test]
++fn statistics_edge_on_the_completion_tick_starts_the_next_record_and_keeps_lag_bounded() {
++    // The transfer clock equals the frame period: each completion shares its
++    // tick with the next edge, and the guest acknowledges after that edge.
++    let (mut d, frames, _, _, mut m) = producer(false);
++    for index in 1..=12u64 {
++        let tick = 5 + 5 * index;
++        frames.publish(FrameEdge { index, tick }).unwrap();
++        advance(&mut d, &mut m, tick);
++        assert_eq!(
++            d.frame_edges(),
++            FrameEdgeCounts { latched: index, refused: 0, completed: index - 1 }
++        );
++        assert_eq!(d.next_deadline(tick), Some(tick + 5));
++        if index > 1 {
++            assert_eq!(m.effects.last(), Some(&Effect::Irq(0, 0x2e)));
++            acknowledge(&mut d, &mut m, 0);
++            acknowledge(&mut d, &mut m, 1);
++        }
++    }
++    assert_eq!(
++        m.effects.iter().filter(|e| matches!(e, Effect::Irq(..))).count(),
++        11
++    );
++}
++
++#[test]
++fn a_completion_after_the_acknowledgment_waits_for_the_strict_handshake_to_finish() {
++    let (mut d, frames, _, _, mut m) = producer(false);
++    frames.publish(FrameEdge { index: 1, tick: 10 }).unwrap();
++    advance(&mut d, &mut m, 10);
++    frames.publish(FrameEdge { index: 2, tick: 15 }).unwrap();
++    advance(&mut d, &mut m, 15);
++    // Record 1 completed and record 2 latched on the same tick.
++    assert_eq!(d.next_deadline(15), Some(20));
++    acknowledge(&mut d, &mut m, 0);
++    // An edge meeting record 2's unfinished accumulation is refused.
++    frames.publish(FrameEdge { index: 3, tick: 17 }).unwrap();
++    advance(&mut d, &mut m, 17);
++    write(&mut d, &mut m, 0xfff1898c, 0);
++    write(&mut d, &mut m, 0xfff189f4, 1);
++    // Record 1 is acknowledged; out-of-order steps are still refused.
++    reject(&mut d, &mut m, 0xfff1888c, 0);
++    advance(&mut d, &mut m, 20);
++    let state = d.save();
++    assert_eq!(state["ack_channel"], 1);
++    assert_eq!(state["ack_queued"], true);
++    assert_eq!(m.effects.last(), Some(&Effect::Irq(0, 0x2e)));
++    // Record 1's confirmation reads finish its handshake; record 2's begins.
++    assert_eq!(read(&mut d, &mut m, 0xfff1898c), 0);
++    assert_eq!(read(&mut d, &mut m, 0xfff189f4), 0);
++    let state = d.save();
++    assert_eq!(state["ack_channel"], 0);
++    assert_eq!(state["ack_queued"], false);
++    reject(&mut d, &mut m, 0xfff189f4, 1);
++    reject(&mut d, &mut m, 0xfff188f4, 1);
++    acknowledge(&mut d, &mut m, 0);
++    acknowledge(&mut d, &mut m, 1);
++    assert_eq!(d.save()["ack_channel"], serde_json::Value::Null);
++    assert_eq!(
++        d.frame_edges(),
++        FrameEdgeCounts { latched: 2, refused: 1, completed: 2 }
++    );
++}
++
++#[test]
++fn a_completion_beside_an_unacknowledged_record_stops_as_an_overrun() {
++    let (mut d, frames, _, _, mut m) = producer(false);
++    frames.publish(FrameEdge { index: 1, tick: 10 }).unwrap();
++    advance(&mut d, &mut m, 10);
++    frames.publish(FrameEdge { index: 2, tick: 15 }).unwrap();
++    advance(&mut d, &mut m, 15);
++    acknowledge(&mut d, &mut m, 0);
++    write(&mut d, &mut m, 0xfff1898c, 0);
++    let effects = m.effects.len();
++    m.now = 20;
++    let mut cx = Cx::new(&mut m, 0, 0, 0);
++    d.advance(&mut cx);
++    assert!(
++        cx.refusal()
++            .unwrap()
++            .contains("unsupported statistics completion overrun")
++    );
++    assert_eq!(m.effects.len(), effects);
+ }
+ 
+ #[test]
+diff --git a/crates/emulator-imaging/src/exr2_isp/mod.rs b/crates/emulator-imaging/src/exr2_isp/mod.rs
+index 7f99cfa..0e3ebe1 100644
+--- a/crates/emulator-imaging/src/exr2_isp/mod.rs
++++ b/crates/emulator-imaging/src/exr2_isp/mod.rs
+@@ -24,6 +24,16 @@ impl Irq {
+     }
+ }
+ 
++/// Session telemetry of one frame-edge consumer: edges that started a
++/// transfer, edges refused because a transfer was still unfinished, and
++/// transfers completed. Kept outside saved state and fingerprints.
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
++pub struct FrameEdgeCounts {
++    pub latched: u64,
++    pub refused: u64,
++    pub completed: u64,
++}
++
+ pub fn word(
+     cx: &mut fujimod_emulator_devices::Cx<'_>,
+     address: u64,
+diff --git a/crates/emulator-imaging/src/exr2_isp/output_channels.rs b/crates/emulator-imaging/src/exr2_isp/output_channels.rs
+index 61b6e2d..f44b8ce 100644
+--- a/crates/emulator-imaging/src/exr2_isp/output_channels.rs
++++ b/crates/emulator-imaging/src/exr2_isp/output_channels.rs
+@@ -7,6 +7,9 @@ use std::sync::{Arc, Mutex};
+ #[derive(Clone)]
+ pub struct OutputChannels(pub Arc<Mutex<Channels>>);
+ 
++/// A completed transfer stays in `transfers` until acknowledged or replaced by
++/// the next frame's; `unacknowledged` holds the completion status the guest
++/// has not yet acknowledged, independent of the next transfer.
+ #[derive(Default, serde::Serialize, serde::Deserialize)]
+ pub struct Channels {
+     pub transfers: [Option<FrameTransfer>; 2],
+@@ -16,6 +19,11 @@ pub struct Channels {
+     pub armed: [bool; 2],
+     pub readback_routes: Option<[Option<Irq>; 2]>,
+     pub readback_deadline: Option<u64>,
++    pub unacknowledged: [bool; 2],
++    /// Session telemetry per bank: kept across restores, outside saved state
++    /// and fingerprints.
++    #[serde(skip)]
++    pub edges: [crate::exr2_isp::FrameEdgeCounts; 2],
+ }
+ 
+ impl Default for OutputChannels {
+@@ -44,8 +52,11 @@ impl OutputChannels {
+         &self,
+         saved: &fujimod_emulator_devices::checkpoint::Checkpoint,
+     ) -> Result<(), String> {
+-        *self.0.lock().map_err(|_| "output-channels poisoned")? =
+-            saved.decode::<Channels>("output-channels")?;
++        let saved = saved.decode::<Channels>("output-channels")?;
++        let mut channels = self.0.lock().map_err(|_| "output-channels poisoned")?;
++        // Session telemetry counts this process's edges across restores.
++        let edges = channels.edges;
++        *channels = Channels { edges, ..saved };
+         Ok(())
+     }
+ 
+@@ -59,9 +70,12 @@ impl OutputChannels {
+             armed,
+             readback_routes,
+             readback_deadline,
++            unacknowledged,
++            edges: _,
+         } = &*channels;
+         serde_json::json!({"transfers":transfers,"dma":dma.iter().map(Transfer::fingerprint).collect::<Vec<_>>(),
+-            "clock":clock,"irqs":irqs,"armed":armed,"readback_routes":readback_routes,"readback_deadline":readback_deadline})
++            "clock":clock,"irqs":irqs,"armed":armed,"readback_routes":readback_routes,"readback_deadline":readback_deadline,
++            "unacknowledged":unacknowledged})
+     }
+ }
+ 

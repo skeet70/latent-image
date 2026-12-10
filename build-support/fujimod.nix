@@ -54,6 +54,7 @@ let
       ./fujimod-rprofile-substitution.patch
       ./fujimod-lz-diagnostics.patch
       ./fujimod-code-tracker-invalidation.patch
+      ./fujimod-frame-edge-completion.patch
     ] ++ extraPatches;
   };
   # Upstream's mise.toml pins Rust 1.99.1; cargo 1.98 rejects the workspace's
