@@ -118,6 +118,8 @@ pub struct Plan {
     pub gpio_initial: Vec<((u32, u32), bool)>,
     /// Inclusive processor RAM ranges; a page block inside one is labelled `ram`.
     pub ram: Vec<(u32, u32)>,
+    /// Inclusive non-device ranges hooked only for raw rows (`XM1_DEVICE_STORE_WATCH`), outside the census.
+    pub watch: Vec<(u32, u32)>,
 }
 
 impl Plan {
@@ -142,18 +144,21 @@ impl Plan {
             }
         }
         windows.sort_by_key(|window| window.base);
-        let mut ranges: Vec<(u32, u32)> = std::iter::once(PERIPHERAL)
+        let ranges: Vec<(u32, u32)> = std::iter::once(PERIPHERAL)
             .chain(windows.iter().map(|window| (window.base, window.base + (window.size - 1))))
             .collect();
-        ranges.sort();
-        let mut hooked: Vec<(u32, u32)> = Vec::new();
-        for (begin, end) in ranges {
-            match hooked.last_mut() {
-                Some(last) if u64::from(begin) <= u64::from(last.1) + 1 => last.1 = last.1.max(end),
-                _ => hooked.push((begin, end)),
-            }
-        }
-        Ok(Self { windows, hooked, gpio_base, gpio_initial, ram: Vec::new() })
+        Ok(Self { windows, hooked: merge(ranges), gpio_base, gpio_initial, ram: Vec::new(), watch: Vec::new() })
+    }
+
+    /// Also hooks WATCH, whose stores only reach the raw rows.
+    pub fn watching(mut self, watch: Vec<(u32, u32)>) -> Self {
+        self.hooked = merge(self.hooked.iter().chain(&watch).copied().collect());
+        self.watch = watch;
+        self
+    }
+
+    pub fn watches(&self, address: u32) -> bool {
+        self.watch.iter().any(|&(begin, end)| (begin..=end).contains(&address))
     }
 
     /// The plan window holding ADDRESS.
@@ -161,6 +166,18 @@ impl Plan {
         let index = self.windows.partition_point(|window| window.base <= address).checked_sub(1)?;
         self.windows[index].contains(address).then_some(index)
     }
+}
+
+fn merge(mut ranges: Vec<(u32, u32)>) -> Vec<(u32, u32)> {
+    ranges.sort();
+    let mut merged: Vec<(u32, u32)> = Vec::new();
+    for (begin, end) in ranges {
+        match merged.last_mut() {
+            Some(last) if u64::from(begin) <= u64::from(last.1) + 1 => last.1 = last.1.max(end),
+            _ => merged.push((begin, end)),
+        }
+    }
+    merged
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -501,11 +518,13 @@ fn instructions(session: &Session) -> u64 { session.board.instruction_counts().i
 impl Collector {
     pub(crate) fn from_environment(session: &Session, devices: &str) -> Result<Option<Self>, String> {
         let Some(directory) = std::env::var_os("XM1_DEVICE_STORE_LOG") else { return Ok(None) };
-        let raw = std::env::var("XM1_DEVICE_STORE_RAW").ok().map(|text| parse_ranges(&text)).transpose()?;
+        let mut raw = std::env::var("XM1_DEVICE_STORE_RAW").ok().map(|text| parse_ranges(&text)).transpose()?;
+        let watch = std::env::var("XM1_DEVICE_STORE_WATCH").ok().map(|text| parse_ranges(&text)).transpose()?.unwrap_or_default();
+        if !watch.is_empty() { raw.get_or_insert_with(Vec::new).extend(&watch) }
         let index = MACHINES.fetch_add(1, Ordering::Relaxed);
         std::fs::create_dir_all(&directory).map_err(|error| format!("{}: {error}", Path::new(&directory).display()))?;
         let stem = Path::new(&directory).join(format!("device-stores-{}-{index}", std::process::id()));
-        Self::begin(session, Plan::parse(devices)?, stem.with_extension("json"),
+        Self::begin(session, Plan::parse(devices)?.watching(watch), stem.with_extension("json"),
             raw.map(|ranges| (stem.with_extension("raw.jsonl"), ranges))).map(Some)
     }
 
@@ -565,7 +584,7 @@ impl Collector {
         let window = [self.window_start[0], instructions(session), self.window_start[1], session.board.now()];
         let mut lines = Vec::new();
         for store in &stores {
-            self.census.add(store, window);
+            if !self.census.plan.watches(store.address) { self.census.add(store, window) }
             if let Some((_, ranges)) = &self.raw {
                 if ranges.iter().any(|&(begin, end)| (begin..=end).contains(&store.address)) {
                     serde_json::to_writer(&mut lines, &RawLine {
@@ -941,6 +960,9 @@ mod tests {
         assert_eq!(plan.windows[plan.window(0xfff8_9420).unwrap()].node, "serial_gpio");
         assert_eq!(plan.window(0xfff8_0000), None);
         assert!(Plan::parse(r#"{"nodes":[{"name":"g","model":{"kind":"gpio"},"windows":[]}]}"#).is_err());
+        let watched = Plan::parse(DEVICES).unwrap().watching(vec![(0x4268_1000, 0x4268_1fff), (0xfe31_a000, 0xfe31_afff)]);
+        assert_eq!(watched.hooked, vec![(0x4268_1000, 0x4268_1fff), (0xfe31_8000, 0xfe31_afff), PERIPHERAL]);
+        assert!(watched.watches(0x4268_1004) && !watched.watches(0xfe31_8000));
     }
 
     #[test]
