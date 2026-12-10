@@ -5,7 +5,7 @@
 //! program the output, stock's pool counters (`counters`: refills, then output
 //! completions) may lag by at most one, every output-channel and statistics
 //! node completes once per frame and refuses no edge, and, for stock, the
-//! scanout record read at each `promote` (`shadow`) advances through its buffers.
+//! scanout record read at each `promote` (`shadow`) changes every frame.
 use fujimod_xm1::image_pipeline::ImagePipeline;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,7 +17,7 @@ const MIN_FRAMES: u64 = 32;
 /// Completions may trail frames by the transfer in flight plus a window edge.
 const FRAME_SLACK: u64 = 2;
 const MAX_LAG: u32 = 1;
-/// Stock's live-view scanout rotates through four display records.
+/// The fewest scanout records stock's rotating live view may show.
 const DISPLAY_RECORDS: usize = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
