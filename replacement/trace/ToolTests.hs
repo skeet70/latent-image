@@ -342,20 +342,23 @@ main = do
   check "a 20-byte unit halt record without a halt decodes as not halted, and no terminal word is read"
     (map (`field` field "unit_halt" bj) ["magic_ok", "halted", "cause", "later_halts"] == [Bool True, Bool False, Null, Null]
       && field "terminal" bj == Null)
-  -- HaltPark's keep-first unit halt record (24 B: the first halt, then the count of later ones)
-  -- and the terminal word, in an image that defines them.
-  let haltedSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols] ++ [(0x00be0000, 4, "rb_unit_terminal")])
+  -- HaltPark's keep-first unit halt record (24 B: the first halt, then the count of later ones),
+  -- the terminal word (a byte lane per core) and the terminal mark (a task record pointer per core),
+  -- in an image that defines them.
+  let haltedSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols]
+                              ++ [(0x00be0000, 4, "rb_unit_terminal"), (0x00be0004, 8, "rb_unit_terminal_mark")])
       haltBytes = B.concat (map le32 [0x4c484252, 3, 7, 0x55, 0x0004d39c, 2])
       withHalt w
         | windowRole w == HaltRecord "rb_unit_halt_record" = B.take (windowBytes w) haltBytes
-        | windowRole w == HaltRecord "rb_unit_terminal" = le32 1
+        | windowRole w == HaltRecord "rb_unit_terminal" = le32 0x00000100
+        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 0 <> le32 0x00a91230
         | otherwise = contentWith 0x1500 bodyTrace w
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
-  check "the minimal plan reads the terminal word, when the image has it, ahead of the halt records"
-    (length haltedMinimal == 143
-      && [(windowRole w, windowAddress w, windowBytes w) | w <- take 2 (drop 16 haltedMinimal)]
-           == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
+  check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
+    (length haltedMinimal == 144
+      && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
+           == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
   haltedSource <- either fail pure (matchPlan haltedSymbols (renderPlan haltedFull)) >>= readSource (scratch </> "unit-halt")
   case decodeSources resolution haltedSymbols Nothing haltedFull 0 [haltedSource] of
@@ -368,8 +371,10 @@ main = do
           && map (`field` field "cause" halt) ["entry", "class", "argument"] == [Number 3, Number 7, String "0x00000055"]
           && field "name" (field "function" (field "caller_lr" (field "cause" halt))) == String "kernel_task_create"
           && String "UNIT HALT: entry 3 class 7 (the cause), 2 later halt(s)" `elem` array (field "alerts" hj))
-      check "the terminal word names the cores that ended"
-        (map (`field` field "terminal" hj) ["word", "cores"] == [String "0x00000001", toJSON [0 :: Int]])
+      check "the terminal word's byte lanes name the cores that ended, and the mark the last task record per core"
+        (map (`field` field "terminal" hj) ["word", "terminal_cores"] == [String "0x00000100", toJSON [1 :: Int]]
+          && [map (`field` c) ["core", "terminal", "lane", "mark_task_record"] | c <- array (field "cores" (field "terminal" hj))]
+               == [[Number 0, Bool False, Number 0, String "0x00000000"], [Number 1, Bool True, Number 1, String "0x00a91230"]])
   check "storage untrusted is reported with the first refusal and an alert"
     (field "set" (field "storage_untrusted" bj) == Bool True
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]

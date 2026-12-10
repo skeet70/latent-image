@@ -448,6 +448,8 @@ decodeSources resolution symbols image windows pass sources = do
           , "later_halts" .= later
           , "layout" .= (if isJust later then "keep-first: the first halt's words, then the count of later halts at +20" else "20 bytes, no count of later halts" :: String) ])
       terminalWord = flip word32At 0 <$> whole (HaltRecord "rb_unit_terminal")
+      terminalMark = whole (HaltRecord "rb_unit_terminal_mark") >>= \b -> if B.length b < 4 * coreCount then Nothing else Just [word32At b (4 * core) | core <- [0 .. coreCount - 1]]
+      lane t core = (t `shiftR` (8 * core)) .&. 0xff
       lens = [(name, whole (Lens name)) | (name, _, _, _) <- lensWindows]
       lensWord name = lookup name lens >>= fmap (`word32At` 0)
       flag = flip word32At 0 <$> whole Flag
@@ -643,7 +645,14 @@ decodeSources resolution symbols image windows pass sources = do
             [ "cores" .= panicsJson
             , "meaning" .= ("each core's first panic (the cause, kept: later panics leave the record as it is) and the count of every panic; later_panics followed it, the first 8 of them also as panic ring records" :: String) ]
         , "unit_halt" .= fmap (\(_, _, v) -> v) unitHalt
-        , "terminal" .= fmap (\t -> object ["word" .= hex8 t, "cores" .= [core | core <- [0 .. coreCount - 1], testBit t core], "meaning" .= ("rb_unit_terminal: bit 0 core 0, bit 1 core 1, set first by the unit halt and the panic path; 0 = none" :: String)]) terminalWord
+        , "terminal" .= (if isNothing terminalWord && isNothing terminalMark then Nothing else Just (object
+            [ "word" .= (hex8 <$> terminalWord)
+            , "cores" .= [ object
+                [ "core" .= core, "terminal" .= ((/= 0) . (`lane` core) <$> terminalWord), "lane" .= ((`lane` core) <$> terminalWord)
+                , "mark_task_record" .= (hex8 . (!! core) <$> terminalMark) ]
+              | core <- [0 .. coreCount - 1] ]
+            , "terminal_cores" .= [core | Just t <- [terminalWord], core <- [0 .. coreCount - 1], lane t core /= 0]
+            , "meaning" .= ("rb_unit_terminal: one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (the halt or panic record says which); rb_unit_terminal_mark: per core the running task's record pointer (kernel word 0x40054760 core 0, 0x400e4720 core 1) of the last task that entered it, never cleared, 0 = none" :: String) ]))
         , "task1_stack_low" .= stackJson
         , "lens_seen" .= object
             [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals

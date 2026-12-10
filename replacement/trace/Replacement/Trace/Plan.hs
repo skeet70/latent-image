@@ -160,7 +160,8 @@ haltSymbols =
 -- records.
 optionalHaltSymbols :: [(String, String)]
 optionalHaltSymbols =
-  [ ("rb_unit_terminal", "one bit per core (bit 0 core 0, bit 1 core 1), set first by the unit halt and the panic path; 0 = none (HaltPark)") ]
+  [ ("rb_unit_terminal", "one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (HaltPark)")
+  , ("rb_unit_terminal_mark", "per core the running task record pointer of the last task that entered the terminal path, never cleared; 0 = none (HaltPark)") ]
 
 data Region = Region Role Word32 Int String
 
