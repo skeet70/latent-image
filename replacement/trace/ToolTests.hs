@@ -76,6 +76,12 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
 staleStack :: B.ByteString
 staleStack = B.concat [le32 (0x00a40000 + 4 * i) | i <- [0 .. 255]]
 
+-- | `bytesFor` with the general heap's break word reading `value`.
+withHeap :: Word32 -> (Window -> B.ByteString) -> Window -> B.ByteString
+withHeap value bytesFor w
+  | windowRole w == HeapBreak = le32 value
+  | otherwise = bytesFor w
+
 -- | `bytesFor` with task 1's stack low end read from `stack` instead.
 withStack :: B.ByteString -> (Window -> B.ByteString) -> Window -> B.ByteString
 withStack stack bytesFor w
@@ -222,7 +228,7 @@ main = do
   resume <- either fail pure (resumePlan 60 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 60]
   check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, both cores' first keep-first windows and the boot log, then window 60 on"
-    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+    (identity == filter (< 60) ([1 .. 15] ++ [firstOf HeapBreak, firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
@@ -361,7 +367,8 @@ main = do
       unexpectedOf e d = maybe [] checkUnexpected (checked e d)
       what v = map (`field` v) ["what", "core", "site", "count", "dropped"]
   check "expect lists every refusal site that fired, per core, with its count"
-    (siteRows expected == [(0, "0x0385", False, 12), (0, "0x0390", False, 1), (0, "0x0701", False, 1), (1, "0x0000", True, 2)])
+    (siteRows expected == [(0, "0x0385", False, 12), (0, "0x0390", False, 1), (0, "0x0701", False, 1), (1, "0x0000", True, 2)]
+      && expectedHeapBreak expected == Just 0x00a00000)
   check "an expected file round-trips, merges by route and stop, and selects by stop"
     (parseExpected (renderExpected [expected]) == Right [expected]
       && map expectedRoute (mergeExpected expected { expectedSites = [] } [expected, expected { expectedRoute = "route-b" }]) == ["route-b", "route-a"]
@@ -391,6 +398,41 @@ main = do
   check "a full refusal area is UNEXPECTED even when every site is expected"
     (map what (unexpectedOf expected fullArea) == [[String "refusal-area-full", Number 0, Null, Null, Number 3]]
       && maybe False guardUnexpected (checked expected fullArea))
+
+  -- The heap break against the emulator's, per named stop: image base 0x00aca400 (the fixed body
+  -- at 0x00aca420 less its 32-byte record), the emulator's break 0x00a00000 at route stop menu.
+  let heapRows e d = either (const []) (map heapRowJson) (checkHeap [(0, e)] (json d))
+      heapAlerts e d = either (const []) (\found -> [a | Just a <- map heapRowAlert found]) (checkHeap [(0, e)] (json d))
+      decodeHeap name value = decodeBytes name (withHeap value (contentWith 0x1500 bodyTrace)) (const True)
+  oneIncrement <- decodeHeap "heap-one-increment" 0x00a01000
+  overIncrement <- decodeHeap "heap-over-increment" 0x00a01004
+  belowEmulator <- decodeHeap "heap-below" 0x009ff000
+  check "the decoder prints the heap break and margin at each stop"
+    (map (`field` field "heap" bj) ["image_base", "break", "margin"] == [String "0x00aca400", String "0x00a00000", Number 0xca400]
+      && [map (`field` s) ["stop", "break", "margin"] | s <- array (field "stops" (field "heap" (json oneIncrement)))] == [[Number 0, String "0x00a01000", Number 0xc9400]])
+  check "a break up to one increment above the emulator's, or below it, is beside it and not UNEXPECTED"
+    (null (heapAlerts expected body) && null (heapAlerts expected oneIncrement) && null (heapAlerts expected belowEmulator)
+      && [map (`field` r) ["break", "margin", "expected_break", "expected_margin", "above_expected", "unexpected"] | r <- heapRows expected oneIncrement]
+           == [[String "0x00a01000", Number 0xc9400, String "0x00a00000", Number 0xca400, Number 0x1000, Bool False]]
+      && [field "above_expected" r | r <- heapRows expected belowEmulator] == [Number (-0x1000)])
+  check "a break more than one increment above the emulator's is UNEXPECTED, with both breaks and margins"
+    (heapAlerts expected overIncrement
+       == ["UNEXPECTED at stop 0 (menu): heap break 0x00a01004 is 4100 B above the emulator's 0x00a00000 (margin 824316 B against 828416 B), more than one 0x1000 increment; full plan once, then battery removal"]
+      && let out = withHeapCheck "e.json" (either (const []) id (checkHeap [(0, expected)] (json overIncrement))) (json overIncrement)
+         in field "verdict" (field "expected_heap" out) == String "unexpected"
+              && any (\a -> "heap break 0x00a01004" `isInfixOf` show a) (array (field "alerts" out)))
+  heapStop1 <- source "heap-stop-1" full [(0, content bodyTrace, const True)]
+  heapStop2 <- source "heap-stop-2" resume [(0, withHeap 0x00a03000 (content bodyTrace), const True)]
+  case decodeWith [heapStop1, heapStop2] of
+    Left e -> check ("two heap stops decode: " ++ e) False
+    Right d -> do
+      let boot = expected { expectedStop = "boot" }
+          later = expected { expectedStop = "play", expectedHeapBreak = Just 0x00a01000 }
+          heapStops = either (const []) id (checkHeap [(0, boot), (1, later)] (json d))
+      check "each named stop is checked against its own route stop's break"
+        ([field "unexpected" (heapRowJson r) | r <- heapStops] == [Bool False, Bool True]
+          && [field "route_stop" (heapRowJson r) | r <- heapStops] == [String "boot", String "play"]
+          && [a | Just a <- map heapRowAlert heapStops] == ["UNEXPECTED at stop 1 (play): heap break 0x00a03000 is 8192 B above the emulator's 0x00a01000 (margin 816128 B against 824320 B), more than one 0x1000 increment; full plan once, then battery removal"])
 
   -- Root's live-view start refused by the lens policy: a PeerRefused record in core 0's refusal
   -- slot 6 (site 0x0201, DirectDrive), with and without core 0's first-idle milestone.

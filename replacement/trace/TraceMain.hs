@@ -1,7 +1,7 @@
 {-# LANGUAGE LambdaCase #-}
 module Main (main) where
 
-import Control.Monad (when, (>=>))
+import Control.Monad (when)
 import Data.Aeson (eitherDecodeStrict', encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
@@ -18,12 +18,12 @@ usage :: String
 usage = unlines
   [ "trace-tool plan SYMBOLS OUT_PLAN_JSON [--scope minimal|full] [--resume-from WINDOW]"
   , "  minimal: only what the booted image cannot tell (no stock tables, log store header only); full (default): all"
-  , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
+  , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME[,NAME...] [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
-  , "  --expected: checks the refusal sites that fired against stop NAME's expected set"
-  , "  exit status 3 when anything UNEXPECTED is present (a site outside the expected set, a full refusal area, task 1's stack low end touched)"
+  , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, and each named capture's heap break against its stop's"
+  , "  exit status 3 when anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched)"
   , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
-  , "  the refusal sites a decoded emulator capture fired per core, with counts, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop)"
+  , "  the refusal sites a decoded emulator capture fired per core, with counts, and its heap break, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop)"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON" ]
 
 symbolsFrom :: FilePath -> IO [F.Symbol]
@@ -51,22 +51,35 @@ main = getArgs >>= \case
     resolution <- loadResolution symbols ranges root sites
     image <- traverse B.readFile imagePath
     decoded <- either die pure (decodeSources resolution symbols image full pass sources)
+    let decodedValue = decodedJson decoded
     checked <- case (expectedPath, stop) of
-      (Just path, Just name) -> do
-        expected <- B.readFile path >>= either (die . ((path ++ ": ") ++)) pure . (parseExpected >=> selectExpected name route)
-        check <- either die pure (checkGuards expected (decodedJson decoded))
-        pure (Just (withGuardCheck path expected check (decodedJson decoded), check))
+      (Just path, Just names) -> do
+        entries <- B.readFile path >>= either (die . ((path ++ ": ") ++)) pure . parseExpected
+        let stopNames = splitOn names
+            lastIndex = length sources - 1
+        named <- case stopNames of
+          [name] -> pure [(lastIndex, name)]
+          _ | length stopNames == length sources -> pure (zip [0 ..] stopNames)
+          _ -> die ("--stop names one stop for the latest capture or one per capture (" ++ show (length sources) ++ ")")
+        selected <- either (die . ((path ++ ": ") ++)) pure (mapM (\(k, name) -> (,) k <$> selectExpected name route entries) named)
+        latest <- maybe (die "no stop names the latest capture") pure (lookup lastIndex selected)
+        check <- either die pure (checkGuards latest decodedValue)
+        heap <- either die pure (checkHeap selected decodedValue)
+        pure (Just (withHeapCheck path heap (withGuardCheck path latest check decodedValue), check, heap))
       (Nothing, Nothing) -> pure Nothing
       _ -> die "--expected and --stop go together"
-    L.writeFile out (encode (maybe (decodedJson decoded) fst checked))
+    L.writeFile out (encode (maybe decodedValue (\(v, _, _) -> v) checked))
     putStrLn ("decode: " ++ show (length full - length (decodedMissing decoded)) ++ " of " ++ show (length full)
       ++ " windows from " ++ show (length sources) ++ " captures, " ++ show (length (decodedEvents decoded)) ++ " records, "
       ++ show (length (decodedMissing decoded)) ++ " missing")
-    case checked of
-      Just (_, check) -> putStrLn ("expected guards: " ++ show (length (checkUnexpected check)) ++ " unexpected, " ++ show (length (checkOver check)) ++ " over expected")
-      Nothing -> pure ()
+    heapUnexpected <- case checked of
+      Just (_, check, heap) -> do
+        putStrLn ("expected guards: " ++ show (length (checkUnexpected check)) ++ " unexpected, " ++ show (length (checkOver check)) ++ " over expected")
+        mapM_ putStrLn [a | Just a <- map heapRowAlert heap]
+        pure (any (maybe False (const True) . heapRowAlert) heap)
+      Nothing -> pure False
     when (decodedUnexpected decoded) (putStrLn "task 1's stack low end: touched (UNEXPECTED)")
-    when (decodedUnexpected decoded || maybe False (guardUnexpected . snd) checked) (exitWith (ExitFailure 3))
+    when (decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked) (exitWith (ExitFailure 3))
   ["expect", decodedPath, route, stop, out] -> do
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'
     entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop decoded)
@@ -98,6 +111,9 @@ main = getArgs >>= \case
       _ -> Left usage
     chunk (a : b : rest) = (a, b) : chunk rest
     chunk _ = []
+    splitOn text = case break (== ',') text of
+      (name, _ : rest) -> name : splitOn rest
+      (name, []) -> [name]
 
 data DecodeOptions = DecodeOptions
   { optionPass :: Int, optionSites, optionImage, optionExpected, optionStop, optionRoute :: Maybe String }
