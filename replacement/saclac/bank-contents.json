@@ -341,6 +341,21 @@
       "suffix": "-c1-fifo-forced",
       "change": "C1Writers' FIFO-control guard control: every FIFO-control store at 0x64c5e0 takes the masked path. Never ships.",
       "expected": "The guard stores 0x3311 where stock stores 0x7731 (SPI0 store log), counter 435 counts every call and site 0x0397's records carry the local; -c1 writes stock's values call by call."
+    },
+    {
+      "suffix": "-c1-panic-task",
+      "change": "Terminal-event control, never ships: Root's task (43) panics on its first cyclic wake at or after the kernel tick `c1::TERMINAL_EVENT_TICK`.",
+      "expected": "From that tick: core 0's panic record (`XMPN`, Root's task context) and the bank panic handler's spin in task 43; every earlier record as in -c1."
+    },
+    {
+      "suffix": "-c1-panic-handler",
+      "change": "Terminal-event control, never ships: the scanout commit (`xm1_scanout_commit`, interrupt context) panics at its first commit at or after `c1::TERMINAL_EVENT_TICK`.",
+      "expected": "From that tick: core 0's panic record in interrupt context and the bank panic handler's spin in the scanout interrupt; every earlier record as in -c1."
+    },
+    {
+      "suffix": "-c1-fault",
+      "change": "Terminal-event control, never ships: Root's task enters a prefetch abort (IFSR 2) into image 4's handler on its first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; stock's dispatcher, C1's exception hook and stock's report run with stock's resume gate clear.",
+      "expected": "From that tick: core 0's exception record (`XMEX`, type 3, IFSR 2) and stock's terminal path (shutdown poll, then spin); every earlier record as in -c1."
     }
   ],
   "frozen": "agent/C1Variant 70910a600",

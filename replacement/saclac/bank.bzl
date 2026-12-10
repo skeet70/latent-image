@@ -354,6 +354,13 @@ BANK_VARIANTS = dict(
         # The Root judge's control for C1, as `-wrong-driver-store` is base's: the driver's
         # store defect on top of -c1. Never ships.
         ("-c1-wrong-driver-store", _c1(cfgs = ["saclac_wrong_driver_store"], entry = _DRIVER)),
+        # The terminal-event controls (never shipped): Root's task (43) panics, or takes a CPU fault
+        # through stock's exception dispatcher and C1's hook with stock's resume gate clear, on its
+        # first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; the scanout commit interrupt
+        # panics at its first commit from that tick.
+        ("-c1-panic-task", _c1(cfgs = ["xm1_c1_panic_task"])),
+        ("-c1-panic-handler", _c1(flavour = "-c1-panic-handler")),
+        ("-c1-fault", _c1(cfgs = ["xm1_c1_fault_control"])),
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(
             deps = {"xm1_file_service": "//replacement/file_service:arm-control-" + control.replace("_", "-")},

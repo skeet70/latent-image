@@ -39,14 +39,16 @@ import System.FilePath (splitDirectories, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 
 -- | One step: a bridge key with its stock stimulus, a press-key control over the endpoint transport, board-tick
--- seconds of idle (the break read after each second), or a labelled stop (screen capture and break).
-data Action = BridgeKey String | PressKey String | Idle Int | Stop String deriving (Eq, Show)
+-- seconds of idle (the break read after each second), a labelled stop (screen capture and break), or a labelled
+-- read of the plan with read-ram over the endpoint transport.
+data Action = BridgeKey String | PressKey String | Idle Int | Stop String | ReadRam String deriving (Eq, Show)
 
 parseAction :: String -> Either String Action
 parseAction text
   | Just name <- stripPrefix "press-key:" text = Right (PressKey name)
   | Just n <- stripPrefix "idle:" text, [(seconds, "")] <- reads n, seconds > 0 = Right (Idle seconds)
   | Just label <- stripPrefix "stop:" text, not (null label) = Right (Stop label)
+  | Just label <- stripPrefix "read:" text, not (null label), '/' `notElem` label = Right (ReadRam label)
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
@@ -65,7 +67,8 @@ usage = unlines
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
-  , "hit count and first and last hit since the previous stop). Every heap extension (0x72b110: r0,"
+  , "hit count and first and last hit since the previous stop), read:LABEL (PLAN's windows read with read-ram over the"
+  , "endpoint transport into DIR/read-ram-LABEL). Every heap extension (0x72b110: r0,"
   , "r1 = increment, lr, 512 stack bytes) is traced from attach. With PLAN (a private plan file), its windows are read"
   , "at the end with read-ram over the endpoint transport into DIR/read-ram. Inputs and the new DIR belong beneath"
   , "private-data/. Holds one emulator slot. No camera or USB I/O."
@@ -145,6 +148,7 @@ run options = do
     (bindComposedImage elfBytes publicationsBytes)
   windows <- maybe (pure []) readRoutePlanFile planPath
   watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
+  require (not (null windows) || null [ () | ReadRam _ <- optActions options ]) "read:LABEL needs --plan"
   receipt <- maybe (ioError (userError "--receipt-output is required")) (pure . resolve root) (optReceipt options)
   existing <- doesDirectoryExist receipt
   require (not existing) "--receipt-output must be a new directory"
@@ -167,7 +171,7 @@ run options = do
     breakAtAttach <- heapBreak
     pressCount <- newIORef (0 :: Int)
     let hitValue hit = object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "cpsr" .= fmap hex (traceCpsr hit)
-                              , "lr" .= fmap hex (traceLr hit), "r0" .= hex (traceR0 hit), "r1" .= hex (traceR1 hit) ]
+                              , "lr" .= fmap hex (traceLr hit), "sp" .= fmap hex (traceSp hit), "r0" .= hex (traceR0 hit), "r1" .= hex (traceR1 hit) ]
         -- The traced sites hit since the previous stop: count, first and last hit per site. The bridge serves hits
         -- once, so the heap extensions among them are kept for the end.
         sitesSince = do
@@ -180,6 +184,14 @@ run options = do
                        | (_, label) <- optTraces options, let mine = [ hit | hit <- hits, traceSite hit == label ] ])
         memoryReads = object <$> forM (optReads options) (\(address, count, label) ->
           (K.fromString label .=) . stackWords <$> emulatorReadMemory emulator address count)
+        -- The plan read with read-ram over the endpoint transport into DIRECTORY.
+        readPlan directory = case watch of
+          Nothing -> pure Null
+          Just ramWatch -> attempt (do
+            ensurePrivateDirectory directory
+            clock <- emulatedClock
+            requests <- runReadRam ramWatch clock (emulatorUsbApi emulator) directory
+            pure (object ["requests" .= requests, "windows" .= length windows]))
     let step index action = do
           reply <- case action of
             BridgeKey name -> attempt (emulatorKey emulator defaultKeyTiming name)
@@ -201,6 +213,10 @@ run options = do
               traced <- if null (optTraces options) then pure Null else sitesSince
               memory <- memoryReads
               pure (object ["capture" .= capture, "traced_since_previous_stop" .= traced, "reads" .= memory])
+            ReadRam label -> do
+              result <- readPlan (receipt </> ("read-ram-" ++ label))
+              putStrLn ("read-ram " ++ label ++ ": " ++ show (encode result))
+              pure result
           heap <- heapBreak
           putStrLn (show index ++ " " ++ show action ++ ": break " ++ heap)
           pure (object ["index" .= index, "action" .= show action, "reply" .= reply, "break" .= heap])
@@ -214,13 +230,7 @@ run options = do
                               , "stack_words" .= stackWords (B.concat (traceMemory hit)) ]
                      | hit <- hits, traceSite hit == "heap-extend" ]
         readDirectory = receipt </> "read-ram"
-    readResult <- case watch of
-      Nothing -> pure Null
-      Just ramWatch -> attempt (do
-        ensurePrivateDirectory readDirectory
-        clock <- emulatedClock
-        requests <- runReadRam ramWatch clock (emulatorUsbApi emulator) readDirectory
-        pure (object ["requests" .= requests, "windows" .= length windows]))
+    readResult <- readPlan readDirectory
     putStrLn ("read-ram: " ++ show (encode readResult))
     pure (object
       [ "schema" .= (2 :: Int)

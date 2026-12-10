@@ -49,6 +49,13 @@ const TICK: u32 = 0x400c_0800;
 #[no_mangle]
 pub fn xm1_trace_read_clock() -> u32 { unsafe { read_volatile(TICK as *const u32) } }
 
+/// The kernel tick at or after which the terminal-event controls (`-c1-panic-task`, `-c1-fault`;
+/// never shipped) fire: on scenario v3 the `-c1` e2e boot attaches near tick 560 and its first stop,
+/// two seconds later, reads tick 760, so the event falls about 1.2 s after that stop, well after
+/// first idle. `display_scanout`'s `-c1-panic-handler` control uses the same tick.
+#[cfg(any(xm1_c1_panic_task, xm1_c1_fault_control))]
+pub const TERMINAL_EVENT_TICK: u32 = 880;
+
 extern "C" {
     static rb_unit_halt_record: [u32; 5];
     static rb_heap_halt_record: [u32; 3];

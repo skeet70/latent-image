@@ -10,7 +10,8 @@ A flavour adds cfgs to the twins of the crates it lists and of nothing else; eve
 keeps its `-c1` twin. `-c1-lens-detect` selects peers' `StockLensDetect` lens source
 (`C1LensSource`), so peers and Root, its one dependent among the twins, carry the cfg.
 `-c1-control` removes Root acquisition's retained-entry hook (site 0x0103); only the bank root
-depends on Root.
+depends on Root. `-c1-panic-handler` (a terminal-event control, never shipped) panics in the
+scanout commit interrupt at a set kernel tick; only the bank root depends on the scanout rlib.
 """
 
 C1_CFG = "xm1_c1"
@@ -72,6 +73,7 @@ C1_FLAVOURS = {
     "-c1": struct(cfgs = [], rlibs = C1_RLIBS),
     "-c1-lens-detect": struct(cfgs = ["xm1_c1_lens_detect"], rlibs = _LENS_DETECT_RLIBS),
     "-c1-control": struct(cfgs = ["xm1_c1_control_no_acquisition_enter"], rlibs = ["//replacement/saclac/root:root"]),
+    "-c1-panic-handler": struct(cfgs = ["xm1_c1_panic_handler"], rlibs = ["//replacement/display_scanout:fixed-bank-owned"]),
 }
 
 def c1_flavours(label):
