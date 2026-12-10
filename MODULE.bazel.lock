@@ -106,7 +106,7 @@
   "moduleExtensions": {
     "//build-support:repositories.bzl%lab_dependencies": {
       "general": {
-        "bzlTransitiveDigest": "Ps6aDxFXQzYU65gIRzEdZZ/RdqVJcCxS4jg7vWtV/HY=",
+        "bzlTransitiveDigest": "gL1/ZzQdUVC8X7I4l3XUuL9ERZLvTBCxmJ1OCOxxd+8=",
         "usagesDigest": "sSVILObhZPULwVuoQBqb/6f057l8rpC1qQ7SV+EjoRI=",
         "recordedFileInputs": {},
         "recordedDirentsInputs": {},
@@ -482,6 +482,7 @@
               "nix_file_deps": {
                 "@@//:devenv.lock": "//:devenv.lock",
                 "@@//build-support:fujimod-classified-watch.patch": "//build-support:fujimod-classified-watch.patch",
+                "@@//build-support:fujimod-code-tracker-invalidation.patch": "//build-support:fujimod-code-tracker-invalidation.patch",
                 "@@//build-support:fujimod-composite-cpu.patch": "//build-support:fujimod-composite-cpu.patch",
                 "@@//build-support:fujimod-composite-watch.patch": "//build-support:fujimod-composite-watch.patch",
                 "@@//build-support:fujimod-fetch-attribution.patch": "//build-support:fujimod-fetch-attribution.patch",
@@ -527,6 +528,7 @@
               "nix_file_deps": {
                 "@@//:devenv.lock": "//:devenv.lock",
                 "@@//build-support:fujimod-classified-watch.patch": "//build-support:fujimod-classified-watch.patch",
+                "@@//build-support:fujimod-code-tracker-invalidation.patch": "//build-support:fujimod-code-tracker-invalidation.patch",
                 "@@//build-support:fujimod-composite-cpu.patch": "//build-support:fujimod-composite-cpu.patch",
                 "@@//build-support:fujimod-composite-watch.patch": "//build-support:fujimod-composite-watch.patch",
                 "@@//build-support:fujimod-fetch-attribution.patch": "//build-support:fujimod-fetch-attribution.patch",
@@ -573,6 +575,7 @@
               "nix_file_deps": {
                 "@@//:devenv.lock": "//:devenv.lock",
                 "@@//build-support:fujimod-classified-watch.patch": "//build-support:fujimod-classified-watch.patch",
+                "@@//build-support:fujimod-code-tracker-invalidation.patch": "//build-support:fujimod-code-tracker-invalidation.patch",
                 "@@//build-support:fujimod-composite-cpu.patch": "//build-support:fujimod-composite-cpu.patch",
                 "@@//build-support:fujimod-composite-watch.patch": "//build-support:fujimod-composite-watch.patch",
                 "@@//build-support:fujimod-fetch-attribution.patch": "//build-support:fujimod-fetch-attribution.patch",
@@ -806,6 +809,7 @@
               "nix_file_deps": {
                 "@@//:devenv.lock": "//:devenv.lock",
                 "@@//build-support:fujimod-classified-watch.patch": "//build-support:fujimod-classified-watch.patch",
+                "@@//build-support:fujimod-code-tracker-invalidation.patch": "//build-support:fujimod-code-tracker-invalidation.patch",
                 "@@//build-support:fujimod-composite-cpu.patch": "//build-support:fujimod-composite-cpu.patch",
                 "@@//build-support:fujimod-composite-watch.patch": "//build-support:fujimod-composite-watch.patch",
                 "@@//build-support:fujimod-fetch-attribution.patch": "//build-support:fujimod-fetch-attribution.patch",
@@ -1039,6 +1043,7 @@
               "nix_file_deps": {
                 "@@//:devenv.lock": "//:devenv.lock",
                 "@@//build-support:fujimod-classified-watch.patch": "//build-support:fujimod-classified-watch.patch",
+                "@@//build-support:fujimod-code-tracker-invalidation.patch": "//build-support:fujimod-code-tracker-invalidation.patch",
                 "@@//build-support:fujimod-composite-cpu.patch": "//build-support:fujimod-composite-cpu.patch",
                 "@@//build-support:fujimod-composite-watch.patch": "//build-support:fujimod-composite-watch.patch",
                 "@@//build-support:fujimod-fetch-attribution.patch": "//build-support:fujimod-fetch-attribution.patch",
@@ -1275,6 +1280,7 @@
               "nix_file_deps": {
                 "@@//:devenv.lock": "//:devenv.lock",
                 "@@//build-support:fujimod-classified-watch.patch": "//build-support:fujimod-classified-watch.patch",
+                "@@//build-support:fujimod-code-tracker-invalidation.patch": "//build-support:fujimod-code-tracker-invalidation.patch",
                 "@@//build-support:fujimod-composite-cpu.patch": "//build-support:fujimod-composite-cpu.patch",
                 "@@//build-support:fujimod-composite-watch.patch": "//build-support:fujimod-composite-watch.patch",
                 "@@//build-support:fujimod-fetch-attribution.patch": "//build-support:fujimod-fetch-attribution.patch",
@@ -1511,6 +1517,7 @@
               "nix_file_deps": {
                 "@@//:devenv.lock": "//:devenv.lock",
                 "@@//build-support:fujimod-classified-watch.patch": "//build-support:fujimod-classified-watch.patch",
+                "@@//build-support:fujimod-code-tracker-invalidation.patch": "//build-support:fujimod-code-tracker-invalidation.patch",
                 "@@//build-support:fujimod-composite-cpu.patch": "//build-support:fujimod-composite-cpu.patch",
                 "@@//build-support:fujimod-composite-watch.patch": "//build-support:fujimod-composite-watch.patch",
                 "@@//build-support:fujimod-fetch-attribution.patch": "//build-support:fujimod-fetch-attribution.patch",
