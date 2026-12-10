@@ -2,15 +2,18 @@
 use crate::bridge::menu_value;
 use crate::ff80::{Ff80, RendezvousInputs};
 use crate::guest::RouteKey;
-use crate::machine::{KeyPulse, Machine};
+use crate::machine::{KeyPulse, Machine, TICKS_PER_MS};
 use crate::reset_observation::{AttachPhase, ResetObserver};
 use serde_json::{Value, json};
 
 const FIRST_START_SCREEN: u64 = 100_000_000;
-const FIRST_START_PULSE: KeyPulse = KeyPulse::instructions(8_000_000, 8_000_000);
+/// Key pulses in the board time their instruction forms took at the 22,040 instructions per millisecond the UI's
+/// long-press timer ran at in this bridge (reports/key-press-injection.md section 4), to 10 ms: 8M instructions are
+/// 360 ms and 3M are 140 ms; the attach hold presses 360 ms.
+const FIRST_START_PULSE: KeyPulse = KeyPulse::ticks(360 * TICKS_PER_MS, 360 * TICKS_PER_MS);
 /// One step per press on stock's first-start lists and date fields: a longer hold repeats, and a press without the
 /// settle can be lost.
-const DECLARED_PULSE: KeyPulse = KeyPulse::instructions(3_000_000, 8_000_000);
+const DECLARED_PULSE: KeyPulse = KeyPulse::ticks(140 * TICKS_PER_MS, 360 * TICKS_PER_MS);
 const DECLARED_SETTLE: u64 = 10_000_000;
 
 /// How attach meets the first-start screen.
@@ -23,7 +26,7 @@ pub enum FirstStart<'a> {
     Declared(&'a [RouteKey]),
 }
 const LIVE_VIEW_SETTLE: u64 = 40_000_000;
-const ATTACH_HOLD_PULSE: u64 = 8_000_000;
+const ATTACH_HOLD_TICKS: u64 = 360 * TICKS_PER_MS;
 
 pub struct Attachment {
     pub pre_attach: Value,
@@ -57,7 +60,7 @@ pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<Route
     *pre_attach = json!({"instructions": pressed});
     if let Some(key) = hold {
         bridge.machine.press(key)?;
-        bridge.advance(ATTACH_HOLD_PULSE)?;
+        bridge.advance_ticks(ATTACH_HOLD_TICKS)?;
     }
     let attached = bridge.machine.instructions();
     let enumeration = match bridge.enumerate() {
@@ -73,7 +76,7 @@ pub fn attach(machine: Machine, rendezvous: RendezvousInputs, hold: Option<Route
     if let Some(key) = hold {
         bridge.machine.release_key(key)?;
         let released = bridge.machine.instructions();
-        bridge.advance(ATTACH_HOLD_PULSE)?;
+        bridge.advance_ticks(ATTACH_HOLD_TICKS)?;
         pre_attach["attach_hold"] = json!({"key": key, "pressed_instructions": pressed,
             "attach_instructions": attached, "released_instructions": released,
             "menu_after_release": menu_value(bridge.machine.menu()?)});

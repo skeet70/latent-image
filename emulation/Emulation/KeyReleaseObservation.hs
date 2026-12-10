@@ -45,6 +45,22 @@ newtype InstructionCount = InstructionCount Word64
 newtype ReleaseCap = ReleaseCap Word64
   deriving newtype (FromJSON, ToJSON)
 
+-- | The unit of a release cap: guest instructions or board ticks.
+data CapUnit = CapInstructions | CapBoardTicks
+
+instance FromJSON CapUnit where
+  parseJSON = withText "release cap unit" $ \unit -> case unit of
+    "instructions" -> pure CapInstructions
+    "board-ticks" -> pure CapBoardTicks
+    _ -> fail "Unknown release cap unit"
+
+instance ToJSON CapUnit where
+  toJSON CapInstructions = String "instructions"
+  toJSON CapBoardTicks = String "board-ticks"
+
+newtype TickCount = TickCount Word64
+  deriving newtype (FromJSON, ToJSON)
+
 newtype KeyRow = KeyRow Word64
   deriving newtype (ToJSON)
 
@@ -96,7 +112,9 @@ data KeyReleaseObservation = KeyReleaseObservation
   , observedKey :: ReleaseKey
   , observedRow :: Maybe KeyRow
   , observedCap :: ReleaseCap
+  , observedCapUnit :: CapUnit
   , observedUsed :: InstructionCount
+  , observedTicksUsed :: TickCount
   , observedInstruction :: InstructionCount
   }
 
@@ -107,13 +125,15 @@ instance FromJSON KeyReleaseObservation where
     unless ((key `elem` [DialLeft, DialRight, MainDialUp, MainDialDown]) == maybe True (const False) row)
       (fail "Only rotary inputs have no key-table row")
     KeyReleaseObservation <$> value .: "route" <*> value .: "segment" <*> pure key <*> pure row
-      <*> value .: "cap" <*> value .: "instructions_used" <*> value .: "instructions"
+      <*> value .: "cap" <*> value .: "cap_unit" <*> value .: "instructions_used" <*> value .: "ticks_used"
+      <*> value .: "instructions"
 
 instance ToJSON KeyReleaseObservation where
   toJSON observation = object
     [ "route" .= observedRoute observation, "segment" .= observedSegment observation
     , "key" .= observedKey observation, "row" .= observedRow observation
-    , "cap" .= observedCap observation, "instructions_used" .= observedUsed observation
+    , "cap" .= observedCap observation, "cap_unit" .= observedCapUnit observation
+    , "instructions_used" .= observedUsed observation, "ticks_used" .= observedTicksUsed observation
     , "instructions" .= observedInstruction observation
     ]
 

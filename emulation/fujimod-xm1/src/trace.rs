@@ -38,6 +38,8 @@ pub struct Hit {
     pub address: String,
     pub core: usize,
     pub instructions: u64,
+    /// The board tick at entry.
+    pub tick: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskContext>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2024,6 +2026,7 @@ impl TraceSites {
                     address: format!("{address:#x}"),
                     core: *core,
                     instructions,
+                    tick: session.board.now(),
                     task,
                     render_object_provenance_sequence: self.render_object_provenance_sequence,
                     registers,

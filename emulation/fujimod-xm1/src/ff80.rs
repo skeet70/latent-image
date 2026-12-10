@@ -4,7 +4,7 @@
 //! bridge (`tools/continue_rec_scanout.py`, `_FF80EndpointBridge`).
 
 use crate::guest::{Press, RouteKey};
-use crate::machine::{Hold, KeyPulse, Latch, Machine, RunOutcome};
+use crate::machine::{Hold, KeyPulse, Latch, Machine, RunOutcome, TICKS_PER_MS};
 use crate::trace::CaptureScope;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -13,20 +13,20 @@ use std::time::Instant;
 /// A wait polls after this many instructions and then at doubling intervals up to `WAIT_STEP`.
 const FIRST_POLL: u64 = 1_000;
 const WAIT_STEP: u64 = 200_000;
-const WAIT_BUDGET: Hold = Hold::Instructions(30_000_000);
-/// A control OUT's status stage follows the request handler, and a RAM-push request can run an
-/// installed payload: the decode test's three digests and compare measured 43M instructions.
-const CONTROL_STATUS_BUDGET: Hold = Hold::Instructions(90_000_000);
+/// Board time each wait inside a transfer may take: 5 s, the transport's per-transfer budget against a camera and
+/// USB 2.0 §9.2.6.4's limit for a whole standard request. A RAM-push request's status stage also covers its installed
+/// payload (the decode test's three digests and compare measured 43M instructions).
+const WAIT_BUDGET: Hold = Hold::BoardTicks(5_000 * TICKS_PER_MS);
 /// Board time the host gives the guest to activate the USB controller after the cable rises: 10 s
 /// at the run document's 12 MHz device clock policy. Activation is paced by the guest's clock, so an
 /// instruction budget shrinks as the guest's load grows: on the frame-edge model stock activated
 /// 29.87M ticks (113.5M instructions) after the cable, while base and C1 spent a 140M-instruction
 /// budget in 29.86M and 27.67M ticks (emulated).
-const ACTIVATION_TICKS: u64 = 120_000_000;
+const ACTIVATION_TICKS: u64 = 10_000 * TICKS_PER_MS;
 /// The host waits at least 10 ms after SetAddress's status stage, as Linux's `hub_port_init` does
 /// (`msleep(10)` after `hub_set_address`); USB 2.0 §9.2.6.3 gives the device 2 ms. Board ticks
 /// run at the run document's 12 MHz device clock policy.
-const SET_ADDRESS_RECOVERY_TICKS: u64 = 120_000;
+const SET_ADDRESS_RECOVERY_TICKS: u64 = 10 * TICKS_PER_MS;
 /// Harness tolerance for a guest that loses a control stage during enumeration.
 const ENUMERATION_ATTEMPTS: u8 = 3;
 const PACKET_BYTES: usize = 64;
@@ -38,7 +38,9 @@ const BULK_IN_PORT: usize = 1;
 const RENDEZVOUS_HOLD: u64 = 4_000_000;
 pub const VENDOR_PRODUCT: [u8; 4] = [0xcb, 0x04, 0x80, 0xff];
 const KEEPALIVE_PERIOD: u64 = 32;
-const KEEPALIVE_PULSE: KeyPulse = KeyPulse::instructions(2_000_000, 2_000_000);
+/// 90 ms and 90 ms, the board time the 2M-instruction hold and release cap took at the 22,040 instructions per
+/// millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md section 4), to 10 ms.
+const KEEPALIVE_PULSE: KeyPulse = KeyPulse::ticks(90 * TICKS_PER_MS, 90 * TICKS_PER_MS);
 /// Controller 74's (modal 0x4a) state halfword, `0x01467588 + 2 * 74`.
 const TOP_CONTROLLER_STATE: u64 = 0x0146_761c;
 /// `[0x0096cc64, 0x0096ce26)`, the extent the stock BACK settings restore copies.
@@ -506,10 +508,9 @@ impl Ff80 {
         }
     }
 
-    /// Runs until `ready` holds, within `bound`.
+/// Runs until `ready` holds, within `bound`.
     fn wait(&mut self, label: &str, bound: Hold, mut ready: impl FnMut(&mut Self) -> Result<bool, String>) -> Result<(), WaitError> {
-        let start = Spent { instructions: self.machine.instructions(), ticks: EnumerationPort::now(self) };
-        let rate = EnumerationPort::rate(self);
+        let start = self.machine.progress();
         let mut step = FIRST_POLL;
         loop {
             self.machine.require_running().map_err(|e| format!("{label}: {e}"))?;
@@ -518,11 +519,7 @@ impl Ff80 {
                 self.profile.wait_instructions += self.machine.instructions() - start.instructions;
                 return Ok(());
             }
-            let spent = Spent {
-                instructions: self.machine.instructions() - start.instructions,
-                ticks: EnumerationPort::now(self) - start.ticks,
-            };
-            let Some(left) = remaining(bound, spent, rate) else {
+            let Some(left) = self.machine.left(bound, start) else {
                 let unit = match bound { Hold::Instructions(_) => "instruction", Hold::BoardTicks(_) => "board-tick" };
                 return Err(WaitError::Expired(format!("{label}: {unit} budget expired")));
             };
@@ -597,7 +594,7 @@ impl Ff80 {
             Ok(status.setup_position == status.setup_length)
         })?;
         self.machine.session.usb_out(&self.usb(), 0, payload)?;
-        self.wait("control OUT status", CONTROL_STATUS_BUDGET, |host| Ok(host.status()?.tx_packets[0] > 0))?;
+        self.wait("control OUT status", WAIT_BUDGET, |host| Ok(host.status()?.tx_packets[0] > 0))?;
         if !self.machine.session.usb_in(&self.usb(), 0x80, 64)?.is_empty() {
             return Err("control OUT status packet was not empty".into());
         }
@@ -842,25 +839,6 @@ fn wait_set_address_recovery(port: &mut impl EnumerationPort) -> Result<(), Stri
     }
 }
 
-/// What a wait has spent since it began.
-#[derive(Clone, Copy)]
-struct Spent {
-    instructions: u64,
-    ticks: u64,
-}
-
-/// Instructions a wait may still run before `bound` is spent, or `None` once it is. A tick bound
-/// counts board time alone, whatever the instructions spent, and converts the ticks left at the
-/// full rate (`rate` instructions per tick as (numerator, denominator), no core waiting): the most
-/// those ticks can hold. With cores waiting an advance can pass the endpoint by up to one poll.
-fn remaining(bound: Hold, spent: Spent, (numerator, denominator): (u64, u64)) -> Option<u64> {
-    let left = match bound {
-        Hold::Instructions(budget) => budget.saturating_sub(spent.instructions),
-        Hold::BoardTicks(ticks) => (ticks.saturating_sub(spent.ticks) * numerator).div_ceil(denominator),
-    };
-    (left > 0).then_some(left)
-}
-
 impl Ff80 {
     pub fn transfer(&mut self, request: &Transfer) -> Result<(usize, Vec<u8>), String> {
         let started = self.machine.instructions();
@@ -916,7 +894,7 @@ impl Ff80 {
         self.observe()
     }
 
-    pub fn settled_key(&mut self, key: Press, pulse: KeyPulse, budget: u64) -> Result<crate::render::Settle, String> {
+    pub fn settled_key(&mut self, key: Press, pulse: KeyPulse, budget: Hold) -> Result<crate::render::Settle, String> {
         let settle = crate::render::settled_key(&mut self.machine, key, pulse, budget)?;
         self.observe()?;
         Ok(settle)
@@ -965,9 +943,9 @@ mod tests {
             self.setups.push((setup, self.now()));
             if setup == SET_ADDRESS && self.lost_statuses > 0 {
                 self.lost_statuses -= 1;
-                let Hold::Instructions(budget) = WAIT_BUDGET else { unreachable!("transfer waits count instructions") };
-                self.instructions += budget;
-                return Err(WaitError::Expired("control status IN: instruction budget expired".into()));
+                let Hold::BoardTicks(ticks) = WAIT_BUDGET else { unreachable!("transfer waits count board ticks") };
+                self.instructions += ticks * 5 / 2;
+                return Err(WaitError::Expired("control status IN: board-tick budget expired".into()));
             }
             Ok(())
         }
@@ -1019,17 +997,5 @@ mod tests {
         assert_eq!(bench.resets.len(), 1);
         assert_eq!(bench.sent(SET_ADDRESS), 1);
         assert_eq!(bench.sent([0x80, 6, 0, 2, 0, 0, 0, 0]), 0);
-    }
-
-    #[test]
-    fn a_board_tick_bound_runs_out_on_board_time_alone() {
-        let activation = Hold::BoardTicks(ACTIVATION_TICKS);
-        // Base on the frame-edge model had spent 140M instructions 29.86M ticks after the cable.
-        let loaded = Spent { instructions: 140_000_000, ticks: 29_860_000 };
-        assert_eq!(remaining(activation, loaded, (24, 1)), Some((ACTIVATION_TICKS - 29_860_000) * 24));
-        assert_eq!(remaining(Hold::Instructions(140_000_000), loaded, (24, 1)), None);
-        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: ACTIVATION_TICKS - 1 }, (5, 2)), Some(3));
-        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: ACTIVATION_TICKS }, (24, 1)), None);
-        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: ACTIVATION_TICKS + 1 }, (24, 1)), None);
     }
 }

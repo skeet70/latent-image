@@ -215,24 +215,17 @@ passName CodePass = "codes"
 keepaliveCodes :: [Word32]
 keepaliveCodes = [0x2b, 0xab]
 
--- | Guest instructions per millisecond of the UI's software timers, from the
--- 2,700 ms MENU/OK long-press timer (armed at 0x00d0bc3c with 0xa8c, expiry
--- FUN_00d0a978) spanning 59,507,924 instructions in this bridge
--- (reports/key-press-injection.md section 4).
-uiTimerInstructionsPerMs :: Integer
-uiTimerInstructionsPerMs = 22040
-
 -- | One press-key call, a traced entry returning to the bootstrap, and what
 -- followed it on its core: the code of the next key_release_notification
 -- entry (the call itself when it entered there), then the sending task and
 -- code of the next router message.
 data Chain = Chain
-  { chainCode :: Word32, chainSite :: String, chainCore :: Int, chainInstructions :: Integer
+  { chainCode :: Word32, chainSite :: String, chainCore :: Int, chainInstructions :: Integer, chainTick :: Maybe Integer
   , chainNotified :: Maybe Word32, chainRouted :: Maybe (Word32, Word32) }
 
 chains :: [TraceHit] -> [Chain]
 chains hits =
-  [ Chain (traceR0 hit) (traceSite hit) (traceCore hit) (traceInstructions hit) notified (routed afterNotification)
+  [ Chain (traceR0 hit) (traceSite hit) (traceCore hit) (traceInstructions hit) (traceTick hit) notified (routed afterNotification)
   | (hit, rest) <- zip hits (drop 1 (tails hits))
   , traceLr hit == Just bootstrapReturn, traceSite hit `elem` [eventSite, notificationSite]
   , let onCore = filter ((== traceCore hit) . traceCore) rest
@@ -262,7 +255,7 @@ routerMessages = go []
 chainValue :: Chain -> Value
 chainValue chain = object
   [ "code" .= hex (chainCode chain), "entry" .= chainSite chain, "core" .= chainCore chain
-  , "instructions" .= chainInstructions chain, "notified" .= fmap hex (chainNotified chain)
+  , "instructions" .= chainInstructions chain, "tick" .= chainTick chain, "notified" .= fmap hex (chainNotified chain)
   , "sending_task" .= fmap (hex . fst) (chainRouted chain), "routed_code" .= fmap (hex . snd) (chainRouted chain) ]
 
 -- | The SHA-256 of the captured scanout planes.
@@ -344,7 +337,7 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
       senders = nub [ task | Just (task, _) <- map chainRouted own ]
       withoutKeepalive = filter (`notElem` keepaliveCodes)
       spanMs = case own of
-        first : _ : _ -> Just ((chainInstructions (last own) - chainInstructions first) `div` uiTimerInstructionsPerMs)
+        first : _ : _ -> (\from to -> (to - from) `div` toInteger ticksPerMillisecond) <$> chainTick first <*> chainTick (last own)
         _ -> Nothing
       completed = case outcome of
         KeyPressed _ -> True
@@ -356,7 +349,7 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
         , ("each press-key call reached key_release_notification and the router with its code from one sending task"
           , and [ chainNotified chain == Just (chainCode chain) && fmap snd (chainRouted chain) == Just (chainCode chain) | chain <- own ]
             && length senders == 1) ]
-        ++ [ ("press-key's events entered within the gesture's bound in UI-timer time", maybe False (< toInteger (gestureBoundMs key)) spanMs)
+        ++ [ ("press-key's events entered within the gesture's bound in board time", maybe False (< toInteger (gestureBoundMs key)) spanMs)
            | keyHolds key ]
       checks = ("press-key completed", completed) : case (pass, stimulusArm) of
         (UiPass, Just stock) ->

@@ -105,7 +105,7 @@ parseHit raw = case raw of
       Nothing -> pure []
       Just (Array entries) -> mapM (bytesOf . textValue) (foldr (:) [] entries)
       Just _ -> refuse "memory is not an array"
-    pure (TraceHit site core instructions r0 r1 r2 r3 lr sp cpsr memory Nothing)
+    pure (TraceHit site core instructions Nothing r0 r1 r2 r3 lr sp cpsr memory Nothing)
   _ -> refuse "trace hit is not an object"
  where
   text name fields = case KM.lookup (K.fromString name) fields of

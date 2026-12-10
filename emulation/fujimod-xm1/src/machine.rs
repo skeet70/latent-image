@@ -48,16 +48,52 @@ pub enum Hold {
     BoardTicks(u64),
 }
 
-/// A hold, and a debounced-release cap in guest instructions.
+impl Hold {
+    /// A quarter of the bound, in its unit.
+    pub const fn quarter(self) -> Self {
+        match self {
+            Self::Instructions(count) => Self::Instructions(count / 4),
+            Self::BoardTicks(ticks) => Self::BoardTicks(ticks / 4),
+        }
+    }
+}
+
+/// Board ticks per millisecond at the run document's 12 MHz device clock policy.
+pub const TICKS_PER_MS: u64 = 12_000;
+
+/// Guest progress: machine instructions and board ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spent {
+    pub instructions: u64,
+    pub ticks: u64,
+}
+
+/// Instructions a run may still take before `bound` is spent, or `None` once it is. A tick bound counts board time
+/// alone, whatever the instructions spent, and converts the ticks left at the full rate (`rate` instructions per tick
+/// as (numerator, denominator), no core waiting): the most those ticks can hold. With cores waiting, a run of that
+/// many instructions passes the tick endpoint, so tick-bounded loops advance in polls and check between them.
+pub fn remaining(bound: Hold, spent: Spent, (numerator, denominator): (u64, u64)) -> Option<u64> {
+    let left = match bound {
+        Hold::Instructions(budget) => budget.saturating_sub(spent.instructions),
+        Hold::BoardTicks(ticks) => (ticks.saturating_sub(spent.ticks) * numerator).div_ceil(denominator),
+    };
+    (left > 0).then_some(left)
+}
+
+/// A hold, and a cap on the wait for the debounced release.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyPulse {
     pub hold: Hold,
-    pub release: u64,
+    pub release: Hold,
 }
 
 impl KeyPulse {
     pub const fn instructions(hold: u64, release: u64) -> Self {
-        Self { hold: Hold::Instructions(hold), release }
+        Self { hold: Hold::Instructions(hold), release: Hold::Instructions(release) }
+    }
+
+    pub const fn ticks(hold: u64, release: u64) -> Self {
+        Self { hold: Hold::BoardTicks(hold), release: Hold::BoardTicks(release) }
     }
 }
 
@@ -71,8 +107,8 @@ pub struct PendingPress {
     pad: InputPad,
     hold_end: u64,
     hold_until: Option<u64>,
-    release_budget: u64,
-    release_start: Option<u64>,
+    release_budget: Hold,
+    release_start: Option<Spent>,
     poll_end: Option<u64>,
 }
 
@@ -84,8 +120,11 @@ pub const SCAN_INTERVAL_TICKS: u64 = 300_000;
 pub const SCANNED_HOLD_TICKS: u64 = 2 * SCAN_INTERVAL_TICKS + 120_000;
 pub const SCANNED_HOLD: Hold = Hold::BoardTicks(SCANNED_HOLD_TICKS);
 
-pub const MENU_PULSE: KeyPulse = KeyPulse { hold: SCANNED_HOLD, release: 6_000_000 };
-pub const DIRECTIONAL_PULSE: KeyPulse = KeyPulse { hold: SCANNED_HOLD, release: 12_000_000 };
+/// Release caps of the bridge's ADC keys: 270 ms and 540 ms, the board time their 6M- and 12M-instruction caps took
+/// at the 22,040 instructions per millisecond the UI's long-press timer ran at in this bridge
+/// (reports/key-press-injection.md section 4), to 10 ms.
+pub const MENU_PULSE: KeyPulse = KeyPulse { hold: SCANNED_HOLD, release: Hold::BoardTicks(270 * TICKS_PER_MS) };
+pub const DIRECTIONAL_PULSE: KeyPulse = KeyPulse { hold: SCANNED_HOLD, release: Hold::BoardTicks(540 * TICKS_PER_MS) };
 
 /// The default pulse of an ADC key.
 pub fn key_pulse(key: RouteKey) -> KeyPulse {
@@ -125,6 +164,17 @@ struct GuestInstructions(u64);
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(transparent)]
+struct BoardTicks(u64);
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum CapUnit {
+    Instructions,
+    BoardTicks,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(transparent)]
 struct KeyRow(u64);
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -152,8 +202,11 @@ pub struct KeyReleaseObservation {
     segment: Option<ReleaseSegment>,
     key: ReleaseKey,
     row: Option<KeyRow>,
-    cap: GuestInstructions,
+    /// The release cap, in `cap_unit`.
+    cap: u64,
+    cap_unit: CapUnit,
     instructions_used: GuestInstructions,
+    ticks_used: BoardTicks,
     instructions: GuestInstructions,
 }
 
@@ -256,15 +309,21 @@ impl Machine {
         self.release_context.segment = segment;
     }
 
-    fn observe_incomplete_release(&mut self, key: ReleaseKey, row: Option<KeyRow>, cap: u64, start: u64) {
+    fn observe_incomplete_release(&mut self, key: ReleaseKey, row: Option<KeyRow>, cap: Hold, start: Spent) {
         let instructions = self.instructions();
+        let (cap, cap_unit) = match cap {
+            Hold::Instructions(count) => (count, CapUnit::Instructions),
+            Hold::BoardTicks(ticks) => (ticks, CapUnit::BoardTicks),
+        };
         let observation = KeyReleaseObservation {
             route: self.release_context.route.clone(),
             segment: self.release_context.segment.clone(),
             key,
             row,
-            cap: GuestInstructions(cap),
-            instructions_used: GuestInstructions(instructions - start),
+            cap,
+            cap_unit,
+            instructions_used: GuestInstructions(instructions - start.instructions),
+            ticks_used: BoardTicks(self.session.board.now() - start.ticks),
             instructions: GuestInstructions(instructions),
         };
         if let Some(path) = &self.release_log {
@@ -303,6 +362,19 @@ impl Machine {
 
     pub fn instructions(&self) -> u64 {
         instructions(&self.session)
+    }
+
+    /// Instructions and board ticks so far.
+    pub fn progress(&self) -> Spent {
+        Spent { instructions: self.instructions(), ticks: self.session.board.now() }
+    }
+
+    /// Instructions a run may still take within `bound`, counted from `start`; `None` once it is spent.
+    pub fn left(&self, bound: Hold, start: Spent) -> Option<u64> {
+        let now = self.progress();
+        let rate = &self.document.execution.instructions_per_tick;
+        remaining(bound, Spent { instructions: now.instructions - start.instructions, ticks: now.ticks - start.ticks },
+            (rate.numerator, rate.denominator))
     }
 
     pub fn native_execution_refusal(&self) -> Option<NativeExecutionRefusal> {
@@ -562,21 +634,20 @@ impl Machine {
         self.session.gpio(&self.document.gpio.0, key.port, key.pin, key.pressed_high)?;
         self.hold(pulse.hold);
         self.session.gpio(&self.document.gpio.0, key.port, key.pin, !key.pressed_high)?;
-        let start = self.instructions();
+        let start = self.progress();
         let mut sampled = [0];
         self.session.board.read_physical(released, &mut sampled)?;
-        let latch = if sampled[0] == 0 { Latch::Unlatched { hold_end: start } } else { Latch::Latched };
+        let latch = if sampled[0] == 0 { Latch::Unlatched { hold_end: start.instructions } } else { Latch::Latched };
         while self.failure.is_none() {
             self.session.board.read_physical(released, &mut sampled)?;
             if sampled[0] == 0 {
                 break;
             }
-            let spent = self.instructions() - start;
-            if spent >= pulse.release {
+            let Some(left) = self.left(pulse.release, start) else {
                 self.observe_incomplete_release(ReleaseKey::Gpio(release), Some(KeyRow(key.row)), pulse.release, start);
                 break;
-            }
-            self.run((pulse.release - spent).min(RELEASE_POLL));
+            };
+            self.run(left.min(RELEASE_POLL));
         }
         self.require_running()?;
         Ok(latch)
@@ -627,10 +698,7 @@ impl Machine {
         }
         let (port, pins) = (self.document.firmware.subcommand.port, self.document.firmware.subcommand.pins);
         let gpio = self.document.gpio.0.clone();
-        let Hold::Instructions(hold) = pulse.hold else {
-            return Err("the sub-command dial takes an instruction hold".into());
-        };
-        let phase_budget = hold / 4;
+        let phase_budget = pulse.hold.quarter();
         for (pin8, pin9) in turn.phases() {
             self.session.gpio(&gpio, port, pins[0], pin8)?;
             self.session.gpio(&gpio, port, pins[1], pin9)?;
@@ -639,7 +707,7 @@ impl Machine {
                 return Err(format!("the sub-command scanner did not sample phase {phase:02b}"));
             }
         }
-        let start = self.instructions();
+        let start = self.progress();
         if !self.run_until_sampled(RELEASED, pulse.release)? {
             let key = match turn {
                 DialTurn::Left => GpioReleaseKey::DialLeft,
@@ -650,18 +718,17 @@ impl Machine {
         self.require_running()
     }
 
-    fn run_until_sampled(&mut self, phase: u8, budget: u64) -> Result<bool, String> {
-        let start = self.instructions();
+    fn run_until_sampled(&mut self, phase: u8, budget: Hold) -> Result<bool, String> {
+        let start = self.progress();
         loop {
             self.require_running()?;
             if self.document.firmware.subcommand_sampled(&self.session)? == phase {
                 return Ok(true);
             }
-            let spent = self.instructions() - start;
-            if spent >= budget {
+            let Some(left) = self.left(budget, start) else {
                 return Ok(false);
-            }
-            self.run((budget - spent).min(PHASE_POLL));
+            };
+            self.run(left.min(PHASE_POLL));
         }
     }
 
@@ -674,16 +741,15 @@ impl Machine {
         self.hold(pulse.hold);
         let released = self.document.firmware.released_sample;
         set_adc(&mut self.session, &self.document.adc, channel, released)?;
-        let start = self.instructions();
-        let latch = if self.document.firmware.released(&self.session, key)? { Latch::Unlatched { hold_end: start } } else { Latch::Latched };
+        let start = self.progress();
+        let latch = if self.document.firmware.released(&self.session, key)? { Latch::Unlatched { hold_end: start.instructions } } else { Latch::Latched };
         while self.failure.is_none() && !self.document.firmware.released(&self.session, key)? {
-            let spent = self.instructions() - start;
-            if spent >= pulse.release {
+            let Some(left) = self.left(pulse.release, start) else {
                 let row = KeyRow(self.document.firmware.binding(key)?.row);
                 self.observe_incomplete_release(ReleaseKey::Adc(key), Some(row), pulse.release, start);
                 break;
-            }
-            self.run((pulse.release - spent).min(RELEASE_POLL));
+            };
+            self.run(left.min(RELEASE_POLL));
         }
         Ok(latch)
     }
@@ -734,10 +800,11 @@ impl Machine {
                 InputPad::Adc(key) => self.release_key(key)?,
                 InputPad::Gpio(key, _) => self.session.gpio(&self.document.gpio.0, key.port, key.pin, !key.pressed_high)?,
             }
-            let start = self.instructions();
+            let start = self.progress();
             pending.release_start = Some(start);
             if self.pending_pad_released(&pending.pad)? {
-                return Err(format!("{:?} press was not latched: its key row read released when the hold ended, at instruction {start}", pending.press));
+                return Err(format!("{:?} press was not latched: its key row read released when the hold ended, at instruction {}",
+                    pending.press, start.instructions));
             }
         }
         let start = pending.release_start.ok_or("input release phase is absent")?;
@@ -749,8 +816,7 @@ impl Machine {
                 pending.poll_end = None;
             }
             if self.pending_pad_released(&pending.pad)? { return Ok(true); }
-            let spent = self.instructions() - start;
-            if spent >= pending.release_budget {
+            let Some(left) = self.left(pending.release_budget, start) else {
                 match pending.pad {
                     InputPad::Adc(key) => {
                         let row = KeyRow(self.document.firmware.binding(key)?.row);
@@ -759,8 +825,8 @@ impl Machine {
                     InputPad::Gpio(key, release) => self.observe_incomplete_release(ReleaseKey::Gpio(release), Some(KeyRow(key.row)), pending.release_budget, start),
                 }
                 return Ok(true);
-            }
-            pending.poll_end = Some(self.instructions() + (pending.release_budget - spent).min(RELEASE_POLL));
+            };
+            pending.poll_end = Some(self.instructions() + left.min(RELEASE_POLL));
         }
     }
 
@@ -1226,7 +1292,7 @@ pub(crate) mod tests {
         machine.session.board.read_physical(0x00a0_0000, &mut word).unwrap();
         assert_ne!(u32::from_le_bytes(word) & (1 << 11), 0);
         let start = machine.session.board.now();
-        let latch = machine.press_once(Press::Fn, KeyPulse { hold: Hold::BoardTicks(10_000), release: 0 }).unwrap();
+        let latch = machine.press_once(Press::Fn, KeyPulse { hold: Hold::BoardTicks(10_000), release: Hold::Instructions(0) }).unwrap();
         assert!((10_000..10_100).contains(&(machine.session.board.now() - start)));
         machine.session.board.read_physical(0x00a0_0000, &mut word).unwrap();
         assert_eq!(u32::from_le_bytes(word) & (1 << 11), 0);
@@ -1262,6 +1328,7 @@ pub(crate) mod tests {
         assert_eq!(observed[0]["row"], row);
         assert_eq!(observed[0]["cap"], 3u64);
         assert_eq!(observed[0]["instructions_used"], 3u64);
+        assert_eq!(observed[0]["cap_unit"], "instructions");
     }
 
     #[test]
@@ -1325,8 +1392,56 @@ pub(crate) mod tests {
         let row = machine.document.firmware.shutter.full.row.get();
         write_row(&machine, row, &full_press_record(0));
         let ticks = machine.session.board.now();
-        machine.press_once(Press::Shutter(ShutterStage::Full), KeyPulse { hold: Hold::BoardTicks(10_000), release: 1 }).unwrap();
+        machine.press_once(Press::Shutter(ShutterStage::Full), KeyPulse { hold: Hold::BoardTicks(10_000), release: Hold::Instructions(1) }).unwrap();
         let held = machine.session.board.now() - ticks;
         assert!((10_000..10_100).contains(&held), "held {held} ticks");
+    }
+
+    #[test]
+    fn a_board_tick_release_cap_ends_the_release_wait_on_board_time() {
+        let mut machine = machine();
+        let row = machine.document.firmware.shutter.full.row.get();
+        write_row(&machine, row, &full_press_record(1));
+        machine.shutter(ShutterStage::Full, KeyPulse::ticks(0, 10_000)).unwrap();
+        let observed = serde_json::to_value(&machine.key_release_observations).unwrap();
+        assert_eq!((observed[0]["cap"].as_u64(), observed[0]["cap_unit"].as_str()), (Some(10_000), Some("board-ticks")));
+        let used = observed[0]["ticks_used"].as_u64().unwrap();
+        assert!((10_000..10_100).contains(&used), "waited {used} ticks");
+    }
+
+    #[test]
+    fn a_tick_bound_runs_out_on_board_time_alone() {
+        let activation = Hold::BoardTicks(120_000_000);
+        let loaded = Spent { instructions: 140_000_000, ticks: 29_860_000 };
+        assert_eq!(remaining(activation, loaded, (24, 1)), Some((120_000_000 - 29_860_000) * 24));
+        assert_eq!(remaining(Hold::Instructions(140_000_000), loaded, (24, 1)), None);
+        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: 119_999_999 }, (5, 2)), Some(3));
+        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: 120_000_000 }, (24, 1)), None);
+        assert_eq!(remaining(activation, Spent { instructions: 0, ticks: 120_000_001 }, (24, 1)), None);
+    }
+
+    #[test]
+    fn a_tick_bound_counts_board_time_from_its_start() {
+        let mut machine = machine();
+        let start = machine.progress();
+        assert_eq!(machine.run(240_000), RunOutcome::Completed);
+        let spent = machine.session.board.now() - start.ticks;
+        assert_eq!(machine.left(Hold::BoardTicks(spent + 100), start), Some(machine.hold_bound(100)));
+        assert_eq!(machine.left(Hold::BoardTicks(spent), start), None);
+        assert_eq!(machine.left(Hold::Instructions(240_001), start), Some(1));
+    }
+
+    #[test]
+    fn trace_hits_carry_the_board_tick_of_their_entry() {
+        let mut machine = machine();
+        const SITE: u32 = 0x0010_0000;
+        machine.traces.arm(&machine.session, [(SITE, "site".into())].into()).unwrap();
+        assert_eq!(instruction_event(&mut machine, SITE, NOP, 0, 0), RunOutcome::Completed);
+        assert_eq!(machine.run(240_000), RunOutcome::Completed);
+        assert_eq!(instruction_event(&mut machine, SITE, NOP, 0, 0), RunOutcome::Completed);
+        let hits = serde_json::to_value(&machine.traces.hits).unwrap();
+        let tick = |index: usize| hits[index]["tick"].as_u64().unwrap();
+        assert!(machine.hold_bound(tick(1) - tick(0)) >= 240_000, "hits {} and {} ticks", tick(0), tick(1));
+        assert!(tick(1) <= machine.session.board.now());
     }
 }

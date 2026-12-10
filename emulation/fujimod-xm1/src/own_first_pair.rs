@@ -650,11 +650,11 @@ impl Observer<'_> {
         }
         machine.release_key(key.guest())?;
         let released = machine.instructions();
+        let start = machine.progress();
         let debounced = loop {
             if machine.document.firmware.released(&machine.session, key.guest())? { break true; }
-            let spent = machine.instructions() - released;
-            if spent >= pulse.release { break false; }
-            self.advance(machine, (pulse.release - spent).min(RELEASE_POLL))?;
+            let Some(left) = machine.left(pulse.release, start) else { break false };
+            self.advance(machine, left.min(RELEASE_POLL))?;
         };
         Ok(Pulse { key, pressed, released, finished: machine.instructions(), debounced })
     }
