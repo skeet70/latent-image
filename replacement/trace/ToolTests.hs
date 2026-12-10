@@ -389,9 +389,15 @@ main = do
   check "a refused live-view start without core 0's first idle says C1 saw a lens, as an alert"
     (lensSeenIn imgDc == (Bool True, True) && lensSeenIn lensDc == (Bool True, True)
       && length (array (field "live_view_refusals" (field "lens_seen" (json imgDc)))) == 1)
-  check "no lens alert without those refusals, with another refusal, or once core 0 reached first idle"
-    (lensSeenIn body == (Bool False, False) && lensSeenIn otherRefusal == (Bool False, False) && lensSeenIn reachedIdle == (Bool False, False)
-      && field "core0_first_idle" (field "lens_seen" (json reachedIdle)) == Bool True)
+  let afterText = String "C1 saw a lens after start-up: it refused a live-view start at clock 768, live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
+  check "a refused live-view start after core 0's first idle says C1 saw a lens after start-up, with the refusal's clock"
+    (field "set" (field "lens_seen" (json reachedIdle)) == Bool True
+      && afterText `elem` array (field "alerts" (json reachedIdle)) && not (lensText `elem` array (field "alerts" (json reachedIdle)))
+      && field "core0_first_idle" (field "lens_seen" (json reachedIdle)) == Bool True
+      && field "first_refusal_clock" (field "lens_seen" (json reachedIdle)) == Number 768)
+  check "no lens alert without those refusals or with another refusal"
+    (lensSeenIn body == (Bool False, False) && lensSeenIn otherRefusal == (Bool False, False)
+      && not (any (`elem` array (field "alerts" (json otherRefusal))) [afterText, lensText]))
   let exceptionCores j = array (field "cores" (field "exceptions" j))
       firstOn j core = field "first" (exceptionCores j !! core)
   check "core 1's first data abort decodes with its fault and the count of both, and raises an alert"
