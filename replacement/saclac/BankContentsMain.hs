@@ -38,10 +38,17 @@ instance FromJSON Variant where
   parseJSON = withObject "variant" $ \o ->
     Variant <$> o .: "suffix" <*> o .: "change" <*> o .: "expected"
 
-data Manifest = Manifest [Subsystem] [Variant]
+-- | A defect fix made after the image's feature set was frozen, with the defect it fixes.
+data Fix = Fix {fixChange :: String, fixReason :: String}
+
+instance FromJSON Fix where
+  parseJSON = withObject "fix" $ \o -> Fix <$> o .: "change" <*> o .: "reason"
+
+data Manifest = Manifest [Subsystem] [Variant] String [Fix]
 
 instance FromJSON Manifest where
-  parseJSON = withObject "manifest" $ \o -> Manifest <$> o .: "subsystems" <*> o .: "variants"
+  parseJSON = withObject "manifest" $ \o ->
+    Manifest <$> o .: "subsystems" <*> o .: "variants" <*> o .: "frozen" <*> o .: "fixes"
 
 data Symbol = Symbol {symbolType :: Char, symbolName :: String}
 
@@ -91,16 +98,20 @@ data Report = Report
   , unclaimedCrates :: [String]
   , unclaimedSymbols :: [String]
   , variants :: [Variant]
+  , frozen :: String
+  , fixes :: [Fix]
   }
 
 report :: Manifest -> [Symbol] -> Report
-report (Manifest subsystems staged) symbols =
+report (Manifest subsystems staged frozenAt fixed) symbols =
   Report
     { linked = [row | row@(_, _, _, _) <- rows, present row]
     , notLinked = [subsystem | row@(subsystem, _, _, _) <- rows, not (present row)]
     , unclaimedCrates = [crate | crate <- Map.keys crateCounts, crate `notElem` toolchainCrates ++ concatMap subsystemCrates subsystems]
     , unclaimedSymbols = sort [symbolName symbol | symbol <- ownedSymbols, globalUnmangled symbol, not (any (named symbol) subsystems)]
     , variants = staged
+    , frozen = frozenAt
+    , fixes = fixed
     }
   where
     ownedSymbols = filter owned symbols
@@ -141,6 +152,13 @@ render result =
          , "|---|---|---|"
          ]
       ++ ["| `" ++ variantSuffix variant ++ "` | " ++ variantChange variant ++ " | " ++ variantExpected variant ++ " |" | variant <- variants result]
+      ++ [ ""
+         , "## Defect fixes since the frozen feature set (" ++ frozen result ++ ")"
+         , ""
+         , "| Fix | Defect |"
+         , "|---|---|"
+         ]
+      ++ ["| " ++ fixChange fix ++ " | " ++ fixReason fix ++ " |" | fix <- fixes result]
   where
     crateList [] = "none (named symbols only)"
     crateList crates = commas ["`" ++ crate ++ "` (" ++ show count ++ ")" | (crate, count) <- crates]

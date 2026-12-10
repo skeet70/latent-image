@@ -261,7 +261,7 @@ impl Guest for StockGuest {
     }
     #[cfg(xm1_c1)]
     unsafe fn enter_counted(&self, address: u32, arguments: [u32; 3], counter: u16) -> u32 {
-        c1::count(counter);
+        c1::count(counter); c1_refresh_marks(counter);
         unsafe { c1::raw(address, arguments) }
     }
 }
@@ -431,3 +431,22 @@ pub const FULL_BOUNDARY: Boundary<7, 26> = Boundary {
         <SlotTable as crate::TaskBackend>::task_delete as *const (),
     ],
 };
+
+/// Body-B candidate C1: core 1's stack marks. No milestone runs on core 1, and its tasks barely use
+/// the owned object family (one domain-B wait per session); the owned code they do run often is
+/// this current-task slot (hundreds of queries per route). So every 16th task-context query on
+/// core 1 paints (once) and reads its handler stack; the cost is the scan's reads and
+/// `refresh_stack_marks`'s frames on the querying task's stack. Core 0 refreshes once per Root
+/// cycle in the bank's driver.
+#[cfg(all(xm1_c1, target_arch = "arm"))]
+fn c1_refresh_marks(counter: u16) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static QUERIES: AtomicU32 = AtomicU32::new(0);
+    if counter == c1::CURRENT_TASK
+        && xm1_trace::current_core() == 1
+        && xm1_trace::mode_context() == 0
+        && QUERIES.fetch_add(1, Ordering::Relaxed) % 16 == 0
+    {
+        xm1_trace::refresh_stack_marks();
+    }
+}

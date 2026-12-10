@@ -374,6 +374,30 @@ main = do
   check "a full refusal area is UNEXPECTED even when every site is expected"
     (map what (unexpectedOf expected fullArea) == [[String "refusal-area-full", Number 0, Null, Null, Number 3]]
       && maybe False guardUnexpected (checked expected fullArea))
+
+  -- Root's live-view start refused by the lens policy: a PeerRefused record in core 0's refusal
+  -- slot 6 (site 0x0201, DirectDrive), with and without core 0's first-idle milestone.
+  let lensText = String "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read."
+      refusedTrace word0 = foldr (\(at, v) t -> setWord at v t) bodyTrace
+        [(slot6, 0x300), (slot6 + 4, 0x0201 + 4 * 0x10000 + 43 * 0x1000000), (slot6 + 8, word0), (slot6 + 12, 1), (0xbc, 7), (0x68f0, 7)]
+      idle t = setWord 0x94 (wordAt 0x94 t + 0x10) t
+      lensSeenIn d = (field "set" (field "lens_seen" (json d)), lensText `elem` array (field "alerts" (json d)))
+  imgDc <- decodeBytes "lens-seen-imgdc" (contentWith 0x1500 (refusedTrace 0x2b2f3f13)) (const True)
+  lensDc <- decodeBytes "lens-seen-lensdc" (contentWith 0x1500 (refusedTrace 0xff324202)) (const True)
+  reachedIdle <- decodeBytes "lens-seen-idle" (contentWith 0x1500 (idle (refusedTrace 0x2b2f3f13))) (const True)
+  otherRefusal <- decodeBytes "lens-seen-other" (contentWith 0x1500 (refusedTrace 0x2b2f3f16)) (const True)
+  check "a refused live-view start without core 0's first idle says C1 saw a lens, as an alert"
+    (lensSeenIn imgDc == (Bool True, True) && lensSeenIn lensDc == (Bool True, True)
+      && length (array (field "live_view_refusals" (field "lens_seen" (json imgDc)))) == 1)
+  let afterText = String "C1 saw a lens after start-up: it refused a live-view start at clock 768, live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
+  check "a refused live-view start after core 0's first idle says C1 saw a lens after start-up, with the refusal's clock"
+    (field "set" (field "lens_seen" (json reachedIdle)) == Bool True
+      && afterText `elem` array (field "alerts" (json reachedIdle)) && not (lensText `elem` array (field "alerts" (json reachedIdle)))
+      && field "core0_first_idle" (field "lens_seen" (json reachedIdle)) == Bool True
+      && field "first_refusal_clock" (field "lens_seen" (json reachedIdle)) == Number 768)
+  check "no lens alert without those refusals or with another refusal"
+    (lensSeenIn body == (Bool False, False) && lensSeenIn otherRefusal == (Bool False, False)
+      && not (any (`elem` array (field "alerts" (json otherRefusal))) [afterText, lensText]))
   let exceptionCores j = array (field "cores" (field "exceptions" j))
       firstOn j core = field "first" (exceptionCores j !! core)
   check "core 1's first data abort decodes with its fault and the count of both, and raises an alert"
