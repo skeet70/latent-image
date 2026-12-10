@@ -298,7 +298,7 @@
         "xm1_stock_61d8a4",
         "xm1_stock_61df44"
       ],
-      "expected_sha256": "1bd07ff502a5c9517f21ac12c4c28047ef21ebed392669002030a3abb013bc6a"
+      "expected_sha256": "62a266ca1419b4adf1b3b79831ad39c4ac16d9d389b81e08665dceceb7c95e10"
     },
     {
       "id": "//host/firmware:engine-elf-modal75-menu-engine-render",
@@ -2233,7 +2233,7 @@
         "xm1_stock_61df44",
         "xm1_stock_635944"
       ],
-      "expected_sha256": "664db2e8fe15f791affa72e6a41c67f8c833d0774d1b9b8737dee4ef6fcd6ff6"
+      "expected_sha256": "b93f9e311772c743688775e7d38afa01eaf2912c32f13de97a0e5ad023e8dda0"
     },
     {
       "id": "//replacement/save:save-owned",
