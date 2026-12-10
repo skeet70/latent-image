@@ -93,7 +93,9 @@ def xm1_rust_rlib_genrule(name, srcs, outs, cmd, tools, debuginfo = False, testo
 
     A target listed in `c1.bzl`'s `C1_RLIBS` also gets its `<name>-c1` twin: every
     `$(location LABEL)` of a listed rlib names its twin, the outputs move under `c1/`, and the
-    command compiles with `--cfg xm1_c1` and the trace crate. `cmd` must end in ` -o $@`.
+    command compiles with `--cfg xm1_c1` and the trace crate. A flavour listing the target adds
+    its `<name><flavour>` twin the same way, with the flavour's twins and cfgs and its outputs
+    under the flavour's directory. `cmd` must end in ` -o $@`.
     Twins are `manual`: they build where a C1 image needs them.
     """
     native.genrule(
@@ -106,24 +108,27 @@ def xm1_rust_rlib_genrule(name, srcs, outs, cmd, tools, debuginfo = False, testo
         visibility = visibility,
     )
     package = native.package_name()
-    if "//%s:%s" % (package, name) not in C1_RLIBS:
+    flavours = c1_flavours("//%s:%s" % (package, name))
+    if not flavours:
         return
     if not cmd.endswith(" -o $@"):
         fail("%s: a C1 rlib command must end in ' -o $@'" % name)
-    twin = cmd
-    for label in srcs:
-        if c1_label(label, package) != label:
-            twin = twin.replace("$(location %s)" % label, "$(location %s)" % c1_label(label, package))
-    twin = twin[:-len(" -o $@")] + " --cfg %s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -o $@" % (C1_CFG, C1_TRACE, C1_TRACE)
-    native.genrule(
-        name = name + "-c1",
-        srcs = [c1_label(label, package) for label in srcs] + [C1_TRACE],
-        outs = [c1_out(out) for out in outs],
-        cmd = xm1_rust_debuginfo_cmd(twin) if debuginfo else twin,
-        tools = tools,
-        testonly = testonly,
-        tags = ["manual"],
-    )
+    for flavour in flavours:
+        twin = cmd
+        for label in srcs:
+            if c1_label(label, package, flavour) != label:
+                twin = twin.replace("$(location %s)" % label, "$(location %s)" % c1_label(label, package, flavour))
+        cfgs = "".join([" --cfg %s" % cfg for cfg in [C1_CFG] + C1_FLAVOURS[flavour].cfgs])
+        twin = twin[:-len(" -o $@")] + "%s --extern xm1_trace=$(location %s) -L dependency=$$(dirname $(location %s)) -o $@" % (cfgs, C1_TRACE, C1_TRACE)
+        native.genrule(
+            name = name + flavour,
+            srcs = [c1_label(label, package, flavour) for label in srcs] + [C1_TRACE],
+            outs = [c1_out(out, flavour) for out in outs],
+            cmd = xm1_rust_debuginfo_cmd(twin) if debuginfo else twin,
+            tools = tools,
+            testonly = testonly,
+            tags = ["manual"],
+        )
 
 def xm1_rust_debuginfo_cmd(cmd):
     """Adds DWARF only when `--define=xm1_rust_debuginfo=2` is set.

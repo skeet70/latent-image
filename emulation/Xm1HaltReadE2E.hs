@@ -9,6 +9,7 @@ module Main (main) where
 
 import Control.Exception (SomeException, bracket, displayException, try)
 import Control.Monad (forM)
+import Data.Bits ((.&.))
 import Data.Aeson (ToJSON (..), Value (..), encode, object, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.ByteString as B
@@ -25,7 +26,7 @@ import qualified Emulation.ViewerRuntime as Runtime
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
   ( Emulator, EmulatorStart (..), SiteRead (..), TraceHit (..), defaultKeyTiming, emulatedClock, emulatorCapture
-  , emulatorIdleTicks, emulatorKey, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
+  , emulatorIdleTicks, emulatorKey, emulatorPowerOff, emulatorReadMemory, emulatorTraceHitTotal, emulatorTraceHits, emulatorTraceSitesReading
   , emulatorUsbApi, startEmulator, stopEmulator )
 import FujiAF.KeyPress (defaultHold, keyPressResultLine, parseKey, runKeyPress)
 import FujiAF.PlanDocument (readRoutePlanFile)
@@ -39,9 +40,10 @@ import System.FilePath (splitDirectories, (</>))
 import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 
 -- | One step: a bridge key with its stock stimulus, a press-key control over the endpoint transport, board-tick
--- seconds of idle (the break read after each second), a labelled stop (screen capture and break), or a labelled
--- read of the plan with read-ram over the endpoint transport.
-data Action = BridgeKey String | PressKey String | Idle Int | Stop String | ReadRam String deriving (Eq, Show)
+-- seconds of idle (the break read after each second), a labelled stop (screen capture and break), a labelled
+-- read of the plan with read-ram over the endpoint transport, or the bridge's power-off (the power switch, then up to
+-- N instructions to the power-off end state).
+data Action = BridgeKey String | PressKey String | Idle Int | Stop String | ReadRam String | PowerOff Word64 deriving (Eq, Show)
 
 parseAction :: String -> Either String Action
 parseAction text
@@ -49,6 +51,7 @@ parseAction text
   | Just n <- stripPrefix "idle:" text, [(seconds, "")] <- reads n, seconds > 0 = Right (Idle seconds)
   | Just label <- stripPrefix "stop:" text, not (null label) = Right (Stop label)
   | Just label <- stripPrefix "read:" text, not (null label), '/' `notElem` label = Right (ReadRam label)
+  | Just n <- stripPrefix "power-off:" text, [(budget, "")] <- reads n, budget > 0 = Right (PowerOff budget)
   | not (null text) && ':' `notElem` text = Right (BridgeKey text)
   | otherwise = Left ("bad action " ++ text)
 
@@ -68,7 +71,8 @@ usage = unlines
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
   , "hit count and first and last hit since the previous stop), read:LABEL (PLAN's windows read with read-ram over the"
-  , "endpoint transport into DIR/read-ram-LABEL). Every heap extension (0x72b110: r0,"
+  , "endpoint transport into DIR/read-ram-LABEL), power-off:N (POWER OFF, then up to N instructions to the stock"
+  , "terminal; the bridge then admits only memory reads). Every heap extension (0x72b110: r0,"
   , "r1 = increment, lr, 512 stack bytes) is traced from attach. With PLAN (a private plan file), its windows are read"
   , "at the end with read-ram over the endpoint transport into DIR/read-ram. Inputs and the new DIR belong beneath"
   , "private-data/. Holds one emulator slot. No camera or USB I/O."
@@ -161,7 +165,7 @@ run options = do
         , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"
         , "--fresh-boot", "--sd-ram-image", sdImage ]
         ++ presentation
-  record <- bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
+  bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
     emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512]) : [ (address, label, []) | (address, label) <- optTraces options ])
@@ -172,14 +176,22 @@ run options = do
     pressCount <- newIORef (0 :: Int)
     let hitValue hit = object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "cpsr" .= fmap hex (traceCpsr hit)
                               , "lr" .= fmap hex (traceLr hit), "sp" .= fmap hex (traceSp hit), "r0" .= hex (traceR0 hit), "r1" .= hex (traceR1 hit) ]
-        -- The traced sites hit since the previous stop: count, first and last hit per site. The bridge serves hits
-        -- once, so the heap extensions among them are kept for the end.
+        -- The traced sites hit since the previous stop: count (all, per core, in handler context: IRQ or FIQ mode, or
+        -- SVC on the core's ATCM handler stack below 0x70002000, where the loaders run IRQ handlers), first and last
+        -- hit, first hit per core. The bridge serves hits once, so the heap extensions among them are kept for the end.
+        handler hit = maybe False (\cpsr -> cpsr .&. 0x1f `elem` [0x11, 0x12]) (traceCpsr hit)
+          || maybe False (\sp -> sp >= 0x70000000 && sp < 0x70002000) (traceSp hit)
         sitesSince = do
           from <- readIORef cursor
           (total, hits) <- emulatorTraceHits emulator from
           writeIORef cursor total
           modifyIORef' kept (++ [ hit | hit <- hits, traceSite hit == "heap-extend" ])
-          pure (object [ K.fromString label .= object [ "count" .= length mine, "first" .= fmap hitValue (listToMaybe mine)
+          pure (object [ K.fromString label .= object [ "count" .= length mine
+                                                     , "core0" .= length [ () | hit <- mine, traceCore hit == 0 ]
+                                                     , "core1" .= length [ () | hit <- mine, traceCore hit == 1 ]
+                                                     , "handler" .= length (filter handler mine)
+                                                     , "first" .= fmap hitValue (listToMaybe mine)
+                                                     , "first_core1" .= fmap hitValue (listToMaybe [ hit | hit <- mine, traceCore hit == 1 ])
                                                      , "last" .= fmap hitValue (listToMaybe (reverse mine)) ]
                        | (_, label) <- optTraces options, let mine = [ hit | hit <- hits, traceSite hit == label ] ])
         memoryReads = object <$> forM (optReads options) (\(address, count, label) ->
@@ -192,8 +204,10 @@ run options = do
             clock <- emulatedClock
             requests <- runReadRam ramWatch clock (emulatorUsbApi emulator) directory
             pure (object ["requests" .= requests, "windows" .= length windows]))
+    -- Every step records its failure, so a bridge that exits (it does after a failed control transfer) still leaves
+    -- each later step's error and the result document.
     let step index action = do
-          reply <- case action of
+          reply <- attempt $ case action of
             BridgeKey name -> attempt (emulatorKey emulator defaultKeyTiming name)
             PressKey name -> attempt (do
               key <- maybe (ioError (userError ("no press-key control " ++ name))) pure (parseKey name)
@@ -210,19 +224,20 @@ run options = do
               pure (toJSON breaks)
             Stop label -> do
               capture <- attempt (emulatorCapture emulator ("stop-" ++ show index ++ "-" ++ label))
-              traced <- if null (optTraces options) then pure Null else sitesSince
-              memory <- memoryReads
+              traced <- if null (optTraces options) then pure Null else attempt sitesSince
+              memory <- attempt memoryReads
               pure (object ["capture" .= capture, "traced_since_previous_stop" .= traced, "reads" .= memory])
+            PowerOff budget -> emulatorPowerOff emulator budget
             ReadRam label -> do
               result <- readPlan (receipt </> ("read-ram-" ++ label))
               putStrLn ("read-ram " ++ label ++ ": " ++ show (encode result))
               pure result
-          heap <- heapBreak
+          heap <- either (\e -> "error: " ++ displayException (e :: SomeException)) id <$> try heapBreak
           putStrLn (show index ++ " " ++ show action ++ ": break " ++ heap)
           pure (object ["index" .= index, "action" .= show action, "reply" .= reply, "break" .= heap])
     steps <- mapM (uncurry step) (zip [0 :: Int ..] (optActions options))
     from <- readIORef cursor
-    (_, rest) <- emulatorTraceHits emulator from
+    rest <- either (\e -> const [] (e :: SomeException)) snd <$> try (emulatorTraceHits emulator from)
     earlier <- readIORef kept
     let hits = earlier ++ rest
     let extensions = [ object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "errno" .= hex (traceR0 hit)
@@ -232,13 +247,13 @@ run options = do
         readDirectory = receipt </> "read-ram"
     readResult <- readPlan readDirectory
     putStrLn ("read-ram: " ++ show (encode readResult))
-    pure (object
-      [ "schema" .= (2 :: Int)
-      , "scope" .= String "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport"
-      , "emulator_start" .= show (bootStart start)
-      , "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
-      , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult ])
-  BL.writeFile (receipt </> "result.json") (encode record)
+    let record = object
+          [ "schema" .= (2 :: Int)
+          , "scope" .= String "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport"
+          , "emulator_start" .= show (bootStart start)
+          , "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
+          , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult ]
+    BL.writeFile (receipt </> "result.json") (encode record)
   putStrLn ("halt-read e2e: " ++ receipt </> "result.json")
 
 main :: IO ()

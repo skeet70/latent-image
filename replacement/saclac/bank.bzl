@@ -357,9 +357,11 @@ BANK_VARIANTS = dict(
         # The terminal-event controls (never shipped): Root's task (43) panics, or takes a CPU fault
         # through stock's exception dispatcher and C1's hook with stock's resume gate clear, on its
         # first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; the scanout commit interrupt
-        # panics at its first commit from that tick.
+        # panics at its first commit from that tick; a core-1 task panics at its first kernel slot
+        # query from that tick.
         ("-c1-panic-task", _c1(cfgs = ["xm1_c1_panic_task"])),
         ("-c1-panic-handler", _c1(flavour = "-c1-panic-handler")),
+        ("-c1-panic-core1-task", _c1(flavour = "-c1-panic-core1-task")),
         ("-c1-fault", _c1(cfgs = ["xm1_c1_fault_control"])),
     ] + [
         ("-control-" + control.replace("_", "-"), _variant(

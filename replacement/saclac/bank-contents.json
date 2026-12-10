@@ -353,6 +353,11 @@
       "expected": "From that tick: core 0's panic record in interrupt context and the bank panic handler's spin in the scanout interrupt; every earlier record as in -c1."
     },
     {
+      "suffix": "-c1-panic-core1-task",
+      "change": "Terminal-event control, never ships: the first task-context kernel slot query on core 1 at or after `c1::TERMINAL_EVENT_TICK` panics (every C1 twin built with the flavour, as all depend on the kernel).",
+      "expected": "From that tick: core 1's panic record (task context) and the bank panic handler's spin in that core-1 task; every earlier record as in -c1."
+    },
+    {
       "suffix": "-c1-fault",
       "change": "Terminal-event control, never ships: Root's task enters a prefetch abort (IFSR 2) into image 4's handler on its first cyclic wake at or after `c1::TERMINAL_EVENT_TICK`; stock's dispatcher, C1's exception hook and stock's report run with stock's resume gate clear.",
       "expected": "From that tick: core 0's exception record (`XMEX`, type 3, IFSR 2) and stock's terminal path (shutdown poll, then spin); every earlier record as in -c1."
