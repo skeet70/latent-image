@@ -311,6 +311,13 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
   ensurePrivateDirectory (receipt </> passName pass)
   ensurePrivateDirectory directory
   _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
+  -- The heap break (0x829a08) at each restore and after each arm shows whether a restore takes the guest heap back.
+  let heapBreak point = do
+        bytes <- emulatorReadMemory emulator 0x00829a08 4
+        let value = B.foldr' (\byte acc -> acc * 256 + fromIntegral byte) (0 :: Word32) bytes
+        putStrLn (passName pass ++ " " ++ label ++ " heap break " ++ point ++ " " ++ hex value)
+        pure (point, hex value)
+  breakBase <- heapBreak "after-base-restore"
   setupReplies <- forM setup (emulatorKey emulator defaultKeyTiming)
   emulatorSnapshotSave emulator pre
   before <- observe emulator
@@ -320,13 +327,16 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
     start <- hitTotal
     reply <- input emulator
     armFrom emulator pass (armLabel "stimulus") start reply
+  breakStimulus <- traverse (const (heapBreak "after-stimulus")) stimulusArm
   _ <- emulatorSnapshotRestore emulator pre
+  breakPre <- heapBreak "after-pre-restore"
   injectedStart <- hitTotal
   clock <- guestClock emulator
   let session = directory </> "press-key"
   ensurePrivateDirectory session
   outcome <- runKeyPress key defaultHold clock (emulatorUsbApi emulator) session
   injectedArm <- armFrom emulator pass (armLabel "press-key") injectedStart (toJSON (keyPressResultLine key defaultHold outcome))
+  breakPressKey <- heapBreak "after-press-key"
   emulatorSnapshotDrop emulator pre
   let own = armChains injectedArm
       senders = nub [ task | Just (task, _) <- map chainRouted own ]
@@ -362,6 +372,7 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
       record = object
         [ "pass" .= passName pass, "label" .= label, "key" .= keyName key, "stimulus" .= stimulusValue stimulus
         , "setup" .= setup, "setup_replies" .= setupReplies
+        , "heap_breaks" .= object [ K.fromString point .= value | (point, value) <- [breakBase] ++ maybe [] pure breakStimulus ++ [breakPre, breakPressKey] ]
         , "codes" .= map hex codes, "entry" .= entryName entry
         , "hold_ms" .= (if keyHolds key then Just (holdMilliseconds defaultHold) else Nothing)
         , "before" .= observationValue before, "before_capture" .= beforeCapture
