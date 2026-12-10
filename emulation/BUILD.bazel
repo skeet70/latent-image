@@ -1696,6 +1696,7 @@ haskell_binary(
         ":watch-observation",
         "//host:aeson",
         "//host:base",
+        "//host:containers",
         "//host:bytestring",
         "//host:directory",
         "//host:filepath",
