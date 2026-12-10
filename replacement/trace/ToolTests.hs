@@ -429,6 +429,10 @@ main = do
   check "expect lists every refusal site that fired, per core, with its count"
     (siteRows expected == [(0, "0x0385", False, 12), (0, "0x0390", False, 1), (0, "0x0701", False, 1), (1, "0x0000", True, 2)]
       && expectedHeapBreak expected == Just 0x00a00000)
+  check "expect records zero rejected calls as the expected value, and a file without it reads as zero"
+    (expectedRejected expected == 0
+      && map (field "rejected") (array (field "expected" (either (const Null) id (eitherDecodeStrict' (renderExpected [expected]))))) == [Number 0]
+      && parseExpected "{\"expected\":[{\"route\":\"r\",\"stop\":\"s\",\"cores\":[]}]}" == Right [expected { expectedRoute = "r", expectedStop = "s", expectedSites = [], expectedHeapBreak = Nothing }])
   check "an expected file round-trips, merges by route and stop, and selects by stop"
     (parseExpected (renderExpected [expected]) == Right [expected]
       && map expectedRoute (mergeExpected expected { expectedSites = [] } [expected, expected { expectedRoute = "route-b" }]) == ["route-b", "route-a"]
@@ -458,6 +462,14 @@ main = do
   check "a full refusal area is UNEXPECTED even when every site is expected"
     (map what (unexpectedOf expected fullArea) == [[String "refusal-area-full", Number 0, Null, Null, Number 3]]
       && maybe False guardUnexpected (checked expected fullArea))
+  rejectedBody <- decodeBytes "expected-rejected" (contentWith 0x1500 (setWord 0xe4 2 bodyTrace)) (const True)
+  check "a core's nonzero rejected count is UNEXPECTED with the core and count, and raises an alert"
+    (map (\u -> map (`field` u) ["what", "core", "count", "expected", "first_stop"]) (unexpectedOf expected rejectedBody)
+        == [[String "rejected", Number 1, Number 2, Number 0, Number 0]]
+      && maybe False guardUnexpected (checked expected rejectedBody)
+      && String "UNEXPECTED at stop menu: core 1 rejected 2 normal-operation call(s) for out-of-range arguments (expected 0), first at capture 0"
+           `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected rejectedBody)) (json rejectedBody)))
+      && fmap (\c -> null [() | u <- checkUnexpected c, field "what" u == String "rejected"]) (checked expected body) == Just True)
 
   -- The heap break against the emulator's, per named stop: image base 0x00aca400 (the fixed body
   -- at 0x00aca420 less its 32-byte record), the emulator's break 0x00a00000 at route stop menu.

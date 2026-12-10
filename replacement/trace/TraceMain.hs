@@ -15,6 +15,7 @@ import Replacement.Trace.Plan
 import System.Directory (doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), die, exitWith)
+import System.IO (hPutStrLn, stderr)
 
 usage :: String
 usage = unlines
@@ -23,9 +24,9 @@ usage = unlines
   , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME[,NAME...] [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
   , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, and each named capture's heap break against its stop's"
-  , "  exit status 3 when anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched)"
+  , "  exit status 3 when anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched)"
   , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
-  , "  the refusal sites a decoded emulator capture fired per core, with counts, and its heap break, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop)"
+  , "  the refusal sites a decoded emulator capture fired per core, with counts, its heap break, and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON"
   , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
   , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow" ]
@@ -97,6 +98,9 @@ main = getArgs >>= \case
   ["expect", decodedPath, route, stop, out] -> do
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'
     entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop decoded)
+    rejected <- either (die . ((decodedPath ++ ": ") ++)) pure (rejectedCalls decoded)
+    mapM_ (\(k, core, n) -> hPutStrLn stderr ("expect: WARNING the emulator capture's core " ++ show core ++ " rejected " ++ show n
+      ++ " normal-operation call(s) at capture " ++ show k ++ "; the expected value stays 0")) [r | r@(_, _, n) <- rejected, n > 0]
     exists <- doesFileExist out
     entries <- if exists then B.readFile out >>= either (die . ((out ++ ": ") ++)) pure . parseExpected else pure []
     B.writeFile out (renderExpected (mergeExpected entry entries))

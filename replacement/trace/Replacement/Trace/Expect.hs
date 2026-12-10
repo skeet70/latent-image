@@ -1,13 +1,14 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | The session stop rule's expected sets: from a decoded emulator capture of one route stop, the
 -- refusal sites (budgeted guards, storage untrusted, halts, exceptions and the other refusal kinds
--- of the refusal area) that fired per core with their counts, and the general heap's break; and the
--- checks of a decoded body capture against them. A site outside the set, a full refusal area, or a
--- break more than one heap increment above the emulator's is UNEXPECTED; a site in the set that
--- fired more often than expected is reported with both counts.
+-- of the refusal area) that fired per core with their counts, the general heap's break, and the
+-- trace's rejected normal-operation calls (expected zero); and the checks of a decoded body capture
+-- against them. A site outside the set, a full refusal area, a core whose rejected count exceeds
+-- the expected one at any stop, or a break more than one heap increment above the emulator's is
+-- UNEXPECTED; a site in the set that fired more often than expected is reported with both counts.
 module Replacement.Trace.Expect
   ( Expected (..), ExpectedSite (..), Fired (..), GuardCheck (..), HeapRow (..)
-  , firedSites, expectFrom, renderExpected, parseExpected, mergeExpected, selectExpected
+  , firedSites, rejectedCalls, expectFrom, renderExpected, parseExpected, mergeExpected, selectExpected
   , checkGuards, guardUnexpected, withGuardCheck
   , heapIncrement, checkHeap, withHeapCheck
   ) where
@@ -30,7 +31,9 @@ data ExpectedSite = ExpectedSite { siteCore :: Int, siteName :: String, siteExce
   deriving (Eq, Show)
 
 -- | `expectedHeapBreak`: the general heap's break word (0x00829a08) the emulator read at this stop.
-data Expected = Expected { expectedRoute, expectedStop :: String, expectedSites :: [ExpectedSite], expectedHeapBreak :: Maybe Integer }
+-- `expectedRejected`: each core's trace `rejected` count allowed at any stop; `expect` records 0.
+data Expected = Expected
+  { expectedRoute, expectedStop :: String, expectedSites :: [ExpectedSite], expectedHeapBreak :: Maybe Integer, expectedRejected :: Integer }
   deriving (Eq, Show)
 
 instance ToJSON Expected where
@@ -38,7 +41,8 @@ instance ToJSON Expected where
     [ "route" .= expectedRoute e, "stop" .= expectedStop e
     , "cores" .= [ object ["core" .= core, "sites" .= [object ["site" .= siteName s, "exceptions" .= siteExceptions s, "count" .= siteCount s] | s <- sites]]
                  | core <- nub (map siteCore (expectedSites e)), let sites = [s | s <- expectedSites e, siteCore s == core] ]
-    , "heap_break" .= (hexWord <$> expectedHeapBreak e) ]
+    , "heap_break" .= (hexWord <$> expectedHeapBreak e)
+    , "rejected" .= expectedRejected e ]
 
 instance FromJSON Expected where
   parseJSON = withObject "expected stop" $ \o -> do
@@ -48,7 +52,8 @@ instance FromJSON Expected where
       rows <- c .: "sites" :: Parser [Value]
       forM rows $ withObject "expected site" $ \s -> ExpectedSite core <$> s .: "site" <*> s .: "exceptions" <*> s .: "count"
     heap <- o .:? "heap_break" >>= traverse hexValue
-    Expected <$> o .: "route" <*> o .: "stop" <*> pure sites <*> pure heap
+    rejected <- fromMaybe 0 <$> o .:? "rejected"
+    Expected <$> o .: "route" <*> o .: "stop" <*> pure sites <*> pure heap <*> pure rejected
 
 hexWord :: Integer -> String
 hexWord value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = showHex value ""
@@ -99,13 +104,28 @@ firedSites = parseEither $ withObject "decoded capture" $ \o -> do
       pure (Fired (ExpectedSite core site exceptions (fromMaybe held count)) records)
   pure ([f | f <- fired, siteCount (firedSite f) > 0], [(core, dropped) | (core, dropped, _) <- coreRows])
 
+-- | Each core's trace `rejected` count per stop of a decoded capture, (stop, core, count): the
+-- larger of the stop's status and status re-read; stops without a status read are left out.
+rejectedCalls :: Value -> Either String [(Int, Int, Integer)]
+rejectedCalls = parseEither $ withObject "decoded capture" $ \o -> do
+  stops <- o .: "stops" :: Parser [Value]
+  fmap concat $ forM stops $ withObject "stop" $ \s -> do
+    k <- s .: "stop"
+    reads' <- mapM (\key -> fromMaybe [] <$> (s .:? key :: Parser (Maybe [Value]))) ["status", "status_again"]
+    counts <- forM reads' $ \statuses -> forM statuses $ withObject "status" (.: "rejected")
+    pure [ (k, core, maximum values)
+         | (core, values) <- zip [0 ..] (transposeCounts counts), not (null values) ]
+  where
+    transposeCounts :: [[Integer]] -> [[Integer]]
+    transposeCounts rows = [[row !! core | row <- rows, core < length row] | core <- [0 .. maximum (0 : map length rows) - 1]]
+
 -- | The expected set of route `route`, stop `stop`, from a decoded emulator capture: the sites
--- that fired and the heap break, both as of its latest stop.
+-- that fired and the heap break, both as of its latest stop, and no rejected calls.
 expectFrom :: String -> String -> Value -> Either String Expected
 expectFrom route stop decoded = do
   (fired, _) <- firedSites decoded
   (_, heap, _) <- heapBreaks decoded
-  pure (Expected route stop (sortOn (\s -> (siteCore s, siteName s, siteExceptions s)) (map firedSite fired)) heap)
+  pure (Expected route stop (sortOn (\s -> (siteCore s, siteName s, siteExceptions s)) (map firedSite fired)) heap 0)
 
 renderExpected :: [Expected] -> B.ByteString
 renderExpected entries = L.toStrict (encode (object ["expected" .= entries])) <> "\n"
@@ -129,17 +149,22 @@ data GuardCheck = GuardCheck { checkUnexpected, checkOver, checkQuiet :: [Value]
 guardUnexpected :: GuardCheck -> Bool
 guardUnexpected = not . null . checkUnexpected
 
--- | Compares the sites that fired in a decoded capture with the expected set.
+-- | Compares the sites that fired in a decoded capture with the expected set, and each core's
+-- rejected calls at every stop with the expected count.
 checkGuards :: Expected -> Value -> Either String GuardCheck
 checkGuards expected decoded = do
   (fired, dropped) <- firedSites decoded
+  rejected <- rejectedCalls decoded
   let key s = (siteCore s, siteName s, siteExceptions s)
       expectedCount s = lookup (key s) [(key e, siteCount e) | e <- expectedSites expected]
       siteFields s = ["core" .= siteCore s, "site" .= siteName s, "exceptions" .= siteExceptions s]
+      over' = [(k, core, n) | (k, core, n) <- rejected, n > expectedRejected expected]
       unexpected =
         [ object (("what" .= ("site" :: String)) : siteFields s ++ ["count" .= siteCount s, "records" .= firedRecords f])
         | f <- fired, let s = firedSite f, expectedCount s == Nothing ]
         ++ [ object ["what" .= ("refusal-area-full" :: String), "core" .= core, "dropped" .= n] | (core, n) <- dropped, n > 0 ]
+        ++ [ object ["what" .= ("rejected" :: String), "core" .= core, "count" .= maximum counts, "expected" .= expectedRejected expected, "first_stop" .= minimum stops]
+           | core <- nub [core | (_, core, _) <- over'], let stops = [k | (k, c, _) <- over', c == core], let counts = [n | (_, c, n) <- over', c == core] ]
       over = [ object (siteFields s ++ ["count" .= siteCount s, "expected_count" .= n])
              | f <- fired, let s = firedSite f, Just n <- [expectedCount s], siteCount s > n ]
       quiet = [object (siteFields e ++ ["expected_count" .= siteCount e]) | e <- expectedSites expected, key e `notElem` map (key . firedSite) fired]
@@ -153,11 +178,13 @@ withGuardCheck file expected check (Object o) = Object (KM.insert "expected_guar
       [ "file" .= file, "route" .= expectedRoute expected, "stop" .= expectedStop expected
       , "verdict" .= (if guardUnexpected check then "unexpected" else "clean" :: String)
       , "unexpected" .= checkUnexpected check, "over_expected" .= checkOver check, "expected_not_fired" .= checkQuiet check
-      , "meaning" .= ("refusal sites that fired at this read against the emulator's set for this route and stop: a site outside it or a full refusal area is UNEXPECTED; over_expected sites are in the set but fired more often; counts are each site's counter, the exception count, or the records the area kept" :: String) ]
+      , "meaning" .= ("refusal sites that fired at this read against the emulator's set for this route and stop: a site outside it, a full refusal area, or a core whose trace rejected count (normal-operation calls dropped for out-of-range arguments) exceeds the expected count (0) at any stop is UNEXPECTED; over_expected sites are in the set but fired more often; counts are each site's counter, the exception count, or the records the area kept" :: String) ]
     existing = case KM.lookup "alerts" o of Just (Array a) -> V.toList a; _ -> []
     alerts = Array (V.fromList (existing ++ map (toJSON . alertText) (checkUnexpected check)))
     alertText v = case v of
       Object u | KM.lookup "what" u == Just "refusal-area-full" -> stopText ++ "REFUSAL AREA FULL on core " ++ shown (KM.lookup "core" u) ++ ", " ++ shown (KM.lookup "dropped" u) ++ " dropped"
+      Object u | KM.lookup "what" u == Just "rejected" -> stopText ++ "core " ++ shown (KM.lookup "core" u) ++ " rejected " ++ shown (KM.lookup "count" u)
+        ++ " normal-operation call(s) for out-of-range arguments (expected " ++ shown (KM.lookup "expected" u) ++ "), first at capture " ++ shown (KM.lookup "first_stop" u)
       Object u -> stopText ++ "site " ++ shown (KM.lookup "site" u) ++ " on core " ++ shown (KM.lookup "core" u) ++ " fired " ++ shown (KM.lookup "count" u) ++ " time(s)"
       _ -> stopText
     stopText = "UNEXPECTED at stop " ++ expectedStop expected ++ ": "
