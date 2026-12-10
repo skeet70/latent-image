@@ -110,8 +110,6 @@ data Receipt = Receipt
   , checkpointAt :: Maybe Integer
   -- | The board tick of a board-clock schedule's `end` stimulus, when the run stopped exactly there.
   , scheduleEnd :: Maybe Integer
-  -- | The instructions the side executed in all.
-  , executedInstructions :: Integer
   , inputBindings :: [Binding]
   , observationError :: Maybe String
   , machineFailure :: Maybe String
@@ -143,7 +141,7 @@ instance FromJSON Receipt where
         [] -> pure Nothing
       pure (if (clock :: String) == "board-ticks" then final else Nothing)) stimuli
     Receipt name (concatMap (normalize . observedEvent) rows) rows phases (sum fetches)
-      watches start checkpointTick (join ending) executed bindings <$> value .:? "error" <*> value .:? "machine_failure"
+      watches start checkpointTick (join ending) bindings <$> value .:? "error" <*> value .:? "machine_failure"
 
 normalize :: Event -> [Event]
 normalize (Store (Address address) bytes) = zipWith (\offset byte -> Store (Address (address + offset)) [byte]) [0..] bytes
@@ -249,9 +247,10 @@ projectionInputs receipt = case inputBindings receipt of
 -- every side in whole Root cycles from its own start: from its @from@-th cycle (0: from its first
 -- event) through the cycles stock started by its milestone or, at @window-end@, completed by the
 -- shared end. 'FromRootCycle' keeps every side from its own @from@-th cycle to the shared window
--- end, the last cycle included however far it ran; the caller admits it only when every side was
--- quiescent before its end.
-data Close = AtInstruction | WholeRootCycles Int Int | FromRootCycle Int Integer
+-- end, the last cycle included however far it ran; the caller admits it only when no side has a
+-- Root event after its named quiet milestone, a stop the board-tick schedule marks at the same tick
+-- in every side a margin before the end.
+data Close = AtInstruction | WholeRootCycles Int Int | FromRootCycle Int String
 
 -- | The start of a Root cycle: the cyclic callback 0xf2f6ac (channel `cyclic-callback` of the payload
 -- declaration), which posts the cycle's 0x3b4b (payload-fields `0x00f2f6ac posts 0x3b4b`) and is the
@@ -270,23 +269,20 @@ cyclesAt phase receipt = do
   tick <- reachedTick phase receipt
   pure (RootCycles.cyclesBy cyclePost observedInstructions tick (timedEvents receipt))
 
--- | The milestones that close each side at the end of its own stream rather than at a census phase.
+-- | The milestone that closes each side at the end of its own stream rather than at a census phase.
 ends :: [String]
-ends = ["window-end", "idle-end"]
+ends = ["window-end"]
 
 -- | A side's stream, closed by the milestone marker, and the marker's index. @window-end@ closes a
 -- side after its last event when it is a route resumed at the saved post-boot checkpoint, or a
 -- continuous board-clock route that stopped exactly at its schedule's `end` stimulus; the caller
--- requires every side's end at the same board tick. @idle-end@ closes a side after its last event
--- too, at the end of its own instruction-clocked idle; sides end at different times, so the caller
--- admits it only in whole Root cycles. A census milestone the side reached closes it at its
--- instruction. Each is then cut to whole Root cycles when 'Close' says so. A side that reaches
+-- requires every side's end at the same board tick. A census milestone the side reached closes it at
+-- its instruction. Each is then cut to whole Root cycles when 'Close' says so. A side that reaches
 -- none carries no marker.
 project :: Close -> Maybe String -> Receipt -> ([Value], Int)
 project _ Nothing receipt = (map toJSON (events receipt), length (events receipt))
 project close (Just phase) receipt
   | phase == "window-end", resumed || scheduled = keep (timedEvents receipt)
-  | phase == "idle-end" = keep (timedEvents receipt)
   | Just tick <- reachedTick phase receipt = keep (case close of
       AtInstruction -> takeWhile ((<= tick) . observedInstructions) (timedEvents receipt)
       _ -> timedEvents receipt)
@@ -332,14 +328,14 @@ runValue compatible extents close phase receipt = do
 options :: [String] -> IO [(String, String)]
 options [] = pure []
 options (key : value : rest)
-  | key `elem` ["--milestone", "--close", "--from-root-cycle", "--quiescent", "--control", "--candidate-image", "--control-image"] = ((key, value) :) <$> options rest
+  | key `elem` ["--milestone", "--close", "--from-root-cycle", "--quiet-from", "--control", "--candidate-image", "--control-image"] = ((key, value) :) <$> options rest
   | otherwise = H.failH ("unknown option " ++ key)
 options _ = H.failH "an option needs a value"
 
 main :: IO ()
 main = do
   arguments <- getArgs
-  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE [--close instruction|whole-root-cycles|root-cycles-to-end [--from-root-cycle N] [--quiescent INSTRUCTIONS]]] [--control NAME]"
+  let usage = "usage: saclac-interface-compare STOCK_JSON CANDIDATE_JSON WRONG_JSON FIELDS_JSON OUTPUT_JSON --candidate-image CONTRACT,STAGING,SYMBOLS --control-image CONTRACT,STAGING,SYMBOLS [--milestone PHASE [--close instruction|whole-root-cycles|root-cycles-to-end [--from-root-cycle N] [--quiet-from MILESTONE]]] [--control NAME]"
   (stockPath, candidatePath, controlPath, projectionPath, output) <- case take 5 arguments of
     [stock, candidate, control, fields, target] -> pure (stock, candidate, control, fields, target)
     _ -> H.failH usage
@@ -376,7 +372,6 @@ main = do
     Just text | Just first <- readMaybe text, first >= 0 -> pure first
     Just text -> H.failH ("invalid --from-root-cycle " ++ text)
   close <- case (lookup "--close" given, phase) of
-    (close, Just "idle-end") | close /= Just "whole-root-cycles" -> H.failH "idle-end needs --close whole-root-cycles"
     (Nothing, _) | from == 0 -> pure AtInstruction
     (Just "instruction", _) | from == 0 -> pure AtInstruction
     (Just "whole-root-cycles", Just name) | name `notElem` ends, Just cycles <- cyclesAt name stock, from <= cycles ->
@@ -387,22 +382,20 @@ main = do
       Right cycles -> H.failH ("whole-root-cycles at " ++ name ++ ": stock completed " ++ show cycles ++ " Root cycles, fewer than --from-root-cycle " ++ show from)
       Left (side, completed) -> H.failH ("whole-root-cycles at " ++ name ++ ": incomplete: the " ++ (if side == 1 then "candidate" else "control")
         ++ " completed " ++ show completed ++ " Root cycles by its end, stock " ++ show (RootCycles.completedCycles cyclePost (timedEvents stock)))
-    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs window-end, idle-end or a census milestone stock reached after the start cycle"
+    (Just "whole-root-cycles", _) -> H.failH "whole-root-cycles needs window-end or a census milestone stock reached after the start cycle"
     -- Every side from its own start cycle to the shared end, admitted only when no side's Root was
-    -- still active within the margin before its end, so no side's transition is cut short.
+    -- still active after the quiet milestone, so no side's transition is cut short.
     (Just "root-cycles-to-end", Just "window-end") -> do
-      margin <- case lookup "--quiescent" given >>= readMaybe of
-        Just (instructions :: Integer) | instructions > 0 -> pure instructions
-        _ -> H.failH "root-cycles-to-end needs --quiescent INSTRUCTIONS"
+      quiet <- maybe (H.failH "root-cycles-to-end needs --quiet-from MILESTONE") pure (lookup "--quiet-from" given)
       let named = zip ["stock", "candidate", "control"] sides
       case [name | (name, side) <- named, RootCycles.startedCycles cyclePost (timedEvents side) < from] of
         name : _ -> H.failH ("root-cycles-to-end: incomplete: the " ++ name ++ " started fewer than " ++ show from ++ " Root cycles")
         [] -> pure ()
-      case [ (name, executedInstructions side) | (name, side) <- named
-           , not (RootCycles.quietBefore observedInstructions margin (executedInstructions side) (timedEvents side)) ] of
-        (name, end) : _ -> H.failH ("root-cycles-to-end: the " ++ name ++ " has a Root event within " ++ show margin
-          ++ " instructions of its end at " ++ show end)
-        [] -> pure (FromRootCycle from margin)
+      case [ (name, reachedTick quiet side) | (name, side) <- named
+           , maybe True (\at -> not (RootCycles.quietBefore observedInstructions 0 at (timedEvents side))) (reachedTick quiet side) ] of
+        (name, Nothing) : _ -> H.failH ("root-cycles-to-end: the " ++ name ++ " did not reach " ++ quiet)
+        (name, Just at) : _ -> H.failH ("root-cycles-to-end: the " ++ name ++ " has a Root event after " ++ quiet ++ " at " ++ show at)
+        [] -> pure (FromRootCycle from quiet)
     (Just "root-cycles-to-end", _) -> H.failH "root-cycles-to-end needs window-end"
     (Just other, _) | other /= "instruction" -> H.failH ("unknown close " ++ other)
     _ -> H.failH "--from-root-cycle needs --close whole-root-cycles"
@@ -411,8 +404,8 @@ main = do
         AtInstruction -> []
         WholeRootCycles start cycles ->
           ["close" .= ("whole-root-cycles" :: String), "from_root_cycle" .= start, "root_cycles" .= cycles]
-        FromRootCycle start margin ->
-          ["close" .= ("root-cycles-to-end" :: String), "from_root_cycle" .= start, "quiescent_instructions" .= margin]
+        FromRootCycle start quiet ->
+          ["close" .= ("root-cycles-to-end" :: String), "from_root_cycle" .= start, "quiet_from" .= quiet]
       milestone = fmap (\name -> object (["name" .= name, "observation" .= mark] ++ closing)) phase
   stockRun <- runValue compatible Artifact.extents close phase stock
   ownedRun <- runValue compatible [Artifact.fixedExtent] close phase candidate
