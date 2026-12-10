@@ -12,7 +12,7 @@ use fujimod_xm1::bridge::BootSource;
 use fujimod_xm1::nand_image::CommittedImage;
 use fujimod_xm1::ff80::{Ff80, RENDEZVOUS_LOCKED, RendezvousInputs, Transfer, encode_hex};
 use fujimod_xm1::guest::{DialTurn, ModeDialPosition, PhysicalShutterPosition, Press, RouteKey};
-use fujimod_xm1::machine::{Hold, KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, TICKS_PER_MS, key_pulse};
+use fujimod_xm1::machine::{Hold, KeyPulse, Machine, ReleaseSegment, RunOutcome, SCANNED_HOLD, Spent, TICKS_PER_MS, key_pulse};
 use fujimod_xm1::modal_trace::BeginRequest as ModalBeginRequest;
 use fujimod_xm1::presentation::{OwnedPublication, OwnedSites, OWNED_FRONT_STORE, OWNED_HAND_OFF_RETURN};
 use fujimod_xm1::render::{DEFAULT_SETTLE, MAX_SETTLE};
@@ -88,10 +88,14 @@ const ATTACH_RECORD: &str = "ram-push-attach.json";
 const INSTALL_RECORD: &str = "ram-push-install.json";
 const RESET_OBSERVATION_RECORD: &str = "reset-observation.json";
 const CHECKPOINT_SCHEMA: u32 = 1;
-const MODE_DIAL_SETTLE: u64 = 40_000_000;
-/// The shutter sequence's held phases and each of its two release phases, in instructions.
-const SHUTTER_HOLD: u64 = 8_000_000;
-const SHUTTER_RELEASE: u64 = 4_000_000;
+/// The mode dial's settle after a position change: 1,810 ms, the board time its 40M-instruction form took at the 22,040
+/// instructions per millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md
+/// section 4), to 10 ms.
+const MODE_DIAL_SETTLE: u64 = 1_810 * TICKS_PER_MS;
+/// The shutter sequence's held phases and each of its two release phases, in board ticks: 360 ms and 180 ms, the board
+/// time of their 8M- and 4M-instruction forms at that rate, to 10 ms.
+const SHUTTER_HOLD: u64 = 360 * TICKS_PER_MS;
+const SHUTTER_RELEASE: u64 = 180 * TICKS_PER_MS;
 /// Default GPIO and dial pulses: the board time of the 8M-instruction GPIO hold and release cap and of
 /// `tools/probe_setup_menus.py` DIAL_PULSE (4M-instruction hold, 1M release cap) at the 22,040 instructions per
 /// millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md section 4), to 10 ms.
@@ -458,7 +462,8 @@ enum Request {
     BackupExport { label: NandArtifactLabel },
     Transfer(Transfer),
     Cable { connected: bool },
-    Enumerate { budget: GuestInstructions },
+    /// Enumerates the attached device once its controller activates within the bridge's 10 s of board time.
+    Enumerate,
     TraceSites { sites: BTreeMap<String, String>, #[serde(default)] reads: BTreeMap<String, Vec<SiteRead>>,
         #[serde(default)] task: TaskCapture, #[serde(default)] pauses: BTreeMap<String, u8> },
     TraceHits { from: usize, #[serde(default)] limit: Option<std::num::NonZeroUsize> },
@@ -798,8 +803,10 @@ impl Serialize for SessionReceipt<'_> {
 /// About 120 MB per held snapshot of the X-M1 run document.
 const SNAPSHOT_LIMIT: usize = 24;
 
-const DISPLAY_STEP: u64 = 2_000_000;
-const DISPLAY_WAIT: u64 = 60_000_000;
+/// A display wait's poll and its cap, in board ticks: 90 ms and 2,720 ms, the board time of their 2M- and
+/// 60M-instruction forms at the 22,040 instructions per millisecond above, to 10 ms.
+const DISPLAY_STEP: u64 = 90 * TICKS_PER_MS;
+const DISPLAY_WAIT: u64 = 2_720 * TICKS_PER_MS;
 /// The store entry the render pair arms as `render-osd-buffer`; its callers hand off the stage-0 buffers.
 const PUBLICATION_SITE: u32 = 0x006d_76ec;
 
@@ -922,7 +929,7 @@ struct GuestInstructions(u64);
 #[serde(transparent)]
 struct BoardTicks(u64);
 
-const CAPTURE_OBSERVATION_WINDOW: GuestInstructions = GuestInstructions(MODE_DIAL_SETTLE);
+const CAPTURE_OBSERVATION_WINDOW: BoardTicks = BoardTicks(MODE_DIAL_SETTLE);
 
 #[derive(Deserialize, Serialize)]
 #[serde(transparent)]
@@ -1046,29 +1053,37 @@ struct ShutterPhaseObservation {
     position: PhysicalShutterPosition,
     started: GuestInstructions,
     finished: GuestInstructions,
+    started_tick: BoardTicks,
+    finished_tick: BoardTicks,
     #[serde(skip_serializing_if = "Option::is_none")]
     before: Option<CaptureObservationState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     after: Option<CaptureObservationState>,
 }
 
+impl ShutterPhaseObservation {
+    fn new(position: PhysicalShutterPosition, started: Spent, finished: Spent,
+        before: Option<CaptureObservationState>, after: Option<CaptureObservationState>) -> Self {
+        Self {
+            position, started: GuestInstructions(started.instructions), finished: GuestInstructions(finished.instructions),
+            started_tick: BoardTicks(started.ticks), finished_tick: BoardTicks(finished.ticks), before, after,
+        }
+    }
+}
+
 fn shutter_phase(
     bridge: &mut Ff80,
     position: PhysicalShutterPosition,
-    duration: GuestInstructions,
+    duration: BoardTicks,
 ) -> Result<ShutterPhaseObservation, String> {
-    let started = GuestInstructions(bridge.machine.instructions());
+    let started = bridge.machine.progress();
     let observing = bridge.machine.traces.capture_observation_active();
     let before = observing.then(|| capture_observation_state(&bridge.machine)).transpose()?;
     bridge.machine.set_shutter_position(position)?;
-    bridge.advance(duration.0)?;
-    Ok(ShutterPhaseObservation {
-        position,
-        started,
-        finished: GuestInstructions(bridge.machine.instructions()),
-        before,
-        after: observing.then(|| capture_observation_state(&bridge.machine)).transpose()?,
-    })
+    bridge.advance_ticks(duration.0)?;
+    let finished = bridge.machine.progress();
+    let after = observing.then(|| capture_observation_state(&bridge.machine)).transpose()?;
+    Ok(ShutterPhaseObservation::new(position, started, finished, before, after))
 }
 
 #[derive(Clone, Copy, Serialize)]
@@ -1111,8 +1126,8 @@ impl ShutterPhaseIndex {
         }
     }
 
-    fn duration(self) -> GuestInstructions {
-        GuestInstructions(match self {
+    fn duration(self) -> BoardTicks {
+        BoardTicks(match self {
             Self::HalfLead | Self::Full => SHUTTER_HOLD,
             Self::HalfRelease | Self::Released => SHUTTER_RELEASE,
         })
@@ -1130,13 +1145,14 @@ impl ShutterPhaseIndex {
 
 struct PendingShutterPhase {
     index: ShutterPhaseIndex,
-    started: GuestInstructions,
+    started: Spent,
     before: CaptureObservationState,
 }
 
 struct PendingCapture {
     operation: CaptureOperation,
-    endpoint: GuestInstructions,
+    /// The board tick the operation, or its current phase, ends at.
+    endpoint: BoardTicks,
     phases: Vec<ShutterPhaseObservation>,
     current: Option<PendingShutterPhase>,
 }
@@ -1153,7 +1169,8 @@ struct CaptureProgress<'a> {
     state: CaptureProgressState,
     operation: CaptureOperation,
     instructions: GuestInstructions,
-    intended_endpoint: GuestInstructions,
+    tick: BoardTicks,
+    intended_endpoint_tick: BoardTicks,
     #[serde(skip_serializing_if = "Option::is_none")]
     pause_id: Option<PauseId>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1276,8 +1293,8 @@ impl Server {
         let pending = match operation {
             CaptureOperation::Window => PendingCapture {
                 operation,
-                endpoint: GuestInstructions(self.bridge.machine.instructions().checked_add(CAPTURE_OBSERVATION_WINDOW.0)
-                    .ok_or("capture instruction endpoint exceeds 64 bits")?),
+                endpoint: BoardTicks(self.bridge.machine.session.board.now().checked_add(CAPTURE_OBSERVATION_WINDOW.0)
+                    .ok_or("capture tick endpoint exceeds 64 bits")?),
                 phases: Vec::new(), current: None,
             },
             CaptureOperation::ShutterSequence => self.start_capture_phase(ShutterPhaseIndex::HalfLead, Vec::with_capacity(4))?,
@@ -1286,9 +1303,9 @@ impl Server {
     }
 
     fn start_capture_phase(&mut self, index: ShutterPhaseIndex, phases: Vec<ShutterPhaseObservation>) -> Result<PendingCapture, String> {
-        let started = GuestInstructions(self.bridge.machine.instructions());
-        let endpoint = GuestInstructions(started.0.checked_add(index.duration().0)
-            .ok_or("capture instruction endpoint exceeds 64 bits")?);
+        let started = self.bridge.machine.progress();
+        let endpoint = BoardTicks(started.ticks.checked_add(index.duration().0)
+            .ok_or("capture tick endpoint exceeds 64 bits")?);
         let before = capture_observation_state(&self.bridge.machine)?;
         self.bridge.machine.set_shutter_position(index.position())?;
         Ok(PendingCapture {
@@ -1299,8 +1316,7 @@ impl Server {
 
     fn continue_capture(&mut self, mut pending: PendingCapture) -> Result<Value, String> {
         loop {
-            let remaining = pending.endpoint.0.saturating_sub(self.bridge.machine.instructions());
-            let outcome = match self.bridge.advance(remaining) {
+            let outcome = match self.bridge.advance_to_tick(pending.endpoint.0) {
                 Ok(outcome) => outcome,
                 Err(error) => {
                     self.pending_capture = Some(pending);
@@ -1311,12 +1327,10 @@ impl Server {
             let paused = self.bridge.machine.traces.paused;
             if !drained && !paused {
                 if let Some(current) = pending.current.take() {
-                    pending.phases.push(ShutterPhaseObservation {
-                        position: current.index.position(), started: current.started,
-                        finished: GuestInstructions(self.bridge.machine.instructions()),
-                        before: Some(current.before),
-                        after: Some(capture_observation_state(&self.bridge.machine)?),
-                    });
+                    let finished = self.bridge.machine.progress();
+                    let after = capture_observation_state(&self.bridge.machine)?;
+                    pending.phases.push(ShutterPhaseObservation::new(current.index.position(), current.started, finished,
+                        Some(current.before), Some(after)));
                     if let Some(next) = current.index.next() {
                         pending = self.start_capture_phase(next, pending.phases)?;
                         continue;
@@ -1327,7 +1341,8 @@ impl Server {
                 state: if paused { CaptureProgressState::TracePaused } else if drained { CaptureProgressState::DrainRequired } else { CaptureProgressState::Completed },
                 operation: pending.operation,
                 instructions: GuestInstructions(self.bridge.machine.instructions()),
-                intended_endpoint: pending.endpoint,
+                tick: BoardTicks(self.bridge.machine.session.board.now()),
+                intended_endpoint_tick: pending.endpoint,
                 pause_id: self.bridge.machine.traces.pause_id(),
                 current_phase: pending.current.as_ref().map(|phase| phase.index),
                 position: pending.current.as_ref().map(|phase| phase.index.position()),
@@ -1417,29 +1432,39 @@ impl Server {
         Ok(cleared)
     }
 
+    /// One display poll: `DISPLAY_STEP` of board time, failing on a guarded presentation failure.
+    fn display_step(&mut self) -> Result<(), String> {
+        if self.bridge.advance_ticks(DISPLAY_STEP)? != RunOutcome::Completed {
+            return Err("a capture drain or trace pause stopped the display wait".into());
+        }
+        self.bridge.machine.require_running()?;
+        self.bridge.machine.require_presentations()
+    }
+
+    /// Waits up to `DISPLAY_WAIT` board ticks; returns the instructions it ran.
     fn await_display_plane(&mut self, completion: DisplayCompletion) -> Result<(u64, Option<fujimod_xm1::presentation::Acknowledgement>), String> {
-        let mut waited = 0;
+        let start = self.bridge.machine.progress();
         let mut target = None;
         loop {
+            let ran = self.bridge.machine.instructions() - start.instructions;
             let available = self.bridge.machine.presents_display_plane()?;
             match completion {
-                DisplayCompletion::AvailablePlane if available => return Ok((waited, None)),
+                DisplayCompletion::AvailablePlane if available => return Ok((ran, None)),
                 DisplayCompletion::AcknowledgedFrame => {
                     if target.is_none() && available { target = self.bridge.machine.select_presentation_target()?; }
                     if let Some(token) = target {
                         if let Some(acknowledgement) = self.bridge.machine.presentation_acknowledgement(token)? {
-                            if available { return Ok((waited, Some(acknowledgement))); }
+                            if available { return Ok((ran, Some(acknowledgement))); }
                         }
                     }
                 }
                 DisplayCompletion::AvailablePlane => {}
             }
+            let waited = self.bridge.machine.session.board.now() - start.ticks;
             if waited >= DISPLAY_WAIT {
-                return Err(format!("no acknowledged display plane after {waited} instructions"));
+                return Err(format!("no acknowledged display plane after {waited} board ticks"));
             }
-            self.bridge.advance(DISPLAY_STEP)?;
-            self.bridge.machine.require_running()?;
-            waited += DISPLAY_STEP;
+            self.display_step()?;
         }
     }
 
@@ -1467,37 +1492,43 @@ impl Server {
         Ok(())
     }
 
+    /// Waits up to `budget` board ticks for a committed publication after instruction `after`.
     fn await_publication(&mut self, start: usize, after: u64, budget: u64)
         -> Result<(Hit, Hit, fujimod_xm1::presentation::Acknowledgement), String> {
         let owned = self.presentation_sites.map(OwnedSites::publication);
-        let mut waited = 0;
+        let began = self.bridge.machine.session.board.now();
+        let expired = |server: &Self| {
+            let waited = server.bridge.machine.session.board.now() - began;
+            (waited >= budget).then(|| format!("no committed render-osd-buffer publication after presented frame within {waited} board ticks"))
+        };
         loop {
             let found = publication_pair(&self.bridge.machine.traces.hits, start, after, owned)
                 .map(|(buffer, increment)| (buffer.clone(), increment.clone(), increment.instructions));
             if let Some(owned) = owned.filter(|_| found.is_some()) { self.check_owned_publication_words(owned)?; }
             if let Some((buffer, increment, commit)) = found {
                 while self.bridge.machine.instructions() <= commit {
-                    if waited >= budget {
-                        return Err(format!("no committed render-osd-buffer publication after presented frame within {waited} instructions"));
-                    }
-                    self.bridge.advance(DISPLAY_STEP)?;
-                    self.bridge.machine.require_running()?;
-                    waited += DISPLAY_STEP;
+                    if let Some(error) = expired(self) { return Err(error); }
+                    self.display_step()?;
                 }
                 let (_, acknowledgement) = self.await_display_plane(DisplayCompletion::AcknowledgedFrame)?;
                 let acknowledgement = acknowledgement.ok_or("publication invocation lacks a presented acknowledgement")?;
                 return Ok((buffer, increment, acknowledgement));
             }
-            if waited >= budget {
-                return Err(format!("no committed render-osd-buffer publication after presented frame within {waited} instructions"));
-            }
-            self.bridge.advance(DISPLAY_STEP)?;
-            self.bridge.machine.require_running()?;
-            waited += DISPLAY_STEP;
+            if let Some(error) = expired(self) { return Err(error); }
+            self.display_step()?;
         }
     }
 
+    /// Presses `key` and waits for its display; a failed press is returned as the response's `failure`, while a tracked
+    /// presentation that fails at any point, the key's release and settle included, fails the request.
     fn display_press(&mut self, key: &PressName, snapshot: Option<&SnapshotName>, completion: DisplayCompletion) -> Result<Value, String> {
+        self.bridge.machine.guard_presentations();
+        let result = self.guarded_display_press(key, snapshot, completion);
+        self.bridge.machine.end_presentation_guard();
+        result
+    }
+
+    fn guarded_display_press(&mut self, key: &PressName, snapshot: Option<&SnapshotName>, completion: DisplayCompletion) -> Result<Value, String> {
         let started = Instant::now();
         let before = self.bridge.machine.instructions();
         let publication_start = self.bridge.machine.traces.hits.len();
@@ -1505,6 +1536,13 @@ impl Server {
         let pressed = self.bridge.settled_key(key.press, default_pulse(key.press), DEFAULT_SETTLE)
             .and_then(|settle| self.bridge.machine.require_running().map(|()| settle))
             .and_then(|settle| self.await_display_plane(completion).map(|(waited, acknowledgement)| (settle, waited, acknowledgement)));
+        let fail = |server: &mut Self, settle: Value, display_wait: Value, presentation: Value, error: String| -> Result<Value, String> {
+            let instructions = server.bridge.machine.instructions() - before;
+            server.key_log.push(json!({"key": key.name, "snapshot": snapshot, "seconds": started.elapsed().as_secs_f64(),
+                "instructions": instructions, "settle": settle, "display_wait_instructions": display_wait,
+                "presentation": presentation, "publication": Value::Null, "failure": error}));
+            Err(error)
+        };
         let (settle, display_wait, presentation, menu, failure, publication) = match pressed {
             Ok((settle, waited, acknowledgement)) => {
                 let publication = if publication_armed {
@@ -1513,18 +1551,21 @@ impl Server {
                             "buffer": {"site": buffer.site, "instructions": buffer.instructions, "core": buffer.core, "lr": buffer.lr},
                             "increment": {"site": increment.site, "instructions": increment.instructions, "core": increment.core, "lr": increment.lr},
                             "acknowledgement": acknowledgement}),
-                        Err(error) => {
-                            let instructions = self.bridge.machine.instructions() - before;
-                            self.key_log.push(json!({"key": key.name, "snapshot": snapshot, "seconds": started.elapsed().as_secs_f64(),
-                                "instructions": instructions, "settle": json!(settle), "display_wait_instructions": json!(waited),
-                                "presentation": json!(acknowledgement), "publication": Value::Null, "failure": error}));
-                            return Err(error);
-                        }
+                        Err(error) => return fail(self, json!(settle), json!(waited), json!(acknowledgement), error),
                     }
                 } else { Value::Null };
+                if let Err(error) = self.bridge.machine.require_presentations() {
+                    return fail(self, json!(settle), json!(waited), json!(acknowledgement), error);
+                }
                 (json!(settle), json!(waited), json!(acknowledgement), menu_value(self.bridge.machine.menu()?), Value::Null, publication)
             }
-            Err(failure) => (Value::Null, Value::Null, Value::Null, Value::Null, json!(failure), Value::Null),
+            Err(failure) => {
+                if let Err(error) = self.bridge.machine.require_presentations() {
+                    let acknowledged = json!(self.bridge.machine.acknowledged_presentation());
+                    return fail(self, Value::Null, Value::Null, acknowledged, error);
+                }
+                (Value::Null, Value::Null, Value::Null, Value::Null, json!(failure), Value::Null)
+            }
         };
         let instructions = self.bridge.machine.instructions() - before;
         self.key_log.push(json!({"key": key.name, "snapshot": snapshot, "seconds": started.elapsed().as_secs_f64(),
@@ -1656,11 +1697,8 @@ impl Server {
                     .as_bool().ok_or("USB status lacks a boolean connected field")?;
                 json!({"usb_connected": actual, "instructions": self.bridge.machine.instructions()})
             }
-            Request::Enumerate { budget: GuestInstructions(budget) } => {
-                if !(1..=MAX_SETTLE).contains(&budget) {
-                    return Err(format!("enumerate activation instructions must be 1..{MAX_SETTLE}"));
-                }
-                let enumeration = self.bridge.enumerate_attached(Hold::Instructions(budget))?;
+            Request::Enumerate => {
+                let enumeration = self.bridge.enumerate_attached()?;
                 json!({"device": encode_hex(&enumeration.device), "configuration": encode_hex(&enumeration.configuration),
                     "attempts": enumeration.attempts, "lost_stages": enumeration.lost_stages, "instructions": self.bridge.machine.instructions()})
             }
@@ -1842,10 +1880,10 @@ impl Server {
                     return Ok(Some(self.start_capture_operation(CaptureOperation::ShutterSequence)?));
                 }
                 let phases = [
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(SHUTTER_HOLD))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Full, GuestInstructions(SHUTTER_HOLD))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, GuestInstructions(SHUTTER_RELEASE))?,
-                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Released, GuestInstructions(SHUTTER_RELEASE))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, BoardTicks(SHUTTER_HOLD))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Full, BoardTicks(SHUTTER_HOLD))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Half, BoardTicks(SHUTTER_RELEASE))?,
+                    shutter_phase(&mut self.bridge, PhysicalShutterPosition::Released, BoardTicks(SHUTTER_RELEASE))?,
                 ];
                 if !self.bridge.machine.traces.capture_observation_active() {
                     self.key_log.push(json!({"physical_shutter_sequence": phases}));
@@ -1875,12 +1913,13 @@ impl Server {
                 if self.bridge.machine.traces.capture_observation_active() || self.bridge.machine.traces.pauses_active() {
                     return Ok(Some(self.start_capture_operation(CaptureOperation::Window)?));
                 }
-                self.bridge.advance(CAPTURE_OBSERVATION_WINDOW.0)?;
-                json!({"instructions": GuestInstructions(self.bridge.machine.instructions())})
+                self.bridge.advance_ticks(CAPTURE_OBSERVATION_WINDOW.0)?;
+                json!({"instructions": GuestInstructions(self.bridge.machine.instructions()),
+                    "tick": BoardTicks(self.bridge.machine.session.board.now())})
             }
             Request::ModeDial { position } => {
                 let window = self.bridge.machine.set_mode_dial(position)?;
-                self.bridge.advance(MODE_DIAL_SETTLE)?;
+                self.bridge.advance_ticks(MODE_DIAL_SETTLE)?;
                 json!({"position": position, "sample": window.midpoint(), "low": window.low, "high": window.high,
                     "menu": menu_value(self.bridge.machine.menu()?)})
             }
@@ -2884,6 +2923,8 @@ mod tests {
         position: PhysicalShutterPosition,
         started: u64,
         finished: u64,
+        started_tick: u64,
+        finished_tick: u64,
     }
 
     #[derive(Debug, Deserialize, Eq, PartialEq)]
@@ -2909,7 +2950,8 @@ mod tests {
         current_phase: Option<u8>,
         instructions: Option<u64>,
         usb_connected: Option<bool>,
-        intended_endpoint: Option<u64>,
+        tick: Option<u64>,
+        intended_endpoint_tick: Option<u64>,
         next: Option<CaptureCursor>,
         from: Option<CaptureCursor>,
         acknowledged: Option<CaptureCursor>,
@@ -3319,19 +3361,6 @@ mod tests {
         assert_eq!(responses.iter().map(|response| response.ok).collect::<Vec<_>>(), [true, true, false, true]);
         assert_eq!(server.bridge.machine.session.usb_status(&usb).unwrap(), before);
         assert!(receipt.bridge_error.is_none());
-    }
-
-    #[test]
-    fn enumeration_refuses_out_of_bound_activation_without_advancing_guest() {
-        for budget in [0, MAX_SETTLE + 1] {
-            let mut server = server(&[0xeaff_fffe]);
-            let before = server.bridge.machine.instructions();
-            let (responses, receipt) = exchange(&mut server, &format!(
-                "{{\"command\":\"enumerate\",\"budget\":{budget}}}\n"));
-            assert_eq!(responses.iter().map(|response| response.ok).collect::<Vec<_>>(), [true, false]);
-            assert!(receipt.bridge_error.is_some());
-            assert_eq!(server.bridge.machine.instructions(), before);
-        }
     }
 
     #[test]
@@ -3808,7 +3837,8 @@ mod tests {
         assert_eq!(pauses, 3);
         let actual = observed.handle(request(json!({"command":"machine-fingerprint"}))).unwrap().unwrap();
         let expected = baseline.handle(request(json!({"command":"machine-fingerprint"}))).unwrap().unwrap();
-        assert_eq!(actual["counts"].as_array().unwrap().iter().map(|v|v.as_u64().unwrap()).sum::<u64>(),40_000_000);
+        assert_eq!(observed.bridge.machine.session.board.now(), CAPTURE_OBSERVATION_WINDOW.0);
+        assert_eq!(baseline.bridge.machine.session.board.now(), CAPTURE_OBSERVATION_WINDOW.0);
         assert!(actual["counts"].as_array().unwrap().iter().all(|v|v.as_u64().unwrap()>0));
         assert_eq!(actual, expected);
         let memory = observed.handle(request(json!({"command":"read-memory","address":0x100000,"count":8}))).unwrap().unwrap();
@@ -3857,21 +3887,25 @@ mod tests {
     );
 
     #[test]
-    fn shutter_resume_retains_contacts_phase_observations_and_the_fixed_24m_endpoint() {
+    fn shutter_resume_retains_contacts_phase_observations_and_the_fixed_board_time_endpoint() {
         let mut server = server(&[0xe3a00000, 0xe2800001, 0xe3500041, 0x9afffffc, 0xeafffffe]);
         let (responses, receipt) = exchange(&mut server, &format!("{DRAIN_FIRST_PAUSE}{{\"command\":\"finish\"}}\n"));
         assert_eq!(responses.iter().find_map(|response| response.protocol), Some(2));
         let pause = responses.iter().find(|response| response.state == Some(ProgressState::DrainRequired)).unwrap();
         assert_eq!(pause.current_phase, Some(0));
-        assert_eq!(pause.intended_endpoint, Some(8_000_000));
-        assert!(pause.instructions.unwrap() < 8_000_000);
+        assert_eq!(pause.intended_endpoint_tick, Some(SHUTTER_HOLD));
+        assert!(pause.tick.unwrap() < SHUTTER_HOLD);
         assert_eq!(responses.iter().filter(|response| !response.ok).count(), 2);
         let completed = responses.iter().find(|response| response.state == Some(ProgressState::Completed)).unwrap();
-        assert_eq!(completed.instructions, Some(24_000_000));
-        assert_eq!(completed.intended_endpoint, completed.instructions);
+        let (hold, release) = (SHUTTER_HOLD, SHUTTER_RELEASE);
+        assert_eq!(completed.tick, Some(2 * hold + 2 * release));
+        assert_eq!(completed.intended_endpoint_tick, completed.tick);
         let phases = completed.phases.as_ref().unwrap();
-        assert_eq!(phases.iter().map(|phase| (phase.started, phase.finished)).collect::<Vec<_>>(),
-            [(0, 8_000_000), (8_000_000, 16_000_000), (16_000_000, 20_000_000), (20_000_000, 24_000_000)]);
+        assert_eq!(phases.iter().map(|phase| (phase.started_tick, phase.finished_tick)).collect::<Vec<_>>(),
+            [(0, hold), (hold, 2 * hold), (2 * hold, 2 * hold + release), (2 * hold + release, 2 * hold + 2 * release)]);
+        assert_eq!(phases[0].started, 0);
+        assert!(phases.windows(2).all(|pair| pair[0].finished == pair[1].started && pair[0].started < pair[0].finished));
+        assert_eq!(Some(phases[3].finished), completed.instructions);
         assert_eq!(phases.iter().map(|phase| phase.position).collect::<Vec<_>>(),
             [PhysicalShutterPosition::Half, PhysicalShutterPosition::Full, PhysicalShutterPosition::Half, PhysicalShutterPosition::Released]);
         assert!(responses.last().unwrap().ok);
@@ -3881,18 +3915,18 @@ mod tests {
     }
 
     #[test]
-    fn window_resume_completes_at_the_fixed_40m_endpoint() {
+    fn window_resume_completes_at_the_fixed_board_time_endpoint() {
         let mut server = server(&[0xe3a00000, 0xe2800001, 0xe3500041, 0x9afffffc, 0xeafffffe]);
         let script = DRAIN_FIRST_PAUSE.replace("\"shutter-sequence\"", "\"capture-observation-window\"");
         let (responses, receipt) = exchange(&mut server, &format!("{script}{{\"command\":\"finish\"}}\n"));
         let pause = responses.iter().find(|response| response.state == Some(ProgressState::DrainRequired)).unwrap();
-        assert_eq!(pause.intended_endpoint, Some(40_000_000));
+        assert_eq!(pause.intended_endpoint_tick, Some(MODE_DIAL_SETTLE));
         assert!(pause.current_phase.is_none());
         let completed = responses.iter().find(|response| response.state == Some(ProgressState::Completed)).unwrap();
-        assert_eq!(completed.instructions, Some(40_000_000));
-        assert_eq!(completed.intended_endpoint, completed.instructions);
+        assert_eq!(completed.tick, Some(MODE_DIAL_SETTLE));
+        assert_eq!(completed.intended_endpoint_tick, completed.tick);
         assert!(completed.phases.is_none());
-        assert_eq!(receipt.boundary.instructions, 40_000_000);
+        assert_eq!(Some(receipt.boundary.instructions), completed.instructions);
         assert!(receipt.bridge_error.is_none());
     }
 
@@ -4259,6 +4293,8 @@ mod tests {
         let before = inputs(&server);
         server.bridge.advance(100).unwrap();
         assert!(server.bridge.rendezvous_active());
+        // The keepalive press returns with its release applied to the pads the guest reads, before the rendezvous hold ends.
+        assert_eq!(inputs(&server), before);
         server.bridge.release_rendezvous().unwrap();
         assert!(!server.bridge.rendezvous_active());
         assert_eq!(inputs(&server), before);
@@ -4268,6 +4304,10 @@ mod tests {
         assert_eq!(activity[0]["controller_74_state"], 4, "{activity}");
         assert!(activity[0]["dial_push_latched"].is_boolean(), "{activity}");
         assert!(activity[0]["released_instructions"].is_u64(), "{activity}");
+        let release = &activity[0]["dial_push_release"];
+        assert_eq!(release["pressed_at_request"], true, "{activity}");
+        assert_eq!(release["applied_instructions"], release["requested_instructions"], "{activity}");
+        assert!(server.bridge.machine.session.board.now() - activity[0]["latched_tick"].as_u64().unwrap() >= 180 * TICKS_PER_MS);
     }
 
     #[test]

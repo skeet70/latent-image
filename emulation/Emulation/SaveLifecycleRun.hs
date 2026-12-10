@@ -129,8 +129,8 @@ runSaveLifecycle emulator output source program = do
               pure (tailProgress,Just failure)
             Answer raw -> do
               advancement <- eitherIO (C.parseAdvance operation raw)
-              eitherIO (C.validateAdvance advancement (coverage current))
-              collected <- drain journal current
+              validated <- eitherIO (C.validateAdvance advancement (coverage current))
+              collected <- drain journal current {coverage=validated}
               require (C.coverageObserved (coverage collected) == C.advanceInstructions advancement)
                 "capture reply and drained boundary disagree"
               case C.advanceState advancement of

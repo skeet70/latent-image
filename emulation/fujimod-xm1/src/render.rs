@@ -397,6 +397,7 @@ pub fn settled_key(machine: &mut Machine, key: Press, pulse: KeyPulse, budget: H
             break;
         }
         machine.require_running()?;
+        machine.require_presentations()?;
         let Some(left) = machine.left(budget, budget_start) else {
             let last = latest.unwrap_or_else(|| first.clone());
             return Ok(Settle {
@@ -425,6 +426,7 @@ pub fn settled_key(machine: &mut Machine, key: Press, pulse: KeyPulse, budget: H
     let mut latest: Option<GateSample> = None;
     let status = loop {
         machine.require_running()?;
+        machine.require_presentations()?;
         let sampled = sample(machine)?;
         tally.add(&sampled);
         let after = sampled.probe;

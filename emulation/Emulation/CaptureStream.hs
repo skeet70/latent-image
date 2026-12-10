@@ -3,9 +3,10 @@
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE OverloadedStrings #-}
 module Emulation.CaptureStream
-  ( Cursor, initialCursor, cursorValue, Instructions, instructionValue
-  , Operation (..), Advance, advanceState, AdvanceState (..), advanceInstructions
+  ( Cursor, initialCursor, cursorValue, Instructions, instructionValue, Tick, tickValue
+  , Operation (..), Advance, advanceState, AdvanceState (..), advanceInstructions, advanceTick
   , advanceEndpoint, parseAdvance, beginRequest, hitsRequest, ackRequest, resumeRequest
+  , shutterHoldTicks, shutterReleaseTicks, windowTicks
   , validateBegin, validateAck, parsePage, Page, pageFrom, pageNext, pagePending
   , pageTotal, pageCaptured, pageDropped, pageIncomplete, pageThrough, pageBoundaryComplete
   , pageFirst, pageLast, pageSites, pageHits, pageMetadata, pageValue
@@ -40,6 +41,8 @@ import System.Posix.Unistd (fileSynchronise)
 
 newtype Cursor = Cursor Word64 deriving stock (Eq, Ord, Show, Generic) deriving newtype NFData
 newtype Instructions = Instructions Word64 deriving stock (Eq, Ord, Show, Generic) deriving newtype NFData
+-- | Board ticks at the run document's 12 MHz device clock.
+newtype Tick = Tick Word64 deriving stock (Eq, Ord, Show, Generic) deriving newtype NFData
 newtype SiteLabel = SiteLabel T.Text deriving stock (Eq, Ord, Generic) deriving newtype NFData
 newtype Address = Address Word32 deriving stock (Eq, Ord, Generic) deriving newtype NFData
 newtype Core = Core Word64 deriving stock Generic deriving newtype NFData
@@ -51,6 +54,8 @@ instance FromJSON Cursor where parseJSON v = Cursor <$> parseJSON v
 instance ToJSON Cursor where toJSON = toJSON . cursorValue
 instance FromJSON Instructions where parseJSON v = Instructions <$> parseJSON v
 instance ToJSON Instructions where toJSON = toJSON . instructionValue
+instance FromJSON Tick where parseJSON v = Tick <$> parseJSON v
+instance ToJSON Tick where toJSON = toJSON . tickValue
 instance FromJSON Address where parseJSON v = Address <$> parseJSON v
 instance ToJSON Address where toJSON (Address a) = toJSON a
 instance FromJSON Register where parseJSON v = Register <$> parseJSON v
@@ -67,6 +72,15 @@ cursorValue :: Cursor -> Word64
 cursorValue (Cursor n) = n
 instructionValue :: Instructions -> Word64
 instructionValue (Instructions n) = n
+tickValue :: Tick -> Word64
+tickValue (Tick n) = n
+
+-- | The bridge's shutter phases and capture window in board ticks: 360 ms held, 180 ms each release phase, a
+-- 1,810 ms window (`emulation/fujimod-xm1/src/ram_push.rs`).
+shutterHoldTicks, shutterReleaseTicks, windowTicks :: Word64
+shutterHoldTicks = 360 * 12000
+shutterReleaseTicks = 180 * 12000
+windowTicks = 1810 * 12000
 
 request :: T.Text -> [(Key, Value)] -> Value
 request name fields = object (("command" .= name) : fields)
@@ -109,20 +123,30 @@ data Operation = ShutterSequence | Window deriving (Eq, Show)
 data AdvanceState = Completed | DrainRequired deriving (Eq, Show)
 data Contact = Half | Full | Released deriving (Eq)
 data Phase = HalfInitial | FullHeld | HalfFinal | ReleasedFinal deriving (Eq)
-data PhaseObservation = PhaseObservation Contact Instructions Instructions
+-- | A completed shutter phase: its contact, start and finish instruction counts, start and finish board ticks.
+data PhaseObservation = PhaseObservation Contact Instructions Instructions Tick Tick
 instance FromJSON Contact where
   parseJSON = A.withText "shutter contact" $ \p -> case p of
     "half" -> pure Half; "full" -> pure Full; "released" -> pure Released
     _ -> fail "unknown shutter contact"
 instance FromJSON PhaseObservation where
   parseJSON = A.withObject "shutter phase observation" $ \o ->
-    PhaseObservation <$> o .: "position" <*> o .: "started" <*> o .: "finished"
+    PhaseObservation <$> o .: "position" <*> o .: "started" <*> o .: "finished" <*> o .: "started_tick" <*> o .: "finished_tick"
 data Advance = Advance
   { advanceState :: AdvanceState
   , advanceInstructions :: Instructions
-  , advanceEndpoint :: Instructions
+  , advanceTick :: Tick
+  -- | The board tick the operation, or its current shutter phase, ends at.
+  , advanceEndpoint :: Tick
   , advancePhase :: Maybe Phase
+  -- | The instruction count the shutter sequence's first phase started at, once that phase completed.
+  , advanceStart :: Maybe Instructions
   }
+
+phaseTicks :: Phase -> Word64
+phaseTicks phase = case phase of
+  HalfInitial -> shutterHoldTicks; FullHeld -> shutterHoldTicks
+  HalfFinal -> shutterReleaseTicks; ReleasedFinal -> shutterReleaseTicks
 
 parseAdvance :: Operation -> Value -> Either String Advance
 parseAdvance operation = A.parseEither $ A.withObject "capture advancement" $ \o -> do
@@ -134,10 +158,11 @@ parseAdvance operation = A.parseEither $ A.withObject "capture advancement" $ \o
     "drain-required" -> pure DrainRequired
     _ -> fail "unknown capture progress state")
   at <- o .: "instructions"
-  endpoint <- o .: "intended_endpoint"
-  unless (at <= endpoint && (state /= Completed || at == endpoint)) (fail "invalid capture advancement endpoint")
-  phase <- case operation of
-    Window -> pure Nothing
+  tick <- o .: "tick"
+  endpoint <- o .: "intended_endpoint_tick"
+  unless (tick <= endpoint && (state /= Completed || tick == endpoint)) (fail "invalid capture advancement endpoint")
+  (phase, start) <- case operation of
+    Window -> pure (Nothing, Nothing)
     ShutterSequence -> do
       (current, contact) <- case state of
         Completed -> pure (ReleasedFinal, Released)
@@ -150,26 +175,31 @@ parseAdvance operation = A.parseEither $ A.withObject "capture advancement" $ \o
       unless (contact == case current of HalfInitial -> Half; FullHeld -> Full; HalfFinal -> Half; ReleasedFinal -> Released)
         (fail "shutter phase and contact disagree")
       phases <- o .: "phases"
-      let specs = [(Half,8000000),(Full,8000000),(Half,4000000),(Released,4000000)]
-          validPhase (PhaseObservation actual start finish) (expected, budget) =
-            actual == expected && instructionValue finish >= instructionValue start
-              && instructionValue finish - instructionValue start == budget
-          adjacent (PhaseObservation _ _ finish) (PhaseObservation _ start _) = finish == start
+      let specs = [(Half, HalfInitial), (Full, FullHeld), (Half, HalfFinal), (Released, ReleasedFinal)]
+          validPhase (PhaseObservation actual start finish startTick finishTick) (expected, spec) =
+            actual == expected && finish >= start && finishTick >= startTick
+              && tickValue finishTick - tickValue startTick == phaseTicks spec
+          adjacent (PhaseObservation _ _ finish _ finishTick) (PhaseObservation _ start _ startTick _) =
+            finish == start && finishTick == startTick
           phaseCount = case current of HalfInitial -> 0; FullHeld -> 1; HalfFinal -> 2; ReleasedFinal -> 3
-          currentBudget = case current of HalfInitial -> 8000000; FullHeld -> 8000000; HalfFinal -> 4000000; ReleasedFinal -> 4000000
-          endpointCount = instructionValue endpoint
-          lastFinish = foldl' (\_ (PhaseObservation _ _ finish) -> Just finish) Nothing phases
+          currentBudget = phaseTicks current
+          endpointTick = tickValue endpoint
+          lastFinish = foldl' (\_ (PhaseObservation _ _ finish _ finishTick) -> Just (finish, finishTick)) Nothing phases
+          firstStart = case phases of PhaseObservation _ started _ _ _ : _ -> Just started; [] -> Nothing
       unless (length phases == (if state == Completed then 4 else phaseCount)
           && and (zipWith validPhase phases specs)
           && and (zipWith adjacent phases (drop 1 phases)))
         (fail "invalid shutter phase observations")
-      unless (endpointCount >= currentBudget) (fail "shutter phase endpoint precedes its budget")
-      let currentStart = Instructions (endpointCount - currentBudget)
-          expectedTail = case state of Completed -> endpoint; DrainRequired -> currentStart
-      unless (at >= currentStart && maybe (state == DrainRequired) (== expectedTail) lastFinish)
-        (fail "shutter phase evidence disagrees with its instruction boundary")
-      pure (Just current)
-  pure (Advance state at endpoint phase)
+      unless (endpointTick >= currentBudget) (fail "shutter phase endpoint precedes its budget")
+      let currentStart = endpointTick - currentBudget
+          expectedTail = case state of Completed -> endpointTick; DrainRequired -> currentStart
+      unless (tickValue tick >= currentStart
+          && maybe (state == DrainRequired) ((== expectedTail) . tickValue . snd) lastFinish
+          && maybe True ((<= at) . fst) lastFinish
+          && (state /= Completed || fmap fst lastFinish == Just at))
+        (fail "shutter phase evidence disagrees with its board-tick boundary")
+      pure (Just current, firstStart)
+  pure (Advance state at tick endpoint phase start)
 
 data RamStatus = Complete | OutsideRam | ReadFailed | ByteLimit deriving (Eq, Generic, NFData)
 data Span = Span Address RequestedBytes RamStatus RamBytes deriving (Generic, NFData)
@@ -301,7 +331,12 @@ pageValue page = object
   , "first_instructions" .= pageFirst page, "last_instructions" .= pageLast page
   , "sites" .= map siteValue (pageSites page), "hits" .= map eventValue (pageHits page) ]
 
-data Interval = Interval Instructions Instructions deriving (Eq, Generic, NFData)
+-- | The capture operation in flight: the instruction count it opened at, the boundary collected since, the board tick
+-- it ends at once an advancement states it, and the instruction count its latest advancement reached with whether
+-- that advancement completed it.
+data Interval = Interval
+  { intervalStart :: Instructions, intervalFrom :: Instructions, intervalEndpoint :: Maybe Tick
+  , intervalReached :: Maybe (Instructions, Bool) } deriving (Eq, Generic, NFData)
 data EventContextGap = NoObservedGap | ObservedGap | UnknownGap deriving (Eq, Generic, NFData)
 data InstrumentationCoverage = ArmedSitesOnly
 instance ToJSON InstrumentationCoverage where
@@ -314,37 +349,43 @@ data Coverage = Coverage
 startCoverage :: Instructions -> Coverage
 startCoverage at = Coverage at Nothing Nothing at False UnknownGap
 openInterval :: Operation -> Coverage -> Either String Coverage
-openInterval operation coverage = do
+openInterval _ coverage = do
   unless (coveragePending coverage == Nothing) (Left "previous capture interval remains uncollected")
   from <- maybe (Left "capture has no successfully collected boundary") Right (coverageCollected coverage)
   unless (from == coverageObserved coverage) (Left "capture has an uncollected boundary")
-  let start = instructionValue (coverageObserved coverage)
-      budget = case operation of ShutterSequence -> 24000000; Window -> 40000000
-  unless (start <= maxBound - budget) (Left "capture endpoint overflows instruction counter")
-  pure coverage { coveragePending = Just (Interval from (Instructions (start + budget))) }
-validateAdvance :: Advance -> Coverage -> Either String ()
+  pure coverage { coveragePending = Just (Interval from from Nothing Nothing) }
+-- | Admits an advancement of the pending operation: one final board tick across its continuations (the current
+-- shutter phase's endpoint plus the phases left), the shutter's first phase starting where the operation opened, and
+-- no regression below the observed boundary.
+validateAdvance :: Advance -> Coverage -> Either String Coverage
 validateAdvance advancement coverage = case coveragePending coverage of
-  Just (Interval _ endpoint) ->
+  Just interval -> do
     let remaining = case advancePhase advancement of
-          Just HalfInitial -> 16000000
-          Just FullHeld -> 8000000
-          Just HalfFinal -> 4000000
+          Just HalfInitial -> 2 * shutterReleaseTicks + shutterHoldTicks
+          Just FullHeld -> 2 * shutterReleaseTicks
+          Just HalfFinal -> shutterReleaseTicks
           Just ReleasedFinal -> 0
           Nothing -> 0
-    in unless (instructionValue endpoint >= remaining
-        && instructionValue (advanceEndpoint advancement) == instructionValue endpoint - remaining
+        final = Tick (tickValue (advanceEndpoint advancement) + remaining)
+    unless (all (== final) (intervalEndpoint interval)
+        && all (== intervalStart interval) (advanceStart advancement)
         && advanceInstructions advancement >= coverageObserved coverage)
       (Left "capture continuation changed its endpoint or regressed")
+    pure coverage { coveragePending = Just interval
+      { intervalEndpoint = Just final
+      , intervalReached = Just (advanceInstructions advancement, advanceState advancement == Completed) } }
   Nothing -> Left "capture advancement has no pending interval"
 collectBoundary :: Page -> Coverage -> Either String Coverage
 collectBoundary page coverage = do
   unless (pageThrough page >= coverageObserved coverage) (Left "capture instruction boundary regressed")
-  case coveragePending coverage of
-    Just (Interval _ endpoint) -> unless (pageThrough page <= endpoint) (Left "capture boundary exceeded intended endpoint")
+  case coveragePending coverage >>= intervalReached of
+    Just (reached, _) -> unless (pageThrough page <= reached) (Left "capture boundary exceeded its advancement")
     Nothing -> pure ()
   let complete = null (pageHits page) && pagePending page == 0 && pageBoundaryComplete page
       pending = case coveragePending coverage of
-        Just (Interval _ end) | complete -> if pageThrough page >= end then Nothing else Just (Interval (pageThrough page) end)
+        Just interval | complete -> case intervalReached interval of
+          Just (reached, True) | pageThrough page >= reached -> Nothing
+          _ -> Just interval { intervalFrom = pageThrough page }
         other -> other
   pure $ force coverage
     { coverageCollected = if complete then Just (pageThrough page) else coverageCollected coverage
@@ -369,7 +410,9 @@ coverageValue coverage = object
       NoObservedGap -> Just False; ObservedGap -> Just True; UnknownGap -> Nothing :: Maybe Bool)
   , "instrumentation_coverage" .= ArmedSitesOnly
   , "incomplete" .= coverageIncomplete coverage ]
-  where intervalValue (Interval from endpoint) = object ["from_instructions" .= from, "intended_endpoint" .= endpoint]
+  where intervalValue interval = object
+          [ "from_instructions" .= intervalFrom interval, "intended_endpoint_tick" .= intervalEndpoint interval
+          , "reached_instructions" .= fmap fst (intervalReached interval) ]
 
 data BoundedReader = BoundedReader Handle (IORef B.ByteString)
 newBoundedReader :: Handle -> IO BoundedReader

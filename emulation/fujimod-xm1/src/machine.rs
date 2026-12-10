@@ -210,6 +210,20 @@ pub struct KeyReleaseObservation {
     instructions: GuestInstructions,
 }
 
+/// A GPIO press's release on the input-status word the guest reads. The host queues a pad request; the board applies
+/// it with the device events due at the current tick, which it processes before the guest's next instruction.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct PadRelease {
+    /// Board tick and machine instruction count at which the host queued the release.
+    pub requested_tick: u64,
+    pub requested_instructions: u64,
+    /// Whether the input-status word still read pressed when the release was queued.
+    pub pressed_at_request: bool,
+    /// Board tick and instruction count once the word read released.
+    pub applied_tick: u64,
+    pub applied_instructions: u64,
+}
+
 pub struct Machine {
     pub document: RunDocument,
     pub session: Session,
@@ -227,6 +241,10 @@ pub struct Machine {
     release_context: ReleaseContext,
     release_log: Option<PathBuf>,
     native_refusal: Option<NativeExecutionRefusal>,
+    /// The latest GPIO press's release.
+    pub last_pad_release: Option<PadRelease>,
+    /// Presentation tracking's state when the current guard began.
+    presentation_guard: Option<crate::presentation::Mark>,
 }
 
 pub fn instructions(session: &Session) -> u64 {
@@ -256,6 +274,8 @@ impl Machine {
             },
             release_log: std::env::var_os("XM1_KEY_RELEASE_LOG").map(PathBuf::from),
             native_refusal: None,
+            last_pad_release: None,
+            presentation_guard: None,
         })
     }
 
@@ -358,6 +378,29 @@ impl Machine {
         if let Some(collector) = &mut self.device_stores { collector.rearm(&self.session)?; }
         if let Some(collector) = &mut self.stack_observation { collector.rearm(&self.session)?; }
         self.traces.reinstall(&self.session)
+    }
+
+    /// Fails `require_presentations` from now on when a tracked presentation fails; no effect while presentation
+    /// tracking is inactive.
+    pub fn guard_presentations(&mut self) {
+        self.presentation_guard = self.traces.presentation_mark();
+    }
+
+    pub fn end_presentation_guard(&mut self) {
+        self.presentation_guard = None;
+    }
+
+    /// Fails when a tracked presentation failed, or tracking failed, since `guard_presentations`.
+    pub fn require_presentations(&self) -> Result<(), String> {
+        match self.presentation_guard {
+            Some(mark) => self.traces.presentations_since(mark).map_err(|failure| format!("a presentation failed during the key: {failure}")),
+            None => Ok(()),
+        }
+    }
+
+    /// The latest presentation acknowledged since `guard_presentations`.
+    pub fn acknowledged_presentation(&self) -> Option<crate::presentation::Acknowledgement> {
+        self.presentation_guard.and_then(|mark| self.traces.acknowledged_presentation_since(mark))
     }
 
     pub fn instructions(&self) -> u64 {
@@ -638,6 +681,7 @@ impl Machine {
         let mut sampled = [0];
         self.session.board.read_physical(released, &mut sampled)?;
         let latch = if sampled[0] == 0 { Latch::Unlatched { hold_end: start.instructions } } else { Latch::Latched };
+        self.apply_pad_release(key, release, start)?;
         while self.failure.is_none() {
             self.session.board.read_physical(released, &mut sampled)?;
             if sampled[0] == 0 {
@@ -651,6 +695,40 @@ impl Machine {
         }
         self.require_running()?;
         Ok(latch)
+    }
+
+    /// Applies the release queued at `requested` to the input-status word the guest reads, and fails unless the word
+    /// then reads `key` released: no press returns with its release still queued, even when its row reads released
+    /// at once and the release wait does not step the guest.
+    fn apply_pad_release(&mut self, key: GpioKey, release: GpioReleaseKey, requested: Spent) -> Result<(), String> {
+        let pressed = |machine: &Self| machine.session.gpio_level(&machine.document.gpio.0, key.port, key.pin)
+            .map(|high| high == key.pressed_high);
+        let pressed_at_request = pressed(self)?;
+        self.apply_due_inputs()?;
+        if pressed(self)? {
+            return Err(format!("the {release:?} pad still reads pressed after the board applied its due inputs"));
+        }
+        let applied = self.progress();
+        self.last_pad_release = Some(PadRelease {
+            requested_tick: requested.ticks, requested_instructions: requested.instructions, pressed_at_request,
+            applied_tick: applied.ticks, applied_instructions: applied.instructions,
+        });
+        Ok(())
+    }
+
+    /// Processes the device events due at the current board tick, a queued pad request among them, as the board does
+    /// at the start of every run before the guest's next instruction; runs no instruction, so it holds while every
+    /// core waits or a trace pause holds the guest. A window ending at the current tick stops after that processing
+    /// (FujiMod `Board::run_inner`).
+    fn apply_due_inputs(&mut self) -> Result<(), String> {
+        self.require_running()?;
+        let start = InstructionCount::from_board(&self.session)?.value();
+        let now = self.session.board.now();
+        self.session.board.run_window(start + 1, self.document.execution.quantum, None, Some(now))?;
+        if InstructionCount::from_board(&self.session)?.value() != start || self.session.board.now() != now {
+            return Err("applying due inputs advanced the guest".into());
+        }
+        Ok(())
     }
 
     pub fn require_running(&self) -> Result<(), String> {
@@ -1301,6 +1379,21 @@ pub(crate) mod tests {
         machine.session.board.read_physical(0x00a0_0000, &mut word).unwrap();
         assert_ne!(u32::from_le_bytes(word) & (1 << 11), 0);
         assert!(matches!(latch, Latch::Unlatched { .. }));
+    }
+
+    #[test]
+    fn a_gpio_press_returns_with_its_release_on_the_input_status_word() {
+        let mut machine = machine_with_code(&[0xeaff_fffe]);
+        write_row(&machine, 13, &fn_record(0));
+        let key = machine.document.firmware.fn_key(&machine.session).unwrap();
+        let gpio = machine.document.gpio.0.clone();
+        let latch = machine.press_once(Press::Fn, KeyPulse::ticks(10_000, 10_000)).unwrap();
+        assert!(matches!(latch, Latch::Unlatched { .. }));
+        assert_eq!(machine.session.gpio_level(&gpio, key.port, key.pin).unwrap(), !key.pressed_high);
+        let release = machine.last_pad_release.unwrap();
+        assert!(release.pressed_at_request);
+        assert_eq!((release.applied_tick, release.applied_instructions), (release.requested_tick, release.requested_instructions));
+        assert_eq!(release.applied_instructions, machine.instructions());
     }
 
     #[test]
