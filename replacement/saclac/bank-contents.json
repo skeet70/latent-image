@@ -374,8 +374,16 @@
       "reason": "Base change landed on main and carried into C1: the bank's halts and panics spun on the faulting task, which a later halt or panic could overwrite and a re-entering task could recurse through."
     },
     {
-      "change": "C1 only: the trace's panic record keeps each core's first panic (the cause); later panics only count and go to the ring (C1Trace cf78ccb57). The fixed bank's panic handler calls it after setting the core's terminal byte and before the park, and the fixed-bank record store, Power and vendor crates it links are twinned for C1 (`replacement/toolchain/c1.bzl`) so that call compiles in.",
+      "change": "C1 only: the trace's panic record keeps each core's first panic (the cause); later panics only count and go to the ring (C1Trace cf78ccb57). The fixed bank's panic handler calls it after `rb_unit_panic_enter` admits the task's first terminal entry and before `rb_unit_panic` keeps the unit's record and parks; the fixed-bank record store, Power and vendor crates it links are twinned for C1 (`replacement/toolchain/c1.bzl`) so that call compiles in.",
       "reason": "A later panic overwrote the first panic's record, and with the halt-park fix the bank links a new panic handler that the C1 build otherwise would not see."
+    },
+    {
+      "change": "C1 only: the persistence guard's refusal path cannot panic: its trace budget lookup falls back to the first row and `refuse_at` clamps the trampoline index to the guard table (C1Writers 46f04ff6b). `xm1_c1_guard_refuse` needs 392 of its 480 guard-stack bytes.",
+      "reason": "With the halt-park fix a panic's static path runs through the park into the kernel and the trace (560 bytes against 480); on the guard stack IRQ and FIQ are masked, so the park would only spin, but the gate charges the path, and no guard refusal should panic."
+    },
+    {
+      "change": "Task 43's C1 split is callback 2944 and owned 20900 (base: callback 2704).",
+      "reason": "The halt-park fix deepened every callback's panic path: C1's deepest callback, `xm1_saclac_root_pipeline_statistics_progress`, takes 2912 direct bytes (2784 before)."
     }
   ]
 }
