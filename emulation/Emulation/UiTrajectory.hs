@@ -686,7 +686,9 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- `power_off` switches POWER OFF and runs to the stock terminal within that many instructions; after it the bridge
 -- admits only reads, so it ends the route. `paint` fills `[core, address, bytes, byte]` ranges in that core's view
 -- before the segment's first key, below the core's stack pointer when it lies inside; `core_reads`
--- `[label, core, address, bytes]` are read in that core's view with `reads`.
+-- `[label, core, address, bytes]` are read in that core's view with `reads`. `transport_read` names a private
+-- read-ram plan file whose windows the camera's own read-ram reads once over the bridge's endpoint transport,
+-- after the shutter and before `idle_after`, so the guest's handling of the requests runs inside the segment.
 data Segment = Segment
   { segmentPhase :: T.Text
   , segmentModeDial :: Maybe ModeDial
@@ -708,6 +710,7 @@ data Segment = Segment
   , segmentPowerOff :: Maybe Integer
   , segmentPaint :: [(Int, Word32, Int, Word8)]
   , segmentCoreReads :: [(String, Int, Word32, Int)]
+  , segmentTransportRead :: Maybe FilePath
   }
 
 instance FromJSON Segment where
@@ -733,7 +736,9 @@ instance FromJSON Segment where
       <*> segment .:? "power_off"
       <*> (mapM coreRange =<< segment .:? "paint" .!= [])
       <*> (mapM coreWindow =<< segment .:? "core_reads" .!= [])
+      <*> segment .:? "transport_read"
     unless (all (> 0) (segmentIdleAfter result)) (fail "idle_after must be positive")
+    when (segmentTransportRead result == Just "") (fail "transport_read must name a plan file")
     unless (all (\budget -> budget >= 1 && budget <= 4000000000) (segmentPowerOff result)) (fail "power_off must be 1..4000000000 instructions")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
       (fail "presented-frame cannot combine with a segment key pulse")
