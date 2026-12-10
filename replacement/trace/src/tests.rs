@@ -208,6 +208,26 @@ fn panic_fills_the_record_magic_last_and_writes_no_ring_record() {
 }
 
 #[test]
+fn the_first_panic_stays_and_later_ones_count_with_the_next_eight_in_the_ring() {
+    let trace: Box<Xm1Trace> = Box::new(Trace::new());
+    trace.initialize(&setup());
+    assert_eq!(trace.panic(0, 100, 43, 0xac_c000, 0xac_b204, 0xbeef), None);
+    let placed: Vec<bool> = (1..=11).map(|i| trace.panic(0, 100 + i, 44, 0xac_d000 + i, 0xac_b300, 0xfeed).is_some()).collect();
+    assert_eq!(placed, [[true; 8].as_slice(), &[false; 3]].concat());
+    assert_eq!(trace.panic_record(0), (12, Some((100, 43, 0xac_c000, 0xac_b204, 0xbeef))));
+    assert_eq!(trace.status[0].panics.load(Ordering::Relaxed), 12);
+    let rings: Vec<(u8, u8, u32)> =
+        entries(&trace, 0).into_iter().filter(|e| e.record.kind == Kind::Panic as u8).map(|e| (e.record.context, e.record.site as u8, e.record.words[0])).collect();
+    assert_eq!(rings, (1..=8).map(|i| (44, 0, 0xac_d000 + i)).collect::<Vec<_>>());
+    assert_eq!(trace.panic_record(1), (0, None));
+    // Before the header exists, later panics still count but write no ring record.
+    let early: Trace<2, 2, 8> = Trace::new();
+    early.panic(1, 1, 43, 0x10, 0x20, 0x30);
+    assert_eq!(early.panic(1, 2, 43, 0x11, 0x21, 0x31), None);
+    assert_eq!(early.panic_record(1), (2, Some((1, 43, 0x10, 0x20, 0x30))));
+}
+
+#[test]
 fn the_serialized_bytes_follow_the_structure_layout() {
     use core::mem::{offset_of, size_of};
     type Core = Rings<KEEP_FIRST, WRAPPING, COUNTERS>;

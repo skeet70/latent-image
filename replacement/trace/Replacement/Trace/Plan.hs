@@ -4,7 +4,7 @@
 module Replacement.Trace.Plan
   ( Role (..), Window (..), PlanScope (..)
   , maxWindowBytes, maxRequests, flagAddress, heapBreakAddress, bootLogAddress, bootLogBytes, bootLogControlAddress, task1StackLowAddress, task1StackLowBytes, task1StackFill
-  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, lensWindows
+  , logStoreAddress, logStoreHeaderBytes, logStoreBytes, tickAddress, haltSymbols, optionalHaltSymbols, lensWindows
   , dispatchTablesAddress, dispatchTablesBytes, actionTableBases, secondTableBases, saclacActionCounts
   , modalActionPointers, modalActionTables
   , planWindows, resumePlan, renderPlan, parsePlan
@@ -156,6 +156,12 @@ haltSymbols =
   , ("XM1_SACLAC_SELECTION_HALT", "halted flag and unknown sender (replacement/saclac/root/src/selection_halt.rs)")
   , ("rb_render_frame_record", "RBFR frame record, layout 1 (replacement/render_adapter/README.md)") ]
 
+-- | Terminal words the plan reads when the image defines them (agent/HaltPark), ahead of the halt
+-- records.
+optionalHaltSymbols :: [(String, String)]
+optionalHaltSymbols =
+  [ ("rb_unit_terminal", "one bit per core (bit 0 core 0, bit 1 core 1), set first by the unit halt and the panic path; 0 = none (HaltPark)") ]
+
 data Region = Region Role Word32 Int String
 
 regions :: PlanScope -> [F.Symbol] -> Either String [Region]
@@ -168,6 +174,8 @@ regions scope symbols = do
     symbol <- F.lookupSymbol symbols name
     when (F.symbolSize symbol == 0) (Left (name ++ " has no size"))
     pure (Region (HaltRecord name) (F.symbolAddress symbol) (fromIntegral (F.symbolSize symbol)) (name ++ ": " ++ evidence))
+  let terminal = [ Region (HaltRecord name) (F.symbolAddress symbol) (fromIntegral (F.symbolSize symbol)) (name ++ ": " ++ evidence)
+                 | (name, evidence) <- optionalHaltSymbols, Right symbol <- [F.lookupSymbol symbols name], F.symbolSize symbol > 0 ]
   let alias = uncachedAlias (F.symbolAddress trace)
       at offset = alias + fromIntegral offset
       perCore role offset bytes what = [Region (role core) (at (offset core)) bytes ("XM1_TRACE core " ++ show core ++ " " ++ what ++ viaAlias) | core <- [0 .. coreCount - 1]]
@@ -178,7 +186,7 @@ regions scope symbols = do
     , Region Refusals (at refusalCountsOffset) refusalRegionBytes ("XM1_TRACE refusal area: claimed and dropped counts, then per core 48 slots of each refusal site's first 4 records" ++ viaAlias)
     , Region Exceptions (at exceptionOffset) (coreCount * exceptionStride + 4 * markStride) ("XM1_TRACE per-core CPU exception records and the stack marks (handler stacks, task 43, menu engine)" ++ viaAlias)
     , Region Task1StackLow task1StackLowAddress task1StackLowBytes "task 1's stack [0xa4b200, 0xa4be00), its low 1,024 B kept for stock callees, patterned 0x01: tripwire, read at every stop (HandlerStack, task record)" ]
-    ++ halts
+    ++ terminal ++ halts
     ++ [Region (Lens name) address bytes purpose | (name, address, bytes, purpose) <- lensWindows]
     ++ [ Region BankRecord (body - 32) 32 "fixed record header at __fixed_body_start - 32: magic, load address, size, CRC, build id, BSS bounds (replacement/fixed_image/Replacement/FixedImage/Record.hs)" ]
     ++ [Region HeapBreak heapBreakAddress 4 "general heap break word of runtime_extend_heap_break 0x72b110 (replacement/saclac/src/heap_break.rs; emulation/README.md heap log)"]

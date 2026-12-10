@@ -330,14 +330,52 @@ main = do
   let bj = json body
       heap = [toJSON e | e <- decodedEvents body, eventKind e == "retained-enter", fst (eventWords e) == 0x0072b110]
   check "a retained target resolves to its shim row" (map (field "shim_rows" . field "target") heap == [Array (V.fromList [String "fixture-01"])])
-  check "the panic record decodes with its location"
-    ([field "location" p | c <- array (field "stops" bj), p <- array (field "panic" c)] == [String "0x0000beef"])
+  check "the panic record decodes with its location as the cause, in each stop and merged"
+    ([field "location" (field "cause" p) | c <- array (field "stops" bj), p <- array (field "panic" c)] == [String "0x0000beef"]
+      && [map (`field` p) ["core", "count", "later_panics", "ring_records"] | p <- array (field "cores" (field "panics" bj))] == [map Number [0, 1, 0, 0]]
+      && String "PANIC on core 0: first at pc 0x00acc000 (the cause), 0 later panic(s)" `elem` array (field "alerts" bj))
+  laterPanics <- decodeBytes "later-panics" (contentWith 0x1500 (setWord 0x104 3 bodyTrace)) (const True)
+  check "later panics are the count beside the first, which stays the cause"
+    ([map (`field` p) ["count", "later_panics"] | p <- array (field "cores" (field "panics" (json laterPanics)))] == [map Number [3, 2]]
+      && [field "address" (field "pc" (field "cause" p)) | p <- array (field "cores" (field "panics" (json laterPanics)))] == [String "0x00acc000"]
+      && String "PANIC on core 0: first at pc 0x00acc000 (the cause), 2 later panic(s)" `elem` array (field "alerts" (json laterPanics)))
+  check "a 20-byte unit halt record without a halt decodes as not halted, and no terminal word is read"
+    (map (`field` field "unit_halt" bj) ["magic_ok", "halted", "cause", "later_halts"] == [Bool True, Bool False, Null, Null]
+      && field "terminal" bj == Null)
+  -- HaltPark's keep-first unit halt record (24 B: the first halt, then the count of later ones)
+  -- and the terminal word, in an image that defines them.
+  let haltedSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols] ++ [(0x00be0000, 4, "rb_unit_terminal")])
+      haltBytes = B.concat (map le32 [0x4c484252, 3, 7, 0x55, 0x0004d39c, 2])
+      withHalt w
+        | windowRole w == HaltRecord "rb_unit_halt_record" = B.take (windowBytes w) haltBytes
+        | windowRole w == HaltRecord "rb_unit_terminal" = le32 1
+        | otherwise = contentWith 0x1500 bodyTrace w
+  haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
+  haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
+  check "the minimal plan reads the terminal word, when the image has it, ahead of the halt records"
+    (length haltedMinimal == 143
+      && [(windowRole w, windowAddress w, windowBytes w) | w <- take 2 (drop 16 haltedMinimal)]
+           == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
+  capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
+  haltedSource <- either fail pure (matchPlan haltedSymbols (renderPlan haltedFull)) >>= readSource (scratch </> "unit-halt")
+  case decodeSources resolution haltedSymbols Nothing haltedFull 0 [haltedSource] of
+    Left e -> check ("a keep-first unit halt record decodes: " ++ e) False
+    Right d -> do
+      let hj = json d
+          halt = field "unit_halt" hj
+      check "the unit halt record's first halt is the cause and its count what followed"
+        (map (`field` halt) ["magic_ok", "halted", "later_halts"] == [Bool True, Bool True, Number 2]
+          && map (`field` field "cause" halt) ["entry", "class", "argument"] == [Number 3, Number 7, String "0x00000055"]
+          && field "name" (field "function" (field "caller_lr" (field "cause" halt))) == String "kernel_task_create"
+          && String "UNIT HALT: entry 3 class 7 (the cause), 2 later halt(s)" `elem` array (field "alerts" hj))
+      check "the terminal word names the cores that ended"
+        (map (`field` field "terminal" hj) ["word", "cores"] == [String "0x00000001", toJSON [0 :: Int]])
   check "storage untrusted is reported with the first refusal and an alert"
     (field "set" (field "storage_untrusted" bj) == Bool True
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
            == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
       && [a | a <- array (field "alerts" bj), a == String "STORAGE UNTRUSTED on core 0: NAND issuer refusal(s), the session ended"] /= []
-      && length (array (field "alerts" bj)) == 3
+      && length (array (field "alerts" bj)) == 4
       && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
   check "a budgeted site reports every refusal counted and the ring budget hit"
     ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
