@@ -6,7 +6,6 @@ import Control.Monad (unless, when)
 import Data.Aeson (eitherDecodeStrict', encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
-import Data.Maybe (fromMaybe)
 import qualified FujiAF.FirstStage as F
 import Replacement.Trace.Compare
 import Replacement.Trace.Decode
@@ -25,10 +24,9 @@ usage = unlines
   , "trace-tool decode SYMBOLS FUNCTION_RANGES_TSV REPO_ROOT OUT_JSON [--pass N] [--sites SITES_JSON] [--image SD_RAM_IMAGE] [--expected EXPECTED_JSON --stop NAME[,NAME...] [--route NAME]] CAPTURE_DIR PLAN_JSON [CAPTURE_DIR PLAN_JSON ...]"
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
   , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, and each named capture's heap break against its stop's"
-  , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a core's trace rejected count above the expected 0 at any capture, the FIFO-control guard 0x0397 above its ceiling, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched)"
-  , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON [--fifo-ceiling N]"
-  , "  the refusal sites a decoded emulator capture fired per core, with counts, its heap break, rejected 0 and the FIFO-control guard's ceiling, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
-  , "  FIFO-control ceiling (the guard 0x0397 is optional; it may fire up to the route's strobe serial reads): 10 at boot stops, 15 from the route's MENU step on (a stop named menu, or any later stop recorded after one on the route), or N"
+  , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched); the FIFO-control guard 0x0397 is optional with no count limit"
+  , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
+  , "  the refusal sites a decoded emulator capture fired per core (the FIFO-control guard 0x0397 apart), with counts, its heap break and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON"
   , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
   , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow" ]
@@ -99,18 +97,16 @@ main = getArgs >>= \case
     when (decodedUnexpected decoded) (putStrLn "task 1's stack low end: touched (UNEXPECTED)")
     when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked)
       (exitWith (ExitFailure 3))
-  "expect" : decodedPath : route : stop : out : options -> do
-    override <- either die pure (fifoOptions options)
+  ["expect", decodedPath, route, stop, out] -> do
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'
-    exists <- doesFileExist out
-    entries <- if exists then B.readFile out >>= either (die . ((out ++ ": ") ++)) pure . parseExpected else pure []
-    let ceiling' = fromMaybe (fifoCeilingFor route stop [e | e <- entries, expectedStop e /= stop]) override
-    entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop ceiling' decoded)
+    entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop decoded)
     rejected <- either (die . ((decodedPath ++ ": ") ++)) pure (rejectedCalls decoded)
     mapM_ (\(k, core, n) -> hPutStrLn stderr ("expect: WARNING the emulator capture's core " ++ show core ++ " rejected " ++ show n
       ++ " normal-operation call(s) at capture " ++ show k ++ "; the expected value stays 0")) [r | r@(_, _, n) <- rejected, n > 0]
+    exists <- doesFileExist out
+    entries <- if exists then B.readFile out >>= either (die . ((out ++ ": ") ++)) pure . parseExpected else pure []
     B.writeFile out (renderExpected (mergeExpected entry entries))
-    putStrLn ("expect: route " ++ route ++ " stop " ++ stop ++ ", " ++ show (length (expectedSites entry)) ++ " site(s) fired, FIFO-control ceiling " ++ show ceiling')
+    putStrLn ("expect: route " ++ route ++ " stop " ++ stop ++ ", " ++ show (length (expectedSites entry)) ++ " site(s) fired")
   ["compare", emulator, body, out] -> do
     let load path = B.readFile path >>= either (die . ((path ++ ": ") ++)) pure . eitherDecodeStrict'
     e <- load emulator
@@ -118,10 +114,6 @@ main = getArgs >>= \case
     L.writeFile out (encode (compareRuns e b))
   _ -> die usage
   where
-    fifoOptions options = case options of
-      [] -> Right Nothing
-      ["--fifo-ceiling", n] | [(value, "")] <- reads n, value >= 0 -> Right (Just value)
-      _ -> Left usage
     planOptions options acc@(scope, resume) = case options of
       [] -> Right acc
       "--scope" : "full" : rest -> planOptions rest (PlanFull, resume)

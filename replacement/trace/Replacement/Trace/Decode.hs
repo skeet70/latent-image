@@ -24,6 +24,7 @@ import qualified Data.ByteString.Char8 as C
 import Data.List (intercalate, isPrefixOf, nub, sort, sortOn, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import qualified Data.Set as Set
 import Data.Word (Word8, Word16, Word32)
 import qualified Emulation.Sha256 as S
 import qualified FujiAF.FirstStage as F
@@ -314,6 +315,19 @@ haltClassName n = lookup n
 -- | `n (Name)`, or `n (not named)` for a value the bank does not define.
 withName :: (Word32 -> Maybe String) -> Word32 -> String
 withName name n = show n ++ " (" ++ fromMaybe "not named" (name n) ++ ")"
+
+-- | The serial channel whose base a contaminated FIFO-control value carries, when the value less
+-- the 0x3311 the writer ORs in is a channel base (0xfff84000 + 0x40 × channel, channels 0..2:
+-- replacement/power_lifecycle/src/serial_driver.rs, replacement/lens_transport/src/wire.rs). An
+-- inference: the interrupted register that became the local was likely that base.
+residueChannel :: Word32 -> Maybe (Int, Word32)
+residueChannel value = listToMaybe [(channel, base) | (channel, base) <- zip [0 ..] [0xfff84000, 0xfff84040, 0xfff84080], value .&. complement 0x3311 == base]
+
+nubOrdOn :: Ord k => (a -> k) -> [a] -> [a]
+nubOrdOn key = go Set.empty
+  where
+    go _ [] = []
+    go seen (x : rest) = let k = key x in if Set.member k seen then go seen rest else x : go (Set.insert k seen) rest
 
 decodedJson :: Decoded -> Value
 decodedJson d = object $
@@ -668,22 +682,33 @@ decodeSources resolution symbols image windows pass sources = do
       liveViewRefusals = [ e | (_, records) <- refusalsByCore, e <- records, eventKind e == "peer-refused"
                          , let w = fst (eventWords e), ((w `shiftR` 16) .&. 0xff, w .&. 0xffff) `elem` [(47, 0x3f13), (50, 0x4202)] ]
       -- The FIFO-control guard (`fifoControlSite`): each record is RetainedEnter (site address, the
-      -- contaminated local it replaced); its count is counter `fifoControlCounter`, else the records kept.
-      fifoRecords = [e | (_, records) <- refusalsByCore, e <- records, eventSite e == fifoControlSite] ++ [e | e <- allEvents, eventSite e == fifoControlSite]
+      -- contaminated local it replaced), context the task; its count is counter `fifoControlCounter`,
+      -- else the records kept. The record holds neither the channel nor the caller.
+      fifoFirings = nubOrdOn (\e -> (eventCore e, eventClock e, eventContext e, eventWords e))
+        ([e | (_, records) <- refusalsByCore, e <- records, eventSite e == fifoControlSite] ++ [e | e <- allEvents, eventSite e == fifoControlSite])
       fifoCores = [(core, sum [toInteger (counterValue c) | c <- counters, counterCore c == core, counterIndex c == fifoControlCounter]) | core <- [0 .. coreCount - 1]]
       fifoKept = toInteger (length [() | (_, records) <- refusalsByCore, e <- records, eventSite e == fifoControlSite])
       fifoCount = max (sum (map snd fifoCores)) fifoKept
-      fifoValues = nub (sort [snd (eventWords e) | e <- fifoRecords])
-      fifoLine = "FIFO-control guard fired " ++ show fifoCount ++ " time(s), " ++ fifoValueText ++ ": stock's interrupt window on the body"
-      fifoValueText = case fifoValues of
-        [] -> "value not kept"
-        [v] -> "value " ++ hex8 v
-        vs -> "values " ++ intercalate ", " (map hex8 vs)
+      fifoTask e = if eventContext e >= 1 && eventContext e < 0x80 then "task " ++ show (eventContext e) else "context 0x" ++ showHex (eventContext e) ""
+      fifoFiringText e = fifoTask e ++ " value " ++ hex8 (snd (eventWords e))
+        ++ maybe "" (\(channel, channelBase) -> " (residue looks like channel " ++ show channel ++ " base " ++ hex8 channelBase ++ ", inferred)") (residueChannel (snd (eventWords e)))
+      fifoShown = take 4 (nubOrdOn (\e -> (eventContext e, snd (eventWords e))) fifoFirings)
+      fifoLine = "FIFO-control guard fired " ++ show fifoCount ++ " time(s), each storing stock's clean value; expected on a body session: many firings"
+        ++ " (emulator: about 1 per 7,200 stores; the panel link stores continuously); the ring keeps the first " ++ show siteBudget
+        ++ " records per core, the count continues; channel and caller not recorded"
+        ++ (if null fifoShown then "" else "; " ++ intercalate ", " (map fifoFiringText fifoShown) ++ (if length fifoShown < length fifoFirings then ", ..." else ""))
+        ++ ": stock's interrupt window on the body"
       fifoJson = object
         [ "site" .= hex4 fifoControlSite, "counter" .= fifoControlCounter, "count" .= fifoCount
         , "cores" .= [object ["core" .= core, "count" .= n] | (core, n) <- fifoCores, n > 0]
-        , "values" .= map hex8 fifoValues
-        , "meaning" .= ("the FIFO-control guard (persistence_guard, driver_write_output_word_1c 0x64c5e0) replaced a contaminated local: stock's interrupt window on the body; it may fire up to the route's strobe serial reads by the stop, which the emulator cannot time, so only a count above that ceiling (trace-tool expect) is UNEXPECTED; values are the replaced locals from its records" :: String) ]
+        , "firings" .= [ object
+            [ "core" .= eventCore e, "clock" .= eventClock e, "ring" .= eventRing e, "context" .= eventContext e
+            , "task" .= (if eventContext e >= 1 && eventContext e < 0x80 then Just (eventContext e) else Nothing)
+            , "value" .= hex8 (snd (eventWords e)), "channel" .= ("not recorded" :: String), "caller" .= ("not recorded" :: String)
+            , "residue_channel_inferred" .= fmap (\(channel, channelBase) -> object ["channel" .= channel, "base" .= hex8 channelBase]) (residueChannel (snd (eventWords e))) ]
+          | e <- fifoFirings ]
+        , "ring_budget" .= siteBudget
+        , "meaning" .= ("the FIFO-control guard (persistence_guard, over driver_write_output_word_1c at 0x64c5e0) replaced a contaminated local, so the store kept stock's clean value: stock's interrupt window on the body. The shared writer runs on every serial channel, so any count is clean (never UNEXPECTED); a body session is expected to fire it many times (emulator: about 1 per 7,200 stores; the panel link stores continuously). Its budgeted site keeps the first ring_budget records per core per boot in the rings (and the first 4 in the refusal area) while counter 435 keeps counting. Firings are the records kept: task from the record's context and the contaminated value; the record holds neither the channel nor the caller. residue_channel_inferred: the value less 0x3311 equals a serial channel base (0xfff84000 + 0x40 x channel, replacement/power_lifecycle serial_driver.rs, lens_transport wire.rs), i.e. the interrupted register was likely that base; an inference, not recorded" :: String) ]
       core0Milestones = [milestones (st !! 0) | (_, s) <- numbered, st <- catMaybes [statusesOf (chosen s), againOf (chosen s)]]
       core0FirstIdle = testBit (foldr (.|.) 0 core0Milestones) 4
       lensSeen = not (null liveViewRefusals)

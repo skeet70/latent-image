@@ -474,7 +474,7 @@ main = do
     (String "REFUSAL AREA FULL on core 0: 3 refusal record(s) of sites within their budget were not kept" `elem` array (field "alerts" (json fullArea)))
 
   -- The expected guard set: from the body's decode as if it were the emulator's for route-a stop menu.
-  expected <- either fail pure (expectFrom "route-a" "menu" fifoCeilingMenu bj)
+  expected <- either fail pure (expectFrom "route-a" "menu" bj)
   let siteRows e = [(siteCore s, siteName s, siteExceptions s, siteCount s) | s <- expectedSites e]
       checked e d = either (const Nothing) Just (checkGuards e (json d))
       unexpectedOf e d = maybe [] checkUnexpected (checked e d)
@@ -486,7 +486,7 @@ main = do
     (expectedRejected expected == 0
       && map (field "rejected") (array (field "expected" (either (const Null) id (eitherDecodeStrict' (renderExpected [expected]))))) == [Number 0]
       && parseExpected "{\"expected\":[{\"route\":\"r\",\"stop\":\"s\",\"cores\":[]}]}"
-           == Right [expected { expectedRoute = "r", expectedStop = "s", expectedSites = [], expectedHeapBreak = Nothing, expectedFifoCeiling = fifoCeilingBoot }])
+           == Right [expected { expectedRoute = "r", expectedStop = "s", expectedSites = [], expectedHeapBreak = Nothing }])
   check "an expected file round-trips, merges by route and stop, and selects by stop"
     (parseExpected (renderExpected [expected]) == Right [expected]
       && map expectedRoute (mergeExpected expected { expectedSites = [] } [expected, expected { expectedRoute = "route-b" }]) == ["route-b", "route-a"]
@@ -525,28 +525,28 @@ main = do
            `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected rejectedBody)) (json rejectedBody)))
       && fmap (\c -> null [() | u <- checkUnexpected c, field "what" u == String "rejected"]) (checked expected body) == Just True)
   -- The FIFO-control guard 0x0397 (counter 435): core 0's refusal slot 6 holds its RetainedEnter
-  -- (0x0064c5e0, the replaced local 0xfff87351, the Q-halt run's value), committed 7; counter `n`.
-  let fifoTrace n = foldr (\(at, v) t -> setWord at v t) bodyTrace
-        [(slot6, 0x210), (slot6 + 4, 0x0397 + 1 * 0x10000 + 43 * 0x1000000), (slot6 + 8, 0x0064c5e0), (slot6 + 12, 0xfff87351), (0xbc, 7), (0x68f0, 7), (0x2940 + 4 * 435, n)]
-      fifoUnexpected d = [u | u <- maybe [] checkUnexpected (checked expected d), field "what" u == String "fifo-control" || field "site" u == String "0x0397"]
-  fifoRuns <- forM [1, 15, 16] $ \n -> decodeBytes ("fifo-" ++ show n) (contentWith 0x1500 (fifoTrace n)) (const True)
-  let fifoCounts = [field "count" (field "fifo_control" (json d)) | d <- fifoRuns]
-  check "the decoder reports the FIFO-control guard's count and the value its record holds, as information"
-    (fifoCounts == map Number [1, 15, 16]
-      && String "FIFO-control guard fired 1 time(s), value 0xfff87351: stock's interrupt window on the body" `elem` concat [array (field "alerts" (json d)) | d <- take 1 fifoRuns]
-      && field "count" (field "fifo_control" bj) == Number 0 && not (any (("FIFO-control" `isInfixOf`) . show) (array (field "alerts" bj))))
-  check "the FIFO-control guard firing 0, 1 or ceiling times is not unexpected, and is never an unexpected site"
-    (null (fifoUnexpected body) && all (null . fifoUnexpected) (take 2 fifoRuns) && expectedFifoCeiling expected == 15)
-  check "one more than the ceiling is UNEXPECTED with the count, ceiling and value, and raises an alert"
-    (case drop 2 fifoRuns of
-       [over] -> map (\u -> map (`field` u) ["what", "count", "ceiling", "values"]) (fifoUnexpected over)
-                   == [[String "fifo-control", Number 16, Number 15, toJSON ["0xfff87351" :: String]]]
-                 && String "UNEXPECTED at stop menu: FIFO-control guard fired 16 time(s), over the ceiling 15 (the route's strobe serial reads by this stop)"
-                      `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected over)) (json over)))
-       _ -> False)
-  check "expect's FIFO-control ceiling: 10 at boot stops, 15 at the route's MENU step and the stops recorded after it on that route"
-    (fifoCeilingFor "route-a" "boot" [] == 10 && fifoCeilingFor "route-a" "MENU" [] == 15
-      && fifoCeilingFor "route-a" "playback" [expected] == 15 && fifoCeilingFor "route-b" "playback" [expected] == 10)
+  -- (0x0064c5e0, the contaminated local `value`) by task 43, committed 7; counter `n`. 0xfff87351
+  -- is the Q-halt run's value: 0xfff84040 (channel 1's base) | 0x3311.
+  let fifoTrace value n = foldr (\(at, v) t -> setWord at v t) bodyTrace
+        [(slot6, 0x210), (slot6 + 4, 0x0397 + 1 * 0x10000 + 43 * 0x1000000), (slot6 + 8, 0x0064c5e0), (slot6 + 12, value), (0xbc, 7), (0x68f0, 7), (0x2940 + 4 * 435, n)]
+      fifoUnexpected d = [u | u <- maybe [] checkUnexpected (checked expected d), field "site" u == String "0x0397"]
+  fifoRuns <- forM [(0xfff87351, 1), (0xfff87351, 5000), (0x60003353, 1)] $ \(value, n) ->
+    decodeBytes ("fifo-" ++ hex8 value ++ "-" ++ show n) (contentWith 0x1500 (fifoTrace value n)) (const True)
+  let fifoAlerts d = [a | a <- array (field "alerts" (json d)), "FIFO-control" `isInfixOf` show a]
+      fifoHead n = "FIFO-control guard fired " ++ show (n :: Int) ++ " time(s), each storing stock's clean value; expected on a body session: many firings"
+        ++ " (emulator: about 1 per 7,200 stores; the panel link stores continuously); the ring keeps the first 8 records per core, the count continues; channel and caller not recorded"
+  check "the decoder reports the FIFO-control guard's count and, per kept firing, the task and the value, channel and caller not recorded"
+    (map (field "count" . field "fifo_control" . json) fifoRuns == map Number [1, 5000, 1]
+      && concatMap fifoAlerts (take 1 fifoRuns)
+           == [toJSON (fifoHead 1 ++ "; task 43 value 0xfff87351 (residue looks like channel 1 base 0xfff84040, inferred): stock's interrupt window on the body")]
+      && [map (`field` f) ["task", "value", "channel", "caller"] | d <- take 1 fifoRuns, f <- array (field "firings" (field "fifo_control" (json d)))]
+           == [[Number 43, String "0xfff87351", String "not recorded", String "not recorded"]]
+      && field "count" (field "fifo_control" bj) == Number 0 && null (fifoAlerts body))
+  check "a value whose upper bits match no channel base gets no channel reading"
+    (concatMap fifoAlerts (drop 2 fifoRuns)
+       == [toJSON (fifoHead 1 ++ "; task 43 value 0x60003353: stock's interrupt window on the body")])
+  check "0, 1 and 5,000 FIFO-control firings are all clean: never an unexpected site, never a count limit"
+    (all (\d -> null (fifoUnexpected d) && maybe False (not . guardUnexpected) (checked expected d)) (body : fifoRuns))
 
   -- The heap break against the emulator's, per named stop: image base 0x00aca400 (the fixed body
   -- at 0x00aca420 less its 32-byte record), the emulator's break 0x00a00000 at route stop menu.
