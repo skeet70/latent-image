@@ -20,6 +20,10 @@ module Replacement.SessionConditions
   , loadPasses
   , decodePass
   , passMet
+  , overrideCells
+  , overrideArmed
+  , faultLogCells
+  , faultLogEnabled
   , bootEndReminder
   ) where
 
@@ -118,9 +122,39 @@ planWindows table =
     : [ Window (imageAddress table n + fromIntegral low) (high - low + 1)
           ("profile image " ++ show n ++ " bytes 0x" ++ showHex low "" ++ "..0x" ++ showHex high "" ++ ": " ++ names)
       | n <- [0, 1 :: Int] ]
+    ++ [ Window address bytes purpose | (address, bytes, purpose) <- overrideCells ++ faultLogCells ]
   where
     (low, high) = span' table
     names = intercalate "; " [settingName s ++ " (0x" ++ showHex (settingId s) "" ++ ")" | s <- tableSettings table]
+
+-- | The cells FUN_00d0bf78 (x70view c44204c8c1 `app/ui/machines/tu_00d0b9d0.c:206`, exact) reads to
+-- arm the auto-power-off timer: with byte 0x96b465 == 1 it arms nothing; otherwise, when word
+-- 0x956b8c == 1 and word 0x9500ec == 3, it arms the 30 s delay (byte 0x96b4f6 s) whatever AUTO
+-- POWER OFF holds (C1Writers writers.md, AUTO POWER OFF).
+overrideCells :: [(Word32, Int, String)]
+overrideCells =
+  [ (0x00956b8c, 4, "auto-power-off override: ui_input_settings +0x354 (armed at 1)")
+  , (0x009500ec, 4, "auto-power-off override: frame_policy +0xbb6c (armed at 3)")
+  , (0x0096b465, 1, "auto-power-off skip: xm1_ui_delay_state +0x65 (no timer at 1)")
+  ]
+
+-- | The cells deciding whether stock's fault log writer 0xed468c writes the operation log to NAND
+-- (through 0x6fb7c8, the lock's site 0x0389) on a type 1-4 fault, prefetch and data aborts
+-- included (TerminalEvents, run 20261210T041818Z-te-c1-cfg266).
+-- - 0xed45f8(type) returns bit 0 of configuration item 0x266, which `read_cfgdata_byte` 0x69f8fc
+--   reads at [*0x96ca50 + 0x266].
+-- - The writer runs only while latch word 0x4167780c reads 0, and sets it to 1 just before writing.
+-- The item's window assumes the base pointer 0x41acd800 that every v3 run reads; another base
+-- needs a re-read at the new base + 0x264.
+faultLogCells :: [(Word32, Int, String)]
+faultLogCells =
+  [ (0x0096ca50, 4, "operation log on fault: configuration base pointer (expected 0x41acd800)")
+  , (faultLogBase + 0x264, 4, "operation log on fault: configuration bytes 0x264..0x267 (byte 2 = item 0x266, bit 0 = log on type 1-4 faults)")
+  , (0x4167780c, 4, "operation log on fault: latch (0 = not yet written this boot)")
+  ]
+
+faultLogBase :: Word32
+faultLogBase = 0x41acd800
 
 imageAddress :: Table -> Int -> Word32
 imageAddress table n = imagesBase table + imagesStride table * fromIntegral n
@@ -164,15 +198,37 @@ data Outcome = Outcome
   , outcomeImage :: Int
   , outcomeRows :: [(Setting, Word8, Int, Int, Either String ValueName, Bool)]
     -- ^ setting, active byte, active value, other image's value, its name, whether it is as required
+  , outcomeOverride :: (Word32, Word32, Word32)  -- ^ the three override cells, in `overrideCells` order
+  , outcomeFaultLog :: (Word32, Word32, Word32)  -- ^ base pointer, bytes 0x264..0x267, latch (`faultLogCells`)
   } deriving (Show)
 
+-- | Whether FUN_00d0bf78 would arm its 30 s auto-power-off delay regardless of the setting.
+overrideArmed :: Outcome -> Bool
+overrideArmed outcome = case outcomeOverride outcome of
+  (input, mode, skip) -> input == 1 && mode == 3 && skip /= 1
+
+-- | Whether the fault log writer would write on a type 1-4 fault: item 0x266 bit 0 set and the
+-- latch clear. `Left` names the base to re-read at when the pointer is not the expected one.
+faultLogEnabled :: Outcome -> Either Word32 Bool
+faultLogEnabled outcome = case outcomeFaultLog outcome of
+  (base, bytes, latch)
+    | base /= faultLogBase -> Left base
+    | otherwise -> Right ((bytes `shiftR` 16) .&. 1 == 1 && latch == 0)
+
 decodePass :: Table -> Pass -> Outcome
-decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table))
+decodePass table (Pass windows) = Outcome selector active (map row (tableSettings table)) override faultLog
   where
-    (selectorBytes, images) = case windows of
-      s : rest -> (s, rest)
-      [] -> (B.empty, [])
-    selector = sum [fromIntegral (B.index selectorBytes i) `shiftL` (8 * i) | i <- [0 .. 3]]
+    (selectorBytes, images, cells) = case windows of
+      s : i0 : i1 : rest -> (s, [i0, i1], rest)
+      _ -> (B.empty, [], [])
+    word bytes = sum [fromIntegral (B.index bytes i) `shiftL` (8 * i) | i <- [0 .. B.length bytes - 1]] :: Word32
+    selector = word selectorBytes
+    override = case cells of
+      input : mode : skip : _ -> (word input, word mode, word skip)
+      _ -> (0, 0, 0)
+    faultLog = case drop 3 cells of
+      [base, bytes, latch] -> (word base, word bytes, word latch)
+      _ -> (0, 0, 0)
     active = if selector == selectorImage0 table then 0 else 1
     (low, _) = span' table
     byteIn n s = B.index (images !! n) (settingByte s - low)

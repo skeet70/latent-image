@@ -347,6 +347,9 @@ pub const fn issuer_command(op: u8) -> u32 {
 /// session's storage untrusted (`xm1_trace::storage_untrusted`): a program or erase reached the
 /// device boundary past every request guard.
 pub fn refuse_at(index: usize, frame: &Frame, memory: &mut dyn Memory, sink: &mut dyn Sink) -> i32 {
+    // Each trampoline passes a literal its `symbol_is` assertion ties to `ENTRIES`. The clamp only
+    // lets the compiler drop the bounds checks, so no panic path hangs off the 480-byte guard stack.
+    let index = if index < ENTRIES.len() { index } else { ENTRIES.len() - 1 };
     let refusal = REFUSALS[index];
     // Loaded from the table at run time, so no code literal pool holds a writer entry.
     let address = core::hint::black_box(&XM1_C1_GUARD_ADDRESSES)[index];
