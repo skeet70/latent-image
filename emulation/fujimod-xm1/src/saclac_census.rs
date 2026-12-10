@@ -30,7 +30,7 @@ mod time_interface;
 
 const CONTEXT_HIT_LIMIT: usize = 500_000;
 
-const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial [--steps STEPS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] [--sd-card-image CARD] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
+const USAGE: &str = "saclac-census --run RUN --update STOCK_DAT --boot-rom ROM --sites SITES --scenario prepare-boot|cold-boot|menu-route|half-press|shoot-without-lens|capture|playback|mode-dial|session [--steps STEPS] [--session ACTIONS] [--checkpoints ROOT] [--start reset|post-boot] [--stimulus-ticks SCHEDULE | --route-anchor ANCHORED_SCHEDULE [--cycle-route CYCLE_ROUTE]] [--context-interface CONTRACT] [--preparation-ticks BOOT_SCHEDULE] [--diagnostic DIAGNOSTIC] [--committed-nand NAND] [--sd-ram-image SD_IMAGE_DIR --installed-dat DAT] [--idle INSTRUCTIONS] [--sd-card-image CARD] --output NEW_DIR | saclac-census schedule CENSUS_JSON SCHEDULE_JSON";
 const SITE_LABEL: &str = "saclac-site";
 const SITE_LIMIT: usize = 4096;
 const CONTEXT_LIMIT: usize = 1024;
@@ -80,6 +80,12 @@ const LENS_ROW: u32 = 20;
 const LENS_SETTING: u32 = 0xa3;
 /// Cursor of SHOOT WITHOUT LENS ON.
 const LENS_ON_CURSOR: u32 = 0;
+/// Board ticks of one session idle second: xm1-halt-read-e2e's `idle:N` settles 1000 ms N times at its
+/// 12,000 board ticks per millisecond.
+const SESSION_SECOND_TICKS: u64 = 1_000 * 12_000;
+/// The bridge key's GPIO pulse (ram_push.rs `GPIO_PULSE`), which xm1-halt-read-e2e's `play` and
+/// `half-press` use under the default key timing.
+const SESSION_GPIO_PULSE: KeyPulse = KeyPulse::instructions(8_000_000, 8_000_000);
 
 fn require(condition: bool, message: &str) -> Result<(), String> {
     if condition { Ok(()) } else { Err(message.into()) }
@@ -406,7 +412,7 @@ impl Key {
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
-enum Scenario { PrepareBoot, ColdBoot, MenuRoute, HalfPress, ShootWithoutLens, Capture, Playback, ModeDial }
+enum Scenario { PrepareBoot, ColdBoot, MenuRoute, HalfPress, ShootWithoutLens, Capture, Playback, ModeDial, Session }
 
 #[derive(Debug, Deserialize)]
 struct Trajectory { before_unload: Vec<TrajectoryPhase> }
@@ -438,6 +444,34 @@ impl From<StepShape> for Step {
     }
 }
 
+/// One action of a one-boot session, in xm1-halt-read-e2e's words: a key or GPIO input pressed once,
+/// `idle:N` seconds of board ticks, or `stop:LABEL`, which records a milestone named LABEL.
+#[derive(Clone, Debug, Eq, PartialEq)]
+enum SessionAction { Press(Input), Idle(u64), Stop(String) }
+
+/// A session document, `{"actions": [WORD, ...]}`, with at least one stop and no label repeated.
+fn parse_session(bytes: &[u8]) -> Result<Vec<SessionAction>, String> {
+    #[derive(Deserialize)]
+    struct Document { actions: Vec<String> }
+    let Document { actions } = serde_json::from_slice(bytes).map_err(|error| format!("session: {error}"))?;
+    let mut labels = BTreeSet::new();
+    let actions = actions.into_iter().map(|word| {
+        if let Some(seconds) = word.strip_prefix("idle:") {
+            let seconds = seconds.parse::<u64>().ok().filter(|seconds| *seconds > 0)
+                .ok_or_else(|| format!("session: {word} is not a positive whole number of seconds"))?;
+            return Ok(SessionAction::Idle(seconds));
+        }
+        if let Some(label) = word.strip_prefix("stop:") {
+            require(!label.is_empty() && labels.insert(label.to_owned()), "session: a stop label is empty or repeated")?;
+            return Ok(SessionAction::Stop(label.to_owned()));
+        }
+        serde_json::from_value::<Input>(serde_json::Value::String(word.clone()))
+            .map(SessionAction::Press).map_err(|_| format!("session: {word} is not a key, GPIO input, idle or stop"))
+    }).collect::<Result<Vec<_>, String>>()?;
+    require(!labels.is_empty(), "session: no stop")?;
+    Ok(actions)
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 struct MenuTriple { menu: u32, setting: u32, cursor: u32 }
 
@@ -457,12 +491,14 @@ enum PressKind { HalfPress, FullPress, Play }
 enum Input { Key(Key), Gpio(PressKind) }
 
 /// What the census does to the guest at a schedule point.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case", tag = "action")]
 enum Stimulus {
     Press { input: Input },
     Release { input: Input },
     ModeDial { position: ModeDialPosition },
+    /// A session stop: the census records a milestone named `stop` here.
+    Mark { stop: String },
     /// The observation ends.
     End,
 }
@@ -1933,7 +1969,52 @@ impl<'a> Census<'a> {
         self.wait(machine, MODE_DIAL_SETTLE)
     }
 
-    fn scenario(&mut self, machine: &mut Machine, scenario: Scenario, trajectory: Vec<TrajectoryPhase>) -> Result<(), String> {
+    /// Runs a session's actions in order: each key or GPIO input is pressed once with the bridge key's
+    /// default pulse, each idle runs its seconds of board ticks, and each stop records a milestone.
+    fn session(&mut self, machine: &mut Machine, actions: Vec<SessionAction>) -> Result<(), String> {
+        self.phase = "session".into();
+        for action in actions {
+            match action {
+                SessionAction::Press(Input::Key(key)) => { self.pulse(machine, key, key.pulse())?; }
+                SessionAction::Press(Input::Gpio(kind)) => {
+                    let gpio = match kind {
+                        PressKind::HalfPress => machine.document.firmware.shutter(&machine.session, ShutterStage::Half)?,
+                        PressKind::FullPress => machine.document.firmware.shutter(&machine.session, ShutterStage::Full)?,
+                        PressKind::Play => machine.document.firmware.play(&machine.session)?,
+                    };
+                    self.press_row(machine, kind, gpio, SESSION_GPIO_PULSE)?;
+                }
+                SessionAction::Idle(seconds) => {
+                    let ticks = seconds.checked_mul(SESSION_SECOND_TICKS).ok_or("session idle overflows")?;
+                    self.idle_ticks(machine, ticks)?;
+                }
+                SessionAction::Stop(stop) => {
+                    self.reach(machine, Stimulus::Mark { stop: stop.clone() })?;
+                    let at = machine.instructions();
+                    let observed = Self::menu(machine)?;
+                    self.milestones.push(Milestone {
+                        phase: stop.clone(), pulse: None, expected: None, first: Some(at), reached: Some(at), observed, finished: at,
+                    });
+                    self.phase = stop;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Runs `ticks` board ticks on the instruction clock; on the board-tick clock the next point's
+    /// scheduled tick already places what follows.
+    fn idle_ticks(&mut self, machine: &mut Machine, ticks: u64) -> Result<(), String> {
+        match self.stimuli.clock() {
+            StimulusClock::Instructions => {
+                let end = machine.session.board.now().checked_add(ticks).ok_or("session idle overflows")?;
+                self.run_to(machine, Deadline::board_tick(end))
+            }
+            StimulusClock::BoardTicks => Ok(()),
+        }
+    }
+
+    fn scenario(&mut self, machine: &mut Machine, scenario: Scenario, trajectory: Vec<TrajectoryPhase>, session: Vec<SessionAction>) -> Result<(), String> {
         match scenario {
             Scenario::PrepareBoot => self.boot(machine, false),
             Scenario::ColdBoot => self.boot(machine, true),
@@ -1971,6 +2052,10 @@ impl<'a> Census<'a> {
             Scenario::ModeDial => {
                 self.boot(machine, false)?;
                 self.mode_dial(machine)
+            }
+            Scenario::Session => {
+                self.boot(machine, false)?;
+                self.session(machine, session)
             }
         }?;
         self.reach(machine, Stimulus::End)?;
@@ -2019,7 +2104,7 @@ fn arguments() -> Result<BTreeMap<String, PathBuf>, String> {
     while let Some(flag) = arguments.next() {
         let name = flag.to_str().ok_or(USAGE)?.to_owned();
         let value = arguments.next().ok_or(USAGE)?;
-        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat", "--idle", "--sd-card-image"].contains(&name.as_str()), USAGE)?;
+        require(REQUIRED.contains(&name.as_str()) || ["--steps", "--session", "--checkpoints", "--start", "--stimulus-ticks", "--preparation-ticks", "--context-interface", "--route-anchor", "--cycle-route", "--diagnostic", "--committed-nand", "--sd-ram-image", "--installed-dat", "--idle", "--sd-card-image"].contains(&name.as_str()), USAGE)?;
         require(paths.insert(name, PathBuf::from(value)).is_none(), USAGE)?;
     }
     for name in REQUIRED {
@@ -2044,6 +2129,7 @@ fn parse_scenario(text: &str) -> Result<Scenario, String> {
         "capture" => Scenario::Capture,
         "playback" => Scenario::Playback,
         "mode-dial" => Scenario::ModeDial,
+        "session" => Scenario::Session,
         "movie" => return Err("movie: the fujimod-xm1 input API declares no movie key".into()),
         _ => return Err(format!("{text}: unknown scenario")),
     })
@@ -2122,6 +2208,15 @@ fn drive() -> Result<(), String> {
         (_, None) => (Trajectory { before_unload: Vec::new() }, None),
     };
     let phases = trajectory.before_unload;
+    let (session_actions, session_binding) = match (scenario, paths.get("--session")) {
+        (Scenario::Session, Some(path)) => {
+            let (bytes, binding) = bound(path)?;
+            (parse_session(&bytes)?, Some(binding))
+        }
+        (Scenario::Session, None) => return Err("session needs --session".into()),
+        (_, Some(_)) => return Err("--session belongs to session only".into()),
+        (_, None) => (Vec::new(), None),
+    };
     let (anchor, mut schedule, schedule_binding) = match paths.get("--route-anchor").or_else(|| paths.get("--stimulus-ticks")) {
         Some(path) => {
             let (bytes, binding) = bound(path)?;
@@ -2338,7 +2433,7 @@ fn drive() -> Result<(), String> {
         }
         match cycle_deadline {
             Some(deadline) => census.cycle_half_press(&mut machine, deadline),
-            None => census.scenario(&mut machine, scenario, phases).and_then(|()| match idle {
+            None => census.scenario(&mut machine, scenario, phases, session_actions).and_then(|()| match idle {
                 Some(budget) => {
                     census.phase = "idle".into();
                     census.wait(&mut machine, budget)
@@ -2367,7 +2462,7 @@ fn drive() -> Result<(), String> {
     let sd_end = substitution.take().map(|open| open.finish(&machine, &output.join("sd-ram-image.json"))).transpose()
         .map_err(|error| format!("SD RAM image receipt: {error}"));
     let error = observed.err().or(interface_end.err()).or(ended.err()).or(context_error).or(task_stack_error).or(sd_end.err());
-    let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, schedule_binding,
+    let inputs = [Some(run_binding), Some(dat_binding), Some(rom_binding), Some(sites_binding), trajectory_binding, session_binding, schedule_binding,
         cycle_binding, preparation_binding, context_binding, diagnostic_binding, committed_binding, installed_binding, card_binding, Some(executable_binding)]
         .into_iter().flatten().collect();
     let report = Report {
@@ -2652,6 +2747,7 @@ mod tests {
             Stimulus::Release { input: Input::Key(Key::Fn) },
             Stimulus::Press { input: Input::Gpio(PressKind::HalfPress) },
             Stimulus::ModeDial { position: ModeDialPosition::M },
+            Stimulus::Mark { stop: "menu-2".into() },
             Stimulus::End,
         ];
         let section = serde_json::json!({
@@ -2663,13 +2759,14 @@ mod tests {
         });
         assert_eq!(section["points"][0]["stimulus"], serde_json::json!({"action": "press", "input": "down"}));
         assert_eq!(section["points"][2]["stimulus"], serde_json::json!({"action": "press", "input": "half-press"}));
-        assert_eq!(section["points"][4]["stimulus"], serde_json::json!({"action": "end"}));
+        assert_eq!(section["points"][4]["stimulus"], serde_json::json!({"action": "mark", "stop": "menu-2"}));
+        assert_eq!(section["points"][5]["stimulus"], serde_json::json!({"action": "end"}));
         let schedule = TickSchedule::<Stimulus>::parse(&serde_json::to_vec(&section).unwrap()).unwrap();
         let reparsed = serde_json::json!({"points": points.iter().enumerate().map(|(tick, stimulus)| serde_json::json!({
             "stimulus": stimulus, "tick": tick * 1_000,
         })).collect::<Vec<_>>()});
-        for stimulus in points {
-            assert_eq!(serde_json::from_value::<Stimulus>(serde_json::to_value(stimulus).unwrap()).unwrap(), stimulus);
+        for stimulus in &points {
+            assert_eq!(&serde_json::from_value::<Stimulus>(serde_json::to_value(stimulus).unwrap()).unwrap(), stimulus);
         }
         assert_eq!(schedule, TickSchedule::parse(&serde_json::to_vec(&reparsed).unwrap()).unwrap());
     }
@@ -2688,5 +2785,31 @@ mod tests {
         let ticks: Vec<_> = serde_json::to_value(&schedule).unwrap()["points"].as_array().unwrap().iter()
             .map(|point| point["tick"].as_u64().unwrap()).collect();
         assert_eq!(ticks, [0, 1_000, 721_000, 2_719_900, 9_719_900]);
+    }
+
+    #[test]
+    fn a_session_reads_halt_read_words_in_order() {
+        let actions = parse_session(br#"{"actions": ["idle:2", "stop:idle", "play", "right", "half-press", "menu", "down",
+            "back", "idle:1", "stop:menu"]}"#).unwrap();
+        assert_eq!(actions, [
+            SessionAction::Idle(2), SessionAction::Stop("idle".into()), SessionAction::Press(Input::Gpio(PressKind::Play)),
+            SessionAction::Press(Input::Key(Key::Right)), SessionAction::Press(Input::Gpio(PressKind::HalfPress)),
+            SessionAction::Press(Input::Key(Key::Menu)), SessionAction::Press(Input::Key(Key::Down)),
+            SessionAction::Press(Input::Key(Key::Back)), SessionAction::Idle(1), SessionAction::Stop("menu".into()),
+        ]);
+    }
+
+    #[test]
+    fn a_session_refuses_repeated_stops_bad_idles_unknown_words_and_no_stop() {
+        for document in [
+            r#"{"actions": ["stop:menu", "menu", "stop:menu"]}"#,
+            r#"{"actions": ["idle:0", "stop:idle"]}"#,
+            r#"{"actions": ["idle:x", "stop:idle"]}"#,
+            r#"{"actions": ["press-key:play", "stop:play"]}"#,
+            r#"{"actions": ["stop:", "menu"]}"#,
+            r#"{"actions": ["menu", "idle:1"]}"#,
+        ] {
+            assert!(parse_session(document.as_bytes()).is_err(), "{document}");
+        }
     }
 }
