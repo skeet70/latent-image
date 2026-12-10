@@ -53,10 +53,11 @@ data PoolRecord = PoolRecord { recordBuffer, recordState, recordWidth, recordHei
 -- counters were read (the read-ram journal's clock, ns), when the capture has a journal.
 -- `sampleRootCycles`: Root's cycle count read next to it, when the plan reads one (the C1 plan);
 -- `sampleCommits`: the display interrupts through the owned commit entries, both cores' counts
--- summed (wrapping), likewise.
+-- summed (wrapping), likewise. `sampleEmulatedClock`: the capture's transport kept an emulated
+-- session clock (an emulator capture), so its host times run slower than the board's.
 data LiveSample = LiveSample
   { samplePool :: Maybe [PoolRecord], sampleWindows :: [(String, Maybe B.ByteString)], sampleTick :: Maybe Integer
-  , sampleRootCycles, sampleCommits :: Maybe Word32 }
+  , sampleRootCycles, sampleCommits :: Maybe Word32, sampleEmulatedClock :: Bool }
 
 data PoolState = Hold Int | Rotate | Unrecognised
   deriving (Eq, Show)
@@ -66,7 +67,7 @@ word32At bytes offset = foldr (\i acc -> acc `shiftL` 8 .|. fromIntegral (B.inde
 
 -- | The sample from each window's bytes by name, read at `tick`; no Root cycle or commit count.
 liveSample :: Maybe Integer -> (String -> Maybe B.ByteString) -> LiveSample
-liveSample tick bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows] tick Nothing Nothing
+liveSample tick bytesOf = LiveSample pool [(liveName w, bytesOf (liveName w)) | w <- liveViewWindows] tick Nothing Nothing False
   where
     pool = bytesOf "pool" >>= \b -> if B.length b < 7 * 0x18 then Nothing else Just
       [ PoolRecord (at 0) (at 4) (at 8) (at 0xc) (at 0x10) (at 0x14) | r <- [0 .. 6], let at o = word32At b (r * 0x18 + o) ]
@@ -169,7 +170,9 @@ framePeriodModels =
 -- | The live-view frame rate from `before` to `after`: the refills (blk+0x444c, one per frame
 -- refilled; wrapping at 2^32) over the host time between the reads (the read-ram journal's ns),
 -- the frame period that implies in 12 MHz board ticks, and which model's period it matches
--- (within 10%). Nothing without both reads' counters and a later second read.
+-- (within 10%). Host time is the board's time only on the body: when either read comes from a
+-- transport with an emulated session clock, the line says so and judges no model. Nothing
+-- without both reads' counters and a later second read.
 frameRateText :: LiveSample -> LiveSample -> Maybe String
 frameRateText before after = do
   t0 <- sampleTick before
@@ -180,9 +183,12 @@ frameRateText before after = do
       frames = toInteger (r1 - r0)
       period = (boardHz * ns + frames * 500000000) `div` (frames * 1000000000)
       matched = [what | frames > 0, (model, what) <- framePeriodModels, 10 * abs (period - model) <= model]
-      verdict = case matched of
-        what : _ -> "matches " ++ what ++ ", not " ++ intercalate ", " [other | (_, other) <- framePeriodModels, other /= what]
-        [] -> "matches neither " ++ intercalate " nor " (map snd framePeriodModels)
+      verdict
+        | sampleEmulatedClock before || sampleEmulatedClock after =
+            "host time: valid on the body only; this capture's transport kept an emulated session clock and emulation runs slower than real time, so neither model is judged"
+        | otherwise = case matched of
+            what : _ -> "matches " ++ what ++ ", not " ++ intercalate ", " [other | (_, other) <- framePeriodModels, other /= what]
+            [] -> "matches neither " ++ intercalate " nor " (map snd framePeriodModels)
   if ns <= 0 then Nothing else Just
     ( "live-view frame rate: " ++ hundredths ((frames * 100000000000 + ns `div` 2) `div` ns) ++ " fps (\916refills " ++ show frames ++ " over " ++ seconds ns ++ "; "
         ++ (if frames == 0 then "no frame refilled, so no frame period" else "implies a frame period of " ++ show period ++ " board ticks at 12 MHz")
@@ -241,5 +247,5 @@ liveSampleJson sample = object
   , "words" .= object
       [ K.fromString name .= fmap (\b -> [hex8 (word32At b o) | o <- [0, 4 .. B.length b - 4]]) bytes | (name, bytes) <- sampleWindows sample, name /= "pool" ]
   , "refills" .= (fst <$> counters sample), "completions" .= (snd <$> counters sample), "completion_lag" .= completionLag sample
-  , "tick_ns" .= sampleTick sample, "root_cycles" .= sampleRootCycles sample, "scanout_commits" .= sampleCommits sample
+  , "tick_ns" .= sampleTick sample, "emulated_session_clock" .= sampleEmulatedClock sample, "root_cycles" .= sampleRootCycles sample, "scanout_commits" .= sampleCommits sample
   , "text" .= sampleText sample ]

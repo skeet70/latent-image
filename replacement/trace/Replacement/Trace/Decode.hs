@@ -57,7 +57,9 @@ liveViewPasses :: [(Int, Word32, Int, String)] -> FilePath -> IO [LiveSample]
 liveViewPasses plan directory = do
   let journalPath = directory </> "journal.v1"
   journal <- doesFileExist journalPath
-  records <- if journal then mapMaybe (ramRead . C.unpack) . C.lines <$> B.readFile journalPath else pure []
+  journalLines <- if journal then map C.unpack . C.lines <$> B.readFile journalPath else pure []
+  let records = mapMaybe ramRead journalLines
+      emulated = emulatedSessionClock journalLines
   let present = [w | w <- liveViewWindows, any (\(_, a, n, _) -> a == liveAddress w && n == liveBytes w) plan]
       tickOf pass = listToMaybe [t | r <- records, ramPass r == pass, w <- present, liveName w == "reserve", ramAddress r == liveAddress w, Just t <- [ramTick r]]
       go pass = do
@@ -65,7 +67,7 @@ liveViewPasses plan directory = do
           let path = directory </> captureName pass (liveAddress w)
           exists <- doesFileExist path
           if exists then (\b -> [(liveName w, b)]) <$> B.readFile path else pure []
-        if null found then pure [] else (liveSample (tickOf pass) (`lookup` found) :) <$> go (pass + 1)
+        if null found then pure [] else ((liveSample (tickOf pass) (`lookup` found)) { sampleEmulatedClock = emulated } :) <$> go (pass + 1)
   go 0
 
 -- | A plan document matched to the plan generated from the symbols: the full window list, the
@@ -87,10 +89,27 @@ matchPlan symbols document = do
 
 -- | One pass of one capture directory: the windows it holds, keyed by full-plan index, and each
 -- one's `ram-read` time (the journal's clock, ns) when the directory has a journal.
-data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureTicks :: M.Map Int Integer, captureJournal :: Bool, captureNotes :: [String] }
+-- `captureEmulatedClock`: the journal's transport kept an emulated session clock.
+data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureTicks :: M.Map Int Integer, captureJournal :: Bool, captureNotes :: [String], captureEmulatedClock :: Bool }
 
 emptyCapture :: Capture
-emptyCapture = Capture M.empty M.empty False []
+emptyCapture = Capture M.empty M.empty False [] False
+
+-- | Whether a `read-ram` journal's session clock is emulated: its `pass-start` notes give the
+-- session clock (`clock-ns`), which on the body is the host's monotonic clock the journal stamps
+-- every line with, so the two agree within microseconds; an emulator transport's session clock
+-- starts at 1 s and advances 1 us per reading (emulation/EmulatorUsb.hs `emulatedClock`,
+-- Xm1KeyPressE2E.hs `guestClock`), far from the host's.
+emulatedSessionClock :: [String] -> Bool
+emulatedSessionClock = any emulated
+  where
+    emulated line = case reads line :: [((Int, String, String, String, String), String)] of
+      [((1, _, tick, "pass-start", body), _)] -> case (readInteger tick, mapMaybe (stripPrefix "clock-ns=") (splitFields body)) of
+        (Just host, clock : _) | Just session <- readInteger clock -> abs (host - session) > 1000000000
+        _ -> False
+      _ -> False
+    readInteger s = case reads s of [(n, "")] -> Just (n :: Integer); _ -> Nothing
+    splitFields s = case break (== ';') s of (a, _ : rest) -> a : splitFields rest; (a, []) -> [a]
 
 -- | One attach's `read-ram` output directory and its plan.
 data Source = Source { sourceDirectory :: FilePath, sourceMatch :: PlanMatch, sourcePasses :: M.Map Int Capture }
@@ -106,7 +125,9 @@ readSource directory match = do
   journal <- doesFileExist journalPath
   passes <- if journal
     then do
-      records <- mapMaybe (ramRead . C.unpack) . C.lines <$> B.readFile journalPath
+      journalLines <- map C.unpack . C.lines <$> B.readFile journalPath
+      let records = mapMaybe ramRead journalLines
+          emulated = emulatedSessionClock journalLines
       forM (sort (nub (map ramPass records))) $ \pass -> do
         found <- forM [r | r <- records, ramPass r == pass] $ \r -> case M.lookup (ramIndex r) byPosition of
           Just w | windowAddress w == ramAddress r && windowBytes w == ramLength r -> do
@@ -118,7 +139,7 @@ readSource directory match = do
                 then Right (windowIndex w, bytes, ramTick r)
                 else Left ("window " ++ show (ramIndex r) ++ " differs from its journal record")
           _ -> pure (Left ("journal record " ++ show (ramIndex r) ++ " is not a window of this plan"))
-        pure (pass, Capture (M.fromList [(i, b) | Right (i, b, _) <- found]) (M.fromList [(i, t) | Right (i, _, Just t) <- found]) True [e | Left e <- found])
+        pure (pass, Capture (M.fromList [(i, b) | Right (i, b, _) <- found]) (M.fromList [(i, t) | Right (i, _, Just t) <- found]) True [e | Left e <- found] emulated)
     else probe given 0
   pure (Source directory match (M.fromList passes))
   where
@@ -133,7 +154,7 @@ readSource directory match = do
               pure (if B.length bytes == windowBytes w then Just (windowIndex w, bytes) else Nothing)
           case catMaybes found of
             [] -> pure []
-            windows -> ((pass, Capture (M.fromList windows) M.empty False ["no journal.v1: windows taken from files by name and length"]) :) <$> probe given (pass + 1)
+            windows -> ((pass, Capture (M.fromList windows) M.empty False ["no journal.v1: windows taken from files by name and length"] False) :) <$> probe given (pass + 1)
 
 data RamRead = RamRead { ramPass, ramIndex :: Int, ramAddress :: Word32, ramLength :: Int, ramSha :: String, ramTick :: Maybe Integer }
 
@@ -411,7 +432,7 @@ decodeSources resolution symbols image windows pass sources = do
       windowSource = M.fromList
         [ (windowIndex w, found)
         | w <- windows, Just found <- [listToMaybe (reverse [(k, b) | (k, s) <- numbered, Just b <- [M.lookup (windowIndex w) (captureWindows (chosen s))]])] ]
-      merged = Capture (M.map snd windowSource) M.empty True []
+      merged = Capture (M.map snd windowSource) M.empty True [] False
       captured = capturedIn windows merged
       whole = wholeIn windows merged
       missing = [w | w <- windows, not (M.member (windowIndex w) windowSource)]
@@ -608,7 +629,8 @@ decodeSources resolution symbols image windows pass sources = do
         (listToMaybe [t | w <- windows, windowRole w == LiveView sample "reserve", Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
         (\name -> wholeIn windows c (LiveView sample name)))
         { sampleRootCycles = lastWord (wholeIn windows c (RootCycles sample))
-        , sampleCommits = sum <$> mapM (\core -> lastWord (wholeIn windows c (ScanoutCommits sample core))) [0 .. coreCount - 1] }
+        , sampleCommits = sum <$> mapM (\core -> lastWord (wholeIn windows c (ScanoutCommits sample core))) [0 .. coreCount - 1]
+        , sampleEmulatedClock = captureEmulatedClock c }
       lastWord bytes = (\b -> word32At b (B.length b - 4)) <$> mfilter ((>= 4) . B.length) bytes
       liveStops = [(k, liveIn (chosen s) 0, liveIn (chosen s) 1) | (k, s) <- numbered]
       liveRead sample = isJust (samplePool sample)

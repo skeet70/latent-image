@@ -529,10 +529,13 @@ main = do
     B.writeFile (lw1rDir </> captureName pass 0x016fed28) pool
     B.writeFile (lw1rDir </> captureName pass 0x0096bb9c) (le32 shadowWord)
     B.writeFile (lw1rDir </> captureName pass 0x01703080) (le32 refills <> le32 completions)
-  -- The transport's journal times the counter window: 0.5 s between the passes.
-  B.writeFile (lw1rDir </> "journal.v1") (C.pack (unlines
-    [ show (1 :: Int, "camera" :: String, show tick, "ram-read" :: String, "pass=" ++ show pass ++ ";index=5;address=0x01703080;length=8;purpose=reserve;sha256=00")
-    | (pass, tick) <- [(0 :: Int, 1000000000 :: Integer), (1, 1500000000)] ]))
+  -- The transport's journal times the counter window: 0.5 s between the passes; as on the body,
+  -- each pass-start's session clock is the host clock the journal stamps.
+  let lw1rJournal base sessionClock = C.pack (unlines (concat
+        [ [ show (1 :: Int, "camera" :: String, show tick, "pass-start" :: String, "pass=" ++ show pass ++ ";clock-ns=" ++ show (sessionClock pass tick))
+          , show (1 :: Int, "camera" :: String, show (tick + 1000), "ram-read" :: String, "pass=" ++ show pass ++ ";index=5;address=0x01703080;length=8;purpose=reserve;sha256=00") ]
+        | (pass, tick) <- [(0 :: Int, base :: Integer), (1, base + 500000000)] ]))
+  B.writeFile (lw1rDir </> "journal.v1") (lw1rJournal 1000000000 (\_ tick -> tick))
   lastOrder <- liveViewPasses (asPlan (lensRows ++ liveRows)) lw1rDir
   earlyOrder <- liveViewPasses (asPlan (take 3 lensRows ++ liveRows ++ drop 3 lensRows)) lw1rDir
   check "an LW1R capture's live-view windows are found by address: first or last in the plan, the same passes"
@@ -541,6 +544,20 @@ main = do
     (case earlyOrder of
        [p0, p1] -> lagText Nothing p0 == "completion lag 2" && lagText (Just p0) p1 == "completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
          && frameRateText p0 p1 == Just ("live-view frame rate: 80.00 fps (\916refills 40 over 0.50 s; implies a frame period of 150000 board ticks at 12 MHz): " ++ neither)
+       _ -> False)
+  -- The same capture through an emulator transport: its session clock starts at 1 s and advances
+  -- 1 us per reading (EmulatorUsb `emulatedClock`) while the journal's host clock runs on.
+  let emulatedDir = scratch </> "lw1r-emulated"
+  createDirectoryIfMissing True (emulatedDir </> "ram")
+  forM_ [0 :: Int, 1] $ \pass -> forM_ [0x016fed28, 0x0096bb9c, 0x01703080] $ \address ->
+    B.readFile (lw1rDir </> captureName pass address) >>= B.writeFile (emulatedDir </> captureName pass address)
+  B.writeFile (emulatedDir </> "journal.v1") (lw1rJournal 746430501025716 (\pass _ -> 1000057000 + 1000 * toInteger pass))
+  emulatedPasses <- liveViewPasses (asPlan (lensRows ++ liveRows)) emulatedDir
+  check "a capture whose journal shows an emulated session clock labels its frame rate host time, valid on the body only, and judges no model"
+    (case emulatedPasses of
+       [p0, p1] -> frameRateText p0 p1 == Just ("live-view frame rate: 80.00 fps (\916refills 40 over 0.50 s; implies a frame period of 150000 board ticks at 12 MHz): "
+                     ++ "host time: valid on the body only; this capture's transport kept an emulated session clock and emulation runs slower than real time, so neither model is judged")
+         && all sampleEmulatedClock emulatedPasses && not (any sampleEmulatedClock earlyOrder)
        _ -> False)
   -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no
   -- trace panic record: the plan reads it after the terminal mark, every resume plan too.
@@ -614,11 +631,35 @@ main = do
       && isLeft (selectExpected "playback" Nothing [expected]))
   check "a read that fired only the expected sites is clean"
     (fmap (\c -> (guardUnexpected c, length (checkOver c), length (checkQuiet c))) (checked expected body) == Just (False, 0, 0)
-      && field "verdict" (field "expected_guards" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected body)) bj)) == String "clean")
+      && field "verdict" (field "expected_guards" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] [] []) id (checked expected body)) bj)) == String "clean")
   check "a site firing more often than expected is reported with both counts and is not unexpected"
     (let fewer = expected { expectedSites = [s { siteCount = if siteName s == "0x0385" then 5 else siteCount s } | s <- expectedSites expected] }
      in fmap (\c -> (guardUnexpected c, [map (`field` o) ["site", "count", "expected_count"] | o <- checkOver c])) (checked fewer body)
           == Just (False, [[String "0x0385", Number 12, Number 5]]))
+  -- Two scenario inputs after playback: the charger's charge done (the body's decode: 0x0385
+  -- fired 12 times) and not done (0x0385 20 times, and 0x0396 4 times), merged per site.
+  let withCount name n e = e { expectedSites = [s { siteCount = if siteName s == name then n else siteCount s } | s <- expectedSites e] }
+      notDone = (withCount "0x0385" 20 expected) { expectedSites = expectedSites (withCount "0x0385" 20 expected) ++ [ExpectedSite 0 "0x0396" False 4 []], expectedHeapBreak = Just 0x00a01000 }
+      labelled = mergeLabelled "charge-not-done" notDone (mergeLabelled "charge-done" expected [expected { expectedRoute = "route-b" }])
+      allowedOf entries name = [(siteCount s, siteAllowed s) | e <- entries, expectedRoute e == "route-a", s <- expectedSites e, siteName s == name]
+      matchLines e d = maybe [] (map fst . checkMatches) (checked e d)
+  check "expect merges labelled captures into per-site allowed counts, 0 where an input did not fire a site, replacing only the same label"
+    (allowedOf labelled "0x0385" == [(20, [("charge-done", 12), ("charge-not-done", 20)])]
+      && allowedOf labelled "0x0396" == [(4, [("charge-done", 0), ("charge-not-done", 4)])]
+      && allowedOf labelled "0x0390" == [(1, [("charge-done", 1), ("charge-not-done", 1)])]
+      && [(expectedHeapBreak e, map fst (expectedLabels e)) | e <- labelled, expectedRoute e == "route-a"] == [(Just 0x00a01000, ["charge-done", "charge-not-done"])]
+      && map expectedRoute labelled == ["route-b", "route-a"]
+      && allowedOf (mergeLabelled "charge-done" (withCount "0x0385" 10 expected) labelled) "0x0385" == [(20, [("charge-not-done", 20), ("charge-done", 10)])]
+      && parseExpected (renderExpected labelled) == Right labelled
+      && allowedOf (mergeLabelled "charge-done" expected [notDone]) "0x0396" == [])
+  check "decode --expected accepts any allowed count and names the scenario input it matched"
+    (let routeA = last labelled
+         otherCounts = last (mergeLabelled "charge-not-done" (withCount "0x0385" 20 expected) (mergeLabelled "charge-done" (withCount "0x0385" 10 expected) []))
+     in fmap (\c -> (guardUnexpected c, length (checkOver c))) (checked routeA body) == Just (False, 0)
+          && matchLines routeA body == ["site 0x0385 on core 0 12: matches charge-done", "site 0x0396 on core 0 0: matches charge-done"]
+          && matchLines otherCounts body == ["site 0x0385 on core 0 12: matches no scenario input (allowed 10 charge-done, 20 charge-not-done)"]
+          && [field "matches" m | m <- array (field "scenario_matches" (field "expected_guards" (withGuardCheck "e.json" routeA (maybe (GuardCheck [] [] [] []) id (checked routeA body)) bj)))]
+               == [toJSON ["charge-done" :: String], toJSON ["charge-done" :: String]])
   -- One extra site: core 0's refusal slot 6 holds a persist refusal at 0x0391, committed 7.
   let slot6 = 0x6900 + 6 * 16
       extraTrace = foldr (\(at, v) t -> setWord at v t) bodyTrace
@@ -628,7 +669,7 @@ main = do
     (map what (unexpectedOf expected extra) == [[String "site", Number 0, String "0x0391", Number 1, Null]]
       && [length (array (field "records" u)) | u <- unexpectedOf expected extra] == [1]
       && maybe False guardUnexpected (checked expected extra)
-      && let out = withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected extra)) (json extra)
+      && let out = withGuardCheck "e.json" expected (maybe (GuardCheck [] [] [] []) id (checked expected extra)) (json extra)
          in field "verdict" (field "expected_guards" out) == String "unexpected"
               && String "UNEXPECTED at stop menu: site 0x0391 on core 0 fired 1 time(s)" `elem` array (field "alerts" out))
   check "a full refusal area is UNEXPECTED even when every site is expected"
@@ -640,7 +681,7 @@ main = do
         == [[String "rejected", Number 1, Number 2, Number 0, Number 0]]
       && maybe False guardUnexpected (checked expected rejectedBody)
       && String "UNEXPECTED at stop menu: core 1 rejected 2 normal-operation call(s) for out-of-range arguments (expected 0), first at capture 0"
-           `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected rejectedBody)) (json rejectedBody)))
+           `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] [] []) id (checked expected rejectedBody)) (json rejectedBody)))
       && fmap (\c -> null [() | u <- checkUnexpected c, field "what" u == String "rejected"]) (checked expected body) == Just True)
   -- The FIFO-control guard 0x0397 (counter 435): core 0's refusal slot 6 holds its RetainedEnter
   -- (0x0064c5e0, the contaminated local `value`) by task 43, committed 7; counter `n`. 0xfff87351

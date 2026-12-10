@@ -26,8 +26,9 @@ usage = unlines
   , "  captures are one boot's attaches (stops) in order; each stop decodes on its own under stops, and each merged window comes from the latest stop holding it"
   , "  --expected: the route stop each capture is, one name for the latest capture or one per capture in order: the refusal sites that fired (latest) are checked against the latest name's set, and each named capture's heap break against its stop's"
   , "  exit status 3 when the unit halted or panicked or a CPU exception was recorded at any stop (C1 HALTED / C1 PANIC / CPU EXCEPTION lines first, then the operator's instruction), or anything UNEXPECTED is present (a site outside the expected set, a full refusal area, a core's trace rejected count above the expected 0 at any capture, a heap break more than 0x1000 above the emulator's, task 1's stack low end touched); the FIFO-control guard 0x0397 is optional with no count limit"
-  , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON"
+  , "trace-tool expect DECODED_JSON ROUTE STOP OUT_EXPECTED_JSON [--label SCENARIO_INPUT]"
   , "  the refusal sites a decoded emulator capture fired per core (the FIFO-control guard 0x0397 apart), with counts, its heap break and rejected 0, as route ROUTE stop STOP; added to OUT if it exists (replacing that route and stop); warns when the emulator capture itself rejected calls"
+  , "  --label: the capture is of one scenario input the body's state leaves open (e.g. charge-done, charge-not-done): it is merged into that route and stop's labelled entry, replacing only this label's counts, so each site allows its count under every label and decode --expected names the label a body count matches"
   , "trace-tool compare EMULATOR_JSON BODY_JSON OUT_JSON"
   , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
   , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow"
@@ -97,13 +98,18 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
     heapUnexpected <- case checked of
       Just (_, check, heap) -> do
         putStrLn ("expected guards: " ++ show (length (checkUnexpected check)) ++ " unexpected, " ++ show (length (checkOver check)) ++ " over expected")
+        mapM_ (putStrLn . ("expected guards: " ++) . fst) (checkMatches check)
         mapM_ putStrLn [a | Just a <- map heapRowAlert heap]
         pure (any (maybe False (const True) . heapRowAlert) heap)
       Nothing -> pure False
     when (decodedUnexpected decoded) (putStrLn "task 1's stack low end: touched (UNEXPECTED)")
     when (not (null (decodedTerminal decoded)) || decodedUnexpected decoded || heapUnexpected || maybe False (\(_, check, _) -> guardUnexpected check) checked)
       (exitWith (ExitFailure 3))
-  ["expect", decodedPath, route, stop, out] -> do
+  "expect" : decodedPath : route : stop : out : options -> do
+    label <- case options of
+      [] -> pure Nothing
+      ["--label", name] | not (null name) -> pure (Just name)
+      _ -> die usage
     decoded <- B.readFile decodedPath >>= either (die . ((decodedPath ++ ": ") ++)) pure . eitherDecodeStrict'
     entry <- either (die . ((decodedPath ++ ": ") ++)) pure (expectFrom route stop decoded)
     rejected <- either (die . ((decodedPath ++ ": ") ++)) pure (rejectedCalls decoded)
@@ -111,8 +117,8 @@ main = hSetEncoding stdout utf8 >> getArgs >>= \case
       ++ " normal-operation call(s) at capture " ++ show k ++ "; the expected value stays 0")) [r | r@(_, _, n) <- rejected, n > 0]
     exists <- doesFileExist out
     entries <- if exists then B.readFile out >>= either (die . ((out ++ ": ") ++)) pure . parseExpected else pure []
-    B.writeFile out (renderExpected (mergeExpected entry entries))
-    putStrLn ("expect: route " ++ route ++ " stop " ++ stop ++ ", " ++ show (length (expectedSites entry)) ++ " site(s) fired")
+    B.writeFile out (renderExpected (maybe mergeExpected mergeLabelled label entry entries))
+    putStrLn ("expect: route " ++ route ++ " stop " ++ stop ++ maybe "" (" scenario input " ++) label ++ ", " ++ show (length (expectedSites entry)) ++ " site(s) fired")
   ["compare", emulator, body, out] -> do
     let load path = B.readFile path >>= either (die . ((path ++ ": ") ++)) pure . eitherDecodeStrict'
     e <- load emulator
