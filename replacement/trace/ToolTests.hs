@@ -522,14 +522,20 @@ main = do
       (decodedUnexpected d && field "form" (stackOf d) == String "baseline" && field "baseline_stop" (stackOf d) == Number 0
         && [field "lowest_touched" s | s <- array (field "stops" (stackOf d))] == [Null, String "0x00a4b5e8"]
         && map show (stackAlerts d) == [show ("UNEXPECTED at stop 1 (" ++ (scratch </> "stack-base-2") ++ "): task 1's stack low end [0x00a4b200, 0x00a4b600) touched over [0x00a4b5e8, 0x00a4b5f0), lowest touched address 0x00a4b5e8, 2 word(s) changed since the first stop; full plan once, then battery removal")])
-  let filled = B.concat (replicate 256 (le32 0xd5d5d5d5))
-  filledClean <- decodeBytes "stack-fill-clean" (withStack filled (content emulatorTrace)) (const True)
-  filledTouched <- decodeBytes "stack-fill-touched" (withStack (stackWith 200 255 0x1234 filled) (content emulatorTrace)) (const True)
-  check "a fill at the first stop reports the lowest touched address outright"
-    (not (decodedUnexpected filledClean) && field "form" (stackOf filledClean) == String "fill" && null (stackAlerts filledClean)
-      && decodedUnexpected filledTouched && field "fill_word" (stackOf filledTouched) == String "0xd5d5d5d5"
+  let filled word = B.concat (replicate 256 (le32 word))
+  filledClean <- decodeBytes "stack-fill-clean" (withStack (filled 0x01010101) (content emulatorTrace)) (const True)
+  filledTouched <- decodeBytes "stack-fill-touched" (withStack (stackWith 200 255 0x1234 (filled 0x01010101)) (content emulatorTrace)) (const True)
+  detectedTouched <- decodeBytes "stack-detected-touched" (withStack (stackWith 240 255 0x1234 (filled 0xd5d5d5d5)) (content emulatorTrace)) (const True)
+  check "task 1's pinned fill 0x01010101 at the first stop reports the lowest touched address outright"
+    (not (decodedUnexpected filledClean) && field "form" (stackOf filledClean) == String "pinned-fill" && null (stackAlerts filledClean)
+      && decodedUnexpected filledTouched && field "form" (stackOf filledTouched) == String "pinned-fill"
+      && field "fill_word" (stackOf filledTouched) == String "0x01010101"
       && [field "lowest_touched" s | s <- array (field "stops" (stackOf filledTouched))] == [String "0x00a4b520"]
       && length (stackAlerts filledTouched) == 1)
+  check "another uniform fill at the first stop is detected, named as such, and reported the same way"
+    (decodedUnexpected detectedTouched && field "form" (stackOf detectedTouched) == String "detected-fill"
+      && field "fill_word" (stackOf detectedTouched) == String "0xd5d5d5d5"
+      && [field "lowest_touched" s | s <- array (field "stops" (stackOf detectedTouched))] == [String "0x00a4b5c0"])
 
   -- Compare, through the decoded JSON documents.
   let roundTrip d = either error id (eitherDecodeStrict' (L.toStrict (encode (json d)))) :: Run
