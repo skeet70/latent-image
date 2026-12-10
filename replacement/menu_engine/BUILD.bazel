@@ -152,7 +152,10 @@ xm1_rust_rlib(
         "-C",
         "llvm-args=-min-jump-table-entries=4096",
     ],
-    visibility = ["//replacement/saclac:__pkg__"],
+    visibility = [
+        "//replacement/render_adapter:__pkg__",
+        "//replacement/saclac:__pkg__",
+    ],
 )
 
 filegroup(
