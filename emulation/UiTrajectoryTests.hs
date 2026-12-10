@@ -226,6 +226,11 @@ main = do
           == Just (KeyPulse 8000000 6000000)
     , expect "a segment without a key pulse uses the bridge default" $
         fmap segmentKeyPulse (segmentOf (segmentDocument "")) == Just Nothing
+    , expect "a transport read decodes to its plan file and is absent by default" $
+        map (fmap segmentTransportRead . segmentOf . segmentDocument) [",\"transport_read\":\"/w/plan.json\"", ""]
+          == [Just (Just "/w/plan.json"), Just Nothing]
+    , expect "a transport read naming no plan file is refused" $
+        refused (segmentDocument ",\"transport_read\":\"\"")
     , expect "a zero key-pulse budget is refused" $
         refused (segmentDocument ",\"key_pulse\":{\"hold_instructions\":0,\"release_instructions\":8000000}")
     , expect "a segment key pulse pins its phase to an instruction hold" $

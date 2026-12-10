@@ -703,9 +703,11 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- `power_off` switches POWER OFF and runs to the stock terminal within that many instructions; after it the bridge
 -- admits only reads, so it ends the route. `paint` fills `[core, address, bytes, byte]` ranges in that core's view
 -- before the segment's first key, below the core's stack pointer when it lies inside; `core_reads`
--- `[label, core, address, bytes]` are read in that core's view with `reads`. Last, `export` takes the bridge's
--- `nand-export` and `backup-export` under that label, with no guest instruction between them: without `power_off` it
--- is the state a power pull leaves.
+-- `[label, core, address, bytes]` are read in that core's view with `reads`. `transport_read` names a private
+-- read-ram plan file whose windows the camera's own read-ram reads once over the bridge's endpoint transport,
+-- after the shutter and before `idle_after`, so the guest's handling of the requests runs inside the segment.
+-- Last, `export` takes the bridge's `nand-export` and `backup-export` under that label, with no guest instruction
+-- between them: without `power_off` it is the state a power pull leaves.
 data Segment = Segment
   { segmentPhase :: T.Text
   , segmentModeDial :: Maybe ModeDial
@@ -728,6 +730,7 @@ data Segment = Segment
   , segmentPaint :: [(Int, Word32, Int, Word8)]
   , segmentCoreReads :: [(String, Int, Word32, Int)]
   , segmentExport :: Maybe NandExportLabel
+  , segmentTransportRead :: Maybe FilePath
   }
 
 -- | A segment's `idle_after` (positive guest instructions) or `idle_after_ticks` (positive board ticks), not both.
@@ -765,6 +768,8 @@ instance FromJSON Segment where
       <*> (mapM coreRange =<< segment .:? "paint" .!= [])
       <*> (mapM coreWindow =<< segment .:? "core_reads" .!= [])
       <*> (traverse (either fail pure . nandExportLabel) =<< segment .:? "export")
+      <*> segment .:? "transport_read"
+    when (segmentTransportRead result == Just "") (fail "transport_read must name a plan file")
     unless (all (\budget -> budget >= 1 && budget <= 4000000000) (segmentPowerOff result)) (fail "power_off must be 1..4000000000 instructions")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
       (fail "presented-frame cannot combine with a segment key pulse")
@@ -782,7 +787,7 @@ instance FromJSON Segment where
     where
       segmentFields = ["phase", "mode_dial", "capture", "steps", "messages", "observe", "reads", "requires", "trace_requires",
         "film_row", "key_pulse", "read_expectations", "read_preservations", "save_lifecycle", "af_ownership", "shutter",
-        "idle_after", "idle_after_ticks", "power_off", "paint", "core_reads", "export"]
+        "idle_after", "idle_after_ticks", "power_off", "paint", "core_reads", "export", "transport_read"]
       modeDial position = case lookup (T.unpack position) [(modeDialName p, p) | p <- [minBound .. maxBound]] of
         Just p -> pure p
         Nothing -> fail ("unsupported mode-dial position: " ++ T.unpack position)

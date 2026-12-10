@@ -62,6 +62,8 @@ import Emulation.ViewerRuntime (FixedSceneFrame (..), fixedSceneFrameArguments)
 import EmulatorUsb
 import FujiAF.RamPush
 import FujiAF.Transport (ensurePrivateDirectory, writePrivateBytes)
+import FujiAF.PlanDocument (readRoutePlanFile)
+import FujiAF.ReadRam (mkRamWatch, runReadRam, singlePass)
 import Xm1UnreviewedRelink (runUnreviewedRamPush, runUnreviewedRamUnload, withPrelinkedBuild, withUnreviewedBuild, withUnreviewedBuildArchive)
 import RamPushReviewedPins (reviewedContract)
 import RamPushProcedure (procedureSourcesDigest)
@@ -2298,6 +2300,13 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
   when (segmentShutter segment) $
     forM_ ["shutter-sequence", "capture-observation-window"] $ \command ->
       emulatorBridgeCommand emulator (object ["command" .= String command])
+  transportRead <- forM (segmentTransportRead segment) $ \path -> do
+    planned <- readRoutePlanFile path
+    watch <- either (ioError . userError . ("transport_read: " ++)) pure (mkRamWatch planned singlePass)
+    let directory = runnerReceipt runner </> ("transport-read-" ++ T.unpack (segmentPhase segment))
+    ensurePrivateDirectory directory
+    requests <- emulatedClock >>= \clock -> runReadRam watch clock (emulatorUsbApi emulator) directory
+    pure (object ["plan" .= path, "windows" .= length planned, "requests" .= requests, "receipt" .= directory])
   forM_ (segmentIdleAfter segment) (runIdle emulator)
   poweredOff <- traverse (emulatorPowerOff emulator . fromInteger) (segmentPowerOff segment)
   exported <- forM (segmentExport segment) $ \label -> do
@@ -2363,7 +2372,8 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
       format = TraceHitFormat (runnerLrLabels runner) (runnerSpLabels runner) (runnerTraceLabels runner)
       prefix = object
         [ "phase" .= segmentPhase segment, "capture" .= segmentCapture segment
-        , "steps" .= observed, "reads" .= windows, "power_off" .= poweredOff, "export" .= exported ]
+        , "steps" .= observed, "reads" .= windows, "power_off" .= poweredOff, "transport_read" .= transportRead
+        , "export" .= exported ]
       spec = ObservationSpec (runnerReceipt runner) ("e2e-observation-" ++ show observationIndex)
         (segmentPhase segment) prefix sources format
   (effects, pending) <- readObservationSources spec (addHitEffect runner) emptyEffects
