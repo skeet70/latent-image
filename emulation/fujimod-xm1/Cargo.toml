@@ -129,6 +129,10 @@ path = "src/preservation_control.rs"
 name = "fujimod-xm1-scanout-pair"
 path = "src/scanout_pair.rs"
 
+[[bin]]
+name = "fujimod-xm1-device-stores"
+path = "src/device_stores_main.rs"
+
 # Compiles the schema-4 loader-prefix observer against an engine carrying
 # build-support/fujimod-scoped-watch.patch.
 [features]
