@@ -269,12 +269,19 @@ main = do
         stepsOf "[\"menu\",1,5,2,{\"settle_instructions\":0}]" == Nothing
     , expect "an unknown step timing field is refused" $
         stepsOf "[\"menu\",1,5,2,{\"wait_instructions\":5}]" == Nothing
-    , expect "a step's idle decodes to the instructions run before its press" $
-        fmap (map stepIdle) (stepsOf "[\"up\",1,246,0,{\"idle_instructions\":20000000}],[\"up\",1,246,0]")
-          == Just [Just (Instructions 20000000), Nothing]
-    , expect "a zero or over-cap idle is refused" $
+    , expect "a step's idle decodes to the instructions or board ticks run before its press" $
+        fmap (map stepIdle) (stepsOf "[\"up\",1,246,0,{\"idle_instructions\":20000000}],[\"up\",1,246,0,{\"idle_ticks\":12000000}],[\"up\",1,246,0]")
+          == Just [Just (IdleInstructions (Instructions 20000000)), Just (IdleTicks (Tick 12000000)), Nothing]
+    , expect "a zero or over-cap idle, a zero tick idle, and an idle in both units are refused" $
         stepsOf "[\"up\",1,246,0,{\"idle_instructions\":0}]" == Nothing
           && stepsOf "[\"up\",1,246,0,{\"idle_instructions\":90000001}]" == Nothing
+          && stepsOf "[\"up\",1,246,0,{\"idle_ticks\":0}]" == Nothing
+          && stepsOf "[\"up\",1,246,0,{\"idle_instructions\":20000000,\"idle_ticks\":12000000}]" == Nothing
+    , expect "a segment's idle after its keys decodes in instructions or board ticks, not both" $
+        map ((segmentIdleAfter =<<) . segmentOf . segmentDocument) [",\"idle_after\":80000000", ",\"idle_after_ticks\":24000000"]
+          == [Just (IdleInstructions (Instructions 80000000)), Just (IdleTicks (Tick 24000000))]
+          && refused (segmentDocument ",\"idle_after\":80000000,\"idle_after_ticks\":24000000")
+          && refused (segmentDocument ",\"idle_after_ticks\":0")
     , expect "a step's output clock decodes to the ticks set before its press" $
         fmap (map stepOutputClock) (stepsOf "[\"right\",1,246,1,{\"output_clock_ticks\":200000}],[\"right\",1,246,1]")
           == Just [Just (OutputClockTicks 200000), Nothing]

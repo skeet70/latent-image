@@ -572,7 +572,7 @@ presses emulator pulse = mapM_ (press emulator pulse)
 beforePress :: Emulator -> Step -> IO ()
 beforePress emulator step = do
   forM_ (stepOutputClock step) (emulatorOutputClock emulator)
-  forM_ (stepIdle step) (emulatorIdle emulator)
+  forM_ (stepIdle step) (runIdle emulator)
 
 -- | Presses every step and records the key presses, expected and actual state and wall seconds
 -- without requiring the state.
@@ -2298,8 +2298,7 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
   when (segmentShutter segment) $
     forM_ ["shutter-sequence", "capture-observation-window"] $ \command ->
       emulatorBridgeCommand emulator (object ["command" .= String command])
-  forM_ (segmentIdleAfter segment) $ \total ->
-    forM_ (chunks total) $ \count -> emulatorIdle emulator (Instructions (fromInteger count))
+  forM_ (segmentIdleAfter segment) (runIdle emulator)
   poweredOff <- traverse (emulatorPowerOff emulator . fromInteger) (segmentPowerOff segment)
   exported <- forM (segmentExport segment) $ \label -> do
     nand <- emulatorNandExport emulator label
@@ -2402,9 +2401,22 @@ runSegments runner segments = forM (zip [0 :: Int ..] segments) $ \(index, liste
 cursorInt :: TraceHitCursor -> Int
 cursorInt (TraceHitCursor value) = value
 
--- | TOTAL instructions in idle requests of at most 'maxStepIdle'.
-chunks :: Integer -> [Integer]
-chunks total = replicate (fromInteger (total `div` maxStepIdle)) maxStepIdle ++ [rest | let rest = total `mod` maxStepIdle, rest > 0]
+-- | Runs an idle in requests the bridge admits: instructions in chunks of at most 'maxStepIdle', board ticks in chunks
+-- of 'idleTickChunk'.
+runIdle :: Emulator -> Idle -> IO ()
+runIdle emulator (IdleInstructions (Instructions total)) =
+  forM_ (chunks (toInteger total) maxStepIdle) $ \count -> emulatorIdle emulator (Instructions (fromInteger count))
+runIdle emulator (IdleTicks (Tick total)) =
+  forM_ (chunks (toInteger total) idleTickChunk) $ \count -> emulatorIdleTicks emulator (Tick (fromInteger count))
+
+-- | 100 ms of board time: within the bridge's idle-ticks cap (its MAX_SETTLE instructions at the run document's
+-- instructions per tick, 3,750,000 ticks at xm1-150's 24).
+idleTickChunk :: Integer
+idleTickChunk = 1200000
+
+-- | TOTAL in pieces of at most SIZE.
+chunks :: Integer -> Integer -> [Integer]
+chunks total size = replicate (fromInteger (total `div` size)) size ++ [rest | let rest = total `mod` size, rest > 0]
 
 -- | The bridge's stack observation report; RESTART starts a new low-water after it.
 stackReport :: Emulator -> Bool -> IO (Either String Value)

@@ -10,6 +10,7 @@ module Emulation.UiTrajectory
   , StepCompletion (..)
   , presentedFrameMenu
   , maxStepIdle
+  , Idle (..)
   , Segment (..)
   , LifecycleAction (..)
   , AfOwnershipAction (..)
@@ -60,7 +61,7 @@ import qualified Data.Text as T
 import Data.Word (Word8, Word32, Word64)
 import Data.Int (Int32)
 import Emulation.PreservationObservation (PreservationRanges, checkPreservationRangeCount, preservationRangeList, preservationRanges)
-import Emulation.WatchObservation (ExecutionInterval (..), executionIntervalLabel, Instructions (..), WatchAddress, WatchRange, unionWatchRanges, watchAddress, watchAddressValue, watchRange, watchRangeBounds)
+import Emulation.WatchObservation (ExecutionInterval (..), executionIntervalLabel, Instructions (..), Tick (..), WatchAddress, WatchRange, unionWatchRanges, watchAddress, watchAddressValue, watchRange, watchRangeBounds)
 import EmulatorUsb (CrawlKey, SiteRead (..), KeyPulse (..), KeyTiming (..), ModeDial (..), NandExportLabel, OutputClockTicks (..), SettleBudget (..), defaultKeyTiming, modeDialName, nandExportLabel)
 import Numeric (readHex)
 
@@ -131,11 +132,14 @@ instance FromJSON ReadExpectation where
         bytes _ = fail "incomplete read expectation byte"
     ReadExpectation label . B.pack <$> bytes (T.unpack text)
 data StepCompletion = PacketCompletion | PresentedFrameCompletion CrawlKey deriving (Eq, Show)
--- | `stepIdle` is the guest instructions run with no input before the press (FujiMod only).
+-- | A stretch run with no input: guest instructions (a cost), or board ticks (time, the clock every role shares).
+data Idle = IdleInstructions Instructions | IdleTicks Tick deriving (Eq, Show)
+
+-- | `stepIdle` is the stretch run with no input before the press (FujiMod only).
 -- `stepOutputClock` sets the output banks' fixed transfer clock before that idle (FujiMod only):
 -- a route-relative scenario input, not X-M1 timing.
 data Step = Step
-  { stepKey :: String, stepExpected :: MenuState, stepTiming :: KeyTiming, stepIdle :: Maybe Instructions
+  { stepKey :: String, stepExpected :: MenuState, stepTiming :: KeyTiming, stepIdle :: Maybe Idle
   , stepOutputClock :: Maybe OutputClockTicks, stepCompletion :: StepCompletion } deriving (Eq, Show)
 
 data DisplaySettle = DisplayUnpressed | DisplayConsumed | DisplayUnsettled deriving (Eq)
@@ -168,7 +172,7 @@ instance FromJSON Step where
       step key menu setting cursor (timing, idle, clock, completion) =
         Step <$> parseJSON key <*> (MenuState <$> parseJSON menu <*> parseJSON setting <*> parseJSON cursor) <*> pure timing <*> pure idle <*> pure clock <*> pure completion
       keyTiming key timing = do
-        unless (all (`elem` ["hold_instructions", "release_instructions", "settle_instructions", "idle_instructions", "output_clock_ticks", "completion"]) (KM.keys timing))
+        unless (all (`elem` ["hold_instructions", "release_instructions", "settle_instructions", "idle_instructions", "idle_ticks", "output_clock_ticks", "completion"]) (KM.keys timing))
           (fail "unknown step contract field")
         completion <- timing .:? "completion" >>= \value -> case (value :: Maybe T.Text) of
           Nothing -> pure PacketCompletion
@@ -180,13 +184,18 @@ instance FromJSON Step where
           else pure Nothing
         settle <- timing .:? "settle_instructions"
         when (settle == Just 0) (fail "settle_instructions must be positive")
-        idle <- timing .:? "idle_instructions"
-        unless (all (\count -> count >= 1 && count <= maxStepIdle) idle) (fail ("idle_instructions must be 1.." ++ show maxStepIdle))
+        instructions <- timing .:? "idle_instructions"
+        unless (all (\count -> count >= 1 && count <= maxStepIdle) instructions) (fail ("idle_instructions must be 1.." ++ show maxStepIdle))
+        ticks <- timing .:? "idle_ticks"
+        when (ticks == Just (0 :: Word64)) (fail "idle_ticks must be positive")
+        idle <- case (instructions, ticks) of
+          (Just _, Just _) -> fail "a step idles in instructions or in board ticks, not both"
+          _ -> pure ((IdleInstructions . Instructions . fromInteger <$> instructions) <|> (IdleTicks . Tick <$> ticks))
         clock <- timing .:? "output_clock_ticks"
         when (clock == Just (0 :: Word64)) (fail "output_clock_ticks must be positive")
         when (completion /= PacketCompletion && (isJust pulse || isJust settle || isJust idle || isJust clock))
           (fail "presented-frame uses the bridge's bounded display-key contract without timing overrides")
-        pure (KeyTiming pulse (SettleBudget <$> settle), Instructions . fromInteger <$> idle, OutputClockTicks <$> clock, completion)
+        pure (KeyTiming pulse (SettleBudget <$> settle), idle, OutputClockTicks <$> clock, completion)
 
 data LifecycleRole = RetainedLifecycle | OwnedLifecycle deriving (Eq, Show)
 data LifecycleAction = LifecycleAction
@@ -682,7 +691,8 @@ validateAfOwnershipReceipt (AfMappingCatalogue expectedMappings) plan@(AfOwnersh
 -- recorded after the last key, and `film_row` is the row whose stored film code the segment
 -- requires after its last key. `key_pulse` gives every key of the segment an explicit hold and
 -- release cap instead of the bridge's per-class default. After the last key, `shutter` runs the bridge's
--- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input, then
+-- shutter sequence and one capture window, then `idle_after` runs that many guest instructions with no input (or
+-- `idle_after_ticks` that many board ticks, not both), then
 -- `power_off` switches POWER OFF and runs to the stock terminal within that many instructions; after it the bridge
 -- admits only reads, so it ends the route. `paint` fills `[core, address, bytes, byte]` ranges in that core's view
 -- before the segment's first key, below the core's stack pointer when it lies inside; `core_reads`
@@ -706,12 +716,22 @@ data Segment = Segment
   , segmentSaveLifecycle :: Maybe LifecycleAction
   , segmentAfOwnership :: Maybe AfOwnershipAction
   , segmentShutter :: Bool
-  , segmentIdleAfter :: Maybe Integer
+  , segmentIdleAfter :: Maybe Idle
   , segmentPowerOff :: Maybe Integer
   , segmentPaint :: [(Int, Word32, Int, Word8)]
   , segmentCoreReads :: [(String, Int, Word32, Int)]
   , segmentExport :: Maybe NandExportLabel
   }
+
+-- | A segment's `idle_after` (positive guest instructions) or `idle_after_ticks` (positive board ticks), not both.
+idleAfter :: Object -> Parser (Maybe Idle)
+idleAfter segment = do
+  instructions <- segment .:? "idle_after"
+  ticks <- segment .:? "idle_after_ticks"
+  unless (all (> 0) instructions && all (> 0) ticks) (fail "idle_after and idle_after_ticks must be positive")
+  case (instructions, ticks) of
+    (Just _, Just _) -> fail "a segment idles after its keys in instructions or in board ticks, not both"
+    _ -> pure ((IdleInstructions . Instructions <$> instructions) <|> (IdleTicks . Tick <$> ticks))
 
 instance FromJSON Segment where
   parseJSON = withObject "segment" $ \segment -> do
@@ -732,12 +752,11 @@ instance FromJSON Segment where
       <*> segment .:? "save_lifecycle"
       <*> segment .:? "af_ownership"
       <*> segment .:? "shutter" .!= False
-      <*> segment .:? "idle_after"
+      <*> idleAfter segment
       <*> segment .:? "power_off"
       <*> (mapM coreRange =<< segment .:? "paint" .!= [])
       <*> (mapM coreWindow =<< segment .:? "core_reads" .!= [])
       <*> (traverse (either fail pure . nandExportLabel) =<< segment .:? "export")
-    unless (all (> 0) (segmentIdleAfter result)) (fail "idle_after must be positive")
     unless (all (\budget -> budget >= 1 && budget <= 4000000000) (segmentPowerOff result)) (fail "power_off must be 1..4000000000 instructions")
     when (isJust (segmentKeyPulse result) && any ((/= PacketCompletion) . stepCompletion) (segmentSteps result))
       (fail "presented-frame cannot combine with a segment key pulse")
