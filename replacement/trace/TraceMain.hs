@@ -16,7 +16,7 @@ import System.Directory (doesFileExist)
 import Replacement.Trace.LiveView
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), die, exitWith)
-import System.IO (hPutStrLn, stderr)
+import System.IO (hPutStrLn, hSetEncoding, stderr, stdout, utf8)
 
 usage :: String
 usage = unlines
@@ -32,7 +32,7 @@ usage = unlines
   , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
   , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow"
   , "trace-tool live-view PLAN_JSON CAPTURE_DIR"
-  , "  stock's live-view pool and words per pass of a read-ram capture of a plan that reads them, found by address (HOLD / ROTATE, displayed buffer, changes from pass to pass); information only"
+  , "  stock's live-view pool and words per pass of a read-ram capture of a plan that reads them, found by address (HOLD / ROTATE, displayed buffer, completion lag, frame rate from the refills over the journal's read times, changes from pass to pass); information only"
   , "trace-tool insert-live-view PLAN_JSON OUT_PLAN_JSON [--after N]"
   , "  the plan with stock's live-view pool and words inserted after its first N windows (default: at the end), one window each" ]
 
@@ -40,7 +40,7 @@ symbolsFrom :: FilePath -> IO [F.Symbol]
 symbolsFrom path = B.readFile path >>= either die pure . F.parseSymbols
 
 main :: IO ()
-main = getArgs >>= \case
+main = hSetEncoding stdout utf8 >> getArgs >>= \case
   "panic-gate" : elfPath : out : options -> do
     extra <- either die pure (entryOptions options)
     elf <- B.readFile elfPath >>= either (die . ((elfPath ++ ": ") ++)) pure . E.parseElf
@@ -125,6 +125,7 @@ main = getArgs >>= \case
     mapM_ putStrLn
       [ "live view at pass " ++ show p ++ ": " ++ sampleText s ++ "; " ++ lagText before s
           ++ maybe "" (\b -> "; " ++ changeText ("pass " ++ show (p - 1) ++ " and this one") b s) before
+          ++ concat ["; " ++ t ++ " since pass " ++ show (p - 1) | Just b <- [before], Just t <- [frameRateText b s]]
       | (p, s, before) <- zip3 [0 :: Int ..] samples (Nothing : map Just samples) ]
   "insert-live-view" : inPath : outPath : options -> do
     plan <- B.readFile inPath >>= either (die . ((inPath ++ ": ") ++)) pure . parsePlan

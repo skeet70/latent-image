@@ -10,7 +10,7 @@
 module Replacement.Trace.LiveView
   ( LiveWindow (..), liveViewWindows, pipelineBlock
   , PoolRecord (..), LiveSample (..), PoolState (..)
-  , liveSample, poolState, sampleText, changeText, completionLag, lagText, cyclesPerFrameText, rootCyclesNote, liveSampleJson
+  , liveSample, poolState, sampleText, changeText, completionLag, lagText, frameRateText, cyclesPerFrameText, rootCyclesNote, liveSampleJson
   ) where
 
 import Data.Aeson (Value, object, (.=))
@@ -141,11 +141,46 @@ lagText before after = case completionLag after of
              else "bounded (within the pool's 7 records or not rising): completions keep up"
   where
     interval = maybe "? s" seconds ((-) <$> sampleTick after <*> (before >>= sampleTick))
-    seconds ns = hundredths ((ns + 5000000) `div` 10000000) ++ " s"
+
+-- | `ns` nanoseconds as seconds to the hundredth.
+seconds :: Integer -> String
+seconds ns = hundredths ((ns + 5000000) `div` 10000000) ++ " s"
 
 -- | `n` hundredths as "U.HH".
 hundredths :: Integer -> String
 hundredths n = show (n `div` 100) ++ "." ++ replicate (2 - length fraction) '0' ++ fraction where fraction = show (n `mod` 100)
+
+-- | The board's tick rate: 12 MHz.
+boardHz :: Integer
+boardHz = 12000000
+
+-- | The frame periods the models assume, in board ticks: the FujiMod pin's and upstream's X-M1 body's.
+framePeriodModels :: [(Integer, String)]
+framePeriodModels =
+  [ (400000, "the FujiMod pin's 400,000-tick period (30 fps)")
+  , (200000, "upstream's X-M1 body period of 200,000 ticks (60 fps)") ]
+
+-- | The live-view frame rate from `before` to `after`: the refills (blk+0x444c, one per frame
+-- refilled; wrapping at 2^32) over the host time between the reads (the read-ram journal's ns),
+-- the frame period that implies in 12 MHz board ticks, and which model's period it matches
+-- (within 10%). Nothing without both reads' counters and a later second read.
+frameRateText :: LiveSample -> LiveSample -> Maybe String
+frameRateText before after = do
+  t0 <- sampleTick before
+  t1 <- sampleTick after
+  (r0, _) <- counters before
+  (r1, _) <- counters after
+  let ns = t1 - t0
+      frames = toInteger (r1 - r0)
+      period = (boardHz * ns + frames * 500000000) `div` (frames * 1000000000)
+      matched = [what | frames > 0, (model, what) <- framePeriodModels, 10 * abs (period - model) <= model]
+      verdict = case matched of
+        what : _ -> "matches " ++ what ++ ", not " ++ intercalate ", " [other | (_, other) <- framePeriodModels, other /= what]
+        [] -> "matches neither " ++ intercalate " nor " (map snd framePeriodModels)
+  if ns <= 0 then Nothing else Just
+    ( "live-view frame rate: " ++ hundredths ((frames * 100000000000 + ns `div` 2) `div` ns) ++ " fps (\916refills " ++ show frames ++ " over " ++ seconds ns ++ "; "
+        ++ (if frames == 0 then "no frame refilled, so no frame period" else "implies a frame period of " ++ show period ++ " board ticks at 12 MHz")
+        ++ "): " ++ verdict )
 
 -- | Root's cycles per output frame from `before` to `after`: the change in Root's cycle count over
 -- the change in output completions (blk+0x4450); both counters wrap at 2^32. Nothing when either

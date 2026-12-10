@@ -111,14 +111,16 @@ stackWith :: Int -> Int -> Word32 -> B.ByteString -> B.ByteString
 stackWith from to value stack = B.take (4 * from) stack <> B.concat (replicate (to - from + 1) (le32 value)) <> B.drop (4 * (to + 1)) stack
 
 -- | One pass of a read-ram output directory for the plan `given` (journal indices are positions in
--- it), holding the windows `keep` admits, each with the bytes `bytesFor` gives.
+-- it), holding the windows `keep` admits, each with the bytes `bytesFor` gives. The journal times
+-- every read at 99 ns, the C1 plan's second live-view read (and its Root count) 0.5 s later.
 capturePass :: FilePath -> Int -> [Window] -> (Window -> B.ByteString) -> (Window -> Bool) -> IO ()
 capturePass directory pass given bytesFor keep = do
   createDirectoryIfMissing True (directory </> "ram")
   lines' <- forM [(i, w) | (i, w) <- zip [0 :: Int ..] given, keep w] $ \(i, w) -> do
     let bytes = bytesFor w
+        tick = case windowRole w of LiveView 1 _ -> 500000099; RootCycles 1 -> 500000099; _ -> 99 :: Integer
     B.writeFile (directory </> captureName pass (windowAddress w)) bytes
-    pure (C.pack (show (1 :: Int, "camera" :: String, "99" :: String, "ram-read" :: String,
+    pure (C.pack (show (1 :: Int, "camera" :: String, show tick, "ram-read" :: String,
       "pass=" ++ show pass ++ ";index=" ++ show i ++ ";address=" ++ hex8 (windowAddress w) ++ ";length=" ++ show (windowBytes w)
       ++ ";purpose=" ++ windowPurpose w ++ ";sha256=" ++ S.sha256Hex (S.sha256 bytes)) ++ "\n"))
   B.appendFile (directory </> "journal.v1") (B.concat lines')
@@ -451,6 +453,19 @@ main = do
       growing = "growing (past the pool's 7 records and rising): completions fall behind the refills (emulator behaviour)"
       with4 (pool, shadowWord) reserve cycles = (pool, shadowWord, reserve, cycles)
       cycled cycles reserve = (counted Nothing reserve) { sampleRootCycles = Just cycles }
+      atSixty = "matches upstream's X-M1 body period of 200,000 ticks (60 fps), not the FujiMod pin's 400,000-tick period (30 fps)"
+      neither = "matches neither the FujiMod pin's 400,000-tick period (30 fps) nor upstream's X-M1 body period of 200,000 ticks (60 fps)"
+  check "the live-view frame rate is the refills' advance over the journal's time between reads, with its 12 MHz frame period and the model it matches"
+    (frameRateText (counted (Just 0) (100, 0)) (counted (Just 1000000000) (130, 0))
+        == Just "live-view frame rate: 30.00 fps (\916refills 30 over 1.00 s; implies a frame period of 400000 board ticks at 12 MHz): matches the FujiMod pin's 400,000-tick period (30 fps), not upstream's X-M1 body period of 200,000 ticks (60 fps)"
+      && frameRateText (counted (Just 0) (0xfffffff0, 0)) (counted (Just 500000000) (0x0e, 0))
+        == Just ("live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty)
+      && frameRateText (counted (Just 0) (7, 0)) (counted (Just 1000000000) (7, 0))
+        == Just ("live-view frame rate: 0.00 fps (\916refills 0 over 1.00 s; no frame refilled, so no frame period): " ++ neither)
+      && frameRateText (counted (Just 0) (0, 0)) (counted (Just 1000000000) (45, 0))
+        == Just ("live-view frame rate: 45.00 fps (\916refills 45 over 1.00 s; implies a frame period of 266667 board ticks at 12 MHz): " ++ neither)
+      && frameRateText (counted Nothing (1, 0)) (counted (Just 9) (2, 0)) == Nothing
+      && frameRateText (counted (Just 9) (1, 0)) (counted (Just 9) (2, 0)) == Nothing)
   check "Root cycles per output frame: the change in Root's cycle count over the change in output completions, across wrapping counters"
     (cyclesPerFrameText (cycled 1000 (100, 98)) (cycled 1030 (130, 128)) == Just "Root cycles per output frame: 1.00 (30 cycles over 30 completions)"
       && cyclesPerFrameText (cycled 0xfffffff0 (0, 0xffffffff)) (cycled 0x10 (0, 0x1f)) == Just "Root cycles per output frame: 1.00 (32 cycles over 32 completions)"
@@ -473,12 +488,14 @@ main = do
     , withLive (with4 hold (200, 198) 1103) (with4 rotate (230, 210) 1127) ]
   check "each stop prints the pool in words, its completion lag, whether the displayed record or shadow changed, and Root's cycles per output frame, between its two samples and since the stop before"
     (decodedLiveView liveRun ==
-      [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; completion lag 2 (was 2, change +0 over 0.00 s): " ++ bounded
+      [ "live view at stop 0: " ++ sampleText (sampleOf hold) ++ "; completion lag 2 (was 2, change +0 over 0.50 s): " ++ bounded
           ++ "; displayed record and main-plane shadow unchanged between the capture's two samples"
+          ++ "; live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty ++ " between the capture's two reads"
           ++ "; Root cycles per output frame: 1.00 (30 cycles over 30 completions) between the capture's two reads"
-      , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; completion lag 20 (was 2, change +18 over 0.00 s): " ++ growing
+      , "live view at stop 1: " ++ sampleText (sampleOf hold) ++ "; completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
           ++ "; changed between the capture's two samples: displayed record 0 (0x43386000) -> 1 (0x4342ec00), shadow 0x03386000 -> 0x0342ec00"
           ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one"
+          ++ "; live-view frame rate: 60.00 fps (\916refills 30 over 0.50 s; implies a frame period of 200000 board ticks at 12 MHz): " ++ atSixty ++ " between the capture's two reads"
           ++ "; Root cycles per output frame: 2.00 (24 cycles over 12 completions) between the capture's two reads"
           ++ "; Root cycles per output frame: 1.04 (73 cycles over 70 completions) between stop 0 and this one"
       , rootCyclesNote ]
@@ -507,6 +524,7 @@ main = do
   check "an LW1R capture's completion lag is timed from the journal between passes"
     (case earlyOrder of
        [p0, p1] -> lagText Nothing p0 == "completion lag 2" && lagText (Just p0) p1 == "completion lag 20 (was 2, change +18 over 0.50 s): " ++ growing
+         && frameRateText p0 p1 == Just ("live-view frame rate: 80.00 fps (\916refills 40 over 0.50 s; implies a frame period of 150000 board ticks at 12 MHz): " ++ neither)
        _ -> False)
   -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no
   -- trace panic record: the plan reads it after the terminal mark, every resume plan too.
