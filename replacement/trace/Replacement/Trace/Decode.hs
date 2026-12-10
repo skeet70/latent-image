@@ -9,7 +9,7 @@ module Replacement.Trace.Decode
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
   , BootStamp (..), bootStamps, bootStages, bootSteps
-  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter
+  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter, liveViewPasses
   ) where
 
 import Control.Monad (forM, forM_, when)
@@ -48,6 +48,20 @@ hex4 value = "0x" ++ replicate (4 - length digits) '0' ++ digits where digits = 
 captureName :: Int -> Word32 -> FilePath
 captureName pass address = "ram" </> (pad 3 (show pass) ++ "-" ++ pad 8 (showHex address "") ++ ".bin")
   where pad n s = replicate (n - length s) '0' ++ s
+
+-- | Stock's live-view sample per pass of a `read-ram` capture of a stock plan (LW1R): each window
+-- the plan reads at a live-view address and length is found by that address in the capture, never
+-- by its position in the plan; passes run from 0 until one holds none of them.
+liveViewPasses :: [(Int, Word32, Int, String)] -> FilePath -> IO [LiveSample]
+liveViewPasses plan directory = go 0
+  where
+    present = [w | w <- liveViewWindows, any (\(_, a, n, _) -> a == liveAddress w && n == liveBytes w) plan]
+    go pass = do
+      found <- fmap concat $ forM present $ \w -> do
+        let path = directory </> captureName pass (liveAddress w)
+        exists <- doesFileExist path
+        if exists then (\b -> [(liveName w, b)]) <$> B.readFile path else pure []
+      if null found then pure [] else (liveSample (`lookup` found) :) <$> go (pass + 1)
 
 -- | A plan document matched to the plan generated from the symbols: the full window list, the
 -- document's windows (full-plan indices, in document order) and, for a resume plan, its start.

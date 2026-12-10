@@ -2,7 +2,7 @@
 module Main (main) where
 
 import qualified ArmElf as E
-import Control.Monad (forM, unless, when)
+import Control.Monad (unless, when)
 import Data.Aeson (eitherDecodeStrict', encode)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as L
@@ -13,8 +13,6 @@ import Replacement.Trace.Expect
 import Replacement.Trace.PanicGate
 import Replacement.Trace.Plan
 import System.Directory (doesFileExist)
-import System.FilePath ((</>))
-import qualified Data.Map.Strict as M
 import Replacement.Trace.LiveView
 import System.Environment (getArgs)
 import System.Exit (ExitCode (..), die, exitWith)
@@ -34,9 +32,9 @@ usage = unlines
   , "trace-tool panic-gate ELF OUT_JSON [--entry SYMBOL ...]"
   , "  walks the linked ELF's direct calls from the trace's normal-operation entries (and each --entry symbol); fails when one reaches a panic or a transfer the walk cannot follow"
   , "trace-tool live-view PLAN_JSON CAPTURE_DIR"
-  , "  stock's live-view pool and words per pass of a read-ram capture of a plan that reads them (HOLD / ROTATE, displayed buffer, changes from pass to pass); information only"
-  , "trace-tool append-live-view PLAN_JSON OUT_PLAN_JSON"
-  , "  the plan with stock's live-view pool and words appended, one window each" ]
+  , "  stock's live-view pool and words per pass of a read-ram capture of a plan that reads them, found by address (HOLD / ROTATE, displayed buffer, changes from pass to pass); information only"
+  , "trace-tool insert-live-view PLAN_JSON OUT_PLAN_JSON [--after N]"
+  , "  the plan with stock's live-view pool and words inserted after its first N windows (default: at the end), one window each" ]
 
 symbolsFrom :: FilePath -> IO [F.Symbol]
 symbolsFrom path = B.readFile path >>= either die pure . F.parseSymbols
@@ -122,24 +120,22 @@ main = getArgs >>= \case
     L.writeFile out (encode (compareRuns e b))
   ["live-view", planPath, captureDir] -> do
     plan <- B.readFile planPath >>= either (die . ((planPath ++ ": ") ++)) pure . parsePlan
-    let present = [w | w <- liveViewWindows, any (\(_, a, n, _) -> a == liveAddress w && n == liveBytes w) plan]
-    when (null present) (die (planPath ++ ": the plan reads no live-view window"))
-    let readPass p = fmap (M.fromList . concat) $ forM present $ \w -> do
-          let path = captureDir </> captureName p (liveAddress w)
-          found <- doesFileExist path
-          if found then (\b -> [(liveName w, b)]) <$> B.readFile path else pure []
-        passes p = readPass p >>= \m -> if M.null m then pure [] else (m :) <$> passes (p + 1)
-    samples <- map (\m -> liveSample (`M.lookup` m)) <$> passes 0
-    when (null samples) (die (captureDir ++ ": no live-view window read"))
+    samples <- liveViewPasses plan captureDir
+    when (null samples) (die (captureDir ++ ": no live-view window of " ++ planPath ++ " read"))
     mapM_ putStrLn
       [ "live view at pass " ++ show p ++ ": " ++ sampleText s ++ maybe "" (\b -> "; " ++ changeText ("pass " ++ show (p - 1) ++ " and this one") b s) before
       | (p, s, before) <- zip3 [0 :: Int ..] samples (Nothing : map Just samples) ]
-  ["append-live-view", inPath, outPath] -> do
+  "insert-live-view" : inPath : outPath : options -> do
     plan <- B.readFile inPath >>= either (die . ((inPath ++ ": ") ++)) pure . parsePlan
+    after <- case options of
+      [] -> pure (length plan)
+      ["--after", n] | [(value, "")] <- reads n, value >= 0, value <= length plan -> pure value
+      _ -> die usage
     when (any (\(_, a, _, _) -> a `elem` map liveAddress liveViewWindows) plan) (die (inPath ++ ": the plan already reads a live-view window"))
-    let rows = [(a, n, p) | (_, a, n, p) <- plan] ++ [(liveAddress w, liveBytes w, livePurpose w) | w <- liveViewWindows]
-    B.writeFile outPath (renderRows rows)
-    putStrLn ("append-live-view: " ++ show (length plan) ++ " + " ++ show (length liveViewWindows) ++ " windows")
+    let rows = [(a, n, p) | (_, a, n, p) <- plan]
+        live = [(liveAddress w, liveBytes w, livePurpose w) | w <- liveViewWindows]
+    B.writeFile outPath (renderRows (take after rows ++ live ++ drop after rows))
+    putStrLn ("insert-live-view: " ++ show (length live) ++ " windows after the first " ++ show after ++ " of " ++ show (length plan))
   _ -> die usage
   where
     planOptions options acc@(scope, resume) = case options of

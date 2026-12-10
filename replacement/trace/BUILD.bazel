@@ -84,8 +84,6 @@ haskell_binary(
         "//host:aeson",
         "//host:base",
         "//host:bytestring",
-        "//host:containers",
-        "//host:filepath",
         "//host:first-stage",
         "//host:directory",
         "//host/firmware:bank-allowlist",

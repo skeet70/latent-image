@@ -3,7 +3,7 @@
 -- `fixture.rs` wrote with the crate's own host writer, laid into synthetic `read-ram` captures.
 module Main (main) where
 
-import Control.Monad (forM, unless, when)
+import Control.Monad (forM, forM_, unless, when)
 import Data.Aeson (Value (..), eitherDecodeStrict', encode, toJSON)
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
@@ -456,6 +456,20 @@ main = do
           ++ "; displayed record and main-plane shadow unchanged between stop 0 and this one" ]
       && [field "state" (field "second_sample" s) | s <- array (field "stops" (field "live_view" (json liveRun)))] == [String "HOLD", String "ROTATE"]
       && null (decodedTerminal liveRun))
+  -- LW1R captures: the same pool and shadow per pass, read under two plan orders (live view last,
+  -- as lens-words-3, and after the first three lens windows, as lens-words-4), give the same passes.
+  let lw1rDir = scratch </> "lw1r"
+      lensRows = [(0x009504d4, 4, "lens word bf54"), (0x00950508, 4, "lens word bf88"), (0x00828230, 4, "detect row"), (0x009504dc, 4, "frame flag")]
+      liveRows = [(liveAddress w, liveBytes w, livePurpose w) | w <- liveViewWindows]
+      asPlan planRows = [(i, a, n, p) | (i, (a, n, p)) <- zip [0 ..] planRows]
+  createDirectoryIfMissing True (lw1rDir </> "ram")
+  forM_ (zip [0 :: Int ..] [hold, rotate]) $ \(pass, (pool, shadowWord)) -> do
+    B.writeFile (lw1rDir </> captureName pass 0x016fed28) pool
+    B.writeFile (lw1rDir </> captureName pass 0x0096bb9c) (le32 shadowWord)
+  lastOrder <- liveViewPasses (asPlan (lensRows ++ liveRows)) lw1rDir
+  earlyOrder <- liveViewPasses (asPlan (take 3 lensRows ++ liveRows ++ drop 3 lensRows)) lw1rDir
+  check "an LW1R capture's live-view windows are found by address: first or last in the plan, the same passes"
+    (map sampleText lastOrder == map sampleText earlyOrder && map sampleText earlyOrder == map (sampleText . sampleOf) [hold, rotate])
   -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no
   -- trace panic record: the plan reads it after the terminal mark, every resume plan too.
   let panicSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols]
