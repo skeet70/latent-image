@@ -165,12 +165,17 @@ haltSymbols =
   , ("XM1_SACLAC_SELECTION_HALT", "halted flag and unknown sender (replacement/saclac/root/src/selection_halt.rs)")
   , ("rb_render_frame_record", "RBFR frame record, layout 1 (replacement/render_adapter/README.md)") ]
 
--- | Terminal words the plan reads when the image defines them (agent/HaltPark), ahead of the halt
--- records.
+-- | Terminal words and the bank's panic record the plan reads when the image defines them
+-- (agent/HaltPark), ahead of the halt records.
 optionalHaltSymbols :: [(String, String)]
 optionalHaltSymbols =
   [ ("rb_unit_terminal", "one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (HaltPark)")
-  , ("rb_unit_terminal_mark", "per core the running task record pointer of the last task that entered the terminal path, never cleared; 0 = none (HaltPark)") ]
+  , ("rb_unit_terminal_mark", "per core the running task record pointer of the last task that entered the terminal path, never cleared; 0 = none (HaltPark)")
+  , ("rb_unit_panic_record", "RBPN magic, the first panic's location, line, column, return into rb_unit_panic, later count (replacement/menu_engine/adapter/entry.S)") ]
+
+-- | The windows that say whether the unit halted or panicked; every resume plan reads them.
+terminalSymbols :: [String]
+terminalSymbols = ["rb_unit_terminal", "rb_unit_terminal_mark", "rb_unit_panic_record", "rb_unit_halt_record"]
 
 data Region = Region Role Word32 Int String
 
@@ -239,19 +244,21 @@ hex8 value = "0x" ++ replicate (8 - length digits) '0' ++ digits where digits = 
 
 -- | The plan to read after an attach that ended before window `from`: the windows from `from` on,
 -- preceded by the trace header group, the refusal area, the exception records, task 1's stack low
--- end, the heap break, the auto power-off override's cells, the first keep-first window of each
--- core (the initialisation records) and the boot log, which bracket this capture's rings, tie it to
--- the earlier boot and give every stop its tripwire, heap and override reads. Windows keep their
--- indices in the full plan; `renderPlan` numbers them by position.
+-- end, the heap break, the auto power-off override's cells, the terminal words with the unit halt
+-- and panic records, the first keep-first window of each core (the initialisation records) and the
+-- boot log, which bracket this capture's rings, tie it to the earlier boot and give every stop its
+-- tripwire, heap, override and halt/panic reads. Windows keep their indices in the full plan;
+-- `renderPlan` numbers them by position.
 resumePlan :: Int -> [Window] -> Either String [Window]
 resumePlan from full = do
   unless (from >= 0 && from < length full) (Left ("resume window " ++ show from ++ " is outside the plan's 0.." ++ show (length full - 1)))
   let firstOf role = take 1 [windowIndex w | w <- full, windowRole w == role]
-      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak] || isAutoPowerOff (windowRole w)] ++ firstOf BootLog
-        ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
+      identity = [windowIndex w | w <- full, windowRole w `elem` [TraceHead, Refusals, Exceptions, Task1StackLow, HeapBreak] || isAutoPowerOff (windowRole w) || isTerminal (windowRole w)]
+        ++ firstOf BootLog ++ concat [firstOf (KeepFirst core) | core <- [0 .. coreCount - 1]]
   pure [w | w <- full, windowIndex w >= from || windowIndex w `elem` identity]
   where
     isAutoPowerOff role = case role of AutoPowerOff _ -> True; _ -> False
+    isTerminal role = case role of HaltRecord name -> name `elem` terminalSymbols; _ -> False
 
 renderPlan :: [Window] -> B.ByteString
 renderPlan windows = L.toStrict (encode (object ["windows" .= zipWith window [0 :: Int ..] windows])) <> "\n"

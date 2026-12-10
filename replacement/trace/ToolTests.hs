@@ -13,7 +13,7 @@ import qualified Data.ByteString.Lazy as L
 import Data.Bits (shiftR, (.&.))
 import Data.Either (isLeft)
 import Data.IORef
-import Data.List (isInfixOf, sortOn)
+import Data.List (isInfixOf, isPrefixOf, isSuffixOf, sortOn)
 import qualified Data.Map.Strict as M
 import qualified Data.Vector as V
 import Data.Word (Word32)
@@ -240,8 +240,8 @@ main = do
   check "a plan over 2,032 requests is refused" (refuses [(a, if n == "rb_render_frame_record" then 0x80000 else s, n) | (a, s, n) <- imageSymbols])
   resume <- either fail pure (resumePlan 60 full)
   let identity = [windowIndex w | w <- resume, windowIndex w < 60]
-  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, both cores' first keep-first windows and the boot log, then window 60 on"
-    (identity == filter (< 60) ([1 .. 15] ++ [firstOf HeapBreak] ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
+  check "a resume plan re-reads the trace header, the refusal area, the exception records, task 1's stack low end, the unit halt record, both cores' first keep-first windows and the boot log, then window 60 on"
+    (identity == filter (< 60) ([1 .. 15] ++ [firstOf (HaltRecord "rb_unit_halt_record"), firstOf HeapBreak] ++ [windowIndex w | w <- full, isPowerOff (windowRole w)] ++ [firstOf (KeepFirst 0), firstOf (KeepFirst 1), firstOf BootLog])
       && [windowIndex w | w <- resume, windowIndex w >= 60] == [60 .. length full - 1])
   check "the decoder recognises a resume plan and where it starts"
     (fmap matchResumeFrom (matchPlan symbols (renderPlan resume)) == Right (Just 60))
@@ -280,6 +280,7 @@ main = do
       decodeIn name trace = decodeBytes name (content trace)
       kinds core d = [eventKind e | e <- decodedEvents d, eventCore e == core]
       json = decodedJson
+      operator = "OPERATOR: no further keys, no power switch; if the minimal plan completed, run the full plan once; then take the battery out"
 
   -- The emulator's route, whole.
   emulator <- decodeIn "emulator" emulatorTrace (const True)
@@ -368,7 +369,7 @@ main = do
       withHalt w
         | windowRole w == HaltRecord "rb_unit_halt_record" = B.take (windowBytes w) haltBytes
         | windowRole w == HaltRecord "rb_unit_terminal" = le32 0x00000100
-        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 0 <> le32 0x00a91230
+        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 0 <> le32 0x400f086c
         | otherwise = contentWith 0x1500 bodyTrace w
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
@@ -391,13 +392,63 @@ main = do
       check "the terminal word's byte lanes name the cores that ended, and the mark the last task record per core"
         (map (`field` field "terminal" hj) ["word", "terminal_cores"] == [String "0x00000100", toJSON [1 :: Int]]
           && [map (`field` c) ["core", "terminal", "lane", "mark_task_record"] | c <- array (field "cores" (field "terminal" hj))]
-               == [[Number 0, Bool False, Number 0, String "0x00000000"], [Number 1, Bool True, Number 1, String "0x00a91230"]])
+               == [[Number 0, Bool False, Number 0, String "0x00000000"], [Number 1, Bool True, Number 1, String "0x400f086c"]])
+      check "the halt leads the alerts: class, the task from core 1's mark (task 45's record), core and the caller lr as pc, then the panic, the exception and the operator's instruction"
+        (take 1 (array (field "alerts" hj)) == [String "C1 HALTED at stop 0: unit halt class 7, task 45, core 1, pc 0x0004d39c"]
+          && take 1 (decodedTerminal d) == ["C1 HALTED at stop 0: unit halt class 7, task 45, core 1, pc 0x0004d39c"]
+          && drop 3 (decodedTerminal d) == [operator]
+          && map toJSON (decodedTerminal d) == take (length (decodedTerminal d)) (array (field "alerts" hj)))
+  -- The Q-halt run's read (TerminalEvents 20261210T063605Z-te-c1-halt-q, read at t2): RBHL entry 9
+  -- class 10 argument 0x1000 from 0x00ac73a0, core 0's lane, core 0's mark task 73's record
+  -- 0x40060ecc. Stop 0 reads before the halt, stop 1 after it.
+  let rbhl ws = B.concat (map le32 (0x4c484252 : ws))
+      qHalt halted w
+        | windowRole w == HaltRecord "rb_unit_halt_record" = rbhl (if halted then [9, 10, 0x1000, 0x00ac73a0, 0] else [0, 0, 0, 0, 0])
+        | windowRole w == HaltRecord "rb_unit_terminal" = le32 (if halted then 1 else 0)
+        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 (if halted then 0x40060ecc else 0) <> le32 0
+        | otherwise = content emulatorTrace w
+      decodeStops name stopSymbols plan stops = do
+        sources <- forM (zip [0 :: Int ..] stops) $ \(k, bytesFor) -> do
+          let directory = scratch </> (name ++ "-" ++ show k)
+          capturePass directory 0 plan bytesFor (const True)
+          either fail pure (matchPlan stopSymbols (renderPlan plan)) >>= readSource directory
+        either (\e -> fail (name ++ ": " ++ e)) pure (decodeSources resolution stopSymbols Nothing plan 0 sources)
+  qHaltRun <- decodeStops "q-halt" haltedSymbols haltedFull [qHalt False, qHalt True]
+  check "a halt first read at stop 1 leads the alerts with C1 HALTED, stop, class, task, core and pc, then the operator's instruction"
+    (decodedTerminal qHaltRun == ["C1 HALTED at stop 1: unit halt class 10, task 73, core 0, pc 0x00ac73a0", operator]
+      && take 2 (array (field "alerts" (json qHaltRun))) == map toJSON (decodedTerminal qHaltRun)
+      && [map (`field` s) ["stop", "halted", "panicked"] | s <- array (field "stops" (field "terminal_events" (json qHaltRun)))]
+           == [[Number 0, Bool False, Bool False], [Number 1, Bool True, Bool False]]
+      && map (`field` field "halted" (field "terminal_events" (json qHaltRun))) ["entry", "argument", "task"] == [Number 9, String "0x00001000", Number 73])
+  check "a read with no halt, panic or exception has no terminal lines"
+    (null (decodedTerminal emulator) && field "operator" (field "terminal_events" ej) == Null)
+  -- The bank's panic record (RBPN) with core 0's mark task 43's record and the panic bit, and no
+  -- trace panic record: the plan reads it after the terminal mark, every resume plan too.
+  let panicSymbols = parsed ([(a, if n == "rb_unit_halt_record" then 0x18 else s, n) | (a, s, n) <- imageSymbols]
+                             ++ [(0x00be0000, 4, "rb_unit_terminal"), (0x00be0004, 8, "rb_unit_terminal_mark"), (0x00be000c, 0x18, "rb_unit_panic_record")])
+      bankPanicked w
+        | windowRole w == HaltRecord "rb_unit_panic_record" = B.concat (map le32 [0x4e504252, 0x00b01234, 77, 5, 0x00ac1500, 0])
+        | windowRole w == HaltRecord "rb_unit_terminal" = le32 1
+        | windowRole w == HaltRecord "rb_unit_terminal_mark" = le32 0x4006083d <> le32 0
+        | otherwise = qHalt False w
+  panicFull <- either fail pure (planWindows PlanFull panicSymbols)
+  panicResume <- either fail pure (resumePlan 60 panicFull)
+  check "the plan reads the bank's panic record after the terminal mark, and a resume plan reads the terminal windows"
+    ([windowRole w | w <- take 4 (drop 16 panicFull)]
+        == map HaltRecord ["rb_unit_terminal", "rb_unit_terminal_mark", "rb_unit_panic_record", "rb_unit_halt_record"]
+      && all (\name -> any ((== HaltRecord name) . windowRole) panicResume) ["rb_unit_terminal", "rb_unit_terminal_mark", "rb_unit_panic_record", "rb_unit_halt_record"])
+  bankPanic <- decodeStops "bank-panic" panicSymbols panicFull [bankPanicked]
+  check "a bank panic record and a panic mark lead the alerts with C1 PANIC, core, task, and the record's location when no pc is kept"
+    (decodedTerminal bankPanic == ["C1 PANIC at stop 0: core 0, task 43, pc ? (bank panic record: location 0x00b01234)", operator])
   check "storage untrusted is reported with the first refusal and an alert"
     (field "set" (field "storage_untrusted" bj) == Bool True
       && [map (`field` c) ["core", "count", "first_guard_site", "first_command", "first_detail"] | c <- array (field "cores" (field "storage_untrusted" bj))]
            == [[Number 0, Number 1, String "0x0390", String "0x00000080", String "0x00012340"]]
       && [a | a <- array (field "alerts" bj), a == String "STORAGE UNTRUSTED on core 0: NAND issuer refusal(s), the session ended"] /= []
-      && length (array (field "alerts" bj)) == 4
+      && length (array (field "alerts" bj)) == 6
+      && take 1 (map toJSON (decodedTerminal body)) == take 1 (array (field "alerts" bj))
+      && [isPrefixOf "C1 PANIC at stop 0: core 0, task " a && isSuffixOf ", pc 0x00acc000" a | a <- take 1 (decodedTerminal body)] == [True]
+      && drop 1 (decodedTerminal body) == ["CPU EXCEPTION on core 1: data-abort at pc 0x00acd000 (2 in all)", operator]
       && field "set" (field "storage_untrusted" (json emulator)) == Bool False && null (array (field "alerts" (json emulator))))
   check "a budgeted site reports every refusal counted and the ring budget hit"
     ([ map (`field` c) ["core", "count", "ring_records", "budget_hit"]
@@ -421,7 +472,7 @@ main = do
     (String "REFUSAL AREA FULL on core 0: 3 refusal record(s) of sites within their budget were not kept" `elem` array (field "alerts" (json fullArea)))
 
   -- The expected guard set: from the body's decode as if it were the emulator's for route-a stop menu.
-  expected <- either fail pure (expectFrom "route-a" "menu" bj)
+  expected <- either fail pure (expectFrom "route-a" "menu" fifoCeilingMenu bj)
   let siteRows e = [(siteCore s, siteName s, siteExceptions s, siteCount s) | s <- expectedSites e]
       checked e d = either (const Nothing) Just (checkGuards e (json d))
       unexpectedOf e d = maybe [] checkUnexpected (checked e d)
@@ -432,7 +483,8 @@ main = do
   check "expect records zero rejected calls as the expected value, and a file without it reads as zero"
     (expectedRejected expected == 0
       && map (field "rejected") (array (field "expected" (either (const Null) id (eitherDecodeStrict' (renderExpected [expected]))))) == [Number 0]
-      && parseExpected "{\"expected\":[{\"route\":\"r\",\"stop\":\"s\",\"cores\":[]}]}" == Right [expected { expectedRoute = "r", expectedStop = "s", expectedSites = [], expectedHeapBreak = Nothing }])
+      && parseExpected "{\"expected\":[{\"route\":\"r\",\"stop\":\"s\",\"cores\":[]}]}"
+           == Right [expected { expectedRoute = "r", expectedStop = "s", expectedSites = [], expectedHeapBreak = Nothing, expectedFifoCeiling = fifoCeilingBoot }])
   check "an expected file round-trips, merges by route and stop, and selects by stop"
     (parseExpected (renderExpected [expected]) == Right [expected]
       && map expectedRoute (mergeExpected expected { expectedSites = [] } [expected, expected { expectedRoute = "route-b" }]) == ["route-b", "route-a"]
@@ -470,6 +522,29 @@ main = do
       && String "UNEXPECTED at stop menu: core 1 rejected 2 normal-operation call(s) for out-of-range arguments (expected 0), first at capture 0"
            `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected rejectedBody)) (json rejectedBody)))
       && fmap (\c -> null [() | u <- checkUnexpected c, field "what" u == String "rejected"]) (checked expected body) == Just True)
+  -- The FIFO-control guard 0x0397 (counter 435): core 0's refusal slot 6 holds its RetainedEnter
+  -- (0x0064c5e0, the replaced local 0xfff87351, the Q-halt run's value), committed 7; counter `n`.
+  let fifoTrace n = foldr (\(at, v) t -> setWord at v t) bodyTrace
+        [(slot6, 0x210), (slot6 + 4, 0x0397 + 1 * 0x10000 + 43 * 0x1000000), (slot6 + 8, 0x0064c5e0), (slot6 + 12, 0xfff87351), (0xbc, 7), (0x68f0, 7), (0x2940 + 4 * 435, n)]
+      fifoUnexpected d = [u | u <- maybe [] checkUnexpected (checked expected d), field "what" u == String "fifo-control" || field "site" u == String "0x0397"]
+  fifoRuns <- forM [1, 15, 16] $ \n -> decodeBytes ("fifo-" ++ show n) (contentWith 0x1500 (fifoTrace n)) (const True)
+  let fifoCounts = [field "count" (field "fifo_control" (json d)) | d <- fifoRuns]
+  check "the decoder reports the FIFO-control guard's count and the value its record holds, as information"
+    (fifoCounts == map Number [1, 15, 16]
+      && String "FIFO-control guard fired 1 time(s), value 0xfff87351: stock's interrupt window on the body" `elem` concat [array (field "alerts" (json d)) | d <- take 1 fifoRuns]
+      && field "count" (field "fifo_control" bj) == Number 0 && not (any (("FIFO-control" `isInfixOf`) . show) (array (field "alerts" bj))))
+  check "the FIFO-control guard firing 0, 1 or ceiling times is not unexpected, and is never an unexpected site"
+    (null (fifoUnexpected body) && all (null . fifoUnexpected) (take 2 fifoRuns) && expectedFifoCeiling expected == 15)
+  check "one more than the ceiling is UNEXPECTED with the count, ceiling and value, and raises an alert"
+    (case drop 2 fifoRuns of
+       [over] -> map (\u -> map (`field` u) ["what", "count", "ceiling", "values"]) (fifoUnexpected over)
+                   == [[String "fifo-control", Number 16, Number 15, toJSON ["0xfff87351" :: String]]]
+                 && String "UNEXPECTED at stop menu: FIFO-control guard fired 16 time(s), over the ceiling 15 (the route's strobe serial reads by this stop)"
+                      `elem` array (field "alerts" (withGuardCheck "e.json" expected (maybe (GuardCheck [] [] []) id (checked expected over)) (json over)))
+       _ -> False)
+  check "expect's FIFO-control ceiling: 10 at boot stops, 15 at the route's MENU step and the stops recorded after it on that route"
+    (fifoCeilingFor "route-a" "boot" [] == 10 && fifoCeilingFor "route-a" "MENU" [] == 15
+      && fifoCeilingFor "route-a" "playback" [expected] == 15 && fifoCeilingFor "route-b" "playback" [expected] == 10)
 
   -- The heap break against the emulator's, per named stop: image base 0x00aca400 (the fixed body
   -- at 0x00aca420 less its 32-byte record), the emulator's break 0x00a00000 at route stop menu.

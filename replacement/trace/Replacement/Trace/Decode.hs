@@ -9,7 +9,7 @@ module Replacement.Trace.Decode
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
   , BootStamp (..), bootStamps, bootStages, bootSteps
-  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads
+  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter
   ) where
 
 import Control.Monad (forM, forM_, when)
@@ -21,7 +21,7 @@ import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import Data.Functor ((<&>))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isPrefixOf, nub, sort, sortOn, stripPrefix)
+import Data.List (intercalate, isPrefixOf, nub, sort, sortOn, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
 import Data.Word (Word8, Word16, Word32)
@@ -265,9 +265,42 @@ instance FromJSON Gap where
   parseJSON = withObject "gap" $ \o -> Gap <$> o .: "core" <*> o .: "keep_first_full" <*> o .: "wrapping_lost" <*> o .: "bracketed"
 
 -- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end touched).
+-- `decodedTerminal`: the first-line alerts when the unit halted or panicked or a CPU exception was
+-- recorded at any stop, ending with the operator's instruction; empty otherwise.
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
-  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected :: Bool, decodedRest :: [Pair] }
+  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected :: Bool
+  , decodedTerminal :: [String], decodedRest :: [Pair] }
+
+-- | A unit halt as one stop's read shows it; fields the read lacks are `Nothing`.
+data TerminalHalt = TerminalHalt
+  { terminalHaltCore :: Maybe Int, terminalHaltTask, terminalHaltClass, terminalHaltEntry, terminalHaltArgument, terminalHaltPc :: Maybe Word32 }
+
+-- | A panic as one stop's read shows it: its core, task and pc, or the bank record's location.
+data TerminalPanic = TerminalPanic
+  { terminalPanicCore :: Maybe Int, terminalPanicTask, terminalPanicPc, terminalPanicLocation :: Maybe Word32, terminalPanicSource :: String }
+
+-- | What the operator does once the read shows the unit halted, panicked or faulted.
+operatorLine :: String
+operatorLine = "OPERATOR: no further keys, no power switch; if the minimal plan completed, run the full plan once; then take the battery out"
+
+-- | The task id of a terminal mark (running task record, bit 0 the panic flag) on `core`: the
+-- kernel's task records, A 0x4005ff0c / B 0x400efecc, 120 of 0x38 bytes, task N at index N-1
+-- (replacement/media_permit/rtos_slot_contracts.json).
+taskOfMark :: Int -> Word32 -> Maybe Word32
+taskOfMark core mark =
+  let record = mark .&. complement 1
+      base = if core == 0 then 0x4005ff0c else 0x400efecc
+      offset = record - base
+  in if record >= base && offset `mod` 0x38 == 0 && offset `div` 0x38 < 120 then Just (offset `div` 0x38 + 1) else Nothing
+
+-- | The FIFO-control guard's site and counter (replacement/saclac/c1-sites.json; the guard in
+-- replacement/persistence_guard/src/lib.rs ENTRIES).
+fifoControlSite :: Word16
+fifoControlSite = 0x0397
+
+fifoControlCounter :: Int
+fifoControlCounter = 435
 
 decodedJson :: Decoded -> Value
 decodedJson d = object $
@@ -450,6 +483,61 @@ decodeSources resolution symbols image windows pass sources = do
       terminalWord = flip word32At 0 <$> whole (HaltRecord "rb_unit_terminal")
       terminalMark = whole (HaltRecord "rb_unit_terminal_mark") >>= \b -> if B.length b < 4 * coreCount then Nothing else Just [word32At b (4 * core) | core <- [0 .. coreCount - 1]]
       lane t core = (t `shiftR` (8 * core)) .&. 0xff
+      -- Whether the unit halted or panicked, per stop: base's halt record (RBHL, entry nonzero), the
+      -- trace's panic records (XMPN), the bank's panic record (RBPN, location nonzero) and the
+      -- terminal word with each entered core's mark (bit 0 set when that entry was a panic).
+      terminalAt c =
+        let kept name = wholeIn windows c (HaltRecord name) >>= \b -> if B.length b >= 20 && word32At b 4 /= 0 then Just b else Nothing
+            haltKept = kept "rb_unit_halt_record"
+            bankPanic = kept "rb_unit_panic_record"
+            word = flip word32At 0 <$> wholeIn windows c (HaltRecord "rb_unit_terminal")
+            markWords = wholeIn windows c (HaltRecord "rb_unit_terminal_mark") >>= \b ->
+              if B.length b < 4 * coreCount then Nothing else Just [word32At b (4 * core) | core <- [0 .. coreCount - 1]]
+            entered = [(core, (!! core) <$> markWords) | Just t <- [word], core <- [0 .. coreCount - 1], lane t core /= 0]
+            traced = maybe [] (\(_, bytes) -> [p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic]) (headerOf c)
+            panicked = not (null traced) || isJust bankPanic
+            haltCores = [core | (core, mark) <- entered, maybe (not panicked) (\m -> m .&. 1 == 0) mark]
+            panicCores = [core | (core, Just m) <- entered, m .&. 1 == 1]
+            markTask core = lookup core entered >>= id >>= taskOfMark core
+            haltWord i = flip word32At (4 * i) <$> haltKept
+            halt = if isNothing haltKept && null haltCores then Nothing else
+              let core = listToMaybe haltCores
+              in Just (TerminalHalt core (core >>= markTask) (haltWord 2) (haltWord 1) (haltWord 3) (haltWord 4))
+            tracedCores = [fromIntegral (panicCore p) | p <- traced]
+            panics =
+              [ TerminalPanic (Just core) (if panicTask p /= 0 then Just (panicTask p) else markTask core) (Just (panicPc p)) Nothing "trace panic record (XMPN)"
+              | p <- traced, let core = fromIntegral (panicCore p) ]
+              ++ [ TerminalPanic (Just core) (markTask core) Nothing (flip word32At 4 <$> bankPanic) "terminal mark"
+                 | core <- panicCores, core `notElem` tracedCores ]
+              ++ [ TerminalPanic Nothing Nothing Nothing (Just (word32At b 4)) "bank panic record (RBPN)"
+                 | null traced, null panicCores, Just b <- [bankPanic] ]
+        in (halt, panics)
+      terminalStops = [(k, terminalAt (chosen s)) | (k, s) <- numbered]
+      firstHalt = listToMaybe [(k, h) | (k, (Just h, _)) <- terminalStops]
+      firstPanics = M.elems (M.fromListWith (\_ earlier -> earlier) [(terminalPanicCore p, (k, p)) | (k, (_, ps)) <- terminalStops, p <- ps])
+      unknown :: Show a => Maybe a -> String
+      unknown = maybe "?" show
+      haltAlert (k, h) = "C1 HALTED at stop " ++ show k ++ ": unit halt class " ++ unknown (terminalHaltClass h) ++ ", task " ++ unknown (terminalHaltTask h)
+        ++ ", core " ++ unknown (terminalHaltCore h) ++ ", pc " ++ maybe "?" hex8 (terminalHaltPc h)
+      panicAlert (k, p) = "C1 PANIC at stop " ++ show k ++ ": core " ++ unknown (terminalPanicCore p) ++ ", task " ++ unknown (terminalPanicTask p)
+        ++ ", pc " ++ maybe ("?" ++ maybe "" (\l -> " (bank panic record: location " ++ hex8 l ++ ")") (terminalPanicLocation p)) hex8 (terminalPanicPc p)
+      exceptionAlerts =
+        [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
+          ++ " (" ++ show (exceptionCount e) ++ " in all)"
+        | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
+      terminalHeads = map haltAlert (maybe [] pure firstHalt) ++ map panicAlert firstPanics ++ exceptionAlerts
+      terminalAlerts = terminalHeads ++ [operatorLine | not (null terminalHeads)]
+      terminalJson = object
+        [ "halted" .= fmap (\(k, h) -> object
+            [ "stop" .= k, "core" .= terminalHaltCore h, "task" .= terminalHaltTask h, "class" .= terminalHaltClass h, "entry" .= terminalHaltEntry h
+            , "argument" .= (hex8 <$> terminalHaltArgument h), "pc" .= (hex8 <$> terminalHaltPc h) ]) firstHalt
+        , "panics" .= [ object
+            [ "stop" .= k, "core" .= terminalPanicCore p, "task" .= terminalPanicTask p, "pc" .= (hex8 <$> terminalPanicPc p)
+            , "bank_location" .= (hex8 <$> terminalPanicLocation p), "from" .= terminalPanicSource p ]
+          | (k, p) <- firstPanics ]
+        , "stops" .= [object ["stop" .= k, "halted" .= isJust h, "panicked" .= not (null ps)] | (k, (h, ps)) <- terminalStops]
+        , "operator" .= (if null terminalHeads then Nothing else Just operatorLine)
+        , "meaning" .= ("the first stop at which the unit halt record (RBHL), a panic record (the trace's XMPN, the bank's RBPN) or the terminal word with its marks shows the unit halted or panicked; task from the terminal mark (the running task record, A 0x4005ff0c / B 0x400efecc, stride 0x38, task N at N-1) unless the panic record names it; halt pc is the halt's caller lr. With the park, live view keeps running after a halt, so this read is the detector; exit status 3" :: String) ]
       -- The 30 s auto power-off override (FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206):
       -- armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1.
       powerOffIn c = do
@@ -565,6 +653,23 @@ decodeSources resolution symbols image windows pass sources = do
       -- (queue 50) as PeerRefused records in the refusal area (saclac peers' `c1::refused`).
       liveViewRefusals = [ e | (_, records) <- refusalsByCore, e <- records, eventKind e == "peer-refused"
                          , let w = fst (eventWords e), ((w `shiftR` 16) .&. 0xff, w .&. 0xffff) `elem` [(47, 0x3f13), (50, 0x4202)] ]
+      -- The FIFO-control guard (`fifoControlSite`): each record is RetainedEnter (site address, the
+      -- contaminated local it replaced); its count is counter `fifoControlCounter`, else the records kept.
+      fifoRecords = [e | (_, records) <- refusalsByCore, e <- records, eventSite e == fifoControlSite] ++ [e | e <- allEvents, eventSite e == fifoControlSite]
+      fifoCores = [(core, sum [toInteger (counterValue c) | c <- counters, counterCore c == core, counterIndex c == fifoControlCounter]) | core <- [0 .. coreCount - 1]]
+      fifoKept = toInteger (length [() | (_, records) <- refusalsByCore, e <- records, eventSite e == fifoControlSite])
+      fifoCount = max (sum (map snd fifoCores)) fifoKept
+      fifoValues = nub (sort [snd (eventWords e) | e <- fifoRecords])
+      fifoLine = "FIFO-control guard fired " ++ show fifoCount ++ " time(s), " ++ fifoValueText ++ ": stock's interrupt window on the body"
+      fifoValueText = case fifoValues of
+        [] -> "value not kept"
+        [v] -> "value " ++ hex8 v
+        vs -> "values " ++ intercalate ", " (map hex8 vs)
+      fifoJson = object
+        [ "site" .= hex4 fifoControlSite, "counter" .= fifoControlCounter, "count" .= fifoCount
+        , "cores" .= [object ["core" .= core, "count" .= n] | (core, n) <- fifoCores, n > 0]
+        , "values" .= map hex8 fifoValues
+        , "meaning" .= ("the FIFO-control guard (persistence_guard, driver_write_output_word_1c 0x64c5e0) replaced a contaminated local: stock's interrupt window on the body; it may fire up to the route's strobe serial reads by the stop, which the emulator cannot time, so only a count above that ceiling (trace-tool expect) is UNEXPECTED; values are the replaced locals from its records" :: String) ]
       core0Milestones = [milestones (st !! 0) | (_, s) <- numbered, st <- catMaybes [statusesOf (chosen s), againOf (chosen s)]]
       core0FirstIdle = testBit (foldr (.|.) 0 core0Milestones) 4
       lensSeen = not (null liveViewRefusals)
@@ -642,10 +747,7 @@ decodeSources resolution symbols image windows pass sources = do
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
             , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
-        , "alerts" .= ([ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
-            ++ [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
-                 ++ " (" ++ show (exceptionCount e) ++ " in all)"
-               | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
+        , "alerts" .= (terminalAlerts ++ [fifoLine | fifoCount > 0] ++ [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
             ++ [ "HANDLER STACK on core " ++ show core ++ ": " ++ show used ++ " B used of 4096, over the " ++ show handlerAlertBytes ++ " B stop; the session ends"
                | (core, used) <- handlerOver ]
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
@@ -661,6 +763,8 @@ decodeSources resolution symbols image windows pass sources = do
             [ "cores" .= panicsJson
             , "meaning" .= ("each core's first panic (the cause, kept: later panics leave the record as it is) and the count of every panic; later_panics followed it, the first 8 of them also as panic ring records" :: String) ]
         , "unit_halt" .= fmap (\(_, _, v) -> v) unitHalt
+        , "terminal_events" .= terminalJson
+        , "fifo_control" .= fifoJson
         , "auto_power_off" .= powerOffJson
         , "terminal" .= (if isNothing terminalWord && isNothing terminalMark then Nothing else Just (object
             [ "word" .= (hex8 <$> terminalWord)
@@ -669,7 +773,7 @@ decodeSources resolution symbols image windows pass sources = do
                 , "mark_task_record" .= (hex8 . (!! core) <$> terminalMark) ]
               | core <- [0 .. coreCount - 1] ]
             , "terminal_cores" .= [core | Just t <- [terminalWord], core <- [0 .. coreCount - 1], lane t core /= 0]
-            , "meaning" .= ("rb_unit_terminal: one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (the halt or panic record says which); rb_unit_terminal_mark: per core the running task's record pointer (kernel word 0x40054760 core 0, 0x400e4720 core 1) of the last task that entered it, never cleared, 0 = none" :: String) ]))
+            , "meaning" .= ("rb_unit_terminal: one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (the halt or panic record says which); rb_unit_terminal_mark: per core the running task's record pointer (kernel word 0x40054760 core 0, 0x400e4720 core 1) of the last task that entered it, bit 0 set when that entry was a panic, never cleared, 0 = none" :: String) ]))
         , "task1_stack_low" .= stackJson
         , "lens_seen" .= object
             [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals
@@ -773,7 +877,7 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched)) (rest ++ ["image" .= imageJson]))
+    (not (null stackTouched)) terminalAlerts (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
