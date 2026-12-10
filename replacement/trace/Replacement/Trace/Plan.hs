@@ -45,10 +45,10 @@ task1StackLowAddress = 0x00a4b200
 task1StackLowBytes :: Int
 task1StackLowBytes = 0x400
 
--- | Every task stack is patterned with its task id byte before kernel_create_task: task 1's with
--- 0x01 (HandlerStack).
-task1StackFill :: Word32
-task1StackFill = 0x01010101
+-- | Task 1's stack is patterned with its id byte, 0x01, before kernel_create_task (HandlerStack);
+-- Nothing would make every decode use the first-stop baseline.
+task1StackFill :: Maybe Word32
+task1StackFill = Just 0x01010101
 
 bootLogBytes, logStoreHeaderBytes, logStoreBytes :: Int
 bootLogBytes = 0xa0

@@ -535,19 +535,19 @@ decodeSources resolution symbols image windows pass sources = do
       lensSeenText
         | core0FirstIdle = "C1 saw a lens after start-up: it refused a live-view start at clock " ++ show refusalClock ++ ", live view stopped; a dark shooting screen is expected; the session ends by battery removal after one read."
         | otherwise = "C1 saw a lens: it refused the live-view start, live view never started and Root never reached first idle; a dark shooting screen is expected; the session ends by battery removal after one read."
-      -- Task 1's stack low end, read at every stop. Stock patterns task 1's stack with its id byte
-      -- before creating it, 0x01010101 (pinned): when the first stop that read it holds that in its
-      -- lowest word, every word off it is a touch, at that stop too. Fallbacks: a first stop whose
-      -- lowest 16 words are equal is a detected fill, used the same way; otherwise that stop is the
-      -- baseline and a word changed at a later stop is a touch.
+      -- Task 1's stack low end, read at every stop; the stack grows down, so its lowest words are
+      -- the last a deepening stack reaches. With the fill (task 1's id pattern, `task1StackFill`)
+      -- still in the first stop's lowest word, every word off the fill is a touch, at that stop too.
+      -- Without it there (or with no fill configured) the fill is absent: reported, never a touch,
+      -- and that stop is the baseline: a word changed at a later stop is a touch.
       stackWords bytes = [word32At bytes (4 * i) | i <- [0 .. B.length bytes `div` 4 - 1]]
       stackReads = [(k, s, stackWords <$> wholeIn windows (chosen s) Task1StackLow) | (k, s) <- numbered]
       stackBaseline = listToMaybe [(k, ws) | (k, _, Just ws) <- stackReads]
-      (stackForm, stackFill) = case stackBaseline of
-        Just (_, w : _) | w == task1StackFill -> (Just ("pinned-fill" :: String), Just w)
-        Just (_, ws@(w : _)) | length ws >= 16, all (== w) (take 16 ws) -> (Just "detected-fill", Just w)
-        Just _ -> (Just "baseline", Nothing)
-        Nothing -> (Nothing, Nothing)
+      (stackForm, stackFill) = case (stackBaseline, task1StackFill) of
+        (Just (_, w : _), Just f) | w == f -> (Just ("fill" :: String), Just f)
+        (Just _, _) -> (Just "baseline", Nothing)
+        _ -> (Nothing, Nothing)
+      stackFillAbsent = isJust task1StackFill && stackForm == Just "baseline"
       stackAddress i = task1StackLowAddress + 4 * fromIntegral i
       stackTouches = [ (k, s, changed)
                      | (k, s, Just ws) <- stackReads
@@ -564,15 +564,20 @@ decodeSources resolution symbols image windows pass sources = do
           ++ "; full plan once, then battery removal"
       stackJson = object
         [ "range" .= stackRange, "bytes" .= task1StackLowBytes
-        , "form" .= stackForm, "pinned_fill" .= hex8 task1StackFill
+        , "form" .= stackForm, "expected_fill" .= (hex8 <$> task1StackFill)
         , "fill_word" .= (hex8 <$> stackFill), "baseline_stop" .= (if isJust stackFill then Nothing else fst <$> stackBaseline)
+        , "fill_absent" .= stackFillAbsent
+        , "first_stop_lowest_word" .= (hex8 <$> (stackBaseline >>= listToMaybe . snd))
+        , "note" .= (if stackFillAbsent
+            then Just ("fill absent: the first stop's lowest word is not " ++ maybe "" hex8 task1StackFill ++ ", so the first stop is the baseline and only later changes are touches; a missing fill is not an overflow and ends nothing" :: String)
+            else Nothing)
         , "touched" .= not (null stackTouched)
         , "stops" .= [ object
             [ "stop" .= k, "directory" .= sourceDirectory s, "read" .= isJust ws
             , "lowest_touched" .= (lookup k [(k', hex8 (stackAddress (minimum c))) | (k', _, c) <- stackTouched])
             , "touched_words" .= (lookup k [(k', length c) | (k', _, c) <- stackTouches]) ]
           | (k, s, ws) <- stackReads ]
-        , "meaning" .= ("the low 1,024 B of task 1's stack [0xa4b200, 0xa4be00), kept for stock callees, read at every stop. form: pinned-fill when the first stop's lowest word holds task 1's id pattern 0x01010101 (stock patterns every task stack with its id byte before creating it), detected-fill when instead its lowest 16 words are one other value, then every word off the fill is a touch at every stop; baseline otherwise, then a word changed after the first stop is a touch. A touch is UNEXPECTED (below lies task 0x50's stack, whose top frames are live): full plan once, then battery removal" :: String) ]
+        , "meaning" .= ("the low 1,024 B of task 1's stack [0xa4b200, 0xa4be00), kept for stock callees, read at every stop; the stack grows down. form fill: the first stop's lowest word holds task 1's id pattern 0x01010101 (patterned before task creation), and every word off it is a touch at every stop; form baseline: the fill is absent (fill_absent, reported, never a touch), the first stop is the baseline and a word changed after it is a touch. A touch is UNEXPECTED (below lies task 0x50's stack, whose top frames are live): full plan once, then battery removal" :: String) ]
       stopJson ((k, s), previous) =
         let c = chosen s
             deltas = case previous of
