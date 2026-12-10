@@ -120,6 +120,8 @@ scenarios =
   , Scenario "shutter" KeyShutter PhysicalShutter []
   , Scenario "subdial-left" KeySubdialLeft (BridgeKey "dial-left") ["q"]
   , Scenario "subdial-right" KeySubdialRight (BridgeKey "dial-right") ["q"]
+  , Scenario "subdial-left-shooting" KeySubdialLeft (BridgeKey "dial-left") []
+  , Scenario "subdial-right-shooting" KeySubdialRight (BridgeKey "dial-right") []
   , Scenario "movie" KeyMovie NoStimulus []
   , Scenario "subdial-push" KeySubdialPush NoStimulus []
   , Scenario "dial-up" KeyDialUp NoStimulus []
