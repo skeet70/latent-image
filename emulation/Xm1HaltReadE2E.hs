@@ -58,7 +58,7 @@ parseAction text
   | otherwise = Left ("bad action " ++ text)
 
 data Options = Options
-  { optNand, optReceipt, optFirmware, optSdRamImage, optRunDocument, optCard, optPlan :: Maybe FilePath
+  { optNand, optReceipt, optFirmware, optSdRamImage, optRunDocument, optCard, optPlan, optResetObservation :: Maybe FilePath
   , optComposed :: Maybe (FilePath, FilePath)
   , optActions :: [Action]
   , optTraces :: [(Word32, String)]
@@ -70,8 +70,10 @@ data Options = Options
 usage :: String
 usage = unlines
   [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT [--composed-elf ELF --composed-publications JSON]"
-  , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
-  , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
+  , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK]"
+  , "    [--reset-observation SPEC] ACTION..."
+  , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build. --reset-observation passes"
+  , "SPEC (the bridge's fresh-boot reset observation: sites and write ranges from the ROM handoff to attach) to the bridge."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -84,7 +86,7 @@ usage = unlines
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing)
+parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing)
   where
     go o [] = Right o
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
@@ -95,6 +97,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
     go o ("--fujimod-sdk" : v : rest) = go o { optSdk = Just v } rest
+    go o ("--reset-observation" : v : rest) = go o { optResetObservation = Just v } rest
     go o ("--composed-elf" : elf : "--composed-publications" : publications : rest) = go o { optComposed = Just (elf, publications) } rest
     go o ("--trace" : v : rest)
       | ('0' : 'x' : digits, '=' : label) <- break (== '=') v, [(address, "")] <- readHex digits, not (null label) =
@@ -153,6 +156,7 @@ run options = do
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
   card <- privateInput root "--sd-card-image" (optCard options)
   planPath <- traverse (privateInput root "--plan" . Just) (optPlan options)
+  resetObservation <- traverse (privateInput root "--reset-observation" . Just) (optResetObservation options)
   -- Without --composed-elf the SD image boots stock alone (the stock SD RAM image) and the bridge admits no bank sites.
   presentation <- case optComposed options of
     Nothing -> pure []
@@ -176,6 +180,7 @@ run options = do
         , "--output", receipt </> "bridge"
         , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"
         , "--fresh-boot", "--sd-ram-image", sdImage ]
+        ++ maybe [] (\spec -> ["--reset-observation", spec]) resetObservation
         ++ presentation
   let bridge = maybe fujimodRamPushBridge (</> "bin/fujimod-xm1-ram-push") (optSdk options)
   bracket (startEmulator bridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
