@@ -1,5 +1,6 @@
 exports_files([
     "README.md",
     "shim-images.json",
+    "stock-entries.json",
     "shims.md",
 ])

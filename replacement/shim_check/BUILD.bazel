@@ -175,6 +175,7 @@ filegroup(
         "//replacement/validator:shim-catalog-data",
         "//replacement/vendor_protocol:shim-catalog-data",
         "//replacement:shim-images.json",
+        "//replacement:stock-entries.json",
         "//replacement:shims.md",
         "//transport:ram-push-review.json",
     ],
