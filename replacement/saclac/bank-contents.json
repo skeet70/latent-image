@@ -394,6 +394,10 @@
     {
       "change": "Task 43's C1 split is callback 2944 and owned 20900 (base: callback 2704).",
       "reason": "The halt-park fix deepened every callback's panic path: C1's deepest callback, `xm1_saclac_root_pipeline_statistics_progress`, takes 2912 direct bytes (2784 before)."
+    },
+    {
+      "change": "Main's terminal-path mask (main 02181e6ca7, `agent/PanicMask`; carried as `agent/C1PanicMask`): the unit's terminal entry (`rb_unit_halt`, `rb_unit_panic_enter`) masks IRQ and FIQ as its first instructions and restores the entry state only where `rb_unit_park` may park (SVC, CPSR.I clear, off the IRQ ATCM stack); C1's halt does the same before its trace record. A halt or panic in a task runs and parks as before; one in an interrupt handler writes its records (the unit's and C1's) and reaches the masked spin with no handler nested on it. No stack added; C1's fixed region grows 96 bytes (464 free, 560 before).",
+      "reason": "G2Bound (C1 stage a33684e26): a panic in an interrupt handler (the loader clears CPSR.I before calling handlers) ran the unit's terminal entry, C1's panic record and `rb_unit_park`'s frame with interrupts open until the park's `cpsid if`; in the scanout commit that left 1,728 bytes of the handler stack open to a nested handler, against 1,664 now (masked from `rb_unit_panic_enter`)."
     }
   ]
 }
