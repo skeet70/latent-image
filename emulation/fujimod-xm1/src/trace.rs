@@ -38,6 +38,8 @@ pub struct Hit {
     pub address: String,
     pub core: usize,
     pub instructions: u64,
+    /// The board tick at entry.
+    pub tick: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskContext>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1111,6 +1113,18 @@ impl TraceSites {
             .acknowledgement(token).map_err(str::to_owned)
     }
 
+    pub(crate) fn presentation_mark(&self) -> Option<crate::presentation::Mark> {
+        self.presentation.as_ref().map(crate::presentation::Tracker::mark)
+    }
+
+    pub(crate) fn presentations_since(&self, mark: crate::presentation::Mark) -> Result<(), String> {
+        self.presentation.as_ref().ok_or("presentation tracking is not active")?.since(mark).map_err(str::to_owned)
+    }
+
+    pub(crate) fn acknowledged_presentation_since(&self, mark: crate::presentation::Mark) -> Option<crate::presentation::Acknowledgement> {
+        self.presentation.as_ref().and_then(|tracker| tracker.acknowledged_since(mark))
+    }
+
     pub fn begin_stack_scope(&mut self, config: TraceStackScopeConfig) -> Result<(), String> {
         if self.stack_scope.is_some() || self.modal_observation_active() || self.capture_observation_active() {
             return Err("stack scope requires no existing stack, modal or capture observation".into());
@@ -2024,6 +2038,7 @@ impl TraceSites {
                     address: format!("{address:#x}"),
                     core: *core,
                     instructions,
+                    tick: session.board.now(),
                     task,
                     render_object_provenance_sequence: self.render_object_provenance_sequence,
                     registers,

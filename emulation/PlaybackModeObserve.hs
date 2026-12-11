@@ -2,9 +2,9 @@
 module Main (main) where
 
 import Control.Exception (IOException, SomeException, displayException, try)
-import Control.Monad (forM, forM_, unless, void)
+import Control.Monad (forM, forM_, replicateM, unless, void)
 import qualified Crypto.Hash.SHA256 as SHA
-import Data.Aeson (Value (..), encode, object, (.=))
+import Data.Aeson (Value (..), encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
@@ -217,12 +217,14 @@ observe output bridge package = do
     require (KM.lookup "usb_connected" reply == Just (Bool connected)) "modeled cable readback differs"
     json (output </> (label ++ "-cable.json")) (Object reply)
     firmwareFacts bridge >>= json (output </> (label ++ "-cable-firmware.json"))
-    idle <- call bridge (command "idle" ["instructions" .= (40000000 :: Int)])
-    json (output </> (label ++ "-idle.json")) (Object idle)
+    -- 1,810 ms of board time, the former 40M-instruction idle at the 22,040 instructions per millisecond the bridge's
+    -- key timings were calibrated at; idle-ticks admits at most 90M instructions a request, so 10 ms requests.
+    idles <- replicateM 181 (call bridge (command "idle-ticks" ["ticks" .= (120000 :: Int)]))
+    json (output </> (label ++ "-idle.json")) (toJSON (map Object idles))
     Object <$> call bridge (command "ui-state" []) >>= json (output </> (label ++ "-ui.json"))
     firmwareFacts bridge >>= json (output </> (label ++ "-firmware.json"))
     traceHits bridge >>= json (output </> (label ++ "-trace.json"))
-  enumeration <- call bridge (command "enumerate" ["budget" .= (90000000 :: Int)])
+  enumeration <- call bridge (command "enumerate" [])
   json (output </> "enumeration.json") (Object enumeration)
   Object <$> call bridge (command "ui-state" []) >>= json (output </> "ui-final.json")
   firmwareFacts bridge >>= json (output </> "firmware-after-enumeration.json")

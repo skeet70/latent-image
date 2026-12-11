@@ -10,6 +10,8 @@ import Data.Aeson (Value (..), eitherDecodeFileStrict, encode, encodeFile, objec
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.Maybe (fromMaybe)
+import Data.Word (Word8)
+import Numeric (readHex)
 import Emulation.BodyScenario
 import FujiModPaths (fujimodRun)
 import System.Directory (createDirectory, doesPathExist)
@@ -22,7 +24,7 @@ import System.Process (readProcess)
 usage :: String
 usage = "usage: c1-body-scenario --backup BACKUP.json --nand NAND --card CARD --output NEW_DIRECTORY [--run RUN_DOCUMENT]\n\
   \         [--session-card] [--control-header]\n\
-  \       c1-body-scenario --run RUN_DOCUMENT --output NEW_DIRECTORY [--carry BACKUP.json] [--card CARD]\n\
+  \       c1-body-scenario --run RUN_DOCUMENT --output NEW_DIRECTORY [--carry BACKUP.json [--boot-status 0xNN]] [--card CARD]\n\
   \BACKUP and NAND are the RAM-push bridge's backup-export and nand-export after stock's first start (the scenario's\n\
   \make run); CARD is the SD card image, the camera session's own image with --session-card. Writes run.json\n\
   \(RUN_DOCUMENT, default the canonical FujiMod X-M1 one, with body B's backup header, or the make run's with\n\
@@ -30,10 +32,12 @@ usage = "usage: c1-body-scenario --backup BACKUP.json --nand NAND --card CARD --
   \and scenario.json. Boot routes with run.json as the run document, NAND as --committed-nand with\n\
   \--programmed-settings, and CARD as --sd-card-image.\n\
   \Without --backup it writes run.json from RUN_DOCUMENT, the document a session booted with: with --carry, the\n\
-  \companion as that session's backup-export left it (every register, boot status included, and the clock counter);\n\
-  \with --card, the SD host declaring CARD. derived.json lists those values and the inputs' digests. Host-only."
+  \companion as that session's backup-export left it (every register, boot status included, and the clock counter),\n\
+  \and with --boot-status, for an export taken in the POWER OFF terminal, boot status 0x60 as given (the value the\n\
+  \next switch-on boot reads; body B read 0x12 after an ordinary power-off); with --card, the SD host declaring CARD.\n\
+  \derived.json lists those values and the inputs' digests. Host-only."
 
-data Options = Options {output, backup, carry, nand, card, run :: Maybe FilePath, sessionCard, control :: Bool}
+data Options = Options {output, backup, carry, nand, card, run :: Maybe FilePath, bootStatus :: Maybe Word8, sessionCard, control :: Bool}
 
 parse :: Options -> [String] -> Either String Options
 parse options [] = Right options
@@ -45,6 +49,8 @@ parse options ("--card" : value : rest) = parse options {card = Just value} rest
 parse options ("--run" : value : rest) = parse options {run = Just value} rest
 parse options ("--session-card" : rest) = parse options {sessionCard = True} rest
 parse options ("--control-header" : rest) = parse options {control = True} rest
+parse options ("--boot-status" : ('0' : 'x' : digits) : rest)
+  | [(value, "")] <- readHex digits, value <= (0xff :: Integer) = parse options {bootStatus = Just (fromInteger value)} rest
 parse _ _ = Left usage
 
 sha256 :: FilePath -> IO String
@@ -64,7 +70,7 @@ readCardGeometry path = withBinaryFile path ReadMode $ \handle -> do
 
 main :: IO ()
 main = do
-  options <- either die pure . parse (Options Nothing Nothing Nothing Nothing Nothing Nothing False False) =<< getArgs
+  options <- either die pure . parse (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing False False) =<< getArgs
   let required field = maybe (die usage) pure (field options)
   directory <- required output
   exists <- doesPathExist directory
@@ -73,15 +79,17 @@ main = do
     Just backupPath -> assemble options backupPath (fromMaybe fujimodRun (run options)) directory
     Nothing -> do
       session <- required run
-      derive session (carry options) (card options) directory
+      unless (carry options /= Nothing || bootStatus options == Nothing) (die usage)
+      derive session (carry options) (bootStatus options) (card options) directory
 
 -- | A run document derived from SESSION, and derived.json.
-derive :: FilePath -> Maybe FilePath -> Maybe FilePath -> FilePath -> IO ()
-derive session carried cardPath directory = do
+derive :: FilePath -> Maybe FilePath -> Maybe Word8 -> Maybe FilePath -> FilePath -> IO ()
+derive session carried status cardPath directory = do
   exported <- traverse (\path -> either die pure . parseBackup =<< either die pure =<< eitherDecodeFileStrict path) carried
   geometry <- traverse readCardGeometry cardPath
   document <- either die pure =<< eitherDecodeFileStrict session
-  derived <- either die pure (maybe Right carriedRunDocument exported document >>= maybe Right withCard geometry)
+  let carryDocument = maybe carriedRunDocument carriedWithBootStatus status
+  derived <- either die pure (maybe Right carryDocument exported document >>= maybe Right withCard geometry)
   createDirectory directory
   let runPath = directory </> "run.json"
   encodeFile runPath (derived :: Value)
@@ -94,7 +102,8 @@ derive session carried cardPath directory = do
         [ "header" .= backupHeader backup'
         , "header_valid" .= headerValid (backupHeader backup')
         , "date_set" .= dateSet (backupHeader backup')
-        , "boot_status" .= [value | (0x60, value) <- backupRegisters backup']
+        , "boot_status" .= maybe [value | (0x60, value) <- backupRegisters backup'] pure status
+        , "exported_boot_status" .= [value | (0x60, value) <- backupRegisters backup']
         , "clock_seconds" .= backupSeconds backup' ]) exported
     , "card" .= fmap (\(CardGeometry sectors nonzero) -> object ["sectors" .= sectors, "nonzero_sectors" .= nonzero]) geometry
     , "inputs" .= digests

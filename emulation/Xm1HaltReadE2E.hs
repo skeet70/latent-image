@@ -16,6 +16,7 @@ import qualified Data.ByteString as B
 import qualified Data.ByteString.Lazy as BL
 import Data.IORef (atomicModifyIORef', modifyIORef', newIORef, readIORef, writeIORef)
 import Data.List (isPrefixOf, stripPrefix)
+import qualified Data.Map.Strict as Map
 import Data.Maybe (listToMaybe)
 import Data.Word (Word32, Word64)
 import Emulation.ComposedUnit (bindComposedImage, composedPresentationSites)
@@ -61,12 +62,15 @@ data Options = Options
   , optActions :: [Action]
   , optTraces :: [(Word32, String)]
   , optReads :: [(Word32, Int, String)]
+  , optTraceReads :: [(Word32, Int)]
+  , optSdk :: Maybe FilePath
   }
 
 usage :: String
 usage = unlines
-  [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT --composed-elf ELF --composed-publications JSON"
-  , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] ACTION..."
+  [ "xm1-halt-read-e2e --installed-nand NAND --sd-ram-image FFBOOT [--composed-elf ELF --composed-publications JSON]"
+  , "    --fujimod-run-document RUN --sd-card-image CARD --receipt-output DIR [--plan PLAN] [--firmware DAT] [--fujimod-sdk SDK] ACTION..."
+  , "With --fujimod-sdk the bridge is SDK/bin/fujimod-xm1-ram-push instead of the pinned build."
   , "Boots FFBOOT's bank fresh from the committed NAND to attach, then runs each ACTION in order: KEY (the bridge's"
   , "stock stimulus), press-key:KEY (press-key's codes over the endpoint transport), idle:N (N board-tick seconds, the"
   , "heap break read after each), stop:LABEL (screen capture, heap break, the --read words and, per --trace site, its"
@@ -79,7 +83,7 @@ usage = unlines
   ]
 
 parseOptions :: [String] -> Either String Options
-parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [])
+parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothing Nothing [] [] [] [] Nothing)
   where
     go o [] = Right o
     go o ("--installed-nand" : v : rest) = go o { optNand = Just v } rest
@@ -89,6 +93,7 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
     go o ("--fujimod-run-document" : v : rest) = go o { optRunDocument = Just v } rest
     go o ("--sd-card-image" : v : rest) = go o { optCard = Just v } rest
     go o ("--plan" : v : rest) = go o { optPlan = Just v } rest
+    go o ("--fujimod-sdk" : v : rest) = go o { optSdk = Just v } rest
     go o ("--composed-elf" : elf : "--composed-publications" : publications : rest) = go o { optComposed = Just (elf, publications) } rest
     go o ("--trace" : v : rest)
       | ('0' : 'x' : digits, '=' : label) <- break (== '=') v, [(address, "")] <- readHex digits, not (null label) =
@@ -97,6 +102,9 @@ parseOptions = go (Options Nothing Nothing Nothing Nothing Nothing Nothing Nothi
       | ('0' : 'x' : digits, ':' : more) <- break (== ':') v, (count, '=' : label) <- break (== '=') more
       , [(address, "")] <- readHex digits, [(n, "")] <- reads count, n > 0, not (null label) =
           go o { optReads = optReads o ++ [(address, n, label)] } rest
+    go o ("--trace-read" : v : rest)
+      | ('0' : 'x' : digits, ':' : count) <- break (== ':') v, [(address, "")] <- readHex digits, [(n, "")] <- reads count, n > 0 =
+          go o { optTraceReads = optTraceReads o ++ [(address, n)] } rest
     go _ (option@('-' : '-' : _) : _) = Left ("unknown option or missing value: " ++ option ++ "\n" ++ usage)
     go o (action : rest) = parseAction action >>= \a -> go o { optActions = optActions o ++ [a] } rest
 
@@ -144,12 +152,15 @@ run options = do
   document <- privateInput root "--fujimod-run-document" (optRunDocument options)
   card <- privateInput root "--sd-card-image" (optCard options)
   planPath <- traverse (privateInput root "--plan" . Just) (optPlan options)
-  (elf, publications) <- maybe (ioError (userError "--composed-elf and --composed-publications are required")) pure (optComposed options)
+  -- Without --composed-elf the SD image boots stock alone (the stock SD RAM image) and the bridge admits no bank sites.
+  presentation <- case optComposed options of
+    Nothing -> pure []
+    Just (elf, publications) -> do
+      elfBytes <- B.readFile (resolve root elf)
+      publicationsBytes <- B.readFile (resolve root publications)
+      either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
+        (bindComposedImage elfBytes publicationsBytes)
   require (not (null (optActions options))) "at least one ACTION is required"
-  elfBytes <- B.readFile (resolve root elf)
-  publicationsBytes <- B.readFile (resolve root publications)
-  presentation <- either (ioError . userError . ("composed image: " ++)) (pure . presentationSitesArguments . composedPresentationSites)
-    (bindComposedImage elfBytes publicationsBytes)
   windows <- maybe (pure []) readRoutePlanFile planPath
   watch <- if null windows then pure Nothing else either (ioError . userError) (pure . Just) (mkRamWatch windows singlePass)
   require (not (null windows) || null [ () | ReadRam _ <- optActions options ]) "read:LABEL needs --plan"
@@ -165,10 +176,12 @@ run options = do
         , "--ram-push-checkpoints", workspace </> "private-data/emulator-checkpoints/xm1-ram-push-fujimod"
         , "--fresh-boot", "--sd-ram-image", sdImage ]
         ++ presentation
-  bracket (startEmulator fujimodRamPushBridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
+  let bridge = maybe fujimodRamPushBridge (</> "bin/fujimod-xm1-ram-push") (optSdk options)
+  bracket (startEmulator bridge destination bridgeArguments (\_ -> pure (Nothing, ()))) (\(emulator, _, _) -> stopEmulator emulator) $ \(emulator, start, ()) -> do
     putStrLn ("emulator start: " ++ show (bootStart start))
     let heapBreak = hex . littleWord <$> emulatorReadMemory emulator 0x00829a08 4
-    emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512]) : [ (address, label, []) | (address, label) <- optTraces options ])
+    emulatorTraceSitesReading emulator ((0x0072b110, "heap-extend", [StackRead 0 512])
+      : [ (address, label, [ SiteRead from count | (from, count) <- optTraceReads options ]) | (address, label) <- optTraces options ])
     hitStart <- emulatorTraceHitTotal emulator
     cursor <- newIORef hitStart
     kept <- newIORef []
@@ -192,8 +205,15 @@ run options = do
                                                      , "handler" .= length (filter handler mine)
                                                      , "first" .= fmap hitValue (listToMaybe mine)
                                                      , "first_core1" .= fmap hitValue (listToMaybe [ hit | hit <- mine, traceCore hit == 1 ])
-                                                     , "last" .= fmap hitValue (listToMaybe (reverse mine)) ]
+                                                     , "last" .= fmap hitValue (listToMaybe (reverse mine))
+                                                     , "callers" .= callers mine ]
                        | (_, label) <- optTraces options, let mine = [ hit | hit <- hits, traceSite hit == label ] ])
+        -- Hits grouped by core, return address, CPSR, r0, the --trace-read words and the 4 KiB stack page they ran on
+        -- (which names the task's stack).
+        callers mine = [ object ["core" .= core, "lr" .= fmap hex lr, "cpsr" .= fmap hex cpsr, "r0" .= hex r0, "reads" .= memory, "sp_page" .= fmap hex page, "count" .= n]
+                       | ((core, lr, cpsr, r0, memory, page), n) <- Map.toList (Map.fromListWith (+)
+                           [ ((traceCore hit, traceLr hit, traceCpsr hit, traceR0 hit, stackWords (B.concat (traceMemory hit)), (`div` 4096) <$> traceSp hit), 1 :: Int)
+                           | hit <- mine ]) ]
         memoryReads = object <$> forM (optReads options) (\(address, count, label) ->
           (K.fromString label .=) . stackWords <$> emulatorReadMemory emulator address count)
         -- The plan read with read-ram over the endpoint transport into DIRECTORY.
@@ -237,7 +257,8 @@ run options = do
           pure (object ["index" .= index, "action" .= show action, "reply" .= reply, "break" .= heap])
     steps <- mapM (uncurry step) (zip [0 :: Int ..] (optActions options))
     from <- readIORef cursor
-    rest <- either (\e -> const [] (e :: SomeException)) snd <$> try (emulatorTraceHits emulator from)
+    (total, rest) <- either (\e -> const (from, []) (e :: SomeException)) id <$> try (emulatorTraceHits emulator from)
+    writeIORef cursor total
     earlier <- readIORef kept
     let hits = earlier ++ rest
     let extensions = [ object [ "instructions" .= traceInstructions hit, "core" .= traceCore hit, "errno" .= hex (traceR0 hit)
@@ -247,12 +268,14 @@ run options = do
         readDirectory = receipt </> "read-ram"
     readResult <- readPlan readDirectory
     putStrLn ("read-ram: " ++ show (encode readResult))
+    duringRead <- if null (optTraces options) || null windows then pure Null else attempt sitesSince
     let record = object
           [ "schema" .= (2 :: Int)
           , "scope" .= String "emulated X-M1 1.50 SD RAM image with its composed bank on the FujiMod RAM-push bridge, one boot: the actions in order with the heap break after each, heap extensions traced from attach, then read-ram over the endpoint transport"
-          , "emulator_start" .= show (bootStart start)
+          , "emulator_start" .= show (bootStart start), "bridge" .= bridge
           , "run_document" .= document, "sd_card_image" .= card, "plan" .= planPath
-          , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult ]
+          , "break_at_attach" .= breakAtAttach, "steps" .= steps, "heap_extensions" .= extensions, "read_ram" .= readResult
+          , "traced_during_read" .= duringRead ]
     BL.writeFile (receipt </> "result.json") (encode record)
   putStrLn ("halt-read e2e: " ++ receipt </> "result.json")
 

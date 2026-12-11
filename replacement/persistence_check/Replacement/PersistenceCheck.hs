@@ -46,7 +46,7 @@ data Writer = Writer
 decomp :: String
 decomp = "x70view c44204c8c1c87e00ed15a7d33572968afadd1b29"
 
--- | The device-writer entries, X-M1 1.50 image 4 (private-data/scratch/C1Writers/writers.md).
+-- | The device-writer entries, X-M1 1.50 image 4 (the writers inventory of #186).
 writers :: [Writer]
 writers =
   [ Writer 0x006a59b8 "power_pin_write_field" SerialBackup "serial backup field write: 0x6a59f4 -> 0x6a57e4 -> 0x6a5750, port channel 1 (bytes)"

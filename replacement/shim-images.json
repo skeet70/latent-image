@@ -734,6 +734,7 @@
     },
     {
       "id": "//replacement/first_stage:first-stage-fixed-image",
+      "range_rule": "enforced",
       "elf": "replacement/first_stage/first-stage-fixed-image.elf",
       "units": [
         "first_stage"
@@ -1754,7 +1755,7 @@
         "record_store_state",
         "record_store_wrappers"
       ],
-      "expected_sha256": "ab9f21de8ad531c38fcf434fac4ee64287cc33e3f01a833d2a9ae3ea976dbdbc"
+      "expected_sha256": "a991919d430308ac0536d3e0cf35708dea0667683359593a2ebc1a6616c93527"
     },
     {
       "id": "//replacement/root_task:root-task-image",
@@ -1896,6 +1897,7 @@
     },
     {
       "id": "//replacement/rtos_platform:platform-a",
+      "range_rule": "enforced",
       "elf": "replacement/rtos_platform/platform-a.elf",
       "units": [
         "rtos_cyclic",
@@ -1958,6 +1960,7 @@
     },
     {
       "id": "//replacement/rtos_platform:platform-b",
+      "range_rule": "enforced",
       "elf": "replacement/rtos_platform/platform-b.elf",
       "units": [
         "rtos_cyclic",
@@ -2021,6 +2024,7 @@
     {
       "id": "//replacement/saclac:saclac-image",
       "elf": "replacement/saclac/saclac-image.elf",
+      "range_rule": "enforced",
       "units": [
         "display_scanout",
         "executable_loading",
@@ -2397,7 +2401,7 @@
         "xm1_stock_custom_config_read",
         "xm1_stock_custom_reset_modes"
       ],
-      "expected_sha256": "9de019defe657952a6dba8542b4913bc77b471c4fa0cf59e57406a2e7d57b7fa"
+      "expected_sha256": "29b9f5aee13bda5c6cc42a2d81b161d54b2b9e4d8615f6567102c22e13ef3ff0"
     },
     {
       "id": "//replacement/settings_storage:custom-settings-published-image",
@@ -2459,7 +2463,7 @@
         "xm1_stock_custom_config_read",
         "xm1_stock_custom_reset_modes"
       ],
-      "expected_sha256": "27ced092bc63e5e4c75e44c6a63242eb23bc14cc176ab8aec59538c1cd665f6a"
+      "expected_sha256": "3d1772674590cffda6a7c53df628cc65b15c69c5f8f69f3575912b4e24c8cc47"
     },
     {
       "id": "//replacement/settings_storage:settings-storage-image",

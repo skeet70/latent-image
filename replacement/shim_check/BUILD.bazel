@@ -126,6 +126,8 @@ filegroup(
         "//replacement/menu_widgets:shim-catalog-data",
         "//replacement/modal_runtime:shim-catalog-data",
         "//replacement/owned_menu:shim-catalog-data",
+        "//replacement/persistence_check:shim-catalog-data",
+        "//replacement/persistence_guard:shim-catalog-data",
         "//replacement/peer_wait_control:shim-catalog-data",
         "//replacement/plain_load:shim-catalog-data",
         "//replacement/playback:shim-catalog-data",
@@ -169,9 +171,11 @@ filegroup(
         "//replacement/task_submission:shim-catalog-data",
         "//replacement/time_services:shim-catalog-data",
         "//replacement/time_services:time-services.ld",
+        "//replacement/trace:shim-catalog-data",
         "//replacement/validator:shim-catalog-data",
         "//replacement/vendor_protocol:shim-catalog-data",
         "//replacement:shim-images.json",
+        "//replacement:stock-entries.json",
         "//replacement:shims.md",
         "//transport:ram-push-review.json",
     ],
@@ -179,7 +183,7 @@ filegroup(
 
 haskell_library(
     name = "shim-catalog",
-    srcs = ["ShimCatalog.hs", "Coverage.hs", "LinkedReferences.hs", "BuildInventory.hs"],
+    srcs = ["ShimCatalog.hs", "Coverage.hs", "LinkedReferences.hs", "BuildInventory.hs", "StockEntries.hs"],
     ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
     deps = [
         "//emulation:case-sha256",
@@ -215,6 +219,26 @@ haskell_binary(
         "//host:filepath",
         "//host:host-support",
         "//host:text",
+    ],
+)
+
+# Regenerates replacement/stock-entries.json from the private stock images and the x70view index
+# (//tests:stock-entries-regeneration).
+haskell_binary(
+    name = "stock-entries",
+    srcs = ["StockEntriesMain.hs"],
+    main_file = "StockEntriesMain.hs",
+    ghcopts = ["-XGHC2021", "-Wall", "-Werror", "-O2"],
+    deps = [
+        ":shim-catalog",
+        "//emulation:case-sha256",
+        "//host/firmware:bank-allowlist",
+        "//host/firmware:stock-stack",
+        "//host:base",
+        "//host:bytestring",
+        "//host:containers",
+        "//host:filepath",
+        "//host:host-support",
     ],
 )
 

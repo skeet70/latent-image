@@ -492,8 +492,8 @@ pub unsafe extern "C" fn rb_modal_dispatch(controller: u32) -> u32 {
 
 /// Body-B candidate C1: the UI action entries that reach the firmware updater's request posters
 /// (C1Writers' caller walk from the firmware writer 0x6ab4cc, the raw erase/program routines and
-/// the adjustment commit; `private-data/scratch/C1Writers/writers.md`, "Irrecoverable writers
-/// against the owned dispatchers' tables"). On no session route.
+/// the adjustment commit; the writers inventory of #186, "Irrecoverable writers against the owned
+/// dispatchers' tables"). On no session route.
 #[cfg(xm1_c1)]
 mod c1 {
     /// (controller, action word): posts 0x601, 0x600 (opens FWUP0002.DAT), 0x602, 0x603 (in root

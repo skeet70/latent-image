@@ -1117,7 +1117,10 @@ haskell_test(
 
 haskell_test(
     name = "fujimod-xm1-tests",
-    size = "medium",
+    # Board-time settles on the RAM-push suite's spinning synthetic guests take 24 instructions a tick: its
+    # snapshot-key rewind test runs two full 4,080 ms settles and 2,720 ms display waits (about 650 s).
+    # The RAM-push harness alone took 1,016 s on a loaded host, past "large"'s 900 s.
+    size = "enormous",
     srcs = ["FujimodXm1Tests.hs"],
     args = ["$(rootpath @lab_fujimod_xm1_tests//:test-manifest)"],
     data = [
@@ -1696,6 +1699,7 @@ haskell_binary(
         ":watch-observation",
         "//host:aeson",
         "//host:base",
+        "//host:containers",
         "//host:bytestring",
         "//host:directory",
         "//host:filepath",
@@ -1926,6 +1930,20 @@ sh_binary(
 filegroup(
     name = "saclac-census-sites",
     srcs = ["saclac-census-sites.json"],
+    visibility = ["//visibility:public"],
+)
+
+# Checks a saclac census of live view at idle for one output and statistics
+# completion per frame; see README "Image pipeline completion cadence".
+sh_binary(
+    name = "image-cadence",
+    srcs = ["@lab_fujimod_xm1//:bin/fujimod-xm1-image-cadence"],
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "image-cadence-diagnostic",
+    srcs = ["image-cadence-diagnostic.json"],
     visibility = ["//visibility:public"],
 )
 

@@ -123,6 +123,10 @@ pub struct Acknowledgement {
     completed_frame: FrameToken,
 }
 
+/// The tracker's state when a guard began: presentations that had failed and frames that had been entered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark { failed: u64, sequence: u64 }
+
 #[derive(Default)]
 pub(crate) struct Tracker {
     sites: Option<OwnedSites>,
@@ -133,11 +137,29 @@ pub(crate) struct Tracker {
     established: bool,
     last: [Option<(Site, CoreInstructions)>; 2],
     failure: Option<&'static str>,
+    /// Invocations that finished unsuccessfully, selected or not, and the latest one's reason.
+    failed: u64,
+    last_failed: Option<&'static str>,
+    /// The latest invocation that finished successfully.
+    acknowledged: Option<FrameToken>,
 }
 impl Tracker {
     pub(crate) fn new(sites: Option<OwnedSites>) -> Self { Self { sites, ..Self::default() } }
     pub(crate) fn invalidate(&mut self) {
-        *self = Self { sites: self.sites, sequence: FrameSequence(self.sequence.0), ..Self::default() };
+        *self = Self { sites: self.sites, sequence: FrameSequence(self.sequence.0), failed: self.failed,
+            last_failed: self.last_failed, ..Self::default() };
+    }
+    pub(crate) fn mark(&self) -> Mark { Mark { failed: self.failed, sequence: self.sequence.0 } }
+    /// Fails when tracking failed or an invocation finished unsuccessfully after `mark`.
+    pub(crate) fn since(&self, mark: Mark) -> Result<(), &'static str> {
+        if let Some(failure) = self.failure { return Err(failure); }
+        if self.failed > mark.failed { return Err(self.last_failed.unwrap_or("presentation handler did not succeed")); }
+        Ok(())
+    }
+    /// The latest invocation entered after `mark` that finished successfully.
+    pub(crate) fn acknowledged_since(&self, mark: Mark) -> Option<Acknowledgement> {
+        self.acknowledged.filter(|token| token.0.get() > mark.sequence).map(|token|
+            Acknowledgement { status: CompletionStatus::Acknowledged, selected_frame: token, completed_frame: token })
     }
     pub(crate) fn addresses(&self) -> impl Iterator<Item = u32> {
         Site::ALL.map(Site::address).into_iter()
@@ -197,6 +219,13 @@ impl Tracker {
                     if target.token == invocation.token { target.outcome = Some(outcome); }
                 }
                 self.established |= outcome.is_ok();
+                match outcome {
+                    Ok(()) => self.acknowledged = Some(invocation.token),
+                    Err(reason) => {
+                        self.failed += 1;
+                        self.last_failed = Some(reason);
+                    }
+                }
             }
         }
         Ok(())
@@ -250,6 +279,27 @@ mod tests {
         event(&mut tracker, Site::Finish, Core::Primary, 0x1000, 30, 0);
         assert!(tracker.acknowledgement(token).is_err());
     }
+    #[test]
+    fn a_failure_after_the_mark_is_reported_though_a_later_frame_succeeds_and_none_was_selected() {
+        let mut tracker = Tracker::default();
+        event(&mut tracker, Site::Enter, Core::Primary, 0x1000, 10, 0);
+        finish(&mut tracker, 0x1000);
+        let mark = tracker.mark();
+        assert!(tracker.since(mark).is_ok() && tracker.acknowledged_since(mark).is_none());
+        event(&mut tracker, Site::Enter, Core::Primary, 0x1000, 40, 0);
+        event(&mut tracker, Site::AfterWait, Core::Primary, 0x1000, 50, 0);
+        event(&mut tracker, Site::Finish, Core::Primary, 0x1000, 60, 1);
+        event(&mut tracker, Site::Enter, Core::Primary, 0x1000, 70, 0);
+        event(&mut tracker, Site::AfterWait, Core::Primary, 0x1000, 80, 0);
+        event(&mut tracker, Site::Finish, Core::Primary, 0x1000, 90, 0);
+        assert_eq!(tracker.since(mark), Err("presentation handler did not succeed"));
+        let acknowledged = serde_json::to_value(tracker.acknowledged_since(mark).unwrap()).unwrap();
+        assert_eq!(acknowledged, serde_json::json!({"status":"acknowledged","selected_frame":3,"completed_frame":3}));
+        tracker.invalidate();
+        assert!(tracker.since(mark).is_err());
+        assert!(tracker.since(tracker.mark()).is_ok());
+    }
+
     #[test]
     fn another_frame_or_core_cannot_complete_the_pending_invocation() {
         for (core, fp) in [(Core::Secondary, 0x1000), (Core::Primary, 0x1004)] {

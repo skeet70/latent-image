@@ -538,11 +538,12 @@ emulatorTraceSitesReading emulator sites = do
   pure ()
 
 -- | One recorded entry into a traced site: its label, the core, the guest instruction count,
--- r0-r3, lr, sp and CPSR at entry, and the site's reads at entry.
+-- the board tick when the bridge stamps one, r0-r3, lr, sp and CPSR at entry, and the site's reads at entry.
 data TraceHit = TraceHit
   { traceSite :: String
   , traceCore :: Int
   , traceInstructions :: Integer
+  , traceTick :: Maybe Integer
   , traceR0 :: Word32
   , traceR1 :: Word32
   , traceR2 :: Word32
@@ -645,6 +646,11 @@ parseTraceHit (Object item) = do
   instructions <- objectField "instructions" item >>= \value -> case fromJSON value of
     Success number -> pure number
     Error message -> ioError (userError ("invalid emulator trace instruction count: " ++ message))
+  tick <- case M.lookup "tick" item of
+    Nothing -> pure Nothing
+    Just value -> case fromJSON value of
+      Success number -> pure (Just number)
+      Error message -> ioError (userError ("invalid emulator trace board tick: " ++ message))
   registers <- objectField "registers" item >>= \value -> case value of
     Object registers -> pure registers
     _ -> ioError (userError "emulator trace hit registers must be an object")
@@ -680,7 +686,7 @@ parseTraceHit (Object item) = do
     Just value -> case fromJSON value of
       Success n -> pure (Just (ProvenanceSequence n))
       Error message -> ioError (userError ("invalid render object provenance sequence: " ++ message))
-  TraceHit site core instructions <$> register "r0" <*> register "r1" <*> register "r2" <*> register "r3"
+  TraceHit site core instructions tick <$> register "r0" <*> register "r1" <*> register "r2" <*> register "r3"
     <*> pure lr <*> pure sp <*> pure cpsr <*> pure (stackMemory ++ memory) <*> pure provenanceSequence
 parseTraceHit _ = ioError (userError "emulator trace hit must be an object")
 

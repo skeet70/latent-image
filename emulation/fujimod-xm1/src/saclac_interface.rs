@@ -229,6 +229,10 @@ pub enum Event {
 #[derive(Serialize)]
 pub struct Observed {
     pub instructions: u64,
+    /// The board tick of an entry event (a census stop is current when recorded); a store comes from
+    /// the memory watch, which records instructions only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub board_tick: Option<u64>,
     pub core: usize,
     pub event: Event,
 }
@@ -347,7 +351,7 @@ impl Stream {
                 None => return Ok(()),
             }
         };
-        self.push(Observed { instructions: stop.instructions, core: stop.core, event })
+        self.push(Observed { instructions: stop.instructions, board_tick: Some(machine.session.board.now()), core: stop.core, event })
     }
 
     pub(super) fn stores(&mut self, plan: &Plan, records: &[serde_json::Value], violation: Option<&str>) -> Result<(), String> {
@@ -370,6 +374,7 @@ impl Stream {
             require(plan.shared.iter().any(|&(start, end)| start <= address && u64::from(address) + row.size as u64 <= u64::from(end)), "interface write crosses shared span")?;
             self.push(Observed {
                 instructions: row.instructions.ok_or("interface write clock missing")?,
+                board_tick: None,
                 core: row.core.ok_or("interface write core missing")?,
                 event: Event::Store { address: Address(address), bytes: value.to_le_bytes()[..row.size].to_vec() },
             })?;
@@ -405,7 +410,7 @@ mod tests {
             serde_json::json!({"source":"cpu-fetch","address":12288,"size":4}),
         ];
         stream.stores(&plan(), &first, None).unwrap();
-        stream.push(Observed { instructions: 11, core: 1, event: Event::Callback { entry: Address(0x1004) } }).unwrap();
+        stream.push(Observed { instructions: 11, board_tick: Some(5), core: 1, event: Event::Callback { entry: Address(0x1004) } }).unwrap();
         stream.stores(&plan(), &first, None).unwrap();
         stream.restart();
         let second = [serde_json::json!({"source":"cpu-write","address":8194,"size":1,"value":86,"instructions":12,"core":1})];

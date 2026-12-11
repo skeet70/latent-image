@@ -226,6 +226,11 @@ main = do
           == Just (KeyPulse 8000000 6000000)
     , expect "a segment without a key pulse uses the bridge default" $
         fmap segmentKeyPulse (segmentOf (segmentDocument "")) == Just Nothing
+    , expect "a transport read decodes to its plan file and is absent by default" $
+        map (fmap segmentTransportRead . segmentOf . segmentDocument) [",\"transport_read\":\"/w/plan.json\"", ""]
+          == [Just (Just "/w/plan.json"), Just Nothing]
+    , expect "a transport read naming no plan file is refused" $
+        refused (segmentDocument ",\"transport_read\":\"\"")
     , expect "a zero key-pulse budget is refused" $
         refused (segmentDocument ",\"key_pulse\":{\"hold_instructions\":0,\"release_instructions\":8000000}")
     , expect "a segment key pulse pins its phase to an instruction hold" $
@@ -269,12 +274,27 @@ main = do
         stepsOf "[\"menu\",1,5,2,{\"settle_instructions\":0}]" == Nothing
     , expect "an unknown step timing field is refused" $
         stepsOf "[\"menu\",1,5,2,{\"wait_instructions\":5}]" == Nothing
-    , expect "a step's idle decodes to the instructions run before its press" $
-        fmap (map stepIdle) (stepsOf "[\"up\",1,246,0,{\"idle_instructions\":20000000}],[\"up\",1,246,0]")
-          == Just [Just (Instructions 20000000), Nothing]
-    , expect "a zero or over-cap idle is refused" $
+    , expect "a step's idle decodes to the instructions or board ticks run before its press" $
+        fmap (map stepIdle) (stepsOf "[\"up\",1,246,0,{\"idle_instructions\":20000000}],[\"up\",1,246,0,{\"idle_ticks\":12000000}],[\"up\",1,246,0]")
+          == Just [Just (IdleInstructions (Instructions 20000000)), Just (IdleTicks (Tick 12000000)), Nothing]
+    , expect "a zero or over-cap idle, a zero tick idle, and an idle in both units are refused" $
         stepsOf "[\"up\",1,246,0,{\"idle_instructions\":0}]" == Nothing
           && stepsOf "[\"up\",1,246,0,{\"idle_instructions\":90000001}]" == Nothing
+          && stepsOf "[\"up\",1,246,0,{\"idle_ticks\":0}]" == Nothing
+          && stepsOf "[\"up\",1,246,0,{\"idle_instructions\":20000000,\"idle_ticks\":12000000}]" == Nothing
+    , expect "a segment's idle after its keys decodes in instructions or board ticks, not both" $
+        map ((segmentIdleAfter =<<) . segmentOf . segmentDocument) [",\"idle_after\":80000000", ",\"idle_after_ticks\":24000000"]
+          == [Just (IdleInstructions (Instructions 80000000)), Just (IdleTicks (Tick 24000000))]
+          && refused (segmentDocument ",\"idle_after\":80000000,\"idle_after_ticks\":24000000")
+          && refused (segmentDocument ",\"idle_after_ticks\":0")
+    , expect "an unknown field on the file, a segment, a key pulse or a save lifecycle is refused, not dropped" $
+        refused (C.pack "{\"schema\":1,\"before_unload\":[],\"after_unload\":[],\"idle_after_ticks\":24000000}")
+          && refused (segmentDocument ",\"transport_reads\":\"plan.json\"")
+          && maybe False (const True) (segmentOf (segmentDocument ",\"transport_read\":\"plan.json\""))
+          && refused (segmentDocument ",\"idle_after_tick\":24000000")
+          && refused (segmentDocument ",\"key_pulse\":{\"hold_instructions\":8000000,\"release_instructions\":6000000,\"settle_instructions\":1}")
+          && refused (segmentDocument ",\"save_lifecycle\":{\"image5\":\"a\",\"image6\":\"b\",\"program\":\"retained\",\"role\":\"owned\"}")
+          && maybe False (const True) (segmentOf (segmentDocument ",\"save_lifecycle\":{\"image5\":\"a\",\"image6\":\"b\",\"program\":\"retained\"}"))
     , expect "a step's output clock decodes to the ticks set before its press" $
         fmap (map stepOutputClock) (stepsOf "[\"right\",1,246,1,{\"output_clock_ticks\":200000}],[\"right\",1,246,1]")
           == Just [Just (OutputClockTicks 200000), Nothing]

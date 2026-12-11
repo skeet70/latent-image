@@ -27,7 +27,7 @@ import System.FilePath ((</>))
 
 row :: Int -> TraceHit
 row instructions = TraceHit
-  { traceSite = "timeline", traceCore = 0, traceInstructions = fromIntegral instructions
+  { traceSite = "timeline", traceCore = 0, traceInstructions = fromIntegral instructions, traceTick = Nothing
   , traceR0 = fromIntegral instructions, traceR1 = 0, traceR2 = 0, traceR3 = 0
   , traceLr = Nothing, traceSp = Nothing, traceCpsr = Nothing, traceMemory = [], traceProvenanceSequence = Nothing }
 

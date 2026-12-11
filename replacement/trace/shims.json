@@ -1,0 +1,73 @@
+{
+  "unit": "trace",
+  "summary": "Body-B candidate C1's interface telemetry (#186): the `XM1_TRACE` structure and its recording entries, linked only into the -c1 bank variants, plus host decoders. This declaration does not yet make shim-check cover the C1 images: their image rows and the analysis of C1's dispatcher calls (ShimDispatch) are open work.",
+  "classification": "module",
+  "rows": [
+    {
+      "id": "trace-01",
+      "shim": "`XM1_TRACE` and the `xm1_trace_record`, `xm1_trace_count`, `xm1_trace_panic`, `xm1_trace_storage_untrusted` and `xm1_trace_exception` exports",
+      "kind": "C-ABI bridge between two owned units",
+      "other_side": "the C1 hooks in the -c1 builds of the owned units (the saclac bank, record_store, settings_storage, persistence_guard and the twins `replacement/toolchain/c1.bzl` builds)",
+      "owned": "yes",
+      "removal": "the hooks call the trace crate directly in one Rust link, with no C-ABI names",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/trace/BUILD.bazel",
+          "symbols": ["XM1_TRACE", "xm1_trace_record", "xm1_trace_count", "xm1_trace_panic", "xm1_trace_storage_untrusted", "xm1_trace_exception"],
+          "requirement": "The exports are defined only in the -c1 bank variants, which have no image rows in the shim manifest."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "trace-02",
+      "shim": "the exception hook installed in both loaders' hook words (core 0 at 0x4004f114, loader A; core 1 at 0x400df0d4, loader B), chaining to the stock hook found there",
+      "kind": "callback registry for guest words",
+      "other_side": "the loaders' exception dispatchers and stock `cpu_exception_report`",
+      "owned": "partly",
+      "removal": "an owned exception path records the exception without a hook word",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/trace/BUILD.bazel",
+          "addresses": [1074065684, 1074655444],
+          "requirement": "`EXCEPTION_HOOKS` (`src/target.rs`); `install_exception_hooks` stores `xm1_trace_exception_hook` there as the loaders' setters do."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    },
+    {
+      "id": "trace-03",
+      "shim": "stock layout the recorder reads: the loaders' exception nesting words (0x400545a4, 0x400e4564), the handler stack window [0x70001000, 0x70002000) with its saved-SP word 0x70001ffc, each core's ATCM [0x70000000, 0x70002000), and the bit-30 non-cacheable alias of MPU region 1",
+      "kind": "guest-memory layout view",
+      "other_side": "the loaders' vector bodies and the boot records' MPU and stack programming",
+      "owned": "no",
+      "removal": "the owned kernel provides the exception context and the stacks",
+      "state": "required",
+      "evidence": [
+        {
+          "kind": "reference-only",
+          "contract": "replacement/trace/BUILD.bazel",
+          "addresses": [1074087332, 1074677092, 1879052288, 1879056380, 1879056384, 1879048192],
+          "requirement": "`NESTING`, `ATCM` (`src/target.rs`) and `HANDLER_STACK_*`/`HANDLER_PAINT_END` (`src/lib.rs`); the alias rests on E-XM1-MPU-BOOT-RECORD-150 and E-XM1-MPU-CORE1-REGION1-150."
+        }
+      ],
+      "predicates": {
+        "caller_closure": "unestablished",
+        "same_image_comparison": "unestablished",
+        "direct_owned_api": "unestablished"
+      }
+    }
+  ]
+}

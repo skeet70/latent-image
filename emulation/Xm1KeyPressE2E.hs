@@ -120,6 +120,8 @@ scenarios =
   , Scenario "shutter" KeyShutter PhysicalShutter []
   , Scenario "subdial-left" KeySubdialLeft (BridgeKey "dial-left") ["q"]
   , Scenario "subdial-right" KeySubdialRight (BridgeKey "dial-right") ["q"]
+  , Scenario "subdial-left-shooting" KeySubdialLeft (BridgeKey "dial-left") []
+  , Scenario "subdial-right-shooting" KeySubdialRight (BridgeKey "dial-right") []
   , Scenario "movie" KeyMovie NoStimulus []
   , Scenario "subdial-push" KeySubdialPush NoStimulus []
   , Scenario "dial-up" KeyDialUp NoStimulus []
@@ -199,38 +201,25 @@ routerTaskAddress, routerCodeAddress :: Word32
 routerTaskAddress = 0x0072b22c
 routerCodeAddress = 0x0072b26c
 
--- | The UI pass arms no trace site. Arming one starts the bridge's keepalive,
--- which presses the sub-command dial push every fixed number of ff80
--- transfers (fujimod-xm1 ff80.rs Ff80::transfer), so only the code pass sees
--- those presses.
+-- | The UI pass arms no trace site, so its UI reading and screen come from a
+-- run without instruction points; the code pass arms the trace sites.
 data Pass = UiPass | CodePass deriving (Eq)
 
 passName :: Pass -> String
 passName UiPass = "ui"
 passName CodePass = "codes"
 
--- | KEY_CMDL_PUSH and its release, the keepalive's input codes.
-keepaliveCodes :: [Word32]
-keepaliveCodes = [0x2b, 0xab]
-
--- | Guest instructions per millisecond of the UI's software timers, from the
--- 2,700 ms MENU/OK long-press timer (armed at 0x00d0bc3c with 0xa8c, expiry
--- FUN_00d0a978) spanning 59,507,924 instructions in this bridge
--- (reports/key-press-injection.md section 4).
-uiTimerInstructionsPerMs :: Integer
-uiTimerInstructionsPerMs = 22040
-
 -- | One press-key call, a traced entry returning to the bootstrap, and what
 -- followed it on its core: the code of the next key_release_notification
 -- entry (the call itself when it entered there), then the sending task and
 -- code of the next router message.
 data Chain = Chain
-  { chainCode :: Word32, chainSite :: String, chainCore :: Int, chainInstructions :: Integer
+  { chainCode :: Word32, chainSite :: String, chainCore :: Int, chainInstructions :: Integer, chainTick :: Maybe Integer
   , chainNotified :: Maybe Word32, chainRouted :: Maybe (Word32, Word32) }
 
 chains :: [TraceHit] -> [Chain]
 chains hits =
-  [ Chain (traceR0 hit) (traceSite hit) (traceCore hit) (traceInstructions hit) notified (routed afterNotification)
+  [ Chain (traceR0 hit) (traceSite hit) (traceCore hit) (traceInstructions hit) (traceTick hit) notified (routed afterNotification)
   | (hit, rest) <- zip hits (drop 1 (tails hits))
   , traceLr hit == Just bootstrapReturn, traceSite hit `elem` [eventSite, notificationSite]
   , let onCore = filter ((== traceCore hit) . traceCore) rest
@@ -260,7 +249,7 @@ routerMessages = go []
 chainValue :: Chain -> Value
 chainValue chain = object
   [ "code" .= hex (chainCode chain), "entry" .= chainSite chain, "core" .= chainCore chain
-  , "instructions" .= chainInstructions chain, "notified" .= fmap hex (chainNotified chain)
+  , "instructions" .= chainInstructions chain, "tick" .= chainTick chain, "notified" .= fmap hex (chainNotified chain)
   , "sending_task" .= fmap (hex . fst) (chainRouted chain), "routed_code" .= fmap (hex . snd) (chainRouted chain) ]
 
 -- | The SHA-256 of the captured scanout planes.
@@ -273,7 +262,7 @@ screenDigest _ = Nothing
 
 data Arm = Arm
   { armObservation :: Observation, armScreen :: Maybe T.Text
-  -- | Codes key_release_notification was entered with, keepalive presses included.
+  -- | Codes key_release_notification was entered with.
   , armNotified :: [Word32]
   , armChains :: [Chain]
   , armRecord :: Value }
@@ -311,6 +300,13 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
   ensurePrivateDirectory (receipt </> passName pass)
   ensurePrivateDirectory directory
   _ <- emulatorSnapshotRestore emulator (SnapshotName "base")
+  -- The heap break (0x829a08) at each restore and after each arm shows whether a restore takes the guest heap back.
+  let heapBreak point = do
+        bytes <- emulatorReadMemory emulator 0x00829a08 4
+        let value = B.foldr' (\byte acc -> acc * 256 + fromIntegral byte) (0 :: Word32) bytes
+        putStrLn (passName pass ++ " " ++ label ++ " heap break " ++ point ++ " " ++ hex value)
+        pure (point, hex value)
+  breakBase <- heapBreak "after-base-restore"
   setupReplies <- forM setup (emulatorKey emulator defaultKeyTiming)
   emulatorSnapshotSave emulator pre
   before <- observe emulator
@@ -320,19 +316,21 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
     start <- hitTotal
     reply <- input emulator
     armFrom emulator pass (armLabel "stimulus") start reply
+  breakStimulus <- traverse (const (heapBreak "after-stimulus")) stimulusArm
   _ <- emulatorSnapshotRestore emulator pre
+  breakPre <- heapBreak "after-pre-restore"
   injectedStart <- hitTotal
   clock <- guestClock emulator
   let session = directory </> "press-key"
   ensurePrivateDirectory session
   outcome <- runKeyPress key defaultHold clock (emulatorUsbApi emulator) session
   injectedArm <- armFrom emulator pass (armLabel "press-key") injectedStart (toJSON (keyPressResultLine key defaultHold outcome))
+  breakPressKey <- heapBreak "after-press-key"
   emulatorSnapshotDrop emulator pre
   let own = armChains injectedArm
       senders = nub [ task | Just (task, _) <- map chainRouted own ]
-      withoutKeepalive = filter (`notElem` keepaliveCodes)
       spanMs = case own of
-        first : _ : _ -> Just ((chainInstructions (last own) - chainInstructions first) `div` uiTimerInstructionsPerMs)
+        first : _ : _ -> (\from to -> (to - from) `div` toInteger ticksPerMillisecond) <$> chainTick first <*> chainTick (last own)
         _ -> Nothing
       completed = case outcome of
         KeyPressed _ -> True
@@ -344,7 +342,7 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
         , ("each press-key call reached key_release_notification and the router with its code from one sending task"
           , and [ chainNotified chain == Just (chainCode chain) && fmap snd (chainRouted chain) == Just (chainCode chain) | chain <- own ]
             && length senders == 1) ]
-        ++ [ ("press-key's events entered within the gesture's bound in UI-timer time", maybe False (< toInteger (gestureBoundMs key)) spanMs)
+        ++ [ ("press-key's events entered within the gesture's bound in board time", maybe False (< toInteger (gestureBoundMs key)) spanMs)
            | keyHolds key ]
       checks = ("press-key completed", completed) : case (pass, stimulusArm) of
         (UiPass, Just stock) ->
@@ -353,15 +351,16 @@ runScenario emulator receipt pass (Scenario label key stimulus setup) = do
           , ("press-key left the stock stimulus's screen", isJust (armScreen stock) && armScreen injectedArm == armScreen stock) ]
         (UiPass, Nothing) -> []
         (CodePass, Just stock) ->
-          [ ("stock stimulus reached key_release_notification with the gesture's codes", withoutKeepalive (armNotified stock) == codes)
-          , ("press-key reached key_release_notification with the stock stimulus's codes besides keepalive presses"
-            , withoutKeepalive (armNotified injectedArm) == withoutKeepalive (armNotified stock)) ]
+          [ ("stock stimulus reached key_release_notification with the gesture's codes", armNotified stock == codes)
+          , ("press-key reached key_release_notification with the stock stimulus's codes"
+            , armNotified injectedArm == armNotified stock) ]
           ++ pressKeyChecks
         (CodePass, Nothing) -> pressKeyChecks
       passed = all snd checks
       record = object
         [ "pass" .= passName pass, "label" .= label, "key" .= keyName key, "stimulus" .= stimulusValue stimulus
         , "setup" .= setup, "setup_replies" .= setupReplies
+        , "heap_breaks" .= object [ K.fromString point .= value | (point, value) <- [breakBase] ++ maybe [] pure breakStimulus ++ [breakPre, breakPressKey] ]
         , "codes" .= map hex codes, "entry" .= entryName entry
         , "hold_ms" .= (if keyHolds key then Just (holdMilliseconds defaultHold) else Nothing)
         , "before" .= observationValue before, "before_capture" .= beforeCapture

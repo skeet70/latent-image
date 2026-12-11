@@ -62,12 +62,12 @@ page from captured pending through complete hits = object
   , "last_instructions" .= (if captured == 0 then Null else toJSON through)
   , "sites" .= [site 4096 captured pending 0 through], "hits" .= hits, "bounds" .= bounds ]
 
-progress :: T.Text -> T.Text -> Word64 -> Word64 -> Value
-progress state operation at endpoint = object
-  [ "state" .= state, "operation" .= operation, "instructions" .= at, "intended_endpoint" .= endpoint ]
+progress :: T.Text -> T.Text -> Word64 -> Word64 -> Word64 -> Value
+progress state operation at tick endpoint = object
+  [ "state" .= state, "operation" .= operation, "instructions" .= at, "tick" .= tick, "intended_endpoint_tick" .= endpoint ]
 
-sequenceProgress :: T.Text -> Word64 -> Word64 -> Int -> T.Text -> [Value] -> Value
-sequenceProgress state at endpoint phase position phases = case progress state "shutter-sequence" at endpoint of
+sequenceProgress :: T.Text -> Word64 -> Word64 -> Word64 -> Int -> T.Text -> [Value] -> Value
+sequenceProgress state at tick endpoint phase position phases = case progress state "shutter-sequence" at tick endpoint of
   Object o -> Object (o <> KM.fromList (["phases" .= phases]
     ++ ["current_phase" .= phase | state == "drain-required"]
     ++ ["position" .= position | state == "drain-required"]))
@@ -151,61 +151,82 @@ coverageTests = do
       && field "instrumentation_coverage" (coverageValue initialCoverage)
         == Just (object ["scope" .= ("armed-sites-only" :: T.Text), "uninstrumented_gap" .= Null]))
   started <- right (openInterval ShutterSequence initialCoverage)
-  paused <- right (parseAdvance ShutterSequence (sequenceProgress "drain-required" 8000100 8000100 0 "half" []))
-  right (validateAdvance paused started)
+  -- The sequence opens at instruction 100 and board tick t0; its phases hold h and release r board ticks.
+  let (t0, h, r) = (1000, shutterHoldTicks, shutterReleaseTicks)
+      end = t0 + 2 * h + 2 * r
+  paused <- right (parseAdvance ShutterSequence (sequenceProgress "drain-required" 8000100 (t0 + h) (t0 + h) 0 "half" []))
+  advanced <- right (validateAdvance paused started)
   check "drain is not completion" (advanceState paused == DrainRequired)
-  let phase position start finish = object ["position" .= (position :: T.Text), "started" .= (start :: Word64), "finished" .= (finish :: Word64)]
-      phaseRows = [phase "half" 100 8000100, phase "full" 8000100 16000100, phase "half" 16000100 20000100, phase "released" 20000100 24000100]
-  sequenceDone <- right (parseAdvance ShutterSequence (sequenceProgress "completed" 24000100 24000100 3 "released" phaseRows))
-  right (validateAdvance sequenceDone started)
-  check "fixed physical sequence completes at 24M" (advanceState sequenceDone == Completed && instructionValue (advanceInstructions sequenceDone) == 24000100)
-  check "changed physical contact rejected" (isLeft (parseAdvance ShutterSequence (sequenceProgress "drain-required" 100 8000100 0 "full" [])))
-  check "changed phase budget rejected" (isLeft (parseAdvance ShutterSequence (sequenceProgress "completed" 24000100 24000100 3 "released" (phase "half" 100 8000101 : drop 1 phaseRows))))
-  let shiftedRows = [phase "half" 1000 8001000, phase "full" 8001000 16001000, phase "half" 16001000 20001000, phase "released" 20001000 24001000]
+  let phase position start finish startTick finishTick = object ["position" .= (position :: T.Text), "started" .= (start :: Word64)
+        , "finished" .= (finish :: Word64), "started_tick" .= (startTick :: Word64), "finished_tick" .= (finishTick :: Word64)]
+      phaseRows = [phase "half" 100 8000100 t0 (t0 + h), phase "full" 8000100 16000100 (t0 + h) (t0 + 2 * h)
+        , phase "half" 16000100 20000100 (t0 + 2 * h) (t0 + 2 * h + r), phase "released" 20000100 24000100 (t0 + 2 * h + r) end]
+  sequenceDone <- right (parseAdvance ShutterSequence (sequenceProgress "completed" 24000100 end end 3 "released" phaseRows))
+  _ <- right (validateAdvance sequenceDone started)
+  check "fixed physical sequence completes at its board-time endpoint"
+    (advanceState sequenceDone == Completed && tickValue (advanceTick sequenceDone) == end)
+  check "changed physical contact rejected" (isLeft (parseAdvance ShutterSequence (sequenceProgress "drain-required" 100 t0 (t0 + h) 0 "full" [])))
+  check "changed phase budget rejected" (isLeft (parseAdvance ShutterSequence (sequenceProgress "completed" 24000100 end end 3 "released"
+    (phase "half" 100 8000100 t0 (t0 + h + 1) : drop 1 phaseRows))))
+  check "completed tail must be the reply's instruction count" (isLeft (parseAdvance ShutterSequence
+    (sequenceProgress "completed" 24000101 end end 3 "released" phaseRows)))
+  let shiftedRows = [phase "half" 1000 8001000 (t0 + 900) (t0 + h + 900), phase "full" 8001000 16001000 (t0 + h + 900) (t0 + 2 * h + 900)
+        , phase "half" 16001000 20001000 (t0 + 2 * h + 900) (t0 + 2 * h + r + 900), phase "released" 20001000 24001000 (t0 + 2 * h + r + 900) (end + 900)]
   check "completed phase tail must match declared endpoint" (isLeft (parseAdvance ShutterSequence
-    (sequenceProgress "completed" 24000100 24000100 3 "released" shiftedRows)))
+    (sequenceProgress "completed" 24001000 end end 3 "released" shiftedRows)))
   shiftedOperation <- right (parseAdvance ShutterSequence
-    (sequenceProgress "completed" 24001000 24001000 3 "released" shiftedRows))
+    (sequenceProgress "completed" 24001000 (end + 900) (end + 900) 3 "released" shiftedRows))
   check "completed phase range must match opened interval" (isLeft (validateAdvance shiftedOperation started))
+  check "changed final endpoint rejected across continuations" (isLeft (validateAdvance shiftedOperation advanced))
   check "phase-zero current cannot precede operation start" (isLeft (parseAdvance ShutterSequence
-    (sequenceProgress "drain-required" 99 8000100 0 "half" [])))
+    (sequenceProgress "drain-required" 100 (t0 - 1) (t0 + h) 0 "half" [])))
   check "paused current cannot precede current phase start" (isLeft (parseAdvance ShutterSequence
-    (sequenceProgress "drain-required" 8000099 16000100 1 "full" (take 1 phaseRows))))
+    (sequenceProgress "drain-required" 8000100 (t0 + h - 1) (t0 + 2 * h) 1 "full" (take 1 phaseRows))))
   check "paused previous phase tail must match current phase start" (isLeft (parseAdvance ShutterSequence
-    (sequenceProgress "drain-required" 8000100 16000100 1 "full" (take 1 shiftedRows))))
-  forM_ [(0, "half", 100, 8000100, []), (1, "full", 8000100, 16000100, take 1 phaseRows)
-        ,(1, "full", 16000100, 16000100, take 1 phaseRows)] $ \(phaseIndex, contact, at, endpoint, previous) -> do
+    (sequenceProgress "drain-required" 8000100 (t0 + h) (t0 + 2 * h) 1 "full" (take 1 shiftedRows))))
+  forM_ [(0, "half", 100, t0, t0 + h, []), (1, "full", 8000100, t0 + h, t0 + 2 * h, take 1 phaseRows)
+        ,(1, "full", 16000100, t0 + 2 * h, t0 + 2 * h, take 1 phaseRows)] $ \(phaseIndex, contact, at, tick, endpoint, previous) -> do
     validPause <- right (parseAdvance ShutterSequence
-      (sequenceProgress "drain-required" at endpoint phaseIndex contact previous))
-    right (validateAdvance validPause started)
+      (sequenceProgress "drain-required" at tick endpoint phaseIndex contact previous))
+    _ <- right (validateAdvance validPause started)
     check "phase starts and exact endpoints remain valid pauses"
       (advanceState validPause == DrainRequired && instructionValue (advanceInstructions validPause) == at)
   first <- right (parsePage initialCursor (page 0 64 64 8000100 True [event n 8000100 (n `mod` 2) | n <- [0..63]]))
-  uncollected <- right (collectBoundary first started)
+  uncollected <- right (collectBoundary first advanced)
   check "nonempty page does not claim interval collected" (field "last_successful_collected_through" (coverageValue uncollected) == Just (Number 100))
   empty <- right (parsePage (pageNext first) (page 64 64 0 8000100 True []))
   collected <- right (collectBoundary empty uncollected)
   check "drained boundary advances collected-through" (field "last_successful_collected_through" (coverageValue collected) == Just (Number 8000100))
-  check "pending operation survives phase-end drain" (field "pending_uncollected_interval" (coverageValue collected) == Just (object ["from_instructions" .= (8000100 :: Int), "intended_endpoint" .= (24000100 :: Int)]))
+  check "pending operation survives phase-end drain" (field "pending_uncollected_interval" (coverageValue collected)
+    == Just (object ["from_instructions" .= (8000100 :: Int), "intended_endpoint_tick" .= end, "reached_instructions" .= (8000100 :: Int)]))
   check "unrelated advance refused while interval pending" (isLeft (openInterval Window collected))
+  resumed <- right (parseAdvance ShutterSequence (sequenceProgress "drain-required" 9000100 (t0 + h + 5) (t0 + 2 * h) 1 "full" (take 1 phaseRows)))
+  resumedCoverage <- right (validateAdvance resumed collected)
+  beyond <- right (parsePage (pageNext first) (page 64 64 0 9000101 True []))
+  check "page beyond its advancement rejected" (isLeft (collectBoundary beyond resumedCoverage))
   tailPage <- right (parsePage (pageNext first) (page 64 65 1 9000100 False [event 64 9000100 1]))
-  failed <- right (collectBoundary tailPage collected)
+  failed <- right (collectBoundary tailPage resumedCoverage)
   check "strict tail preserves last collected boundary" (field "last_successful_collected_through" (coverageValue failed) == Just (Number 8000100))
   check "strict tail remains incomplete" (coverageIncomplete failed)
   tailEmpty <- right (parsePage (pageNext tailPage) (page 65 65 0 9000100 True []))
   failedCollected <- right (collectBoundary tailEmpty failed)
   check "strict failure never reaches intended endpoint" (coverageIncomplete failedCollected && field "last_successful_collected_through" (coverageValue failedCollected) == Just (Number 9000100))
+  doneCoverage <- right (validateAdvance sequenceDone failedCollected)
   completed <- right (parsePage (pageNext tailPage) (page 65 65 0 24000100 True []))
-  finished <- right (collectBoundary completed failedCollected)
+  finished <- right (collectBoundary completed doneCoverage)
   check "all 65 events stay ordered across reuse" (map (field "sequence" . eventValue) (pageHits first ++ pageHits tailPage) == map (Just . Number . fromIntegral) [0..64 :: Int])
   check "endpoint collection completes interval" (not (coverageIncomplete finished))
   window <- right (openInterval Window finished)
-  windowDone <- right (parseAdvance Window (progress "completed" "window" 64000100 64000100))
-  right (validateAdvance windowDone window)
-  check "fixed window budget preserved" (instructionValue (advanceInstructions windowDone) == 64000100)
-  wrongEndpoint <- right (parseAdvance Window (progress "completed" "window" 64000101 64000101))
-  check "changed instruction budget rejected" (isLeft (validateAdvance wrongEndpoint window))
-  check "operation mismatch rejected" (isLeft (parseAdvance Window (progress "drain-required" "shutter-sequence" 100 200)))
+  let windowEnd = end + windowTicks
+  windowPause <- right (parseAdvance Window (progress "drain-required" "window" 30000100 (windowEnd - 10) windowEnd))
+  windowPending <- right (validateAdvance windowPause window)
+  windowDone <- right (parseAdvance Window (progress "completed" "window" 64000100 windowEnd windowEnd))
+  _ <- right (validateAdvance windowDone windowPending)
+  check "window completes at its board-time endpoint" (tickValue (advanceTick windowDone) == windowEnd)
+  wrongEndpoint <- right (parseAdvance Window (progress "completed" "window" 64000100 (windowEnd + 1) (windowEnd + 1)))
+  check "changed board-time endpoint rejected" (isLeft (validateAdvance wrongEndpoint windowPending))
+  check "completion before the endpoint rejected" (isLeft (parseAdvance Window (progress "completed" "window" 64000100 (windowEnd - 1) windowEnd)))
+  check "operation mismatch rejected" (isLeft (parseAdvance Window (progress "drain-required" "shutter-sequence" 100 100 200)))
   incompleteEmpty <- right (parsePage initialCursor (page 0 0 0 101 False []))
   incompleteCoverage <- right (collectBoundary incompleteEmpty initialCoverage)
   check "held hooks do not advance successful boundary" (field "last_successful_collected_through" (coverageValue incompleteCoverage) == Just (Number 100))

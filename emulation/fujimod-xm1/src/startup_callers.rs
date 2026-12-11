@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn primary_code_admits_canonical_fetch_and_refuses_unsampled_alias() {
         let hit = Hit { site: "primary-code-word".into(), address: "0x40430".into(), core: 0,
-            instructions: 1, registers: BTreeMap::new(), sp: "0x40063450".into(),
+            instructions: 1, tick: 0, registers: BTreeMap::new(), sp: "0x40063450".into(),
             task: None,
             render_object_provenance_sequence: None,
             lr: "0x409e0".into(), cpsr: 0xd3,

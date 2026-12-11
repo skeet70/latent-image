@@ -86,6 +86,10 @@ main = do
         in expect "a continuation carries every register as exported, boot status and an invalid header included, and the counter"
           (fmap endpoint (carriedRunDocument pulled scenario)
             == Right (Just ([(a, fromIntegral v) | (a, v) <- backupRegisters pulled], 845000123)))
+      , let poweredOff = exported {backupRegisters = [(a, if a == 0x60 then 0x13 else if a == 0x56 then 0 else v) | (a, v) <- backupRegisters exported], backupSeconds = 845000456}
+        in expect "a continuation after POWER OFF carries every register as exported but boot status, which reads the given value"
+          (fmap endpoint (carriedWithBootStatus bodyBBootStatus poweredOff scenario)
+            == Right (Just ([(a, if a == 0x60 then fromIntegral bodyBBootStatus else fromIntegral v) | (a, v) <- backupRegisters poweredOff], 845000456)))
       , let bound = maybe (-1) snd (sdCard canonical)
         in expect "the reader card (15,126,528 sectors, past 4 GiB) is declared whole with the document's sparse bound"
           (fmap sdCard (withCard (CardGeometry 15126528 50598) scenario) == Right (Just (15126528, bound)))

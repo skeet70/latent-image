@@ -3,15 +3,18 @@ module Main where
 
 import Control.Monad (unless)
 import Data.Aeson (eitherDecodeStrict', encode, object, (.=))
-import Data.Bits (shiftR)
+import Data.Bits ((.&.), (.|.), shiftR)
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
 import qualified Data.ByteString.Lazy as L
 import Data.Either (isRight)
-import Data.List (mapAccumL)
+import Data.Int (Int32)
+import Data.List (isInfixOf, mapAccumL)
+import qualified LinkedReferences as D
 import Data.Word (Word32, Word8)
 import qualified FujiAF.Host as H
 import ShimCatalog
+import StockEntries (hexWord)
 import System.Directory (createDirectoryIfMissing, removeDirectoryRecursive)
 import System.FilePath ((</>))
 import System.IO.Error (tryIOError)
@@ -20,8 +23,8 @@ main :: IO ()
 main = H.withTemporary "shim-check-behavior" $ \root -> do
   let bytes = fixture [("xm1_fixture",1)]
       digest = digestBytes bytes
-      image = Image (ImageId "//fixture:image") (ContractPath "fixture.elf") [UnitId "fixture"] Production [] [SymbolName "xm1_fixture"] [] (Just digest) []
-      evidence = Evidence (Just (imageId image)) Export [SymbolName "xm1_fixture"] [] [] Nothing "retained caller enters the linked fixture export"
+      image = Image (ImageId "//fixture:image") (ContractPath "fixture.elf") [UnitId "fixture"] Production [] [SymbolName "xm1_fixture"] [] (Just digest) [] Nothing False
+      evidence = Evidence (Just (imageId image)) Export [SymbolName "xm1_fixture"] [] [] Nothing "retained caller enters the linked fixture export" [] [] []
       pending = Predicates Unestablished Unestablished Unestablished
       row = Row (ShimId "fixture-entry") "fixture export" StockExport "retained caller" Owned "all callers use the direct owned entry" Required [evidence] pending Nothing []
       unit = Unit (UnitId "fixture") "Synthetic behavioral fixture, not firmware evidence." LinkedUnit [row]
@@ -31,11 +34,12 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
       withRow replacement = [unit {unitRows = [replacement]}]
       fixtureDirectory = root </> "replacement/fixture"
   createDirectoryIfMissing True fixtureDirectory
+  writeEntries root [] [] []
   writeFile (fixtureDirectory </> "BUILD.bazel") "xm1_rust_elf(name = \"image\", asm_srcs = [\"entry.S\"])\n"
   writeFile (fixtureDirectory </> "entry.S") ""
   B.writeFile (root </> "fixture.elf") bytes
   accepted <- run [unit] manifest
-  unless (accepted == Right [ImageOutcome (imageId image) digest [RowOutcome (rowId row) Unestablished Required]]) (H.failH "owned other side must remain pending without comparison and caller closure")
+  unless (rowsOf accepted == Right [(imageId image,digest,[RowOutcome (rowId row) Unestablished Required])]) (H.failH "owned other side must remain pending without comparison and caller closure")
   expect MissingDeclaration (run [] manifest)
   expect MissingDeclaration (run [unit {unitRows = []}] manifest)
   expect MissingExport (run (withRow row {rowEvidence = [evidence {evidenceSymbols = [SymbolName "xm1_absent"]}]}) manifest)
@@ -92,7 +96,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   expect StaleArtifact (run [unit] (Manifest [image {imageQualified = [PinnedArtifact (ContractPath "fixture.ld") (Digest (replicate 64 '0'))]}] []))
   let falseRow = row {rowPredicates = Predicates Refuted Unestablished Established}
   falseResult <- run (withRow falseRow) manifest
-  unless (falseResult == Right [ImageOutcome (imageId image) digest [RowOutcome (rowId row) Refuted Required]]) (H.failH "false differs from unestablished")
+  unless (rowsOf falseResult == Right [(imageId image,digest,[RowOutcome (rowId row) Refuted Required])]) (H.failH "false differs from unestablished")
   let Digest imageHash = digest
       proofBytes = L.toStrict (encode (object ["schema" .= (1 :: Int),"image" .= ("//fixture:image" :: String),"image_sha256" .= imageHash,"compared_units" .= (["fixture","fixture-caller"] :: [String]),"predicates" .= object ["caller_closure" .= ("true" :: String),"same_image_comparison" .= ("true" :: String),"direct_owned_api" .= ("true" :: String)],"accepted" .= True]))
       comparison = ComparisonReceipt (ContractPath "comparison.json") (digestBytes proofBytes) digest
@@ -101,13 +105,13 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
       joined = image {imageUnits = [unitId unit,unitId caller]}
   B.writeFile (root </> "comparison.json") proofBytes
   removedResult <- run [unit {unitRows = [row,removedRow]},caller] (Manifest [joined] [])
-  unless (removedResult == Right [ImageOutcome (imageId image) digest [RowOutcome (rowId row) Unestablished Required,RowOutcome (rowId removedRow) Established Removed]]) (H.failH "qualified same-image removal with absent seam should pass")
+  unless (rowsOf removedResult == Right [(imageId image,digest,[RowOutcome (rowId row) Unestablished Required,RowOutcome (rowId removedRow) Established Removed])]) (H.failH "qualified same-image removal with absent seam should pass")
   let missingConsumer = Unit (UnitId "fixture-third-consumer") "Declared consumer outside this image." ModuleUnit []
   expect FalseRemoval (run [unit {unitRows = [row,removedRow {rowConsumers = [unitId missingConsumer]}]},caller,missingConsumer] (Manifest [joined] []))
   expect FalseRemoval (run [unit {unitRows = [row,removedRow {rowEvidence = [evidence]}]},caller] (Manifest [joined] []))
   B.writeFile (root </> "comparison.json") "{}"
   expect StaleArtifact (run [unit {unitRows = [row,removedRow]},caller] (Manifest [joined] []))
-  let nonlinked = row {rowEvidence = [Evidence Nothing Reference [] [] [] (Just (ContractPath "fixture.ld")) "no linked production artifact exists"]}
+  let nonlinked = row {rowEvidence = [Evidence Nothing Reference [] [] [] (Just (ContractPath "fixture.ld")) "no linked production artifact exists" [] [] []]}
       referenceUnit = unit {unitClass = ReferenceUnit,unitRows = [nonlinked]}
   referenceResult <- run [referenceUnit] (Manifest [] [ReferenceArtifact (ImageId "//fixture:reference") [UnitId "fixture"] (ContractPath "fixture.ld") "frozen reference-only fixture"])
   unless (referenceResult == Right []) (H.failH "nonlinked reference cannot masquerade as a checked image")
@@ -139,7 +143,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
     , regression "family export is local" MissingExport privateExportBytes [unit] image {imageExports = []}
     , regression "required export is absolute" MissingExport absoluteExportBytes [unit] image {imageImports = [SymbolName "xm1_fixture"]}
     , regression "family export is absolute" MissingExport absoluteExportBytes [unit] image {imageExports = [],imageImports = [SymbolName "xm1_fixture"]}
-    , regression "linked symbol claimed reference-only" ContradictorySeam bytes [unit {unitRows = [row,nonlinked {rowId = ShimId "false-reference",rowEvidence = [Evidence Nothing Reference [SymbolName "xm1_fixture"] [] [] (Just (ContractPath "fixture.ld")) "this entry is claimed absent"]}]}] image
+    , regression "linked symbol claimed reference-only" ContradictorySeam bytes [unit {unitRows = [row,nonlinked {rowId = ShimId "false-reference",rowEvidence = [Evidence Nothing Reference [SymbolName "xm1_fixture"] [] [] (Just (ContractPath "fixture.ld")) "this entry is claimed absent" [] [] []]}]}] image
     ]
   B.writeFile (root </> "fixture.elf") untypedBytes
   declaredUntyped <- run [unit] (Manifest [image {imageExpected = Just (digestBytes untypedBytes)}] [])
@@ -219,14 +223,164 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let admittedMutations = filter (not . snd) mutationOutcomes
   mapM_ print admittedMutations
   unless (null admittedMutations) (H.failH "mutable platform stage metadata was admitted")
+  writeFile (rootDirectory </> "BUILD.bazel") "haskell_binary(name = \"stage-platform\", data = [\"//fixture:image.bin\"])\n"
+  -- Dispatchers. `_RNvCs0_7fixture8dispatch` at 0x1000 is `bx r0`: a local function transferring to its
+  -- entry r0. A constant-target call carries an exactly derived stock constant the rows declare.
+  let dispatchSymbol = "_RNvCs0_7fixture8dispatch"
+      forwarder = "_RNvCs0_7fixture7forward"
+      local name at size = (name,1,0x02,at,size)
+      exported at size = ("xm1_fixture",1,0x12,at,size)
+      dispatching instructions symbols declarations targets = do
+        let elfBytes = fixtureWithSymbols instructions symbols
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = map GuestAddress targets,evidenceDispatchers = declarations}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+      expectDispatch code detail action = action >>= \result -> case result of
+        Left (Refusal observed text) | observed == code && detail `isInfixOf` text -> pure ()
+        _ -> H.failH ("expected " ++ show code ++ " naming " ++ detail ++ ", got " ++ show result)
+      -- push {r4, lr}; LOAD; bl 0x1000; pop {r4, pc}; nop; LITERAL, after the dispatcher.
+      constantCall load literal = [0xe12fff10,0xe92d4010,load,branch True 0x100c 0x1000,0xe8bd8010,0xe1a00000,literal]
+      constantSymbols = [local dispatchSymbol 0x1000 4,exported 0x1004 0x18]
+      constantTarget = [D.Dispatcher dispatchSymbol 0 D.ConstantTarget Nothing]
+      literalLoad = 0xe59f0008
+  admittedConstant <- dispatching (constantCall literalLoad 0x2000) constantSymbols constantTarget [0x2000]
+  unless (isRight admittedConstant) (H.failH ("a declared stock constant through a declared dispatcher should be admitted: " ++ show admittedConstant))
+  expect UnboundSeam (dispatching (constantCall literalLoad 0x2000) constantSymbols [] [0x2000])
+  expectDispatch UnexpectedImport "12288" (dispatching (constantCall literalLoad 0x3000) constantSymbols constantTarget [])
+  expectDispatch UnexpectedImport "constant-target dispatcher" (dispatching (constantCall literalLoad 0x1004) constantSymbols constantTarget [])
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching (constantCall 0xe59d0000 0x2000) constantSymbols constantTarget [0x2000])
+  -- A value is exact when it comes from exact operands through an operation the walk models completely:
+  -- ldr r0, =0x2000; add r0, r0, #4 carries 0x2004.
+  let arithmetic step = [0xe12fff10,0xe92d4010,literalLoad,step,branch True 0x1010 0x1000,0xe8bd8010,0x2000]
+  baseOffset <- dispatching (arithmetic 0xe2800004) constantSymbols constantTarget [0x2004]
+  unless (isRight baseOffset) (H.failH ("a base plus an immediate is an exact target: " ++ show baseOffset))
+  -- add r0, r0, r1, lsl #2: an operation the walk does not model.
+  expectDispatch UnboundSeam "refused-call:0x00001010:xm1_fixture->_RNvCs0_7fixture8dispatch:unknown" (dispatching (arithmetic 0xe0800101) constantSymbols constantTarget [0x2000])
+  -- cmp r1, #0; beq; ldr r0, =0x2000 | ldr r0, =0x3000; bl: two paths bring two exact constants, an exact set whose
+  -- every member is a target the rows must declare.
+  let twoPaths = [0xe12fff10,0xe92d4010,0xe3510000,0x0a000001,0xe59f0010,0xea000000,0xe59f000c,branch True 0x101c 0x1000,0xe8bd8010,0xe1a00000,0x2000,0x3000]
+      twoPathSymbols = [local dispatchSymbol 0x1000 4,exported 0x1004 0x2c]
+  joinedSet <- dispatching twoPaths twoPathSymbols constantTarget [0x2000,0x3000]
+  unless (isRight joinedSet) (H.failH ("a join of exact constants is an exact set: " ++ show joinedSet))
+  expectDispatch UnexpectedImport "12288" (dispatching twoPaths twoPathSymbols constantTarget [0x2000])
+  -- An owned-target call carries an address in this image's code.
+  ownedTarget <- dispatching (constantCall literalLoad 0x1004) constantSymbols [D.Dispatcher dispatchSymbol 0 D.OwnedTarget Nothing] []
+  unless (isRight ownedTarget) (H.failH ("an owned target inside the image should be admitted: " ++ show ownedTarget))
+  expectDispatch UnboundSeam "outside-image-code:0x00002000" (dispatching (constantCall literalLoad 0x2000) constantSymbols [D.Dispatcher dispatchSymbol 0 D.OwnedTarget Nothing] [0x2000])
+  -- The forwarder at 0x1004 passes its own entry r0 on (after a nop, or after adding 4 to it); its caller
+  -- at 0x1014 loads the stock constant.
+  let forwarding step = [0xe12fff10,0xe92d4010,step,branch True 0x100c 0x1000,0xe8bd8010,0xe92d4010,0xe59f0008,branch True 0x101c 0x1004,0xe8bd8010,0xe1a00000,0x2000]
+      forwardingSymbols = [local dispatchSymbol 0x1000 4,local forwarder 0x1004 0x10,exported 0x1014 0x18]
+      forwardingTargets = [D.Dispatcher dispatchSymbol 0 D.ConstantTarget Nothing,D.Dispatcher forwarder 0 D.ConstantTarget Nothing]
+  forwarded <- dispatching (forwarding 0xe1a00000) forwardingSymbols forwardingTargets [0x2000]
+  unless (isRight forwarded) (H.failH ("an unmodified forwarded target should be admitted: " ++ show forwarded))
+  expect UnboundSeam (dispatching (forwarding 0xe1a00000) forwardingSymbols constantTarget [0x2000])
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching (forwarding 0xe2800004) forwardingSymbols forwardingTargets [0x2000])
+  -- A stock-callback target: the exported caller loads it from its r0 structure at +4 ([str r2, [r0, #4];]
+  -- ldr r0, [r0, #4]; b 0x1000).
+  let callback stores = [0xe12fff10] ++ stores ++ [0xe5900004,branch False (0x1008 + 4 * fromIntegral (length stores)) 0x1000]
+      callbackSymbols stores = [local dispatchSymbol 0x1000 4,exported 0x1004 (8 + 4 * fromIntegral (length stores))]
+      fromField path = [D.Dispatcher dispatchSymbol 0 (D.CallbackTarget [D.FieldOf "xm1_fixture" 0 path]) Nothing]
+      store = [0xe5802004 :: Word32]
+  fromDeclaredField <- dispatching (callback []) (callbackSymbols []) (fromField [4]) []
+  unless (isRight fromDeclaredField) (H.failH ("a callback loaded from its declared field should be admitted: " ++ show fromDeclaredField))
+  expectDispatch UnboundSeam "refused-call:0x00001008" (dispatching (callback []) (callbackSymbols []) (fromField [8]) [])
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching (callback store) (callbackSymbols store) (fromField [4]) [])
+  -- A site exception takes a call the rules refuse while the site holds its declared word.
+  let excepting word = do
+        let elfBytes = fixtureWithSymbols (constantCall 0xe59d0000 0x2000) constantSymbols
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = constantTarget,evidenceSiteExceptions = [D.SiteException 0x100c word "a word read from the stack" []]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+  excepted <- excepting (branch True 0x100c 0x1000)
+  unless (isRight excepted) (H.failH ("a declared site exception bound to its word should be admitted: " ++ show excepted))
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (excepting 0xe1a00000)
+  -- A stock-table callback: the exported caller loads its target from the stock table 0x5000 at the index in r2
+  -- (ldr r1, =0x5000; ldr r0, [r1, r2, lsl #2]; b 0x1000).
+  let indexedCall = [0xe12fff10,0xe59f1008,0xe7910102,branch False 0x100c 0x1000,0xe1a00000,0x5000]
+      stockTable tables = [D.Dispatcher dispatchSymbol 0 (D.CallbackTarget [D.StockTable table 1 | table <- tables]) Nothing]
+      indexedSymbols = [local dispatchSymbol 0x1000 4,exported 0x1004 0x14]
+  fromTable <- dispatching indexedCall indexedSymbols (stockTable [0x5000]) []
+  unless (isRight fromTable) (H.failH ("a callback loaded from its declared stock table should be admitted: " ++ show fromTable))
+  expectDispatch UnboundSeam "refused-call:0x0000100c" (dispatching indexedCall indexedSymbols (stockTable [0x6000]) [])
+  expectDispatch UnboundSeam "image-table-provenance:0x00001000" (dispatching indexedCall indexedSymbols (stockTable [0x1000,0x5000]) [])
+  -- An owned-target call through an in-image table: the local taker at 0x1004 loads its target from word 1 of the
+  -- table its caller passes in r1 (ldr r1, =0x3000 at the only call), here the read-only word 0x3004.
+  let tableBytes entry = fixtureWithData [0xe12fff10,0xe5910004,branch False 0x1008 0x1000,0xe92d4010,0xe59f1004,branch True 0x1014 0x1004,0xe8bd8010,0x3000] [0,entry]
+        [local dispatchSymbol 0x1000 4,local "_RNvCs0_7fixture5taker" 0x1004 8,exported 0x100c 0x14]
+      throughTable entry = do
+        let elfBytes = tableBytes entry
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [],evidenceDispatchers = [D.Dispatcher dispatchSymbol 0 D.OwnedTarget Nothing]}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes)}] [])
+  ownedTable <- throughTable 0x100c
+  unless (isRight ownedTable) (H.failH ("an owned target loaded from an in-image table should be admitted: " ++ show ownedTable))
+  expectDispatch UnboundSeam "table-outside-image:0x00003004" (throughTable 0x2000)
+  -- The range rule: stock code in [0x2000, 0x4000) holds one verified entry, 0x2000, and the words at 0x3000-0x3004.
+  writeEntries root [(0x2000,0x4000)] [(0x2000,4)] [(0x3000,0xe92d4010),(0x3004,0xe1a00000)]
+  let rangedOn enforced literal targets exceptions = do
+        let elfBytes = fixtureWithSymbols (constantCall literalLoad literal) constantSymbols
+        B.writeFile (root </> "fixture.elf") elfBytes
+        run (withRow row {rowEvidence = [evidence,retained {evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = map GuestAddress targets,evidenceDispatchers = constantTarget,evidenceCodeExceptions = exceptions}]}) (Manifest [image {imageExpected = Just (digestBytes elfBytes),imageRangeEnforced = enforced}] [])
+      ranged = rangedOn True
+  verified <- ranged 0x2000 [0x2000] []
+  unless (isRight verified) (H.failH ("a verified stock entry should be admitted: " ++ show verified))
+  expectDispatch UnverifiedStockEntry "0x00003000" (ranged 0x3000 [0x3000] [])
+  -- Not enforced, the rule reports what it finds and admits the image.
+  reported <- rangedOn False 0x3000 [0x3000] []
+  unless (fmap (map outcomeRangeUnverified) reported == Right [[0x3000]]) (H.failH ("an image the rule is not enforced on is reported, not refused: " ++ show reported))
+  -- A transfer outside the stock code ranges and every image of the manifest is refused, not passed.
+  expectDispatch UnverifiedStockEntry "0x00005000" (ranged 0x5000 [0x5000] [])
+  asData <- ranged 0x3000 [] [CodeAsData 0x3000]
+  unless (isRight asData) (H.failH ("a code word read as data with its stock word should be admitted: " ++ show asData))
+  expect UnverifiedStockEntry (ranged 0x3008 [] [CodeAsData 0x3008])
+  continuation <- ranged 0x3004 [] [GuardContinuation 0x3004 0x3000]
+  unless (isRight continuation) (H.failH ("the word after a guard's site should be admitted: " ++ show continuation))
+  expect UnverifiedStockEntry (ranged 0x3004 [] [GuardContinuation 0x3004 0x2ffc])
+  patched <- ranged 0x3000 [] [PatchSite 0x3000 0xe92d4010]
+  unless (isRight patched) (H.failH ("a patch site with its stock word should be admitted: " ++ show patched))
+  expect UnverifiedStockEntry (ranged 0x3000 [] [PatchSite 0x3000 0xe1a00000])
+  -- Argument words: 0x2000 reads six; a call passing fewer is refused, one passing six admitted, and a dispatcher
+  -- with no count is reported by name with its resolved call.
+  writeEntries root [(0x2000,0x4000)] [(0x2000,6)] []
+  let counted count = [D.Dispatcher dispatchSymbol 0 D.ConstantTarget count]
+  expectDispatch UnverifiedStockEntry "argument words" (dispatching (constantCall literalLoad 0x2000) constantSymbols (counted (Just (D.FixedWords 2))) [0x2000])
+  enough <- dispatching (constantCall literalLoad 0x2000) constantSymbols (counted (Just (D.FixedWords 6))) [0x2000]
+  unless (isRight enough) (H.failH ("a call passing the words its stock target reads should be admitted: " ++ show enough))
+  untraced <- dispatching (constantCall literalLoad 0x2000) constantSymbols (counted Nothing) [0x2000]
+  unless (fmap (map outcomeUntraced) untraced == Right [[dispatchSymbol,"0x0000100c:" ++ dispatchSymbol]]) (H.failH ("an untraced word count is reported by name: " ++ show untraced))
+  -- The variant line: the variant calls 0x3000 where its base calls 0x2000.
+  let baseBytes = fixtureWithSymbols (constantCall literalLoad 0x2000) constantSymbols
+      variantBytes = fixtureWithSymbols (constantCall literalLoad 0x3000) constantSymbols
+      variantImage = image {imageId = ImageId "//fixture:variant",imageElf = ContractPath "variant.elf",imageExpected = Just (digestBytes variantBytes),imageVariantOf = Just (imageId image)}
+      calling at target = retained {evidenceImage = Just at,evidenceSymbols = [SymbolName "xm1_fixture"],evidenceTargets = [GuestAddress target],evidenceDispatchers = constantTarget}
+  B.writeFile (root </> "fixture.elf") baseBytes
+  B.writeFile (root </> "variant.elf") variantBytes
+  variants <- run (withRow row {rowEvidence = [evidence,calling (imageId image) 0x2000,evidence {evidenceImage = Just (imageId variantImage)},calling (imageId variantImage) 0x3000]}) (Manifest [image {imageExpected = Just (digestBytes baseBytes)},variantImage] [])
+  let variantLine = C.unpack (L.toStrict (encode (report variants)))
+  unless (all (`isInfixOf` variantLine) ["\"adds\":[\"0x00003000\"]","\"drops\":[\"0x00002000\"]","\"base\":\"//fixture:image\""]) (H.failH ("a variant's added and dropped targets are reported against its base: " ++ variantLine))
   putStrLn "shim checker behavioral admission and refusal cases passed"
 
 refusalCode :: Either Refusal a -> Maybe ErrorCode
 refusalCode (Left (Refusal code _)) = Just code
 refusalCode (Right _) = Nothing
 
+rowsOf :: Either Refusal [ImageOutcome] -> Either Refusal [(ImageId,Digest,[RowOutcome])]
+rowsOf = fmap (map (\outcome -> (outcomeImage outcome,outcomeDigest outcome,outcomeRows outcome)))
+
+-- | A stock-entries file at the fixture root: code ranges, verified entries with the stack words each reads, and
+-- stock words.
+writeEntries :: FilePath -> [(Word32,Word32)] -> [(Word32,Int)] -> [(Word32,Word32)] -> IO ()
+writeEntries root ranges entries stockWords = L.writeFile (root </> "replacement/stock-entries.json") (encode (object
+  [ "schema" .= (1 :: Int)
+  , "provenance" .= object ["generator" .= ("fixture" :: String), "decomp_commit" .= ("none" :: String), "images" .= ([] :: [String])]
+  , "code_ranges" .= [object ["section" .= ("fixture" :: String), "start" .= hexWord a, "end" .= hexWord b] | (a,b) <- ranges]
+  , "entries" .= [object ["address" .= hexWord a, "name" .= ("fixture" :: String), "c" .= ("exact" :: String), "size" .= hexWord 4, "sha256" .= replicate 64 '0', "stack_words" .= wordsRead] | (a,wordsRead) <- entries]
+  , "words" .= [object ["address" .= hexWord a, "word" .= hexWord w] | (a,w) <- stockWords] ]))
+
 fixture :: [(String,Word32)] -> B.ByteString
 fixture functions = fixtureWithBindings [(name,sectionIndex,0x12) | (name,sectionIndex) <- functions]
+
+-- | The A32 `bl` (or `b`) at `from` to `to`.
+branch :: Bool -> Word32 -> Word32 -> Word32
+branch link from to = (if link then 0xeb000000 else 0xea000000) .|. (fromIntegral ((fromIntegral to - fromIntegral from - 8 :: Int32) `div` 4) .&. 0xffffff)
 
 fixtureWithBindings :: [(String,Word32,Word8)] -> B.ByteString
 fixtureWithBindings = fixtureWithInstructions [0xe12fff1e]
@@ -238,10 +392,16 @@ fixtureWithValues :: [Word32] -> [(String,Word32,Word8,Word32)] -> B.ByteString
 fixtureWithValues instructions functions = fixtureWithSymbols instructions [(name,sectionIndex,binding,value,4 * fromIntegral (length instructions)) | (name,sectionIndex,binding,value) <- functions]
 
 fixtureWithSymbols :: [Word32] -> [(String,Word32,Word8,Word32,Word32)] -> B.ByteString
-fixtureWithSymbols instructions functions = B.concat [header,B.replicate (0x100 - B.length header) 0,text,names,strings,symbols,sections]
+fixtureWithSymbols instructions = fixtureWithData instructions []
+
+-- | The fixture ELF: `.text` at 0x1000 holding the instructions, the symbols, and when `rodata` is not empty a
+-- read-only `.rodata` at 0x3000 holding its words.
+fixtureWithData :: [Word32] -> [Word32] -> [(String,Word32,Word8,Word32,Word32)] -> B.ByteString
+fixtureWithData instructions rodata functions = B.concat [header,B.replicate (0x100 - B.length header) 0,text,names,strings,symbols,sections,dataBytes]
   where
     text = B.concat (map w32 instructions)
-    names = C.pack "\0.text\0.shstrtab\0.strtab\0.symtab\0"
+    dataBytes = B.concat (map w32 rodata)
+    names = C.pack ("\0.text\0.shstrtab\0.strtab\0.symtab\0" ++ (if null rodata then "" else ".rodata\0"))
     strings = B.singleton 0 <> C.pack (concatMap (\(name,_,_,_,_) -> name ++ "\0") functions)
     offsets = snd (mapAccumL (\offset (name,_,_,_,_) -> (offset + length name + 1,offset)) 1 functions)
     symbols = B.replicate 16 0 <> B.concat [w32 (fromIntegral offset) <> w32 value <> w32 size <> B.pack [binding,0] <> w16 sectionIndex | (offset,(_,sectionIndex,binding,value,size)) <- zip offsets functions]
@@ -249,10 +409,12 @@ fixtureWithSymbols instructions functions = B.concat [header,B.replicate (0x100 
     stringsAt = namesAt + B.length names
     symbolsAt = stringsAt + B.length strings
     sectionsAt = symbolsAt + B.length symbols
+    sectionCount = if null rodata then 5 else 6 :: Int
     section :: Word32 -> Word32 -> Word32 -> Word32 -> Int -> Int -> Word32 -> Word32 -> B.ByteString
     section name kind flags address offset size link entsize = B.concat (map w32 [name,kind,flags,address,fromIntegral offset,fromIntegral size,link,0,4,entsize])
-    sections = B.concat [B.replicate 40 0,section 1 1 6 0x1000 0x100 (B.length text) 0 0,section 7 3 0 0 namesAt (B.length names) 0 0,section 17 3 0 0 stringsAt (B.length strings) 0 0,section 25 2 0 0 symbolsAt (B.length symbols) 3 16]
-    header = B.pack [0x7f,69,76,70,1,1,1] <> B.replicate 9 0 <> w16 2 <> w16 40 <> w32 1 <> w32 0x1000 <> w32 0 <> w32 (fromIntegral sectionsAt) <> w32 0 <> w16 52 <> w16 32 <> w16 0 <> w16 40 <> w16 5 <> w16 2
+    sections = B.concat ([B.replicate 40 0,section 1 1 6 0x1000 0x100 (B.length text) 0 0,section 7 3 0 0 namesAt (B.length names) 0 0,section 17 3 0 0 stringsAt (B.length strings) 0 0,section 25 2 0 0 symbolsAt (B.length symbols) 3 16]
+      ++ [section 33 1 2 0x3000 (sectionsAt + 40 * sectionCount) (B.length dataBytes) 0 0 | not (null rodata)])
+    header = B.pack [0x7f,69,76,70,1,1,1] <> B.replicate 9 0 <> w16 2 <> w16 40 <> w32 1 <> w32 0x1000 <> w32 0 <> w32 (fromIntegral sectionsAt) <> w32 0 <> w16 52 <> w16 32 <> w16 0 <> w16 40 <> w16 (fromIntegral sectionCount) <> w16 2
 
 w32 :: Word32 -> B.ByteString
 w32 word = B.pack [fromIntegral (word `shiftR` shift) | shift <- [0,8,16,24]]

@@ -45,11 +45,12 @@ data Fix = Fix {fixChange :: String, fixReason :: String}
 instance FromJSON Fix where
   parseJSON = withObject "fix" $ \o -> Fix <$> o .: "change" <*> o .: "reason"
 
-data Manifest = Manifest [Subsystem] [Variant] String [Fix]
+-- | The image's status statement, rendered first.
+data Manifest = Manifest String [Subsystem] [Variant] String [Fix]
 
 instance FromJSON Manifest where
   parseJSON = withObject "manifest" $ \o ->
-    Manifest <$> o .: "subsystems" <*> o .: "variants" <*> o .: "frozen" <*> o .: "fixes"
+    Manifest <$> o .: "status" <*> o .: "subsystems" <*> o .: "variants" <*> o .: "frozen" <*> o .: "fixes"
 
 data Symbol = Symbol {symbolType :: Char, symbolName :: String}
 
@@ -94,7 +95,8 @@ globalUnmangled symbol =
   symbolType symbol `elem` ("TDRB" :: String) && crateOf (symbolName symbol) == Nothing && not ("__" `isPrefixOf` symbolName symbol)
 
 data Report = Report
-  { linked :: [(Subsystem, [(String, Int)], [String], [String])]
+  { status :: String
+  , linked :: [(Subsystem, [(String, Int)], [String], [String])]
   , notLinked :: [Subsystem]
   , unclaimedCrates :: [String]
   , unclaimedSymbols :: [String]
@@ -104,9 +106,10 @@ data Report = Report
   }
 
 report :: Manifest -> [Symbol] -> Report
-report (Manifest subsystems staged frozenAt fixed) symbols =
+report (Manifest statement subsystems staged frozenAt fixed) symbols =
   Report
-    { linked = [row | row@(_, _, _, _) <- rows, present row]
+    { status = statement
+    , linked = [row | row@(_, _, _, _) <- rows, present row]
     , notLinked = [subsystem | row@(subsystem, _, _, _) <- rows, not (present row)]
     , unclaimedCrates = [crate | crate <- Map.keys crateCounts, crate `notElem` toolchainCrates ++ concatMap subsystemCrates subsystems]
     , unclaimedSymbols = sort [symbolName symbol | symbol <- ownedSymbols, globalUnmangled symbol, not (any (named symbol) subsystems)]
@@ -131,7 +134,9 @@ report (Manifest subsystems staged frozenAt fixed) symbols =
 render :: Report -> String
 render result =
   unlines $
-    [ "## Owned subsystems the image links"
+    [ status result
+    , ""
+    , "## Owned subsystems the image links"
     , ""
     , "| Subsystem | Landed as | Crates (symbols) | Entry points |"
     , "|---|---|---|---|"

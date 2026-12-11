@@ -46,6 +46,32 @@ sh_test(
     ],
 )
 
+# Regenerates replacement/stock-entries.json from the private stock images and x70view at the file's decomp commit
+# and requires it identical to the checked-in file; on a host without them it says so and passes.
+sh_test(
+    name = "stock-entries-regeneration",
+    size = "large",
+    srcs = ["stock-entries-regeneration.sh"],
+    args = [
+        "$(rootpath //replacement/shim_check:stock-entries)",
+        "$(rootpath @lab_jq//:bin/jq)",
+        "$(rootpath @lab_git//:bin/git)",
+    ],
+    data = [
+        "//build-support:xm1-decomp",
+        "//docs:evidence.jsonl",
+        "//replacement/shim_check:catalog-data",
+        "//replacement/shim_check:stock-entries",
+        "@lab_git//:bin/git",
+        "@lab_jq//:bin/jq",
+    ],
+    # It reads the private images and the x70view checkout beside the main checkout, which Bazel does not track.
+    tags = [
+        "external",
+        "local",
+    ],
+)
+
 test_suite(
     name = "research-contracts",
     tests = [
