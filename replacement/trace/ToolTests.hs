@@ -726,22 +726,36 @@ main = do
     ([(field "strobe_state" st, field "charge_label" st, field "counters_clock_ns" st) | st <- array (field "stops" (json twoEqual))]
         == replicate 2 (Number 9, String "charge-not-done", Number 99)
       && not (decodedUnexpected twoEqual) && not (decodedStopNow twoEqual))
-  -- Core 0's handler mark at the two tiers' boundaries. C1's painted_use (lib.rs) over the area
+  -- Core 0's handler mark at the tiers' boundaries. C1's painted_use (lib.rs) over the area
   -- [0x70001000, 0x70002000), painted to the saved-SP word at 0x70001ffc, reads 4 untouched, 4,092
   -- with only the bottom word still painted, and the area's 4,096 once a nest overwrote that word:
-  -- up to 3,072 B nothing; 3,073 .. 4,095 B UNEXPECTED (finish the read, full plan once, end the
-  -- session); 4,096 B, the full-area mark, stops the session now.
-  handlerRuns <- forM [3072, 3073, 4092, 4096] $ \used ->
+  -- up to 2,528 B predicted; up to 3,072 B a third level joined (reported, not a stop); 3,073 ..
+  -- 4,095 B UNEXPECTED (finish the read, full plan once, end the session); 4,096 B, the full-area
+  -- mark, stops the session now.
+  handlerRuns <- forM [2528, 2529, 3072, 3073, 4092, 4096] $ \used ->
     (,) used <$> decodeBytes ("handler-mark-" ++ show used) (contentWith 0x1500 (setWord 0x68b0 used quietBody)) (const True)
   let handlerAlerts d = [a | String a <- array (field "alerts" (json d)), "handler mark" `isInfixOf` show a]
-      tierOf (used, d) = (used, decodedUnexpected d, decodedStopNow d, length (handlerAlerts d))
-  check "a core 0 handler mark of 3,072 B is no event, 3,073 and 4,092 B are UNEXPECTED without stopping now, the full-area 4,096 B stops the session now"
-    (map tierOf handlerRuns == [(3072, False, False, 0), (3073, True, False, 1), (4092, True, False, 1), (4096, True, True, 1)])
-  check "the UNEXPECTED tier's alert says deeper than any run, inside the analysed bound; the full-area mark's says stop now"
-    (map (map T.unpack . handlerAlerts . snd) (drop 1 handlerRuns)
-       == [ ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-3073") ++ "): core 0's handler mark 3073 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
+      reading d = field "reading" (field "core0_reading" (field "stack_marks" (json d)))
+      tierOf (used, d) = (used, reading d, decodedUnexpected d, decodedStopNow d, length (handlerAlerts d))
+  check "core 0's handler readings: 2,528 B predicted; 2,529 and 3,072 B a third level joined, not UNEXPECTED; 3,073 and 4,092 B UNEXPECTED without stopping now; the full-area 4,096 B stops now"
+    (map tierOf handlerRuns
+       == [ (2528, String "predicted", False, False, 0), (2529, String "third-level", False, False, 1), (3072, String "third-level", False, False, 1)
+          , (3073, String "unexpected", True, False, 1), (4092, String "unexpected", True, False, 1), (4096, String "full-area", True, True, 1) ])
+  check "the handler line and alerts name each reading: predicted, a third level joined, deeper than any run inside the analysed bound, stop now"
+    (map (decodedHandlerLine . snd) (take 2 handlerRuns)
+        == [ Just "handler: core 0 mark 2528 B, predicted, up to 2528 B: the priority-10 handler on the scanout chain at level 2"
+           , Just "handler: core 0 mark 2529 B, above the predicted 2528 B: a third level joined (reported, not a stop)" ]
+      && map (map T.unpack . handlerAlerts . snd) (drop 1 handlerRuns)
+       == [ ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-2529") ++ "): core 0's handler mark 2529 B, above the predicted 2528 B and up to 3072 B: a third level joined (reported, not a stop)"]
+          , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-3072") ++ "): core 0's handler mark 3072 B, above the predicted 2528 B and up to 3072 B: a third level joined (reported, not a stop)"]
+          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-3073") ++ "): core 0's handler mark 3073 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
           , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-4092") ++ "): core 0's handler mark 4092 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
           , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-4096") ++ "): core 0's handler mark 4096 B is the whole 4096 B area [0x70001000, 0x70002000): a nest reached its bottom; stop the session now (battery removal)"] ])
+  risingMarks <- decodeStops "handler-mark-rising" symbols full [contentWith 0x1500 (setWord 0x68b0 m quietBody) | m <- [2288, 2416, 2600]]
+  check "a handler mark rising between stops is no event: predicted to a third level is reported once, not UNEXPECTED"
+    (not (decodedUnexpected risingMarks) && reading risingMarks == String "third-level"
+      && map T.unpack (handlerAlerts risingMarks)
+           == ["HANDLER STACK at stop 2 (" ++ (scratch </> "handler-mark-rising-2") ++ "): core 0's handler mark 2600 B, above the predicted 2528 B and up to 3072 B: a third level joined (reported, not a stop)"])
 
   -- The charger guard 0x0396 (counter 434) between reads of one route: idle (boot: 2 refusals, from
   -- 0x6b6430 and 0x6b6234 with descriptor 0x7cbc28), PLAY sequences, keyless holds. Each read is

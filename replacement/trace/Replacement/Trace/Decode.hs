@@ -332,13 +332,17 @@ instance FromJSON Gap where
 -- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end
 -- touched, or a handler mark above 3,072 B). `decodedStopNow`: a handler mark of the whole
 -- 4,096 B area (a nest reached its bottom), which stops the session at once, without finishing
--- the read.
+-- the read. `decodedHandlerLine`: core 0's handler mark and its reading (predicted, a third level
+-- joined, UNEXPECTED, or the full area).
 -- `decodedTerminal`: the first-line alerts when the unit halted or panicked or a CPU exception was
 -- recorded at any stop, ending with the operator's instruction; empty otherwise.
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
   , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected, decodedStopNow :: Bool
-  , decodedTerminal :: [String], decodedLiveView :: [String], decodedRest :: [Pair] }
+  , decodedHandlerLine :: Maybe String, decodedTerminal :: [String], decodedLiveView :: [String], decodedRest :: [Pair] }
+
+-- | A handler mark's tier above the predicted reading (`handlerTier` in `decodeSources`).
+data HandlerTier = HandlerThirdLevel | HandlerUnexpected | HandlerFullArea deriving (Eq, Ord)
 
 -- | A unit halt as one stop's read shows it; fields the read lacks are `Nothing`.
 data TerminalHalt = TerminalHalt
@@ -894,26 +898,41 @@ decodeSources resolution symbols image windows pass sources = do
           , "counters_clock_ns" .= listToMaybe (sort [t | w <- windows, isCounters (windowRole w), Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
           , "emulated_clock" .= captureEmulatedClock c ]
       isCounters role = case role of Counters _ -> True; _ -> False
-      -- Each handler core's mark against the two tiers, at the first stop whose read shows it in a
-      -- tier: the area's size `handlerStackBytes` (a nest reached the bottom of the painted area,
-      -- the only overrun signal) stops the session now; above `handlerAlertBytes` and below that is
-      -- UNEXPECTED (deeper than any run; for core 0 inside the analysed bound): finish the read, full
-      -- plan once, then end the session.
-      handlerTier used
-        | used >= handlerStackBytes = Just True
-        | used > handlerAlertBytes = Just False
+      -- Each handler core's mark against the tiers, at the first stop whose read shows it in one
+      -- (a mark never comes down, so a rise between stops is no event): core 0 above
+      -- `handlerPredictedBytes` (its priority-10 handler on the scanout chain at level 2) and up to
+      -- `handlerAlertBytes` a third level joined, reported, not a stop; any core above
+      -- `handlerAlertBytes` UNEXPECTED (deeper than any run; for core 0 inside the analysed bound):
+      -- finish the read, full plan once, then end the session; the area's size `handlerStackBytes`
+      -- (a nest reached the bottom of the painted area, the only overrun signal) stops it now.
+      handlerTier core used
+        | used >= handlerStackBytes = Just HandlerFullArea
+        | used > handlerAlertBytes = Just HandlerUnexpected
+        | core == 0 && used > handlerPredictedBytes = Just HandlerThirdLevel
         | otherwise = Nothing
       handlerMarks = M.toList (M.fromListWith (\_ earlier -> earlier)
-        [ ((core, stopNow), (k, s, used))
+        [ ((core, tier), (k, s, used))
         | (k, s) <- numbered, Just ms <- [marksIn (chosen s)], (core, m) <- zip [0 :: Int ..] (take coreCount ms)
-        , let used = fromIntegral (markUsed m) :: Int, Just stopNow <- [handlerTier used] ])
-      handlerStopNow = or [stopNow | ((_, stopNow), _) <- handlerMarks]
-      handlerAlert ((core, stopNow), (k, s, used))
-        | stopNow = "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
-            ++ " B is the whole " ++ show handlerStackBytes ++ " B area [0x70001000, 0x70002000): a nest reached its bottom; stop the session now (battery removal)"
-        | otherwise = "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
-            ++ " B, above " ++ show handlerAlertBytes ++ " B and below the " ++ show handlerStackBytes ++ " B area: deeper than any run"
-            ++ (if core == 0 then ", inside the analysed bound" else "") ++ "; finish the read, full plan once, then end the session"
+        , let used = fromIntegral (markUsed m) :: Int, Just tier <- [handlerTier core used] ])
+      handlerStopNow = or [tier == HandlerFullArea | ((_, tier), _) <- handlerMarks]
+      handlerUnexpected = or [tier /= HandlerThirdLevel | ((_, tier), _) <- handlerMarks]
+      handlerAlert ((core, tier), (k, s, used)) = case tier of
+        HandlerFullArea -> "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
+          ++ " B is the whole " ++ show handlerStackBytes ++ " B area [0x70001000, 0x70002000): a nest reached its bottom; stop the session now (battery removal)"
+        HandlerUnexpected -> "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
+          ++ " B, above " ++ show handlerAlertBytes ++ " B and below the " ++ show handlerStackBytes ++ " B area: deeper than any run"
+          ++ (if core == 0 then ", inside the analysed bound" else "") ++ "; finish the read, full plan once, then end the session"
+        HandlerThirdLevel -> "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core 0's handler mark " ++ show used
+          ++ " B, above the predicted " ++ show handlerPredictedBytes ++ " B and up to " ++ show handlerAlertBytes ++ " B: a third level joined (reported, not a stop)"
+      -- Core 0's handler line: its latest mark's reading.
+      core0Reading = listToMaybe marks <&> \m ->
+        let used = fromIntegral (markUsed m) :: Int
+            (reading, text) = case handlerTier (0 :: Int) used of
+              Just HandlerFullArea -> ("full-area" :: String, "the whole " ++ show handlerStackBytes ++ " B area: a nest reached its bottom; stop the session now")
+              Just HandlerUnexpected -> ("unexpected", "UNEXPECTED, above " ++ show handlerAlertBytes ++ " B: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session")
+              Just HandlerThirdLevel -> ("third-level", "above the predicted " ++ show handlerPredictedBytes ++ " B: a third level joined (reported, not a stop)")
+              Nothing -> ("predicted", "predicted, up to " ++ show handlerPredictedBytes ++ " B: the priority-10 handler on the scanout chain at level 2")
+        in (used, reading, "handler: core 0 mark " ++ show used ++ " B, " ++ text)
       rest =
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
@@ -955,9 +974,11 @@ decodeSources resolution symbols image windows pass sources = do
         , "stack_marks" .= object
             [ "read" .= isJust exceptionBytes
             , "stacks" .= marksJson marks
+            , "handler_predicted_bytes" .= handlerPredictedBytes
             , "handler_unexpected_above_bytes" .= handlerAlertBytes
             , "handler_stop_at_bytes" .= handlerStackBytes
-            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context, below its saved-SP word, so an untouched one reads 4 and one whose bottom word a nest overwrote reads the whole 4096; state is the handler's painted bytes or the stack's base, 0 before either. A handler mark above handler_unexpected_above_bytes and below handler_stop_at_bytes is UNEXPECTED, deeper than any run (core 0: inside the analysed bound): finish the read, full plan once, then end the session; a mark of handler_stop_at_bytes (the whole area: the only overrun signal) stops the session now" :: String) ]
+            , "core0_reading" .= fmap (\(used, reading, line) -> object ["used_bytes" .= used, "reading" .= reading, "line" .= line]) core0Reading
+            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a mark never comes down. A handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context, below its saved-SP word, so an untouched one reads 4 and one whose bottom word a nest overwrote reads the whole 4096; state is the handler's painted bytes or the stack's base, 0 before either. core0_reading: up to handler_predicted_bytes predicted (the priority-10 handler on the scanout chain at level 2); above it and up to handler_unexpected_above_bytes a third level joined (reported, not a stop); above that UNEXPECTED, deeper than any run, inside the analysed bound (finish the read, full plan once, then end the session; core 1 likewise); a mark of handler_stop_at_bytes (the whole area: the only overrun signal, either core) stops the session now" :: String) ]
         , "exceptions" .= object
             [ "read" .= isJust exceptionBytes
             , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]
@@ -1049,7 +1070,7 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched) || not (null handlerMarks)) handlerStopNow
+    (not (null stackTouched) || handlerUnexpected) handlerStopNow ((\(_, _, line) -> line) <$> core0Reading)
     terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
