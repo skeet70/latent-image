@@ -42,7 +42,7 @@ run = do
       hSetEncoding handle utf8
       hPutStr handle (renderRegister units manifest)
     Inspect path -> do
-      inventory <- inspectArtifacts (catalogRoot options) manifest
+      inventory <- inspectArtifacts (catalogRoot options) units manifest
       L.writeFile path (encode inventory <> "\n")
     Check -> do
       result <- checkAllWithBuildRoot (buildRoot options) (catalogRoot options) units manifest

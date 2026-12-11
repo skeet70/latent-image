@@ -21,7 +21,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   let bytes = fixture [("xm1_fixture",1)]
       digest = digestBytes bytes
       image = Image (ImageId "//fixture:image") (ContractPath "fixture.elf") [UnitId "fixture"] Production [] [SymbolName "xm1_fixture"] [] (Just digest) []
-      evidence = Evidence (Just (imageId image)) Export [SymbolName "xm1_fixture"] [] [] Nothing "retained caller enters the linked fixture export"
+      evidence = Evidence (Just (imageId image)) Export [SymbolName "xm1_fixture"] [] [] Nothing "retained caller enters the linked fixture export" []
       pending = Predicates Unestablished Unestablished Unestablished
       row = Row (ShimId "fixture-entry") "fixture export" StockExport "retained caller" Owned "all callers use the direct owned entry" Required [evidence] pending Nothing []
       unit = Unit (UnitId "fixture") "Synthetic behavioral fixture, not firmware evidence." LinkedUnit [row]
@@ -107,7 +107,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
   expect FalseRemoval (run [unit {unitRows = [row,removedRow {rowEvidence = [evidence]}]},caller] (Manifest [joined] []))
   B.writeFile (root </> "comparison.json") "{}"
   expect StaleArtifact (run [unit {unitRows = [row,removedRow]},caller] (Manifest [joined] []))
-  let nonlinked = row {rowEvidence = [Evidence Nothing Reference [] [] [] (Just (ContractPath "fixture.ld")) "no linked production artifact exists"]}
+  let nonlinked = row {rowEvidence = [Evidence Nothing Reference [] [] [] (Just (ContractPath "fixture.ld")) "no linked production artifact exists" []]}
       referenceUnit = unit {unitClass = ReferenceUnit,unitRows = [nonlinked]}
   referenceResult <- run [referenceUnit] (Manifest [] [ReferenceArtifact (ImageId "//fixture:reference") [UnitId "fixture"] (ContractPath "fixture.ld") "frozen reference-only fixture"])
   unless (referenceResult == Right []) (H.failH "nonlinked reference cannot masquerade as a checked image")
@@ -139,7 +139,7 @@ main = H.withTemporary "shim-check-behavior" $ \root -> do
     , regression "family export is local" MissingExport privateExportBytes [unit] image {imageExports = []}
     , regression "required export is absolute" MissingExport absoluteExportBytes [unit] image {imageImports = [SymbolName "xm1_fixture"]}
     , regression "family export is absolute" MissingExport absoluteExportBytes [unit] image {imageExports = [],imageImports = [SymbolName "xm1_fixture"]}
-    , regression "linked symbol claimed reference-only" ContradictorySeam bytes [unit {unitRows = [row,nonlinked {rowId = ShimId "false-reference",rowEvidence = [Evidence Nothing Reference [SymbolName "xm1_fixture"] [] [] (Just (ContractPath "fixture.ld")) "this entry is claimed absent"]}]}] image
+    , regression "linked symbol claimed reference-only" ContradictorySeam bytes [unit {unitRows = [row,nonlinked {rowId = ShimId "false-reference",rowEvidence = [Evidence Nothing Reference [SymbolName "xm1_fixture"] [] [] (Just (ContractPath "fixture.ld")) "this entry is claimed absent" []]}]}] image
     ]
   B.writeFile (root </> "fixture.elf") untypedBytes
   declaredUntyped <- run [unit] (Manifest [image {imageExpected = Just (digestBytes untypedBytes)}] [])

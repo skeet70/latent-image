@@ -36,7 +36,7 @@ data EvidenceKind = Export | Import | Layout | Publication | RetainedEntry | Ref
 data Predicates = Predicates { callerClosure :: Truth, sameImageComparison :: Truth, directOwnedApi :: Truth } deriving (Eq, Show)
 data ComparisonReceipt = ComparisonReceipt ContractPath Digest Digest deriving (Eq, Show)
 data ComparisonProof = ComparisonProof ImageId Digest [UnitId] Predicates Bool deriving (Eq, Show)
-data Evidence = Evidence { evidenceImage :: Maybe ImageId, evidenceKind :: EvidenceKind, evidenceSymbols :: [SymbolName], evidenceAddresses :: [GuestAddress], evidenceTargets :: [GuestAddress], evidenceContract :: Maybe ContractPath, evidenceRequirement :: String } deriving (Eq, Show)
+data Evidence = Evidence { evidenceImage :: Maybe ImageId, evidenceKind :: EvidenceKind, evidenceSymbols :: [SymbolName], evidenceAddresses :: [GuestAddress], evidenceTargets :: [GuestAddress], evidenceContract :: Maybe ContractPath, evidenceRequirement :: String, evidenceDispatchers :: [LinkedReferences.Dispatcher] } deriving (Eq, Show)
 data Row = Row { rowId :: ShimId, rowShim :: String, rowKind :: Kind, rowOther :: String, rowOwned :: Ownership, rowRemoval :: String, rowState :: ShimState, rowEvidence :: [Evidence], rowPredicates :: Predicates, rowComparison :: Maybe ComparisonReceipt, rowConsumers :: [UnitId] } deriving (Eq, Show)
 data Unit = Unit { unitId :: UnitId, unitSummary :: String, unitClass :: UnitClass, unitRows :: [Row] } deriving (Eq, Show)
 data PinnedArtifact = PinnedArtifact ContractPath Digest deriving (Eq, Show)
@@ -100,7 +100,24 @@ instance FromJSON ComparisonProof where
     version <- o .: "schema" :: Parser Int
     unless (version == 1) (fail "unsupported comparison proof")
     ComparisonProof <$> o .: "image" <*> o .: "image_sha256" <*> o .: "compared_units" <*> o .: "predicates" <*> o .: "accepted"
-instance FromJSON Evidence where parseJSON = withObject "evidence" $ \o -> Evidence <$> o .:? "image" <*> o .: "kind" <*> o .:? "symbols" .!= [] <*> o .:? "addresses" .!= [] <*> o .:? "retained_targets" .!= [] <*> o .:? "contract" <*> o .: "requirement"
+instance FromJSON Evidence where parseJSON = withObject "evidence" $ \o -> Evidence <$> o .:? "image" <*> o .: "kind" <*> o .:? "symbols" .!= [] <*> o .:? "addresses" .!= [] <*> o .:? "retained_targets" .!= [] <*> o .:? "contract" <*> o .: "requirement" <*> (mapM dispatcher =<< o .:? "dispatchers" .!= [])
+
+-- | A dispatcher declaration: `{"symbol", "register", "kind": "constant"}`, or `"kind": "callback"`
+-- with `"provenance": [{"caller", "register", "offset"}]` (the descriptor field each caller loads
+-- the client word from).
+dispatcher :: Value -> Parser LinkedReferences.Dispatcher
+dispatcher = withObject "dispatcher" $ \o -> do
+  symbol <- o .: "symbol" >>= nonempty "dispatcher symbol"
+  register <- o .: "register"
+  unless (register >= 0 && register <= 3) (fail "dispatcher target register must be r0-r3")
+  kind <- o .: "kind" :: Parser Text
+  LinkedReferences.Dispatcher symbol register <$> case kind of
+    "constant" -> pure LinkedReferences.ConstantTarget
+    "callback" -> LinkedReferences.CallbackTarget <$> (mapM provenance =<< o .: "provenance")
+    _ -> fail "dispatcher kind must be constant or callback"
+  where
+    provenance = withObject "callback provenance" $ \p ->
+      LinkedReferences.Provenance <$> (p .: "caller" >>= nonempty "provenance caller") <*> p .: "register" <*> p .: "offset"
 instance FromJSON Row where parseJSON = withObject "shim" $ \o -> Row <$> o .: "id" <*> o .: "shim" <*> o .: "kind" <*> o .: "other_side" <*> o .: "owned" <*> o .: "removal" <*> o .: "state" <*> o .: "evidence" <*> o .: "predicates" <*> o .:? "comparison_receipt" <*> o .:? "consumers" .!= []
 instance FromJSON Unit where parseJSON = withObject "unit" $ \o -> Unit <$> o .: "unit" <*> o .: "summary" <*> o .: "classification" <*> o .: "rows"
 instance FromJSON PinnedArtifact where parseJSON = withObject "qualified artifact" $ \o -> PinnedArtifact <$> o .: "path" <*> o .: "sha256"
@@ -191,7 +208,7 @@ checkImage units image digest elf = do
   case imageExpected image of
     Just expected -> require (expected == digest) StaleArtifact (show (imageId image))
     Nothing -> Left (Refusal StaleArtifact ("missing expected identity: " ++ show (imageId image)))
-  linkedReferences <- referenceTargets elf
+  linkedReferences <- referenceTargets (concatMap (evidenceDispatchers . snd) active) elf
   forM_ (imageExports image) $ \name -> require (exported name) MissingExport (show (imageId image,name))
   forM_ actualImports $ \name -> do
     require (name `elem` imageImports image) UnexpectedImport (show (imageId image,name))
@@ -240,8 +257,8 @@ checkImage units image digest elf = do
     allocated = LinkedReferences.allocatedAddress elf
     forM_ = flip mapM_
 
-referenceTargets :: E.Elf -> Either Refusal (S.Set GuestAddress)
-referenceTargets elf = either (Left . Refusal UnboundSeam) (Right . S.map GuestAddress) (LinkedReferences.linkedReferences elf)
+referenceTargets :: [LinkedReferences.Dispatcher] -> E.Elf -> Either Refusal (S.Set GuestAddress)
+referenceTargets dispatchers elf = either (Left . Refusal UnboundSeam) (Right . S.map GuestAddress) (LinkedReferences.linkedReferences dispatchers elf)
 
 checkAll :: FilePath -> [Unit] -> Manifest -> IO (Either Refusal [ImageOutcome])
 checkAll root = checkAllWithBuildRoot root root
@@ -300,19 +317,43 @@ checkAllWithBuildRoot buildRoot root units manifest@(Manifest images references)
 digestBytes :: B.ByteString -> Digest
 digestBytes = Digest . SHA.sha256Hex . SHA.sha256
 
-inspectArtifacts :: FilePath -> Manifest -> IO Value
-inspectArtifacts root (Manifest images _) = do
+-- | Each image's symbols and references without dispatcher constants, and its dispatcher analysis
+-- under the dispatchers its rows declare: every call with its outcome, the discovered dispatchers
+-- and the refusals (no admission is performed).
+inspectArtifacts :: FilePath -> [Unit] -> Manifest -> IO Value
+inspectArtifacts root units (Manifest images _) = do
   artifacts <- forM images $ \image -> do
     let ContractPath path = imageElf image
         ImageId target = imageId image
+        dispatchers = [d | unit <- units, row <- unitRows unit, evidence <- rowEvidence row, evidenceImage evidence == Just (imageId image), d <- evidenceDispatchers evidence]
     bytes <- readInput (256*1024*1024) (root </> path)
     elf <- either H.failH pure (E.parseElf bytes)
-    references <- either (H.failH . show) pure (referenceTargets elf)
+    references <- either (H.failH . show) pure (referenceTargets [] elf)
+    dispatch <- either H.failH pure (LinkedReferences.dispatchAnalysis dispatchers elf)
     let Digest digest = digestBytes bytes
-    pure (object ["image" .= target,"sha256" .= digest,"symbols" .= map symbolReport (E.elfSymbols elf),"global_symbols" .= map E.symbolName (E.globalSymbols elf),"reference_targets" .= [address | GuestAddress address <- S.toList references],"external_targets" .= [address | GuestAddress address <- S.toList references, not (LinkedReferences.allocatedAddress elf address)]])
+    pure (object ["image" .= target,"sha256" .= digest,"symbols" .= map symbolReport (E.elfSymbols elf),"global_symbols" .= map E.symbolName (E.globalSymbols elf),"reference_targets" .= [address | GuestAddress address <- S.toList references],"external_targets" .= [address | GuestAddress address <- S.toList references, not (LinkedReferences.allocatedAddress elf address)],"dispatch" .= dispatchReport dispatch])
   pure (object ["admission_performed" .= False,"artifacts" .= artifacts])
   where
     symbolReport symbol = object ["name" .= E.symbolName symbol,"value" .= E.symbolValue symbol,"kind" .= show (E.symbolKind symbol),"section" .= show (E.symbolSection symbol)]
+
+-- | Per dispatcher: its calls, resolved, forwarded and from-descriptor counts, the resolved
+-- constants and the callback call sites; then the discovered dispatchers and the refusals.
+dispatchReport :: LinkedReferences.Dispatch -> Value
+dispatchReport (LinkedReferences.Dispatch calls discovered refusals) = object
+  [ "dispatchers" .= [ object
+      [ "symbol" .= name, "calls" .= length mine
+      , "resolved" .= length [() | LinkedReferences.Resolved _ <- outcomes mine]
+      , "forwarded" .= length [() | LinkedReferences.Forwarded <- outcomes mine]
+      , "from_descriptor" .= length [() | LinkedReferences.FromDescriptor <- outcomes mine]
+      , "refused" .= length [() | LinkedReferences.Refused _ <- outcomes mine]
+      , "targets" .= S.toList (S.fromList (concat [targets | LinkedReferences.Resolved targets <- outcomes mine]))
+      , "callback_sites" .= [LinkedReferences.callSite call | call <- mine, LinkedReferences.callOutcome call == LinkedReferences.FromDescriptor]
+      , "callers" .= S.toList (S.fromList (map LinkedReferences.callCaller mine)) ]
+    | name <- S.toList (S.fromList (map LinkedReferences.callDispatcher calls))
+    , let mine = [call | call <- calls, LinkedReferences.callDispatcher call == name] ]
+  , "discovered" .= [object ["symbol" .= name, "register" .= register] | (name, register) <- discovered]
+  , "refusals" .= refusals ]
+  where outcomes = map LinkedReferences.callOutcome
 
 renderRegister :: [Unit] -> Manifest -> String
 renderRegister units (Manifest images references) = unlines $
