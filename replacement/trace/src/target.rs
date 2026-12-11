@@ -168,22 +168,17 @@ fn clean_invalidate(start: usize, bytes: usize) {
     unsafe { core::arch::asm!("dsb", options(nostack, preserves_flags)) };
 }
 
-/// C entries for assembly paths; a kind byte outside 1..=0x7f is ignored.
+/// C entries for assembly paths. A kind outside 1..=13 or a counter past the table is dropped and
+/// counted in the core's `rejected` (`Trace::record`, `Trace::count`).
 #[cfg(target_arch = "arm")]
 #[no_mangle]
 pub extern "C" fn xm1_trace_record(site: u32, kind: u32, context: u32, a: u32, b: u32) {
-    if (1..0x80).contains(&kind) {
-        record_raw(site as u16, kind as u8, context as u8, a, b);
-    }
+    record_raw(site as u16, u8::try_from(kind).unwrap_or(0), context as u8, a, b);
 }
 
 #[cfg(target_arch = "arm")]
 #[no_mangle]
-pub extern "C" fn xm1_trace_count(counter: u32) {
-    if counter <= u16::MAX as u32 {
-        count(counter as u16);
-    }
-}
+pub extern "C" fn xm1_trace_count(counter: u32) { count(u16::try_from(counter).unwrap_or(u16::MAX)); }
 
 #[cfg(target_arch = "arm")]
 #[no_mangle]

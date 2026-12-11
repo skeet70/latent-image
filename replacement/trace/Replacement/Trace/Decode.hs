@@ -9,10 +9,10 @@ module Replacement.Trace.Decode
   , Resolution (..), loadResolution, emptyResolution
   , Event (..), CounterValue (..), Gap (..), Decoded (..), CensusEntry (..)
   , BootStamp (..), bootStamps, bootStages, bootSteps
-  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads
+  , decodeSources, decodedJson, hex8, censusReadNote, censusDuringReads, fifoControlSite, fifoControlCounter, liveViewPasses
   ) where
 
-import Control.Monad (forM, forM_, when)
+import Control.Monad (forM, forM_, mfilter, when)
 import Data.Aeson (FromJSON (..), ToJSON (..), Value (..), object, withObject, (.:), (.:?), (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
@@ -21,15 +21,17 @@ import Data.Bits (complement, shiftR, testBit, (.&.), (.|.))
 import Data.Functor ((<&>))
 import qualified Data.ByteString as B
 import qualified Data.ByteString.Char8 as C
-import Data.List (isPrefixOf, nub, sort, sortOn, stripPrefix)
+import Data.List (intercalate, isPrefixOf, nub, sort, sortOn, stripPrefix)
 import qualified Data.Map.Strict as M
 import Data.Maybe (catMaybes, fromMaybe, isJust, isNothing, listToMaybe, mapMaybe)
+import qualified Data.Set as Set
 import Data.Word (Word8, Word16, Word32)
 import qualified Emulation.Sha256 as S
 import qualified FujiAF.FirstStage as F
 import Numeric (readHex, showHex)
 import qualified Replacement.FixedImage.Layout as FL
 import Replacement.Trace.Layout
+import Replacement.Trace.LiveView
 import Replacement.Trace.Plan
 import qualified SdRamImage as R
 import qualified ShimCatalog as SC
@@ -47,8 +49,32 @@ captureName :: Int -> Word32 -> FilePath
 captureName pass address = "ram" </> (pad 3 (show pass) ++ "-" ++ pad 8 (showHex address "") ++ ".bin")
   where pad n s = replicate (n - length s) '0' ++ s
 
+-- | Stock's live-view sample per pass of a `read-ram` capture of a stock plan (LW1R): each window
+-- the plan reads at a live-view address and length is found by that address in the capture, never
+-- by its position in the plan; passes run from 0 until one holds none of them. A sample's time is
+-- its counter window's `ram-read` record in `journal.v1`, when there is one.
+liveViewPasses :: [(Int, Word32, Int, String)] -> FilePath -> IO [LiveSample]
+liveViewPasses plan directory = do
+  let journalPath = directory </> "journal.v1"
+  journal <- doesFileExist journalPath
+  journalLines <- if journal then map C.unpack . C.lines <$> B.readFile journalPath else pure []
+  let records = mapMaybe ramRead journalLines
+      emulated = emulatedSessionClock journalLines
+  let present = [w | w <- liveViewWindows, any (\(_, a, n, _) -> a == liveAddress w && n == liveBytes w) plan]
+      tickOf pass = listToMaybe [t | r <- records, ramPass r == pass, w <- present, liveName w == "reserve", ramAddress r == liveAddress w, Just t <- [ramTick r]]
+      go pass = do
+        found <- fmap concat $ forM present $ \w -> do
+          let path = directory </> captureName pass (liveAddress w)
+          exists <- doesFileExist path
+          if exists then (\b -> [(liveName w, b)]) <$> B.readFile path else pure []
+        if null found then pure [] else ((liveSample (tickOf pass) (`lookup` found)) { sampleEmulatedClock = emulated } :) <$> go (pass + 1)
+  go 0
+
 -- | A plan document matched to the plan generated from the symbols: the full window list, the
--- document's windows (full-plan indices, in document order) and, for a resume plan, its start.
+-- document's windows (full-plan indices, in document order) and, for a resume plan, its start. A
+-- plan from an earlier tool whose windows are all windows of a generated plan, in its order, with
+-- some left out (windows added since, e.g. the strobe state), matches the
+-- smallest such plan: its captures decode with the windows it lacks missing.
 data PlanMatch = PlanMatch { matchFull :: [Window], matchGiven :: [Window], matchResumeFrom :: Maybe Int }
 
 matchPlan :: [F.Symbol] -> B.ByteString -> Either String PlanMatch
@@ -60,15 +86,51 @@ matchPlan symbols document = do
         ++ [ PlanMatch full sub (Just from)
            | full <- fulls, length given < length full, from <- [1 .. length full - 1]
            , Right sub <- [resumePlan from full], length sub == length given, shape sub == given ]
+        ++ [PlanMatch full sub Nothing | full <- sortOn length fulls, Just sub <- [older full]]
+      older full = go full [(a, n, p) | (_, a, n, p) <- given]
+        where
+          go _ [] = Just []
+          go [] _ = Nothing
+          go (w : ws) rows@((a, n, p) : rest)
+            | (windowAddress w, windowBytes w, windowPurpose w) == (a, n, p) = (w :) <$> go ws rest
+            | otherwise = go ws rows
   case options of
     found : _ -> Right found
-    [] -> Left "the plan is neither the plan generated from these symbols nor one of its resume plans"
+    [] -> Left "the plan is neither the plan generated from these symbols, one of its resume plans, nor an older plan whose windows are all among its windows in order"
 
--- | One pass of one capture directory: the windows it holds, keyed by full-plan index.
-data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureJournal :: Bool, captureNotes :: [String] }
+-- | One pass of one capture directory: the windows it holds, keyed by full-plan index, and each
+-- one's `ram-read` time (the journal's clock, ns) when the directory has a journal.
+-- `captureEmulatedClock`: the journal's transport kept an emulated session clock.
+data Capture = Capture { captureWindows :: M.Map Int B.ByteString, captureTicks :: M.Map Int Integer, captureJournal :: Bool, captureNotes :: [String], captureEmulatedClock :: Bool }
 
 emptyCapture :: Capture
-emptyCapture = Capture M.empty False []
+emptyCapture = Capture M.empty M.empty False [] False
+
+-- | The charge label a read of stock's strobe state (`strobeStateAddress`) names: 8, the last
+-- trickle poll read the charge done; 9 or 10, trickling with the charge not done; any other state
+-- (start-up, the other charge modes) names none.
+chargeLabel :: Word32 -> Maybe String
+chargeLabel state = case state of
+  8 -> Just "charge-done"
+  9 -> Just "charge-not-done"
+  10 -> Just "charge-not-done"
+  _ -> Nothing
+
+-- | Whether a `read-ram` journal's session clock is emulated: its `pass-start` notes give the
+-- session clock (`clock-ns`), which on the body is the host's monotonic clock the journal stamps
+-- every line with, so the two agree within microseconds; an emulator transport's session clock
+-- starts at 1 s and advances 1 us per reading (emulation/EmulatorUsb.hs `emulatedClock`,
+-- Xm1KeyPressE2E.hs `guestClock`), far from the host's.
+emulatedSessionClock :: [String] -> Bool
+emulatedSessionClock = any emulated
+  where
+    emulated line = case reads line :: [((Int, String, String, String, String), String)] of
+      [((1, _, tick, "pass-start", body), _)] -> case (readInteger tick, mapMaybe (stripPrefix "clock-ns=") (splitFields body)) of
+        (Just host, clock : _) | Just session <- readInteger clock -> abs (host - session) > 1000000000
+        _ -> False
+      _ -> False
+    readInteger s = case reads s of [(n, "")] -> Just (n :: Integer); _ -> Nothing
+    splitFields s = case break (== ';') s of (a, _ : rest) -> a : splitFields rest; (a, []) -> [a]
 
 -- | One attach's `read-ram` output directory and its plan.
 data Source = Source { sourceDirectory :: FilePath, sourceMatch :: PlanMatch, sourcePasses :: M.Map Int Capture }
@@ -84,7 +146,9 @@ readSource directory match = do
   journal <- doesFileExist journalPath
   passes <- if journal
     then do
-      records <- mapMaybe (ramRead . C.unpack) . C.lines <$> B.readFile journalPath
+      journalLines <- map C.unpack . C.lines <$> B.readFile journalPath
+      let records = mapMaybe ramRead journalLines
+          emulated = emulatedSessionClock journalLines
       forM (sort (nub (map ramPass records))) $ \pass -> do
         found <- forM [r | r <- records, ramPass r == pass] $ \r -> case M.lookup (ramIndex r) byPosition of
           Just w | windowAddress w == ramAddress r && windowBytes w == ramLength r -> do
@@ -93,10 +157,10 @@ readSource directory match = do
             if not exists then pure (Left ("journaled window " ++ show (ramIndex r) ++ " has no file")) else do
               bytes <- B.readFile path
               pure $ if B.length bytes == windowBytes w && S.sha256Hex (S.sha256 bytes) == ramSha r
-                then Right (windowIndex w, bytes)
+                then Right (windowIndex w, bytes, ramTick r)
                 else Left ("window " ++ show (ramIndex r) ++ " differs from its journal record")
           _ -> pure (Left ("journal record " ++ show (ramIndex r) ++ " is not a window of this plan"))
-        pure (pass, Capture (M.fromList [x | Right x <- found]) True [e | Left e <- found])
+        pure (pass, Capture (M.fromList [(i, b) | Right (i, b, _) <- found]) (M.fromList [(i, t) | Right (i, _, Just t) <- found]) True [e | Left e <- found] emulated)
     else probe given 0
   pure (Source directory match (M.fromList passes))
   where
@@ -111,21 +175,22 @@ readSource directory match = do
               pure (if B.length bytes == windowBytes w then Just (windowIndex w, bytes) else Nothing)
           case catMaybes found of
             [] -> pure []
-            windows -> ((pass, Capture (M.fromList windows) False ["no journal.v1: windows taken from files by name and length"]) :) <$> probe given (pass + 1)
+            windows -> ((pass, Capture (M.fromList windows) M.empty False ["no journal.v1: windows taken from files by name and length"] False) :) <$> probe given (pass + 1)
 
-data RamRead = RamRead { ramPass, ramIndex :: Int, ramAddress :: Word32, ramLength :: Int, ramSha :: String }
+data RamRead = RamRead { ramPass, ramIndex :: Int, ramAddress :: Word32, ramLength :: Int, ramSha :: String, ramTick :: Maybe Integer }
 
--- | A `journal.v1` line `(1,"camera",tick,"ram-read","pass=P;index=I;address=0x..;length=N;purpose=..;sha256=..")`.
+-- | A `journal.v1` line `(1,"camera",tick,"ram-read","pass=P;index=I;address=0x..;length=N;purpose=..;sha256=..")`;
+-- the tick is the transport's clock in nanoseconds.
 ramRead :: String -> Maybe RamRead
 ramRead line = case reads line :: [((Int, String, String, String, String), String)] of
-  [((1, "camera", _, "ram-read", body), _)] -> do
+  [((1, "camera", tick, "ram-read", body), _)] -> do
     let (front, sha) = breakLast ";sha256=" body
         fields = splitOn ';' front
     pass <- field "pass=" fields >>= readInt
     index <- field "index=" fields >>= readInt
     address <- field "address=0x" fields >>= readHexWord
     size <- field "length=" fields >>= readInt
-    pure (RamRead pass index address size sha)
+    pure (RamRead pass index address size sha (case reads tick of [(n, "")] -> Just n; _ -> Nothing))
   _ -> Nothing
   where
     field prefix fields = case mapMaybe (stripPrefix prefix) fields of (x : _) -> Just x; [] -> Nothing
@@ -264,10 +329,76 @@ instance ToJSON Gap where
 instance FromJSON Gap where
   parseJSON = withObject "gap" $ \o -> Gap <$> o .: "core" <*> o .: "keep_first_full" <*> o .: "wrapping_lost" <*> o .: "bracketed"
 
--- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end touched).
+-- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end
+-- touched, or a handler mark above 3,072 B). `decodedStopNow`: a handler mark of the whole
+-- 4,096 B area (a nest reached its bottom), which stops the session at once, without finishing
+-- the read. `decodedHandlerLine`: core 0's handler mark and its reading (predicted, a third level
+-- joined, UNEXPECTED, or the full area).
+-- `decodedTerminal`: the first-line alerts when the unit halted or panicked or a CPU exception was
+-- recorded at any stop, ending with the operator's instruction; empty otherwise.
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
-  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected :: Bool, decodedRest :: [Pair] }
+  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected, decodedStopNow :: Bool
+  , decodedHandlerLine :: Maybe String, decodedTerminal :: [String], decodedLiveView :: [String], decodedRest :: [Pair] }
+
+-- | A handler mark's tier above the predicted reading (`handlerTier` in `decodeSources`).
+data HandlerTier = HandlerThirdLevel | HandlerUnexpected | HandlerFullArea deriving (Eq, Ord)
+
+-- | A unit halt as one stop's read shows it; fields the read lacks are `Nothing`.
+data TerminalHalt = TerminalHalt
+  { terminalHaltCore :: Maybe Int, terminalHaltTask, terminalHaltClass, terminalHaltEntry, terminalHaltArgument, terminalHaltPc :: Maybe Word32 }
+
+-- | A panic as one stop's read shows it: its core, task and pc, or the bank record's location.
+data TerminalPanic = TerminalPanic
+  { terminalPanicCore :: Maybe Int, terminalPanicTask, terminalPanicPc, terminalPanicLocation :: Maybe Word32, terminalPanicSource :: String }
+
+-- | What the operator does once the read shows the unit halted, panicked or faulted.
+operatorLine :: String
+operatorLine = "OPERATOR: no further keys, no power switch; if the minimal plan completed, run the full plan once; then take the battery out"
+
+-- | The task id of a terminal mark (running task record, bit 0 the panic flag) on `core`: the
+-- kernel's task records, A 0x4005ff0c / B 0x400efecc, 120 of 0x38 bytes, task N at index N-1
+-- (replacement/media_permit/rtos_slot_contracts.json).
+taskOfMark :: Int -> Word32 -> Maybe Word32
+taskOfMark core mark =
+  let record = mark .&. complement 1
+      base = if core == 0 then 0x4005ff0c else 0x400efecc
+      offset = record - base
+  in if record >= base && offset `mod` 0x38 == 0 && offset `div` 0x38 < 120 then Just (offset `div` 0x38 + 1) else Nothing
+
+-- | The FIFO-control guard's site and counter (replacement/saclac/c1-sites.json; the guard in
+-- replacement/persistence_guard/src/lib.rs ENTRIES).
+fifoControlSite :: Word16
+fifoControlSite = 0x0397
+
+fifoControlCounter :: Int
+fifoControlCounter = 435
+
+-- | The unit halt record's entry and class words by name: `UnitEntry` and `HaltClass` in
+-- replacement/menu_engine/src/halt.rs, passed to `rb_unit_halt(entry, class, argument)`, which
+-- stores them at +4 and +8 (replacement/menu_engine/adapter/entry.S).
+unitEntryName, haltClassName :: Word32 -> Maybe String
+unitEntryName n = lookup n (zip [1 ..] ["Modal", "MenuDispatch", "Tree", "Picker", "Pane", "FrameStep", "DrawRoot", "Presenter", "HeapBreak"])
+haltClassName n = lookup n
+  [ (1, "MachineId"), (2, "Caller"), (3, "ReportRange"), (4, "EngineState"), (6, "PresenterEvent"), (7, "PresenterNode")
+  , (8, "EngineBusy"), (9, "EngineStackGuard"), (10, "HeapCeiling") ]
+
+-- | `n (Name)`, or `n (not named)` for a value the bank does not define.
+withName :: (Word32 -> Maybe String) -> Word32 -> String
+withName name n = show n ++ " (" ++ fromMaybe "not named" (name n) ++ ")"
+
+-- | The serial channel whose base a contaminated FIFO-control value carries, when the value less
+-- the 0x3311 the writer ORs in is a channel base (0xfff84000 + 0x40 × channel, channels 0..2:
+-- replacement/power_lifecycle/src/serial_driver.rs, replacement/lens_transport/src/wire.rs). An
+-- inference: the interrupted register that became the local was likely that base.
+residueChannel :: Word32 -> Maybe (Int, Word32)
+residueChannel value = listToMaybe [(channel, base) | (channel, base) <- zip [0 ..] [0xfff84000, 0xfff84040, 0xfff84080], value .&. complement 0x3311 == base]
+
+nubOrdOn :: Ord k => (a -> k) -> [a] -> [a]
+nubOrdOn key = go Set.empty
+  where
+    go _ [] = []
+    go seen (x : rest) = let k = key x in if Set.member k seen then go seen rest else x : go (Set.insert k seen) rest
 
 decodedJson :: Decoded -> Value
 decodedJson d = object $
@@ -329,7 +460,7 @@ decodeSources resolution symbols image windows pass sources = do
       windowSource = M.fromList
         [ (windowIndex w, found)
         | w <- windows, Just found <- [listToMaybe (reverse [(k, b) | (k, s) <- numbered, Just b <- [M.lookup (windowIndex w) (captureWindows (chosen s))]])] ]
-      merged = Capture (M.map snd windowSource) True []
+      merged = Capture (M.map snd windowSource) M.empty True [] False
       captured = capturedIn windows merged
       whole = wholeIn windows merged
       missing = [w | w <- windows, not (M.member (windowIndex w) windowSource)]
@@ -444,12 +575,68 @@ decodeSources resolution symbols image windows pass sources = do
             later = if B.length b >= 24 then Just (w 5) else Nothing
         in Just (halted, later, object
           [ "magic_ok" .= (w 0 == 0x4c484252), "halted" .= halted
-          , "cause" .= (if halted then Just (object ["entry" .= w 1, "class" .= w 2, "argument" .= hex8 (w 3), "caller_lr" .= code resolution (w 4)]) else Nothing)
+          , "cause" .= (if halted then Just (object ["entry" .= w 1, "entry_name" .= unitEntryName (w 1), "class" .= w 2, "class_name" .= haltClassName (w 2), "argument" .= hex8 (w 3), "caller_lr" .= code resolution (w 4)]) else Nothing)
           , "later_halts" .= later
           , "layout" .= (if isJust later then "keep-first: the first halt's words, then the count of later halts at +20" else "20 bytes, no count of later halts" :: String) ])
       terminalWord = flip word32At 0 <$> whole (HaltRecord "rb_unit_terminal")
       terminalMark = whole (HaltRecord "rb_unit_terminal_mark") >>= \b -> if B.length b < 4 * coreCount then Nothing else Just [word32At b (4 * core) | core <- [0 .. coreCount - 1]]
       lane t core = (t `shiftR` (8 * core)) .&. 0xff
+      -- Whether the unit halted or panicked, per stop: base's halt record (RBHL, entry nonzero), the
+      -- trace's panic records (XMPN), the bank's panic record (RBPN, location nonzero) and the
+      -- terminal word with each entered core's mark (bit 0 set when that entry was a panic).
+      terminalAt c =
+        let kept name = wholeIn windows c (HaltRecord name) >>= \b -> if B.length b >= 20 && word32At b 4 /= 0 then Just b else Nothing
+            haltKept = kept "rb_unit_halt_record"
+            bankPanic = kept "rb_unit_panic_record"
+            word = flip word32At 0 <$> wholeIn windows c (HaltRecord "rb_unit_terminal")
+            markWords = wholeIn windows c (HaltRecord "rb_unit_terminal_mark") >>= \b ->
+              if B.length b < 4 * coreCount then Nothing else Just [word32At b (4 * core) | core <- [0 .. coreCount - 1]]
+            entered = [(core, (!! core) <$> markWords) | Just t <- [word], core <- [0 .. coreCount - 1], lane t core /= 0]
+            traced = maybe [] (\(_, bytes) -> [p | p <- parsePanics (B.take (coreCount * panicStride) (B.drop panicOffset bytes)), panicMagicWord p == panicMagic]) (headerOf c)
+            panicked = not (null traced) || isJust bankPanic
+            haltCores = [core | (core, mark) <- entered, maybe (not panicked) (\m -> m .&. 1 == 0) mark]
+            panicCores = [core | (core, Just m) <- entered, m .&. 1 == 1]
+            markTask core = lookup core entered >>= id >>= taskOfMark core
+            haltWord i = flip word32At (4 * i) <$> haltKept
+            halt = if isNothing haltKept && null haltCores then Nothing else
+              let core = listToMaybe haltCores
+              in Just (TerminalHalt core (core >>= markTask) (haltWord 2) (haltWord 1) (haltWord 3) (haltWord 4))
+            tracedCores = [fromIntegral (panicCore p) | p <- traced]
+            panics =
+              [ TerminalPanic (Just core) (if panicTask p /= 0 then Just (panicTask p) else markTask core) (Just (panicPc p)) Nothing "trace panic record (XMPN)"
+              | p <- traced, let core = fromIntegral (panicCore p) ]
+              ++ [ TerminalPanic (Just core) (markTask core) Nothing (flip word32At 4 <$> bankPanic) "terminal mark"
+                 | core <- panicCores, core `notElem` tracedCores ]
+              ++ [ TerminalPanic Nothing Nothing Nothing (Just (word32At b 4)) "bank panic record (RBPN)"
+                 | null traced, null panicCores, Just b <- [bankPanic] ]
+        in (halt, panics)
+      terminalStops = [(k, terminalAt (chosen s)) | (k, s) <- numbered]
+      firstHalt = listToMaybe [(k, h) | (k, (Just h, _)) <- terminalStops]
+      firstPanics = M.elems (M.fromListWith (\_ earlier -> earlier) [(terminalPanicCore p, (k, p)) | (k, (_, ps)) <- terminalStops, p <- ps])
+      unknown :: Show a => Maybe a -> String
+      unknown = maybe "?" show
+      haltAlert (k, h) = "C1 HALTED at stop " ++ show k ++ ": unit halt class " ++ maybe "?" (withName haltClassName) (terminalHaltClass h) ++ ", task " ++ unknown (terminalHaltTask h)
+        ++ ", core " ++ unknown (terminalHaltCore h) ++ ", pc " ++ maybe "?" hex8 (terminalHaltPc h)
+      panicAlert (k, p) = "C1 PANIC at stop " ++ show k ++ ": core " ++ unknown (terminalPanicCore p) ++ ", task " ++ unknown (terminalPanicTask p)
+        ++ ", pc " ++ maybe ("?" ++ maybe "" (\l -> " (bank panic record: location " ++ hex8 l ++ ")") (terminalPanicLocation p)) hex8 (terminalPanicPc p)
+      exceptionAlerts =
+        [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
+          ++ " (" ++ show (exceptionCount e) ++ " in all)"
+        | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
+      terminalHeads = map haltAlert (maybe [] pure firstHalt) ++ map panicAlert firstPanics ++ exceptionAlerts
+      terminalAlerts = terminalHeads ++ [operatorLine | not (null terminalHeads)]
+      terminalJson = object
+        [ "halted" .= fmap (\(k, h) -> object
+            [ "stop" .= k, "core" .= terminalHaltCore h, "task" .= terminalHaltTask h, "class" .= terminalHaltClass h, "class_name" .= (terminalHaltClass h >>= haltClassName)
+            , "entry" .= terminalHaltEntry h, "entry_name" .= (terminalHaltEntry h >>= unitEntryName)
+            , "argument" .= (hex8 <$> terminalHaltArgument h), "pc" .= (hex8 <$> terminalHaltPc h) ]) firstHalt
+        , "panics" .= [ object
+            [ "stop" .= k, "core" .= terminalPanicCore p, "task" .= terminalPanicTask p, "pc" .= (hex8 <$> terminalPanicPc p)
+            , "bank_location" .= (hex8 <$> terminalPanicLocation p), "from" .= terminalPanicSource p ]
+          | (k, p) <- firstPanics ]
+        , "stops" .= [object ["stop" .= k, "halted" .= isJust h, "panicked" .= not (null ps)] | (k, (h, ps)) <- terminalStops]
+        , "operator" .= (if null terminalHeads then Nothing else Just operatorLine)
+        , "meaning" .= ("the first stop at which the unit halt record (RBHL), a panic record (the trace's XMPN, the bank's RBPN) or the terminal word with its marks shows the unit halted or panicked; task from the terminal mark (the running task record, A 0x4005ff0c / B 0x400efecc, stride 0x38, task N at N-1) unless the panic record names it; halt pc is the halt's caller lr. With the park, live view keeps running after a halt, so this read is the detector; exit status 3" :: String) ]
       -- The 30 s auto power-off override (FUN_00d0bf78, x70view c44204c8c1 tu_00d0b9d0.c:206):
       -- armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte [0x96b465] != 1.
       powerOffIn c = do
@@ -461,6 +648,45 @@ decodeSources resolution symbols image windows pass sources = do
       powerOffState armed = if armed then "30 s auto power-off override ARMED" else "disarmed" :: String
       powerOffFields (a, b, byte, armed) = ["read" .= True, "0x956b8c" .= hex8 a, "0x9500ec" .= hex8 b, "0x96b465" .= byte, "armed" .= armed, "state" .= powerOffState armed]
       powerOffStops = [(k, s, powerOffIn (chosen s)) | (k, s) <- numbered]
+      -- Stock's live-view pool at each stop: the sample taken with the status and the one after
+      -- the rings, against each other and against the previous stop's last sample; the completion
+      -- lag of the stop's last read against the read before it, timed by the journal; Root's
+      -- cycles per output frame and display interrupts per input frame between the stop's two
+      -- reads and since the stop before.
+      liveIn c sample = (liveSample
+        (listToMaybe [t | w <- windows, windowRole w == LiveView sample "reserve", Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
+        (\name -> wholeIn windows c (LiveView sample name)))
+        { sampleRootCycles = lastWord (wholeIn windows c (RootCycles sample))
+        , sampleCommits = sum <$> mapM (\core -> lastWord (wholeIn windows c (ScanoutCommits sample core))) [0 .. coreCount - 1]
+        , sampleEmulatedClock = captureEmulatedClock c }
+      lastWord bytes = (\b -> word32At b (B.length b - 4)) <$> mfilter ((>= 4) . B.length) bytes
+      liveStops = [(k, liveIn (chosen s) 0, liveIn (chosen s) 1) | (k, s) <- numbered]
+      liveRead sample = isJust (samplePool sample)
+      latestOf (_, a, b) = if liveRead b then Just b else if liveRead a then Just a else Nothing
+      firstOf' (_, a, b) = if liveRead a then Just a else if liveRead b then Just b else Nothing
+      -- The frame ratios over one interval, together: the completion lag, Root cycles per output
+      -- frame, display interrupts per input frame.
+      ratios what before after = "; " ++ what ++ ": " ++ intercalate "; " (lagText (Just before) after : catMaybes [cyclesPerFrameText before after, commitsPerFrameText before after])
+      stopLines =
+        [ ( "live view at stop " ++ show k ++ ": " ++ sampleText first
+              ++ (if both || isJust previous then "" else "; " ++ lagText Nothing first)
+              ++ (if both then "; " ++ changeText "the capture's two samples" a b else "")
+              ++ maybe "" (\(k', before) -> "; " ++ changeText ("stop " ++ show k' ++ " and this one") before first) previous
+              ++ concat ["; " ++ t ++ " between the capture's two reads" | both, Just t <- [frameRateText a b]]
+              ++ (if both then ratios "between the capture's two reads" a b else "")
+              ++ concat [ratios ("between stop " ++ show k' ++ " and this one") before first | Just (k', before) <- [previous]]
+          , [ (isJust (cyclesPerFrameText x y), isJust (commitsPerFrameText x y))
+            | (x, y) <- [(a, b) | both] ++ [(before, first) | Just (_, before) <- [previous]] ] )
+        | (prior, cur@(k, a, b)) <- zip (Nothing : map Just liveStops) liveStops
+        , Just first <- [firstOf' cur]
+        , let previous = prior >>= \p@(k', _, _) -> (,) k' <$> latestOf p
+              both = liveRead a && liveRead b ]
+      printed = concatMap snd stopLines
+      liveLines = map fst stopLines ++ [rootCyclesNote | any fst printed] ++ [commitsNote | any snd printed]
+      liveJson = object
+        [ "stops" .= [ object ["stop" .= k, "first_sample" .= liveSampleJson a, "second_sample" .= liveSampleJson b] | (k, a, b) <- liveStops, liveRead a || liveRead b ]
+        , "lines" .= liveLines
+        , "meaning" .= ("stock's live-view output pool (0x016fed28, 7 records: 5 displayed, 6 previous, 3/2 output done, 1 in use, 0x1b unused, 0 free, 0xd rotate) and pipeline words (block 0x016fec34), the display request block 0x0169b458 and the main-plane shadow 0x0096bb9c, read with the status and again after the rings at every stop. HOLD: a displayed record and a free or unused one; ROTATE: no free or unused record, output stalled. Live-view frame rate = the refills' advance between the stop's two reads over the journal's host time between them, with the frame period it implies in 12 MHz board ticks; within 10% of 400,000 ticks it matches the FujiMod pin's model (30 fps), within 10% of 200,000 upstream's X-M1 body model (60 fps). Per interval (the stop's two reads, and the previous stop's last read against this stop's first) one segment gives three ratios: the completion lag = refills (blk+0x444c) less output completions (blk+0x4450), against the interval's start over the journal's time between them, bounded while within the pool's 7 records or not rising (completions keep up), growing once past them and rising (completions fall behind, as in the emulator); Root cycles per output frame = the change in root_cycles over the change in output completions; display interrupts per input frame = the change in scanout_commits over the change in refills. " ++ rootCyclesNote ++ ". " ++ commitsNote ++ ". Information only (DisplayPlane; x70view c44204c8c1 tu_0103b1e8.c/tu_01031c54.c NONMATCHING)" :: String) ]
       powerOffJson = object
         ( maybe ["read" .= False] powerOffFields (powerOffIn merged)
           ++ [ "stops" .= [object (["stop" .= k, "directory" .= sourceDirectory s] ++ maybe ["read" .= False] powerOffFields cells) | (k, s, cells) <- powerOffStops]
@@ -490,9 +716,9 @@ decodeSources resolution symbols image windows pass sources = do
           , "unmasked_note" .= (if any (> 0) unmasked
               then Just ("entry-point calls arrived where interrupt masking may not have taken (User mode); their writes can race that core's interrupt handlers, so its rings may hold torn records" :: String)
               else Nothing)
-          , "census_rejected" .= latest censusRejected
-          , "census_rejected_note" .= (if any (> 0) (latest censusRejected)
-              then Just ("census calls named a table entry outside the published counts; those dispatches have no bit" :: String)
+          , "rejected" .= latest rejectedCalls
+          , "rejected_note" .= (if any (> 0) (latest rejectedCalls)
+              then Just ("normal-operation calls were dropped for out-of-range arguments (census entries outside the published counts, counter indices past the table, record kinds outside 1..13); the trace never panics on them" :: String)
               else Nothing) ]
       latest field = [ maximum (0 : [field (st !! core) | (_, s, _, _) <- views', Just st <- [againOf (chosen s) `orElse` statusesOf (chosen s)]])
                      | core <- [0 .. coreCount - 1] ]
@@ -565,6 +791,34 @@ decodeSources resolution symbols image windows pass sources = do
       -- (queue 50) as PeerRefused records in the refusal area (saclac peers' `c1::refused`).
       liveViewRefusals = [ e | (_, records) <- refusalsByCore, e <- records, eventKind e == "peer-refused"
                          , let w = fst (eventWords e), ((w `shiftR` 16) .&. 0xff, w .&. 0xffff) `elem` [(47, 0x3f13), (50, 0x4202)] ]
+      -- The FIFO-control guard (`fifoControlSite`): each record is RetainedEnter (site address, the
+      -- contaminated local it replaced), context the task; its count is counter `fifoControlCounter`,
+      -- else the records kept. The record holds neither the channel nor the caller.
+      fifoFirings = nubOrdOn (\e -> (eventCore e, eventClock e, eventContext e, eventWords e))
+        ([e | (_, records) <- refusalsByCore, e <- records, eventSite e == fifoControlSite] ++ [e | e <- allEvents, eventSite e == fifoControlSite])
+      fifoCores = [(core, sum [toInteger (counterValue c) | c <- counters, counterCore c == core, counterIndex c == fifoControlCounter]) | core <- [0 .. coreCount - 1]]
+      fifoKept = toInteger (length [() | (_, records) <- refusalsByCore, e <- records, eventSite e == fifoControlSite])
+      fifoCount = max (sum (map snd fifoCores)) fifoKept
+      fifoTask e = if eventContext e >= 1 && eventContext e < 0x80 then "task " ++ show (eventContext e) else "context 0x" ++ showHex (eventContext e) ""
+      fifoFiringText e = fifoTask e ++ " value " ++ hex8 (snd (eventWords e))
+        ++ maybe "" (\(channel, channelBase) -> " (residue looks like channel " ++ show channel ++ " base " ++ hex8 channelBase ++ ", inferred)") (residueChannel (snd (eventWords e)))
+      fifoShown = take 4 (nubOrdOn (\e -> (eventContext e, snd (eventWords e))) fifoFirings)
+      fifoLine = "FIFO-control guard fired " ++ show fifoCount ++ " time(s), each storing stock's clean value; expected on a body session: many firings"
+        ++ " (emulator: about 1 per 7,200 stores; the panel link stores continuously); the ring keeps the first " ++ show siteBudget
+        ++ " records per core, the count continues; channel and caller not recorded"
+        ++ (if null fifoShown then "" else "; " ++ intercalate ", " (map fifoFiringText fifoShown) ++ (if length fifoShown < length fifoFirings then ", ..." else ""))
+        ++ ": stock's interrupt window on the body"
+      fifoJson = object
+        [ "site" .= hex4 fifoControlSite, "counter" .= fifoControlCounter, "count" .= fifoCount
+        , "cores" .= [object ["core" .= core, "count" .= n] | (core, n) <- fifoCores, n > 0]
+        , "firings" .= [ object
+            [ "core" .= eventCore e, "clock" .= eventClock e, "ring" .= eventRing e, "context" .= eventContext e
+            , "task" .= (if eventContext e >= 1 && eventContext e < 0x80 then Just (eventContext e) else Nothing)
+            , "value" .= hex8 (snd (eventWords e)), "channel" .= ("not recorded" :: String), "caller" .= ("not recorded" :: String)
+            , "residue_channel_inferred" .= fmap (\(channel, channelBase) -> object ["channel" .= channel, "base" .= hex8 channelBase]) (residueChannel (snd (eventWords e))) ]
+          | e <- fifoFirings ]
+        , "ring_budget" .= siteBudget
+        , "meaning" .= ("the FIFO-control guard (persistence_guard, over driver_write_output_word_1c at 0x64c5e0) replaced a contaminated local, so the store kept stock's clean value: stock's interrupt window on the body. The shared writer runs on every serial channel, so any count is clean (never UNEXPECTED); a body session is expected to fire it many times (emulator: about 1 per 7,200 stores; the panel link stores continuously). Its budgeted site keeps the first ring_budget records per core per boot in the rings (and the first 4 in the refusal area) while counter 435 keeps counting. Firings are the records kept: task from the record's context and the contaminated value; the record holds neither the channel nor the caller. residue_channel_inferred: the value less 0x3311 equals a serial channel base (0xfff84000 + 0x40 x channel, replacement/power_lifecycle serial_driver.rs, lens_transport wire.rs), i.e. the interrupted register was likely that base; an inference, not recorded" :: String) ]
       core0Milestones = [milestones (st !! 0) | (_, s) <- numbered, st <- catMaybes [statusesOf (chosen s), againOf (chosen s)]]
       core0FirstIdle = testBit (foldr (.|.) 0 core0Milestones) 4
       lensSeen = not (null liveViewRefusals)
@@ -626,6 +880,7 @@ decodeSources resolution symbols image windows pass sources = do
                         | core <- [0 .. coreCount - 1], index <- [0 .. counterCapacity - 1]
                         , Just new <- [counterRead c core index], Just old <- [counterRead (chosen p) core index], new /= old
                         , let named = counterNamed core index new ]
+            strobeState = (.&. 0xffff) . flip word32At 0 <$> wholeIn windows c StrobeState
         in object
           [ "stop" .= k, "directory" .= sourceDirectory s, "resume_from" .= matchResumeFrom (sourceMatch s)
           , "readable" .= isJust (headerOf c)
@@ -636,18 +891,54 @@ decodeSources resolution symbols image windows pass sources = do
           , "counter_deltas" .= deltas
           , "exceptions" .= fmap (zipWith (exceptionJson resolution) [0 ..]) (exceptionsIn c)
           , "stack_marks" .= fmap marksJson (marksIn c)
-          , "refusals" .= refusalCountsJson c ]
-      handlerOver = [(core, markUsed m) | (core, m) <- zip [0 :: Int ..] (take coreCount marks), fromIntegral (markUsed m) > handlerAlertBytes]
+          , "refusals" .= refusalCountsJson c
+          , "strobe_state" .= strobeState
+          , "charge_label" .= (strobeState >>= chargeLabel)
+          , "read_clock_ns" .= (if M.null (captureTicks c) then Nothing else Just (minimum (M.elems (captureTicks c))))
+          , "counters_clock_ns" .= listToMaybe (sort [t | w <- windows, isCounters (windowRole w), Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
+          , "emulated_clock" .= captureEmulatedClock c ]
+      isCounters role = case role of Counters _ -> True; _ -> False
+      -- Each handler core's mark against the tiers, at the first stop whose read shows it in one
+      -- (a mark never comes down, so a rise between stops is no event): core 0 above
+      -- `handlerPredictedBytes` (its priority-10 handler on the scanout chain at level 2) and up to
+      -- `handlerAlertBytes` a third level joined, reported, not a stop; any core above
+      -- `handlerAlertBytes` UNEXPECTED (deeper than any run; for core 0 inside the analysed bound):
+      -- finish the read, full plan once, then end the session; the area's size `handlerStackBytes`
+      -- (a nest reached the bottom of the painted area, the only overrun signal) stops it now.
+      handlerTier core used
+        | used >= handlerStackBytes = Just HandlerFullArea
+        | used > handlerAlertBytes = Just HandlerUnexpected
+        | core == 0 && used > handlerPredictedBytes = Just HandlerThirdLevel
+        | otherwise = Nothing
+      handlerMarks = M.toList (M.fromListWith (\_ earlier -> earlier)
+        [ ((core, tier), (k, s, used))
+        | (k, s) <- numbered, Just ms <- [marksIn (chosen s)], (core, m) <- zip [0 :: Int ..] (take coreCount ms)
+        , let used = fromIntegral (markUsed m) :: Int, Just tier <- [handlerTier core used] ])
+      handlerStopNow = or [tier == HandlerFullArea | ((_, tier), _) <- handlerMarks]
+      handlerUnexpected = or [tier /= HandlerThirdLevel | ((_, tier), _) <- handlerMarks]
+      handlerAlert ((core, tier), (k, s, used)) = case tier of
+        HandlerFullArea -> "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
+          ++ " B is the whole " ++ show handlerStackBytes ++ " B area [0x70001000, 0x70002000): a nest reached its bottom; stop the session now (battery removal)"
+        HandlerUnexpected -> "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
+          ++ " B, above " ++ show handlerAlertBytes ++ " B and below the " ++ show handlerStackBytes ++ " B area: deeper than any run"
+          ++ (if core == 0 then ", inside the analysed bound" else "") ++ "; finish the read, full plan once, then end the session"
+        HandlerThirdLevel -> "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core 0's handler mark " ++ show used
+          ++ " B, above the predicted " ++ show handlerPredictedBytes ++ " B and up to " ++ show handlerAlertBytes ++ " B: a third level joined (reported, not a stop)"
+      -- Core 0's handler line: its latest mark's reading.
+      core0Reading = listToMaybe marks <&> \m ->
+        let used = fromIntegral (markUsed m) :: Int
+            (reading, text) = case handlerTier (0 :: Int) used of
+              Just HandlerFullArea -> ("full-area" :: String, "the whole " ++ show handlerStackBytes ++ " B area: a nest reached its bottom; stop the session now")
+              Just HandlerUnexpected -> ("unexpected", "UNEXPECTED, above " ++ show handlerAlertBytes ++ " B: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session")
+              Just HandlerThirdLevel -> ("third-level", "above the predicted " ++ show handlerPredictedBytes ++ " B: a third level joined (reported, not a stop)")
+              Nothing -> ("predicted", "predicted, up to " ++ show handlerPredictedBytes ++ " B: the priority-10 handler on the scanout chain at level 2")
+        in (used, reading, "handler: core 0 mark " ++ show used ++ " B, " ++ text)
       rest =
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
             , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
-        , "alerts" .= ([ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
-            ++ [ "CPU EXCEPTION on core " ++ show core ++ ": " ++ exceptionTypeName (exceptionType e) ++ " at pc " ++ hex8 (exceptionPc e)
-                 ++ " (" ++ show (exceptionCount e) ++ " in all)"
-               | (core, e) <- zip [0 :: Int ..] exceptions, exceptionMagicWord e == exceptionMagic ]
-            ++ [ "HANDLER STACK on core " ++ show core ++ ": " ++ show used ++ " B used of 4096, over the " ++ show handlerAlertBytes ++ " B stop; the session ends"
-               | (core, used) <- handlerOver ]
+        , "alerts" .= (terminalAlerts ++ [fifoLine | fifoCount > 0] ++ [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
+            ++ map handlerAlert handlerMarks
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
                | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
             ++ [lensSeenText | lensSeen]
@@ -655,13 +946,16 @@ decodeSources resolution symbols image windows pass sources = do
             ++ [ "WARNING at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): 30 s auto power-off override ARMED" | (k, s, Just (_, _, _, True)) <- powerOffStops ]
             ++ [ "PANIC on core " ++ show (panicCore p) ++ ": first at pc " ++ hex8 (panicPc p) ++ " (the cause), " ++ show (max 1 (panicCount p) - 1) ++ " later panic(s)"
                | p <- panicRecords ]
-            ++ [ "UNIT HALT: entry " ++ show entry ++ " class " ++ show cls ++ " (the cause)" ++ maybe "" (\n -> ", " ++ show n ++ " later halt(s)") later
+            ++ [ "UNIT HALT: entry " ++ withName unitEntryName entry ++ " class " ++ withName haltClassName cls ++ " (the cause)" ++ maybe "" (\n -> ", " ++ show n ++ " later halt(s)") later
                | Just (True, later, _) <- [unitHalt], Just b <- [whole (HaltRecord "rb_unit_halt_record")], let entry = word32At b 4; cls = word32At b 8 ])
         , "panics" .= object
             [ "cores" .= panicsJson
             , "meaning" .= ("each core's first panic (the cause, kept: later panics leave the record as it is) and the count of every panic; later_panics followed it, the first 8 of them also as panic ring records" :: String) ]
         , "unit_halt" .= fmap (\(_, _, v) -> v) unitHalt
+        , "terminal_events" .= terminalJson
+        , "fifo_control" .= fifoJson
         , "auto_power_off" .= powerOffJson
+        , "live_view" .= liveJson
         , "terminal" .= (if isNothing terminalWord && isNothing terminalMark then Nothing else Just (object
             [ "word" .= (hex8 <$> terminalWord)
             , "cores" .= [ object
@@ -669,7 +963,7 @@ decodeSources resolution symbols image windows pass sources = do
                 , "mark_task_record" .= (hex8 . (!! core) <$> terminalMark) ]
               | core <- [0 .. coreCount - 1] ]
             , "terminal_cores" .= [core | Just t <- [terminalWord], core <- [0 .. coreCount - 1], lane t core /= 0]
-            , "meaning" .= ("rb_unit_terminal: one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (the halt or panic record says which); rb_unit_terminal_mark: per core the running task's record pointer (kernel word 0x40054760 core 0, 0x400e4720 core 1) of the last task that entered it, never cleared, 0 = none" :: String) ]))
+            , "meaning" .= ("rb_unit_terminal: one byte lane per core (byte 0 core 0, byte 1 core 1), nonzero once that core entered the unit halt or panic path (the halt or panic record says which); rb_unit_terminal_mark: per core the running task's record pointer (kernel word 0x40054760 core 0, 0x400e4720 core 1) of the last task that entered it, bit 0 set when that entry was a panic, never cleared, 0 = none" :: String) ]))
         , "task1_stack_low" .= stackJson
         , "lens_seen" .= object
             [ "set" .= lensSeen, "live_view_refusals" .= liveViewRefusals
@@ -680,8 +974,11 @@ decodeSources resolution symbols image windows pass sources = do
         , "stack_marks" .= object
             [ "read" .= isJust exceptionBytes
             , "stacks" .= marksJson marks
-            , "handler_stop_bytes" .= handlerAlertBytes
-            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context; state is the handler's painted bytes or the stack's base, 0 before either" :: String) ]
+            , "handler_predicted_bytes" .= handlerPredictedBytes
+            , "handler_unexpected_above_bytes" .= handlerAlertBytes
+            , "handler_stop_at_bytes" .= handlerStackBytes
+            , "core0_reading" .= fmap (\(used, reading, line) -> object ["used_bytes" .= used, "reading" .= reading, "line" .= line]) core0Reading
+            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a mark never comes down. A handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context, below its saved-SP word, so an untouched one reads 4 and one whose bottom word a nest overwrote reads the whole 4096; state is the handler's painted bytes or the stack's base, 0 before either. core0_reading: up to handler_predicted_bytes predicted (the priority-10 handler on the scanout chain at level 2); above it and up to handler_unexpected_above_bytes a third level joined (reported, not a stop); above that UNEXPECTED, deeper than any run, inside the analysed bound (finish the read, full plan once, then end the session; core 1 likewise); a mark of handler_stop_at_bytes (the whole area: the only overrun signal, either core) stops the session now" :: String) ]
         , "exceptions" .= object
             [ "read" .= isJust exceptionBytes
             , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]
@@ -773,7 +1070,8 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched)) (rest ++ ["image" .= imageJson]))
+    (not (null stackTouched) || handlerUnexpected) handlerStopNow ((\(_, _, line) -> line) <$> core0Reading)
+    terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y
@@ -824,7 +1122,7 @@ statusJson :: Status -> Value
 statusJson s = object
   [ "keep_claimed" .= keepClaimed s, "keep_committed" .= keepCommitted s, "keep_dropped" .= keepDropped s
   , "wrap_written" .= wrapWritten s, "wrap_active" .= wrapActive s, "milestones" .= hex8 (milestones s)
-  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "census_rejected" .= censusRejected s
+  , "panics" .= panics s, "pre_init_dropped" .= preInitDropped s, "unmasked_calls" .= unmaskedCalls s, "rejected" .= rejectedCalls s
   , "storage_untrusted" .= storageUntrusted s, "storage_site" .= hex4 (fromIntegral (storageSite s)), "storage_command" .= hex8 (storageCommand s)
   , "storage_detail" .= hex8 (storageDetail s), "storage_clock" .= storageClock s, "refusal_committed" .= refusalCommitted s ]
 
