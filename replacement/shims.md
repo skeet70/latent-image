@@ -6,75 +6,77 @@ A removal requires established caller closure, direct owned API use and a qualif
 
 ## Linked compositions
 
-| Image | Classification | Owning units | Bound families |
-| --- | --- | --- | --- |
-| `//host/firmware:bank-elf-00c40000` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 15 |
-| `//host/firmware:bank-elf-00c4fc88` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 15 |
-| `//host/firmware:bank-modal-elf-00c40000` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 18 |
-| `//host/firmware:bank-modal-elf-00c4fc88` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 18 |
-| `//host/firmware:engine-elf-modal75-menu-engine` | Production | bank, capture, kernel, menu_engine, modal_runtime, owned_menu, property_service, recipe_ui, record_store, service, settings_storage | 28 |
-| `//host/firmware:engine-elf-modal75-menu-engine-render` | Production | bank, capture, kernel, menu_engine, menu_widgets, modal_runtime, owned_menu, property_service, recipe_ui, record_store, render_adapter, render_commands, service, settings_storage | 36 |
-| `//replacement/abi:pilot-image` | Qualification | abi | 3 |
-| `//replacement/af_result:af-result` | Production | af_result | 4 |
-| `//replacement/application_pump:application-pump-image` | Production | application_pump | 3 |
-| `//replacement/calibration_liveview:calibration-liveview` | Production | calibration_liveview | 5 |
-| `//replacement/capture:capture-candidate` | Production | capture | 4 |
-| `//replacement/completion_delay:completion-delay-image` | Production | completion_delay | 2 |
-| `//replacement/critical_pair:critical-pair-image` | Production | critical_pair, interface_initializer, loader_prefix, secondary_stage | 8 |
-| `//replacement/dcf_numbering:dcf-numbering-image` | Production | dcf_numbering | 3 |
-| `//replacement/develop:develop-candidate` | Production | callback_core, capture, develop, kernel, media_permit, property_service, record_store, save, settings_storage | 29 |
-| `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 |
-| `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 |
-| `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 |
-| `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 |
-| `//replacement/first_stage:first-stage-image` | Production | first_stage | 7 |
-| `//replacement/fixed_image:probe-image` | Qualification | fixed_image | 5 |
-| `//replacement/general_heap:general-heap-fixed-image` | Production | general_heap | 5 |
-| `//replacement/general_heap:general-heap-image` | Production | general_heap | 5 |
-| `//replacement/general_heap:general-heap-recipe-image` | Production | general_heap | 5 |
-| `//replacement/idle_task:idle-task-image` | Production | idle_task | 2 |
-| `//replacement/image5_init:image5-init-image` | Production | image5_init | 3 |
-| `//replacement/image5_load:image5-decoder-image` | Qualification | image5_load | 3 |
-| `//replacement/image5_load:image5-load-image` | Production | image5_load | 3 |
-| `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 |
-| `//replacement/kernel_install:kernel-install-image` | Production | kernel_install | 3 |
-| `//replacement/lens_transport:actor` | Qualification | lens_transport | 1 |
-| `//replacement/loader_orchestration:loader-a-orchestration-image` | Production | loader_orchestration | 3 |
-| `//replacement/loader_orchestration:loader-b-orchestration-image` | Production | loader_orchestration | 3 |
-| `//replacement/loader_prefix:loader-prefix-image` | Production | loader_prefix, secondary_stage | 5 |
-| `//replacement/media_permit:media-permit-candidate` | Production | media_permit | 5 |
-| `//replacement/peer_wait_control:peer-wait-control-image` | Production | peer_wait_control | 2 |
-| `//replacement/plain_load:plain-load-image` | Production | plain_load | 3 |
-| `//replacement/playback_actor:playback-actor-image` | Production | playback_actor | 3 |
-| `//replacement/power_lifecycle:record-helpers` | Qualification | power_lifecycle | 6 |
-| `//replacement/primary_initializer:primary-initializer-image` | Production | primary_initializer | 3 |
-| `//replacement/property_service:property-service-image` | Production | kernel, property_service, record_store, settings_storage | 12 |
-| `//replacement/property_service:property-service-linked-image` | Production | kernel, property_service, record_store, settings_storage | 10 |
-| `//replacement/property_service:property-service-public-image` | Production | kernel, property_service, record_store, settings_storage | 10 |
-| `//replacement/record_store_carrier:record-store-image` | Production | record_store, record_store_carrier | 8 |
-| `//replacement/root_task:root-task-image` | Production | root_task | 4 |
-| `//replacement/rtos_cyclic:app-callback` | Production | rtos_cyclic | 4 |
-| `//replacement/rtos_exception:exception-a` | Production | rtos_exception | 3 |
-| `//replacement/rtos_exception:exception-b` | Production | rtos_exception | 3 |
-| `//replacement/rtos_irq_control:irq-a` | Production | rtos_irq_control | 2 |
-| `//replacement/rtos_irq_control:irq-b` | Production | rtos_irq_control | 2 |
-| `//replacement/rtos_platform:platform-a` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 |
-| `//replacement/rtos_platform:platform-b` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 |
-| `//replacement/saclac:saclac-image` | Production | display_scanout, executable_loading, file_service, menu_engine, modal_runtime, owned_menu, record_store, render_adapter, rtos_objects, saclac, saclac_interface, settings_storage | 45 |
-| `//replacement/save:save-owned` | Qualification | save | 6 |
-| `//replacement/save_file_machine:save-file-machine-image` | Production | save_file_machine | 3 |
-| `//replacement/secondary_stage:secondary-stage-image` | Production | secondary_stage | 3 |
-| `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 |
-| `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 |
-| `//replacement/settings_storage:settings-storage-image` | Production | kernel, property_service, record_store, settings_storage | 10 |
-| `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 |
-| `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 |
-| `//replacement/task_constructors:task-constructors-image` | Production | task_constructors | 3 |
-| `//replacement/task_storage:task-storage-image` | Production | task_storage | 2 |
-| `//replacement/task_submission:task-submission-image` | Production | task_submission | 4 |
-| `//replacement/time_services:image` | Production | kernel, time_services | 14 |
-| `//replacement/validator:area3-arm` | Production | validator | 1 |
-| `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 |
+The range rule (every stock code address an image references is a verified stock entry or a declared exception, and every other transfer out of it enters another image of the manifest) refuses the images marked enforced; on the rest the gate reports what it finds. An image is not considered for a camera run unless the range rule is enforced on it.
+
+| Image | Classification | Owning units | Bound families | Range rule |
+| --- | --- | --- | --- | --- |
+| `//host/firmware:bank-elf-00c40000` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 15 | reported |
+| `//host/firmware:bank-elf-00c4fc88` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 15 | reported |
+| `//host/firmware:bank-modal-elf-00c40000` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 18 | reported |
+| `//host/firmware:bank-modal-elf-00c4fc88` | Production | bank, capture, media_permit, menu_engine, modal_runtime, owned_menu, recipe_ui, save, service | 18 | reported |
+| `//host/firmware:engine-elf-modal75-menu-engine` | Production | bank, capture, kernel, menu_engine, modal_runtime, owned_menu, property_service, recipe_ui, record_store, service, settings_storage | 28 | reported |
+| `//host/firmware:engine-elf-modal75-menu-engine-render` | Production | bank, capture, kernel, menu_engine, menu_widgets, modal_runtime, owned_menu, property_service, recipe_ui, record_store, render_adapter, render_commands, service, settings_storage | 36 | reported |
+| `//replacement/abi:pilot-image` | Qualification | abi | 3 | reported |
+| `//replacement/af_result:af-result` | Production | af_result | 4 | reported |
+| `//replacement/application_pump:application-pump-image` | Production | application_pump | 3 | reported |
+| `//replacement/calibration_liveview:calibration-liveview` | Production | calibration_liveview | 5 | reported |
+| `//replacement/capture:capture-candidate` | Production | capture | 4 | reported |
+| `//replacement/completion_delay:completion-delay-image` | Production | completion_delay | 2 | reported |
+| `//replacement/critical_pair:critical-pair-image` | Production | critical_pair, interface_initializer, loader_prefix, secondary_stage | 8 | reported |
+| `//replacement/dcf_numbering:dcf-numbering-image` | Production | dcf_numbering | 3 | reported |
+| `//replacement/develop:develop-candidate` | Production | callback_core, capture, develop, kernel, media_permit, property_service, record_store, save, settings_storage | 29 | reported |
+| `//replacement/display_scanout:display-scanout` | Production | display_scanout | 4 | reported |
+| `//replacement/display_scanout:display-scanout-panel` | Production | display_scanout | 4 | reported |
+| `//replacement/exif_writer:exif-writer-image` | Production | exif_writer | 3 | reported |
+| `//replacement/first_stage:first-stage-fixed-image` | Production | first_stage | 7 | reported |
+| `//replacement/first_stage:first-stage-image` | Production | first_stage | 7 | reported |
+| `//replacement/fixed_image:probe-image` | Qualification | fixed_image | 5 | reported |
+| `//replacement/general_heap:general-heap-fixed-image` | Production | general_heap | 5 | reported |
+| `//replacement/general_heap:general-heap-image` | Production | general_heap | 5 | reported |
+| `//replacement/general_heap:general-heap-recipe-image` | Production | general_heap | 5 | reported |
+| `//replacement/idle_task:idle-task-image` | Production | idle_task | 2 | reported |
+| `//replacement/image5_init:image5-init-image` | Production | image5_init | 3 | reported |
+| `//replacement/image5_load:image5-decoder-image` | Qualification | image5_load | 3 | reported |
+| `//replacement/image5_load:image5-load-image` | Production | image5_load | 3 | reported |
+| `//replacement/interface_initializer:interface-initializer-image` | Production | interface_initializer, loader_prefix, secondary_stage | 6 | reported |
+| `//replacement/kernel_install:kernel-install-image` | Production | kernel_install | 3 | reported |
+| `//replacement/lens_transport:actor` | Qualification | lens_transport | 1 | reported |
+| `//replacement/loader_orchestration:loader-a-orchestration-image` | Production | loader_orchestration | 3 | reported |
+| `//replacement/loader_orchestration:loader-b-orchestration-image` | Production | loader_orchestration | 3 | reported |
+| `//replacement/loader_prefix:loader-prefix-image` | Production | loader_prefix, secondary_stage | 5 | reported |
+| `//replacement/media_permit:media-permit-candidate` | Production | media_permit | 5 | reported |
+| `//replacement/peer_wait_control:peer-wait-control-image` | Production | peer_wait_control | 2 | reported |
+| `//replacement/plain_load:plain-load-image` | Production | plain_load | 3 | reported |
+| `//replacement/playback_actor:playback-actor-image` | Production | playback_actor | 3 | reported |
+| `//replacement/power_lifecycle:record-helpers` | Qualification | power_lifecycle | 6 | reported |
+| `//replacement/primary_initializer:primary-initializer-image` | Production | primary_initializer | 3 | reported |
+| `//replacement/property_service:property-service-image` | Production | kernel, property_service, record_store, settings_storage | 12 | reported |
+| `//replacement/property_service:property-service-linked-image` | Production | kernel, property_service, record_store, settings_storage | 10 | reported |
+| `//replacement/property_service:property-service-public-image` | Production | kernel, property_service, record_store, settings_storage | 10 | reported |
+| `//replacement/record_store_carrier:record-store-image` | Production | record_store, record_store_carrier | 8 | reported |
+| `//replacement/root_task:root-task-image` | Production | root_task | 4 | reported |
+| `//replacement/rtos_cyclic:app-callback` | Production | rtos_cyclic | 4 | reported |
+| `//replacement/rtos_exception:exception-a` | Production | rtos_exception | 3 | reported |
+| `//replacement/rtos_exception:exception-b` | Production | rtos_exception | 3 | reported |
+| `//replacement/rtos_irq_control:irq-a` | Production | rtos_irq_control | 2 | reported |
+| `//replacement/rtos_irq_control:irq-b` | Production | rtos_irq_control | 2 | reported |
+| `//replacement/rtos_platform:platform-a` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 | reported |
+| `//replacement/rtos_platform:platform-b` | Production | rtos_cyclic, rtos_data_queue, rtos_fixed_pool, rtos_global_lock, rtos_irq_control, rtos_kernel_init, rtos_objects, rtos_own_first, rtos_platform, rtos_scheduler, rtos_semaphore, rtos_task_records, rtos_timer | 34 | reported |
+| `//replacement/saclac:saclac-image` | Production | display_scanout, executable_loading, file_service, menu_engine, modal_runtime, owned_menu, record_store, render_adapter, rtos_objects, saclac, saclac_interface, settings_storage | 46 | enforced |
+| `//replacement/save:save-owned` | Qualification | save | 6 | reported |
+| `//replacement/save_file_machine:save-file-machine-image` | Production | save_file_machine | 3 | reported |
+| `//replacement/secondary_stage:secondary-stage-image` | Production | secondary_stage | 3 | reported |
+| `//replacement/settings_storage:custom-settings-image` | Production | kernel, record_store, settings_storage | 14 | reported |
+| `//replacement/settings_storage:custom-settings-published-image` | Production | kernel, record_store, settings_storage | 13 | reported |
+| `//replacement/settings_storage:settings-storage-image` | Production | kernel, property_service, record_store, settings_storage | 10 | reported |
+| `//replacement/startup_dispatch:startup-dispatch-image` | Production | startup_dispatch | 3 | reported |
+| `//replacement/task1_actor:task1-actor-image` | Production | task1_actor | 3 | reported |
+| `//replacement/task_constructors:task-constructors-image` | Production | task_constructors | 3 | reported |
+| `//replacement/task_storage:task-storage-image` | Production | task_storage | 2 | reported |
+| `//replacement/task_submission:task-submission-image` | Production | task_submission | 4 | reported |
+| `//replacement/time_services:image` | Production | kernel, time_services | 14 | reported |
+| `//replacement/validator:area3-arm` | Production | validator | 1 | reported |
+| `//replacement/vendor_protocol:session-native` | Qualification | vendor_protocol | 1 | reported |
 
 ## Nonlinked and frozen references
 
@@ -1141,6 +1143,7 @@ Classification: `linked`. [Declarations](saclac/shims.json).
 | Additional linked unmangled ABI entry points | stock-ABI export | the publication or qualification consumers of the current linked image | partly | all consumers use owned typed interfaces and both sides have a qualified comparison in the same image | required | unestablished | `//replacement/saclac:saclac-image` (Export, 152 symbols, 0 definite references) |
 | Global untyped assembly entries and linker publication labels | veneer or carrier at a stock address | retained entry, compiler ABI and image-layout consumers | partly | no consumer requires these published ABI or layout labels and both sides have stock comparisons in the same image | required | unestablished | `//replacement/saclac:saclac-image` (Publication, 6 symbols, 0 definite references) |
 | `xm1_saclac_heap_extend` published as a branch at `runtime_extend_heap_break` `0x72b110`: grants a break up to `imageBase`, refuses past stock's ceiling `0xbf1a00` with errno 12, and halts the unit with `rb_heap_halt_record` in between | veneer or carrier at a stock address | newlib malloc's heap extension and trim calls in image 4 | no | the general heap is owned with its ceiling at `imageBase` | required | unestablished | `//replacement/saclac:saclac-image` (Publication, 1 symbols, 0 definite references); `//replacement/saclac:saclac-image` (Export, 1 symbols, 0 definite references) |
+| Stock entries the bank calls through its owned dispatchers (Machine::enter and its forwarders), with each dispatcher's class | trampoline into retained stock | the stock functions listed in replacement/stock-entries.json and entered through Guest::Machine::enter | no | every listed stock entry has an owned typed replacement and both sides are compared in the same image | required | unestablished | `//replacement/saclac:saclac-image` (RetainedEntry, 0 symbols, 72 definite references) |
 
 ## saclac_interface
 

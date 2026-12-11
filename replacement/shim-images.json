@@ -2021,6 +2021,7 @@
     {
       "id": "//replacement/saclac:saclac-image",
       "elf": "replacement/saclac/saclac-image.elf",
+      "range_rule": "enforced",
       "units": [
         "display_scanout",
         "executable_loading",

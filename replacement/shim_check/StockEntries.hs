@@ -8,6 +8,7 @@ module StockEntries
   , Source (..)
   , CodeRange (..)
   , Entry (..)
+  , codeIndex
   , inCode
   , render
   , hexWord
@@ -18,6 +19,7 @@ import Control.Monad (unless)
 import Data.Aeson
 import Data.Aeson.Types (Parser)
 import qualified Data.ByteString.Lazy.Char8 as L
+import qualified Data.Map.Strict as M
 import Data.Text (unpack)
 import Data.Word (Word32)
 import Numeric (readHex, showHex)
@@ -31,8 +33,12 @@ data StockEntries = StockEntries
   { entriesGenerator :: String, entriesDecompCommit :: String, entriesSources :: [Source]
   , entriesCodeRanges :: [CodeRange], entriesEntries :: [Entry], entriesWords :: [(Word32,Word32)] } deriving (Eq, Show)
 
-inCode :: StockEntries -> Word32 -> Bool
-inCode stock address = any (\r -> rangeStart r <= address && address < rangeEnd r) (entriesCodeRanges stock)
+-- | The code ranges by start, each to its end; the ranges are disjoint.
+codeIndex :: StockEntries -> M.Map Word32 Word32
+codeIndex stock = M.fromList [(rangeStart r,rangeEnd r) | r <- entriesCodeRanges stock]
+
+inCode :: M.Map Word32 Word32 -> Word32 -> Bool
+inCode index address = maybe False ((address <) . snd) (M.lookupLE address index)
 
 hexWord :: Word32 -> String
 hexWord value = "0x" ++ let digits = showHex value "" in replicate (8 - length digits) '0' ++ digits

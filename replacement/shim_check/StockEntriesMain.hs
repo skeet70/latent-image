@@ -43,15 +43,17 @@ main = do
   let ranges = sortOn start [Range s (read a) (read n) h nm | ("range":_:s:_:a:n:h:nm:_) <- index]
       status = M.fromListWith merge [(read a :: Word32,s) | ("def":_:_:_:_:a:_:_:_:_:_:s:_) <- index, all (`elem` ['0'..'9']) a, not (null a)]
       merge new old | "nonmatching" `elem` [new,old] = "nonmatching" | "exact" `elem` [new,old] = "exact" | otherwise = new
-      sections = M.fromListWith (\(a,b) (c,d) -> (min a c,max b d)) [(section r,(start r,start r + size r)) | r <- ranges]
-      codeRanges = [CodeRange s a b | (s,(a,b)) <- M.toList sections]
+      -- The stock code ranges: the function-range rows, contiguous rows merged; a gap between rows is no code range.
+      codeRanges = reverse (foldl (\merged r -> case merged of
+        CodeRange s a b : rest | start r <= b -> CodeRange s a (max b (start r + size r)) : rest
+        _ -> CodeRange (section r) (start r) (start r + size r) : merged) [] ranges)
   stock <- mapM (\(path,base) -> (,) base <$> B.readFile (stockDir </> path)) images
   let bytesAt :: Word32 -> Word32 -> Maybe B.ByteString
       bytesAt address count = case [B.take (fromIntegral count) (B.drop (fromIntegral (address - base)) bytes) | (base,bytes) <- stock, address >= base, toInteger address + toInteger count <= toInteger base + toInteger (B.length bytes)] of
         found : _ -> Just found
         [] -> Nothing
       wordAt address = (\b -> foldr (\byte acc -> acc `shiftL` 8 .|. fromIntegral byte) 0 (B.unpack b)) <$> bytesAt address 4
-      code address = any (\(CodeRange _ a b) -> a <= address && address < b) codeRanges
+      code = inCode (M.fromList [(a,b) | CodeRange _ a b <- codeRanges])
       evidences = [evidence | unit <- units, row <- unitRows unit, evidence <- rowEvidence row]
       exceptions = concatMap evidenceCodeExceptions evidences
   referenced <- fmap S.unions $ mapM (\image -> do
@@ -59,7 +61,7 @@ main = do
     elf <- either H.failH pure (E.parseElf bytes)
     let mine = [evidence | evidence <- evidences, evidenceImage evidence == Just (imageId image)]
     set <- either H.failH pure (LinkedReferences.referenceSet (concatMap evidenceDispatchers mine) (concatMap evidenceSiteExceptions mine) elf)
-    pure (S.filter (not . LinkedReferences.allocatedAddress elf) set)) manifest
+    pure (S.filter (\address -> not (LinkedReferences.allocatedAddress elf address || LinkedReferences.ownExtent elf address)) set)) manifest
   let declared = S.fromList [address | evidence <- evidences, GuestAddress address <- evidenceTargets evidence]
       excepted = S.fromList (concatMap exceptionAddresses exceptions)
       candidates = S.toList (S.filter (\a -> code a && not (S.member a excepted)) (S.union referenced declared))
