@@ -2397,7 +2397,7 @@
         "xm1_stock_custom_config_read",
         "xm1_stock_custom_reset_modes"
       ],
-      "expected_sha256": "9de019defe657952a6dba8542b4913bc77b471c4fa0cf59e57406a2e7d57b7fa"
+      "expected_sha256": "29b9f5aee13bda5c6cc42a2d81b161d54b2b9e4d8615f6567102c22e13ef3ff0"
     },
     {
       "id": "//replacement/settings_storage:custom-settings-published-image",
@@ -2459,7 +2459,7 @@
         "xm1_stock_custom_config_read",
         "xm1_stock_custom_reset_modes"
       ],
-      "expected_sha256": "27ced092bc63e5e4c75e44c6a63242eb23bc14cc176ab8aec59538c1cd665f6a"
+      "expected_sha256": "3d1772674590cffda6a7c53df628cc65b15c69c5f8f69f3575912b4e24c8cc47"
     },
     {
       "id": "//replacement/settings_storage:settings-storage-image",
