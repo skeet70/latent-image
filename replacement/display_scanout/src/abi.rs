@@ -125,8 +125,13 @@ pub unsafe extern "C" fn xm1_scanout_range_enabled(e:u32,g:u32,item:u32,value:u3
 pub unsafe extern "C" fn xm1_scanout_group_options(e:u32,g:u32,packet:*const u32)->i32{status((||{let mut state=stock::StockShadow(engine(e)?);let group=group(g)?;let options=shadow::GroupOptions{control:read_volatile(packet),format:if group==shadow::Group::Second{read_volatile(packet.add(1))}else{0},origin:read_volatile(packet.add(2)),first_selector:read_volatile(packet.add(3)),second_selector:read_volatile(packet.add(4))};shadow::group_options(&mut state,group,options);Ok(())})())}
 #[cfg_attr(not(feature = "library"), no_mangle)]
 pub unsafe extern "C" fn xm1_scanout_blank(e:u32,packet:*const u8)->i32{status((||{let engine=engine(e)?;if stock::byte(stock::runtime_base(engine)+0x54)==0{return Err(Error::Uninitialized);}shadow::blank(&mut stock::StockShadow(engine),shadow::Blanking{selector:read_volatile(packet),color:[read_volatile(packet.add(1)),read_volatile(packet.add(2)),read_volatile(packet.add(3))]})})())}
+/// The handler-panic control (`-c1-panic-handler`, never shipped): the first commit at or after the
+/// terminal-event kernel tick (`saclac` `c1::TERMINAL_EVENT_TICK`; the core-0 tick word read through
+/// its uncached alias) panics in the scanout interrupt, through the bank's panic handler.
+#[cfg(xm1_c1_panic_handler)]
+const TERMINAL_EVENT_TICK: u32 = 880;
 #[cfg_attr(not(feature = "library"), no_mangle)]
-pub unsafe extern "C" fn xm1_scanout_commit(e:u32)->i32{let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut runtime=if stock::word(stock::runtime_base(engine)+12)==1{apply_pending(engine)}else{stock::load_runtime(engine)};commit::drain(engine,&mut runtime,&mut Completion);0}
+pub unsafe extern "C" fn xm1_scanout_commit(e:u32)->i32{#[cfg(xm1_c1_panic_handler)] if read_volatile(0x400c_0800 as *const u32)>=TERMINAL_EVENT_TICK{panic!("C1 terminal-event control: handler panic")}let engine=match engine(e){Ok(engine)=>engine,Err(error)=>return error.stock()};let mut runtime=if stock::word(stock::runtime_base(engine)+12)==1{apply_pending(engine)}else{stock::load_runtime(engine)};commit::drain(engine,&mut runtime,&mut Completion);0}
 /// The pending branch in its own frame, so completion callbacks run without the saved and input images on the stack.
 #[inline(never)]
 unsafe fn apply_pending(engine:Engine)->commit::RuntimeState{let mut state=EngineState::zero();stock::load_engine(engine,&mut state);let options=commit::CommitOptions{alternate_masks:stock::byte(0x916610)!=0,reverse_vertical:stock::byte(0x916611)!=0};stock::put_word(stock::runtime_base(engine)+12,0);commit::apply(engine,&mut state,options,&mut CommitDevice::new(),&mut Completion);state.runtime}

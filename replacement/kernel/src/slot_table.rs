@@ -50,6 +50,97 @@ pub(crate) trait Guest {
     /// # Safety
     /// `saved` must be a word `critical_enter` returned.
     unsafe fn critical_exit(&self, saved: u32);
+    /// # Safety
+    /// As `enter`.
+    #[cfg(all(xm1_c1, target_arch = "arm"))]
+    unsafe fn enter_counted(&self, address: u32, arguments: [u32; 3], counter: u16) -> u32 {
+        let _ = counter;
+        unsafe { self.enter(address, arguments) }
+    }
+}
+
+/// A slot that only reports state (core, task, handler, interrupt mask): C1 counts these entries
+/// instead of recording each one.
+#[cfg(not(all(xm1_c1, target_arch = "arm")))]
+macro_rules! enter_state {
+    ($guest:expr, $address:expr, $arguments:expr, $counter:expr) => { $guest.enter($address, $arguments) };
+}
+#[cfg(all(xm1_c1, target_arch = "arm"))]
+macro_rules! enter_state {
+    ($guest:expr, $address:expr, $arguments:expr, $counter:expr) => { $guest.enter_counted($address, $arguments, $counter) };
+}
+
+/// C1 telemetry of the kernel crate; the site table is `replacement/saclac/c1-sites.json`.
+#[cfg(all(xm1_c1, target_arch = "arm"))]
+pub mod c1 {
+    pub const ENTER_SLOT: u16 = 0x0101;
+    pub const MESSAGE_WORD: u16 = 0x0181;
+    pub const TASK_ENTRY: u16 = 0x0182;
+    pub const KERNEL_POST: u16 = 0x0202;
+    /// Owned counters of the state slots.
+    pub const CORE_INDEX: u16 = 0;
+    pub const CURRENT_TASK: u16 = 1;
+    pub const IN_HANDLER: u16 = 2;
+    pub const IRQ_MASK: u16 = 3;
+    pub const IRQ_RESTORE: u16 = 4;
+
+    pub(crate) fn count(counter: u16) {
+        if let Some(index) = xm1_trace::owned_counter(counter) { xm1_trace::count(index) }
+    }
+
+    /// `address` entered as a retained function: an enter record before, a return record with
+    /// r0 after.
+    #[inline(always)]
+    pub(crate) fn traced(site: u16, address: u32, call: impl FnOnce() -> u32) -> u32 {
+        let (_, caller) = xm1_trace::registers();
+        xm1_trace::retained_enter(site, 0, address, caller);
+        let result = call();
+        xm1_trace::retained_return(site, 0, address, result);
+        result
+    }
+
+    pub(crate) unsafe fn raw(address: u32, arguments: [u32; 3]) -> u32 {
+        unsafe { xm1_kernel_enter_slot_untraced(address, arguments[0], arguments[1], arguments[2]) }
+    }
+
+    /// `xm1_kernel_enter_slot` without its records, for the counted state slots and the trace's
+    /// own task context: one named function holds this indirect call, so C1's stack declarations
+    /// can give it `xm1_kernel_enter_slot`'s targets (`replacement/saclac/c1-transfer-adjustments.json`).
+    #[no_mangle]
+    #[inline(never)]
+    pub unsafe extern "C" fn xm1_kernel_enter_slot_untraced(address: u32, first: u32, second: u32, third: u32) -> u32 {
+        let entry: unsafe extern "C" fn(u32, u32, u32) -> u32 = unsafe { core::mem::transmute(address as usize) };
+        unsafe { entry(first, second, third) }
+    }
+
+    /// The running task through the core and task slots, without telemetry: 1..=0x7f, else 0
+    /// (no published root yet, or no task).
+    pub fn task_context() -> u8 {
+        use super::{ROOT_TABLE, CORE_SLOT, TASK_SLOT};
+        let read = |address: u32| unsafe { core::ptr::read_volatile(address as *const u32) };
+        let root = read(ROOT_TABLE);
+        if root == 0 { return 0; }
+        let core = unsafe { raw(read(root + CORE_SLOT), [0; 3]) };
+        if core > 1 { return 0; }
+        let block = read(ROOT_TABLE + 4 * core);
+        match unsafe { raw(read(block + TASK_SLOT), [0; 3]) } { task @ 1..=0x7f => task as u8, _ => 0 }
+    }
+
+    /// The post result word of `xm1_trace::kernel_post`.
+    pub fn post_result(result: &Result<(), crate::PostError>) -> u32 {
+        match result {
+            Ok(()) => 0,
+            Err(crate::PostError::TooLong) => 1,
+            Err(crate::PostError::NoBlock) => 2,
+            Err(crate::PostError::Kernel(error)) => 3 | (error_index(*error) << 8),
+        }
+    }
+
+    /// The error's index in `xm1_kernel::Error`'s declaration order.
+    fn error_index(error: crate::Error) -> u32 {
+        use crate::Error::*;
+        match error { Parameter => 0, InvalidId => 1, Context => 2, Busy => 3, State => 4, NotCreated => 5, Overflow => 6, Released => 7, TimedOut => 8, Other(_) => 9 }
+    }
 }
 
 pub struct SlotTable;
@@ -57,7 +148,7 @@ pub struct SlotTable;
 pub(crate) fn core_index<G: Guest>(guest: &G) -> u32 {
     unsafe {
         let block = guest.read32(ROOT_TABLE);
-        guest.enter(guest.read32(block + CORE_SLOT), [0, 0, 0])
+        enter_state!(guest, guest.read32(block + CORE_SLOT), [0, 0, 0], c1::CORE_INDEX)
     }
 }
 
@@ -68,23 +159,23 @@ pub(crate) fn block<G: Guest>(guest: &G) -> u32 {
 
 pub(crate) fn current_task<G: Guest>(guest: &G) -> Option<TaskId> {
     let block = block(guest);
-    let word = unsafe { guest.enter(guest.read32(block + TASK_SLOT), [0, 0, 0]) };
+    let word = unsafe { enter_state!(guest, guest.read32(block + TASK_SLOT), [0, 0, 0], c1::CURRENT_TASK) };
     u8::try_from(word).ok().and_then(TaskId::new)
 }
 
 pub(crate) fn in_handler<G: Guest>(guest: &G) -> bool {
     let block = block(guest);
-    unsafe { guest.enter(guest.read32(block + HANDLER_SLOT), [0, 0, 0]) == 1 }
+    unsafe { enter_state!(guest, guest.read32(block + HANDLER_SLOT), [0, 0, 0], c1::IN_HANDLER) == 1 }
 }
 
 pub(crate) fn irq_mask<G: Guest>(guest: &G) -> IrqState {
     let block = block(guest);
-    IrqState::new(unsafe { guest.enter(guest.read32(block + IRQ_MASK_SLOT), [0, 0, 0]) })
+    IrqState::new(unsafe { enter_state!(guest, guest.read32(block + IRQ_MASK_SLOT), [0, 0, 0], c1::IRQ_MASK) })
 }
 
 pub(crate) fn irq_restore<G: Guest>(guest: &G, saved: IrqState) {
     let block = block(guest);
-    unsafe { guest.enter(guest.read32(block + IRQ_RESTORE_SLOT), [saved.word(), 0, 0]) };
+    unsafe { enter_state!(guest, guest.read32(block + IRQ_RESTORE_SLOT), [saved.word(), 0, 0], c1::IRQ_RESTORE) };
 }
 
 pub(crate) fn dispatch_prohibited<G: Guest>(guest: &G) -> bool {
@@ -183,6 +274,11 @@ impl Guest for StockGuest {
     unsafe fn critical_exit(&self, saved: u32) {
         unsafe { xm1_kernel_critical_exit(saved) }
     }
+    #[cfg(xm1_c1)]
+    unsafe fn enter_counted(&self, address: u32, arguments: [u32; 3], counter: u16) -> u32 {
+        c1::count(counter); c1_refresh_marks(counter);
+        unsafe { c1::raw(address, arguments) }
+    }
 }
 
 #[cfg(target_arch = "arm")]
@@ -198,6 +294,8 @@ extern "C" {
 #[inline(never)]
 pub unsafe extern "C" fn xm1_kernel_enter_slot(address: u32, first: u32, second: u32, third: u32) -> u32 {
     let entry: unsafe extern "C" fn(u32, u32, u32) -> u32 = unsafe { core::mem::transmute(address as usize) };
+    #[cfg(xm1_c1)]
+    return c1::traced(c1::ENTER_SLOT, address, || unsafe { entry(first, second, third) });
     unsafe { entry(first, second, third) }
 }
 
@@ -227,8 +325,17 @@ impl Backend for SlotTable {
         }
     }
     // The Root census observer traces this function's entry in the fixed bank.
+    #[cfg(not(xm1_c1))]
     #[inline(never)]
     fn message_post(&self, id: crate::QueueId, form: Form, header: crate::Header, payload: &[u8]) -> Result<(), crate::PostError> { messages::post(id, form, header, payload) }
+    #[cfg(xm1_c1)]
+    #[inline(never)]
+    fn message_post(&self, id: crate::QueueId, form: Form, header: crate::Header, payload: &[u8]) -> Result<(), crate::PostError> {
+        let result = messages::post(id, form, header, payload);
+        let context = if xm1_trace::mode_context() == 0 { c1::task_context() } else { 0 };
+        xm1_trace::kernel_post(c1::KERNEL_POST, context, id.get(), header.operation, c1::post_result(&result));
+        result
+    }
     fn message_receive(&self, id: crate::QueueId, timeout: Timeout) -> Result<Self::Message, Error> { messages::receive(id, timeout) }
     fn queue_create(&self, id: crate::QueueId, config: crate::QueueConfig) -> Result<(), Error> { messages::create(id, config) }
     fn queue_delete(&self, id: crate::QueueId) -> Result<(), Error> { messages::delete(id) }
@@ -341,3 +448,39 @@ pub const FULL_BOUNDARY: Boundary<7, 26> = Boundary {
         <SlotTable as crate::TaskBackend>::task_delete as *const (),
     ],
 };
+
+/// Body-B candidate C1: core 1's stack marks. No milestone runs on core 1, and its tasks barely use
+/// the owned object family (one domain-B wait per session); the owned code they do run often is
+/// this current-task slot (hundreds of queries per route). So every 16th task-context query on
+/// core 1 paints (once) and reads its handler stack; the cost is the scan's reads and
+/// `refresh_stack_marks`'s frames on the querying task's stack. Core 0 refreshes once per Root
+/// cycle in the bank's driver.
+#[cfg(all(xm1_c1, target_arch = "arm"))]
+fn c1_refresh_marks(counter: u16) {
+    use core::sync::atomic::{AtomicU32, Ordering};
+    static QUERIES: AtomicU32 = AtomicU32::new(0);
+    if counter == c1::CURRENT_TASK
+        && xm1_trace::current_core() == 1
+        && xm1_trace::mode_context() == 0
+        && QUERIES.fetch_add(1, Ordering::Relaxed) % 16 == 0
+    {
+        xm1_trace::refresh_stack_marks();
+    }
+}
+
+/// The core-1 task-panic control (`-c1-panic-core1-task`, never shipped): the first task-context
+/// `Kernel::context` on core 1 at or after the terminal-event kernel tick (`saclac`
+/// `c1::TERMINAL_EVENT_TICK`, the core-0 tick word read through its uncached alias) panics, through the
+/// bank's panic handler. On the scenario-v3 idle route core 1 runs owned code in task context only and
+/// none in its handlers; its owned kernel queries come through `Kernel::context` (TerminalEvents run
+/// 20261210T052602Z-te-c1-core1-callers). The halt park takes `Kernel::task`, never `context`, so the
+/// panic path does not reach this trigger again.
+#[cfg(all(xm1_c1_panic_core1_task, target_arch = "arm"))]
+pub(crate) fn c1_terminal_event() {
+    if xm1_trace::current_core() == 1
+        && xm1_trace::mode_context() == 0
+        && unsafe { core::ptr::read_volatile(0x400c_0800 as *const u32) } >= 880
+    {
+        panic!("C1 terminal-event control: core-1 task panic");
+    }
+}

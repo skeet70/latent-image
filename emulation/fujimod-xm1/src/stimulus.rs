@@ -170,6 +170,14 @@ impl<S: Clone + Debug + PartialEq> Stimuli<S> {
         TickOrdinal(machine.session.board.now() - self.origin.board_tick)
     }
 
+    /// The next scheduled point's stimulus on the board-tick clock; none on the instruction clock.
+    pub fn next(&self) -> Option<&S> {
+        match &self.timing {
+            Timing::Instructions => None,
+            Timing::BoardTicks(TickSchedule(points)) => points.get(self.reached.len()).map(|point| &point.stimulus),
+        }
+    }
+
     /// When the next point is due: `budget` instructions from now on the instruction clock,
     /// its scheduled tick on the board-tick clock.
     pub fn deadline(&self, machine: &Machine, budget: u64) -> Result<Deadline, String> {

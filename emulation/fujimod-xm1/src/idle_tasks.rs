@@ -2506,7 +2506,7 @@ mod tests {
             {"source":"cpu-fetch","physical":WFI.0,"size":4,"core":1,"pc":WFI.0,"instructions":42}
         ]});
         let hit = Hit {
-            site: "instruction".into(), address: format!("{:#x}", WFI.0), core: 1, instructions: 42,
+            site: "instruction".into(), address: format!("{:#x}", WFI.0), core: 1, instructions: 42, tick: 0,
             task: None,
             render_object_provenance_sequence: None,
             registers: BTreeMap::new(), sp: "0x0".into(), lr: "0x0".into(), cpsr: 0x53, code_word: None, memory: Vec::new(),

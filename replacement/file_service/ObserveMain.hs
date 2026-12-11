@@ -58,7 +58,7 @@ import Data.Word (Word32, Word8)
 import Emulation.Sha256 (sha256File, sha256Hex)
 import Emulation.WatchObservation (Tick (..))
 import EmulatorUsb
-import Emulation.BridgeBoot (BridgeBoot (..), composedSessionBridge)
+import Emulation.BridgeBoot (BootNand (..), BridgeBoot (..), composedSessionBridge)
 import Emulation.ComposedUnit (EngineStack (..), EngineStackReading (..), GuestMismatch (..), HaltSite (..), bindComposedImage, composedEngineStack, composedGuarded, composedGuestMismatch, composedHalt, composedImageJson, composedPresentationSites, engineStackReadingJson, haltRecordBytes, haltRecordJson, panicRecordJson, readEngineStack, readHaltRecord, readPanicRecord)
 import Emulation.ModalObservation (modalStockBody)
 import Emulation.WatchObservation (watchRangeBounds)
@@ -500,8 +500,8 @@ observe inputs directory record = do
       watch = watchBegin watchLimit (map guestRange writeSpans) (map guestRange (fetchSpans ++ unitBodies)) readRanges
       boot = BridgeBoot
         { bootRunDocument = paths M.! "run", bootRom = paths M.! "boot-rom", bootDat = paths M.! "update"
-        , bootNand = paths M.! "adjustment-nand", bootOutput = directory, bootCheckpoints = directory </> "unused-checkpoints"
-        , bootFresh = True, bootCard = M.lookup "card" paths, bootPresentation = Nothing }
+        , bootNand = AdjustmentNand (paths M.! "adjustment-nand"), bootOutput = directory, bootCheckpoints = directory </> "unused-checkpoints"
+        , bootFresh = True, bootCard = M.lookup "card" paths, bootPresentation = Nothing, bootSdRamImage = Nothing }
       session = maybe (NamedBridge (paths M.! "bridge")) (ComposedSession . composedPresentationSites) composed
       (executable, bridgeArguments) = sessionCommand session boot specPath
       keepWatch observed = unless (null readRanges) (BL.appendFile (directory </> "watches.jsonl") (A.encode observed <> "\n"))

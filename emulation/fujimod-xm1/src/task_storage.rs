@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn storage_code_refuses_aliases_writes_and_missing_observation() {
         let hit = Hit { site: "helper".into(), address: "0x725cc4".into(), core: 1,
-            instructions: 1, registers: BTreeMap::new(), sp: "0x400f3388".into(),
+            instructions: 1, tick: 0, registers: BTreeMap::new(), sp: "0x400f3388".into(),
             task: None,
             render_object_provenance_sequence: None,
             lr: "0x725e78".into(), cpsr: 0xd3,

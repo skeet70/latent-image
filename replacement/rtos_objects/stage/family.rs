@@ -506,6 +506,8 @@ fn dispatch_teardown(saved: LifecycleMask) {
 #[inline(never)]
 #[link_section = ".text.family_flag_create"]
 pub extern "C" fn xm1_rtos_objects_family_flag_create(id: i32, request_pointer: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0x80);
     let saved = mask_lifecycle();
     let code = create_flag_entry(id, request_pointer);
     restore_lifecycle(saved);
@@ -519,6 +521,8 @@ pub extern "C" fn xm1_rtos_objects_family_flag_create(id: i32, request_pointer: 
 #[inline(never)]
 #[link_section = ".text.family_flag_delete"]
 pub extern "C" fn xm1_rtos_objects_family_flag_delete(id: i32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0x84);
     let saved = mask_lifecycle();
     let (code, decision) = delete_flag_entry(id);
     match decision {
@@ -535,6 +539,8 @@ pub extern "C" fn xm1_rtos_objects_family_flag_delete(id: i32) -> i32 {
 #[inline(never)]
 #[link_section = ".text.family_flag_set"]
 pub extern "C" fn xm1_rtos_objects_family_flag_set(id: i32, bits: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0x88);
     flag_router(FlagInvocation::Set { id, bits })
 }
 
@@ -545,7 +551,7 @@ pub extern "C" fn xm1_rtos_objects_family_flag_set(id: i32, bits: u32) -> i32 {
 #[inline(never)]
 #[link_section = ".text.family_flag_set_handler"]
 pub extern "C" fn xm1_rtos_objects_family_flag_set_handler(id: i32, bits: u32) -> i32 {
-    #[cfg(rtos_objects_control_handler_panic)]
+    #[cfg(xm1_c1)] c1_count(0x8c); #[cfg(rtos_objects_control_handler_panic)]
     handler_panic_control();
     flag_router(FlagInvocation::SetHandler { id, bits })
 }
@@ -574,6 +580,8 @@ fn handler_panic_control() {
 #[inline(never)]
 #[link_section = ".text.family_flag_clear"]
 pub extern "C" fn xm1_rtos_objects_family_flag_clear(id: i32, keep: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0x90);
     flag_router(FlagInvocation::Clear { id, keep })
 }
 
@@ -584,6 +592,8 @@ pub extern "C" fn xm1_rtos_objects_family_flag_clear(id: i32, keep: u32) -> i32 
 #[inline(never)]
 #[link_section = ".text.family_flag_wait"]
 pub extern "C" fn xm1_rtos_objects_family_flag_wait(id: i32, pattern: u32, mode: u32, result: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0x94);
     flag_router(FlagInvocation::Wait { id, pattern, mode, result })
 }
 
@@ -594,6 +604,8 @@ pub extern "C" fn xm1_rtos_objects_family_flag_wait(id: i32, pattern: u32, mode:
 #[inline(never)]
 #[link_section = ".text.family_flag_timed_wait"]
 pub extern "C" fn xm1_rtos_objects_family_flag_timed_wait(id: i32, pattern: u32, mode: u32, result: u32, timeout: i32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0x9c);
     flag_router(FlagInvocation::TimedWait { id, pattern, mode, result, timeout })
 }
 
@@ -604,6 +616,8 @@ pub extern "C" fn xm1_rtos_objects_family_flag_timed_wait(id: i32, pattern: u32,
 #[inline(never)]
 #[link_section = ".text.family_flag_poll"]
 pub extern "C" fn xm1_rtos_objects_family_flag_poll(id: i32, pattern: u32, mode: u32, result: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0x98);
     flag_router(FlagInvocation::Poll { id, pattern, mode, result })
 }
 
@@ -614,6 +628,8 @@ pub extern "C" fn xm1_rtos_objects_family_flag_poll(id: i32, pattern: u32, mode:
 #[inline(never)]
 #[link_section = ".text.family_mailbox_create"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_create(id: i32, request_pointer: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0xcc);
     let saved = mask_lifecycle();
     let code = create_mailbox_entry(id, request_pointer);
     restore_lifecycle(saved);
@@ -627,6 +643,8 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_create(id: i32, request_pointe
 #[inline(never)]
 #[link_section = ".text.family_mailbox_delete"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_delete(id: i32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0xd0);
     let saved = mask_lifecycle();
     let (code, decision) = delete_mailbox_entry(id);
     match decision {
@@ -643,6 +661,8 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_delete(id: i32) -> i32 {
 #[inline(never)]
 #[link_section = ".text.family_mailbox_send"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_send(id: i32, message: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0xd4);
     mailbox_router(MailboxInvocation::Send { id, message })
 }
 
@@ -653,6 +673,8 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_send(id: i32, message: u32) ->
 #[inline(never)]
 #[link_section = ".text.family_mailbox_receive"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_receive(id: i32, message_out: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0xd8);
     mailbox_router(MailboxInvocation::Receive { id, message_out })
 }
 
@@ -663,6 +685,8 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_receive(id: i32, message_out: 
 #[inline(never)]
 #[link_section = ".text.family_mailbox_timed_receive"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_timed_receive(id: i32, message_out: u32, timeout: i32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0xe0);
     mailbox_router(MailboxInvocation::TimedReceive { id, message_out, timeout })
 }
 
@@ -673,5 +697,16 @@ pub extern "C" fn xm1_rtos_objects_family_mailbox_timed_receive(id: i32, message
 #[inline(never)]
 #[link_section = ".text.family_mailbox_poll"]
 pub extern "C" fn xm1_rtos_objects_family_mailbox_poll(id: i32, message_out: u32) -> i32 {
+    #[cfg(xm1_c1)]
+    c1_count(0xdc);
     mailbox_router(MailboxInvocation::Poll { id, message_out })
+}
+
+/// Body-B candidate C1: one count per entry of this service body, on the service counter
+/// `domain * 96 + slot / 4` (domain A 0, B 1; slot = the entry's offset in the domain's 93-word
+/// service table, as each body's doc comment states).
+#[cfg(xm1_c1)]
+fn c1_count(slot: u16) {
+    let domain: u16 = if cfg!(feature = "domain-b") { 1 } else { 0 };
+    if let Some(index) = xm1_trace::service_counter(domain * 96 + slot / 4) { xm1_trace::count(index) }
 }

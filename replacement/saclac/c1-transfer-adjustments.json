@@ -1,0 +1,14 @@
+{
+  "aliases": [
+    {
+      "c1": "xm1_kernel_enter_slot_untraced",
+      "base": "xm1_kernel_enter_slot",
+      "evidence": "kernel/src/slot_table.rs: C1's untraced copy of xm1_kernel_enter_slot (counted state slots, the trace's task context) enters the same slot words."
+    }
+  ],
+  "counterexample": {
+    "target": "^xm1_saclac_root_primary_notice$",
+    "sites": "^xm1_saclac_client_call$",
+    "evidence": "In C1 every function on xm1_saclac_root_primary_notice's paths inlines Guest::enter, so the base counterexample's sites (the out-of-line Guest::enter) are off its paths; its client calls still run through xm1_saclac_client_call (primary_notice -> Guest::enter_client -> xm1_saclac_client_call), whose sites re-entering primary_notice close the cycle."
+  }
+}

@@ -5,12 +5,16 @@
 //! read here.
 
 use crate::guest::Press;
-use crate::machine::{KeyPulse, Machine};
+use crate::machine::{Hold, KeyPulse, Machine, Spent, TICKS_PER_MS};
 use crate::run::{Address, NodeName};
 use serde::{Deserialize, Serialize};
 
-/// The default cap on a key's prior drain plus settle.
+/// The largest instruction count a request may name for a settle, an idle or an enumeration.
 pub const MAX_SETTLE: u64 = 90_000_000;
+/// The default cap on a key's prior drain plus settle: 4,080 ms, the board time 90M instructions took at the 22,040
+/// instructions per millisecond the UI's long-press timer ran at in this bridge (reports/key-press-injection.md
+/// section 4), to 10 ms.
+pub const DEFAULT_SETTLE: Hold = Hold::BoardTicks(4_080 * TICKS_PER_MS);
 const CHUNK: u64 = 250_000;
 const QUEUE_WAIT: u8 = 0x12;
 const ALIAS: u64 = 0x4000_0000;
@@ -368,11 +372,21 @@ impl Probe {
     }
 }
 
+/// `start` moved past the key phase `[key_start, settle_start)`, so a settle budget counts the prior drain and the
+/// settle alone.
+fn past_key(start: Spent, key_start: Spent, settle_start: Spent) -> Spent {
+    Spent {
+        instructions: start.instructions + (settle_start.instructions - key_start.instructions),
+        ticks: start.ticks + (settle_start.ticks - key_start.ticks),
+    }
+}
+
 /// Presses `key` once the preceding render has drained, then settles; `budget`
-/// caps the instructions run for both. An unlatched press fails before the settle.
-pub fn settled_key(machine: &mut Machine, key: Press, pulse: KeyPulse, budget: u64) -> Result<Settle, String> {
+/// caps the run for both. An unlatched press fails before the settle.
+pub fn settled_key(machine: &mut Machine, key: Press, pulse: KeyPulse, budget: Hold) -> Result<Settle, String> {
     let sample = |machine: &Machine| machine.document.firmware.render.sample(machine);
     let start = machine.instructions();
+    let budget_start = machine.progress();
     let mut tally = GateTally::default();
     let first = sample(machine)?;
     tally.add(&first);
@@ -383,18 +397,18 @@ pub fn settled_key(machine: &mut Machine, key: Press, pulse: KeyPulse, budget: u
             break;
         }
         machine.require_running()?;
-        let spent = machine.instructions() - start;
-        if spent >= budget {
+        machine.require_presentations()?;
+        let Some(left) = machine.left(budget, budget_start) else {
             let last = latest.unwrap_or_else(|| first.clone());
             return Ok(Settle {
                 status: SettleStatus::PriorRenderPending,
-                prior_instructions: spent,
+                prior_instructions: machine.instructions() - start,
                 key_instructions: 0,
                 settle_instructions: 0,
                 gate: Some(GateReport { tally, first, last }),
             });
-        }
-        machine.run((budget - spent).min(CHUNK));
+        };
+        machine.run(left.min(CHUNK));
         let next = sample(machine)?;
         tally.add(&next);
         latest = Some(next);
@@ -402,15 +416,17 @@ pub fn settled_key(machine: &mut Machine, key: Press, pulse: KeyPulse, budget: u
     let before = latest.as_ref().unwrap_or(&first).probe;
     let prior = machine.instructions() - start;
     let old_frame = machine.frame()?;
-    let key_start = machine.instructions();
+    let key_start = machine.progress();
     machine.press_latched(key, pulse)?;
-    let settle_start = machine.instructions();
+    let settle_start = machine.progress();
+    let budget_start = past_key(budget_start, key_start, settle_start);
     let mut requested = None;
     let mut tally = GateTally::default();
     let mut first: Option<GateSample> = None;
     let mut latest: Option<GateSample> = None;
     let status = loop {
         machine.require_running()?;
+        machine.require_presentations()?;
         let sampled = sample(machine)?;
         tally.add(&sampled);
         let after = sampled.probe;
@@ -437,17 +453,16 @@ pub fn settled_key(machine: &mut Machine, key: Press, pulse: KeyPulse, budget: u
         if consumed && new_work && after.drained && after.consumer_finished() && machine.frame()? != old_frame {
             break SettleStatus::PacketConsumed;
         }
-        let spent = prior + machine.instructions() - settle_start;
-        if spent >= budget {
+        let Some(left) = machine.left(budget, budget_start) else {
             break SettleStatus::BudgetExhausted;
-        }
-        machine.run((budget - spent).min(CHUNK));
+        };
+        machine.run(left.min(CHUNK));
     };
     Ok(Settle {
         status,
         prior_instructions: prior,
-        key_instructions: settle_start - key_start,
-        settle_instructions: machine.instructions() - settle_start,
+        key_instructions: settle_start.instructions - key_start.instructions,
+        settle_instructions: machine.instructions() - settle_start.instructions,
         gate: match (status, first) {
             (SettleStatus::BudgetExhausted, Some(first)) => {
                 let last = latest.unwrap_or_else(|| first.clone());
@@ -467,10 +482,11 @@ enum PendingPhase {
 pub struct PendingSettle {
     key: Press,
     pulse: KeyPulse,
-    budget: u64,
+    budget: Hold,
     start: u64,
-    key_start: u64,
-    settle_start: u64,
+    budget_start: Spent,
+    key_start: Spent,
+    settle_start: Spent,
     prior: u64,
     before: Option<Probe>,
     old_frame: Option<Vec<u8>>,
@@ -483,11 +499,12 @@ pub struct PendingSettle {
 }
 
 impl PendingSettle {
-    pub fn begin(machine: &Machine, key: Press, pulse: KeyPulse, budget: u64) -> Result<Self, String> {
+    pub fn begin(machine: &Machine, key: Press, pulse: KeyPulse, budget: Hold) -> Result<Self, String> {
         if matches!(key, Press::Dial(_)) {
             return Err("trace-paused keys do not support dial phases".into());
         }
-        Ok(Self { key, pulse, budget, start: machine.instructions(), key_start: 0, settle_start: 0,
+        let start = machine.progress();
+        Ok(Self { key, pulse, budget, start: start.instructions, budget_start: start, key_start: start, settle_start: start,
             prior: 0, before: None, old_frame: None, requested: None, phase: PendingPhase::Prior,
             chunk_end: None, tally: GateTally::default(), first: None, latest: None })
     }
@@ -497,7 +514,8 @@ impl PendingSettle {
             machine.require_running()?;
             if let PendingPhase::Input(input) = &mut self.phase {
                 if !machine.continue_pending_press(input)? { return Ok(None); }
-                self.settle_start = machine.instructions();
+                self.settle_start = machine.progress();
+                self.budget_start = past_key(self.budget_start, self.key_start, self.settle_start);
                 self.phase = PendingPhase::After;
                 self.tally = GateTally::default();
                 self.first = None;
@@ -513,18 +531,17 @@ impl PendingSettle {
             let probe = sampled.probe;
             self.tally.add(&sampled);
             if self.first.is_none() { self.first = Some(sampled); } else { self.latest = Some(sampled); }
-            let (spent, status) = match self.phase {
+            let status = match self.phase {
                 PendingPhase::Prior => {
-                    let spent = machine.instructions() - self.start;
                     if probe.drained && probe.consumer_finished() {
                         self.before = Some(probe);
-                        self.prior = spent;
+                        self.prior = machine.instructions() - self.start;
                         self.old_frame = machine.frame()?;
-                        self.key_start = machine.instructions();
+                        self.key_start = machine.progress();
                         self.phase = PendingPhase::Input(machine.start_pending_press(self.key, self.pulse)?);
                         continue;
                     }
-                    (spent, SettleStatus::PriorRenderPending)
+                    SettleStatus::PriorRenderPending
                 }
                 PendingPhase::After => {
                     let before = self.before.ok_or("settle prior boundary is absent")?;
@@ -541,12 +558,12 @@ impl PendingSettle {
                     if consumed && new_work && probe.drained && probe.consumer_finished() && machine.frame()? != self.old_frame {
                         return Ok(Some(self.result(machine, SettleStatus::PacketConsumed, false)?));
                     }
-                    (self.prior + machine.instructions() - self.settle_start, SettleStatus::BudgetExhausted)
+                    SettleStatus::BudgetExhausted
                 }
                 PendingPhase::Input(_) => return Err("input continuation phase did not finish".into()),
             };
-            if spent >= self.budget { return Ok(Some(self.result(machine, status, true)?)); }
-            self.chunk_end = Some(machine.instructions() + (self.budget - spent).min(CHUNK));
+            let Some(left) = machine.left(self.budget, self.budget_start) else { return Ok(Some(self.result(machine, status, true)?)); };
+            self.chunk_end = Some(machine.instructions() + left.min(CHUNK));
         }
     }
 
@@ -559,8 +576,8 @@ impl PendingSettle {
         } else { None };
         Ok(Settle { status,
             prior_instructions: if prior_only { machine.instructions() - self.start } else { self.prior },
-            key_instructions: if prior_only { 0 } else { self.settle_start - self.key_start },
-            settle_instructions: if prior_only { 0 } else { machine.instructions() - self.settle_start }, gate })
+            key_instructions: if prior_only { 0 } else { self.settle_start.instructions - self.key_start.instructions },
+            settle_instructions: if prior_only { 0 } else { machine.instructions() - self.settle_start.instructions }, gate })
     }
 }
 
@@ -618,6 +635,13 @@ mod tests {
                 ..GateTally::default()
             }
         );
+    }
+
+    #[test]
+    fn a_settle_budget_skips_the_key_phase_in_both_units() {
+        let moved = past_key(Spent { instructions: 100, ticks: 10 }, Spent { instructions: 150, ticks: 30 },
+            Spent { instructions: 400, ticks: 130 });
+        assert_eq!(moved, Spent { instructions: 350, ticks: 110 });
     }
 
     #[test]

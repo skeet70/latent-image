@@ -133,6 +133,10 @@ path = "src/scanout_pair.rs"
 name = "fujimod-xm1-image-cadence"
 path = "src/image_cadence.rs"
 
+[[bin]]
+name = "fujimod-xm1-device-stores"
+path = "src/device_stores_main.rs"
+
 # Compiles the schema-4 loader-prefix observer against an engine carrying
 # build-support/fujimod-scoped-watch.patch.
 [features]
@@ -153,6 +157,7 @@ fujimod-emulator-exr2-isp-output = { path = "../fujimod/crates/emulator-exr2-isp
 fujimod-emulator-exr2-isp-statistics = { path = "../fujimod/crates/emulator-exr2-isp-statistics" }
 fujimod-emulator-exr2-board = { path = "../fujimod/crates/emulator-exr2-board" }
 fujimod-emulator-exr2-plan = { path = "../fujimod/crates/emulator-exr2-plan" }
+fujimod-emulator-exr2-serial = { path = "../fujimod/crates/emulator-exr2-serial" }
 fujimod-emulator-models = { path = "../fujimod/crates/emulator-models" }
 fujimod-recording = { path = "../fujimod/crates/recording" }
 ciborium = "0.2"

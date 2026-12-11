@@ -1,14 +1,20 @@
 {-# LANGUAGE OverloadedStrings #-}
 -- | Admission of an input DAT against a reference, on synthetic containers whose section tables
--- place every component in its own 128 KiB window, and the RAM-dump code comparison.
+-- place every component in its own 128 KiB window, the bank record checks at the layout's
+-- reservation, and the RAM-dump code comparison.
 module Main where
 
+import Control.Exception (IOException, try)
 import Control.Monad (unless)
 import Data.Bits (complement)
 import qualified Data.ByteString as B
+import qualified Data.ByteString.Char8 as BC
+import Data.Maybe (isNothing)
 import Data.Word (Word32)
+import Numeric (showHex)
 import qualified FujiAF.UpdateContainer as U
 import qualified Replacement.FixedImage.Layout as L
+import qualified Replacement.FixedImage.Record as R
 import RecoveryFirmware (Firmware, readFirmware)
 import SdRamImage
 import System.Environment (getEnv)
@@ -68,7 +74,7 @@ main = do
   resource <- admitted "resource-2.DAT" (flip' 0xc0010 media)
   expect "a resource-2 difference is refused" (changed resource == Left (MediaOutsideComponents 0xc0010))
   plain <- admitted "plain.DAT" (flip' 0x1a0004 (flip' 0x160010 media))
-  expect "a plain-image difference is refused beside an admitted one" (changed plain == Left (MediaOutsideComponents 0x1a0004))
+  expect "a plain-image difference is admitted beside an image difference" (changed plain == Right [Image4,PlainImageWindow])
   table <- admitted "table.DAT" (flip' 0x140300 media)
   expect "a section-table difference is refused" (changed table == Left (MediaOutsideComponents 0x140300))
   config <- admitted "config.DAT" (flip' 0x100 media)
@@ -77,8 +83,30 @@ main = do
   expect "a difference after the bank window is refused" (changed beyond == Left (MediaOutsideComponents 0xa60000))
   identity <- admitInput reference <$> load directory "identity.DAT" (put 0x10 (B.singleton 1) (container media))
   expect "a container identity difference is refused" (changed identity == Left (ContainerHeaderDiffers 0x10))
+  bankRecords
   codeComparison
   putStrLn "sd-ram-image tests passed"
+
+-- | A 256-byte body under a record header in an otherwise erased window.
+bankRecords :: IO ()
+bankRecords = do
+  let body = B.pack (map fromIntegral [0 .. 255 :: Int])
+      size = L.headerBytes + fromIntegral (B.length body)
+      record base end bytes = B.concat (map U.putWord32 [L.recordMagic, base, size, R.crc32 bytes, 7, base + size, end, 0]) <> bytes
+      erased = B.replicate 4096 0xff
+      accepted = record L.imageBase L.imageLimit body
+      refused name window = do
+        result <- try (bankRecord window) :: IO (Either IOException (Maybe BankRecord))
+        expect name (either (const True) (const False) result)
+  found <- bankRecord (accepted <> erased)
+  expect "a record at the layout's base with BSS to its limit is read"
+    (fmap bankLoad found == Just L.imageBase && fmap bankBssEnd found == Just L.imageLimit && fmap bankLength found == Just size)
+  none <- bankRecord erased
+  expect "an erased window holds no record" (isNothing none)
+  refused "a record loading at the superseded base 0xa9b880 is refused" (record 0xa9b880 (0xa9b880 + size) body <> erased)
+  refused "BSS past the layout's limit is refused" (record L.imageBase (L.imageLimit + 4) body <> erased)
+  refused "a body that differs from its CRC is refused" (B.init accepted <> B.singleton 0 <> erased)
+  refused "a byte after the record is refused" (accepted <> B.singleton 0 <> erased)
 
 -- | An image with a bank record of 0x40 bytes at `imageBase` and two decomp function rows.
 codeComparison :: IO ()
@@ -89,11 +117,26 @@ codeComparison = do
       rows = "sym\tx\ny\nrange\tmain\tstream-0016025c\t0x00001000\t0\t16\t00\tFUN_00001000\nrange\tkernel0\tkernel0\t0x00002000\t0\t8\t00\tFUN_00002000\n"
   functions <- either (ioError . userError) pure (parseFunctionRanges rows)
   expect "function rows parse with address, size and name" (functions == [CodeRange 0x1000 16 "FUN_00001000", CodeRange 0x2000 8 "FUN_00002000"])
-  expect "the image's bank record is a code range" (bankCodeRange image == Just (CodeRange L.imageBase 0x40 "bank record"))
-  let ranges = functions ++ maybe [] pure (bankCodeRange image)
+  expect "the image's bank record is a code range" (bankCodeRange image [] == Just (CodeRange L.imageBase 0x40 "bank record"))
+  let ranges = functions ++ maybe [] pure (bankCodeRange image [])
       compared ram = map (\d -> (rangeName (differingRange d), differingBytes d)) <$> codeDifferences ranges image ram
   expect "data and BSS writes outside code ranges leave code intact" (compared (flip' 0x1010 (flip' (at 0x40) image)) == Right [])
   expect "a rewritten function byte is reported" (compared (flip' 0x2007 (flip' 0x1003 image)) == Right [("FUN_00001000",1),("FUN_00002000",1)])
   expect "a rewritten bank byte is reported" (compared (flip' (at 0x20) image) == Right [("bank record",1)])
   expect "a dump of another length is refused" (either (const True) (const False) (codeDifferences ranges image (B.take 0x1000 image)))
   expect "a range past the image is refused" (either (const True) (const False) (codeDifferences [CodeRange 0xaffff8 16 "past"] image image))
+  let hex8 offset = let digits = showHex (L.imageBase + offset) "" in BC.pack (replicate (8 - length digits) '0' ++ digits)
+      sections = B.concat
+        [ "Section Headers:\n  [Nr] Name              Type            Address  Off    Size   ES Flg Lk Inf Al\n"
+        , "  [ 0]                   NULL            00000000 000000 000000 00      0   0  0\n"
+        , "  [ 1] .text             PROGBITS        ", hex8 0x20, " 05a420 000010 00  AX  0   0  4\n"
+        , "  [ 2] .data             PROGBITS        ", hex8 0x30, " 05a430 000010 00  WA  0   0  8\n"
+        , "  [ 3] .bss              NOBITS          ", hex8 0x40, " 05a440 000010 00 WAR  0   0  8\n"
+        , "  [ 4] .rel.data         REL             00000000 05a450 000008 08   I  5   2  4\n" ]
+  writable <- either (ioError . userError) pure (parseWritableSections sections)
+  expect "writable sections are read from llvm-readelf -S text" (writable == [L.imageBase + 0x30, L.imageBase + 0x40])
+  let bounded = maybe [] pure (bankCodeRange image writable)
+      boundedDifferences ram = map differingBytes <$> codeDifferences bounded image ram
+  expect "the bank range ends at its first writable section" (bounded == [CodeRange L.imageBase 0x30 "bank record"])
+  expect "a .data write inside the record is not a code difference" (boundedDifferences (flip' (at 0x34) image) == Right [])
+  expect "a .text write is" (boundedDifferences (flip' (at 0x24) image) == Right [1])
