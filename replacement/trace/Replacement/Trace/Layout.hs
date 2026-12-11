@@ -4,7 +4,7 @@ module Replacement.Trace.Layout
   , keepCapacity, wrapCapacity, counterCapacity, serviceBase, ownedBase, scanoutCommitCounter
   , statusOffset, statusStride, panicOffset, panicStride, coreOffset, coreStride, headBytes
   , keepOffset, wrapOffset, counterOffset, censusOffset, censusBits, censusWords, censusSecondBase, censusModalBase, uncachedAlias
-  , exceptionOffset, exceptionStride, marksOffset, markStride, handlerStackBytes, handlerAlertBytes, handlerStopBytes
+  , exceptionOffset, exceptionStride, marksOffset, markStride, handlerStackBytes, handlerAlertBytes
   , refusalCountsOffset, refusalOffset, refusalSlots, refusalStride, refusalBudget, refusalRegionBytes
   , siteBudget
   , Header (..), Status (..), PanicRecord (..), ExceptionRecord (..), StackMark (..), Record (..), RefusalCounts (..)
@@ -75,17 +75,16 @@ exceptionStride = 0x40
 
 -- | Stack marks (`mark` in lib.rs), 16 bytes each: core 0's and core 1's IRQ handler stacks, task
 -- 43's stack, the menu engine's.
-marksOffset, markStride, handlerStackBytes, handlerAlertBytes, handlerStopBytes :: Int
+marksOffset, markStride, handlerStackBytes, handlerAlertBytes :: Int
 marksOffset = 0x68b0
 markStride = 0x10
--- | `[0x70001000, 0x70002000)` per core.
+-- | `[0x70001000, 0x70002000)` per core, painted below the saved-SP word at 0x70001ffc:
+-- `painted_use` (lib.rs) reads 4 when untouched and this, the area's size, once a nest has
+-- overwritten the bottom word; a handler mark of it stops the session at once.
 handlerStackBytes = 0x1000
 -- | Deeper than any run: a handler mark above this at any read is UNEXPECTED (finish the read,
 -- full plan once, then end the session).
 handlerAlertBytes = 3072
--- | The painted area `[0x70001000, 0x70001ffc)` used whole: a handler mark at or beyond this
--- stops the session at once (core 0: beyond the analysed bound; below lie its FIQ and SYS stacks).
-handlerStopBytes = 4092
 
 data StackMark = StackMark { markUsed, markScans, markClock, markState :: Word32 } deriving (Eq, Show)
 

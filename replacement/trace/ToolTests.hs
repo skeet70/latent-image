@@ -71,7 +71,6 @@ contentWith lastEnd trace w = B.take (windowBytes w) (B.drop offset region)
       LogHeader -> (logStoreAddress, C.pack "syslog Ver 2.3" <> B.replicate 14 0 <> B.pack [0xfc, 0x1f, 0x33, 0x03] <> B.replicate 20 0)
       Tick -> (tickAddress, le32 1234)
       LogSlots -> (logStoreAddress + 0x34, B.replicate 16 7 <> B.replicate (logStoreBytes - 0x34 - 16) 0)
-      ModeStack _ -> (windowAddress w, B.replicate (windowBytes w) 0xd5)
       StrobeState -> (windowAddress w, le32 0x00010009)
       Task1StackLow -> (task1StackLowAddress, staleStack)
       AutoPowerOff _ -> (windowAddress w, B.replicate (windowBytes w) 0)
@@ -208,18 +207,13 @@ main = do
   header <- either fail pure (planWindows PlanMinimal symbols)
   let roles = map windowRole full
       firstOf role = length (takeWhile (/= role) roles)
-  check "the full plan is 948 windows and the minimal plan 180" (length full == 948 && length header == 180)
-  check "the plan reads stock's strobe charger state at every stop, before the FIQ and SYS regions"
+  check "the full plan is 942 windows and the minimal plan 174" (length full == 942 && length header == 174)
+  check "the plan reads stock's strobe charger state at every stop, as the minimal plan's last window, in every plan and resume plan"
     ([(windowAddress w, windowBytes w) | w <- header, windowRole w == StrobeState] == [(0x0096b56c, 4)]
-      && [windowRole w | w <- take 1 (drop (length header - 7) header)] == [StrobeState]
+      && [windowRole w | w <- drop (length header - 1) header] == [StrobeState]
       && either (const False) (any ((== StrobeState) . windowRole)) (resumePlan (length full - 1) full))
-  check "core 0's FIQ and SYS stack regions are read whole after the minimal plan's other windows, in every plan and resume plan"
-    (let modeWindows ws = [(windowRole w, windowAddress w, windowBytes w) | w <- ws, case windowRole w of ModeStack _ -> True; _ -> False]
-         expectedRows = [ (ModeStack "FIQ", 0x70000e00, 248), (ModeStack "FIQ", 0x70000ef8, 248), (ModeStack "FIQ", 0x70000ff0, 16)
-                        , (ModeStack "SYS", 0x70000c00, 248), (ModeStack "SYS", 0x70000cf8, 248), (ModeStack "SYS", 0x70000df0, 16) ]
-     in modeWindows header == expectedRows && modeWindows full == expectedRows
-          && [(windowRole w, windowAddress w, windowBytes w) | w <- drop (length header - 6) header] == expectedRows
-          && either (const False) ((== expectedRows) . modeWindows) (resumePlan (length full - 1) full))
+  check "every window lies in read-ram's DRAM grant, [0, 0x20000000) or [0x40000000, 0x60000000)"
+    (all (\w -> let end = toInteger (windowAddress w) + toInteger (windowBytes w) in end <= 0x20000000 || (windowAddress w >= 0x40000000 && end <= 0x60000000)) full)
   check "each core's display-interrupt counter (index 389) is read next to each live-view read, the second read a word earlier"
     ([(windowRole w, windowAddress w, windowBytes w) | w <- full, case windowRole w of ScanoutCommits _ _ -> True; _ -> False]
       == [ (ScanoutCommits 0 0, 0x40bf2f54, 4), (ScanoutCommits 0 1, 0x40bf5f54, 4), (ScanoutCommits 1 0, 0x40bf2f50, 8), (ScanoutCommits 1 1, 0x40bf5f50, 8) ]
@@ -257,14 +251,14 @@ main = do
   check "the rendered plan parses back to the same windows"
     (parsePlan (renderPlan full) == Right [(windowIndex w, windowAddress w, windowBytes w, windowPurpose w) | w <- full])
   check "the decoder matches a plan only against its own symbols"
-    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 180
+    (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 174
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
-  -- An older plan: the minimal plan without the windows added since (the strobe state and the FIQ
-  -- and SYS regions), renumbered as an earlier tool wrote it.
-  let olderPlan = zipWith (\i w -> w { windowIndex = i }) [0 ..] [w | w <- header, windowRole w /= StrobeState, case windowRole w of ModeStack _ -> False; _ -> True]
+  -- An older plan: the minimal plan without the window added since (the strobe state), renumbered
+  -- as an earlier tool wrote it.
+  let olderPlan = zipWith (\i w -> w { windowIndex = i }) [0 ..] [w | w <- header, windowRole w /= StrobeState]
   check "an older plan whose windows are all the generated plan's, in order, matches the smallest such plan with the others left out"
     (fmap (\m -> (length (matchFull m), map windowIndex (matchGiven m), matchResumeFrom m)) (matchPlan symbols (renderPlan olderPlan))
-        == Right (180, [windowIndex w | w <- header, windowRole w /= StrobeState, case windowRole w of ModeStack _ -> False; _ -> True], Nothing)
+        == Right (174, [windowIndex w | w <- header, windowRole w /= StrobeState], Nothing)
       && isLeft (matchPlan symbols (renderPlan (reverse (take 2 olderPlan)))))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
@@ -408,7 +402,7 @@ main = do
   haltedFull <- either fail pure (planWindows PlanFull haltedSymbols)
   haltedMinimal <- either fail pure (planWindows PlanMinimal haltedSymbols)
   check "the minimal plan reads the terminal word and mark, when the image has them, ahead of the halt records"
-    (length haltedMinimal == 182
+    (length haltedMinimal == 176
       && [(windowRole w, windowAddress w, windowBytes w) | w <- take 3 (drop 16 haltedMinimal)]
            == [(HaltRecord "rb_unit_terminal", 0x00be0000, 4), (HaltRecord "rb_unit_terminal_mark", 0x00be0004, 8), (HaltRecord "rb_unit_halt_record", 0x00bdf8c0, 0x18)])
   capturePass (scratch </> "unit-halt") 0 haltedFull withHalt (const True)
@@ -728,35 +722,26 @@ main = do
       && either (const False) null (sameStopChanges ["0x0385"] [(0, "held"), (1, "held")] (json twoReads))
       && either (const False) (any (\u -> field "what" u == String "same-stop") . checkUnexpected)
            (checkGuards (sameStop (withRanges (10, 14) (12, 30))) (withRanges (10, 14) (12, 30)) (json twoReads)))
-  -- Core 0's FIQ stack region with one byte changed at the second stop (0x70000e02).
-  let fiqChanged w
-        | windowRole w == ModeStack "FIQ" && windowAddress w == 0x70000e00 = B.pack [0xd5, 0xd5, 0x00] <> B.replicate (windowBytes w - 3) 0xd5
-        | otherwise = contentWith 0x1500 quietBody w
-      modeOf d = [(field "region" r, field "changed" r) | r <- array (field "regions" (field "mode_stacks" (json d)))]
-  modeChanged <- decodeStops "mode-stack-changed" symbols full [contentWith 0x1500 quietBody, fiqChanged]
   check "each stop names the charge label from stock's strobe state halfword (9: charge not done) and its counters' read clock"
     ([(field "strobe_state" st, field "charge_label" st, field "counters_clock_ns" st) | st <- array (field "stops" (json twoEqual))]
-        == replicate 2 (Number 9, String "charge-not-done", Number 99))
-  check "core 0's FIQ and SYS stack regions unchanged since the first read pass"
-    (not (decodedUnexpected twoEqual) && not (decodedStopNow twoEqual) && modeOf twoEqual == [(String "FIQ", Bool False), (String "SYS", Bool False)]
-      && not (any (\a -> "stack region" `isInfixOf` show a) (array (field "alerts" (json twoEqual)))))
-  check "one changed byte in core 0's FIQ stack region is UNEXPECTED, stops the session now and raises an alert naming the region"
-    (decodedUnexpected modeChanged && decodedStopNow modeChanged && modeOf modeChanged == [(String "FIQ", Bool True), (String "SYS", Bool False)]
-      && [ () | String a <- array (field "alerts" (json modeChanged))
-              , "core 0's FIQ stack region [0x70000e00, 0x70001000) changed since its first read at stop 0, 1 byte(s), first at 0x70000e02" `isInfixOf` show a ] == [()])
-  -- Core 0's handler mark at the two tiers' boundaries: up to 3,072 B nothing; 3,073 .. 4,091 B
-  -- UNEXPECTED (finish the read, full plan once, end the session); from 4,092 B stop now.
-  handlerRuns <- forM [3072, 3073, 4091, 4092] $ \used ->
+        == replicate 2 (Number 9, String "charge-not-done", Number 99)
+      && not (decodedUnexpected twoEqual) && not (decodedStopNow twoEqual))
+  -- Core 0's handler mark at the two tiers' boundaries. C1's painted_use (lib.rs) over the area
+  -- [0x70001000, 0x70002000), painted to the saved-SP word at 0x70001ffc, reads 4 untouched, 4,092
+  -- with only the bottom word still painted, and the area's 4,096 once a nest overwrote that word:
+  -- up to 3,072 B nothing; 3,073 .. 4,095 B UNEXPECTED (finish the read, full plan once, end the
+  -- session); 4,096 B, the full-area mark, stops the session now.
+  handlerRuns <- forM [3072, 3073, 4092, 4096] $ \used ->
     (,) used <$> decodeBytes ("handler-mark-" ++ show used) (contentWith 0x1500 (setWord 0x68b0 used quietBody)) (const True)
   let handlerAlerts d = [a | String a <- array (field "alerts" (json d)), "handler mark" `isInfixOf` show a]
       tierOf (used, d) = (used, decodedUnexpected d, decodedStopNow d, length (handlerAlerts d))
-  check "a core 0 handler mark of 3,072 B is no event, 3,073 and 4,091 B are UNEXPECTED without stopping now, 4,092 B stops the session now"
-    (map tierOf handlerRuns == [(3072, False, False, 0), (3073, True, False, 1), (4091, True, False, 1), (4092, True, True, 1)])
-  check "the UNEXPECTED tier's alert says deeper than any run, inside the analysed bound; the stop tier's says stop now"
+  check "a core 0 handler mark of 3,072 B is no event, 3,073 and 4,092 B are UNEXPECTED without stopping now, the full-area 4,096 B stops the session now"
+    (map tierOf handlerRuns == [(3072, False, False, 0), (3073, True, False, 1), (4092, True, False, 1), (4096, True, True, 1)])
+  check "the UNEXPECTED tier's alert says deeper than any run, inside the analysed bound; the full-area mark's says stop now"
     (map (map T.unpack . handlerAlerts . snd) (drop 1 handlerRuns)
-       == [ ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-3073") ++ "): core 0's handler mark 3073 B, above 3072 B and below 4092 B: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
-          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-4091") ++ "): core 0's handler mark 4091 B, above 3072 B and below 4092 B: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
-          , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-4092") ++ "): core 0's handler mark 4092 B is at or beyond the 4092 B painted area [0x70001000, 0x70001ffc); stop the session now (battery removal)"] ])
+       == [ ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-3073") ++ "): core 0's handler mark 3073 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
+          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-4092") ++ "): core 0's handler mark 4092 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
+          , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-4096") ++ "): core 0's handler mark 4096 B is the whole 4096 B area [0x70001000, 0x70002000): a nest reached its bottom; stop the session now (battery removal)"] ])
 
   -- The charger guard 0x0396 (counter 434) between reads of one route: idle (boot: 2 refusals, from
   -- 0x6b6430 and 0x6b6234 with descriptor 0x7cbc28), PLAY sequences, keyless holds. Each read is
@@ -988,7 +973,7 @@ main = do
     (usedOf bj == map Number [3200, 0, 0x900, 0x180] && usedOf (json emulator) == map Number [1000, 0, 0, 0]
       && map (field "painted") (stacks bj) == [Bool True, Bool False, Bool True, Bool True]
       && decodedUnexpected body && not (decodedStopNow body)
-      && any (\a -> "core 0's handler mark 3200 B, above 3072 B and below 4092 B: deeper than any run, inside the analysed bound" `isInfixOf` show a) (array (field "alerts" bj))
+      && any (\a -> "core 0's handler mark 3200 B, above 3072 B and below the 4096 B area: deeper than any run, inside the analysed bound" `isInfixOf` show a) (array (field "alerts" bj))
       && null (array (field "alerts" (json emulator))))
 
   -- A capture that stops early: named windows missing, what was read still decodes.
