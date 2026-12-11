@@ -4,7 +4,7 @@
 module Main (main) where
 
 import Control.Monad (forM, forM_, unless, when)
-import Data.Aeson (Value (..), eitherDecodeStrict', encode, toJSON)
+import Data.Aeson (Value (..), eitherDecodeStrict', encode, object, toJSON, (.=))
 import qualified Data.Aeson.Key as K
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString as B
@@ -15,6 +15,7 @@ import Data.Either (isLeft)
 import Data.IORef
 import Data.List (isInfixOf, isPrefixOf, isSuffixOf, nub, sort, sortOn)
 import qualified Data.Map.Strict as M
+import qualified Data.Text as T
 import qualified Data.Vector as V
 import Data.Word (Word32)
 import qualified Emulation.Sha256 as S
@@ -258,6 +259,13 @@ main = do
   check "the decoder matches a plan only against its own symbols"
     (fmap (length . matchGiven) (matchPlan symbols (renderPlan header)) == Right 180
       && isLeft (matchPlan (parsed [(if n == "rb_heap_halt_record" then a + 4 else a, s, n) | (a, s, n) <- imageSymbols]) (renderPlan full)))
+  -- An older plan: the minimal plan without the windows added since (the strobe state and the FIQ
+  -- and SYS regions), renumbered as an earlier tool wrote it.
+  let olderPlan = zipWith (\i w -> w { windowIndex = i }) [0 ..] [w | w <- header, windowRole w /= StrobeState, case windowRole w of ModeStack _ -> False; _ -> True]
+  check "an older plan whose windows are all the generated plan's, in order, matches the smallest such plan with the others left out"
+    (fmap (\m -> (length (matchFull m), map windowIndex (matchGiven m), matchResumeFrom m)) (matchPlan symbols (renderPlan olderPlan))
+        == Right (180, [windowIndex w | w <- header, windowRole w /= StrobeState, case windowRole w of ModeStack _ -> False; _ -> True], Nothing)
+      && isLeft (matchPlan symbols (renderPlan (reverse (take 2 olderPlan)))))
   let refuses rows = isLeft (planWindows PlanFull (parsed rows))
   check "a trace symbol of another size is refused" (refuses [(a, if n == "XM1_TRACE" then 0x6000 else s, n) | (a, s, n) <- imageSymbols])
   check "a missing halt record is refused" (refuses (filter (\(_, _, n) -> n /= "rb_heap_halt_record") imageSymbols))
@@ -625,7 +633,7 @@ main = do
   expected <- either fail pure (expectFrom "route-a" "menu" bj)
   let siteRows e = [(siteCore s, siteName s, siteExceptions s, siteCount s) | s <- expectedSites e]
       checked e d = either (const Nothing) Just (checkGuards [] e (json d))
-      noCheck = GuardCheck [] [] [] [] []
+      noCheck = GuardCheck [] [] [] [] [] []
       unexpectedOf e d = maybe [] checkUnexpected (checked e d)
       what v = map (`field` v) ["what", "core", "site", "count", "dropped"]
   check "expect lists every refusal site that fired, per core, with its count"
@@ -705,33 +713,141 @@ main = do
           && [map (`field` k) ["site", "records", "count"] | k <- array (field "kept_records" (field "expected_guards" out)), field "site" k == String "0x0385"]
                == [[String "0x0385", Number 4, Number 12]])
   -- Two reads of one stop with no key between: the second capture's guard counter 416 (site
-  -- 0x0385) one higher, or equal.
-  let guardCounted n = setWord (0x2940 + 4 * 416) n bodyTrace
-  twoReads <- decodeStops "same-stop-increase" symbols full [contentWith 0x1500 bodyTrace, contentWith 0x1500 (guardCounted 13)]
-  twoEqual <- decodeStops "same-stop-equal" symbols full [contentWith 0x1500 bodyTrace, contentWith 0x1500 bodyTrace]
+  -- 0x0385) one higher, or equal. Core 0's handler mark is 2,288 B (as in the emulator's runs), so
+  -- nothing else in these reads is UNEXPECTED.
+  let quietBody = setWord 0x68b0 2288 bodyTrace
+      guardCounted n = setWord (0x2940 + 4 * 416) n quietBody
+      sameStop e = [(0, e), (1, e)]
+  twoReads <- decodeStops "same-stop-increase" symbols full [contentWith 0x1500 quietBody, contentWith 0x1500 (guardCounted 13)]
+  twoEqual <- decodeStops "same-stop-equal" symbols full [contentWith 0x1500 quietBody, contentWith 0x1500 quietBody]
   check "a guard count that grows between two reads of one stop with no key between is UNEXPECTED whatever its range allows"
-    (map (\u -> map (`field` u) ["what", "site", "core", "first_count", "second_count"]) (either (const []) id (sameStopChanges [(0, "held"), (1, "held")] (json twoReads)))
+    (map (\u -> map (`field` u) ["what", "site", "core", "first_count", "second_count"]) (either (const []) id (sameStopChanges [] [(0, "held"), (1, "held")] (json twoReads)))
         == [[String "same-stop", String "0x0385", Number 0, Number 12, Number 13]]
-      && either (const False) null (sameStopChanges [(0, "play"), (1, "held")] (json twoReads))
-      && either (const False) null (sameStopChanges [(0, "held"), (1, "held")] (json twoEqual))
+      && either (const False) null (sameStopChanges [] [(0, "play"), (1, "held")] (json twoReads))
+      && either (const False) null (sameStopChanges [] [(0, "held"), (1, "held")] (json twoEqual))
+      && either (const False) null (sameStopChanges ["0x0385"] [(0, "held"), (1, "held")] (json twoReads))
       && either (const False) (any (\u -> field "what" u == String "same-stop") . checkUnexpected)
-           (checkGuards [(0, "held"), (1, "held")] (withRanges (10, 14) (12, 30)) (json twoReads)))
+           (checkGuards (sameStop (withRanges (10, 14) (12, 30))) (withRanges (10, 14) (12, 30)) (json twoReads)))
   -- Core 0's FIQ stack region with one byte changed at the second stop (0x70000e02).
   let fiqChanged w
         | windowRole w == ModeStack "FIQ" && windowAddress w == 0x70000e00 = B.pack [0xd5, 0xd5, 0x00] <> B.replicate (windowBytes w - 3) 0xd5
-        | otherwise = contentWith 0x1500 bodyTrace w
+        | otherwise = contentWith 0x1500 quietBody w
       modeOf d = [(field "region" r, field "changed" r) | r <- array (field "regions" (field "mode_stacks" (json d)))]
-  modeChanged <- decodeStops "mode-stack-changed" symbols full [contentWith 0x1500 bodyTrace, fiqChanged]
-  check "each stop names the charge label from stock's strobe state halfword (9: charge not done)"
-    ([(field "strobe_state" st, field "charge_label" st) | st <- array (field "stops" (json twoEqual))]
-        == replicate 2 (Number 9, String "charge-not-done"))
+  modeChanged <- decodeStops "mode-stack-changed" symbols full [contentWith 0x1500 quietBody, fiqChanged]
+  check "each stop names the charge label from stock's strobe state halfword (9: charge not done) and its counters' read clock"
+    ([(field "strobe_state" st, field "charge_label" st, field "counters_clock_ns" st) | st <- array (field "stops" (json twoEqual))]
+        == replicate 2 (Number 9, String "charge-not-done", Number 99))
   check "core 0's FIQ and SYS stack regions unchanged since the first read pass"
-    (not (decodedUnexpected twoEqual) && modeOf twoEqual == [(String "FIQ", Bool False), (String "SYS", Bool False)]
+    (not (decodedUnexpected twoEqual) && not (decodedStopNow twoEqual) && modeOf twoEqual == [(String "FIQ", Bool False), (String "SYS", Bool False)]
       && not (any (\a -> "stack region" `isInfixOf` show a) (array (field "alerts" (json twoEqual)))))
-  check "one changed byte in core 0's FIQ stack region is UNEXPECTED and raises an alert naming the region"
-    (decodedUnexpected modeChanged && modeOf modeChanged == [(String "FIQ", Bool True), (String "SYS", Bool False)]
+  check "one changed byte in core 0's FIQ stack region is UNEXPECTED, stops the session now and raises an alert naming the region"
+    (decodedUnexpected modeChanged && decodedStopNow modeChanged && modeOf modeChanged == [(String "FIQ", Bool True), (String "SYS", Bool False)]
       && [ () | String a <- array (field "alerts" (json modeChanged))
               , "core 0's FIQ stack region [0x70000e00, 0x70001000) changed since its first read at stop 0, 1 byte(s), first at 0x70000e02" `isInfixOf` show a ] == [()])
+  -- Core 0's handler mark at the two tiers' boundaries: up to 3,072 B nothing; 3,073 .. 4,091 B
+  -- UNEXPECTED (finish the read, full plan once, end the session); from 4,092 B stop now.
+  handlerRuns <- forM [3072, 3073, 4091, 4092] $ \used ->
+    (,) used <$> decodeBytes ("handler-mark-" ++ show used) (contentWith 0x1500 (setWord 0x68b0 used quietBody)) (const True)
+  let handlerAlerts d = [a | String a <- array (field "alerts" (json d)), "handler mark" `isInfixOf` show a]
+      tierOf (used, d) = (used, decodedUnexpected d, decodedStopNow d, length (handlerAlerts d))
+  check "a core 0 handler mark of 3,072 B is no event, 3,073 and 4,091 B are UNEXPECTED without stopping now, 4,092 B stops the session now"
+    (map tierOf handlerRuns == [(3072, False, False, 0), (3073, True, False, 1), (4091, True, False, 1), (4092, True, True, 1)])
+  check "the UNEXPECTED tier's alert says deeper than any run, inside the analysed bound; the stop tier's says stop now"
+    (map (map T.unpack . handlerAlerts . snd) (drop 1 handlerRuns)
+       == [ ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-3073") ++ "): core 0's handler mark 3073 B, above 3072 B and below 4092 B: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
+          , ["UNEXPECTED at stop 0 (" ++ (scratch </> "handler-mark-4091") ++ "): core 0's handler mark 4091 B, above 3072 B and below 4092 B: deeper than any run, inside the analysed bound; finish the read, full plan once, then end the session"]
+          , ["HANDLER STACK at stop 0 (" ++ (scratch </> "handler-mark-4092") ++ "): core 0's handler mark 4092 B is at or beyond the 4092 B painted area [0x70001000, 0x70001ffc); stop the session now (battery removal)"] ])
+
+  -- The charger guard 0x0396 (counter 434) between reads of one route: idle (boot: 2 refusals, from
+  -- 0x6b6430 and 0x6b6234 with descriptor 0x7cbc28), PLAY sequences, keyless holds. Each read is
+  -- (count, strobe state, counters' read clock in s); 8 = charge done, 9 and 10 = not done, 10 = a
+  -- restart waiting on the flash service's hold mask.
+  let notDoneRow = Row "0x0396" "charge-not-done" 0 3 Nothing 0 (Just (10, 1))
+      doneRow = Row "0x0396" "charge-done" 0 0 (Just (1, 120)) 1 Nothing
+      fixedCharger = [("persist-refused", 0x007cbc28), ("retained-enter", 0x006b6234), ("retained-enter", 0x006b6430)]
+      chargerEntry stop events = Expected "c1" stop [ExpectedSite 0 "0x0396" False 2 [Range "charge-done" 2 2, Range "charge-not-done" 2 2] fixedCharger]
+        Nothing 0 [("charge-done", Nothing), ("charge-not-done", Nothing)] events [doneRow, notDoneRow] [("charge-not-done", "partial: to play-2")]
+      hexText v = T.pack (hex8 v)
+      chargerRecord kind w0 w1 = object ["site" .= T.pack "0x0396", "kind" .= T.pack kind, "words" .= [hexText w0, hexText w1]]
+      bootRecords caller descriptor =
+        [ chargerRecord "retained-enter" 0x006b5b40 caller, chargerRecord "persist-refused" 0x3f50001e descriptor
+        , chargerRecord "retained-enter" 0x006b5b40 0x006b6234, chargerRecord "persist-refused" 0x3f50001e 0x007cbc28 ]
+      chargerDoc :: Bool -> [Value] -> [(Integer, Maybe Integer, Maybe Integer)] -> Value
+      chargerDoc emulated records readings = object
+        [ "budgeted_sites" .= [object ["site" .= T.pack "0x0396", "counter" .= (434 :: Int)]]
+        , "refusals" .= object
+            [ "sites" .= [object ["site" .= T.pack "0x0396", "exceptions" .= False, "cores" .= [object ["core" .= (0 :: Int), "records" .= length records, "count" .= (case readings of [] -> 0; _ -> (\(n, _, _) -> n) (last readings) :: Integer)]]]]
+            , "cores" .= [object ["core" .= (0 :: Int), "dropped" .= (0 :: Int), "records" .= records]] ]
+        , "stops" .= [ object [ "stop" .= k, "counters" .= [object ["core" .= (0 :: Int), "index" .= (434 :: Int), "value" .= n]]
+                              , "strobe_state" .= st, "charge_label" .= (st >>= \s -> if s == 8 then Just (T.pack "charge-done") else if s `elem` [9, 10] then Just (T.pack "charge-not-done") else Nothing)
+                              , "counters_clock_ns" .= ((* 1000000000) <$> seconds), "emulated_clock" .= emulated ]
+                     | (k, (n, st, seconds)) <- zip [0 :: Int ..] readings ] ]
+      route stops = zip [0 :: Int ..] [chargerEntry name events | (name, events) <- stops]
+      chargerCheckWith emulated stops readings = checkGuards (route stops) (snd (last (route stops))) (chargerDoc emulated (bootRecords 0x006b6430 0x007cbc28) readings)
+      chargerCheck = chargerCheckWith False
+      verdictsWith emulated stops readings = either (const []) (\c -> [(field "what" u, field "allowed_min" u, field "allowed_max" u) | u <- checkUnexpected c]) (chargerCheckWith emulated stops readings)
+      verdicts = verdictsWith False
+      clean stops readings = either (const False) (not . guardUnexpected) (chargerCheck stops readings)
+      interval lo hi = (String "interval", Number lo, Number hi)
+      playRoute = [("idle", 0), ("play", 1), ("half-press", 0)]
+  check "a charger row parses from expect's --row text and round-trips through the expected file with the events and the note"
+    (rowFromText "charge-not-done" "0x0396=0..3,pending=10+1" == Right notDoneRow
+      && rowFromText "charge-done" "0x0396=0..0,per=1/120,leaving=1" == Right doneRow
+      && isLeft (rowFromText "charge-done" "0x0396=3..1") && isLeft (rowFromText "charge-done" "0x0396=0..0,per=1/0")
+      && parseExpected (renderExpected [chargerEntry "play" 1]) == Right [chargerEntry "play" 1])
+  check "expect --label keeps each label's rows and note and replaces the same label's"
+    (let base = (chargerEntry "play" 1) { expectedLabels = [], expectedRows = [doneRow { rowLabel = "x" }], expectedNotes = [("x", "first")] }
+         once = either (const []) id (mergeLabelled "charge-done" [] base [])
+         twice = either (const []) id (mergeLabelled "charge-not-done" [] base { expectedRows = [notDoneRow], expectedNotes = [] } once)
+         again = either (const []) id (mergeLabelled "charge-done" [] base { expectedRows = [doneRow { rowMax = 1 }] } twice)
+     in map expectedRows twice == [[doneRow, notDoneRow]] && map expectedNotes twice == [[("charge-done", "first")]]
+          && map expectedRows again == [[notDoneRow, doneRow { rowMax = 1 }]] && map expectedEvents again == [1])
+  check "charge not done: up to 3 refusals over a PLAY sequence are in range"
+    (clean playRoute [(2, Just 9, Just 0), (5, Just 9, Just 30), (5, Just 9, Just 60)]
+      && clean playRoute [(2, Just 9, Just 0), (2, Just 9, Just 30), (2, Just 9, Just 60)])
+  check "charge not done: 4 refusals over one PLAY sequence are UNEXPECTED, with the bound and an alert"
+    (verdicts playRoute [(2, Just 9, Just 0), (6, Just 9, Just 30), (6, Just 9, Just 60)] == [interval 0 3]
+      && either (const False) (\c -> any (\a -> "site 0x0396 on core 0 changed by +4 from capture 0 (idle; charge-not-done, strobe state 9) to capture 1 (play; charge-not-done, strobe state 9), outside the allowed 0..3 (1 event sequence(s), 30 s of read clock)" `isInfixOf` show a)
+                                      (array (field "alerts" (withGuardCheck "e.json" (chargerEntry "half-press" 0) c (chargerDoc False [] [])))))
+           (chargerCheck playRoute [(2, Just 9, Just 0), (6, Just 9, Just 30), (6, Just 9, Just 60)]))
+  check "charge not done: a refusal with no event between the reads is UNEXPECTED"
+    (verdicts playRoute [(2, Just 9, Just 0), (5, Just 9, Just 30), (6, Just 9, Just 60)] == [interval 0 0])
+  check "charge done: none per PLAY sequence, at most one per 120 s of read clock with no event"
+    (clean [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (3, Just 8, Just 100)]
+      && verdicts [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (4, Just 8, Just 100)] == [interval 0 1]
+      && clean [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (4, Just 8, Just 240)]
+      && verdicts [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (5, Just 8, Just 240)] == [interval 0 2]
+      && clean playRoute [(2, Just 8, Just 0), (3, Just 8, Just 10), (3, Just 8, Just 20)]
+      && verdicts playRoute [(2, Just 8, Just 0), (4, Just 8, Just 10), (4, Just 8, Just 20)] == [interval 0 1]
+      && verdicts [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (3, Just 8, Just 0)] == [interval 0 0])
+  check "charge done: two reads of one stop 130 s apart may differ by the stop timer's refusals, not more"
+    (clean [("held", 0), ("held", 0)] [(2, Just 8, Just 0), (4, Just 8, Just 130)]
+      && verdicts [("held", 0), ("held", 0)] [(2, Just 8, Just 0), (5, Just 8, Just 130)] == [interval 0 2])
+  check "charge done to not done between reads: at most one extra"
+    (clean [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (4, Just 9, Just 10)]
+      && verdicts [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (5, Just 9, Just 10)] == [interval 0 2]
+      && verdicts [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (4, Just 8, Just 10)] == [interval 0 1]
+      && clean playRoute [(2, Just 8, Just 0), (6, Just 9, Just 10), (6, Just 9, Just 20)]
+      && verdicts playRoute [(2, Just 8, Just 0), (8, Just 9, Just 10), (8, Just 9, Just 20)] == [interval 0 5])
+  check "a read showing strobe state 10 (a restart waiting) allows one more with no event in the next interval"
+    (clean playRoute [(2, Just 9, Just 0), (4, Just 10, Just 30), (5, Just 9, Just 60)]
+      && verdicts playRoute [(2, Just 9, Just 0), (4, Just 10, Just 30), (6, Just 9, Just 60)] == [interval 0 1]
+      && verdicts playRoute [(2, Just 9, Just 0), (4, Just 9, Just 30), (5, Just 9, Just 60)] == [interval 0 0])
+  check "reads without the strobe state may be under any row; an absent or emulated clock counts one period per interval"
+    (clean playRoute [(2, Nothing, Nothing), (7, Nothing, Nothing), (9, Nothing, Nothing)]
+      && verdicts playRoute [(2, Nothing, Nothing), (8, Nothing, Nothing), (8, Nothing, Nothing)] == [interval 0 5]
+      && verdicts playRoute [(2, Nothing, Nothing), (7, Nothing, Nothing), (10, Nothing, Nothing)] == [interval 0 2]
+      && verdicts [("idle", 0), ("held", 0)] [(2, Just 8, Nothing), (4, Just 8, Nothing)] == [interval 0 1]
+      && verdictsWith True [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (3, Just 8, Just 1000)] == []
+      && verdictsWith True [("idle", 0), ("held", 0)] [(2, Just 8, Just 0), (4, Just 8, Just 1000)] == [interval 0 1])
+  check "the first named read's charger count outside every label's boot range is UNEXPECTED"
+    (verdicts playRoute [(3, Just 9, Just 0), (5, Just 9, Just 30), (5, Just 9, Just 60)] == [(String "outside-range", Null, Null)])
+  check "a charger record with another caller or descriptor than the fixed ones is UNEXPECTED; one with them is clean"
+    (let recordCheck caller descriptor = either (const []) (\c -> [(field "kind" u, field "word" u) | u <- checkUnexpected c, field "what" u == String "record"])
+           (checkGuards (route playRoute) (chargerEntry "half-press" 0) (chargerDoc False (bootRecords caller descriptor) [(2, Just 9, Just 0), (5, Just 9, Just 30), (5, Just 9, Just 60)]))
+     in recordCheck 0x006b6430 0x007cbc28 == []
+          && recordCheck 0x006b6438 0x007cbc28 == [(String "retained-enter", String "0x006b6438")]
+          && recordCheck 0x006b6430 0x007cbc2c == [(String "persist-refused", String "0x007cbc2c")])
   -- One extra site: core 0's refusal slot 6 holds a persist refusal at 0x0391, committed 7.
   let slot6 = 0x6900 + 6 * 16
       extraTrace = foldr (\(at, v) t -> setWord at v t) bodyTrace
@@ -816,7 +932,7 @@ main = do
 
   -- The 30 s auto power-off override: armed when [0x956b8c] == 1, [0x9500ec] == 3 and the byte
   -- [0x96b465] != 1; a warning, never UNEXPECTED.
-  armed <- decodeBytes "power-off-armed" (withPowerOff 1 3 0 (contentWith 0x1500 bodyTrace)) (const True)
+  armed <- decodeBytes "power-off-armed" (withPowerOff 1 3 0 (contentWith 0x1500 quietBody)) (const True)
   lockedOut <- decodeBytes "power-off-byte-1" (withPowerOff 1 3 1 (contentWith 0x1500 bodyTrace)) (const True)
   let powerOff d = field "auto_power_off" (json d)
       armedWarning d = [a | String a <- array (field "alerts" (json d)), "auto power-off override ARMED" `isInfixOf` show a]
@@ -868,10 +984,11 @@ main = do
       && field "address" (field "stock_hook" (exceptionCores (json emulator) !! 0)) == String "0x0069cc6c")
   let stacks j = array (field "stacks" (field "stack_marks" j))
       usedOf j = map (field "used_bytes") (stacks j)
-  check "the marks decode per stack, and only the body's handler use over 3,072 B raises the stop alert"
+  check "the marks decode per stack, and only the body's handler use over 3,072 B raises the UNEXPECTED alert"
     (usedOf bj == map Number [3200, 0, 0x900, 0x180] && usedOf (json emulator) == map Number [1000, 0, 0, 0]
       && map (field "painted") (stacks bj) == [Bool True, Bool False, Bool True, Bool True]
-      && String "HANDLER STACK on core 0: 3200 B used of 4096, over the 3072 B stop; the session ends" `elem` array (field "alerts" bj)
+      && decodedUnexpected body && not (decodedStopNow body)
+      && any (\a -> "core 0's handler mark 3200 B, above 3072 B and below 4092 B: deeper than any run, inside the analysed bound" `isInfixOf` show a) (array (field "alerts" bj))
       && null (array (field "alerts" (json emulator))))
 
   -- A capture that stops early: named windows missing, what was read still decodes.

@@ -71,7 +71,10 @@ liveViewPasses plan directory = do
   go 0
 
 -- | A plan document matched to the plan generated from the symbols: the full window list, the
--- document's windows (full-plan indices, in document order) and, for a resume plan, its start.
+-- document's windows (full-plan indices, in document order) and, for a resume plan, its start. A
+-- plan from an earlier tool whose windows are all windows of a generated plan, in its order, with
+-- some left out (windows added since, e.g. the strobe state and the FIQ/SYS regions), matches the
+-- smallest such plan: its captures decode with the windows it lacks missing.
 data PlanMatch = PlanMatch { matchFull :: [Window], matchGiven :: [Window], matchResumeFrom :: Maybe Int }
 
 matchPlan :: [F.Symbol] -> B.ByteString -> Either String PlanMatch
@@ -83,9 +86,17 @@ matchPlan symbols document = do
         ++ [ PlanMatch full sub (Just from)
            | full <- fulls, length given < length full, from <- [1 .. length full - 1]
            , Right sub <- [resumePlan from full], length sub == length given, shape sub == given ]
+        ++ [PlanMatch full sub Nothing | full <- sortOn length fulls, Just sub <- [older full]]
+      older full = go full [(a, n, p) | (_, a, n, p) <- given]
+        where
+          go _ [] = Just []
+          go [] _ = Nothing
+          go (w : ws) rows@((a, n, p) : rest)
+            | (windowAddress w, windowBytes w, windowPurpose w) == (a, n, p) = (w :) <$> go ws rest
+            | otherwise = go ws rows
   case options of
     found : _ -> Right found
-    [] -> Left "the plan is neither the plan generated from these symbols nor one of its resume plans"
+    [] -> Left "the plan is neither the plan generated from these symbols, one of its resume plans, nor an older plan whose windows are all among its windows in order"
 
 -- | One pass of one capture directory: the windows it holds, keyed by full-plan index, and each
 -- one's `ram-read` time (the journal's clock, ns) when the directory has a journal.
@@ -319,12 +330,14 @@ instance FromJSON Gap where
   parseJSON = withObject "gap" $ \o -> Gap <$> o .: "core" <*> o .: "keep_first_full" <*> o .: "wrapping_lost" <*> o .: "bracketed"
 
 -- | `decodedUnexpected`: an UNEXPECTED event the decode itself found (task 1's stack low end
--- touched, or core 0's FIQ or SYS stack region changed since its first read).
+-- touched, core 0's FIQ or SYS stack region changed since its first read, or a handler mark above
+-- 3,072 B). `decodedStopNow`: one of them stops the session at once, without finishing the read
+-- (a FIQ or SYS region change, or a handler mark at or beyond 4,092 B).
 -- `decodedTerminal`: the first-line alerts when the unit halted or panicked or a CPU exception was
 -- recorded at any stop, ending with the operator's instruction; empty otherwise.
 data Decoded = Decoded
   { decodedEvents :: [Event], decodedCounters :: [CounterValue], decodedGaps :: [Gap], decodedCensus :: Maybe [CensusEntry]
-  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected :: Bool
+  , decodedMissing :: [Window], decodedSources :: M.Map Int Int, decodedStopNames :: [FilePath], decodedUnexpected, decodedStopNow :: Bool
   , decodedTerminal :: [String], decodedLiveView :: [String], decodedRest :: [Pair] }
 
 -- | A unit halt as one stop's read shows it; fields the read lacks are `Nothing`.
@@ -899,15 +912,34 @@ decodeSources resolution symbols image windows pass sources = do
           , "strobe_state" .= strobeState
           , "charge_label" .= (strobeState >>= chargeLabel)
           , "read_clock_ns" .= (if M.null (captureTicks c) then Nothing else Just (minimum (M.elems (captureTicks c))))
+          , "counters_clock_ns" .= listToMaybe (sort [t | w <- windows, isCounters (windowRole w), Just t <- [M.lookup (windowIndex w) (captureTicks c)]])
           , "emulated_clock" .= captureEmulatedClock c ]
-      handlerOver = [(core, markUsed m) | (core, m) <- zip [0 :: Int ..] (take coreCount marks), fromIntegral (markUsed m) > handlerAlertBytes]
+      isCounters role = case role of Counters _ -> True; _ -> False
+      -- Each handler core's mark against the two tiers, at the first stop whose read shows it in a
+      -- tier: at or beyond `handlerStopBytes` (the painted area used whole) stops the session now;
+      -- above `handlerAlertBytes` and below that is UNEXPECTED (deeper than any run; for core 0
+      -- inside the analysed bound): finish the read, full plan once, then end the session.
+      handlerTier used
+        | used >= handlerStopBytes = Just True
+        | used > handlerAlertBytes = Just False
+        | otherwise = Nothing
+      handlerMarks = M.toList (M.fromListWith (\_ earlier -> earlier)
+        [ ((core, stopNow), (k, s, used))
+        | (k, s) <- numbered, Just ms <- [marksIn (chosen s)], (core, m) <- zip [0 :: Int ..] (take coreCount ms)
+        , let used = fromIntegral (markUsed m) :: Int, Just stopNow <- [handlerTier used] ])
+      handlerStopNow = or [stopNow | ((_, stopNow), _) <- handlerMarks]
+      handlerAlert ((core, stopNow), (k, s, used))
+        | stopNow = "HANDLER STACK at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
+            ++ " B is at or beyond the " ++ show handlerStopBytes ++ " B painted area [0x70001000, 0x70001ffc); stop the session now (battery removal)"
+        | otherwise = "UNEXPECTED at stop " ++ show k ++ " (" ++ sourceDirectory s ++ "): core " ++ show core ++ "'s handler mark " ++ show used
+            ++ " B, above " ++ show handlerAlertBytes ++ " B and below " ++ show handlerStopBytes ++ " B: deeper than any run"
+            ++ (if core == 0 then ", inside the analysed bound" else "") ++ "; finish the read, full plan once, then end the session"
       rest =
         [ "storage_untrusted" .= object
             [ "set" .= not (null storageCores), "cores" .= storageCores
             , "meaning" .= ("a NAND command issuer refused a program or erase the request layer did not stop; storage is not trusted and the session ended" :: String) ]
         , "alerts" .= (terminalAlerts ++ [fifoLine | fifoCount > 0] ++ [ "STORAGE UNTRUSTED on core " ++ show core ++ ": NAND issuer refusal(s), the session ended" | (core, n) <- zip [0 :: Int ..] (latest storageUntrusted), n > 0 ]
-            ++ [ "HANDLER STACK on core " ++ show core ++ ": " ++ show used ++ " B used of 4096, over the " ++ show handlerAlertBytes ++ " B stop; the session ends"
-               | (core, used) <- handlerOver ]
+            ++ map handlerAlert handlerMarks
             ++ [ "REFUSAL AREA FULL on core " ++ show core ++ ": " ++ show n ++ " refusal record(s) of sites within their budget were not kept"
                | (core, n) <- zip [0 :: Int ..] refusalDroppedNow, n > 0 ]
             ++ [lensSeenText | lensSeen]
@@ -945,8 +977,9 @@ decodeSources resolution symbols image windows pass sources = do
         , "stack_marks" .= object
             [ "read" .= isJust exceptionBytes
             , "stacks" .= marksJson marks
-            , "handler_stop_bytes" .= handlerAlertBytes
-            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context; state is the handler's painted bytes or the stack's base, 0 before either" :: String) ]
+            , "handler_unexpected_above_bytes" .= handlerAlertBytes
+            , "handler_stop_at_bytes" .= handlerStopBytes
+            , "meaning" .= ("the deepest use seen of each painted stack, in bytes below its top, as of its last scan (milestones, panic and exception records); a handler stack is painted [0x70001000, 0x70001ffc) with 0xd5d5d5d5 from task context; state is the handler's painted bytes or the stack's base, 0 before either. A handler mark above handler_unexpected_above_bytes and below handler_stop_at_bytes is UNEXPECTED, deeper than any run (core 0: inside the analysed bound): finish the read, full plan once, then end the session; at or beyond handler_stop_at_bytes (the painted area used whole) the session stops now" :: String) ]
         , "exceptions" .= object
             [ "read" .= isJust exceptionBytes
             , "cores" .= [exceptionJson resolution core e | (core, e) <- zip [0 :: Int ..] exceptions]
@@ -1038,7 +1071,8 @@ decodeSources resolution symbols image windows pass sources = do
               address = (+ 4 * fromIntegral index) <$> tableBase
               word = address >>= tableWord ]
   pure (Decoded (concatMap fst eventsAndGaps) counters (mapMaybe snd eventsAndGaps) census missing (M.map fst windowSource) (map (sourceDirectory . snd) numbered)
-    (not (null stackTouched) || not (null modeChanges)) terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
+    (not (null stackTouched) || not (null modeChanges) || not (null handlerMarks)) (not (null modeChanges) || handlerStopNow)
+    terminalAlerts liveLines (rest ++ ["image" .= imageJson]))
   where
     orElse (Just x) _ = Just x
     orElse Nothing y = y

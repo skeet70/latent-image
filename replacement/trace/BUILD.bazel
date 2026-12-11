@@ -148,6 +148,7 @@ haskell_test(
         "//host:directory",
         "//host:filepath",
         "//host:first-stage",
+        "//host:text",
         "//host:vector",
         "//replacement/fixed_image:contract",
     ],
